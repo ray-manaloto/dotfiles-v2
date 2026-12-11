@@ -88,7 +88,10 @@ metadata:
 - Keep `~/.claude/skills` a real directory (remove any symlink first) and
   assert `claude_dir.resolve() != agents_dir.resolve()` inside `bootstrap:skills`
   before `mise skills sync --global --prune` so `../../.agents/skills/<name>`
-  links never self-loop.
+  links never self-loop. The sync links tool skills into both `~/.agents/skills`
+  and `~/.claude/skills` (`[settings.skills] global_dirs`, mise >= 2026.12.4) and
+  skips a name holding a link it did not make, so `bootstrap:skills` unlinks the
+  mirror's link for a mise-managed name first and mirrors only the rest.
 - Run `MISE_CONFIG_DIR="$PWD" mise lock --global && chmod 0644 mise.lock` inside
   the managed `.config/mise/` directory so `linux-x64`, `linux-arm64`, and `macos-arm64`
   remain locked (`mise skills sync --global` cannot be combined with `--dir`).

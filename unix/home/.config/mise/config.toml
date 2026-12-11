@@ -812,3 +812,6 @@ compile = false
 [settings.skills]
 auto_sync = true
 prune = true
+# Global tool skills link into both home dirs (relative paths are under $HOME; mise >= 2026.12.4).
+# bootstrap:skills mirrors only the skills mise does not own (hand-written, agentsview, herdr).
+global_dirs = [".agents/skills", ".claude/skills"]

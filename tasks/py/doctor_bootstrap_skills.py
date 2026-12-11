@@ -26,6 +26,27 @@ WRAPPER_STUB = """\
 printf 'called\\n' > "$HOME/wrapper-called"
 exit 99
 """
+# One mise-managed tool skill, linked by the sync into both global_dirs as mise 2026.12.4 does:
+# a name already holding a link mise did not make (the old mirror's) is skipped, not replaced.
+MISE_GLOBAL_DIRS_STUB = """\
+skill="$HOME/installs/hk/skills/hk-configure"
+case "$*" in
+    "-C $HOME skills ls --json") printf '[{"name":"hk-configure","path":"%s"}]\\n' "$skill" ;;
+    'skills sync --global --prune')
+        mkdir -p "$skill"
+        printf '%s\\n' '# hk-configure' > "$skill/SKILL.md"
+        for dir in "$HOME/.agents/skills" "$HOME/.claude/skills"; do
+            mkdir -p "$dir"
+            if [ -e "$dir/hk-configure" ] || [ -L "$dir/hk-configure" ]; then
+                printf 'skipped hk-configure in %s\\n' "$dir" >&2
+                continue
+            fi
+            ln -s "$skill" "$dir/hk-configure"
+            printf '{"links":{"hk-configure":"%s"}}\\n' "$skill" > "$dir/.mise-skills.json"
+        done ;;
+    *) printf 'unexpected mise invocation: %s\\n' "$*" >&2; exit 1 ;;
+esac
+"""
 EXPECTED_ARGV = b"skills\x00install\x00--harness\x00agents\x00--force\x00"
 
 
@@ -35,8 +56,13 @@ def _stub(path: Path, body: str) -> None:
 
 
 def _check_case(
-    task: Path, home: Path, *, with_agentsview: bool, with_wrapper: bool
-) -> None:
+    task: Path,
+    home: Path,
+    *,
+    with_agentsview: bool,
+    with_wrapper: bool,
+    mise_stub: str = MISE_STUB,
+) -> subprocess.CompletedProcess[str]:
     bin_dir = home / "bin"
     bin_dir.mkdir(parents=True)
     # bootstrap:skills only syncs for the global config that owns ~/.agents/skills.
@@ -44,13 +70,13 @@ def _check_case(
     (home / ".config" / "mise" / "config.toml").write_text("", encoding="utf-8")
     # The child sees only local utilities and the stand-ins, even on a host
     # with real AgentsView, mise, or marketplace clients installed.
-    for name in ("bash", "dirname", "grep", "mkdir", "readlink", "rm"):
+    for name in ("bash", "dirname", "grep", "ln", "mkdir", "readlink", "rm"):
         tool = shutil.which(name, path=os.defpath)
         if tool is None:
             raise RuntimeError(f"required system utility {name} is missing")
         (bin_dir / name).symlink_to(tool)
     (bin_dir / "python3").symlink_to(sys.executable)
-    _stub(bin_dir / "mise", MISE_STUB)
+    _stub(bin_dir / "mise", mise_stub)
     if with_agentsview:
         _stub(bin_dir / "agentsview", AGENTSVIEW_STUB)
 
@@ -102,6 +128,42 @@ def _check_case(
             raise RuntimeError(
                 f"expected a warning about skipping AgentsView: {result.stderr.strip()}"
             )
+    return result
+
+
+def _check_global_dirs_migration(task: Path, home: Path) -> None:
+    """The old mirror link gives way to mise's own; hand-written skills stay mirrored."""
+    claude = home / ".claude" / "skills"
+    agents = home / ".agents" / "skills"
+    claude.mkdir(parents=True)
+    (claude / "hk-configure").symlink_to("../../.agents/skills/hk-configure")
+    hand_written = agents / "pwf-status"
+    hand_written.mkdir(parents=True)
+    (hand_written / "SKILL.md").write_text("# pwf-status\n", encoding="utf-8")
+    result = _check_case(
+        task,
+        home,
+        with_agentsview=True,
+        with_wrapper=False,
+        mise_stub=MISE_GLOBAL_DIRS_STUB,
+    )
+    if "skipped hk-configure" in result.stderr:
+        raise RuntimeError(
+            f"the old mirror link blocked mise's ~/.claude/skills link: {result.stderr.strip()}"
+        )
+    install = home / "installs" / "hk" / "skills" / "hk-configure"
+    for skills_dir in (agents, claude):
+        link = skills_dir / "hk-configure"
+        if not link.is_symlink() or os.readlink(link) != str(install):
+            raise RuntimeError(f"{link} is not mise's link to {install}")
+    expected = {
+        "pwf-status": "../../.agents/skills/pwf-status",
+        "agentsview-finding-history": "../../.agents/skills/agentsview-finding-history",
+    }
+    for name, target in expected.items():
+        link = claude / name
+        if not link.is_symlink() or os.readlink(link) != target:
+            raise RuntimeError(f"{link} is not the mirror link to {target}")
 
 
 def check_bootstrap_skills(task: Path) -> int:
@@ -124,6 +186,13 @@ def check_bootstrap_skills(task: Path) -> int:
                 sys.stderr.write(f"FAIL bootstrap:skills ({label}): {exc}\n")
                 return 1
             sys.stdout.write(f"PASS bootstrap:skills ({label})\n")
+        label = "global_dirs replaces the mirror for mise-managed skills"
+        try:
+            _check_global_dirs_migration(task, Path(tmp) / "global-dirs")
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            sys.stderr.write(f"FAIL bootstrap:skills ({label}): {exc}\n")
+            return 1
+        sys.stdout.write(f"PASS bootstrap:skills ({label})\n")
     return 0
 
 

@@ -905,6 +905,35 @@ def test_env_enter_falls_back_to_docker_when_tailscale_ssh_unavailable(
     assert "exit 1" in vm_txt
 
 
+@pytest.mark.parametrize(
+    ("skills_settings", "ok"),
+    [
+        ({"global_dirs": [".agents/skills", ".claude/skills"]}, True),
+        ({"global_dirs": [".agents/skills"]}, False),
+        ({}, False),
+    ],
+)
+def test_6harness_parity_requires_skills_global_dirs(
+    monkeypatch, skills_settings: dict, ok: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from tasks_py_loader import load_module
+
+    doc_mod = load_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    monkeypatch.setattr(
+        doc_mod,
+        "_mise_config_files",
+        lambda: SimpleNamespace(
+            global_config=lambda _dir: {"settings": {"skills": skills_settings}}
+        ),
+    )
+    errs, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
+    flagged = any("global_dirs must list" in e for e in errs)
+    assert flagged is not ok
+
+
 def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -1029,6 +1058,25 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
     claude_av_dir.symlink_to("../../.agents/skills/agentsview-finding-history")
     clean_errs, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
     assert clean_errs == []
+
+    # A global tool skill mise links into ~/.agents/skills must be mise's own link in
+    # ~/.claude/skills too ([settings.skills] global_dirs), not the bootstrap mirror's.
+    agents_manifest = fake_home / ".agents" / "skills" / ".mise-skills.json"
+    claude_manifest = fake_home / ".claude" / "skills" / ".mise-skills.json"
+    manifest = json.dumps(
+        {"links": {"hk-configure": "/opt/mise/installs/hk/skills/hk-configure"}}
+    )
+    agents_manifest.write_text(manifest, encoding="utf-8")
+    unowned_errs, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
+    assert any(
+        "~/.claude/skills/hk-configure is not linked by mise (global_dirs)" in e
+        for e in unowned_errs
+    )
+    claude_manifest.write_text(manifest, encoding="utf-8")
+    owned_errs, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
+    assert owned_errs == []
+    agents_manifest.unlink()
+    claude_manifest.unlink()
 
     # Missing canonical required skill on host fails 6-harness parity.
     saved_req = (fake_home / ".agents" / "skills" / "pwf-status").resolve()

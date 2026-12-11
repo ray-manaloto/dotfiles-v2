@@ -99,10 +99,11 @@ enforced by an `hk` step or a `mise` doctor check.
   `~/.gemini/config/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
   `~/.zcode/AGENTS.md`, OpenCode `instructions`, and a `~/.hermes/SOUL.md`
   block). Install the official `agentsview-finding-history` skill via
-  `agentsview skills install --harness agents`, and mirror
-  `mise skills sync --global --prune` (`aube`, `communique`, `flint`, `fnox`,
-  `hk-configure`, `hk-debug`, `pitchfork`, `usage`) into `~/.claude/skills/` via
-  `bootstrap:skills`.
+  `agentsview skills install --harness agents`. `mise skills sync --global --prune`
+  links the jdx tool skills (`aube`, `communique`, `flint`, `fnox`,
+  `hk-configure`, `hk-debug`, `pitchfork`, `usage`) into both `~/.agents/skills/`
+  and `~/.claude/skills/` (`[settings.skills] global_dirs`); `bootstrap:skills`
+  mirrors only the remaining `~/.agents/skills/` entries into `~/.claude/skills/`.
 - **Hooks & checks:** Always invoke `#USAGE` file tasks inside `[doctor.checks]`
   via `mise ... run <task>` rather than direct script paths so `mise` parses
   flags. In `hk.pkl`, pair `Builtins.mise` + `Builtins.mise_config_dir` for all
