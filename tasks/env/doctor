@@ -2,12 +2,18 @@
 #MISE description="Verify live state, checkout drift from origin/main, runtime settings, symlinks, tools, Claude Code, OpenCode, ZCode, Tailscale SSH, and project doctor across pc, mac, and vm"
 #USAGE flag "--target <target>" default="all" help="Environment to check: mac-host, pc-host, mac-ctr, pc-ctr, vm, or all (pc and mac alias the containers)"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
+#USAGE flag "--ref <ref>" default="main" help="Branch the guest checkouts (mac-ctr, pc-ctr, vm) should be on; their drift rows compare against origin/<ref>. Hosts always compare against main"
 #USAGE flag "--smoke" help="Run live Claude Code, OpenCode, and ZCode prompt tests across requested targets plus the host quota-gated 6-harness smoke (`mise run env:smoke`)"
 set -euo pipefail
 
 target="${usage_target:-all}"
 host="${usage_host:-pc}"
 smoke="${usage_smoke:-false}"
+want_ref="${usage_ref:-main}"
+if [[ ! ${want_ref} =~ ^[A-Za-z0-9._/-]+$ || ${want_ref} == -* ]]; then
+	echo "env:doctor: invalid --ref '${want_ref}'" >&2
+	exit 2
+fi
 name="dotfiles-v2"
 vm_name="dotfiles-v2-macos"
 fail_count=0
@@ -228,24 +234,28 @@ reviewer_plugins_row() {
 }
 
 want_main_sha=""
+want_ref_sha=""
 # Every environment runs the same dotfiles-v2 commit: its checkout must be on main at the host's
 # freshly read origin/main (never the guest's own, possibly stale, origin/main), with a clean tree.
 # Drift is otherwise silent (the pc container once ran a days-old commit with no failing check).
-# `have` is "<branch> <sha> <dirty-path-count>" from the guest checkout.
+# `have` is "<branch> <sha> <dirty-path-count>" from the guest checkout. A guest may be held to another
+# branch (`--ref`, used by `deps:bulk --live` to check a batch before it leaves draft): the optional
+# fourth argument names it, and the row then compares against origin/<that branch>.
 check_drift() {
-	local label="$1" sync_cmd="$2" have="$3"
-	local have_branch have_sha have_dirty
+	local label="$1" sync_cmd="$2" have="$3" want_branch="${4:-main}"
+	local have_branch have_sha have_dirty want_sha="${want_main_sha}"
+	[[ ${want_branch} == "main" ]] || want_sha="${want_ref_sha}"
 	read -r have_branch have_sha have_dirty <<<"${have}"
-	if [[ -z ${want_main_sha} ]]; then
-		fail_row "${label}" "drift: could not read origin/main (git ls-remote failed or timed out)"
+	if [[ -z ${want_sha} ]]; then
+		fail_row "${label}" "drift: could not read origin/${want_branch} (git ls-remote failed or timed out)"
 	elif [[ -z ${have_sha} ]]; then
 		fail_row "${label}" "drift: could not read the guest checkout (exec or git failed); run \`${sync_cmd}\`"
-	elif [[ ${have_branch} != "main" || ${have_sha} != "${want_main_sha}" ]]; then
-		fail_row "${label}" "drift: checkout is ${have_branch:-?}@${have_sha:0:7}, origin/main is ${want_main_sha:0:7}; run \`${sync_cmd}\`"
+	elif [[ ${have_branch} != "${want_branch}" || ${have_sha} != "${want_sha}" ]]; then
+		fail_row "${label}" "drift: checkout is ${have_branch:-?}@${have_sha:0:7}, origin/${want_branch} is ${want_sha:0:7}; run \`${sync_cmd}\`"
 	elif [[ ${have_dirty:-0} != 0 ]]; then
-		fail_row "${label}" "drift: checkout is main@${have_sha:0:7} but has ${have_dirty} uncommitted path(s); commit or stash them before \`${sync_cmd}\`"
+		fail_row "${label}" "drift: checkout is ${want_branch}@${have_sha:0:7} but has ${have_dirty} uncommitted path(s); commit or stash them before \`${sync_cmd}\`"
 	else
-		pass_row "${label}" "drift: checkout is main@${have_sha:0:7} (origin/main), clean"
+		pass_row "${label}" "drift: checkout is ${want_branch}@${have_sha:0:7} (origin/${want_branch}), clean"
 	fi
 }
 
@@ -286,8 +296,9 @@ check_container() {
 	fi
 
 	# shellcheck disable=SC2016
-	check_drift "${label}" "mise run container:sync --target ${label} --ref main" \
-		"$("${dcmd[@]}" exec "${name}" sh -c 'd=/workspace; printf "%s %s %s" "$(git -C "$d" rev-parse --abbrev-ref HEAD)" "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" status --porcelain | wc -l)"' 2>/dev/null || true)"
+	check_drift "${label}" "mise run container:sync --target ${label} --ref ${want_ref}" \
+		"$("${dcmd[@]}" exec "${name}" sh -c 'd=/workspace; printf "%s %s %s" "$(git -C "$d" rev-parse --abbrev-ref HEAD)" "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" status --porcelain | wc -l)"' 2>/dev/null || true)" \
+		"${want_ref}"
 
 	local policy_dir
 	policy_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../docker/ubuntu" && pwd)"
@@ -518,8 +529,9 @@ check_vm() {
 	printf 'N/A   %-6s  unsupported-on-target: Linux hardware perf, rr and eBPF on macOS Tart\n' vm
 
 	# shellcheck disable=SC2016
-	check_drift "vm" "mise run vm:sync --ref main" \
-		"$(tart exec "${vm_name}" /bin/bash -c 'd="${HOME}/dev/dotfiles-v2"; printf "%s %s %s" "$(git -C "$d" rev-parse --abbrev-ref HEAD)" "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" status --porcelain | wc -l)"' 2>/dev/null || true)"
+	check_drift "vm" "mise run vm:sync --ref ${want_ref}" \
+		"$(tart exec "${vm_name}" /bin/bash -c 'd="${HOME}/dev/dotfiles-v2"; printf "%s %s %s" "$(git -C "$d" rev-parse --abbrev-ref HEAD)" "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" status --porcelain | wc -l)"' 2>/dev/null || true)" \
+		"${want_ref}"
 
 	local want_ts_host="dotfiles-v2-vm" ts_json ts_state ts_host ts_ssh ts_dest ssh_out out
 	# shellcheck disable=SC2016
@@ -851,6 +863,10 @@ fi
 # Bounded and non-interactive; a failure leaves it empty and each drift row fails with the reason
 # (a bare failing assignment would abort the whole run under errexit/pipefail).
 want_main_sha="$(GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10' timeout 30 git ls-remote --heads origin main 2>/dev/null | awk '{print $1}')" || want_main_sha=""
+want_ref_sha="${want_main_sha}"
+if [[ ${want_ref} != "main" ]]; then
+	want_ref_sha="$(GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10' timeout 30 git ls-remote origin "refs/heads/${want_ref}" 2>/dev/null | awk '{print $1}')" || want_ref_sha=""
+fi
 
 # Host harness versions, read once before targets fork (the reference for parity_rows).
 host_harness_versions="$(bash -c "${harness_probe}" 2>/dev/null </dev/null)" || host_harness_versions=""

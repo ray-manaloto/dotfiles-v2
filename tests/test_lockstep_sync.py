@@ -1469,6 +1469,27 @@ def test_a_real_failure_next_to_a_drift_failure_retries_only_the_drift_one(
     assert sum(" vm:sync" in c for c in lk.calls()) == 1
 
 
+def test_a_branch_run_checks_guests_against_that_branch_and_hosts_against_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_lockstep()
+    monkeypatch.setattr(mod, "git", lambda *a: None)
+    monkeypatch.delenv("DOTFILES_LOCKSTEP_REWIND", raising=False)
+    branch = "wt/deps-bulk-1"
+    for name in ("ctr-pc", "ctr-mac", "vm"):
+        argv = mod.target_plan(name, tmp_path, branch)["doctor"][1]
+        assert argv[-2:] == ["--ref", branch], name
+        assert mod.target_plan(name, tmp_path, "main")["doctor"][1][-2:] != [
+            "--ref",
+            "main",
+        ]
+    for name in ("mac", "pc"):
+        assert "--ref" not in mod.target_plan(name, tmp_path, branch)["doctor"][1], name
+    assert "--allow-rewind" not in mod.target_plan("vm", tmp_path, "main")["sync"][0][1]
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_REWIND", "1")
+    assert mod.target_plan("vm", tmp_path, "main")["sync"][0][1][-1] == "--allow-rewind"
+
+
 # --- #649: ctr-mac dockerignore exclusion and deferred-swap build recording (no RUNTIME_SYNCED) ---
 
 NARROWED_RECIPE = (

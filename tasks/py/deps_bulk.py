@@ -449,6 +449,80 @@ def _run_shipping_gate(root, *task_args):
     )
 
 
+LIVE_GUESTS = "ctr-pc,ctr-mac,vm"
+
+
+def _live_check(root, target, branch, head, record):
+    """Check the batch on the live guests before it can ship (`--live`, run from the Mac).
+
+    Pushes the batch branch, syncs it to the pc and mac containers and the VM with the lockstep runner
+    (each leaf ends with its own `env:doctor`, which compares the guest against origin/<branch>), then
+    always puts those guests back on main. Hosts are not touched: they deploy from main, and the
+    lockstep run after the merge still checks them. Project guests are left alone too, since they can
+    carry live agents. Any failing guest, or a guest that cannot go back to main, stops the batch
+    before `pr:ship` opens or promotes its PR.
+    """
+    lockstep = [
+        sys.executable,
+        "-I",
+        "-B",
+        str(Path(root) / "tasks/py/lockstep_sync.py"),
+        "run",
+        "--targets",
+        LIVE_GUESTS,
+        "--trigger",
+        "deps-bulk-live",
+    ]
+    full_doctor = {"DOTFILES_DOCTOR_SCOPE": None}
+    record(phase="live", live="running", live_targets=LIVE_GUESTS)
+    command(target, "git", "push", "-u", "origin", f"HEAD:refs/heads/{branch}")
+    command(
+        target,
+        "git",
+        "fetch",
+        "origin",
+        f"refs/heads/{branch}:refs/remotes/origin/{branch}",
+    )
+    failure = None
+    try:
+        # From the worktree, whose HEAD is the batch: a guest that has to be rebuilt builds this tree.
+        command(
+            target,
+            *lockstep,
+            "--root",
+            str(target),
+            "--ref",
+            branch,
+            "--sha",
+            head,
+            environment=full_doctor,
+        )
+    except Exception as exc:  # the guests still go back to main below
+        failure = exc
+    try:
+        # From the main checkout; main does not contain the batch tip, so the VM may move back once.
+        command(
+            root,
+            *lockstep,
+            "--root",
+            str(root),
+            "--ref",
+            "main",
+            environment={**full_doctor, "DOTFILES_LOCKSTEP_REWIND": "1"},
+        )
+    except Exception as exc:
+        record(live="failed" if failure else "passed", live_restore="failed")
+        raise RuntimeError(
+            "Live check could not put the guests back on main; run `mise run sync:all --status`"
+        ) from exc
+    if failure is not None:
+        record(live="failed", live_restore="passed")
+        raise RuntimeError(
+            "Live check failed on a guest; see `mise run sync:all --status` for the receipt"
+        ) from failure
+    record(live="passed", live_restore="passed")
+
+
 def _discovery_remote(remote):
     """Share only the GitHub repository identity with the private checkout."""
     if remote.startswith("git@github.com:"):
@@ -2147,6 +2221,9 @@ def apply_selected(
     verify_snapshot(target, committed)
     record(phase="verified", gate="passed")
     print(f"Verified branch in {target}\nPR body {body}", flush=True)
+    if args.live:
+        _live_check(root, target, branch, head, record)
+        print(f"Live check passed on {LIVE_GUESTS}", flush=True)
     if args.ship:
         record(phase="shipping", ship="running")
         _run_shipping_gate(
@@ -2175,13 +2252,15 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--apply", action="store_true")
-    for flag in ("ship", "include-majors", "include-held"):
+    for flag in ("ship", "live", "include-majors", "include-held"):
         parser.add_argument("--" + flag, action="store_true")
     for flag in ("only", "exclude"):
         parser.add_argument("--" + flag, type=package_names, default=[])
     args = parser.parse_args(argv)
     if args.ship and not args.apply:
         parser.error("--ship requires --apply")
+    if args.live and not args.apply:
+        parser.error("--live requires --apply")
     return execute(Path(__file__).resolve().parents[2], args)
 
 

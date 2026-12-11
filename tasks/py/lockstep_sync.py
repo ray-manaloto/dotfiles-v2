@@ -317,11 +317,17 @@ def format_age(seconds: float) -> str:
 # --- one target ------------------------------------------------------------------------------------------
 
 
+GUESTS = frozenset({"ctr-pc", "ctr-mac", "vm"})
+
+
 def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any]:
     mise = ["mise", "-C", str(root), "run"]
     pin = (
         ["--sha", sha] if sha else []
     )  # leaves check out exactly the CI-verified commit
+    rewind = (
+        ["--allow-rewind"] if os.environ.get("DOTFILES_LOCKSTEP_REWIND") == "1" else []
+    )
     plugins = root / "unix/home/.config/mise/lib/reviewer_plugins.py"
     # Dotfiles deploy from the main checkout, so a run launched from a worktree still verifies that one.
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -376,7 +382,9 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
         },
         "vm": {
             "up": ["vm:up", "--ref", ref],
-            "sync": [("vm:sync", [*mise, "vm:sync", "--ref", ref, *pin])],
+            # `deps:bulk --live` puts the VM back on main after checking a batch branch there: main does not
+            # contain the branch tip, so that one run (DOTFILES_LOCKSTEP_REWIND=1) lets vm:sync move back.
+            "sync": [("vm:sync", [*mise, "vm:sync", "--ref", ref, *pin, *rewind])],
             "doctor": "vm",
         },
     }
@@ -424,9 +432,12 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
             ],
         )
     else:
+        # A guest synced to a branch other than main is checked against that branch's tip; hosts always
+        # deploy from main, so their drift rows keep comparing against origin/main.
+        on_ref = ["--ref", ref] if ref != "main" and name in GUESTS else []
         plan["doctor"] = (
             "env:doctor",
-            [*mise, "env:doctor", "--target", plan["doctor"]],
+            [*mise, "env:doctor", "--target", plan["doctor"], *on_ref],
         )
     return plan
 

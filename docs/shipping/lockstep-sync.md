@@ -87,6 +87,32 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   `~/.config/dotfiles-v2/hooks/dev.dotfiles-v2.main.changed.d/` (or `all.d/`); it gets the event JSON on stdin, a 30 s limit, and
   a failing hook never blocks the sync (`tasks/py/event_source.py`; the harness release watcher reuses `emit()`).
 
+## Live check before a bulk batch ships (`deps:bulk --live`)
+
+`mise run deps:bulk --apply --live [--ship]`, run from the Mac main checkout, checks a dependency batch on the
+live guests before `pr:ship` can open or promote its PR:
+
+1. After the batch commit passes `pr:ship-gates`, it pushes the batch branch (`wt/deps-bulk-*`).
+2. `lockstep_sync.py run --ref <branch> --sha <head> --targets ctr-pc,ctr-mac,vm`, from the batch worktree, syncs
+   the pc and mac containers and the Tart VM to that commit. Each leaf ends with `env:doctor --target <t> --ref
+   <branch>`, whose drift row compares the guest against `origin/<branch>` instead of `origin/main`.
+3. Whatever happened, a second run with `--ref main` from the main checkout puts the three guests back on main.
+   Main does not contain the batch tip, so that run sets `DOTFILES_LOCKSTEP_REWIND=1`, which passes
+   `--allow-rewind` to `vm:sync` for that run only.
+4. A failing guest, or one that cannot go back to main, stops the batch before `--ship`. The receipts are in
+   `~/.local/state/dotfiles-v2/lockstep/` (`mise run sync:all --status`), with trigger `deps-bulk-live`.
+
+What it does not cover, on purpose:
+
+- **Hosts.** The Mac host and the Omarchy PC deploy from main (`land-dotfiles` from the main checkout, `pc:sync` only takes a commit on `origin/main`), so they keep the existing check: the lockstep run after the merge. <!-- env-policy: ok hosts deploy only from main, a mechanism of land-dotfiles and pc:sync -->
+- **Project guests** (`proj-<repo>`): they can carry live agents and are never moved to an unmerged branch.
+
+Costs to know before running it: a batch that changes a pinned input can make lockstep rebuild a guest
+(`container:up` / `vm:up`), twice (once for the branch, once back to main), and a guest with live sessions makes
+`container:up` refuse, which fails the check. It needs nothing installed and no runner: it runs where `deps:bulk`
+runs, on the Mac. `sync:hold` still holds a target: a held guest is skipped and the run counts as ok, so check
+`mise run sync:hold` shows none of ctr-pc, ctr-mac or vm held before relying on a pass.
+
 ## Known limits (follow-up)
 
 Remote target HEADs are not probed (the pinned leaf is trusted, `synced_sha` is run-level); a manual
