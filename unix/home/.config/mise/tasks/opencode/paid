@@ -355,15 +355,21 @@ restart_bounded() {
 # Interrupt handler: kill and reap the restart's process group, then exit
 # 130/143. No ledger entry is written for an interrupted restart (documented in
 # docs/harness-config.md): the daemon may already be stopped or half-started,
-# and the next invocation recaptures its baseline.
+# and the next invocation recaptures its baseline. The job table is consulted
+# when restart_pid is not set yet: a signal can land between `cmd &` and
+# `restart_pid=$!`, and missing the job there would orphan it.
 on_signal() {
-	local code="$1"
+	local code="$1" pid
 	trap - INT TERM
-	if [[ -n ${restart_pid} ]]; then
-		kill -TERM -- "-${restart_pid}" 2>/dev/null || true
+	pid="${restart_pid:-}"
+	if [[ -z ${pid} ]]; then
+		pid="$(jobs -pr 2>/dev/null | head -1 || true)"
+	fi
+	if [[ -n ${pid} ]]; then
+		kill -TERM -- "-${pid}" 2>/dev/null || true
 		sleep 1
-		kill -KILL -- "-${restart_pid}" 2>/dev/null || true
-		wait "${restart_pid}" 2>/dev/null || true
+		kill -KILL -- "-${pid}" 2>/dev/null || true
+		wait "${pid}" 2>/dev/null || true
 	fi
 	exit "${code}"
 }
