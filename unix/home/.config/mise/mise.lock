@@ -638,26 +638,26 @@ url = "https://github.com/Dicklesworthstone/destructive_command_guard/releases/d
 url_api = "https://api.github.com/repos/Dicklesworthstone/destructive_command_guard/releases/assets/838942650"
 
 [[tools."github:agent-sh/agnix"]]
-version = "0.66.0"
+version = "0.66.1"
 backend = "github:agent-sh/agnix"
-specifiers = ["0.66.0"]
+specifiers = ["0.66.1"]
 
 [tools."github:agent-sh/agnix"."platforms.linux-arm64"]
-checksum = "sha256:880aab27e7d9f4dc520bbd0558443309c705880da423498884886a388876e1a5"
-url = "https://github.com/agent-sh/agnix/releases/download/v0.66.0/agnix-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/853120025"
+checksum = "sha256:6fa6f21a70bf5456d10186d9251ee0524de1cd20ee57fcb37696869359e2f3ff"
+url = "https://github.com/agent-sh/agnix/releases/download/v0.66.1/agnix-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/868416495"
 provenance = "github-attestations"
 
 [tools."github:agent-sh/agnix"."platforms.linux-x64"]
-checksum = "sha256:991d0e9437ad7071e9654ed2fda03b02a677dac9f7ea910080565cfff8787319"
-url = "https://github.com/agent-sh/agnix/releases/download/v0.66.0/agnix-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/853119996"
+checksum = "sha256:ab34f4588d53fd6149d11140ab4d6ade74fe9a79e63905e2756871b7250ea269"
+url = "https://github.com/agent-sh/agnix/releases/download/v0.66.1/agnix-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/868416472"
 provenance = "github-attestations"
 
 [tools."github:agent-sh/agnix"."platforms.macos-arm64"]
-checksum = "sha256:2c11507b29d86a3f8f9a0960669c509267b7d319eef126f6e5b09b0ff010d10f"
-url = "https://github.com/agent-sh/agnix/releases/download/v0.66.0/agnix-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/853120024"
+checksum = "sha256:963bbb6c6f8868bff5134a3054adac399dfcaa01c27ad24be4bf2c8e92a0f480"
+url = "https://github.com/agent-sh/agnix/releases/download/v0.66.1/agnix-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/868416501"
 provenance = "github-attestations"
 
 [[tools."github:github/gh-actions-lock"]]
@@ -831,45 +831,45 @@ url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/812
 provenance = "github-attestations"
 
 [[tools."github:openai/openai-cli"]]
-version = "1.63.1"
+version = "1.64.0"
 backend = "github:openai/openai-cli"
-specifiers = ["1.63.1"]
+specifiers = ["1.64.0"]
 
 [tools."github:openai/openai-cli".options]
 asset_pattern = "openai_*_linux_arm64.tar.gz"
 
 [tools."github:openai/openai-cli"."platforms.linux-arm64"]
-checksum = "sha256:2537b96d43ea80306ee5ff0f651f707b798b906b01a4c339c8fd3bfeb183384d"
-url = "https://github.com/openai/openai-cli/releases/download/v1.63.1/openai_1.63.1_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/847848181"
+checksum = "sha256:23201d7378f6e4e08098ad4a4d7cfda150af1844bcba7a1dd271722618b962ef"
+url = "https://github.com/openai/openai-cli/releases/download/v1.64.0/openai_1.64.0_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/867762280"
 provenance = "github-attestations"
 
 [[tools."github:openai/openai-cli"]]
-version = "1.63.1"
+version = "1.64.0"
 backend = "github:openai/openai-cli"
-specifiers = ["1.63.1"]
+specifiers = ["1.64.0"]
 
 [tools."github:openai/openai-cli".options]
 asset_pattern = "openai_*_linux_amd64.tar.gz"
 
 [tools."github:openai/openai-cli"."platforms.linux-x64"]
-checksum = "sha256:639c675820640cf6c22e37a97ac3dfebf6d0f05308fa056453bd9d4115e97f70"
-url = "https://github.com/openai/openai-cli/releases/download/v1.63.1/openai_1.63.1_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/847848192"
+checksum = "sha256:27a0f95e6327b6c8fb8661d08f8e534e6cb9830048fa6614432e4055ccf78179"
+url = "https://github.com/openai/openai-cli/releases/download/v1.64.0/openai_1.64.0_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/867762277"
 provenance = "github-attestations"
 
 [[tools."github:openai/openai-cli"]]
-version = "1.63.1"
+version = "1.64.0"
 backend = "github:openai/openai-cli"
-specifiers = ["1.63.1"]
+specifiers = ["1.64.0"]
 
 [tools."github:openai/openai-cli".options]
 asset_pattern = "openai_*_macos_arm64.zip"
 
 [tools."github:openai/openai-cli"."platforms.macos-arm64"]
-checksum = "sha256:751439ae465dcc45ea811421e62f6aebc2d5c0e6c4feff9bf4228f078966db73"
-url = "https://github.com/openai/openai-cli/releases/download/v1.63.1/openai_1.63.1_macos_arm64.zip"
-url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/847848275"
+checksum = "sha256:5092745c494172c41b8d73cdc9614049e62b3cea9aad3c0e397bd01a6f588226"
+url = "https://github.com/openai/openai-cli/releases/download/v1.64.0/openai_1.64.0_macos_arm64.zip"
+url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/867762377"
 provenance = "github-attestations"
 
 [[tools."github:ray-manaloto/shipkit"]]
@@ -1165,10 +1165,10 @@ backend = "npm:@opencode/browse"
 specifiers = ["0.4.0"]
 
 [[tools."npm:@vercel/board"]]
-version = "0.75.0"
-aube = { path = "locks/npm-vercel-board/0.75.0", digest = "sha256:aae9e400c829308569ce788f8169bc8e4fa42ec321c13d993a74f3c947ab7258" }
+version = "0.78.0"
+aube = { path = "locks/npm-vercel-board/0.78.0", digest = "sha256:421fbfc847b75a33b8e569f84cfcea45d9e0f03b7c074c8c352be537e1662be6" }
 backend = "npm:@vercel/board"
-specifiers = ["0.75.0"]
+specifiers = ["0.78.0"]
 
 [[tools."npm:apify-cli"]]
 version = "1.15.0"
@@ -1201,10 +1201,10 @@ allow_builds = '["better-sqlite3"]'
 repository = "github.com/langchain-ai/openwiki"
 
 [[tools."npm:renovate"]]
-version = "45.28.5"
-aube = { path = "locks/npm-renovate/45.28.5~aa673d8d", digest = "sha256:20948b8b1ce7896311e578711fe90a696a2b82d7fb197f53100d24ba4f3fbe64" }
+version = "45.30.2"
+aube = { path = "locks/npm-renovate/45.30.2~aa673d8d", digest = "sha256:4c93f25819cda4bae93e82f0b342a1d07a45212eed81473d91788fc3c90fff88" }
 backend = "npm:renovate"
-specifiers = ["45.28.5"]
+specifiers = ["45.30.2"]
 
 [tools."npm:renovate".options]
 trust_policy_excludes = '["@yarnpkg/libzip@3.2.2"]'
