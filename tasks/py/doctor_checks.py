@@ -2683,12 +2683,17 @@ def check_experiential_model_available(
         errors.append(f"{label}: missing {fnox_rel}")
     else:
         domain = "api.experientiallabs.ai"
-        count = fnox_path.read_text(encoding="utf-8").count(f'domain = "{domain}"')
-        if count != 1:
-            errors.append(
-                f"{label}: {fnox_rel} must carry exactly one proxy rule for {domain} "
-                f"(found {count})"
-            )
+        try:
+            fnox_text = fnox_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(f"{label}: {fnox_rel} unreadable ({exc})")
+        else:
+            count = fnox_text.count(f'domain = "{domain}"')
+            if count != 1:
+                errors.append(
+                    f"{label}: {fnox_rel} must carry exactly one proxy rule for {domain} "
+                    f"(found {count})"
+                )
     if errors:
         return errors, warnings, ""
     if _live_host_skipped():
