@@ -251,7 +251,7 @@
       "status": "pending",
       "location": null,
       "slug": "claude-mods-own",
-      "notes": "Wave 1. env-mac.json.tera references mods that exist only in the sunset checkout. Retire doc group 5b.",
+      "notes": "Wave 1. The claude-mods home (unix/home/.local/share/claude-mods, dotfile group claude-mods) and the single common CLAUDE_CODE_PLUGIN_DIRS owner (assets/claude/env-common.json.tera) now exist, with the where-line mod; the three legacy mods (side-notes, you-should-know-forward, run-skill-auto) are still loaded on the Mac host only from the sunset checkouts and remain to be ported. Retire doc group 5b.",
       "verified": "2026-11-30"
     },
     {
@@ -832,15 +832,15 @@
       "id": "board-pc-only",
       "feature": "Board hosted only on pc (board-pc-only doctor check)",
       "source": {
-        "repo": "dotfiles-v2",
-        "path": "hub:up",
+        "repo": "other",
+        "path": "ray-manaloto/pc-hub docker/pc-hub + tasks/hub/up",
         "sha": null
       },
       "status": "ported",
       "location": "mise.toml",
       "slug": null,
-      "notes": "Doctor check board-pc-only.",
-      "verified": "2026-11-30"
+      "notes": "Doctor check board-pc-only; the hub stack moved to ray-manaloto/pc-hub.",
+      "verified": "2026-12-09"
     },
     {
       "id": "herdr-roll-supervisor",
@@ -995,6 +995,20 @@
       "slug": "mac-disk-guard",
       "notes": "Ported after the 2026-12-02 disk-full incident (the sunset monit was stopped on 2026-11-23 and never ported). Thresholds follow fleet-registry.json (85/95%) with the 150/100 GiB floors kept; code in unix/home/.config/mise/lib/disk_watch, docs/disk-watch.md. The sunset nightly-passed and spotlight-spike checks were not carried over (their tasks are not in dotfiles-v2). This row does not settle port-ledger-followups (retire groups 2, 7, 11).",
       "verified": "2026-12-02"
+    },
+    {
+      "id": "ci-buildkit-cache-mounts",
+      "feature": "Hosted Image Build cache mount persistence (retired)",
+      "source": {
+        "repo": "other",
+        "path": "reproducible-containers/buildkit-cache-dance/README.md",
+        "sha": "5422eac"
+      },
+      "status": "superseded",
+      "location": ".github/workflows/ci.yml",
+      "slug": "build-cache-parity",
+      "notes": "Removed (2026-12-04): apt installs come from the hermetic file:/mirror (apt copies no archives), BuildKit skips cache-using RUNs on a GHCR layer-cache hit, and uv measured 1.04 GB against a 64 MB budget, so no buildkit-cache-v6 entry was ever saved and every save step warned 'Path Validation Error'. The GHCR layer cache supersedes it; the Dockerfile keeps its in-build cache mounts.",
+      "verified": "2026-12-04"
     }
   ]
 }

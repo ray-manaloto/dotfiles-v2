@@ -7,6 +7,8 @@ description: >-
   firecrawl/webclaw, last30days) with control arms and ends with a mandatory
   `Research checked:` line. Claude Code can run it as the `.claude/workflows/`
   Workflow scripts when authorized; every other harness follows the route table by hand.
+metadata:
+  upstream-kind: original
 ---
 
 # Research sweep
@@ -69,7 +71,7 @@ process. Resolve `scripts/` beside this installed skill. Use its helpers in the 
   enforces the deadline by disposing of the container. Preserve its JSON stdout even on a nonzero exit.
   Pass those receipts as `trialReceipts[]` alongside `trialSpecs` (`{ [id]: { image, argv } }`) on the next invocation with the same inputs so each receipt is bound to the current owner-approved image digest and argument vector. Only a matching
   successful exit for the approved command supports that trial. If Docker, image or approval is
-  unavailable, report `needs-isolated-trial`. Never run a candidate or its install instructions on the host.
+  unavailable, report `needs-isolated-trial`. Run a candidate and its install instructions only inside an isolated trial.
 
 ## Other harnesses: run the routes yourself
 

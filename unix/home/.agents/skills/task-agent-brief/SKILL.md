@@ -6,6 +6,8 @@ description: >-
   "load task-agent-brief", hands over a worktree slug and PLAN_ID, or when
   starting any non-documentation change that must pass Stage 1 review, Stage 2
   verification, hk and doctor gates, and pr:ship.
+metadata:
+  upstream-kind: original
 ---
 
 # Task agent brief
@@ -59,20 +61,34 @@ Loop: commit, review that exact sha, fix every critical, high and medium finding
 commit the fixes, review again. For a diff over ~1,000 lines, fan out across read-only reviewers per the
 global "Large reviews fan out" rule. Done when a round reports zero open critical, high or medium.
 
+**Temporary SubQ Savant 1.4 Free (`[max]`) dual-pass (`D141`):** While `opencode/subq-savant-1.4-free`
+appears in `opencode models`, load `opencode-savant-review` to run via the ephemeral `savant`
+subagent (1) `@egm-adversarial-review` on the PR execution plan before coding (skip if already
+EGM-reviewed), and (2) automated plain-prompt code review (reserving bare `/review` for
+human-supervised interactive sessions) on the committed diff — launched detached in parallel with
+independent Stage 1 and step 4 local gates, never after READY, before
+`~/.local/bin/dotfiles-sanctioned --slot pr:ship`. Fix confirmed critical/high findings before
+merge; mediums are lead judgment (fix now or follow-up issue); low/nit get a follow-up issue
+only. Advisory only like free GHA bots (`D3`/`D24`) — never alters Section 3's Stage 1 `Done`
+criterion or `D110`'s 2-round cap, never feeds Stage 1/2 machine receipts, and fails open on
+retirement, HTTP 429, or 15m timeout (recorded in `stage1.md` prose). The ship push waits for
+the Pass 2 verdict or the timeout-logged skip, never past the 900s budget.
+
 ## 4. Gates and commits
 
 - For changes touching Python or tasks, run `mise run gate:pc` on the committed HEAD before `pr:ship`.
   It transfers a Git bundle to the Linux container on pc, runs pytest under its shared gate slot,
   and prints the local JUnit path. Require exit zero on the SHA being shipped.
-- Run the local shipping gates, `pr:ship` and `pr:finish` while holding a shared slot:
+- Run the local shipping gates, and `pr:ship`/`pr:finish` (via `--slot` on the launcher, never an env prefix, which prompts), while holding a shared slot:
   `mise run gate:slot -- <cmd>`. Never write your own slot wrapper or touch a lane file by hand (the kernel holds the
   lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view and the pressure signals (admission is by free lane and pressure, never load average; a waiter prints why it waits and gives up after 30 minutes with exit 75, so report that to the lead rather than retrying blindly; a lead `--grant` waives CPU pressure once for a matching label within 15 minutes, with the use logged and lane and memory limits enforced), and the Shared gate slots section of
   `docs/shipping/gate-slots.md` has the protocol. The first gate creates a private slot directory on each host or guest.
 - Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. It runs
   `hk check --all` (including full pytest with the lane's worker budget) and repo-scoped `mise doctor project`.
   The shipping callback and pre-push check the current hk configuration before reusing the receipt for that clean commit. Targeted `py:test` commands
-  can still run independently. CI runs its own checks.
-- Run shipping directly as `mise run gate:slot -- mise run pr:ship [flags]`. The lane covers local work and pre-push
+  run independently of the receipt but still take a gate:slot lane themselves (DOTFILES_GATE_NO_AUTO_SLOT=1 opts out; never call bare `uv run pytest`). CI runs its own checks.
+- Run shipping directly as `~/.local/bin/dotfiles-sanctioned --slot pr:ship [flags]` (runs the pinned `main` copy of the task, not
+  your worktree's; plain `mise run` forms of the sanctioned tasks prompt the owner). The lane covers local work and pre-push
   hooks. A successful push frees it before the remote CI wait.
 - Stage files by name. Write a multi-line message to a file with the Write tool and commit with `git commit -F <file>`.
 - End the message with the attribution line your lead supplies in the spawn prompt (and the PR-body
@@ -87,7 +103,7 @@ any later commit moves HEAD, so return to step 3 and redo steps 4 and 5.
   `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template --head <committed sha> --review-report <path>`
   and fill it. The template, `schemas/stage1_findings.schema.json` and the Stage 1
   section of `docs/shipping/review-and-receipts.md` define every field; read those, not memory. The `research` array must list
-  all eight routes (`local`, `history`, `openwiki`, `ctx7`, `exa`, `firecrawl`, `last30days`, `github`); the template emits them with `TODO`.
+  all eight routes (`local`, `history`, `openwiki`, `ctx7`, `exa`, `firecrawl`, `last30days`, `github`); the template emits them with `TODO`. Fill `verification_altitude` per the `verification-altitude` skill.
 - `head` is the exact committed sha under review, so commit before each round.
 - For any degraded last30days source, run `last30days-browser-fallback`. Mark the source
   error in the last30days note and add a `browser-<tool>` entry with visits and outcomes.
@@ -129,7 +145,7 @@ Done when `git merge-base --is-ancestor origin/main HEAD` exits 0 and receipts m
 
 ## 8. Ship, then stop
 
-`MISE_YES=1 mise run pr:ship --title "<conventional title>" --body-file <file> </dev/null` (`--title` and `--body-file` apply when the branch has no PR yet).
+`~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "<conventional title>" --body-file <file> </dev/null` (`--title` and `--body-file` apply when the branch has no PR yet).
 For an upper layer, add `--base wt/<parent>` using the parent branch from Stage 1.
 End the PR body with the footer your lead supplies (Claude Code agents use
 `🤖 Generated with [Claude Code](https://claude.com/claude-code)`).
@@ -137,7 +153,7 @@ Read every bot line comment `pr:ship` lists and fix the real ones (back through 
 three pushes for one cause, stop and report to the lead.
 
 Done when `pr:ship` prints the READY line. Stop there: the lead or owner runs the merge, learn review and land in one step with
-`mise run pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).
+`~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).
 
 After a land, `pr:land` starts the D20 lock-step sync of `main` to every target in the background (CI-gated, receipt under
 `~/.local/state/dotfiles-v2/lockstep/`, read with `mise run sync:all --status`; pause pc with `mise run sync:hold --on`). Do not run
@@ -147,7 +163,16 @@ the manual sync steps yourself; see "Lock-step sync" in `docs/shipping/lockstep-
 
 Keep out of committed files: secrets, private hostnames, `/Users` paths. Never print
 env vars or secrets, use `set -x`, mutate mise install dirs (set `MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0` in probes), bypass hooks with
-`--no-verify`, or weaken a safety setting. Commit only; propose live host or settings changes to the lead.
+`--no-verify`, or weaken a safety setting. Commit only; propose live machine or settings changes to the lead.
+
+## Reporting to a Claude tab
+
+Never type into a Claude Code tab with `hc send` or `agent-send`: a focused
+background-subagent view swallows the text instead of the main thread, and
+`agent-send` refuses with exit 66. Report by pointer file. Write the report to a
+file, run `agent-send <lead-tab> --file <path>` (it defers the file to
+`agent-inbox` and prints `DELIVERY-DEFERRED`), and the shepherd relays it to the
+lead with `SendMessage`. A Claude sender uses `SendMessage` directly.
 
 ## 10. Report
 

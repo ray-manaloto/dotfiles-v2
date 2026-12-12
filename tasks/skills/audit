@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+#MISE description="Audit canonical skills' upstream metadata against unix/home/.config/mise/assets/skills-upstream.json (check by default; --write regenerates the allowlist)"
+#USAGE flag "--repo <path>" help="Repository root (default: the mise project root)"
+#USAGE flag "--write" help="Regenerate the allowlist from SKILL.md frontmatter instead of checking it"
+#USAGE flag "--warn-only" help="Print findings as WARN lines but always exit 0"
+set -euo pipefail
+
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+args=(--repo "${usage_repo:-$root}")
+[[ ${usage_write:-false} == "true" ]] && args+=(--write)
+[[ ${usage_warn_only:-false} == "true" ]] && args+=(--warn-only)
+
+exec python3 -I -B "${root}/tasks/py/skills_audit.py" "${args[@]}"

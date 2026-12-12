@@ -21,6 +21,16 @@ on:
         required: false
         default: false
         type: boolean
+      block_snapshot:
+        description: Hermetic apt proof (G26) - block the Ubuntu archives and skip the layer cache, so apt must use the mirror
+        required: false
+        default: false
+        type: boolean
+      cold_image_build:
+        description: Build the image without the layer cache (proof runs)
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -50,7 +60,7 @@ jobs:
       deadline_lower_bound: ${{ steps.deadline-clock.outputs.deadline_lower_bound }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -82,20 +92,23 @@ jobs:
             write_fail_open "non-main base: running everything"
           fi
 
-          if ! meta_diff="$(git --literal-pathspecs diff --name-only --no-renames "${BASE_SHA}" HEAD -- .github/workflows/ci.yml tasks/py/ci_changes.py)"; then
+          if ! meta_diff="$(git --literal-pathspecs diff --name-only --no-renames "${BASE_SHA}" HEAD -- .github/workflows/ci.yml tasks/py/ci_changes.py tasks/py/image_inputs.py)"; then
             write_fail_open "git diff failed: running everything"
           fi
           if [[ -n "${meta_diff}" ]]; then
             write_fail_open "classifier or workflow changed: running everything"
           fi
 
-          tmp_script="$(mktemp)"
-          trap 'rm -f "${tmp_script:-}"' EXIT
-          if ! git show "${BASE_SHA}:tasks/py/ci_changes.py" > "${tmp_script}"; then
-            write_fail_open "classifier missing on base: running everything"
-          fi
+          # Run the base's classifier and the Dockerfile parser it imports (a PR cannot weaken its own gate).
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -f "${tmp_dir:-}/ci_changes.py" "${tmp_dir:-}/image_inputs.py"; rmdir "${tmp_dir:-}" || true' EXIT
+          for f in ci_changes.py image_inputs.py; do
+            if ! git show "${BASE_SHA}:tasks/py/${f}" > "${tmp_dir}/${f}"; then
+              write_fail_open "classifier missing on base: running everything"
+            fi
+          done
 
-          python3 -I -B "${tmp_script}" --event "${EVENT_NAME}" --base "${BASE_SHA}"
+          python3 -I -B "${tmp_dir}/ci_changes.py" --event "${EVENT_NAME}" --base "${BASE_SHA}"
 
       - name: Record downstream deadline lower bound
         id: deadline-clock
@@ -126,14 +139,14 @@ jobs:
             exit 1
           fi
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up mise
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          version: 2026.12.2
+          version: 2026.12.6
           cache: false
           install: false
 
@@ -159,6 +172,11 @@ jobs:
       - name: Run hk check suite
         # private-paths scans for the machine's own $HOME and $USER paths.
         # On the runner those patterns describe the runner account.
+        # GITHUB_TOKEN is exported to the whole hk suite (steps share this run's env):
+        # pinact and renovate-config-validator use it, and anonymous calls share
+        # 60 requests/hour on a hosted runner IP.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: hk check --all --skip-step private-paths --junit-xml "${RUNNER_TEMP}/hk.xml"
 
       - name: Run mise doctor project checks
@@ -187,14 +205,14 @@ jobs:
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up mise
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          version: 2026.12.2
+          version: 2026.12.6
           cache: false
           install: false
 
@@ -238,15 +256,17 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      packages: read  # pull the GHCR layer cache while the package is private
+      packages: read # pull the GHCR layer cache while the package is private
     strategy: &image-build-strategy
       fail-fast: false
       matrix:
         include:
           - platform: linux/amd64
+            arch: amd64
             runner: ubuntu-24.04
             scope: image-amd64
           - platform: linux/arm64
+            arch: arm64
             runner: ubuntu-24.04-arm
             scope: image-arm64
     env:
@@ -257,17 +277,18 @@ jobs:
       IMAGE_CACHE_EXPORT: 'false'
     steps: &image-build-steps
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        id: buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       # Readers need no login once the package is public; a failed reader login only costs the cache.
       - name: Log in to GHCR for the layer cache
         continue-on-error: ${{ env.IMAGE_CACHE_EXPORT != 'true' }}
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -307,7 +328,7 @@ jobs:
         background: true
         continue-on-error: true
         timeout-minutes: 1
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-build-checkpoint-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
           path: |
@@ -331,16 +352,40 @@ jobs:
             --max-console-frames 62 \
             </dev/null 2>/dev/null
 
+      # G26 (D87): apt installs from the private, digest-pinned apt mirror. This repository's builds must
+      # pull it; a fork pull request (no package access) falls back to the pinned snapshot with a warning,
+      # never to an unpinned archive.
+      - name: Resolve the apt mirror
+        id: apt-mirror
+        env:
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          set -euo pipefail
+          policy=require
+          if [[ "${FORK}" == true ]]; then policy=fallback; fi
+          image="$(bash docker/ubuntu/apt-mirror-image.sh --policy "${policy}")"
+          if [[ "${image}" == scratch ]]; then
+            echo "::warning::no access to the private apt mirror (fork pull request); apt installs from the pinned snapshot"
+          fi
+          echo "image=${image}" >> "${GITHUB_OUTPUT}"
+
       # Mirrors tasks/container/up (same Dockerfile, repo-root context, no pc-only DOTFILES_APT_CACHE).
       - name: Build docker/ubuntu/Dockerfile
         id: image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           BUILDKIT_PROGRESS: plain
         with:
           context: .
+          build-args: APT_MIRROR_IMAGE=${{ steps.apt-mirror.outputs.image }}
+          # block_snapshot dispatch: cold build with the Ubuntu archives unreachable (the mirror must serve apt).
+          add-hosts: ${{ inputs.block_snapshot && 'snapshot.ubuntu.com:0.0.0.0,archive.ubuntu.com:0.0.0.0,security.ubuntu.com:0.0.0.0,ports.ubuntu.com:0.0.0.0' || '' }}
+          no-cache: ${{ github.event_name == 'workflow_dispatch' && (inputs.block_snapshot || inputs.cold_image_build) }}
           file: docker/ubuntu/Dockerfile
           platforms: ${{ matrix.platform }}
+          # An explicit exporter (the image stays in the build cache, digest still in the metadata) keeps buildx
+          # from warning "No output specified with docker-container driver".
+          outputs: type=image,push=false
           push: false
           tags: dotfiles-v2:ci
           cache-from: type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}
@@ -442,7 +487,7 @@ jobs:
         if: ${{ always() && steps.fallback-report.outputs.valid == 'true' }}
         continue-on-error: true
         timeout-minutes: 1
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-build-telemetry-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
           path: |
@@ -473,7 +518,7 @@ jobs:
             --run-attempt "${GITHUB_RUN_ATTEMPT}" \
             --platform "${IMAGE_PLATFORM}" \
             --runner "${IMAGE_RUNNER}" \
-            --image-export-configured false \
+            --image-export-configured true \
             --cache-export-configured "${CACHE_EXPORT_CONFIGURED}" \
             --cache-import-configured true
 
@@ -488,7 +533,7 @@ jobs:
         if: ${{ always() && steps.history-report.outputs.valid == 'true' }}
         continue-on-error: true
         timeout-minutes: 1
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-build-history-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
           path: |
@@ -507,7 +552,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -531,7 +576,7 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      packages: write  # export the GHCR layer cache (the only writer)
+      packages: write # export the GHCR layer cache (the only writer)
     strategy: *image-build-strategy
     env:
       DOCKER_BUILD_SUMMARY: 'false'
@@ -540,6 +585,30 @@ jobs:
       IMAGE_RUNNER: ${{ matrix.runner }}
       IMAGE_CACHE_EXPORT: 'true'
     steps: *image-build-steps
+
+  # Per-run build health (D89): compare this run's Image Build job and step durations with
+  # unix/home/.config/mise/assets/ci-health/baseline.json. Over a threshold warns (annotation plus job
+  # summary), and only a measured apt rate under the fail rate fails. Advisory: not part of the
+  # Image Build gate until the build reports an apt rate. Pinned by doctor ci-health-contract.
+  image-build-health:
+    name: Image Build Health
+    needs: [changes, image-build, image-build-export]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.image == 'true' && (needs.image-build.result == 'success' || needs.image-build-export.result == 'success') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # one jobs-API read of this run
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check Image Build durations against the baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B tasks/py/ci_image_build_check.py --summary "${GITHUB_STEP_SUMMARY}" --output "${RUNNER_TEMP}/image-build-check.json"
 
   # Fail closed on secrets or private paths in an exported cache before the package is made public.
   image-cache-leak-scan:
@@ -552,7 +621,7 @@ jobs:
     environment: image-cache-leak-scan
     permissions:
       contents: read
-      packages: read  # pull the exported cache layers to scan them
+      packages: read # pull the exported cache layers to scan them
     strategy:
       fail-fast: false
       matrix:
@@ -562,14 +631,14 @@ jobs:
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up mise
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          version: 2026.12.2
+          version: 2026.12.6
           cache: false
           install: false
 

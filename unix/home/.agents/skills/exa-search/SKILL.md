@@ -4,6 +4,8 @@ description: >-
   Use when querying Exa semantic/deep web search (`POST /search`) or clean page
   extraction (`POST /contents`) directly via `curl` through scoped `fnox`
   research proxy or `pc` gateway without MCP schema overhead (CLI/SDK preferred over the MCP).
+metadata:
+  upstream-kind: original
 ---
 
 # Exa Search & Contents (`api.exa.ai`)
@@ -15,10 +17,10 @@ Use `curl` against `https://api.exa.ai/search` and `https://api.exa.ai/contents`
 When Exa supplements a degraded last30days run, also run `last30days-browser-fallback`
 in the owner's Chrome profile and record the visits in Stage 1.
 
-- **macOS host (`fnox` Arch B strict research profile):**
+- **Direct route (a machine that holds the `fnox` Arch B strict research profile):**
   `fnox` automatically injects `EXA_API_KEY` into `x-api-key` when `fnox-placeholder-exa-mcp` is sent to `api.exa.ai`. Never print or run `fnox get`/`exec`/`export`.
 
-- **Guests / VM (`2–4`) over `pc` gateway / the guest Tailscale proxy:**
+- **Gateway route (a machine with no `EXA_API_KEY`, over the `pc` gateway or its Tailscale proxy):**
   Use `EXA_BASE_URL` pointing to the `pc` Search/Exa gateway when available, or route via `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055}`.
 
 ## Search (`POST /search`)

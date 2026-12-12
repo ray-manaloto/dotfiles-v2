@@ -4,8 +4,39 @@
 upgrade.auto_prune = true
 upgrade.prune_after = "24h"
 
+# Owner ruling 2026-12-11: webclaw is for environments that need the dotfiles-v2
+# toolchain (guests/containers, macOS host/VM), never the pc host. Array settings
+# override instead of merging, so this repeats the global disable_tools list from
+# config.toml and adds webclaw; keep it in step when that list changes.
+disable_tools = [
+  "agy",
+  "antigravity-cli",
+  "aqua:anomalyco/opencode",
+  "aqua:anthropics/claude-code",
+  "aqua:jdx/mise",
+  "aqua:openai/codex",
+  "aqua:sst/opencode",
+  "claude",
+  "claude-code",
+  "codex",
+  "github:anomalyco/opencode",
+  "github:anthropics/claude-code",
+  "github:jdx/mise",
+  "github:openai/codex",
+  "github:sst/opencode",
+  "mise",
+  "npm:@anthropic-ai/claude-code",
+  "npm:@openai/codex",
+  "npm:@opencode-ai/cli",
+  "npm:@opencode/cli",
+  "npm:antigravity-cli",
+  "npm:opencode-ai",
+  "opencode",
+  "cargo:https://github.com/0xMassi/webclaw",
+]
+
 # Declared so `mise prune` and upgrade.auto_prune keep it while the hub service is stopped (#117).
-# hub:up links ~/.local/bin/ollama to this version; keep the two in step.
+# the pc-hub repo's hub:up runs the ollama-hub unit from this version's install path; keep the two in step.
 [tools]
 ollama = "0.40.21"
 
@@ -48,6 +79,13 @@ source = "assets/pc/runner.json"
 owner = "root"
 group = "root"
 mode = "0600"
+
+[bootstrap.files."/etc/gha-runner/Dockerfile"]
+os = "linux"
+source = "assets/pc/gha-runner.Dockerfile"
+owner = "root"
+group = "root"
+mode = "0644"
 
 [bootstrap.files."/etc/gha-runner/toolchains-admit.sh"]
 os = "linux"
@@ -110,6 +148,21 @@ os = "linux"
 owner = "root"
 group = "root"
 mode = "0755"
+
+[bootstrap.directories."/etc/nvidia-container-toolkit"]
+os = "linux"
+owner = "root"
+group = "root"
+mode = "0755"
+
+# Skip disable-device-node-modification in nvidia-cdi-refresh.service so /proc/driver/nvidia/params
+# is not overmounted by /nvct-params (which causes unprivileged user+PID namespace `mount proc` EPERM).
+[bootstrap.files."/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"]
+os = "linux"
+source = "assets/pc/nvidia-cdi-refresh.env"
+owner = "root"
+group = "root"
+mode = "0644"
 
 # The package provides the units in /usr/lib/systemd/system. Keep only the
 # dynamically refreshed CDI spec in /run/cdi.
@@ -373,7 +426,9 @@ on_unit_active_sec = "10min"
 unit = "agents-secrets"
 
 # Daily disk reclaim with built-in prune tools, per the fleet registry (docs/fleet-registry.md). pc has
-# no pitchfork supervisor, so a systemd user timer runs it; `--scheduled` never removes volumes.
+# no pitchfork supervisor, so a systemd user timer runs it; `--scheduled` never removes volumes. The
+# size cap stays off here (no --enforce-cap): pc builds run from another HOME or inside dev containers
+# and share no docker-build lock with this timer's reclaim, so the cap could evict warm layers mid-build.
 [bootstrap.linux.systemd.units.host-reclaim]
 description = "Reclaim disk with built-in prune tools (host:reclaim --scheduled)"
 type = "oneshot"
@@ -388,6 +443,66 @@ description = "Run host:reclaim once a day"
 on_boot_sec = "30min"
 on_unit_active_sec = "1d"
 unit = "host-reclaim"
+
+# Daily maintenance umbrella at DOTFILES_MAINTENANCE_HOUR (default 4 = 04:00 local): host:prune --apply
+# plus agentsview retention. The timer fires hourly and the task gates on the hour, so one config key
+# controls the Mac pitchfork cron and this timer alike.
+[bootstrap.linux.systemd.units.maintenance-daily]
+description = "Daily maintenance umbrella (maintenance:daily --scheduled)"
+type = "oneshot"
+exec_start = "/usr/local/bin/mise run maintenance:daily --scheduled"
+working_directory = "~"
+environment = { PATH = "/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
+start = false
+wanted_by = []
+
+[bootstrap.linux.systemd.units.maintenance-daily-timer]
+description = "Trigger the maintenance umbrella hourly (it runs at DOTFILES_MAINTENANCE_HOUR, default 04:00)"
+on_calendar = "*-*-* *:00:00"
+unit = "maintenance-daily"
+
+# Automatic pc updates (D121-D125, docs/pc-machine-bootstrap.md "pc updates"). pc has no pitchfork supervisor, so
+# systemd user timers run the three steps: an hourly relevance detector, a nightly-window runner (02:00-05:30; it
+# defers while a runner job is active and does nothing unless a relevant update is pending), and a boot-time resume
+# that finishes a run interrupted by its own reboot. All three call `mise run pc:update`, which wraps
+# `omarchy update -y` and never calls pacman.
+[bootstrap.linux.systemd.units.pc-update-detect]
+description = "Detect relevant pending pc updates (pc:update --detect)"
+type = "oneshot"
+exec_start = "/usr/local/bin/mise run pc:update --detect"
+working_directory = "~/dev/dotfiles-v2"
+environment = { PATH = "/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
+start = false
+wanted_by = []
+
+[bootstrap.linux.systemd.units.pc-update-detect-timer]
+description = "Run the pc update detector every hour"
+on_calendar = "*-*-* *:07:00"
+persistent = true
+unit = "pc-update-detect"
+
+[bootstrap.linux.systemd.units.pc-update-window]
+description = "Update pc in the nightly window when a relevant update is pending (pc:update --scheduled)"
+type = "oneshot"
+exec_start = "/usr/local/bin/mise run pc:update --scheduled"
+working_directory = "~/dev/dotfiles-v2"
+environment = { PATH = "/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
+start = false
+wanted_by = []
+
+[bootstrap.linux.systemd.units.pc-update-window-timer]
+description = "Try the pc update every 30 minutes between 02:00 and 05:30"
+on_calendar = "*-*-* 02..05:00/30:00"
+unit = "pc-update-window"
+
+[bootstrap.linux.systemd.units.pc-update-resume]
+description = "Finish a pc update run after its reboot (pc:update --resume)"
+type = "oneshot"
+exec_start = "/usr/local/bin/mise run pc:update --resume"
+working_directory = "~/dev/dotfiles-v2"
+environment = { PATH = "/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
+start = false
+wanted_by = ["default.target"]
 
 # Daily cold-data offload to Google Drive (copy-only on pc, docs/offload.md).
 [bootstrap.linux.systemd.units.drive-offload]

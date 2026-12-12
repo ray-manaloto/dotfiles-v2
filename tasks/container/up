@@ -28,6 +28,8 @@ slug_repo="ray-manaloto/dotfiles-v2"
 root="$(git rev-parse --show-toplevel)"
 # shellcheck source=tasks/lib/project-workspace.sh
 source "${root}/tasks/lib/project-workspace.sh"
+# shellcheck source=tasks/lib/apt-cache.sh
+source "${root}/tasks/lib/apt-cache.sh"
 tag="${usage_tag:-}"
 if [[ -z ${tag} ]]; then
 	tag="dotfiles-v2:dev"
@@ -79,16 +81,9 @@ resolve_ref() {
 }
 
 resolve_apt_cache_url() {
-	local pc_host
-	# The cache is optional. An unresolved SSH alias uses the normal apt repositories.
-	if ! pc_host="$(ssh -G "${host}" | awk '$1 == "hostname" && !found {print $2; found=1}')" || [[ -z ${pc_host} ]]; then
-		echo "container:up: could not resolve ${host} for optional apt cache; using upstream" >&2
-		return 0
-	fi
-	# Only a healthy cache is passed to the build.
-	if curl -fsS --noproxy '*' --max-time 2 "http://${pc_host}:3142/healthz" >/dev/null 2>&1; then
-		printf 'http://%s:3142' "${pc_host}"
-	fi
+	# The cache is optional. An unreachable one is never passed to the build
+	# (tasks/lib/apt-cache.sh probes /healthz and reports the endpoint it picks).
+	pc_apt_cache_url
 }
 
 mint_tailscale_authkey() {
@@ -229,6 +224,12 @@ run_phase2_bootstrap() {
 	rollback="$(cat "${root}/tasks/lib/container-mise-rollback.sh")" || return 1
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -w /workspace "${guest_id:?}" /bin/bash -euo pipefail -c '
+		# Leak gates read ~/.config/agents/private-patterns.txt: link it now, not at the first login shell
+		# (env.sh). A failure warns and the doctor check agent-private-patterns reports it.
+		if [ -f /workspace/tasks/lib/link-private-patterns.sh ]; then
+			/bin/sh /workspace/tasks/lib/link-private-patterns.sh /run/agent-secrets ||
+				echo "container:up: WARN could not link ~/.config/agents/private-patterns.txt (doctor agent-private-patterns)" >&2
+		fi
 		MISE_LOCKED=1 /bin/bash -c "$2" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
 			--from "$1" \
 			--from-dir /workspace \
@@ -238,6 +239,14 @@ run_phase2_bootstrap() {
 		mise -E container,linux -C "${HOME}" run host:prune-codex-otel --apply
 		# Trust /workspace and the managed config dir once, for agy, Codex and Claude Code, so a fresh
 		# container never prompts (container:sync does the same).
+		# host:trust writes Claude folder trust only under a trust root. New images list /project in
+		# the ENV and profile.d; /etc/profile.d is rendered only at image build, so an older-image
+		# guest still lacks it: append /project here so sync grants it on every image.
+		case ":${MISE_TRUSTED_CONFIG_PATHS:-}:" in
+		*:/project:*) ;;
+		*) MISE_TRUSTED_CONFIG_PATHS="${MISE_TRUSTED_CONFIG_PATHS:+${MISE_TRUSTED_CONFIG_PATHS}:}/project" ;;
+		esac
+		export MISE_TRUSTED_CONFIG_PATHS
 		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
 		# Create and check SCCACHE_DIR on the mounted /build volume; refs older than the task skip it.
 		if [ -f /workspace/tasks/container/sccache-cache ] &&
@@ -245,6 +254,10 @@ run_phase2_bootstrap() {
 			echo "container:up: fix the configured SCCACHE_DIR path in the build volume (the volume is kept)" >&2
 			exit 1
 		fi
+		# A guest has no human to approve hooks in Codex /hooks: trust only managed pinned plugin hooks and the
+		# repo-managed user hooks so codex-hook-trust passes on a fresh or synced guest. Older refs lack the flags.
+		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only --trust-managed-user-hooks </dev/null ||
+			echo "WARN  codex:hook-trust --repair --managed-plugins-only failed in the guest; run it by hand (docs/codex-hook-trust.md)" >&2
 		MISE_YES=1 mise -C /workspace deps
 	' bash "${repo_url}" "${rollback}"
 }
@@ -678,12 +691,20 @@ if [[ -n ${apt_cache_url} ]]; then
 	build_args+=(--build-arg "DOTFILES_APT_CACHE=${apt_cache_url}")
 fi
 
+# G26: print the digest-pinned apt mirror ref when this docker client (the command prefix in "$@")
+# can pull it, else `scratch` and a warning: apt then installs from the pinned snapshot (D87).
+apt_mirror_image() {
+	bash "${root}/docker/ubuntu/apt-mirror-image.sh" --policy fallback "$@"
+}
+
 up_pc() {
 	pending_key="pc"
 	[[ -z ${project_repo} ]] || pending_key="${name}"
 	local guest_id remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file iid_tmp build_succeeded existing_snapshot existing_cuda
+	local did_recreate=false
 	local old_id=none launch_name="${name}" launch=(run -d)
 	local -a pc_build=("${pc_docker[@]}" "${build_args[@]:1}" --builder default) gpu_flags=() project_args=() guest_flags=()
+	local apt_mirror_image
 	guest_run_flags pc "${ts_hostname}" || return 1
 	if [[ -n ${project_repo} ]]; then
 		project_args=(--label "io.dotfiles-v2.project=${project_repo}" -e DOTFILES_AGY_GUEST_LOGIN=1)
@@ -732,6 +753,10 @@ up_pc() {
 		exit 1
 	fi
 	require_persistent_mounts "${root}/docker/ubuntu" "${keys}" "${remote_dir}" false "${pc_docker[@]}" || return 1
+	# G26: the digest-pinned apt mirror when this docker client can pull it, else the pinned snapshot.
+	# Probed before the temp files below exist, so a refusal leaves nothing behind.
+	apt_mirror_image="$(apt_mirror_image "${pc_docker[@]}")" || return 1
+	pc_build+=(--build-arg "APT_MIRROR_IMAGE=${apt_mirror_image}")
 
 	mkdir -p "${inventory_state_dir}"
 	# A project guest keeps its own build record so env:inventory still describes the dotfiles-v2 build.
@@ -761,6 +786,7 @@ up_pc() {
 	if needs_recreate "${want_image}" "${ts_hostname}" "${cuda}" true "${pc_docker[@]}"; then
 		# Exercise the exact security and GPU settings before replacing the existing container.
 		preflight_image "${want_image}" "${cuda}" pc "${pc_docker[@]}" || return 1
+		did_recreate=true
 		if [[ -n ${project_repo} ]]; then
 			# Stop the old guest so nothing writes /workspace between this check and the switch below. Until
 			# it is removed, every failure starts it again (restart_stopped_guest in the EXIT trap), so the
@@ -860,6 +886,11 @@ up_pc() {
 	meta_tmp=""
 	clear_pending_recreate
 	if [[ -n ${project_repo} ]]; then
+		# A recreated guest has new Tailscale SSH host keys: refresh the operator's known_hosts entry, verified
+		# against the guest itself. Without a recreate a changed key is refused. Never fails the bring-up.
+		hostkey_args=(--project "${project_repo}" --host "${host}")
+		if [[ ${did_recreate} == true ]]; then hostkey_args+=(--recreated); fi
+		(cd "${root}" && mise run -q container:hostkey "${hostkey_args[@]}") || echo "container:up: WARN known_hosts for ${ts_hostname} not refreshed (see above); ssh may fail host key verification" >&2
 		printf 'Enter: mise run container:shell --project %s   (or: ssh dev@%s, then cd /project)\n' "${project_repo}" "${ts_hostname}"
 	fi
 }
@@ -919,10 +950,16 @@ up_mac() {
 		want_image="$(python3 -I -B "${root}/tasks/py/lockstep_sync.py" retry-image --root "${root}" --metadata "${meta_tmp}")" || return 1
 	fi
 	if [[ -z ${want_image} ]]; then
+		local apt_mirror_image
+		# G26: the digest-pinned apt mirror when this docker client can pull it, else the pinned snapshot.
+		apt_mirror_image="$(apt_mirror_image env -u DOCKER_HOST docker --context desktop-linux)" || return 1
 		iid_tmp="$(mktemp "${inventory_state_dir}/.buildx-mac.iid.XXXXXX")"
-		if ! DOCKER_BUILDKIT=1 env -u DOCKER_HOST docker --context desktop-linux "${build_args[@]:1}" --builder desktop-linux --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}"; then
+		# Every Mac build is disk-gated (#649): >= 40 GiB free to start, stopped under 25 GiB (tasks/py/mac_build_guard.py).
+		local build_rc=0
+		DOCKER_BUILDKIT=1 python3 -I -B "${root}/tasks/py/mac_build_guard.py" -- env -u DOCKER_HOST docker --context desktop-linux "${build_args[@]:1}" --build-arg "APT_MIRROR_IMAGE=${apt_mirror_image}" --builder desktop-linux --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}" || build_rc=$?
+		if [[ ${build_rc} -ne 0 ]]; then
 			rm -f "${iid_tmp}"
-			exit 1
+			exit "${build_rc}"
 		fi
 		want_image="$(read_build_image_id "${iid_tmp}")" || {
 			rm -f "${iid_tmp}"

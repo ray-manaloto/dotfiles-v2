@@ -26,6 +26,10 @@ Targets (each runs: optional `*:up`, the sync steps, then its own `env:doctor --
 five per-target doctors is `env:doctor --target all`, and a held pc is never touched by it):
 mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
 vm (`vm:sync`).
+proj-<repo> (a dynamic class: every running `proj-*` guest on pc, discovered per run and synced in place with
+`container:sync --project`, then `mise doctor project` inside it; never recreated, volumes never touched; one failing
+guest never blocks the others; a pc hold holds them). A run is `ok` when its only non-ok targets are held (receipt
+`held`); a target that failed only on the doctor's drift row because origin/<ref> moved is retried once at the new tip.
 
 `*:up` runs first when the mise pin fingerprint (Dockerfile mise FROM line and `min_version`) differs from the
 one recorded at the target's last successful sync, and after any sync step that exits 5 (the existing
@@ -43,6 +47,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -50,21 +55,31 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from image_inputs import copy_sources
+
 RECEIPT_VERSION = 1
 TARGETS = ("mac", "pc", "ctr-pc", "ctr-mac", "vm")
+# Project guests (`proj-<repo>` on pc, docs/project-containers.md) are a dynamic target class: discovered at
+# run time, synced in place with `container:sync --project`, never recreated and never given volumes to lose.
+PROJ_RE = re.compile(r"^proj-[a-z0-9][a-z0-9-]*$")
+PROJ_OWNER = "ray-manaloto"
 DEFAULT_HOLD = (
     "pc",
     "ctr-pc",
 )  # ctr-pc drives docker over ssh on the pc host, so a pc hold covers it
 EX_NEEDS_UP = 5  # guest mise floor or development container runtime policy drift
 EX_LEAF_LOST = 70
-EX_MOVED = 76  # (gate:slot --timeout owns 75) `run --sha`: origin/<ref> moved after its CI was verified
+EX_BUSY = 75  # another lock-step sync or runner holds runner.lock
+EX_MOVED = 76  # `run --sha`: origin/<ref> moved after its CI was verified
 STEP_TIMEOUT_S = 3600
+STOP_TIMEOUT_S = 10.0
 KEEP_RECEIPTS = 30
 KEEP_RUNS = 10
 DEFAULT_MAX_MERGES = 3
@@ -80,6 +95,9 @@ PIN_SOURCES = (
     ("tasks/pc/up", re.compile(r"^PACKSLIP_(VER|MISE_PIN)=")),
 )
 HERE = Path(__file__).resolve()
+# The pc apt cache fallback endpoint (tasks/lib/apt-cache.sh owns the shell copy): the SSH
+# alias can resolve to a MagicDNS name another host does not resolve, while this address answers.
+PC_APT_CACHE_FALLBACK = "http://100.123.126.7:3142"
 
 
 def die(msg: str, code: int = 1) -> NoReturn:
@@ -112,7 +130,7 @@ def write_json(path: Path, data: object) -> None:
 def read_json(path: Path) -> dict | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -127,7 +145,7 @@ def git(root: Path, *args: str) -> str | None:
             timeout=30,
             stdin=subprocess.DEVNULL,
         )
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return None
     return res.stdout.strip() if res.returncode == 0 else None
 
@@ -144,6 +162,43 @@ def pin_fingerprint(root: Path, sha: str) -> str:
 
 
 # --- hold switch -----------------------------------------------------------------------------------------
+
+
+def is_proj(name: str) -> bool:
+    return bool(PROJ_RE.fullmatch(name))
+
+
+def known_target(name: str) -> bool:
+    return name in TARGETS or is_proj(name)
+
+
+def discover_proj() -> tuple[list[str], str]:
+    """Running `proj-*` guests on pc: (sorted names, error). An error means discovery itself failed."""
+    out = probe(
+        [
+            "docker",
+            "--host",
+            "ssh://pc",
+            "ps",
+            "--filter",
+            "name=^proj-",
+            "--format",
+            "{{.Names}}",
+        ]
+    )
+    if out is None:
+        return (
+            [],
+            "could not list running proj-* guests on pc (docker ps over ssh failed)",
+        )
+    names = set(out.split())
+    odd = sorted(n for n in names if n.startswith("proj-") and not is_proj(n))
+    if odd:  # never silently out of lock-step
+        return sorted(n for n in names if is_proj(n)), (
+            f"running guest(s) {', '.join(odd)} have names lock-step cannot sync "
+            "(letters, digits and - only)"
+        )
+    return sorted(n for n in names if is_proj(n)), ""
 
 
 def held_targets() -> tuple[dict[str, str], str]:
@@ -190,11 +245,24 @@ def held_targets() -> tuple[dict[str, str], str]:
     return held, source
 
 
+def target_name(value: str) -> str:
+    if not known_target(value):
+        raise argparse.ArgumentTypeError(
+            f"unknown target {value!r}; known: {', '.join(TARGETS)}, proj-<repo>"
+        )
+    return value
+
+
 def cmd_hold(args: argparse.Namespace) -> int:
     hold_file = state_dir() / "hold"
     if args.off:
+        had_hold = hold_file.exists()
         hold_file.unlink(missing_ok=True)
         sys.stdout.write("sync:hold: cleared (the next sync includes pc again)\n")
+        if had_hold:
+            # A run counts ok while targets are held, so last-success already sits at the tip: nothing else
+            # would sync them until the next land. Start one catch-up run (CI-gated, coalesced) now.
+            return cmd_trigger(argparse.Namespace(root=args.root, ref="main", sha=""))
         return 0
     if args.on:
         targets = [t for t in args.targets.split(",") if t] or list(DEFAULT_HOLD)
@@ -312,10 +380,54 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
             "doctor": "vm",
         },
     }
+    if is_proj(name):
+        # In place only: no `up` (a guest with a live agent is never recreated and its volumes are never
+        # touched). container:sync pauses/unpauses the guest and holds its own project lock.
+        repo = name.removeprefix("proj-")
+        plans[name] = {
+            "up": None,
+            "sync": [
+                (
+                    "container:sync",
+                    [
+                        *mise,
+                        "container:sync",
+                        "--project",
+                        f"{PROJ_OWNER}/{repo}",
+                        "--target",
+                        "pc",
+                        "--ref",
+                        ref,
+                        *pin,
+                    ],
+                )
+            ],
+            "doctor": None,
+        }
     plan = plans[name]
     if plan["up"]:
         plan["up"] = [*mise, *plan["up"]]
-    plan["doctor"] = ("env:doctor", [*mise, "env:doctor", "--target", plan["doctor"]])
+    if is_proj(name):
+        plan["doctor"] = (
+            "mise doctor project",
+            [
+                "docker",
+                "--host",
+                "ssh://pc",
+                "exec",
+                "-w",
+                "/workspace",
+                name,
+                "mise",
+                "doctor",
+                "project",
+            ],
+        )
+    else:
+        plan["doctor"] = (
+            "env:doctor",
+            [*mise, "env:doctor", "--target", plan["doctor"]],
+        )
     return plan
 
 
@@ -363,58 +475,55 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
 
 
 def image_inputs(recipe: str, dockerfile: str) -> list[str] | None:
-    """Return conservative repo-root pathspecs. Unknown COPY or context mounts require a build."""
-    inputs = [
+    """Return conservative repo-root pathspecs. Unknown COPY or context mounts require a build.
+
+    The COPY/ADD sources come from `image_inputs.copy_sources`, the parser CI's path gate
+    (`ci_changes.py`) uses too, so lock-step and CI read one set of inputs.
+    """
+    sources = copy_sources(recipe)
+    if sources is None:
+        return None
+    return [
         dockerfile,
         dockerfile + ".dockerignore",
         ".dockerignore",
         "tasks/container/up",
+        *sources,
     ]
-    stages = set()
-    for line in recipe.replace("\\\n", " ").splitlines():
-        line = line.strip()
-        if re.match(r"#\s*escape\s*=", line, re.I):
-            return None
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split(None, 1)
-        op = fields[0].upper()
-        rest = fields[1] if len(fields) == 2 else ""
-        if op == "FROM":
-            stages.update(re.findall(r"\s+AS\s+(\S+)$", rest, re.I))
-        if op == "RUN" and any(
-            not mount.startswith("type=cache,")
-            for mount in re.findall(r"--mount=(\S+)", rest)
+
+
+def dockerignore_excludes(root: Path, sha: str, dockerfile: str) -> list[str]:
+    """Pathspecs for files the build context never contains, so ignored build junk cannot block a skip.
+
+    Docker reads `<Dockerfile>.dockerignore`, else `.dockerignore`; a later line wins. Only patterns after
+    the last `!` re-include are certain exclusions, so only those are returned (fewer means stricter).
+    """
+    text = git(root, "show", f"{sha}:{dockerfile}.dockerignore")
+    if text is None:
+        text = git(root, "show", f"{sha}:.dockerignore")
+    lines = [
+        line.strip()
+        for line in (text or "").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    last_include = max(
+        (i for i, line in enumerate(lines) if line.startswith("!")), default=-1
+    )
+    excludes: list[str] = []
+    for raw in lines[last_include + 1 :]:
+        # Docker anchors leading `/` at the context root; strip it so git pathspecs stay repo-relative.
+        pattern = raw.lstrip("/")
+        if (
+            not pattern
+            or not pattern.strip("*/")
+            or pattern in {".", ".."}
+            or pattern.startswith("./")
+            or ".." in Path(pattern).parts
+            or not re.fullmatch(r"[\w*./ -]+", pattern)
         ):
-            return None
-        if op not in {"COPY", "ADD"}:
             continue
-        stage = ""
-        while rest.startswith("--"):
-            parts = rest.split(None, 1)
-            if len(parts) != 2:
-                return None
-            flag, rest = parts
-            if flag.startswith("--from="):
-                stage = flag.removeprefix("--from=")
-            elif not flag.startswith(("--chown=", "--chmod=")):
-                return None
-        if stage and stage in stages:
-            continue
-        if stage:
-            return None
-        args = json.loads(rest) if rest.startswith("[") else shlex.split(rest)
-        if not isinstance(args, list) or len(args) < 2:
-            return None
-        for source in args[:-1]:
-            if (
-                not re.fullmatch(r"[\w./ -]+", source)
-                or ".." in Path(source).parts
-                or source.startswith("/")
-            ):
-                return None
-            inputs.append(source)
-    return inputs
+        excludes.append(f":(exclude,glob){pattern}")
+    return excludes
 
 
 def probe(argv: list[str]) -> str | None:
@@ -426,7 +535,7 @@ def probe(argv: list[str]) -> str | None:
             stdin=subprocess.DEVNULL,
             timeout=15,
         ).strip()
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return None
 
 
@@ -502,21 +611,43 @@ def image_matches(
             )
         if args.get("target") != expected_target:
             return False
-        ssh_config = probe(["ssh", "-G", "pc"])
-        hostname = re.search(r"^hostname (\S+)$", ssh_config or "", re.M)
-        if not hostname:
-            return False
-        cache = f"http://{hostname[1]}:3142"
+        # tasks/lib/apt-cache.sh owns the endpoint: the SSH alias resolves on a host shell but
+        # not inside a Docker build network namespace, so only the tailnet address is expected.
         available = probe(
-            ["curl", "-fsS", "--noproxy", "*", "--max-time", "2", cache + "/healthz"]
+            [
+                "curl",
+                "-fsS",
+                "--noproxy",
+                "*",
+                "--max-time",
+                "2",
+                PC_APT_CACHE_FALLBACK + "/healthz",
+            ]
         )
         expected = (
-            {"build-arg:DOTFILES_APT_CACHE": cache} if available is not None else {}
+            {"build-arg:DOTFILES_APT_CACHE": PC_APT_CACHE_FALLBACK}
+            if available is not None
+            else {}
         )
-        if {k: v for k, v in args.items() if k.startswith("build-arg:")} != expected:
-            return False
         recipe = git(root, "show", f"{sha}:{dockerfile}")
+        build_args = {k: v for k, v in args.items() if k.startswith("build-arg:")}
+        # G26: container:up passes the recipe's own digest-pinned apt mirror, or `scratch` when the
+        # host cannot pull it. Both install the same pinned packages (D87), so either matches; any
+        # other mirror image does not.
+        mirror = build_args.pop("build-arg:APT_MIRROR_IMAGE", None)
+        pinned = re.search(r"^ARG APT_MIRROR_IMAGE=(\S+)$", recipe or "", re.M)
+        if mirror is not None and mirror not in {
+            "scratch",
+            pinned[1] if pinned else "scratch",
+        }:
+            return False
+        if build_args != expected:
+            return False
         paths = image_inputs(recipe, dockerfile) if recipe else None
+        # ctr-mac (#649): ignored files the build context excludes (__pycache__, *.pyc, .DS_Store) never block a skip.
+        excludes = (
+            dockerignore_excludes(root, sha, dockerfile) if target == "ctr-mac" else []
+        )
         return (
             paths is not None
             and git(
@@ -527,20 +658,22 @@ def image_matches(
                 "--untracked-files=all",
                 "--",
                 *paths,
+                *excludes,
             )
             == ""
             and git(root, "diff", "--quiet", old, sha, "--", *paths) == ""
         )
-    except KeyError, TypeError, ValueError, AttributeError:
+    except (KeyError, TypeError, ValueError, AttributeError):
         return False
 
 
 def cmd_retry_image(args: argparse.Namespace) -> int:
-    """Return a proven image from a failed Mac up. An empty result requests a fresh build."""
+    """Return a proven image from a failed or deferred Mac up. An empty result requests a fresh build."""
     record = read_json(state_dir() / "build-ctr-mac.json") or {}
     root = Path(args.root)
     sha = git(root, "rev-parse", "HEAD")
-    if sha and record.get("up_failed") is True:
+    # A build whose up failed later, or whose swap container:up deferred for live sessions, is reused.
+    if sha and (record.get("up_failed") is True or record.get("deferred") is True):
         image_id = probe(
             [
                 *docker_target("ctr-mac"),
@@ -568,6 +701,7 @@ def cmd_target(args: argparse.Namespace) -> int:
     steps: list[dict] = []
     up_ran = False
     cleanup_rc = 0
+    swap_deferred = False
     rc = 0
 
     with log_path.open("w", encoding="utf-8") as log:
@@ -605,6 +739,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             )
             if (
                 code
+                or swap_deferred  # the old guest still runs the previous image
                 or not previous
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", previous)
             ):
@@ -633,7 +768,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             return 0
 
         def up() -> int:
-            nonlocal up_ran, cleanup_rc
+            nonlocal up_ran, cleanup_rc, swap_deferred
             up_ran = True
             argv = plan["up"]
             if engine:
@@ -665,9 +800,17 @@ def cmd_target(args: argparse.Namespace) -> int:
                 metadata = read_json(
                     inventory / f"buildx-{args.name.removeprefix('ctr-')}.metadata.json"
                 )
-                if code:
-                    # Only metadata emitted by this attempt can attest a completed build.
+                if code or (args.name == "ctr-mac" and attempt_meta.exists()):
+                    # Only metadata emitted by this attempt can attest a completed build. container:up writes
+                    # it right after the build, before the swap, so a deferred swap still leaves it (#649).
                     metadata = read_json(attempt_meta)
+                # #519: container:up returns 0 but keeps the old guest running when live sessions defer the swap.
+                deferred = (
+                    args.name == "ctr-mac"
+                    and not code
+                    and PENDING_KEYS[args.name] in pending_recreates()
+                )
+                swap_deferred = deferred
                 image_id = probe(image_query)
                 record = {
                     "git_check_dirty": True,
@@ -677,7 +820,11 @@ def cmd_target(args: argparse.Namespace) -> int:
                     "metadata": metadata,
                     "up_failed": bool(code),
                 }
-                if prior.get("up_failed") and prior.get("metadata") == metadata:
+                if args.name == "ctr-mac":
+                    record["deferred"] = deferred
+                if (prior.get("up_failed") or prior.get("deferred")) and prior.get(
+                    "metadata"
+                ) == metadata:
                     record["sha"] = prior.get("sha")
                 if image_matches(
                     root,
@@ -685,9 +832,17 @@ def cmd_target(args: argparse.Namespace) -> int:
                     args.sha,
                     image_id,
                     record,
-                    require_running=not code,
+                    require_running=not code and not deferred,
                 ):
                     write_json(record_path, record)
+                    log.write(
+                        f"sync:all: recorded build of {record['sha']} as {image_id}"
+                        f"{' (swap deferred)' if deferred else ''}\n"
+                    )
+                elif args.name == "ctr-mac":
+                    log.write(
+                        "sync:all: WARN build not recorded: image or metadata does not attest this build\n"
+                    )
             if not code and args.name == "ctr-mac":
                 cleanup_rc = clean_mac_build()
             return code
@@ -707,6 +862,10 @@ def cmd_target(args: argparse.Namespace) -> int:
                 prior,
             )
         ):
+            log.write(
+                f"sync:all: {args.name} build skipped: build inputs unchanged since the recorded build of "
+                f"{prior.get('sha')} ({previous}); in-place sync only\n"
+            )
             steps.append(
                 {
                     "name": "build skipped: image inputs unchanged since recorded build",
@@ -759,14 +918,15 @@ def make_receipt(
     synced_sha: str = "",
 ) -> dict:
     states = [r["status"] for r in results.values()]
+    held = sorted(n for n, r in results.items() if r["status"] == "held")
     if skipped:
         status = "skipped"
     elif error or "failed" in states:
         status = "failed"
-    elif "held" in states:
-        status = "partial"
+    elif held and "ok" not in states:
+        status = "partial"  # everything was held: nothing synced
     else:
-        status = "ok"
+        status = "ok"  # a deliberately held target never blocks "ok"; `held` names it
     if synced_sha and status in {"ok", "partial"}:
         status = "synced-unverified"  # never record an unverified tip as verified
     receipt = {
@@ -784,6 +944,8 @@ def make_receipt(
         "finished_unix_ns": time.time_ns(),
         "targets": results,
     }
+    if held:
+        receipt["held"] = held
     if error:
         receipt["error"] = error
     if skipped:
@@ -800,8 +962,8 @@ def publish_receipt(receipt: dict) -> None:
     if (
         receipt["status"] == "ok"
         and receipt["ref"] == "main"
-        and set(receipt["targets"]) == set(TARGETS)
-    ):  # a subset or non-main run is never "the last all-target sync"
+        and set(TARGETS) <= set(receipt["targets"])
+    ):  # a subset or non-main run is never "the last all-target sync"; held targets count (see `held`)
         write_json(state / "last-success.json", receipt)
     per_target = read_json(state / "targets.json") or {}
     for name, res in receipt["targets"].items():
@@ -838,15 +1000,465 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
             f"sync:all: WARNING main moved to {receipt['synced_sha'][:12]} during the run; targets may run it "
             "unverified; the runner CI-gates and re-syncs that tip\n"
         )
+    if receipt.get("held"):
+        out.write(
+            f"sync:all: held: {', '.join(receipt['held'])} (not synced; clear with `mise run sync:hold --off`)\n"
+        )
     if receipt["status"] == "partial":
         out.write(
-            "sync:all: WARNING partial sync: held target(s) not synced; clear with `mise run sync:hold --off`\n"
+            "sync:all: WARNING partial sync: every target was held, nothing synced\n"
         )
+
+
+def drift_only(res: dict) -> bool:
+    """True when the target's only failure rows are the doctor's `drift: checkout is ...` row."""
+    if res.get("status") != "failed" or not res.get("steps"):
+        return False
+    if res["steps"][-1].get("name") != "env:doctor" or res["steps"][-1].get("rc") == 0:
+        return False
+    try:
+        text = Path(res["log"]).read_text(encoding="utf-8", errors="replace")
+    except (KeyError, OSError):
+        return False
+    rows = [ln for ln in text.splitlines() if ln.startswith("FAIL ")]
+    return bool(rows) and all(
+        "drift: checkout is" in ln and ", origin/" in ln for ln in rows
+    )
+
+
+def runner_meta_path() -> Path:
+    return state_dir() / "runner.json"
+
+
+def _write_runner_meta(sha: str, started: int, trigger: str) -> None:
+    write_json(
+        runner_meta_path(),
+        {
+            "pid": os.getpid(),
+            "sha": sha or "unknown",
+            "started": ns_stamp(started),
+            "trigger": trigger,
+        },
+    )
+
+
+def _format_runner_holder() -> str:
+    meta = read_json(runner_meta_path()) or {}
+    pid = meta.get("pid", "unknown")
+    sha = str(meta.get("sha") or "unknown")[:12]
+    started = meta.get("started") or "unknown"
+    trigger = meta.get("trigger") or "unknown"
+    return f"pid={pid} sha={sha} started={started} trigger={trigger}"
+
+
+def _try_lock_ex(fd: int, attempts: int = 6, delay: float = 0.05) -> bool:
+    """Acquire non-blocking exclusive flock with bounded retries past brief shared probes."""
+    for attempt in range(attempts):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if attempt + 1 < attempts:
+                time.sleep(delay)
+    return False
+
+
+def acquire_run_lock(lock_fd: int | None, wait: bool) -> tuple[int | None, int]:
+    """Acquire `runner.lock` for foreground `cmd_run`, or verify the parent runner's inherited lock fd."""
+    lock_path = state_dir() / "runner.lock"
+    if lock_fd is not None:
+        try:
+            st_fd = os.fstat(lock_fd)
+            st_path = os.stat(lock_path)
+        except OSError as exc:
+            die(f"invalid --lock-fd: {exc}", 2)
+        if (st_fd.st_dev, st_fd.st_ino) != (st_path.st_dev, st_path.st_ino):
+            die("invalid --lock-fd: descriptor is not runner.lock", 2)
+        try:
+            probe = os.open(lock_path, os.O_RDWR)
+        except OSError as exc:
+            die(f"invalid --lock-fd: {exc}", 2)
+        try:
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                fcntl.flock(probe, fcntl.LOCK_UN)
+                die("invalid --lock-fd: runner.lock is not held", 2)
+        finally:
+            os.close(probe)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.stderr.write(
+                f"sync:all: refused: another lock-step sync is running ({_format_runner_holder()})\n"
+            )
+            return None, EX_BUSY
+        return None, 0
+
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    if wait:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.stderr.write(
+                f"sync:all: waiting for active lock-step sync ({_format_runner_holder()})\n"
+            )
+            sys.stderr.flush()
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        runner_meta_path().unlink(missing_ok=True)
+        return fd, 0
+    if _try_lock_ex(fd):
+        runner_meta_path().unlink(missing_ok=True)
+        return fd, 0
+    os.close(fd)
+    sys.stderr.write(
+        f"sync:all: refused: another lock-step sync is running ({_format_runner_holder()})\n"
+        "sync:all: watch with `mise run sync:all --status`, coalesce one more run with "
+        "`mise run sync:all --trigger`, or wait with `mise run sync:all --wait`\n"
+    )
+    return None, EX_BUSY
+
+
+def _stop_timeout_s() -> float:
+    raw = os.environ.get("DOTFILES_LOCKSTEP_STOP_TIMEOUT")
+    if raw is not None:
+        try:
+            val = float(raw)
+            if math.isfinite(val) and 0.0 < val < 3600.0:
+                return val
+        except ValueError:
+            pass
+    return STOP_TIMEOUT_S
+
+
+def _child_stop_timeout_s() -> float:
+    """Parent wait budget for child `run` teardown: covers up to two sequential `_stop_leaf_groups` drains (collect + finally) plus SIGKILL drain and exit overhead."""
+    return 2.0 * (_stop_timeout_s() + 1.0) + 5.0
+
+
+def _pgid_alive(pgid: int) -> bool:
+    if pgid <= 0:
+        return False
+    try:
+        os.killpg(pgid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
+def _stop_leaf_groups(procs: list[subprocess.Popen]) -> None:
+    """Terminate and reap all live leaf process groups (including surviving descendants) before releasing runner.lock."""
+    targets = [
+        proc
+        for proc in procs
+        if proc.pid > 0 and (proc.poll() is None or _pgid_alive(proc.pid))
+    ]
+    if not targets:
+        return
+    old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    try:
+        for proc in targets:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGTERM)
+        deadline = time.monotonic() + _stop_timeout_s()
+        for proc in targets:
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+        while time.monotonic() < deadline and any(
+            _pgid_alive(proc.pid) for proc in targets
+        ):
+            time.sleep(0.05)
+        survivors = [proc for proc in targets if _pgid_alive(proc.pid)]
+        if survivors:
+            for proc in survivors:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+            kill_deadline = time.monotonic() + 1.0
+            while time.monotonic() < kill_deadline and any(
+                _pgid_alive(proc.pid) for proc in survivors
+            ):
+                time.sleep(0.02)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+
+
+def _require_ci_flag(val: str | None = None) -> str:
+    raw = (
+        val if val is not None else os.environ.get("DOTFILES_LOCKSTEP_REQUIRE_CI", "1")
+    )
+    return "0" if raw == "0" else "1"
+
+
+def _dirty_context(
+    raw: str | None, fallback_root: Path, fallback_ref: str
+) -> tuple[Path, str, str | None]:
+    if not raw:
+        return fallback_root, fallback_ref, None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return fallback_root, fallback_ref, None
+    if not isinstance(data, dict):
+        return fallback_root, fallback_ref, None
+    r, ref, ci = data.get("root"), data.get("ref"), data.get("require_ci")
+    return (
+        Path(r) if isinstance(r, str) and r else fallback_root,
+        ref if isinstance(ref, str) and ref else fallback_ref,
+        ci if ci in {"0", "1"} else None,
+    )
+
+
+def _dirty_payload(
+    sha: str, root: Path, ref: str, require_ci: str | None = None
+) -> str:
+    return (
+        json.dumps(
+            {
+                "ts": time.time_ns(),
+                "sha": sha,
+                "root": str(root),
+                "ref": ref,
+                "require_ci": _require_ci_flag(require_ci),
+            }
+        )
+        + "\n"
+    )
+
+
+def _handoff_runner(raw: str, fallback_root: Path, fallback_ref: str, fd: int) -> None:
+    ctx_root, ctx_ref, req_ci = _dirty_context(raw, fallback_root, fallback_ref)
+    kw = {"require_ci": req_ci} if req_ci is not None else {}
+    for attempt in range(2):
+        if _spawn_runner_with_fd(ctx_root, ctx_ref, fd, **kw):
+            return
+        if attempt == 0:
+            time.sleep(0.05)
+    sys.stderr.write(
+        "sync:all: WARNING runner handoff failed; pending dirty marker preserved — run 'mise run sync:all'\n"
+    )
+
+
+def _release_run_lock(owned_fd: int, root: Path, ref: str) -> None:
+    try:
+        runner_meta_path().unlink(missing_ok=True)
+        raw = read_dirty()
+        if raw is not None:
+            _handoff_runner(raw, root, ref, owned_fd)
+        else:
+            fcntl.flock(owned_fd, fcntl.LOCK_UN)
+            if (
+                read_dirty() is not None
+                and _try_lock_ex(owned_fd)
+                and (raw := read_dirty()) is not None
+            ):
+                _handoff_runner(raw, root, ref, owned_fd)
+    finally:
+        os.close(owned_fd)
+
+
+# Targets whose cpp:smoke receipt `ready:table` keeps (the Mac host, the VM, the singleton container).
+SMOKE_RECEIPT_TARGETS = ("mac", "vm", "ctr-pc")
+
+
+def venv_python(root: Path) -> Path | None:
+    """The repo venv's python (it has pydantic, which the ready:table receipt model needs), as tasks/ready/table finds it."""
+    candidates = [root / ".venv/bin/python"]
+    common = git(root, "rev-parse", "--git-common-dir")
+    if common:
+        base = Path(common) if Path(common).is_absolute() else root / common
+        candidates.append(base.resolve().parent / ".venv/bin/python")
+    return next((c for c in candidates if c.is_file() and os.access(c, os.X_OK)), None)
+
+
+def refresh_ready_receipts(
+    root: Path, results: dict[str, dict], launch=subprocess.Popen
+) -> dict[str, str]:
+    """After a converge, refresh a synced smoke target's ready:table receipt only when its smoke inputs changed.
+
+    Advisory: a refresh that fails or times out is printed and recorded here, never a sync failure. Targets that
+    were not synced (held, failed, not requested) are skipped, so a held target stays untouched.
+    """
+    targets = [
+        name
+        for name in SMOKE_RECEIPT_TARGETS
+        if results.get(name, {}).get("status") == "ok"
+    ]
+    if not targets:
+        return {}
+    script = root / "tasks/py/ready_table.py"
+    python = venv_python(root)
+    if python is None:
+        sys.stdout.write("ready:table receipts: no .venv python; refresh skipped\n")
+        return {}
+    # target_plan() deploys mac dotfiles from the main checkout even when launched from a linked worktree.
+    top = git(root, "rev-parse", "--show-toplevel")
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    mac_root = root
+    if top and Path(top).resolve() == root.resolve() and common:
+        common_path = Path(common)
+        candidate = common_path.parent
+        if (
+            common_path.name == ".git"
+            and common_path.is_dir()
+            and candidate.resolve() != root.resolve()
+            and git(candidate, "rev-parse", "--is-inside-work-tree") == "true"
+        ):
+            mac_root = candidate
+    started: dict[str, Any] = {}
+    outcome: dict[str, str] = {}
+    undrained: list[Any] = []
+    is_main = threading.current_thread() is threading.main_thread()
+    spawning = False
+    pending_sigterm: tuple[int, Any] | None = None
+    prev_handler = signal.getsignal(signal.SIGTERM) if is_main else None
+    installed_handler = False
+
+    def _dispatch_sigterm(signum: int, frame: Any) -> None:
+        if prev_handler == signal.SIG_IGN:
+            return
+        if callable(prev_handler):
+            prev_handler(signum, frame)
+            return
+        sys.exit(143)
+
+    def _on_sigterm(signum: int, frame: Any) -> None:
+        nonlocal pending_sigterm
+        if spawning:
+            pending_sigterm = (signum, frame)
+            return
+        _dispatch_sigterm(signum, frame)
+
+    if is_main and prev_handler != signal.SIG_IGN:
+        signal.signal(signal.SIGTERM, _on_sigterm)
+        installed_handler = True
+
+    try:
+        for name in targets:
+            try:
+                target_root = mac_root if name == "mac" else root
+                spawning = True
+                try:
+                    proc = launch(
+                        [
+                            str(python),
+                            "-I",
+                            "-B",
+                            str(script),
+                            "table",
+                            "--root",
+                            str(target_root),
+                            "--refresh-if-changed",
+                            name,
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        start_new_session=True,
+                    )
+                    started[name] = proc
+                    undrained.append(proc)
+                finally:
+                    spawning = False
+            except OSError as error:
+                outcome[name] = f"not started ({type(error).__name__})"
+                sys.stdout.write(f"ready:table receipt {name}: {outcome[name]}\n")
+            if pending_sigterm is not None:
+                sig, frm = pending_sigterm
+                pending_sigterm = None
+                _dispatch_sigterm(sig, frm)
+        deadline = time.monotonic() + 1800.0
+        for name, proc in started.items():
+            remaining = deadline - time.monotonic()
+            already_exited = hasattr(proc, "poll") and proc.poll() is not None
+            try:
+                out, _ = proc.communicate(
+                    timeout=max(5.0, remaining)
+                    if already_exited
+                    else max(0.0, remaining)
+                )
+            except subprocess.TimeoutExpired:
+                if hasattr(proc, "pid") and hasattr(proc, "poll"):
+                    _stop_leaf_groups([proc])
+                elif hasattr(proc, "pid"):
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                try:
+                    out, _ = proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    out = ""
+                if proc in undrained:
+                    undrained.remove(proc)
+                outcome[name] = "timed out"
+            else:
+                if (
+                    hasattr(proc, "pid")
+                    and hasattr(proc, "poll")
+                    and _pgid_alive(proc.pid)
+                ):
+                    _stop_leaf_groups([proc])
+                if proc in undrained:
+                    undrained.remove(proc)
+                outcome[name] = f"rc {proc.returncode}"
+            lines = (out or "").strip().splitlines()
+            shown = lines if proc.returncode else lines[-1:]
+            sys.stdout.write(
+                f"ready:table receipt {name}: {outcome[name]}; {' | '.join(shown)}\n"
+            )
+    finally:
+        old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        try:
+            real_undrained = [
+                p for p in undrained if hasattr(p, "pid") and hasattr(p, "poll")
+            ]
+            if real_undrained:
+                _stop_leaf_groups(real_undrained)
+        finally:
+            if installed_handler:
+                signal.signal(signal.SIGTERM, prev_handler)
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+    return outcome
 
 
 def cmd_run(args: argparse.Namespace) -> int:
     root = Path(args.root)
     ref = args.ref
+    explicit = bool(args.targets)
+    wanted = [t for t in args.targets.split(",") if t] if explicit else list(TARGETS)
+    bad = [t for t in wanted if not known_target(t)]
+    if not wanted:
+        die("no targets selected", 2)
+    if bad:
+        die(
+            f"unknown target(s) {bad}; known: {', '.join(TARGETS)}, proj-<repo>",
+            2,
+        )
+    owned_fd, lock_rc = acquire_run_lock(args.lock_fd, args.wait)
+    if lock_rc != 0:
+        return lock_rc
+    try:
+        return _cmd_run_locked(args, root, ref, explicit, wanted)
+    finally:
+        if owned_fd is not None:
+            _release_run_lock(owned_fd, root, ref)
+
+
+def _cmd_run_locked(
+    args: argparse.Namespace,
+    root: Path,
+    ref: str,
+    explicit: bool,
+    wanted: list[str],
+) -> int:
     started = time.time_ns()
     sha = git(root, "rev-parse", f"origin/{ref}")
     if args.sha and sha and sha != args.sha:
@@ -856,9 +1468,18 @@ def cmd_run(args: argparse.Namespace) -> int:
             f"sync:all: origin/{ref} moved {args.sha[:12]} -> {sha[:12]} after CI was verified; not syncing\n"
         )
         return EX_MOVED
-    signal.signal(
-        signal.SIGTERM, lambda *_: sys.exit(143)
-    )  # run the finally that stops the leaves
+    _write_runner_meta(sha or "unknown", started, args.trigger)
+    spawning = False
+    term_pending = False
+
+    def _on_sigterm(*_: object) -> None:
+        nonlocal term_pending
+        if spawning:
+            term_pending = True
+            return
+        sys.exit(143)
+
+    signal.signal(signal.SIGTERM, _on_sigterm)
     run_id = f"{started}-{(sha or 'unknown')[:12]}"
     if not sha:
         receipt = make_receipt(
@@ -874,15 +1495,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
         publish_receipt(receipt)
         die(receipt["error"])
-    wanted = (
-        [t for t in args.targets.split(",") if t] if args.targets else list(TARGETS)
-    )
-    bad = [t for t in wanted if t not in TARGETS]
-    if not wanted:
-        die("no targets selected", 2)
-    if bad:
-        die(f"unknown target(s) {bad}; known: {', '.join(TARGETS)}", 2)
     held, _ = held_targets()
+    discovery_error = ""
+    if not explicit and "pc" not in held:
+        # Project guests live on pc: a pc hold holds them too, so there is nothing to discover then.
+        found, discovery_error = discover_proj()
+        wanted += found
+    wanted = list(dict.fromkeys(wanted))
+
+    def hold_reason(name: str) -> str | None:
+        return held.get(name) or (held.get("pc") if is_proj(name) else None)
+
     pin = pin_fingerprint(root, sha)
     recorded = read_json(state_dir() / "targets.json") or {}
     run_dir = state_dir() / "runs" / run_id
@@ -890,21 +1513,15 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     results: dict[str, dict] = {}
     procs: dict[str, subprocess.Popen] = {}
-    try:
-        for name in wanted:
-            if name in held:
-                results[name] = {
-                    "status": "held",
-                    "rc": None,
-                    "reason": held[name],
-                    "pin": pin,
-                    "started": ns_stamp(),
-                    "finished": ns_stamp(),
-                }
-                continue
-            before = (recorded.get(name) or {}).get("pin")
-            needs_up = bool(before) and before != pin
-            procs[name] = subprocess.Popen(
+    undrained: list[subprocess.Popen] = []
+
+    def spawn(name: str, sha_arg: str, retry: bool = False) -> subprocess.Popen:
+        nonlocal spawning
+        before = (recorded.get(name) or {}).get("pin")
+        needs_up = bool(before) and before != pin and not retry  # `up` already ran once
+        spawning = True
+        try:
+            proc = subprocess.Popen(
                 [
                     sys.executable,
                     "-I",
@@ -922,7 +1539,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     "--pin",
                     pin,
                     "--sha",
-                    (args.sha or sha) if name in {"ctr-mac", "ctr-pc"} else args.sha,
+                    (sha_arg or sha) if name in {"ctr-mac", "ctr-pc"} else sha_arg,
                     *(["--needs-up"] if needs_up else []),
                     *(
                         ["--build-slot"]
@@ -936,26 +1553,78 @@ def cmd_run(args: argparse.Namespace) -> int:
                 text=True,
                 start_new_session=True,
             )
-        for name, proc in procs.items():
-            _, err = proc.communicate()
-            res = read_json(run_dir / f"{name}.json")
-            if res is None:  # fail closed: a leaf that left no result failed
-                res = {
-                    "status": "failed",
-                    "rc": proc.returncode or EX_LEAF_LOST,
+            undrained.append(proc)
+        finally:
+            spawning = False
+        if term_pending:
+            sys.exit(143)
+        return proc
+
+    def collect(name: str, proc: subprocess.Popen) -> dict:
+        _, err = proc.communicate()
+        if _pgid_alive(proc.pid):
+            _stop_leaf_groups([proc])
+        if proc in undrained:
+            undrained.remove(proc)
+        res = read_json(run_dir / f"{name}.json")
+        if res is None:  # fail closed: a leaf that left no result failed
+            res = {
+                "status": "failed",
+                "rc": proc.returncode or EX_LEAF_LOST,
+                "pin": pin,
+                "started": ns_stamp(started),
+                "finished": ns_stamp(),
+                "steps": [],
+                "log": str(run_dir / f"{name}.log"),
+                "error": (err or "leaf produced no result")[-500:],
+            }
+        return res
+
+    try:
+        for name in wanted:
+            reason = hold_reason(name)
+            if reason is not None:
+                results[name] = {
+                    "status": "held",
+                    "rc": None,
+                    "reason": reason,
                     "pin": pin,
-                    "started": ns_stamp(started),
+                    "started": ns_stamp(),
                     "finished": ns_stamp(),
-                    "steps": [],
-                    "log": str(run_dir / f"{name}.log"),
-                    "error": (err or "leaf produced no result")[-500:],
                 }
-            results[name] = res
+                continue
+            procs[name] = spawn(name, args.sha)
+        for name, proc in procs.items():
+            results[name] = collect(name, proc)
+        # A target that failed ONLY because origin/<ref> moved while it synced (the doctor's drift row) is
+        # retried once at the re-resolved tip; any other failure is real and is never retried.
+        failed = [
+            n for n, r in results.items() if r["status"] == "failed" and drift_only(r)
+        ]
+        if failed:
+            git(root, "fetch", "origin", ref)
+            tip = git(root, "rev-parse", f"origin/{ref}")
+            # A sha-pinned (CI-verified) run only follows the new tip once CI verified it; otherwise the
+            # re-dirty marker below makes the runner gate and sync it.
+            if (
+                tip
+                and tip != sha
+                and (not args.sha or ci_state(root, tip, ref)[0] == "success")
+            ):
+                for n in (
+                    failed
+                ):  # keep the first attempt's output; the leaf rewrites <name>.log
+                    old_log = Path(results[n]["log"])
+                    old_log.replace(old_log.with_suffix(".first.log"))
+                    (run_dir / f"{n}.json").unlink(missing_ok=True)
+                retry = {n: spawn(n, tip, retry=True) for n in failed}
+                procs.update(retry)
+                for name, proc in retry.items():
+                    res = collect(name, proc)
+                    res["retried"] = f"drift: origin/{ref} moved to {tip[:12]}"
+                    results[name] = res
     finally:
-        for proc in procs.values():
-            if proc.poll() is None:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGTERM)
+        _stop_leaf_groups(undrained)
     ordered = {name: results[name] for name in wanted if name in results}
     # The leaves are pinned to the verified sha (`--sha`), so the targets run it even when `origin/<ref>` moved on.
     # Defensive check: the mac target syncs from the main checkout, which can differ from the verified sha. Remote
@@ -968,7 +1637,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             synced_sha = head_tip  # receipt-only note: a HEAD that differs never converges by re-syncing
         if origin_tip and origin_tip != sha:
             tmp = state_dir() / f".dirty.{os.getpid()}"
-            tmp.write_text(f"{time.time_ns()} unverified\n", encoding="utf-8")
+            tmp.write_text(_dirty_payload("unverified", root, ref), encoding="utf-8")
             os.replace(tmp, dirty_path())
     receipt = make_receipt(
         run_id,
@@ -978,11 +1647,14 @@ def cmd_run(args: argparse.Namespace) -> int:
         started,
         ordered,
         args.gate,
+        error=discovery_error,
         ci_gate=args.ci_gate,
         synced_sha=synced_sha,
     )
     publish_receipt(receipt)
     print_summary(receipt, run_dir)
+    # Publish the completed sync before advisory receipt refreshes so SIGTERM during a long smoke cannot lose it.
+    refresh_ready_receipts(root, ordered)
     return 1 if receipt["status"] == "failed" else 0
 
 
@@ -1009,7 +1681,7 @@ def ci_state(root: Path, sha: str, ref: str = "main") -> tuple[str, str]:
         runs = (
             json.loads(proc.stdout)["workflow_runs"] if proc.returncode == 0 else None
         )
-    except OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError:
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
         runs = None
     if runs is None:
         return "unknown", "gh api failed or returned no workflow_runs"
@@ -1084,33 +1756,12 @@ def gate_note(root: Path) -> tuple[bool, str]:
     return True, "gate:slot"
 
 
-def cmd_trigger(args: argparse.Namespace) -> int:
-    state = state_dir()
-    tmp = state / f".dirty.{os.getpid()}"
-    tmp.write_text(f"{time.time_ns()} {args.sha}\n", encoding="utf-8")
-    os.replace(tmp, dirty_path())
+def _spawn_runner_with_fd(
+    root: Path, ref: str, fd: int, require_ci: str | None = None
+) -> bool:
+    log = None
     try:
-        warn_last(Path(args.root), sys.stderr)
-    except Exception as exc:
-        sys.stderr.write(f"sync:all: WARNING behind-check failed: {exc}\n")
-    fd = os.open(state / "runner.lock", os.O_RDWR | os.O_CREAT, 0o600)
-    for attempt in range(
-        6
-    ):  # a doctor/status probe may hold the lock for microseconds: retry before deferring
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
-        except BlockingIOError:
-            if attempt < 5:
-                time.sleep(0.05)
-    else:
-        os.close(fd)
-        sys.stdout.write(
-            "sync:all: a lock-step sync is running; exactly one more will run against latest main when it ends\n"
-        )
-        return 0
-    log = (state / "runner.log").open("a", encoding="utf-8")
-    try:
+        log = (state_dir() / "runner.log").open("a", encoding="utf-8")
         subprocess.Popen(
             [
                 sys.executable,
@@ -1119,12 +1770,15 @@ def cmd_trigger(args: argparse.Namespace) -> int:
                 str(HERE),
                 "runner",
                 "--root",
-                args.root,
+                str(root),
                 "--ref",
-                args.ref,
+                ref,
                 "--lock-fd",
                 str(fd),
             ],
+            env={**os.environ, "DOTFILES_LOCKSTEP_REQUIRE_CI": require_ci}
+            if require_ci is not None
+            else None,
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -1135,22 +1789,61 @@ def cmd_trigger(args: argparse.Namespace) -> int:
         sys.stderr.write(
             f"sync:all: WARNING could not start the lock-step runner: {exc}\n"
         )
+        return False
+    finally:
+        if log is not None:
+            log.close()
+    return True
+
+
+def cmd_trigger(args: argparse.Namespace) -> int:
+    state = state_dir()
+    tmp = state / f".dirty.{os.getpid()}"
+    tmp.write_text(
+        _dirty_payload(args.sha, Path(args.root), args.ref), encoding="utf-8"
+    )
+    os.replace(tmp, dirty_path())
+    try:
+        warn_last(Path(args.root), sys.stderr)
+    except Exception as exc:
+        sys.stderr.write(f"sync:all: WARNING behind-check failed: {exc}\n")
+    fd = os.open(state / "runner.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    if not _try_lock_ex(fd):
+        os.close(fd)
+        sys.stdout.write(
+            "sync:all: a lock-step sync is running; exactly one more will run against latest main when it ends\n"
+        )
         return 0
+    runner_meta_path().unlink(missing_ok=True)
+    ok = False
+    try:
+        ok = _spawn_runner_with_fd(Path(args.root), args.ref, fd)
     finally:
         os.close(fd)
-        log.close()
-    sys.stdout.write(
-        f"sync:all: lock-step sync started in the background (log: {state / 'runner.log'}, "
-        "status: mise run sync:all --status)\n"
-    )
+    if ok:
+        sys.stdout.write(
+            f"sync:all: lock-step sync started in the background (log: {state / 'runner.log'}, "
+            "status: mise run sync:all --status)\n"
+        )
     return 0
 
 
-def run_once(root: Path, ref: str, watch_dirty: bool = False) -> bool:
+def run_once(
+    root: Path,
+    ref: str,
+    watch_dirty: bool = False,
+    lock_fd: int | None = None,
+    require_ci: str | None = None,
+) -> bool:
     """One gated sync attempt. Returns True when the caller must go round again (superseded or moved)."""
     ci_gate = "bypassed (DOTFILES_LOCKSTEP_REQUIRE_CI=0): main CI was NOT checked"
     verified_sha = ""
-    if os.environ.get("DOTFILES_LOCKSTEP_REQUIRE_CI", "1") != "0":
+    req_ci = (
+        require_ci
+        if require_ci is not None
+        else os.environ.get("DOTFILES_LOCKSTEP_REQUIRE_CI", "1")
+    )
+    if req_ci != "0":
         verdict, sha, detail = ci_wait(root, ref, watch_dirty)
         ci_gate = f"verified: {detail} concluded success at {sha[:12]}"
         verified_sha = sha
@@ -1192,10 +1885,34 @@ def run_once(root: Path, ref: str, watch_dirty: bool = False) -> bool:
         ci_gate,
         "--sha",
         verified_sha,
+        *(["--lock-fd", str(lock_fd)] if lock_fd is not None else []),
     ]
     before = (read_json(state_dir() / "last.json") or {}).get("run_id")
     started = time.time_ns()
-    rc = subprocess.run(inner, stdin=subprocess.DEVNULL, check=False).returncode
+    proc = subprocess.Popen(
+        inner,
+        env={**os.environ, "DOTFILES_LOCKSTEP_REQUIRE_CI": require_ci}
+        if require_ci is not None
+        else None,
+        stdin=subprocess.DEVNULL,
+        pass_fds=(lock_fd,) if lock_fd is not None else (),
+    )
+    try:
+        rc = proc.wait()
+    finally:
+        if proc.poll() is None:
+            old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+            try:
+                with contextlib.suppress(OSError):
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=_child_stop_timeout_s())
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(OSError):
+                        proc.kill()
+                    proc.wait()
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
     if rc == EX_MOVED:
         return True
     after = (read_json(state_dir() / "last.json") or {}).get("run_id")
@@ -1248,41 +1965,67 @@ def cmd_runner(args: argparse.Namespace) -> int:
     fd = args.lock_fd
     root = Path(args.root)
     recover_claim()
-    while True:
-        while claim_dirty():
-            try:
-                again = run_once(root, args.ref, watch_dirty=True)
-            except Exception as exc:
-                again = False
-                sys.stderr.write(f"sync:all: runner error: {exc!r}\n")
-                with contextlib.suppress(Exception):
-                    started = time.time_ns()
-                    publish_receipt(
-                        make_receipt(
-                            f"{started}-error", "unknown", args.ref, "land", started, {},
-                            "none", error=f"lock-step runner crashed: {exc!r}"[:500],
-                        )
-                    )  # fmt: skip
-            if again and not dirty_path().exists():
-                tmp = state_dir() / f".dirty.{os.getpid()}"
-                tmp.write_text(f"{time.time_ns()} regate\n", encoding="utf-8")
-                os.replace(tmp, dirty_path())
-            if not again:
-                claimed_path().unlink(missing_ok=True)
-        claimed_path().unlink(missing_ok=True)
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        if read_dirty() is None:
-            return 0
-        for attempt in range(
-            6
-        ):  # a doctor probe may hold the lock briefly; a real runner holds it longer
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if attempt == 5:
-                    return 0  # a newer trigger started its own runner
-                time.sleep(0.05)
+    signal.signal(
+        signal.SIGTERM, lambda *_: sys.exit(143)
+    )  # run finally to unlink runner.json and terminate child run
+    locked = True
+    try:
+        while True:
+            while claim_dirty():
+                try:
+                    claimed_raw = claimed_path().read_text(encoding="utf-8")
+                except OSError:
+                    claimed_raw = None
+                run_root, run_ref, run_req_ci = _dirty_context(
+                    claimed_raw, root, args.ref
+                )
+                _write_runner_meta(
+                    git(run_root, "rev-parse", f"origin/{run_ref}") or "unknown",
+                    time.time_ns(),
+                    "land",
+                )
+                try:
+                    again = run_once(
+                        run_root,
+                        run_ref,
+                        watch_dirty=True,
+                        lock_fd=fd,
+                        require_ci=run_req_ci,
+                    )
+                except Exception as exc:
+                    again = False
+                    sys.stderr.write(f"sync:all: runner error: {exc!r}\n")
+                    with contextlib.suppress(Exception):
+                        started = time.time_ns()
+                        publish_receipt(
+                            make_receipt(
+                                f"{started}-error", "unknown", run_ref, "land", started, {},
+                                "none", error=f"lock-step runner crashed: {exc!r}"[:500],
+                            )
+                        )  # fmt: skip
+                finally:
+                    runner_meta_path().unlink(missing_ok=True)
+                if again and not dirty_path().exists():
+                    tmp = state_dir() / f".dirty.{os.getpid()}"
+                    tmp.write_text(
+                        _dirty_payload("regate", run_root, run_ref, run_req_ci),
+                        encoding="utf-8",
+                    )
+                    os.replace(tmp, dirty_path())
+                if not again:
+                    claimed_path().unlink(missing_ok=True)
+            claimed_path().unlink(missing_ok=True)
+            runner_meta_path().unlink(missing_ok=True)
+            locked = False
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            if read_dirty() is None:
+                return 0
+            locked = _try_lock_ex(fd)
+            if not locked:
+                return 0  # a newer trigger started its own runner
+    finally:
+        if locked:
+            runner_meta_path().unlink(missing_ok=True)
 
 
 # --- status and doctor -----------------------------------------------------------------------------------
@@ -1295,7 +2038,7 @@ def runner_active() -> bool:
     except OSError:
         return False
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return False
     except BlockingIOError:
         return True
@@ -1322,7 +2065,7 @@ def warn_lines(root: Path) -> list[str]:
                 data.get("ssh_logins") or 0
             )
             since = float(data.get("since_unix") or now)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             sessions, since = 0, now
         if key in PENDING_KEYS.values():
             retry = "the next lock-step run retries it once no session is live"
@@ -1370,6 +2113,10 @@ def warn_lines(root: Path) -> list[str]:
         lines.append(
             f"last all-target sync is {age_h:.1f}h old and origin/main moved (max {max_hours:g}h)"
         )
+    if good.get("held"):
+        lines.append(
+            f"last all-target sync counted held target(s) {', '.join(good['held'])} as skipped, not synced"
+        )
     return lines
 
 
@@ -1398,6 +2145,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 def cmd_status(args: argparse.Namespace) -> int:
     state = state_dir()
+    if runner_active():
+        sys.stdout.write(f"RUNNING: {_format_runner_holder()}\n")
     for name in ("last", "last-success"):
         data = read_json(state / f"{name}.json")
         sys.stdout.write(f"--- {name} ---\n")
@@ -1409,6 +2158,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         )
         for t, res in data["targets"].items():
             sys.stdout.write(f"  {t:8s} {res['status']:7s} rc={res.get('rc')}\n")
+        if data.get("held"):
+            sys.stdout.write(f"  held: {', '.join(data['held'])}\n")
     warn_last(Path(args.root), sys.stdout)
     return 0
 
@@ -1426,7 +2177,11 @@ def main(argv: list[str] | None = None) -> int:
 
     p = add("run", cmd_run)
     p.add_argument("--ref", default="main")
-    p.add_argument("--targets", default="", help="comma list; default all five")
+    p.add_argument(
+        "--targets",
+        default="",
+        help="comma list; default the five base targets plus every running proj-<repo>",
+    )
     p.add_argument("--trigger", default="manual")
     p.add_argument("--gate", default="none")
     p.add_argument("--ci-gate", default="not-checked (manual run)")
@@ -1435,9 +2190,15 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="refuse to run unless origin/<ref> is exactly this sha",
     )
+    p.add_argument(
+        "--wait",
+        action="store_true",
+        help="wait for an active lock-step runner to release runner.lock instead of exiting 75",
+    )
+    p.add_argument("--lock-fd", type=int, default=None, help=argparse.SUPPRESS)
     p = add("target", cmd_target)
     p.add_argument("--build-slot", action="store_true")
-    p.add_argument("--name", required=True, choices=TARGETS)
+    p.add_argument("--name", required=True, type=target_name)
     p.add_argument("--ref", default="main")
     p.add_argument("--run-dir", required=True)
     p.add_argument("--pin", default="")

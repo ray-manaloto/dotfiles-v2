@@ -6,6 +6,8 @@ description: >-
   task. Record validated reviews and proposals in the schema-first agy-learn
   ledger using the 5-tier enforcement ladder, or record a 0-survivor
   no_new_proposals review when nothing reusable emerged.
+metadata:
+  upstream-kind: original
 ---
 
 # Post-Task Learning Pass (`/learn`)
@@ -31,7 +33,7 @@ files before explicit user approval.
   `Errors Encountered`, commands failed and needed retries, a multi-step
   workflow was discovered, or global `~/.gemini/config/` / `AGENTS.md` files
   changed without verifying local Mac host sync.
-- **Host sync check**: Whenever `dotfiles-v2` modifies global `.gemini/config/**`
+- **Host sync check**: Whenever `dotfiles-v2` modifies global `.gemini/config/**` <!-- env-policy: ok a sync check name, not an environment branch -->
   files, verify host symlinks and `~/.gemini/config/hooks.json` match before
   closing the task.
 - **Valid `0`-survivor review**: If the completed task had zero reusable
@@ -67,8 +69,8 @@ Prefer the highest deterministic tier that enforces an invariant cleanly:
   home-directory path prefixes in prose or examples (use `$HOME/...` or `~/`
   to satisfy `agnix` `XP-SK-002`), keep blank lines around fenced blocks and
   lists (`rumdl` `MD031`/`MD076`), and run `rumdl fmt` + `agnix --strict`.
-- **No meta-tests for tooling/config**: Prefer `mise doctor project` and
-  `hk check` over unit tests for upstream CLIs, git hooks, or doctor snippets.
+- **Verification altitude**: place each verification with the
+  `verification-altitude` skill.
 - **Repository governance**: Global rules, hooks, and skills are managed in
   `dotfiles-v2`; in `knowledge-base-v2`, wiki mapping/QA rounds use `kb:retro`
   and `session-retro` while code/ticket tasks use `post-task-learn`.

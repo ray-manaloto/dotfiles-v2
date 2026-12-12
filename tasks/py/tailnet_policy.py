@@ -302,7 +302,7 @@ def _safe(text: str, limit: int = 400) -> str:
 def _api_message(raw: bytes) -> str:
     try:
         data = json.loads(raw or b"{}")
-    except json.JSONDecodeError, UnicodeDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return _safe(f"(non-JSON body, {len(raw)} bytes)")
     if not isinstance(data, dict):
         return _safe(f"(unexpected JSON {type(data).__name__} body)")

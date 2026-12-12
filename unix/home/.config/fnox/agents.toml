@@ -6,6 +6,10 @@
 # mint 1-hour GitHub App tokens (one lease per repository) and to write each registered guest's files.
 # Guests receive only those files, read-only; they never hold the App private key or a Doppler token.
 
+# 1-hour GitHub App lease minting and guest secret writes must bypass the fnox daemon cache/fd hold.
+[daemon]
+enabled = false
+
 # Lease and `get` use only (inside agents:secrets-write). Strict egress with no rules is a guard: if this
 # file is ever used with `fnox proxy run`, no secret leaves the machine.
 [proxy]
@@ -32,9 +36,13 @@ CLAUDE_CODE_OAUTH_TOKEN = { provider = "doppler_agent_containers", value = "CLAU
 # agy refreshes it there. For humans and deterministic scripts only: agent-driven agy must use an API key
 # (google-antigravity/antigravity-cli#1493).
 AGY_OAUTH_TOKEN_JSON = { provider = "doppler_agent_containers", value = "AGY_OAUTH_TOKEN_JSON", env = false, if_missing = "ignore" }
+# Leak-gate patterns (one regex per line): owner-private names that must never be committed. Every
+# registered guest gets it as private-patterns; guest shells link ~/.config/agents/private-patterns.txt to it.
+PRIVATE_PATTERNS_TXT = { provider = "doppler_agent_containers", value = "PRIVATE_PATTERNS_TXT", env = false }
 
 # GitHub App ray-manaloto-agents (public app id; one installation on the ray-manaloto org). Each lease is
-# limited to one repository and the permissions guests need. Add a lease when a new repository gets guests.
+# limited to one repository and the permissions guests need. Every lease grants the same permissions (doctor
+# check guest-lease-permissions); add a lease when a new repository gets guests.
 [leases.gh-dotfiles-v2]
 type = "github-app"
 app_id = "5811565"
@@ -47,6 +55,10 @@ duration = "1h"
 contents = "write"
 pull_requests = "write"
 workflows = "write"
+issues = "read"
+actions = "read"
+checks = "read"
+statuses = "read"
 
 [leases.gh-cpp-core]
 type = "github-app"
@@ -60,6 +72,10 @@ duration = "1h"
 contents = "write"
 pull_requests = "write"
 workflows = "write"
+issues = "read"
+actions = "read"
+checks = "read"
+statuses = "read"
 
 [leases.gh-cpp-standard]
 type = "github-app"
@@ -73,6 +89,10 @@ duration = "1h"
 contents = "write"
 pull_requests = "write"
 workflows = "write"
+issues = "read"
+actions = "read"
+checks = "read"
+statuses = "read"
 
 # First project guest under D39 (docs/project-containers.md). Mints once the owner has created the
 # repository and added it to the ray-manaloto-agents installation.
@@ -88,6 +108,10 @@ duration = "1h"
 contents = "write"
 pull_requests = "write"
 workflows = "write"
+issues = "read"
+actions = "read"
+checks = "read"
+statuses = "read"
 
 [leases.gh-knowledge-base-v2]
 type = "github-app"
@@ -101,6 +125,10 @@ duration = "1h"
 contents = "write"
 pull_requests = "write"
 workflows = "write"
+issues = "read"
+actions = "read"
+checks = "read"
+statuses = "read"
 
 [leases.gh-shipkit]
 type = "github-app"
@@ -114,3 +142,24 @@ duration = "1h"
 contents = "write"
 pull_requests = "write"
 workflows = "write"
+issues = "read"
+actions = "read"
+checks = "read"
+statuses = "read"
+
+[leases.gh-skills]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["skills"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-skills.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"
+issues = "read"
+actions = "read"
+checks = "read"
+statuses = "read"

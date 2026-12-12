@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+#MISE description="Launch (or relaunch) a guest's Claude agent so the Claude app and other Claude sessions can reach it (--name, --remote-control)"
+#USAGE flag "-p --project <project>" default="dotfiles-v2" help="dotfiles-v2, or ray-manaloto/<repo> for its project guest proj-<repo> (pc)"
+#USAGE flag "--target <target>" default="pc" help="Target container: pc or mac"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
+#USAGE flag "--name <name>" help="Session and Remote Control name, the name ListAgents and SendMessage use (default <repo>-claude)"
+#USAGE flag "--dry-run" help="Print the command that would run in the guest, without a TTY or login check"
+#USAGE arg "[prompt]" help="Optional first prompt for the agent"
+# Starts the guest's Claude with `--name <name> --remote-control <name>` so it registers with Claude
+# Remote Control: the owner's Claude app lists it, and other Claude sessions reach it with
+# SendMessage by that name. Hand-rolled `docker exec ... claude` launches skip the flag and cannot be
+# reached (knowledge-base-lead-claude, 2026-12-05); doctor:guest-agent-rc fails on one.
+#
+# Remote Control needs a full claude.ai login. The guest's `claude` wrapper
+# (agent-secrets/bin/claude) injects the long-lived CLAUDE_CODE_OAUTH_TOKEN, which Claude restricts
+# to inference only, so this runs the native binary with the token variables removed. The login is
+# never copied into a guest: it is one human step per guest (browser OAuth), stored on the guest's
+# -claude volume, so it survives a recreate. When it is missing this task prints that step and
+# exits 2 instead of working around it. MCP servers that still need their own login are printed the same way.
+set -euo pipefail
+
+target="${usage_target:-pc}"
+host="${usage_host:-pc}"
+project="${usage_project:-dotfiles-v2}"
+name="${usage_name:-}"
+prompt="${usage_prompt:-}"
+dry_run="${usage_dry_run:-false}"
+
+case "${project}" in
+dotfiles-v2) repo="dotfiles-v2" ;;
+*/*) repo="$(printf '%s' "${project#*/}" | tr '[:upper:]' '[:lower:]')" ;;
+*)
+	echo "container:rc: expected dotfiles-v2 or ray-manaloto/<repo>, got '${project}'" >&2
+	exit 1
+	;;
+esac
+name="${name:-${repo}-claude}"
+# shellcheck source=tasks/lib/guest-rc.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/guest-rc.sh"
+guest_rc_check_name container:rc "${name}"
+launch="$(guest_rc_launch "${name}" "${prompt}")"
+
+shell_args=(--target "${target}" --host "${host}" -p "${project}")
+
+if [[ ${dry_run} == true ]]; then
+	printf '# mise run container:shell'
+	printf ' %q' "${shell_args[@]}"
+	printf ' <command>\n%s\n' "${launch}"
+	exit 0
+fi
+guest_rc_need_tty container:rc
+
+# The one human step: a full-scope claude.ai login in the guest. Never automated here.
+login_args="$(printf '%q ' "${shell_args[@]}")"
+login_rc=0
+mise run -q container:shell "${shell_args[@]}" "$(guest_rc_login_probe)" </dev/null || login_rc=$?
+guest_rc_handle_login_rc container:rc "${login_rc}" "${project}" "mise run container:shell ${login_args% }" "stored on the guest's -claude volume, so it survives a recreate"
+
+# MCP servers (coderabbit, graphify) log in per guest too: the host's token never reaches a guest. Print each
+# one still needing it as an owner step, loudly, before the session starts; the agent still launches without them.
+if [[ ${target} == pc && ${project} != dotfiles-v2 ]]; then
+	mcp_report="$(mise run -q doctor:guest-mcp-auth --host "${host}" --guest "proj-${repo}" </dev/null 2>&1 || true)"
+	if [[ ${mcp_report} == *" needs login: "* ]]; then
+		printf '%s\n' "${mcp_report}" >&2
+		printf '%s\n' "container:rc: OWNER STEP - run the login line(s) above, once per server (human only; the doctor check guest-mcp-auth fails until done)." >&2
+	elif [[ ${mcp_report} != *"needing mcp login=0"* ]]; then
+		printf '%s\n' "container:rc: WARNING - could not read this guest's MCP login state: $(printf '%s' "${mcp_report}" | head -3)" >&2
+	fi
+fi
+
+exec mise run -q container:shell "${shell_args[@]}" "${launch}"

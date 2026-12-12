@@ -128,6 +128,28 @@ def test_pre_push_hook_level_field_is_rejected(tmp_path: Path, line: str) -> Non
     assert any("pre-push" in e for e in errors), errors
 
 
+PRE_PUSH_ENV = '    env { ["MISE_IGNORED_CONFIG_PATHS"] = "" }\n'
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "",
+        '    env { ["MISE_IGNORED_CONFIG_PATHS"] = ""; ["DOTFILES_OWNER_PUSH"] = "1" }\n',
+        '    env { ["MISE_IGNORED_CONFIG_PATHS"] = "/elsewhere" }\n',
+    ],
+)
+def test_pre_push_hook_env_is_exactly_the_caller_config_reset(
+    tmp_path: Path, replacement: str
+) -> None:
+    """Without the reset a push inside dotfiles-sanctioned pr:ship hides the repo's tasks from its own hooks; with
+    anything more, a hook-level variable could pass review-receipts."""
+    text = (ROOT / "hk.pkl").read_text()
+    assert text.count(PRE_PUSH_ENV) == 1
+    errors = _run(tmp_path, text.replace(PRE_PUSH_ENV, replacement, 1))
+    assert any('hooks["pre-push"]' in e for e in errors), errors
+
+
 @pytest.mark.parametrize("step", GATED_STEPS)
 def test_regenerated_baseline_matches_the_dict(step: str) -> None:
     if shutil.which("pkl") is None:
@@ -179,8 +201,9 @@ def test_hk_pkl_import_version_drift_is_rejected(
     mod = load_module("doctor_checks")
     text = (ROOT / "hk.pkl").read_text()
     drifted = text.replace(
-        f"v{mod.GATE_INERT_BASELINE_HK}/hk@{mod.GATE_INERT_BASELINE_HK}",
-        "v99.0.0/hk@99.0.0",
+        'import "hk:/Builtins.pkl"',
+        'import "hk:/Builtins.pkl"\n'
+        'import "package://github.com/jdx/hk/releases/download/v99.0.0/hk@99.0.0#/Builtins.pkl"',
         1,
     )
     assert drifted != text
@@ -191,7 +214,7 @@ def test_hk_pkl_import_version_drift_is_rejected(
             (repo / entry.name).symlink_to(entry)
     (repo / "hk.pkl").write_text(drifted)
     errors, _ = mod.check_ship_protocol(repo)
-    assert any("hk package import is 99.0.0" in e for e in errors), errors
+    assert any("hk import is 99.0.0 and hk:/Builtins.pkl" in e for e in errors), errors
 
 
 def _block(text: str, step: str) -> tuple[int, int]:

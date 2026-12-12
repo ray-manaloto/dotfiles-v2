@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+# MISE description="Fail when a project guest has an OAuth MCP server (coderabbit, graphify) with no completed login, and print the exact owner step"
+# USAGE flag "--guest <guest>" help="Check one guest (proj-<repo>) instead of every registered project guest"
+# USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
+"""Fail when a project guest's MCP servers still need the owner's login (owner ruling 2026-12-06: per-guest login).
+
+Why a guest needs its own login. The host keeps a plugin MCP server's OAuth token in its own credential store
+(the macOS Keychain). A guest has no Keychain: Claude writes the token to `$CLAUDE_CONFIG_DIR/.credentials.json`
+(`mcpOAuth`), on that guest's `-claude` volume, and the repo never copies a login into a guest. A server whose
+login was started but never finished leaves a stub entry (serverName, serverUrl, discoveryState, empty
+accessToken) and an entry in `$CLAUDE_CONFIG_DIR/mcp-needs-auth-cache.json`; Claude then opens every session
+with "N MCP servers need authentication".
+
+For every registered `proj-*` guest on pc this check lists each server that is flagged or stubbed but has no
+access token, and prints the one-liner that finishes it. It prints server names and verdicts only, never a
+token, and only reads the two files. The login itself stays the one human step.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+PROBE_ERRORS = (OSError, subprocess.SubprocessError)
+# Named tuple: an unparenthesized `except A, B:` (PEP 758) is 3.14-only syntax and fails to
+# parse under the system python3 < 3.14 these tasks run on (same pattern as dotfiles-sanctioned).
+# The global ruff target is py313 and the pep758 hk guard rejects the unparenthesized form.
+PARSE_ERRORS = (ValueError, RecursionError)
+
+# Only enumerate registration metadata. Never open the mounted lease.
+INVENTORY = """
+set -eu
+cd "$HOME/.local/state/agent-secrets"
+test -r . && test -x . || exit 1
+for dir in */; do
+    test -d "$dir" || continue
+    test -f "${dir}repo" || continue
+    printf '%s\\t%s\\n' "${dir%/}" "$(head -n 1 "${dir}repo" | tr -d '\\t\\r')"
+done
+"""
+
+# OAuth MCP servers every guest must hold a login for (the plugins declared in assets/mcp-policy.json). A fresh
+# guest has no credentials file and no needs-auth cache yet, so the expected set is declared, not inferred.
+EXPECTED = ("plugin:coderabbit:coderabbit", "plugin:graphify:graphify")
+
+# Runs in the guest. Prints one JSON object, {"state": "ok", "needs": [<server>, ...]} or {"state": "unreadable"};
+# server names only (the credentials file is read for key names and whether a token exists, never printed).
+# The credentials file is the authority: a server is signed in when any mcpOAuth entry for its exact name holds a
+# nonblank string access token, whatever the cache says; the cache only adds servers Claude flagged that are not in EXPECTED.
+GUEST_PROBE = r"""
+import json, os, sys
+EXPECTED = __EXPECTED__
+root = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.claude')
+def load(name):
+    try:
+        with open(os.path.join(root, name), encoding='utf-8') as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(name)
+    return data
+try:
+    creds = load('.credentials.json').get('mcpOAuth') or {}
+    flagged = set(load('mcp-needs-auth-cache.json')) | set(EXPECTED)
+    signed = set()
+    for key, entry in creds.items():
+        entry = entry if isinstance(entry, dict) else {}
+        name = entry.get('serverName') or str(key).split('|')[0]
+        flagged.add(str(name))
+        token = entry.get('accessToken')
+        # Only a nonblank string is a login; any other shape is malformed and still needs one.
+        if isinstance(token, str) and token.strip():
+            signed.add(str(name))
+    needs = sorted(n for n in flagged if n not in signed)
+    print(json.dumps({'state': 'ok', 'needs': needs}))
+except Exception:
+    print(json.dumps({'state': 'unreadable'}))
+"""
+
+
+def probe_source() -> str:
+    return GUEST_PROBE.replace("__EXPECTED__", repr(EXPECTED))
+
+
+UNSET = "env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN"
+LOGIN = '${HOME}/.local/bin/claude mcp login "SERVER" --no-browser'
+
+
+def output(command: list[str], timeout: int = 30) -> str:
+    # Guest bytes are untrusted: undecodable ones become U+FFFD, which no server name matches.
+    return subprocess.run(
+        command,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=True,
+    ).stdout
+
+
+def judge(report: str, project: str | None = None, host: str = "pc") -> list[str]:
+    """Return the problems a probe report shows; an empty list means no MCP server needs the owner's login."""
+    # One JSON object, so a server name can never forge a record; each decoded name is validated whole.
+    try:
+        data = json.loads(report)
+    except PARSE_ERRORS:
+        data = None
+    needs = data.get("needs") if isinstance(data, dict) else None
+    if (
+        not isinstance(data, dict)
+        or data.get("state") != "ok"
+        or not isinstance(needs, list)
+    ):
+        return ["MCP credential files unreadable or probe silent: fail closed"]
+    problems = []
+    for server in needs:
+        if not isinstance(server, str) or not SERVER_NAME.fullmatch(server):
+            # Read from guest files: never echo it (shell metacharacters, terminal escapes).
+            problems.append(
+                f"an MCP server with an unexpected name needs login: {ODD_NAME}"
+            )
+            continue
+        problems.append(
+            f"{server} needs login: {owner_step(server, project, host=host)}"
+        )
+    return problems
+
+
+# Plugin server names are `plugin:<plugin>:<server>`; the quoted name is what `claude mcp login` takes.
+SERVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
+ODD_NAME = "run /mcp inside the guest's Claude"
+
+
+# The registered project (`agent-secrets/<guest>/repo`, written by agents:secrets-write) is `owner/repo`; the
+# printed step takes only the form container:shell accepts (lowercased, as it lowercases).
+PROJECT = re.compile(r"ray-manaloto/[a-z0-9][a-z0-9-]*")
+GUEST = re.compile(r"proj-[a-z0-9][a-z0-9-]*")
+HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def usable_project(guest: str, project: str | None) -> str | None:
+    """The registered project when container:shell accepts it and it names this guest (proj-<repo>), else None."""
+    if not project:
+        return None
+    project = project.lower()
+    if not PROJECT.fullmatch(project) or project == "ray-manaloto/dotfiles-v2":
+        return None
+    return project if guest == f"proj-{project.split('/', 1)[1]}" else None
+
+
+def owner_step(server: str, project: str | None, host: str = "pc") -> str:
+    """The exact one-liner the owner runs, in the guest, for one server (a human-only OAuth step).
+
+    `project` is the guest's registered `owner/repo`, never rebuilt from the guest name; without a usable one the
+    step falls back to the guest's own /mcp."""
+    if not SERVER_NAME.fullmatch(server):
+        return f"unexpected server name; {ODD_NAME}"
+    if not project or not PROJECT.fullmatch(project):
+        return f"registered project unknown; {ODD_NAME}"
+    if not HOST.fullmatch(host):
+        return f"unexpected host; {ODD_NAME}"
+    login = f"{UNSET} {LOGIN.replace('SERVER', server)}"
+    host_flag = f"--host {shlex.quote(host)} " if host != "pc" else ""
+    return (
+        f"mise run container:shell {host_flag}--project {project} {shlex.quote(login)}"
+    )
+
+
+def parse_inventory(text: str) -> dict[str, str | None]:
+    """Map each registered `proj-*` guest to its registered project (None when the repo file gave none)."""
+    guests: dict[str, str | None] = {}
+    for line in text.splitlines():
+        name, _, project = line.partition("\t")
+        if GUEST.fullmatch(name):
+            guests[name] = project.strip() or None
+    return guests
+
+
+def inspect_guest(
+    name: str, project: str | None, host: str = "pc"
+) -> tuple[str, list[str]]:
+    command = [
+        "ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", host,
+        shlex.join(["docker", "exec", "-i", "-u", "dev", name, "python3", "-I", "-c", probe_source()]),
+    ]  # fmt: skip
+    try:
+        return name, judge(
+            output(command, timeout=60),
+            usable_project(name, project),
+            host=host,
+        )
+    except subprocess.CalledProcessError as error:
+        if "No such container" in (error.stderr or ""):
+            return name, [f"registered, but no container exists on {host}"]
+        return name, [f"probe failed: exit {error.returncode}"]
+    except PROBE_ERRORS as error:
+        return name, [f"probe failed: {type(error).__name__}"]
+
+
+def worker_count(guests: int) -> int:
+    """At most four concurrent ssh probes to pc, and at least one."""
+    return max(1, min(4, guests))
+
+
+def _parse_args(argv: list[str]) -> tuple[str | None, str] | int:
+    only: str | None = None
+    host = "pc"
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "--guest" or arg.startswith("--guest="):
+            if arg == "--guest":
+                index += 1
+                val = argv[index] if index < len(argv) else ""
+            else:
+                val = arg.split("=", 1)[1]
+            # An empty value is an error, never "every guest".
+            if not val.strip():
+                sys.stdout.write("--guest needs a value (proj-<repo>)\n")
+                return 2
+            only = val
+        elif arg == "--host" or arg.startswith("--host="):
+            if arg == "--host":
+                index += 1
+                val = argv[index] if index < len(argv) else ""
+            else:
+                val = arg.split("=", 1)[1]
+            if not val.strip() or not HOST.fullmatch(val):
+                sys.stdout.write(
+                    "--host needs a valid SSH host alias (letters, digits, '.', '_' or '-')\n"
+                )
+                return 2
+            host = val
+        else:
+            sys.stdout.write(f"unknown argument: {arg}\n")
+            return 2
+        index += 1
+    return only, host
+
+
+def main(argv: list[str]) -> int:
+    parsed = _parse_args(argv)
+    if isinstance(parsed, int):
+        return parsed
+    only, host = parsed
+    ssh = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", host]
+    try:
+        registered = parse_inventory(
+            output([*ssh, shlex.join(["sh", "-c", INVENTORY])])
+        )
+    except PROBE_ERRORS:
+        sys.stdout.write(f"{host} registration inventory unavailable\n")
+        return 1
+    guests = sorted(registered)
+    if only:
+        if only not in guests:
+            sys.stdout.write(
+                f"{only} is not a registered project guest on {host}; no verdict\n"
+            )
+            return 1
+        guests = [only]
+    if not guests:
+        sys.stdout.write(f"no registered project guests found on {host}; no verdict\n")
+        return 1
+    failed = 0
+    with ThreadPoolExecutor(max_workers=worker_count(len(guests))) as pool:
+        for name, problems in pool.map(
+            inspect_guest, guests, [registered[g] for g in guests], [host] * len(guests)
+        ):
+            if problems:
+                sys.stdout.write(f"{name}:\n  " + "\n  ".join(problems) + "\n")
+            else:
+                sys.stdout.write(f"{name}: ok\n")
+            failed += bool(problems)
+    sys.stdout.write(f"project guests={len(guests)} needing mcp login={failed}\n")
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,5 +1,64 @@
 # dotfiles-v2 Roadmap
 
+- [ ] **Milestone (C++-ready targets, 2026-12-06; D107-D118):** Every target is
+  C++-ready, shown by one command-produced ready table (`mise run ready:table`,
+  item S1), not a hand-kept list. Targets: `mac`, `pc`, `vm`, `ctr-pc`, every
+  `proj-*` container, and `ctr-mac`, whose hold is lifted last.
+  - **Definition of done:** a target is C++-ready when all four hold:
+    - (a) the D45 C++26 readiness checks pass (the non-C++ repos `proj-skills`
+      and `proj-knowledge-base-v2` are exempt from (a));
+    - (b) `mise doctor project` and `claude-permission-drift` are green;
+    - (c) an agent there ships its own PR through `dotfiles-sanctioned pr:ship`;
+    - (d) other agents can message it.
+  - **Critical path, three lanes:**
+    - L1 ship (moves (b) and (c)):
+      - [ ] 1. #567 G32-1 harness-config drift (owner action pending).
+      - [ ] 2. G32-0 guest-ship-route, plus the D102/D105/D106 rows.
+      - [ ] 3. Ship proof: one real PR from each guest through the launcher.
+    - L2 measure (the scoreboard, process and (a)):
+      - [ ] 1. S1 `ready:table`: (a) to (d) per target from real probes, with a
+        doctor row that fails on any red.
+      - [ ] 2. G44: stop rule in `pr:finish`, D-id gate, missing-D-id doctor row (D100).
+      - [ ] 3. D45 receipts: `cpp:guest-accept` in each C++ guest (`ctr-pc`,
+        `proj-cpp-core`, `proj-shipkit`), plus the VM C++26 readiness definition and run.
+    - L3 reach (moves (b) and (d)):
+      - [ ] 1. `container:rc` rebuilt from scratch (replaces #547), plus G39
+        known_hosts/TTY.
+      - [ ] 2. Harness parity triage results: #431/#433 and `wt/guest-harness-trust`.
+      - [ ] 3. Relaunch guest agents with remote control (the knowledge-base lead first).
+    - [ ] End: lift the `ctr-mac` hold, sync, then confirm the full table green.
+  - **Side lanes:**
+    - Keep CI green: the shepherd's ci-warnings follow-up; Renovate PRs red
+      because of pin parity (#575, #582, #514) go in one bulk PR only if main's
+      checks need them.
+    - Already READY, merge without new rounds: #566 and #551 (image build health
+      and triggers).
+    - Triage (one agent, read-only first): stale PRs #440, #430, #431, #433,
+      #315; the 22 unpushed worktrees (each folds into the plan or gets a git
+      bundle and is closed or parked); the cpp-core bulk Renovate PR.
+    - Housekeeping: fast-forward main and rerun `sync:all`; `GLOSSARY.md`.
+  - **Backlog (frozen until the table is green):** G26c (hermetic apt, D101), G42
+    (Tailscale RC, D99), G30, G37, G41 test reduction, #464, #466, #572 lows,
+    #568, #576, #569 probe, sibling Renovate (except the cpp-core bulk PR), the
+    `/learn` backlog, #546, and the #362-#395 tracking set.
+    - **Deferred Track 2/3 research ledger (2026-12-07):** See
+      [docs/research/2026-12-07-platform-acceleration-and-egm-review.md](docs/research/2026-12-07-platform-acceleration-and-egm-review.md)
+      for post-green accelerators (Track 2), EGM-verified deferred backlog
+      prerequisites (Track 3), and native Mac C++26 compiler usage.
+  - **Operating rules:**
+    - Freeze, but keep CI green: work that moves no row waits in the backlog;
+      anything that turns main's checks red is fixed immediately.
+    - WIP cap of 3: at most 3 PRs in flight on the critical path, plus the
+      keep-CI-green lane.
+    - Stop rule: 2 review rounds per PR; after that only critical and high
+      findings get commits. Bot and AI reviews are advisory and a depleted service
+      never blocks (G44 enforces this in `pr:finish`).
+    - Planned work only: the shepherd ticks against this plan; nothing starts
+      outside it.
+    - Owner queue: one list, sent to the owner only when it changes. Open items:
+      an owner-typed line so #567 ships, and a claude.ai login inside each guest
+      once `container:rc` is ready (a human-only step).
+    - Home: this milestone on `main`, mirrored to a private page.
 - [x] **Step 0:** Bare repo (`ray-manaloto/dotfiles-v2`), `mise 2026.11.12` (historical; the current pin lives in `docker/ubuntu/Dockerfile`),
   `hk-config`, `renovate-config`, clean `AGENTS.md`, `unix/home/` root.
 - [x] **Step 1:** Bare Ubuntu 26.10 container (`docker/ubuntu/Dockerfile`,
@@ -245,7 +304,7 @@
   - [ ] `stacked-pr-shipping`: stacked bases through `pr:ship` and `pr:finish`
     (after `shipkit-resolve`; both edit the PR tasks).
   - [ ] `test-diet`: drop unit tests that only re-prove a doctor or `hk` check
-    (keep the pc-hub OTel fixtures).
+    (the pc-hub OTel fixtures now live in `ray-manaloto/pc-hub`).
   - [ ] `pc-systemd-units`: `pc:apply-system` applies allowlisted systemd units.
   - [ ] `decisions-check-hardening`: validate decisions-log rows (after `#314`).
   - [ ] Decision rows in `#314`: at most 3 concurrent task agents; pc runner
@@ -393,3 +452,12 @@
       binding's repository and accept it, so legacy bindings can be retired.
       Add a test that a legacy non-owner binding unregisters cleanly and a new
       non-owner registration is still refused.
+- [ ] **Follow-up (#285 CI build health and Ubuntu-mirror canary, D88-D92):** Detect
+  build slowdowns and snapshot degradation against a baseline.
+  - [ ] PR 1: hosted `snapshot-canary.yml` (15-minute probe on amd64 and arm64,
+    rolling tracking issue; `docs/ci-snapshot-canary.md`).
+  - [ ] PR 2: per-run check in Image Build (`APT_SNAPSHOT_RATE` markers,
+    `baseline.json`, generated Pydantic models).
+  - [ ] PR 3: pc collector under pitchfork (`ci-health-data` branch, B2 hub
+    metrics, Grafana alert, board notice).
+  - [ ] PR 4: weekly trend step in `health.yml` (DuckDB query, job summary).

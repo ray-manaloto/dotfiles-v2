@@ -1,0 +1,6 @@
+{
+  "doctor_mode": "fail",
+  "max_receipt_age_hours": 24,
+  "max_snapshot_age_hours": 24,
+  "snapshot": "snapshot.json"
+}

@@ -43,9 +43,23 @@ else
 		fi
 		break
 	done
-	if [ "${MISE_ENV:-}" = vm ] && [ -z "${_as_tok}" ]; then
-		echo "gh: guest GitHub lease unavailable (missing VM lease mount)" >&2
-		exit 1
+	# A configured guest (the container or VM mise environment, or a caller that demands the lease, such as
+	# the pinact wrapper) never falls back to the real gh's stored login: no mount means no GitHub access.
+	if [ -z "${_as_tok}" ]; then
+		case ",${MISE_ENV:-}," in
+		*,vm,*)
+			echo "gh: guest GitHub lease unavailable (missing VM lease mount)" >&2
+			exit 1
+			;;
+		*,container,*)
+			echo "gh: guest GitHub lease unavailable (missing container lease mount)" >&2
+			exit 1
+			;;
+		esac
+		if [ "${DOTFILES_GH_REQUIRE_LEASE:-}" = 1 ]; then
+			echo "gh: guest GitHub lease unavailable (DOTFILES_GH_REQUIRE_LEASE=1 and no lease mount)" >&2
+			exit 1
+		fi
 	fi
 fi
 # Only the managed executable receives the rotating token.

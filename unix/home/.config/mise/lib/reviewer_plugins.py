@@ -39,6 +39,35 @@ CODEX_REMOTE_MARKETPLACES = ("openai-curated-remote",)
 COMMIT_REF = re.compile(r"[0-9a-f]{40}")
 # A pinned re-add clones the marketplace repo at that commit (repowise took ~97 s on 2026-11-30).
 MARKETPLACE_ADD_TIMEOUT_S = 900
+# `_run` reports a timed-out CLI with this rc (GNU timeout's convention), never a generic 1.
+TIMEOUT_RC = 124
+# Why a remote Codex catalog could not be read: a missing ChatGPT sign-in, or a read that timed out.
+# Codex 0.174 keeps the ~120 MB remote catalog for 3 h, then `plugin list` re-downloads all of it
+# before answering; on a slow link (the Tart VM, ~230 KB/s) that can outlast the bound, and a killed
+# read writes nothing, so a retry restarts the whole download from zero (G13).
+SIGNIN, UNREACHABLE = "signin", "unreachable"
+# Codex's own HTTP client error when the catalog host cannot be reached or stops answering (its
+# ~30 s request timeout, DNS, refused connection): seen on the VM behind an unresponsive link.
+CODEX_TRANSPORT_ERROR = "error sending request for url"
+# An advisory check line: reported, never a failure.
+DEGRADED = "DEGRADED: "
+# Bound on one remote catalog read. A stale-cache refetch took 137-149 s on 2026-12-04 (VM, host);
+# the env override exists so an operator or a live proof can exercise the degraded path on demand.
+REMOTE_LIST_TIMEOUT_ENV = "DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S"
+REMOTE_LIST_TIMEOUT_S = 180
+# An override above a day is a typo, and subprocess rejects timeouts near 10**12 s (OverflowError).
+REMOTE_LIST_TIMEOUT_MAX_S = 86400
+
+
+def remote_list_timeout() -> int:
+    raw = os.environ.get(REMOTE_LIST_TIMEOUT_ENV, "")
+    if not (raw.isascii() and raw.isdigit()):
+        return REMOTE_LIST_TIMEOUT_S
+    try:
+        value = int(raw)
+    except ValueError:  # beyond Python's int-from-str digit limit
+        return REMOTE_LIST_TIMEOUT_S
+    return value if 0 < value <= REMOTE_LIST_TIMEOUT_MAX_S else REMOTE_LIST_TIMEOUT_S
 
 
 def split_ref(source: str) -> tuple[str, str]:
@@ -141,6 +170,33 @@ def _applies(spec: dict, name: str, host: dict[str, str]) -> bool:
     )
 
 
+def _oc_row_matches(name: str, toks: list[str]) -> bool:
+    """One `opencode plugin list` row (ID VERSION SOURCE) vs a declared spec.
+
+    The SOURCE column is authoritative for package identity: the ID column
+    is opencode's display id (e.g. ``graphify.opencode`` for the
+    ``graphify-opencode`` package) and must never satisfy a declaration on
+    its own, or a foreign source at the same version would pass.
+
+    - Pinned ``base@ver`` (an ``@`` after the first character, so a scoped
+      ``@scope/pkg@1.0.0`` splits at the last ``@``): the VERSION column
+      must equal ``ver`` AND SOURCE must be exactly ``base@ver`` or the
+      bare ``base`` (an unversioned source column, version carried by the
+      VERSION column). A stale cached row therefore cannot pass a pin.
+    - Unpinned ``base``: SOURCE must be ``base`` or ``base@<any version>``.
+
+    A row only counts as a listing row with >= 3 columns and a
+    version-like second column (digit-led or ``local``), which keeps
+    warning and header text from matching.
+    """
+    if len(toks) < 3 or not (toks[1][0].isdigit() or toks[1] == "local"):
+        return False
+    if "@" in name[1:]:
+        base, _, ver = name.rpartition("@")
+        return toks[1] == ver and toks[-1] in (name, base)
+    return toks[-1] == name or toks[-1].startswith(name + "@")
+
+
 def _marketplaces(spec: dict, host: dict[str, str]) -> dict[str, str]:
     """Gate a marketplace when every declared plugin using it is gated out."""
     marketplaces = {}
@@ -151,7 +207,9 @@ def _marketplaces(spec: dict, host: dict[str, str]) -> dict[str, str]:
     return marketplaces
 
 
-def _run(argv: list[str], timeout: int = 180) -> tuple[int, str]:
+def _run_checked(argv: list[str], timeout: int = 180) -> tuple[int, str, bool]:
+    """(rc, output, timed_out). `timed_out` is True only when WE killed the child (TimeoutExpired); a CLI
+    that exits 124 by itself is an ordinary failure."""
     try:
         proc = subprocess.run(
             argv,
@@ -161,11 +219,18 @@ def _run(argv: list[str], timeout: int = 180) -> tuple[int, str]:
             timeout=timeout,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:  # fmt: skip
-        return 1, str(exc)
+    except subprocess.TimeoutExpired as exc:
+        return TIMEOUT_RC, str(exc), True
+    except OSError as exc:
+        return 1, str(exc), False
     if proc.returncode != 0:
-        return proc.returncode, (proc.stderr or proc.stdout).strip()
-    return proc.returncode, proc.stdout
+        return proc.returncode, (proc.stderr or proc.stdout).strip(), False
+    return proc.returncode, proc.stdout, False
+
+
+def _run(argv: list[str], timeout: int = 180) -> tuple[int, str]:
+    rc, out, _ = _run_checked(argv, timeout=timeout)
+    return rc, out
 
 
 FAIL = "FAIL: "
@@ -186,8 +251,17 @@ def sync_failed(log: list[str]) -> bool:
 class StateError(Exception):
     """A harness CLI state read failed. Never read it as "nothing installed"."""
 
-    def __init__(self, message: str, auth_required: bool | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        auth_required: bool | None = None,
+        *,
+        timed_out: bool = False,
+        transport_error: bool = False,
+    ) -> None:
         super().__init__(message)
+        self.timed_out = timed_out
+        self.transport_error = transport_error
         # Classified from the full CLI output by the raiser, not the truncated excerpt in `message`.
         self.auth_required = (
             "authentication required" in message
@@ -196,13 +270,15 @@ class StateError(Exception):
         )
 
 
-def _json(argv: list[str]) -> object:
-    rc, out = _run(argv)
+def _json(argv: list[str], timeout: int = 180) -> object:
+    rc, out, timed_out = _run_checked(argv, timeout=timeout)
     label = " ".join(Path(argv[0]).name.split() + argv[1:3])
     if rc != 0:
         raise StateError(
             f"{label} failed: rc={rc} {out.strip()[-160:]}".rstrip(),
             auth_required="authentication required" in out,
+            timed_out=timed_out,
+            transport_error=CODEX_TRANSPORT_ERROR in out,
         )
     try:
         return json.loads(out)
@@ -320,22 +396,31 @@ def is_connected(status: str | None) -> bool:
     return bool(status) and re.fullmatch(r"(?:✔\s*)?Connected", str(status)) is not None
 
 
-def codex_state(codex: str) -> tuple[set[str], set[str], set[str]]:
-    """(installed plugin ids, marketplace names, remote marketplaces blocked on a ChatGPT sign-in)."""
+def codex_state(codex: str) -> tuple[set[str], set[str], dict[str, str]]:
+    """(installed plugin ids, marketplace names, unreadable remote marketplace -> SIGNIN/UNREACHABLE)."""
     data = _json([codex, "plugin", "marketplace", "list", "--json"])
     mps = data.get("marketplaces") if isinstance(data, dict) else None
     if not isinstance(mps, list):
         raise StateError("codex marketplace list did not return an object with a list")
     names = {str(m.get("name")) for m in mps if isinstance(m, dict)}
     installed: set[str] = set()
-    blocked: set[str] = set()
+    blocked: dict[str, str] = {}
     # Remote marketplaces are absent from `marketplace list`, and the unfiltered `plugin list` omits
     # the desktop app's openai-curated, so query each marketplace by name, remote ones included.
     # The per-marketplace reads are independent, so they run concurrently.
     market_names = sorted(names | set(CODEX_REMOTE_MARKETPLACES))
     reads = _parallel(
         [
-            (lambda mp=mp: _json([codex, "plugin", "list", "-m", mp, "--json"]))
+            (
+                lambda mp=mp: _json(
+                    [codex, "plugin", "list", "-m", mp, "--json"],
+                    timeout=(
+                        remote_list_timeout()
+                        if mp in CODEX_REMOTE_MARKETPLACES
+                        else 180
+                    ),
+                )
+            )
             for mp in market_names
         ]
     )
@@ -344,7 +429,15 @@ def codex_state(codex: str) -> tuple[set[str], set[str], set[str]]:
             # The remote catalog needs a ChatGPT sign-in; an unauthenticated host (CI image build,
             # fresh container) legitimately has nothing installed from it. Any other failure stays fatal.
             if mp in CODEX_REMOTE_MARKETPLACES and data.auth_required:
-                blocked.add(mp)
+                blocked[mp] = SIGNIN
+                continue
+            # A remote catalog read that timed out, or that Codex could not send, is a degraded
+            # result, not a fatal one: the local marketplaces were read, and only the remote
+            # plugins go unverified (G13).
+            if mp in CODEX_REMOTE_MARKETPLACES and (
+                data.timed_out or data.transport_error
+            ):
+                blocked[mp] = UNREACHABLE
                 continue
             raise data
         if not isinstance(data, dict) or not isinstance(data.get("installed"), list):
@@ -621,7 +714,7 @@ def _sync_claude(spec: dict, host: dict, claude: str, state: Any) -> list[str]:
 def _sync_codex(
     spec: dict, host: dict, codex: str, state: Any, home: Path | None = None
 ) -> list[str]:
-    installed, mps, _blocked = state
+    installed, mps, blocked = state
     log: list[str] = []
     refs = codex_marketplace_refs(home or Path.home())
     for name, src in _marketplaces(spec, host).items():
@@ -678,8 +771,14 @@ def _sync_codex(
                     else f"rollback to {prev} failed: {out2}"
                 )
             )
+    unverified: dict[str, list[str]] = {}
     for pid in spec.get("plugins", []):
         if pid not in installed and _applies(spec, pid, host):
+            mp = pid.rpartition("@")[2]
+            if blocked.get(mp) == UNREACHABLE:
+                # `plugin add` would re-download the same catalog and time out the same way.
+                unverified.setdefault(mp, []).append(pid)
+                continue
             rc, out = _run([codex, "plugin", "add", pid])
             if (
                 rc != 0
@@ -693,7 +792,18 @@ def _sync_codex(
                 )
                 continue
             log.append(_result(f"codex plugin add {pid}", rc, out))
+    log += [
+        f"SKIP: {_unreachable_note(mp)}; not installed or verified: {', '.join(pids)}"
+        for mp, pids in unverified.items()
+    ]
     return log
+
+
+def _unreachable_note(mp: str) -> str:
+    return (
+        f"codex remote marketplace {mp} unreachable (catalog read timed out or could not "
+        "connect; re-run when the link is up or the Codex catalog cache is fresh)"
+    )
 
 
 def _sync_agy(spec: dict, host: dict, agy: str, state: Any) -> list[str]:
@@ -874,12 +984,21 @@ def check(
             # sync reports a remote install that needs a ChatGPT sign-in as a SKIP, so check must
             # not call the same plugin missing while that sign-in is the only thing absent.
             # codex_state already recorded which remote catalogs are blocked: no per-plugin re-query.
-            blocked = rest[0] if rest else set()
+            blocked = rest[0] if rest else {}
+            unverified = [
+                p for p in missing if blocked.get(p.rpartition("@")[2]) == UNREACHABLE
+            ]
             missing = [p for p in missing if p.rpartition("@")[2] not in blocked]
+            errors += [
+                f"{DEGRADED}{_unreachable_note(mp)}; not verified: "
+                + ", ".join(p for p in unverified if p.rpartition("@")[2] == mp)
+                for mp in sorted({p.rpartition("@")[2] for p in unverified})
+            ]
         errors += [f"{name} plugin missing/disabled: {p}" for p in missing]
         if name == "claude" and require_connected and not plugins_only:
             errors += mcp_connection_errors(manifest, home)
-    if _bin("opencode", home) and "opencode" in manifest:
+    oc_bin = _bin("opencode", home)
+    if oc_bin and "opencode" in manifest:
         spec = manifest["opencode"]
         config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
         try:
@@ -909,6 +1028,38 @@ def check(
                 if not isinstance(servers.get(name), dict)
                 or servers[name].get("disabled") is True
             ]
+            if not plugins_only:
+                # Live-load probe (#718): the JSON string above also passes when the
+                # declared npm package never installed or loaded, so the full
+                # (Mac-host) path asks opencode itself. A fresh standalone server
+                # omits npm plugins from its registry, hence plugins_only hosts
+                # and guests keep the declaration check only. A failed probe is
+                # advisory; a successful list missing a plugin is drift.
+                # Only probe plugins the declaration check just passed, so a
+                # missing-from-JSON plugin gets the one correct fix.
+                want = [
+                    name
+                    for name in spec.get("plugins", [])
+                    if _applies(spec, name, host) and name in plugins
+                ]
+                if want:
+                    rc, out = _run([oc_bin, "plugin", "list"], timeout=60)
+                    if rc != 0:
+                        errors.append(
+                            f"{DEGRADED}opencode plugin list unavailable (rc={rc}); "
+                            f"not verified: {', '.join(want)}"
+                        )
+                    else:
+                        rows = [line.split() for line in out.splitlines()]
+                        for name in want:
+                            loaded = any(_oc_row_matches(name, toks) for toks in rows)
+                            if not loaded:
+                                errors.append(
+                                    f"opencode plugin not loaded: {name} (declared in "
+                                    "opencode.json but absent from `opencode plugin list`; "
+                                    "start opencode once so it installs the package, "
+                                    "then re-check)"
+                                )
     if plugins_only:
         return errors
     repowise = _bin("repowise", home)
@@ -971,7 +1122,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if sync_failed(log) else 0
     errs = check(manifest, home, plugins_only=args.plugins_only)
     _emit(errs, "reviewer-plugins: applicable checks passed")
-    return 1 if errs else 0
+    return 1 if any(not is_advisory(e) for e in errs) else 0
+
+
+def is_advisory(line: str) -> bool:
+    """A check line that reports a degraded read, not drift."""
+    return line.startswith(DEGRADED)
 
 
 def _emit(lines: list[str], empty: str) -> None:

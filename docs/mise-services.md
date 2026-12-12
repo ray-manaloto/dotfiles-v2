@@ -11,13 +11,13 @@ listed at the end of this page.
 | mise's own watchers (`mise dot watch`, tool auto-update) | `[bootstrap.services.<name>]` with `builtin = "history-watch"` or `"tool-update"` | same |
 | A unit a package ships (ufw, nvidia-cdi-refresh) | `[bootstrap.services.<unit>]` with `state` and `enabled` | nothing; it starts and enables the unit |
 | launchd-only features (calendar schedule, own PATH, log paths) | `[bootstrap.macos.launchd.agents.<name>]` | `~/Library/LaunchAgents/dev.mise.<name>.plist` |
-| systemd-only features (timers, `Type=`, env files) | `[bootstrap.linux.systemd.units.<name>]` | `~/.config/systemd/user/dev.mise.<name>.{service,timer}` |
+| systemd-only features (timers, `Type=`, env files) | `[bootstrap.linux.systemd.units.<name>]` (pc schedules, including the `pc:update` timers) | `~/.config/systemd/user/dev.mise.<name>.{service,timer}` |
 | A daemon or cron job that should run while the machine is up | `~/.config/pitchfork/config.toml` (`boot_start = true` or `cron = {...}`) | supervised by the login pitchfork supervisor (Mac host and VM only) |
 
 ## Applying and checking
 
-- **pc** applies services only through `mise run pc:apply-system --apply` (`pc:sync` runs just `dotfiles,tools,task`, and `pc:up` only installs mise then runs `pc:sync`). **The VM** applies them as part of its full bootstrap, `vm:up`.
-- **Mac host:** nothing there runs a full bootstrap, so run `mise run host:services`. It applies
+- **pc** applies services only through `mise run pc:apply-system --apply` (`pc:sync` runs just `dotfiles,tools,task`, and `pc:up` only installs mise then runs `pc:sync`). **The VM** applies them as part of its full bootstrap, `vm:up`. <!-- env-policy: ok pc applies services through its own system task, a mechanism -->
+- **Mac host:** nothing there runs a full bootstrap, so run `mise run host:services`. It applies <!-- env-policy: ok the Mac host has no full bootstrap command -->
   `[bootstrap.services]` and the launchd agents, then prints their status. It previews `[bootstrap.files]` and
   `[bootstrap.packages]`; `--apply-files` applies them too.
 - **Drift check:** `mise run host:services --check` changes nothing and exits 1 when a declared
@@ -55,10 +55,13 @@ as empty.
 
 ## pitchfork at login
 
-The pitchfork supervisor runs the `sync-watch` (5 minutes) and `sync-watch-fallback` (2 hours) crons that start the lock-step sync (see `docs/pr-shipping-protocol.md`), the daily `plugins-update`, `host-reclaim`, `drive-offload` and `harness-upgrade` crons (see `docs/harness-upgrades.md`)
-(`pc` runs `host-reclaim` and `drive-offload` from systemd user timers in `config.pc.toml` instead;
-see `docs/fleet-registry.md` and `docs/offload.md`). (Boards are hosted only on pc, as
-the `dev.mise.vercel-board` unit `hub:up` installs; no board runs on the Mac host or the VM.) Before 2026-11-28 nothing started the supervisor after a reboot, so the
+The pitchfork supervisor runs the `sync-watch` (5 minutes) and `sync-watch-fallback` (2 hours) crons that start the lock-step sync (see `docs/pr-shipping-protocol.md`), the daily `plugins-update`, `host-reclaim`, `drive-offload` and `harness-upgrade` crons (see `docs/harness-upgrades.md`), and the hourly `maintenance-daily` cron that runs `maintenance:daily` at `DOTFILES_MAINTENANCE_HOUR` (default 04:00, `docs/fleet-registry.md`)
+(`pc` runs `host-reclaim`, `drive-offload` and `maintenance-daily` from systemd user timers in `config.pc.toml` instead;
+see `docs/fleet-registry.md` and `docs/offload.md`). It also keeps the paid OpenCode server
+(`[daemons.opencode]`, `boot_start = true`: `fnox proxy run` around standalone `opencode serve`;
+`mise run opencode:paid --restart` drains and restarts it, and `docs/harness-config.md` covers the
+client wiring). (Boards are hosted only on pc, as
+the `dev.mise.vercel-board` unit `hub:up` in `ray-manaloto/pc-hub` installs; no board runs on the Mac host or the VM.) Before 2026-11-28 nothing started the supervisor after a reboot, so the
 cron only fired if a shell happened to have started it. It is now the
 `dev.mise.pitchfork-supervisor` LaunchAgent in `config.macos.toml`.
 
@@ -92,11 +95,43 @@ Two details matter:
 `dev.mise.beszel-agent` is declared in `config.macos.toml`. Its hub URL names pc's tailnet host, so
 the per-machine values (`HUB_URL`, `KEY`, `TOKEN_FILE`, and `GPU_COLLECTOR`/`DOCKER_HOST` on the
 host or `ALL_PROXY` on the VM) live in the 0600 `~/.config/beszel/agent.env` that
-`mise run hub:agent-up --target mac|vm` writes. The agent sources that file and exits 0 while it is
+`mise run hub:agent-up --target mac|vm` in the `ray-manaloto/pc-hub` checkout writes. The agent sources that file and exits 0 while it is
 missing, so a fresh bootstrap leaves it stopped instead of retrying.
 
 The remaining hand-installed services (pc's four hub user units and the compose stacks) are being
 moved under mise one group at a time.
+
+## Codex catalog warmer (Mac host and VM)
+
+`dev.mise.codex-catalog-warmer` is declared in `config.macos.toml`. Codex caches the ~120 MB `openai-curated-remote`
+plugin catalog (`~/.codex/cache/remote_plugin_catalog/*.json`, `fetched_at` field) for 3 hours, and
+`codex plugin list -m openai-curated-remote` refetches it synchronously when it is older: about 140 s, longer than the
+lock-step `bootstrap:reviewer-plugins` bound, and a killed fetch writes nothing. Codex has no flag to force a refresh, so
+every 10 minutes the agent runs `mise run codex:catalog-warm`, which calls Codex (15 minute bound) only once the cache is
+181 minutes old (just past the TTL; the run then fetches and writes the cache, so the stale window is at most ~13 minutes), takes a lock so runs never overlap, runs no login shell and touches no credentials (Codex reads its own).
+`fetched_at` is read by streaming the top-level keys of the file (read in 1 MiB chunks, never loaded whole), so it is found wherever
+it sits. A failed fetch (error, timeout, no Codex) backs the warmer off: 10, 20, 40 ... minutes, capped at 3 h, kept in
+`backoff.json` and logged as `backoff:`; a fresh cache or a successful run clears it.
+Log, lock, backoff and launchd output: `~/.local/state/dotfiles-v2/codex-catalog-warm/`. Doctor: `codex-catalog-warmer` (the
+declaration; fails) and `codex-catalog-cache` (cache missing or older than 3.5 h; warn-only; names the backoff and its failure count). Apply with
+`mise run host:services` on the Mac and `vm:up` in the VM.
+
+## Codex hook monitor (Mac host and VM)
+
+`dev.mise.codex-hook-monitor` is declared in `config.macos.toml` and runs the `[dotfiles]`-managed
+`~/.local/bin/codex-hook-monitor` wrapper every 15 minutes. The watchdog stays on Apple's
+`/usr/bin/python3`, but its hook children spawn bare `node`/`python3`, so the wrapper exports a
+mise-shims-first PATH. It exits 0 where `~/.codex/tools/hook-monitor/watchdog.py` is not installed.
+Retire the old hand-written `com.rmanaloto.codex-hook-monitor` plist only after a live hook test.
+
+## OpenWiki ingestion (Mac host and VM)
+
+`dev.mise.openwiki-ingestion` runs `~/.local/bin/openwiki-ingest` daily at 02:00. The wrapper cds
+into the demo checkout (whose `mise.toml` supplies `OPENWIKI_PROVIDER`/`OPENWIKI_MODEL_ID`) and runs
+`mise exec -- openwiki ingest all --scheduled --print`, so openwiki and node come from mise instead
+of the node path `openwiki setup` bakes into its plist. It exits 0 where the demo checkout is absent,
+and the declaration sets no `working_directory` (launchd cannot spawn a job whose directory is
+missing). Retire the old `com.openwiki.ingestion` plist after one real ingest run.
 
 ## Weekly GitHub Actions audit
 

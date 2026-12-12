@@ -42,7 +42,7 @@ def _clean_git_env(extra: dict[str, str] | None = None) -> dict[str, str]:
             text=True,
             stderr=subprocess.DEVNULL,
         ).splitlines()
-    except OSError, subprocess.CalledProcessError:
+    except (OSError, subprocess.CalledProcessError):
         local_vars = [
             "GIT_ALTERNATE_OBJECT_DIRECTORIES",
             "GIT_CONFIG",
@@ -139,6 +139,221 @@ class WorktreeIssuePwfTests(unittest.TestCase):
         )
         self.assertIn("linked_worktree_issue_mapping_enforced", data["checks"])
         self.assertIn("nanosecond_timestamp_format", data["checks"])
+
+    # altitude-ok: exercises guard payload-translation logic against tmp repos
+    def test_claude_codex_harness_modes_deny_without_and_allow_with_plan(
+        self,
+    ) -> None:
+        env = _clean_git_env()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = _init_temp_git_repo(tmp_path, env)
+            wt = tmp_path / "demo-repo-planid"
+            _git(repo, "worktree", "add", "-b", "wt/planid", str(wt), "HEAD", env=env)
+
+            def invoke(harness: str, payload: dict[str, Any]) -> dict[str, Any]:
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        "-I",
+                        "-B",
+                        str(PWF_GUARD),
+                        "--harness",
+                        harness,
+                    ],
+                    input=json.dumps(payload),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return json.loads(proc.stdout)
+
+            def decision(out: dict[str, Any]) -> str:
+                return str(
+                    out.get("hookSpecificOutput", {}).get("permissionDecision", "allow")
+                )
+
+            claude_edit = {
+                "cwd": str(wt),
+                "tool_name": "Edit",
+                "tool_input": {"file_path": str(wt / "app.py")},
+            }
+            codex_patch = {
+                "cwd": str(wt),
+                "tool_name": "apply_patch",
+                "tool_input": {
+                    "command": "*** Begin Patch\n*** Update File: app.py\n*** Move to: moved.py\n@@\n-x\n+y\n*** End Patch\n"
+                },
+            }
+            # No PLAN_ID pin and no plan at all: both harnesses refused (#710 proof, red).
+            self.assertEqual(decision(invoke("claude", claude_edit)), "deny")
+            self.assertEqual(decision(invoke("codex", codex_patch)), "deny")
+            # Codex ~/ patch paths are literal cwd-relative, never home-expanded:
+            # they must be plan-checked inside the worktree, not allowed outside it.
+            tilde_patch = {
+                "cwd": str(wt),
+                "tool_name": "apply_patch",
+                "tool_input": {
+                    "command": "*** Begin Patch\n*** Add File: ~/new.py\n+hi\n*** Add File: ~root/evil.py\n+hi\n*** End Patch\n"
+                },
+            }
+            self.assertEqual(decision(invoke("codex", tilde_patch)), "deny")
+            # Sole plan exists but is not issue-linked and nothing is pinned: still refused.
+            wt_plan = wt / ".planning" / "2026-12-09-planid"
+            wt_plan.mkdir(parents=True)
+            (wt_plan / "task_plan.md").write_text(
+                "# Task Plan: PlanId\n\n## Goal\nDo things\n\n### Phase 1: Work\n**Status:** in_progress\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(decision(invoke("claude", claude_edit)), "deny")
+            self.assertEqual(decision(invoke("codex", codex_patch)), "deny")
+            # Recognized edits with no extractable target fail closed (#727 F2).
+            self.assertEqual(
+                decision(
+                    invoke(
+                        "claude",
+                        {"cwd": str(wt), "tool_name": "Edit", "tool_input": {}},
+                    )
+                ),
+                "deny",
+            )
+            self.assertEqual(
+                decision(
+                    invoke(
+                        "codex",
+                        {
+                            "cwd": str(wt),
+                            "tool_name": "apply_patch",
+                            "tool_input": {
+                                "command": "*** Begin Patch\n*** End Patch\n"
+                            },
+                        },
+                    )
+                ),
+                "deny",
+            )
+            # Non-edit tools are untouched by the guard.
+            self.assertEqual(
+                decision(
+                    invoke(
+                        "claude",
+                        {
+                            "cwd": str(wt),
+                            "tool_name": "Read",
+                            "tool_input": {"file_path": str(wt / "app.py")},
+                        },
+                    )
+                ),
+                "allow",
+            )
+            # Pin PLAN_ID + issue-linked plan in the linked worktree: allowed.
+            (wt_plan / "task_plan.md").write_text(
+                "# Task Plan: #710 PlanId\n\n### Phase 1: Work\n**Status:** in_progress\n",
+                encoding="utf-8",
+            )
+            (wt / "mise.local.toml").write_text(
+                '[env]\nPLAN_ID = "2026-12-09-planid"\nGITHUB_ISSUE = "710"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(decision(invoke("claude", claude_edit)), "allow")
+            self.assertEqual(decision(invoke("codex", codex_patch)), "allow")
+            self.assertEqual(decision(invoke("codex", tilde_patch)), "allow")
+            # Verbatim paths: a trailing space names a different file (#727 final F3/F4).
+            self.assertEqual(
+                decision(
+                    invoke(
+                        "claude",
+                        {
+                            "cwd": str(wt),
+                            "tool_name": "Edit",
+                            "tool_input": {"file_path": str(wt / "app.py ")},
+                        },
+                    )
+                ),
+                "allow",
+            )
+            main_plan = repo / ".planning" / "main-plan"
+            main_plan.mkdir(parents=True)
+            (main_plan / "task_plan.md").write_text(
+                "# Task Plan: #6 Main\n\n### Phase 1: Work\n**Status:** in_progress\n",
+                encoding="utf-8",
+            )
+            (repo / "mise.local.toml").write_text(
+                '[env]\nPLAN_ID = "main-plan"\nGITHUB_ISSUE = "6"\n',
+                encoding="utf-8",
+            )
+            # Exact docs path keeps the main-checkout bypass; the trailing-space
+            # variant is a different file and must not inherit it.
+            self.assertEqual(
+                decision(
+                    invoke(
+                        "claude",
+                        {
+                            "cwd": str(repo),
+                            "tool_name": "Edit",
+                            "tool_input": {
+                                "file_path": str(repo / "docs" / "guide.md")
+                            },
+                        },
+                    )
+                ),
+                "allow",
+            )
+            self.assertEqual(
+                decision(
+                    invoke(
+                        "claude",
+                        {
+                            "cwd": str(repo),
+                            "tool_name": "Edit",
+                            "tool_input": {
+                                "file_path": str(repo / "docs" / "guide.md ")
+                            },
+                        },
+                    )
+                ),
+                "deny",
+            )
+            self.assertEqual(
+                decision(
+                    invoke(
+                        "codex",
+                        {
+                            "cwd": str(repo),
+                            "tool_name": "apply_patch",
+                            "tool_input": {
+                                "command": "*** Begin Patch\n*** Update File: docs/guide.md \n@@\n-x\n+y\n*** End Patch\n"
+                            },
+                        },
+                    )
+                ),
+                "deny",
+            )
+            # Leading-whitespace patch headers are extracted too (F7): a hidden
+            # app.py header must not ride along behind a docs-bypass header.
+            self.assertEqual(
+                decision(
+                    invoke(
+                        "codex",
+                        {
+                            "cwd": str(repo),
+                            "tool_name": "apply_patch",
+                            "tool_input": {
+                                "command": "*** Begin Patch\n\u00a0*** Update File: app.py\n@@\n-x\n+y\n*** Add File: docs/guide.md\n+hi\n*** End Patch\n"
+                            },
+                        },
+                    )
+                ),
+                "deny",
+            )
+            # Main checkout stays refused for code edits even with a plan.
+            main_edit = {
+                "cwd": str(repo),
+                "tool_name": "Write",
+                "tool_input": {"file_path": str(repo / "app.py")},
+            }
+            self.assertEqual(decision(invoke("claude", main_edit)), "deny")
 
     def test_format_ns_timestamp_zero_pads(self) -> None:
         guard = _load_guard_module()

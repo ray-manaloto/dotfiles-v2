@@ -110,6 +110,152 @@ def test_working_dcg_is_delegated(tmp_path: Path, path: Path, event: str) -> Non
     assert proc.stdout.startswith("delegated:--agent")
 
 
+def _pwf_guard_command(path: Path) -> str:
+    data = json.loads(path.read_text())
+    for group in data["hooks"]["PreToolUse"]:
+        for hook in group["hooks"]:
+            if "agy-pwf-guard.py" in hook["command"]:
+                return str(hook["command"])
+    raise AssertionError(f"{path} lacks an agy-pwf-guard.py PreToolUse hook")
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"], ids=["claude", "codex"])
+def test_pwf_guard_launcher_denies_when_guard_missing(
+    tmp_path: Path, harness: str
+) -> None:
+    """#727 F1: a missing installed guard must deny, not allow edits through."""
+    command = _pwf_guard_command(ASSETS / harness / "dcg-hooks.json")
+    proc = subprocess.run(
+        ["/bin/sh", "-c", command],
+        input="{}",
+        text=True,
+        capture_output=True,
+        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        timeout=20,
+        check=False,
+    )
+    out = json.loads(proc.stdout)
+    assert proc.returncode == 0, proc.stderr
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert (
+        "PWF guard unavailable or failed"
+        in out["hookSpecificOutput"]["permissionDecisionReason"]
+    )
+
+
+def _run_launcher(
+    command: str, home: Path, payload: str
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["/bin/sh", "-c", command],
+        input=payload,
+        text=True,
+        capture_output=True,
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+        timeout=20,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"], ids=["claude", "codex"])
+@pytest.mark.parametrize(
+    "script",
+    ["raise SystemExit(1)\n", "pass\n"],
+    ids=["guard-crashes", "guard-empty-output"],
+)
+def test_pwf_guard_launcher_denies_when_guard_fails(
+    tmp_path: Path, harness: str, script: str
+) -> None:
+    """#727 re-review F1: a guard that dies or emits nothing must deny, not allow."""
+    hook = tmp_path / ".gemini" / "config" / "hooks" / "agy-pwf-guard.py"
+    hook.parent.mkdir(parents=True)
+    hook.write_text("#!/bin/sh\n" + script)
+    command = _pwf_guard_command(ASSETS / harness / "dcg-hooks.json")
+    proc = _run_launcher(command, tmp_path, "{}")
+    out = json.loads(proc.stdout)
+    assert proc.returncode == 0, proc.stderr
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"], ids=["claude", "codex"])
+@pytest.mark.parametrize(
+    "script",
+    [
+        'print("not json")\n',
+        'print("   ")\n',
+        'print("{")\n',
+        'print(\'{"hookSpecificOutput": {"permissionDecision": "allow"}}\')\n',
+    ],
+    ids=["malformed-json", "whitespace-only", "truncated-json", "wrong-decision"],
+)
+def test_pwf_guard_launcher_denies_on_malformed_output(
+    tmp_path: Path, harness: str, script: str
+) -> None:
+    """#727 final F1/F2: successful exit with invalid stdout must deny."""
+    hook = tmp_path / ".gemini" / "config" / "hooks" / "agy-pwf-guard.py"
+    hook.parent.mkdir(parents=True)
+    hook.write_text("#!/bin/sh\n" + script)
+    command = _pwf_guard_command(ASSETS / harness / "dcg-hooks.json")
+    proc = _run_launcher(command, tmp_path, "{}")
+    out = json.loads(proc.stdout)
+    assert proc.returncode == 0, proc.stderr
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert (
+        "unavailable or failed" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    )
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"], ids=["claude", "codex"])
+def test_pwf_guard_launcher_passthrough_when_guard_healthy(
+    tmp_path: Path, harness: str
+) -> None:
+    """Healthy guard: its JSON passes through capture unchanged (#727 F1)."""
+    import shutil
+
+    hook = tmp_path / ".gemini" / "config" / "hooks" / "agy-pwf-guard.py"
+    hook.parent.mkdir(parents=True)
+    shutil.copy(REPO / "unix/home/.gemini/config/hooks/agy-pwf-guard.py", hook)
+    command = _pwf_guard_command(ASSETS / harness / "dcg-hooks.json")
+    # Non-edit tool: guard allows with {}.
+    proc = _run_launcher(command, tmp_path, '{"tool_name":"Read","tool_input":{}}')
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {}
+    # Edit with no target: guard denies (F2) and the launcher passes it through.
+    tool = "Edit" if harness == "claude" else "apply_patch"
+    proc = _run_launcher(
+        command, tmp_path, json.dumps({"tool_name": tool, "tool_input": {}})
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+# altitude-ok: executes the doctor check's run block (shell logic in mise.toml)
+def test_pwf_guard_doctor_check_fails_when_self_check_fails(tmp_path: Path) -> None:
+    """#727 re-review F2: set -eu must make an early failure fail the whole check."""
+    import tomllib
+
+    run = tomllib.loads((REPO / "mise.toml").read_text())["doctor"]["checks"][
+        "agy-pwf-guard"
+    ]["run"]
+    assert "set -eu" in run
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_python = fake_bin / "python3"
+    fake_python.write_text("#!/bin/sh\nexit 1\n")
+    fake_python.chmod(0o755)
+    proc = subprocess.run(
+        ["/bin/sh", "-c", run],
+        cwd=REPO,
+        text=True,
+        capture_output=True,
+        env={"PATH": f"{fake_bin}:/usr/bin:/bin"},
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode != 0
+
+
 def test_agy_guard_denies_without_dcg(tmp_path: Path) -> None:
     payload = json.dumps(
         {"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}}

@@ -83,7 +83,7 @@ def worktree_plan_id(root: Path) -> str:
         data = tomllib.loads(
             (root / "mise.local.toml").read_text(encoding="utf-8", errors="replace")
         )
-    except OSError, tomllib.TOMLDecodeError:
+    except (OSError, tomllib.TOMLDecodeError):
         data = {}
     env = data.get("env") if isinstance(data, dict) else None
     plan_id = env.get("PLAN_ID") if isinstance(env, dict) else None
@@ -243,7 +243,9 @@ def reuse_commands(
 
 def push_would_pass(root: Path, branch: str, head: str, base: str) -> bool:
     """The hk pre-push receipts step is the authority (docs-only branches pass it with no receipts)."""
-    guard = root / GUARD_REL
+    # Under dotfiles-sanctioned the guard comes from the trusted export (DOTFILES_TRUSTED_ROOT, set by the launcher),
+    # never from the caller worktree being shipped; `root` is then only the repository the guard inspects.
+    guard = Path(os.environ.get("DOTFILES_TRUSTED_ROOT") or root) / GUARD_REL
     if not guard.is_file():
         return False
     line = f"refs/heads/{branch} {head} refs/heads/{branch} {'0' * 40}\n"

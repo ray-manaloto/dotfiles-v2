@@ -1,5 +1,5 @@
-# Codex and OpenCode start under fnox proxy run through the mise [wrappers] in ~/.config/mise/config.toml,
-# so no shell function stands in front of them here.
+# OpenCode launches through `mise run opencode:paid` (fnox opencode-paid profile), so no shell
+# function stands in front of it here.
 if [[ -r "${HOME}/.config/board/env.sh" ]]; then
 	. "${HOME}/.config/board/env.sh"
 fi

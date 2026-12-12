@@ -3,21 +3,21 @@
 lockfile_version = 5
 
 [[tools."http:tailscale"]]
-version = "1.106.3"
+version = "1.106.4"
 backend = "http:tailscale"
-specifiers = ["1.106.3"]
+specifiers = ["1.106.4"]
 
 [tools."http:tailscale".options]
 format = "tar.gz"
 strip_components = "1"
 
 [tools."http:tailscale"."platforms.linux-arm64"]
-checksum = "sha256:d02e91069fcb8cb6031cfc00d406db240905adc2f89d5937bd6a5d402ef4f2cb"
-url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"
+checksum = "sha256:60f9338104b1fef6cb1a9bfc2343ada46af245f31ec725851df267b8fa4d987d"
+url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_arm64.tgz"
 
 [tools."http:tailscale"."platforms.linux-x64"]
-checksum = "sha256:ac5448a454988d2463aca4676ba90a930d4c810169c1fd691c20c046692435e2"
-url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"
+checksum = "sha256:b2ed0c7b6109669d690ceef57e9112a0fc24f45c5cafacdc2ae999a91d1050f1"
+url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_amd64.tgz"
 
 [[tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996"]]
 version = "21.20261103.0"

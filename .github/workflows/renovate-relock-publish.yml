@@ -13,7 +13,7 @@
 name: renovate-relock-publish
 
 on:
-  workflow_run:  # zizmor: ignore[dangerous-triggers] Loads the default branch; the branch only supplies an allowlisted patch.
+  workflow_run: # zizmor: ignore[dangerous-triggers] Loads the default branch; the branch only supplies an allowlisted patch.
     workflows: [renovate-relock]
     types: [completed]
 
@@ -44,8 +44,8 @@ jobs:
     timeout-minutes: 10
     environment: renovate-relock
     permissions:
-      contents: write  # fallback push with GITHUB_TOKEN when the App is not configured
-      actions: write  # read the relock artifact; dispatch ci.yml for a fallback GITHUB_TOKEN push
+      contents: write # fallback push with GITHUB_TOKEN when the App is not configured
+      actions: write # read the relock artifact; dispatch ci.yml for a fallback GITHUB_TOKEN push
     env:
       BRANCH: ${{ github.event.workflow_run.head_branch }}
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -74,7 +74,7 @@ jobs:
 
       - name: Check out the relocked commit
         if: ${{ steps.patch.outputs.present == 'true' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
@@ -156,7 +156,7 @@ jobs:
       - name: Mint a repository-scoped push token
         id: app-token
         if: ${{ steps.trusted.outputs.same == 'true' && steps.app-config.outputs.present == 'yes' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RENOVATE_RELOCK_APP_CLIENT_ID }}
           private-key: ${{ secrets.RENOVATE_RELOCK_APP_PRIVATE_KEY }}

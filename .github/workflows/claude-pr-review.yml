@@ -28,15 +28,15 @@ jobs:
     name: Advisory Claude review of one PR's patches
     if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     permissions:
-      contents: read  # check out the trusted default-branch reviewer code
-      pull-requests: read  # read PR metadata and file patches via the REST API
+      contents: read # check out the trusted default-branch reviewer code
+      pull-requests: read # read PR metadata and file patches via the REST API
     runs-on: ubuntu-26.04
     # Up to four sequential review requests (60 s HTTP timeout each).
     timeout-minutes: 10
     environment: claude-pr-review
     steps:
       - name: Check out only the dispatched default-branch commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false

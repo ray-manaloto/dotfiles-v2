@@ -2,6 +2,11 @@
 # Optional opt-in apt caching proxy layer (`DOTFILES_APT_CACHE=http://<host>:3142 mise -E ...,ubuntu-cache bootstrap`).
 # Rewrites HTTPS apt fetches through apt-cacher-ultra (`http://HTTPS///...`) so InRelease + .deb
 # traffic caches cleanly without TLS MITM while preserving native apt signature verification.
+#
+# The pc cache endpoint is http://100.123.126.7:3142 (the pc tailnet address). The `pc` SSH
+# alias's MagicDNS name is never used: it resolves on a host shell but not inside a Docker
+# build network namespace, so a healthy hostname probe still fails every fetch in the build.
+# tasks/lib/apt-cache.sh probes the address and never passes an unreachable cache.
 
 [bootstrap.files."/etc/apt/apt.conf.d/39-apt-cache-proxy"]
 content = """

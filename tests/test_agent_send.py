@@ -1,12 +1,17 @@
 """Drive the agent-send executable against a scripted fake `hc` under a scratch HOME."""
 
 import contextlib
+import fcntl
+import hashlib
+import importlib.machinery
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -19,13 +24,24 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parent
 plan_path = root / "plan.json"
-import os, time
-for _ in range(50):
-    try:
-        plan = json.loads(plan_path.read_text())
-        break
-    except ValueError:
-        time.sleep(0.01)
+import fcntl, os, time
+# Every read-modify-write of the plan holds this lock, and the test's set_plan takes it too: without it an hc that
+# read the plan just before set_plan replaced it wrote its decremented copy back afterwards and undid the new plan.
+lock = open(root / "plan.lock", "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+
+
+def load():
+    for _ in range(50):
+        try:
+            return json.loads(plan_path.read_text())
+        except ValueError:
+            time.sleep(0.01)
+    raise SystemExit("fake hc: plan.json never became readable")
+
+
+# Release the lock (fcntl.LOCK_UN) before any sleep added below, or concurrent hc calls serialize behind it.
+plan = load()
 argv = sys.argv[1:]
 with open(root / "calls.jsonl", "a") as log:
     log.write(json.dumps(argv) + "\\n")
@@ -42,7 +58,7 @@ def status():
     state = states[0]
     if len(states) > 1:
         states.pop(0)
-    save()
+        save()  # never rewrite an unchanged plan: it would clobber a concurrent set_plan
     return state
 
 
@@ -52,13 +68,25 @@ if argv[0] in hang:
     seen[argv[0]] = seen.get(argv[0], 0) + 1
     save()
     if seen[argv[0]] > hang[argv[0]]:
+        fcntl.flock(lock, fcntl.LOCK_UN)
         time.sleep(3600)  # a hung hc: only the caller's own timeout can end this
+for key, verb in (("notfound", "get"), ("send_notfound", "send")):
+    if argv[0] == verb and plan.get(key, 0) > 0:
+        plan[key] -= 1
+        save()
+        sys.stderr.write(json.dumps({"error": {"kind": "not_found", "message": "no terminal", "hint": "see hc ls"}}) + "\\n")
+        sys.exit(3)
 if argv[0] == "get" and plan.get("get_fail", 0) > 0:
     plan["get_fail"] -= 1
     save()
     sys.exit(1)
 if argv[0] == "get":
-    time.sleep(plan.get("get_delay", 0))
+    delay = plan.get("get_delay", 0)
+    if delay:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        time.sleep(delay)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        plan = load()
     state = status()
     body = {"address": argv[1], "state": "live", "status": {"app": plan.get("app", "codex"), "state": state}}
     if state == "blocked":
@@ -66,8 +94,11 @@ if argv[0] == "get":
     print(json.dumps(body))
 elif argv[0] == "send":
     rcs = plan.get("send_rc", [0])
-    rc = rcs.pop(0) if len(rcs) > 1 else rcs[0]
-    save()
+    if len(rcs) > 1:
+        rc = rcs.pop(0)
+        save()
+    else:
+        rc = rcs[0]
     if rc == 10:
         sys.stderr.write(json.dumps({"error": {"kind": "status_mismatch", "message": "changed", "hint": "nothing was typed"}}) + "\\n")
     elif rc == 9:
@@ -96,7 +127,14 @@ def env(tmp_path):
     spawned = []
 
     def set_plan(
-        states, send_rc=(0,), app="codex", get_fail=0, hang_after=None, get_delay=0
+        states,
+        send_rc=(0,),
+        app="codex",
+        get_fail=0,
+        hang_after=None,
+        get_delay=0,
+        notfound=0,
+        send_notfound=0,
     ):
         tmp = bindir / "plan.next"
         tmp.write_text(
@@ -108,10 +146,16 @@ def env(tmp_path):
                     "get_fail": get_fail,
                     "hang_after": hang_after or {},
                     "get_delay": get_delay,
+                    "notfound": notfound,
+                    "send_notfound": send_notfound,
                 }
             )
         )
-        os.replace(tmp, bindir / "plan.json")
+        with (bindir / "plan.lock").open("a") as guard:
+            fcntl.flock(
+                guard, fcntl.LOCK_EX
+            )  # never replace the plan between an hc's read and its write-back
+            os.replace(tmp, bindir / "plan.json")
 
     def run(
         *args,
@@ -121,13 +165,24 @@ def env(tmp_path):
         get_fail=0,
         hang_after=None,
         get_delay=0,
+        notfound=0,
+        send_notfound=0,
         extra_env=None,
         background=False,
         ignore_hup=False,
     ):
         # --report and --cancel never call hc, so they leave a running waiter's plan alone.
         if not {"--report", "--cancel"} & set(args):
-            set_plan(states, send_rc, app, get_fail, hang_after, get_delay)
+            set_plan(
+                states,
+                send_rc,
+                app,
+                get_fail,
+                hang_after,
+                get_delay,
+                notfound,
+                send_notfound,
+            )
         environment = dict(
             os.environ,
             HOME=str(home),
@@ -181,7 +236,10 @@ def env(tmp_path):
         while time.monotonic() < deadline:
             found = list(pending.glob("*.json")) if pending.is_dir() else []
             if found:
-                return json.loads(found[0].read_text())["id"]
+                try:
+                    return json.loads(found[0].read_text())["id"]
+                except FileNotFoundError:
+                    pass
             time.sleep(0.05)
         raise AssertionError("waiter never wrote its pending record")
 
@@ -224,7 +282,14 @@ def test_status_mismatch_exits_75_without_typing_or_retry(env):
 # Item 3: a finished (done) Codex or Claude turn takes a plain send without --interrupt.
 @pytest.mark.parametrize("app", ["codex", "claude-code"])
 def test_done_is_deliverable(env, app):
-    result = env.run("t1", "--file", str(env.message), states=["done"], app=app)
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--allow-claude-typing",
+        states=["done"],
+        app=app,
+    )
     assert result.returncode == 0, result.stderr
     typed = env.lines("typed.jsonl")
     assert len(typed) == 1 and "--if" not in typed[0]
@@ -877,3 +942,303 @@ def test_bad_hc_timeout_does_not_break_cancel(env, value):
     )
     assert "Traceback" not in result.stderr
     assert "AGENT_SEND_HC_TIMEOUT" not in result.stderr
+
+
+# G4c Bug A: a Claude Code tab is never typed into (a focused subagent view swallows it).
+def test_claude_tab_refused_with_pointer_alternative(env):
+    result = env.run("t1", "--file", str(env.message), app="claude-code")
+    assert result.returncode == 66
+    assert "SendMessage" in result.stderr and "--allow-claude-typing" in result.stderr
+    assert env.lines("typed.jsonl") == []
+    assert [c for c in env.lines("calls.jsonl") if c[0] == "send"] == []
+    assert [r["outcome"] for r in env.receipts()] == ["claude_native"]
+    assert list((env.state / "agent-inbox/t1").glob("*.md"))
+
+
+def test_claude_tab_refused_under_when_idle_and_dry_run(env):
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "30s",
+        app="claude-code",
+    )
+    assert result.returncode == 66 and env.lines("typed.jsonl") == []
+    dry = env.run("t1", "--file", str(env.message), "--dry-run", app="claude-code")
+    assert dry.returncode == 66 and len(env.receipts()) == 1
+
+
+def test_non_claude_tab_still_typed(env):
+    result = env.run("t1", "--file", str(env.message), app="codex")
+    assert result.returncode == 0 and len(env.lines("typed.jsonl")) == 1
+
+
+# G4c Bug B: a recreate gap (hc get not_found) is retried until the TTL, not counted as gone.
+def test_when_idle_rides_out_recreate_gap(env):
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        notfound=6,
+    )
+    assert result.returncode == 0, result.stderr
+    assert len(env.lines("typed.jsonl")) == 1
+    outcomes = [r["outcome"] for r in env.receipts()]
+    assert (
+        outcomes[0] == "gap" and "resumed" in outcomes and outcomes[-1] == "delivered"
+    )
+
+
+def test_gap_mid_wait_not_counted_as_gone(env):
+    proc = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        states=["working"],
+        background=True,
+    )
+    env.wait_pending()
+    env.set_plan(["idle"], notfound=4)
+    assert proc.wait(timeout=60) == 0
+    assert len(env.lines("typed.jsonl")) == 1
+
+
+def test_send_time_not_found_is_retried_and_delivered_once(env):
+    # get answers idle; only the first hc send says not_found (own counter).
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        send_notfound=1,
+    )
+    assert result.returncode == 0, result.stderr
+    assert len(env.lines("typed.jsonl")) == 1
+    outcomes = [r["outcome"] for r in env.receipts()]
+    assert outcomes.count("delivered") == 1 and "gap" in outcomes
+    assert "gone" not in outcomes
+
+
+def test_gap_past_ttl_expires(env):
+    result = env.run(
+        "t1", "--file", str(env.message), "--when-idle", "--ttl", "2s", notfound=10**6
+    )
+    assert result.returncode == 124
+    outcomes = [r["outcome"] for r in env.receipts()]
+    assert outcomes[0] == "gap" and outcomes[-1] == "expired"
+    assert env.lines("typed.jsonl") == []
+
+
+def test_gap_receipts_do_not_close_a_pending_send_in_report(env):
+    env.run(
+        "t1", "--file", str(env.message), "--when-idle", "--ttl", "2s", notfound=10**6
+    )
+    entries = json.loads(env.run("--report", "--json").stdout)["entries"]
+    assert [e["status"] for e in entries] == ["expired"]
+
+
+def test_plain_send_to_missing_tab_fails_without_retry(env):
+    result = env.run("t1", "--file", str(env.message), notfound=1)
+    assert result.returncode != 0 and "not found" in result.stderr
+    assert env.lines("typed.jsonl") == []
+
+
+def test_report_names_the_relay_for_a_deferred_claude_send(env):
+    env.run("t1", "--file", str(env.message), app="claude-code")
+    (entry,) = json.loads(env.run("--report", "--json").stdout)["entries"]
+    assert entry["status"] == "claude_native"
+    assert "SendMessage" in entry["resend"] and "--when-idle" not in entry["resend"]
+
+
+def test_gap_backoff_never_overflows(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_SEND_STATE_DIR", str(tmp_path))
+    loader = importlib.machinery.SourceFileLoader("agent_send_under_test", str(SCRIPT))
+    module = types.ModuleType(loader.name)
+    loader.exec_module(module)
+    monkeypatch.setattr(module, "receipt", lambda *a, **k: None)
+    gap = module.Gap("id", {"target": "t1"})
+    gap.misses = 5000
+    assert gap.hit(3600) == module.GAP_CAP
+
+
+def test_gap_in_first_lookup_is_pending_and_delivered_carries_gap_seconds(env):
+    proc = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        notfound=10**6,
+        background=True,
+    )
+    env.wait_pending()  # visible to --cancel/--report while the tab is missing
+    env.set_plan(["idle"], notfound=0)
+    assert proc.wait(timeout=60) == 0
+    delivered = [r for r in env.receipts() if r["outcome"] == "delivered"]
+    assert delivered and delivered[-1].get("gap_seconds") is not None
+
+
+def test_claude_tab_returning_after_a_gap_is_refused_not_typed(env):
+    proc = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        app="claude-code",
+        notfound=10**6,
+        background=True,
+    )
+    env.wait_pending()
+    env.set_plan(["idle"], app="claude-code", notfound=0)
+    assert proc.wait(timeout=60) == 66
+    assert env.lines("typed.jsonl") == []
+    assert env.receipts()[-1]["outcome"] == "claude_native"
+
+
+def test_immediate_send_to_missing_tab_leaves_a_gone_receipt(env):
+    result = env.run("t1", "--file", str(env.message), notfound=1)
+    assert result.returncode == 1 and "not found" in result.stderr
+    assert env.lines("typed.jsonl") == []
+    assert [r["outcome"] for r in env.receipts()] == ["gone"]
+    (entry,) = json.loads(env.run("--report", "--json").stdout)["entries"]
+    assert entry["status"] == "gone"
+
+
+def test_dry_run_to_missing_tab_leaves_no_receipt(env):
+    result = env.run("t1", "--file", str(env.message), "--dry-run", notfound=1)
+    assert result.returncode != 0 and env.receipts() == []
+
+
+def test_send_time_not_found_on_an_immediate_send_leaves_a_gone_receipt(env):
+    result = env.run("t1", "--file", str(env.message), send_notfound=1)
+    assert result.returncode == 1 and "not found" in result.stderr
+    assert env.lines("typed.jsonl") == []
+    assert [r["outcome"] for r in env.receipts()] == ["gone"]
+
+
+def test_claude_tab_returning_after_a_gap_checks_the_queued_file_first(env):
+    proc = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        app="claude-code",
+        notfound=10**6,
+        background=True,
+    )
+    env.wait_pending()
+    env.message.write_text("edited during the gap\n")
+    env.set_plan(["idle"], app="claude-code", notfound=0)
+    assert proc.wait(timeout=60) == 65
+    assert env.lines("typed.jsonl") == []
+    assert env.receipts()[-1]["outcome"] == "changed"
+
+
+def test_pending_record_is_published_atomically(monkeypatch, tmp_path):
+    """Pending JSON files must be written to a temp file and published via os.replace, never truncated in place."""
+    monkeypatch.setenv("AGENT_SEND_STATE_DIR", str(tmp_path))
+    loader = importlib.machinery.SourceFileLoader("agent_send_under_test", str(SCRIPT))
+    module = types.ModuleType(loader.name)
+    loader.exec_module(module)
+    monkeypatch.setattr(module, "receipt", lambda *a, **k: None)
+
+    msg = tmp_path / "brief.md"
+    msg.write_text("Do the thing.\n")
+    digest = hashlib.sha256(msg.read_bytes()).hexdigest()
+    send_id = "20261207T000000.000000001-t1"
+    base = {"target": "t1", "file": str(msg), "sha256": digest, "sender": "local"}
+    replaced = []
+    real_replace = os.replace
+
+    def tracking_replace(src, dst):
+        dst_path = Path(dst)
+        if dst_path.parent == module.PENDING and dst_path.name == f"{send_id}.json":
+            src_path = Path(src)
+            assert not dst_path.exists()
+            assert src_path.parent == module.PENDING
+            assert not src_path.name.endswith(".json")
+            assert stat.S_IMODE(src_path.stat().st_mode) == 0o600
+            assert json.loads(src_path.read_text())["id"] == send_id
+            replaced.append((src_path, dst_path))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(module.os, "replace", tracking_replace)
+    saved = {
+        sig: signal.getsignal(sig)
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+    }
+    try:
+        rc = module.wait_and_send(
+            "t1",
+            "codex",
+            msg,
+            digest,
+            send_id,
+            1_000_000_000,
+            10,
+            base,
+            lambda _limit=0: ("codex", "idle"),
+            lambda _s: "idle",
+            lambda _s, _c, _u=0.0: 0,
+            module.Gap(send_id, base),
+            lambda _a: None,
+            None,
+        )
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+    assert rc == 0
+    assert len(replaced) == 1
+
+
+def test_sigterm_during_pending_publish_records_cancelled_receipt(tmp_path):
+    """SIGTERM arriving as soon as the pending record is published must cancel cleanly (125), never die unregistered."""
+    msg = tmp_path / "brief.md"
+    msg.write_text("Do the thing.\n")
+    digest = hashlib.sha256(msg.read_bytes()).hexdigest()
+    script = (
+        "import importlib.machinery, os, pathlib, signal, sys, types\n"
+        f"os.environ['AGENT_SEND_STATE_DIR'] = {str(tmp_path)!r}\n"
+        f"loader = importlib.machinery.SourceFileLoader('agent_send_under_test', {str(SCRIPT)!r})\n"
+        "module = types.ModuleType(loader.name)\n"
+        "loader.exec_module(module)\n"
+        "real_write = module.write_atomic\n"
+        "def write_then_sigterm(path, text, *, prefix):\n"
+        "    real_write(path, text, prefix=prefix)\n"
+        "    if path.name.endswith('.json'):\n"
+        "        os.kill(os.getpid(), signal.SIGTERM)\n"
+        "module.write_atomic = write_then_sigterm\n"
+        f"msg = pathlib.Path({str(msg)!r})\n"
+        f"send_id = '20261207T000000.000000002-t1'\n"
+        f"base = {{'target': 't1', 'file': str(msg), 'sha256': {digest!r}, 'sender': 'local'}}\n"
+        "rc = module.wait_and_send('t1', 'codex', msg, base['sha256'], send_id, 1_000_000_000, 10, base, "
+        "lambda _limit=0: ('codex', 'working'), lambda _s: None, lambda _s, _c, _u=0.0: 0, "
+        "module.Gap(send_id, base), lambda _a: None, None)\n"
+        "sys.exit(rc)\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 125, proc.stderr
+    receipts_path = tmp_path / "agent-send/receipts.jsonl"
+    (row,) = [json.loads(x) for x in receipts_path.read_text().splitlines()]
+    assert row["outcome"] == "cancelled" and row["reason"] == "SIGTERM"
+    assert not list((tmp_path / "agent-send/pending").glob("*"))

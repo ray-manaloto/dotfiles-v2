@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+#MISE description="Sync a pc project guest and run its D45 C++26 readiness checks (cpp:cert, cpp:reflection, project checks, cpp:ready); fails if any fails"
+#USAGE flag "--project <ray-manaloto/repo>" required=#true help="Project whose guest proj-<repo> runs on pc"
+#USAGE flag "--preset <preset>" required=#true help="Configure preset from /project/CMakePresets.json for cpp:ready"
+#USAGE flag "--shipkit <dir>" required=#true help="Local shipkit checkout for the cpp:cert C++26 acceptance build"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias"
+#USAGE flag "--ref <ref>" default="main" help="dotfiles-v2 ref the guest's /workspace is synced to"
+#USAGE flag "--sha <sha>" help="Pin the sync to this commit (40 hex, on origin/<ref>)"
+#USAGE flag "--result-file <path>" help="Write the structured result (per-step passed, ready, tested sha) to this file; ready:table trusts only this, never stdout"
+#USAGE flag "--no-sync" help="Check the guest as it is, without container:sync first"
+# The guest recipe for release-review slug 0g, reused by the guests of later slugs (H-11).
+# docs/project-containers.md "C++26 readiness (D45)" lists the checks; this runs every one of them,
+# prints one verdict line per step and exits 1 when any step failed (a failed sync stops before the checks).
+set -euo pipefail
+
+project="$(printf '%s' "${usage_project:?}" | tr '[:upper:]' '[:lower:]')"
+preset="${usage_preset:?}"
+shipkit="${usage_shipkit:?}"
+host="${usage_host:-pc}"
+ref="${usage_ref:-main}"
+sha="${usage_sha:-}"
+result_file="${usage_result_file:-}"
+
+if [[ ! ${project} =~ ^ray-manaloto/[a-z0-9][a-z0-9-]*$ || ${project} == ray-manaloto/dotfiles-v2 ]]; then
+	echo "cpp:guest-accept: --project takes ray-manaloto/<repo> (not dotfiles-v2), got '${project}'" >&2
+	exit 64
+fi
+# The preset is spliced into a guest shell command, so only preset-name characters pass.
+if [[ ! ${preset} =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+	echo "cpp:guest-accept: --preset must be a configure preset name, got '${preset}'" >&2
+	exit 64
+fi
+if [[ ! -d ${shipkit} ]]; then
+	echo "cpp:guest-accept: --shipkit ${shipkit} is not a directory" >&2
+	exit 64
+fi
+if [[ -n ${sha} && ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
+	echo "cpp:guest-accept: --sha needs 40 lowercase hex digits" >&2
+	exit 64
+fi
+if [[ ! ${host} =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ || ! ${ref} =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then
+	echo "cpp:guest-accept: --host and --ref take a host alias and a branch name" >&2
+	exit 64
+fi
+# cpp:cert runs from the repo root, so pin a relative --shipkit to the caller's cwd now.
+shipkit="$(CDPATH='' cd -- "${shipkit}" && pwd)"
+no_sync=false
+[[ ${usage_no_sync:-false} != true ]] || no_sync=true
+# --no-sync checks the guest as it is, so a pin would be silently ignored.
+if [[ ${no_sync} == true && -n ${sha} ]]; then
+	echo "cpp:guest-accept: --sha needs a sync; drop --no-sync or --sha" >&2
+	exit 64
+fi
+
+guest="proj-${project#*/}"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+nfailed=0
+failed_ids=""
+verdicts=()
+
+step() {
+	local id="$1" rc=0
+	shift
+	printf '== cpp:guest-accept %s: %s\n' "${id}" "$*" >&2
+	"$@" </dev/null || rc=$?
+	if ((rc == 0)); then
+		verdicts+=("PASS ${id}")
+	else
+		verdicts+=("FAIL ${id} (exit ${rc})")
+		nfailed=$((nfailed + 1))
+		failed_ids="${failed_ids:+${failed_ids} }${id}"
+	fi
+	return "${rc}"
+}
+
+in_guest() {
+	mise -C "${root}" run container:shell --target pc --host "${host}" --project "${project}" "$1"
+}
+
+guest_head() {
+	in_guest 'git -C /project rev-parse HEAD' 2>/dev/null </dev/null | tr -d '\r' | grep -E '^[0-9a-f]{40}$' | tail -n 1 || true
+}
+
+report() {
+	local line tested_after tested_json=null steps_json="" id ok
+	# The structured result goes to a file the caller made: project output on stdout/stderr can print any
+	# line it likes, so ready:table never trusts those. The sha is set only when /project held still.
+	tested_after="$(guest_head)"
+	if [[ -n ${tested_before:-} && ${tested_before} == "${tested_after}" ]]; then
+		tested_json="\"${tested_after}\""
+	fi
+	if [[ -n ${result_file} ]]; then
+		for line in "${verdicts[@]}"; do
+			id="${line#* }"
+			id="${id%% *}"
+			ok=false
+			[[ ${line} != PASS\ * ]] || ok=true
+			steps_json+="${steps_json:+,}{\"id\":\"${id}\",\"passed\":${ok}}"
+		done
+		printf '{"tested_sha":%s,"ready":%s,"steps":[%s]}\n' "${tested_json}" "$((nfailed == 0 ? 1 : 0))" "${steps_json}" |
+			sed 's/"ready":1/"ready":true/; s/"ready":0/"ready":false/' >"${result_file}"
+	fi
+	for line in "${verdicts[@]}"; do
+		printf 'cpp:guest-accept: %s\n' "${line}"
+	done
+	if ((nfailed > 0)); then
+		printf 'cpp:guest-accept: %s NOT READY (failed: %s)\n' "${guest}" "${failed_ids}"
+		exit 1
+	fi
+	printf 'cpp:guest-accept: %s READY\n' "${guest}"
+}
+
+if [[ ${no_sync} == false ]]; then
+	sync=(mise -C "${root}" run container:sync --target pc --host "${host}" --project "${project}" --ref "${ref}")
+	[[ -z ${sha} ]] || sync+=(--sha "${sha}")
+	step sync "${sync[@]}" || report
+fi
+
+tested_before="$(guest_head)"
+# Every check runs even after another fails, so one run shows the guest's whole state.
+step cert mise -C "${root}" run cpp:cert --target pc --host "${host}" --container "${guest}" --shipkit "${shipkit}" || true
+step reflection in_guest 'mise -C /workspace run cpp:reflection' || true
+# The two project checks are separate steps: a failing hk check must not hide the doctor's findings.
+step project-hk in_guest 'hk check --all' || true
+step project-doctor in_guest 'mise doctor project' || true
+step ready in_guest "mise -C /workspace run cpp:ready --preset ${preset}" || true
+report

@@ -7,9 +7,9 @@
   // marketplaces), held deps ("Keep held deps out" rule), agentsview, ollama and mise `pypi:` tools (own PRs,
   // see the rules below), which would otherwise gate the whole group.
   extends: ["group:allNonMajor", "github>ray-manaloto/renovate-config#v1.2.1"],
-  // Daily, zero-touch updates (docs/deps/renovate.md). This repo has allow_auto_merge=false and no branch
-  // protection, so GitHub-native auto-merge never fires: Renovate merges its own PRs once every status check on
-  // the branch is green (`ignoreTests` stays unset).
+  // Daily, zero-touch updates (docs/deps/renovate.md). GitHub-native auto-merge is available
+  // (allow_auto_merge=true since 2026-12-08, gated by the `main: required CI` ruleset) but unused here:
+  // Renovate merges its own PRs once every status check on the branch is green (`ignoreTests` stays unset).
   platformAutomerge: false,
   automerge: true,
   automergeType: "pr",
@@ -31,6 +31,16 @@
   // Commits by this author do not count as manual edits: the renovate-relock-publish workflow commits the relocked mise.lock
   // and sidecars to renovate/* branches as github-actions[bot], and Renovate must keep rebasing and updating them.
   gitIgnoredAuthors: ["41898282+github-actions[bot]@users.noreply.github.com"],
+  // Never manage a doctor canary: each tree under tests/fixtures/doctor-canaries/ is a known-bad repo
+  // that the canary runner feeds to a check (hk step check-canaries), so a bot bump would rewrite the
+  // very fact the canary asserts. The shared preset deliberately disables :ignoreModulesAndTests, and
+  // ignorePaths does not merge upstream, so this list replaces both the preset's and Renovate's own
+  // defaults (repeated here): doctor check renovate-canary-ignores fails if a canary tree falls outside it.
+  ignorePaths: [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "tests/fixtures/doctor-canaries/**",
+  ],
   customManagers: [
     {
       customType: "regex",
@@ -120,6 +130,51 @@
         "ghcr\\.io/jdx/mise:(?<currentValue>[0-9]{4}\\.[0-9]+\\.[0-9]+)@(?<currentDigest>sha256:[a-f0-9]{64})",
       ],
     },
+    // The FROM ARGs carry a version and the image digest. One manager must own each, or a
+    // version bump leaves the old digest behind:
+    // - RUNNER_VERSION is owned by the regex manager below (docker datasource). Its digest
+    //   group is optional: a Dockerfile without a digest still matches, the resolved update
+    //   writes `@<digest>`, and tasks/py/deps_bulk_pins skips the group when it is absent.
+    //   The dockerfile manager's dep for that image is disabled by the packageRules entry.
+    // - MISE_VERSION is owned by the built-in dockerfile manager (jdxcode/mise is in the
+    //   preset's mise group by package name, so it still ships with the mise bump).
+    {
+      customType: "regex",
+      description: "Tracks the pc runner image pins (/etc/gha-runner/Dockerfile): actions/runner (RUNNER_VERSION; a JIT runner cannot disable self-update, so keeping the image current is what avoids an in-job update), sccache and uv; deps:bulk ships the bumps together and `gha-slot build` rebuilds the image",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      ],
+      datasourceTemplate: "docker",
+      depNameTemplate: "actions/runner",
+      packageNameTemplate: "ghcr.io/actions/actions-runner",
+      matchStrings: [
+        "ARG RUNNER_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?",
+      ],
+      autoReplaceStringTemplate: "ARG RUNNER_VERSION={{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}",
+    },
+    {
+      customType: "regex",
+      description: "Tracks SCCACHE_VERSION in the pc runner image Dockerfile",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      ],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "mozilla/sccache",
+      packageNameTemplate: "mozilla/sccache",
+      extractVersionTemplate: "^v(?<version>.+)$",
+      matchStrings: ["ARG SCCACHE_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
+    },
+    {
+      customType: "regex",
+      description: "Tracks UV_VERSION in the pc runner image Dockerfile",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      ],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "astral-sh/uv",
+      packageNameTemplate: "astral-sh/uv",
+      matchStrings: ["ARG UV_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
+    },
     {
       customType: "regex",
       description: "Updates the tag and digest of the Scrutiny omnibus image in pc's scrutiny.service",
@@ -197,6 +252,14 @@
   ],
   packageRules: [
     {
+      description: "gha-runner.Dockerfile's actions-runner FROM ARG is owned by the regex manager above, which moves version and digest together; the built-in dockerfile manager would also pin the ARG value and could leave a stale digest behind a regex bump. Only that image is disabled, and only for this file: jdxcode/mise (MISE_VERSION) stays with the dockerfile manager, and its apt extraction is untouched.",
+      matchManagers: ["dockerfile"],
+      matchDatasources: ["docker"],
+      matchPackageNames: ["ghcr.io/actions/actions-runner"],
+      matchFileNames: ["unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"],
+      enabled: false,
+    },
+    {
       description: "LLVM tarball bumps need the LLVM_SHA256_* and LLVM_SRC_SHA256 ARGs edited by hand: open the PR, never group or automerge it",
       matchDepNames: ["llvm"],
       groupName: null,
@@ -259,7 +322,7 @@
       automerge: false,
     },
     {
-      description: "ollama is pinned in three places (config.pc.toml, tasks/hub/up ollama_ver, lib/pc_hub/config.py OLLAMA_VERSION) and Renovate bumps only the first, so its PR fails the pin-parity test: keep it out of the all-non-major group and never automerge it; bump the other two sites by hand on its branch.",
+      description: "ollama is pinned in config.pc.toml (the pc mise pin); the pc Hub installer and service constants moved to ray-manaloto/pc-hub. Keep it out of the all-non-major group and never automerge it; relock mise.pc.lock on its branch.",
       matchDepNames: ["ollama"],
       groupName: null,
       automerge: false,

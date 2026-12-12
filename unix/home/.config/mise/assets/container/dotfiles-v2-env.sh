@@ -10,7 +10,14 @@ export MISE_DATA_DIR=/opt/mise
 export MISE_CACHE_DIR=/opt/mise/cache
 export MISE_ENV=container
 export MISE_YES=1
-export MISE_TRUSTED_CONFIG_PATHS="${DOTFILES_V2_ROOT:+${DOTFILES_V2_ROOT}:}/workspace:/home/dev/.config/mise"
+export MISE_TRUSTED_CONFIG_PATHS="${DOTFILES_V2_ROOT:+${DOTFILES_V2_ROOT}:}/workspace:/project:/home/dev/.config/mise"
+# vcpkg's CMake toolchain needs VCPKG_ROOT before mise runs (a bare cmake, a script, ssh). The docker
+# image sets the same value for docker exec; `latest` is the symlink mise keeps to the newest install.
+# An inherited VCPKG_ROOT that holds vcpkg.cmake is kept (a dangling one is replaced); a project
+# mise.toml [env] still wins wherever mise resolves it.
+if [ ! -f "${VCPKG_ROOT:-/nonexistent}/scripts/buildsystems/vcpkg.cmake" ] && [ -f "${MISE_DATA_DIR}/installs/github-microsoft-vcpkg-tool/latest/scripts/buildsystems/vcpkg.cmake" ]; then
+	export VCPKG_ROOT="${MISE_DATA_DIR}/installs/github-microsoft-vcpkg-tool/latest"
+fi
 if [ -n "${BASH_VERSION:-}" ]; then
 	export HISTFILE=/home/dev/.local/state/shell/bash_history
 fi

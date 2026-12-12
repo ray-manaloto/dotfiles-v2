@@ -5,3 +5,10 @@ tools = ["antigravity", "claude-code", "codex", "opencode"]
 [[overrides]]
 paths = ["unix/home/.config/opencode/opencode.json"]
 disabled_rules = ["OC-CFG-022"]
+
+# openwiki/ is an optional generated evidence index, absent from clean checkouts; the
+# OpenWiki AGENTS.md block intentionally points at openwiki/quickstart.md. Remove once the
+# generated index is committed.
+[[overrides]]
+paths = ["AGENTS.md"]
+disabled_rules = ["CDX-AG-005"]

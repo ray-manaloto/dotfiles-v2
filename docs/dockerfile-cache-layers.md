@@ -17,7 +17,7 @@ Host load at build start was 19 to 30 under a gate slot. Bytes are the builder c
 |---|---|---|---|
 | Cold (fresh builder, `--no-cache`) | 1225 s | all: clangd extract 225 s, apt 32 s + 6 s, tools + bootstrap RUN 537 s, SBOM/provenance 61 s, image export 306 s | 4.40 GB |
 | Warm (identical rebuild) | 111 s | none (all `CACHED`, SBOM included); only the image export | 7.5 KB |
-| Task-only edit (comment appended to `tasks/roll/snapshot`) | 682 s | the `/tmp/phase1b` COPY and the one RUN (357 s), SBOM/provenance 37 s, export 236 s | 1.83 GB |
+| Task-only edit (comment appended to `tasks/herdr/tidy`) | 682 s | the `/tmp/phase1b` COPY and the one RUN (357 s), SBOM/provenance 37 s, export 236 s | 1.83 GB |
 
 Inside the 357 s RUN of the task-only edit, `mise install --locked` took 71 s (74 tools; it
 re-downloaded archives at network speed, so it is download-bound). The remaining 284 s is `mise run bootstrap`, which downloads
@@ -41,3 +41,22 @@ Revisit if the bootstrap installers move to their own cached layer or the instal
 a few minutes. A split would then need a guard comparing the files the
 install reads (config, `mise*.lock`, `locks/`, hook tasks and their sources) with the COPY
 list.
+
+## Update 2026-12-04 (G6): phase 1b copies only what the install reads
+
+The decision above optimised wall time of a rebuild. G6 is a different cost: lock-step
+`ctr-mac` rebuilt the image on every merge because `image_inputs` treated the whole mise
+directory as a build input, and every Mac rebuild is multi-GB of disk churn (the 2026-12-02
+disk incident). Phase 1b now copies an explicit list (config layers, `mise*.lock`, `locks/`,
+`lib/retry-on-download-mismatch.sh`, `lib/reviewer_plugins.py`, `assets/reviewer-plugins.json`,
+`tasks/bootstrap/`, and the `host:harden-bins` postinstall task), so a merge that touches none
+of them is a lock-step skip. `tests/test_dockerfile_phase1b_inputs.py` is the guard the earlier
+note asked for: it checks the list against the `config.toml` postinstall hooks, the `bootstrap` depends,
+their `#MISE depends`, and the `lib/` and `assets/` files the bootstrap tasks and `reviewer_plugins.py` name. A hook added in another config layer is not covered.
+
+Measured on the Mac (`desktop-linux`, arm64, 79% used, 395 GiB free, same flags as
+`tasks/container/up`): build A with the narrowed COPY list took 595 s and added about 38 GiB
+of cache. Build B, after editing `tasks/herdr/tidy` and `lib/dotfiles_py/__init__.py`
+(non-inputs), ran in 4 s with every layer `CACHED`, including the phase 1b RUN. Over the last 40
+first-parent merges the old inputs would have rebuilt on 33; the narrowed inputs on 15
+(`config.toml`, `mise.lock` and `config.container.toml` still change often and stay inputs).

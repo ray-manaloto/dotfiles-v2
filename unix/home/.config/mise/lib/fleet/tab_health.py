@@ -62,7 +62,7 @@ def tab_health(agent: str, cwd: str | None, screen: str) -> tuple[list[str], lis
     if cwd:
         try:
             Path(cwd).stat()
-        except FileNotFoundError, NotADirectoryError:
+        except (FileNotFoundError, NotADirectoryError):
             errors.append("working directory disappeared; close the landed tab")
         except OSError:
             errors.append("working directory could not be inspected; check access")
@@ -120,17 +120,31 @@ def _read(*args: str, timeout: float = READ_TIMEOUT_SECONDS) -> str:
     """Run a probe in its own session so a timeout also kills its descendants."""
     if timeout <= 0:
         raise subprocess.TimeoutExpired(args, 0)
-    with subprocess.Popen(
-        args,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        # A tab screen can hold arbitrary bytes; never let one abort the check.
-        errors="replace",
-        start_new_session=True,
-    ) as proc:
+    # Spawn and register atomically with respect to SIGTERM: a TERM landing
+    # between exec and the registration would miss this probe's session, which
+    # the wrapper's later killpg of the check's own group cannot reach.
+    # Main thread only: the mask and the Python handler are both per main thread.
+    # A pending TERM raising at unmask leaves proc un-waited; harmless, the
+    # handler has SIGKILLed its group and the check is exiting.
+    old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    try:
+        proc = subprocess.Popen(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            # A tab screen can hold arbitrary bytes; never let one abort the check.
+            errors="replace",
+            start_new_session=True,
+            # The blocked mask survives exec; give the probe its normal one.
+            preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, old_mask),
+        )
         _ACTIVE_PROBES.add(proc.pid)
+    finally:
+        # A pending SIGTERM is delivered here, with the probe already registered.
+        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+    with proc:
         try:
             out, _ = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -161,7 +175,7 @@ def _when(epoch: object) -> str:
         return "unknown"
     try:
         return datetime.fromtimestamp(epoch, tz=UTC).strftime("%Y-%m-%dT%H:%MZ")
-    except OverflowError, OSError, ValueError:
+    except (OverflowError, OSError, ValueError):
         return "unknown"
 
 
@@ -201,7 +215,7 @@ def probed_quota(deadline: Deadline) -> tuple[list[str], list[str]]:
             and isinstance(row.get("harness"), str)
             and isinstance(row.get("quota"), dict)
         }
-    except OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError:
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return [], [
             "agy and codex quota unavailable; inspect mise run env:quota --json"
         ]
@@ -257,7 +271,7 @@ def claude_quota(now: float | None = None) -> tuple[list[str], list[str]]:
             "claude quota unknown: ~/.cache/claude-usage.json missing; "
             "open a subscriber Claude session with the managed statusline"
         ]
-    except OSError, ValueError, TypeError:
+    except (OSError, ValueError, TypeError):
         return [], ["claude quota unreadable: ~/.cache/claude-usage.json is malformed"]
     rows: list[str] = []
     warnings: list[str] = []
@@ -376,7 +390,7 @@ def check() -> tuple[list[str], list[str], list[str], str]:
         count += 1
         try:
             screen = _read("hc", "read", address, timeout=timeout)
-        except OSError, subprocess.SubprocessError:
+        except (OSError, subprocess.SubprocessError):
             screen = ""
         if not screen.strip():
             errors.append(f"{label}: screen unavailable; inspect hc read")

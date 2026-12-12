@@ -197,8 +197,8 @@ def test_check_cpp26_core_passes_on_repo() -> None:
         ),
         (
             "docker/ubuntu/Dockerfile",
-            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \\\n    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
-            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 \\\n    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
+            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \\\n        -o Acquire::https::CaInfo",
+            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 \\\n        -o Acquire::https::CaInfo",
             "apt-get line missing '-o APT::Update::Error-Mode=any'",
         ),
         (
@@ -221,20 +221,20 @@ def test_check_cpp26_core_passes_on_repo() -> None:
         ),
         (
             "docker/ubuntu/Dockerfile",
-            "--no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
-            "--no-install-recommends -o Acquire::Retries=80 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
+            "--no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 \\\n        -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt ca-certificates",
+            "--no-install-recommends -o Acquire::Retries=80 -o Acquire::Retries::Delay::Maximum=60 \\\n        -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt ca-certificates",
             "apt-get line missing '-o Acquire::Retries=8'",
         ),
         (
             "docker/ubuntu/Dockerfile",
-            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \\\n    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
-            "apt-get \\\n        update \\\n    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
+            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \\\n        -o Acquire::https::CaInfo",
+            "apt-get \\\n        update \\\n        -o Acquire::https::CaInfo",
             "apt-get line missing '-o APT::Update::Error-Mode=any'",
         ),
         (
             "docker/ubuntu/Dockerfile",
-            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \\\n    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
-            "apt-get -o Acquire::Retries=5 update \\\n    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
+            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \\\n        -o Acquire::https::CaInfo",
+            "apt-get -o Acquire::Retries=5 update \\\n        -o Acquire::https::CaInfo",
             "apt-get line missing '-o APT::Update::Error-Mode=any'",
         ),
         (
@@ -1159,9 +1159,13 @@ def test_cpp_cert_unique_build_tag_and_isolated_shipkit_dir(tmp_path: Path) -> N
     ssh_stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     ssh_stub.chmod(0o755)
 
+    free_gib = tmp_path / "free-gib"
+    free_gib.write_text("1000", encoding="utf-8")
     base_env = {
         "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
         "HOME": str(tmp_path),
+        "DOTFILES_GATE_TEST_HOOKS": "1",
+        "DOTFILES_MAC_BUILD_FREE_GIB_FILE": str(free_gib),
     }
 
     # 1. --build must use an invocation-unique tag, not shared dotfiles-v2-cpp-cert:<sha12>.
@@ -2022,9 +2026,13 @@ def test_cpp_cert_platform_aware_target_default_and_fail_fast(
     )
     uname_stub.chmod(0o755)
 
+    free_gib = tmp_path / "free-gib"
+    free_gib.write_text("1000", encoding="utf-8")
     base_env = {
         "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
         "HOME": str(tmp_path),
+        "DOTFILES_GATE_TEST_HOOKS": "1",
+        "DOTFILES_MAC_BUILD_FREE_GIB_FILE": str(free_gib),
     }
 
     # On Linux, omitting --target must default to pc (never all/mac).
@@ -2061,7 +2069,14 @@ def test_cpp_cert_platform_aware_target_default_and_fail_fast(
 @pytest.mark.parametrize(
     ("probe", "command", "args", "output", "success", "failure"),
     [
-        ("V2", "unshare", "-Ur id -u", "0", "mapped the caller", "V2    FAIL"),
+        (
+            "V2",
+            "unshare",
+            "--user --map-root-user --pid --fork --mount-proc id -u",
+            "0",
+            "with fresh /proc",
+            "V2    FAIL",
+        ),
         (
             "V6",
             "chrt",
@@ -2171,7 +2186,7 @@ def test_ubuntu_probes_v4_requires_zero_exit_status(tmp_path: Path) -> None:
                 'mkdir -p "$bdir"',
                 'cat > "$bdir/m" <<EOF',
                 "#!/bin/sh",
-                "echo 'import std ok'",
+                "echo 'import std ok; probe_mod 42'",
                 'exit "${TEST_M_EXIT:-1}"',
                 "EOF",
                 'chmod 755 "$bdir/m"',
@@ -2420,10 +2435,14 @@ def test_cpp_cert_build_pins_builder_and_platform_from_daemon(tmp_path: Path) ->
             p = fake_bin / name
             p.write_text(body, encoding="utf-8")
             p.chmod(0o755)
+        free_gib = case_dir / "free-gib"
+        free_gib.write_text("1000", encoding="utf-8")
         env = {
             "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
             "HOME": str(case_dir),
             "BUILDX_BUILDER": "bogus-builder",
+            "DOTFILES_GATE_TEST_HOOKS": "1",
+            "DOTFILES_MAC_BUILD_FREE_GIB_FILE": str(free_gib),
             "usage_target": target,
             "usage_build": "true",
         }

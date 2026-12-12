@@ -4,6 +4,8 @@ description: >-
   Use when fetching, scraping, searching, mapping, or crawling web pages cleanly
   via `webclaw` (free local tier), `firecrawl` (`npm:firecrawl-cli` via `fnox`
   research proxy or `pc` gateway), and `agent-browser` without Firecrawl MCP bloat.
+metadata:
+  upstream-kind: original
 ---
 
 # Web Extraction & Search (`webclaw` -> `firecrawl` -> `agent-browser`)
@@ -11,14 +13,16 @@ description: >-
 Follow the 3-tier CLI pipeline (CLI/SDK preferred over the MCP):
 
 1. **Tier 0 (Fast local TLS fetch, 0 keys, 0 credits): `webclaw`**
-   Use `webclaw` first for static docs, changelogs, and `llms.txt`:
+   Use `webclaw` first for static docs, changelogs, and `llms.txt`. Tier-0 is the
+   `+browser` cargo build and can `--render always` where Chrome exists (pinned CfT
+   `chrome` shim); guests without Chrome route JS rendering to Tier 1 (tier policy unchanged):
 
    ```sh
    webclaw "https://mise.jdx.dev/llms.txt" --format markdown
    ```
 
 2. **Tier 1 (JS rendering, search, site map, crawl, PDF/Office): `firecrawl` (`1.30.0`)**
-   - On macOS host: invoke via scoped `fnox` research profile (keeps `NODE_EXTRA_CA_CERTS` and `NODE_USE_ENV_PROXY=1` intact for Node 26):
+   - Direct route (a machine that holds the research profile): invoke via scoped `fnox` research profile (keeps `NODE_EXTRA_CA_CERTS` and `NODE_USE_ENV_PROXY=1` intact for Node 26):
 
    ```sh
    fnox --non-interactive -c ~/.config/fnox/research.toml -P research --no-defaults proxy run -- \
@@ -30,7 +34,7 @@ Follow the 3-tier CLI pipeline (CLI/SDK preferred over the MCP):
 
    - Always pass `--sources web` on `firecrawl search` unless `research` or `developer` index is explicitly intended.
    - Save large payloads with `-o <tmp-file>` and inspect slices (`head`/`grep`) instead of dumping whole pages into context.
-   - On guests (`2–4`) over the guest Tailscale proxy or `pc` `firecrawl-local` gateway:
+   - Gateway route (a machine with no key, over its Tailscale proxy or the `pc` `firecrawl-local` gateway):
 
    ```sh
    env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1 \

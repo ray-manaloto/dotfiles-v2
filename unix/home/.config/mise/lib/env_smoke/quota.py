@@ -41,7 +41,7 @@ ZCODE_LOG_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\.log$")
 
 CLAUDE_SMOKE_MODEL = "haiku"
 CODEX_SMOKE_MODEL = "gpt-6-luna"
-AGY_SMOKE_MODEL = "gemini-3.8-flash-low"
+AGY_SMOKE_MODEL = "gemini-4-neon-low"
 AGY_FALLBACK_MODEL = "gpt-oss-120b-medium"
 OPENCODE_SMOKE_MODEL = "opencode/deepseek-v4.1-flash-free"
 ZCODE_SMOKE_MODEL = "account:zai-start-plan/GLM-5.3-Flash"
@@ -86,7 +86,7 @@ def iso_time(value: object) -> str | None:
                 parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
         else:
             return None
-    except AttributeError, OSError, OverflowError, TypeError, ValueError:
+    except (AttributeError, OSError, OverflowError, TypeError, ValueError):
         return None
     return parsed.isoformat() if parsed.tzinfo is not None else None
 
@@ -881,7 +881,7 @@ def hermes_free_model(home: Path | None = None) -> tuple[str, str]:
     cache = (home or Path.home()) / ".hermes" / "cache" / "nous_recommended_cache.json"
     try:
         data = json.loads(cache.read_text(encoding="utf-8"))
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return HERMES_FALLBACK_MODEL, "fallback (cache unreadable)"
     candidates: list[Any] = [data]
     if isinstance(data, dict):

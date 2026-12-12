@@ -15,6 +15,35 @@ from pydantic import (
 
 class Result(StrEnum):
     """
+    checks-only: facts about repo files are verified by a doctor check or hk step, no test added. project-code-tests: the added or changed tests exercise logic in our own code. both: each. reduction-step: a step of the planned reduction series (test-reduction-plan), replacement proven first. no-verification-change: nothing at this layer changed (docs, prose).
+    """
+
+    CHECKS_ONLY = "checks-only"
+    PROJECT_CODE_TESTS = "project-code-tests"
+    BOTH = "both"
+    REDUCTION_STEP = "reduction-step"
+    NO_VERIFICATION_CHANGE = "no-verification-change"
+
+
+class VerificationAltitude(BaseModel):
+    """
+    The machine-checked form of the `Verification altitude:` line (skill verification-altitude): which altitude verified this change. `note` says what verified it, or why nothing at this layer changed; `TODO` placeholders are refused.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    result: Result
+    """
+    checks-only: facts about repo files are verified by a doctor check or hk step, no test added. project-code-tests: the added or changed tests exercise logic in our own code. both: each. reduction-step: a step of the planned reduction series (test-reduction-plan), replacement proven first. no-verification-change: nothing at this layer changed (docs, prose).
+    """
+    note: Annotated[StrictStr, Field(max_length=1000, min_length=1)]
+
+
+class Result1(StrEnum):
+    """
     used: the route informed the work. no-hit: ran, found nothing relevant. failed: the route errored (note names the error and remediation). not-applicable: the route cannot bear on this change (note says why).
     """
 
@@ -38,7 +67,7 @@ class ResearchEntry(BaseModel):
     """
     What was searched or read. Required (non-empty) when result is used, no-hit or failed.
     """
-    result: Result
+    result: Result1
     """
     used: the route informed the work. no-hit: ran, found nothing relevant. failed: the route errored (note names the error and remediation). not-applicable: the route cannot bear on this change (note says why).
     """
@@ -273,6 +302,7 @@ class Stage1Findings(BaseModel):
     """
     The research gate, machine-checked: one entry per route (the eight canonical routes local, history, openwiki, ctx7, exa, firecrawl, last30days, github must each appear exactly once; extra routes are allowed). At least one of the eight canonical routes must be `used`. used, no-hit and failed need a `query`; failed and not-applicable need a `note`; `TODO` placeholders are refused.
     """
+    verification_altitude: VerificationAltitude | None = None
     rounds: Annotated[list[Round], Field(max_length=200, min_length=1)]
     """
     One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.

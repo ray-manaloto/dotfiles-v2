@@ -1,0 +1,1189 @@
+"""pc:update detector and orchestrator. Stdlib only; runs on pc (shipped by tasks/pc/update).
+
+Owner decisions D121-D125 (docs/decisions/decisions-log.md): pc only needs the latest drivers and updates so its
+containers and GitHub self-hosted runners run optimally; the update is automatic in a nightly window with a report
+afterwards; the host drains first and reboots only when required.
+
+Subcommands (every one prints one JSON document that matches schemas/pc_update.schema.json):
+
+* detect: sync a temporary pacman database, classify the pending updates against the relevant set, add the
+  arch-audit advisories, the newest Omarchy tag and the newest actions/runner release, and write
+  ~/.local/state/dotfiles-v2/pc-update/detect.json (the file the `pc-updates-current` doctor row reads).
+* plan: non-mutating. Print what a run would do right now (busy slots, containers, live agents).
+* run: lock, drain the gha-slot runners, stop the containers, `omarchy update -y`, reboot only when required.
+  `--dry-run` takes the same lock and runs the same preflight, detector and checks, but stops nothing, updates
+  nothing and reboots nothing: it reports which slots are idle or busy, which containers it would stop and which of
+  those hold a live agent.
+* resume: after the reboot, bring the host back, run the verification commands and write the report.
+
+The update itself is always `omarchy update -y`; this module never calls pacman to change the system.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+SCHEMA_VERSION = 1
+OMARCHY_PATH = "/usr/share/omarchy"
+STATE_DIR = os.path.expanduser("~/.local/state/dotfiles-v2/pc-update")
+OMARCHY_STATE = os.path.expanduser("~/.local/state/omarchy")
+MODULES_DIR = "/usr/lib/modules"
+NOTIFY = "/usr/local/sbin/hw-notify"
+RUNNER_DOCKERFILE = "/etc/gha-runner/Dockerfile"
+
+# Nightly window 02:00-05:30 local; a pending relevant update is stale one window plus a grace period after it appeared.
+WINDOW_SECONDS = 24 * 3600
+GRACE_SECONDS = 6 * 3600
+REBOOT_MAX_AGE_SECONDS = 24 * 3600
+DETECT_STALE_SECONDS = 3 * 3600  # the detector runs hourly
+DEFAULT_DRAIN_CAP_MINUTES = 30
+UPDATE_TIMEOUT_SECONDS = 3 * 3600
+REBOOT_WAIT_SECONDS = 15 * 60
+FAILURE_BACKOFF_SECONDS = 20 * 3600
+STALE_RUN_SECONDS = 4 * 3600
+
+# Exit codes (the pc:apply-system convention): 3 refused, 5 busy, 75 another update holds the lock.
+EXIT_OK, EXIT_FAILED, EXIT_REFUSED, EXIT_BUSY, EXIT_LOCKED = 0, 1, 3, 5, 75
+
+# Relevant set, in the owner's words: kernel, firmware and drivers; the container runtime; the tailscale, mise
+# and jdx tooling; Omarchy. Security advisories are added by the arch-audit pass.
+CLASS_RULES = (
+    (
+        "container-runtime",
+        re.compile(
+            r"^(docker|docker-compose|docker-buildx|containerd|runc|crun|"
+            r"(lib)?nvidia-container-toolkit|libnvidia-container.*|tailscale)$"
+        ),
+    ),
+    (
+        "kernel-firmware-driver",
+        re.compile(
+            r"^(linux(-omarchy|-lts|-zen|-hardened)?(-headers)?|linux-firmware(-.+)?|.+-ucode|"
+            r"(lib32-)?nvidia(-.+)?|(lib32-)?mesa|(lib32-)?vulkan-.+|libdrm|xf86-video-.+|.+-dkms|"
+            r"amdgpu.*|rocm-.+|hip-.+)$"
+        ),
+    ),
+    ("tooling", re.compile(r"^(mise(-bin)?|hk|pitchfork|usage|fnox|aube)$")),
+    ("omarchy", re.compile(r"^omarchy(-.+)?$")),
+)
+UPDATE_LINE = re.compile(r"^(?P<name>\S+) (?P<old>\S+) -> (?P<new>\S+)$")
+AGENT_PROCESS = re.compile(r"(^|/)(claude|codex|agy|opencode)(\s|$)")
+SLOT_UNIT = re.compile(r"^gha-slot@[a-z0-9_-]+\.service$")
+ACTIVE_STATES = {"active", "activating", "reloading", "deactivating"}
+CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def classify(name: str) -> str | None:
+    """Return the relevance class of a pending package name, or None when it is not relevant."""
+    for label, pattern in CLASS_RULES:
+        if pattern.fullmatch(name):
+            return label
+    return None
+
+
+def ts_ns(now_ns: int | None = None) -> str:
+    """YYYYmmddTHHMMSS.NNNNNNNNN+HHMM with a 9-digit zero-padded nanosecond field."""
+    n = time.time_ns() if now_ns is None else now_ns
+    moment = datetime.datetime.fromtimestamp(n // 10**9).astimezone()
+    return f"{moment:%Y%m%dT%H%M%S}.{n % 10**9:09d}{moment:%z}"
+
+
+def sh(argv, timeout=60, env=None, pass_fds=(), stdin_null=True):
+    """Run argv; return (returncode, stdout). A missing binary or a timeout returns (127 | 124, message)."""
+    try:
+        proc = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL if stdin_null else None,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+            pass_fds=pass_fds,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        return 127, str(exc)
+    except subprocess.TimeoutExpired:
+        return 124, f"timed out after {timeout}s: {' '.join(argv[:3])}"
+    return proc.returncode, proc.stdout + (proc.stderr if proc.returncode else "")
+
+
+def read_json(path: str):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def write_json(path: str, document) -> None:
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(document, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------------------------------------- detector
+
+
+def parse_updates(text: str) -> list[dict]:
+    items = []
+    for line in text.splitlines():
+        match = UPDATE_LINE.match(line.strip())
+        if match:
+            items.append(match.groupdict())
+    return items
+
+
+def parse_build_dates(text: str) -> dict:
+    """`pacman -Si` (LC_ALL=C) blocks to {name: epoch seconds of the repository Build Date}."""
+    dates, name = {}, None
+    for line in text.splitlines():
+        key, _, value = line.partition(":")
+        key, value = key.strip(), value.strip()
+        if key == "Name":
+            name = value
+        elif key == "Build Date" and name:
+            try:
+                parsed = datetime.datetime.strptime(
+                    " ".join(value.split()), "%a %b %d %H:%M:%S %Y"
+                )
+                dates[name] = int(parsed.timestamp())
+            except ValueError:
+                pass
+    return dates
+
+
+def seed_first_seen(
+    items: list[dict], previous: dict, build_dates: dict, now_s: int
+) -> dict:
+    """Keep the first time each pending version was seen. A version never seen before starts at the repository build
+    date (the update is at least that old), so a host that was never checked is not rated as freshly pending."""
+    first_seen = {}
+    for item in items:
+        key = f"{item['name']}={item['new']}"
+        seen = previous.get(key)
+        if not isinstance(seen, int):
+            seen = min(now_s, build_dates.get(item["name"], now_s))
+        first_seen[key] = seen
+    return first_seen
+
+
+def kernel_mismatch() -> bool:
+    """Omarchy's own test: the running kernel's module tree is gone once the kernel package was replaced."""
+    return not os.path.isfile(
+        os.path.join(MODULES_DIR, os.uname().release, "modules.builtin")
+    )
+
+
+def reboot_state(now_s: int, previous: dict | None = None) -> dict:
+    """Omarchy's marker or a replaced kernel. `since` is the earliest evidence; a kernel mismatch has no file, so its
+    start is carried over from the previous detector run."""
+    marker = os.path.join(OMARCHY_STATE, "reboot-required")
+    marker_since = int(os.stat(marker).st_mtime) if os.path.isfile(marker) else None
+    mismatch = kernel_mismatch()
+    carried = (previous or {}).get("mismatch_since_epoch_s")
+    mismatch_since = (
+        (carried if isinstance(carried, int) else now_s) if mismatch else None
+    )
+    starts = [t for t in (marker_since, mismatch_since) if t is not None]
+    return {
+        "marker": marker_since is not None,
+        "kernel_mismatch": mismatch,
+        "mismatch_since_epoch_s": mismatch_since,
+        "pending_since_epoch_s": min(starts) if starts else None,
+        "required": bool(starts),
+    }
+
+
+def advisories() -> dict:
+    """Vulnerable installed packages that already have a fix (arch-audit -u)."""
+    rc, out = sh(["arch-audit", "--upgradable"], timeout=60)
+    if rc == 127:
+        return {
+            "status": "unavailable",
+            "items": [],
+            "detail": "arch-audit is not installed",
+        }
+    if rc not in (0, 1):
+        return {"status": "failed", "items": [], "detail": out.strip()[:200]}
+    items = [line.strip() for line in out.splitlines() if line.strip()]
+    return {"status": "ok", "items": items, "detail": f"{len(items)} advisory line(s)"}
+
+
+def http_json(url: str):
+    request = urllib.request.Request(url, headers={"User-Agent": "dotfiles-pc-update"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.load(response)
+
+
+def version_tuple(text: str) -> tuple:
+    """Order 4.6.0rc1 before 4.6.0 and 4.6.0rc2 after rc1; non-numeric junk sorts first."""
+    match = re.match(r"^v?(\d+(?:\.\d+)*)(?:[-.]?(rc|beta|alpha)\.?(\d+))?", text)
+    if not match:
+        return ((-1,), 0, 0)
+    core = tuple(int(p) for p in match.group(1).split("."))
+    rank = {None: 3, "rc": 2, "beta": 1, "alpha": 0}[match.group(2)]
+    return (core, rank, int(match.group(3) or 0))
+
+
+def omarchy_tags() -> dict:
+    """Leading indicator only: a tag newer than the installed package is not installable until Arch carries it."""
+    rc, out = sh(["pacman", "-Q", "omarchy"], timeout=15)
+    installed = out.split()[1] if rc == 0 and len(out.split()) > 1 else None
+    rc, out = sh(
+        ["git", "ls-remote", "--tags", "--refs", "https://github.com/omacom/omarchy"],
+        timeout=30,
+    )
+    if rc != 0:
+        return {
+            "status": "failed",
+            "installed": installed,
+            "latest": None,
+            "newer": False,
+        }
+    tags = [
+        line.split("refs/tags/")[-1]
+        for line in out.splitlines()
+        if "refs/tags/" in line
+    ]
+    latest = max(tags, key=version_tuple) if tags else None
+    newer = bool(
+        latest
+        and installed
+        and version_tuple(latest) > version_tuple(installed.split("-")[0])
+    )
+    return {"status": "ok", "installed": installed, "latest": latest, "newer": newer}
+
+
+def runner_release() -> dict:
+    pinned = None
+    try:
+        with open(RUNNER_DOCKERFILE, encoding="utf-8") as handle:
+            found = re.search(r"^ARG RUNNER_VERSION=(\S+)", handle.read(), re.M)
+        pinned = found.group(1) if found else None
+        latest = http_json(
+            "https://api.github.com/repos/actions/runner/releases/latest"
+        )["tag_name"].lstrip("v")
+    except (OSError, ValueError, KeyError) as exc:
+        return {
+            "status": "failed",
+            "pinned": pinned,
+            "latest": None,
+            "newer": False,
+            "detail": str(exc)[:120],
+        }
+    newer = bool(pinned and version_tuple(latest) > version_tuple(pinned))
+    return {"status": "ok", "pinned": pinned, "latest": latest, "newer": newer}
+
+
+def detect(now_s: int | None = None) -> dict:
+    now_s = int(time.time()) if now_s is None else now_s
+    errors, items, build_dates = [], [], {}
+    with tempfile.TemporaryDirectory(prefix="pc-update-") as directory:
+        env = {**os.environ, "CHECKUPDATES_DB": f"{directory}/db", "LC_ALL": "C"}
+        try:
+            proc = subprocess.run(
+                ["checkupdates"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                env=env,
+                check=False,
+            )
+            if proc.returncode == 0:
+                items = parse_updates(proc.stdout)
+            elif proc.returncode != 2:
+                errors.append(
+                    {"code": "checkupdates-failed", "detail": proc.stderr.strip()[:200]}
+                )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            errors.append({"code": "checkupdates-failed", "detail": str(exc)[:200]})
+        wanted = [i["name"] for i in items if classify(i["name"])]
+        if wanted:
+            rc, out = sh(
+                ["pacman", "--dbpath", f"{directory}/db", "-Si", *wanted],
+                timeout=60,
+                env=env,
+            )
+            if rc == 0:
+                build_dates = parse_build_dates(out)
+            else:
+                errors.append(
+                    {"code": "build-date-failed", "detail": out.strip()[:200]}
+                )
+    previous_doc = read_json(os.path.join(STATE_DIR, "detect.json")) or {}
+    previous = previous_doc.get("first_seen", {})
+    if not isinstance(previous, dict):
+        previous = {}
+    relevant = [
+        {**i, "class": classify(i["name"])} for i in items if classify(i["name"])
+    ]
+    audit = advisories()
+    if audit["status"] in ("unavailable", "failed"):
+        errors.append(
+            {"code": "advisories-" + audit["status"], "detail": audit["detail"]}
+        )
+    adv_items = [
+        {
+            "name": line.split()[1] if len(line.split()) > 1 else line,
+            "old": "-",
+            "new": "fix",
+            "class": "security-advisory",
+        }
+        for line in audit["items"]
+    ]
+    if any(e["code"] == "checkupdates-failed" for e in errors) and isinstance(
+        previous_doc.get("relevant"), list
+    ):
+        # The source failed: keep what was known instead of reporting an empty, healthy-looking list.
+        relevant = [
+            r for r in previous_doc["relevant"] if r.get("class") != "security-advisory"
+        ]
+    # Only the very first run has no history: it dates a pending version by its build date. Afterwards a version
+    # is as old as the first run that saw it, so the doctor never rates an update older than the host knew.
+    seed_dates = build_dates if not previous_doc else {}
+    first_seen = seed_first_seen(relevant + adv_items, previous, seed_dates, now_s)
+    for item in relevant + adv_items:
+        item["first_seen_epoch_s"] = first_seen.get(
+            f"{item['name']}={item['new']}", now_s
+        )
+    document = {
+        "schema_version": SCHEMA_VERSION,
+        "kind": "detect",
+        "generated_at": ts_ns(),
+        "generated_epoch_s": now_s,
+        "total_pending": len(items),
+        "relevant": relevant + adv_items,
+        "first_seen": first_seen,
+        "advisories": audit,
+        "omarchy_tag": omarchy_tags(),
+        "runner_release": runner_release(),
+        "reboot": reboot_state(now_s, previous_doc.get("reboot")),
+        "errors": errors,
+        "returns": [],
+    }
+    write_json(os.path.join(STATE_DIR, "detect.json"), document)
+    return document
+
+
+def evaluate_state(state, now_s: int) -> list[str]:
+    """Doctor logic: every reason the pc is not current. An empty list is green."""
+    if not isinstance(state, dict) or state.get("kind") != "detect":
+        return [
+            "no detector state: the pc-update detector has never run (apply it with `mise run pc:apply-system --apply`)"
+        ]
+    problems = []
+    age = now_s - int(state.get("generated_epoch_s", 0))
+    if age > DETECT_STALE_SECONDS:
+        problems.append(
+            f"detector state is {age // 3600}h old (hourly detector is not running)"
+        )
+    broken = sorted(
+        {
+            e.get("code", "")
+            for e in state.get("errors", [])
+            if e.get("code") in ("checkupdates-failed", "build-date-failed")
+        }
+    )
+    if broken:
+        problems.append(
+            f"detector source failed ({', '.join(broken)}): pending updates cannot be seen"
+        )
+    limit = WINDOW_SECONDS + GRACE_SECONDS
+    stale = [
+        r
+        for r in state.get("relevant", [])
+        if now_s - int(r.get("first_seen_epoch_s", 0)) > limit
+    ]
+    if stale:
+        oldest = max(now_s - int(r.get("first_seen_epoch_s", 0)) for r in stale) // 3600
+        names = ", ".join(sorted({r["name"] for r in stale})[:6])
+        problems.append(
+            f"{len(stale)} relevant update(s) pending past one window plus grace (oldest {oldest}h): {names}"
+        )
+    reboot = state.get("reboot", {})
+    since = reboot.get("pending_since_epoch_s")
+    if (
+        reboot.get("required")
+        and since is not None
+        and now_s - int(since) > REBOOT_MAX_AGE_SECONDS
+    ):
+        problems.append(
+            f"reboot required for {(now_s - int(since)) // 3600}h (marker or replaced kernel older than 24h)"
+        )
+    return problems
+
+
+# ---------------------------------------------------------------------------------------------- run phases
+
+
+def slot_units() -> list[str] | None:
+    rc, out = sh(
+        ["systemctl", "list-units", "--plain", "--no-legend", "--all", "gha-slot@*"],
+        timeout=30,
+    )
+    if rc != 0:
+        return None
+    units = []
+    for line in out.splitlines():
+        fields = line.split()
+        if (
+            len(fields) > 3
+            and SLOT_UNIT.match(fields[0])
+            and fields[2] in ACTIVE_STATES
+        ):
+            units.append(fields[0])
+    return units
+
+
+def runner_containers() -> list[str] | None:
+    rc, out = sh(["docker", "ps", "--format", "{{.Names}}"], timeout=30)
+    return None if rc != 0 else [n for n in out.split() if n.startswith("pc-x86-")]
+
+
+def slot_busy(unit: str, containers: list[str]) -> bool | None:
+    """True when a Runner.Worker runs in the slot's job container, None when the state cannot be told."""
+    slot = unit[len("gha-slot@") : -len(".service")]
+    prefix = f"pc-x86-{slot}-"
+    mine = [
+        c
+        for c in containers
+        if c.startswith(prefix) and re.fullmatch(r"\d{14}", c[len(prefix) :])
+    ]
+    for container in mine:
+        rc, _ = sh(
+            ["docker", "exec", container, "pgrep", "-f", "Runner.Worker"], timeout=20
+        )
+        if rc == 0:
+            return True
+        if rc not in (1,):
+            return None
+    return False
+
+
+def live_agent_containers(names: list[str]) -> list[dict]:
+    found = []
+    for name in names:
+        rc, out = sh(["docker", "top", name, "-eo", "args"], timeout=20)
+        agents = (
+            sorted(
+                {
+                    m.group(2)
+                    for line in out.splitlines()
+                    if (m := AGENT_PROCESS.search(line.strip()))
+                }
+            )
+            if rc == 0
+            else []
+        )
+        if agents:
+            found.append({"container": name, "agents": agents})
+    return found
+
+
+def step(report: dict, name: str, status: str, detail: str = "") -> None:
+    report["steps"].append(
+        {"name": name, "status": status, "detail": detail[:400], "at": ts_ns()}
+    )
+    sys.stderr.write(f"pc:update {status:7} {name}{': ' + detail if detail else ''}\n")
+
+
+def new_report(mode: str, run_id: str) -> dict:
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "kind": "report",
+        "run_id": run_id,
+        "mode": mode,
+        "started_at": ts_ns(),
+        "finished_at": None,
+        "outcome": "running",
+        "steps": [],
+        "drained_units": [],
+        "stopped_containers": [],
+        "live_agent_containers": [],
+        "reboot": {"required": False, "performed": False, "reason": ""},
+        "verification": {},
+        "errors": [],
+        "returns": [],
+    }
+
+
+def ret(report: dict, code: str, detail: str = "") -> None:
+    report["returns"].append({"code": code, "detail": detail[:300]})
+
+
+def fail(report: dict, code: str, detail: str) -> None:
+    report["errors"].append({"code": code, "detail": detail[:300]})
+    step(report, code, "failed", detail)
+
+
+def preflight(report: dict, mode: str) -> bool:
+    ok = True
+    if (
+        not os.path.isfile("/usr/bin/omarchy-update")
+        or os.path.realpath(OMARCHY_PATH) != OMARCHY_PATH
+    ):
+        fail(
+            report,
+            "omarchy-missing",
+            f"/usr/bin/omarchy-update or OMARCHY_PATH={OMARCHY_PATH} is not usable",
+        )
+        ok = False
+    rc, _ = sh(["sudo", "-n", "true"], timeout=15)
+    if rc != 0:
+        fail(
+            report,
+            "sudo-unavailable",
+            "sudo -n true failed; the unattended window cannot run",
+        )
+        ok = False
+    if "OMARCHY_UPDATE_LOCK_FD" not in os.environ and mode == "run":
+        fail(
+            report,
+            "lock-not-held",
+            "run only under `omarchy-update-lock run` (tasks/pc/update wraps it)",
+        )
+        ok = False
+    if ok:
+        step(report, "preflight", "ok", f"OMARCHY_PATH={OMARCHY_PATH}, sudo -n ok")
+    return ok
+
+
+def drain(report: dict, cap_s: int, stop: bool) -> bool:
+    """Stop idle slots at once; poll busy ones for Runner.Worker until the cap, stopping each the moment it is idle.
+    At cap expiry nothing is killed: the caller restores the slots it stopped and reports (exit 5)."""
+    units = slot_units()
+    if units is None:
+        fail(
+            report,
+            "slot-inventory-failed",
+            "systemctl could not list the gha-slot units",
+        )
+        return False
+    deadline = time.monotonic() + cap_s
+    remaining = list(units)
+    while remaining:
+        containers = runner_containers()
+        if containers is None:
+            fail(report, "docker-unavailable", "docker ps failed while draining")
+            return False
+        for unit in list(remaining):
+            busy = slot_busy(unit, containers)
+            if busy is False and (not stop or stop_unit(report, unit)):
+                remaining.remove(unit)
+            elif busy is None:
+                fail(
+                    report,
+                    "slot-state-unknown",
+                    f"{unit}: Runner.Worker state cannot be told",
+                )
+                return False
+        if remaining:
+            if time.monotonic() >= deadline:
+                fail(
+                    report,
+                    "drain-cap",
+                    f"{', '.join(remaining)} still run a job after {cap_s // 60} min",
+                )
+                return False
+            time.sleep(3)
+    step(report, "drain", "ok" if stop else "would", f"{len(units)} slot(s) idle")
+    return True
+
+
+def stop_unit(report: dict, unit: str) -> bool:
+    containers = runner_containers() or []
+    if slot_busy(unit, containers) is not False:
+        return False  # a job arrived between the check and the stop: keep polling
+    # Recorded first: a stop that times out half way still leaves the unit for restore().
+    report["drained_units"].append(unit)
+    rc, out = sh(["sudo", "-n", "systemctl", "stop", unit], timeout=500)
+    if rc != 0:
+        fail(report, "slot-stop-failed", f"{unit}: {out.strip()[:200]}")
+        return False
+    return True
+
+
+def stop_containers(report: dict, dry_run: bool) -> bool:
+    rc, out = sh(["docker", "ps", "--format", "{{.Names}}"], timeout=30)
+    if rc != 0:
+        fail(report, "docker-unavailable", f"docker ps failed: {out.strip()[:200]}")
+        return False
+    names = [
+        n
+        for n in out.split()
+        if CONTAINER_NAME.fullmatch(n) and not n.startswith("pc-x86-")
+    ]
+    agents = live_agent_containers(names)
+    report["live_agent_containers"] = agents
+    if dry_run:
+        report["stopped_containers"] = []
+        step(
+            report,
+            "containers",
+            "would",
+            f"stop {len(names)} ({', '.join(names) or 'none'}); {len(agents)} hold a live agent",
+        )
+        return True
+    for name in names:
+        # Recorded first: a stop that fails half way still leaves the name for restore().
+        report["stopped_containers"].append(name)
+        rc, out = sh(["docker", "stop", "-t", "30", name], timeout=90)
+        if rc != 0:
+            fail(report, "container-stop-failed", f"{name}: {out.strip()[:200]}")
+            return False
+    step(
+        report,
+        "containers",
+        "ok",
+        f"stopped {len(names)}; {len(agents)} had a live agent",
+    )
+    return True
+
+
+def restore(report: dict) -> bool:
+    """Start what this run stopped. Units and containers are restored by name, never by pattern."""
+    restored = True
+    for unit in report["drained_units"]:
+        rc, out = sh(["sudo", "-n", "systemctl", "start", unit], timeout=120)
+        step(
+            report,
+            f"start {unit}",
+            "ok" if rc == 0 else "failed",
+            "" if rc == 0 else out.strip()[:200],
+        )
+        if rc != 0:
+            restored = False
+            fail(report, "restore-failed", f"{unit}: {out.strip()[:200]}")
+    for name in report["stopped_containers"]:
+        rc, out = sh(
+            ["docker", "inspect", "-f", "{{.State.Running}}", name], timeout=20
+        )
+        if rc == 0 and out.strip() == "true":
+            continue
+        rc, out = sh(["docker", "start", name], timeout=60)
+        step(
+            report,
+            f"start {name}",
+            "ok" if rc == 0 else "failed",
+            "" if rc == 0 else out.strip()[:200],
+        )
+        if rc != 0:
+            restored = False
+            fail(report, "restore-failed", f"{name}: {out.strip()[:200]}")
+    return restored
+
+
+def run_update(report: dict) -> bool:
+    fd = int(os.environ["OMARCHY_UPDATE_LOCK_FD"])
+    env = {
+        **os.environ,
+        "OMARCHY_PATH": OMARCHY_PATH,
+        "OMARCHY_UPDATE_UNATTENDED": "1",
+        "MISE_YES": "1",
+    }
+    # A termination signal must not make subprocess.run SIGKILL the update half way through a pacman
+    # transaction: note it, let the update finish, then raise once the child has exited.
+    pending: list[int] = []
+    old = {
+        sig: signal.signal(sig, lambda signum, frame: pending.append(signum))
+        for sig in (signal.SIGTERM, signal.SIGHUP)
+    }
+    try:
+        rc, out = sh(
+            ["omarchy-update", "-y"],
+            timeout=UPDATE_TIMEOUT_SECONDS,
+            env=env,
+            pass_fds=(fd,),
+        )
+    finally:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+    if pending:
+        step(report, "omarchy-update", "ok" if rc == 0 else "failed", f"rc={rc}")
+        raise SystemExit(128 + pending[0])
+    tail = " | ".join(out.strip().splitlines()[-3:])
+    step(report, "omarchy-update", "ok" if rc == 0 else "failed", f"rc={rc} {tail}")
+    if rc != 0:
+        report["errors"].append(
+            {"code": "update-failed", "detail": f"rc={rc} {tail}"[:300]}
+        )
+    return rc == 0
+
+
+def notify(report: dict, text: str) -> None:
+    priority = "high" if report["outcome"] != "ok" else "default"
+    rc, out = sh(["sudo", "-n", NOTIFY, priority, text], timeout=30)
+    if rc != 0:
+        report["errors"].append({"code": "notify-failed", "detail": out.strip()[:200]})
+
+
+def verification(report: dict, checkout: str) -> None:
+    """pc:doctor and the pc ready table, the same commands the owner reads."""
+    commands = {
+        "pc-doctor": ["mise", "-C", checkout, "run", "pc:doctor"],
+        "ready-table": [
+            "mise",
+            "-C",
+            checkout,
+            "run",
+            "ready:table",
+            "--targets",
+            "pc",
+            "--no-save",
+        ],
+    }
+    for name, argv in commands.items():
+        rc, out = sh(argv, timeout=900, env={**os.environ, "MISE_YES": "1"})
+        report["verification"][name] = {
+            "exit": rc,
+            "tail": " | ".join(out.strip().splitlines()[-4:])[:400],
+        }
+        step(report, name, "ok" if rc == 0 else "failed", f"exit {rc}")
+
+
+def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -> int:
+    report["outcome"] = outcome
+    report["finished_at"] = ts_ns()
+    ret(
+        report,
+        {"ok": "updated", "busy": "aborted", "refused": "refused"}.get(
+            outcome, "failed"
+        ),
+        text,
+    )
+    path = os.path.join(STATE_DIR, "reports", f"{report['run_id']}.json")
+    write_json(path, report)
+    if outcome != "refused":
+        # A refusal changed nothing: it must not erase the last real run, whose failure drives the backoff.
+        write_json(os.path.join(STATE_DIR, "last-report.json"), report)
+    if os.path.exists(state_path):
+        if any(e.get("code") == "restore-failed" for e in report["errors"]):
+            # Workloads are still stopped: keep the record so the next resume retries the restore.
+            kept = read_json(state_path)
+            if isinstance(kept, dict):
+                kept["phase"] = "draining"
+                write_json(state_path, kept)
+        else:
+            os.unlink(state_path)
+    if send:
+        notify(report, text)
+        write_json(path, report)
+    sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    return {"ok": EXIT_OK, "busy": EXIT_BUSY, "refused": EXIT_REFUSED}.get(
+        outcome, EXIT_FAILED
+    )
+
+
+def refresh_detect(report: dict) -> None:
+    """Re-read the pending list after the update so verification and the doctor see the new state."""
+    try:
+        state = detect()
+        step(report, "detect", "ok", f"{len(state['relevant'])} relevant pending")
+    except Exception as exc:  # the report must still finish
+        step(report, "detect", "failed", str(exc)[:200])
+
+
+def recent_failure(now_s: float) -> bool:
+    """A scheduled run does not retry for 20 hours after a failed one: every try interrupts runners and containers."""
+    path = os.path.join(STATE_DIR, "last-report.json")
+    last = read_json(path)
+    if not isinstance(last, dict) or last.get("outcome") != "failed":
+        return False
+    try:
+        return now_s - os.stat(path).st_mtime < FAILURE_BACKOFF_SECONDS
+    except OSError:
+        return False
+
+
+def checkout_dir() -> str:
+    return os.path.expanduser("~/dev/dotfiles-v2")
+
+
+def cmd_plan(args) -> int:
+    report = new_report("plan", time.strftime("%Y%m%dT%H%M%S"))
+    state = detect()
+    units = slot_units()
+    containers = runner_containers() or []
+    busy = [u for u in (units or []) if slot_busy(u, containers) is not False]
+    rc, out = sh(["docker", "ps", "--format", "{{.Names}}"], timeout=30)
+    names = [n for n in out.split() if rc == 0 and not n.startswith("pc-x86-")]
+    report["live_agent_containers"] = live_agent_containers(names)
+    report["stopped_containers"] = names
+    report["drained_units"] = list(units or [])
+    reboot = state["reboot"]
+    report["reboot"] = {
+        "required": reboot["required"],
+        "performed": False,
+        "reason": "marker or kernel mismatch now",
+    }
+    step(
+        report,
+        "pending",
+        "ok",
+        f"{state['total_pending']} pending, {len(state['relevant'])} relevant",
+    )
+    step(
+        report,
+        "drain",
+        "would",
+        f"stop {len(units or [])} slot(s); busy now: {', '.join(busy) or 'none'}",
+    )
+    step(
+        report,
+        "containers",
+        "would",
+        f"stop {len(names)}; live agents in {len(report['live_agent_containers'])}",
+    )
+    step(report, "omarchy-update", "would", "omarchy update -y (not run by a plan)")
+    step(
+        report,
+        "reboot",
+        "would",
+        "only when the marker or a kernel mismatch says so after the update",
+    )
+    report["outcome"] = "ok"
+    report["finished_at"] = ts_ns()
+    sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    return EXIT_OK
+
+
+def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
+    write_json(
+        state_path,
+        {
+            "phase": "draining",
+            "run_id": report["run_id"],
+            "mode": mode,
+            "report": report,
+            "since": int(time.time()),
+        },
+    )
+    if not drain(report, args.drain_cap_minutes * 60, stop=True):
+        restore(report)
+        capped = bool(report["errors"]) and report["errors"][-1]["code"] == "drain-cap"
+        return finish(
+            report,
+            "busy" if capped else "failed",
+            "pc update aborted: runners did not drain; slots restored"
+            if capped
+            else "pc update failed while draining; slots restored",
+            state_path,
+            True,
+        )
+    if not stop_containers(report, False):
+        restore(report)
+        return finish(
+            report,
+            "failed",
+            "pc update aborted: containers did not stop; everything restored",
+            state_path,
+            True,
+        )
+    if state["relevant"] or not reboot_owed:
+        updated = run_update(report)
+    else:
+        step(
+            report,
+            "omarchy-update",
+            "skipped",
+            "nothing pending; only a reboot is owed",
+        )
+        updated = True
+    reboot = reboot_state(int(time.time()), state["reboot"])
+    report["reboot"] = {
+        "required": reboot["required"],
+        "performed": False,
+        "reason": "marker"
+        if reboot["marker"]
+        else "kernel mismatch"
+        if reboot["kernel_mismatch"]
+        else "",
+    }
+    if updated and reboot["required"]:
+        with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as handle:
+            boot_id = handle.read().strip()
+        # The state file says the reboot happened (resume reads it); the live report only says so once
+        # systemctl accepted the command, so a crash before that still restores.
+        saved = json.loads(json.dumps(report))
+        saved["reboot"]["performed"] = True
+        saved["steps"].append(
+            {
+                "name": "reboot",
+                "status": "ok",
+                "detail": "rebooting; pc-update-resume finishes the run",
+                "at": ts_ns(),
+            }
+        )
+        write_json(
+            state_path,
+            {
+                "phase": "rebooting",
+                "run_id": report["run_id"],
+                "mode": mode,
+                "boot_id": boot_id,
+                "report": saved,
+                "since": int(time.time()),
+            },
+        )
+        rc, out = sh(["sudo", "-n", "systemctl", "reboot"], timeout=60)
+        if rc == 0:
+            report["reboot"]["performed"] = True
+        else:
+            fail(report, "reboot-failed", out.strip()[:200])
+            restore(report)
+            return finish(
+                report, "failed", "pc update: reboot command failed", state_path, True
+            )
+        return EXIT_OK
+    restored = restore(report)
+    refresh_detect(report)
+    verification(report, checkout_dir())
+    ok = (
+        restored
+        and updated
+        and not any(v["exit"] for v in report["verification"].values())
+    )
+    return finish(
+        report,
+        "ok" if ok else "failed",
+        f"pc update {'ok' if ok else 'FAILED'}: {len(report['steps'])} steps",
+        state_path,
+        True,
+    )
+
+
+def cmd_run(args) -> int:
+    mode = "dry-run" if args.dry_run else "run"
+    report = new_report(mode, time.strftime("%Y%m%dT%H%M%S"))
+    state_path = os.path.join(STATE_DIR, "run.json")
+    if not preflight(report, "run"):
+        return finish(
+            report,
+            "refused",
+            "pc update refused at preflight",
+            state_path,
+            send=not args.dry_run,
+        )
+    prior = read_json(state_path)
+    if isinstance(prior, dict) and not args.dry_run:
+        # This run holds Omarchy's lock, so no other run is alive: a leftover run.json is a dead run. Only a
+        # reboot that was just issued is still in flight.
+        in_flight = (
+            prior.get("phase") == "rebooting"
+            and read_boot_id() == prior.get("boot_id")
+            and time.time() - float(prior.get("since", 0)) < REBOOT_WAIT_SECONDS
+        )
+        if in_flight:
+            fail(report, "reboot-pending", "a reboot was just issued; refusing")
+            return finish(
+                report, "refused", "pc update refused: a reboot is pending", "", False
+            )
+        return cmd_resume(args)
+    state = detect()
+    reboot_owed = state["reboot"]["required"]
+    if args.scheduled and not state["relevant"] and not reboot_owed:
+        step(report, "scheduled", "skipped", "nothing relevant is pending")
+        ret(report, "nothing-relevant")
+        report["outcome"] = "ok"
+        sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        return EXIT_OK
+    if args.scheduled and recent_failure(time.time()):
+        step(report, "scheduled", "skipped", "backing off after a failed run")
+        report["outcome"] = "deferred"
+        ret(report, "deferred", "backoff")
+        sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        return EXIT_OK
+    if args.scheduled:
+        containers = runner_containers() or []
+        busy = [
+            u for u in (slot_units() or []) if slot_busy(u, containers) is not False
+        ]
+        if busy:
+            step(
+                report,
+                "scheduled",
+                "skipped",
+                f"runner job active on {', '.join(busy)}; retried at the next slot",
+            )
+            report["outcome"] = "deferred"
+            ret(report, "deferred", ", ".join(busy))
+            sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+            return EXIT_OK
+    if args.dry_run:
+        busy = [
+            u
+            for u in (slot_units() or [])
+            if slot_busy(u, runner_containers() or []) is not False
+        ]
+        step(
+            report,
+            "drain",
+            "would",
+            f"stop {len(slot_units() or [])} slot(s); busy now: {', '.join(busy) or 'none'}"
+            f" (a real run waits up to {args.drain_cap_minutes} min)",
+        )
+        stop_containers(report, True)
+        step(
+            report, "omarchy-update", "would", "omarchy update -y; skipped by --dry-run"
+        )
+        step(
+            report,
+            "reboot",
+            "would",
+            "only if the marker or a kernel mismatch says so; skipped by --dry-run",
+        )
+        ret(report, "dry-run")
+        report["outcome"] = "ok"
+        report["finished_at"] = ts_ns()
+        sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        return EXIT_OK
+
+    def on_term(signum, frame):
+        raise SystemExit(128 + signum)
+
+    saved = {
+        sig: signal.signal(sig, on_term) for sig in (signal.SIGTERM, signal.SIGHUP)
+    }
+    try:
+        return _run_mutating(args, report, state, state_path, mode, reboot_owed)
+    except (
+        BaseException
+    ) as exc:  # SystemExit from a signal included: never leave slots stopped
+        if report["reboot"]["performed"]:
+            raise  # the host is going down; resume restores after the boot
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        fail(report, "update-failed", f"interrupted: {exc!r}")
+        restore(report)
+        return finish(
+            report,
+            "failed",
+            "pc update failed unexpectedly; restored",
+            state_path,
+            True,
+        )
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+
+
+def read_boot_id() -> str:
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+def wait_docker(report: dict, quiet: bool = False) -> bool:
+    """After a boot Docker needs a moment: restoring containers before it answers loses them."""
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:
+        if sh(["docker", "info"], timeout=20)[0] == 0:
+            return True
+        time.sleep(5)
+    if not quiet:
+        fail(report, "docker-unavailable", "docker did not answer within 5 minutes")
+    return False
+
+
+def cmd_resume(args) -> int:
+    state_path = os.path.join(STATE_DIR, "run.json")
+    state = read_json(state_path)
+    if isinstance(state, dict) and state.get("phase") == "draining":
+        # A run that died before the reboot step (power loss, kill -9): put back what it stopped.
+        report = state["report"]
+        fail(report, "update-failed", "a previous run stopped without finishing")
+        wait_docker(report)
+        restore(report)
+        return finish(
+            report, "failed", "pc update: recovered an unfinished run", state_path, True
+        )
+    if not isinstance(state, dict) or state.get("phase") != "rebooting":
+        report = new_report("run", time.strftime("%Y%m%dT%H%M%S"))
+        step(report, "resume", "skipped", "nothing to resume")
+        ret(report, "nothing-relevant")
+        report["outcome"] = "ok"
+        report["finished_at"] = ts_ns()
+        sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        return EXIT_OK
+    report = state["report"]
+    boot_id = read_boot_id()
+    if boot_id == state.get("boot_id"):
+        if time.time() - state.get("since", 0) > REBOOT_WAIT_SECONDS:
+            fail(report, "reboot-missing", "the host did not reboot within 15 minutes")
+            restore(report)
+            return finish(
+                report,
+                "failed",
+                "pc update: the reboot never happened; slots restored",
+                state_path,
+                True,
+            )
+        return EXIT_OK
+    docker_up = wait_docker(report, quiet=True)
+    if os.path.isfile(os.path.join(OMARCHY_STATE, "reboot-required")):
+        sh(["omarchy-state", "clear", "reboot-required"], timeout=15)
+    if docker_up:
+        step(report, "boot", "ok", "new boot id; docker answers")
+    else:
+        fail(report, "docker-unavailable", "docker did not answer within 5 minutes")
+    restore(report)
+    refresh_detect(report)
+    verification(report, checkout_dir())
+    ok = not report["errors"] and not any(
+        v["exit"] for v in report["verification"].values()
+    )
+    return finish(
+        report,
+        "ok" if ok else "failed",
+        f"pc update {'ok' if ok else 'FAILED'} after reboot",
+        state_path,
+        True,
+    )
+
+
+def cmd_detect(args) -> int:
+    document = detect()
+    sys.stdout.write(json.dumps(document, indent=2, sort_keys=True) + "\n")
+    return EXIT_OK
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="pc_update", description=__doc__.split("\n")[0]
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("detect")
+    sub.add_parser("plan")
+    sub.add_parser("resume")
+    run = sub.add_parser("run")
+    run.add_argument("--dry-run", action="store_true")
+    run.add_argument("--scheduled", action="store_true")
+    run.add_argument("--drain-cap-minutes", type=int, default=DEFAULT_DRAIN_CAP_MINUTES)
+    args = parser.parse_args(argv)
+    return {
+        "detect": cmd_detect,
+        "plan": cmd_plan,
+        "run": cmd_run,
+        "resume": cmd_resume,
+    }[args.cmd](args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -12,9 +12,10 @@ monitoring; do not build a new cron or alerting script.
 | On-host alarm | monit checks the data volume every minute and runs `monit:alert` (macOS notification plus `monit-alert.json` for agents) | `config.macos.toml`: `[bootstrap.files."~/.config/monit/monitrc"]`, `[bootstrap.macos.launchd.agents.monit]`, `"brew:monit"` |
 | Writer record | `disk:log` appends free space and the processes that wrote most since the previous minute | `~/.local/state/dotfiles-v2/disk-watch/samples.jsonl` |
 | Snapshot | `disk:snapshot` records the biggest folders (`du -k`, allocated blocks), `ps` and big or deleted-but-open files | `~/.local/state/dotfiles-v2/disk-watch/snapshots/<time>/` |
-| Off-host alarm | Beszel hub Disk alert for the `Mac` system at 85% for 10 minutes | `mise run hub:alerts` (repo task) |
+| Off-host alarm | Beszel hub Disk alert for the `Mac` system at 85% for 10 minutes | `mise run hub:alerts` in the `ray-manaloto/pc-hub` checkout (repo task) |
 | Doctor | `disk-host` in the global `mise -C ~ doctor project` runs `disk:check` (pass or fail only; `mise run disk:check` prints the details) | `config.toml` |
-| Guards | `gate:slot` (exit 73) and `roll:start --apply` refuse to start at the fail threshold | `docs/pr-shipping-protocol.md`, Shared gate slots |
+| Guards | `gate:slot` (exit 73) refuses to start at the fail threshold | `docs/pr-shipping-protocol.md`, Shared gate slots |
+| Build guard | `mac_build_guard.py` wraps every Mac Docker Desktop image build: 40 GiB free to start, stopped under 25 GiB (exit 73); it holds the shared `docker-build` lock and exits 75 (retryable) when a cache prune holds it | `tasks/py/mac_build_guard.py`, `docs/shipping/lockstep-sync.md` |
 
 ## Thresholds
 
@@ -27,8 +28,10 @@ The sunset monitrc's absolute floors stay as well: alerts under 150 and 100 GiB 
 | `space usage >= 85 %` | `monit:alert` | every 240 cycles (4 h) |
 | `space usage >= 95 %` | `monit:alert`, `disk:snapshot` | every 60 and 30 cycles |
 | `space free < 150 GB`, `< 100 GB` | `monit:alert` (and `disk:snapshot` under 100) | every 240 (and 30) cycles |
-| `check program disk-log` | `disk:log` every cycle; `monit:alert` if it fails | every 240 cycles |
+| `check program disk-log` | `disk:log` every cycle (task file run directly, 90 s timeout); `monit:alert` if it exits 1; `monit:probe-slow` (status above 1, which includes the timeout kill, status 9) | every 240 cycles |
 | `swap usage > 25% for 5 cycles` | `monit:alert` (swap lives on the data volume; it held 40 GB on 2026-12-02) | every 240 cycles |
+
+A timeout or kill of `disk:log` means the host is overloaded, not that the disk is filling (2026-12-04: seven kills at load 120 on 12 cores raised seven disk alerts at 81% used). `monit:probe-slow` posts a differently titled warning at most once per 3.5 hours and records `probe-slow.json` (load average, cores, events since the last warning); the doctor's `host-load` check warns when the 1-minute load exceeds twice the cores and names the busiest worktrees. `py:test`, the hk pytest steps and the pre-push pytest run inside a shared `gate:slot` lane (`DOTFILES_GATE_NO_AUTO_SLOT=1` opts out), so concurrent agents cannot each start a full-core `-n auto`.
 
 monit's `GB` is 1024^3 bytes. Its `space free` is `f_bavail`, the space a normal user can write
 (`src/device/sysdep_DARWIN.c`). Its percent can differ from `df`'s `used/(used+avail)` by the volume's reserved blocks.
@@ -69,7 +72,7 @@ with `mise run host:services --check` and `mise run disk:check`. After a monitrc
 
 ## Beszel (off-host second alarm)
 
-`mise run hub:alerts` reads the hub through the tailnet and shows the current Disk alert for the `Mac` system.
+`mise run hub:alerts` in the `ray-manaloto/pc-hub` checkout reads the hub through the tailnet and shows the current Disk alert for the `Mac` system.
 `--apply` upserts it at 85% for 10 minutes. The hub trusts Tailscale Serve's `Tailscale-User-Login` header, so no
 Beszel credential is involved, and a rerun converges. Beszel 0.21.2 keeps one Disk alert per system and user
 (unique index on user, system and name; declarative alerts are henrygd/beszel#2527), so the 95% line is monit's job.

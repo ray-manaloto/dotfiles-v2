@@ -1,0 +1,643 @@
+#!/usr/bin/env bash
+#MISE description="Launch OpenCode under the fnox opencode-paid profile (or as a client of the supervised paid server), or restart the paid server with a drain check, post-restart verification and a ledger entry"
+#USAGE flag "--restart" help="Restart the OpenCode server instead of opening the TUI"
+#USAGE flag "--yes" help="Skip the restart confirmation prompt"
+#USAGE flag "--dry-run" help="Validate and print the planned command without running it"
+#USAGE flag "--profile <name>" default="opencode-paid" help="fnox profile"
+set -euo pipefail
+
+cfg="${HOME}/.config/fnox/opencode-paid.toml"
+profile="${usage_profile:-opencode-paid}"
+opencode_bin="${HOME}/.opencode/bin/opencode"
+state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/opencode-launch"
+ledger="${state_dir}/launches.jsonl"
+# Shared password of the supervised server (0600, created by the pitchfork daemon's
+# run snippet): `opencode serve` reads OPENCODE_PASSWORD to accept clients and
+# `opencode --server` reads it to reach them. Never printed.
+password_file="${state_dir}/server-password"
+# The supervised paid server, declared in unix/home/.config/pitchfork/config.toml
+# [daemons.opencode]. It is standalone `serve`, not `serve --service`: clients kill
+# and replace a service daemon that an external supervisor owns (anomalyco/opencode
+# #65544, #54267). Keep this URL in sync with that config.
+server_url="http://127.0.0.1:49375"
+verify_timeout="${OPENCODE_PAID_VERIFY_TIMEOUT:-60}"
+fnox_cmd=(fnox --non-interactive -c "${cfg}" -P "${profile}" --no-defaults)
+flock_exec="$(cd "$(dirname "$0")/../../lib" && pwd)/flock_exec.py"
+lock_name="opencode-paid-restart"
+
+die() {
+	printf 'opencode:paid: %s\n' "$1" >&2
+	exit "${2:-1}"
+}
+
+[[ -x ${opencode_bin} ]] || die "missing OpenCode binary at ${opencode_bin} (run: mise run bootstrap:opencode)"
+[[ ${verify_timeout} =~ ^[0-9]+$ ]] || die "OPENCODE_PAID_VERIFY_TIMEOUT must be a whole number of seconds (got '${verify_timeout}')" 2
+# Bash reads a leading-zero number as octal (08/09 are arithmetic errors); force decimal.
+verify_timeout=$((10#${verify_timeout}))
+
+# Run one command with a hard wall-clock bound: at the deadline `timeout -k 1`
+# TERMs the command's process group (same-group descendants go with it; a
+# setsid-detached daemon keeps its own group and survives), KILLs whatever
+# ignores TERM after a 1s grace, and reaps it. It still reports 124 when the
+# command catches TERM and exits 0 inside the grace, and 137 when the KILL was
+# needed; both mean "deadline fired" and are normalized to 124 so callers have
+# one timeout contract. Stdout goes to the given file, stderr is discarded.
+# `timeout` is an OS component on every target (Apple-signed /usr/bin/timeout on
+# macOS, coreutils on Linux).
+bounded() {
+	local budget="$1" out="$2" rc=0
+	shift 2
+	((budget > 0)) || budget=1
+	timeout -k 1 "${budget}" "$@" >"${out}" 2>/dev/null || rc=$?
+	if ((rc == 124 || rc == 137)); then
+		return 124
+	fi
+	return "${rc}"
+}
+
+# bounded with a throwaway output file, for callers that only need the status.
+bounded_quiet() {
+	local budget="$1" out rc=0
+	shift
+	out="$(mktemp)"
+	bounded "${budget}" "${out}" "$@" || rc=$?
+	rm -f "${out}"
+	return "${rc}"
+}
+
+# ---------------------------------------------------------------------------
+# Server discovery. A stopped managed service is never probed: `opencode api`
+# autostarts one, so every probe is gated on a non-starting discovery first.
+# ---------------------------------------------------------------------------
+
+# Export the supervised server's password for --server clients; fails closed when
+# the daemon is up but the password file is missing, unreadable or empty.
+sup_password() {
+	[[ -r ${password_file} ]] || return 1
+	OPENCODE_PASSWORD="$(cat "${password_file}" 2>/dev/null || true)"
+	[[ -n ${OPENCODE_PASSWORD} ]] || return 1
+	export OPENCODE_PASSWORD
+}
+
+# /api/info pid at a known URL, or empty when it does not answer within budget.
+# Prints nothing on any failure so callers see "no pid", never a partial read.
+info_at() {
+	local url="$1" budget="${2:-${verify_timeout}}" out rc=0 pid=""
+	out="$(mktemp)"
+	bounded "${budget}" "${out}" "${opencode_bin}" --server "${url}" api get /api/info || rc=$?
+	if ((rc == 0)); then
+		pid="$(jq -r '.pid // empty' "${out}" 2>/dev/null || true)"
+	fi
+	rm -f "${out}"
+	[[ -n ${pid} ]] && printf '%s\n' "${pid}"
+	return 0
+}
+
+# The supervised server's pid, or empty when it is down or its password is unavailable.
+sup_pid() {
+	sup_password || return 0
+	info_at "${server_url}" "${1:-${verify_timeout}}"
+}
+
+# Who owns the restart? 0 = the supervised daemon (pitchfork has it and its
+# supervisor runs), 1 = the CLI-managed service, 2 = cannot tell (refuse). Only
+# "pitchfork absent", "daemon not configured" (rc 1) or "supervisor not running"
+# mean managed: no supervised daemon can outlive its supervisor, so that is safe.
+# Any other probe error or timeout is unknown and refuses instead of starting a
+# second server.
+supervised() {
+	local out rc=0 state sup_rc=0
+	command -v pitchfork >/dev/null 2>&1 || return 1
+	out="$(mktemp)"
+	bounded 5 "${out}" pitchfork status opencode || rc=$?
+	rm -f "${out}"
+	if ((rc == 124)); then
+		return 2
+	fi
+	if ((rc != 0)); then
+		# rc 1 is the CLI's "daemon not found in configuration"; anything else
+		# means the supervised state is unknown, not absent.
+		((rc == 1)) && return 1
+		return 2
+	fi
+	out="$(mktemp)"
+	bounded 5 "${out}" pitchfork supervisor status --json || sup_rc=$?
+	if ((sup_rc != 0)); then
+		rm -f "${out}"
+		return 2
+	fi
+	state="$(jq -r '.status // empty' "${out}" 2>/dev/null || true)"
+	rm -f "${out}"
+	case "${state}" in
+	up) return 0 ;;
+	down) return 1 ;;
+	*) return 2 ;;
+	esac
+}
+
+# Refuse unless the supervisor reports the daemon provably not running. Used when
+# /api/info gave no baseline pid: a daemon that is running (or starting) but
+# unreadable is an unknown state, never a stopped one.
+require_sup_stopped() {
+	local out rc=0 status=""
+	out="$(mktemp)"
+	bounded 5 "${out}" pitchfork status opencode --json || rc=$?
+	if ((rc != 0)); then
+		rm -f "${out}"
+		die "refusing to restart: cannot read the supervised server status" 2
+	fi
+	status="$(jq -r '.status // empty' "${out}" 2>/dev/null || true)"
+	rm -f "${out}"
+	case "${status}" in
+	stopped | errored | failed) ;;
+	*) die "refusing to restart: supervised server is '${status:-unknown}' but /api/info gave no pid (check ${password_file})" 2 ;;
+	esac
+}
+
+# URL of the registered background service, or empty when it is positively stopped.
+# `opencode api` starts a service when none is healthy, so every probe is gated on
+# this non-starting discovery first.
+# A missing URL alone is NOT proof of stoppage: upstream `service status` prints
+# "stopped" whenever discovery finds nothing ready - no registration at all, but
+# equally a registered server that is unhealthy, still starting, incompatible or
+# version-mismatched (discover requires state "ready"). No URL therefore counts as
+# stopped only when the registration file (<state>/opencode/service.json,
+# upstream's discovery contract) is absent, or registers a pid that no longer
+# exists (kill -0, the same liveness upstream's stop path uses). A live registered
+# pid, or a registration no pid can be read from, is unknown: it returns 124 so
+# fail-closed callers refuse instead of treating the service as idle.
+# Only the pid field is read from the registration; its password is never touched.
+managed_url() {
+	local budget="${1:-${verify_timeout}}" out rc=0 status registration reg_pid
+	out="$(mktemp)"
+	bounded "${budget}" "${out}" "${opencode_bin}" service status || rc=$?
+	status="$(cat "${out}" 2>/dev/null || true)"
+	rm -f "${out}"
+	if ((rc == 124)); then
+		return 124
+	fi
+	if [[ ${status} =~ https?://[^[:space:]]+ ]]; then
+		printf '%s\n' "${BASH_REMATCH[0]}"
+		return 0
+	fi
+	registration="${XDG_STATE_HOME:-${HOME}/.local/state}/opencode/service.json"
+	if [[ ! -e ${registration} && ! -L ${registration} ]]; then
+		return 0
+	fi
+	# A non-regular registration (e.g. a FIFO) would block jq's open forever;
+	# treat it as unreadable/unknown like a corrupt file.
+	[[ -f ${registration} ]] || return 124
+	reg_pid="$(jq -r '.pid // empty' "${registration}" 2>/dev/null || true)"
+	if [[ ${reg_pid} =~ ^[0-9]+$ ]] && ! kill -0 "${reg_pid}" 2>/dev/null; then
+		return 0
+	fi
+	return 124
+}
+
+# Managed service pid, or empty when it is stopped or gives no answer. Only
+# called after managed_url proved a URL, so it can never autostart the service.
+managed_pid() {
+	local url
+	url="$(managed_url "${verify_timeout}")" || return 0
+	[[ -n ${url} ]] || return 0
+	info_at "${url}"
+}
+
+# Presence of a non-empty MUSE_API_KEY in one process's environment, never printed.
+# Linux: /proc/<pid>/environ is authoritative (NUL-separated exact entries), so an
+# argv token cannot match. Elsewhere `ps eww` appends the environment after argv
+# with no delimiter (verified on macOS), so strip the argv prefix reported by
+# `ps -o command=` and match only the env suffix. When argv is empty or absent
+# from the eww output the environment cannot be separated from argv, so fail
+# closed (return 1): scanning the whole output could match an argv token. A
+# present-but-unreadable /proc entry likewise fails closed (no ps fallback).
+# No API exposes env (/api/info has no env; `service get env` reads the config
+# file, not the live process), so process inspection is the only proof of
+# inheritance.
+muse_key_for() {
+	local environ="/proc/$1/environ"
+	if [[ -f ${environ} ]]; then
+		local entry
+		while IFS= read -r entry || [[ -n ${entry:-} ]]; do
+			case "${entry}" in
+			MUSE_API_KEY=?*) return 0 ;;
+			esac
+		done < <(tr '\0' '\n' <"${environ}" 2>/dev/null)
+		return 1
+	fi
+	local ps_out cmd_out env_part ps_tmp
+	ps_tmp="$(mktemp)"
+	bounded 5 "${ps_tmp}" ps eww -p "$1" || {
+		rm -f "${ps_tmp}"
+		return 1
+	}
+	ps_out="$(cat "${ps_tmp}" 2>/dev/null || true)"
+	bounded 5 "${ps_tmp}" ps -ww -o command= -p "$1" || {
+		rm -f "${ps_tmp}"
+		return 1
+	}
+	cmd_out="$(cat "${ps_tmp}" 2>/dev/null || true)"
+	rm -f "${ps_tmp}"
+	[[ -n ${cmd_out} ]] || return 1
+	[[ ${ps_out} == *"${cmd_out}"* ]] || return 1
+	env_part="${ps_out#*"${cmd_out}"}"
+	[[ ${env_part} =~ (^|[[:space:]])MUSE_API_KEY=([^[:space:]]+) ]]
+}
+
+# Best-effort drain probe: report the sessions one server currently shows.
+# OpenCode has no server-side drain or pause-new-sessions operation (checked
+# against the documented API operation list and the `opencode api`/`opencode
+# service` surfaces: session creation stays available throughout, and the only
+# pause route pauses automations), so this cannot stop a client from starting a
+# session after the check; the drain is best-effort, not a guarantee, and
+# operators must not start new sessions during a restart. A server that answers
+# badly is not proof of idleness. One bounded 5s probe per server: a healthy
+# local daemon answers in well under a second, and a timeout is an unknown state
+# that refuses.
+active_sessions() {
+	local url="$1" out rc=0 json count
+	out="$(mktemp)"
+	bounded 5 "${out}" "${opencode_bin}" --server "${url}" api get /api/session/active || rc=$?
+	json="$(cat "${out}" 2>/dev/null || true)"
+	rm -f "${out}"
+	((rc == 0)) || return 1
+	# Require the documented shape; count everything not explicitly idle as busy.
+	count="$(printf '%s' "${json}" |
+		jq -er 'if (.data | type) == "object" then (.data | to_entries | map(select(.value.type != "idle")) | length) else error("unexpected response") end' 2>/dev/null)" || return 1
+	[[ ${count} =~ ^[0-9]+$ ]] || return 1
+	printf '%s\n' "${count}"
+}
+
+# Refuse (exit 2) when a drain probe observes a running session or cannot prove
+# the observed state. Best-effort only (see active_sessions): a session started
+# after this check can still be interrupted by the restart.
+drain_url() {
+	local url="$1" active
+	if ! active="$(active_sessions "${url}")"; then
+		die "refusing to restart: cannot read active sessions from ${url}; confirm it is idle or stop it first" 2
+	fi
+	if ((active > 0)); then
+		die "refusing to restart: ${active} active OpenCode session(s) on ${url}; wait for them to finish (opencode api get /api/session/active)" 2
+	fi
+}
+
+# Drain the CLI-managed service: unknown discovery refuses, a stopped service is
+# idle by definition (no server can hold sessions). A fixed 5s discovery budget,
+# matching the 5s probe, keeps the whole drain small.
+drain_managed() {
+	local url
+	url="$(managed_url 5)" || die "refusing to restart: cannot read active sessions from the OpenCode server (its state is unprovable); confirm it is idle or stop it first" 2
+	[[ -n ${url} ]] || return 0
+	drain_url "${url}"
+}
+
+# Drain the supervised server: no pid refuses unless the supervisor says stopped.
+drain_supervised() {
+	local pid
+	pid="$(sup_pid 5)"
+	if [[ -z ${pid} ]]; then
+		require_sup_stopped
+		return 0
+	fi
+	drain_url "${server_url}"
+}
+
+# An empty managed baseline is acceptable only for a confirmed stopped service.
+# When a service is registered but /api/info gave no pid, wait_for_new_pid would
+# accept any later pid as "new" - an unchanged daemon already carrying the key
+# would pass as a successful restart. An unproven discovery (managed_url 124:
+# timeout, a live registered pid with no URL, or an unreadable registration) is
+# not a confirmed stop either, so it refuses on the same path.
+require_baseline_or_stopped() {
+	local baseline="$1" registered=""
+	if [[ -z ${baseline} ]]; then
+		if ! registered="$(managed_url "${verify_timeout}")" || [[ -n ${registered} ]]; then
+			die "refusing to restart: service is registered but /api/info gave no baseline pid; confirm it is stopped or answering /api/info first" 2
+		fi
+	fi
+}
+
+# ---------------------------------------------------------------------------
+# Restart execution. The one command that must react to an operator interrupt
+# immediately, so it runs as a background job in its own process group
+# (`set -m`): TERM the group at the deadline, KILL after a 1s grace, reap. The
+# process group covers same-group descendants (fnox spawns its command instead
+# of exec-ing it) and spares a setsid-detached daemon such as the restarted
+# service. An INT/TERM trap fires at once for a background child (unlike a
+# foreground one, which bash waits for) and kills the group before the kernel
+# releases the lock.
+# ---------------------------------------------------------------------------
+restart_pid=""
+restart_bounded() {
+	local budget="$1" out="$2" rc=0 deadline
+	shift 2
+	set -m
+	"$@" >"${out}" 2>/dev/null &
+	restart_pid=$!
+	set +m
+	deadline=$((SECONDS + budget + 1))
+	while jobs -pr 2>/dev/null | grep -x "${restart_pid}" >/dev/null; do
+		if ((SECONDS >= deadline)); then
+			kill -TERM -- "-${restart_pid}" 2>/dev/null || true
+			sleep 1
+			kill -KILL -- "-${restart_pid}" 2>/dev/null || true
+			wait "${restart_pid}" 2>/dev/null || true
+			restart_pid=""
+			return 124
+		fi
+		sleep 0.1
+	done
+	wait "${restart_pid}" || rc=$?
+	restart_pid=""
+	return "${rc}"
+}
+
+# Interrupt handler: kill and reap the restart's process group, then exit
+# 130/143. No ledger entry is written for an interrupted restart (documented in
+# docs/harness-config.md): the daemon may already be stopped or half-started,
+# and the next invocation recaptures its baseline. The job table is consulted
+# when restart_pid is not set yet: a signal can land between `cmd &` and
+# `restart_pid=$!`, and missing the job there would orphan it.
+on_signal() {
+	local code="$1" pid
+	trap - INT TERM
+	pid="${restart_pid:-}"
+	if [[ -z ${pid} ]]; then
+		pid="$(jobs -pr 2>/dev/null | head -1 || true)"
+	fi
+	if [[ -n ${pid} ]]; then
+		kill -TERM -- "-${pid}" 2>/dev/null || true
+		sleep 1
+		kill -KILL -- "-${pid}" 2>/dev/null || true
+		wait "${pid}" 2>/dev/null || true
+	fi
+	exit "${code}"
+}
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+
+# Wait for /api/info at $1 to answer with a pid different from $2. Only a pid
+# observed before the deadline is accepted as success; a new pid first seen after
+# it is kept in `last` for diagnostics but reported as a timeout (return 1) so the
+# caller can never record it as a restart. On timeout, print the last pid observed
+# instead of spending a second budget.
+wait_for_new_pid() {
+	local url="$1" before="$2" deadline=$((SECONDS + verify_timeout)) pid remaining last=""
+	while :; do
+		remaining=$((deadline - SECONDS))
+		((remaining > 0)) || remaining=0
+		pid="$(info_at "${url}" "${remaining}")"
+		[[ -n ${pid} ]] && last="${pid}"
+		if [[ -n ${pid} && ${pid} != "${before}" ]] && ((SECONDS < deadline)); then
+			printf '%s\n' "${pid}"
+			return 0
+		fi
+		((SECONDS < deadline)) || break
+		sleep 1
+	done
+	if [[ -n ${last} ]]; then
+		printf '%s\n' "${last}"
+	fi
+	return 1
+}
+
+record() {
+	local result="$1"
+	if ! mkdir -p "${state_dir}" 2>/dev/null ||
+		! jq -cn \
+			--arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+			--arg action restart \
+			--arg profile "${profile}" \
+			--arg env_mode "${env_mode}" \
+			--arg before "${before:-}" \
+			--arg after "${after:-}" \
+			--argjson muse_key "${muse_key}" \
+			--argjson info_ok "${info_ok}" \
+			--arg result "${result}" \
+			'{ts: $ts, action: $action, profile: $profile, env_mode: $env_mode, pid_before: $before, pid_after: $after, muse_key: $muse_key, info_ok: $info_ok, result: $result}' \
+			>>"${ledger}" 2>/dev/null; then
+		printf 'opencode:paid: warning: could not append to %s\n' "${ledger}" >&2
+	fi
+}
+
+# 1. Validate: the profile config and every provider secret resolve. --strict turns
+# warnings into errors. fnox never prints values (same primitive as secret:doctor).
+# Bounded like every other external probe: a hung fnox must not hang the task.
+# Failures point at `secret:doctor`, which reruns the check with its diagnostics.
+# Skipped on the locked re-entry, which the parent already validated.
+if [[ -z ${OPENCODE_PAID_LOCKED:-} ]]; then
+	check_out="$(mktemp)"
+	check_rc=0
+	bounded "${verify_timeout}" "${check_out}" "${fnox_cmd[@]}" check --all --strict || check_rc=$?
+	rm -f "${check_out}"
+	if ((check_rc == 124)); then
+		die "fnox check timed out after ${verify_timeout}s for profile ${profile} (no values printed; see mise run secret:doctor)" 124
+	fi
+	if ((check_rc != 0)); then
+		die "fnox check failed for profile ${profile} (no values printed; see mise run secret:doctor)"
+	fi
+fi
+
+# TUI: connect to the supervised server when it is up (it owns the fnox proxy);
+# otherwise run the private standalone server under the proxy as before.
+if [[ ${usage_restart:-false} != true ]]; then
+	launch_cmd=()
+	if sup_password && [[ -n "$(info_at "${server_url}" 5)" ]]; then
+		launch_cmd=("${opencode_bin}" --server "${server_url}")
+	else
+		launch_cmd=("${fnox_cmd[@]}" proxy run -- "${opencode_bin}" --standalone)
+	fi
+	if [[ ${usage_dry_run:-false} == true ]]; then
+		printf '%q ' "${launch_cmd[@]}"
+		printf '\n'
+		exit 0
+	fi
+	exec "${launch_cmd[@]}"
+fi
+
+mode="${OPENCODE_PAID_MODE:-}"
+if [[ -z ${mode} ]]; then
+	# The supervised daemon is preferred wherever the pitchfork supervisor runs
+	# (Mac host and VM); pc has no supervisor, so the CLI-managed background
+	# service stays the path there.
+	mode="managed"
+	sup_state=0
+	supervised || sup_state=$?
+	if ((sup_state == 2)); then
+		die "refusing to restart: cannot read the pitchfork supervisor state within 5s; retry" 2
+	fi
+	((sup_state == 0)) && mode="supervised"
+fi
+
+restart_cmd=("${fnox_cmd[@]}" exec -- "${opencode_bin}" service restart)
+if [[ ${mode} == supervised ]]; then
+	restart_cmd=(pitchfork restart opencode)
+fi
+# 2. --dry-run exits here, before any server probe, so it cannot autostart a
+# stopped managed service.
+if [[ ${usage_dry_run:-false} == true ]]; then
+	printf '%q ' "${restart_cmd[@]}"
+	printf '\n'
+	exit 0
+fi
+
+# 3. Pre-lock phase: drain, confirm, then re-enter under the kernel lock. The
+# locked child below recaptures the baseline and performs the restart.
+if [[ -z ${OPENCODE_PAID_LOCKED:-} ]]; then
+	# Drain: refuse while either server reports running sessions; a restart ends
+	# them. The managed service is drained even when the supervised daemon takes
+	# over: it is about to be stopped (migration) and its sessions would die with it.
+	before=""
+	if [[ ${mode} == supervised ]]; then
+		# Read the password in this shell: sup_pid runs inside $(...) elsewhere,
+		# and an export there would not reach the probes.
+		sup_password || true
+		drain_supervised
+		drain_managed
+		before="$(sup_pid)"
+	else
+		drain_managed
+		before="$(managed_pid)"
+		require_baseline_or_stopped "${before}"
+	fi
+
+	if [[ ${usage_yes:-false} != true ]]; then
+		answer=""
+		read -r -p "Restarting the OpenCode server ends live sessions (pid ${before:-none}). Continue? [y/N] " answer || answer=""
+		case "${answer}" in
+		y | Y) ;;
+		*) die "restart cancelled" 1 ;;
+		esac
+	fi
+
+	# Serialize concurrent invocations with the repo's kernel-flock helper: the
+	# lock is held for the life of this re-entered child and released by the
+	# kernel on any exit, so a dead holder can never leave a stale lock (the old
+	# mkdir lock needed a holder pid and a reclaim guard for that). The pre-lock
+	# baseline and mode ride in the environment; the locked child recaptures the
+	# baseline and refuses if it changed while the prompt was open.
+	export OPENCODE_PAID_LOCKED=1
+	export OPENCODE_PAID_BASELINE="${before}"
+	export OPENCODE_PAID_MODE="${mode}"
+	rc=0
+	python3 -I -B "${flock_exec}" "${lock_name}" -- "${BASH_SOURCE[0]}" "$@" || rc=$?
+	if ((rc == 75)); then
+		die "refusing to restart: another opencode:paid restart holds ${lock_name}.lock; wait for it to finish" 2
+	fi
+	exit "${rc}"
+fi
+
+# --- locked phase ---------------------------------------------------------
+mode="${OPENCODE_PAID_MODE:-managed}"
+before="${OPENCODE_PAID_BASELINE:-}"
+env_mode="exec"
+[[ ${mode} == supervised ]] && env_mode="proxy"
+
+# Recapture under the lock: the pre-prompt baseline is stale if another
+# invocation replaced the server while the prompt was open, and adopting the
+# replacement pid silently would let it satisfy the new-pid check even if this
+# invocation's restart changed nothing. Fail closed instead.
+if [[ ${mode} == supervised ]]; then
+	sup_password || true
+	before2="$(sup_pid)"
+	[[ -n ${before2} ]] || require_sup_stopped
+	if [[ ${before2} != "${before}" ]]; then
+		die "refusing to restart: server pid changed during confirmation (${before:-none} -> ${before2:-none}); re-run" 2
+	fi
+	managed2="$(managed_url "${verify_timeout}")" || die "refusing to restart: cannot prove the state of the CLI-managed service; confirm it is stopped or idle first" 2
+else
+	before2="$(managed_pid)"
+	require_baseline_or_stopped "${before2}"
+	if [[ ${before2} != "${before}" ]]; then
+		die "refusing to restart: service pid changed during confirmation (${before:-none} -> ${before2:-none}); re-run" 2
+	fi
+	drain_managed
+fi
+
+after=""
+info_ok=false
+accepted=false
+muse_key=false
+restart_rc=0
+restart_out="$(mktemp)"
+if [[ ${mode} == supervised ]]; then
+	# Migration: the CLI-managed service was drained before the prompt; drain it
+	# once more and stop it BEFORE the supervised server's final drain, so the
+	# last thing before `pitchfork restart` is that drain (two servers must
+	# never compete for the same clients and ports).
+	if [[ -n ${managed2} ]]; then
+		drain_url "${managed2}"
+		stop_rc=0
+		restart_bounded "${verify_timeout}" "${restart_out}" "${fnox_cmd[@]}" exec -- "${opencode_bin}" service stop || stop_rc=$?
+		if ((stop_rc == 124)); then
+			rm -f "${restart_out}"
+			record restart-timeout
+			die "stopping the CLI-managed OpenCode service timed out after ${verify_timeout}s" 124
+		fi
+		if ((stop_rc != 0)); then
+			rm -f "${restart_out}"
+			record restart-failed
+			die "could not stop the CLI-managed OpenCode service (exit ${stop_rc}); stop it manually, then re-run" "${stop_rc}"
+		fi
+		printf 'opencode:paid: stopped the CLI-managed service (now supervised by pitchfork)\n'
+	fi
+	drain_supervised
+	restart_bounded "${verify_timeout}" "${restart_out}" pitchfork restart opencode || restart_rc=$?
+else
+	restart_bounded "${verify_timeout}" "${restart_out}" "${restart_cmd[@]}" || restart_rc=$?
+fi
+rm -f "${restart_out}"
+
+# 4. Verify the new server: /api/info answers with a new pid that carries
+# MUSE_API_KEY. Presence only: the ps output is never printed. Under supervision
+# the key is fnox's proxy placeholder - the check proves the daemon inherited the
+# proxy environment, which is all a process env can show.
+url="${server_url}"
+if [[ ${mode} != supervised ]]; then
+	# A discovery timeout is unknown, not stopped: leave the URL empty so the
+	# verification below records info-unavailable instead of a false success.
+	url="$(managed_url "${verify_timeout}")" || url=""
+else
+	# The restarted daemon may have just created the password file: re-read it
+	# so the verification probes can authenticate.
+	sup_password || true
+fi
+if ((restart_rc == 0)) && [[ -n ${url} ]]; then
+	wait_rc=0
+	after="$(wait_for_new_pid "${url}" "${before:-}")" || wait_rc=$?
+	((wait_rc == 0)) && accepted=true
+	if [[ ${accepted} == true ]] || [[ -n ${after} && ${after} == "${before:-}" ]]; then
+		info_ok=true
+	fi
+	if [[ ${accepted} == true ]] && muse_key_for "${after}"; then
+		muse_key=true
+	fi
+fi
+
+# 5. Ledger: append-only JSONL, one object per attempted restart (timestamp, pid,
+# profile, verification results).
+if ((restart_rc == 124)); then
+	record restart-timeout
+	die "OpenCode restart timed out after ${verify_timeout}s" 124
+fi
+if ((restart_rc != 0)); then
+	record restart-failed
+	die "OpenCode restart failed (exit ${restart_rc})" "${restart_rc}"
+fi
+if [[ ${info_ok} != true ]]; then
+	record info-unavailable
+	die "no answer from /api/info after restart within ${verify_timeout}s (pid before=${before:-none})"
+fi
+if [[ ${after} == "${before:-}" ]]; then
+	record pid-unchanged
+	die "restart did not produce a new server pid within ${verify_timeout}s (before=${before:-none} after=${after:-none})"
+fi
+if [[ ${muse_key} != true ]]; then
+	record muse-key-missing
+	die "server pid ${after} did not inherit MUSE_API_KEY; check the fnox ${profile} profile"
+fi
+record ok
+printf 'opencode:paid: restarted pid %s -> %s (MUSE_API_KEY present, /api/info ok)\n' "${before:-none}" "${after}"
+if [[ ${mode} != supervised ]]; then
+	printf 'opencode:paid: env-mode secrets only; run on a host with the pitchfork supervisor for proxy-backed provider keys\n'
+fi

@@ -56,7 +56,18 @@ def _harness(
     _write_executable(
         tools / "docker",
         """#!/bin/sh
-printf '%s\\t%s\\n' "${DOCKER_HOST:-desktop}" "$*" >>"$DOCKER_LOG"
+# One log line is one critical section: printf flushes a line over the stdio buffer size (1 KiB)
+# in several write calls, and the concurrent mac and pc daemons would interleave them.
+log_line() {
+  tries=0
+  until mkdir "$DOCKER_LOG.lock" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 100000 ] || { echo 'fake docker: stale docker.log lock' >&2; exit 97; }
+  done
+  printf '%s\\t%s\\n' "$1" "$2" >>"$DOCKER_LOG"
+  rmdir "$DOCKER_LOG.lock"
+}
+log_line "${DOCKER_HOST:-desktop}" "$*"
 if [ "${1:-}" = --context ] && [ "${2:-}" = desktop-linux ]; then shift 2; fi
 [ -z "${DOCKER_CONTEXT:-}" ] || exit 98
 if [ "${1:-}" = info ]; then echo fixture-daemon; exit 0; fi
@@ -84,7 +95,7 @@ case " $* " in
     fi
   fi
   printf '%s\\n' "$image_id" >"$TAG_STATE"
-  printf '%s\\tBUILD_DONE %s\\n' "${DOCKER_HOST:-desktop}" "$image_id" >>"$DOCKER_LOG"
+  log_line "${DOCKER_HOST:-desktop}" "BUILD_DONE $image_id"
   printf '%s\\t%s\\n' "${DOCKER_HOST:-desktop}" "${BUILDX_BUILDER:-unset}" >>"$BUILDX_LOG"
   [ "$image_id" != "$PC_IMAGE_ID" ] || : >"$CUDA_BUILD_DONE"
   exit 0
@@ -163,7 +174,7 @@ if [ "${1:-}" = rm ]; then
   tmp_state="${SINGLETON_STATE}.tmp.$$"
   printf 'none|false|false|\\n' >"$tmp_state"
   mv -f "$tmp_state" "$SINGLETON_STATE"
-  printf '%s\\tREMOVED %s\\n' "${DOCKER_HOST:-desktop}" "${3:-}" >>"$DOCKER_LOG"
+  log_line "${DOCKER_HOST:-desktop}" "REMOVED ${3:-}"
   rm -f "$PAUSED_STATE"
   exit 0
 fi
@@ -268,6 +279,11 @@ exec {real_git} "$@"
     }
     env.pop("DOCKER_HOST", None)
     env["DOCKER_CONTEXT"] = "caller-selected"
+    # The Mac build runs under tasks/py/mac_build_guard.py (#649); stub its free-space reading.
+    free_gib = tmp_path / "free-gib"
+    free_gib.write_text("1000", encoding="utf-8")
+    env["DOTFILES_GATE_TEST_HOOKS"] = "1"
+    env["DOTFILES_MAC_BUILD_FREE_GIB_FILE"] = str(free_gib)
     if preflight_fails:
         env["PREFLIGHT_FAIL"] = "true"
     return env, log
@@ -357,12 +373,17 @@ def test_queued_mac_build_refuses_a_moved_checkout(tmp_path: Path, moved: bool) 
     git("config", "user.name", "Fixture")
     git("config", "user.email", "fixture@example.invalid")
     for path in (
+        "docker/ubuntu/Dockerfile",
+        "docker/ubuntu/apt-mirror-image.sh",
         "docker/ubuntu/guest-ports.jq",
         "docker/ubuntu/guest-ports.json",
+        "tasks/lib/apt-cache.sh",
         "tasks/lib/guest-run-flags.sh",
         "tasks/lib/pc-docker.sh",
         "tasks/lib/project-lock.sh",
         "tasks/lib/project-workspace.sh",
+        "tasks/py/gate_slot.py",
+        "tasks/py/mac_build_guard.py",
     ):
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         (repo / path).write_bytes((REPO_ROOT / path).read_bytes())
@@ -881,3 +902,21 @@ def test_a_pause_that_cannot_be_thawed_keeps_the_guest_tracked_for_the_exit_trap
     # Two tries in the failure path and two more in the EXIT trap.
     assert _verbs(log).count("unpause") >= 4
     assert not any("rm -f" in args for _, args in _records(log))
+
+
+def test_mac_build_disk_guard_refuses_at_39_gib_and_leaves_pc_unchanged(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    Path(env["DOTFILES_MAC_BUILD_FREE_GIB_FILE"]).write_text("39", encoding="utf-8")
+
+    mac_proc = _run("mac", env)
+    assert mac_proc.returncode == 73
+    assert "below the 40 GiB needed to start" in mac_proc.stderr
+    mac_cmds = [cmd for host, cmd in _records(log) if host == "desktop"]
+    assert not any("buildx build" in cmd for cmd in mac_cmds)
+
+    pc_proc = _run("pc", env)
+    assert "below the 40 GiB needed to start" not in pc_proc.stderr
+    pc_cmds = [cmd for host, cmd in _records(log) if host == "ssh://pc"]
+    assert any("buildx build" in cmd for cmd in pc_cmds)

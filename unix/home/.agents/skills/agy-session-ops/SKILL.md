@@ -6,6 +6,8 @@ description: >-
   reloading settings.json or mcp_config.json, coordinating via hybrid native
   send_message and idle Herdr wake doorbells with peer agy sessions, or
   verifying host ~/.gemini/config/ sync.
+metadata:
+  upstream-kind: original
 ---
 
 # Antigravity Session & Peer Coordination Checklist
@@ -74,7 +76,10 @@ description: >-
 
 ### Lead and shepherd file delivery
 
-Use `agent-send <tab-id> --file <path>`. Codex and Claude Code take a send when
+Use `agent-send <tab-id> --file <path>`. Claude Code tabs are never typed into
+(exit 66: a focused subagent view swallows the text); the file is deferred to
+`agent-inbox` for the shepherd to relay with `SendMessage` (see
+`docs/fleet-watch.md`). Codex takes a send when
 idle, working or done (a finished turn; Herdr has no `--if done` condition,
 [herdr-core #154](https://github.com/herdrdev/herdr-core/issues/154), so that
 send is unconditional). Antigravity takes only a Wake doorbell, at idle or

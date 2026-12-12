@@ -1,0 +1,31 @@
+{
+  "entries": [
+    {
+      "pattern": "^update-alternatives: warning: skip creation of /usr/share/man/",
+      "reason": "Man pages are excluded from the minimized Ubuntu image, so the alternatives' man-page links have no target (dpkg path-exclude); upstream behaviour.",
+      "added": "2026-12-04"
+    },
+    {
+      "pattern": "^rehash: warning: skipping ca-certificates\\.crt, it does not contain exactly one certificate or CRL",
+      "reason": "OpenSSL c_rehash skips the multi-certificate ca-certificates.crt bundle; upstream behaviour of ca-certificates.",
+      "added": "2026-12-04"
+    },
+    {
+      "pattern": "^useradd: Warning: missing or non-executable shell '/usr/bin/zsh'",
+      "reason": "mise bootstrap applies the accounts phase before the apt packages phase, so zsh is not installed yet when dev is created; the shell exists before any login.",
+      "added": "2026-12-04"
+    },
+    {
+      "pattern": "^warn: Unsupported engine$",
+      "reason": "Header line of the aube/npm engine warning; it is acceptable only together with the exact superstatic line below, because any other package's own `wanted node` line is not allowlisted and still fails.",
+      "added": "2026-12-05",
+      "upstream": "https://github.com/firebase/firebase-tools/pull/11647"
+    },
+    {
+      "pattern": "^warn:\\s+superstatic@10\\.0\\.0: wanted node 20 \\|\\| 22 \\|\\| 24, got 26\\.",
+      "reason": "npm:firebase-tools 15.38.1 (the latest release) depends on superstatic ^10, whose engines stop at node 24, while the image runs node 26; superstatic 11.1.0 supports node 26 but firebase-tools only upgrades to it in v16 (firebase/firebase-tools#11647, open), so no firebase-tools release avoids this. Remove this entry when firebase-tools 16 is pinned.",
+      "added": "2026-12-05",
+      "upstream": "https://github.com/firebase/firebase-tools/pull/11647"
+    }
+  ]
+}

@@ -31,9 +31,11 @@ exclude = ["*"]
 "~/.config/herdr-app/programs.json" = { source = ".config/herdr-app/programs.json", mode = "symlink", main_checkout = true }
 # Mac-host-only Claude settings (PreSkillShellCommand pops a blocking startup dialog on <= 2.1.331;
 # keep gated to macos-host until containers/VM reach >= 2.1.332, then promote PreSkillShellCommand to config.toml).
-"~/.claude/settings.json/env-mac" = { source = ".config/mise/assets/claude/env-mac.json.tera", merge = true, template = "tera", permissions = "0600" }
 "~/.claude/settings.json/hooks-preskill" = { source = ".config/mise/assets/claude/hooks-preskill.json", merge = true, permissions = "0600" }
 "~/.claude/settings.json/ui-mac" = { source = ".config/mise/assets/claude/ui-mac.json", merge = true, permissions = "0600" }
+# Mac GUI terminal preferences and Global config keys: UI keys only.
+"~/.claude/settings.json/settings-mac" = { source = ".config/mise/assets/claude/settings-mac.json", merge = true, permissions = "0600" }
+"~/.claude.json/global-config-mac" = { source = ".config/mise/assets/claude/global-config-mac.json", merge = true, permissions = "0600" }
 
 [dotfile_groups.herdr-env-stats]
 root = ".config/herdr-app/mods/env-stats"
@@ -59,7 +61,7 @@ exclude = ["gpui-kit.d.ts", "jsconfig.json", ".DS_Store"]
 builtin = "history-watch"
 
 # The pitchfork supervisor runs at login so cron daemons (plugins-update, host-reclaim, drive-offload) work without an
-# interactive shell. Boards are hosted only on pc (dev.mise.vercel-board via hub:up). launchd gives agents a bare PATH, so set
+# interactive shell. Boards are hosted only on pc (dev.mise.vercel-board via hub:up in ray-manaloto/pc-hub). launchd gives agents a bare PATH, so set
 # one that finds mise on the host (~/.local/bin) and in the VM (/usr/local/bin); /usr/bin/env
 # resolves `mise` through it. `--force` takes over a supervisor a shell started earlier.
 [bootstrap.macos.launchd.agents.pitchfork-supervisor]
@@ -82,7 +84,7 @@ stdout_path = "~/Library/Logs/pitchfork-supervisor.log"
 stderr_path = "~/Library/Logs/pitchfork-supervisor.log"
 
 # Beszel monitoring agent (Mac host and VM). Its hub URL names pc's tailnet host, so the
-# per-machine settings live in the 0600 env file `hub:agent-up` writes, not here. Until that file
+# per-machine settings live in the 0600 env file the pc-hub `hub:agent-up` writes, not here. Until that file
 # exists the agent exits 0, which keep_alive_on_failure leaves stopped instead of retrying.
 [bootstrap.macos.launchd.agents.beszel-agent]
 program = "/bin/sh"
@@ -150,8 +152,14 @@ check filesystem data with path /System/Volumes/Data
 
 # One line a minute of free space and the processes that wrote most; a 20 GiB drop since the last line starts
 # disk:snapshot (a drop between two samples; one written and deleted between samples is not seen).
-check program disk-log with path "{{ env.HOME }}/.local/bin/mise run --skip-tools disk:log" with timeout 50 seconds
-    if status != 0 then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
+# The probe runs the task file directly (no `mise run` start-up, the slow part at high load). A real failure of
+# disk:log exits 1 and is a disk alert. A timeout kill (status 9, measured in monit.log on 2026-12-04 at load 120 on
+# 12 cores) or any other status above 1 says the host is overloaded, not that the disk is filling: it goes to
+# monit:probe-slow, a differently titled warning recorded in probe-slow.json and posted at most once per 3.5 hours.
+check program disk-log with path "{{ env.HOME }}/.config/mise/tasks/disk/log" with timeout 90 seconds
+    if status == 1 then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
+        repeat every 240 cycles
+    if status > 1 then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:probe-slow"
         repeat every 240 cycles
 
 # Swap lives on the data volume: on 2026-12-02 it held 40 GB while the disk was full.
@@ -188,6 +196,59 @@ working_directory = "~"
 environment = { HOME = "{{ env.HOME }}", MISE_YES = "1", PATH = "{{ env.HOME }}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" }
 stdout_path = "~/Library/Logs/dev.mise.agents-secrets.log"
 stderr_path = "~/Library/Logs/dev.mise.agents-secrets.log"
+
+# Codex remote plugin catalog warmer (Mac host and Tart VM). Codex caches the ~120 MB `openai-curated-remote` catalog for
+# 3 hours and refetches it synchronously (~140 s, longer than the lock-step `bootstrap:reviewer-plugins` bound; a killed fetch
+# writes nothing). This agent pays the fetch in the background: every 10 minutes `codex:catalog-warm` calls
+# `codex plugin list -m openai-curated-remote` (15 minute bound) only once the cache has outlived its TTL (181 minutes),
+# under a lock so runs never overlap. No login shell, no credentials (Codex reads its own); log and lock:
+# ~/.local/state/dotfiles-v2/codex-catalog-warm/. Doctor: `codex-catalog-warmer` (declaration) and `codex-catalog-cache` (age).
+[bootstrap.macos.launchd.agents.codex-catalog-warmer]
+program = "/usr/bin/env"
+args = ["mise", "run", "--skip-tools", "codex:catalog-warm"]
+run_at_load = true
+start_interval = 600
+process_type = "Background"
+working_directory = "~"
+environment = { HOME = "{{ env.HOME }}", MISE_YES = "1", CODEX_CATALOG_WARM_TIMEOUT = "900", PATH = "{{ env.HOME }}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" }
+stdout_path = "~/.local/state/dotfiles-v2/codex-catalog-warm/launchd.log"
+stderr_path = "~/.local/state/dotfiles-v2/codex-catalog-warm/launchd.log"
+
+[bootstrap.directories."~/.local/state/dotfiles-v2/codex-catalog-warm"]
+mode = "0700"
+
+# Codex hook monitor (Mac host and VM; the plist was hand-written 2026-09-28 and is not in the repo). The watchdog
+# runs on Apple's /usr/bin/python3 but its hook children spawn bare `node`/`python3`, so the wrapper gives them a
+# shims-first PATH. Keep /usr/bin/python3 until the third-party hook implementations are live-tested against mise
+# python. The wrapper is [dotfiles]-managed (~/.local/bin/codex-hook-monitor) and exits 0 where the watchdog is not
+# installed. Retire the old plist after a live hook test: launchctl bootout gui/$(id -u)/com.rmanaloto.codex-hook-monitor;
+# rm ~/Library/LaunchAgents/com.rmanaloto.codex-hook-monitor.plist
+[bootstrap.macos.launchd.agents.codex-hook-monitor]
+program = "{{ env.HOME }}/.local/bin/codex-hook-monitor"
+run_at_load = true
+start_interval = 900
+environment = { HOME = "{{ env.HOME }}", PATH = "{{ env.HOME }}/.local/share/mise/shims:{{ env.HOME }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" }
+stdout_path = "~/.codex/hook-monitor/launchd.stdout.log"
+stderr_path = "~/.codex/hook-monitor/launchd.stderr.log"
+
+[bootstrap.directories."~/.codex/hook-monitor"]
+mode = "0700"
+
+# OpenWiki ingestion (Mac host and VM; `openwiki setup` wrote its plist until now and pinned a node that no longer
+# exists, exit 78). The wrapper (~/.local/bin/openwiki-ingest) cds into the demo project, whose mise.toml supplies
+# OPENWIKI_PROVIDER/OPENWIKI_MODEL_ID, and runs `mise exec -- openwiki ingest ...`; it exits 0 where the demo checkout
+# is absent. No launchd WorkingDirectory on purpose: launchd cannot spawn a job whose directory is missing. Retire
+# the old plist after one real ingest run: launchctl bootout gui/$(id -u)/com.openwiki.ingestion;
+# rm ~/Library/LaunchAgents/com.openwiki.ingestion.plist
+[bootstrap.macos.launchd.agents.openwiki-ingestion]
+program = "{{ env.HOME }}/.local/bin/openwiki-ingest"
+start_calendar_interval = [{ hour = 2, minute = 0 }]
+environment = { HOME = "{{ env.HOME }}", PATH = "{{ env.HOME }}/.local/share/mise/shims:{{ env.HOME }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" }
+stdout_path = "~/.openwiki/logs/ingestion.schedule.log"
+stderr_path = "~/.openwiki/logs/ingestion.schedule.log"
+
+[bootstrap.directories."~/.openwiki/logs"]
+mode = "0700"
 
 [shell_alias]
 df-pc = "mise -C ~ run env:enter pc"

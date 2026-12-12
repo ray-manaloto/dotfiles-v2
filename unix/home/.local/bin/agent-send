@@ -5,8 +5,12 @@ Exit codes: 0 delivered; 75 target busy or changed state before the send (the
 file stays pending with the caller); 9 target blocked on a person (nothing
 typed, file copied to agent-inbox); 69 target reports error (nothing typed);
 65 --when-idle file changed or vanished while queued; 124 --when-idle TTL
-expired; 125 --when-idle cancelled. Every outcome except a dry run appends a
-receipt to the agent-send receipts ledger; --report lists what never arrived.
+expired; 125 --when-idle cancelled; 66 target is a Claude Code tab (nothing
+typed, file deferred to agent-inbox for the shepherd to relay via SendMessage;
+--allow-claude-typing overrides). --when-idle rides out a target that is
+briefly not_found (guest recreate) with backoff until the TTL. Every outcome
+except a dry run appends a receipt to the agent-send receipts ledger; --report
+lists what never arrived.
 """
 
 import argparse
@@ -39,14 +43,65 @@ _hc_timeout: list = []  # parsed on first use; --report never touches hc
 WAIT_SLICE = 10  # seconds per hc wait, which bounds how late a cancel is seen
 TAB = re.compile(r"t[1-9][0-9a-z]*")
 SEND_ID = re.compile(r"[0-9]{8}T[0-9]{6}\.[0-9]{9}-t[1-9][0-9a-z]*")
-UNDELIVERED = {"busy", "mismatch", "blocked", "error", "expired", "changed", "gone"}
+UNDELIVERED = {
+    "busy",
+    "mismatch",
+    "blocked",
+    "error",
+    "expired",
+    "changed",
+    "gone",
+    "claude_native",
+}
+# Progress receipts: a send is still open after one (they never close it).
+PROGRESS = {"gap", "resumed"}
+GAP_CAP = 15.0  # longest backoff step while a target is not found
 
 BUSY, BLOCKED, ERROR_STATE, CHANGED, EXPIRED, CANCELLED = 75, 9, 69, 65, 124, 125
 USAGE = 64
+CLAUDE_NATIVE = 66
 
 
 class DeadlinePassed(Exception):
     """The TTL ran out before hc send was launched; nothing was typed."""
+
+
+class TargetGone(Exception):
+    """hc reports the terminal not_found: gone, or mid-recreate (retryable under --when-idle)."""
+
+
+class Gap:
+    """Backoff and receipts across a transient not-found of the target.
+
+    A guest recreate (container:up lock-step) takes the tab away for tens of
+    seconds. That is not a failure: it never counts toward the five-failure
+    `gone` limit and the TTL alone ends the wait.
+    """
+
+    def __init__(self, send_id: str, base: dict) -> None:
+        self.send_id, self.base = send_id, base
+        self.since = 0.0
+        self.misses = 0
+
+    def hit(self, remaining: float) -> float:
+        """Record one not-found; return the seconds to sleep before the next look."""
+        if not self.since:
+            self.since = monotonic()
+            receipt(self.send_id, "gap", reason="target not found", **self.base)
+            sys.stderr.write(
+                f"waiting: {self.base['target']} not found (recreate?); retrying until the TTL\n"
+            )
+        self.misses += 1
+        step = min(GAP_CAP, POLL * 2 ** min(self.misses - 1, 10))
+        return max(0.0, min(step, remaining))
+
+    def recovered(self) -> None:
+        if self.since:
+            seconds = int(monotonic() - self.since)
+            self.base["gap_seconds"] = seconds
+            receipt(self.send_id, "resumed", **self.base)
+            sys.stderr.write(f"resumed: {self.base['target']} found after {seconds}s\n")
+            self.since = 0.0  # misses stay: a flapping target keeps backing off
 
 
 class UsageError(ValueError):
@@ -67,6 +122,18 @@ def hc_timeout() -> float:
             )
         _hc_timeout.append(value)
     return _hc_timeout[0]
+
+
+CLAUDE_REFUSAL = (
+    "refused: {tab} is a Claude Code tab; nothing typed. Text typed into a Claude tab\n"
+    "lands in whichever view is focused, and a background-subagent view swallows it,\n"
+    "and Claude has no supported way for a non-Claude process to write to a\n"
+    "session's main thread. The file is deferred to agent-inbox as a pointer file\n"
+    "({path}). The shepherd (a Claude session) lists it with `agent-send --report`\n"
+    "and relays it with SendMessage (ListAgents names). A Claude sender calls\n"
+    "SendMessage directly. Override only when the target's main thread is known\n"
+    "to be focused: --allow-claude-typing.\n"
+)
 
 
 def stamp(ns: int) -> str:
@@ -183,24 +250,46 @@ def read_receipts() -> list:
     return rows
 
 
+def write_atomic(path: Path, text: str, *, prefix: str) -> None:
+    """Publish a private file via temp-file + fsync + os.replace so readers never see empty/partial writes."""
+    tmp_name = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", dir=path.parent, prefix=prefix, delete=False, encoding="utf-8"
+        ) as tmp:
+            tmp_name = tmp.name
+            tmp.write(text)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_name, path)
+        tmp_name = ""
+    finally:
+        if tmp_name:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+
+
 def reap_cancel_tmp() -> None:
-    """Drop temp files left by a cancel that died before renaming its marker.
+    """Drop stale temp files left if --cancel or a waiter died before os.replace.
 
     Mutating paths only (--cancel and the waiter): --report must stay read-only.
     """
-    for tmp in PENDING.glob(".cancel-tmp-*") if PENDING.is_dir() else ():
-        try:
-            if time() - tmp.stat().st_mtime > 300:
-                tmp.unlink()
-        except OSError:
-            pass
+    if not PENDING.is_dir():
+        return
+    for pattern in (".cancel-tmp-*", ".pending-tmp-*"):
+        for tmp in PENDING.glob(pattern):
+            try:
+                if time() - tmp.stat().st_mtime > 300:
+                    tmp.unlink()
+            except OSError:
+                pass
 
 
 def report(as_json: bool) -> int:
     """List pending, stranded and undelivered sends with their age."""
     now_ns = time_ns()
     rows = read_receipts()
-    closed = {r.get("id") for r in rows}
+    closed = {r.get("id") for r in rows if r.get("outcome") not in PROGRESS}
     # Newest delivery per (target, file digest): only a LATER delivery resolves a failure.
     delivered = {}
     for r in rows:
@@ -241,7 +330,11 @@ def report(as_json: bool) -> int:
                 file=entry.get("file"),
                 sha256=entry.get("sha256"),
                 age_seconds=max(0, (now_ns - int(entry["queued_ns"])) // 10**9),
-                resend=f"agent-send {entry.get('target')} --file {entry.get('file')} --when-idle",
+                resend=(
+                    "shepherd relays the agent-inbox file with SendMessage"
+                    if entry["status"] == "claude_native"
+                    else f"agent-send {entry.get('target')} --file {entry.get('file')} --when-idle"
+                ),
             )
         )
     inbox = STATE / "agent-inbox"
@@ -277,11 +370,7 @@ def cancel(send_id: str, reason: str) -> int:
     lock = pending.with_suffix(".lock")
     marker = pending.with_suffix(".cancel")
     if pending.exists() and not lock_is_free(lock):
-        with tempfile.NamedTemporaryFile(
-            "w", dir=PENDING, prefix=".cancel-tmp-", delete=False
-        ) as tmp:
-            tmp.write(reason + "\n")
-        os.replace(tmp.name, marker)
+        write_atomic(marker, reason + "\n", prefix=".cancel-tmp-")
         # The waiter sees the marker within one hc wait slice, then releases its lock.
         try:  # cancel never calls hc; a bad setting must not undo the marker write
             slice_cap = hc_timeout()
@@ -360,11 +449,23 @@ def main() -> int:
         help="list pending, stranded and undelivered sends",
     )
     parser.add_argument("--json", action="store_true", help="JSON output for --report")
+    parser.add_argument(
+        "--allow-claude-typing",
+        action="store_true",
+        help="type into a Claude Code tab anyway (only if its main thread is focused)",
+    )
     args = parser.parse_args()
     if args.report and args.cancel:
         parser.error("use --report or --cancel, not both")
     if args.report or args.cancel:
-        send_opts = (args.tab, args.file, args.when_idle, args.interrupt, args.dry_run)
+        send_opts = (
+            args.tab,
+            args.file,
+            args.when_idle,
+            args.interrupt,
+            args.dry_run,
+            args.allow_claude_typing,
+        )
         if any(send_opts) or args.ttl is not None:
             parser.error("--report and --cancel take no target or send options")
         if args.json and not args.report:
@@ -406,13 +507,21 @@ def main() -> int:
 
     def recipient(limit: float = 0) -> tuple:
         """Look the target up; a hung hc raises TimeoutExpired after `limit` seconds."""
-        raw = (
-            Path(fixture).read_bytes()
-            if fixture
-            else subprocess.check_output(
-                [HC, "get", tab, "--json"], timeout=max(0.1, limit or hc_timeout())
+        if fixture:
+            raw = Path(fixture).read_bytes()
+        else:
+            got = subprocess.run(
+                [HC, "get", tab, "--json"],
+                check=False,
+                capture_output=True,
+                timeout=max(0.1, limit or hc_timeout()),
             )
-        )
+            if got.returncode != 0:
+                if got.returncode == 3 or hc_error_kind(got.stderr) == "not_found":
+                    raise TargetGone(tab)
+                sys.stderr.write(got.stderr.decode(errors="replace"))
+                raise subprocess.CalledProcessError(got.returncode, got.args)
+            raw = got.stdout
         info = json.loads(raw)
         if not isinstance(info, dict):
             raise ValueError("refused: invalid terminal metadata")
@@ -470,6 +579,8 @@ def main() -> int:
                 return BUSY
             if sent.returncode == 9 or kind == "blocked":
                 return BLOCKED
+            if sent.returncode == 3 or kind == "not_found":
+                raise TargetGone(tab)
             if sent.returncode != 0:
                 sys.stderr.write((sent.stderr or b"").decode(errors="replace"))
                 sent.check_returncode()
@@ -490,6 +601,7 @@ def main() -> int:
         return 0
 
     first_deadline = monotonic() + (args.ttl or 7200)
+    gap = Gap(send_id, base)
     while True:
         try:
             agent, state = recipient(
@@ -497,6 +609,22 @@ def main() -> int:
                 if args.when_idle
                 else hc_timeout()
             )
+            gap.recovered()
+            break
+        except TargetGone:
+            if not dry_run and not args.when_idle:
+                receipt(send_id, "gone", **base)
+            if not args.when_idle or dry_run:
+                raise
+            if monotonic() >= first_deadline:
+                # The lookup already spent the whole TTL: never start a fresh one.
+                receipt(send_id, "expired", **base)
+                sys.stderr.write(f"expired: {send_id} {tab} not found until the TTL\n")
+                return EXPIRED
+            # Hand the gap to wait_and_send: it owns the pending record, cancel
+            # marker and signal handling, and adopts the agent once the tab is back.
+            gap.hit(0)
+            agent, state = None, ""
             break
         except subprocess.TimeoutExpired as exc:
             if not args.when_idle or dry_run:
@@ -505,6 +633,20 @@ def main() -> int:
                 receipt(send_id, "expired", **base)
                 sys.stderr.write(f"expired: {send_id} hc get hung until the TTL\n")
                 return EXPIRED
+    if agent == "claude-code" and not args.allow_claude_typing:
+        if not dry_run:
+            defer(tab, payload)
+            receipt(send_id, "claude_native", agent=agent, **base)
+        sys.stderr.write(
+            ("dry run: nothing deferred or recorded.\n" if dry_run else "")
+            + CLAUDE_REFUSAL.format(tab=tab, path=path)
+        )
+        return CLAUDE_NATIVE
+
+    def adopt(found: str) -> None:
+        nonlocal agent
+        agent = found
+
     if args.when_idle:
         if dry_run:
             plan = (
@@ -527,6 +669,9 @@ def main() -> int:
             recipient,
             lambda current: condition(agent, current, True),
             send,
+            gap,
+            adopt,
+            None if args.allow_claude_typing else (lambda: defer(tab, payload)),
         )
 
     def refuse(state: str) -> int:
@@ -566,7 +711,12 @@ def main() -> int:
             return ERROR_STATE
     deadline = monotonic() + 10
     while True:
-        current_agent, state = recipient()
+        try:
+            current_agent, state = recipient()
+        except TargetGone:
+            if not dry_run:
+                receipt(send_id, "gone", agent=agent, **base)
+            raise
         if current_agent != agent:
             raise ValueError("refused: foreground agent changed")
         if state in ("blocked", "error"):
@@ -591,6 +741,9 @@ def main() -> int:
         return 0
     try:
         rc = send(state, cond)
+    except TargetGone:
+        receipt(send_id, "gone", agent=agent, **base)
+        raise
     except subprocess.TimeoutExpired:
         receipt(send_id, "error", agent=agent, **base)
         sys.stderr.write("refused: hc send hung; delivery unknown, check the tab\n")
@@ -608,7 +761,20 @@ def main() -> int:
 
 
 def wait_and_send(
-    tab, agent, path, digest, send_id, queued_ns, ttl, base, recipient, condition, send
+    tab,
+    agent,
+    path,
+    digest,
+    send_id,
+    queued_ns,
+    ttl,
+    base,
+    recipient,
+    condition,
+    send,
+    gap,
+    adopt,
+    defer_claude,
 ) -> int:
     """Bounded foreground wait: deliver once the target is idle (or done)."""
     expires = monotonic() + ttl
@@ -627,10 +793,6 @@ def wait_and_send(
         queued_ns=queued_ns,
         ttl_seconds=ttl,
         expires=strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(time() + ttl)),
-    )
-    record_path.write_text(json.dumps(record, sort_keys=True) + "\n")
-    sys.stderr.write(
-        f"pending: {send_id} until {record['expires']} (cancel with --cancel {send_id})\n"
     )
 
     armed = [True]  # signals raise only while nothing is being typed or closed
@@ -711,12 +873,22 @@ def wait_and_send(
             raise Terminated(caught[0])
 
     failures = 0
-    # Keep an inherited SIG_IGN (nohup, background jobs): only a signal the
-    # launcher left live cancels the wait. SIGTERM always cancels.
-    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        if signum == signal.SIGTERM or signal.getsignal(signum) != signal.SIG_IGN:
-            signal.signal(signum, terminate)
     try:
+        # Register signal handlers inside try/except Terminated BEFORE publishing record_path so
+        # any signal arriving as soon as the pending file appears cancels cleanly (125).
+        # Keep an inherited SIG_IGN (nohup, background jobs): only a signal the
+        # launcher left live cancels the wait. SIGTERM always cancels.
+        for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            if signum == signal.SIGTERM or signal.getsignal(signum) != signal.SIG_IGN:
+                signal.signal(signum, terminate)
+        write_atomic(
+            record_path,
+            json.dumps(record, sort_keys=True) + "\n",
+            prefix=".pending-tmp-",
+        )
+        sys.stderr.write(
+            f"pending: {send_id} until {record['expires']} (cancel with --cancel {send_id})\n"
+        )
         while True:
             rc = stop()
             if rc is not None:
@@ -726,6 +898,11 @@ def wait_and_send(
                     min(hc_timeout(), expires - monotonic())
                 )
                 failures = 0
+                gap.recovered()
+            except TargetGone:
+                # A recreate gap is the TTL's to end, not the failure count's.
+                sleep(gap.hit(expires - monotonic()))
+                continue
             except subprocess.TimeoutExpired:
                 # A hung hc is the TTL's to end, not the failure count's.
                 sleep(min(POLL, max(0.0, expires - monotonic())))
@@ -746,6 +923,19 @@ def wait_and_send(
                     )
                 sleep(min(POLL, max(0.0, expires - monotonic())))
                 continue
+            if agent is None:  # the first lookup rode out a gap; adopt what came back
+                agent = current_agent
+                adopt(agent)
+                if agent == "claude-code" and defer_claude:
+                    rc = stop()  # same cancel/expiry/changed-file checks as a send
+                    if rc is not None:
+                        return rc
+                    defer_claude()
+                    return close(
+                        "claude_native",
+                        CLAUDE_NATIVE,
+                        CLAUDE_REFUSAL.format(tab=tab, path=path),
+                    )
             if current_agent != agent:
                 return close(
                     "changed", CHANGED, "refused: foreground agent changed while queued"
@@ -771,6 +961,12 @@ def wait_and_send(
                         ERROR_STATE,
                         "refused: hc send did not answer; delivery unknown; check the tab (hc read)",
                     )
+                except TargetGone:
+                    if caught:
+                        raise Terminated(caught[0]) from None
+                    armed[0] = True
+                    sleep(gap.hit(expires - monotonic()))
+                    continue
                 except subprocess.CalledProcessError as exc:
                     return close("gone", 1, f"refused: hc send failed: {exc}")
                 if sent == 0:
@@ -794,6 +990,11 @@ if __name__ == "__main__":
         sys.exit(main())
     except subprocess.TimeoutExpired:
         sys.exit("refused: hc did not answer in time; see agent-send --report")
+    except TargetGone as exc:
+        sys.exit(
+            f"refused: {exc} not found (gone or being recreated); nothing typed. "
+            "--when-idle retries across a recreate until its TTL"
+        )
     except UsageError as exc:
         sys.stderr.write(f"usage: {exc}\n")
         sys.exit(USAGE)

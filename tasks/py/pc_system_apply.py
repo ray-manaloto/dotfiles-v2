@@ -70,6 +70,13 @@ USER_SYSTEMD_UNITS = frozenset(
         "harness-upgrade-timer",
         "host-reclaim",
         "host-reclaim-timer",
+        "maintenance-daily",
+        "maintenance-daily-timer",
+        "pc-update-detect",
+        "pc-update-detect-timer",
+        "pc-update-resume",
+        "pc-update-window",
+        "pc-update-window-timer",
     }
 )
 APPLIED_KINDS = {

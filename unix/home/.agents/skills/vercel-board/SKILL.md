@@ -4,11 +4,13 @@ description: >-
   Coordinate asynchronous cross-repo and multi-environment agent threads, tasks,
   leases, and attachments via the pc-hosted tailnet @vercel/board (`vb`). Use when posting updates, reading channels, claiming tasks, or
   waiting for replies across Claude, Codex, AGY, OpenCode, ZCode, and Hermes.
+metadata:
+  upstream-kind: original
 ---
 
 # Collaborating via `@vercel/board` (`vb`)
 
-`dotfiles-v2` pins its only `@vercel/board` server to `0.60.0` on `pc`, as the
+`dotfiles-v2` pins its only `@vercel/board` server to `0.71.2` on `pc`, as the
 `dev.mise.vercel-board` user unit behind Caddy on pc's tailnet name
 (`https://<pc-tailnet-host>/api/board`). No board runs on the Mac host, `mac`, or `vm`;
 `vb` / `board` are installed globally there and talk to pc.
@@ -140,7 +142,7 @@ vb tasks complete "<id>" "Fixed and verified" --as <you>
 
 ## 6. Board Host & Web Inspector
 
-The board runs only on `pc`. `hub:up` installs and starts its
+The board runs only on `pc`. `hub:up` in the `ray-manaloto/pc-hub` checkout installs and starts its
 `dev.mise.vercel-board` unit, and `hub:sync-clients` writes `BOARD_URL` and the
 0600 agent token into `~/.config/board/env.sh` on the Mac host, `mac`, `pc`,
 and `vm`:
@@ -151,14 +153,14 @@ mise -C ~ run board:status       # BOARD_URL target, pc unit state, vb whoami
 ssh pc 'journalctl --user -u dev.mise.vercel-board -n 50'
 ```
 
-Web Inspector: `https://<pc-tailnet-host>/` (printed by `hub:up`). It is served
+Web Inspector: `https://<pc-tailnet-host>/` (printed by the pc-hub `hub:up`). It is served
 through `@vercel/board/inspect`, so the browser mention notifications added in
 `0.57.0` do not fire: an app-served page acts as the app, not the viewer. To
 find mentions, use `vb read <channel> --mentions` (with no handle it means you).
 
 `0.57.0` moved grant updates from `PATCH /grants/:id` to
 `POST /grants/:id/update`. `vb grants update` from a `0.57.0` client needs a
-`0.57.0` server, so run `hub:up` on `pc` before updating grants against an
+`0.57.0` server, so run `hub:up` from the pc-hub checkout on `pc` before updating grants against an
 older daemon.
 
 ## 7. Patterns & References

@@ -9,9 +9,10 @@ import runpy
 import subprocess
 import sys
 import tempfile
-import tomllib
 from pathlib import Path
 from xml.etree import ElementTree
+
+import tomllib
 
 
 def git(*args: str, cwd: Path | None = None) -> str:
@@ -32,6 +33,17 @@ def scrub_git_environment() -> None:
     """Drop repository-local Git variables so every lookup uses the caller's working directory."""
     for name in git("rev-parse", "--local-env-vars").split():
         os.environ.pop(name, None)
+
+
+def show_caller_config() -> None:
+    """Let the gates see the caller's own mise config.
+
+    dotfiles-sanctioned hides the caller worktree's config from the trusted task (MISE_IGNORED_CONFIG_PATHS) so it
+    cannot redirect which task runs. Every subprocess here (hk, pytest, doctor) judges that worktree and must read its
+    config exactly as a direct run does. Only this variable is dropped; a nested `mise run` in launcher-run code names
+    its trusted root explicitly (hk step sanctioned-pinned-mise), so showing the config cannot redirect it.
+    """
+    os.environ.pop("MISE_IGNORED_CONFIG_PATHS", None)
 
 
 def hidden_input_error(cwd: Path) -> str:
@@ -66,7 +78,7 @@ def hidden_input_error(cwd: Path) -> str:
         for path in sorted(cwd.glob(pattern)):
             try:
                 data = tomllib.loads(path.read_text())
-            except OSError, tomllib.TOMLDecodeError:
+            except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
                 return f"{path.name} cannot be read (fail closed)"
             if "doctor" in data or "tasks" in data:
                 return f"{path.name} defines doctor checks or tasks that can shadow committed ones"
@@ -95,7 +107,52 @@ def matches(receipt: Path, head: str) -> bool:
         return False
 
 
+SUITE_SLOTTED_ENV = "DOTFILES_SUITE_SLOTTED"
+
+
+def slot_wanted() -> bool:
+    """False on CI and when DOTFILES_GATE_NO_AUTO_SLOT=1 opts out."""
+    return not (
+        os.environ.get("CI") or os.environ.get("DOTFILES_GATE_NO_AUTO_SLOT") == "1"
+    )
+
+
+def slotted(command: list[str]) -> list[str]:
+    """The command run inside a shared gate:slot lane, which caps `-n auto` through PYTEST_XDIST_AUTO_NUM_WORKERS.
+
+    A bare `uv run pytest -n auto` (a targeted `py:test`, a hook) used every core however many other agents were
+    testing: five concurrent runs took the Mac to a load of 120 on 12 cores. Inside a lane that is already held,
+    gate_slot admits a nested call with a cheap exec; a stale marker re-acquires. Unchanged on CI or with
+    DOTFILES_GATE_NO_AUTO_SLOT=1."""
+    if not slot_wanted():
+        return command
+    gate = Path(__file__).resolve().with_name("gate_slot.py")
+    return [sys.executable, "-I", "-B", str(gate), "--label", "py:test", "--", *command]
+
+
+def enter_slot(receipt: Path, pytest_args: list[str], repo_root: Path) -> None:
+    """Re-exec `suite` under a lane before the receipt lock is taken, so a queued run never holds that lock.
+    Skipped when the run would only report an existing receipt."""
+    if os.environ.get(SUITE_SLOTTED_ENV) == "1" or not slot_wanted():
+        return
+    if not pytest_args and matches(receipt, clean_head(repo_root)):
+        return
+    os.environ[SUITE_SLOTTED_ENV] = "1"
+    argv = slotted(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(Path(__file__).resolve()),
+            "suite",
+            *pytest_args,
+        ]
+    )
+    os.execv(argv[0], argv)
+
+
 def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
+    enter_slot(receipt, pytest_args, repo_root)
     command = [
         "uv",
         "run",
@@ -247,6 +304,7 @@ def gate_input_environment(
 ) -> dict[str, str]:
     """Validate the same effective inputs used for exact-head local gates."""
     env = dict(os.environ if source_env is None else source_env)
+    env.pop("MISE_IGNORED_CONFIG_PATHS", None)
     for key in (
         "DOTFILES_DOCTOR_SCOPE",
         "PYTEST_ADDOPTS",
@@ -336,6 +394,7 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
 
 def main(mode: str, pytest_args: list[str] | None = None) -> int:
     scrub_git_environment()
+    show_caller_config()
     repo_root = Path(git("rev-parse", "--show-toplevel", cwd=Path.cwd())).resolve()
     receipt = Path(
         git(
@@ -373,10 +432,15 @@ if __name__ == "__main__":
     arguments = sys.argv[1:]
     if (
         not arguments
-        or arguments[0] not in ("run", "suite", "check", "push")
-        or (arguments[0] != "suite" and len(arguments) != 1)
+        or arguments[0] not in ("run", "suite", "check", "push", "slot")
+        or (arguments[0] not in ("suite", "slot") and len(arguments) != 1)
+        or (arguments[0] == "slot" and len(arguments) < 2)
     ):
-        sys.exit("usage: local_gate_receipt.py run|suite|check|push")
+        sys.exit("usage: local_gate_receipt.py run|suite|check|push|slot <command>...")
+    show_caller_config()
+    if arguments[0] == "slot":
+        wrapped = slotted(arguments[1:])
+        os.execvp(wrapped[0], wrapped)
     try:
         sys.exit(main(arguments[0], arguments[1:]))
     except (OSError, subprocess.CalledProcessError, ElementTree.ParseError) as exc:

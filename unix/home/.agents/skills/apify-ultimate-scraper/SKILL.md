@@ -4,6 +4,9 @@ description: >-
   Use when extracting structured web data across social, search, maps,
   e-commerce, and general sites via `apify` (`npm:apify-cli`) through scoped
   `fnox` research proxy or `pc` gateway.
+metadata:
+  upstream-kind: original
+  upstream-note: Name collides with an unrelated third-party skill; this skill is original dotfiles-v2 content.
 ---
 
 # Apify CLI (`apify-cli`) Workflow
@@ -12,7 +15,7 @@ Run Apify Actors via the `apify` CLI instead of stdio/remote MCP servers.
 
 ## Authentication & Network Transport
 
-- **macOS host (`fnox` Arch B strict research profile):**
+- **Direct route (a machine that holds the `fnox` Arch B strict research profile):**
   `fnox` injects `APIFY_TOKEN` onto `api.apify.com` and exports `HTTPS_PROXY`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, and `NODE_USE_ENV_PROXY=1`. Never strip `NODE_EXTRA_CA_CERTS` on Node 26 CLIs.
 
   ```sh
@@ -20,8 +23,8 @@ Run Apify Actors via the `apify` CLI instead of stdio/remote MCP servers.
     apify actors search "google maps" --json --limit 10
   ```
 
-- **Guests / VM (`2–4`) over Tailscale SOCKS/HTTP proxy or `pc` gateway:**
-  Keep `APIFY_TOKEN` off guests. Route through the `pc` gateway URL when configured, or pass Tailscale proxy explicitly without `ALL_PROXY`:
+- **Gateway route (a machine with no `APIFY_TOKEN`, over its Tailscale SOCKS/HTTP proxy or the `pc` gateway):**
+  The `pc` gateway holds the token. Route through the gateway URL when configured, or pass the Tailscale proxy explicitly without `ALL_PROXY`:
 
   ```sh
   env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1 \

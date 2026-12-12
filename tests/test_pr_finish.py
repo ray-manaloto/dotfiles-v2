@@ -22,6 +22,8 @@ pf = load_module("pr_finish")
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "tasks/py/pr_finish.py"
 WRAPPER = ROOT / "tasks/pr/finish"
+# Every nested task pr:finish runs is pinned to the repository the script runs from (hk step sanctioned-pinned-mise).
+RUN = f"mise -C {ROOT} run"
 REASON = "No reusable lesson survived this fixture run at all."
 OVERRIDE = "Triaged by the reviewer: every finding is a false positive here."
 PROPOSAL = {
@@ -310,7 +312,7 @@ def test_count_plan_errors_skips_header_and_rule():
 def test_propose_argv_maps_keys_and_defaults_plan_path():
     item = {k: v for k, v in PROPOSAL.items() if k != "transcript_step"}
     argv = pf.propose_argv(item, ".planning/x/task_plan.md")
-    assert argv[:3] == ["mise", "run", "learn:propose"]
+    assert argv[:5] == ["mise", "-C", str(ROOT), "run", "learn:propose"]
     assert argv[argv.index("--dedup-key") + 1] == "k"
     assert argv[argv.index("--plan-path") + 1] == ".planning/x/task_plan.md"
 
@@ -332,6 +334,17 @@ def test_review_argv_passes_absolute_plan_path_and_repo_root():
     assert argv[argv.index("--plan-key") + 1] == "/w/.planning/P/task_plan.md"
     assert argv[argv.index("--plan-path") + 1] == "/w/.planning/P/task_plan.md"
     assert argv[argv.index("--repo-root") + 1] == "/w"
+
+
+def test_every_nested_task_is_pinned_to_the_script_root():
+    """No PATH shim pins nested tasks any more (LR6): each argv names the root pr_finish.py runs from, which is the
+    verified export under dotfiles-sanctioned, so the task never resolves from the caller's worktree."""
+    assert pf.TRUSTED_ROOT == ROOT
+    pinned = ["mise", "-C", str(ROOT), "run"]
+    assert pf.mise_run("pr:land", "--pr", "7") == [*pinned, "pr:land", "--pr", "7"]
+    assert pf.mark_shipped_argv("prop-a", "f" * 40, 7)[:5] == [*pinned, "learn:mark"]
+    review = pf.review_argv("/p", "h", "o", 0, [], "s", "P", "slug", "", [], "/w")
+    assert review[:5] == [*pinned, "learn:record-review"]
 
 
 def test_load_proposals_rejects_bad_shapes(tmp_path):
@@ -425,7 +438,7 @@ def test_dry_run_merged_skips_merge_and_has_no_side_effects(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "already merged" in r.stdout and "would skip merge" in r.stdout
     assert (
-        "would run: mise run learn:record-review" in r.stdout
+        f"would run: {RUN} learn:record-review" in r.stdout
         and "no_new_proposals" in r.stdout
     )
     log = f.log()
@@ -515,7 +528,7 @@ def test_finish_stack_layer(tmp_path, parent, check, ok):
         assert (
             "changed before merge" if check == "retarget" else "gh stack unstack"
         ) in result.stderr
-    assert "mise run pr:land" not in f.log()
+    assert "run pr:land" not in f.log()
     if ok:
         assert "deferred" in result.stdout and "learn:record-review" in f.log()
 
@@ -534,7 +547,10 @@ def test_real_run_order_merges_proposes_records_lands(tmp_path):
     props.write_text(json.dumps([PROPOSAL]))
     r = finish(f, "--proposals", str(props))
     assert r.returncode == 0, r.stderr
-    flat = [" ".join(ln.split()[1:3]) for ln in f.log().splitlines()]
+    flat = [
+        " ".join(ln.split()[3:5] if ln.startswith("mise -C ") else ln.split()[1:3])
+        for ln in f.log().splitlines()
+    ]
     order = [
         flat.index(k)
         for k in (
@@ -551,8 +567,16 @@ def test_real_run_order_merges_proposes_records_lands(tmp_path):
 
 def test_errors_without_error_ref_fail_before_merge(tmp_path):
     f = make_fx(tmp_path, plan_errors=True)
-    r = finish(f, *NO_NEW, "--dry-run")
+    r = finish(f, *NO_NEW)
     assert r.returncode == 1 and "--plan-error-ref" in r.stderr
+    assert not merged(f)
+    # pure-local accounting: no bot/OpenAI network read happened first
+    assert "issues/9/comments" not in f.log() and "pulls/9/comments" not in f.log()
+    assert "openai-pr-review.yml" not in f.log()
+    # dry-run collects it as a warning and carries on (collect-all contract)
+    r = finish(f, *NO_NEW, "--dry-run")
+    assert r.returncode == 0 and "--plan-error-ref" in r.stdout
+    assert "WARNING (a real run would refuse)" in r.stdout
     assert not merged(f)
     r = finish(f, *NO_NEW, "--plan-error-ref", "boom row", "--dry-run")
     assert r.returncode == 0, r.stderr
@@ -971,7 +995,7 @@ def test_a_recorded_review_pr_land_would_refuse_stops_before_land(tmp_path):
     r = finish(f, *NO_NEW)
     assert r.returncode == 1
     assert "would satisfy pr:land" in r.stderr
-    assert "mise run pr:land" not in f.log()
+    assert "run pr:land" not in f.log()
 
 
 def test_learn_inputs_are_validated_before_the_merge(tmp_path):
@@ -988,6 +1012,56 @@ def test_learn_inputs_are_validated_before_the_merge(tmp_path):
     assert r.returncode == 1 and "substantive" in r.stderr and not merged(f)
 
 
+def test_bad_learn_inputs_refuse_before_any_bot_or_openai_network_call(tmp_path):
+    """Shift-left (P1): a pure-local learn refusal surfaces before any network gate."""
+    f = make_fx(tmp_path)
+    f.put("pulls.json", [bot("coderabbitai[bot]", 55)])
+    f.put("runs.json", {"workflow_runs": []})  # OpenAI would be missing too
+    r = finish(f, *NO_NEW, "--closes-proposal", "prop-unknown")
+    assert r.returncode == 1 and "not in the learn ledger" in r.stderr
+    assert not merged(f)
+    log = f.log()
+    for needle in (
+        "issues/9/comments",
+        "pulls/9/comments",
+        "openai-pr-review.yml",
+        "actions/runs",
+        "/dispatches",
+    ):
+        assert needle not in log, needle
+
+
+def test_dry_run_collects_learn_bot_and_openai_refusals(tmp_path):
+    """Dry-run collect-all (P1): one run surfaces every refusal as a WARNING."""
+    f = make_fx(tmp_path)
+    f.put("pulls.json", [bot("coderabbitai[bot]", 55)])
+    f.put("issues.json", [advisory(f.sha, ["F1 [high] a.py:3", "claim"])])
+    r = finish(f, *NO_NEW, "--closes-proposal", "prop-unknown", "--dry-run")
+    assert r.returncode == 0, r.stderr
+    assert "WARNING (a real run would refuse):" in r.stdout
+    assert "not in the learn ledger" in r.stdout
+    assert "55 (coderabbitai[bot], line)" in r.stdout
+    assert "OpenAI review blocking" in r.stdout
+    assert not merged(f)
+
+
+def test_dry_run_reports_only_the_first_learn_refusal(tmp_path):
+    """Bot finding on #760: missing --plan-error-ref and a non-substantive
+    --reason are two learn problems; a dry run reports only the first."""
+    f = make_fx(tmp_path, plan_errors=True)
+    r = finish(f, "--no-new-proposals", "--reason", "x" * 45, "--dry-run")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count("WARNING (a real run would refuse)") == 1
+    assert "--plan-error-ref" in r.stdout and "substantive" not in r.stdout
+
+
+def test_clean_inputs_dry_run_has_no_learn_warnings(tmp_path):
+    f = make_fx(tmp_path)
+    r = finish(f, *NO_NEW, "--dry-run")
+    assert r.returncode == 0, r.stderr
+    assert "WARNING" not in r.stdout
+
+
 def test_closes_proposal_marks_shipped_with_the_merge_sha_after_record(tmp_path):
     f = make_fx(tmp_path)
     seed_ledger(
@@ -998,7 +1072,7 @@ def test_closes_proposal_marks_shipped_with_the_merge_sha_after_record(tmp_path)
     marks = [ln for ln in f.log().splitlines() if "learn:mark" in ln]
     assert len(marks) == 2
     assert f"--proposal-id prop-a --status shipped --shipped-commit {f.sha}" in marks[0]
-    order = [ln.split()[2] for ln in f.log().splitlines() if ln.startswith("mise")]
+    order = [ln.split()[4] for ln in f.log().splitlines() if ln.startswith("mise")]
     assert order.index("learn:record-review") < order.index("learn:mark")
     assert order.index("learn:mark") < order.index("pr:land")
 
@@ -1009,8 +1083,7 @@ def test_closes_proposal_dry_run_prints_the_mark(tmp_path):
     r = finish(f, *NO_NEW, "--closes-proposal", "prop-a", "--dry-run")
     assert r.returncode == 0, r.stderr
     assert (
-        "would run: mise run learn:mark --proposal-id prop-a --status shipped"
-        in r.stdout
+        f"would run: {RUN} learn:mark --proposal-id prop-a --status shipped" in r.stdout
     )
 
 
@@ -1074,7 +1147,7 @@ def test_wrapper_runs_with_no_usr_bin_on_path(tmp_path):
         text=True,
     )
     assert r.returncode == 0, r.stderr
-    assert "would run: mise run learn:mark --proposal-id prop-a" in r.stdout
+    assert f"would run: {RUN} learn:mark --proposal-id prop-a" in r.stdout
     assert "/usr/bin/python3" not in WRAPPER.read_text()
 
 
@@ -1209,7 +1282,7 @@ def test_missing_commit_times_warn_and_continue_in_dry_run(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "WARNING (a real run would refuse):" in r.stdout
     assert "no usable commit timestamp" in r.stdout
-    assert "would run: mise run learn:record-review" in r.stdout
+    assert f"would run: {RUN} learn:record-review" in r.stdout
     assert not merged(f)
 
 
@@ -1224,4 +1297,24 @@ def test_missing_commit_times_on_merged_pr_stop_before_ledger(tmp_path):
     assert "no usable commit timestamp" in r.stderr
     assert "pr merge" not in f.log()
     assert "learn:record-review" not in f.log()
-    assert "mise run pr:land" not in f.log()
+    assert "run pr:land" not in f.log()
+
+
+def test_openai_missing_hint_names_the_sanctioned_dispatch_task():
+    args = type(
+        "A",
+        (),
+        {
+            "pr": 564,
+            "sha": "b" * 40,
+            "skip_openai_review": False,
+            "openai_review_reason": "",
+            "allow_openai_findings": False,
+        },
+    )()
+    with pytest.raises(pf.Fail) as err:
+        pf.openai_policy(args, {"kind": "missing", "detail": "no run"})
+    assert (
+        "dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=564 "
+        f"-f expected_head={'b' * 40}" in str(err.value)
+    )

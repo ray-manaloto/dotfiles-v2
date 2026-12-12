@@ -1,0 +1,1 @@
+not yaml: a canary tree holds non-YAML files too, and every one must stay outside Renovate's reach

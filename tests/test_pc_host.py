@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 import subprocess
+import time
 import tomllib
 from pathlib import Path
 from types import ModuleType
@@ -375,6 +376,70 @@ def pc_stack_doctor() -> ModuleType:
     return module
 
 
+def test_guest_lease_age_turns_red_before_a_lease_expires(
+    pc_stack_doctor: ModuleType, tmp_path: Path
+) -> None:
+    """A stalled agents:secrets-write shows up while guest leases still have about 15 minutes left."""
+    check = pc_stack_doctor.guest_lease_age
+    root = tmp_path / "agent-secrets"
+    assert check(root) == "no guest registrations"
+    now = 1_000_000.0
+
+    def guest(name: str, age_min: float | None, repo: bool = True) -> None:
+        folder = root / name
+        folder.mkdir(parents=True)
+        if repo:
+            (folder / "repo").write_text("ray-manaloto/fixture\n")
+        if age_min is not None:
+            token = folder / "gh-token"
+            token.write_text("fixture")
+            os.utime(token, (now - age_min * 60, now - age_min * 60))
+
+    guest("fresh", 10)
+    guest(".register.pending", None)  # a pending --register has no lease yet
+    guest("unregistered", 90, repo=False)  # no repo file: not a registered guest
+    assert check(root, now) == "1 guest lease(s) younger than 45 min"
+    guest("edge", 44.9)
+    assert check(root, now) == "2 guest lease(s) younger than 45 min"
+    guest("stalled", 47)
+    guest("never-minted", None)
+    with pytest.raises(ValueError) as error:
+        check(root, now)
+    message = str(error.value)
+    assert "stalled (47 min)" in message and "never-minted (no gh-token)" in message
+    assert (
+        "fresh" not in message
+        and "edge" not in message
+        and "unregistered" not in message
+    )
+    assert "fixture" not in message
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="root reads a mode-0 directory, so nothing is unreadable"
+)
+@pytest.mark.parametrize("locked", ["root", "guest"])
+def test_guest_lease_age_is_red_when_a_registration_is_unreadable(
+    pc_stack_doctor: ModuleType, tmp_path: Path, locked: str
+) -> None:
+    """An unreadable root or guest folder is a red row, never "no guests", a skipped guest or a traceback."""
+    root = tmp_path / "agent-secrets"
+    guest = root / "proj-fixture"
+    guest.mkdir(parents=True)
+    (guest / "repo").write_text("ray-manaloto/fixture\n")
+    (guest / "gh-token").write_text("fixture")
+    assert (
+        pc_stack_doctor.guest_lease_age(root) == "1 guest lease(s) younger than 45 min"
+    )
+    target = root if locked == "root" else guest
+    target.chmod(0)
+    try:
+        with pytest.raises(ValueError, match="cannot read guest registrations"):
+            pc_stack_doctor.guest_lease_age(root)
+    finally:
+        target.chmod(0o700)
+
+
 @pytest.mark.parametrize("check", ["status", "plan"])
 def test_doctor_rejects_each_missing_bootstrap_resource(
     pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, check: str
@@ -686,7 +751,7 @@ def test_doctor_scrutiny_must_answer_on_the_tailnet_address(
     class Response:
         status = 200
 
-        def __enter__(self) -> Response:
+        def __enter__(self) -> "Response":
             return self
 
         def __exit__(self, *_: object) -> None:
@@ -936,47 +1001,320 @@ def test_doctor_runner_memory_budget_rejects_empty_checker_report(
         pc_stack_doctor.runner_memory_budget()
 
 
-def _orphan_rows(
-    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, rows: str
-):
-    monkeypatch.setattr(
-        pc_stack_doctor,
-        "run",
-        lambda *args, **_: subprocess.CompletedProcess(args, 0, stdout=rows),
-    )
-    monkeypatch.setattr(
-        pc_stack_doctor, "_slot_process_alive", lambda pid, slot="": pid == "4242"
-    )
+BOOT = "0b0f4c1e-boot-a"
+BTIME = 1_800_000_000
+CLK_TCK = 100
 
 
-def test_doctor_runner_orphans_accepts_containers_owned_by_a_live_slot(
-    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
+def _iso(epoch: float) -> str:
+    import datetime
+
+    when = datetime.datetime.fromtimestamp(epoch, datetime.UTC)
+    return when.strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
+
+
+def _fake_proc(
+    root: Path, procs: dict[int, tuple[bytes, int]], boot: str = BOOT
+) -> Path:
+    """A /proc fixture: pid -> (cmdline, start ticks after boot)."""
+    (root / "sys/kernel/random").mkdir(parents=True)
+    (root / "sys/kernel/random/boot_id").write_text(boot + "\n")
+    (root / "stat").write_text(f"cpu  1 2 3\nbtime {BTIME}\n")
+    for pid, (cmdline, start) in procs.items():
+        (root / str(pid)).mkdir()
+        (root / str(pid) / "cmdline").write_bytes(cmdline)
+        # comm may contain spaces and parentheses; field 22 is the 20th after the last ")"
+        fields = ["S", *["0"] * 18, str(start), *["0"] * 5]
+        (root / str(pid) / "stat").write_text(
+            f"{pid} (gha (slot) x) {' '.join(fields)}\n"
+        )
+    return root
+
+
+def _slot_cmd(slot: str, verb: str = "once") -> bytes:
+    return f"/bin/bash\0/usr/local/sbin/gha-slot\0{verb}\0{slot}\0service\0".encode()
+
+
+def _container(
+    name: str,
+    *,
+    state: str = "running",
+    created: float = BTIME + 100,
+    labels: dict[str, str] | None = None,
+) -> dict[str, object]:
+    return {
+        "Name": f"/{name}",
+        "State": {"Status": state},
+        "Created": _iso(created),
+        "Config": {"Labels": labels or {}},
+    }
+
+
+def _owner_labels(slot: str, pid: int, start: int, boot: str = BOOT) -> dict[str, str]:
+    return {
+        "gha-slot.slot": slot,
+        "gha-slot.owner-pid": str(pid),
+        "gha-slot.owner-start": str(start),
+        "gha-slot.boot-id": boot,
+        "gha-slot.round": f"1796-{pid}-77",
+    }
+
+
+def _doctor_fixture(
+    pc_stack_doctor: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    containers: list[dict[str, object]],
+    procs: dict[int, tuple[bytes, int]],
+    boot: str = BOOT,
 ) -> None:
-    _orphan_rows(
+    monkeypatch.setattr(
+        pc_stack_doctor, "PROC", _fake_proc(tmp_path / "proc", procs, boot)
+    )
+    monkeypatch.setattr(pc_stack_doctor, "CLOCK_TICKS", CLK_TCK)
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[:2] == ("docker", "ps"):
+            ids = "".join(f"id{i}\n" for i, _ in enumerate(containers))
+            return subprocess.CompletedProcess(args, 0, stdout=ids)
+        assert args[:2] == ("docker", "inspect"), args
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(containers))
+
+    monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
+
+
+def test_doctor_runner_orphans_accepts_labelled_containers_of_the_live_owner(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _doctor_fixture(
         pc_stack_doctor,
         monkeypatch,
-        "pc-x86-glaze-20261203201433|running|1796-4242-77\n"
-        "pc-x86-glaze-warm-4242|running|\n",
+        tmp_path,
+        [
+            _container(
+                "pc-x86-hft-challenges-20261203201433",
+                labels=_owner_labels("hft-challenges", 4242, 1000),
+            ),
+            _container(
+                "pc-x86-hft-challenges-warm-4242",
+                labels=_owner_labels("hft-challenges", 4242, 1000),
+            ),
+        ],
+        {4242: (_slot_cmd("hft-challenges"), 1000)},
     )
-    assert pc_stack_doctor.runner_orphans().startswith("2 pc-x86 container(s)")
+
+    assert pc_stack_doctor.runner_orphans() == (
+        "2 pc-x86 container(s), all owned by a live gha-slot process"
+    )
+
+
+def test_doctor_runner_orphans_rejects_a_reused_pid_for_a_job_container(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The stale container's owner (start tick 1000) is gone; Linux handed PID 4242 to a later
+    # gha-slot round for the same slot (start tick 90000).
+    _doctor_fixture(
+        pc_stack_doctor,
+        monkeypatch,
+        tmp_path,
+        [
+            _container(
+                "pc-x86-glaze-20261203154949",
+                labels=_owner_labels("glaze", 4242, 1000),
+            )
+        ],
+        {4242: (_slot_cmd("glaze"), 90000)},
+    )
+
+    with pytest.raises(ValueError, match=r"pc-x86-glaze-20261203154949 \(running\)"):
+        pc_stack_doctor.runner_orphans()
+
+
+def test_doctor_runner_orphans_rejects_a_warm_container_owned_by_another_slot(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _doctor_fixture(
+        pc_stack_doctor,
+        monkeypatch,
+        tmp_path,
+        [
+            _container(
+                "pc-x86-glaze-warm-4242", labels=_owner_labels("glaze", 4242, 1000)
+            ),
+            _container("pc-x86-glaze-warm-4243"),
+        ],
+        {
+            4242: (_slot_cmd("hft"), 1000),  # same start, wrong slot
+            4243: (_slot_cmd("hft"), 100),  # legacy container, wrong slot
+        },
+    )
+
+    with pytest.raises(ValueError) as error:
+        pc_stack_doctor.runner_orphans()
+    assert "pc-x86-glaze-warm-4242" in str(error.value)
+    assert "pc-x86-glaze-warm-4243" in str(error.value)
+
+
+def test_doctor_runner_orphans_rejects_a_container_from_a_previous_boot(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _doctor_fixture(
+        pc_stack_doctor,
+        monkeypatch,
+        tmp_path,
+        [
+            _container(
+                "pc-x86-glaze-20261203154949",
+                labels=_owner_labels("glaze", 4242, 1000, boot="previous-boot"),
+            )
+        ],
+        {4242: (_slot_cmd("glaze"), 1000)},
+    )
+
+    with pytest.raises(ValueError, match="pc-x86-glaze-20261203154949"):
+        pc_stack_doctor.runner_orphans()
+
+
+def test_doctor_runner_orphans_checks_legacy_containers_by_start_order(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Containers created before the identity labels shipped carry only the round label. Their
+    # owner must have started before the container was created; a later process holds a reused PID.
+    created = (
+        BTIME + 50
+    )  # the owner (start tick 1000 = +10 s) predates it; tick 9000 (+90 s) does not
+    _doctor_fixture(
+        pc_stack_doctor,
+        monkeypatch,
+        tmp_path,
+        [
+            _container(
+                "pc-x86-glaze-20261203201433",
+                created=created,
+                labels={"gha-slot.round": "1796-4242-77"},
+            ),
+            _container(
+                "pc-x86-glaze-20261203201434",
+                created=created,
+                labels={"gha-slot.round": "1796-4243-78"},
+            ),
+        ],
+        {4242: (_slot_cmd("glaze"), 1000), 4243: (_slot_cmd("glaze"), 9000)},
+    )
+
+    with pytest.raises(ValueError) as error:
+        pc_stack_doctor.runner_orphans()
+    message = str(error.value)
+    assert "20261203201434" in message
+    assert "20261203201433" not in message
+
+
+def test_doctor_runner_orphans_rejects_a_partial_owner_label_set_as_legacy(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Legacy start-order matching applies only when ALL owner-label keys are absent. A container
+    # with just owner-pid (no boot-id or owner-start) would pass the start-order test, so it must
+    # be flagged instead of being accepted as legacy.
+    _doctor_fixture(
+        pc_stack_doctor,
+        monkeypatch,
+        tmp_path,
+        [
+            _container(
+                "pc-x86-glaze-20261203201433",
+                created=BTIME + 50,
+                labels={
+                    "gha-slot.round": "1796-4242-77",
+                    "gha-slot.owner-pid": "4242",
+                },
+            ),
+        ],
+        {4242: (_slot_cmd("glaze"), 1000)},
+    )
+
+    with pytest.raises(ValueError) as error:
+        pc_stack_doctor.runner_orphans()
+    assert "20261203201433" in str(error.value)
 
 
 def test_doctor_runner_orphans_flags_dead_owner_and_exited_containers(
-    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _orphan_rows(
+    _doctor_fixture(
         pc_stack_doctor,
         monkeypatch,
-        "pc-x86-glaze-20261203154949|running|1796-9999-77\n"
-        "pc-x86-hft-20261203154950|exited|1796-4242-78\n"
-        "pc-x86-glaze-20261203201433|running|1796-4242-79\n",
+        tmp_path,
+        [
+            _container(
+                "pc-x86-glaze-20261203154949",
+                labels=_owner_labels("glaze", 9999, 1000),
+            ),
+            _container(
+                "pc-x86-hft-20261203154950",
+                state="exited",
+                labels=_owner_labels("hft", 4242, 1000),
+            ),
+            _container(
+                "pc-x86-glaze-20261203201433",
+                labels=_owner_labels("glaze", 4242, 1000),
+            ),
+        ],
+        {4242: (_slot_cmd("glaze"), 1000)},
     )
+
     with pytest.raises(ValueError) as error:
         pc_stack_doctor.runner_orphans()
     message = str(error.value)
     assert "pc-x86-glaze-20261203154949 (running)" in message
     assert "pc-x86-hft-20261203154950 (exited)" in message
     assert "20261203201433" not in message
+
+
+def test_doctor_runner_orphans_with_no_containers_passes(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _doctor_fixture(pc_stack_doctor, monkeypatch, tmp_path, [], {})
+
+    assert pc_stack_doctor.runner_orphans().startswith("0 pc-x86 container(s)")
+
+
+def test_doctor_runner_orphans_tolerates_every_listed_container_vanishing(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A --rm job container can finish between `docker ps` and `docker inspect`: inspect then
+    # prints [] and a fresh listing is empty, which is zero containers, not a failure.
+    _doctor_fixture(pc_stack_doctor, monkeypatch, tmp_path, [], {})
+    listings = iter(["pc-x86-glaze-20261203154949\n", ""])
+    monkeypatch.setattr(
+        pc_stack_doctor,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args, 0, stdout=next(listings) if args[1] == "ps" else "[]", stderr=""
+        ),
+    )
+
+    assert pc_stack_doctor.runner_orphans().startswith("0 pc-x86 container(s)")
+
+
+def test_doctor_runner_orphans_fails_when_inspect_returns_nothing_for_live_containers(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _doctor_fixture(pc_stack_doctor, monkeypatch, tmp_path, [], {})
+    monkeypatch.setattr(
+        pc_stack_doctor,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args,
+            0,
+            stdout="pc-x86-glaze-20261203154949\n" if args[1] == "ps" else "",
+            stderr="",
+        ),
+    )
+
+    with pytest.raises(ValueError, match="inspect returned nothing"):
+        pc_stack_doctor.runner_orphans()
 
 
 def test_doctor_registers_the_runner_orphans_check() -> None:
@@ -986,20 +1324,28 @@ def test_doctor_registers_the_runner_orphans_check() -> None:
     assert '("runner-orphans", runner_orphans)' in source
 
 
+def test_doctor_lists_containers_with_a_format_docker_ps_supports() -> None:
+    # `docker ps --format` exposes .Labels as one "k=v,k=v" string, so indexing it fails at
+    # runtime ("cannot index slice/array with type string"); the doctor must not do that.
+    source = (
+        Path(__file__).resolve().parents[1] / "tasks/py/pc_stack_doctor.py"
+    ).read_text()
+    assert "index .Labels" not in source
+
+
 def test_doctor_slot_process_alive_requires_a_gha_slot_command_for_the_slot(
     pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    (tmp_path / "10").mkdir()
-    (tmp_path / "10" / "cmdline").write_bytes(
-        b"/bin/bash\0/usr/local/sbin/gha-slot\0once\0glaze\0service\0"
-    )
-    (tmp_path / "11").mkdir()
-    (tmp_path / "11" / "cmdline").write_bytes(b"/usr/bin/vim\0notes.txt\0")
-    real_path = pc_stack_doctor.Path
     monkeypatch.setattr(
         pc_stack_doctor,
-        "Path",
-        lambda value: real_path(str(value).replace("/proc", str(tmp_path), 1)),
+        "PROC",
+        _fake_proc(
+            tmp_path / "proc",
+            {
+                10: (_slot_cmd("glaze"), 1),
+                11: (b"/usr/bin/vim\0notes.txt\0", 1),
+            },
+        ),
     )
 
     assert pc_stack_doctor._slot_process_alive("10", "glaze")
@@ -1111,3 +1457,624 @@ def test_pc_run_uses_ssh_for_a_non_default_host_even_on_pc(tmp_path: Path) -> No
         check=True,
     )
     assert result.stdout == "ssh -o BatchMode=yes -- other true\n"
+
+
+def _timer_fixture(
+    pc_stack_doctor: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    failed: set[str],
+    lease_age_s: int,
+    missing: frozenset[str] = frozenset(),
+    never_fired: frozenset[str] = frozenset(),
+    running: frozenset[str] = frozenset(),
+    next_elapse: dict[str, tuple[str, str]] | None = None,
+) -> list[tuple[str, ...]]:
+    """Real declared units and writer script, a state dir with two guests, and a faked systemctl."""
+    mise = tmp_path / "mise"
+    (mise / "tasks/agents").mkdir(parents=True)
+    src = ROOT / "unix/home/.config/mise"
+    shutil.copy(src / "config.pc.toml", mise / "config.pc.toml")
+    shutil.copy(src / "tasks/agents/secrets-write", mise / "tasks/agents/secrets-write")
+    state = tmp_path / "state"
+    for guest in ("proj-a", "proj-b"):
+        (state / guest).mkdir(parents=True)
+        (state / guest / "repo").write_text("ray-manaloto/x\n")
+        token = state / guest / "gh-token"
+        token.write_text("t")
+        stamp = time.time() - lease_age_s
+        os.utime(token, (stamp, stamp))
+    monkeypatch.setattr(pc_stack_doctor, "MISE_CONFIG_DIR", mise)
+    monkeypatch.setattr(pc_stack_doctor, "AGENT_SECRETS_STATE", state)
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        unit = args[3]
+        if unit in missing:
+            body = "LoadState=not-found\nResult=success\nActiveState=inactive\nLastTriggerUSec=n/a\n"
+        elif unit.endswith(".timer"):
+            trigger = "n/a" if unit in never_fired else "Sun 2026-12-06 12:14:38 CST"
+            sub = "running" if unit in running else "waiting"
+            default_elapse = (
+                ("", "infinity")
+                if unit in never_fired
+                else (f"@{int(time.time()) + 3600}", "0")
+            )
+            real, mono = (next_elapse or {}).get(unit, default_elapse)
+            body = (
+                f"LoadState=loaded\nActiveState=active\nSubState={sub}\nLastTriggerUSec={trigger}\n"
+                f"NextElapseUSecRealtime={real}\nNextElapseUSecMonotonic={mono}\n"
+                "ActiveEnterTimestampMonotonic=1\n"
+            )
+        else:
+            result = "exit-code" if unit in failed else "success"
+            active = "activating" if unit in running else "inactive"
+            body = f"LoadState=loaded\nActiveState={active}\nResult={result}\n"
+        return subprocess.CompletedProcess(args, 0, body, "")
+
+    monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
+    return calls
+
+
+def test_timer_health_replays_the_lease_outage(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """2026-12-06: agents-secrets failed 18 runs in a row and every guest lease aged to 3h; nothing flagged it."""
+    _timer_fixture(
+        pc_stack_doctor,
+        monkeypatch,
+        tmp_path,
+        failed={"dev.mise.agents-secrets.service"},
+        lease_age_s=3 * 3600,
+    )
+    with pytest.raises(ValueError) as error:
+        pc_stack_doctor.timer_health()
+    text = str(error.value)
+    assert "dev.mise.agents-secrets.service last run failed" in text
+    assert "proj-a: lease is 180 min old (limit 60" in text
+    assert "proj-b: lease is 180 min old" in text
+
+
+def test_timer_health_passes_when_clean_and_follows_the_declaration(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls = _timer_fixture(
+        pc_stack_doctor, monkeypatch, tmp_path, failed=set(), lease_age_s=25 * 60
+    )
+    message = pc_stack_doctor.timer_health()
+    declared = {
+        name[: -len("-timer")]
+        for name in tomllib.loads(
+            (pc_stack_doctor.MISE_CONFIG_DIR / "config.pc.toml").read_text()
+        )["bootstrap"]["linux"]["systemd"]["units"]
+        if name.endswith("-timer")
+    }
+    assert len(declared) >= 4  # the declared set grows; the check follows it
+    assert f"{len(declared)} declared timers" in message and "2 guest leases" in message
+    shown = {c[3] for c in calls if c[3].endswith(".service")}
+    assert {f"dev.mise.{n}.service" for n in declared} <= shown
+    # a later declaration is checked without touching the doctor: the list comes from config.pc.toml
+    cfg = pc_stack_doctor.MISE_CONFIG_DIR / "config.pc.toml"
+    cfg.write_text(
+        cfg.read_text()
+        + '\n[bootstrap.linux.systemd.units.extra-timer]\nunit = "extra"\non_unit_active_sec = "1h"\n'
+    )
+    calls.clear()
+    pc_stack_doctor.timer_health()
+    assert "dev.mise.extra.service" in {c[3] for c in calls}
+
+
+def test_timer_health_fails_closed_on_never_run_missing_and_malformed(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # a not-found service reports Result=success; a never-fired timer reports no trigger: both must be red
+    _timer_fixture(
+        pc_stack_doctor,
+        monkeypatch,
+        tmp_path,
+        failed=set(),
+        lease_age_s=60,
+        missing=frozenset({"dev.mise.host-reclaim.service"}),
+        never_fired=frozenset({"dev.mise.drive-offload-timer.timer"}),
+    )
+    monkeypatch.setattr(pc_stack_doctor.time, "clock_gettime", lambda _: 10_000.0)
+    with pytest.raises(ValueError) as error:
+        pc_stack_doctor.timer_health()
+    text = str(error.value)
+    assert "dev.mise.host-reclaim.service is not loaded" in text
+    assert "dev.mise.drive-offload-timer.timer has been active" in text
+    assert "never fired" in text
+    # inside the grace window after boot a never-fired timer is not red
+    monkeypatch.setattr(pc_stack_doctor.time, "clock_gettime", lambda _: 100.0)
+    with pytest.raises(ValueError) as error:
+        pc_stack_doctor.timer_health()
+    assert "never fired" not in str(error.value)
+
+
+def test_timer_health_never_fired_is_fine_while_its_next_elapse_is_ahead(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """2026-12-06: pc rebooted; pc-update-window (02:00) had not fired yet and the doctor went red."""
+    window = "dev.mise.drive-offload-timer.timer"
+    ahead = f"@{int(time.time()) + 11 * 3600}"
+    behind = f"@{int(time.time()) - 3 * 3600}"
+
+    def check(next_elapse: dict[str, tuple[str, str]]) -> str:
+        _timer_fixture(
+            pc_stack_doctor,
+            monkeypatch,
+            tmp_path / str(len(list(tmp_path.iterdir()))),
+            failed=set(),
+            lease_age_s=60,
+            never_fired=frozenset({window}),
+            next_elapse=next_elapse,
+        )
+        monkeypatch.setattr(pc_stack_doctor.time, "clock_gettime", lambda _: 10_000.0)
+        return pc_stack_doctor.timer_health()
+
+    assert "declared timers ran clean" in check(
+        {window: (ahead, "0")}
+    )  # calendar timer
+    assert "declared timers ran clean" in check(
+        {window: ("", "3h 5min 2.5s")}
+    )  # monotonic, ahead of 10000 s
+    for unscheduled in ({window: ("", "infinity")}, {window: ("", "0")}, {}):
+        with pytest.raises(ValueError, match="has nothing scheduled"):
+            check(unscheduled)
+    with pytest.raises(ValueError, match="is overdue"):
+        check({window: (behind, "0")})
+    with pytest.raises(ValueError, match="is overdue"):
+        check({window: ("", "1min")})  # elapse 9940 s before now (monotonic 10000)
+
+
+def test_timer_next_elapse_parses_systemd_values(pc_stack_doctor: ModuleType) -> None:
+    f = pc_stack_doctor.timer_next_elapse
+    assert f({"NextElapseUSecRealtime": "@2000"}, 1000.0, 0.0) == 1000.0
+    assert f(
+        {"NextElapseUSecMonotonic": "1d 28min 37.086995s"}, 0.0, 0.0
+    ) == pytest.approx(86400 + 28 * 60 + 37.086995)
+    assert f({"NextElapseUSecMonotonic": "1w 3d"}, 0.0, 0.0) == pytest.approx(
+        10 * 86400.0
+    )
+    assert f({"NextElapseUSecMonotonic": "1month 2w"}, 0.0, 0.0) == pytest.approx(
+        2629800.0 + 2 * 604800.0
+    )
+    assert f({"NextElapseUSecMonotonic": "1y 1month"}, 0.0, 0.0) == pytest.approx(
+        31557600.0 + 2629800.0
+    )
+    assert f({"NextElapseUSecMonotonic": "269.106ms"}, 0.0, 0.0) == pytest.approx(
+        0.269106
+    )
+    assert (
+        f(
+            {"NextElapseUSecRealtime": "@2000", "NextElapseUSecMonotonic": "50s"},
+            1000.0,
+            0.0,
+        )
+        == 50.0
+    )
+    for junk in ("", "0", "infinity", "soon", "5 parsecs"):
+        assert f({"NextElapseUSecMonotonic": junk}, 0.0, 0.0) is None
+
+
+def test_timer_health_flags_an_unreadable_manager_and_bad_declarations(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _timer_fixture(pc_stack_doctor, monkeypatch, tmp_path, failed=set(), lease_age_s=60)
+
+    def broken(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        raise ValueError("systemctl --user show exited 1")
+
+    monkeypatch.setattr(pc_stack_doctor, "run", broken)
+    with pytest.raises(ValueError, match="exited 1"):
+        pc_stack_doctor.timer_health()
+    cfg = pc_stack_doctor.MISE_CONFIG_DIR / "config.pc.toml"
+    cfg.write_text(
+        '[bootstrap.linux.systemd.units.oops-timer]\non_unit_active_sec = "1h"\n'
+    )
+    with pytest.raises(ValueError, match="oops-timer has no `unit`"):
+        pc_stack_doctor.timer_health()
+    cfg.write_text(
+        '[bootstrap.linux.systemd.units.oops-timer]\nunit = "   "\non_unit_active_sec = "1h"\n'
+    )
+    with pytest.raises(ValueError, match="oops-timer has no `unit`"):
+        pc_stack_doctor.timer_health()
+    cfg.write_text('bootstrap = "oops"\n')
+    with pytest.raises(ValueError, match="`bootstrap` is not a table"):
+        pc_stack_doctor.timer_health()
+    cfg.write_text("")
+    with pytest.raises(ValueError, match="declares no systemd user timers"):
+        pc_stack_doctor.timer_health()
+
+
+def test_timer_health_ignores_pending_and_symlinks_and_flags_missing_token(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _timer_fixture(pc_stack_doctor, monkeypatch, tmp_path, failed=set(), lease_age_s=60)
+    state = pc_stack_doctor.AGENT_SECRETS_STATE
+    pending = state / ".register.pending"
+    pending.mkdir()
+    (pending / "repo").write_text("ray-manaloto/x\n")
+    (state / "link-guest").symlink_to(state / "proj-a")
+    message = pc_stack_doctor.timer_health()
+    assert "2 guest leases are within 60 min" in message
+
+    (state / "proj-a" / "gh-token").unlink()
+    with pytest.raises(ValueError, match="proj-a: no gh-token lease"):
+        pc_stack_doctor.timer_health()
+
+    monkeypatch.setattr(
+        pc_stack_doctor, "AGENT_SECRETS_STATE", tmp_path / "no-such-state"
+    )
+    assert "0 guest leases are within 60 min" in pc_stack_doctor.timer_health()
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="root reads a mode-0 directory, so nothing is unreadable"
+)
+@pytest.mark.parametrize("locked", ["root", "guest"])
+def test_timer_health_flags_unreadable_registration_dirs(
+    pc_stack_doctor: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    locked: str,
+) -> None:
+    _timer_fixture(pc_stack_doctor, monkeypatch, tmp_path, failed=set(), lease_age_s=60)
+    state = pc_stack_doctor.AGENT_SECRETS_STATE
+    target = state if locked == "root" else state / "proj-a"
+    target.chmod(0)
+    try:
+        with pytest.raises(
+            ValueError,
+            match=(
+                "cannot read guest registrations"
+                if locked == "root"
+                else "proj-a: cannot read guest registration"
+            ),
+        ):
+            pc_stack_doctor.timer_health()
+    finally:
+        target.chmod(0o700)
+
+
+def test_timer_health_checks_next_elapse_after_prior_trigger(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """OpenAI F1 + Stage 1 R4: check next elapse after prior triggers, skip absent/one-shot/running, keep timer problems."""
+    recurring = "dev.mise.drive-offload-timer.timer"
+    service = "dev.mise.drive-offload.service"
+    behind = f"@{int(time.time()) - 3 * 3600}"
+
+    def run_case(
+        *,
+        next_elapse: dict[str, tuple[str, str]] | None = None,
+        running: frozenset[str] = frozenset(),
+        never_fired: frozenset[str] = frozenset(),
+        extra_toml: str = "",
+        drop_writer: bool = False,
+    ) -> str:
+        case_dir = tmp_path / str(len(list(tmp_path.iterdir())))
+        _timer_fixture(
+            pc_stack_doctor,
+            monkeypatch,
+            case_dir,
+            failed=set(),
+            lease_age_s=60,
+            never_fired=never_fired,
+            running=running,
+            next_elapse=next_elapse,
+        )
+        if extra_toml:
+            cfg = pc_stack_doctor.MISE_CONFIG_DIR / "config.pc.toml"
+            cfg.write_text(cfg.read_text() + extra_toml)
+        if drop_writer:
+            (pc_stack_doctor.MISE_CONFIG_DIR / "tasks/agents/secrets-write").unlink()
+        monkeypatch.setattr(pc_stack_doctor.time, "clock_gettime", lambda _: 10_000.0)
+        return pc_stack_doctor.timer_health()
+
+    # 1. Recurring timer with prior successful trigger + overdue next elapse -> red
+    with pytest.raises(ValueError, match="next elapse is overdue"):
+        run_case(next_elapse={recurring: (behind, "0")})
+
+    # 2. Recurring timer with prior successful trigger + no next elapse -> red
+    for unscheduled in (("", "infinity"), ("", "0")):
+        with pytest.raises(ValueError, match="has nothing scheduled"):
+            run_case(next_elapse={recurring: unscheduled})
+
+    # 3. Recurring timer with prior trigger + no next elapse while timer or service is running -> green
+    assert "declared timers ran clean" in run_case(
+        next_elapse={recurring: ("", "infinity")},
+        running=frozenset({recurring}),
+    )
+    assert "declared timers ran clean" in run_case(
+        next_elapse={recurring: ("", "infinity")},
+        running=frozenset({service}),
+    )
+
+    # 4. One-shot timer (on_boot_sec only): passes after firing, fails if never fired past grace
+    oneshot_toml = '\n[bootstrap.linux.systemd.units.boot-once-timer]\nunit = "boot-once"\non_boot_sec = "30s"\n'
+    oneshot = "dev.mise.boot-once-timer.timer"
+    assert "declared timers ran clean" in run_case(
+        extra_toml=oneshot_toml,
+        next_elapse={oneshot: ("", "infinity")},
+    )
+    with pytest.raises(ValueError, match=f"{oneshot} has been active"):
+        run_case(
+            extra_toml=oneshot_toml,
+            never_fired=frozenset({oneshot}),
+            next_elapse={oneshot: ("", "infinity")},
+        )
+
+    # 5. state = "absent" timer skipped, and missing secrets-write still preserves timer problems
+    absent_toml = '\n[bootstrap.linux.systemd.units.retired-timer]\nstate = "absent"\nunit = "retired"\n'
+    assert "7 declared timers ran clean" in run_case(extra_toml=absent_toml)
+    with pytest.raises(ValueError) as error:
+        run_case(next_elapse={recurring: (behind, "0")}, drop_writer=True)
+    message = str(error.value)
+    assert "next elapse is overdue" in message
+    assert "cannot read secrets-write" in message
+
+
+def test_doctor_rejects_cdi_proc_params_hook(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    spec = tmp_path / "nvidia.yaml"
+    spec.write_text(
+        "hooks:\n  - args:\n      - nvidia-cdi-hook\n      - disable-device-node-modification\n",
+        encoding="utf-8",
+    )
+
+    def fake_run(*args: str) -> subprocess.CompletedProcess[str]:
+        output = ""
+        if args[:2] == ("systemctl", "show"):
+            output = "LoadState=loaded\nUnitFileState=enabled\nActiveState=inactive\nResult=success\n"
+        elif args[0] == "nvidia-ctk":
+            output = "nvidia.com/gpu=all\n"
+        return subprocess.CompletedProcess(args, 0, stdout=output)
+
+    monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
+    monkeypatch.setattr(pc_stack_doctor, "Path", lambda _: spec)
+    monkeypatch.setattr(pc_stack_doctor.os.path, "lexists", lambda _: False)
+
+    with pytest.raises(ValueError, match="disable-device-node-modification"):
+        pc_stack_doctor.gpu_cdi()
+
+    spec.write_text(
+        "# disable-device-node-modification is skipped\nhooks:\n  - args:\n      - nvidia-cdi-hook\n      - update-ldcache\n",
+        encoding="utf-8",
+    )
+    assert "device spec match" in pc_stack_doctor.gpu_cdi()
+
+
+def _v2_probe_script(v2_body: str) -> str:
+    return (
+        "#!/usr/bin/env bash\n"
+        "set -uo pipefail\n"
+        'only="${2:-}"\n'
+        'want() { [ "${only}" = "$1" ] || [ "${2:-}" = "$1" ]; }\n'
+        'while [ $# -gt 0 ]; do case "$1" in --only) only="$2"; shift 2 ;; *) shift ;; esac; done\n'
+        "fail=0\n"
+        'res() { [ "$2" = "FAIL" ] && fail=1; printf "%s %s %s\\n" "$1" "$2" "$3"; }\n'
+        f"{v2_body}\n"
+        "exit $fail\n"
+    )
+
+
+def _write_cdi_userns_repo(tmp_path: Path) -> Path:
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    (mise_dir / "assets/pc").mkdir(parents=True)
+    (tmp_path / "tasks/py").mkdir(parents=True)
+    (tmp_path / "docker/ubuntu/cpp-cert").mkdir(parents=True)
+    (mise_dir / "config.pc.toml").write_text(
+        '[bootstrap.directories."/etc/nvidia-container-toolkit"]\n'
+        'os = "linux"\n\n'
+        '[bootstrap.files."/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"]\n'
+        'os = "linux"\n'
+        'source = "assets/pc/nvidia-cdi-refresh.env"\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "assets/pc/nvidia-cdi-refresh.env").write_text(
+        "NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS=chmod,disable-device-node-modification\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tasks/py/pc_stack_doctor.py").write_text(
+        'PC_BOOTSTRAP_REQUIRED = {"file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"}\n'
+        "def gpu_cdi():\n"
+        '    text = open("/run/cdi/nvidia.yaml", encoding="utf-8").read()\n'
+        '    if "disable-device-node-modification" in text:\n'
+        '        raise ValueError("bad hook")\n'
+        '    return "ok"\n'
+        "def main():\n"
+        '    checks = (("gpu-cdi", gpu_cdi),)\n'
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "docker/ubuntu/cpp-cert/ubuntu-probes.sh").write_text(
+        _v2_probe_script(
+            "if want V2; then\n"
+            '  if uid="$(timeout 10 unshare --user --map-root-user --pid --fork --mount-proc id -u 2>&1)" && [ "$uid" = "0" ]; then\n'
+            '    res V2 PASS "ok"\n'
+            "  else\n"
+            '    res V2 FAIL "failed"\n'
+            "  fi\n"
+            "fi"
+        ),
+        encoding="utf-8",
+    )
+    return tmp_path
+
+
+# altitude-ok: imports doctor_checks._unshare_argv_has_mount_proc to unit-test option parsing logic
+def test_unshare_argv_has_mount_proc() -> None:
+    path = ROOT / "tasks/py/doctor_checks.py"
+    spec = importlib.util.spec_from_file_location("doctor_checks", path)
+    assert spec is not None and spec.loader is not None
+    doctor_checks = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(doctor_checks)
+
+    fn = doctor_checks._unshare_argv_has_mount_proc
+    assert fn(
+        ["--user", "--map-root-user", "--pid", "--fork", "--mount-proc", "id", "-u"]
+    )
+    assert fn(["-Urpf", "--mount-proc=/proc", "id", "-u"])
+    assert fn(
+        [
+            "--propagation",
+            "slave",
+            "-S",
+            "0",
+            "-l",
+            "/bin/sh",
+            "--owner",
+            "0:0",
+            "--whitelist-env",
+            "PATH",
+            "--user",
+            "--pid",
+            "--fork",
+            "--mount-proc",
+            "id",
+        ]
+    )
+    assert not fn(["-l", "--mount-proc", "-Urpf", "id"])
+    assert not fn(["-Ur", "echo", "--mount-proc"])
+    assert not fn(["--user", "--pid", "--fork", "--", "--mount-proc", "id"])
+    assert not fn(["--user", "--pid", "--mount-proc", "id"])
+
+
+def test_check_pc_cdi_userns_proc_branches(tmp_path: Path) -> None:
+    path = ROOT / "tasks/py/doctor_checks.py"
+    spec = importlib.util.spec_from_file_location("doctor_checks", path)
+    assert spec is not None and spec.loader is not None
+    doctor_checks = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(doctor_checks)
+
+    repo = _write_cdi_userns_repo(tmp_path)
+    assert doctor_checks.check_pc_cdi_userns_proc(repo) == []
+
+    # Missing disabled hook in nvidia-cdi-refresh.env must fail.
+    env_file = repo / "unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env"
+    env_file.write_text(
+        "# comment only\nNVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS=chmod\n",
+        encoding="utf-8",
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any("nvidia-cdi-refresh.env" in e for e in errs)
+
+    env_file.write_text(
+        "NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS=disable-device-node-modification\n",
+        encoding="utf-8",
+    )
+    probes = repo / "docker/ubuntu/cpp-cert/ubuntu-probes.sh"
+
+    # OpenAI F1: `echo unshare --mount-proc` alongside `unshare -Ur` must fail.
+    probes.write_text(
+        _v2_probe_script(
+            "if want V2; then\n"
+            "  echo unshare --user --map-root-user --pid --fork --mount-proc\n"
+            '  if uid="$(timeout 10 unshare -Ur id -u 2>&1)" && [ "$uid" = "0" ]; then\n'
+            '    res V2 PASS "ok"\n'
+            "  else\n"
+            '    res V2 FAIL "failed"\n'
+            "  fi\n"
+            "fi"
+        ),
+        encoding="utf-8",
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any("--mount-proc" in e for e in errs)
+
+    # Positional `--mount-proc` after child command must fail.
+    probes.write_text(
+        _v2_probe_script(
+            "if want V2; then\n"
+            "  unshare -Urpf echo --mount-proc && res V2 PASS ok || res V2 FAIL fail\n"
+            "fi"
+        ),
+        encoding="utf-8",
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any("--mount-proc" in e for e in errs)
+
+    # Swallowing a failing unshare exit 0 must fail.
+    probes.write_text(
+        _v2_probe_script(
+            "if want V2; then\n"
+            "  unshare --user --map-root-user --pid --fork --mount-proc id -u >/dev/null 2>&1 || true\n"
+            '  res V2 PASS "swallowed"\n'
+            "fi"
+        ),
+        encoding="utf-8",
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any("non-zero" in e for e in errs)
+
+    probes.write_text(
+        _v2_probe_script(
+            "if want V2; then\n"
+            '  if uid="$(timeout 10 unshare --user --map-root-user --pid --fork --mount-proc id -u 2>&1)"; then\n'
+            '    res V2 PASS "ok"\n'
+            "  else\n"
+            '    res V2 FAIL "failed"\n'
+            "  fi\n"
+            "fi"
+        ),
+        encoding="utf-8",
+    )
+    assert doctor_checks.check_pc_cdi_userns_proc(repo) == []
+
+    pc_doc = repo / "tasks/py/pc_stack_doctor.py"
+    pc_doc.write_text(
+        'PC_BOOTSTRAP_REQUIRED = {"file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"}\n'
+        "def gpu_cdi():\n"
+        "    if False:\n"
+        '        raise ValueError("unrelated raise")\n'
+        '    if "disable-device-node-modification" in "/run/cdi/nvidia.yaml":\n'
+        "        return 'warn only'\n"
+        '    return "ok"\n'
+        "def main():\n"
+        '    checks = (("gpu-cdi", gpu_cdi),)\n'
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any("gpu_cdi" in e for e in errs)
+
+    pc_doc.write_text(
+        'PC_BOOTSTRAP_REQUIRED = {"file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"}\n'
+        "def gpu_cdi():\n"
+        '    if "disable-device-node-modification" in "/run/cdi/nvidia.yaml":\n'
+        '        raise ValueError("bad")\n'
+        '    return "ok"\n'
+        "def main():\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any("gpu_cdi" in e for e in errs)
+
+    pc_doc.write_text(
+        'PC_BOOTSTRAP_REQUIRED = {"file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"}\n'
+        "def gpu_cdi():\n"
+        '    if "disable-device-node-modification" in "/run/cdi/nvidia.yaml":\n'
+        '        raise ValueError("bad")\n'
+        "def main():\n"
+        '    checks = (("gpu-cdi", gpu_cdi),)\n'
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    (repo / "unix/home/.config/mise/config.pc.toml").write_text(
+        '[bootstrap.directories."/etc/nvidia-container-toolkit"]\n'
+        'os = "linux"\n\n'
+        '[bootstrap.files."/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"]\n'
+        'os = "linux"\n'
+        'state = "absent"\n'
+        'source = "assets/pc/nvidia-cdi-refresh.env"\n',
+        encoding="utf-8",
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any(
+        "/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env" in e for e in errs
+    )

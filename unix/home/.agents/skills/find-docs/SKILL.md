@@ -4,6 +4,8 @@ description: >-
   Use when retrieving up-to-date library, framework, SDK, and CLI documentation
   via the pinned `ctx7` CLI and `llms.txt` instead of Context7 MCP servers or
   stale training memory.
+metadata:
+  upstream-kind: original
 ---
 
 # Documentation Lookup (`ctx7` CLI)
@@ -38,7 +40,7 @@ fnox --non-interactive -c ~/.config/fnox/research.toml -P research --no-defaults
   ctx7 get-upgrade-guide /vercel/next.js 15 16
 ```
 
-3. For guests (`2–4`) using the keyless `pc` Context7 proxy + Tailscale SOCKS/HTTP listener:
+3. Gateway route (a machine with no key): the keyless `pc` Context7 proxy + Tailscale SOCKS/HTTP listener:
 
 ```sh
 env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1 \

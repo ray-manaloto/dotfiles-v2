@@ -625,6 +625,6 @@ def read_settle_report(path: Path) -> float | None:
         return None
     try:
         usd = float(ApiSettleReport.model_validate_json(data).usd)
-    except ValidationError, ValueError:
+    except (ValidationError, ValueError):
         return None
     return usd if math.isfinite(usd) and usd >= 0 else None

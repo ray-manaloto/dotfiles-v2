@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Warn at most once per 3.5 hours that a monit probe (disk:log) timed out or was killed: the host is overloaded, the disk is fine; recorded in ~/.local/state/dotfiles-v2/disk-watch/probe-slow.json"
+# monit runs this when the disk-log program check fails by exit status above 1 (a timeout kill is status 9), with the
+# event in MONIT_SERVICE and MONIT_DESCRIPTION. It is never a disk alert: monit:alert stays for space and free-space rules.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd -P)"
+# shellcheck disable=SC1091 # sourced from the checkout at run time
+. "${here}/../../lib/disk_watch/launch.sh"
+disk_watch_exec "${here}" probe-slow || true
+# No venv: say so in the log only; a slow probe never earns a notification of its own.
+echo "monit:probe-slow: ${DISK_WATCH_NO_VENV:-no venv}; not recorded" >&2
+exit 1

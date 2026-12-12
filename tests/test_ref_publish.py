@@ -1,0 +1,753 @@
+"""proof:publish and release:tag refuse what they must and make exactly the intended calls (D93)."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+_PATH = Path(__file__).resolve().parents[1] / "tasks/py/ref_publish.py"
+_spec = importlib.util.spec_from_file_location("ref_publish", _PATH)
+assert _spec and _spec.loader
+rp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(rp)
+
+SHA = "a" * 40
+HOOK = Path("/nonexistent/pre-push")  # replaced per session by the _hook fixture
+
+
+@pytest.fixture(autouse=True)
+def _hook(tmp_path_factory, monkeypatch):
+    global HOOK
+    hook = tmp_path_factory.mktemp("ref-publish-hooks") / "pre-push"
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    hook.chmod(0o755)
+    HOOK = hook
+    monkeypatch.setattr(rp, "_resolve_tool", lambda name: f"/trusted/bin/{name}")
+
+
+class FakeRun:
+    """Answers commands by prefix and records every call."""
+
+    def __init__(self, answers: dict[str, tuple[int, str, str]]) -> None:
+        self.answers = answers
+        self.calls: list[list[str]] = []
+        self.envs: list[dict | None] = []
+
+    def __call__(self, cmd, *, env=None, check=True):
+        self.calls.append(list(cmd))
+        self.envs.append(env)
+        text = " ".join(cmd)
+        for prefix, (code, out, err) in self.answers.items():
+            if prefix in text:
+                proc = subprocess.CompletedProcess(cmd, code, out, err)
+                if check and code != 0:
+                    raise rp.Refused(err or "failed")
+                return proc
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+
+def _publish_answers(**over):
+    base = {
+        "rev-parse --show-toplevel": (0, "/w\n", ""),
+        "remote get-url": (0, "git@github.com:ray-manaloto/dotfiles-v2.git\n", ""),
+        "--jq .default_branch": (0, "main\n", ""),
+        "--jq .protected": (1, "", "gh: Not Found (HTTP 404)"),
+        "rev-parse HEAD": (0, SHA + "\n", ""),
+        "ls-remote": (0, "", ""),
+        "--git-path hooks/pre-push": (0, f"{HOOK}\n", ""),
+        "graphql": (
+            0,
+            '{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[{"pattern":"main"}]}}}}',
+            "",
+        ),
+        "/rules/branches/": (0, "[]", ""),
+    }
+    base.update(over)
+    return base
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "main",
+        "master",
+        "wt/x-proof",
+        "refs/heads/x-proof",
+        "Feature",
+        "x-proof.lock",
+        "a..b-proof",
+        "x",
+    ],
+)
+def test_publish_refuses_bad_branches(branch: str) -> None:
+    with pytest.raises(rp.Refused):
+        rp.publish("/w", branch, run=FakeRun(_publish_answers()))
+
+
+def test_publish_pushes_head_to_proof_branch_without_force() -> None:
+    run = FakeRun(_publish_answers())
+    assert "g17-proof" in rp.publish("/w", "g17-proof", run=run)
+    pushes = [c for c in run.calls if "push" in c]
+    assert pushes == [
+        [
+            "git",
+            "-C",
+            "/w",
+            "push",
+            "--no-follow-tags",
+            "origin",
+            f"{SHA}:refs/heads/g17-proof",
+        ]
+    ]
+    assert not any(
+        "--force" in " ".join(c) or "--no-verify" in " ".join(c) for c in run.calls
+    )
+
+
+def test_publish_refuses_protected_and_unknown_protection() -> None:
+    with pytest.raises(rp.Refused, match="protected"):
+        rp.publish(
+            "/w",
+            "g17-proof",
+            run=FakeRun(_publish_answers(**{"--jq .protected": (0, "true\n", "")})),
+        )
+    with pytest.raises(rp.Refused, match="fail closed"):
+        rp.publish(
+            "/w",
+            "g17-proof",
+            run=FakeRun(_publish_answers(**{"--jq .protected": (1, "", "HTTP 502")})),
+        )
+
+
+@pytest.mark.parametrize("out", ["", "null\n", "True\n", "yes\n"])
+def test_publish_treats_anything_but_an_explicit_false_as_protected(out) -> None:
+    with pytest.raises(rp.Refused, match="protected"):
+        rp.publish(
+            "/w",
+            "g17-proof",
+            run=FakeRun(_publish_answers(**{"--jq .protected": (0, out, "")})),
+        )
+
+
+def test_publish_refuses_non_fast_forward() -> None:
+    answers = _publish_answers(
+        **{
+            "ls-remote": (0, "b" * 40 + "\trefs/heads/g17-proof\n", ""),
+            "--is-ancestor": (1, "", ""),
+        }
+    )
+    with pytest.raises(rp.Refused, match="never forces"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_refuses_foreign_remote() -> None:
+    answers = _publish_answers(
+        **{"remote get-url": (0, "git@github.com:someone/else.git\n", "")}
+    )
+    with pytest.raises(rp.Refused, match="ray-manaloto"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def _tag_answers(**over):
+    base = {
+        "--jq .default_branch": (0, "main\n", ""),
+        "/commits/main": (0, SHA + "\n", ""),
+        "/compare/main": (0, "behind\n", ""),
+        "git/ref/tags/": (1, "", "Not Found"),
+        "git/tags": (0, "c" * 40 + "\n", ""),
+    }
+    base.update(over)
+    return base
+
+
+def test_tag_creates_annotated_tag_via_api() -> None:
+    run = FakeRun(_tag_answers())
+    out = rp.tag("shipkit", "v0.1.6", None, run=run, token="not" + "-a-real-one")
+    assert "v0.1.6" in out
+    assert any(
+        "git/refs" in " ".join(c) and "sha=" + "c" * 40 in " ".join(c)
+        for c in run.calls
+    )
+    assert all("not-a-real-one" not in " ".join(c) for c in run.calls)
+
+
+@pytest.mark.parametrize(
+    ("repo", "name", "answers", "needle"),
+    [
+        ("other", "v0.1.6", {}, "not in release-tag-allowlist"),
+        ("shipkit", "latest", {}, "does not match"),
+        ("shipkit", "v0.1.6", {"/compare/main": (0, "diverged\n", "")}, "not on"),
+        ("shipkit", "v0.1.6", {"git/ref/tags/": (0, "{}", "")}, "already exists"),
+    ],
+)
+def test_tag_refusals(repo: str, name: str, answers: dict, needle: str) -> None:
+    with pytest.raises(rp.Refused, match=needle):
+        rp.tag(repo, name, None, run=FakeRun(_tag_answers(**answers)), token="x" * 8)
+
+
+def test_tag_rejects_short_sha() -> None:
+    with pytest.raises(rp.Refused, match="40-hex"):
+        rp.tag(
+            "shipkit", "v0.1.6", "abc123", run=FakeRun(_tag_answers()), token="x" * 8
+        )
+
+
+def test_real_allowlist_loads() -> None:
+    assert "shipkit" in rp.load_allowlist()
+
+
+def test_publish_refuses_redirected_push_url() -> None:
+    answers = {
+        "get-url --push": (0, "git@github.com:someone/else.git\n", ""),
+        **_publish_answers(),
+    }
+    with pytest.raises(rp.Refused, match="ray-manaloto"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_refuses_ci_definition_changes() -> None:
+    answers = _publish_answers(
+        **{"diff --name-only": (0, ".github/workflows/ci.yml\n", "")}
+    )
+    with pytest.raises(rp.Refused, match="CI definitions"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_refuses_local_hooks_path() -> None:
+    answers = {"--get core.hooksPath": (0, "/dev/null\n", ""), **_publish_answers()}
+    with pytest.raises(rp.Refused, match="hooksPath"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_refuses_branch_ruleset() -> None:
+    answers = _publish_answers(**{"/rules/branches/": (0, '[{"type":"update"}]', "")})
+    with pytest.raises(rp.Refused, match="ruleset"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_refuses_multiple_push_urls() -> None:
+    answers = {
+        "get-url --push": (
+            0,
+            "git@github.com:ray-manaloto/dotfiles-v2.git\ngit@github.com:someone/else.git\n",
+            "",
+        ),
+        **_publish_answers(),
+    }
+    with pytest.raises(rp.Refused, match="exactly one"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_refuses_a_missing_or_non_executable_pre_push_hook(tmp_path) -> None:
+    missing = tmp_path / "pre-push"
+    answers = _publish_answers(**{"--git-path hooks/pre-push": (0, f"{missing}\n", "")})
+    with pytest.raises(rp.Refused, match="no executable pre-push"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+    missing.write_text("#!/bin/sh\n")
+    os.chmod(missing, 0o644)
+    with pytest.raises(rp.Refused, match="no executable pre-push"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_compares_ci_trees_against_the_fetched_default_tip() -> None:
+    run = FakeRun(_publish_answers())
+    rp.publish("/w", "g17-proof", run=run)
+    diff = next(c for c in run.calls if "--no-renames" in c)
+    assert f"refs/proof-publish/{os.getpid()}" in diff and SHA in diff
+    assert not any("..." in part for part in diff)
+    assert diff[-3:] == ["--", ".github/workflows", ".github/actions"]
+
+
+def test_every_gh_api_call_pins_github_com_and_drops_host_overrides(
+    monkeypatch,
+) -> None:
+    for key in ("GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"):
+        monkeypatch.setenv(key, "x")
+    run = FakeRun(_publish_answers())
+    rp.publish("/w", "g17-proof", run=run)
+    gh = [
+        (c, e)
+        for c, e in zip(run.calls, run.envs, strict=True)
+        if c[:2] == ["gh", "api"]
+    ]
+    assert gh
+    for cmd, env in gh:
+        assert cmd[2:4] == ["--hostname", "github.com"]
+        assert env is not None and not set(env) & {
+            "GH_HOST",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+        }
+
+
+def test_publish_reads_changed_paths_nul_delimited() -> None:
+    answers = {
+        "--no-renames -z": (0, "docs/a.md\0.github/workflows/caf\u00e9.yml\0", ""),
+        **_publish_answers(),
+    }
+    with pytest.raises(rp.Refused, match="CI definitions"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_pins_home_and_drops_config_redirects(monkeypatch) -> None:
+    monkeypatch.setenv("HOME", "/tmp/attacker-home")
+    monkeypatch.setenv("XDG_CONFIG_HOME", "/tmp/attacker-xdg")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/tmp/attacker-gitconfig")
+    run = FakeRun(_publish_answers())
+    rp.publish("/w", "g17-proof", run=run)
+    push_env = next(e for c, e in zip(run.calls, run.envs, strict=True) if "push" in c)
+    assert push_env is not None
+    assert push_env["HOME"] != "/tmp/attacker-home"
+    assert "XDG_CONFIG_HOME" not in push_env
+    assert "GIT_CONFIG_GLOBAL" not in push_env
+
+
+def test_every_call_carries_the_pinned_environment(monkeypatch) -> None:
+    monkeypatch.setenv("HOME", "/tmp/attacker-home")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_COMMON_DIR", "/tmp/attacker-common")
+    run = FakeRun(_publish_answers())
+    rp.publish("/w", "g17-proof", run=run)
+    assert run.envs
+    for env in run.envs:
+        assert env is not None
+        assert env["HOME"] != "/tmp/attacker-home"
+        assert not any(k.startswith("GIT_") for k in env)
+
+
+def test_release_tag_pins_host_and_injects_only_the_lease_token(monkeypatch) -> None:
+    for key in ("GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN"):
+        monkeypatch.setenv(key, "x")
+    monkeypatch.setenv("GH_TOKEN", "ambient")
+    repos = rp.load_allowlist()
+    key = next(iter(repos))
+    entry = repos[key]
+    name = "v1.0.0"
+    if not rp.re.fullmatch(entry["tag_pattern"], name):
+        pytest.skip("allowlist tag pattern differs from the sample name")
+    run = FakeRun(
+        {
+            "--jq .default_branch": (0, "main\n", ""),
+            "--jq .status": (0, "identical\n", ""),
+            "git/ref/tags": (1, "", "Not Found"),
+            "--jq .sha": (0, "b" * 40 + "\n", ""),
+        }
+    )
+    rp.tag(key, name, SHA, run=run, token="lease-token")
+    assert run.calls
+    for cmd, env in zip(run.calls, run.envs, strict=True):
+        assert cmd[2:4] == ["--hostname", "github.com"]
+        assert env is not None
+        assert env["GH_TOKEN"] == "lease-token"
+        assert not {"GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN"} & set(env)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "local\tcredential.helper store",
+        "worktree\tcore.hookspath /tmp/evil",
+        "local\tcore.sshcommand ssh -o ProxyCommand=x",
+        "local\thttp.proxy http://127.0.0.1:1",
+        "local\turl.git@evil:.insteadof git@github.com:",
+    ],
+)
+def test_publish_refuses_repo_scoped_config_that_redirects_the_push(line: str) -> None:
+    answers = _publish_answers(**{"--show-scope": (0, line + "\n", "")})
+    with pytest.raises(rp.Refused, match="git config sets"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_allows_global_scope_credential_helpers() -> None:
+    answers = _publish_answers(
+        **{
+            "--show-scope": (
+                0,
+                "global\tcredential.helper !gh auth git-credential\n",
+                "",
+            )
+        }
+    )
+    assert "g17-proof" in rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_release_tag_keeps_the_allowlisted_token_on_guests(monkeypatch) -> None:
+    monkeypatch.setenv("GH_CONFIG_DIR", "/tmp/evil")
+    monkeypatch.setenv("SSL_CERT_FILE", "/tmp/evil.pem")
+    key = next(iter(rp.load_allowlist()))
+    run = FakeRun(
+        {
+            "--jq .default_branch": (0, "main\n", ""),
+            "--jq .status": (0, "identical\n", ""),
+            "git/ref/tags": (1, "", "Not Found"),
+            "--jq .sha": (0, "b" * 40 + "\n", ""),
+        }
+    )
+    if not re.fullmatch(rp.load_allowlist()[key]["tag_pattern"], "v1.0.0"):
+        pytest.skip("allowlist tag pattern differs from the sample name")
+    rp.tag(key, "v1.0.0", SHA, run=run, token="lease-token")
+    assert all(call[0] == "/trusted/bin/gh" for call in run.calls)
+    for env in run.envs:
+        assert env is not None
+        assert env["DOTFILES_GH_TOKEN_OVERRIDE"] == "1"
+        assert not {"GH_CONFIG_DIR", "SSL_CERT_FILE"} & set(env)
+
+
+def test_publish_refuses_when_ruleset_lookup_fails_even_with_404() -> None:
+    answers = _publish_answers(
+        **{"/rules/branches/": (1, "", "gh: Not Found (HTTP 404)")}
+    )
+    with pytest.raises(rp.Refused, match="fail closed"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+@pytest.mark.parametrize(
+    "graphql",
+    [
+        (
+            0,
+            '{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[{"pattern":"*-proof"}]}}}}',
+            "",
+        ),
+    ],
+)
+def test_publish_refuses_a_branch_matching_a_legacy_protection_pattern(graphql) -> None:
+    with pytest.raises(rp.Refused, match="legacy branch protection"):
+        rp.publish("/w", "g17-proof", run=FakeRun(_publish_answers(graphql=graphql)))
+
+
+@pytest.mark.parametrize("graphql", [(1, "", "HTTP 502"), (0, "not json", "")])
+def test_publish_fails_closed_when_legacy_protection_is_unreadable(graphql) -> None:
+    with pytest.raises(rp.Refused, match="fail closed"):
+        rp.publish("/w", "g17-proof", run=FakeRun(_publish_answers(graphql=graphql)))
+
+
+def test_publish_fails_closed_when_there_are_more_than_one_page_of_legacy_rules() -> (
+    None
+):
+    page = '{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":true},"nodes":[]}}}}'
+    with pytest.raises(rp.Refused, match="fail closed"):
+        rp.publish(
+            "/w", "g17-proof", run=FakeRun(_publish_answers(graphql=(0, page, "")))
+        )
+
+
+def _resolver_home(tmp_path, monkeypatch, answer):
+    """A fake account home with a mise binary; `mise which` answers `answer(home)` and its call is recorded."""
+    monkeypatch.undo()  # the autouse stub would hide the real resolver
+    monkeypatch.setattr(rp, "_resolved", {})
+    monkeypatch.delenv("MISE_DATA_DIR", raising=False)
+    monkeypatch.setattr(rp, "_sanitized_env", lambda: {"HOME": str(tmp_path)})
+    mise = tmp_path / ".local/bin/mise"
+    mise.parent.mkdir(parents=True)
+    mise.write_text("#!/bin/sh\n")
+    mise.chmod(0o755)
+    seen: list[tuple] = []
+
+    def fake_run(cmd, *, env=None, check=True):
+        seen.append((list(cmd), env))
+        return subprocess.CompletedProcess(cmd, 0, answer(tmp_path), "")
+
+    monkeypatch.setattr(rp, "_run", fake_run)
+    return seen
+
+
+def _tool(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o755)
+    return path
+
+
+def test_resolve_tool_accepts_the_mise_install_tree_with_a_fixed_env(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("PATH", "/tmp/evil")
+    monkeypatch.setenv("MISE_CONFIG_DIR", "/tmp/evil")
+    good = _tool(tmp_path / ".local/share/mise/installs/gh/1/bin/gh")
+    seen = _resolver_home(tmp_path, monkeypatch, lambda home: str(good))
+    assert rp._resolve_tool("gh") == str(good.resolve())
+    cmd, env = seen[0]
+    assert cmd[1:] == ["-C", str(tmp_path), "which", "gh"]
+    assert env == {
+        "HOME": str(tmp_path),
+        "PATH": "/usr/bin:/bin",
+        "MISE_DATA_DIR": f"{tmp_path}/.local/share/mise",
+    }
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "/tmp/evil/gh",
+        ".local/share/mise-evil/gh",  # prefix collision with the trusted root
+        "",  # empty `mise which` output
+    ],
+)
+def test_resolve_tool_refuses_untrusted_answers(tmp_path, monkeypatch, where) -> None:
+    def answer(home):
+        if where.startswith("/") or not where:
+            return where
+        return str(_tool(home / where))
+
+    _resolver_home(tmp_path, monkeypatch, answer)
+    with pytest.raises(rp.Refused, match="trusted install roots"):
+        rp._resolve_tool("gh")
+
+
+def test_resolve_tool_refuses_a_symlink_out_of_the_root(tmp_path, monkeypatch) -> None:
+    evil = _tool(tmp_path / "elsewhere/gh")
+    link = tmp_path / ".local/share/mise/installs/gh/1/bin/gh"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(evil)
+    _resolver_home(tmp_path, monkeypatch, lambda home: str(link))
+    with pytest.raises(rp.Refused, match="trusted install roots"):
+        rp._resolve_tool("gh")
+
+
+def test_resolve_tool_needs_a_trusted_mise(tmp_path, monkeypatch) -> None:
+    _resolver_home(tmp_path, monkeypatch, lambda home: "")
+    (tmp_path / ".local/bin/mise").unlink()
+    monkeypatch.setattr(os.path, "isfile", lambda p: False)
+    with pytest.raises(rp.Refused, match="trusted mise"):
+        rp._resolve_tool("gh")
+
+
+def test_mint_token_runs_the_resolved_fnox_with_a_controlled_path() -> None:
+    run = FakeRun({"lease create": (0, "export GH_TOKEN='tok'\n", "")})
+    assert rp.mint_token("lease-x", run=run) == "tok"
+    assert run.calls[0][0] == "/trusted/bin/fnox"
+    assert "--no-daemon" in run.calls[0]
+    assert run.calls[0].index("--no-daemon") < run.calls[0].index("lease")
+    env = run.envs[0]
+    assert env is not None and env["PATH"] == "/trusted/bin:/usr/bin:/bin"
+
+
+def _split_resolver(monkeypatch, missing: str | None = None) -> None:
+    """Each tool in its own install dir, as in the real mise tree; `missing` fails like an untrusted answer."""
+
+    def resolve(name: str) -> str:
+        if name == missing:
+            raise rp.Refused(
+                f"{name} resolves to '', outside the trusted install roots"
+            )
+        return f"/trusted/{name}/bin/{name}"
+
+    monkeypatch.setattr(rp, "_resolve_tool", resolve)
+
+
+def test_mint_token_puts_only_the_resolved_doppler_dir_beside_fnox(monkeypatch) -> None:
+    # fnox reads the App key through its Doppler provider, which runs the doppler CLI from PATH.
+    _split_resolver(monkeypatch)
+    monkeypatch.setenv("PATH", "/evil/bin:/usr/local/bin")
+    run = FakeRun({"lease create": (0, "export GH_TOKEN='tok'\n", "")})
+    assert rp.mint_token("lease-x", run=run) == "tok"
+    assert run.calls[0][0] == "/trusted/fnox/bin/fnox"
+    env = run.envs[0]
+    assert env is not None
+    assert env["PATH"] == "/trusted/fnox/bin:/trusted/doppler/bin:/usr/bin:/bin"
+
+
+def test_mint_token_fails_closed_when_doppler_does_not_resolve(monkeypatch) -> None:
+    _split_resolver(monkeypatch, missing="doppler")
+    run = FakeRun({"lease create": (0, "export GH_TOKEN='tok'\n", "")})
+    with pytest.raises(rp.Refused, match="doppler"):
+        rp.mint_token("lease-x", run=run)
+    assert run.calls == []
+
+
+def test_release_tag_gh_env_keeps_only_the_gh_dir(monkeypatch) -> None:
+    _split_resolver(monkeypatch)
+    monkeypatch.setenv("PATH", "/evil/bin")
+    repos = rp.load_allowlist()
+    key = next(iter(repos))
+    run = FakeRun(
+        {
+            "--jq .default_branch": (0, "main\n", ""),
+            "--jq .status": (0, "identical\n", ""),
+            "git/ref/tags": (1, "", "Not Found"),
+            "--jq .sha": (0, "b" * 40 + "\n", ""),
+        }
+    )
+    rp.tag(key, "v1.0.0", SHA, run=run, token="lease-token")
+    assert run.calls
+    for env in run.envs:
+        assert env is not None and env["PATH"] == "/trusted/gh/bin:/usr/bin:/bin"
+
+
+_INJECTION = (
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "DYLD_INSERT_LIBRARIES",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "BASH_ENV",
+    "ENV",
+    "PERL5OPT",
+    "RUBYOPT",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "GH_TOKEN",
+    "GH_HOST",
+    "GH_ANYTHING",
+    "FNOX_CONFIG_DIR",
+    "ALL_PROXY",
+)
+
+
+def test_credential_env_is_an_allowlist_without_injection_variables(
+    monkeypatch,
+) -> None:
+    for key in _INJECTION:
+        monkeypatch.setenv(key, "/tmp/evil")
+    monkeypatch.setenv("LANG", "C.UTF-8")
+    env = rp._sanitized_env()
+    assert not set(env) & set(_INJECTION) - {"FNOX_CONFIG_DIR"}
+    assert env["LANG"] == "C.UTF-8"
+    # fnox reads the account's config directory, never the one the caller names.
+    assert env["FNOX_CONFIG_DIR"] == f"{env['HOME']}/.config/fnox"
+    assert set(env) <= rp.ENV_ALLOW | {"HOME", "FNOX_CONFIG_DIR"}
+
+
+def test_credential_env_keeps_loopback_proxy_and_drops_node_variables(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1055")
+    monkeypatch.setenv("http_proxy", "localhost:3128")
+    monkeypatch.setenv("NO_PROXY", "internal")
+    monkeypatch.setenv("NODE_USE_ENV_PROXY", "1")
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "/etc/ssl/ca.pem")
+    env = rp._sanitized_env()
+    assert env["HTTPS_PROXY"] == "http://127.0.0.1:1055"
+    assert env["http_proxy"] == "localhost:3128"
+    assert env["NO_PROXY"] == "internal"
+    assert not [k for k in env if k.startswith("NODE_")]
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "why"),
+    [
+        ("HTTPS_PROXY", "http://proxy.example.com:3128", "non-loopback proxy"),
+        ("HTTP_PROXY", "http://10.0.0.5:8080", "non-loopback proxy"),
+        ("https_proxy", "evil.example:1", "non-loopback proxy"),
+        ("HTTPS_PROXY", "http://127.0.0.1.evil.example:1055", "non-loopback proxy"),
+        ("HTTPS_PROXY", "ftp://127.0.0.1:1055", "unsupported proxy scheme"),
+        ("HTTPS_PROXY", "http://user@evil.example:1055", "plain loopback proxy URL"),
+        (
+            "HTTPS_PROXY",
+            "http://evil.example\\@127.0.0.1:1055",
+            "plain loopback proxy URL",
+        ),
+        ("HTTPS_PROXY", "http://127.0.0.1:1055 evil", "plain loopback proxy URL"),
+    ],
+)
+def test_credential_env_refuses_a_non_loopback_proxy(
+    monkeypatch, name: str, value: str, why: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(rp.Refused, match=why):
+        rp._sanitized_env()
+
+
+@pytest.mark.parametrize(
+    ("pattern", "branch", "expected"),
+    [
+        ("a/**/b-proof", "a/b-proof", True),
+        ("a/**/b-proof", "a/x/y/b-proof", True),
+        ("a/*/b-proof", "a/b-proof", False),
+        ("a/*", "a/x/y", False),
+        ("a/**", "a/x/y", True),
+        ("g1?-proof", "g17-proof", True),
+        ("g[0-9]-proof", "g7-proof", True),
+        ("g[!0-9]-proof", "g7-proof", False),
+        ("main", "main2", False),
+    ],
+)
+def test_github_branch_pattern_semantics(pattern, branch, expected) -> None:
+    assert rp._github_pattern_matches(pattern, branch) is expected
+
+
+def test_publish_refuses_a_double_star_rule_that_python_fnmatch_misses() -> None:
+    answers = _publish_answers(
+        graphql=(
+            0,
+            '{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false},'
+            '"nodes":[{"pattern":"a/**/b-proof"}]}}}}',
+            "",
+        )
+    )
+    with pytest.raises(rp.Refused, match="legacy branch protection"):
+        rp.publish("/w", "a/b-proof", run=FakeRun(answers))
+
+
+def test_publish_refuses_a_pattern_it_cannot_interpret() -> None:
+    answers = _publish_answers(
+        graphql=(
+            0,
+            '{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false},'
+            '"nodes":[{"pattern":"g[[:alpha:]]-proof"}]}}}}',
+            "",
+        )
+    )
+    with pytest.raises(rp.Refused, match="cannot interpret"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_checks_every_commit_in_the_range_for_ci_paths() -> None:
+    # The end trees are identical (add then revert), so only the per-commit history shows the workflow.
+    answers = {
+        "log --format= --name-only": (0, ".github/workflows/x.yml\0", ""),
+        **_publish_answers(),
+    }
+    with pytest.raises(rp.Refused, match="CI definitions"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+    run = FakeRun(_publish_answers())
+    rp.publish("/w", "g17-proof", run=run)
+    log = next(c for c in run.calls if "log" in c)
+    assert f"refs/proof-publish/{os.getpid()}..{SHA}" in log
+    assert log[-3:] == ["--", ".github/workflows", ".github/actions"]
+    # A pathspec simplifies history: without --full-history a merge of an add-then-revert branch hides it.
+    assert "--full-history" in log
+
+
+def test_gh_and_fnox_env_drops_the_ssh_agent(monkeypatch) -> None:
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+    base = rp._sanitized_env()
+    assert base["SSH_AUTH_SOCK"] == "/tmp/agent.sock"  # git over ssh still gets it
+    assert "SSH_AUTH_SOCK" not in rp._tool_env(base, "/x/bin/gh")
+
+
+@pytest.mark.parametrize(
+    ("pattern", "why"),
+    [
+        ("v[0-9]+$", "anchored"),
+        ("^v[0-9]+", "anchored"),
+        ("^v[0-9]+\\$", "anchored"),
+        ("^v(1$", "does not compile"),
+        (7, "anchored"),
+    ],
+)
+def test_allowlist_refuses_an_unanchored_or_uncompilable_tag_pattern(
+    tmp_path, pattern, why
+) -> None:
+    path = tmp_path / "allow.json"
+    entry = {"repository": "ray-manaloto/x", "tag_pattern": pattern, "lease": "gh-x"}
+    path.write_text(json.dumps({"repos": {"x": entry}}), encoding="utf-8")
+    with pytest.raises(rp.Refused, match=why):
+        rp.load_allowlist(path)
+
+
+def test_allowlist_accepts_a_pattern_ending_in_an_escaped_backslash(tmp_path) -> None:
+    path = tmp_path / "allow.json"
+    entry = {"repository": "ray-manaloto/x", "tag_pattern": "^v\\\\$", "lease": "gh-x"}
+    path.write_text(json.dumps({"repos": {"x": entry}}), encoding="utf-8")
+    assert "x" in rp.load_allowlist(path)

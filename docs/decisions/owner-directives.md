@@ -51,3 +51,51 @@ Source: owner message in the dotfiles-v2-lead session, 2026-11-30 (agentsview se
 > every change made must be lock-step sync'ed to the mac/vm/containers so we know it actually works
 
 Source: owner message in the dotfiles-v2-lead session, 2026-11-30 (agentsview session mac~c1ff8969-1d71-437f-9b92-a17aa80dd50f, message 2638).
+
+## 2026-12-05 (D103)
+
+> this is a misunderstanding
+> there should be no difference between running natively on the host vs vm/container
+> all we are trying to do is have reproducible environments
+> i keep requiring this and it is not being followed
+> coordinate w dotfiles-v2-lead-claude and fix this for good
+> review inconsistent ai harness documentation and code so it is scrubbed and there is no ambiguity/misinformation
+
+Source: owner message in the shepherd session t48z, 2026-12-05, quoted verbatim in the G45 task brief. It restates D46 for the third time.
+
+## 2026-12-05 (D104)
+
+> One policy everywhere (Recommended)
+
+Source: owner's interactive answer (AskUserQuestion), 2026-12-05, relayed by dotfiles-v2-lead-claude. Only the option label is the owner's selection; the option text (cpp-core adopts the dotfiles-v2 flow, agents stop at READY, the lead merges, the capped advisory OpenAI review runs via cpp-core#36, amending the 2026-11-15 ruling) was written by the lead.
+
+## 2026-12-06 (D107, D108, D109, D110, D111, D112, D113, D114, D115, D116, D117, D118)
+
+Interactive answers (AskUserQuestion) in the C++-ready plan grilling, one per decision, in order D107 to D118:
+
+> All 4 conditions (Recommended)
+> Freeze, keep CI green
+> Plan file + WIP cap 3 (Recommended)
+> Yes, enforce (Recommended)
+> In scope, unhold last (Recommended)
+> Exempt from C++ check (Recommended)
+> Rebuild from scratch
+> Same as dotfiles-v2 (Recommended)
+> One list, sent on change (Recommended)
+> ROADMAP.md + private page (Recommended)
+> Triage into plan or close (Recommended)
+> Park, except cpp-core bulk (Recommended)
+
+Source: owner's interactive answers of 2026-12-06, relayed by the lead. Only the option labels are the owner's selection; the option text and the readings in the decisions-log rows are inferred.
+
+## 2026-12-07 (D131, D132, D133, D134, D135)
+
+Interactive answers (AskUserQuestion) in the post-EGM platform acceleration `/grill-me`, one per decision, in order D131 to D135:
+
+> (Recommended) Strict D108: finish ready:table 9/9 + CI flake fixes + already-clean #661 first, then Track 2 immediately after
+> (Recommended) Verify pc hub parity, delete 35 GiB Mac sessions.db* as rebuildable cache (no Drive offload), and harden wrapper allowlist + >1 MiB doctor guard in Track 2
+> (Recommended) Auto-dispatch OpenAI review from pr:ship on READY + per-worktree receipts + patch_key reuse for Stage 1 & OpenAI on disjoint clean main merges (keep Stage 2/CI strict tree_sha)
+> it doesnt have to be pure python stdlib / use the best modern best practices library/tool/service/cli/etc so we have less code to maintain and write
+> (Recommended) Exempt skills automated upstream-sync App by D-id (machine-only, CI-gated) + Track 2 dependency sweep (hk-config -> renovate-config -> skills -> shipkit #23 -> dotfiles-v2; kb-v2 via board)
+
+Source: owner's interactive answers of 2026-12-07 (post-EGM `/grill-me`), relayed by the lead. D134 is the owner's verbatim typed instruction; D131–D133 and D135 record the owner's selected option labels verbatim.

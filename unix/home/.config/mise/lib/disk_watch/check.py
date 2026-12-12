@@ -102,7 +102,7 @@ def content_cache_limit(
     rc, out, err = runner([util, "-j", "isActivated"], 15.0)
     try:
         active = json.loads(out)["result"]
-    except ValueError, KeyError, TypeError:
+    except (ValueError, KeyError, TypeError):
         active = None
     if active is False and rc == 0:
         return _finding(name, DiskCheckLevel.OK, "Content Caching is off")

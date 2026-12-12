@@ -77,7 +77,15 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   `--max-snapshot-age` need the direct resolver (the age check needs `--check`). A group with any
   refusal changes nothing, and an unreadable source refuses only its own group.
   `--group llvm|ubuntu` limits a run to one group; `--indexes <dir>` reads
-  `<dir>/{ubuntu,ubuntu-snapshot,llvm}` instead of the network (test vectors).
+  `<dir>/{ubuntu,ubuntu-snapshot,llvm}` instead of the network (test vectors, or an
+  extracted OCI mirror: each architecture's `ubuntu/<id>` tree must be reachable as both
+  `<dir>/ubuntu` and `<dir>/ubuntu-snapshot`, which `--check` reads for the snapshot
+  view; the reader requires amd64 *and* arm64 indexes, so combine the two per-arch
+  layers). For a
+  `file:` base it falls through the
+  `Packages` names its `InRelease` lists (`.xz` first) to the first one the tree
+  actually holds: the mirror keeps what the snapshot served (`Packages.gz`), not
+  every compression the `InRelease` names.
   `--resolver container` keeps the older path (`apt-cache policy` inside
   throwaway `-e container=docker` containers); it never moves the snapshot.
 - **`APT::Snapshot` is the single source of truth**: the snapshot ID lives only in
@@ -89,10 +97,83 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   read the new pins from. It never moves backwards, and a partial or llvm-only run
   never moves it. `--check` judges Ubuntu pins against the snapshot that serves
   them and reports `unavailable` when a pinned version is not in it
-  (`--fail-on gone` fails only on that). With `DOTFILES_APT_CACHE`,
+  (`--fail-on gone` fails only on that). With `DOTFILES_APT_CACHE`
+  (`http://100.123.126.7:3142`, the pc cache: its tailnet address, never the `pc` alias's
+  MagicDNS name, which resolves on a host shell but not inside a Docker build network
+  namespace;
+  [`tasks/lib/apt-cache.sh`](../../tasks/lib/apt-cache.sh) probes the address and never
+  passes an unreachable cache; `apt-sources.sh` probes it again inside the build and
+  keeps the snapshot base when the builder cannot reach it),
   `config.ubuntu-cache.toml` remaps the snapshot hosts through
   `http://HTTPS///snapshot.ubuntu.com/...` (never the ID itself), and the image
   normalizes back to https at the end of the build.
+- **Hermetic apt inputs (G26, [D87](../decisions/decisions-log.md))**: image builds do not read
+  snapshot.ubuntu.com. They install from the private apt mirror
+  `ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:<APT::Snapshot>@sha256:<digest>`, pinned as
+  `ARG APT_MIRROR_IMAGE` in [`docker/ubuntu/Dockerfile`](../../docker/ubuntu/Dockerfile). For each
+  architecture it holds the snapshot's verbatim signed `InRelease` files, the indexes they list, and
+  every `.deb` the build installs, laid out like the snapshot. Each apt `RUN` (llvm-tarball, phase
+  1a-cpp, phase 1a-base) bind-mounts it at `/mirror`.
+  [`apt-sources.sh`](../../unix/home/.config/mise/assets/container/apt-sources.sh) then replaces
+  `ubuntu.sources` with one stanza with `Snapshot: no`. Its base is
+  `file:/mirror/ubuntu/<id>/` (mirror), else `http://HTTPS///snapshot.ubuntu.com/ubuntu/<id>/`
+  (`DOTFILES_APT_CACHE` set and reachable from the build, pc), else
+  `https://snapshot.ubuntu.com/ubuntu/<id>/`. The script refuses
+  any other apt source, and fails unless `apt-get --print-uris update` lists only that base.
+  Stock sources plus `APT::Snapshot` also fetched the live `archive.ubuntu.com` and
+  `security.ubuntu.com` indexes on every update. Each phase ends with `apt-sources.sh --final`,
+  so the image keeps the pinned https snapshot stanza for `apt-get` at run time. apt still checks
+  the Ubuntu archive signature and every index and `.deb` checksum. A tampered `.deb`, index or
+  `InRelease` in the mirror fails the build. A mirror for another snapshot ID or architecture
+  fails too, and never falls back.
+  - **Who pulls it**: the package is private. CI image builds pull it with `GITHUB_TOKEN`
+    (`packages: read`). [`apt-mirror-image.sh`](../../docker/ubuntu/apt-mirror-image.sh) checks
+    access first. With `--policy require` (this repository's CI) a missing mirror fails the build.
+    With `--policy fallback` (fork pull requests, `container:up` without a ghcr.io login) it prints
+    `scratch` and a warning, and the build installs from the pinned snapshot with the G19
+    preflight and deadline. It never falls back to an unpinned archive.
+  - **Publishing**: the [`apt-mirror`](../../.github/workflows/apt-mirror.yml) workflow (dispatch,
+    or `workflow_call`) is the only reader of the snapshot. Per architecture,
+    `mise run deps:apt-mirror capture --arch <arch> --out <dir>` builds
+    [`docker/apt-mirror/Dockerfile`](../../docker/apt-mirror/Dockerfile). That build runs the
+    image's real phase 1a installs, from the same digests and configs, against the snapshot, and
+    keeps each downloaded `.deb`. `deps:apt-mirror verify` then accepts the tree only if every
+    `InRelease` is signed by the Ubuntu archive key (gpgv), every index matches its `InRelease`
+    checksum and size, and every `.deb` matches every index that lists it. Each `InRelease` must
+    name its own directory's suite, be dated no later than the snapshot ID, and the newest must be
+    within 14 days of it, so an older signed archive state cannot be replayed under a new ID. Any
+    extra, unlisted or cross-arch file fails it, and so does any symlink, special file or empty
+    directory. `verify` proves integrity, not completeness. A cold image build from the tree,
+    with every Ubuntu host blocked, proves the tree holds every package the build needs. The publish job checks that the package is **private** before the push (a
+    404 fails: a package first pushed by `GITHUB_TOKEN` from this public repository is created
+    public). It pushes the multi-arch index, checks **private** again, and prints the
+    `mise run deps:apt-mirror pin --digest <sha256:...>` line.
+  - **Snapshot errors during a capture**: each downloading step resumes after HTTP 5xx answers,
+    timeouts and connection failures ([`retry.sh`](../../docker/apt-mirror/retry.sh): up to 3
+    retries after 2, 5 and 10 minutes). apt keeps every finished `.deb`, so a retry fetches only
+    the missing ones. Any other failure, or the last attempt's, fails the capture.
+  - **Local seed**: when the workflow cannot reach the snapshot, the owner can publish trees
+    captured elsewhere (`capture` with `DOCKER_CONTEXT` set to a native host of that
+    architecture) with
+    `mise run deps:apt-mirror publish --amd64 <dir> --arm64 <dir>`. It runs the same verification,
+    `Dockerfile.publish` and private-before-and-after checks as the workflow, and logs in to GHCR
+    only inside a throwaway `DOCKER_CONFIG`, using `gh auth token` (it needs `write:packages`).
+    `--dry-run` builds the index into a local OCI tar and prints its digest without pushing.
+  - **Adding an apt package**: the mirror holds only the packages the image installed when it
+    was captured. After adding a package to a phase config, republish the mirror (the same
+    `APT::Snapshot` tag is replaced; only one publish runs at a time) and pin the new digest in
+    the same pull request. Until then, CI's mirror build fails because it cannot find the
+    package. Builds pin the digest, never the tag, so a republish changes nothing until a pull
+    request pins it.
+  - **Moving the snapshot**: after `deps:apt-pin` moves `APT::Snapshot`, run the apt-mirror
+    workflow on that branch and pin the printed digest in the same pull request. The
+    `apt-mirror-pin` doctor and hk check fails while the mirror tag differs from `APT::Snapshot`,
+    while the digest is a placeholder, or while an apt `RUN` lacks the mount or `apt-sources.sh`.
+    It also pins the whole `publish` job of apt-mirror.yml and ci.yml's mirror resolve step by a
+    normalized sha256, so a change to either needs a review of the privacy checks and the
+    fork-only fallback, then a new digest in `tasks/py/doctor_checks.py` (the error prints it).
+    The pc-cuda-only `offload-runtimes` stage inherits llvm-tarball's pinned snapshot source but
+    does not use the mirror yet (G26b).
 - **Snapshot outages fail early and clearly**: snapshot.ubuntu.com sometimes answers
   with 5xx for minutes. The shared `10-retries` apt.conf (and the `-o` flags on the
   Dockerfile's direct `apt-get` lines) sets `Acquire::Retries "8"` with exponential
@@ -105,8 +186,9 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   `main/binary-<arch>/Packages` index, then one small pool `.deb` named by that
   index, with the same retry budget, and stops with
   `snapshot.ubuntu.com <id> unavailable (HTTP NNN); retry later`. It never changes
-  the pin or falls back to another mirror. It is skipped with `DOTFILES_APT_CACHE`,
-  because the cache may still serve the files. The retries also cover each `.deb`
+  the pin or falls back to another mirror. It is skipped when the cache base was
+  selected (`DOTFILES_APT_CACHE` set and reachable from the build), because the
+  cache may still serve the files. The retries also cover each `.deb`
   download, so a degradation that starts mid-install (502/503 on `pool/`) is retried
   per package. Each phase 1a package bootstrap then runs under
   [`apt-snapshot-guard.sh`](../../unix/home/.config/mise/assets/container/apt-snapshot-guard.sh),
@@ -121,6 +203,17 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   fixes until the date moves. The warn-only `apt-snapshot-age` doctor check warns
   after 7 days, and `deps:apt-pin --check --max-snapshot-age <days>` (used by the
   `apt-bump` check job with `APT_SNAPSHOT_MAX_AGE_DAYS`, default 14) fails.
+  While the rolling `ci-health-canary` issue (such as #724) is open and the
+  newest completed scheduled `snapshot-canary` run on `main` is at most 2 hours
+  old (the workflow runs every 15 minutes) and concluded `failure` with a
+  failed `probe` job (read with `gh`), the
+  `--max-snapshot-age` guard only warns and records the exemption in the
+  snapshot note: snapshot.ubuntu.com does not expire the pin, the pin cannot
+  move while the service is down, and the deadline is this check, not the
+  snapshot. The threshold itself does not change. A recovered canary (the
+  issue can stay open through the first healthy rounds), a stopped canary
+  (stale run), a manual red-case dispatch, an alert-only failure, any other
+  conclusion, or an unreadable canary state keeps the failure (fail closed).
 - **`apt-bump` credentials**: the bump jobs run in the `apt-bump` environment
   (deployment branches: `main` only) and read the variable `APT_BUMP_CLIENT_ID`
   and the secret `APT_BUMP_PRIVATE_KEY`. A missing value fails the job with an
@@ -139,5 +232,5 @@ mise run deps:apt-pin --check              # exit non-zero on drift or non-exact
 mise run deps:apt-pin                      # update pins in place across amd64 & arm64
 mise run deps:apt-pin --group ubuntu      # one group; moves APT::Snapshot with the Ubuntu pins
 mise run deps:apt-pin --check --fail-on gone --max-snapshot-age 14  # what the daily workflow runs
-mise run deps:apt-pin --resolver container --no-cache  # older container path, bypass pc:3142 cache
+mise run deps:apt-pin --resolver container --no-cache  # older container path, bypass the pc apt cache
 ```

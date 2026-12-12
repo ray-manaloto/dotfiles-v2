@@ -22,12 +22,27 @@ file changes, and restore the slots it stopped. Leave services running for
 the task to inventory unless you intend to retire them. Recheck the fence after applying.
 
 A slot stop signals only its `gha-slot run` loop (`KillMode=mixed`). The round deregisters
-its JIT runner first, waits up to `GHA_SLOT_DRAIN_SECONDS` (300) for a running job, then removes its
-container. The `runner-orphans` doctor check fails on any `pc-x86-*` container that no live
-slot process owns; remove one by hand only after its runner is idle and unregistered.
+its JIT runner first, waits up to `GHA_SLOT_DRAIN_SECONDS` (digits only, capped at 330; default 300) for a
+running job, then removes its container. When the drain expires it stops the container first and only then
+retries the deregistration, because GitHub answers 422 while the job container is alive. Each container carries
+`gha-slot.owner-pid`, `gha-slot.owner-start` and `gha-slot.boot-id` labels. The `runner-orphans` doctor check
+fails on any `pc-x86-*` container whose owner process (same boot, same start time, and the container's slot)
+is not alive; a reused PID does not pass. Containers that predate the labels are matched by start order.
+Remove one by hand only after its runner is idle and unregistered.
 The declarations leave service restarts explicit. NVIDIA supplies
 its refresh units with the toolkit package. Its settled CDI specification
-lives under `/run/cdi`.
+lives under `/run/cdi`, and [`nvidia-cdi-refresh.env`](../unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env)
+sets `NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS=disable-device-node-modification` at
+`/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env` so `nvidia-cdi-hook` does not
+bind-mount `/nvct-params` over `/proc/driver/nvidia/params` (Linux denies `mount proc` in
+unprivileged user+PID namespaces—breaking `unshare --mount-proc` and `agy` terminal
+sandboxes—when `/proc` carries an overmount; `pc` has one GPU and D46 guests are
+host-equivalent). Rollout sequence after merging a change to this file:
+
+1. Advance the remote checkout first (`pc:apply-system` reads the remote checkout and does not update it): `mise run pc:sync`.
+2. Deploy `/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env`: `mise run pc:apply-system --apply --allow-runner-change`.
+3. Regenerate `/run/cdi/nvidia.yaml` and verify the host: `ssh pc 'sudo systemctl start nvidia-cdi-refresh.service' && mise run pc:doctor`.
+4. Recreate any already-created `--cuda` containers (`dotfiles-v2`), because Docker executes CDI hooks only when building the container OCI spec (first drain/close live sessions): `ssh pc 'docker rm -f dotfiles-v2' && mise run container:up --target pc --cuda`, then verify with `mise run cpp:cert --target pc --container dotfiles-v2 --only V2`.
 
 ## Dedicated toolchains runner
 
@@ -45,7 +60,7 @@ repository and runner-group policy. The runner-side job-start hook admits only
 `ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main`. Workflow
 YAML filters are not the admission boundary. The hook checks event, repository,
 ref and workflow identity before checkout. Each registered runner handles one
-job and is removed afterward. The job container has no Docker socket or sudo,
+job and is removed afterward. The job container has no Docker socket or sudo, <!-- env-policy: ok the job container is isolated by design, a mechanism -->
 uses the `ghajobs.slice` resource budget, and runs behind the isolated jobs
 network.
 
@@ -132,7 +147,7 @@ Owner rollout sequence:
    The launcher repeats these checks against GitHub immediately before JIT
    registration. The GitHub App needs organization runner registration and
    read access to both group-policy endpoints. Keep its credentials in the
-   host-side App configuration and out of the job container.
+   host-side App configuration and out of the job container. <!-- env-policy: ok the GitHub App is configured on the pc host, a mechanism -->
 
 3. During a pc runner maintenance window, sync the reviewed launcher and
    firewall declarations. Before applying the new slice limit, project the
@@ -544,6 +559,37 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
    succeeds. It never restarts `gha-fence` or the cooling units.
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
+
+## pc updates
+
+Owner rulings D121-D125 (`docs/decisions/decisions-log.md`): pc exists to carry the latest drivers
+and updates for containers and the GitHub self-hosted runners, updates run automatically in a window
+and are reported after, the pool is drained before a reboot, and release candidates stay on.
+This replaces the earlier rule that upgrading pc needs owner approval each time.
+
+| Piece | What it does |
+|---|---|
+| `mise run pc:update --detect` | Hourly detector (`pc-update-detect.timer`). Runs `checkupdates` on a temporary database, keeps the relevant classes (kernel, firmware and drivers; container runtime and tailscale; mise and jdx tooling; Omarchy), checks `arch-audit`, Omarchy tags and the `actions/runner` release, and writes `~/.local/state/dotfiles-v2/pc-update/detect.json`. |
+| `mise run pc:update --plan` | Runs the detector (refreshing `detect.json`) and prints what a run would do. Stops and restarts nothing. |
+| `mise run pc:update --dry-run` | The same preflight and a report of what would be drained and stopped. Takes Omarchy's lock and refreshes `detect.json`, but stops nothing, writes no run state and sends no notice. |
+| `mise run pc:update` | The update: take Omarchy's lock, drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly and list any that had a live agent, run `omarchy update -y` (never `pacman`), reboot only when the reboot marker or a kernel mismatch says so, then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
+| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active. |
+| `/usr/local/sbin/hw-notify` | Carries the report to the owner (via `sudo -n`). |
+| doctor `pc-updates-current` | Red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours. Skipped in repo scope and when pc is unreachable. |
+
+The schedules are mise-declared systemd user timers <!-- env-policy: ok the supervisor that runs pitchfork cron exists only on the Mac host and VM, a mechanism --> like `host-reclaim` and `harness-upgrade`. Apply them with
+`mise run pc:apply-system --apply` (add `--allow-runner-change` for the runner Dockerfile).
+
+`/etc/gha-runner/Dockerfile` is tracked at `unix/home/.config/mise/assets/pc/gha-runner.Dockerfile`
+and Renovate bumps its `RUNNER_VERSION`, `MISE_VERSION`, `SCCACHE_VERSION` and `UV_VERSION`
+(`deps:bulk` carries the regex-managed pins: `RUNNER_VERSION`, `SCCACHE_VERSION`, `UV_VERSION`;
+Renovate's dockerfile manager owns `MISE_VERSION` with its digest). A just-in-time runner cannot turn off self-update: `--disableupdate` is a
+configure-time flag and JIT configuration has no such field, so the pinned `RUNNER_VERSION` is what keeps
+runners current.
+
+Known gaps: `arch-audit` is not installed on pc, so the advisory source reports `unavailable` until it
+is added; Omarchy tags are report-only (a tag newer than the installed package cannot be installed until
+Arch carries it).
 
 ## Disk health
 

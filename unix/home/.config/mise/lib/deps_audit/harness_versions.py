@@ -48,7 +48,7 @@ def http_get(url: str) -> str | None:
     try:
         with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
             return resp.read().decode("utf-8", "replace")
-    except OSError, ValueError, urllib.error.URLError, http.client.HTTPException:
+    except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
         return None
 
 
@@ -168,6 +168,6 @@ def installed_version(tool: str, *, timeout: float = 5) -> str | None:
             stdin=subprocess.DEVNULL,
             timeout=timeout,
         )
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return None
     return parse_version(out)

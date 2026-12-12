@@ -51,7 +51,16 @@ for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 			;;
 		esac
 	fi
-	unset _as_dir _as_agy _as_sum _as_bin _as_rest
+	# Leak-gate patterns: tools read ~/.config/agents/private-patterns.txt (knowledge-base-v2 prototype/ship.py),
+	# so link it to the delivered file. Never replace a real file or an existing link; the user-level doctor
+	# check agent-private-patterns reports one that does not resolve to the delivered file.
+	if [ -s "${_as_dir}/private-patterns" ] && [ -n "${HOME:-}" ] && [ -w "${HOME}" ]; then
+		_as_pp="${HOME}/.config/agents/private-patterns.txt"
+		if [ ! -e "${_as_pp}" ] && [ ! -L "${_as_pp}" ]; then
+			(umask 077 && mkdir -p "${HOME}/.config/agents" && ln -s "${_as_dir}/private-patterns" "${_as_pp}") 2>/dev/null || true
+		fi
+	fi
+	unset _as_dir _as_agy _as_sum _as_bin _as_rest _as_pp
 	return 0
 done
-unset _as_dir _as_agy _as_sum _as_bin _as_rest
+unset _as_dir _as_agy _as_sum _as_bin _as_rest _as_pp

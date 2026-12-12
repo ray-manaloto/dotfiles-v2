@@ -1,23 +1,28 @@
 # Guest secrets: hosts mint, guests get leases
 
-Agent containers and the Tart VM ("guests") never hold a Doppler token or the GitHub App private key.
+Agent containers and the Tart VM ("guests") never hold a Doppler token or the GitHub App private key. <!-- env-policy: ok credential delivery: the host holds the Doppler token, a mechanism -->
 The hosts that run them (pc for its containers; the Mac host for its containers and the VM) write
 short-lived files into a per-guest folder, and each guest mounts that folder read-only.
 
-## Host side
+## Host side <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
 - **Source of values:** Doppler project `agent-containers`, config `prd`. It holds only what guests
-  may receive: `AGENTS_APP_CLIENT_ID`, `AGENTS_APP_PRIVATE_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and
-  `AGY_OAUTH_TOKEN_JSON`. Each host reads it with its own read-only service token
+  may receive: `AGENTS_APP_CLIENT_ID`, `AGENTS_APP_PRIVATE_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`,
+  `AGY_OAUTH_TOKEN_JSON` and `PRIVATE_PATTERNS_TXT` (the leak-gate list of owner-private names, one regex per line). Each host reads it with its own read-only service token
   (`mac-host-agents`, `pc-host-agents`) kept in `~/.config/fnox/doppler-agents.env` (0600), so one
   host can be revoked alone.
 - **fnox profile:** `unix/home/.config/fnox/agents.toml`, profile `agents`, always used with
   `--no-defaults`. Its `github-app` leases (App `ray-manaloto-agents`) mint 1-hour installation
   tokens limited to one repository each. Add a `[leases.gh-<repo>]` table when a new repository
-  gets guests. A strict, rule-less `[proxy]` keeps the file inert under `fnox proxy run`.
+  gets guests. Every lease requests the same permissions (`contents`, `pull_requests` and `workflows` write,
+  `issues`, `actions`, `checks` and `statuses` read). GitHub mints exactly the requested set, so a grant the App and installation add stays
+  unused until every table requests it. The `guest-lease-permissions` check keeps the tables identical
+  (`mise doctor project`) and compares them with the installation and the App (`mise run doctor:online`). A strict, rule-less `[proxy]` keeps the file inert under `fnox proxy run`.
 - **Writer:** `mise run agents:secrets-write` fills every registered folder under
-  `~/.local/state/agent-secrets/<guest>/` with `gh-token`, `gh-token.env`, `claude-oauth-token`, `agy-oauth-token`
-  and `git-identity` (0600, atomic). It skips a guest when both GitHub files match and are under 30 minutes old.
+  `~/.local/state/agent-secrets/<guest>/` with `gh-token`, `gh-token.env`, `claude-oauth-token`, `agy-oauth-token`,
+  `git-identity` and `private-patterns` (0600, atomic). After each mint it records the requested permissions in
+  `gh-token.permissions.json` (not secret; fnox does not return the token's own permissions object).
+  `doctor:online` compares that file with the declared set, then reads issues, Actions runs, check runs and commit statuses with the guest's own token. The writer skips a guest when both GitHub files match and are under 30 minutes old.
   `--out <dir>` writes elsewhere for side-by-side checks.
 - **GitHub lease migration:** The writer publishes the same repository lease in the legacy raw
   `gh-token` and the keyed `gh-token.env`. Each file is replaced by rename with mode 0600.
@@ -38,7 +43,7 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
 - **Registration:** `container:up` and `vm:up` call `mise run agents:register <guest> <owner/repo>`,
   which prints the folder to mount. `--unregister` requires the expected repository and removes its registration and issued credential files.
 
-## Guest side
+## Guest side <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
 `/etc/profile.d/agent-secrets.sh` (containers) and `~/.config/agent-secrets/env.sh` read
 `/run/agent-secrets` or, in the VM, `/Volumes/My Shared Files/agent-secrets`:
@@ -53,6 +58,21 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   `DOTFILES_GH_TOKEN_OVERRIDE=1` and `GH_TOKEN` for that command. The guest Claude launcher requires
   the current mounted Claude login. Other commands can run while that login is unavailable.
   Per-project guests: [project-containers.md](project-containers.md).
+- `pinact` (hk's pinact step) is the second lease reader. It reads `GITHUB_TOKEN` only, and without one it
+  shares the 60 unauthenticated GitHub calls an hour of the whole pc address. `~/.config/agent-secrets/bin/pinact`
+  asks the gh wrapper for its token (`gh auth token`), sets `GITHUB_TOKEN` in the real pinact's environment only,
+  and refuses to run when that prints nothing. It asks with `DOTFILES_GH_REQUIRE_LEASE=1`, so the gh wrapper
+  never answers with the real gh's stored login: pinact runs on the lease (or an explicit
+  `DOTFILES_GH_TOKEN_OVERRIDE`) or not at all. The gh wrapper itself also refuses without a lease in any
+  configured guest (`MISE_ENV` naming `container` or `vm`, or `container=docker`). Container and VM configs declare
+  `[wrappers.pinact]` and exclude its shim, and the `config-hygiene` check fails when any wrapper in
+  `unix/home/.config/agent-secrets/bin` (except `claude`) lacks its `[dotfiles]` link, wrapper or shim exclusion.
+- `private-patterns` is linked from `~/.config/agents/private-patterns.txt`, the path leak gates read (for
+  example knowledge-base-v2 `prototype/ship.py`). `container:sync` and `container:up` run
+  `tasks/lib/link-private-patterns.sh` in the guest, so no login shell is needed: it creates a missing link,
+  leaves a correct one alone, replaces a stale or dangling one, and keeps a regular file. `env.sh` also creates
+  the link at login when the path is free. The user-level doctor check `agent-private-patterns` reports a link
+  that is missing, points elsewhere, is not mode 600 or is empty, without reading the patterns.
 - `agy-oauth-token` is a seed. It is copied to `~/.gemini/antigravity-cli/antigravity-oauth-token`
   (0600 in a 0700 folder) only when the guest has none or the seed changed, so agy keeps refreshing
   its own copy. The VM sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so agy does not move it into the
@@ -77,6 +97,22 @@ write that word into commit text through a file. Any `secret:` task or task glob
 (`mise run 'secret:*' --owner`, `secret:s?t`, `secret:delete`) is blocked. Splitting the word itself
 with quotes or backslashes (`usage_own""er`) and shell options that take a value
 (`bash -o pipefail set`) are not caught: the guard is a screen on honest agent commands, not a sandbox.
+
+## Checking names: `secret:list`
+
+`mise run secret:list` prints the names in a Doppler config, never values. The default is
+`dotfiles/dev_personal`. `--project <p> --config <c>` picks another config, and `--has <NAME>` prints
+nothing and exits 0 when the config has NAME, 1 when it does not, and 2 when the names cannot be read.
+Use it, not `doppler` directly, which dcg blocks (`custom.mise_protect:doppler-secret-printing`). Example:
+`mise run secret:list --project agent-containers --config prd --has PRIVATE_PATTERNS_TXT`.
+
+The doppler command line is fixed: names only, and project, config and NAME must be Doppler slugs or an
+UPPER_SNAKE name, so no value can become a doppler option. `agent-containers/prd` is read with this
+host's read-only service token from `~/.config/fnox/doppler-agents.env`, the one the fnox `agents`
+profile uses. It reaches doppler through its environment, never argv. Every other config uses the global
+Doppler CLI login (or a `DOPPLER_TOKEN` already in the environment, as before), so a config that
+identity cannot read fails with Doppler's own error on stderr. The task never
+uses the owner's personal login and has no `--owner`.
 
 ## `secret:set --replace` fails closed
 

@@ -5,20 +5,53 @@ Applies to every agent-authored change in this public repository.
 
 ## Decision
 
-- **Option A**: the lead agent gates, pushes a `wt/*` branch, opens the PR, waits on GitHub events, and merges with the
-  owner-sanctioned merge form. Run it with `mise run pr:ship`.
+- **Option A**: an agent gates, pushes a `wt/*` branch, opens the PR and waits on GitHub events with `~/.local/bin/dotfiles-sanctioned pr:ship`,
+  then stops at READY. The lead merges with the owner-sanctioned merge form through `pr:finish` (or the repository's
+  equivalent), under the owner identity. This holds for every task agent in every environment (D103).
 - **Claude Code `/ship` and `/steward` are retired for this repository.** Their unattended watch fetches, merges and pushes
   with `git -c core.hooksPath=/dev/null`, runs only "the project's own fast checks", and so lands code that never passed this
   repository's gates. They stay available for the owner's own ad-hoc use elsewhere.
-- **Repository auto-merge is disabled** (`allow_auto_merge = false`). Auto-merge would merge on required CI alone, bypassing
-  the local gates and review.
+- **Repository auto-merge is enabled after the 0.1.7 pin lands** (D140 amends that clause of D6). While shipkit
+  0.1.6 is still pinned/installed on `main`, the flag stays `false` (`allow_auto_merge = false`): 0.1.6 refuses
+  `pr:ship` while it is `true`. This change bumps the pin to 0.1.7 (`v0.1.7`, commit `1a9e6221`), whose repo-level
+  preflight warns instead of refusing (it still refuses a PR that already carries a per-PR auto-merge request).
+  Re-enabling is a post-merge step, after this pin bump is on `main` and `pr:land` has synced hosts to 0.1.7:
+  `gh api -X PATCH repos/ray-manaloto/dotfiles-v2 -F allow_auto_merge=true`, then verify
+  `gh api repos/ray-manaloto/dotfiles-v2 --jq .allow_auto_merge` prints `true` (re-apply once if an external
+  flip-back is observed, and report it). Until that step runs, no PR can request auto-merge and `pr:ship` is
+  unaffected.
+  Enabling the repository capability does not by itself merge anything: a PR merges only when an auto-merge request
+  exists on that PR and its required checks pass. Request auto-merge only after the receipts in [Steps](#steps), the
+  Stage 1/2 gates, the bot sweep and the OpenAI gate pass on the exact head — i.e. only at lead merge time, today
+  through `pr:finish`'s immediate sanctioned merge or as a lead/owner-terminal `--auto` request (see
+  [PR finish](pr-finish.md#pr-finish); `pr:finish` does not yet request auto-merge, and managed Claude policy
+  allows a Claude lead only the immediate `--merge` form) — never at ship time. A task agent never requests it, and
+  nobody requests it on a branch whose receipts are missing. `pr:land` remains mandatory after any auto-merge
+  fires (learn review, plan close, main fast-forward, lock-step sync); an auto-merged PR with no land dispatcher
+  strands its worktree, plan and syncs until `pr:finish`/`pr:land` runs.
+- **Verified protection truth (2026-12-08)**: classic branch protection returns 404 ("Branch not protected"); the
+  single active ruleset `main: required CI` (id 28122634, `~DEFAULT_BRANCH`) enforces deletion blocking,
+  `non_fast_forward`, and `required_status_checks` for `Lint, Gates, and Tests`, `Bootstrap Convergence` and
+  `Image Build`, with `strict_required_status_checks_policy = false` (a stale branch need not be up to date) and a
+  RepositoryRole bypass actor (actor_id 5, `always`; the current user can always bypass). So an auto-merge request
+  can only fire once those three checks pass on the head.
+- **Merge queue: API-supported, not enabled.** On 2026-12-08 a probe `PUT` adding a `merge_queue` rule
+  (`MERGE`, `ALLGREEN`, `check_response_timeout_minutes: 5`, 5 entries to build/merge, min 1) to ruleset 28122634
+  was accepted (HTTP 200), then immediately rolled back to the captured pre-probe JSON (re-GET verified identical
+  name/target/enforcement/conditions/rules/bypass actors). It was not left enabled: the 5-minute timeout leaves
+  under 20 seconds of margin over the observed 4m42s `Lint, Gates, and Tests` run (PR #692), and a live queue
+  would break `pr:finish`'s direct `--merge` form until it enrolls PRs with `--auto`. Re-enabling needs a timeout
+  comfortably above observed CI time (recommend at least 30m) plus that `pr:finish` change. Rollback for any
+  future ruleset change: re-`PUT` the captured JSON (`name`/`target`/`enforcement`/`conditions`/`rules`/
+  `bypass_actors` only) to `/repos/ray-manaloto/dotfiles-v2/rulesets/28122634` and re-GET to verify.
 - Hosted Claude Ship (Code Review, PR Steward) is out of scope: the docs restrict it to Team and Enterprise organizations.
 
 ## Roles
 
 | Role                                                   | Does                                                                                             | Never                                                                    |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| Lead agent                                             | edits in its own worktree, runs gates, pushes `wt/*`, opens PRs, merges with the sanctioned form | force-push, delete branches, `--auto`, `--squash`, `--rebase`, `--admin` |
+| Task agent (any environment)                           | edits in its own worktree, runs gates, ships `wt/*` with `pr:ship` and stops at READY            | merge, force-push, delete branches                                       |
+| Lead agent                                             | merges READY PRs with the sanctioned form through `pr:finish`, under the owner identity          | force-push, delete branches, `--squash`, `--rebase`, `--admin`, an auto-merge request before receipts |
 | Independent reviewer (fresh subagent)                  | reviews the exact diff read-only, reports verified findings                                      | edits files                                                              |
 | Review bots (Greptile, Graphify, CodeRabbit, Repowise) | review once when the PR opens                                                                    | block a merge (advisory; quota-skipped is a pass)                        |
 | Owner                                                  | decisions, OAuth sign-ins                                                                        | routine steps                                                            |
@@ -44,7 +77,7 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       `hk check --all` (including full pytest) and repo-scoped `mise doctor project`. It checks hk's effective plan for exclusions, its JUnit result for pytest
       and the clean commit before and after the run, then atomically stores the SHA in the worktree's Git directory.
       The hk pytest step and an unfiltered `py:test` run from the repository root share a per-worktree full-suite receipt
-      for a clean commit. Targeted runs such as `mise run py:test tests/test_gate_slot.py` execute independently.
+      for a clean commit. Targeted runs such as `mise run py:test tests/test_gate_slot.py` execute independently of the receipt, inside a shared gate:slot lane (never a bare `uv run pytest -n auto`).
       During shipping, shipkit captures the commit before invoking the local gates. Reuse of a matching combined
       receipt checks the current worktree, hk plan and effective file exclusions again. An ignored local hk
       override or a user configuration that disables required checks invalidates the receipt.
@@ -97,6 +130,7 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         shift line numbers, which the 20-line slack absorbs; omit `lines` when it would not. A fix made before a later rename can satisfy `lines` only by citing the pre-rename path.
         Reports in the earlier #248 format (a `fixed` finding without `file`) are refused with a migration message that
         points at `--print-template`; so is a fixed critical/high/medium finding with `"file": null`.
+      *(Temporary `D141`: while `opencode/subq-savant-1.4-free` remains free, also follow `opencode-savant-review` to run the ephemeral `savant` subagent's read-only `@egm-adversarial-review` on the PR plan and automated plain-prompt code review pre-push—reserving bare `/review` for human-supervised interactive sessions—dispatched in parallel with Stage 1 and local gates (never after READY; the ship push waits for verdict-or-timeout-logged); advisory fail-open per `D3`/`D24` with a 1-commit teardown (delete the agent file and skill) once retired.)*
       **Research gate (`research`, required).** The block carries a top-level `research` array, the
       machine-checked form of the `Research checked:` line. Each entry is `{"route", "query", "result", "note"}`:
       - `route`: all eight must appear exactly once: `local` (repo files/docs), `history` (session/git history),
@@ -122,6 +156,15 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         `"query": "TODO", "result": "TODO"`, and the guard refuses a `TODO` until it is replaced. A report with no
         `research` is refused with a migration message pointing at `--print-template`. The guard checks the
         report is complete, not that the research was thorough; the reviewer and PR body are still where quality is judged.
+      **Verification altitude (`verification_altitude`, warn-only while missing).** The block carries a top-level
+        `verification_altitude: {"result", "note"}` object, filled per the `verification-altitude` skill. `result` is one of
+        `checks-only`, `project-code-tests`, `both`, `reduction-step` or `no-verification-change`; `note` names the check or
+        test that verifies the change. `--print-template` emits `TODO` for both, and the guard refuses a `TODO`. A report with no
+        `verification_altitude` draws a stderr warning (migration message pointing at `--print-template`) so in-flight
+        PRs keep shipping; follow-up 2026-12-11: flip it to required once the merge queue drains.
+        The `verification-altitude-reviewer` agent (Stage 1, read-only) is the owner of this item: its findings
+        must be addressed or explained, a deletion outside a staged reduction series is refused, and the Tier A
+        set of the project's reduction plan is never dropped.
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
 --summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a
       failed `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see [Enforcement](#enforcement)).
@@ -163,7 +206,7 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
   `core.hooksPath` or `hook.*` on a push, `GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS`, any non-read
   `git config` of `core.hooksPath` or `hook.*`, a push with git pointed at another config through
   `GIT_CONFIG_GLOBAL/SYSTEM/NOSYSTEM`, `HOME` or `XDG_CONFIG_HOME`, and `push --no-verify` aliases) and from setting
-  either marker by hand. The pre-push hooks are `hook.*` entries in `~/.gitconfig`. dcg screens the agent's own command line, so `mise run pr:ship` still pushes, and the
+  either marker by hand. The pre-push hooks are `hook.*` entries in `~/.gitconfig`. dcg screens the agent's own command line, so `~/.local/bin/dotfiles-sanctioned pr:ship` still pushes, and the
   owner's terminal is not screened. `gh pr create` stays allowed (other repos need it); in this repo a PR needs a pushed
   `wt/*` branch, which the pre-push step gates.
 - **Pre-push parity:** every step of `fastSteps`/`checkSteps` in `hk.pkl` must be in `hooks["pre-push"]` or in the `prePushExcluded` map (step name to reason); anything else makes the config fail to evaluate, so `hk validate` and every hook name the step. Parity is per leaf: a Group counts as one `group/sub-step` key per member, so a sub-step added to a wired group that pre-push lacks fails naming `group/sub-step`, and an excluded group (`hygiene`, `mise`, `shell`, `tombi`, `rumdl`) must list its current members in `prePushExcludedMembers`, so a new member forces a decision (list it as excluded, or wire the group). A pre-push step carrying `profiles`, `profile_condition`, `condition`, `step_condition` or `allow_failure` is refused too, because hk would skip it or let it fail silently. The ship-protocol doctor check additionally holds the three safety gates (`review-receipts`, `betterleaks-commits`, `private-paths-outgoing`) to an allowlist: every evaluated field of each must equal its per-step `GATE_INERT_BASELINE` entry (the required check, stdin, env and exclusivity as wired, plus hk's inert defaults), so any other field (`condition`, `glob`, `check_diff`, `prefix`, `shell`, `env`, `depends`, `fix`, `allow_failure` ...) is refused naming the step and field. `doctor_checks.py gate-baseline [--check]` regenerates (prints one pasteable `GATE_INERT_BASELINE = {...}` literal) or verifies every gated step against the pinned hk and fails if any one differs; `--step <name>` limits it to one step, and an hk bump runs that one command. The same doctor also refuses every other hk skip layer it can see: the user-level hk config (`$HK_CONFIG_DIR/config.pkl`, else `$XDG_CONFIG_HOME/hk/config.pkl`, else `~/.config/hk/config.pkl`, evaluated with pkl) when it sets `skip_steps` covering a gated step, `skip_hooks` covering `pre-push`, `exclude`, or disables the `pre-push` hook; `HK_SKIP_STEPS`/`HK_SKIP_STEP`, `HK_SKIP_HOOK`/`HK_SKIP_HOOKS`, `HK=0`, `HK_FILE` and `HK_EXCLUDE` in the doctor's own environment (it cannot see another shell's environment, which dcg `custom.ship_protocol` covers for agents); `.hkrc.pkl` beside `hk.pkl`; and `git config hk.skip*` in any scope. The git probe fails closed: exit codes other than 0 (found) and 1 (none), a missing `git` or a timeout are errors, not "no skips". Add an exclusion only with a real reason (a fixer or lint that CI `hk check --all` already gates, or a step pre-push replaces, as `private-paths-outgoing` replaces `private-paths` which CI skips).
@@ -189,7 +232,7 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
 | Same for managed Claude settings (`env`, `skillOverrides`, `disableBundledSkills`) and, on the live host, `~/.claude/settings.json` and the current shell                                                                                                                                                     | `claude-ship-env` doctor check |
 | No checkout `.venv` on PATH (`python.uv_venv_auto = false`; tasks use `uv run` or `.venv/bin/python`)                                                                                                                                                                                                         | `config-hygiene`               |
 | Claude Code runtime state under `.claude/` (for example `scheduled_tasks.lock`) never fails a check; only `.claude/skills` and `.agents/skills` are forbidden at the repository root                                                                                                                          | `no-repo-skills`               |
-| Repository auto-merge stays off                                                                                                                                                                                                                                                                               | `pr:ship` preflight            |
+| Repository auto-merge capability is enabled after the 0.1.7 pin lands (flag stays `false` until the post-merge re-enable step), and a per-PR request exists only after receipts on the exact head (lead/owner-terminal only; `pr:finish` merges immediately and never requests it) | `pr:ship` preflight (shipkit 0.1.7 warns on the repo-level setting, refuses a per-PR request at ship time) |
 | A merged worktree is landed only after its learn review is recorded and nothing unshipped remains                                                                                                                                                                                                             | `pr:land`                      |
 
 Scope telemetry opt-outs to the one command that needs them (for example `DO_NOT_TRACK=1 repowise init`), never globally.
