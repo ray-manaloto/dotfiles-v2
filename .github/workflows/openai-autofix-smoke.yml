@@ -23,13 +23,13 @@ jobs:
     name: Generate a patch for the stored smoke finding
     if: ${{ github.ref == 'refs/heads/main' }}
     permissions:
-      contents: read  # check out main and fetch the pinned head
+      contents: read # check out main and fetch the pinned head
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     environment: openai-pr-fix
     steps:
       - name: Check out trusted main
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: trusted
           persist-credentials: false
@@ -91,7 +91,7 @@ jobs:
             printf '%s\n' '`````'
           } >> "${GITHUB_STEP_SUMMARY}"
       - name: Upload the patch
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: autofix-smoke-patch-${{ github.run_attempt }}
           path: ${{ runner.temp }}/codex.patch

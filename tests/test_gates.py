@@ -5876,8 +5876,16 @@ def test_pr_ship_gates_restores_git_environment_at_callback_boundary(tmp_path) -
     fake_bin = tmp_path / "original-bin"
     fake_bin.mkdir()
     python_stub = fake_bin / "python3"
-    original_path = f"{fake_bin}:{os.environ['PATH']}"
+    # A bare `python3` fallback must NOT satisfy the test: only the mise-resolved interpreter
+    # (mise_python below) can print the asserted line.
     python_stub.write_text(
+        f"#!{sys.executable}\nraise SystemExit('bare python3 must not be used')\n",
+        encoding="utf-8",
+    )
+    python_stub.chmod(0o755)
+    original_path = f"{fake_bin}:{os.environ['PATH']}"
+    mise_python = fake_bin / "python-mise"
+    mise_python.write_text(
         f"#!{sys.executable}\n"
         "import os, sys\n"
         f"if os.environ.get('PATH') != {original_path!r}: raise SystemExit(1)\n"
@@ -5889,7 +5897,22 @@ def test_pr_ship_gates_restores_git_environment_at_callback_boundary(tmp_path) -
         "sys.stdout.write('callback environment restored\\n')\n",
         encoding="utf-8",
     )
-    python_stub.chmod(0o755)
+    mise_python.chmod(0o755)
+    mise_stub = fake_bin / "mise"
+    repo_root = str(Path(__file__).resolve().parents[1])
+    mise_stub.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "args = sys.argv[1:]\n"
+        f"root = {repo_root!r}\n"
+        "ok = any(args[i] == '-C' and args[i + 1] == root for i in range(len(args) - 1))\n"
+        "if ok and 'which' in args and 'python' in args:\n"
+        f"    print({str(mise_python)!r})\n"
+        "else:\n"
+        "    raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    mise_stub.chmod(0o755)
     adapter_path = str(tmp_path / "adapter")
     env = os.environ.copy()
     env.update(
@@ -6601,7 +6624,7 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
     assert any(
         "exactly once" in e
         for e in errors_for(
-            "      packages: read  # pull the GHCR layer cache while the package is private\n",
+            "      packages: read # pull the GHCR layer cache while the package is private\n",
             "      packages: write\n",
         )
     )
@@ -6636,7 +6659,7 @@ def test_ci_health_contract_rejects_a_writable_health_job(tmp_path: Path) -> Non
     assert doc_mod.check_ci_health_contract(repo_root) == []
     base = "unix/home/.config/mise/assets/ci-health/baseline.json"
     live_wf = (repo_root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    old = "      actions: read  # one jobs-API read of this run\n"
+    old = "      actions: read # one jobs-API read of this run\n"
     assert old in live_wf
     (tmp_path / ".github/workflows").mkdir(parents=True)
     (tmp_path / base).parent.mkdir(parents=True)
@@ -6645,8 +6668,8 @@ def test_ci_health_contract_rejects_a_writable_health_job(tmp_path: Path) -> Non
     for mutated in (
         live_wf.replace(old, old + "      packages: write\n"),
         live_wf.replace(
-            "      actions: read  # one jobs-API",
-            "      actions: write  # one jobs-API",
+            "      actions: read # one jobs-API",
+            "      actions: write # one jobs-API",
         ),
         live_wf.replace(old, old + "      contents: write\n"),
     ):
@@ -6906,11 +6929,11 @@ def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
     )
     # D145: a Renovate action bump (new SHA and version comment) is masked too; a different action
     # or a moving ref is not.
-    co = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1\n"
+    co = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
     assert co in live[wf]
-    assert errors_for(wf, co, f"actions/checkout@{'f' * 40}  # v9.9.9\n") == []
+    assert errors_for(wf, co, f"actions/checkout@{'f' * 40} # v9.9.9\n") == []
     for swapped in (
-        f"evil/checkout@{'f' * 40}  # v7.0.1\n",
+        f"evil/checkout@{'f' * 40} # v7.0.1\n",
         "actions/checkout@main\n",
         "actions/checkout@v7\n",
     ):

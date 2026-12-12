@@ -308,7 +308,7 @@ def unbootstrapped_sibling_imports(root: Path, script: str) -> list[tuple[int, s
     path = root / script
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=script)
-    except OSError, SyntaxError, UnicodeDecodeError:
+    except (OSError, SyntaxError, UnicodeDecodeError):
         return []
     stdlib = set(sys.stdlib_module_names)
     sibs = sibling_names(root, script)

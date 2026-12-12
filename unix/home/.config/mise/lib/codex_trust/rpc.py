@@ -154,7 +154,7 @@ class CodexAppServerClient:
             while True:
                 try:
                     chunk = os.read(stderr.fileno(), 65536)
-                except BlockingIOError, OSError:
+                except (BlockingIOError, OSError):
                     break
                 if not chunk:
                     break

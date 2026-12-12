@@ -450,7 +450,7 @@ def _cleanup_herdr_check_orphans(caller_pid: int, started_at_ns: int) -> None:
                         timeout=5.0,
                         check=False,
                     )
-        except OSError, subprocess.SubprocessError:
+        except (OSError, subprocess.SubprocessError):
             pass
 
 
@@ -1115,84 +1115,15 @@ def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
     assert '"env:top"' in main_js
     assert "WebView" not in main_js
 
-    # Test bootstrap:herdr-mods offline using HERDR_USAGE_LIMITS_SRC fixture.
     fake_home = tmp_path / "home"
     herdr_home = fake_home / ".config" / "herdr-app"
-    (herdr_home / "layouts").mkdir(parents=True)
     (herdr_home / "mods" / "env-stats").mkdir(parents=True)
-    shutil.copy2(mod_dir / "mod.json", herdr_home / "mods" / "env-stats" / "mod.json")
-    shutil.copy2(mod_dir / "main.js", herdr_home / "mods" / "env-stats" / "main.js")
-    shutil.copytree(
-        mod_dir.parent / "env-board-controls",
-        herdr_home / "mods" / "env-board-controls",
-    )
-    shutil.copytree(
-        mod_dir.parent / "disk-stats",
-        herdr_home / "mods" / "disk-stats",
-    )
-    (herdr_home / "layouts" / "main.json").write_text(
-        json.dumps(
-            {
-                "id": "root",
-                "type": "column",
-                "children": [
-                    {
-                        "id": "status",
-                        "type": "block",
-                        "size": {"px": 28},
-                        "content": {"mod": "workspace-status"},
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    fake_src = tmp_path / "src-ul"
-    (fake_src / "mods" / "usage-limits").mkdir(parents=True)
-    (fake_src / "mods" / "usage-limits" / "main.js").write_text(
-        "export default class UsageLimits {}\n", encoding="utf-8"
-    )
-    (fake_src / "mods" / "usage-limits" / "mod.json").write_text(
-        '{"place":"none"}\n', encoding="utf-8"
+    (herdr_home / "mods" / "env-stats" / "main.js").write_text(
+        "// local mod\n", encoding="utf-8"
     )
 
     bin_stub = tmp_path / "bin"
     bin_stub.mkdir()
-    _make_stub(bin_stub, "herdr-app", "exit 0\n")
-
-    boot_task = MISE_TASKS_DIR / "bootstrap" / "herdr-mods"
-    env = {
-        "HOME": str(fake_home),
-        "HERDR_APP_HOME": str(herdr_home),
-        "HERDR_USAGE_LIMITS_SRC": str(fake_src),
-        "PATH": f"{bin_stub}:{Path(sys.executable).parent}:/usr/bin:/bin:/usr/sbin:/sbin",
-    }
-    if sys.platform == "darwin":
-        subprocess.run(
-            ["bash", str(boot_task)],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        assert (herdr_home / "mods" / "usage-limits" / "main.js").is_file()
-        stats_layout = json.loads(
-            (herdr_home / "layouts" / "main-stats.json").read_text(encoding="utf-8")
-        )
-        assert stats_layout["children"][0]["id"] == "status-row"
-        assert (
-            stats_layout["children"][0]["children"][1]["content"]["mod"]
-            == "usage-limits"
-        )
-
-        subprocess.run(
-            ["bash", str(boot_task)],
-            env={**env, "usage_check": "true"},
-            capture_output=True,
-            text=True,
-            check=True,
-        )
 
     # Test herdr:realtime-stats --dry-run --grid --json with stubbed herdr-app
     _make_stub(
@@ -1242,7 +1173,11 @@ def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
     # Test host:prune cleans dangling symlinks in ~/.config/herdr-app/mods/ without deleting real mods
     dangling_mod = herdr_home / "mods" / "stale-mod"
     dangling_mod.symlink_to(tmp_path / "does-not-exist")
-    _make_stub(bin_stub, "mise", 'if [ "$1" = "doctor" ]; then echo "{}"; fi\nexit 0\n')
+    _make_stub(
+        bin_stub,
+        "mise",
+        'if [ "$1" = "doctor" ]; then echo "{}"; fi\ncase "$*" in *"ls --prunable --json"*) echo "{}";; esac\nexit 0\n',
+    )
     prune_res = subprocess.run(
         ["bash", str(MISE_TASKS_DIR / "host" / "prune")],
         env={

@@ -92,7 +92,7 @@ class FleetRetention(BaseModel):
     """
     build_cache_max_used_gb: Annotated[StrictInt, Field(ge=1)]
     """
-    BuildKit cache size cap (`docker buildx prune --max-used-space`), least recently used first; it can take records younger than the age bound, so it runs only on an interactive --apply, never on a scheduled run.
+    BuildKit cache size cap (`docker buildx prune --max-used-space`), least recently used first; it can take records younger than the age bound, so it runs only on an interactive --apply, or on a scheduled run with --enforce-cap when disk use is at or above disk_warn_percent.
     """
     tart_cache_older_than_days: Annotated[StrictInt, Field(ge=1)]
     """

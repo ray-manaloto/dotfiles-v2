@@ -81,6 +81,11 @@ enforced by an `hk` step or a `mise` doctor check.
   `ROADMAP.md` stays the sole-writer tracked milestone index on `main`.
 - **Port ledger:** Check `docs/port-ledger.json` (`mise run ports:check`)
   before building anything ported from a sunset repo; update it in the same PR.
+- **Scheduled maintenance:** `maintenance:daily` applies `host:prune` and 90-day
+  agentsview retention at `DOTFILES_MAINTENANCE_HOUR` (default 04:00 local; hourly
+  triggers on Mac/VM pitchfork and the pc timer), and the Mac `host:reclaim`
+  schedule passes `--enforce-cap` so the BuildKit cap runs at >=85% disk under the
+  `docker-build` lock (`docs/fleet-registry.md`).
 - **Agent communication:** Queue all OpenWiki / `knowledge-base-v2` addition
   requests to `knowledge-base-lead-agy` via the global hybrid protocol; never
   mutate `knowledge-base-v2` directly from `dotfiles-v2`. For multi-harness

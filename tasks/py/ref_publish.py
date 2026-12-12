@@ -356,7 +356,7 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
         patterns = [str(n["pattern"]) for n in rules_page["nodes"]]
         if rules_page["pageInfo"]["hasNextPage"]:
             patterns = None  # more than 100 rules: coverage unknown
-    except ValueError, KeyError, TypeError:
+    except (ValueError, KeyError, TypeError):
         patterns = None
     if legacy.returncode != 0 or patterns is None:
         raise Refused(

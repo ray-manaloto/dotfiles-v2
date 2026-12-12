@@ -693,12 +693,10 @@ def test_dry_run_sends_zero_prompts_and_fails_on_broken_probe() -> None:
         ),
         (
             EnvSmokeHarness.AGY,
-            "gemini-3.8-flash-low",
+            "gemini-4-neon-low",
             [
                 "--model",
-                "gemini-3.8-flash-low",
-                "--effort",
-                "low",
+                "gemini-4-neon-low",
                 "--output-format",
                 "json",
                 "--print-timeout",
@@ -787,6 +785,17 @@ def test_smoke_commands_match_contract(
         assert skill[t_idx + 1] == "terminal,skills"
     if harness == EnvSmokeHarness.OPENCODE:
         assert "--auto" in skill
+
+
+def test_agy_effort_omitted_only_for_low_tier_models() -> None:
+    low = runner.build_command(
+        EnvSmokeHarness.AGY, "/b", "gemini-4-neon-low", skill_check=False, timeout=60
+    )
+    assert "--effort" not in low
+    fallback = runner.build_command(
+        EnvSmokeHarness.AGY, "/b", "gpt-oss-120b-medium", skill_check=False, timeout=60
+    )
+    assert fallback[fallback.index("--effort") + 1] == "low"
 
 
 def _run_one(

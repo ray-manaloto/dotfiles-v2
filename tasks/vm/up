@@ -234,7 +234,7 @@ export MISE_YES=1
   --from-dir "${HOME}/dev/dotfiles-v2" \
   --config-dir unix/home/.config/mise \
   --force-dotfiles --yes
-/usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune --apply
+/usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune --apply --allow-prune-skip
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune-codex-otel --apply
 # Trust the checkout once for agy, Codex and Claude Code (vm:sync does the same).
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run -q host:trust </dev/null

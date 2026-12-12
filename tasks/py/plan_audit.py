@@ -127,7 +127,7 @@ def fetch_pr(main_root: Path, number: int):
             timeout=30,
         )
         data = json.loads(proc.stdout) if proc.returncode == 0 else None
-    except OSError, ValueError, subprocess.SubprocessError:
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -135,7 +135,7 @@ def fetch_pr(main_root: Path, number: int):
 def git_ok(root: Path, *args: str) -> bool:
     try:
         return run(["git", "-C", str(root), *args], timeout=30).returncode == 0
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
@@ -350,7 +350,7 @@ def live_worktree_slugs(main_root: Path):
         proc = run(
             ["git", "-C", str(main_root), "worktree", "list", "--porcelain"], timeout=30
         )
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return None
     if proc.returncode:
         return None

@@ -2,6 +2,6 @@
   "name": "mise-npm-install",
   "private": true,
   "dependencies": {
-    "apify-cli": "1.14.0"
+    "renovate": "45.28.5"
   }
 }

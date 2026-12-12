@@ -55,8 +55,8 @@ as empty.
 
 ## pitchfork at login
 
-The pitchfork supervisor runs the `sync-watch` (5 minutes) and `sync-watch-fallback` (2 hours) crons that start the lock-step sync (see `docs/pr-shipping-protocol.md`), the daily `plugins-update`, `host-reclaim`, `drive-offload` and `harness-upgrade` crons (see `docs/harness-upgrades.md`)
-(`pc` runs `host-reclaim` and `drive-offload` from systemd user timers in `config.pc.toml` instead;
+The pitchfork supervisor runs the `sync-watch` (5 minutes) and `sync-watch-fallback` (2 hours) crons that start the lock-step sync (see `docs/pr-shipping-protocol.md`), the daily `plugins-update`, `host-reclaim`, `drive-offload` and `harness-upgrade` crons (see `docs/harness-upgrades.md`), and the hourly `maintenance-daily` cron that runs `maintenance:daily` at `DOTFILES_MAINTENANCE_HOUR` (default 04:00, `docs/fleet-registry.md`)
+(`pc` runs `host-reclaim`, `drive-offload` and `maintenance-daily` from systemd user timers in `config.pc.toml` instead;
 see `docs/fleet-registry.md` and `docs/offload.md`). It also keeps the paid OpenCode server
 (`[daemons.opencode]`, `boot_start = true`: `fnox proxy run` around standalone `opencode serve`;
 `mise run opencode:paid --restart` drains and restarts it, and `docs/harness-config.md` covers the
@@ -115,6 +115,23 @@ it sits. A failed fetch (error, timeout, no Codex) backs the warmer off: 10, 20,
 Log, lock, backoff and launchd output: `~/.local/state/dotfiles-v2/codex-catalog-warm/`. Doctor: `codex-catalog-warmer` (the
 declaration; fails) and `codex-catalog-cache` (cache missing or older than 3.5 h; warn-only; names the backoff and its failure count). Apply with
 `mise run host:services` on the Mac and `vm:up` in the VM.
+
+## Codex hook monitor (Mac host and VM)
+
+`dev.mise.codex-hook-monitor` is declared in `config.macos.toml` and runs the `[dotfiles]`-managed
+`~/.local/bin/codex-hook-monitor` wrapper every 15 minutes. The watchdog stays on Apple's
+`/usr/bin/python3`, but its hook children spawn bare `node`/`python3`, so the wrapper exports a
+mise-shims-first PATH. It exits 0 where `~/.codex/tools/hook-monitor/watchdog.py` is not installed.
+Retire the old hand-written `com.rmanaloto.codex-hook-monitor` plist only after a live hook test.
+
+## OpenWiki ingestion (Mac host and VM)
+
+`dev.mise.openwiki-ingestion` runs `~/.local/bin/openwiki-ingest` daily at 02:00. The wrapper cds
+into the demo checkout (whose `mise.toml` supplies `OPENWIKI_PROVIDER`/`OPENWIKI_MODEL_ID`) and runs
+`mise exec -- openwiki ingest all --scheduled --print`, so openwiki and node come from mise instead
+of the node path `openwiki setup` bakes into its plist. It exits 0 where the demo checkout is absent,
+and the declaration sets no `working_directory` (launchd cannot spawn a job whose directory is
+missing). Retire the old `com.openwiki.ingestion` plist after one real ingest run.
 
 ## Weekly GitHub Actions audit
 

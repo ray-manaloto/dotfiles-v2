@@ -467,7 +467,7 @@ def mise_lock_envs(cfg_dir: Path) -> list[str]:
         env = config.name[len("config.") : -len(".toml")]
         try:
             tools = tomllib.loads(config.read_text(encoding="utf-8")).get("tools")
-        except OSError, tomllib.TOMLDecodeError:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
             tools = {}
         if tools:
             envs.add(env)
@@ -1603,6 +1603,223 @@ def check_jouet_rules(repo_root: Path) -> list[str]:
     return errors
 
 
+def check_mise_prune_health(repo_root: Path) -> tuple[list[str], list[str], str]:
+    """Live-host only: stale uv receipts that block `mise prune`, and the prunable backlog."""
+    canary, recorded = _canary_facts(repo_root, "mise-prune-health.json")
+    if canary:
+        # The canary tree carries recorded facts, so the verdict logic sees a known-bad input
+        # without touching the live install tree (verification-altitude).
+        if not isinstance(recorded, dict):
+            return ["mise-prune-health: canary recording missing or malformed"], [], ""
+        stale = [
+            (Path(str(row.get("receipt", ""))), str(row.get("target", "")))
+            for row in recorded.get("stale", [])
+            if isinstance(row, dict)
+        ]
+        prunable = recorded.get("prunable") or [1, "", "mise ERROR canary"]
+        if not (isinstance(prunable, list) and len(prunable) == 3):
+            return ["mise-prune-health: canary prunable probe malformed"], [], ""
+        return mise_prune_health(
+            stale=stale, prunable=(int(prunable[0]), str(prunable[1]), str(prunable[2]))
+        )
+    if _live_host_skipped():
+        return (
+            [],
+            [],
+            f"mise-prune-health skipped ({_skip_reason('live mise install probe')})",
+        )
+    stale = stale_python_receipts(mise_installs_dir())
+    mise_cmd = shutil.which("mise") or "mise"
+    try:
+        proc = subprocess.run(
+            [mise_cmd, "-C", str(Path.home()), "ls", "--prunable", "--json"],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=120,
+            check=False,
+        )
+        prunable = (proc.returncode, proc.stdout, proc.stderr)
+    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+        prunable = (1, "", f"mise ERROR could not run: {exc}")
+    return mise_prune_health(stale=stale, prunable=prunable)
+
+
+MISE_PRUNE_WARN_COUNT = 20
+MISE_PRUNE_WARN_BYTES = 5 * 1024**3
+
+
+def mise_installs_dir() -> Path:
+    """The live mise tool installs root, in mise's own precedence: $MISE_DATA_DIR,
+    $XDG_DATA_HOME/mise, then ~/.local/share/mise."""
+    data = os.environ.get("MISE_DATA_DIR", "").strip()
+    if data:
+        return Path(data).expanduser() / "installs"
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg:
+        return Path(xdg).expanduser() / "mise" / "installs"
+    return Path.home() / ".local" / "share" / "mise" / "installs"
+
+
+def stale_python_receipts(installs_dir: Path) -> list[tuple[Path, str]]:
+    """uv receipts whose Python is missing or lives outside installs/python/<version>.
+
+    mise calls such an installation unknown and refuses to prune at all
+    ("cannot safely prune"), so one receipt blocks every prune. Alias dirs
+    (symlinks such as `latest`) are skipped: their target is scanned.
+    """
+    valid_root = installs_dir / "python"
+    stale: list[tuple[Path, str]] = []
+    for receipt in sorted(installs_dir.glob("*/*/.mise-uv/python.json")):
+        version_dir = receipt.parent.parent
+        if version_dir.is_symlink() and "~uv~" not in version_dir.name:
+            # A convenience alias (`latest`, `0`); its target is scanned on its own.
+            continue
+        try:
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+            if not isinstance(data, list) or not data:
+                raise ValueError("python.json is not a nonempty list")
+            target = data[0]
+            if not isinstance(target, str):
+                raise TypeError("python.json[0] is not a path string")
+        except (OSError, ValueError, IndexError, TypeError):
+            stale.append((receipt, "<unreadable>"))
+            continue
+        path = Path(target)
+        if not path.is_file() or valid_root not in path.parents:
+            stale.append((receipt, target))
+    return stale
+
+
+def receipt_repair(receipt: Path) -> tuple[str, str] | None:
+    """(tool, version) to reinstall for one stale receipt, or None for a receipt under mise's own Python.
+
+    installs/python* is mise's own interpreter: reinstalling it is not the documented repair, so
+    such a receipt is reported by path instead of being folded into a repair group.
+    """
+    tool = receipt.parents[2].name
+    if tool == "python" or tool.startswith("python-"):
+        return None
+    return (tool.replace("-", ":", 1), receipt.parents[1].name.split("~uv~")[0])
+
+
+def receipt_repairs(stale: Sequence[tuple[Path, str]]) -> list[tuple[str, str]]:
+    """Unique (tool, version) pairs behind stale receipts, from installs/<tool>/<version>/.mise-uv/."""
+    return sorted(
+        {pair for receipt, _target in stale if (pair := receipt_repair(receipt))}
+    )
+
+
+def mise_prune_error(stderr: str) -> str | None:
+    """The first real `mise ERROR` line, never the closing Version or --verbose hints."""
+    for line in stderr.splitlines():
+        text = line.strip()
+        if not text.startswith("mise ERROR"):
+            continue
+        if "Version:" in text or "Run with --verbose" in text or "MISE_VERBOSE" in text:
+            continue
+        return text
+    return None
+
+
+def _dir_bytes(path: Path) -> int:
+    """Cheap apparent size of one install dir (an upper bound: file sizes, no symlink targets)."""
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                continue
+    return total
+
+
+def summarize_prunable(
+    rows: Sequence[object], size_of: Callable[[Path], int] = _dir_bytes
+) -> tuple[int, int]:
+    """(count, bytes) over `mise ls --prunable --json` rows, sized by install_path."""
+    count = 0
+    total = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        count += 1
+        raw = row.get("install_path")
+        if not isinstance(raw, str) or not raw:
+            continue
+        try:
+            total += size_of(Path(raw))
+        except OSError:
+            continue
+    return count, total
+
+
+def mise_prune_health(
+    *,
+    stale: Sequence[tuple[Path, str]],
+    prunable: tuple[int, str, str],
+    size_of: Callable[[Path], int] = _dir_bytes,
+) -> tuple[list[str], list[str], str]:
+    """Errors (fail), warnings (advisory), and the OK message for the mise-prune-health check."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    repairs = receipt_repairs(stale)
+    # A receipt the repair grouping cannot name (e.g. one under installs/python) still blocks
+    # every prune, so it is reported by path even when other receipts have a repair.
+    unrepairable = sorted(
+        str(receipt) for receipt, _target in stale if receipt_repair(receipt) is None
+    )
+    if repairs:
+        errors.append(
+            f"mise-prune-health: {len(stale)} stale uv receipt(s) point at unknown Python installs and block `mise prune`:"
+        )
+        for tool, version in repairs:
+            errors.append(
+                f"mise-prune-health:   {tool}@{version}: mise uninstall --all --yes {tool}@{version} "
+                f"&& mise install {tool}@{version}"
+            )
+    if unrepairable:
+        named = ", ".join(unrepairable[:3])
+        more = " ..." if len(unrepairable) > 3 else ""
+        errors.append(
+            f"mise-prune-health: {len(unrepairable)} stale uv receipt(s) point at unknown Python installs and block "
+            f"`mise prune`: {named}{more}; repair the owning tool with `mise uninstall --all --yes <tool>@<version>` "
+            "then `mise install <tool>@<version>`"
+        )
+    rc, out, err = prunable
+    if rc != 0:
+        detail = mise_prune_error(err) or f"`mise ls --prunable --json` exited {rc}"
+        if not repairs:
+            errors.append(f"mise-prune-health: {detail}")
+        return errors, warnings, ""
+    try:
+        tools = json.loads(out)
+    except ValueError as exc:
+        errors.append(
+            f"mise-prune-health: invalid `mise ls --prunable --json` output: {exc}"
+        )
+        return errors, warnings, ""
+    if not isinstance(tools, dict) or not all(
+        isinstance(rows, list) for rows in tools.values()
+    ):
+        errors.append(
+            "mise-prune-health: invalid `mise ls --prunable --json` output: expected a mapping of tool to rows"
+        )
+        return errors, warnings, ""
+    rows = [row for tool_rows in tools.values() for row in tool_rows]
+    count, total = summarize_prunable(rows, size_of)
+    if count >= MISE_PRUNE_WARN_COUNT or total >= MISE_PRUNE_WARN_BYTES:
+        warnings.append(
+            f"mise-prune-health: {count} prunable version(s), ~{total / 1024**3:.1f} GiB reclaimable "
+            "(upper bound); run `mise run host:prune --apply`"
+        )
+    return (
+        errors,
+        warnings,
+        f"{count} prunable version(s), ~{total / 1024**3:.1f} GiB reclaimable (upper bound)",
+    )
+
+
 def check_usage_lint(repo_root: Path) -> list[str]:
     """Run `usage lint -W -q` on every `#USAGE`-bearing task script."""
     errors: list[str] = []
@@ -1838,7 +2055,7 @@ def check_hub_managed_paths(repo_root: Path) -> list[str]:
     for cfg in sorted((repo_root / "unix/home/.config/mise").glob("config*.toml")):
         try:
             data = tomllib.loads(cfg.read_text(encoding="utf-8"))
-        except OSError, tomllib.TOMLDecodeError, UnicodeDecodeError:
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
             errors.append(
                 f"hub-managed-paths: cannot parse {cfg.relative_to(repo_root)}"
             )
@@ -1857,7 +2074,7 @@ def check_hub_managed_paths(repo_root: Path) -> list[str]:
     for script in sorted(p for p in hub_dir.rglob("*") if p.is_file()):
         try:
             lines = script.read_text(encoding="utf-8").splitlines()
-        except OSError, UnicodeDecodeError:
+        except (OSError, UnicodeDecodeError):
             errors.append(
                 f"hub-managed-paths: cannot read {script.relative_to(repo_root)}"
             )
@@ -1935,7 +2152,7 @@ _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PA
 # workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
 # of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
 _APT_MIRROR_WORKFLOW_SHA256 = (
-    "30966d9ab75546cd2ca6d5a11357463f3c30d6c53080d0ed5188a957426f838c"
+    "0c1b5dc1813a8a864df9164f9cfbf2d8b69426506258fa230e03ac2ee205b1e1"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
     "a4beef33201145d58f79795434f3d749cbb762d162003e27e1dc4ea9d98a2b83"
@@ -3549,7 +3766,7 @@ def check_main_checkout_on_main(repo_root: Path) -> tuple[list[str], str]:
                 timeout=30,
                 env=env,
             )
-        except OSError, subprocess.SubprocessError:
+        except (OSError, subprocess.SubprocessError):
             return None
         return p.stdout.strip() if p.returncode == 0 else None
 
@@ -3962,6 +4179,186 @@ def check_packslip_mise_pin(
     return errors, warnings
 
 
+def _json5_without_comments(text: str) -> str:
+    """Drop // and /* */ comments while keeping string literals (renovate.json5 is JSON5)."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    quote: str | None = None
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _renovate_ignore_paths(text: str) -> list[str] | None:
+    """The strings of renovate.json5's top-level ignorePaths array, or None when absent.
+
+    Renovate honours only the repo-scoped key, and JSON5 keeps the last duplicate, so the last
+    depth-1 occurrence wins; a packageRule-scoped or commented key must not be read. Both the
+    bare and the quoted key spelling are valid JSON5.
+    """
+    code = _json5_without_comments(text)
+    bare_key = re.compile(r"ignorePaths\s*:\s*\[")
+    after_key = re.compile(r"\s*:\s*\[")
+    depth = 0
+    starts: list[int] = []
+    i = 0
+    while i < len(code):
+        ch = code[i]
+        if ch in "\"'":
+            end = i + 1
+            while end < len(code):
+                if code[end] == "\\":
+                    end += 2
+                    continue
+                if code[end] == ch:
+                    break
+                end += 1
+            token = code[i + 1 : end]
+            match = after_key.match(code, end + 1) if token == "ignorePaths" else None
+            if depth == 1 and match is not None:
+                starts.append(match.end())
+                depth += 1
+                i = match.end()
+                continue
+            i = end + 1
+            continue
+        if ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+        elif (
+            depth == 1
+            and code.startswith("ignorePaths", i)
+            and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] in "_-"))
+        ):
+            match = bare_key.match(code, i)
+            if match is not None:
+                starts.append(match.end())
+                depth += 1
+                i = match.end()
+                continue
+        i += 1
+    if not starts:
+        return None
+    start = starts[-1]
+    depth = 1
+    in_str = False
+    esc = False
+    end = start
+    while end < len(code):
+        ch = code[end]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                break
+        end += 1
+    return re.findall(r"""["']([^"']+)["']""", code[start:end])
+
+
+def _renovate_glob_match(path: str, pattern: str) -> bool:
+    """Match a repo-relative path against a Renovate (minimatch) glob.
+
+    `*` matches within one path segment only; `**` matches zero or more whole segments.
+    """
+    segments = path.split("/")
+    parts = pattern.split("/")
+
+    def match(pi: int, si: int) -> bool:
+        while pi < len(parts):
+            if parts[pi] == "**":
+                return any(match(pi + 1, k) for k in range(si, len(segments) + 1))
+            if si >= len(segments) or not fnmatch.fnmatchcase(segments[si], parts[pi]):
+                return False
+            pi += 1
+            si += 1
+        return si == len(segments)
+
+    return match(0, 0)
+
+
+def _renovate_ignores(path: str, patterns: list[str]) -> bool:
+    """Mirror Renovate's ignore: a pattern ignores by plain substring or by minimatch glob."""
+    return any(
+        path.find(pattern) >= 0 or _renovate_glob_match(path, pattern)
+        for pattern in patterns
+    )
+
+
+def check_renovate_canary_ignores(repo_root: Path) -> list[str]:
+    """Renovate never manages a doctor canary.
+
+    Each tree under tests/fixtures/doctor-canaries/ is a known-bad repo that the canary runner
+    (hk step check-canaries) feeds to a check, so a dependency bot rewriting one would rewrite the
+    very fact the canary asserts. The shared Renovate preset deliberately disables
+    :ignoreModulesAndTests, and ignorePaths does not merge upstream, so .github/renovate.json5's
+    own ignorePaths list is the repo's whole policy and must cover every canary.
+    """
+    label = "renovate-canary-ignores"
+    renovate = repo_root / ".github" / "renovate.json5"
+    canaries = repo_root / "tests" / "fixtures" / "doctor-canaries"
+    if not renovate.is_file():
+        return [f"{label}: .github/renovate.json5 is missing"]
+    if not canaries.is_dir():
+        return [f"{label}: tests/fixtures/doctor-canaries is missing"]
+    patterns = _renovate_ignore_paths(renovate.read_text(encoding="utf-8"))
+    if patterns is None:
+        return [f"{label}: .github/renovate.json5 has no ignorePaths"]
+    errors: list[str] = []
+    for tree in sorted(p for p in canaries.iterdir() if p.is_dir()):
+        if not any(p.is_file() for p in (tree / "tree").rglob("*")):
+            # A missing or misnamed tree/ would otherwise pass silently.
+            errors.append(
+                f"{label}: tests/fixtures/doctor-canaries/{tree.name}/tree has no files"
+            )
+            continue
+        # Every committed file must be ignored, not one representative sample: a pattern like
+        # .../canary/**/*.yml would otherwise leave the tree's non-YAML files managed.
+        for path in sorted(p for p in (tree / "tree").rglob("*") if p.is_file()):
+            rel = path.relative_to(repo_root).as_posix()
+            if not _renovate_ignores(rel, patterns):
+                errors.append(
+                    f"{label}: {rel} is not covered by ignorePaths"
+                    f" ({', '.join(patterns) or 'empty'})"
+                )
+    return errors
+
+
 def check_mise_version_parity(repo_root: Path) -> list[str]:
     """Verify pinned mise versions match across Dockerfile, vm:up, pc:up, env:doctor, CI workflows, AGENTS.md, and configs."""
     errors: list[str] = []
@@ -4319,7 +4716,7 @@ def _check_flag_fetch_env(
     for sh_file in sorted(f for f in shell_files if f.is_file()):
         try:
             lines = sh_file.read_text(encoding="utf-8").splitlines()
-        except OSError, UnicodeDecodeError:
+        except (OSError, UnicodeDecodeError):
             continue
         names = {name for line in lines for name in _shell_startup_flag_names(line)}
         for name in sorted(names):
@@ -4544,7 +4941,7 @@ def _check_bootstrap_file_parents(
     for cfg_file in config_paths:
         try:
             data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
-        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
             continue  # reported by the caller
         boot = data.get("bootstrap")
         if not isinstance(boot, dict):
@@ -7075,7 +7472,7 @@ def _agentsview_server_pids(ps_rows: str, records: list[Path]) -> dict[int, str]
         try:
             meta = json.loads(record.read_text(encoding="utf-8")).get("metadata") or {}
             created = int(meta["create_time"]) / 1000
-        except OSError, ValueError, TypeError, KeyError, AttributeError:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             continue
         if started is not None and abs(started - created) <= 2:
             servers.setdefault(int(pid_text), f"record {record.name}")
@@ -7578,7 +7975,7 @@ def check_agents_config_links(home: Path | None = None) -> tuple[list[str], str]
         """Append an error when `p` is a symlink whose target is missing (or cannot be inspected)."""
         try:
             p.stat()
-        except FileNotFoundError, NotADirectoryError:
+        except (FileNotFoundError, NotADirectoryError):
             errors.append(
                 f"agents-config-links: {p} is a dangling symlink "
                 f"(target {os.readlink(p)}); the canonical file is ~/.agents/AGENTS.md. "
@@ -8241,7 +8638,7 @@ def _guest_mcp_expected_errors(
             ),
             None,
         )
-    except OSError, SyntaxError, ValueError:
+    except (OSError, SyntaxError, ValueError):
         return [
             f"mcp-policy: cannot read EXPECTED from tasks/doctor/guest-mcp-auth; fix with `{repo_fix}`"
         ]
@@ -8268,7 +8665,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
     """Compare enabled MCP and plugin names against the repository policy."""
     try:
         rules = _mcp_policy_rules(repo_root / _MCP_POLICY_PATH)
-    except OSError, ValueError, KeyError, TypeError:
+    except (OSError, ValueError, KeyError, TypeError):
         return [
             f"mcp-policy: invalid policy; fix with `${{EDITOR:-vi}} {_MCP_POLICY_PATH}`"
         ], ""
@@ -8316,7 +8713,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                     for kind, name in names
                     if kind != "plugin" or name in active_plugins
                 ]
-        except OSError, ValueError, AttributeError, KeyError, TypeError:
+        except (OSError, ValueError, AttributeError, KeyError, TypeError):
             errors.append(
                 f"mcp-policy: cannot read declarations in {label}; fix with `${{EDITOR:-vi}} {label}`"
             )
@@ -8957,7 +9354,7 @@ def _plugin_harness_bin(repo_root: Path) -> Callable[[str], str | None]:
         resolver = lib._bin
         home = Path.home()
         return lambda name: resolver(name, home)
-    except ImportError, AttributeError, OSError, SyntaxError:
+    except (ImportError, AttributeError, OSError, SyntaxError):
         return shutil.which
 
 
@@ -9788,7 +10185,7 @@ def _on_first_parent_chain(repo: Path, branch: str, ref: str) -> bool:
             check=False,
             timeout=15,
         )
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return True
     if (
         tip.returncode
@@ -9811,7 +10208,7 @@ def _git_ok(repo: Path, *args: str) -> bool:
             ).returncode
             == 0
         )
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
@@ -9986,7 +10383,7 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
     for path in paths:
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError):
             found.setdefault("unreadable-config", []).append(
                 path.relative_to(mise_dir).as_posix()
             )
@@ -9994,7 +10391,7 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
         where = path.relative_to(mise_dir).as_posix()
         try:
             _collect_mise_kinds(data, where, found)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             # A wrong TOML type (e.g. `services = 1`) is reported, never read as "no services".
             found.setdefault("unreadable-config", []).append(
                 path.relative_to(mise_dir).as_posix()
@@ -10004,7 +10401,7 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
         pf_data = tomllib.loads(pitchfork.read_text(encoding="utf-8"))
     except FileNotFoundError:
         pf_data = {}  # the optional pitchfork config may be absent
-    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError):
         pf_data = {}
         found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
     try:
@@ -10015,7 +10412,7 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
                 found.setdefault("pitchfork", []).append(
                     f"pitchfork/config.toml:{name}"
                 )
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
     return found
 
@@ -10029,7 +10426,7 @@ def check_native_status_coverage(
     declared = _declared_service_kinds(repo_root)
     try:
         doc = (repo_root / SERVICE_COVERAGE_DOC).read_text(encoding="utf-8")
-    except OSError, UnicodeDecodeError:
+    except (OSError, UnicodeDecodeError):
         doc = ""
     warnings: list[str] = []
     for bad in declared.pop("unreadable-config", []):
@@ -10209,7 +10606,7 @@ def _dns_system_servers() -> list[str]:
                 check=False,
                 stdin=subprocess.DEVNULL,
             ).stdout
-        except OSError, subprocess.SubprocessError:
+        except (OSError, subprocess.SubprocessError):
             text = ""
     else:
         try:
@@ -10245,7 +10642,7 @@ def _load_top_worktrees(family: str) -> list[str]:
             check=False,
             stdin=subprocess.DEVNULL,
         ).stdout
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return []
     rows: list[tuple[float, str]] = []
     for line in listing.splitlines():
@@ -10271,7 +10668,7 @@ def _load_top_worktrees(family: str) -> list[str]:
                 check=False,
                 stdin=subprocess.DEVNULL,
             ).stdout
-        except OSError, subprocess.SubprocessError:
+        except (OSError, subprocess.SubprocessError):
             continue
         for field in cwd.splitlines():
             if field.startswith("n"):
@@ -11585,6 +11982,7 @@ MIXED_ADVISORY_CHECKS: tuple[str, ...] = (
     "codex-doctor",
     "agy-plugin-validate",
     "claude-marketplace-validate",
+    "mise-prune-health",
 )
 ADVISORY_TIMEOUT_EXIT = 124
 ADVISORY_KILL_GRACE_SECONDS = 5
@@ -11687,6 +12085,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("claude-marketplace-validate")
     sub.add_parser("skill-validate-claude")
     sub.add_parser("pc-updates-current")
+    sub.add_parser("renovate-canary-ignores")
     sub.add_parser("pc-cdi-userns-proc")
     sub.add_parser("ship-protocol")
     p_base = sub.add_parser(
@@ -11705,6 +12104,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("mise-outdated-coverage")
     sub.add_parser("jouet-rules")
     sub.add_parser("usage-lint")
+    sub.add_parser("mise-prune-health")
     sub.add_parser("pitchfork-config")
     sub.add_parser("dockerignore-secret-guard")
     sub.add_parser("mac-build-disk-guard")
@@ -11800,6 +12200,11 @@ def main(argv: list[str] | None = None) -> int:
         return _report(
             "usage-lint", check_usage_lint(repo_root), "all #USAGE tasks valid"
         )
+    if args.cmd == "mise-prune-health":
+        errs, warns, msg = check_mise_prune_health(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"WARN  {warning}\n")
+        return _report("mise-prune-health", errs, msg or "warnings only")
     if args.cmd == "pitchfork-config":
         return _report(
             "pitchfork-config",
@@ -12055,6 +12460,12 @@ def main(argv: list[str] | None = None) -> int:
             "pc-updates-current",
             check_pc_updates_current(repo_root),
             "update timers declared, runner Dockerfile tracked, no relevant update pending past one window plus grace",
+        )
+    if args.cmd == "renovate-canary-ignores":
+        return _report(
+            "renovate-canary-ignores",
+            check_renovate_canary_ignores(repo_root),
+            "every doctor canary is outside Renovate's reach",
         )
     if args.cmd == "codex-catalog-warmer":
         return _report(

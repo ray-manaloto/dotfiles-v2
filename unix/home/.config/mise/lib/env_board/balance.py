@@ -128,7 +128,7 @@ def load_settings(
     tighten_settings_mode(path)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return last_good
     if not isinstance(raw, dict):
         return last_good
@@ -159,7 +159,7 @@ def load_cache(path: Path) -> EnvBoardBalanceCache:
         return EnvBoardBalanceCache.model_validate_json(
             path.read_text(encoding="utf-8")
         )
-    except OSError, ValueError, ValidationError:
+    except (OSError, ValueError, ValidationError):
         return EMPTY_CACHE
 
 
@@ -225,7 +225,7 @@ def stop_group(proc: subprocess.Popen[str]) -> None:
     for sig, wait in ((signal.SIGTERM, TERM_GRACE_S), (signal.SIGKILL, None)):
         try:
             os.killpg(proc.pid, sig)
-        except ProcessLookupError, PermissionError:
+        except (ProcessLookupError, PermissionError):
             return
         try:
             proc.wait(timeout=wait)

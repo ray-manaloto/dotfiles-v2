@@ -582,7 +582,7 @@ def _is_repo_managed_user_hook(
         same = Path(source_path).resolve(strict=False) == (
             codex_home / "hooks.json"
         ).resolve(strict=False)
-    except OSError, RuntimeError:  # a symlink loop is a non-match, never a crash
+    except (OSError, RuntimeError):  # a symlink loop is a non-match, never a crash
         return False
     if not same:
         return False
@@ -614,7 +614,7 @@ def _declared_user_hook_commands() -> frozenset[str]:
     for name in ("dcg-hooks.json", "learn-hooks.json"):
         try:
             declared = orjson.loads((assets / name).read_bytes())
-        except OSError, ValueError:
+        except (OSError, ValueError):
             continue
         groups = declared.get("hooks") if isinstance(declared, dict) else None
         for entries in (groups or {}).values():
@@ -632,7 +632,7 @@ def _load_managed_codex_spec(
     path = manifest_path or _MANAGED_MANIFEST
     try:
         manifest = load_manifest(path)
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return None
     if not isinstance(manifest, dict):
         return None
@@ -720,7 +720,7 @@ def _verify_managed_plugin_pin(
     try:
         root_resolved = plugin_root.resolve(strict=True)
         rel_cache = root_resolved.relative_to(expected_cache_base)
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return False, "plugin path is outside the expected Codex plugin cache"
     if len(rel_cache.parts) != 1 or rel_cache.parts[0].startswith("."):
         return (
@@ -738,7 +738,7 @@ def _verify_managed_plugin_pin(
             return False, f"non-file {_CODEX_INSTALL_ARTIFACT} in installed plugin"
         try:
             receipt_data = orjson.loads(receipt.read_bytes())
-        except OSError, ValueError:
+        except (OSError, ValueError):
             return False, f"unreadable {_CODEX_INSTALL_ARTIFACT} in installed plugin"
         if not isinstance(receipt_data, dict):
             return False, f"invalid {_CODEX_INSTALL_ARTIFACT} in installed plugin"
@@ -1271,7 +1271,7 @@ def _is_safe_bundle_entry(path: Path, root: Path) -> bool:
         return False
     try:
         resolved = path.resolve(strict=False)
-    except OSError, RuntimeError:
+    except (OSError, RuntimeError):
         return False
     return resolved.is_relative_to(root)
 

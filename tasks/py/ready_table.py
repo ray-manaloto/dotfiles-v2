@@ -407,7 +407,7 @@ def cpp_cell(
             and isinstance(receipt["ready"], bool)
             and isinstance(receipt["timestamp_unix_ns"], int)
         )
-    except KeyError, TypeError:
+    except (KeyError, TypeError):
         ok_shape = False
     if not ok_shape:
         return cell(
@@ -670,7 +670,7 @@ def write_json(path: Path, data: object) -> None:
 def read_json(path: Path) -> dict[str, Any] | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -835,7 +835,7 @@ def guest_route_state(root: Path, deep: bool) -> tuple[str, str]:
     )
     try:
         rows = {c["name"]: c for c in json.loads(out)["checks"]}
-    except ValueError, KeyError, TypeError:
+    except (ValueError, KeyError, TypeError):
         return (
             "error",
             f"deep doctor printed no parseable JSON (rc {rc}): {err.strip()[:120]}",
@@ -869,7 +869,7 @@ def hc_claude_tabs() -> int | None:
         return None
     try:
         terms = json.loads(out).get("terminals", [])
-    except ValueError, AttributeError:
+    except (ValueError, AttributeError):
         return None
     return sum(
         1

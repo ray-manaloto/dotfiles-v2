@@ -40,8 +40,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-      issues: read  # the snapshot-age guard reads the open canary tracking issue
-      actions: read  # ... and the newest snapshot-canary run (its live verdict)
+      issues: read # the snapshot-age guard reads the open canary tracking issue
+      actions: read # ... and the newest snapshot-canary run (its live verdict)
     env:
       MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
@@ -49,7 +49,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -61,7 +61,7 @@ jobs:
           gpgv --version | head -1
 
       - name: Set up mise
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca  # v5.6.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           version: 2026.12.6
           cache: false
@@ -120,7 +120,7 @@ jobs:
           exit "${missing}"
 
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -132,7 +132,7 @@ jobs:
           gpgv --version | head -1
 
       - name: Set up mise
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca  # v5.6.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           version: 2026.12.6
           cache: false
@@ -160,7 +160,7 @@ jobs:
       - name: Mint the App token
         id: app
         if: ${{ steps.bump.outputs.changed == 'true' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.APT_BUMP_CLIENT_ID }}
           private-key: ${{ secrets.APT_BUMP_PRIVATE_KEY }}

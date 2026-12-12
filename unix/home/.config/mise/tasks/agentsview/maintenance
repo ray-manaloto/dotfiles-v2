@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+#MISE description="Daemon-aware AgentsView maintenance: 90-day archive prune + compact, optional stale remote-mirror prune"
+#USAGE flag "--days <days>" default="90" help="Retention cutoff for sessions"
+#USAGE flag "--mirrors" help="Also soft-delete remote-mirror host copies with no file newer than --mirror-days"
+#USAGE flag "--mirror-days <days>" default="30" help="Age that makes a remote-mirror copy stale"
+#USAGE flag "--dry-run" help="Preview the prune, the compaction and the mirror candidates (default)"
+#USAGE flag "--apply" help="Stop the owning daemon, prune, restart it"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+# shellcheck source=unix/home/.config/mise/lib/agentsview-bin.sh
+source "${script_dir}/../../lib/agentsview-bin.sh"
+
+days="${usage_days:-90}"
+mirror_days="${usage_mirror_days:-30}"
+for pair in "days:${days}" "mirror-days:${mirror_days}"; do
+	[[ ${pair#*:} =~ ^[1-9][0-9]*$ ]] || {
+		echo "agentsview:maintenance: --${pair%%:*} must be a positive integer, got '${pair#*:}'" >&2
+		exit 2
+	}
+done
+apply="false"
+if [[ ${usage_apply:-false} == "true" && ${usage_dry_run:-false} != "true" ]]; then
+	apply="true"
+fi
+bin="$(agentsview_bin)" || {
+	echo "agentsview: not installed"
+	exit 0
+}
+
+# Iterates directory entries directly (no command-substitution round trip), so a mirror
+# directory whose name contains a newline is trashed as the exact path that was scanned.
+prune_mirrors() {
+	local dir tmp found="false" rc=0
+	tmp="$(mktemp)"
+	for dir in "${HOME}/.agentsview/remote-mirrors"/*/; do
+		[[ -d ${dir} ]] || continue
+		if ! find "${dir}" -type f -newermt "-${mirror_days} days" >"${tmp}" 2>/dev/null; then
+			echo "mirrors: cannot scan ${dir}; leaving it" >&2
+			continue
+		fi
+		[[ -s ${tmp} ]] && continue
+		found="true"
+		if [[ ${apply} != "true" ]]; then
+			echo "mirrors: would move ${dir%/} to the Trash"
+		elif command -v gio >/dev/null 2>&1; then
+			# The caller uses `prune_mirrors || ...`, which suspends errexit here.
+			if gio trash "${dir%/}"; then
+				echo "mirrors: moved ${dir%/} to the Trash"
+			else
+				echo "mirrors: could not move ${dir%/} to the Trash" >&2
+				rc=1
+			fi
+		else
+			# Soft delete only: never fall back to an unlink.
+			echo "mirrors: gio is unavailable, so ${dir%/} was not deleted" >&2
+			rc=1
+		fi
+	done
+	rm -f "${tmp}"
+	[[ ${found} == "true" ]] || echo "mirrors: no remote-mirror copy is stale (older than ${mirror_days} days)"
+	return "${rc}"
+}
+
+archive_before="$(du -sh "${HOME}/.agentsview" 2>/dev/null | cut -f1 || true)"
+restart="false"
+restore_daemon() {
+	local status=$?
+	local rc=0 out pid
+	if [[ ${restart} == "true" ]]; then
+		out="$("${bin}" daemon status 2>&1)" || rc=$?
+		pid="$(sed -n 's/^ *pid: *//p' <<<"${out}" | head -1)"
+		if [[ -n ${pid} ]]; then
+			:
+		elif ((rc == 0)) || grep -qiE 'no agentsview daemon|not running' <<<"${out}"; then
+			if "${bin}" daemon start; then
+				echo "daemon restarted: $(sed -n 's/^ *version: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)"
+			else
+				# A failed restart must not be masked by the status the body had before the trap.
+				echo "agentsview:maintenance: could not restart the daemon; start it by hand" >&2
+				exit 1
+			fi
+		else
+			# Unknown state: never start a daemon on a failed inspection.
+			echo "agentsview:maintenance: daemon state unknown after a failed inspection; not starting it" >&2
+			exit 1
+		fi
+	fi
+	exit "${status}"
+}
+# Recovery is registered before the stop: `daemon stop` can stop the process and still
+# return an error (managed Caddy cleanup), and an EXIT trap must exist for that case.
+trap restore_daemon EXIT
+status_rc=0
+status_out="$("${bin}" daemon status 2>&1)" || status_rc=$?
+pid="$(sed -n 's/^ *pid: *//p' <<<"${status_out}" | head -1)"
+if [[ -z ${pid} ]] && ((status_rc != 0)) && ! grep -qiE 'no agentsview daemon|not running' <<<"${status_out}"; then
+	# A failed inspection is not an absent daemon: never prune against a possibly live archive.
+	echo "agentsview:maintenance: cannot inspect the daemon (status ${status_rc}); not pruning" >&2
+	printf '%s\n' "${status_out}" >&2
+	exit 1
+fi
+if [[ ${apply} == "true" ]]; then
+	if [[ -n ${pid} ]]; then
+		echo "stopping the daemon that owns the archive (pid ${pid})"
+		restart="true"
+		if ! "${bin}" daemon stop; then
+			remaining_rc=0
+			remaining_out="$("${bin}" daemon status 2>&1)" || remaining_rc=$?
+			remaining="$(sed -n 's/^ *pid: *//p' <<<"${remaining_out}" | head -1)"
+			if [[ -n ${remaining} ]] || { ((remaining_rc != 0)) && ! grep -qiE 'no agentsview daemon|not running' <<<"${remaining_out}"; }; then
+				echo "agentsview:maintenance: the daemon state is unverified after a failed stop; not pruning" >&2
+				printf '%s\n' "${remaining_out}" >&2
+				exit 1
+			fi
+			echo "daemon stop reported an error but the daemon is gone; continuing" >&2
+		fi
+	fi
+fi
+
+# A plain CLI read auto-starts a persistent daemon unless this is set (docs/agentsview-hub.md),
+# which would defeat the stop above and race the restart in the trap.
+if [[ ${apply} == "true" ]]; then
+	AGENTSVIEW_NO_DAEMON=1 mise run maintenance:agentsview-retention --days "${days}" --apply
+else
+	AGENTSVIEW_NO_DAEMON=1 mise run maintenance:agentsview-retention --days "${days}" --dry-run
+fi
+
+mirror_failed="false"
+if [[ ${usage_mirrors:-false} == "true" ]]; then
+	prune_mirrors || mirror_failed="true"
+fi
+
+if [[ ${apply} == "true" ]]; then
+	archive_after="$(du -sh "${HOME}/.agentsview" 2>/dev/null | cut -f1 || true)"
+	echo "archive: ${archive_before:-?} -> ${archive_after:-?}"
+fi
+[[ ${mirror_failed} == "false" ]] || exit 1

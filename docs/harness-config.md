@@ -62,6 +62,15 @@ path the `reviewer-plugins` doctor check also probes `opencode plugin list`, so
 a declared-but-not-loaded plugin fails instead of passing on the JSON string
 alone; guests and CI keep the declaration check.
 
+The `session-takeover` plugin is not an npm package: `bootstrap:session-takeover`
+copies the opencode-utils-owned `packages/typescript/src/plugin/session-takeover/*.ts`
+into `~/.config/opencode/plugins/session-takeover/`, which OpenCode discovers
+automatically (the global plugins directory uses the same discovery layout as a
+project `.opencode/plugins/`: direct files and immediate plugin directories), so
+no `opencode.json` entry is needed. Its `takeover_enumerate`/`takeover_census`
+tools spawn `agentsview`, so a host without `agentsview` on `PATH` still deploys
+the plugin but the tools fail at call time (the bootstrap warns, never fails).
+
 OpenCode web search is declared in `opencode.json` as `websearch.provider = "random"`, the only
 multi-provider mode (<https://opencode.ai/docs/websearch>): OpenCode keeps a randomly selected
 provider until it fails, then switches to another available provider, while a provider pinned by

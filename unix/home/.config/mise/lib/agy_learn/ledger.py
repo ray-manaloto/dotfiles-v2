@@ -617,7 +617,7 @@ def derive_plan_identity(plan_key: str) -> tuple[str | None, str | None]:
         branch = out.stdout.strip() if out.returncode == 0 else ""
         if branch.startswith("wt/") and len(branch) > 3:
             slug = branch[3:]
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         pass
     return plan_id, slug
 

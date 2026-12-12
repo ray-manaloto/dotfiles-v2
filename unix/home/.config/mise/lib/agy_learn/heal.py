@@ -78,7 +78,7 @@ def _recent_git_log(repo_root: Path | None) -> str:
             check=False,
         )
         return proc.stdout if proc.returncode == 0 else ""
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return ""
 
 

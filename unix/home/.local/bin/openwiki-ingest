@@ -1,0 +1,12 @@
+#!/bin/sh
+# OpenWiki ingestion wrapper (dotfiles-v2), run by dev.mise.openwiki-ingestion.
+# Resolve openwiki and node through mise instead of the node path `openwiki setup`
+# bakes into its plist (it breaks on every upgrade). The wrapper cds into the demo
+# project itself (launchd sets no WorkingDirectory), so that project's mise.toml
+# supplies OPENWIKI_PROVIDER/MODEL_ID; it exits 0 where the checkout is absent.
+# Exit 0 where the demo checkout is absent (the Tart VM, a fresh host).
+demo="$HOME/dev/github/ray-manaloto/demos/uv-init-demo"
+[ -d "$demo" ] || exit 0
+export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+cd "$demo" || exit 0
+exec mise exec -- openwiki ingest all --scheduled --print

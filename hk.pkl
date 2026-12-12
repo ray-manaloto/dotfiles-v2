@@ -605,7 +605,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/isolated_import_lint.py"
   }
-  // /usr/bin/python3 is 3.9.6 on macOS and runs these; ruff targets py315 elsewhere (#112). Keep the glob in
+  // /usr/bin/python3 is 3.9.6 on macOS and runs these; ruff targets py313 elsewhere (#112). Keep the glob in
   // step with pyproject.toml per-file-target-version.
   ["py39-compat"] = new Step {
     glob =
@@ -622,10 +622,12 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/remote_ssh_lint.py",
         "tasks/py/doppler_token_lint.py",
         "tasks/py/swallowed_lookup_lint.py",
+        "tasks/py/pep758_guard.py",
         "tasks/py/usage_flag_parity.py",
         "tasks/py/py39_compat.py",
         "tasks/py/local_python_lint.py",
         "tasks/py/gate_slot.py",
+        "tasks/py/local_gate_receipt.py",
         "tasks/py/mac_build_guard.py",
         "tasks/py/ci_changes.py",
         "tasks/py/image_inputs.py",
@@ -633,6 +635,23 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check =
       #"py=/usr/bin/python3; [ "$("$py" -I -B -c 'import sys; print(sys.version_info[:2] == (3, 9))' 2>/dev/null)" = True ] || py=python3; "$py" -I -B tasks/py/py39_compat.py {{ files }}"#
+  }
+  // PEP 758: `except A, B:` parses only on Python >= 3.14 while lanes run 3.9-3.13 (#759), and the
+  // formatter re-writes the parens away for any file whose ruff target is >= py314. Keep tuples parenthesized.
+  // The guard scans the whole tracked tree (extensionless Python is detected by shebang), so these globs
+  // only decide when it runs early; `hk check --all` in CI always runs it, whatever changed.
+  ["pep758"] = new Step {
+    glob =
+      List(
+        "**/*.py",
+        "libexec/*/*",
+        "tasks/container/hostkey",
+        "tasks/doctor/*",
+        "tasks/offload/oracle/keys",
+        "unix/home/.local/bin/*",
+        "unix/home/.config/mise/assets/pc/rr-5.9.0/zen_workaround.upstream",
+      )
+    check = "python3 -I -B tasks/py/pep758_guard.py"
   }
   // Lane plans (### Phase headings) are checked at commit and push; the check is a no-op when PLAN_ID is unset (main) (#99).
   ["pwf-worktree-plan"] = new Step {
@@ -775,7 +794,7 @@ local const pytestStep: Step = new Step {
   depends = List("py-deps")
   glob = List("**/*.py", "pyproject.toml", "uv.lock", "schemas/**")
   check =
-    "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py suite"
+    "\(cleanGitEnv) unset DOTFILES_PR_SHIP; \"$(mise -C \"$HOME\" which python)\" -I -B tasks/py/local_gate_receipt.py suite"
 }
 
 // Live plugin load health (`claude plugin list --json` notes, the /plugins Errors tab; codex/agy where exposed).
@@ -799,6 +818,12 @@ local const pluginLoadHealthOnChange: Step = (pluginLoadHealth) {
 local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {
   ["pytest"] = pytestStep
   ["plugin-load-health"] = pluginLoadHealth
+  // Resolving the shared preset needs network and the renovate npm tool, so this runs in `hk check`
+  // (CI `check --all`) rather than at pre-commit; pre-push excludes it (see prePushExcluded).
+  ["renovate-config-validator"] = new Step {
+    glob = List(".github/renovate.json5")
+    check = "renovate-config-validator --strict --no-global .github/renovate.json5"
+  }
 }
 
 // Pre-push parity (ledger prop-bdba92335bfb, prop-9d843b8f9c5b). pre-push does not inherit fastSteps, so a
@@ -844,6 +869,8 @@ local const prePushExcluded: Mapping<String, String> = new {
   ["zizmor"] =
     "workflow security lint: pre-commit gates it and CI check --all re-runs it before merge"
   ["hadolint"] = "Dockerfile lint: pre-commit gates it and CI check --all re-runs it"
+  ["renovate-config-validator"] =
+    "resolves the shared preset from GitHub (network) and needs the renovate npm tool: check-only, and CI check --all gates it"
 }
 
 // Members of each excluded Group (leaf names). Keep in step with the group: adding a sub-step fails parity
@@ -969,7 +996,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["pytest"] = (pytestStep) {
     stdin = "{{hook_stdin}}"
     check =
-      "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py push || python3 -I -B tasks/py/local_gate_receipt.py slot uv run --offline --locked pytest -n auto"
+      "\(cleanGitEnv) unset DOTFILES_PR_SHIP; \"$(mise -C \"$HOME\" which python)\" -I -B tasks/py/local_gate_receipt.py push || \"$(mise -C \"$HOME\" which python)\" -I -B tasks/py/local_gate_receipt.py slot uv run --offline --locked pytest -n auto"
   }
   // Wired for parity (each was in pre-commit/check only): policy gates that sit outside pytest.
   ["hk"] = fastSteps["hk"]
@@ -991,6 +1018,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["metadata-gate-lint"] = fastSteps["metadata-gate-lint"]
   ["doppler-token-lint"] = fastSteps["doppler-token-lint"]
   ["py39-compat"] = fastSteps["py39-compat"]
+  ["pep758"] = fastSteps["pep758"]
   ["pwf-worktree-plan"] = fastSteps["pwf-worktree-plan"]
   ["openai-review-tests"] = fastSteps["openai-review-tests"]
 }

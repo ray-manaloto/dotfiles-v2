@@ -8,6 +8,11 @@ min_version = "2026.12.6"
 
 [env]
 PYTEST_XDIST_AUTO_NUM_WORKERS = { default = "6" }
+# Per-project only, never global config.toml: UV_PYTHON outranks a project's .python-version
+# (uv changelog 0.6.0), so a global value would override ty's 3.13 and hermes' 3.14 pins.
+# Trial = this repo first; global preference/downloads disable waits for the trial.
+# Conditional because CI loads no global python tool: an empty value is unset to uv.
+UV_PYTHON = { value = "{% if tools.python is defined %}{{ tools.python.path }}{% endif %}", tools = true }
 
 [vars]
 private_home = "{{ env.HOME }}"
@@ -273,6 +278,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py host-hygiene"
 hint = "Run `mise run host:prune --apply` and `mise run bootstrap:skills` to clear stale host residue. Details: `mise run doctor:explain host-hygiene`."
 
+[doctor.checks.mise-prune-health]
+description = "mise prune is unblocked (no stale uv receipts) and the prunable backlog stays bounded; live host only"
+timeout = "120s"
+run = "python3 -I -B tasks/py/doctor_checks.py mise-prune-health"
+hint = "Repair each named receipt with `mise uninstall --all --yes <tool>@<version>` then `mise install <tool>@<version>`; preview the backlog with `mise run host:prune`. Details: `mise run doctor:explain mise-prune-health`."
+
 [doctor.checks.disk-pressure]
 description = "This host's data volume is under the fleet registry thresholds (warn at 85%, fail at 95%); live host only"
 run = "sh tasks/py/host_check.sh mise run fleet:status --target host --check disk"
@@ -341,6 +352,12 @@ description = "Every guest GitHub App lease in unix/home/.config/fnox/agents.tom
 timeout = "60s"
 run = "python3 -I -B tasks/py/guest_lease_permissions.py static"
 hint = "Give every [leases.gh-*.permissions] table the same keys and values, including issues = \"read\" (D46/D103 parity). The App and its installation must grant a permission before a lease can request it."
+
+[doctor.checks.guest-harness-tasks]
+description = "Project-guest harness tasks stay wired: container:guest-smoke, container:auth, and env:zcode-login --project exist, declare their flags, delegate as documented, and docs/project-containers.md plus the mise-bootstrap-ops runbook still name them"
+timeout = "60s"
+run = "python3 -I -B tasks/py/guest_harness_tasks_check.py"
+hint = "Restore the missing task, flag, delegation, or doc section named on stderr. Behaviour is unit-tested in tests/test_container_guest_tasks.py; this check pins only the standing wiring. Details: `mise run doctor:explain guest-harness-tasks`."
 
 [doctor.checks.env-policy-language]
 description = "Agent docs state each rule once for every environment: no policy keyed to host, guest, container or VM (D103)"
@@ -583,9 +600,17 @@ for key in ("disable_tools", "auto_install_disable_tools"):
     vals = set(settings.get(key, []))
     missing = required - vals
     assert not missing, f"{key} missing: {sorted(missing)}"
+pc_cfg = mise_dir / "config.pc.toml"
+if pc_cfg.is_file():
+    import tomllib
+    pc_settings = tomllib.loads(pc_cfg.read_text()).get("settings", {})
+    pc_vals = set(pc_settings.get("disable_tools", []))
+    missing_pc = set(settings.get("disable_tools", [])) - pc_vals
+    assert not missing_pc, f"config.pc.toml disable_tools missing: {sorted(missing_pc)}"
+    assert "cargo:https://github.com/0xMassi/webclaw" in pc_vals, "config.pc.toml must keep webclaw disabled (owner ruling 2026-12-11)"
 PY
 '''
-hint = "Keep claude, codex, agy, opencode, and mise in disable_tools and auto_install_disable_tools (not [tools]) in unix/home/.config/mise/config.toml. Details: `mise run doctor:explain native-harnesses`."
+hint = "Keep claude, codex, agy, opencode, and mise in disable_tools and auto_install_disable_tools (not [tools]) in unix/home/.config/mise/config.toml, and repeat that list plus webclaw in config.pc.toml. Details: `mise run doctor:explain native-harnesses`."
 
 [doctor.checks.zcode-config]
 description = "Committed ZCode settings and AGENTS.md are registered in [dotfiles] and pass zcode doctor --json"
@@ -954,6 +979,12 @@ description = "pc is current (D121-D125): the pc-update timers and the tracked r
 run = "python3 -I -B tasks/py/doctor_checks.py pc-updates-current"
 timeout = "60s"
 hint = "Run `mise run pc:update --plan` to see what is pending, `mise run pc:update` to update now, or `mise run pc:apply-system --apply` when the detector never ran. Details: `mise run doctor:explain pc-updates-current`."
+
+[doctor.checks.renovate-canary-ignores]
+description = "Renovate never manages a doctor canary: every tree under tests/fixtures/doctor-canaries/ is covered by an ignorePaths pattern in .github/renovate.json5 (a canary is a known-bad repo, so a bot bump would rewrite the fact it asserts)"
+run = "python3 -I -B tasks/py/doctor_checks.py renovate-canary-ignores"
+timeout = "60s"
+hint = "Add the canary tree's path to `ignorePaths` in `.github/renovate.json5` (the shared preset deliberately disables `:ignoreModulesAndTests`, and ignorePaths does not merge upstream). Details: `mise run doctor:explain renovate-canary-ignores`."
 
 [doctor.checks.codex-catalog-warmer]
 description = "The Codex catalog warmer LaunchAgent (dev.mise.codex-catalog-warmer) is declared in config.macos.toml for the Mac host and Tart VM: runs `mise run codex:catalog-warm` every 5-20 minutes, no login shell, no credentials, logs under ~/.local/state/dotfiles-v2/codex-catalog-warm"

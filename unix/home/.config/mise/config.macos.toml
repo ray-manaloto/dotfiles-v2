@@ -217,6 +217,39 @@ stderr_path = "~/.local/state/dotfiles-v2/codex-catalog-warm/launchd.log"
 [bootstrap.directories."~/.local/state/dotfiles-v2/codex-catalog-warm"]
 mode = "0700"
 
+# Codex hook monitor (Mac host and VM; the plist was hand-written 2026-09-28 and is not in the repo). The watchdog
+# runs on Apple's /usr/bin/python3 but its hook children spawn bare `node`/`python3`, so the wrapper gives them a
+# shims-first PATH. Keep /usr/bin/python3 until the third-party hook implementations are live-tested against mise
+# python. The wrapper is [dotfiles]-managed (~/.local/bin/codex-hook-monitor) and exits 0 where the watchdog is not
+# installed. Retire the old plist after a live hook test: launchctl bootout gui/$(id -u)/com.rmanaloto.codex-hook-monitor;
+# rm ~/Library/LaunchAgents/com.rmanaloto.codex-hook-monitor.plist
+[bootstrap.macos.launchd.agents.codex-hook-monitor]
+program = "{{ env.HOME }}/.local/bin/codex-hook-monitor"
+run_at_load = true
+start_interval = 900
+environment = { HOME = "{{ env.HOME }}", PATH = "{{ env.HOME }}/.local/share/mise/shims:{{ env.HOME }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" }
+stdout_path = "~/.codex/hook-monitor/launchd.stdout.log"
+stderr_path = "~/.codex/hook-monitor/launchd.stderr.log"
+
+[bootstrap.directories."~/.codex/hook-monitor"]
+mode = "0700"
+
+# OpenWiki ingestion (Mac host and VM; `openwiki setup` wrote its plist until now and pinned a node that no longer
+# exists, exit 78). The wrapper (~/.local/bin/openwiki-ingest) cds into the demo project, whose mise.toml supplies
+# OPENWIKI_PROVIDER/OPENWIKI_MODEL_ID, and runs `mise exec -- openwiki ingest ...`; it exits 0 where the demo checkout
+# is absent. No launchd WorkingDirectory on purpose: launchd cannot spawn a job whose directory is missing. Retire
+# the old plist after one real ingest run: launchctl bootout gui/$(id -u)/com.openwiki.ingestion;
+# rm ~/Library/LaunchAgents/com.openwiki.ingestion.plist
+[bootstrap.macos.launchd.agents.openwiki-ingestion]
+program = "{{ env.HOME }}/.local/bin/openwiki-ingest"
+start_calendar_interval = [{ hour = 2, minute = 0 }]
+environment = { HOME = "{{ env.HOME }}", PATH = "{{ env.HOME }}/.local/share/mise/shims:{{ env.HOME }}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" }
+stdout_path = "~/.openwiki/logs/ingestion.schedule.log"
+stderr_path = "~/.openwiki/logs/ingestion.schedule.log"
+
+[bootstrap.directories."~/.openwiki/logs"]
+mode = "0700"
+
 [shell_alias]
 df-pc = "mise -C ~ run env:enter pc"
 df-mac = "mise -C ~ run env:enter mac"
