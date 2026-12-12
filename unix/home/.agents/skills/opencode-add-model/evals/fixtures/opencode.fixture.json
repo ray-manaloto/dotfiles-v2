@@ -1,0 +1,25 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "opencode/deepseek-v4.1-flash-free",
+  "share": "disabled",
+  "update": "disable",
+  "providers": {
+    "example": {
+      "name": "Example (credential-free fixture)",
+      "env": ["EXAMPLE_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://llm.example.invalid/v1"
+      },
+      "models": {
+        "example-model": {
+          "name": "Example Model",
+          "limit": {
+            "context": 128000,
+            "output": 16000
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,1 @@
+experiential-model-available: unix/home/.config/opencode/opencode.json has no providers.experiential.models["gpt-6.3-astra:free"] entry

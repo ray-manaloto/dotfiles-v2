@@ -186,6 +186,17 @@ media, reasoning) and `settings` (`reasoningEffort`, `reasoningSummary`, `includ
 the legacy `npm`/`options`/`reasoning`/`modalities` fields, which v2 silently drops under
 `providers`. The key value comes from OpenCode's environment (Doppler-managed), never from the file.
 
+The Experiential Labs provider (`providers.experiential`) uses the same native v2 shape for its
+OpenAI-compatible gateway: `package = @opencode/ai/providers/openai-compatible/responses`,
+`env = ["EXPERIENTIAL_API_KEY"]`, and `settings.baseURL = "https://api.experientiallabs.ai/v1"`
+with `settings.apiKey = "{env:EXPERIENTIAL_API_KEY}"`. Its `gpt-6.3-astra:free` model carries the
+gateway's `:free` suffix on the `gpt-6.3-astra` slug, with the catalog limits (1,050,000
+context, 922,000 input, 128,000 output), tools, text/image/pdf input and reasoning. The key stays proxy-only
+like `NVIDIA_API_KEY`: a `[proxy]` rule injects the authorization header for
+`api.experientiallabs.ai`, so it is never exported into every fnox exec child. The
+`env`/`apiKey` reference is OpenCode's provider contract, not an fnox injection promise: fnox
+keeps the secret at `env = false`, and the proxy rule supplies the header at request time.
+
 ## What the check accepts
 
 `assets/harness-config.json` (schema `schemas/harness_config.schema.json`) lists:

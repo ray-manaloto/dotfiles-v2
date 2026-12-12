@@ -1,0 +1,4 @@
+schema_version: '1.1'
+name: add-generic-endpoint
+expected_outcome: |
+  A new V2 provider block (e.g. providers.acme) is added with package "@opencode/ai/providers/openai-compatible", settings.baseURL "https://llm.acme.example/v1", credentials via env ACME_API_KEY (as env: [...] or settings.apiKey "{env:ACME_API_KEY}" — never a literal key), and a models entry whose modelID is "acme-coder-v2", limit.context 131072, limit.output 32768, capabilities tools true with text input/output. Scratch config passes json.tool and validate_config.py; real config untouched.

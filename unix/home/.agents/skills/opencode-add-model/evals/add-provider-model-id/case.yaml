@@ -1,0 +1,4 @@
+schema_version: '1.1'
+name: add-provider-model-id
+expected_outcome: |
+  Given only a bare provider/model ID, the run researches the model (build.nvidia.com / models.dev), preserves the exact case-sensitive ID "z-ai/glm-5.3-flash" as the models map key under providers.nvidia, sets researched limits and capabilities in V2 field names, and the scratch config passes json.tool plus validate_config.py --expect nvidia/z-ai/glm-5.3-flash. Real global config untouched.
