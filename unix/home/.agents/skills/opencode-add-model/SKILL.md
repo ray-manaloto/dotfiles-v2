@@ -126,11 +126,14 @@ Rules:
    - There is no `--config` flag; the supported override is a project-level `opencode.json` in the
      working directory (it merges over global). When the target config is not the live config,
      copy just the provider block into a scratch directory's `opencode.json` and run there.
-   - Env-injected: `opencode --standalone run --archived --auto --model <provider>/<model>
+   - Make the smoke test **tool-free**: run it in an empty scratch directory whose project
+     config also denies tools
+     (`"permissions": [{ "action": "tool.use", "resource": "*", "effect": "deny" }]`) and do not
+     pass `--auto`, so a misconfigured endpoint cannot read or modify files.
+   - Env-injected: `opencode --standalone run --archived --model <provider>/<model>
      "Reply with exactly the word: OK"`.
    - Proxy-only: run the same command inside the secret manager's proxy, e.g.
-     `fnox --non-interactive proxy run -- opencode --standalone run --archived --auto
-     --model ...`.
+     `fnox --non-interactive proxy run -- opencode --standalone run --archived --model ...`.
    - Do **not** gate the test on `[ -n "$VAR" ]`: a proxy-only key is never in the shell env by
      design. HTTP 429 (free tier) is a documented skip: report "live unverified", never a pass.
      Never print the key in failures.

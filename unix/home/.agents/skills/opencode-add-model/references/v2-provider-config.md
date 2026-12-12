@@ -101,11 +101,11 @@ SKILL=~/.agents/skills/opencode-add-model
 python3 "$SKILL/scripts/validate_config.py" ~/.config/opencode/opencode.json --expect nvidia/moonshotai/kimi-k3.1-pro
 # selectability first (from a dir where the provider config is visible):
 opencode --standalone models | grep '<provider>/'
-# live test, env-injected (only when the secret manager exports the key into this shell;
-# dotfiles-v2 example: meta/MUSE_API_KEY):
-opencode --standalone run --archived --auto --model meta/muse-spark-1.3 "Reply with exactly the word: OK"
-# live test, proxy-only (never gate on shell env; dotfiles-v2 examples: nvidia, experiential):
-fnox --non-interactive proxy run -- opencode --standalone run --archived --auto --model experiential/gpt-6.3-astra:free "Reply with exactly the word: OK"
+# live smoke test: empty scratch dir, config denies tools, no --auto (never gate on shell env).
+# env-injected (dotfiles-v2 example: meta/MUSE_API_KEY):
+opencode --standalone run --archived --model meta/muse-spark-1.3 "Reply with exactly the word: OK"
+# proxy-only (dotfiles-v2 examples: nvidia, experiential):
+fnox --non-interactive proxy run -- opencode --standalone run --archived --model experiential/gpt-6.3-astra:free "Reply with exactly the word: OK"
 # config auto-reloads on save; watch for warnings:
 tail -n 200 ~/.local/share/opencode/log/opencode.log | grep -i -E "warn|unsupported|deprecated"
 ```

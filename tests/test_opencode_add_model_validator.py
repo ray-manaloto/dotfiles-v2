@@ -78,12 +78,13 @@ def test_unknown_option_and_extra_positionals_are_usage_errors(
 
 def test_empty_expect_is_a_usage_error(monkeypatch: pytest.MonkeyPatch) -> None:
     validator = _load_validator()
-    monkeypatch.setattr(
-        sys, "argv", ["validate_config.py", "opencode.json", "--expect", ""]
-    )
-    with pytest.raises(SystemExit) as exc:
-        validator.main()
-    assert exc.value.code == 2
+    for selector in ("", "acme", "acme/", "acme/#high"):
+        monkeypatch.setattr(
+            sys, "argv", ["validate_config.py", "opencode.json", "--expect", selector]
+        )
+        with pytest.raises(SystemExit) as exc:
+            validator.main()
+        assert exc.value.code == 2, selector
 
 
 def test_refresh_writes_nothing_when_a_fetch_fails(

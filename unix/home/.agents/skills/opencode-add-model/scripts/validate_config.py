@@ -18,7 +18,6 @@ Requires the jsonschema package in the running interpreter (e.g. a project venv,
 """
 
 # ruff: noqa: T201 -- this standalone validator prints its verdict and schema errors.
-import fcntl
 import hashlib
 import json
 import os
@@ -135,8 +134,9 @@ def main():
                 print("error: --expect requires a provider/model value")
                 sys.exit(2)
             expect = argv[i + 1]
-            if not expect:
-                print("error: --expect requires a non-empty provider/model value")
+            provider_part, sep, model_part = expect.partition("/")
+            if not (provider_part and sep and model_part.split("#")[0]):
+                print("error: --expect requires a provider/model value")
                 sys.exit(2)
             i += 2
             continue
@@ -188,10 +188,29 @@ def main():
             + hashlib.sha256(str(SCHEMA_DIR).encode()).hexdigest()[:12]
             + ".lock"
         )
-        lock_path = Path(tempfile.gettempdir()) / lock_name
-        with open(lock_path, "w") as lock_file:
+        state_dir = (
+            Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
+            / "opencode-add-model"
+        )
+        state_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = state_dir / lock_name
+        try:
+            import fcntl
+        except ImportError:  # Windows: refresh proceeds unlocked
+            fcntl = None
+        try:
+            lock_fd = os.open(
+                lock_path,
+                os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+            )
+        except OSError as exc:
+            print(f"error: cannot open refresh lock {lock_path}: {exc}")
+            sys.exit(2)
+        with os.fdopen(lock_fd, "w") as lock_file:
             # Serialize publication across concurrent refreshes of this checkout.
-            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            if fcntl is not None:
+                fcntl.flock(lock_file, fcntl.LOCK_EX)
             staged = {}
             for url, path in SCHEMA_SOURCES.items():
                 path.parent.mkdir(parents=True, exist_ok=True)
