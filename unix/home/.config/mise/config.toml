@@ -41,22 +41,19 @@ fd = "10.5.2"
 firebase = "15.39.0"
 fnox = { version = "1.52.0", workflow = "release.yml", minimum_release_age = "0s" }
 fzf = "0.75.0"
-# webclaw is source-built with the browser feature: upstream prebuilt release assets are plain
+# webclaw installs the prebuilt browser artifact published by
+# .github/workflows/webclaw-browser-release.yml: upstream release assets are plain
 # `cargo build --release` without `--features`, so they lack `browser` and `webclaw --version`
 # prints no `+browser` marker. `+browser` is required because opencode-utils capture_mode=browser
 # forces `--render always`, and without the feature single-URL render hard-errors while
-# crawl/batch silently degrade to HTTP-only. MANUAL BUMP: deps:audit (auditor.py) and Renovate
-# do not see `cargo:` pins, so bump the tag by hand and relock all three locks.
-# No install_env RUSTFLAGS: the 2026-12-10 scratch smoke built and rendered without
-# `--cfg reqwest_unstable` (upstream CI/release set it; not needed at v0.7.7).
-# depends makes install ordering explicit: without it a cold install runs cargo
-# before rust exists and mise exits 1 even though the retry succeeds.
-"cargo:https://github.com/0xMassi/webclaw" = { version = "tag:v0.7.7", crate = "webclaw-cli", features = [
-  "browser",
-], locked = true, depends = [
-  "cmake",
-  "rust",
-], minimum_release_age = "0s" }
+# crawl/batch silently degrade to HTTP-only. Building it once here (with the Chrome runtime libs
+# below for guests) also keeps clang/libclang and Rust out of every environment.
+# MANUAL BUMP: Renovate does not manage `http:` tools (the release URL is not a datasource), so
+# dispatch the workflow for the new upstream tag, then update `version` (every URL is
+# {{ version }}-templated) and relock all three locks. webclaw is AGPL-3.0-only; its release
+# notes carry the source offer.
+# The `[tools."http:webclaw"]` tables sit at the end of this [tools] section, next to
+# http:chrome-headless-shell, because a TOML table header would capture every following key.
 # codebase-memory-mcp on every environment (mac host, pc host, mac/pc containers, Tart VM). Linux uses the portable
 # (static) tarball, the same asset pc's hub:up used to curl by hand. The agent hooks and MCP entries written by the
 # tool's own `install` command call ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp, so the postinstall keeps
@@ -184,6 +181,33 @@ url = "https://storage.googleapis.com/chrome-for-testing-public/{{ version }}/ma
 format = "zip"
 strip_components = 1
 rename_exe = "chrome"
+
+# webclaw's browser artifact: the same per-platform http: shape as chrome-headless-shell.
+# strip_components = 0 is explicit: mise auto-strips a single top-level directory, and the
+# archive root is bin/ (bin/webclaw), which bin_path = "bin" then exposes as the webclaw shim.
+[tools."http:webclaw"]
+version = "0.7.7"
+
+[tools."http:webclaw".platforms.macos-arm64]
+url = "https://github.com/ray-manaloto/dotfiles-v2/releases/download/webclaw-browser-v{{ version }}/webclaw-cli-{{ version }}-macos-arm64.tar.gz"
+checksum_url = "https://github.com/ray-manaloto/dotfiles-v2/releases/download/webclaw-browser-v{{ version }}/webclaw-cli-{{ version }}-macos-arm64.tar.gz.sha256"
+format = "tar.gz"
+strip_components = 0
+bin_path = "bin"
+
+[tools."http:webclaw".platforms.linux-x64]
+url = "https://github.com/ray-manaloto/dotfiles-v2/releases/download/webclaw-browser-v{{ version }}/webclaw-cli-{{ version }}-linux-x64.tar.gz"
+checksum_url = "https://github.com/ray-manaloto/dotfiles-v2/releases/download/webclaw-browser-v{{ version }}/webclaw-cli-{{ version }}-linux-x64.tar.gz.sha256"
+format = "tar.gz"
+strip_components = 0
+bin_path = "bin"
+
+[tools."http:webclaw".platforms.linux-arm64]
+url = "https://github.com/ray-manaloto/dotfiles-v2/releases/download/webclaw-browser-v{{ version }}/webclaw-cli-{{ version }}-linux-arm64.tar.gz"
+checksum_url = "https://github.com/ray-manaloto/dotfiles-v2/releases/download/webclaw-browser-v{{ version }}/webclaw-cli-{{ version }}-linux-arm64.tar.gz.sha256"
+format = "tar.gz"
+strip_components = 0
+bin_path = "bin"
 
 [vars]
 last30days_config_dir = "{{ [xdg_config_home, 'last30days'] | join_path }}"

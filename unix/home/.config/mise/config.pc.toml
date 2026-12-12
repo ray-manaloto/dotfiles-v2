@@ -32,7 +32,7 @@ disable_tools = [
   "npm:antigravity-cli",
   "npm:opencode-ai",
   "opencode",
-  "cargo:https://github.com/0xMassi/webclaw",
+  "http:webclaw",
 ]
 
 # Declared so `mise prune` and upgrade.auto_prune keep it while the hub service is stopped (#117).
