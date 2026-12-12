@@ -10,8 +10,14 @@ if [[ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" || ${container:-} == docker ]];
 	exit 0
 fi
 here="$(cd "$(dirname "$0")" && pwd -P)"
+# GH_SCOPES_FILE points a live probe at another list (to prove the check can fail); unset in normal runs.
 list="${GH_SCOPES_FILE:-${here}/../../assets/gh-scopes.json}"
 which="${usage_check:-all}"
+case "${which}" in all | scopes | email) ;; *)
+	echo "gh:login-check: unknown --check ${which} (want all, scopes or email)" >&2
+	exit 2
+	;;
+esac
 rc=0
 
 check_scopes() {

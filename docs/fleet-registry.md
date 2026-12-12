@@ -119,8 +119,7 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
 `maintenance:daily` runs `host:prune --apply` and `maintenance:agentsview-retention --apply`
 (90-day agentsview retention, then `db compact`) on the fleet host. It also runs the read-only
 `gh:login-check` (owner `gh` login scopes and email probe, `docs/secrets.md`), so a narrowed or expired login fails the
-day's run. The Mac/VM pitchfork cron
-and the pc systemd timer both fire **hourly**, and the task gates on the local hour in
+day's run. The Mac/VM pitchfork cron and the pc systemd timer both fire **hourly**, and the task gates on the local hour in
 `DOTFILES_MAINTENANCE_HOUR` (`config.toml` `[env]`, default `4` = 04:00 local), because a cron
 expression cannot read a config key. One key therefore controls every host. `host:prune` fails
 closed when the native prune probe is blocked (a stale uv receipt), so the schedule surfaces the
