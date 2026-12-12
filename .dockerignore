@@ -1,6 +1,7 @@
 *
 !docker/ubuntu/Dockerfile
 !docker/ubuntu/start-tailscaled
+!docker/ubuntu/harness-auth-receipt
 !docker/ubuntu/cuda/mise.toml
 !unix/home/.config/mise/**
 **/*.local.*

@@ -612,6 +612,12 @@ PY
 '''
 hint = "Keep claude, codex, agy, opencode, and mise in disable_tools and auto_install_disable_tools (not [tools]) in unix/home/.config/mise/config.toml, and repeat that list plus webclaw in config.pc.toml. Details: `mise run doctor:explain native-harnesses`."
 
+[doctor.checks.lease-ownership]
+description = "Long-lived background processes are leased: the lease task exists, the rule is documented, and no live lease is past its deadline"
+timeout = "60s"
+run = "python3 -I -B tasks/py/lease_ownership_check.py"
+hint = "Start long-lived background work with `mise run lease -- start --name <name> --deadline <duration> --cmd \"<command>\"`, stop it with `mise run lease -- kill --id <id>`, and clear expired ones with `mise run lease -- sweep`. Details: `mise run doctor:explain lease-ownership`."
+
 [doctor.checks.zcode-config]
 description = "Committed ZCode settings and AGENTS.md are registered in [dotfiles] and pass zcode doctor --json"
 timeout = "60s"

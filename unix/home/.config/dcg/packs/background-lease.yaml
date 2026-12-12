@@ -1,0 +1,29 @@
+schema_version: 1
+id: custom.background_lease
+name: dotfiles-v2 Background Lease Guardrail
+version: 1.0.0
+description: Keeps long-lived background processes under `mise run lease` instead of leaking bare tunnels that outlive their launcher.
+
+# dcg screens the agent's own command line, not what a mise task runs, so the lease
+# wrapper (which starts ssh from Python) still works. See tasks/lease and tasks/py/lease.py.
+keywords:
+  - ssh
+
+destructive_patterns:
+  - name: bare-ssh-tunnel
+    pattern: (?:^|[;&|(\s])ssh\b[^|;&\n]*\s-[A-Za-z]*N[A-Za-z]*\b
+    severity: high
+    description: Blocking `ssh -N`, a forward with no remote command that never exits.
+    explanation: >-
+      A bare `ssh -N` tunnel outlives its launcher, is reparented to the pty
+      daemon, and nothing owns or stops it. Start it under a bounded lease:
+      `mise run lease -- start --name <name> --deadline <dur> --cmd "ssh -N -L ... pc"`,
+      then `mise run lease -- kill --id <id>` when the flow ends.
+  - name: backgrounded-ssh
+    pattern: (?:^|[;&|(\s])ssh\b[^|;&\n]*\s-f\b
+    severity: high
+    description: Blocking `ssh -f`, which backgrounds itself and escapes the caller's process group.
+    explanation: >-
+      `ssh -f` forks into the background before running the command, so the
+      caller cannot wait for it or clean it up. Use `mise run lease -- start ...`
+      so the process group is recorded and bounded.

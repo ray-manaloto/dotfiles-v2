@@ -350,6 +350,7 @@ exclude = ["*"]
 "~/.config/dcg/packs/doppler-owner.yaml" = { main_checkout = true }
 "~/.config/dcg/packs/mise-protect.yaml" = { main_checkout = true }
 "~/.config/dcg/packs/ship-protocol.yaml" = { main_checkout = true }
+"~/.config/dcg/packs/background-lease.yaml" = { main_checkout = true }
 "~/.config/fnox/agents.toml" = { main_checkout = true }
 "~/.config/fnox/land/host-shipkit.toml" = { main_checkout = true }
 "~/.config/fnox/land/host-dotfiles-v2.toml" = { main_checkout = true }

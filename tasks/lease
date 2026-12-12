@@ -1,0 +1,27 @@
+#!/usr/bin/env -S usage exec bash
+# shellcheck shell=bash
+#MISE description="Own a long-lived background process: start it under a bounded lease, inspect it, wait for readiness, or kill its process group"
+#USAGE arg "<action>" help="Lease action: start, status, wait, kill, list or sweep"
+#USAGE flag "--id <id>" help="Lease id (status, wait, kill)"
+#USAGE flag "--name <name>" help="Human name recorded by start"
+#USAGE flag "--deadline <duration>" default="15m" help="Hard deadline for start, e.g. 90s, 15m, 1h"
+#USAGE flag "--port <port>" help="Port to record (start) and probe (wait)"
+#USAGE flag "--until-ready" help="With wait --port: return once the port accepts instead of waiting for exit"
+#USAGE flag "--cmd <command>" help="Command line to run for start (shell-quoted; split with shlex)"
+#USAGE flag "--json" help="JSON output (status, list)"
+set -euo pipefail
+
+taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+args=("${usage_action:?}")
+[[ -n ${usage_id:-} ]] && args+=(--id "${usage_id}")
+if [[ ${usage_action} == start ]]; then
+	[[ -n ${usage_name:-} ]] && args+=(--name "${usage_name}")
+	args+=(--deadline "${usage_deadline:-15m}")
+fi
+if [[ ${usage_action} == start || ${usage_action} == wait ]]; then
+	[[ -n ${usage_port:-} ]] && args+=(--port "${usage_port}")
+fi
+[[ ${usage_action} == wait && ${usage_until_ready:-false} == true ]] && args+=(--until-ready)
+[[ ${usage_action} == start && -n ${usage_cmd:-} ]] && args+=(--cmd "${usage_cmd}")
+[[ ${usage_action} == status || ${usage_action} == list ]] && [[ ${usage_json:-false} == true ]] && args+=(--json)
+exec python3 -I -B "${taskdir}/py/lease.py" "${args[@]}"
