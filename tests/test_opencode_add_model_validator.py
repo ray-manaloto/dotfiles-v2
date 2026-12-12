@@ -55,6 +55,27 @@ def test_trailing_comma_only_after_a_member_or_element() -> None:
             validator.parse_jsonc(malformed)
 
 
+def test_non_json_constants_are_rejected() -> None:
+    validator = _load_validator()
+    for text in ('{"a": NaN}', '{"a": Infinity}', '{"a": -Infinity}'):
+        with pytest.raises(ValueError):
+            validator.parse_jsonc(text)
+
+
+def test_unknown_option_and_extra_positionals_are_usage_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    validator = _load_validator()
+    for argv in (
+        ["validate_config.py", "--expectt", "acme/m"],
+        ["validate_config.py", "a.json", "b.json"],
+    ):
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as exc:
+            validator.main()
+        assert exc.value.code == 2
+
+
 def test_empty_expect_is_a_usage_error(monkeypatch: pytest.MonkeyPatch) -> None:
     validator = _load_validator()
     monkeypatch.setattr(

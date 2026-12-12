@@ -18,9 +18,12 @@ Requires the jsonschema package in the running interpreter (e.g. a project venv,
 """
 
 # ruff: noqa: T201 -- this standalone validator prints its verdict and schema errors.
+import fcntl
+import hashlib
 import json
 import os
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -62,6 +65,10 @@ def _schema_identity_ok(url, doc):
     if url == MODELS_DEV_SCHEMA_URL:
         return isinstance(doc.get("$defs"), dict) and "Model" in doc["$defs"]
     return False
+
+
+def _reject_constant(value):
+    raise ValueError(f"invalid JSON constant {value}")
 
 
 def parse_jsonc(text):
@@ -113,7 +120,7 @@ def parse_jsonc(text):
                     del out[k]
         out.append(c)
         i += 1
-    return json.loads("".join(out))
+    return json.loads("".join(out), parse_constant=_reject_constant)
 
 
 def main():
@@ -137,8 +144,14 @@ def main():
             refresh = True
             i += 1
             continue
+        if argv[i].startswith("-"):
+            print(f"error: unknown option {argv[i]}")
+            sys.exit(2)
         positional.append(argv[i])
         i += 1
+    if len(positional) > 1:
+        print("error: at most one CONFIG_PATH argument is accepted")
+        sys.exit(2)
 
     if refresh:
         script = Path(__file__)
@@ -170,38 +183,52 @@ def main():
                 f"error: schema references unvendored {sorted(unknown)}; nothing written"
             )
             sys.exit(2)
-        staged = {}
-        for url, path in SCHEMA_SOURCES.items():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + ".tmp")
+        lock_name = (
+            "opencode-add-model-refresh-"
+            + hashlib.sha256(str(SCHEMA_DIR).encode()).hexdigest()[:12]
+            + ".lock"
+        )
+        lock_path = Path(tempfile.gettempdir()) / lock_name
+        with open(lock_path, "w") as lock_file:
+            # Serialize publication across concurrent refreshes of this checkout.
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            staged = {}
+            for url, path in SCHEMA_SOURCES.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = None
+                try:
+                    fd, tmp_name = tempfile.mkstemp(
+                        dir=path.parent, prefix=path.name + ".", suffix=".tmp"
+                    )
+                    tmp = Path(tmp_name)
+                    with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+                        tmp_file.write(json.dumps(fetched[url], indent=2) + "\n")
+                except OSError as exc:
+                    if tmp is not None:
+                        tmp.unlink(missing_ok=True)
+                    for leftover in staged.values():
+                        leftover.unlink(missing_ok=True)
+                    print(f"error: could not stage {path}: {exc}")
+                    sys.exit(2)
+                staged[path] = tmp
+            backups = {p: (p.read_bytes() if p.exists() else None) for p in staged}
+            published = []
             try:
-                tmp.write_text(
-                    json.dumps(fetched[url], indent=2) + "\n", encoding="utf-8"
-                )
+                for path, tmp in staged.items():
+                    os.replace(tmp, path)
+                    published.append(path)
             except OSError as exc:
-                for leftover in staged.values():
-                    leftover.unlink(missing_ok=True)
-                print(f"error: could not stage {path}: {exc}")
+                # Publish as a pair: restore the previous set if the second write fails.
+                for path in published:
+                    before = backups[path]
+                    if before is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        path.write_bytes(before)
+                for tmp in staged.values():
+                    tmp.unlink(missing_ok=True)
+                print(f"error: could not publish schemas: {exc}")
                 sys.exit(2)
-            staged[path] = tmp
-        backups = {p: (p.read_bytes() if p.exists() else None) for p in staged}
-        published = []
-        try:
-            for path, tmp in staged.items():
-                os.replace(tmp, path)
-                published.append(path)
-        except OSError as exc:
-            # Publish as a pair: restore the previous set if the second write fails.
-            for path in published:
-                before = backups[path]
-                if before is None:
-                    path.unlink(missing_ok=True)
-                else:
-                    path.write_bytes(before)
-            for tmp in staged.values():
-                tmp.unlink(missing_ok=True)
-            print(f"error: could not publish schemas: {exc}")
-            sys.exit(2)
         for path in staged:
             print(f"refreshed {path}")
         sys.exit(0)
