@@ -187,8 +187,10 @@ jobs:
           sha256sum -c SHA256SUMS
 
       # A release is immutable once published: its checksums are locked in mise.lock, so a
-      # rebuild could only swap the binary under a version people already installed. An
-      # explicit force input is the reviewed way to replace one.
+      # rebuild could only swap the binary under a version people already installed. `force`
+      # therefore fills an empty release left by a failed create; it never replaces assets.
+      # A real rebuild gets a new release identifier, with the http pin and mise.lock updated
+      # in the same change.
       - name: Create the release
         env:
           FORCE: ${{ inputs.force || 'false' }}
@@ -209,12 +211,16 @@ jobs:
           matching .sha256 files and SHA256SUMS.
           EOF
           if existing="$(gh release view "${tag}" 2>&1)"; then
-            if [[ "${FORCE}" != "true" ]]; then
-              echo "release ${tag} already exists; bump the version or dispatch with force=true" >&2
+            assets="$(gh release view "${tag}" --json assets --jq '.assets | length' 2>/dev/null || echo unknown)"
+            if [[ "${FORCE}" == "true" && "${assets}" == "0" ]]; then
+              # A failed create can leave an empty release: fill it, never replace bytes.
+              gh release upload "${tag}" dist/*
+              gh release edit "${tag}" --title "webclaw ${VERSION} (browser)" --notes-file "${notes}"
+            else
+              echo "release ${tag} already has assets (${assets}) and is immutable: its checksums are pinned in mise.lock." >&2
+              echo "publish a new release identifier and update the http pin and mise.lock together." >&2
               exit 1
             fi
-            gh release upload "${tag}" dist/* --clobber
-            gh release edit "${tag}" --title "webclaw ${VERSION} (browser)" --notes-file "${notes}"
           elif grep -qi "release not found" <<<"${existing}"; then
             gh release create "${tag}" \
               --title "webclaw ${VERSION} (browser)" \
