@@ -1,0 +1,224 @@
+# Publish the webclaw CLI with the `browser` feature once per version and install it with the
+# `http:webclaw` mise backend. Upstream release assets are a plain `cargo build --release`
+# without `--features`, so they lack `browser` (no `+browser` in `webclaw --version`); this
+# workflow builds `webclaw-cli` with `--features browser` on each supported platform and
+# uploads the tarballs, their `.sha256` files and SHA256SUMS to a `webclaw-browser-v<version>`
+# GitHub Release. Bump procedure: dispatch this workflow for the new upstream tag, then update
+# the `http:webclaw` URLs in unix/home/.config/mise/config.toml and relock.
+name: webclaw-browser-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: webclaw upstream tag to build (without the leading v)
+        required: true
+        default: 0.7.7
+        type: string
+      force:
+        description: Replace the assets of an existing webclaw-browser-v<version> release
+        required: false
+        default: false
+        type: boolean
+  # TEMPORARY self-test trigger: workflow_dispatch is only registered once the workflow
+  # exists on the default branch, so this branch push proves the release before the PR
+  # merges. Removed in the pin commit; never merged.
+  push:
+    branches:
+      - wt/webclaw-artifact-publisher
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  VERSION: ${{ inputs.version || '0.7.7' }}
+
+jobs:
+  resolve:
+    name: Resolve upstream commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      rev: ${{ steps.tag.outputs.rev }}
+    steps:
+      - name: Validate the version input and resolve the tag
+        id: tag
+        run: |
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "version must look like 0.7.7, got '${VERSION}'" >&2
+            exit 1
+          fi
+          rev="$(git ls-remote https://github.com/0xMassi/webclaw "refs/tags/v${VERSION}^{}" | cut -f1)"
+          if [[ -z "${rev}" ]]; then
+            rev="$(git ls-remote https://github.com/0xMassi/webclaw "refs/tags/v${VERSION}" | cut -f1)"
+          fi
+          if [[ -z "${rev}" ]]; then
+            echo "upstream tag v${VERSION} was not found in https://github.com/0xMassi/webclaw" >&2
+            exit 1
+          fi
+          echo "webclaw v${VERSION} resolves to ${rev}"
+          echo "rev=${rev}" >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: resolve
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The platform ids match the `http:webclaw` platform keys in the mise config and the
+          # asset names (`webclaw-cli-<version>-<platform>.tar.gz`).
+          # macos-14 was retired on 2026-11-02; macos-15 is the darwin-arm64 image.
+          - runner: macos-15
+            platform: macos-arm64
+          - runner: ubuntu-24.04
+            platform: linux-x64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+    env:
+      MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      PLATFORM: ${{ matrix.platform }}
+      REV: ${{ needs.resolve.outputs.rev }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up mise
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.12.6
+          cache: false
+          install: false
+
+      - name: Install the locked Rust toolchain
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise trust --all
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C "${MISE_CONFIG_DIR}" install --locked rust cmake
+          mise -C "${MISE_CONFIG_DIR}" exec -- rustc --version
+          mise -C "${MISE_CONFIG_DIR}" exec -- cargo --version
+          mise -C "${MISE_CONFIG_DIR}" exec -- cmake --version
+
+      - name: Build webclaw with the browser feature
+        # The repo config defaults the CMake compiler launchers to sccache; the
+        # runners have no sccache, so keep the explicit empty value (POSIX `-`)
+        # that turns the launcher off.
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ''
+          CMAKE_CXX_COMPILER_LAUNCHER: ''
+        run: |
+          out="${RUNNER_TEMP}/webclaw-out"
+          mise -C "${MISE_CONFIG_DIR}" exec -- cargo install \
+            --git https://github.com/0xMassi/webclaw \
+            --rev "${REV}" \
+            --locked \
+            --features browser \
+            --root "${out}" \
+            webclaw-cli
+          version_out="$("${out}/bin/webclaw" --version)"
+          printf '%s\n' "${version_out}"
+          if [[ "${version_out}" != "webclaw ${VERSION} +browser" ]]; then
+            echo "webclaw was built without the requested browser feature: ${version_out}" >&2
+            exit 1
+          fi
+          echo "OUT=${out}" >> "${GITHUB_ENV}"
+
+      - name: Package the browser artifact
+        run: |
+          asset="webclaw-cli-${VERSION}-${PLATFORM}.tar.gz"
+          mkdir -p dist
+          tar -C "${OUT}" -czf "dist/${asset}" bin/webclaw
+          if command -v sha256sum >/dev/null 2>&1; then
+            ( cd dist && sha256sum "${asset}" > "${asset}.sha256" )
+          else
+            ( cd dist && shasum -a 256 "${asset}" > "${asset}.sha256" )
+          fi
+          cat "dist/${asset}.sha256"
+          ls -l dist
+
+      - name: Upload the artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: webclaw-cli-${{ env.VERSION }}-${{ matrix.platform }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish release
+    needs: [resolve, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release and upload its assets
+    env:
+      REV: ${{ needs.resolve.outputs.rev }}
+    steps:
+      - name: Download the build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: webclaw-cli-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify the artifacts and write SHA256SUMS
+        run: |
+          cd dist
+          ls -l
+          for f in ./*.sha256; do sha256sum -c "${f}"; done
+          cat ./*.sha256 | sort -k2 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      # A release is immutable once published: its checksums are locked in mise.lock, so a
+      # rebuild could only swap the binary under a version people already installed. An
+      # explicit force input is the reviewed way to replace one.
+      - name: Create the release
+        env:
+          FORCE: ${{ inputs.force || 'false' }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="webclaw-browser-v${VERSION}"
+          notes="$(mktemp)"
+          cat > "${notes}" <<EOF
+          Prebuilt webclaw ${VERSION} CLI with the browser feature.
+
+          Built from https://github.com/0xMassi/webclaw at ${REV} (v${VERSION}, AGPL-3.0-only)
+          with \`cargo install --features browser\`. The corresponding source is
+          https://github.com/0xMassi/webclaw/tree/${REV}; this release only redistributes the
+          compiled binary.
+
+          Assets: webclaw-cli-${VERSION}-{macos-arm64,linux-x64,linux-arm64}.tar.gz with
+          matching .sha256 files and SHA256SUMS.
+          EOF
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            if [[ "${FORCE}" != "true" ]]; then
+              echo "release ${tag} already exists; bump the version or dispatch with force=true" >&2
+              exit 1
+            fi
+            gh release upload "${tag}" dist/* --clobber
+            gh release edit "${tag}" --title "webclaw ${VERSION} (browser)" --notes-file "${notes}"
+          else
+            gh release create "${tag}" \
+              --title "webclaw ${VERSION} (browser)" \
+              --notes-file "${notes}" \
+              --target main \
+              dist/*
+          fi
