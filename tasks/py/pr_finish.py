@@ -239,7 +239,7 @@ def merge_argv(pr: int, repo: str, sha: str, queue: bool = False) -> list:
 
 QUEUE_QUERY = (
     "query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n)"
-    "{pullRequest(number:$p){isMergeQueueEnabled state merged headRefOid mergeQueueEntry{state}}}}"
+    "{pullRequest(number:$p){isMergeQueueEnabled state merged headRefOid autoMergeRequest{enabledAt} mergeQueueEntry{state}}}}"
 )
 
 
@@ -267,6 +267,8 @@ def queue_state(repo: str, pr: int) -> dict:
     return {
         "enabled": bool(node["isMergeQueueEnabled"]),
         "entry": (node.get("mergeQueueEntry") or {}).get("state"),
+        # queued: in the queue, or enrolled (auto-merge requested) and waiting on checks to enter it
+        "queued": bool(node.get("mergeQueueEntry") or node.get("autoMergeRequest")),
         "state": node.get("state"),
         "merged": bool(node.get("merged")),
         "head": node.get("headRefOid"),
@@ -346,7 +348,7 @@ def wait_for_queue_merge(args, repo: str, url: str) -> None:
             raise Fail(
                 f"#{args.pr} is {q['state']} after queueing; {merge_group_hint(repo, args.pr)}"
             )
-        absent = absent + 1 if q["entry"] is None else 0
+        absent = absent + 1 if not q["queued"] else 0
         if absent >= 3:
             raise Fail(
                 f"#{args.pr} left the merge queue unmerged; {merge_group_hint(repo, args.pr)}"
@@ -1277,7 +1279,7 @@ def finish(args) -> int:
             ):
                 raise Fail("upper PR head, base or state changed before merge; re-ship")
         queue = queue_state(repo["name"], args.pr)
-        if queue["enabled"] and queue["entry"]:
+        if queue["enabled"] and queue["queued"]:
             say(
                 f"#{args.pr} is already in the merge queue; "
                 + ("would skip" if args.dry_run else "skipping")

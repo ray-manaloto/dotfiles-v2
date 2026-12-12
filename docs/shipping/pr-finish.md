@@ -82,7 +82,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `gh pr merge N --auto --merge --match-head-commit <full sha>` (plus `--author-email <owner noreply>` only on a
    branch without a merge queue); cancel with
    `gh pr merge N --disable-auto`. Order matters: at READY the required checks are already green, so requesting
-   `--auto` merges immediately — before the re-run it would bypass it.
+   `--auto` merges (or enqueues) immediately — before the re-run it would bypass it.
    That form is lead/owner-terminal only, not a Claude-lead form: managed Claude policy allows a Claude lead only
    the `--merge` form above (never `--auto`), and `pr:finish` does not request auto-merge.
    On a queue branch the `--merge` form is itself the enrollment; `pr:finish` then waits for the real merge (below).
@@ -120,8 +120,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    Before any merge or ledger write it refuses when the PR has no usable commit timestamp (`pr:land`'s review window cannot be computed; `--dry-run` warns).
    It then merges with exactly the sanctioned command (skipped when the PR is already MERGED at the same sha or already in the queue). It reads `isMergeQueueEnabled` for the PR
    (a GraphQL read; `gh pr view --json` has no such field): when true the command omits `--author-email`, and after the call
-   `pr:finish` waits for the actual merge with `gh event listen --event com.github.pull_request.state.changed.v1` (10-minute slices that re-read the
-   queue entry, 90 minutes in total; no sleep loop) before recording the review. A PR that leaves the queue unmerged is refused with the `merge_group`
+   `pr:finish` waits for the actual merge with `gh event listen --event com.github.pull_request.state.changed.v1` (a 60-second first slice, then 10-minute slices that re-read the
+   queue entry and auto-merge request, 90 minutes in total; no sleep loop) before recording the review. A PR that leaves the queue unmerged is refused with the `merge_group`
    run to read (`gh run list --event merge_group`). If `gh pr merge` still fails with "does not have a verified email", the output adds the real cause (issue #812).
    It records each proposal and the review
    (computing `plan-sha256`, passing the absolute `--plan-path` and `--repo-root`; a review already recorded that `pr:land` would accept (same `plan_id`, a finished outcome, timestamp at or after the PR's first commit) is not recorded
