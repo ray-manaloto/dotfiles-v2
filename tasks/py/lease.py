@@ -142,15 +142,6 @@ def alive(lease: dict) -> bool:
     return pid_state(lease) == "alive"
 
 
-def identity(lease: dict) -> None:
-    if alive(lease):
-        return
-    raise SystemExit(
-        f"lease: refusing to signal {lease['id']}: pid {lease['pid']} is gone or was reused "
-        "(start time changed)"
-    )
-
-
 def kill_lease(lease: dict, reason: str) -> str:
     state = pid_state(lease)
     if state == "gone":
@@ -318,8 +309,16 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             else:
                 lease_path(lease["id"]).unlink(missing_ok=True)
         elif state == "unverified":
+            past = time.time() >= float(lease["deadline"])
+            if past:
+                expired += 1
             emit(
-                f"UNVERIFIED {lease['id']} {lease['name']} pid={lease['pid']} kept for inspection"
+                f"UNVERIFIED {lease['id']} {lease['name']} pid={lease['pid']}"
+                + (
+                    " past deadline; kept for inspection"
+                    if past
+                    else " kept for inspection"
+                )
             )
         elif time.time() >= float(lease["deadline"]):
             expired += 1
