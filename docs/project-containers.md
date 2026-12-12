@@ -410,7 +410,7 @@ mise run cpp:guest-accept --project ray-manaloto/agent-pipelines --preset projec
 `proj-<repo>` guest, four conditions from live read-only probes: (a) D45 C++26 readiness, (b) `mise doctor project` has
 no failure and `claude-permission-drift` passes, (c) an agent can ship through `dotfiles-sanctioned pr:ship`
 (launcher, mise, git, the credential route, and for guests the G32-0 `guest-ship-route` check), (d) a Claude
-remote-control session is registered. It exits 1 unless every cell is green. A repo with no
+remote-control session is registered. It exits 1 unless every cell is green. The deep `guest-ship-route` doctor check behind (c) runs by default; `--no-deep` skips it and guest (c) cells then read `missing`. A repo with no
 `/project/CMakePresets.json` reads `exempt` for (a). A target without a `/project` (see GLOSSARY) reads (a) from
 `cpp:smoke` (D119, definition A of the C++-ready target): the same task there runs `cpp:reflection`,
 then compiles and runs a tiny C++26 program with the pinned clang-p2996 and again with GCC 16, and prints
