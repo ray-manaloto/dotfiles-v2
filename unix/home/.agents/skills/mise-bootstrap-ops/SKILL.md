@@ -233,8 +233,10 @@ metadata:
   `[tasks.bootstrap]` (`bootstrap:claude`, `bootstrap:opencode`).
 - Container sync (`container:up` / `container:sync`) and Tart VM (`vm:up` /
   `vm:sync`) run Option A
-  `mise bootstrap --from <repo> --from-dir <checkout> --config-dir unix/home`+`/.config/mise` (the two parts joined with no space; written split to satisfy `agnix` `XP-SK-002`),
-  linking `~/.config/mise` directly to `<checkout>/unix/home`+`/.config/mise`.
+  `mise bootstrap --from <repo> --from-dir <checkout> --config-dir <config-dir>`,
+  linking `~/.config/mise` directly to `<checkout>/<config-dir>`. Here
+  `<config-dir>` is the repo's mise config directory: `unix/home` followed by
+  `/.config/mise`.
 
 ## 11. Tailscale SSH & VM Boundaries (moved from root `AGENTS.md`)
 
@@ -254,7 +256,7 @@ metadata:
 
 ## 12. `mise` `[dotfiles]` & Guest Sync Pitfalls (moved from root `AGENTS.md`)
 
-- Always anchor `dotfiles.root` in `unix/home`+`/.config/mise/config.toml` via
+- Always anchor `dotfiles.root` in `<config-dir>/config.toml` via
   symlink-resolving Tera syntax (`"{{ config_source | canonicalize | dirname }}/../.."`),
   pass `--force-dotfiles` on sync, use `line` (never `block`) for
   `position = "prepend"`, remove any non-symlink `~/.config/mise` before
