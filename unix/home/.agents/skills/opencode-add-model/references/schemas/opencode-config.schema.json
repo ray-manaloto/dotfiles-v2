@@ -2356,7 +2356,16 @@
       "anyOf": [
         {
           "type": "string",
-          "enum": ["chat", "decision", "image", "video", "realtime", "embedding", "transcription"]
+          "enum": [
+            "chat",
+            "decision",
+            "image",
+            "video",
+            "realtime",
+            "embedding",
+            "transcription",
+            "speech"
+          ]
         },
         {
           "type": "string"

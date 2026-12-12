@@ -40,6 +40,30 @@ def fetch_json(url):
     return json.loads(urllib.request.urlopen(req, timeout=30).read())
 
 
+def _refs(value):
+    """Every `$ref` string in a JSON document."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k == "$ref" and isinstance(v, str):
+                yield v
+            else:
+                yield from _refs(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _refs(v)
+
+
+def _schema_identity_ok(url, doc):
+    """A fetched document must be the schema asked for, not an empty or error JSON."""
+    if not isinstance(doc, dict):
+        return False
+    if url == SCHEMA_URL:
+        return doc.get("type") == "object" and {"properties", "$defs"} <= set(doc)
+    if url == MODELS_DEV_SCHEMA_URL:
+        return isinstance(doc.get("$defs"), dict) and "Model" in doc["$defs"]
+    return False
+
+
 def parse_jsonc(text):
     """Parse JSONC: strip // and /* */ comments and trailing commas, outside strings only."""
     out = []
@@ -77,12 +101,16 @@ def parse_jsonc(text):
                 i = j + 2
                 continue
         if c in "}]":
-            # Drop a trailing comma before the closer (never inside strings).
+            # Drop a trailing comma only after a member or element (never inside strings).
             k = len(out) - 1
             while k >= 0 and out[k] in " \t\r\n":
                 k -= 1
             if k >= 0 and out[k] == ",":
-                del out[k]
+                j = k - 1
+                while j >= 0 and out[j] in " \t\r\n":
+                    j -= 1
+                if j >= 0 and out[j] not in "{[,:":
+                    del out[k]
         out.append(c)
         i += 1
     return json.loads("".join(out))
@@ -100,6 +128,9 @@ def main():
                 print("error: --expect requires a provider/model value")
                 sys.exit(2)
             expect = argv[i + 1]
+            if not expect:
+                print("error: --expect requires a non-empty provider/model value")
+                sys.exit(2)
             i += 2
             continue
         if argv[i] == "--refresh-schema":
@@ -110,6 +141,13 @@ def main():
         i += 1
 
     if refresh:
+        script = Path(__file__)
+        if script.resolve() != script.absolute():
+            print(
+                "error: --refresh-schema through a deployed symlink would write the main "
+                "checkout; run it from the worktree copy instead"
+            )
+            sys.exit(2)
         fetched = {}
         for url in SCHEMA_SOURCES:
             try:
@@ -117,10 +155,47 @@ def main():
             except (urllib.error.URLError, OSError, ValueError) as exc:
                 print(f"error: could not fetch {url}: {exc}")
                 sys.exit(2)
+            if not _schema_identity_ok(url, fetched[url]):
+                print(
+                    f"error: {url} did not return its expected schema; nothing written"
+                )
+                sys.exit(2)
+        unknown = {
+            ref.split("#")[0]
+            for ref in _refs(fetched[SCHEMA_URL])
+            if not ref.startswith("#")
+        } - set(SCHEMA_SOURCES)
+        if unknown:
+            print(
+                f"error: schema references unvendored {sorted(unknown)}; nothing written"
+            )
+            sys.exit(2)
+        staged = {}
         for url, path in SCHEMA_SOURCES.items():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(fetched[url], indent=2) + "\n", encoding="utf-8")
-            print(f"refreshed {path} from {url}")
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(fetched[url], indent=2) + "\n", encoding="utf-8")
+            staged[path] = tmp
+        backups = {p: (p.read_bytes() if p.exists() else None) for p in staged}
+        published = []
+        try:
+            for path, tmp in staged.items():
+                os.replace(tmp, path)
+                published.append(path)
+        except OSError as exc:
+            # Publish as a pair: restore the previous set if the second write fails.
+            for path in published:
+                before = backups[path]
+                if before is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(before)
+            for tmp in staged.values():
+                tmp.unlink(missing_ok=True)
+            print(f"error: could not publish schemas: {exc}")
+            sys.exit(2)
+        for path in staged:
+            print(f"refreshed {path}")
         sys.exit(0)
 
     config_path = (

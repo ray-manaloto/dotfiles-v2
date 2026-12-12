@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -46,17 +45,24 @@ def test_line_comment_ends_at_lone_cr() -> None:
     assert validator.parse_jsonc('{\r// c\r"a": 1\r}') == {"a": 1}
 
 
-def test_vendored_schemas_cover_every_external_ref() -> None:
+def test_trailing_comma_only_after_a_member_or_element() -> None:
     validator = _load_validator()
-    refs = set()
-    for path in validator.SCHEMA_SOURCES.values():
-        assert path.is_file(), path
-        text = path.read_text(encoding="utf-8")
-        refs.update(re.findall(r'"\$ref": *"([^"]+)"', text))
-    external = {ref.split("#")[0] for ref in refs if not ref.startswith("#")}
-    assert external <= set(validator.SCHEMA_SOURCES), external - set(
-        validator.SCHEMA_SOURCES
+    assert validator.parse_jsonc("{}") == {}
+    assert validator.parse_jsonc('{"a": 1,}') == {"a": 1}
+    assert validator.parse_jsonc("[1,]") == [1]
+    for malformed in ("{,}", "[,]", '{"a":,}'):
+        with pytest.raises(json.JSONDecodeError):
+            validator.parse_jsonc(malformed)
+
+
+def test_empty_expect_is_a_usage_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    validator = _load_validator()
+    monkeypatch.setattr(
+        sys, "argv", ["validate_config.py", "opencode.json", "--expect", ""]
     )
+    with pytest.raises(SystemExit) as exc:
+        validator.main()
+    assert exc.value.code == 2
 
 
 def test_refresh_writes_nothing_when_a_fetch_fails(
@@ -64,13 +70,15 @@ def test_refresh_writes_nothing_when_a_fetch_fails(
 ) -> None:
     validator = _load_validator()
     first, second = tmp_path / "a.json", tmp_path / "b.json"
-    monkeypatch.setattr(validator, "SCHEMA_SOURCES", {"u1": first, "u2": second})
-    calls = {"n": 0}
+    monkeypatch.setattr(
+        validator,
+        "SCHEMA_SOURCES",
+        {validator.SCHEMA_URL: first, validator.MODELS_DEV_SCHEMA_URL: second},
+    )
 
     def _fetch(url: str) -> Any:
-        calls["n"] += 1
-        if calls["n"] == 1:
-            return {"ok": True}
+        if url == validator.SCHEMA_URL:
+            return {"type": "object", "properties": {}, "$defs": {}}
         raise OSError("boom")
 
     monkeypatch.setattr(validator, "fetch_json", _fetch)
@@ -81,6 +89,20 @@ def test_refresh_writes_nothing_when_a_fetch_fails(
     assert not first.exists() and not second.exists(), (
         "a partial refresh must not leave a mismatched pair of schemas"
     )
+
+
+def test_refresh_rejects_an_empty_schema(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    validator = _load_validator()
+    target = tmp_path / "a.json"
+    monkeypatch.setattr(validator, "SCHEMA_SOURCES", {validator.SCHEMA_URL: target})
+    monkeypatch.setattr(validator, "fetch_json", lambda url: {})
+    monkeypatch.setattr(sys, "argv", ["validate_config.py", "--refresh-schema"])
+    with pytest.raises(SystemExit) as exc:
+        validator.main()
+    assert exc.value.code == 2
+    assert not target.exists(), "an empty schema must never be published"
 
 
 def test_validation_run_uses_no_network(

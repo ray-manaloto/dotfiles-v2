@@ -135,8 +135,9 @@ Rules:
      design. HTTP 429 (free tier) is a documented skip: report "live unverified", never a pass.
      Never print the key in failures.
 4. After saving, `tail` `~/.local/share/opencode/log/opencode.log` for new config warnings
-   (unsupported/dropped fields). Config auto-reloads on save — never tell the user to restart
-   OpenCode.
+   (unsupported/dropped fields). Config auto-reloads on save; when you edited a managed source
+   behind a symlink, a running session may need `/reload` (or `opencode reload`). Never tell the
+   user to restart OpenCode.
 
 ## 6. Report
 
