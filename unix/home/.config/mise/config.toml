@@ -47,7 +47,8 @@ fzf = "0.75.0"
 # prints no `+browser` marker. `+browser` is required because opencode-utils capture_mode=browser
 # forces `--render always`, and without the feature single-URL render hard-errors while
 # crawl/batch silently degrade to HTTP-only. Building it once here (with the Chrome runtime libs
-# below for guests) also removes the per-environment webclaw build and its clang/libclang need.
+# in config.container.toml for guests) removes the per-environment webclaw build and its
+# clang/libclang need.
 # MANUAL BUMP: Renovate does not manage `http:` tools (the release URL is not a datasource), so
 # dispatch the workflow for the new upstream tag, then update `version` (every URL is
 # {{ version }}-templated) and relock all three locks. webclaw is AGPL-3.0-only; its release

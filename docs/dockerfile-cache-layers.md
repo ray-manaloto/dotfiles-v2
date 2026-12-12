@@ -39,7 +39,10 @@ the native `claude`, `codex`, `agy`, `opencode` and reviewer-plugin installers.
 - The `cargo-registry`, `cargo-git` and `cargo-target` cache mounts keep Cargo's registry,
   git checkouts and compiled target across Phase 1b rebuilds
   (`CARGO_TARGET_DIR=/home/dev/.cargo/target` on the install run), so a re-run of the
-  install layer reuses the Rust dependencies instead of recompiling them. They are mounted as subdirectories, never over `CARGO_HOME` itself,
+  install layer reuses Cargo's registry, git checkouts and compiled target instead of
+  re-fetching and recompiling. No `cargo:` tool is configured since webclaw moved to a
+  prebuilt `http:` artifact; the mounts stay for the next Rust build and cost nothing when
+  unused. They are mounted as subdirectories, never over `CARGO_HOME` itself,
   because rustup keeps its `cargo`/`rustc` proxies in `.cargo/bin`. Like every
   `type=cache` mount they are not image inputs (`tasks/py/image_inputs.py`), and
   `docker buildx prune --filter type!=exec.cachemount` keeps them.

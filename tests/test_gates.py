@@ -3631,12 +3631,6 @@ def test_mise_lock_integrity_accepts_core_rust_without_platforms(
             "tag:v1",
         ),
         (
-            '"cargo:https://github.com/0xMassi/webclaw" = { version = "tag:v0.7.7", crate = "webclaw-cli" }',
-            '[[tools."cargo:https://github.com/0xMassi/webclaw"]]\nversion = "tag:v0.7.7"\nbackend = "github:0xMassi/webclaw"\n',
-            "cargo:https://github.com/0xMassi/webclaw",
-            "tag:v0.7.7",
-        ),
-        (
             'rust = { version = "1.100.1", profile = "minimal" }',
             '[[tools.rust]]\nversion = "1.100.1"\nbackend = "core:python"\n',
             "rust",
@@ -3644,10 +3638,10 @@ def test_mise_lock_integrity_accepts_core_rust_without_platforms(
         ),
     ],
 )
-def test_mise_lock_integrity_cargo_exemption_is_narrow(
+def test_mise_lock_integrity_rust_exemption_is_narrow(
     monkeypatch, tmp_path, tool_line, lock_text, tool_name, want_ver
 ) -> None:
-    """Only the exact configured webclaw cargo / core:rust tools skip platform records."""
+    """Only the exact configured core:rust tool skips platform records."""
     doc_mod = _load_task_module("doctor_checks")
     monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
     mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"

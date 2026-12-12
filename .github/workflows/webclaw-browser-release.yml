@@ -4,7 +4,7 @@
 # workflow builds `webclaw-cli` with `--features browser` on each supported platform and
 # uploads the tarballs, their `.sha256` files and SHA256SUMS to a `webclaw-browser-v<version>`
 # GitHub Release. Bump procedure: dispatch this workflow for the new upstream tag, then update
-# the `http:webclaw` URLs in unix/home/.config/mise/config.toml and relock.
+# the `http:webclaw` version in unix/home/.config/mise/config.toml and relock.
 name: webclaw-browser-release
 
 on:
