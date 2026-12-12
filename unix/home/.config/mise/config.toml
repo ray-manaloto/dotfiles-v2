@@ -121,7 +121,7 @@ pinact = "5.0.2"
 # linux/arm64 (the mac container) is skipped: dependency tree-sitter-gdscript ships no aarch64 Linux
 # wheel, mise's locked pypi install never builds from source, and the container has no compiler.
 # The repowise guard task falls back to stdlib checks without the CLI.
-"pypi:repowise" = { version = "0.63.0", python = "3.13", minimum_release_age = "0s", os = [
+"pypi:repowise" = { version = "0.64.1", python = "3.13", minimum_release_age = "0s", os = [
   "macos",
   "linux/x64",
 ] }
