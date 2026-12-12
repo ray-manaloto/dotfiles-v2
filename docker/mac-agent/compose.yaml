@@ -4,7 +4,7 @@ name: mac-beszel-agent-proxy
 
 services:
   docker-socket-proxy:
-    image: tecnativa/docker-socket-proxy:3.4@sha256:176254e4ac5b6d95baa498748b832b7473708154724c5208fbb788efa38a5c28
+    image: tecnativa/docker-socket-proxy:3.4@sha256:ce56048233667f37a67c5b5696782b513b14d3af22843db82bec9b2eb810b3c1
     container_name: mac-hub-docker-socket-proxy
     restart: unless-stopped
     ports:
