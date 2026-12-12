@@ -6624,7 +6624,7 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
     assert any(
         "exactly once" in e
         for e in errors_for(
-            "      packages: read  # pull the GHCR layer cache while the package is private\n",
+            "      packages: read # pull the GHCR layer cache while the package is private\n",
             "      packages: write\n",
         )
     )
@@ -6659,7 +6659,7 @@ def test_ci_health_contract_rejects_a_writable_health_job(tmp_path: Path) -> Non
     assert doc_mod.check_ci_health_contract(repo_root) == []
     base = "unix/home/.config/mise/assets/ci-health/baseline.json"
     live_wf = (repo_root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    old = "      actions: read  # one jobs-API read of this run\n"
+    old = "      actions: read # one jobs-API read of this run\n"
     assert old in live_wf
     (tmp_path / ".github/workflows").mkdir(parents=True)
     (tmp_path / base).parent.mkdir(parents=True)
@@ -6668,8 +6668,8 @@ def test_ci_health_contract_rejects_a_writable_health_job(tmp_path: Path) -> Non
     for mutated in (
         live_wf.replace(old, old + "      packages: write\n"),
         live_wf.replace(
-            "      actions: read  # one jobs-API",
-            "      actions: write  # one jobs-API",
+            "      actions: read # one jobs-API",
+            "      actions: write # one jobs-API",
         ),
         live_wf.replace(old, old + "      contents: write\n"),
     ):

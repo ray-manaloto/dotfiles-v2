@@ -2152,10 +2152,10 @@ _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PA
 # workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
 # of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
 _APT_MIRROR_WORKFLOW_SHA256 = (
-    "9967ad203653da717651c026a972e3e9ac1eee2fd25dafca8c8065a1faba1be5"
+    "277493d7b112f472d9d56cef2177bba79063e9b40c4ee083512801012b6ee57c"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
-    "1b10cd00a3f80a2cb371c778e750539db487ef720c56804358f398db1ff78efc"
+    "0250ab3fa4983acbfd266299fc10d8a99b2ee15c34a25a20fbb00ca4fb2a022e"
 )
 
 
@@ -4152,6 +4152,186 @@ def check_packslip_mise_pin(
             f"packslip-mise-pin: bundle does not describe github.com/jdx/mise {mise_ver}: {head}"
         )
     return errors, warnings
+
+
+def _json5_without_comments(text: str) -> str:
+    """Drop // and /* */ comments while keeping string literals (renovate.json5 is JSON5)."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    quote: str | None = None
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _renovate_ignore_paths(text: str) -> list[str] | None:
+    """The strings of renovate.json5's top-level ignorePaths array, or None when absent.
+
+    Renovate honours only the repo-scoped key, and JSON5 keeps the last duplicate, so the last
+    depth-1 occurrence wins; a packageRule-scoped or commented key must not be read. Both the
+    bare and the quoted key spelling are valid JSON5.
+    """
+    code = _json5_without_comments(text)
+    bare_key = re.compile(r"ignorePaths\s*:\s*\[")
+    after_key = re.compile(r"\s*:\s*\[")
+    depth = 0
+    starts: list[int] = []
+    i = 0
+    while i < len(code):
+        ch = code[i]
+        if ch in "\"'":
+            end = i + 1
+            while end < len(code):
+                if code[end] == "\\":
+                    end += 2
+                    continue
+                if code[end] == ch:
+                    break
+                end += 1
+            token = code[i + 1 : end]
+            match = after_key.match(code, end + 1) if token == "ignorePaths" else None
+            if depth == 1 and match is not None:
+                starts.append(match.end())
+                depth += 1
+                i = match.end()
+                continue
+            i = end + 1
+            continue
+        if ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+        elif (
+            depth == 1
+            and code.startswith("ignorePaths", i)
+            and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] in "_-"))
+        ):
+            match = bare_key.match(code, i)
+            if match is not None:
+                starts.append(match.end())
+                depth += 1
+                i = match.end()
+                continue
+        i += 1
+    if not starts:
+        return None
+    start = starts[-1]
+    depth = 1
+    in_str = False
+    esc = False
+    end = start
+    while end < len(code):
+        ch = code[end]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                break
+        end += 1
+    return re.findall(r"""["']([^"']+)["']""", code[start:end])
+
+
+def _renovate_glob_match(path: str, pattern: str) -> bool:
+    """Match a repo-relative path against a Renovate (minimatch) glob.
+
+    `*` matches within one path segment only; `**` matches zero or more whole segments.
+    """
+    segments = path.split("/")
+    parts = pattern.split("/")
+
+    def match(pi: int, si: int) -> bool:
+        while pi < len(parts):
+            if parts[pi] == "**":
+                return any(match(pi + 1, k) for k in range(si, len(segments) + 1))
+            if si >= len(segments) or not fnmatch.fnmatchcase(segments[si], parts[pi]):
+                return False
+            pi += 1
+            si += 1
+        return si == len(segments)
+
+    return match(0, 0)
+
+
+def _renovate_ignores(path: str, patterns: list[str]) -> bool:
+    """Mirror Renovate's ignore: a pattern ignores by plain substring or by minimatch glob."""
+    return any(
+        path.find(pattern) >= 0 or _renovate_glob_match(path, pattern)
+        for pattern in patterns
+    )
+
+
+def check_renovate_canary_ignores(repo_root: Path) -> list[str]:
+    """Renovate never manages a doctor canary.
+
+    Each tree under tests/fixtures/doctor-canaries/ is a known-bad repo that the canary runner
+    (hk step check-canaries) feeds to a check, so a dependency bot rewriting one would rewrite the
+    very fact the canary asserts. The shared Renovate preset deliberately disables
+    :ignoreModulesAndTests, and ignorePaths does not merge upstream, so .github/renovate.json5's
+    own ignorePaths list is the repo's whole policy and must cover every canary.
+    """
+    label = "renovate-canary-ignores"
+    renovate = repo_root / ".github" / "renovate.json5"
+    canaries = repo_root / "tests" / "fixtures" / "doctor-canaries"
+    if not renovate.is_file():
+        return [f"{label}: .github/renovate.json5 is missing"]
+    if not canaries.is_dir():
+        return [f"{label}: tests/fixtures/doctor-canaries is missing"]
+    patterns = _renovate_ignore_paths(renovate.read_text(encoding="utf-8"))
+    if patterns is None:
+        return [f"{label}: .github/renovate.json5 has no ignorePaths"]
+    errors: list[str] = []
+    for tree in sorted(p for p in canaries.iterdir() if p.is_dir()):
+        if not any(p.is_file() for p in (tree / "tree").rglob("*")):
+            # A missing or misnamed tree/ would otherwise pass silently.
+            errors.append(
+                f"{label}: tests/fixtures/doctor-canaries/{tree.name}/tree has no files"
+            )
+            continue
+        # Every committed file must be ignored, not one representative sample: a pattern like
+        # .../canary/**/*.yml would otherwise leave the tree's non-YAML files managed.
+        for path in sorted(p for p in (tree / "tree").rglob("*") if p.is_file()):
+            rel = path.relative_to(repo_root).as_posix()
+            if not _renovate_ignores(rel, patterns):
+                errors.append(
+                    f"{label}: {rel} is not covered by ignorePaths"
+                    f" ({', '.join(patterns) or 'empty'})"
+                )
+    return errors
 
 
 def check_mise_version_parity(repo_root: Path) -> list[str]:
@@ -11880,6 +12060,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("claude-marketplace-validate")
     sub.add_parser("skill-validate-claude")
     sub.add_parser("pc-updates-current")
+    sub.add_parser("renovate-canary-ignores")
     sub.add_parser("pc-cdi-userns-proc")
     sub.add_parser("ship-protocol")
     p_base = sub.add_parser(
@@ -12254,6 +12435,12 @@ def main(argv: list[str] | None = None) -> int:
             "pc-updates-current",
             check_pc_updates_current(repo_root),
             "update timers declared, runner Dockerfile tracked, no relevant update pending past one window plus grace",
+        )
+    if args.cmd == "renovate-canary-ignores":
+        return _report(
+            "renovate-canary-ignores",
+            check_renovate_canary_ignores(repo_root),
+            "every doctor canary is outside Renovate's reach",
         )
     if args.cmd == "codex-catalog-warmer":
         return _report(

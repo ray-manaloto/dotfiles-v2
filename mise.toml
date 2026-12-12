@@ -980,6 +980,12 @@ run = "python3 -I -B tasks/py/doctor_checks.py pc-updates-current"
 timeout = "60s"
 hint = "Run `mise run pc:update --plan` to see what is pending, `mise run pc:update` to update now, or `mise run pc:apply-system --apply` when the detector never ran. Details: `mise run doctor:explain pc-updates-current`."
 
+[doctor.checks.renovate-canary-ignores]
+description = "Renovate never manages a doctor canary: every tree under tests/fixtures/doctor-canaries/ is covered by an ignorePaths pattern in .github/renovate.json5 (a canary is a known-bad repo, so a bot bump would rewrite the fact it asserts)"
+run = "python3 -I -B tasks/py/doctor_checks.py renovate-canary-ignores"
+timeout = "60s"
+hint = "Add the canary tree's path to `ignorePaths` in `.github/renovate.json5` (the shared preset deliberately disables `:ignoreModulesAndTests`, and ignorePaths does not merge upstream). Details: `mise run doctor:explain renovate-canary-ignores`."
+
 [doctor.checks.codex-catalog-warmer]
 description = "The Codex catalog warmer LaunchAgent (dev.mise.codex-catalog-warmer) is declared in config.macos.toml for the Mac host and Tart VM: runs `mise run codex:catalog-warm` every 5-20 minutes, no login shell, no credentials, logs under ~/.local/state/dotfiles-v2/codex-catalog-warm"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-catalog-warmer"

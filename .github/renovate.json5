@@ -28,6 +28,16 @@
   // Commits by this author do not count as manual edits: the renovate-relock-publish workflow commits the relocked mise.lock
   // and sidecars to renovate/* branches as github-actions[bot], and Renovate must keep rebasing and updating them.
   gitIgnoredAuthors: ["41898282+github-actions[bot]@users.noreply.github.com"],
+  // Never manage a doctor canary: each tree under tests/fixtures/doctor-canaries/ is a known-bad repo
+  // that the canary runner feeds to a check (hk step check-canaries), so a bot bump would rewrite the
+  // very fact the canary asserts. The shared preset deliberately disables :ignoreModulesAndTests, and
+  // ignorePaths does not merge upstream, so this list replaces both the preset's and Renovate's own
+  // defaults (repeated here): doctor check renovate-canary-ignores fails if a canary tree falls outside it.
+  ignorePaths: [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "tests/fixtures/doctor-canaries/**",
+  ],
   customManagers: [
     {
       customType: "regex",
@@ -117,29 +127,27 @@
         "ghcr\\.io/jdx/mise:(?<currentValue>[0-9]{4}\\.[0-9]+\\.[0-9]+)@(?<currentDigest>sha256:[a-f0-9]{64})",
       ],
     },
+    // The FROM ARGs carry a version and the image digest. One manager must own each, or a
+    // version bump leaves the old digest behind:
+    // - RUNNER_VERSION is owned by the regex manager below (docker datasource). Its digest
+    //   group is optional: a Dockerfile without a digest still matches, the resolved update
+    //   writes `@<digest>`, and tasks/py/deps_bulk_pins skips the group when it is absent.
+    //   The dockerfile manager's dep for that image is disabled by the packageRules entry.
+    // - MISE_VERSION is owned by the built-in dockerfile manager (jdxcode/mise is in the
+    //   preset's mise group by package name, so it still ships with the mise bump).
     {
       customType: "regex",
-      description: "Tracks the pc runner image pins (/etc/gha-runner/Dockerfile): actions/runner (RUNNER_VERSION; a JIT runner cannot disable self-update, so keeping the image current is what avoids an in-job update), mise, sccache and uv; deps:bulk ships the bumps together and `gha-slot build` rebuilds the image",
+      description: "Tracks the pc runner image pins (/etc/gha-runner/Dockerfile): actions/runner (RUNNER_VERSION; a JIT runner cannot disable self-update, so keeping the image current is what avoids an in-job update), sccache and uv; deps:bulk ships the bumps together and `gha-slot build` rebuilds the image",
       managerFilePatterns: [
         "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
       ],
-      datasourceTemplate: "github-releases",
+      datasourceTemplate: "docker",
       depNameTemplate: "actions/runner",
-      packageNameTemplate: "actions/runner",
-      extractVersionTemplate: "^v(?<version>.+)$",
-      matchStrings: ["ARG RUNNER_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
-    },
-    {
-      customType: "regex",
-      description: "Tracks MISE_VERSION in the pc runner image Dockerfile",
-      managerFilePatterns: [
-        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      packageNameTemplate: "ghcr.io/actions/actions-runner",
+      matchStrings: [
+        "ARG RUNNER_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?",
       ],
-      datasourceTemplate: "github-releases",
-      depNameTemplate: "mise",
-      packageNameTemplate: "jdx/mise",
-      extractVersionTemplate: "^v(?<version>.+)$",
-      matchStrings: ["ARG MISE_VERSION=(?<currentValue>[0-9]{4}\\.[0-9]+\\.[0-9]+)"],
+      autoReplaceStringTemplate: "ARG RUNNER_VERSION={{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}",
     },
     {
       customType: "regex",
@@ -240,6 +248,14 @@
     },
   ],
   packageRules: [
+    {
+      description: "gha-runner.Dockerfile's actions-runner FROM ARG is owned by the regex manager above, which moves version and digest together; the built-in dockerfile manager would also pin the ARG value and could leave a stale digest behind a regex bump. Only that image is disabled, and only for this file: jdxcode/mise (MISE_VERSION) stays with the dockerfile manager, and its apt extraction is untouched.",
+      matchManagers: ["dockerfile"],
+      matchDatasources: ["docker"],
+      matchPackageNames: ["ghcr.io/actions/actions-runner"],
+      matchFileNames: ["unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"],
+      enabled: false,
+    },
     {
       description: "LLVM tarball bumps need the LLVM_SHA256_* and LLVM_SRC_SHA256 ARGs edited by hand: open the PR, never group or automerge it",
       matchDepNames: ["llvm"],
