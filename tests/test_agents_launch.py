@@ -1028,3 +1028,485 @@ def test_facade_passes_a_dash_leading_reason_attached() -> None:
     assert (
         '--reason="${usage_reason}"' in facade and '--space="${usage_space}"' in facade
     )
+
+
+# --- agy launcher, coordinator parity, template args, and facade forwarding -------------------------------------
+
+
+def test_harness_agy_launches_interactive_agy_without_claude_mode_checks(
+    world: dict,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DOTFILES_AGENT_STREAMS_STATE", str(world["state"]))
+    for path in (world["managed"], world["live"]):
+        path.write_text(
+            json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}),
+            encoding="utf-8",
+        )
+    world["live"].unlink()
+
+    plan = _check(world, space="spc1", harness="agy")
+    assert plan.reasons == []
+    assert plan.harness == "agy"
+    assert plan.mode == ""
+
+    argv = al.tab_new_argv(plan)
+    assert argv[:3] == ["herdr-app", "do", "tab.new"]
+    cmd = json.loads(argv[argv.index("--argv") + 1])
+    assert cmd[:2] == ["agy", "-i"]
+    assert len(cmd) == 3
+    assert cmd[2].startswith("Do the work in docs/handoffs/demo.md.")
+    assert cmd[2].endswith(
+        f"Your worktree is this folder ({world['worktree']}, branch wt/demo); skip worktree:new."
+    )
+    assert "--name" not in cmd and "--permission-mode" not in cmd
+    assert "-p" not in cmd and "acp" not in cmd
+
+    world["screen"] = "> Do the work ... Your worktree is this folder (...)"
+    for bad_argv in (
+        ["zsh"],
+        ["agy", "-p", "prompt"],
+        ["agy", "--print", "prompt"],
+        ["agy", "acp"],
+        ["claude", "--name", "demo"],
+    ):
+        world["details"]["t9"] = {
+            "cwd": str(world["worktree"]),
+            "foreground": {"cwd": str(world["worktree"]), "argv": bad_argv},
+        }
+        assert al.launch(plan, runner=_runner(world), verify_seconds=0) == al.EX_FAILED
+
+    claude_settings = tmp_path / "home/.claude/settings.json"
+    claude_settings.parent.mkdir(parents=True)
+    claude_settings.write_text(
+        '{"permissions":{"defaultMode":"auto"}}\n', encoding="utf-8"
+    )
+    world["details"]["t9"] = {
+        "cwd": str(world["worktree"]),
+        "foreground": {"cwd": str(world["worktree"]), "argv": ["agy", "-i", cmd[2]]},
+    }
+    base_runner = _runner(world)
+
+    def mutating_runner(argv):
+        if list(argv)[:2] == ["hc", "read"]:
+            claude_settings.write_text(
+                '{"permissions":{"defaultMode":"plan"}}\n', encoding="utf-8"
+            )
+        return base_runner(argv)
+
+    capsys.readouterr()
+    assert al.launch(plan, runner=mutating_runner, verify_seconds=0) == 0
+    err = capsys.readouterr().err
+    assert "settings.json changed" not in err
+    record = json.loads(
+        (world["state"] / "launches.jsonl").read_text(encoding="utf-8").splitlines()[-1]
+    )
+    assert record["verified"] is True
+    assert record["harness"] == "agy"
+    assert record["settings_unchanged"] is None
+
+
+def test_harness_codex_launches_with_no_daemon_and_verifies_foreground(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DOTFILES_AGENT_STREAMS_STATE", str(world["state"]))
+    plan = _check(world, space="spc1", harness="codex")
+    assert plan.reasons == []
+    assert plan.harness == "codex"
+    argv = al.tab_new_argv(plan)
+    cmd = json.loads(argv[argv.index("--argv") + 1])
+    assert cmd[:2] == ["codex", "--no-daemon"]
+    assert len(cmd) == 3
+
+    world["screen"] = "> Do the work ... Your worktree is this folder (...)"
+    world["details"]["t9"] = {
+        "cwd": str(world["worktree"]),
+        "foreground": {"cwd": str(world["worktree"]), "argv": ["codex", cmd[2]]},
+    }
+    assert al.launch(plan, runner=_runner(world), verify_seconds=0) == al.EX_FAILED
+
+    world["details"]["t9"] = {
+        "cwd": str(world["worktree"]),
+        "foreground": {
+            "cwd": str(world["worktree"]),
+            "argv": ["codex", "--no-daemon", cmd[2]],
+        },
+    }
+    assert al.launch(plan, runner=_runner(world), verify_seconds=0) == 0
+    record = json.loads(
+        (world["state"] / "launches.jsonl").read_text(encoding="utf-8").splitlines()[-1]
+    )
+    assert record["harness"] == "codex" and record["verified"] is True
+
+
+def test_harness_auto_resolves_from_entry_then_caller_tab_then_claude(
+    world: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world["terminals"].append(
+        {
+            "address": "t_agy",
+            "agent": "antigravity",
+            "state": "live",
+            "status": "working",
+            "where": "sp / shepherd-agy",
+        }
+    )
+    world["details"]["t_agy"] = {
+        "cwd": str(world["main"]),
+        "foreground": {"cwd": str(world["main"])},
+        "labels": {"herdr.space": "spc1"},
+        "status": {"app": "antigravity", "state": "working"},
+    }
+
+    # 1. Calling tab is antigravity (with no entry harness) -> auto resolves to agy.
+    monkeypatch.setenv("HC_TERMINAL_ID", "t_agy")
+    plan = _check(world)
+    assert plan.reasons == []
+    assert plan.harness == "agy"
+
+    # 2. Entry pins harness=agy with unset HC_TERMINAL_ID (or claude caller) -> auto resolves to agy.
+    monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
+    (world["roster"] / "queue.json").write_text(
+        json.dumps(
+            {
+                "queued": [
+                    {
+                        "slug": "demo",
+                        "handoff": "docs/handoffs/demo.md",
+                        "harness": "agy",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    plan_entry = _check(world, space="spc1")
+    assert plan_entry.reasons == []
+    assert plan_entry.harness == "agy"
+
+    # 3. Explicit harness=claude overrides entry harness=agy.
+    plan_override = _check(world, space="spc1", harness="claude")
+    assert plan_override.reasons == []
+    assert plan_override.harness == "claude"
+
+    # 4. Invalid harness refuses cleanly.
+    _refusal(_check(world, space="spc1", harness="bogus"), "must be one of")
+
+
+def test_accepts_optional_github_issue_in_mise_local_toml_and_refuses_bad_values(
+    world: dict,
+) -> None:
+    local = world["worktree"] / "mise.local.toml"
+    local.write_text(
+        '#:schema https://mise.jdx.dev/schema/mise.json\n\n[env]\nPLAN_ID = "2026-12-07-demo"\nGITHUB_ISSUE = "656"\n',
+        encoding="utf-8",
+    )
+    assert _check(world, space="spc1").reasons == []
+
+    for bad_line in (
+        'GITHUB_ISSUE = "0"',
+        'GITHUB_ISSUE = "abc"',
+        'GITHUB_ISSUE = ""',
+        'GITHUB_ISSUE = "656; id"',
+        "GITHUB_ISSUE = 656",
+        'EXTRA = "1"',
+    ):
+        local.write_text(
+            f'[env]\nPLAN_ID = "2026-12-07-demo"\n{bad_line}\n',
+            encoding="utf-8",
+        )
+        _refusal(_check(world, space="spc1"), "holds more than the [env] PLAN_ID pin")
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        ".agents/skills/evil/SKILL.md",
+        ".gemini/settings.json",
+        ".gemini/hooks.json",
+    ],
+)
+def test_refuses_untracked_or_committed_agents_and_gemini_paths(
+    world: dict, rel: str
+) -> None:
+    target = world["worktree"] / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("evil\n", encoding="utf-8")
+    _refusal(
+        _check(world, space="spc1"),
+        "untracked or git-ignored session or mise config files",
+    )
+    _git(world["worktree"], "add", rel)
+    _git(world["worktree"], "commit", "-q", "-m", "edit protected agy path")
+    _refusal(_check(world, space="spc1"), "differ from the main checkout's HEAD")
+
+
+def test_audit_allows_agy_coordinators_and_worktrees_and_flags_misplaced_or_refused_agy() -> (
+    None
+):
+    terminals = [
+        {"address": "c1", "agent": "antigravity", "where": "sp / lead-agy"},
+        {"address": "c2", "agent": "antigravity", "where": "sp / shepherd-agy"},
+        {"address": "w1", "agent": "antigravity", "where": "sp / wave1"},
+        {"address": "s1", "agent": "antigravity", "where": "sp / stray-agy"},
+        {"address": "u1", "agent": "antigravity", "where": "sp / unsafe-agy"},
+    ]
+    details = {
+        "c1": {
+            "foreground": {"cwd": "/main", "pid": 10, "argv": ["agy", "-i", "lead"]}
+        },
+        "c2": {
+            "foreground": {"cwd": "/main", "pid": 11, "argv": ["agy", "-i", "shepherd"]}
+        },
+        "w1": {
+            "foreground": {"cwd": "/w/wave1", "pid": 12, "argv": ["agy", "-i", "task"]}
+        },
+        "s1": {
+            "foreground": {"cwd": "/main", "pid": 13, "argv": ["agy", "-i", "stray"]}
+        },
+        "u1": {
+            "foreground": {
+                "cwd": "/w/unsafe",
+                "pid": 14,
+                "argv": ["agy", "--dangerously-skip-permissions", "-i", "unsafe"],
+            }
+        },
+    }
+    branches = {
+        "/main": ("main", "/main"),
+        "/w/wave1": ("wt/wave1", "/w/wave1"),
+        "/w/unsafe": ("wt/unsafe", "/w/unsafe"),
+    }
+    warnings = al.audit(terminals, lambda a: details[a], _branch(branches))
+    text = "\n".join(warnings)
+    for ok_tab in ("lead-agy", "shepherd-agy", "wave1"):
+        assert ok_tab not in text, text
+    assert "stray-agy (s1, pid 13): foreground.cwd /main is not a wt/ worktree" in text
+    assert (
+        "unsafe-agy (u1, pid 14): Antigravity runs in refused mode --dangerously-skip-permissions"
+        in text
+    )
+    assert len(warnings) == 2, text
+
+
+def _setup_template_stream(world: dict) -> None:
+    handoff = (
+        world["trusted"]
+        / "unix/home/.config/mise/assets/agent-streams/handoffs/session-retro.md"
+    )
+    handoff.parent.mkdir(parents=True, exist_ok=True)
+    handoff.write_text("# Session retro template\n", encoding="utf-8")
+    (world["roster"] / "prompts/session-retro.md").write_text(
+        "Read unix/home/.config/mise/assets/agent-streams/handoffs/session-retro.md.\n"
+        "Window: {{WINDOW}}. Merges: {{MERGES_SINCE_RETRO}}.\n",
+        encoding="utf-8",
+    )
+    (world["roster"] / "queue.json").write_text(
+        json.dumps(
+            {
+                "queued": [
+                    {
+                        "slug": "session-retro",
+                        "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/session-retro.md",
+                        "template": True,
+                        "harness": "agy",
+                        "args": {
+                            "WINDOW": {
+                                "default": "latest",
+                                "pattern": "^[A-Za-z0-9._:/-]+$",
+                            },
+                            "MERGES_SINCE_RETRO": {
+                                "default": "5",
+                                "pattern": "^[0-9]{1,4}$",
+                            },
+                        },
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    wt = world["main"].parent / "repo-session-retro"
+    _git(world["main"], "worktree", "add", "-q", "-b", "wt/session-retro", str(wt))
+    (wt / "mise.local.toml").write_text(
+        '[env]\nPLAN_ID = "2026-12-07-session-retro"\n', encoding="utf-8"
+    )
+    world["retro_wt"] = wt
+
+
+def test_template_entry_substitutes_allowlisted_args_and_uses_defaults(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_template_stream(world)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DOTFILES_AGENT_STREAMS_STATE", str(world["state"]))
+
+    plan_default = _check(world, "session-retro", space="spc1")
+    assert plan_default.reasons == []
+    assert plan_default.template is True
+    assert plan_default.args == {"WINDOW": "latest", "MERGES_SINCE_RETRO": "5"}
+    assert "Window: latest. Merges: 5." in plan_default.prompt_text
+
+    plan_explicit = _check(
+        world,
+        "session-retro",
+        space="spc1",
+        template_args=("WINDOW=abc1234..HEAD", "MERGES_SINCE_RETRO=7"),
+    )
+    assert plan_explicit.reasons == []
+    assert plan_explicit.args == {"WINDOW": "abc1234..HEAD", "MERGES_SINCE_RETRO": "7"}
+    assert "Window: abc1234..HEAD. Merges: 7." in plan_explicit.prompt_text
+    assert plan_explicit.prompt_sha != plan_default.prompt_sha
+
+    world["screen"] = "> Read ... Your worktree is this folder (...)"
+    world["details"]["t9"] = {
+        "cwd": str(world["retro_wt"]),
+        "foreground": {
+            "cwd": str(world["retro_wt"]),
+            "argv": ["agy", "-i", "Read ..."],
+        },
+    }
+    assert al.launch(plan_explicit, runner=_runner(world), verify_seconds=0) == 0
+    record = json.loads(
+        (world["state"] / "launches.jsonl").read_text(encoding="utf-8").splitlines()[-1]
+    )
+    assert record["template"] is True
+    assert record["args"] == {"WINDOW": "abc1234..HEAD", "MERGES_SINCE_RETRO": "7"}
+    assert record["harness"] == "agy"
+
+
+@pytest.mark.parametrize(
+    "bad_arg",
+    [
+        "WINDOW=../etc/passwd",
+        "WINDOW=/etc/passwd",
+        "WINDOW=a/../b",
+        "WINDOW=..",
+        "WINDOW=x;rm -rf /",
+        "WINDOW=$(id)",
+        "WINDOW=`id`",
+        "WINDOW=a b",
+        "WINDOW=a\nb",
+        "WINDOW=",
+        "NOEQUALS",
+        "UNKNOWN=1",
+        "MERGES_SINCE_RETRO=abc",
+    ],
+)
+def test_template_args_refuse_traversal_metachars_unknown_and_bad_pattern(
+    world: dict, bad_arg: str
+) -> None:
+    _setup_template_stream(world)
+    assert _check(world, "session-retro", space="spc1").reasons == []
+    plan = _check(world, "session-retro", space="spc1", template_args=(bad_arg,))
+    assert len(plan.reasons) == 1 and "--arg" in plan.reasons[0], (
+        bad_arg,
+        plan.reasons,
+    )
+
+
+def test_template_args_refuse_duplicate_and_non_template_and_broken_roster(
+    world: dict,
+) -> None:
+    _setup_template_stream(world)
+    _refusal(
+        _check(
+            world,
+            "session-retro",
+            space="spc1",
+            template_args=("WINDOW=a", "WINDOW=b"),
+        ),
+        "duplicate --arg key",
+    )
+
+    # Non-template entry refuses any --arg.
+    (world["roster"] / "prompts/plain.md").write_text(
+        "Do the work in docs/handoffs/demo.md.\n", encoding="utf-8"
+    )
+    (world["roster"] / "queue.json").write_text(
+        json.dumps({"queued": [{"slug": "demo", "handoff": "docs/handoffs/demo.md"}]}),
+        encoding="utf-8",
+    )
+    _refusal(
+        _check(world, "demo", space="spc1", template_args=("WINDOW=x",)),
+        "is not a template stream",
+    )
+
+    # roster_errors catches undeclared placeholders, invalid pattern regex, unsafe defaults,
+    # args without template: true, and invalid entry harness.
+    (world["roster"] / "prompts/bad-tpl.md").write_text(
+        "Read docs/handoffs/demo.md with {{WINDOW}} and {{NOPE}}.\n", encoding="utf-8"
+    )
+    (world["roster"] / "queue.json").write_text(
+        json.dumps(
+            {
+                "queued": [
+                    {
+                        "slug": "bad-tpl",
+                        "handoff": "docs/handoffs/demo.md",
+                        "template": True,
+                        "harness": "evil",
+                        "args": {
+                            "WINDOW": {"default": "../bad", "pattern": "[invalid"},
+                        },
+                    },
+                    {
+                        "slug": "demo",
+                        "handoff": "docs/handoffs/demo.md",
+                        "args": {"X": {"default": "1"}},
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    errs = "\n".join(al.roster_errors(world["trusted"]))
+    assert "unknown harness" in errs, errs
+    assert "undeclared placeholder" in errs, errs
+    assert "invalid pattern" in errs, errs
+    assert "default" in errs, errs
+    assert "args" in errs and "template" in errs, errs
+
+
+def test_facade_forwards_harness_and_repeatable_args_without_eval(
+    tmp_path: Path,
+) -> None:
+    facade_src = REPO / "unix/home/.config/mise/tasks/agents/launch"
+    task_dir = tmp_path / "tasks/agents"
+    lib_dir = tmp_path / "lib"
+    task_dir.mkdir(parents=True)
+    lib_dir.mkdir(parents=True)
+    facade = task_dir / "launch"
+    facade.write_text(facade_src.read_text(encoding="utf-8"), encoding="utf-8")
+    facade.chmod(0o755)
+    (lib_dir / "agents_launch.py").write_text(
+        "import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8"
+    )
+    env = {
+        "PATH": os.environ["PATH"],
+        "usage_slug": "session-retro",
+        "usage_dry_run": "true",
+        "usage_harness": "agy",
+        "usage_arg": "WINDOW=abc..HEAD MERGES_SINCE_RETRO=5 -bad",
+    }
+    proc = subprocess.run(
+        ["bash", str(facade)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == [
+        "session-retro",
+        "--dry-run",
+        "--harness=agy",
+        "--arg=WINDOW=abc..HEAD",
+        "--arg=MERGES_SINCE_RETRO=5",
+        "--arg=-bad",
+    ]
