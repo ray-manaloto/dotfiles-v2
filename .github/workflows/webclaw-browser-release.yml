@@ -103,6 +103,9 @@ jobs:
       - name: Install the locked Rust toolchain
         env:
           MISE_GITHUB_TOKEN: ${{ github.token }}
+          # The global config's postinstall tasks can auto-install tools; this job
+          # installs exactly the locked rust and cmake it needs.
+          MISE_NO_HOOKS: '1'
         run: |
           mise trust --all
           MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C "${MISE_CONFIG_DIR}" install --locked rust cmake
@@ -132,13 +135,16 @@ jobs:
             echo "webclaw was built without the requested browser feature: ${version_out}" >&2
             exit 1
           fi
+          # AGPL-3.0-only: convey the license text with the object code.
+          curl -fsSL "https://raw.githubusercontent.com/0xMassi/webclaw/${REV}/LICENSE" -o "${out}/LICENSE"
           echo "OUT=${out}" >> "${GITHUB_ENV}"
 
       - name: Package the browser artifact
         run: |
           asset="webclaw-cli-${VERSION}-${PLATFORM}.tar.gz"
           mkdir -p dist
-          tar -C "${OUT}" -czf "dist/${asset}" bin/webclaw
+          tar -C "${OUT}" -czf "dist/${asset}" bin/webclaw LICENSE
+          tar -tzf "dist/${asset}"
           if command -v sha256sum >/dev/null 2>&1; then
             ( cd dist && sha256sum "${asset}" > "${asset}.sha256" )
           else
