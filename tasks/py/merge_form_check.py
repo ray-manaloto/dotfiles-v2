@@ -26,8 +26,18 @@ MARKER = re.compile(r"<!--\s*merge-form:\s*(queue|direct)\s*-->")
 
 def live_has_queue() -> bool | None:
     """True/False from the live rules for `main`, None when they cannot be read."""
+    try:
+        rules = _read_rules()
+    except (OSError, ValueError):  # no gh binary, unreadable file, or a non-JSON reply
+        return None
+    if not isinstance(rules, list):
+        return None
+    return any(isinstance(r, dict) and r.get("type") == "merge_queue" for r in rules)
+
+
+def _read_rules():
     if os.environ.get("DOTFILES_DOCTOR_CANARY") == "1":
-        rules = json.loads(Path(".merge-form/rules.json").read_text(encoding="utf-8"))
+        return json.loads(Path(".merge-form/rules.json").read_text(encoding="utf-8"))
     else:
         repo = subprocess.run(
             ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
@@ -36,7 +46,7 @@ def live_has_queue() -> bool | None:
             stdin=subprocess.DEVNULL,
         )
         if repo.returncode != 0 or "/" not in repo.stdout:
-            return None
+            raise ValueError("gh repo view failed")
         out = subprocess.run(
             ["gh", "api", f"repos/{repo.stdout.strip()}/rules/branches/main"],
             capture_output=True,
@@ -44,11 +54,8 @@ def live_has_queue() -> bool | None:
             stdin=subprocess.DEVNULL,
         )
         if out.returncode != 0:
-            return None
-        rules = json.loads(out.stdout)
-    if not isinstance(rules, list):
-        return None
-    return any(isinstance(r, dict) and r.get("type") == "merge_queue" for r in rules)
+            raise ValueError("gh api rules failed")
+        return json.loads(out.stdout)
 
 
 def main() -> int:

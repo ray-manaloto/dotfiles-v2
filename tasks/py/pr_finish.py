@@ -332,7 +332,7 @@ def wait_for_queue_merge(args, repo: str, url: str) -> None:
     say(
         f"#{args.pr} is queued; waiting for the merge queue to merge it (events, up to {total}s)"
     )
-    absent = 0  # consecutive reads of an OPEN PR with no queue entry (the entry can lag the enqueue)
+    absent_since = None  # when an OPEN PR was first seen with no queue entry (the entry can lag the enqueue)
     listen_failures = 0
     first = True
     while True:
@@ -348,8 +348,13 @@ def wait_for_queue_merge(args, repo: str, url: str) -> None:
             raise Fail(
                 f"#{args.pr} is {q['state']} after queueing; {merge_group_hint(repo, args.pr)}"
             )
-        absent = absent + 1 if not q["queued"] else 0
-        if absent >= 3:
+        if q["queued"]:
+            absent_since = None
+        elif absent_since is None:
+            absent_since = time.monotonic()
+        absent = 0 if absent_since is None else 1
+        # Refuse only after the entry has been absent for a while (a fast listen exit must not shorten it).
+        if absent_since is not None and time.monotonic() - absent_since >= 120:
             raise Fail(
                 f"#{args.pr} left the merge queue unmerged; {merge_group_hint(repo, args.pr)}"
             )
