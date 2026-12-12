@@ -105,6 +105,10 @@ PROTECTED_PATHS = (
     "CLAUDE.local.md",
     ".agents",
     ".gemini",
+    ".codex",
+    "AGENTS.md",
+    "AGENTS.override.md",
+    "GEMINI.md",
 )
 # Every config file mise loads from the worktree root (cwd and its ancestors only; never subdirectories): mise.toml,
 # mise.local.toml, mise.<env>[.local].toml, .mise*.toml, mise/, .mise/, .config/mise*.toml, .config/mise/ (config,
