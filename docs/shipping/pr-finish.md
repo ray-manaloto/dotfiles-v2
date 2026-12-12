@@ -59,8 +59,14 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 5. **Bot sweep**: read every bot line comment once; fix real findings by going back to step 2. At most three pushes for one
    cause; after that, report to the owner.
 6. **Merge** (the lead's step, the same for every task agent in every environment, D103): a task agent stops when `pr:ship` prints READY. After READY the lead re-runs `hk check --all` on that exact head with a clean tree, then
-   `gh pr merge N --merge --match-head-commit <sha> --author-email <owner noreply>` (the form the owner's auto-mode policy
-   allows; `pr:ship` prints the exact command with the owner's GitHub noreply address). A moved head makes the merge fail closed.
+   <!-- merge-form: queue -->
+   `gh pr merge N --merge --match-head-commit <sha>` (the form the owner's auto-mode policy allows). `main` has had a merge
+   queue since 2026-12-11 (ruleset `main: required CI`, `merge_queue` rule), so on `main` the call only enqueues the PR
+   and carries **no** `--author-email`: on a queue branch `gh` always sends `enablePullRequestAutoMerge`, and GitHub
+   rejects a no-reply `authorEmail` there with the misleading "does not have a verified email" (issue #812); with the
+   owner's "keep my email private" setting the queue writes the no-reply address on the merge commit anyway. A branch
+   without a queue (a stack parent `wt/*`, or a repository with no queue rule) keeps
+   `--author-email <owner noreply>` (`pr:ship` prints that hint form; drop the flag on a queue branch). A moved head makes the merge fail closed.
    **Auto-merge (capability after the 0.1.7 pin lands, request lead-only, land still mandatory):** the repository
    flag stays `false` until this pin bump is on `main` — shipkit 0.1.6, still pinned on `main`, refuses `pr:ship`
    while it is `true`. After the merge lands and `pr:land` (steps 7-8) has synced hosts to shipkit 0.1.7, the lead
@@ -72,12 +78,13 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    [review and receipts](review-and-receipts.md#decision)).
    The lead requests it only after READY, the step-6 `hk check --all` re-run on the exact head, receipts, the bot
    sweep and the OpenAI gate pass:
-   `gh pr merge N --auto --merge --match-head-commit <full sha> --author-email <owner noreply>`; cancel with
+   `gh pr merge N --auto --merge --match-head-commit <full sha>` (plus `--author-email <owner noreply>` only on a
+   branch without a merge queue); cancel with
    `gh pr merge N --disable-auto`. Order matters: at READY the required checks are already green, so requesting
-   `--auto` merges immediately — before the re-run or without `--author-email` it would bypass both.
+   `--auto` merges immediately — before the re-run it would bypass it.
    That form is lead/owner-terminal only, not a Claude-lead form: managed Claude policy allows a Claude lead only
-   the immediate `--merge` form above (never `--auto`), and `pr:finish` does not yet request auto-merge — it
-   merges immediately with the sanctioned form. Until either changes, a Claude lead uses the immediate form.
+   the `--merge` form above (never `--auto`), and `pr:finish` does not request auto-merge.
+   On a queue branch the `--merge` form is itself the enrollment; `pr:finish` then waits for the real merge (below).
    This is option (b) — request only after receipts — over fire-and-forget (a): `pr:finish` already merges
    immediately once checks are green, and the `--auto` form exists so a non-Claude lead can record the merge
    intent on the PR itself; requesting it earlier would let required CI alone bypass the local gates and review
@@ -86,9 +93,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `pr:finish` skips the merge for an already-MERGED PR at the same sha, records the review and runs `pr:land`.
    Without a land dispatcher an auto-merged PR strands exactly those steps: code on `main` while the main
    checkout, worktree cleanup, plan close and guest syncs lag until someone runs `pr:finish`/`pr:land`.
-   Merge queue is not enabled (the API accepts a `merge_queue` rule on this plan — probe accepted and rolled back
-   2026-12-08, see the decision note in review-and-receipts); if a queue is later enabled with a timeout above
-   observed CI time, the `--auto` form above is also the enrollment form.
+   The merge queue is enabled on `main` (2026-12-11; see the decision note in review-and-receipts). The doctor check
+   `merge-form-docs` reads the live ruleset and fails when the `merge-form` marker above disagrees with it.
    **`pr:finish` reference** (the lead's single command for steps 6-8 instead of running them by hand):
    `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <full sha> (--proposals <file.json> | --no-new-proposals --reason <text>) [--dry-run]` runs steps 6-8
    from the task worktree under mise's `python3`. Before it merges it checks, in order: local `HEAD == --sha` with a clean tree; PLAN_ID (from the
@@ -111,7 +117,12 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `--skip-openai-review --openai-review-reason "<20+ chars>"`; an override is appended to the review notes. Docs-only (the workflow's `paths:` filter, which
    still reviews `AGENTS.md`, `SKILL.md` and `CLAUDE.md`), fork and private cases skip cleanly.
    Before any merge or ledger write it refuses when the PR has no usable commit timestamp (`pr:land`'s review window cannot be computed; `--dry-run` warns).
-   It then merges with exactly the sanctioned command (skipped when the PR is already MERGED at the same sha), records each proposal and the review
+   It then merges with exactly the sanctioned command (skipped when the PR is already MERGED at the same sha or already in the queue). It reads `isMergeQueueEnabled` for the PR
+   (a GraphQL read; `gh pr view --json` has no such field): when true the command omits `--author-email`, and after the call
+   `pr:finish` waits for the actual merge with `gh event listen --event com.github.pull_request.state.changed.v1` (10-minute slices that re-read the
+   queue entry, 90 minutes in total; no sleep loop) before recording the review. A PR that leaves the queue unmerged is refused with the `merge_group`
+   run to read (`gh run list --event merge_group`). If `gh pr merge` still fails with "does not have a verified email", the output adds the real cause (issue #812).
+   It records each proposal and the review
    (computing `plan-sha256`, passing the absolute `--plan-path` and `--repo-root`; a review already recorded that `pr:land` would accept (same `plan_id`, a finished outcome, timestamp at or after the PR's first commit) is not recorded
    twice, and after recording it re-checks that predicate and stops before `pr:land` if it fails), runs `learn:mark --status shipped` with the merge sha for each `--closes-proposal <id>`, runs `pr:land`
    and prints the merge sha and the main checkout's branch and head. The repository comes from `gh repo view` (or `--repo`). `--dry-run` runs the read-only checks, prints the OpenAI verdict, turns a learn-input, bot-comment or OpenAI refusal into a warning and carries on past it, so one dry run can surface all three kinds of blocker together instead of one at a time (some other refusals — a head-sha mismatch, failing required checks, not `MERGEABLE`, stack membership — still stop a dry run, and within the learn inputs the first problem found is the one reported), and prints the rest.

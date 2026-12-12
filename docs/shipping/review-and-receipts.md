@@ -35,13 +35,13 @@ Applies to every agent-authored change in this public repository.
   `Image Build`, with `strict_required_status_checks_policy = false` (a stale branch need not be up to date) and a
   RepositoryRole bypass actor (actor_id 5, `always`; the current user can always bypass). So an auto-merge request
   can only fire once those three checks pass on the head.
-- **Merge queue: API-supported, not enabled.** On 2026-12-08 a probe `PUT` adding a `merge_queue` rule
-  (`MERGE`, `ALLGREEN`, `check_response_timeout_minutes: 5`, 5 entries to build/merge, min 1) to ruleset 28122634
-  was accepted (HTTP 200), then immediately rolled back to the captured pre-probe JSON (re-GET verified identical
-  name/target/enforcement/conditions/rules/bypass actors). It was not left enabled: the 5-minute timeout leaves
-  under 20 seconds of margin over the observed 4m42s `Lint, Gates, and Tests` run (PR #692), and a live queue
-  would break `pr:finish`'s direct `--merge` form until it enrolls PRs with `--auto`. Re-enabling needs a timeout
-  comfortably above observed CI time (recommend at least 30m) plus that `pr:finish` change. Rollback for any
+- **Merge queue: enabled (2026-12-11).** Ruleset 28122634 carries a `merge_queue` rule (`MERGE`, `ALLGREEN`,
+  `check_response_timeout_minutes: 60`, 5 entries to build/merge, min 1). A 2026-12-08 probe with a 5-minute
+  timeout was rolled back because it left under 20 seconds of margin over the observed 4m42s `Lint, Gates, and
+  Tests` run (PR #692). On a queue branch `gh pr merge N --merge --match-head-commit <sha>` enrolls the PR and must
+  not carry `--author-email` (GitHub rejects a no-reply address on `enablePullRequestAutoMerge`, issue #812);
+  `pr:finish` drops it there, waits for the real merge and keeps the flag on non-queue branches (see
+  [PR finish](pr-finish.md#pr-finish) step 6). Rollback for any
   future ruleset change: re-`PUT` the captured JSON (`name`/`target`/`enforcement`/`conditions`/`rules`/
   `bypass_actors` only) to `/repos/ray-manaloto/dotfiles-v2/rulesets/28122634` and re-GET to verify.
 - Hosted Claude Ship (Code Review, PR Steward) is out of scope: the docs restrict it to Team and Enterprise organizations.
