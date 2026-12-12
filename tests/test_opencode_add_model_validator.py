@@ -59,6 +59,30 @@ def test_vendored_schemas_cover_every_external_ref() -> None:
     )
 
 
+def test_refresh_writes_nothing_when_a_fetch_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    validator = _load_validator()
+    first, second = tmp_path / "a.json", tmp_path / "b.json"
+    monkeypatch.setattr(validator, "SCHEMA_SOURCES", {"u1": first, "u2": second})
+    calls = {"n": 0}
+
+    def _fetch(url: str) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"ok": True}
+        raise OSError("boom")
+
+    monkeypatch.setattr(validator, "fetch_json", _fetch)
+    monkeypatch.setattr(sys, "argv", ["validate_config.py", "--refresh-schema"])
+    with pytest.raises(SystemExit) as exc:
+        validator.main()
+    assert exc.value.code == 2
+    assert not first.exists() and not second.exists(), (
+        "a partial refresh must not leave a mismatched pair of schemas"
+    )
+
+
 def test_validation_run_uses_no_network(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

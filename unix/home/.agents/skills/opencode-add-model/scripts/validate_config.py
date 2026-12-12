@@ -110,14 +110,16 @@ def main():
         i += 1
 
     if refresh:
-        for url, path in SCHEMA_SOURCES.items():
+        fetched = {}
+        for url in SCHEMA_SOURCES:
             try:
-                content = fetch_json(url)
+                fetched[url] = fetch_json(url)
             except (urllib.error.URLError, OSError, ValueError) as exc:
                 print(f"error: could not fetch {url}: {exc}")
                 sys.exit(2)
+        for url, path in SCHEMA_SOURCES.items():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8")
+            path.write_text(json.dumps(fetched[url], indent=2) + "\n", encoding="utf-8")
             print(f"refreshed {path} from {url}")
         sys.exit(0)
 
