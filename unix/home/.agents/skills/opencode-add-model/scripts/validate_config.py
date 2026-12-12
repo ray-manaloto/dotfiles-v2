@@ -72,12 +72,14 @@ def parse_jsonc(text):
         if c == "/" and i + 1 < n:
             nxt = text[i + 1]
             if nxt == "/":
-                j = text.find("\n", i)
-                i = n if j == -1 else j
+                ends = [p for p in (text.find("\n", i), text.find("\r", i)) if p != -1]
+                i = min(ends) if ends else n
                 continue
             if nxt == "*":
                 j = text.find("*/", i + 2)
-                i = n if j == -1 else j + 2
+                if j == -1:
+                    raise ValueError("unterminated block comment")
+                i = j + 2
                 continue
         if c in "}]":
             # Drop a trailing comma before the closer (never inside strings).
@@ -143,7 +145,7 @@ def main():
 
     validator = Draft202012Validator(schema, registry=Registry(retrieve=retrieve))
     try:
-        with open(config_path) as f:
+        with open(config_path, encoding="utf-8") as f:
             cfg = parse_jsonc(f.read())
     except OSError as exc:
         print(f"error: cannot read {config_path}: {exc}")
@@ -158,9 +160,11 @@ def main():
         for e in errors[:20]:
             msg = "/".join(map(str, e.absolute_path))
             # Never echo the instance: error messages can embed a literal secret.
-            expected = json.dumps(e.validator_value)[:80] if e.validator_value else ""
-            detail = f" (expected {expected})" if expected else ""
-            print(f" - /{msg} -> {e.validator} failed{detail}")
+            try:
+                expected = json.dumps(e.validator_value)[:80]
+            except TypeError:
+                expected = str(e.validator_value)[:80]
+            print(f" - /{msg} -> {e.validator} failed (expected {expected})")
         sys.exit(1)
     print(f"VALID: {config_path} conforms to {SCHEMA_URL}")
 
