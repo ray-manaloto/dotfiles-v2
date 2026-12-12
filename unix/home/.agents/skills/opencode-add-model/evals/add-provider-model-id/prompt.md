@@ -7,4 +7,4 @@ allowed_tools: [Read, Glob, Grep, Skill, Write, Edit, Bash, WebFetch, WebSearch]
 
 # Add a model by provider/model ID
 
-Wire up the model `z-ai/glm-5.3-flash` from the `nvidia` provider in my OpenCode config. Figure out the correct entry (exact model ID, limits, capabilities) from the provider docs/models.dev, add it, and verify. Target the scratch copy at ${TMPDIR:-/tmp}/opencode/eval-opencode.json (create it with `cp ~/.config/opencode/opencode.json ...` first) — do NOT touch the real global config. Skip the live API test run.
+Wire up the model `z-ai/glm-5.3-flash` from the `nvidia` provider in my OpenCode config. Figure out the correct entry (exact model ID, limits, capabilities) from the provider docs/models.dev, add it, and verify. Target a scratch copy at `$(mktemp -d)/opencode.json` (create it with `cp` from this skill's `evals/fixtures/opencode.fixture.json` first; remove the temp dir when done) — do NOT touch the real global config. Skip the live API test run.

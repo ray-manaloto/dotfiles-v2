@@ -173,5 +173,6 @@ Run this when the config is mise-managed in a dotfiles-style repo (e.g. dotfiles
 ## Test cases
 
 `evals/` contains runnable cases (scratch config target, so they never touch the real global
-config). To run one manually: copy `~/.config/opencode/opencode.json` to a scratch path, then
-follow this SKILL.md against `evals/<case>/prompt.md`.
+config). To run one manually: copy `evals/fixtures/opencode.fixture.json` (credential-free) into a
+private temp dir (`mktemp -d`), then follow this SKILL.md against `evals/<case>/prompt.md` and
+remove the temp dir when done.

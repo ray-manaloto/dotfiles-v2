@@ -109,3 +109,6 @@ tail -n 200 ~/.local/share/opencode/log/opencode.log | grep -i -E "warn|unsuppor
 ```
 
 A 429 from a free tier is a skip: report "live unverified", never a pass.
+
+The validator never touches the network: the OpenCode and models.dev schemas are vendored under
+`references/schemas/`; `--refresh-schema` is the explicit opt-in that re-fetches and rewrites them.

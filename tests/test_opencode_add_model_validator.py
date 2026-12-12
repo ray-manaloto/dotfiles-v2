@@ -1,0 +1,89 @@
+"""Unit tests for the opencode-add-model validator: JSONC parsing and pinned schemas."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+SCRIPT = (
+    Path(__file__).resolve().parents[1]
+    / "unix/home/.agents/skills/opencode-add-model/scripts/validate_config.py"
+)
+
+
+def _load_validator() -> Any:
+    spec = importlib.util.spec_from_file_location("validate_config", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_block_comment_does_not_merge_tokens() -> None:
+    validator = _load_validator()
+    # Removing `/* c */` outright would turn [1/* c */2] into the valid JSON [12].
+    with pytest.raises(json.JSONDecodeError):
+        validator.parse_jsonc("[1/* c */2]")
+    assert validator.parse_jsonc("[1, /* c */ 2]") == [1, 2]
+    assert validator.parse_jsonc('{"a": 1 /* c */, "b": 2}') == {"a": 1, "b": 2}
+
+
+def test_unterminated_block_comment_is_rejected() -> None:
+    validator = _load_validator()
+    with pytest.raises(ValueError, match="unterminated block comment"):
+        validator.parse_jsonc('{"a": 1} /* unterminated')
+
+
+def test_line_comment_ends_at_lone_cr() -> None:
+    validator = _load_validator()
+    assert validator.parse_jsonc('{\r// c\r"a": 1\r}') == {"a": 1}
+
+
+def test_vendored_schemas_cover_every_external_ref() -> None:
+    validator = _load_validator()
+    refs = set()
+    for path in validator.SCHEMA_SOURCES.values():
+        assert path.is_file(), path
+        text = path.read_text(encoding="utf-8")
+        refs.update(re.findall(r'"\$ref": *"([^"]+)"', text))
+    external = {ref.split("#")[0] for ref in refs if not ref.startswith("#")}
+    assert external <= set(validator.SCHEMA_SOURCES), external - set(
+        validator.SCHEMA_SOURCES
+    )
+
+
+def test_validation_run_uses_no_network(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    validator = _load_validator()
+
+    def _no_network(url: str) -> Any:
+        raise AssertionError(f"network used: {url}")
+
+    monkeypatch.setattr(validator, "fetch_json", _no_network)
+    config = tmp_path / "opencode.json"
+    config.write_text(
+        '{"$schema": "https://opencode.ai/config.json",'
+        ' "providers": {"acme": {'
+        '"package": "@opencode/ai/providers/openai-compatible",'
+        '"models": {"m": {"name": "M", "limit": {"context": 1000, "output": 100}}}}}}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["validate_config.py", str(config), "--expect", "acme/m"]
+    )
+    with pytest.raises(SystemExit) as exc:
+        validator.main()
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "FOUND: acme/m" in out
+    assert "M" not in out.split("FOUND: acme/m")[1], (
+        "the matched entry must never be printed, only the selector"
+    )

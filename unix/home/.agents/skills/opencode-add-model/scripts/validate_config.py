@@ -3,16 +3,18 @@
 check that a given provider/model entry exists.
 
 Usage:
-    validate_config.py [CONFIG_PATH] [--expect provider/model]
+    validate_config.py [CONFIG_PATH] [--expect provider/model] [--refresh-schema]
 
 CONFIG_PATH defaults to ~/.config/opencode/opencode.json, falling back to
 ~/.config/opencode/opencode.jsonc when only that file exists.
+The OpenCode and models.dev schemas are vendored under references/schemas/ so a
+run never touches the network; --refresh-schema is the explicit opt-in that
+re-fetches them.
 Exits 0 when the file is schema-valid (and the --expect entry exists), 1 when
 it is invalid or the entry is missing, and 2 for a usage error, a missing
-dependency, an unreadable or malformed config, or a schema that cannot be
-fetched.
-Requires the jsonschema and referencing packages in the running interpreter
-(e.g. a project venv, `uv add --dev jsonschema referencing`, or `pipx`).
+dependency, an unreadable or malformed config, or a missing/unfetchable schema.
+Requires the jsonschema package in the running interpreter (e.g. a project venv,
+`uv add --dev jsonschema`, or `pipx`).
 """
 
 # ruff: noqa: T201 -- this standalone validator prints its verdict and schema errors.
@@ -21,25 +23,16 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 SCHEMA_URL = "https://opencode.ai/config.json"
+MODELS_DEV_SCHEMA_URL = "https://models.dev/model-schema.json"
+SCHEMA_DIR = Path(__file__).resolve().parent.parent / "references" / "schemas"
+SCHEMA_SOURCES = {
+    SCHEMA_URL: SCHEMA_DIR / "opencode-config.schema.json",
+    MODELS_DEV_SCHEMA_URL: SCHEMA_DIR / "models-dev-model-schema.json",
+}
 UA = {"User-Agent": "Mozilla/5.0"}
-CREDENTIAL_WORDS = ("key", "token", "secret", "auth", "password", "credential")
-
-
-def redact(value):
-    """Replace credential-bearing values at every nesting level."""
-    if isinstance(value, dict):
-        redacted = {}
-        for k, v in value.items():
-            if k.lower() == "headers" or any(w in k.lower() for w in CREDENTIAL_WORDS):
-                redacted[k] = "<redacted>"
-            else:
-                redacted[k] = redact(v)
-        return redacted
-    if isinstance(value, list):
-        return [redact(v) for v in value]
-    return value
 
 
 def fetch_json(url):
@@ -79,6 +72,8 @@ def parse_jsonc(text):
                 j = text.find("*/", i + 2)
                 if j == -1:
                     raise ValueError("unterminated block comment")
+                # Keep a space so `[1/* c */2]` stays `[1 2]`, never `[12]`.
+                out.append(" ")
                 i = j + 2
                 continue
         if c in "}]":
@@ -96,6 +91,7 @@ def parse_jsonc(text):
 def main():
     argv = sys.argv[1:]
     expect = None
+    refresh = False
     positional = []
     i = 0
     while i < len(argv):
@@ -106,8 +102,25 @@ def main():
             expect = argv[i + 1]
             i += 2
             continue
+        if argv[i] == "--refresh-schema":
+            refresh = True
+            i += 1
+            continue
         positional.append(argv[i])
         i += 1
+
+    if refresh:
+        for url, path in SCHEMA_SOURCES.items():
+            try:
+                content = fetch_json(url)
+            except (urllib.error.URLError, OSError, ValueError) as exc:
+                print(f"error: could not fetch {url}: {exc}")
+                sys.exit(2)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8")
+            print(f"refreshed {path} from {url}")
+        sys.exit(0)
+
     config_path = (
         positional[0]
         if positional
@@ -122,25 +135,27 @@ def main():
         from referencing import Registry, Resource
     except ImportError:
         print(
-            "missing dependency — install jsonschema and referencing into this interpreter "
-            "(e.g. a project venv, `uv add --dev jsonschema referencing`, or `pipx`)"
+            "missing dependency — install jsonschema into this interpreter "
+            "(e.g. a project venv, `uv add --dev jsonschema`, or `pipx`)"
         )
         sys.exit(2)
 
-    try:
-        schema = fetch_json(SCHEMA_URL)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        print(f"error: could not fetch {SCHEMA_URL}: {exc}")
+    schema_path = SCHEMA_SOURCES[SCHEMA_URL]
+    if not schema_path.exists():
+        print(f"error: vendored schema missing at {schema_path}; run --refresh-schema")
         sys.exit(2)
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
 
     def retrieve(uri):
-        try:
-            contents = fetch_json(uri)
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            print(f"error: could not fetch {uri}: {exc}")
+        vendored = SCHEMA_SOURCES.get(uri)
+        if vendored is None or not vendored.exists():
+            print(
+                f"error: no vendored schema for {uri}; add it and run --refresh-schema"
+            )
             sys.exit(2)
         return Resource.from_contents(
-            contents, default_specification=referencing.jsonschema.DRAFT202012
+            json.loads(vendored.read_text(encoding="utf-8")),
+            default_specification=referencing.jsonschema.DRAFT202012,
         )
 
     validator = Draft202012Validator(schema, registry=Registry(retrieve=retrieve))
@@ -181,8 +196,7 @@ def main():
                 f"MISSING: no model entry for '{expect}' under providers (or deprecated provider)"
             )
             sys.exit(1)
-        # Never echo credential-bearing values (apiKey, headers, tokens).
-        print(f"FOUND: {expect} -> {json.dumps(redact(entry))[:400]}")
+        print(f"FOUND: {expect}")
     sys.exit(0)
 
 
