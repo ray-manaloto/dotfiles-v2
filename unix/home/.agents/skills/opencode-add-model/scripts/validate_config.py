@@ -174,7 +174,15 @@ def main():
         for url, path in SCHEMA_SOURCES.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(json.dumps(fetched[url], indent=2) + "\n", encoding="utf-8")
+            try:
+                tmp.write_text(
+                    json.dumps(fetched[url], indent=2) + "\n", encoding="utf-8"
+                )
+            except OSError as exc:
+                for leftover in staged.values():
+                    leftover.unlink(missing_ok=True)
+                print(f"error: could not stage {path}: {exc}")
+                sys.exit(2)
             staged[path] = tmp
         backups = {p: (p.read_bytes() if p.exists() else None) for p in staged}
         published = []
