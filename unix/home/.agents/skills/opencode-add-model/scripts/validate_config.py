@@ -173,11 +173,12 @@ def main():
                     f"error: {url} did not return its expected schema; nothing written"
                 )
                 sys.exit(2)
-        unknown = {
-            ref.split("#")[0]
-            for ref in _refs(fetched[SCHEMA_URL])
-            if not ref.startswith("#")
-        } - set(SCHEMA_SOURCES)
+        unknown = set()
+        for document in fetched.values():
+            unknown |= {
+                ref.split("#")[0] for ref in _refs(document) if not ref.startswith("#")
+            }
+        unknown -= set(SCHEMA_SOURCES)
         if unknown:
             print(
                 f"error: schema references unvendored {sorted(unknown)}; nothing written"
