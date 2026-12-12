@@ -18,6 +18,7 @@ class InventoryTargetKind(StrEnum):
 
     HOST = "host"
     PC = "pc"
+    PC_HOST = "pc-host"
     MAC = "mac"
     VM = "vm"
 

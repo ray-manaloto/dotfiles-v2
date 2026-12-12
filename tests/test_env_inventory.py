@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -73,6 +74,9 @@ def _fake_runner_factory(
         for pat in corrupt:
             if pat in cmd_str:
                 return 0, "{not-valid-json", ""
+
+        if exe == "true":
+            return 0, "", ""
 
         if exe == "uname":
             if prefix_home == "/home/dev":
@@ -154,6 +158,19 @@ def _fake_runner_factory(
         if exe == "agy" and "--version" in tool_cmd:
             return 0, "1.5.16\n", ""
 
+        if exe == "agy" and tool_cmd[1:4] == ["plugin", "list", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    [
+                        {"name": "skills", "enabled": True},
+                        {"name": "egm", "version": "0.2.0", "enabled": True},
+                        {"name": "lab", "version": "0.3.0", "enabled": False},
+                    ]
+                ),
+                "",
+            )
+
         if exe == "python3" and "-c" in tool_cmd:
             return (
                 0,
@@ -190,6 +207,31 @@ def _fake_runner_factory(
         if exe == "codex":
             if "--version" in tool_cmd:
                 return 0, "codex-cli 0.172.0\n", ""
+            if tool_cmd[1:6] == [
+                "plugin",
+                "list",
+                "-m",
+                "openai-curated-remote",
+                "--json",
+            ]:
+                return (
+                    0,
+                    json.dumps(
+                        {
+                            "installed": [
+                                {
+                                    "pluginId": "coderabbit@openai-curated-remote",
+                                    "name": "coderabbit",
+                                    "marketplaceName": "openai-curated-remote",
+                                    "version": "1.0.0",
+                                    "installed": True,
+                                    "enabled": True,
+                                }
+                            ]
+                        }
+                    ),
+                    "",
+                )
             if tool_cmd[1:4] == ["plugin", "list", "--json"]:
                 return (
                     0,
@@ -254,6 +296,12 @@ def _fake_runner_factory(
             return ssh_host_reply
         if argv[:2] == ["scutil", "--get"]:
             return 0, "Alice-MacBook-Pro\n", ""
+
+        # The pc machine itself over ssh (`pc-host` target): remote string is a shlex-joined login-shell exec.
+        if argv[:1] == ["ssh"] and "BatchMode=yes" in argv:
+            if "pc-host" not in alive:
+                return 255, "", "ssh: connect to host pc: no route"
+            return _harness_and_mise(shlex.split(argv[-1])[4:], "/home/dev")
 
         # PC or MAC docker commands
         if "docker" in argv:
@@ -516,6 +564,9 @@ def test_collect_inventory_all_targets_writes_sanitized_json_and_history(
     assert by_target["host"].harnesses.claude.plugins[0].project_path == (
         "~/dev/github/example/dotfiles-v2"
     )
+    assert [
+        (p.id, p.version, p.enabled) for p in by_target["host"].harnesses.agy.plugins
+    ] == [("egm", "0.2.0", True), ("lab", "0.3.0", False), ("skills", None, True)]
     assert by_target["host"].harnesses.agy.skills == ["fnox", "mise-bootstrap-ops"]
     assert by_target["host"].harnesses.agy.mise_skill_links == ["fnox"]
 
@@ -931,3 +982,208 @@ def test_parallel_container_up_and_env_doctor_and_buildx_flags() -> None:
         "[[ ${fail_count} -eq 0 ]]",
     ):
         assert required in env_doctor, f"Missing {required!r} in tasks/env/doctor"
+
+
+def test_pc_host_target_probes_the_machine_over_ssh_and_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "Users" / "alice"
+    fake_home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: fake_home))
+    for alive, reachable in (({"pc-host"}, True), (set(), False)):
+        runner, invoked = _fake_runner_factory(home_dir=fake_home, alive_targets=alive)
+        resp = collect_inventory(
+            requested_target="pc-host",
+            repo_root=tmp_path,
+            state_dir=tmp_path / f"state-{reachable}",
+            runner=runner,
+        )
+        inv = resp.inventories[0]
+        assert inv.target.value == "pc-host"
+        assert inv.reachable is reachable
+        assert any(
+            a[:1] == ["ssh"] and "BatchMode=yes" in a and "-n" in a for a in invoked
+        )
+        if reachable:
+            assert inv.harnesses.agy.plugins
+        else:
+            assert any(e.code.value == "ERR_TARGET_UNREACHABLE" for e in inv.errors)
+
+
+def test_codex_remote_catalog_plugins_are_inventoried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "Users" / "alice"
+    fake_home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: fake_home))
+
+    def run(failing: set[str]):
+        runner, _ = _fake_runner_factory(
+            home_dir=fake_home, alive_targets={"host"}, failing_cmds=failing
+        )
+        ctx = build_privacy_context(
+            ssh_host="pc",
+            runner=runner,
+            extra_homes=[str(fake_home)],
+            extra_users=["alice"],
+        )
+        resp = collect_inventory(
+            requested_target="host",
+            write_repo=False,
+            repo_root=tmp_path / "repo",
+            state_dir=tmp_path / "state",
+            runner=runner,
+            privacy_ctx=ctx,
+        )
+        return resp.inventories[0]
+
+    inv = run(set())
+    ids = {p.id for p in inv.harnesses.codex.plugins}
+    assert "coderabbit@openai-curated-remote" in ids
+    assert "documents@openai-primary-runtime" in ids
+    broken = run({"codex plugin list -m openai-curated-remote --json"})
+    assert any("openai-curated-remote" in e.message for e in broken.errors)
+
+
+def test_codex_remote_catalog_read_gets_the_sync_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow remote catalog read must not fail parity: inventory waits as long as the sync does."""
+    fake_home = tmp_path / "Users" / "alice"
+    fake_home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: fake_home))
+    runner, _ = _fake_runner_factory(home_dir=fake_home, alive_targets={"host"})
+    seen: dict[str, float] = {}
+
+    def timed(argv, timeout, *rest):
+        cmd = " ".join(argv)
+        if "codex plugin list" in cmd:
+            seen[cmd[cmd.index("codex plugin list") :]] = timeout
+        return runner(argv, timeout, *rest)
+
+    def collect() -> None:
+        collect_inventory(
+            requested_target="host",
+            write_repo=False,
+            repo_root=tmp_path / "repo",
+            state_dir=tmp_path / "state",
+            runner=timed,
+        )
+
+    monkeypatch.delenv(collector_mod.CODEX_REMOTE_LIST_TIMEOUT_ENV, raising=False)
+    collect()
+    assert seen == {
+        "codex plugin list --json": 15.0,
+        "codex plugin list -m openai-curated-remote --json": 180.0,
+    }
+    monkeypatch.setenv(collector_mod.CODEX_REMOTE_LIST_TIMEOUT_ENV, "600")
+    collect()
+    assert seen["codex plugin list -m openai-curated-remote --json"] == 600.0
+
+
+def test_codex_remote_list_timeout_mirrors_the_sync() -> None:
+    import reviewer_plugins
+
+    assert (
+        collector_mod.CODEX_REMOTE_MARKETPLACES
+        == reviewer_plugins.CODEX_REMOTE_MARKETPLACES
+    )
+    assert (
+        collector_mod.CODEX_REMOTE_LIST_TIMEOUT_ENV
+        == reviewer_plugins.REMOTE_LIST_TIMEOUT_ENV
+    )
+    assert (
+        collector_mod.CODEX_REMOTE_LIST_TIMEOUT_S
+        == reviewer_plugins.REMOTE_LIST_TIMEOUT_S
+    )
+    assert (
+        collector_mod.CODEX_REMOTE_LIST_TIMEOUT_MAX_S
+        == reviewer_plugins.REMOTE_LIST_TIMEOUT_MAX_S
+    )
+
+
+def _collect_host(tmp_path: Path, runner: Any) -> Any:
+    return collect_inventory(
+        requested_target="host",
+        write_repo=False,
+        repo_root=tmp_path / "repo",
+        state_dir=tmp_path / "state",
+        runner=runner,
+    ).inventories[0]
+
+
+def test_codex_remote_catalog_needing_sign_in_is_not_a_probe_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same rule as reviewer_plugins: an unauthenticated remote catalog has nothing installed, not an error."""
+    fake_home = tmp_path / "Users" / "alice"
+    fake_home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: fake_home))
+    runner, _ = _fake_runner_factory(home_dir=fake_home, alive_targets={"host"})
+
+    def signed_out(argv, timeout=15.0, *rest):
+        if "codex plugin list -m openai-curated-remote --json" in " ".join(argv):
+            return 1, "", "Error: authentication required for this marketplace"
+        return runner(argv, timeout, *rest)
+
+    inv = _collect_host(tmp_path, signed_out)
+    assert not any("openai-curated-remote" in e.message for e in inv.errors)
+    ids = {p.id for p in inv.harnesses.codex.plugins}
+    assert "documents@openai-primary-runtime" in ids  # the local catalog still counts
+    assert "coderabbit@openai-curated-remote" not in ids
+
+
+def test_unreadable_codex_catalog_is_recorded_with_a_nonzero_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "Users" / "alice"
+    fake_home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: fake_home))
+    runner, _ = _fake_runner_factory(
+        home_dir=fake_home,
+        alive_targets={"host"},
+        corrupt_json_cmds={"codex plugin list -m openai-curated-remote --json"},
+    )
+    inv = _collect_host(tmp_path, runner)
+    msgs = [e.message for e in inv.errors if "openai-curated-remote" in e.message]
+    assert msgs and all("rc=0" not in m and "rc=1" in m for m in msgs)
+
+
+def test_pc_host_falls_back_to_the_login_users_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed `printenv HOME` must not probe paths under "/" such as /.agents/skills."""
+    fake_home = tmp_path / "Users" / "alice"
+    fake_home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: fake_home))
+    for id_reply, home_found in (((0, "dev\n", ""), True), ((1, "", "id: no"), False)):
+        runner, invoked = _fake_runner_factory(
+            home_dir=fake_home, alive_targets={"pc-host"}
+        )
+
+        def no_home(argv, timeout=15.0, *rest, id_reply=id_reply, runner=runner):
+            if argv[:1] == ["ssh"] and "BatchMode=yes" in argv:
+                remote = shlex.split(argv[-1])[4:]
+                if remote == ["printenv", "HOME"]:
+                    return 1, "", ""
+                if remote == ["id", "-un"]:
+                    return id_reply
+            return runner(argv, timeout, *rest)
+
+        inv = collect_inventory(
+            requested_target="pc-host",
+            repo_root=tmp_path,
+            state_dir=tmp_path / f"state-{home_found}",
+            runner=no_home,
+        ).inventories[0]
+        remotes = [a[-1] for a in invoked if a[:1] == ["ssh"]]
+        if home_found:
+            assert any("/home/dev/.agents/skills" in r for r in remotes)
+            assert not any(" /.agents/skills" in r for r in remotes)
+            assert not any("home lookup" in (e.message or "") for e in inv.errors)
+        else:
+            assert any("pc-host home lookup" in (e.message or "") for e in inv.errors)
+            assert not any(
+                ".agents/skills" in r for r in remotes
+            )  # nothing probed under "/"
+            assert not inv.harnesses.agy.plugins

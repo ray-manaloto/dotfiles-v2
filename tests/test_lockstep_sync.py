@@ -26,6 +26,25 @@ from dotfiles_py.generated.lockstep_receipt_schema import LockstepReceipt
 
 REPO = Path(__file__).resolve().parents[1]
 LOCKSTEP = REPO / "tasks/py/lockstep_sync.py"
+REAL_LIB = REPO / "unix/home/.config/mise/lib/reviewer_plugins.py"
+REAL_MANIFEST = REPO / "unix/home/.config/mise/assets/reviewer-plugins.json"
+
+# Prints an in-parity env:inventory: every manifest-declared plugin on all four targets.
+PARITY_OK = """
+import json, pathlib
+m = json.loads(pathlib.Path(REPO_MANIFEST).read_text())
+def h(ids): return {"installed": True, "plugins": [{"id": i, "version": "1"} for i in ids]}
+hs = {"claude": h(m["claude"]["plugins"]), "codex": h(m["codex"]["plugins"]), "agy": h(m["agy"]["plugins"])}
+print(json.dumps({"inventories": [{"target": t, "reachable": True, "harnesses": hs} for t in ("host", "vm", "mac", "pc", "pc-host")]}))
+""".replace(
+    "REPO_MANIFEST",
+    repr(
+        str(
+            Path(__file__).resolve().parents[1]
+            / "unix/home/.config/mise/assets/reviewer-plugins.json"
+        )
+    ),
+)
 
 FAKE_MISE = """#!/bin/bash
 # fake mise: `-C DIR run TASK ARGS...` or `-C DIR dot status`; records every call.
@@ -55,6 +74,13 @@ case "$task" in
     if [ -e "$FAKE_DIR/drift-$2" ] && mkdir "$FAKE_DIR/drifted-$2" 2>/dev/null; then
       echo "FAIL  $2  drift: checkout is main@abc1234, origin/main is def5678; run it"
       exit 1
+    fi
+    exit 0 ;;
+  env:inventory)
+    if [ -e "$FAKE_DIR/parity-drift" ]; then
+      echo '{"inventories":[{"target":"host","reachable":true,"harnesses":{"agy":{"installed":true,"plugins":[]}}}]}'
+    else
+      python3 -I -B -c "$FAKE_PARITY_OK"
     fi
     exit 0 ;;
   *) exit 0 ;;
@@ -157,9 +183,16 @@ class Env:
         plugins = self.root / "unix/home/.config/mise/lib/reviewer_plugins.py"
         plugins.parent.mkdir(parents=True)
         plugins.write_text(
-            "import os, pathlib\npathlib.Path(os.environ['FAKE_DIR'], 'plugins').touch()\n",
+            "import os, pathlib\n"
+            "if __name__ == '__main__':\n"
+            "    pathlib.Path(os.environ['FAKE_DIR'], 'plugins').touch()\n"
+            "else:  # plugin parity loads the real helpers from --root\n"
+            f"    exec(compile(open({str(REAL_LIB)!r}).read(), {str(REAL_LIB)!r}, 'exec'))\n",
             encoding="utf-8",
         )
+        manifest = self.root / "unix/home/.config/mise/assets/reviewer-plugins.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(REAL_MANIFEST.read_text(encoding="utf-8"), encoding="utf-8")
         (self.root / "docker/ubuntu").mkdir(parents=True)
         # The mac leaf runs the real land-dotfiles helper against a scratch HOME linked into this fake main.
         helper = self.root / "tasks/pr/land-dotfiles"
@@ -174,6 +207,7 @@ class Env:
             "HOME": str(self.home),
             "XDG_STATE_HOME": str(self.state),
             "FAKE_DIR": str(self.fake),
+            "FAKE_PARITY_OK": PARITY_OK,
             "FAKE_ROOT": str(self.root),
             "FAKE_LOCKSTEP": str(LOCKSTEP),
             "DOTFILES_GATE_SLOTS_DIR": str(tmp / "no-slots"),
@@ -1469,6 +1503,23 @@ def test_a_real_failure_next_to_a_drift_failure_retries_only_the_drift_one(
     assert sum(" vm:sync" in c for c in lk.calls()) == 1
 
 
+def test_plugin_drift_after_a_clean_sync_fails_the_receipt(lk: Env) -> None:
+    (lk.fake / "parity-drift").write_text("")
+    proc = lk.run("run")
+    assert proc.returncode == 1, proc.stdout
+    receipt = lk.last()
+    assert receipt["status"] == "failed"
+    assert receipt["error"].startswith("plugin parity drift:")
+    assert {r["status"] for r in receipt["targets"].values()} == {"ok"}
+
+
+def test_parity_failure_is_printed_with_the_log_path(lk: Env) -> None:
+    (lk.fake / "parity-drift").write_text("")
+    proc = lk.run("run")
+    assert "sync:all: ERROR plugin parity drift:" in proc.stdout
+    assert "plugin-parity.log" in proc.stdout
+
+
 # --- #649: ctr-mac dockerignore exclusion and deferred-swap build recording (no RUNTIME_SYNCED) ---
 
 NARROWED_RECIPE = (
@@ -2369,3 +2420,52 @@ def test_refresh_ready_receipts_uses_main_checkout_for_mac_when_started_from_wor
         Path(launched[0][launched[0].index("--root") + 1]).resolve()
         == bare_wt.resolve()
     )
+
+
+def test_parity_timeout_falls_back_when_the_lib_cannot_load(tmp_path: Path) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "lockstep_sync_parity_budget", LOCKSTEP
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(LOCKSTEP.parent))
+    try:
+        spec.loader.exec_module(mod)
+        assert (
+            mod.parity_timeout(tmp_path) == 1500.0
+        )  # no reviewer_plugins.py under tmp_path
+        assert mod.parity_timeout(REPO) >= 1500.0
+    finally:
+        sys.path.remove(str(LOCKSTEP.parent))
+
+
+def test_a_held_target_records_that_parity_was_skipped(lk: Env) -> None:
+    assert lk.run("hold", "--on").returncode == 0
+    proc = lk.run("run")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "sync:all: plugin parity skipped: ctr-pc, pc held" in proc.stdout
+    logs = list((lk.state / "dotfiles-v2/lockstep/runs").glob("*/plugin-parity.log"))
+    assert logs and "skipped" in logs[0].read_text(encoding="utf-8")
+
+
+def test_summary_points_at_the_parity_log_only_for_a_parity_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_summary", LOCKSTEP)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(LOCKSTEP.parent))
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.remove(str(LOCKSTEP.parent))
+    (tmp_path / "plugin-parity.log").write_text("ok\n", encoding="utf-8")
+    base = {"targets": {}, "status": "failed", "sha": "a" * 40, "run_id": "r"}
+    mod.print_summary({**base, "error": "discovery failed: gh"}, tmp_path)
+    assert "full parity log" not in capsys.readouterr().out
+    mod.print_summary({**base, "error": "plugin parity drift: x"}, tmp_path)
+    assert "full parity log" in capsys.readouterr().out

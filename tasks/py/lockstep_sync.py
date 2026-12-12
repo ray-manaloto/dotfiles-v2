@@ -98,6 +98,25 @@ HERE = Path(__file__).resolve()
 # The pc apt cache fallback endpoint (tasks/lib/apt-cache.sh owns the shell copy): the SSH
 # alias can resolve to a MagicDNS name another host does not resolve, while this address answers.
 PC_APT_CACHE_FALLBACK = "http://100.123.126.7:3142"
+PARITY = HERE.parent / "plugin_parity.py"
+PARITY_SLACK_S = 300  # parity's own start-up and comparison
+
+
+PARITY_DEFAULT_TIMEOUT_S = 2 * 600 + PARITY_SLACK_S  # plugin_parity's default budget
+
+
+def parity_timeout(root: Path) -> float:
+    """Two env:inventory collections at plugin_parity's per-collection budget, plus slack.
+
+    A failure to size it falls back to the default budget, so the run still reaches its receipt;
+    parity itself then reports the unreadable input and fails closed.
+    """
+    try:
+        from plugin_parity import inventory_timeout, load_lib
+
+        return 2 * inventory_timeout(load_lib(root)) + PARITY_SLACK_S
+    except Exception:  # any failure here must not skip the receipt
+        return float(PARITY_DEFAULT_TIMEOUT_S)
 
 
 def die(msg: str, code: int = 1) -> NoReturn:
@@ -981,7 +1000,7 @@ def publish_receipt(receipt: dict) -> None:
         shutil.rmtree(old, ignore_errors=True)
 
 
-def print_summary(receipt: dict, run_dir: Path | None) -> None:
+def print_summary(receipt: dict, run_dir: Path | None, parity_note: str = "") -> None:
     out = sys.stdout
     for name, res in receipt["targets"].items():
         out.write(f"=== sync:all [{name}] {res['status']} (rc={res.get('rc')}) ===\n")
@@ -995,6 +1014,17 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
     out.write(
         f"sync:all: {receipt['status'].upper()} sha={receipt['sha'][:12]} run={receipt['run_id']}\n"
     )
+    if receipt.get("error"):
+        out.write(f"sync:all: ERROR {receipt['error']}\n")
+        # Point at the parity log only when the error came from parity, not from discovery.
+        if (
+            "plugin parity" in receipt["error"]
+            and run_dir is not None
+            and (run_dir / "plugin-parity.log").exists()
+        ):
+            out.write(f"sync:all: full parity log: {run_dir / 'plugin-parity.log'}\n")
+    if parity_note:
+        out.write(f"sync:all: {parity_note}\n")
     if receipt["status"] == "synced-unverified":
         out.write(
             f"sync:all: WARNING main moved to {receipt['synced_sha'][:12]} during the run; targets may run it "
@@ -1639,6 +1669,41 @@ def _cmd_run_locked(
             tmp = state_dir() / f".dirty.{os.getpid()}"
             tmp.write_text(_dirty_payload("unverified", root, ref), encoding="utf-8")
             os.replace(tmp, dirty_path())
+    parity_error = ""
+    parity_note = ""
+    states = {r["status"] for r in ordered.values()}
+    if set(TARGETS) <= set(wanted) and "held" in states and states <= {"ok", "held"}:
+        # A held target was not synced, so it cannot be compared. Say so rather than skipping silently.
+        held_now = sorted(n for n, r in ordered.items() if r["status"] == "held")
+        parity_note = f"plugin parity skipped: {', '.join(held_now)} held, so not every target was compared"
+        (run_dir / "plugin-parity.log").write_text(parity_note + "\n", encoding="utf-8")
+    elif set(TARGETS) <= set(wanted) and all(
+        r["status"] == "ok" for r in ordered.values()
+    ):
+        # Every target synced to the latest plugins; they must now agree with the Mac host.
+        timeout_s = parity_timeout(root)
+        try:
+            parity = subprocess.run(
+                [sys.executable, "-I", "-B", str(PARITY), "--root", str(root)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+            parity_out = parity.stdout + (
+                f"\n--- stderr ---\n{parity.stderr}" if parity.stderr.strip() else ""
+            )
+            parity_rc = parity.returncode
+        except subprocess.TimeoutExpired:
+            parity_out, parity_rc = (
+                f"plugin parity timed out after {timeout_s:.0f}s\n",
+                1,
+            )
+        (run_dir / "plugin-parity.log").write_text(parity_out, encoding="utf-8")
+        if parity_rc != 0:
+            detail = parity_out.strip().splitlines()[:8] or [f"parity rc={parity_rc}"]
+            parity_error = "plugin parity drift: " + "; ".join(detail)
     receipt = make_receipt(
         run_id,
         sha,
@@ -1647,12 +1712,12 @@ def _cmd_run_locked(
         started,
         ordered,
         args.gate,
-        error=discovery_error,
+        error="; ".join(e for e in (discovery_error, parity_error) if e),
         ci_gate=args.ci_gate,
         synced_sha=synced_sha,
     )
     publish_receipt(receipt)
-    print_summary(receipt, run_dir)
+    print_summary(receipt, run_dir, parity_note)
     # Publish the completed sync before advisory receipt refreshes so SIGTERM during a long smoke cannot lose it.
     refresh_ready_receipts(root, ordered)
     return 1 if receipt["status"] == "failed" else 0

@@ -7,7 +7,7 @@
     "InventoryTargetKind": {
       "type": "string",
       "description": "Supported canonical environment inventory target names.",
-      "enum": ["host", "pc", "mac", "vm"]
+      "enum": ["host", "pc", "pc-host", "mac", "vm"]
     },
     "InventoryErrorCode": {
       "type": "string",
