@@ -124,3 +124,9 @@ Interactive answers (`ask_question`) on uniform GitHub merge credentials and `co
 > let's just get the c++ vms/containers and projects working and we can tune permissions later
 
 Source: owner interactive `ask_question` responses of 2026-12-07 to `lead-agy` (`mac~antigravity-cli:e9293cb3-2c77-46ff-8f7b-8fb3468b523b`), recorded in `~/dev/tmp/lead-2026-11-30/ruling-2026-12-07-agy-takeover.md`.
+
+## 2026-12-07 (D148)
+
+> Also action SHAs
+
+Source: owner's pick in Claude Duet, 2026-12-07, for how much the apt-mirror pin ignores on Renovate bumps. Only the option label is the owner's selection; the option text and the reading in the decisions-log row are inferred.

@@ -6918,6 +6918,28 @@ def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
     assert (
         errors_for(wf, "    name: Publish\n", "    name: Publish\n    # a note\n") == []
     )
+    # A Renovate mise bump in the mise-action step is masked; any other change to that step is not.
+    pin_match = re.search(r"version: [0-9]{4}\.[0-9]+\.[0-9]+\n", live[wf])
+    assert pin_match is not None
+    mise_pin = pin_match.group(0)
+    assert errors_for(wf, mise_pin, "version: 2099.1.1\n") == []
+    assert any(
+        "changed (normalized sha256" in e
+        for e in errors_for(wf, mise_pin, "version: latest\n")
+    )
+    # D148: a Renovate action bump (new SHA and version comment) is masked too; a different action
+    # or a moving ref is not.
+    co = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
+    assert co in live[wf]
+    assert errors_for(wf, co, f"actions/checkout@{'f' * 40} # v9.9.9\n") == []
+    for swapped in (
+        f"evil/checkout@{'f' * 40} # v7.0.1\n",
+        "actions/checkout@main\n",
+        "actions/checkout@v7\n",
+    ):
+        assert any(
+            "changed (normalized sha256" in e for e in errors_for(wf, co, swapped)
+        ), swapped
     # ONBUILD, exec form, and a comment inside a continuation still count as apt RUNs.
     for extra in (
         "ONBUILD RUN apt-get install -y make\n",
