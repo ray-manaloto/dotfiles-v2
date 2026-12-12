@@ -10810,7 +10810,10 @@ def parse_outdated_stderr(stderr: str) -> tuple[list[str], list[str]]:
 
 # Tracked outside `mise outdated`: Tailscale's release-candidate track has no version listing mise can
 # read; deps:audit and Renovate follow it (docs/deps/renovate.md).
-OUTDATED_UNLISTED_HTTP_TOOLS = frozenset({"http:tailscale"})
+# Manual-bump http: tools with no latest-version source: tailscale (release-candidate
+# track) and webclaw (a new upstream tag is not installable until this repo's
+# webclaw-browser-release workflow publishes its +browser artifact).
+OUTDATED_UNLISTED_HTTP_TOOLS = frozenset({"http:tailscale", "http:webclaw"})
 
 
 def find_http_tools_without_version_source(config: Mapping[str, Any]) -> list[str]:
