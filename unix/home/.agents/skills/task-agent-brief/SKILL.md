@@ -35,31 +35,30 @@ Done when each phase's status matches the work done and the Errors table lists e
 
 ## 3. Stage 1 review loop
 
-Review is independent and read-only. On Claude, spawn one reviewer with the Agent tool
-(`subagent_type: general-purpose`); a branch-target `code-review` Skill detaches the shared
-checkout, so never use it. Codex uses the pool below. Other harnesses without an Agent tool run
-`mise run review:stage1` when `mise tasks info review:stage1` exists, and otherwise asks the lead for a
-reviewer; either way the reviewer is read-only and not the implementer. The brief to the reviewer carries:
+Review is independent and read-only. Dispatch by harness:
 
-- the worktree path, the diff `git -C <worktree> diff <base-ref>...HEAD`, and the goal. Use
-  `origin/main` for a main-targeting PR. For an upper layer, fetch its published parent first with
-  `git fetch origin refs/heads/wt/<parent>:refs/remotes/origin/wt/<parent>`. Use `refs/remotes/origin/wt/<parent>`
-  and pass that exact ref to `mise run review:stage1 --base <base-ref>`;
-- a ban on checkout, switch, edits, commits, pushes and any `cd` into the main checkout;
-- a request to probe behaviour by running things where that is safe;
-- a request for findings as JSON with severity critical, high, medium, low or nit;
-- `~/.agents/review-standards.md` as the rule set to apply.
+- **Claude:** spawn one reviewer with the Agent tool (`subagent_type: general-purpose`); never use a
+  branch-target `code-review` Skill (it detaches the shared checkout).
+- **Antigravity (`agy`):** spawn a read-only `research` subagent via `invoke_subagent(TypeName="research")`
+  inspecting the exact-head diff against `~/.agents/review-standards.md` and returning the `json stage1-findings`
+  block (D18: never use `agy -p`/`agy acp`, and never fall back to `claude -p` / `mise run review:stage1`).
+- **Codex:** submit every pre-push review to the two-tab agy pool (three parallel requests per tab) per
+  `docs/pr-shipping-protocol.md`; use `review:stage1` only after the shepherd confirms >30 min unclaimed
+  (record timeout in `--summary`) or follow the documented quota reroute (Codex when agy depleted, agy when
+  Codex depleted, Claude when both depleted) with exact-head reroute metadata before promoting the draft.
+- **Harnesses without a subagent tool:** run `mise run review:stage1` when available, else ask the lead.
 
-Batch review fixes into one push. For Codex, submit every pre-push review to the two-tab
-agy pool (three parallel requests per tab). Follow the atomic claim and receipt protocol in
-`docs/pr-shipping-protocol.md`. Use `review:stage1` only after the shepherd confirms the
-request stayed unclaimed for over 30 minutes and record the timeout in the receipt summary.
-Quota or subscription depletion follows the documented reroute instead: use Codex when agy is depleted,
-agy when Codex is depleted, and Claude when both are depleted. Record the exact-head reroute and the
-fallback reviewer's engine as described in the protocol before promoting the draft.
-Loop: commit, review that exact sha, fix every critical, high and medium finding,
-commit the fixes, review again. For a diff over ~1,000 lines, fan out across read-only reviewers per the
-global "Large reviews fan out" rule. Done when a round reports zero open critical, high or medium.
+Every reviewer brief must carry:
+
+- worktree path, goal, and `git -C <worktree> diff <base-ref>...HEAD` (`origin/main` for main-targeting PRs;
+  for an upper layer, fetch `refs/heads/wt/<parent>:refs/remotes/origin/wt/<parent>` and use `refs/remotes/origin/wt/<parent>`);
+- a ban on checkout, switch, edits, commits, pushes, and any `cd` into the main checkout;
+- a request to probe behaviour safely, apply `~/.agents/review-standards.md`, and emit findings JSON
+  (`critical`, `high`, `medium`, `low`, `nit`).
+
+Batch review fixes into one push. Loop: commit, review that exact sha, fix every critical, high, and medium
+finding, commit fixes, and review again (fan out diffs >~1,000 lines across read-only reviewers per the global
+"Large reviews fan out" rule). Done when a round reports zero open critical, high, or medium.
 
 **Temporary SubQ Savant 1.4 Free (`[max]`) dual-pass (`D141`):** While `opencode/subq-savant-1.4-free`
 appears in `opencode models`, load `opencode-savant-review` to run via the ephemeral `savant`

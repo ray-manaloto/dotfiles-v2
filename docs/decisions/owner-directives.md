@@ -99,3 +99,28 @@ Interactive answers (AskUserQuestion) in the post-EGM platform acceleration `/gr
 > (Recommended) Exempt skills automated upstream-sync App by D-id (machine-only, CI-gated) + Track 2 dependency sweep (hk-config -> renovate-config -> skills -> shipkit #23 -> dotfiles-v2; kb-v2 via board)
 
 Source: owner's interactive answers of 2026-12-07 (post-EGM `/grill-me`), relayed by the lead. D134 is the owner's verbatim typed instruction; D131–D133 and D135 record the owner's selected option labels verbatim.
+
+## 2026-12-07 (D146)
+
+Interactive answers (`ask_question`) in the `/grill-me` `/plan` session on closed-loop `agy` parity, `session-retro`, `/learn` drain, and skill lifecycle (Q1–Q5 and plan approval):
+
+> Full closed-loop plan, prioritize immediately ahead of remaining C++ ready:table work
+> (Recommended) Autonomous learn/retro -> PR -> lead pr:finish loop (gated by Stage 1 + Stage 2 + CI + OpenAI); ask owner only on safety/permission/D-id exceptions
+> (Recommended) Hybrid: immediate trigger on occ>=2 repeats + wave session-retro every ~5 merged PRs + daily pitchfork cron (detect-shipped + threshold drain)
+> (Recommended) skills:audit (dead refs, upstream overlap, 16 KB cap, 30d unused) + same-PR supersession trimming; auto-remove dead/superseded skills, confirm only active workflow deletions
+> (Recommended) Harness-agnostic agents:launch (--harness agy|claude|codex), lead-agy/shepherd-agy + GITHUB_ISSUE fixes, committed session-retro & learn-drain templates, native research-subagent Stage 1
+> (Recommended) Approve plan & start immediately (merge READY #654 & #643 first to free/clear in-flight work, then dispatch Wave 1 + revive PR #315 immediately into freed slots)
+
+Source: owner interactive `ask_question` responses of 2026-12-07 in `lead-agy` session `mac~antigravity-cli:e9293cb3-2c77-46ff-8f7b-8fb3468b523b` (`transcript_full.jsonl` lines 579, 585, 590, 594, 599, 613).
+
+## 2026-12-07 (D147)
+
+Interactive answers (`ask_question`) on uniform GitHub merge credentials and `command(sudo)` / deny-list prioritization:
+
+> (Recommended) Option C: 1-hour ray-manaloto-agents[bot] App leases on all targets (Mac + guests), keeping owner noreply --author-email — Pros: zero long-lived user PATs/refresh tokens, reuses audited 1h fnox github-app leases uniformly (D46/D103/D94) | Cons: GitHub "Merged by" UI shows ray-manaloto-agents[bot] instead of sortakool; personal repos need App installed
+> dont overcomplicate this
+> agents own all the projects and will do all steps except if a human is physically needed to perform a task
+> so dont spend too much time on deny lists/commands
+> let's just get the c++ vms/containers and projects working and we can tune permissions later
+
+Source: owner interactive `ask_question` responses of 2026-12-07 to `lead-agy` (`mac~antigravity-cli:e9293cb3-2c77-46ff-8f7b-8fb3468b523b`), recorded in `~/dev/tmp/lead-2026-11-30/ruling-2026-12-07-agy-takeover.md`.

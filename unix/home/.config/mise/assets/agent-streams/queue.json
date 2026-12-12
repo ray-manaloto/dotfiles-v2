@@ -227,6 +227,42 @@
     {
       "slug": "github-app-permissions-as-code",
       "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/github-app-permissions-as-code.md"
+    },
+    {
+      "slug": "session-retro",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/session-retro.md",
+      "template": true,
+      "harness": "agy",
+      "args": {
+        "WINDOW": {
+          "default": "latest",
+          "pattern": "^[A-Za-z0-9._:/-]+$"
+        },
+        "MERGES_SINCE_RETRO": {
+          "default": "5",
+          "pattern": "^[0-9]{1,4}$"
+        }
+      }
+    },
+    {
+      "slug": "learn-drain",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/learn-drain.md",
+      "template": true,
+      "harness": "agy",
+      "args": {
+        "MODE": {
+          "default": "escalation",
+          "pattern": "^(escalation|backlog|all)$"
+        },
+        "PROPOSAL_IDS": {
+          "default": "auto",
+          "pattern": "^[A-Za-z0-9._:/-]+$"
+        },
+        "ISSUE": {
+          "default": "none",
+          "pattern": "^(none|[1-9][0-9]*)$"
+        }
+      }
     }
   ]
 }
