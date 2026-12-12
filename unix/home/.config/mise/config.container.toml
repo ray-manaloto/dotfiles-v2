@@ -178,6 +178,29 @@ owner = "dev"
 group = "dev"
 mode = "0700"
 
+# Cargo's cache mounts in the Phase 1b RUN need their target parents to exist dev-owned:
+# BuildKit creates a missing mount-target parent as root, and rustup then cannot create
+# `.cargo/bin` as uid 1000.
+[bootstrap.directories."/home/dev/.cargo"]
+owner = "dev"
+group = "dev"
+mode = "0755"
+
+[bootstrap.directories."/home/dev/.cargo/registry"]
+owner = "dev"
+group = "dev"
+mode = "0755"
+
+[bootstrap.directories."/home/dev/.cargo/git"]
+owner = "dev"
+group = "dev"
+mode = "0755"
+
+[bootstrap.directories."/home/dev/.cargo/target"]
+owner = "dev"
+group = "dev"
+mode = "0755"
+
 [bootstrap.directories."/home/dev/.claude"]
 owner = "dev"
 group = "dev"
