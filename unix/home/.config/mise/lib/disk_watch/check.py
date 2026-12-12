@@ -7,16 +7,22 @@ Four findings, each from a read that needs no root:
   and counted all free space as its own; Apple evicts only at very low free space.
 - docker_raw: reports Docker Desktop's Docker.raw allocated against logical size (`ls -ls`). The file is
   sparse and only grows; deleted images come back to macOS only after Docker Desktop trims it.
-- monit: warns when the monit disk watch is not answering (it was stopped on 2026-11-23 and nothing noticed).
+- monit: warns when the monit disk watch is not answering, when the live monitrc differs from the
+  declaration, or when monit has not reloaded it since it changed (it was stopped on 2026-11-23 and
+  nothing noticed).
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import shutil
 import subprocess
+import time
+import tomllib
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 from dotfiles_py.generated.disk_watch_schema import (
@@ -44,6 +50,10 @@ EXPECTED = {
     # monit 6.0's summary shows a healthy program as OK (Status ok in some states).
     "disk-log": ("program", {"ok", "status ok"}),
 }
+MISE_DIR = Path(__file__).resolve().parents[2]
+MONIT_STARTED = re.compile(
+    r"^\[(\S+)\] info\s+: '[^']*' Monit (?:reloaded|\S+ started)\s*$"
+)
 CACHE_LIMIT = re.compile(r"^\s*CacheLimit:\s*(.+?)\s*$", re.MULTILINE)
 Run = Callable[[list[str], float], tuple[int, str, str]]
 
@@ -187,7 +197,74 @@ def monit(
             f"monit runs but is not watching the disk ({what}); check ~/.config/monit/monitrc and "
             "`monit -c ~/.config/monit/monitrc monitor all`",
         )
+    problem = monitrc_problem(runner, home)
+    if problem:
+        return _finding(name, DiskCheckLevel.WARN, problem)
     return _finding(name, DiskCheckLevel.OK, "monit is watching data and disk-log")
+
+
+def rendered_monitrc(home: Path) -> str | None:
+    """The monitrc `mise bootstrap files` writes: the declared content with the one template variable, HOME."""
+    cfg = tomllib.loads((MISE_DIR / "config.macos.toml").read_text())
+    content = cfg["bootstrap"]["files"]["~/.config/monit/monitrc"]["content"]
+    out = content.replace("{{ env.HOME }}", str(home))
+    return None if "{{" in out else out
+
+
+def monit_loaded_at(runner: Run, home: Path) -> float | None:
+    """Epoch seconds of monit's last read of monitrc: its last start or `reload`, whichever is later."""
+    state = home / ".local/state/monit"
+    stamps: list[float] = []
+    try:
+        pid = (state / "pid").read_text().strip()
+    except OSError:
+        pid = ""
+    if pid.isdigit():
+        rc, out, _ = runner(["ps", "-o", "lstart=", "-p", pid], 5.0)
+        if rc == 0 and out.strip():
+            with contextlib.suppress(ValueError):
+                stamps.append(
+                    time.mktime(time.strptime(out.strip(), "%a %b %d %H:%M:%S %Y"))
+                )
+    try:
+        # Read only the end: monit.log is append-only and can be large.
+        with open(state / "monit.log", "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 512 * 1024))
+            tail = fh.read().decode("utf-8", "replace").splitlines()[-2000:]
+    except OSError:
+        tail = []
+    for line in tail:
+        if (m := MONIT_STARTED.match(line)) is not None:
+            with contextlib.suppress(ValueError):
+                stamps.append(datetime.fromisoformat(m.group(1)).timestamp())
+    return max(stamps) if stamps else None
+
+
+def monitrc_problem(runner: Run, home: Path | None) -> str | None:
+    """A message when the live monitrc is not the declared one, or monit has not read it since it changed."""
+    home = home or Path.home()
+    live = home / ".config/monit/monitrc"
+    try:
+        text, written = live.read_text(), live.stat().st_mtime
+    except OSError:
+        return None
+    try:
+        want = rendered_monitrc(home)
+    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError) as exc:
+        return f"cannot read the monitrc declaration from config.macos.toml: {exc}"
+    if want is not None and text.strip() != want.strip():
+        return (
+            "~/.config/monit/monitrc differs from the declaration in config.macos.toml (a fix that was "
+            "never applied); run `mise run host:services --apply-files`"
+        )
+    loaded = monit_loaded_at(runner, home)
+    if loaded is not None and loaded + 1 < written:
+        return (
+            "monit has not read ~/.config/monit/monitrc since it changed; run "
+            "`monit -c ~/.config/monit/monitrc reload`"
+        )
+    return None
 
 
 def _healthy(service: str, row: str) -> bool:

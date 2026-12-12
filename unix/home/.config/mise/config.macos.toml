@@ -169,7 +169,7 @@ check system $HOST
 """
 
 # Runs monit in the foreground (-I), as brew's own service does (Formula/m/monit.rb). launchd gives a bare PATH,
-# so set one that finds mise. A monitrc change needs a restart: launchctl kickstart -k gui/$(id -u)/dev.mise.monit
+# so set one that finds mise. A monitrc change is reloaded by `mise run host:services --apply-files`.
 [bootstrap.macos.launchd.agents.monit]
 program = "/bin/sh"
 args = [

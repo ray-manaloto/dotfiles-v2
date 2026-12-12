@@ -18,8 +18,9 @@ export of origin/main; the caller's checkout is data only. It refuses (exit 2, o
   without a live session: finished work re-ships first (`dotfiles-sanctioned pr:reship <worktree>`). `--reason`
   overrides this one refusal and is written to the launch record.
 
-It then opens `claude --name <slug> --permission-mode <mode> <prompt>` in a new tab whose folder is the worktree,
-waits until the tab's `foreground.cwd` is the worktree and the pointer is on screen, and appends one record to
+It then opens the selected harness (`claude --name <slug> --permission-mode <mode> <prompt>`, `agy -i <prompt>`, or
+`codex --no-daemon <prompt>`) in a new tab whose folder is the worktree,
+waits until the tab's `foreground.cwd` is the worktree and the foreground command matches, and appends one record to
 `launches.jsonl` under the local state directory. It never changes its caller's working directory: every command runs
 as a subprocess.
 
@@ -67,20 +68,48 @@ PSI_MEM_MAX = 25.0
 MEM_LEVEL_MAX = 4.0
 CPU_AVAILABLE_MIN = 8.0
 DISK_FAIL_PERCENT = 95
+HARNESSES = ("auto", "agy", "claude", "codex")
+CONCRETE_HARNESSES = ("agy", "claude", "codex")
+AGENT_TO_HARNESS = {
+    "antigravity": "agy",
+    "claude-code": "claude",
+    "codex": "codex",
+}
+TEMPLATE_ARG_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,31}")
+TEMPLATE_ARG_VALUE = re.compile(r"[A-Za-z0-9._:/-]+")
+TEMPLATE_ARG_MAX_LEN = 256
+TEMPLATE_PLACEHOLDER = re.compile(r"\{\{([A-Z][A-Z0-9_]{0,31})\}\}")
+ANY_PLACEHOLDER = re.compile(r"\{\{([^}]*)\}\}")
 LOAD_FACTOR = 2.0
 # The old hard cap's value, kept warn-only: at/above this many busy agent tabs the launcher warns (naming
 # the counted tabs) but never refuses for the count alone.
 SOFT_WARN_AGENT_TABS = 5
 # The lead and the shepherd coordinate from the main checkout by design; every other agent tab works in a worktree.
-COORDINATOR_TABS = ("dotfiles-v2-lead-claude", "agent-shepherd")
+COORDINATOR_TABS = (
+    "dotfiles-v2-lead-claude",
+    "agent-shepherd",
+    "lead-agy",
+    "shepherd-agy",
+)
 # Only the owner's repositories: an agent cannot point the launcher at a repository it made itself.
 ORIGIN = re.compile(
     r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)ray-manaloto/[A-Za-z0-9._-]+?(?:\.git)?/?$"
 )
-# Session configuration: the launched Claude loads these from its folder. They must equal the main checkout's HEAD
+# Session configuration: launched agents load these from the folder. They must equal the main checkout's HEAD
 # (reviewed, merged content), with no untracked or git-ignored file (.claude/settings.local.json is ignored) and no
-# index flag hiding an edit, so a launch never carries settings, hooks or MCP servers nobody reviewed.
-PROTECTED_PATHS = (".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md")
+# index flag hiding an edit, so a launch never carries settings, hooks, skills or MCP servers nobody reviewed.
+PROTECTED_PATHS = (
+    ".claude",
+    ".mcp.json",
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    ".agents",
+    ".gemini",
+    ".codex",
+    "AGENTS.md",
+    "AGENTS.override.md",
+    "GEMINI.md",
+)
 # Every config file mise loads from the worktree root (cwd and its ancestors only; never subdirectories): mise.toml,
 # mise.local.toml, mise.<env>[.local].toml, .mise*.toml, mise/, .mise/, .config/mise*.toml, .config/mise/ (config,
 # config.local, conf.d/) and .tool-versions. None may be untracked or git-ignored except the worktree:new pin below.
@@ -94,8 +123,10 @@ MISE_CONFIG_SPECS = (
     ".tool-versions",
 )
 PLAN_PIN_FILE = "mise.local.toml"
-# worktree:new writes exactly this into the git-ignored mise.local.toml; anything else ([tasks], other [env]) is refused.
-LOCAL_TOML_LINE = re.compile(r'\s*(#.*|\[env\]|PLAN_ID\s*=\s*"[^"]+")?\s*')
+# worktree:new writes PLAN_ID (and optional --issue GITHUB_ISSUE) into git-ignored mise.local.toml; anything else is refused.
+LOCAL_TOML_LINE = re.compile(
+    r'\s*(#.*|\[env\]|PLAN_ID\s*=\s*"[^"]+"|GITHUB_ISSUE\s*=\s*"[1-9][0-9]*")?\s*'
+)
 REPO = Path(__file__).resolve().parents[5]
 MANAGED_SETTINGS = REPO / "unix/home/.config/mise/assets/claude/settings-common.json"
 GATE_SLOT = REPO / "tasks/py/gate_slot.py"
@@ -361,6 +392,90 @@ def worktree_for(porcelain: str, slug: str) -> tuple[str, str]:
     return found, main
 
 
+def _valid_template_value(value: object, pattern: str | None = None) -> str:
+    """Return an error message if `value` fails the strict template argument allowlist, else empty string."""
+    if not isinstance(value, str) or not value:
+        return "value must be a non-empty string"
+    if len(value) > TEMPLATE_ARG_MAX_LEN:
+        return f"value exceeds {TEMPLATE_ARG_MAX_LEN} characters"
+    if not TEMPLATE_ARG_VALUE.fullmatch(value):
+        return f"value {value!r} must match {TEMPLATE_ARG_VALUE.pattern}"
+    path = Path(value)
+    if path.is_absolute() or ".." in path.parts:
+        return f"value {value!r} must be relative without path traversal"
+    if pattern is not None and not re.fullmatch(pattern, value):
+        return f"value {value!r} does not match template pattern {pattern!r}"
+    return ""
+
+
+def _validate_template_entry(entry: dict, slug: str, prompt_text: str) -> list[str]:
+    reasons: list[str] = []
+    if "harness" in entry:
+        pinned = entry.get("harness")
+        if not isinstance(pinned, str) or pinned not in CONCRETE_HARNESSES:
+            reasons.append(
+                f"queue entry for {slug} has unknown harness {pinned!r} "
+                f"(expected {', '.join(CONCRETE_HARNESSES)})"
+            )
+    tpl = entry.get("template")
+    if "template" in entry and not isinstance(tpl, bool):
+        reasons.append(f"queue entry for {slug} field 'template' must be a boolean")
+        return reasons
+    if tpl is not True:
+        if "args" in entry:
+            reasons.append(
+                f"queue entry for {slug} declares args without template: true"
+            )
+        return reasons
+    args_spec = entry.get("args")
+    if not isinstance(args_spec, dict) or not args_spec:
+        reasons.append(
+            f"template queue entry for {slug} must declare a non-empty args map"
+        )
+        return reasons
+    declared: set[str] = set()
+    for key, spec in args_spec.items():
+        if not isinstance(key, str) or not TEMPLATE_ARG_KEY.fullmatch(key):
+            reasons.append(
+                f"queue entry for {slug} has invalid arg key {key!r} "
+                f"(must match {TEMPLATE_ARG_KEY.pattern})"
+            )
+            continue
+        if not isinstance(spec, dict) or not set(spec).issubset({"default", "pattern"}):
+            reasons.append(
+                f"queue entry for {slug} arg {key} spec must be a map of optional default/pattern"
+            )
+            continue
+        declared.add(key)
+        pat: str | None = None
+        if "pattern" in spec:
+            raw_pat = spec["pattern"]
+            if not isinstance(raw_pat, str) or not raw_pat:
+                reasons.append(
+                    f"queue entry for {slug} arg {key} pattern must be a non-empty string"
+                )
+            else:
+                try:
+                    re.compile(raw_pat)
+                    pat = raw_pat
+                except re.error as exc:
+                    reasons.append(
+                        f"queue entry for {slug} arg {key} has invalid pattern {raw_pat!r}: {exc}"
+                    )
+        if "default" in spec:
+            err = _valid_template_value(spec["default"], pat)
+            if err:
+                reasons.append(f"queue entry for {slug} arg {key} default: {err}")
+    if prompt_text.strip():
+        for match in ANY_PLACEHOLDER.finditer(prompt_text):
+            pname = match.group(1)
+            if not TEMPLATE_ARG_KEY.fullmatch(pname) or pname not in declared:
+                reasons.append(
+                    f"prompt {ROSTER_REL}/prompts/{slug}.md uses undeclared placeholder {{{{{pname}}}}}"
+                )
+    return reasons
+
+
 def roster_entry(repo_root: Path, slug: str) -> tuple[dict | None, list[str]]:
     """The committed queue entry for `slug` and the reasons it cannot launch: queued in ROSTER_REL/queue.json, a
     non-empty prompts/<slug>.md that names its handoff, and a handoff that is a repository-relative committed file."""
@@ -402,6 +517,7 @@ def roster_entry(repo_root: Path, slug: str) -> tuple[dict | None, list[str]]:
         reasons.append(
             f"prompt {ROSTER_REL}/prompts/{slug}.md does not name its handoff {handoff}"
         )
+    reasons.extend(_validate_template_entry(entry, slug, text))
     return (entry if not reasons else None), reasons
 
 
@@ -435,6 +551,9 @@ class Plan:
         self.prompt_text = ""
         self.handoff = ""
         self.mode = ""
+        self.harness = "claude"
+        self.template = False
+        self.args: dict[str, str] = {}
         self.space = ""
         self.reason = ""
         self.finished: list[str] = []
@@ -443,6 +562,80 @@ class Plan:
 
     def refuse(self, reason: str) -> None:
         self.reasons.append(reason)
+
+
+def _resolve_template_args(plan: Plan, entry: dict, raw_args: Sequence[str]) -> None:
+    if entry.get("template") is not True:
+        if raw_args:
+            plan.refuse(
+                f"{plan.slug} is not a template stream and accepts no --arg flags"
+            )
+        return
+    plan.template = True
+    raw_spec = entry.get("args")
+    args_spec = raw_spec if isinstance(raw_spec, dict) else {}
+    provided: dict[str, str] = {}
+    for item in raw_args:
+        if "=" not in item:
+            plan.refuse(f"--arg {item!r} must use KEY=VALUE form")
+            continue
+        key, val = item.split("=", 1)
+        if not TEMPLATE_ARG_KEY.fullmatch(key):
+            plan.refuse(f"--arg key {key!r} must match {TEMPLATE_ARG_KEY.pattern}")
+            continue
+        if key not in args_spec:
+            plan.refuse(f"--arg key {key!r} is not declared by template {plan.slug}")
+            continue
+        if key in provided:
+            plan.refuse(f"duplicate --arg key {key!r}")
+            continue
+        spec = args_spec[key] if isinstance(args_spec[key], dict) else {}
+        pat = spec.get("pattern") if isinstance(spec.get("pattern"), str) else None
+        err = _valid_template_value(val, pat)
+        if err:
+            plan.refuse(f"--arg {key}: {err}")
+            continue
+        provided[key] = val
+    resolved: dict[str, str] = {}
+    for key, spec in args_spec.items():
+        if key in provided:
+            resolved[key] = provided[key]
+        elif isinstance(spec, dict) and "default" in spec:
+            pat = spec.get("pattern") if isinstance(spec.get("pattern"), str) else None
+            err = _valid_template_value(spec["default"], pat)
+            if err:
+                plan.refuse(f"template arg {key} default: {err}")
+            else:
+                resolved[key] = str(spec["default"])
+        else:
+            plan.refuse(f"template {plan.slug} requires --arg {key}=VALUE")
+    if len(resolved) == len(args_spec):
+        plan.args = resolved
+        rendered = TEMPLATE_PLACEHOLDER.sub(
+            lambda m: resolved.get(m.group(1), m.group(0)), plan.prompt_text
+        )
+        plan.prompt_text = rendered
+        plan.prompt_sha = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
+        if plan.handoff and plan.handoff not in plan.prompt_text:
+            plan.refuse(
+                f"rendered prompt for {plan.slug} no longer names its handoff {plan.handoff}"
+            )
+
+
+def _caller_agent(runner: Runner, terminals: Sequence[dict]) -> str:
+    me = os.environ.get("HC_TERMINAL_ID", "")
+    if not me:
+        return ""
+    for t in terminals:
+        if str(t.get("address") or "") == me:
+            agent = t.get("agent")
+            if isinstance(agent, str) and agent:
+                return agent
+    code, out = runner(["hc", "get", me, "--json"])
+    detail = _json(out) if code == 0 else None
+    status = detail.get("status") if isinstance(detail, dict) else None
+    app = status.get("app") if isinstance(status, dict) else None
+    return app if isinstance(app, str) else ""
 
 
 def check(
@@ -460,10 +653,14 @@ def check(
     soft_warn_tabs: int = SOFT_WARN_AGENT_TABS,
     reason: str = "",
     now_ns: int | None = None,
+    harness: str = "auto",
+    template_args: Sequence[str] = (),
 ) -> Plan:
     """Evaluate every precondition; the plan carries all refusal reasons, not only the first."""
     plan = Plan(slug)
     plan.reason = reason.strip()
+    if harness not in HARNESSES:
+        plan.refuse(f"--harness {harness!r} must be one of {', '.join(HARNESSES)}")
     if not SLUG.fullmatch(slug):
         plan.refuse(f"slug {slug!r} must match {SLUG.pattern}")
         return plan
@@ -474,6 +671,12 @@ def check(
         plan.prompt_text = plan.prompt.read_text(encoding="utf-8")
         plan.prompt_sha = hashlib.sha256(plan.prompt_text.encode("utf-8")).hexdigest()
         plan.handoff = str(entry.get("handoff"))
+        _resolve_template_args(plan, entry, template_args)
+    elif template_args and not any("is not a template" in r for r in plan.reasons):
+        if any("is not queued" in r for r in plan.reasons):
+            pass
+        else:
+            plan.refuse(f"{slug} cannot accept --arg while roster entry is invalid")
 
     # Worktree: wt/<slug> of the caller's repository, PLAN_ID pinned.
     code, porcelain = runner(
@@ -514,7 +717,7 @@ def check(
             for line in local.read_text(encoding="utf-8").splitlines()
         ):
             plan.refuse(
-                f"{local} holds more than the [env] PLAN_ID pin that worktree:new writes"
+                f"{local} holds more than the [env] PLAN_ID pin (and optional GITHUB_ISSUE) that worktree:new writes"
             )
         else:
             plan.plan_id = pin.group(1)
@@ -605,10 +808,24 @@ def check(
         plan.refuse(reason)
     plan.warnings.extend(warnings)
 
-    # Mode: the managed default, matched by the live settings.
-    plan.mode = managed_mode(managed_settings)
-    live_path = live_settings or live_settings_path()
-    plan.reasons.extend(mode_refusals(plan.mode, managed_mode(live_path)))
+    # Resolve harness: explicit concrete flag > entry-pinned harness > calling tab > claude default.
+    if harness in CONCRETE_HARNESSES:
+        plan.harness = harness
+    elif (
+        entry is not None
+        and isinstance(entry.get("harness"), str)
+        and entry["harness"] in CONCRETE_HARNESSES
+    ):
+        plan.harness = entry["harness"]
+    else:
+        caller_app = _caller_agent(runner, terminals) if isinstance(rows, list) else ""
+        plan.harness = AGENT_TO_HARNESS.get(caller_app, "claude")
+
+    # Mode: Claude launches require managed defaultMode matched by live settings.
+    if plan.harness == "claude":
+        plan.mode = managed_mode(managed_settings)
+        live_path = live_settings or live_settings_path()
+        plan.reasons.extend(mode_refusals(plan.mode, managed_mode(live_path)))
     return plan
 
 
@@ -700,6 +917,65 @@ def _is_launched_claude(argv: Sequence[str], slug: str) -> bool:
     return named and any(Path(a).name == "claude" for a in argv[:2])
 
 
+def _is_launched_agy(argv: Sequence[str]) -> bool:
+    """Foreground process is interactive `agy -i <prompt>` (never `-p`/`--print`/`--prompt`/`acp` per D18)."""
+    items = [str(a) for a in argv]
+    if not any(Path(a).name == "agy" for a in items[:2]):
+        return False
+    has_interactive = False
+    skip_next = False
+    for idx, item in enumerate(items):
+        if idx == 0 or (idx == 1 and Path(items[0]).name != "agy"):
+            continue
+        if skip_next:
+            skip_next = False
+            continue
+        if item in ("-i", "--prompt-interactive"):
+            has_interactive = True
+            skip_next = True
+            continue
+        if item.startswith("--prompt-interactive="):
+            has_interactive = True
+            continue
+        if item in ("-p", "--print", "--prompt", "acp") or item.startswith(
+            ("--print=", "--prompt=")
+        ):
+            return False
+    return has_interactive
+
+
+def _is_launched_codex(argv: Sequence[str]) -> bool:
+    """Foreground process is watched `codex --no-daemon`."""
+    items = [str(a) for a in argv]
+    if not any(Path(a).name == "codex" for a in items[:2]):
+        return False
+    start = 1 if Path(items[0]).name == "codex" else 2
+    return any(a == "--no-daemon" for a in items[start:])
+
+
+def _is_launched_agent(plan: Plan, argv: Sequence[str]) -> tuple[bool, str]:
+    if plan.harness == "agy":
+        if _is_launched_agy(argv):
+            return True, ""
+        return (
+            False,
+            f"foreground process {' '.join(argv[:3]) or '(unknown)'} is not agy -i",
+        )
+    if plan.harness == "codex":
+        if _is_launched_codex(argv):
+            return True, ""
+        return (
+            False,
+            f"foreground process {' '.join(argv[:3]) or '(unknown)'} is not codex --no-daemon",
+        )
+    if _is_launched_claude(argv, plan.slug):
+        return True, ""
+    return (
+        False,
+        f"foreground process {' '.join(argv[:3]) or '(unknown)'} is not claude --name {plan.slug}",
+    )
+
+
 def _caller_space(runner: Runner) -> str:
     me = os.environ.get("HC_TERMINAL_ID", "")
     if not me:
@@ -711,13 +987,20 @@ def _caller_space(runner: Runner) -> str:
     return space if isinstance(space, str) else ""
 
 
-def claude_argv(plan: Plan) -> list[str]:
+def agent_argv(plan: Plan) -> list[str]:
     prompt = (
         plan.prompt_text.rstrip()
         + "\n\n"
         + FOOTER.format(worktree=plan.worktree, slug=plan.slug)
     )
+    if plan.harness == "agy":
+        return ["agy", "-i", prompt]
+    if plan.harness == "codex":
+        return ["codex", "--no-daemon", prompt]
     return ["claude", "--name", plan.slug, "--permission-mode", plan.mode, prompt]
+
+
+claude_argv = agent_argv
 
 
 def tab_new_argv(plan: Plan) -> list[str]:
@@ -727,7 +1010,7 @@ def tab_new_argv(plan: Plan) -> list[str]:
         "--name", plan.slug,
         "--folder", plan.worktree,
         "--focus", "false",
-        "--argv", json.dumps(claude_argv(plan)),
+        "--argv", json.dumps(agent_argv(plan)),
     ]  # fmt: skip
 
 
@@ -744,19 +1027,17 @@ def _sha(path: Path) -> str:
 def verify(
     plan: Plan, terminal: str, runner: Runner, deadline: float
 ) -> tuple[bool, str]:
-    """Wait until the new tab runs Claude in the worktree (foreground.cwd) and shows the pointer."""
+    """Wait until the new tab runs the expected harness in the worktree (foreground.cwd) and shows the pointer."""
     marker = MARKER
     last = "no reading yet"
     while True:
         cwd = _foreground_cwd(runner, terminal)
         argv = _foreground_argv(runner, terminal)
-        if (
-            cwd
-            and _real(cwd) == _real(plan.worktree)
-            and not _is_launched_claude(argv, plan.slug)
-        ):
-            last = f"foreground process {' '.join(argv[:3]) or '(unknown)'} is not claude --name {plan.slug}"
-        elif cwd and _real(cwd) == _real(plan.worktree):
+        in_wt = bool(cwd and _real(cwd) == _real(plan.worktree))
+        matched, mismatch = _is_launched_agent(plan, argv)
+        if in_wt and not matched:
+            last = mismatch
+        elif in_wt:
             code, screen = runner(["hc", "read", terminal])
             if code == 0 and marker in screen:
                 return True, f"{terminal} runs in {cwd} and shows the prompt"
@@ -804,7 +1085,7 @@ def launch(
     plan: Plan, runner: Runner = run, verify_seconds: float = VERIFY_SECONDS
 ) -> int:
     settings = live_settings_path()
-    before = _sha(settings)
+    before = _sha(settings) if plan.harness == "claude" else ""
     code, out = runner(tab_new_argv(plan))
     created = _json(out) if code == 0 else None
     terminal = str(created.get("terminal") or "") if isinstance(created, dict) else ""
@@ -816,10 +1097,15 @@ def launch(
         ok, detail = False, "tab.new failed"
     else:
         ok, detail = verify(plan, terminal, runner, time.monotonic() + verify_seconds)
-    settings_unchanged = _sha(settings) == before
+    settings_unchanged: bool | None = (
+        (_sha(settings) == before) if plan.harness == "claude" else None
+    )
     record = {
         "time": _stamp(),
         "slug": plan.slug,
+        "harness": plan.harness,
+        "template": plan.template,
+        "args": plan.args,
         "terminal": terminal,
         "tab": tab,
         "space": plan.space,
@@ -841,7 +1127,7 @@ def launch(
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, sort_keys=True) + "\n")
-    if not settings_unchanged:
+    if settings_unchanged is False:
         sys.stderr.write(
             "agents:launch: ~/.claude/settings.json changed during the launch; check it for drift\n"
         )
@@ -856,9 +1142,11 @@ def launch(
             + "\n"
         )
         return EX_FAILED
+    detail_tail = f", mode {plan.mode}" if plan.mode else ""
+    confirm = "; confirm it in ListAgents" if plan.harness == "claude" else ""
     sys.stdout.write(
-        f"agents:launch: launched {plan.slug} as {plan.slug} ({terminal}) in {plan.worktree}, mode {plan.mode}; "
-        f"confirm it in ListAgents. Logged to {log}\n"
+        f"agents:launch: launched {plan.slug} ({plan.harness}) as {plan.slug} ({terminal}) in {plan.worktree}"
+        f"{detail_tail}{confirm}. Logged to {log}\n"
     )
     return 0
 
@@ -933,6 +1221,12 @@ def audit(
                 mode = argv_mode(fg_argv or argv)
                 if mode in SKIP_FLAGS or mode in REFUSED_MODES:
                     warnings.append(f"{label}: Claude runs in refused mode {mode}")
+            elif t.get("agent") == "antigravity":
+                argv = _list(info.get("argv"))
+                fg_argv = _list(fg.get("argv"))
+                mode = argv_mode(fg_argv or argv)
+                if mode in SKIP_FLAGS:
+                    warnings.append(f"{label}: Antigravity runs in refused mode {mode}")
         elif on_branch.startswith("wt/"):
             warnings.append(
                 f"{label}: non-agent pane occupies worktree {top} (foreground.cwd {cwd}); pr:land will refuse it"
@@ -976,6 +1270,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--space", default="")
     parser.add_argument(
+        "--harness",
+        default="auto",
+        choices=HARNESSES,
+        help="agent harness to launch (auto, agy, claude, codex)",
+    )
+    parser.add_argument(
+        "--arg",
+        action="append",
+        default=[],
+        dest="template_args",
+        help="template placeholder substitution KEY=VALUE (repeatable; template streams only)",
+    )
+    parser.add_argument(
         "--reason",
         default="",
         help="launch although finished-unshipped worktrees wait; logged to launches.jsonl",
@@ -1006,7 +1313,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 return EX_REFUSED
             time.sleep(1)
-    plan = check(args.slug, caller=caller, space=args.space, reason=args.reason)
+    plan = check(
+        args.slug,
+        caller=caller,
+        space=args.space,
+        reason=args.reason,
+        harness=args.harness,
+        template_args=args.template_args,
+    )
     if plan.reasons:
         sys.stderr.writelines(f"agents:launch: refused: {r}\n" for r in plan.reasons)
         return EX_REFUSED

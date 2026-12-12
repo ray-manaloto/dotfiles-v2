@@ -1,0 +1,11 @@
+# Expected dcg verdicts for packs/background-lease.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py.
+deny	ssh -N -L 40895:127.0.0.1:40895 pc	bare-ssh-tunnel
+deny	ssh -N pc	bare-ssh-tunnel
+deny	ssh -o ExitOnForwardFailure=yes -N -L 36137:127.0.0.1:36137 pc	bare-ssh-tunnel
+deny	ssh -f -L 40895:127.0.0.1:40895 pc sleep 1000	backgrounded-ssh
+deny	cd /repo && ssh -fN -L 1:127.0.0.1:1 pc
+allow	mise run lease -- start --name tunnel --deadline 5m --cmd "ssh -N -L 40895:127.0.0.1:40895 pc"
+allow	mise run lease -- kill --id abcd1234
+allow	ssh pc uptime
+allow	ssh -L 8080:127.0.0.1:8080 pc curl -s localhost:8080
+allow	git push origin wt/example
