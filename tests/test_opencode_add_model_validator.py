@@ -135,6 +135,11 @@ def test_validation_run_uses_no_network(
         raise AssertionError(f"network used: {url}")
 
     monkeypatch.setattr(validator, "fetch_json", _no_network)
+    monkeypatch.setattr(
+        validator.urllib.request,
+        "urlopen",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("network used")),
+    )
     config = tmp_path / "opencode.json"
     config.write_text(
         '{"$schema": "https://opencode.ai/config.json",'
@@ -151,6 +156,6 @@ def test_validation_run_uses_no_network(
     assert exc.value.code == 0
     out = capsys.readouterr().out
     assert "FOUND: acme/m" in out
-    assert "M" not in out.split("FOUND: acme/m")[1], (
+    assert out.split("FOUND: acme/m")[1].strip() == "", (
         "the matched entry must never be printed, only the selector"
     )

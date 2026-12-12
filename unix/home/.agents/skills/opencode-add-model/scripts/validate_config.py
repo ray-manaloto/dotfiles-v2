@@ -211,7 +211,13 @@ def main():
                     print(f"error: could not stage {path}: {exc}")
                     sys.exit(2)
                 staged[path] = tmp
-            backups = {p: (p.read_bytes() if p.exists() else None) for p in staged}
+            try:
+                backups = {p: (p.read_bytes() if p.exists() else None) for p in staged}
+            except OSError as exc:
+                for leftover in staged.values():
+                    leftover.unlink(missing_ok=True)
+                print(f"error: could not back up schemas: {exc}")
+                sys.exit(2)
             published = []
             try:
                 for path, tmp in staged.items():
