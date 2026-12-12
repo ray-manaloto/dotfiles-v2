@@ -209,6 +209,7 @@ keeps the secret at `env = false`, and the proxy rule supplies the header at req
   renders the key, because the settings file wins.
 - `allowlist`: key paths the harness writes itself, each with a cited reason.
 - `deferred`: key paths a named stacked G32 layer brings under management. They print as `WARN` lines naming the layer, and that layer removes the entry.
+  A live `skillOverrides` key outside the managed set and the legacy `source-command-memory-index-curation-skill-*` pattern fails as `unowned`: a toggle made in the Claude `/skills` UI is drift, so declare it in `settings-common.json` instead.
 
 Findings name the key path, never the value:
 
