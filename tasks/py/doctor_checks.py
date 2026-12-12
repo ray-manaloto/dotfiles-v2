@@ -2228,7 +2228,7 @@ def _run_instructions(body: str) -> list[str]:
 
 # Renovate-managed values are masked before hashing, so a routine bump does not trip
 # apt-mirror-pin's review gate: a mise CalVer (`version: YYYY.N.N` in a jdx/mise-action step)
-# and an action's commit SHA with its version comment (D145). Every other byte stays pinned.
+# and an action's commit SHA with its version comment (D146). Every other byte stays pinned.
 # Renovate cannot recompute this digest (it is no datasource value, and the Mend-hosted app
 # runs no postUpgradeTasks).
 _DIGEST_MASKS = (
@@ -2237,7 +2237,7 @@ _DIGEST_MASKS = (
         re.compile(r"^(\s+version:\s*)[0-9]{4}\.[0-9]+\.[0-9]+$"),
         r"\1<mise-calver>",
     ),
-    # A Renovate action bump (D145): the commit SHA and its version comment change, while the action
+    # A Renovate action bump (D146): the commit SHA and its version comment change, while the action
     # itself stays pinned, so swapping in another action or a branch/tag ref still trips the pin.
     (
         re.compile(

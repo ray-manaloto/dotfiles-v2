@@ -258,7 +258,7 @@ def test_shipped_policy_is_schema_valid_and_has_no_private_paths() -> None:
     assert mac.source_dir == "dev/github/ray-manaloto/_backups"
     pc = by_id["pc-backups"]
     assert pc.host is OffloadHost.PC
-    assert pc.mode is OffloadMode.COPY
+    assert pc.mode is OffloadMode.OFFLOAD
     assert pc.encryption is OffloadEncryption.AGE
     assert pc.remote_prefix == "pc/backups"
     assert pc.source_dir == "backups"
@@ -405,10 +405,9 @@ def test_missing_credentials_skip_scheduled_and_fail_interactive(
     assert "docs/offload.md" in capsys.readouterr().err
 
 
-def test_pc_offload_mode_rule_is_rejected(tmp_path: Path) -> None:
-    policy_path = _make_policy_file(tmp_path, host="pc", mode="offload")
-    with pytest.raises(ValueError, match="pc rules are copy-only"):
-        core.load_policy(policy_path)
+def test_pc_rules_accept_offload_and_copy(tmp_path: Path) -> None:
+    # D145: pc follows the same three-stage rule as the Mac; both modes stay valid.
+    core.load_policy(_make_policy_file(tmp_path, host="pc", mode="offload"))
     core.load_policy(_make_policy_file(tmp_path, host="pc", mode="copy"))
 
 

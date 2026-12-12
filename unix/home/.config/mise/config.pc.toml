@@ -504,7 +504,7 @@ environment = { PATH = "/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MI
 start = false
 wanted_by = ["default.target"]
 
-# Daily cold-data offload to Google Drive (copy-only on pc, docs/offload.md).
+# Daily cold-data offload to Google Drive (verified upload then delete, docs/offload.md).
 [bootstrap.linux.systemd.units.drive-offload]
 description = "Offload cold archives to Google Drive (offload:run --apply --scheduled)"
 type = "oneshot"
