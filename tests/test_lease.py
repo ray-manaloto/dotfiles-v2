@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
+import subprocess
 import time
 
 import pytest
@@ -45,18 +48,23 @@ def test_start_status_kill_round_trip(capsys):
     assert lease.all_leases() == []
 
 
-def test_kill_refuses_a_reused_pid(capsys):
+def test_kill_never_signals_a_reused_pid(capsys):
     lease_id = _start(None, capsys, command="sleep 60")
     path = lease.lease_path(lease_id)
     record = json.loads(path.read_text())
-    record["started"] = "Thu Jan  1 00:00:00 1970"
-    path.write_text(json.dumps(record))
-    with pytest.raises(SystemExit, match="refusing to signal"):
-        lease.main(["kill", "--id", lease_id])
-    # The real process is still ours: clean it up directly.
-    record["started"] = lease.ps_start(record["pid"])
-    path.write_text(json.dumps(record))
-    assert lease.main(["kill", "--id", lease_id]) == 0
+    original = int(record["pid"])
+    keeper = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        record.update(
+            pid=keeper.pid, pgid=keeper.pid, started="Thu Jan  1 00:00:00 1970"
+        )
+        path.write_text(json.dumps(record))
+        assert lease.main(["kill", "--id", lease_id]) == 0
+        assert keeper.poll() is None  # the stranger survived
+        assert not path.exists()
+    finally:
+        keeper.kill()
+        os.kill(original, signal.SIGTERM)
 
 
 def test_sweep_check_flags_then_kills_an_expired_lease(capsys):

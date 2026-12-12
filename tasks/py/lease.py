@@ -123,7 +123,7 @@ def all_leases() -> list[dict]:
 
 
 def pid_state(lease: dict) -> str:
-    """alive, gone, or unverified (the pid exists but is not verifiably ours)."""
+    """alive, gone, or unknown (the pid exists but ps could not read it)."""
     pid = int(lease["pid"])
     try:
         os.kill(pid, 0)
@@ -133,8 +133,10 @@ def pid_state(lease: dict) -> str:
         pass
     started = ps_start(pid)
     if started is None:
-        return "unverified"
-    return "alive" if started == lease.get("started") else "unverified"
+        return "unknown"
+    # A different start time means the leased process exited and the pid was
+    # reused; the lease is stale, and we never signal a process we cannot match.
+    return "alive" if started == lease.get("started") else "gone"
 
 
 def alive(lease: dict) -> bool:
@@ -147,9 +149,9 @@ def kill_lease(lease: dict, reason: str) -> str:
     if state == "gone":
         lease_path(lease["id"]).unlink(missing_ok=True)
         return "already gone"
-    if state == "unverified":
+    if state == "unknown":
         raise SystemExit(
-            f"lease: refusing to signal {lease['id']}: pid {lease['pid']} is not verifiably the recorded process"
+            f"lease: refusing to signal {lease['id']}: pid {lease['pid']} exists but ps cannot read it"
         )
     pgid = int(lease["pgid"])
     try:
@@ -230,7 +232,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
         kill_lease(lease, "deadline")
     elif state == "gone":
         lease_path(lease["id"]).unlink(missing_ok=True)
-    # unverified: keep the record so a human or sweep can inspect it.
+    # unknown: keep the record so a human or sweep can inspect it.
     return 0
 
 
@@ -308,17 +310,9 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 emit(f"DEAD {lease['id']} {lease['name']}")
             else:
                 lease_path(lease["id"]).unlink(missing_ok=True)
-        elif state == "unverified":
-            past = time.time() >= float(lease["deadline"])
-            if past:
-                expired += 1
+        elif state == "unknown":
             emit(
-                f"UNVERIFIED {lease['id']} {lease['name']} pid={lease['pid']}"
-                + (
-                    " past deadline; kept for inspection"
-                    if past
-                    else " kept for inspection"
-                )
+                f"UNKNOWN {lease['id']} {lease['name']} pid={lease['pid']} ps cannot read it; kept"
             )
         elif time.time() >= float(lease["deadline"]):
             expired += 1
