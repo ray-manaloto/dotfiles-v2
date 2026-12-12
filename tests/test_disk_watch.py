@@ -8,6 +8,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -807,3 +808,72 @@ def test_log_prints_the_problem_and_exits_1(
     assert cli.main(["log"]) == 1
     err = capsys.readouterr().err
     assert "disk:snapshot could not start" in err and "baseline not saved" not in err
+
+
+# ------------------------------------------------------------------ monitrc drift (2026-12-06)
+HEALTHY_SUMMARY = (
+    0,
+    " Service Name  Status  Type\n data  OK  Filesystem\n disk-log  OK  Program\n",
+    "",
+)
+
+
+def _live_monit(tmp_path: Path, rc_text: str | None, *, loaded: float | None):
+    """A home with a live monitrc (written now) and a monit that last read its config at `loaded` (epoch)."""
+    exe = tmp_path / "monit"
+    exe.write_text("")
+    state = tmp_path / ".local/state/monit"
+    state.mkdir(parents=True)
+    if rc_text is not None:
+        rc_file = tmp_path / ".config/monit/monitrc"
+        rc_file.parent.mkdir(parents=True)
+        rc_file.write_text(rc_text)
+    (state / "pid").write_text("4242\n")
+    start = (
+        ""
+        if loaded is None
+        else time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(loaded))
+    )
+
+    def runner(argv, timeout):
+        if argv[:2] == ["ps", "-o"]:
+            return (0, start + "\n", "") if start else (1, "", "")
+        return HEALTHY_SUMMARY
+
+    return str(exe), runner
+
+
+def test_monit_warns_when_the_live_monitrc_is_not_the_declared_one(
+    tmp_path: Path,
+) -> None:
+    """The 2026-12-04 disk-log fix sat in the repo for two days: the live file still had the old rule."""
+    stale = "check program disk-log with path x with timeout 50 seconds\n    if status != 0 then exec y\n"
+    exe, runner = _live_monit(tmp_path, stale, loaded=time.time() + 60)
+    f = check.monit(runner, exe, tmp_path)
+    assert (
+        f.level is DiskCheckLevel.WARN and "differs from the declaration" in f.message
+    )
+
+
+def test_monit_warns_when_it_has_not_read_a_changed_monitrc(tmp_path: Path) -> None:
+    rendered = check.rendered_monitrc(tmp_path)
+    assert rendered and "status > 1" in rendered
+    exe, runner = _live_monit(tmp_path, rendered, loaded=time.time() - 3600)
+    f = check.monit(runner, exe, tmp_path)
+    assert (
+        f.level is DiskCheckLevel.WARN
+        and "has not read" in f.message
+        and "reload" in f.message
+    )
+    # a reload after the write clears it (the log line monit prints on reload)
+    log = tmp_path / ".local/state/monit/monit.log"
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() + 5))
+    log.write_text(f"[{stamp}] info     : 'Mac' Monit reloaded\n")
+    assert check.monit(runner, exe, tmp_path).level is DiskCheckLevel.OK
+
+
+def test_monit_ok_when_the_live_monitrc_is_rendered_and_loaded(tmp_path: Path) -> None:
+    exe, runner = _live_monit(
+        tmp_path, check.rendered_monitrc(tmp_path), loaded=time.time() + 60
+    )
+    assert check.monit(runner, exe, tmp_path).level is DiskCheckLevel.OK

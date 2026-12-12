@@ -104,3 +104,55 @@ def test_host_services_only_previews_files_and_packages_without_the_flag(
         calls
     )
     assert "--apply-files" in result.stderr
+
+
+def _monit_home(
+    tmp_path: Path, *, rewrites: bool, running: bool
+) -> tuple[dict[str, str], Path]:
+    """A Darwin host whose fake `mise bootstrap files apply --yes` rewrites monitrc (or not) and a fake monit."""
+    bindir, log = _fake_bin(tmp_path, "Darwin")
+    rc = tmp_path / ".config/monit/monitrc"
+    rc.parent.mkdir(parents=True)
+    rc.write_text("old\n")
+    new = "new" if rewrites else "old"
+    mise = bindir / "mise"
+    mise.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\n'
+        f'case "$*" in *"files apply --yes"*) echo {new} > "{rc}";; esac\n'
+    )
+    monit = bindir / "monit"
+    summary_rc = 0 if running else 1
+    monit.write_text(
+        f'#!/bin/sh\nprintf "monit %s\\n" "$*" >> "{log}"\n'
+        f'case "$*" in *summary) exit {summary_rc};; esac\n'
+    )
+    monit.chmod(0o755)
+    env = {
+        "PATH": f"{bindir}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "usage_check": "false",
+        "usage_apply_files": "true",
+    }
+    return env, log
+
+
+@pytest.mark.parametrize(
+    ("rewrites", "running", "reloaded"),
+    [(True, True, True), (False, True, False), (True, False, False)],
+)
+def test_host_services_reloads_monit_only_when_monitrc_changed(
+    tmp_path: Path, rewrites: bool, running: bool, reloaded: bool
+) -> None:
+    """monit reads monitrc at start and on reload; a changed file must be reloaded, an unchanged one left alone."""
+    env, log = _monit_home(tmp_path, rewrites=rewrites, running=running)
+    result = subprocess.run(
+        ["bash", str(HOST_SERVICES)], env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text().splitlines()
+    did = any(c.startswith("monit ") and c.endswith(" reload") for c in calls)
+    assert did is reloaded, calls
+    if did:
+        assert calls.index(next(c for c in calls if c.endswith(" reload"))) > next(
+            i for i, c in enumerate(calls) if "launchd-agents apply" in c
+        )
