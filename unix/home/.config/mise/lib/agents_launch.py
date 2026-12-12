@@ -9,9 +9,14 @@ export of origin/main; the caller's checkout is data only. It refuses (exit 2, o
   handoff and the handoff is a committed repository file;
 - a `wt/<slug>` worktree of the caller's repository exists and pins a PLAN_ID in its mise.local.toml;
 - no live tab is already named <slug> or sits in that worktree;
-- the gate slots admit work and have a free lane, the Mac agent-tab cap is not reached, and load is under 2x cores;
+- the gate slots have a free lane, and resource-bound admission on the gate_slot host signals (load, PSI
+  cpu/memory, macOS memory pressure and CPU availability, disk use) allows one more tab, above a safety
+  floor of one tab (see resource_admission); the old Mac tab count is a soft warning, not a cap;
 - the managed Claude `permissions.defaultMode` is an allowed mode (never bypassPermissions or dontAsk) and the live
-  ~/.claude/settings.json carries the same mode.
+  ~/.claude/settings.json carries the same mode;
+- no other worktree of the caller's repository has been `finished-unshipped` (lib/stream_state.py) for over an hour
+  without a live session: finished work re-ships first (`dotfiles-sanctioned pr:reship <worktree>`). `--reason`
+  overrides this one refusal and is written to the launch record.
 
 It then opens `claude --name <slug> --permission-mode <mode> <prompt>` in a new tab whose folder is the worktree,
 waits until the tab's `foreground.cwd` is the worktree and the pointer is on screen, and appends one record to
@@ -39,6 +44,9 @@ import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stream_state
+
 EX_REFUSED = 2
 EX_FAILED = 1
 SLUG = re.compile(
@@ -49,8 +57,20 @@ ALLOWED_MODES = ("auto", "default", "acceptEdits", "plan")
 REFUSED_MODES = ("bypassPermissions", "dontAsk")
 SKIP_FLAGS = ("--dangerously-skip-permissions", "--allow-dangerously-skip-permissions")
 AGENT_APPS = ("claude-code", "codex", "antigravity", "opencode")
-MAX_AGENT_TABS = 5
+# Resource-bound tab admission (replaces the hard Mac agent-tab cap): one more tab is admitted while host
+# headroom allows, judged on the gate_slot signal set. These thresholds mirror gate_slot.py's defaults
+# (PSI_CPU_MAX gate_slot.py:70, PSI_MEM_MAX :71, MEM_LEVEL_MAX :72, CPU-available minimum :351) and the
+# fleet registry disk_fail_percent gate_slot.py reads (:253-267; 95 in fleet-registry.json). A parity
+# test in tests/test_agents_launch.py pins them to gate_slot's constants, so gate_slot stays the owner.
+PSI_CPU_MAX = 90.0
+PSI_MEM_MAX = 25.0
+MEM_LEVEL_MAX = 4.0
+CPU_AVAILABLE_MIN = 8.0
+DISK_FAIL_PERCENT = 95
 LOAD_FACTOR = 2.0
+# The old hard cap's value, kept warn-only: at/above this many busy agent tabs the launcher warns (naming
+# the counted tabs) but never refuses for the count alone.
+SOFT_WARN_AGENT_TABS = 5
 # The lead and the shepherd coordinate from the main checkout by design; every other agent tab works in a worktree.
 COORDINATOR_TABS = ("dotfiles-v2-lead-claude", "agent-shepherd")
 # Only the owner's repositories: an agent cannot point the launcher at a repository it made itself.
@@ -156,7 +176,8 @@ def local_terminals(hc_ls: object) -> list[dict]:
 
 
 def busy_agent_tabs(terminals: Sequence[dict]) -> list[str]:
-    """Agent tabs that count against the Mac cap: every local agent terminal whose status is not "done"."""
+    """Busy agent tabs for admission: every local agent terminal whose status is not "done". The count
+    feeds the safety floor and the soft-warn count in resource_admission; it is never a hard cap."""
     return [
         f"{tab_name(t.get('where'))} ({t.get('address')}, {t.get('status')})"
         for t in terminals
@@ -182,6 +203,124 @@ def parse_gate_status(text: str) -> tuple[bool, str]:
     if not any(ln.split(": ", 1)[1].startswith("free") for ln in lanes):
         return False, f"no free gate slot ({'; '.join(lanes)})"
     return True, "open"
+
+
+def _gate_admission(text: str) -> str:
+    """The `admission: ...` token of the first `gate:slot --status` line ("open", a pressure reason, or
+    "DISK FULL"); empty when the line has none."""
+    head = text.splitlines()[0] if text.splitlines() else ""
+    match = re.search(r"; admission: ([^;)]*)", head)
+    return match.group(1).strip() if match else ""
+
+
+def parse_gate_signals(text: str) -> dict:
+    """Host signals from the first `gate:slot --status` line: the describe() segment (gate_slot.py:313-329)
+    plus the disk segment of status() (gate_slot.py:772). Tokens a platform does not publish stay absent,
+    mirroring gate_slot's None handling in blocked_reason (gate_slot.py:332-355)."""
+    head = text.splitlines()[0] if text.splitlines() else ""
+    signals: dict[str, float] = {}
+    for key, pattern in (
+        ("load", r"\bload (\d+(?:\.\d+)?)"),
+        ("cpu_available", r"cpu idle\+nice (\d+(?:\.\d+)?)%"),
+        ("psi_cpu", r"cpu-psi (\d+(?:\.\d+)?)%"),
+        ("psi_mem", r"mem-psi (\d+(?:\.\d+)?)%"),
+        ("mem_level", r"mem-pressure-level (\d+(?:\.\d+)?)"),
+        ("disk_percent", r"; disk \S+ (\d+(?:\.\d+)?)% used"),
+    ):
+        match = re.search(pattern, head)
+        if match:
+            signals[key] = float(match.group(1))
+    return signals
+
+
+def resource_admission(
+    busy_count: int,
+    *,
+    load: float | None,
+    cores: int,
+    signals: dict | None = None,
+    busy_tabs: Sequence[str] = (),
+    gate_pressure_reason: str = "",
+    soft_warn_tabs: int = SOFT_WARN_AGENT_TABS,
+) -> tuple[list[str], list[str]]:
+    """(refusals, warnings) for launching one more agent tab under current host pressure.
+
+    Utilization-bound: refuses, naming the metric, when a gate_slot signal crosses its threshold
+    (psi_mem, macOS mem_level, psi_cpu, macOS cpu_available, disk use, or load over LOAD_FACTOR x
+    cores). Signals are absent (None) on platforms that do not publish them and then never refuse,
+    exactly as in gate_slot.blocked_reason. `gate_pressure_reason` is gate:slot's own admission-closed
+    reason: when no parsed metric names the pressure (for example a DOTFILES_GATE_* threshold
+    override), it is the refusal at busy_count >= 1.
+
+    Safety floor: with no busy agent tab yet, pressure refusals become warnings, so at least one stream
+    can always start. A full disk is the exception: it refuses at any count (gate_slot.py:22-25, the
+    2026-12-02 disk-full incident; a lead grant never waives it there either). At/above
+    soft_warn_tabs busy tabs (0 disables) the count warns and lists the counted tabs, but never
+    refuses for the count alone."""
+    sig = signals or {}
+
+    def _num(key: str) -> float | None:
+        value = sig.get(key)
+        return (
+            float(value)
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+            else None
+        )
+
+    pressure: list[str] = []
+    psi_mem = _num("psi_mem")
+    if psi_mem is not None and psi_mem >= PSI_MEM_MAX:
+        pressure.append(
+            f"memory pressure mem-psi {psi_mem:.1f}% >= {PSI_MEM_MAX:g}% (gate_slot threshold)"
+        )
+    mem_level = _num("mem_level")
+    if mem_level is not None and mem_level >= MEM_LEVEL_MAX:
+        pressure.append(
+            f"macOS memory pressure level {int(mem_level)} >= {MEM_LEVEL_MAX:g} (4 = critical)"
+        )
+    psi_cpu = _num("psi_cpu")
+    if psi_cpu is not None and psi_cpu >= PSI_CPU_MAX:
+        pressure.append(
+            f"cpu pressure psi-cpu {psi_cpu:.1f}% >= {PSI_CPU_MAX:g}% (gate_slot threshold)"
+        )
+    cpu_available = _num("cpu_available")
+    if cpu_available is not None and cpu_available < CPU_AVAILABLE_MIN:
+        pressure.append(
+            f"macOS CPU idle+nice {cpu_available:.1f}% < {CPU_AVAILABLE_MIN:g}% (gate_slot threshold)"
+        )
+    if load is None:
+        pressure.append("load average unavailable")
+    elif load > LOAD_FACTOR * cores:
+        pressure.append(f"load {load:.1f} exceeds {LOAD_FACTOR:g}x {cores} cores")
+    disk_percent = _num("disk_percent")
+    disk_full = ""
+    if disk_percent is not None and disk_percent >= DISK_FAIL_PERCENT:
+        disk_full = (
+            f"disk {disk_percent:.0f}% used >= {DISK_FAIL_PERCENT}% (fleet fail threshold); "
+            "not launching on a full disk"
+        )
+    elif "DISK FULL" in gate_pressure_reason:
+        disk_full = gate_pressure_reason
+
+    refusals: list[str] = []
+    warnings: list[str] = []
+    if disk_full:
+        refusals.append(disk_full)
+    elif pressure or gate_pressure_reason:
+        named = pressure or [gate_pressure_reason]
+        if busy_count <= 0:
+            warnings.extend(
+                f"resource pressure, but the safety floor admits the first tab: {reason}"
+                for reason in named
+            )
+        else:
+            refusals.extend(named)
+    if soft_warn_tabs > 0 and busy_count >= soft_warn_tabs:
+        warnings.append(
+            f"{busy_count} busy agent tabs at/above the soft-warn count {soft_warn_tabs} "
+            f"(warn-only, not a cap); counted: {', '.join(busy_tabs)}"
+        )
+    return refusals, warnings
 
 
 def managed_mode(settings: Path = MANAGED_SETTINGS) -> str:
@@ -297,6 +436,10 @@ class Plan:
         self.handoff = ""
         self.mode = ""
         self.space = ""
+        self.reason = ""
+        self.finished: list[str] = []
+        self.busy_tabs: list[str] = []
+        self.warnings: list[str] = []
 
     def refuse(self, reason: str) -> None:
         self.reasons.append(reason)
@@ -313,9 +456,14 @@ def check(
     live_settings: Path | None = None,
     load: float | None = None,
     cores: int | None = None,
+    signals: dict | None = None,
+    soft_warn_tabs: int = SOFT_WARN_AGENT_TABS,
+    reason: str = "",
+    now_ns: int | None = None,
 ) -> Plan:
     """Evaluate every precondition; the plan carries all refusal reasons, not only the first."""
     plan = Plan(slug)
+    plan.reason = reason.strip()
     if not SLUG.fullmatch(slug):
         plan.refuse(f"slug {slug!r} must match {SLUG.pattern}")
         return plan
@@ -371,7 +519,7 @@ def check(
         else:
             plan.plan_id = pin.group(1)
 
-    # Live tabs: no duplicate, cap, space.
+    # Live tabs: no duplicate, busy count for admission, space.
     code, out = runner(["hc", "ls", "--json"])
     listing = _json(out) if code == 0 else None
     terminals = local_terminals(listing)
@@ -390,38 +538,47 @@ def check(
     else:
         if any(tab_name(t.get("where")) == slug for t in terminals):
             plan.refuse(f"a live tab is already named {slug}")
-        if plan.worktree:
-            for t in terminals:
-                cwd = _foreground_cwd(runner, str(t.get("address")))
-                if not cwd:
-                    plan.refuse(
-                        f"cannot read foreground.cwd of {t.get('address')} (`hc get` failed)"
-                    )
-                elif _inside(cwd, plan.worktree):
-                    plan.refuse(
-                        f"{tab_name(t.get('where'))} ({t.get('address')}) already sits in {plan.worktree} "
-                        f"(foreground.cwd {cwd})"
-                    )
-        busy = busy_agent_tabs(terminals)
-        if len(busy) >= MAX_AGENT_TABS:
-            plan.refuse(
-                f"Mac agent-tab cap {MAX_AGENT_TABS} reached; counted: {', '.join(busy)}"
-            )
+        tabs: list[tuple[str, str]] = []
+        for t in terminals:
+            cwd = _foreground_cwd(runner, str(t.get("address")))
+            tabs.append((tab_name(t.get("where")), cwd))
+            if not plan.worktree:
+                continue
+            if not cwd:
+                plan.refuse(
+                    f"cannot read foreground.cwd of {t.get('address')} (`hc get` failed)"
+                )
+            elif _inside(cwd, plan.worktree):
+                plan.refuse(
+                    f"{tab_name(t.get('where'))} ({t.get('address')}) already sits in {plan.worktree} "
+                    f"(foreground.cwd {cwd})"
+                )
+        finished_refusal(plan, runner, caller, tabs, now_ns)
+        plan.busy_tabs = busy_agent_tabs(terminals)
     plan.space = space or _caller_space(runner)
     if not plan.space:
         plan.refuse(
             "no herdr space: run from a herdr tab (HC_TERMINAL_ID) or pass --space <id>"
         )
 
-    # Capacity: gate slots and load.
+    # Capacity: a free gate lane (WIP) plus resource-bound admission on the gate_slot signals. A
+    # pressure-only admission closure goes to resource_admission (so the safety floor can apply);
+    # no free lane, unrecognised status, and a failed --status stay hard refusals here.
     code, out = runner([sys.executable, "-I", "-B", str(GATE_SLOT), "--status"])
+    gate_signals = parse_gate_signals(out) if code == 0 else {}
     ok, why = (
         parse_gate_status(out)
         if code == 0
         else (False, f"gate:slot --status exited {code}")
     )
+    gate_pressure_reason = ""
     if not ok:
-        plan.refuse(why)
+        if "do not admit work" in why:
+            gate_pressure_reason = why
+        else:
+            plan.refuse(why)
+    if load is None and signals and isinstance(signals.get("load"), (int, float)):
+        load = float(signals["load"])
     if load is None:
         try:
             # DOTFILES_GATE_LOAD is gate_slot.py's test stub (dotfiles-sanctioned drops it on real launches).
@@ -432,10 +589,21 @@ def check(
         except ValueError:
             load = None
     cores = cores or os.cpu_count() or 1
-    if load is None:
-        plan.refuse("load average unavailable")
-    elif load > LOAD_FACTOR * cores:
-        plan.refuse(f"load {load:.1f} exceeds {LOAD_FACTOR:g}x {cores} cores")
+    effective_signals = dict(gate_signals)
+    if signals:
+        effective_signals.update(signals)
+    refusals, warnings = resource_admission(
+        len(plan.busy_tabs),
+        load=load,
+        cores=cores,
+        signals=effective_signals,
+        busy_tabs=plan.busy_tabs,
+        gate_pressure_reason=gate_pressure_reason,
+        soft_warn_tabs=soft_warn_tabs,
+    )
+    for reason in refusals:
+        plan.refuse(reason)
+    plan.warnings.extend(warnings)
 
     # Mode: the managed default, matched by the live settings.
     plan.mode = managed_mode(managed_settings)
@@ -600,6 +768,38 @@ def verify(
         time.sleep(VERIFY_POLL)
 
 
+def finished_refusal(
+    plan: Plan,
+    runner: Runner,
+    caller: Path,
+    tabs: Sequence[tuple[str, str]],
+    now_ns: int | None,
+) -> None:
+    """Refuse a new slug while another worktree has waited finished-unshipped for over an hour (re-ship first).
+    `--reason` overrides it; the waiting worktrees still go to the launch record."""
+    facts, error = stream_state.collect(runner, caller)
+    if error:
+        plan.finished = [f"unknown: {error}"]
+        if not plan.reason:
+            plan.refuse(
+                f"cannot tell whether finished work waits ({error}); retry when it reads, or pass "
+                '--reason "<why>" to launch anyway'
+            )
+        return
+    now = time.time_ns() if now_ns is None else now_ns
+    waiting = [
+        stream_state.describe(f)
+        for f in stream_state.finished_waiting(facts, tabs, now, exclude=plan.slug)
+    ]
+    plan.finished = waiting
+    if waiting and not plan.reason:
+        plan.refuse(
+            f"finished-unshipped worktree(s) waiting over {stream_state.FINISHED_WAIT_SECONDS // 3600} h; re-ship "
+            "them first (`~/.local/bin/dotfiles-sanctioned pr:reship <worktree>`, adding --title and --body-file "
+            'when it has no open PR) or pass --reason "<why>": ' + "; ".join(waiting)
+        )
+
+
 def launch(
     plan: Plan, runner: Runner = run, verify_seconds: float = VERIFY_SECONDS
 ) -> int:
@@ -632,6 +832,10 @@ def launch(
         "verified": ok,
         "detail": detail,
         "settings_unchanged": settings_unchanged,
+        "reason": plan.reason,
+        "finished_unshipped": plan.finished,
+        "busy_agent_tabs": plan.busy_tabs,
+        "admission_warnings": plan.warnings,
     }
     log = state_dir() / "launches.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -752,11 +956,30 @@ def audit_live() -> tuple[list[str], str]:
     return warnings, f"{len(terminals)} live local tabs checked"
 
 
+def live_tabs(runner: Runner = run) -> list[tuple[str, str]] | None:
+    """(tab name, foreground.cwd) of every live local tab, or None when herdr cannot be read (stream_state input)."""
+    code, out = runner(["hc", "ls", "--json"])
+    data = _json(out) if code == 0 else None
+    if not isinstance(data, dict) or not isinstance(data.get("terminals"), list):
+        return None
+    tabs = [
+        (tab_name(t.get("where")), _foreground_cwd(runner, str(t.get("address"))))
+        for t in local_terminals(data)
+    ]
+    # A tab whose foreground.cwd cannot be read may sit in any worktree: the state is unknown, not "no tab".
+    return None if any(not cwd for _, cwd in tabs) else tabs
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agents:launch")
     parser.add_argument("slug")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--space", default="")
+    parser.add_argument(
+        "--reason",
+        default="",
+        help="launch although finished-unshipped worktrees wait; logged to launches.jsonl",
+    )
     args = parser.parse_args(argv)
     caller = Path(os.environ.get("DOTFILES_CALLER_DIR") or os.getcwd())
     trusted = os.environ.get("DOTFILES_TRUSTED_ROOT", "")
@@ -768,8 +991,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EX_REFUSED
     roster = state_dir()
     roster.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # Serialise launches from the checks through verification, so two callers cannot both pass the cap or the
-    # duplicate check. The lock is released when this process exits.
+    # Serialise launches from the checks through verification, so two callers cannot both pass admission
+    # or the duplicate check. The lock is released when this process exits.
     lock = (roster / ".launch.lock").open("a")
     deadline = time.monotonic() + LOCK_WAIT_SECONDS
     while True:
@@ -783,10 +1006,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 return EX_REFUSED
             time.sleep(1)
-    plan = check(args.slug, caller=caller, space=args.space)
+    plan = check(args.slug, caller=caller, space=args.space, reason=args.reason)
     if plan.reasons:
         sys.stderr.writelines(f"agents:launch: refused: {r}\n" for r in plan.reasons)
         return EX_REFUSED
+    if plan.finished:
+        sys.stdout.write(
+            f"agents:launch: --reason {plan.reason!r} overrides waiting finished-unshipped work: "
+            + "; ".join(plan.finished)
+            + "\n"
+        )
+    for warning in plan.warnings:
+        sys.stdout.write(f"agents:launch: warning: {warning}\n")
     if args.dry_run:
         sys.stdout.write("agents:launch: dry run, all preconditions hold; would run:\n")
         sys.stdout.write(json.dumps(tab_new_argv(plan)) + "\n")

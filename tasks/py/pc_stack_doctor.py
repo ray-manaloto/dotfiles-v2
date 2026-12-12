@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 from stat import S_ISDIR
 from urllib.request import urlopen
@@ -19,6 +20,14 @@ from urllib.request import urlopen
 # Where the runner-orphans check reads process identity (a test points it at a fixture).
 PROC = Path("/proc")
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
+# Where timer-health reads the declared units and the lease writer (tests point both at fixtures).
+MISE_CONFIG_DIR = Path.home() / ".config/mise"
+AGENT_SECRETS_STATE = Path.home() / ".local/state/agent-secrets"
+NEVER_FIRED_GRACE_S = 3600  # a timer active longer than this with no trigger is stuck
+UNIT_PREFIX = (
+    "dev.mise."  # mise bootstrap installs every declared user unit under this prefix
+)
+RECURRING_TIMER_KEYS = ("on_calendar", "on_unit_active_sec", "on_unit_inactive_sec")
 # Deployed from assets/pc/disk-health.conf; hw-watch and scrutiny.service read the same file.
 DISK_HEALTH_CONF = Path("/etc/disk-health.conf")
 # Source: cpp-standard python/pctools/src/pctools/data/pc-kernel.json.
@@ -81,6 +90,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "service:btrfs-scrub@-.timer",
     "file:~/.local/bin/agent-secrets",
     "file:/etc/cdi/nvidia.yaml",
+    "file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env",
     "service:gha-fence.service",
     "service:ufw",
     "service:gha-slot@glaze",
@@ -292,26 +302,57 @@ DEV_GUEST_NAME = re.compile(
 def privileged() -> str:
     ids = run("docker", "ps", "--no-trunc", "--quiet").stdout.split()
     guests = 0
+    checked = 0
     if ids:
+        id_set = set(ids)
+        # An ephemeral container (e.g. a concurrent project-workspace git helper) can exit between `docker ps`
+        # and `docker inspect`; exit 1 is tolerated ONLY when a fresh `docker ps` confirms missing IDs vanished.
         values = run(
             "docker",
             "inspect",
             "--type",
             "container",
             "--format",
-            "{{.Name}} {{.HostConfig.Privileged}}",
+            "{{.Id}} {{.Name}} {{.HostConfig.Privileged}}",
             *ids,
+            accepted=(0, 1),
         )
-        rows = [line.split(" ") for line in values.stdout.splitlines()]
-        if len(rows) != len(ids) or any(
-            len(row) != 2 or row[1] not in {"true", "false"} for row in rows
-        ):
+        rows: list[tuple[str, str, str]] = []
+        seen_ids: set[str] = set()
+        for line in values.stdout.splitlines():
+            if not line:
+                continue
+            parts = line.split(" ")
+            if (
+                len(parts) != 3
+                or not parts[1].startswith("/")
+                or len(parts[1]) < 2
+                or parts[2] not in {"true", "false"}
+                or parts[0] in seen_ids
+                or parts[0] not in id_set
+            ):
+                raise ValueError(
+                    "could not determine the --privileged flag for every running container"
+                )
+            seen_ids.add(parts[0])
+            rows.append((parts[0], parts[1], parts[2]))
+        missing = id_set - seen_ids
+        if missing:
+            still_running = set(
+                run("docker", "ps", "--no-trunc", "--quiet").stdout.split()
+            )
+            if missing & still_running:
+                raise ValueError(
+                    "could not determine the --privileged flag for every running container"
+                )
+        elif values.returncode != 0:
             raise ValueError(
                 "could not determine the --privileged flag for every running container"
             )
+        checked = len(rows)
         others = [
             name.lstrip("/")
-            for name, flag in rows
+            for _, name, flag in rows
             if flag == "true" and not DEV_GUEST_NAME.fullmatch(name)
         ]
         if others:
@@ -321,29 +362,15 @@ def privileged() -> str:
             )
         guests = sum(
             flag == "true" and bool(DEV_GUEST_NAME.fullmatch(name))
-            for name, flag in rows
+            for _, name, flag in rows
         )
     return (
-        f"{len(ids)} running containers checked for --privileged "
+        f"{checked} running containers checked for --privileged "
         f"({guests} D46 development guests allowed)"
     )
 
 
-def gpu_cdi() -> str:
-    run(
-        "pacman",
-        "-Q",
-        "nvidia-container-toolkit",
-        "libnvidia-container",
-        "nvidia-utils",
-    )
-    run(
-        "systemctl",
-        "is-enabled",
-        "--quiet",
-        "nvidia-cdi-refresh.path",
-    )
-    run("systemctl", "is-active", "--quiet", "nvidia-cdi-refresh.path")
+def _check_cdi_refresh_unit() -> None:
     show = (
         "systemctl",
         "show",
@@ -361,11 +388,36 @@ def gpu_cdi() -> str:
         "Result": "success",
     }:
         raise ValueError("CDI refresh service is outside its successful oneshot state")
-    if (
-        os.path.lexists("/etc/cdi/nvidia.yaml")
-        or not Path("/run/cdi/nvidia.yaml").is_file()
-    ):
+
+
+def gpu_cdi() -> str:
+    run(
+        "pacman",
+        "-Q",
+        "nvidia-container-toolkit",
+        "libnvidia-container",
+        "nvidia-utils",
+    )
+    run("systemctl", "is-enabled", "--quiet", "nvidia-cdi-refresh.path")
+    run("systemctl", "is-active", "--quiet", "nvidia-cdi-refresh.path")
+    _check_cdi_refresh_unit()
+    cdi_spec = Path("/run/cdi/nvidia.yaml")
+    if os.path.lexists("/etc/cdi/nvidia.yaml") or not cdi_spec.is_file():
         raise ValueError("expected the NVIDIA CDI spec in /run/cdi only")
+    try:
+        raw_spec = cdi_spec.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ValueError("cannot read /run/cdi/nvidia.yaml") from error
+    uncommented = "\n".join(
+        re.sub(r"(?:^|\s)#.*$", "", line) for line in raw_spec.splitlines()
+    )
+    if re.search(r"\bdisable-device-node-modification\b", uncommented):
+        raise ValueError(
+            "CDI spec includes disable-device-node-modification "
+            "(overmounts /proc/driver/nvidia/params and breaks unprivileged userns mount proc); "
+            "run mise run pc:sync, mise run pc:apply-system --apply --allow-runner-change, "
+            "sudo systemctl start nvidia-cdi-refresh.service, and recreate any running --cuda containers (dotfiles-v2)"
+        )
     devices = run("nvidia-ctk", "cdi", "list").stdout.splitlines()
     if devices.count("nvidia.com/gpu=all") != 1:
         raise ValueError("nvidia.com/gpu=all does not resolve exactly once")
@@ -553,6 +605,223 @@ def pending_updates() -> str:
     return summary
 
 
+def declared_timers() -> dict[str, tuple[str, bool]]:
+    """Declared systemd user timers as {timer unit: (service unit, recurring)}, read from config.pc.toml."""
+    try:
+        with (MISE_CONFIG_DIR / "config.pc.toml").open("rb") as handle:
+            config = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ValueError(
+            f"cannot read config.pc.toml ({type(error).__name__})"
+        ) from error
+    units: object = config
+    for key in ("bootstrap", "linux", "systemd", "units"):
+        units = units.get(key, {}) if isinstance(units, dict) else None
+        if not isinstance(units, dict):
+            raise ValueError(f"config.pc.toml: `{key}` is not a table")
+    timers: dict[str, tuple[str, bool]] = {}
+    for name, body in units.items():
+        if not name.endswith("-timer"):
+            continue
+        if isinstance(body, dict) and body.get("state") == "absent":
+            continue
+        unit = body.get("unit") if isinstance(body, dict) else None
+        if not (isinstance(unit, str) and unit.strip()):
+            raise ValueError(f"declared timer {name} has no `unit` to start")
+        recurring = any(bool(body.get(key)) for key in RECURRING_TIMER_KEYS)
+        timers[f"{UNIT_PREFIX}{name}.timer"] = (
+            f"{UNIT_PREFIX}{unit.strip()}.service",
+            recurring,
+        )
+    if not timers:
+        raise ValueError("config.pc.toml declares no systemd user timers")
+    return timers
+
+
+def lease_refresh_seconds() -> int:
+    """The writer's own refresh interval (its max_age), so the doctor never hard-codes it."""
+    script = MISE_CONFIG_DIR / "tasks/agents/secrets-write"
+    try:
+        match = re.search(
+            r"^max_age=(\d+)\s*(?:#.*)?$", script.read_text(), re.MULTILINE
+        )
+    except OSError as error:
+        raise ValueError(
+            f"cannot read {script.name} ({type(error).__name__})"
+        ) from error
+    if not match:
+        raise ValueError("secrets-write declares no max_age")
+    return int(match.group(1))
+
+
+def unit_facts(unit: str, *props: str) -> dict[str, str]:
+    """`systemctl --user show` properties of one unit as a dict; any unreadable manager is a failure."""
+    args = [item for prop in props for item in ("-p", prop)]
+    out = run("systemctl", "--user", "show", unit, *args, "--timestamp=unix").stdout
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+_SPAN_UNITS = {
+    "y": 31557600.0,
+    "month": 2629800.0,
+    "w": 604800.0,
+    "d": 86400.0,
+    "h": 3600.0,
+    "min": 60.0,
+    "s": 1.0,
+    "ms": 1e-3,
+    "us": 1e-6,
+}
+
+
+def timer_next_elapse(facts: dict[str, str], now: float, mono: float) -> float | None:
+    """Seconds until the timer's next elapse (negative: overdue), or None when nothing is scheduled.
+
+    NextElapseUSecRealtime is an `@epoch` stamp (calendar timers, `--timestamp=unix`); NextElapseUSecMonotonic is
+    a systemd span since boot (`1d 28min 37.08s`, `infinity` or `0` when unset).
+    """
+    candidates: list[float] = []
+    real = facts.get("NextElapseUSecRealtime", "")
+    if (
+        real.startswith("@")
+        and real[1:].isascii()
+        and real[1:].isdigit()
+        and int(real[1:]) > 0
+    ):
+        candidates.append(int(real[1:]) - now)
+    span = facts.get("NextElapseUSecMonotonic", "")
+    parts = re.findall(r"(\d+(?:\.\d+)?)(y|month|w|d|h|min|ms|us|s)(?![a-z])", span)
+    if parts and "".join(n + u for n, u in parts) == span.replace(" ", ""):
+        candidates.append(sum(float(n) * _SPAN_UNITS[u] for n, u in parts) - mono)
+    return min(candidates) if candidates else None
+
+
+def timer_health() -> str:
+    """Every declared user timer is active with a successful last run, and no guest lease is over 2x its refresh."""
+    problems: list[str] = []
+    timers = declared_timers()
+    for timer, (service, recurring) in sorted(timers.items()):
+        try:
+            timer_facts = unit_facts(
+                timer,
+                "LoadState",
+                "ActiveState",
+                "SubState",
+                "LastTriggerUSec",
+                "NextElapseUSecRealtime",
+                "NextElapseUSecMonotonic",
+                "ActiveEnterTimestampMonotonic",
+            )
+            service_facts = unit_facts(service, "LoadState", "ActiveState", "Result")
+        except ValueError as error:
+            problems.append(f"{timer}: {error}")
+            continue
+        for unit, facts in ((timer, timer_facts), (service, service_facts)):
+            if facts.get("LoadState") != "loaded":
+                problems.append(
+                    f"{unit} is not loaded (LoadState={facts.get('LoadState')})"
+                )
+        if timer_facts.get("ActiveState") != "active":
+            problems.append(f"{timer} is not active")
+        elif timer_facts.get("LoadState") == "loaded":
+            never_fired = timer_facts.get("LastTriggerUSec", "") in (
+                "",
+                "n/a",
+                "0",
+                "@0",
+            )
+            waiting_for_service = timer_facts.get(
+                "SubState"
+            ) == "running" or service_facts.get("ActiveState") in (
+                "active",
+                "activating",
+                "reloading",
+            )
+            if not waiting_for_service:
+                mono = time.clock_gettime(time.CLOCK_MONOTONIC)
+                raw_enter = timer_facts.get("ActiveEnterTimestampMonotonic", "")
+                enter_s = (
+                    int(raw_enter) / 1e6
+                    if raw_enter.isascii() and raw_enter.isdigit()
+                    else 0.0
+                )
+                active_s = mono - enter_s
+                ahead = timer_next_elapse(timer_facts, time.time(), mono)
+                if never_fired:
+                    # Never fired since the manager started: fine while a next elapse is still ahead (a calendar timer
+                    # waiting for its window), red only when nothing is scheduled or the elapse is overdue past the grace.
+                    if active_s > NEVER_FIRED_GRACE_S and (
+                        ahead is None or ahead < -NEVER_FIRED_GRACE_S
+                    ):
+                        why = "has nothing scheduled" if ahead is None else "is overdue"
+                        problems.append(
+                            f"{timer} has been active {int(active_s) // 60} min, never fired and {why}"
+                        )
+                elif recurring:
+                    if ahead is None:
+                        problems.append(f"{timer} has nothing scheduled")
+                    elif ahead < -NEVER_FIRED_GRACE_S:
+                        problems.append(
+                            f"{timer} next elapse is overdue ({int(-ahead) // 60} min)"
+                        )
+        if (
+            service_facts.get("LoadState") == "loaded"
+            and service_facts.get("Result") != "success"
+        ):
+            problems.append(
+                f"{service} last run failed (Result={service_facts.get('Result')}; journalctl --user -u {service})"
+            )
+    limit: int | None = None
+    try:
+        limit = 2 * lease_refresh_seconds()
+    except ValueError as error:
+        problems.append(str(error))
+    now = time.time()
+    leases = 0
+    try:
+        try:
+            AGENT_SECRETS_STATE.stat()
+            entries = sorted(AGENT_SECRETS_STATE.iterdir())
+        except FileNotFoundError:
+            entries = []
+    except OSError as error:
+        problems.append(f"cannot read guest registrations ({type(error).__name__})")
+        entries = []
+    for reg in entries:
+        if reg.name.startswith("."):
+            continue
+        try:
+            if not S_ISDIR(reg.lstat().st_mode):
+                continue
+            (reg / "repo").stat()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            problems.append(
+                f"{reg.name}: cannot read guest registration ({type(error).__name__})"
+            )
+            continue
+        leases += 1
+        try:
+            age = now - (reg / "gh-token").stat().st_mtime
+        except FileNotFoundError:
+            problems.append(f"{reg.name}: no gh-token lease")
+            continue
+        except OSError as error:
+            problems.append(
+                f"{reg.name}: cannot read gh-token lease ({type(error).__name__})"
+            )
+            continue
+        if limit is not None and age > limit:
+            problems.append(
+                f"{reg.name}: lease is {int(age) // 60} min old (limit {limit // 60}, 2x the {limit // 120} min refresh)"
+            )
+    if problems:
+        raise ValueError("; ".join(problems))
+    assert limit is not None
+    return f"{len(timers)} declared timers ran clean and {leases} guest leases are within {limit // 60} min"
+
+
 def fence_drops() -> str:
     mismatches = []
     for program, rules in FENCE.items():
@@ -648,7 +917,7 @@ def _process_identity(pid: str) -> tuple[str, int, float] | None:
             if line.startswith("btime ")
         )
         ticks = int(stat.rpartition(")")[2].split()[19])
-    except OSError, ValueError, StopIteration, IndexError:
+    except (OSError, ValueError, StopIteration, IndexError):
         return None
     return boot_id, ticks, btime + ticks / CLOCK_TICKS
 
@@ -836,6 +1105,7 @@ def main() -> int:
         ("scrutiny", scrutiny),
         ("nvme-media-errors", nvme_media_errors),
         ("pending-updates", pending_updates),
+        ("timer-health", timer_health),
         ("fence-drops", fence_drops),
         ("runner-memory-budget", runner_memory_budget),
         ("runner-orphans", runner_orphans),

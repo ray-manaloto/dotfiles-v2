@@ -388,12 +388,19 @@ def resolve(group):
 def replacements(site, new, metadata):
     match = site["match"]
     metadata = _site_metadata(site, metadata)
-    if "currentValue" in match.groupdict():
-        yield (*match.span("currentValue"), new)
-    if "currentDigest" in match.groupdict():
-        key = _digest_key(site)
-        if key in metadata:
-            yield (*match.span("currentDigest"), metadata[key])
+    # An optional group that did not match has span (-1, -1); editing there would splice text
+    # at the end of the file, so only participating groups yield replacements.
+    groups = match.groupdict()
+    if "currentValue" in groups:
+        value_span = match.span("currentValue")
+        if value_span[0] >= 0:
+            yield (*value_span, new)
+    if "currentDigest" in groups:
+        digest_span = match.span("currentDigest")
+        if digest_span[0] >= 0:
+            key = _digest_key(site)
+            if key in metadata:
+                yield (*digest_span, metadata[key])
 
 
 def _target_pin(site, new, metadata):

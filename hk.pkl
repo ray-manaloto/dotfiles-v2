@@ -1,10 +1,10 @@
-// hk-config v1.3.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
+// hk-config v2.0.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
 amends
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/371dcb1d81ecf732f5868bd803c994ded5b93e6d/presets.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/6abd3f86ae8edcf7c5c6c89067b38da53dbd281d/presets.pkl"
 
+import "hk:/Builtins.pkl"
 import
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/371dcb1d81ecf732f5868bd803c994ded5b93e6d/helpers.pkl"
-import "package://github.com/jdx/hk/releases/download/v2.15.0/hk@2.15.0#/Builtins.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/6abd3f86ae8edcf7c5c6c89067b38da53dbd281d/helpers.pkl"
 
 recheck_after_fix = true
 
@@ -333,6 +333,19 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/doctor_checks.py apt-mirror-pin"
   }
+  // D141: ephemeral savant agent file, skill, wrapper and sync entries stay aligned.
+  ["savant-agent"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/opencode/agents/savant.md",
+        "unix/home/.agents/skills/opencode-savant-review/**",
+        "unix/home/.config/mise/config.toml",
+        "tasks/py/doctor_checks.py",
+        "tests/test_opencode_savant_review.py",
+        "tests/fixtures/doctor-canaries/savant-agent/**",
+      )
+    check = "python3 -I -B tasks/py/doctor_checks.py savant-agent"
+  }
   // D103: agent docs never key a rule to the environment an agent runs in (host, guest, container, VM).
   ["env-policy-language"] = new Step {
     glob =
@@ -351,6 +364,19 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/env_policy_language_lint.py",
       )
     check = "python3 -I -B tasks/py/env_policy_language_lint.py"
+  }
+  // Canonical skills declare upstream metadata matching the allowlist; marketplace copies fail
+  // (install the plugin from reviewer-plugins.json instead). Name collisions are INFO only.
+  ["skills-upstream-audit"] = new Step {
+    glob =
+      List(
+        "unix/home/.agents/skills/*/SKILL.md",
+        "unix/home/.config/mise/assets/skills-upstream.json",
+        "schemas/skills-upstream.schema.json",
+        "tasks/py/skills_audit.py",
+        "tasks/skills/audit",
+      )
+    check = "python3 -I -B tasks/py/skills_audit.py"
   }
   ["image-build-cache"] = new Step {
     glob = List(".github/workflows/ci.yml", "tasks/py/doctor_checks.py")
@@ -543,6 +569,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/pr_ship_receipts.py",
         "tasks/py/gate_slot.py",
         "unix/home/.config/mise/tasks/learn/*",
+        "unix/home/.config/mise/lib/agy_learn/task-env.sh",
       )
     check = "python3 -I -B tasks/py/sanctioned_pinned_mise_lint.py {{ files }}"
   }
@@ -578,30 +605,53 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/isolated_import_lint.py"
   }
-  // /usr/bin/python3 is 3.9.6 on macOS and runs these; ruff targets py315 elsewhere (#112). Keep the glob in
+  // /usr/bin/python3 is 3.9.6 on macOS and runs these; ruff targets py313 elsewhere (#112). Keep the glob in
   // step with pyproject.toml per-file-target-version.
   ["py39-compat"] = new Step {
     glob =
       List(
         "tasks/offload/oracle/keys",
+        "tasks/doctor/guest-harness-trust",
+        "tasks/doctor/guest-mcp-auth",
         "unix/home/.gemini/config/hooks/*.py",
         "unix/home/.agents/skills/*/scripts/*.py",
         "unix/home/.config/mise/lib/project_harness_overrides.py",
         "unix/home/.config/mise/lib/codex_catalog_warm.py",
+        "unix/home/.config/mise/lib/stream_state.py",
         "tasks/py/metadata_gate_lint.py",
         "tasks/py/remote_ssh_lint.py",
         "tasks/py/doppler_token_lint.py",
         "tasks/py/swallowed_lookup_lint.py",
+        "tasks/py/pep758_guard.py",
         "tasks/py/usage_flag_parity.py",
         "tasks/py/py39_compat.py",
         "tasks/py/local_python_lint.py",
         "tasks/py/gate_slot.py",
+        "tasks/py/local_gate_receipt.py",
+        "tasks/py/mac_build_guard.py",
         "tasks/py/ci_changes.py",
         "tasks/py/image_inputs.py",
         "unix/home/.local/bin/agent-send",
       )
     check =
       #"py=/usr/bin/python3; [ "$("$py" -I -B -c 'import sys; print(sys.version_info[:2] == (3, 9))' 2>/dev/null)" = True ] || py=python3; "$py" -I -B tasks/py/py39_compat.py {{ files }}"#
+  }
+  // PEP 758: `except A, B:` parses only on Python >= 3.14 while lanes run 3.9-3.13 (#759), and the
+  // formatter re-writes the parens away for any file whose ruff target is >= py314. Keep tuples parenthesized.
+  // The guard scans the whole tracked tree (extensionless Python is detected by shebang), so these globs
+  // only decide when it runs early; `hk check --all` in CI always runs it, whatever changed.
+  ["pep758"] = new Step {
+    glob =
+      List(
+        "**/*.py",
+        "libexec/*/*",
+        "tasks/container/hostkey",
+        "tasks/doctor/*",
+        "tasks/offload/oracle/keys",
+        "unix/home/.local/bin/*",
+        "unix/home/.config/mise/assets/pc/rr-5.9.0/zen_workaround.upstream",
+      )
+    check = "python3 -I -B tasks/py/pep758_guard.py"
   }
   // Lane plans (### Phase headings) are checked at commit and push; the check is a no-op when PLAN_ID is unset (main) (#99).
   ["pwf-worktree-plan"] = new Step {
@@ -680,10 +730,19 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
   }
+  // Repo scope: the canonical skills every harness reads pass Claude's strict loader validator
+  // (a visible SKIP when the claude CLI is absent, e.g. CI). Validator warnings/advice and a
+  // timeout are WARN/SKIP (host CLI version and load), so pre-push depends only on the branch;
+  // validator errors still fail.
+  ["skill-validate-claude"] = new Step {
+    glob = List("unix/home/.agents/skills/**", "tasks/py/doctor_checks.py")
+    check = "python3 -I -B tasks/py/doctor_checks.py skill-validate-claude"
+  }
   ["mcp-policy"] = new Step {
     glob =
       List(
         "schemas/mcp-policy.schema.json",
+        "tasks/doctor/guest-mcp-auth",
         "tasks/py/claude_permission_corpus.py",
         "tasks/py/doctor_checks.py",
         "unix/home/.claude.json",
@@ -735,7 +794,7 @@ local const pytestStep: Step = new Step {
   depends = List("py-deps")
   glob = List("**/*.py", "pyproject.toml", "uv.lock", "schemas/**")
   check =
-    "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py suite"
+    "\(cleanGitEnv) unset DOTFILES_PR_SHIP; \"$(mise -C \"$HOME\" which python)\" -I -B tasks/py/local_gate_receipt.py suite"
 }
 
 // Live plugin load health (`claude plugin list --json` notes, the /plugins Errors tab; codex/agy where exposed).
@@ -759,6 +818,12 @@ local const pluginLoadHealthOnChange: Step = (pluginLoadHealth) {
 local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {
   ["pytest"] = pytestStep
   ["plugin-load-health"] = pluginLoadHealth
+  // Resolving the shared preset needs network and the renovate npm tool, so this runs in `hk check`
+  // (CI `check --all`) rather than at pre-commit; pre-push excludes it (see prePushExcluded).
+  ["renovate-config-validator"] = new Step {
+    glob = List(".github/renovate.json5")
+    check = "renovate-config-validator --strict --no-global .github/renovate.json5"
+  }
 }
 
 // Pre-push parity (ledger prop-bdba92335bfb, prop-9d843b8f9c5b). pre-push does not inherit fastSteps, so a
@@ -804,6 +869,8 @@ local const prePushExcluded: Mapping<String, String> = new {
   ["zizmor"] =
     "workflow security lint: pre-commit gates it and CI check --all re-runs it before merge"
   ["hadolint"] = "Dockerfile lint: pre-commit gates it and CI check --all re-runs it"
+  ["renovate-config-validator"] =
+    "resolves the shared preset from GitHub (network) and needs the renovate npm tool: check-only, and CI check --all gates it"
 }
 
 // Members of each excluded Group (leaf names). Keep in step with the group: adding a sub-step fails parity
@@ -920,6 +987,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["codex-catalog-warmer"] = fastSteps["codex-catalog-warmer"]
   ["pc-updates-current"] = fastSteps["pc-updates-current"]
   ["plugin-load-allowlist"] = fastSteps["plugin-load-allowlist"]
+  ["skill-validate-claude"] = fastSteps["skill-validate-claude"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
   ["project-harness-overrides"] = fastSteps["project-harness-overrides"]
   ["codegen-check"] = fastSteps["codegen-check"]
@@ -928,7 +996,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["pytest"] = (pytestStep) {
     stdin = "{{hook_stdin}}"
     check =
-      "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py push || python3 -I -B tasks/py/local_gate_receipt.py slot uv run --offline --locked pytest -n auto"
+      "\(cleanGitEnv) unset DOTFILES_PR_SHIP; \"$(mise -C \"$HOME\" which python)\" -I -B tasks/py/local_gate_receipt.py push || \"$(mise -C \"$HOME\" which python)\" -I -B tasks/py/local_gate_receipt.py slot uv run --offline --locked pytest -n auto"
   }
   // Wired for parity (each was in pre-commit/check only): policy gates that sit outside pytest.
   ["hk"] = fastSteps["hk"]
@@ -941,13 +1009,16 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["image-build-cache"] = fastSteps["image-build-cache"]
   ["ci-health-contract"] = fastSteps["ci-health-contract"]
   ["env-policy-language"] = fastSteps["env-policy-language"]
+  ["skills-upstream-audit"] = fastSteps["skills-upstream-audit"]
   ["apt-mirror-pin"] = fastSteps["apt-mirror-pin"]
+  ["savant-agent"] = fastSteps["savant-agent"]
   ["mise-version-parity"] = fastSteps["mise-version-parity"]
   ["remote-ssh-lint"] = fastSteps["remote-ssh-lint"]
   ["local-python-lint"] = fastSteps["local-python-lint"]
   ["metadata-gate-lint"] = fastSteps["metadata-gate-lint"]
   ["doppler-token-lint"] = fastSteps["doppler-token-lint"]
   ["py39-compat"] = fastSteps["py39-compat"]
+  ["pep758"] = fastSteps["pep758"]
   ["pwf-worktree-plan"] = fastSteps["pwf-worktree-plan"]
   ["openai-review-tests"] = fastSteps["openai-review-tests"]
 }

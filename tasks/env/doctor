@@ -355,8 +355,8 @@ check_container() {
 	fi
 
 	mise_ver="$("${dcmd[@]}" exec "${name}" mise --version | awk '{print $1}')"
-	if ! version_ge "${mise_ver}" "2026.12.2"; then
-		fail_row "${label}" "mise=${mise_ver} (< 2026.12.2)"
+	if ! version_ge "${mise_ver}" "2026.12.6"; then
+		fail_row "${label}" "mise=${mise_ver} (< 2026.12.6)"
 		return
 	fi
 
@@ -443,7 +443,7 @@ for entry in entries:
 if isinstance(dot_data, dict):
     assert not (dot_data.get("orphaned") or []), f"orphaned dotfiles: {dot_data.get('orphaned')}"
 PY
-for _sk in agy-session-ops aube communique flint fnox herdr-roll hk-configure hk-debug mise-bootstrap-ops pitchfork post-task-learn pwf-status usage vercel-board; do
+for _sk in agy-session-ops aube communique flint fnox hk-configure hk-debug mise-bootstrap-ops pitchfork post-task-learn pwf-status usage vercel-board; do
 	test -f "/home/dev/.agents/skills/${_sk}/SKILL.md"
 	test -f "/home/dev/.claude/skills/${_sk}/SKILL.md"
 done
@@ -578,7 +578,7 @@ if [[ -e /opt/homebrew/bin/codex || -L /opt/homebrew/bin/codex ]]; then
   exit 1
 fi
 mv="$(/usr/local/bin/mise --version | awk '{print $1}')"
-test "$(printf '%s\n%s\n' "2026.12.2" "${mv}" | sort -V | head -n 1)" = "2026.12.2"
+test "$(printf '%s\n%s\n' "2026.12.6" "${mv}" | sort -V | head -n 1)" = "2026.12.6"
 test -L "${HOME}/.config/mise"
 link="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/.config/mise")"
 want="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.config/mise")"
@@ -642,7 +642,7 @@ for entry in entries:
 if isinstance(dot_data, dict):
     assert not (dot_data.get("orphaned") or []), f"orphaned dotfiles: {dot_data.get('orphaned')}"
 PY
-for _sk in agy-session-ops aube communique flint fnox herdr-roll hk-configure hk-debug mise-bootstrap-ops pitchfork post-task-learn pwf-status usage vercel-board; do
+for _sk in agy-session-ops aube communique flint fnox hk-configure hk-debug mise-bootstrap-ops pitchfork post-task-learn pwf-status usage vercel-board; do
   test -f "${HOME}/.agents/skills/${_sk}/SKILL.md"
   test -f "${HOME}/.claude/skills/${_sk}/SKILL.md"
 done
@@ -775,6 +775,22 @@ check_mac_host() {
 	fi
 }
 
+format_pc_doctor_failure() {
+	local out="$1"
+	[[ -n ${out} ]] || return 0
+	printf '%s\n' "${out}" | awk '
+		{ lines[NR] = $0 }
+		END {
+			start = (NR > 12 ? NR - 11 : 1)
+			for (i = 1; i <= NR; i++) {
+				if (i >= start || lines[i] ~ /^[[:space:]]*(FAIL|ERROR)([[:space:]]|:)/) {
+					printf "        %s\n", lines[i]
+				}
+			}
+		}
+	'
+}
+
 check_pc_host() {
 	local have out ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
 	if ! ssh "${ssh_opts[@]}" -- "${host}" true </dev/null >/dev/null 2>&1; then
@@ -787,8 +803,8 @@ check_pc_host() {
 	if out="$(mise run pc:doctor --host "${host}" </dev/null 2>&1)"; then
 		pass_row "pc-host" "pc:doctor passed (bootstrap drift, runtime guards, Option A config)"
 	else
-		fail_row "pc-host" "pc:doctor failed; last lines follow"
-		printf '%s\n' "${out}" | tail -n 12 | sed 's/^/        /'
+		fail_row "pc-host" "pc:doctor failed; failure and trailing lines follow"
+		format_pc_doctor_failure "${out}"
 	fi
 	if out="$(ssh "${ssh_opts[@]}" -- "${host}" /bin/bash -s <"$(dirname "${BASH_SOURCE[0]}")/../pc/host-verify" 2>&1)"; then
 		pass_row "pc-host" "dotfiles and global tools: every declared dotfile is applied, no global tool missing"

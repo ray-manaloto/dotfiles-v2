@@ -27,6 +27,12 @@ started earlier fail their hooks until restarted.
   A machine with no human at `/hooks` (a mechanism, not a policy split), so
   container bootstrap (`container:up`, `container:sync`) runs `--repair --trust-managed-user-hooks`, which also records
   trust for the repo-declared user hooks in `hooks.json` (dcg, heredoc hint, learn) and nothing else.
+- Every sync path runs `--repair --managed-plugins-only` right after `host:trust`, on every target (container:up/sync, pc:sync,
+  vm:up/sync, pr:land): only declared Codex plugins whose installed cache tree matches their pinned commit in
+  `reviewer-plugins.json` are approved automatically (D37, D103), with repaired keys printed rather than hidden;
+  other modified, unpinned, or untrusted hooks stay unapproved for explicit review. User hooks still need Codex's
+  `/hooks` review on host/VM. The step is warn-only there; the `codex-hook-trust` and `guest-harness-trust` checks
+  are the gates.
 
 ## Probe and restart-list guarantees
 
@@ -105,11 +111,13 @@ Run `mise run codex:hook-probe --live` explicitly to replay configured hooks.
 
 Repair and plugin-update JSON include `restart_tabs` when the restart task reports its results. An empty array means it found no candidates. A restart failure preserves the original mutation details, adds `ERR_RESTART_FAILED`, and sets `rc` to the command exit status.
 
-## Known blocker: hk 2.15.0
+## hk version lockstep
 
-The `hk-config` preset amends hk 2.14.0's `Config.pkl`, and the doctor keeps the
-hk import, `[tools].hk` and `GATE_INERT_BASELINE_HK` on one version. Bumping hk
-needs a new `hk-config` release and SHA pin first.
+`hk-config` v2.0.0 uses `hk:/` module URIs and requires hk 2.16, and the doctor
+keeps the hk import, `[tools].hk` and `GATE_INERT_BASELINE_HK` on one version.
+Bump hk, the `hk-config` SHA and the regenerated
+`GATE_INERT_BASELINE` together, and coordinate knowledge-base-v2's
+`hk-pin-match` check.
 
 ## Owner apply steps (live host)
 

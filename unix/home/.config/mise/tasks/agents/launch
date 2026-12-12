@@ -3,11 +3,13 @@
 #USAGE arg "<slug>" help="Queued stream slug; its worktree is on branch wt/<slug>"
 #USAGE flag "--dry-run" help="Check every precondition and print the tab.new command without launching"
 #USAGE flag "--space <id>" help="herdr space id (default: the calling tab's space)"
+#USAGE flag "--reason <text>" help="Launch although a finished-unshipped worktree has waited over 1 h (logged to launches.jsonl)"
 set -euo pipefail
 # Thin facade: all logic is lib/agents_launch.py (docs/agent-streams.md). It never changes the caller's directory;
 # DOTFILES_CALLER_DIR (set by dotfiles-sanctioned) names the caller's checkout, which is data only.
 lib="$(dirname "${BASH_SOURCE[0]}")/../../lib"
 args=("${usage_slug:?}")
 [[ ${usage_dry_run:-false} == "true" ]] && args+=(--dry-run)
-[[ -n ${usage_space:-} ]] && args+=(--space "${usage_space}")
+[[ -n ${usage_space:-} ]] && args+=(--space="${usage_space}")
+[[ -n ${usage_reason:-} ]] && args+=(--reason="${usage_reason}")
 exec python3 -I -B "${lib}/agents_launch.py" "${args[@]}"

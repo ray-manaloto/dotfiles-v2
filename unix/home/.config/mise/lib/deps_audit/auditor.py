@@ -101,7 +101,7 @@ def _http_text(url: str) -> str | None:
     try:
         with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S) as resp:
             return resp.read().decode("utf-8")
-    except OSError, UnicodeError, urllib.error.URLError, http.client.HTTPException:
+    except (OSError, UnicodeError, urllib.error.URLError, http.client.HTTPException):
         return None
 
 
@@ -119,7 +119,7 @@ def _http_head_exists(url: str) -> bool | None:
         if exc.code in {404, 410}:
             return False
         return None
-    except OSError, ValueError, urllib.error.URLError, http.client.HTTPException:
+    except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
         return None
 
 
@@ -237,7 +237,7 @@ def _audit_mise_binary(repo_root: Path, *, offline: bool) -> list[AuditItem]:
                 mv = data.get("min_version")
                 if isinstance(mv, str) and mv:
                     versions[rel] = mv
-            except OSError, tomllib.TOMLDecodeError:
+            except (OSError, tomllib.TOMLDecodeError):
                 pass
 
     docker_digest: str | None = None
@@ -437,7 +437,7 @@ def _load_locked_entries(
             continue
         try:
             ldata = tomllib.loads(lock_path.read_text(encoding="utf-8"))
-        except OSError, tomllib.TOMLDecodeError:
+        except (OSError, tomllib.TOMLDecodeError):
             continue
         tools = ldata.get("tools")
         if not isinstance(tools, dict):
@@ -873,7 +873,7 @@ def _audit_uv_packages(
         return []
     try:
         data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-    except OSError, tomllib.TOMLDecodeError:
+    except (OSError, tomllib.TOMLDecodeError):
         return []
     specs: list[str] = []
     proj = data.get("project")
@@ -1258,7 +1258,7 @@ def _kb_outdated_timeout_s(pins_file: Path) -> float:
     try:
         pins = json.loads(pins_file.read_text(encoding="utf-8"))
         count = len(pins) if isinstance(pins, dict) else 0
-    except OSError, json.JSONDecodeError:
+    except (OSError, json.JSONDecodeError):
         count = 0
     return min(
         KB_OUTDATED_MAX_TIMEOUT_S,

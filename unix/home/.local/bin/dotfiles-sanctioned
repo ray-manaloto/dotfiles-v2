@@ -2,7 +2,7 @@
 """Run a sanctioned task from a pinned, verified copy of origin/main, never from the caller's worktree.
 
 The managed Claude permissions let agents run `pr:ship`, `pr:finish`, `proof:publish`, `release:tag`,
-`gh:dispatch`, `gh:reply` and `agents:launch` (docs/agent-streams.md) without a prompt. `mise run <task>`
+`gh:dispatch`, `gh:reply`, `agents:launch` (docs/agent-streams.md) and `pr:reship` (docs/shipping/reship.md) without a prompt. `mise run <task>`
 resolves the task, its Python library and its allowlist assets from the caller's own working copy, so an agent that edits them widens what runs prompt-free. The
 allow rules therefore name THIS file by absolute path (`~/.local/bin/dotfiles-sanctioned`, a managed link to
 the main checkout, never a worktree) and this launcher:
@@ -14,6 +14,7 @@ the main checkout, never a worktree) and this launcher:
    under a lock, then renamed into place);
 3. verifies on every run that the export is byte-for-byte that commit (file set, executable bits, blob ids,
    symlink targets) and refuses when anything is added, removed or edited;
+   Bypassing this launcher runs gates from the worker's own tree, which D67 forbids.
 4. execs `mise -C <export> run <task>` with a rebuilt environment: a fixed PATH with no shim, the caller's
    worktree config hidden from every `mise` the task starts (MISE_IGNORED_CONFIG_PATHS), and the caller's
    PYTHONPATH, BASH_ENV, GIT_*, MISE_* (except MISE_YES), DOTFILES_* internals and MISE_PROJECT_ROOT dropped.
@@ -23,7 +24,7 @@ the main checkout, never a worktree) and this launcher:
 The caller's worktree is passed only as data: the task's working directory (`[task_config] dir` reads
 DOTFILES_CALLER_DIR), where `git`, the receipts and the plan files are read.
 
-Usage: dotfiles-sanctioned [--slot] <pr:ship|pr:finish|proof:publish|release:tag|gh:dispatch|gh:reply|agents:launch> [task args...]
+Usage: dotfiles-sanctioned [--slot] <pr:ship|pr:finish|pr:reship|proof:publish|release:tag|gh:dispatch|gh:reply|agents:launch> [task args...]
 `--slot` runs pr:ship or pr:finish under the export's `gate:slot`, whose payload is the same pinned
 `<mise> -C <export> run <task>`.
 """
@@ -56,6 +57,7 @@ TASKS = frozenset(
         "gh:dispatch",
         "gh:reply",
         "agents:launch",
+        "pr:reship",
     }
 )
 SLOT_TASKS = frozenset({"pr:ship", "pr:finish"})
@@ -85,6 +87,13 @@ ENV_EXACT = frozenset(
 )  # fmt: skip
 ENV_PREFIX = ("LC_",)
 GUEST_MISE_DATA = "/opt/mise"
+# Guest lease mount -> MISE_ENV name; selected only from fixed host/guest paths, never caller env.
+GUEST_LEASE_MOUNTS = (
+    ("/run/agent-secrets", "container"),
+    ("/Volumes/My Shared Files/agent-secrets", "vm"),
+)
+# Root-owned system toolchain dirs declared for guests (matches assets/container/dotfiles-v2-env.sh).
+GUEST_SYSTEM_PATH = ("/usr/lib/llvm-23/bin",)
 # Shared locks on the exports a launched task still uses; the open file stays held across `execve` for as long as
 # the task (or any child, including a daemon it leaves behind) lives, so `_prune` can tell a live export from a
 # stale one. A lingering holder only delays pruning that export; it never lets one be removed early.
@@ -401,6 +410,17 @@ def caller_dir(git: str) -> Path:
     return Path(top) if proc.returncode == 0 and top else cwd
 
 
+def _guest_layout() -> tuple[str | None, bool, bool]:
+    """Detect guest environment from fixed on-disk paths, never from caller env."""
+    has_guest_mise = Path(GUEST_MISE_DATA, "installs").is_dir()
+    for mount, env_name in GUEST_LEASE_MOUNTS:
+        if Path(mount).is_dir():
+            return env_name, True, has_guest_mise
+    if has_guest_mise:
+        return "container", False, True
+    return None, False, False
+
+
 def build_env(export: Path, real_mise: str, caller: Path, home: Path) -> dict[str, str]:
     """The environment the trusted task sees: an allowlist of the caller's values plus pinned launcher values."""
     env = {
@@ -408,17 +428,28 @@ def build_env(export: Path, real_mise: str, caller: Path, home: Path) -> dict[st
         for k, v in os.environ.items()
         if k in ENV_EXACT or k.startswith(ENV_PREFIX)
     }
-    path = [
-        str(Path(real_mise).parent),
-        f"{home}/.local/bin",
-        *SYSTEM_PATH,
-        f"{home}/.local/share/mise/shims",
-    ]
-    if Path(GUEST_MISE_DATA, "installs").is_dir():
+    mise_env, has_lease_mount, has_guest_mise = _guest_layout()
+    path: list[str] = []
+    if has_lease_mount and Path(home, ".config/agent-secrets/bin").is_dir():
+        # Guest gh and pinact wrappers read the rotating App lease on each call and must beat mise shims.
+        path.append(f"{home}/.config/agent-secrets/bin")
+    path.extend([str(Path(real_mise).parent), f"{home}/.local/bin"])
+    path.extend(d for d in GUEST_SYSTEM_PATH if Path(d).is_dir())
+    path.extend(SYSTEM_PATH)
+    path.append(
+        f"{GUEST_MISE_DATA}/shims"
+        if has_guest_mise
+        else f"{home}/.local/share/mise/shims"
+    )
+    if has_guest_mise:
         # A dotfiles guest installs its tools under a fixed root-owned directory; select it by its layout, never from
         # the caller's MISE_DATA_DIR.
         env["MISE_DATA_DIR"] = GUEST_MISE_DATA
         env["MISE_CACHE_DIR"] = f"{GUEST_MISE_DATA}/cache"
+    if mise_env is not None:
+        env["MISE_ENV"] = mise_env
+        if mise_env == "container":
+            env["container"] = "docker"
     if not export.is_relative_to(caller):
         env["MISE_IGNORED_CONFIG_PATHS"] = str(caller)
     env.update(

@@ -170,7 +170,7 @@ def cached_latest(
         loaded = json.loads(cache_file.read_text(encoding="utf-8"))
         if isinstance(loaded, dict):
             cache = loaded
-    except OSError, ValueError:
+    except (OSError, ValueError):
         cache = {}
     hit = cache.get(repo)
     if isinstance(hit, dict):

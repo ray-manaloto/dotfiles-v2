@@ -159,6 +159,16 @@ class ReadyCppReceipt(BaseModel):
     """
     cpp:smoke only: the caller's tasks/cpp scripts matched script_head (no local edits) when the run started.
     """
+    inputs_hash: Annotated[StrictStr | None, Field(pattern="^[0-9a-f]{40}$")] = None
+    """
+    cpp:smoke only: content hash of the inputs that decide the verdict (tasks/cpp, the toolchain pins and locks, this schema) in the target's checkout. A table reads the receipt as current while the target's hash is unchanged, whatever its HEAD.
+    """
+    script_inputs_hash: Annotated[StrictStr | None, Field(pattern="^[0-9a-f]{40}$")] = (
+        None
+    )
+    """
+    cpp:smoke only: the same hash over the caller's checkout whose scripts ran; it must equal inputs_hash for the receipt to count as evidence for the target.
+    """
 
 
 class ReadyTableTotals(BaseModel):

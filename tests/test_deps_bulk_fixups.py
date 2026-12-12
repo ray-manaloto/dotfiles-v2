@@ -213,12 +213,10 @@ def test_fixup_schema_requires_files_for_mutating_handlers() -> None:
         assert not validator.is_valid(invalid)
 
 
-def test_ollama_fixup_updates_all_three_pins_idempotently(tmp_path: Path) -> None:
+def test_ollama_fixup_updates_the_pc_pin_idempotently(tmp_path: Path) -> None:
     _registry(tmp_path)
     files = {
         "unix/home/.config/mise/config.pc.toml": 'ollama = "0.40.18"\n',
-        "tasks/hub/up": 'ollama_ver="0.40.18"\n',
-        "unix/home/.config/mise/lib/pc_hub/config.py": 'OLLAMA_VERSION = "0.40.18"\n',
     }
     for relative_path, content in files.items():
         path = tmp_path / relative_path
@@ -248,15 +246,11 @@ def test_actual_registry_updates_copies_of_tracked_ollama_targets(
 ) -> None:
     targets = [
         "unix/home/.config/mise/config.pc.toml",
-        "tasks/hub/up",
-        "unix/home/.config/mise/lib/pc_hub/config.py",
     ]
     originals = {path: (REPO / path).read_bytes() for path in targets}
     versions = []
     patterns = [
         r'(?m)^ollama\s*=\s*"([^"]+)"$',
-        r'(?m)^ollama_ver="([^"]+)"$',
-        r'(?m)^OLLAMA_VERSION = "([^"]+)"$',
     ]
     for relative_path, pattern in zip(targets, patterns, strict=True):
         target = tmp_path / relative_path
@@ -560,6 +554,20 @@ def test_hk_fixup_updates_builtins_import_and_returns_lockstep_requirement(
     assert deps_bulk_fixups.apply(
         tmp_path, {"name": "hk", "old": "2.14.0", "new": "2.15.0"}
     )
+    assert "knowledge-base-v2 hk-pin-match" in notes[0]
+
+
+def test_hk_fixup_leaves_hk_scheme_import_and_returns_lockstep_requirement(
+    tmp_path: Path,
+) -> None:
+    _registry(tmp_path)
+    path = tmp_path / "hk.pkl"
+    original = 'import "hk:/Builtins.pkl" // lockstep import\n'
+    path.write_text(original, encoding="utf-8")
+    notes = deps_bulk_fixups.apply(
+        tmp_path, {"name": "hk", "old": "2.16.0", "new": "2.17.0"}
+    )
+    assert path.read_text(encoding="utf-8") == original
     assert "knowledge-base-v2 hk-pin-match" in notes[0]
 
 

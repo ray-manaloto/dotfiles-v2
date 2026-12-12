@@ -1,0 +1,22 @@
+{
+  "list": [
+    {
+      "name": "demo",
+      "path": "."
+    }
+  ],
+  "validate": {
+    "demo": {
+      "dir": ".",
+      "manifest": "plugin.json",
+      "name": "demo",
+      "findings": [
+        {
+          "severity": "error",
+          "file": "plugin.json",
+          "message": "broken manifest"
+        }
+      ]
+    }
+  }
+}

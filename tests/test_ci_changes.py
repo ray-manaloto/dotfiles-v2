@@ -250,7 +250,6 @@ def test_mise_tasks_only_change_does_not_run_image_build(monkeypatch):
         f"{MISE}/lib/reviewer_plugins.py",
         "docker/ubuntu/Dockerfile",
         "docker/ubuntu/start-tailscaled",
-        "docker/pc-hub/compose.yaml",
         ".dockerignore",
         ".github/workflows/ci.yml",
         "tasks/py/image_inputs.py",
@@ -509,7 +508,6 @@ def test_changes_step_forces_full_run_on_workflow_edit_only(tmp_path):
         (f"{MISE}/config.macos.toml", "false"),
         (f"{MISE}/config.toml", "true"),
         (f"{MISE}/tasks/bootstrap/claude", "true"),
-        ("docker/pc-hub/compose.yaml", "true"),
     ],
 )
 def test_changes_step_decides_image_build_from_the_derived_inputs(

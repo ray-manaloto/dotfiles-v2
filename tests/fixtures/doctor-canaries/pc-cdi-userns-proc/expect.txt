@@ -1,0 +1,1 @@
+pc-cdi-userns-proc: config.pc.toml must declare [bootstrap.files."/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"]

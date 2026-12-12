@@ -36,7 +36,12 @@ hosts, Linux containers, and macOS VMs.
   dotfiles-v2 `docs/pr-shipping-protocol.md` (Stage 1; generate the report with
   `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template`). Apply
   `~/.agents/review-standards.md`, and use `/code-review:pr-code-review` on open
-  GitHub pull requests.
+  GitHub pull requests. While `opencode/subq-savant-1.4-free` stays listed in
+  `opencode models` (temporary `D141`, advisory like free GHA bots per `D3`/`D24`),
+  also load `opencode-savant-review` to run ephemeral `savant` subagent passes
+  (`@egm-adversarial-review` on PR plans and plain-prompt code review pre-push;
+  bare `/review` reserved for human-supervised interactive sessions),
+  auto-skipping on retirement, HTTP 429, or 15m timeout per pass.
 - **Privacy and git hygiene:** Stage changed files explicitly by name (never
   `git add -A` or `git add .`). Never commit secrets, tokens, private
   hostnames (use `pc` or "remote Linux host"), or local `/Users/...` home
@@ -134,7 +139,7 @@ instead of a background popup:
 `herdr-app do tab.new --space <id> --name <name> --folder <dir> --argv '["codex", "--no-daemon", "<task>"]'`.
 Always pass `--no-daemon` for watched Herdr Codex tabs, and use scoped
 `fnox -c ~/.config/fnox/<profile>.toml -P <profile> --no-defaults proxy run` (or
-`opencode-paid`) instead of whole-harness wrappers. Pass an initial prompt when opening a
+`mise run opencode:paid`) instead of whole-harness wrappers. Pass an initial prompt when opening a
 Claude tab (`--task` or final `--argv` element), verify delivery with
 `hc read <t>`. Pass the tab name to Claude as `--name <tab-name>` so
 `ListAgents` shows its delivery name. Use the tab name as the session title

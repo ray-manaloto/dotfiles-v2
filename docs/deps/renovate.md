@@ -27,8 +27,9 @@ re-add a rule the preset covers; change the preset instead.
    Dashboard (see Known behaviours), because required CI cannot catch what they
    break.
 3. **Renovate merges it.** `platformAutomerge: false` and `automergeType: "pr"`:
-   this repo has `allow_auto_merge=false` and no branch protection, so
-   GitHub-native auto-merge never fires. Renovate merges its own PR when every
+   GitHub-native auto-merge is available on this repo (`allow_auto_merge=true` since
+   2026-12-08, gated by the `main: required CI` ruleset), but Renovate does not use
+   it. Renovate merges its own PR when every
    status check on the branch is green (`ignoreTests` is unset, so a red or
    pending check blocks it). `lockFileMaintenance` runs weekly (`before 6am on monday`, Chicago time) and
    follows the same merge path.
@@ -103,6 +104,26 @@ that require owner review.
 
 ## Known behaviours
 
+- Doctor-canary trees are never managed: `ignorePaths` in `.github/renovate.json5` covers
+  `tests/fixtures/doctor-canaries/**`. Each canary tree is a known-bad repo fed to a check by the
+  `check-canaries` hk step, so a bot bump would rewrite the fact it asserts. The shared preset
+  deliberately disables `:ignoreModulesAndTests`, and `ignorePaths` does not merge upstream, so this
+  list is the repo's whole ignore policy; the `renovate-canary-ignores` doctor check fails when a
+  canary falls outside it.
+- `gha-runner.Dockerfile` FROM ARGs have one owner each: `RUNNER_VERSION` is the regex manager
+  (docker datasource `ghcr.io/actions/actions-runner`; its optional digest group is skipped by
+  `deps:bulk` when absent), and the dockerfile manager's dep for that image is disabled; `MISE_VERSION`
+  stays with the built-in dockerfile manager, whose `jdxcode/mise` package name keeps it in the
+  preset's mise group. `SCCACHE_VERSION` and `UV_VERSION` stay version-only regex (mise
+  `install-into`, no image digest).
+- `ryl`'s comments rule runs with `min-spaces-from-content = 1`: Renovate writes exactly one space
+  before the version comment when it creates a new pin (renovatebot/renovate#14093; existing spacing
+  is preserved), and this is what konflux-ci, giantswarm, benbalter and luminartech relax instead of
+  post-processing every Renovate branch. A missing starting space is still flagged.
+- `renovate-config-validator --strict --no-global` runs in `hk check` for `.github/renovate.json5`. It
+  resolves the shared preset from GitHub (the CI hk step passes `GITHUB_TOKEN`, which also serves
+  the pinact step), and because CI runs `hk check --all` it runs on every CI run, not only when the
+  config changes; it is excluded from pre-push.
 - The overnight schedule applies to branch updates. `minimumReleaseAge` is the settling guard. Merging is not time-limited
   (`automergeSchedule` defaults to any time).
 - The `hk-config` commit pins in `hk.pkl` follow `main` of
@@ -122,9 +143,9 @@ that require owner review.
   never automerge. `lockFileMaintenance` age is `null` in the preset.
 - `github:kenn-io/agentsview` is held on the dashboard: the pc hub's AgentsView daemon
   runs the long embedding build, so a new release waits for the owner's go-ahead.
-- `ollama` gets its own PR and never automerges: it is pinned in `config.pc.toml`,
-  `tasks/hub/up` (`ollama_ver`) and `lib/pc_hub/config.py` (`OLLAMA_VERSION`), and
-  Renovate bumps only the first, so bump the other two on its branch.
+- `ollama` gets its own PR and never automerges: it is pinned in `config.pc.toml`
+  and `mise.pc.lock`. The pc Hub installer and service constants moved to
+  `ray-manaloto/pc-hub`, so dotfiles no longer carries the other two pins.
 - mise `pypi:*` tools get their own PR and never automerge while
   [renovatebot/renovate#47884](https://github.com/renovatebot/renovate/pull/47884) is
   open: Renovate runs `mise lock` without `uv`, so mise skips the tool's uv dependency

@@ -4,6 +4,8 @@ description: >-
   Use when fetching, scraping, searching, mapping, or crawling web pages cleanly
   via `webclaw` (free local tier), `firecrawl` (`npm:firecrawl-cli` via `fnox`
   research proxy or `pc` gateway), and `agent-browser` without Firecrawl MCP bloat.
+metadata:
+  upstream-kind: original
 ---
 
 # Web Extraction & Search (`webclaw` -> `firecrawl` -> `agent-browser`)
@@ -11,7 +13,9 @@ description: >-
 Follow the 3-tier CLI pipeline (CLI/SDK preferred over the MCP):
 
 1. **Tier 0 (Fast local TLS fetch, 0 keys, 0 credits): `webclaw`**
-   Use `webclaw` first for static docs, changelogs, and `llms.txt`:
+   Use `webclaw` first for static docs, changelogs, and `llms.txt`. Tier-0 is the
+   `+browser` cargo build and can `--render always` where Chrome exists (pinned CfT
+   `chrome` shim); guests without Chrome route JS rendering to Tier 1 (tier policy unchanged):
 
    ```sh
    webclaw "https://mise.jdx.dev/llms.txt" --format markdown

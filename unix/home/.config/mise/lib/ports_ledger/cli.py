@@ -48,7 +48,7 @@ def _tracked_files(repo_root: Path) -> frozenset[str] | None:
             check=True,
             capture_output=True,
         ).stdout
-    except OSError, subprocess.CalledProcessError:
+    except (OSError, subprocess.CalledProcessError):
         return None
     return frozenset(p for p in out.decode("utf-8", "surrogateescape").split("\0") if p)
 

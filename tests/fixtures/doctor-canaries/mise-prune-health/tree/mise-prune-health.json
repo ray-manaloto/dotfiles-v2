@@ -1,0 +1,13 @@
+{
+  "stale": [
+    {
+      "receipt": "installs/pypi-gersemi/0.29.2~uv~51edb6d4fd4da170/.mise-uv/python.json",
+      "target": "/nonexistent/installs/python-j4xtymrb/bin/python"
+    }
+  ],
+  "prunable": [
+    1,
+    "",
+    "mise ERROR cannot safely prune: Python receipt /nonexistent/installs/pypi-gersemi/0.29.2~uv~51edb6d4fd4da170/.mise-uv/python.json points to an unknown mise Python installation /nonexistent/installs/python-j4xtymrb/bin/python\nmise ERROR Version: canary\n"
+  ]
+}

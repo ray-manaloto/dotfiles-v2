@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+#MISE description="Launch (or relaunch) the Tart VM's Claude agent so the Claude app and other Claude sessions can reach it (--name, --remote-control)"
+#USAGE flag "--name <name>" default="vm-claude" help="Session and Remote Control name, the name ListAgents and SendMessage use"
+#USAGE flag "--dry-run" help="Print the command that would run in the VM, without a TTY or login check"
+#USAGE arg "[prompt]" help="Optional first prompt for the agent"
+# The VM twin of container:rc: starts the VM's Claude with `--name <name> --remote-control <name>`. The
+# launcher logic is shared (tasks/lib/guest-rc.sh); only the transport (vm:shell) and default name differ.
+# Remote Control needs a full claude.ai login, a human-only browser step in the VM. When it is missing this
+# task prints that step and exits 2 instead of working around it. doctor:guest-agent-rc fails on a VM agent
+# started without --remote-control.
+set -euo pipefail
+
+name="${usage_name:-vm-claude}"
+prompt="${usage_prompt:-}"
+dry_run="${usage_dry_run:-false}"
+
+# shellcheck source=tasks/lib/guest-rc.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/guest-rc.sh"
+guest_rc_check_name vm:rc "${name}"
+launch="$(guest_rc_launch "${name}" "${prompt}")"
+
+if [[ ${dry_run} == true ]]; then
+	printf '# mise run vm:shell --tty <command>\n%s\n' "${launch}"
+	exit 0
+fi
+guest_rc_need_tty vm:rc
+
+# Fail with the real cause (VM stopped, jq or claude missing) before the login probe, so exit 2 always
+# means "not logged in" and never "could not look".
+# shellcheck disable=SC2016 # ${HOME} expands in the VM
+if ! mise run -q vm:shell 'command -v jq >/dev/null && test -x "${HOME}/.local/bin/claude"' </dev/null; then
+	echo "vm:rc: the VM is not running (mise run vm:up) or lacks jq or ~/.local/bin/claude; cannot check the login" >&2
+	exit 1
+fi
+
+# The one human step: a full-scope claude.ai login in the VM. Never automated here.
+# guest_rc_login_probe exits 42 only for a parsed "not fully logged in" verdict; any other non-zero status
+# (transport/vm:shell failure, claude crashed, bad/empty JSON) is a probe failure and exits 1.
+login_rc=0
+mise run -q vm:shell "$(guest_rc_login_probe)" </dev/null || login_rc=$?
+guest_rc_handle_login_rc vm:rc "${login_rc}" "the VM" "mise run vm:shell --tty" "stored in the VM user profile"
+
+exec mise run -q vm:shell --tty "${launch}"

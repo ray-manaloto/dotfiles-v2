@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+#MISE description="Read-only AgentsView status: pin, installed and running-daemon versions, archive/mirror/Trash sizes"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+# shellcheck source=unix/home/.config/mise/lib/agentsview-bin.sh
+source "${script_dir}/../../lib/agentsview-bin.sh"
+
+bin="$(agentsview_bin)" || {
+	echo "agentsview: not installed"
+	exit 0
+}
+echo "binary:  ${bin}"
+echo "version: $("${bin}" --version 2>/dev/null | head -1)"
+pin="$(mise current github:kenn-io/agentsview 2>/dev/null || true)"
+[[ -n ${pin} ]] && echo "pin:     ${pin}"
+echo "--- daemon (local) ---"
+"${bin}" daemon status 2>&1 | sed -n '1,6p' || true
+echo "--- disk ---"
+for path in "${HOME}/.agentsview" "${HOME}/.agentsview/remote-mirrors" "${HOME}/.local/share/Trash"; do
+	if [[ -e ${path} ]]; then
+		du -sh "${path}" 2>/dev/null | sed 's/^/  /' || true
+	fi
+done
+df -h "${HOME}" | tail -1

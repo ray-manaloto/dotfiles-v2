@@ -31,7 +31,18 @@ is not alive; a reused PID does not pass. Containers that predate the labels are
 Remove one by hand only after its runner is idle and unregistered.
 The declarations leave service restarts explicit. NVIDIA supplies
 its refresh units with the toolkit package. Its settled CDI specification
-lives under `/run/cdi`.
+lives under `/run/cdi`, and [`nvidia-cdi-refresh.env`](../unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env)
+sets `NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS=disable-device-node-modification` at
+`/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env` so `nvidia-cdi-hook` does not
+bind-mount `/nvct-params` over `/proc/driver/nvidia/params` (Linux denies `mount proc` in
+unprivileged user+PID namespaces—breaking `unshare --mount-proc` and `agy` terminal
+sandboxes—when `/proc` carries an overmount; `pc` has one GPU and D46 guests are
+host-equivalent). Rollout sequence after merging a change to this file:
+
+1. Advance the remote checkout first (`pc:apply-system` reads the remote checkout and does not update it): `mise run pc:sync`.
+2. Deploy `/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env`: `mise run pc:apply-system --apply --allow-runner-change`.
+3. Regenerate `/run/cdi/nvidia.yaml` and verify the host: `ssh pc 'sudo systemctl start nvidia-cdi-refresh.service' && mise run pc:doctor`.
+4. Recreate any already-created `--cuda` containers (`dotfiles-v2`), because Docker executes CDI hooks only when building the container OCI spec (first drain/close live sessions): `ssh pc 'docker rm -f dotfiles-v2' && mise run container:up --target pc --cuda`, then verify with `mise run cpp:cert --target pc --container dotfiles-v2 --only V2`.
 
 ## Dedicated toolchains runner
 
@@ -571,7 +582,8 @@ The schedules are mise-declared systemd user timers <!-- env-policy: ok the supe
 
 `/etc/gha-runner/Dockerfile` is tracked at `unix/home/.config/mise/assets/pc/gha-runner.Dockerfile`
 and Renovate bumps its `RUNNER_VERSION`, `MISE_VERSION`, `SCCACHE_VERSION` and `UV_VERSION`
-(`deps:bulk` carries them). A just-in-time runner cannot turn off self-update: `--disableupdate` is a
+(`deps:bulk` carries the regex-managed pins: `RUNNER_VERSION`, `SCCACHE_VERSION`, `UV_VERSION`;
+Renovate's dockerfile manager owns `MISE_VERSION` with its digest). A just-in-time runner cannot turn off self-update: `--disableupdate` is a
 configure-time flag and JIT configuration has no such field, so the pinned `RUNNER_VERSION` is what keeps
 runners current.
 

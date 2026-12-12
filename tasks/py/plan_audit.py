@@ -127,7 +127,7 @@ def fetch_pr(main_root: Path, number: int):
             timeout=30,
         )
         data = json.loads(proc.stdout) if proc.returncode == 0 else None
-    except OSError, ValueError, subprocess.SubprocessError:
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -135,7 +135,7 @@ def fetch_pr(main_root: Path, number: int):
 def git_ok(root: Path, *args: str) -> bool:
     try:
         return run(["git", "-C", str(root), *args], timeout=30).returncode == 0
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
@@ -165,10 +165,10 @@ def branch_state(root: Path, branches: list) -> str:
 def open_phases(text: str) -> tuple:
     """(has_phases, [open phase numbers], has_carried_forward_on_an_open_phase)."""
     phases = plan_close.parse_phases(text)
-    if not phases or any(status is None for _, status, _ in phases):
+    if not phases or any(status is None for _, status, _, _ in phases):
         return False, [], False
     todo = [
-        (n, carried, status) for n, status, carried in phases if status != "complete"
+        (n, carried, status) for n, status, carried, _ in phases if status != "complete"
     ]
     # A phase that is blocked or deferred (neither pending nor in_progress) was left open on
     # purpose, so it counts as carried forward like an explicit `Carried forward:` line.
@@ -350,7 +350,7 @@ def live_worktree_slugs(main_root: Path):
         proc = run(
             ["git", "-C", str(main_root), "worktree", "list", "--porcelain"], timeout=30
         )
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return None
     if proc.returncode:
         return None

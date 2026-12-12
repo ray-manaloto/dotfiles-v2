@@ -14,18 +14,18 @@ tailscale = "http:tailscale"
 
 # Keep the explicit backend in the tool key; lock checks match that identity.
 [tools."http:tailscale"]
-version = "1.106.3"
+version = "1.106.4"
 os = ["linux"]
 
 [tools."http:tailscale".platforms.linux-arm64]
-url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"
-checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz.sha256"
+url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_arm64.tgz"
+checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_arm64.tgz.sha256"
 format = "tar.gz"
 strip_components = 1
 
 [tools."http:tailscale".platforms.linux-x64]
-url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"
-checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz.sha256"
+url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_amd64.tgz"
+checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_amd64.tgz.sha256"
 format = "tar.gz"
 strip_components = 1
 
@@ -46,11 +46,22 @@ path = ["/usr/lib/llvm-23/bin"]
 # (/usr/lib/llvm-23/bin) owns clang, clang++, clangd, clang-tidy, clang-format, lldb, lldb-dap, opt and llvm-bolt.
 # mise still installs the tool; `mise which --tool` and `mise run cpp:reflection` reach it, and its unique names
 # (include-what-you-use, flang, mlir-opt) keep their shims. This list replaces the one in config.toml (settings
-# arrays replace across layers), so it repeats agentsview, board and vb. The macOS host keeps its shims: a
+# arrays replace across layers), so it repeats agentsview, board, pinact and vb. The macOS host keeps its shims: a
 # shim-only shell there has no Homebrew LLVM on PATH, so excluding them would drop clang-format and friends.
 # `http:tailscale` is container-only; keep the backend allowlist scoped here.
 [settings]
-enable_backends = ["core", "aqua", "github", "http", "npm", "packslip", "pypi"]
+enable_backends = [
+  "core",
+  "aqua",
+  "cargo",
+  "github",
+  "http",
+  "npm",
+  "packslip",
+  "pipx",
+  "pypi",
+  "vfox",
+]
 shims.exclude = [
   "agentsview",
   "board",
@@ -64,19 +75,54 @@ shims.exclude = [
   "lldb-dap",
   "llvm-bolt",
   "opt",
+  "pinact",
   "vb",
+]
+# Settings arrays replace across layers, so repeat the base roots alongside the container checkouts.
+# mise shares a trusted main-checkout config with its linked worktrees (e.g. /build/<repo>.worktrees/*,
+# ~/wt/*), so /workspace and /project keep container checkouts and worktrees trusted when tasks/pr/ship
+# drops MISE_TRUSTED_CONFIG_PATHS before execing shipkit.
+trusted_config_paths = [
+  "~/.config/mise",
+  "~/dev/github/ray-manaloto",
+  "~/.codex/worktrees",
+  "~/dev/dotfiles-v2",
+  "/workspace",
+  "/project",
 ]
 
 # Guest gh reads the rotating installation token on each call, including under mise exec.
 [wrappers.gh]
 command = "{{env.HOME}}/.config/agent-secrets/bin/gh"
 
+# Guest pinact (hk's pinact step) gets the lease the same way; unauthenticated it hits the 60-call GitHub limit.
+[wrappers.pinact]
+command = "{{env.HOME}}/.config/agent-secrets/bin/pinact"
+
 [bootstrap.packages]
 "apt:ca-certificates" = "20261130ubuntu0.26.10.1"
 "apt:curl" = "8.20.0-2ubuntu11.1"
 "apt:git" = "1:2.55.0-1ubuntu1.1"
 "apt:jq" = "1.8.2-1ubuntu1"
+# CfT chrome-headless-shell runtime libs for webclaw --render always in guests
+# (ldd-verified against the linux-arm64 headless shell, 2026-12-10).
+"apt:libasound2t64" = "1.2.16.1-1"
+"apt:libatk1.0-0t64" = "2.62.0-1"
+"apt:libatspi2.0-0t64" = "2.62.0-1"
 "apt:libatomic1" = "16.2.0-3ubuntu1"
+"apt:libdbus-1-3" = "1.16.2-5ubuntu2"
+"apt:libgbm1" = "26.2.4-1ubuntu1"
+"apt:libglib2.0-0t64" = "2.90.0-1"
+"apt:libnspr4" = "2:4.39-1ubuntu1"
+"apt:libnss3" = "2:3.127-1ubuntu0.1"
+"apt:libx11-6" = "2:1.8.13-1"
+"apt:libxcb1" = "1.17.0-2ubuntu1"
+"apt:libxcomposite1" = "1:0.4.6-1build1"
+"apt:libxdamage1" = "1:1.1.7-1"
+"apt:libxext6" = "2:1.3.4-1build3"
+"apt:libxfixes3" = "1:6.0.0-2build2"
+"apt:libxkbcommon0" = "1.13.1-1"
+"apt:libxrandr2" = "2:1.5.4-1build1"
 "apt:openssh-client" = "1:10.5p1-1ubuntu3.1"
 "apt:sudo" = "1.9.17p2-7ubuntu5"
 "apt:uuid-runtime" = "2.42.2-1ubuntu2"
@@ -291,6 +337,48 @@ owner = "root"
 group = "root"
 mode = "0644"
 
+# The cargo source build (webclaw) and rustc default to the linker names `cc`/`c++`,
+# but the sanctioned compiler set ships only versioned/explicit names (gcc-16/g++-16,
+# LLVM 23 clang/clang++; never apt:gcc/apt:g++, see config.container-cpp.toml). These
+# wrappers provide the unversioned names from LLVM 23, which owns the unversioned
+# compiler names in guests. Phase 1a writes them before the Phase 1b install.
+[bootstrap.files."/usr/local/bin/cc"]
+content = """
+#!/bin/sh
+exec /usr/lib/llvm-23/bin/clang "$@"
+"""
+group = "root"
+mode = "0755"
+owner = "root"
+
+[bootstrap.files."/usr/local/bin/c++"]
+content = """
+#!/bin/sh
+exec /usr/lib/llvm-23/bin/clang++ "$@"
+"""
+group = "root"
+mode = "0755"
+owner = "root"
+
+# Same problem for the `cmake` binary the btls-sys build script spawns: during the
+# Phase 1b locked install the cmake tool is installed (depends), but its
+# /opt/mise/shims entry does not exist until after the install run, so the spawn
+# fails ENOENT. This wrapper (Phase 1a) resolves the installed tool binary
+# directly; interactive shells still prefer the shim, which precedes
+# /usr/local/bin on the final image PATH.
+[bootstrap.files."/usr/local/bin/cmake"]
+content = """
+#!/bin/sh
+for d in /opt/mise/installs/cmake/latest/*/bin/cmake /opt/mise/installs/cmake/*/cmake-*/bin/cmake; do
+  if [ -x "$d" ]; then exec "$d" "$@"; fi
+done
+echo "cmake wrapper: no mise cmake tool installed under /opt/mise/installs/cmake" >&2
+exit 127
+"""
+group = "root"
+mode = "0755"
+owner = "root"
+
 # D46: dev has root in the guest as on a workstation (tracefs, bpftrace and perf -a via sudo).
 [bootstrap.files."/etc/sudoers.d/dev"]
 content = """
@@ -319,4 +407,5 @@ emulate sh -c '. /etc/profile.d/dotfiles-v2-env.sh && . /etc/profile.d/agent-sec
 # ~/.claude/.claude.json and ignores ~/.claude.json: render the same MCP fragments there.
 "~/.claude/.claude.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
 "~/.claude/.claude.json/mcp-claude" = { source = "assets/claude/mcp-claude.json", merge = true, permissions = "0600" }
+"~/.claude/.claude.json/onboarding" = { source = "assets/claude/onboarding.json", merge = true, permissions = "0600" }
 "~/.claude/.claude.json/global-config-common" = { source = "assets/claude/global-config-common.json", merge = true, permissions = "0600" }

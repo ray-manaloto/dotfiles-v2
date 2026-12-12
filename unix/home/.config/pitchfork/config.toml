@@ -13,10 +13,19 @@ cron = { schedule = "0 17 3 * * *", retrigger = "finish" }
 
 # Daily disk reclaim at 04:41 with built-in prune tools, per the fleet registry (docs/fleet-registry.md).
 # `--scheduled` applies on this host only, never removes volumes, and skips inside dev containers.
+# `--enforce-cap` lets the BuildKit size cap run when disk use is at or above the warn threshold.
 [daemons.host-reclaim]
-run = "mise -C ~ run host:reclaim --scheduled"
+run = "mise -C ~ run host:reclaim --scheduled --enforce-cap"
 mise = true
 cron = { schedule = "0 41 4 * * *", retrigger = "finish" }
+
+# Hourly trigger for the daily maintenance umbrella at DOTFILES_MAINTENANCE_HOUR (default 4, so
+# 04:00 local): host:prune --apply plus agentsview retention. A pitchfork cron cannot read a config
+# key, so the task itself gates on the hour. pc has the same shape in config.pc.toml.
+[daemons.maintenance-daily]
+run = "mise -C ~ run maintenance:daily --scheduled"
+mise = true
+cron = { schedule = "0 0 * * * *", retrigger = "finish" }
 
 # Daily cold-data offload to Google Drive at 05:11 (6-field cron, docs/offload.md).
 # `--scheduled` runs on Mac/pc fleet hosts only, skips dev containers/VM and unprovisioned creds, and verifies checksums before any delete.
@@ -46,6 +55,34 @@ cron = { schedule = "0 23 */2 * * *", retrigger = "finish" }
 run = "mise -C ~ run bootstrap:upgrade --scheduled"
 mise = true
 cron = { schedule = "0 47 3 * * *", retrigger = "finish" }
+
+# Paid OpenCode server (docs/harness-config.md "OpenCode paid launches"): standalone
+# `opencode serve` under the fnox proxy, so proxy-backed provider keys reach the
+# daemon. Standalone (no --service) is upstream's supervised shape: clients kill and
+# replace a `serve --service` that an external supervisor owns (anomalyco/opencode
+# #65544, #54267). `mise run opencode:paid --restart` drains and restarts it; clients
+# connect with `opencode --server http://127.0.0.1:49375` (keep the port in sync with
+# the task). The password file is shared with those clients (0600, never committed);
+# opencode-password.sh validates it (regular file, not a symlink, owned by this user,
+# mode 0600) before the daemon reads it, and creates it atomically when missing.
+[daemons.opencode]
+run = '''
+export PATH="$HOME/.opencode/bin:$HOME/.local/share/mise/shims:$PATH"
+pw="$HOME/.local/state/dotfiles-v2/opencode-launch/server-password"
+helper="${XDG_CONFIG_HOME:-$HOME/.config}/pitchfork/opencode-password.sh"
+if [ ! -r "$helper" ]; then
+  echo "opencode daemon: missing $helper; refusing to start without a validated client password" >&2
+  exit 1
+fi
+. "$helper" || exit 1
+opencode_daemon_password "$pw" || exit 1
+exec fnox --non-interactive -c "$HOME/.config/fnox/opencode-paid.toml" -P opencode-paid --no-defaults proxy run -- opencode serve --hostname 127.0.0.1 --port 49375
+'''
+boot_start = true
+retry = true
+stop_signal = { signal = "SIGTERM", timeout = "20s" }
+# /api/info needs the password, so 401 also proves the server is answering.
+ready_http = { url = "http://127.0.0.1:49375/api/info", status = [200, 401], timeout = "30s" }
 
 # Refresh the snapshot consumed by the advisory doctor check every Monday.
 [daemons.actions-audit]

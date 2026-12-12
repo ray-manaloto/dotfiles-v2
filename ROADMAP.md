@@ -41,6 +41,10 @@
     (Tailscale RC, D99), G30, G37, G41 test reduction, #464, #466, #572 lows,
     #568, #576, #569 probe, sibling Renovate (except the cpp-core bulk PR), the
     `/learn` backlog, #546, and the #362-#395 tracking set.
+    - **Deferred Track 2/3 research ledger (2026-12-07):** See
+      [docs/research/2026-12-07-platform-acceleration-and-egm-review.md](docs/research/2026-12-07-platform-acceleration-and-egm-review.md)
+      for post-green accelerators (Track 2), EGM-verified deferred backlog
+      prerequisites (Track 3), and native Mac C++26 compiler usage.
   - **Operating rules:**
     - Freeze, but keep CI green: work that moves no row waits in the backlog;
       anything that turns main's checks red is fixed immediately.
@@ -300,7 +304,7 @@
   - [ ] `stacked-pr-shipping`: stacked bases through `pr:ship` and `pr:finish`
     (after `shipkit-resolve`; both edit the PR tasks).
   - [ ] `test-diet`: drop unit tests that only re-prove a doctor or `hk` check
-    (keep the pc-hub OTel fixtures).
+    (the pc-hub OTel fixtures now live in `ray-manaloto/pc-hub`).
   - [ ] `pc-systemd-units`: `pc:apply-system` applies allowlisted systemd units.
   - [ ] `decisions-check-hardening`: validate decisions-log rows (after `#314`).
   - [ ] Decision rows in `#314`: at most 3 concurrent task agents; pc runner

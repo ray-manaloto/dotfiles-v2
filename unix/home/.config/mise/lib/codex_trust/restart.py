@@ -179,7 +179,7 @@ def _tab(row: dict, stale: set[int], home: Path, dry: bool, wait: float) -> Rest
                     str(int(wait)),
                     timeout=max(0.01, wait),
                 )
-            except subprocess.TimeoutExpired, RuntimeError:
+            except (subprocess.TimeoutExpired, RuntimeError):
                 return result(RestartStatus.PENDING, "turn did not finish within wait")
         info = _get(address)
         if (
@@ -198,7 +198,7 @@ def _tab(row: dict, stale: set[int], home: Path, dry: bool, wait: float) -> Rest
                 "/quit",
                 timeout=max(0.01, deadline - time.monotonic()),
             )
-        except RuntimeError, subprocess.TimeoutExpired:
+        except (RuntimeError, subprocess.TimeoutExpired):
             return result(
                 RestartStatus.PENDING, "guarded quit refused or delivery timed out"
             )

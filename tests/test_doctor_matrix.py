@@ -39,6 +39,11 @@ def test_list_advisories_matches_the_ordered_registry() -> None:
         "agent-tab-health",
         "mise-outdated-coverage",
         "agent-tabs-launched-right",
+        "roster-state-drift",
+        "codex-doctor",
+        "agy-plugin-validate",
+        "claude-marketplace-validate",
+        "mise-prune-health",
     ]
 
 

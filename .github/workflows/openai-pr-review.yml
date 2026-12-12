@@ -2,7 +2,7 @@ name: OpenAI PR review
 run-name: ${{ inputs.expected_head && format('OpenAI review PR {0} head {1}', inputs.pr_number, inputs.expected_head) || github.event.pull_request.title || 'Manual OpenAI review' }}
 
 on:
-  pull_request_target:  # zizmor: ignore[dangerous-triggers] Loads trusted main; PR patches are data only.
+  pull_request_target: # zizmor: ignore[dangerous-triggers] Loads trusted main; PR patches are data only.
     types: [opened, ready_for_review]
     branches: [main]
     # paths-ignore cannot negate; a later positive pattern re-includes agent-instruction markdown.
@@ -51,8 +51,8 @@ jobs:
       (github.event_name == 'workflow_dispatch' &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
     permissions:
-      contents: read  # check out the trusted default-branch reviewer code
-      pull-requests: read  # read PR metadata and file patches via the REST API
+      contents: read # check out the trusted default-branch reviewer code
+      pull-requests: read # read PR metadata and file patches via the REST API
     runs-on: ubuntu-26.04
     # Up to four sequential review and triage requests (60 s HTTP timeout each).
     timeout-minutes: 10
@@ -63,7 +63,7 @@ jobs:
       decline_note: ${{ steps.review.outputs.decline_note }}
     steps:
       - name: Check out the trusted base revision
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
@@ -98,7 +98,7 @@ jobs:
       - name: Upload the reviewed head and triaged findings
         id: upload
         if: ${{ steps.review.outputs.identity != '' && steps.review.outputs.decline_note == '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: openai-review-${{ github.event_name == 'pull_request_target' && 'auto' || 'manual' }}-${{ steps.review.outputs.identity }}-${{ steps.review.outputs.actionable }}
           path: ${{ runner.temp }}/openai-review/
@@ -111,13 +111,13 @@ jobs:
     needs: review
     if: ${{ needs.review.outputs.artifact != '' || needs.review.outputs.decline_note != '' }}
     permissions:
-      pull-requests: write  # post the advisory comment
+      pull-requests: write # post the advisory comment
     runs-on: ubuntu-26.04
     timeout-minutes: 3
     steps:
       - name: Download the review
         if: ${{ needs.review.outputs.artifact != '' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.review.outputs.artifact }}
           path: ${{ runner.temp }}/openai-review

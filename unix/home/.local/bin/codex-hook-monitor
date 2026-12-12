@@ -1,0 +1,10 @@
+#!/bin/sh
+# Codex hook monitor wrapper (dotfiles-v2), run by dev.mise.codex-hook-monitor.
+# launchd gives agents a bare PATH and the hook children spawn bare `node`/`python3`,
+# so put mise shims first. The watchdog itself stays on Apple's /usr/bin/python3 until
+# the third-party hook implementations are live-tested against mise python.
+# Exit 0 where the watchdog is not installed (the Tart VM, a fresh host): a missing
+# third-party tool is not a failure launchd should respawn against.
+[ -f "$HOME/.codex/tools/hook-monitor/watchdog.py" ] || exit 0
+export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+exec /usr/bin/python3 "$HOME/.codex/tools/hook-monitor/watchdog.py"

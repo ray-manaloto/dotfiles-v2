@@ -56,7 +56,7 @@ def load_state(path: Path, *, quarantine: bool = True) -> dict[str, str]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    except OSError, ValueError:
+    except (OSError, ValueError):
         sys.stderr.write(
             f"harness-watch: unreadable state {path}; kept as .corrupt, re-baselining\n"
         )
@@ -139,7 +139,7 @@ def upgrade_container(label: str, docker: list[str]) -> tuple[str, bool]:
             timeout=60,
             check=False,
         )
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return f"{label}: docker unavailable, skipped", False
     if probe.returncode != 0 or probe.stdout.strip() != "true":
         return f"{label}: container not running, skipped", False

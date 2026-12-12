@@ -1,7 +1,7 @@
 name: OpenAI PR autofix
 
 on:
-  pull_request_target:  # zizmor: ignore[dangerous-triggers] Loads trusted main; only the read-only verifier checks out PR code.
+  pull_request_target: # zizmor: ignore[dangerous-triggers] Loads trusted main; only the read-only verifier checks out PR code.
     types: [labeled]
     branches: [main]
 
@@ -30,9 +30,9 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.repository.private }}
     permissions:
-      actions: read  # locate the exact successful review artifact
-      contents: read  # read the trusted base
-      pull-requests: write  # write the durable round reservation
+      actions: read # locate the exact successful review artifact
+      contents: read # read the trusted base
+      pull-requests: write # write the durable round reservation
     runs-on: ubuntu-26.04
     timeout-minutes: 4
     outputs:
@@ -43,7 +43,7 @@ jobs:
       reason: ${{ steps.reserve.outputs.reason }}
     steps:
       - name: Check out the trusted base
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.BASE_SHA }}
           persist-credentials: false
@@ -120,8 +120,8 @@ jobs:
     needs: prepare
     if: ${{ needs.prepare.outputs.round != '' }}
     permissions:
-      actions: read  # download triage from a different run
-      contents: read  # fetch the trusted base and the exact head
+      actions: read # download triage from a different run
+      contents: read # fetch the trusted base and the exact head
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: openai-pr-fix
@@ -130,7 +130,7 @@ jobs:
       targets: ${{ steps.prompt.outputs.targets }}
     steps:
       - name: Check out trusted prompt and helper
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.BASE_SHA }}
           path: trusted
@@ -141,7 +141,7 @@ jobs:
           GIT_TERMINAL_PROMPT=0 git -C source fetch --no-tags --depth=1 \
             "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "${HEAD_SHA}"
       - name: Download triaged findings
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.prepare.outputs.review-artifact }}
           run-id: ${{ needs.prepare.outputs.review-run }}
@@ -180,7 +180,7 @@ jobs:
       - name: Upload the candidate patch
         id: upload
         if: ${{ steps.patch.outputs.present == 'yes' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: codex-patch-${{ github.run_attempt }}
           path: ${{ runner.temp }}/codex.patch
@@ -194,7 +194,7 @@ jobs:
     needs: generate
     if: ${{ needs.generate.outputs.patch != '' }}
     permissions:
-      contents: read  # fetch the trusted base and the exact head
+      contents: read # fetch the trusted base and the exact head
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     env:
@@ -202,19 +202,19 @@ jobs:
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/candidate
     steps:
       - name: Check out trusted patch validator
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.BASE_SHA }}
           path: trusted
           persist-credentials: false
       - name: Check out the exact PR head
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.HEAD_SHA }}
           path: candidate
           persist-credentials: false
       - name: Download the candidate patch
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.generate.outputs.patch }}
           path: ${{ runner.temp }}/patch
@@ -225,9 +225,9 @@ jobs:
           python3 -B trusted/.github/openai-review/autofix.py stage candidate "${RUNNER_TEMP}/patch/codex.patch" "${AUTOFIX_TARGETS}"
           git -C candidate restore --worktree -- .
       - name: Set up mise
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          version: 2026.12.2
+          version: 2026.12.6
           cache: false
           install: false
       - name: Install locked tools and run tests
@@ -242,9 +242,9 @@ jobs:
     name: Publish the verified patch and trigger CI
     needs: [prepare, generate, verify]
     permissions:
-      contents: write  # fallback fast-forward push with GITHUB_TOKEN
-      pull-requests: read  # verify the live head before pushing
-      actions: write  # dispatch CI for a fallback GITHUB_TOKEN push
+      contents: write # fallback fast-forward push with GITHUB_TOKEN
+      pull-requests: read # verify the live head before pushing
+      actions: write # dispatch CI for a fallback GITHUB_TOKEN push
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     environment: openai-pr-fix
@@ -253,7 +253,7 @@ jobs:
       mode: ${{ steps.push.outputs.mode }}
     steps:
       - name: Check out trusted patch validator
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.BASE_SHA }}
           path: trusted
@@ -266,7 +266,7 @@ jobs:
           git -C candidate update-ref HEAD "${HEAD_SHA}"
           git -C candidate read-tree HEAD
       - name: Download the verified patch
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.generate.outputs.patch }}
           path: ${{ runner.temp }}/patch
@@ -289,7 +289,7 @@ jobs:
       - name: Mint a repository-scoped push token
         id: app-token
         if: ${{ steps.app-config.outputs.present == 'yes' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.AUTOFIX_APP_CLIENT_ID }}
           private-key: ${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}
@@ -337,7 +337,7 @@ jobs:
     needs: [prepare, generate, publish]
     if: ${{ always() && needs.prepare.outputs.authorized == 'yes' }}
     permissions:
-      pull-requests: write  # remove the autofix label and post the result
+      pull-requests: write # remove the autofix label and post the result
     runs-on: ubuntu-26.04
     timeout-minutes: 3
     steps:

@@ -24,7 +24,7 @@ secrets, private paths or hostnames (the private-paths hooks enforce it).
 |---|---|---|
 | `queue.json` | a PR the lead merges | `{"queued": [{"slug": "<slug>", "handoff": "<repository-relative path of a committed handoff>"}]}` |
 | `prompts/<slug>.md` | the same PR | the stream's prompt; it must name its handoff path. The launcher passes its text to Claude |
-| `~/.local/state/dotfiles-v2/agent-streams/launches.jsonl` | launcher | one record per launch: time, slug, terminal, tab, space, session name, mode, worktree, PLAN_ID, prompt sha256, verified, settings unchanged (never trust input) |
+| `~/.local/state/dotfiles-v2/agent-streams/launches.jsonl` | launcher | one record per launch: time, slug, terminal, tab, space, session name, mode, worktree, PLAN_ID, prompt sha256, verified, settings unchanged, busy agent tabs, admission warnings (never trust input) |
 
 The worktree comes from `mise run worktree:new <slug>` (branch `wt/<slug>`, PLAN_ID pinned in its `mise.local.toml`).
 The doctor row below fails when a committed entry lacks its prompt or handoff.
@@ -55,16 +55,55 @@ handoff in that worktree before launching. First `git -C <worktree> status --por
   reviewed, so launch a stream before it edits them;
 - `hc ls --json` has a row without address or state, or a tab's `foreground.cwd` cannot be read (fail closed);
 - a live tab is already named `<slug>`, or a live tab's `foreground.cwd` is already inside that worktree;
-- the Mac agent-tab cap (5) is reached. It counts local `claude-code`, `codex`, `antigravity` and `opencode` tabs
-  whose status is not `done`, and the refusal lists them;
-- the gate slots do not admit work or have no free lane (`gate:slot --status`; an unrecognised status fails closed),
-  or the 1-minute load is over 2x the core count;
+- resource-bound admission refuses one more tab (see [Admission](#admission-utilization-bound-with-a-safety-floor)):
+  a `gate:slot` host signal crosses its threshold — memory PSI, macOS memory-pressure level, CPU PSI, macOS CPU
+  idle+nice, disk use at the fleet fail threshold, or 1-minute load over 2x the core count — and the refusal
+  names the metric. Gate admission closed for such pressure refuses the same way, with gate:slot's reason when
+  no parsed metric names it;
+- the gate slots have no free lane (`gate:slot --status`; an unrecognised or failed status fails closed);
 - the managed `permissions.defaultMode` (settings-common.json) is not `auto`, `default`, `acceptEdits` or `plan`
   (`bypassPermissions` and `dontAsk` are always refused), or the live `~/.claude/settings.json` carries another mode;
-- no herdr space: it uses the calling tab's space (`HC_TERMINAL_ID`) unless `--space <id>` is given.
+- no herdr space: it uses the calling tab's space (`HC_TERMINAL_ID`) unless `--space <id>` is given;
+- another `wt/*` worktree of the repository has been [`finished-unshipped`](#stream-state) for over an hour with no
+  live session (or the open PR list cannot be read). The refusal lists each such worktree with its head, gate receipt
+  and PR head. Finished work ships first: `~/.local/bin/dotfiles-sanctioned pr:reship <worktree>`, adding
+  `--title` and `--body-file` when it has no open PR ([re-shipping](shipping/reship.md)). When the open PR list cannot
+  be read (gh fails or returns a full page), the state is unknown and the launch is refused with that reason. `--reason "<text>"` overrides this one refusal; the reason and the waiting
+  worktrees go into the launch record.
 
-It accepts no pass-through arguments: the mode and the argv are fixed. Launches are serialised by an flock on
+It accepts no pass-through arguments: the mode and the argv are fixed (`--reason` is only recorded). Launches are serialised by an flock on
 `~/.local/state/dotfiles-v2/agent-streams/.launch.lock`, held from the checks through verification; a launcher waits at most 180 s for it.
+
+## Admission: utilization-bound, with a safety floor
+
+There is no fixed tab count. A new tab is admitted while host headroom allows, judged on the same signals
+`gate:slot` publishes in `gate:slot --status` (`tasks/py/gate_slot.py`), and the refusal names the metric that
+crossed its threshold:
+
+| Signal | Refuses at |
+|---|---|
+| memory PSI (`mem-psi`) | 25% |
+| macOS memory-pressure level | 4 (critical) |
+| CPU PSI (`psi-cpu`) | 90% |
+| macOS CPU idle+nice | below 8% |
+| disk used (fleet `disk_fail_percent`, `fleet-registry.json`) | 95% |
+| 1-minute load | over 2x the core count |
+
+A signal a platform does not publish (PSI off Linux, memory level off macOS) never refuses, exactly as in
+gate_slot. The launcher's thresholds mirror gate_slot's defaults, and a test pins them to gate_slot's constants.
+
+Busy tabs are the local `claude-code`, `codex`, `antigravity` and `opencode` tabs whose status is not `done`
+(counted from `hc ls --json`). Two count rules apply, neither of them a cap:
+
+- **Safety floor (1):** with no busy agent tab, resource pressure warns instead of refusing, so one stream can
+  always start. A full disk is the exception: it refuses at any count, because a launch onto a full disk fails
+  every agent (the 2026-12-02 disk-full incident; gate:slot never waives its disk guard either).
+- **Soft warning (5):** at or above five busy agent tabs the launcher prints a warning naming the counted tabs
+  and records the busy tabs and any admission warnings in `launches.jsonl` — but the count alone never refuses.
+  Five is the old hard cap's value, kept only as an operator-visible marker.
+
+The gate lanes are separate: no free lane (or an unrecognised/failed `gate:slot --status`) still refuses,
+whatever the headroom, because the three lanes are the WIP limit for heavy local gates.
 
 ## What a launch does
 
@@ -96,6 +135,55 @@ passes (CI and repo scope skip them): every live local agent tab whose `foregrou
 or with a refused mode (`--dangerously-skip-permissions`, `bypassPermissions`, `dontAsk` in `foreground.argv`),
 and every non-agent pane whose `foreground.cwd` sits inside a `wt/` worktree, with the tab id, pid and path.
 A mode switched inside a running session does not show in its argv, so the row cannot see it.
+
+## Stream state
+
+A stream's state is computed from facts, never typed by hand. One helper, `unix/home/.config/mise/lib/stream_state.py`,
+derives it, and agents:launch, `pr:reship`, the doctor row below and ready:table's blocker owners all reuse it. In
+precedence order:
+
+| State | Derived from |
+|---|---|
+| `launched` | a live herdr tab is named `<slug>`, or its `foreground.cwd` is inside the `wt/<slug>` worktree |
+| `finished-unshipped` | the worktree is clean; HEAD has the Stage 1 and Stage 2 receipts that `--check-push` accepts (report unchanged and naming HEAD, a passing `--run`); HEAD is not on origin/main and is not the head of a PR from this branch merged into main; no open same-repository PR (on any branch) has HEAD as its head. Any failed git, gh or receipt read makes the state unknown, and launches refuse |
+| `staged` | queued in the committed `queue.json` and the worktree exists |
+| `queued` | queued in the committed `queue.json` with no worktree |
+| `none` | anything else |
+
+The local-gate receipt is not part of `finished-unshipped`. It is a `pr:reship` precondition, and the refusal and the
+doctor row report it.
+
+### The published roster and doctor row `roster-state-drift`
+
+The shepherd publishes its stream order to `~/.local/state/dotfiles-v2/agent-streams/roster.md` (`DOTFILES_ROSTER`
+overrides the path). It is outside the repository because the order names private context. The file is Markdown. Any
+table whose header has a `stream` column and a `state` column is read, and other columns and prose are ignored:
+
+```markdown
+| stream | state | note |
+|---|---|---|
+| vm-rc | finished-unshipped | #607; re-ship next |
+| container-trash | hold | #608; needs gates |
+| guest-tool-state | launched | cert B2 |
+```
+
+- `stream` is the slug. `wt/<slug>`, `vm:rc` and `**vm-rc**` all read as `vm-rc`.
+- The first word of `state` is the claim, and the rest of the cell is a note. `launched` (or `running`, `working`)
+  claims `launched`. `staged` claims `staged`. `queued` claims `queued` or `staged`. `hold`, `held` and `waiting` claim
+  "not launched and not finished". `finished-unshipped` and `none` claim themselves.
+- Any other first word, such as `pr:ship running`, claims nothing.
+
+Doctor row `roster-state-drift` is mixed severity (`mise run doctor:explain roster-state-drift`). It fails on each row
+whose claim contradicts the derived state. It also fails on a row whose text says `needs gates` while the local-gate
+receipt is at HEAD. Example: "HOLD; new head 779cfb4b needs gates" after the gates passed on 779cfb4b.
+
+It warns, and passes, in these cases:
+
+- no roster is published;
+- the roster has no stream/state table;
+- herdr or `gh pr list` cannot be read.
+
+CI and repo scope skip it.
 
 ## Known limits
 

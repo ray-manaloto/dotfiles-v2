@@ -30,7 +30,7 @@ def pinned_version(repo_root: Path, pin: dict[str, str] | None) -> str | None:
     try:
         text = (repo_root / pin["path"]).read_text(encoding="utf-8")
         m = re.search(pin["regex"], text, re.MULTILINE)
-    except OSError, re.error:
+    except (OSError, re.error):
         return None
     return m.group(1) if m and m.groups() else None
 

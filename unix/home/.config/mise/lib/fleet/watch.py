@@ -165,7 +165,7 @@ def collect(
                 error(f"Invalid state for PR #{number}")
                 return None
             return state
-        except OSError, subprocess.SubprocessError:
+        except (OSError, subprocess.SubprocessError):
             error(f"Could not resolve PR #{number}")
             return None
 
@@ -203,7 +203,7 @@ def collect(
                 PR_FIELDS,
             )
         )
-    except OSError, ValueError, subprocess.SubprocessError:
+    except (OSError, ValueError, subprocess.SubprocessError):
         error("Open PR inventory unavailable")
         open_prs_complete = False
         prs = []
@@ -231,7 +231,7 @@ def collect(
             branches[candidate["headRefName"]].append(candidate)
     try:
         repo = command("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         repo = None
         error("Watcher Git repository unavailable")
 
@@ -277,7 +277,7 @@ def collect(
             if "ambiguous" not in (exc.stderr or ""):
                 error(f"Git object lookup failed for {value} in {directory}")
             return None
-        except OSError, subprocess.TimeoutExpired:
+        except (OSError, subprocess.TimeoutExpired):
             error(f"Git object lookup unavailable for {value} in {directory}")
             return None
 
@@ -325,7 +325,7 @@ def collect(
                 )
                 ours = local_repo == repo
                 branch = command("git", "branch", "--show-current", cwd=cwd)
-            except subprocess.SubprocessError, OSError:
+            except (subprocess.SubprocessError, OSError):
                 pass
         candidates = branches.get(branch, []) if ours else []
         pr = candidates[0] if len(candidates) == 1 else None
@@ -380,7 +380,7 @@ def collect(
                         address,
                         f"Landing reported for merged #{pr['number']} at the worktree HEAD",
                     )
-            except ValueError, OSError, subprocess.SubprocessError:
+            except (ValueError, OSError, subprocess.SubprocessError):
                 error(f"Merged PR lookup unavailable for {address}")
         if ours:
             for number in re.findall(

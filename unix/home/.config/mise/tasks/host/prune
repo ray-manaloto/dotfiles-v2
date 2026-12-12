@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Prune stale mise tools, shims, plugins, wrappers, retired pitchfork daemons, dead symlinks, and unmanaged host leftovers"
 #USAGE flag "--apply" help="Execute host prune and cleanup (default: dry-run preview)"
+#USAGE flag "--allow-prune-skip" help="Exit 0 when the native mise prune probe fails (provisioning paths); the default fails closed"
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
@@ -90,7 +91,7 @@ fi
 # 6. Dead symlinks in ~/.config/opencode/skills/ and ~/.claude/debug/latest
 # 7. Unmanaged ~/.config/opencode/opencode.jsonc (backup before removal)
 # 8. Untracked unix/home/.config/mise/config.local.toml (only when migrated-env-only + fnox check --all --strict passes with CLOUDFLARE_ACCOUNT_ID)
-python3 - "${apply}" "${home_dir}" "${wrappers_dir}" "${plugins_dir}" "${fnox_cfg}" "${installs_dir}" "${lib_dir}" "${data_dir}" <<'PY'
+python3 - "${apply}" "${home_dir}" "${wrappers_dir}" "${plugins_dir}" "${fnox_cfg}" "${installs_dir}" "${lib_dir}" "${data_dir}" "${usage_allow_prune_skip:-false}" <<'PY'
 import json
 import os
 import re
@@ -109,6 +110,7 @@ fnox_cfg = Path(sys.argv[5])
 installs_dir = Path(sys.argv[6])
 lib_dir = sys.argv[7]
 data_dir = Path(sys.argv[8])
+allow_prune_skip = sys.argv[9] == "true"
 if lib_dir not in sys.path:
     sys.path.insert(0, lib_dir)
 
@@ -140,23 +142,58 @@ def touches_kept(rows):
     return bool(kept)
 
 
+prune_blocked: list[str] = []
 if apply:
     for env in (os.environ, {**os.environ, "MISE_ENABLE_BACKENDS": ""}):
         mise = ["mise", "-C", str(home)]
         try:
-            preview = subprocess.check_output(
-                [*mise, "ls", "--prunable", "--json"], env=env, timeout=120
+            probe = subprocess.run(
+                [*mise, "ls", "--prunable", "--json"],
+                env=env,
+                timeout=120,
+                capture_output=True,
+                text=True,
+                check=False,
             )
-            tools = json.loads(preview)
+            if probe.returncode != 0:
+                # The real cause is the first mise ERROR line; the closing Version/--verbose hints are not.
+                detail = next(
+                    (
+                        line.strip()
+                        for line in probe.stderr.splitlines()
+                        if line.strip().startswith("mise ERROR")
+                        and "Version:" not in line
+                        and "Run with --verbose" not in line
+                    ),
+                    f"`mise ls --prunable` exited {probe.returncode}",
+                )
+                raise ValueError(detail)
+            tools = json.loads(probe.stdout)
             if not isinstance(tools, dict) or not all(isinstance(rows, list) for rows in tools.values()):
                 raise ValueError("invalid mise ls --prunable response")
-            candidates = [row for rows in tools.values() for row in rows]
-            if not candidates:
-                continue
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError) as exc:
+            # The prune probe itself is broken (e.g. a stale uv receipt): this fails closed.
+            print(f"ERROR native tool prune: {exc}")
+            repair = re.search(r"installs/([^/]+)/([^/]+)/\.mise-uv/", str(exc))
+            if repair:
+                tool = repair.group(1).replace("-", ":", 1)
+                version = repair.group(2).split("~uv~")[0]
+                print(
+                    f"REPAIR native tool prune: mise uninstall --all --yes {tool}@{version} "
+                    f"&& mise install {tool}@{version}"
+                )
+            if str(exc) not in prune_blocked:
+                prune_blocked.append(str(exc))
+            continue
+        candidates = [row for rows in tools.values() for row in rows]
+        if not candidates:
+            continue
+        try:
             if touches_kept(candidates):
                 print("SKIP  native tool prune: prunable versions include a kept installation")
                 continue
         except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError) as exc:
+            # The reference check could not run: prune nothing, but the run itself is still clean.
             print(f"SKIP  native tool prune: {exc}")
             continue
         subprocess.run([*mise, "prune", "--yes"], env=env, check=True)
@@ -666,4 +703,16 @@ if config_local.is_file():
             print(f"WOULD BACK UP & REMOVE untracked {config_local} -> {backup_path}")
     elif in_worktree and not is_tracked:
         print(f"SKIP  {config_local}: migrated-env-only={only_migrated_env}, has_cf_id={has_cf_id}, fnox_ok={fnox_ok}")
+
+# The native prune failure is reported last, after every independent cleanup section ran.
+if prune_blocked and not allow_prune_skip:
+    for blocked in prune_blocked:
+        print(f"BLOCKED native tool prune: {blocked}", file=sys.stderr)
+    print(
+        "host:prune: mise prune is blocked; repair the stale receipts above "
+        "(`mise uninstall --all --yes <tool>@<version>` then `mise install <tool>@<version>`) "
+        "or pass --allow-prune-skip",
+        file=sys.stderr,
+    )
+    raise SystemExit(1)
 PY

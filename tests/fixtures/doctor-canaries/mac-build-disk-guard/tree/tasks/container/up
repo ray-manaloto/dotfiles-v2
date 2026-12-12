@@ -1,0 +1,3 @@
+# shellcheck shell=bash
+root="."
+DOCKER_BUILDKIT=1 env -u DOCKER_HOST docker --context desktop-linux buildx build --builder desktop-linux "${root}"

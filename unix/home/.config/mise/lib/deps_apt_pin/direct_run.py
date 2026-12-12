@@ -70,7 +70,7 @@ def _find_llvm_source(root: Path):
     ):
         try:
             src = llvm_source(read_text_preserve_newlines(cfg))
-        except tomllib.TOMLDecodeError, KeyError, TypeError, ValueError, OSError:
+        except (tomllib.TOMLDecodeError, KeyError, TypeError, ValueError, OSError):
             continue  # an unselected config that cannot give a source is skipped; selected ones report their own errors
         if src is not None:
             return src

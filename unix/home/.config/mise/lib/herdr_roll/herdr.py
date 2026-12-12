@@ -114,7 +114,7 @@ def run_cmd(
             env=dict(env) if env is not None else None,
             check=False,
         )
-    except OSError, subprocess.TimeoutExpired, ValueError:
+    except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
     return completed.stdout if completed.returncode in allowed else None
 
@@ -239,7 +239,7 @@ def processes() -> dict[int, tuple[int, str, str]]:
                 else str(info.get("name") or "")
             )
             found[pid] = (ppid, lstart, args)
-        except psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess:
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
     return found
 
@@ -248,7 +248,7 @@ def lsof_cwd(pid: int) -> str | None:
     """Return process working directory via C-backed `psutil`, or None if unavailable."""
     try:
         return psutil.Process(pid).cwd()
-    except psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError:
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
         return None
 
 
@@ -262,7 +262,12 @@ def open_file_paths(tree_pids: Sequence[int]) -> list[str]:
                 if item.path and item.path not in seen:
                     seen.add(item.path)
                     paths.append(item.path)
-        except psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError:
+        except (
+            psutil.NoSuchProcess,
+            psutil.AccessDenied,
+            psutil.ZombieProcess,
+            OSError,
+        ):
             continue
     return paths
 
@@ -306,7 +311,7 @@ def process_start_info(pid: int | None) -> tuple[str | None, str | None]:
         return None, None
     try:
         ctime = float(psutil.Process(pid).create_time())
-    except psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError:
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
         return None, None
     if not math.isfinite(ctime) or ctime <= 0:
         return None, None
@@ -330,7 +335,7 @@ def _expected_agy_hook_count(hooks_json_path: Path | None = None) -> int | None:
         return None
     try:
         raw = orjson.loads(target.read_bytes())
-    except OSError, orjson.JSONDecodeError:
+    except (OSError, orjson.JSONDecodeError):
         return None
     return len(raw) if isinstance(raw, dict) else None
 

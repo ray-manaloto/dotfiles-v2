@@ -109,7 +109,7 @@ def _renameat2():
         return None
     try:
         return ctypes.CDLL(None, use_errno=True).renameat2
-    except OSError, AttributeError:
+    except (OSError, AttributeError):
         return None
 
 

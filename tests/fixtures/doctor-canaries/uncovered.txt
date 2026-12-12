@@ -37,7 +37,6 @@ git-index-locks
 guest-tailscale-ports
 harness-trust
 herdr-app-bundle
-herdr-roll
 heredoc-script-hint
 hk-validate
 host-dns
@@ -61,7 +60,6 @@ native-status-coverage
 no-project-tools
 no-repo-skills
 packslip-mise-pin
-pc-hub-config
 pitchfork-config
 plugin-drift
 plugin-load-health

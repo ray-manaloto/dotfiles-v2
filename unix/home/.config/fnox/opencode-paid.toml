@@ -1,6 +1,11 @@
 #:schema https://fnox.jdx.dev/schema.json
-# Paid OpenCode proxy overlay; invoke via `opencode-paid` shell alias:
+# Paid OpenCode proxy overlay; invoke via `mise run opencode:paid`:
 # `fnox --non-interactive -c ~/.config/fnox/opencode-paid.toml -P opencode-paid --no-defaults proxy run -- opencode --standalone`
+# for a foreground TUI with no supervised server, or `opencode --server http://127.0.0.1:49375`
+# against the pitchfork daemon `[daemons.opencode]` (unix/home/.config/pitchfork/config.toml),
+# which runs this same `proxy run` around standalone `opencode serve`.
+# (`mise run opencode:paid --restart` drains and restarts that daemon, or the CLI-managed
+# background service under `fnox exec` where no pitchfork supervisor runs.)
 
 # The host config comes first so its providers (Keychain, age, or pc's Doppler login) win over shared.toml.
 import = ["./config.toml", "./shared.toml"]
@@ -23,4 +28,5 @@ rules = [
   { secret = "GROQ_API_KEY", domain = "api.groq.com", header = "authorization" },
   { secret = "AIHUBMIX_API_KEY", domain = "aihubmix.com", header = "authorization" },
   { secret = "CLOUDFLARE_API_KEY", domain = "api.cloudflare.com", header = "authorization" },
+  { secret = "MUSE_API_KEY", domain = "api.meta.ai", header = "authorization" },
 ]

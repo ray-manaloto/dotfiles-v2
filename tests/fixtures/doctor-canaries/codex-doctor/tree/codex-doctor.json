@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "overallStatus": "error",
+  "checks": {
+    "auth.status": {
+      "id": "auth.status",
+      "category": "auth",
+      "status": "error",
+      "summary": "not logged in",
+      "details": {},
+      "remediation": "run codex login",
+      "durationMs": 1
+    }
+  }
+}
