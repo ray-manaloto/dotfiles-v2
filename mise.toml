@@ -607,7 +607,7 @@ if pc_cfg.is_file():
     pc_vals = set(pc_settings.get("disable_tools", []))
     missing_pc = set(settings.get("disable_tools", [])) - pc_vals
     assert not missing_pc, f"config.pc.toml disable_tools missing: {sorted(missing_pc)}"
-    assert "cargo:https://github.com/0xMassi/webclaw" in pc_vals, "config.pc.toml must keep webclaw disabled (owner ruling 2026-12-11)"
+    assert "http:webclaw" in pc_vals, "config.pc.toml must keep webclaw disabled (owner ruling 2026-12-11)"
 PY
 '''
 hint = "Keep claude, codex, agy, opencode, and mise in disable_tools and auto_install_disable_tools (not [tools]) in unix/home/.config/mise/config.toml, and repeat that list plus webclaw in config.pc.toml. Details: `mise run doctor:explain native-harnesses`."

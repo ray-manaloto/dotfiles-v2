@@ -360,7 +360,7 @@ owner = "root"
 group = "root"
 mode = "0644"
 
-# The cargo source build (webclaw) and rustc default to the linker names `cc`/`c++`,
+# rustc defaults to the linker names `cc`/`c++`,
 # but the sanctioned compiler set ships only versioned/explicit names (gcc-16/g++-16,
 # LLVM 23 clang/clang++; never apt:gcc/apt:g++, see config.container-cpp.toml). These
 # wrappers provide the unversioned names from LLVM 23, which owns the unversioned
