@@ -29,7 +29,7 @@ def test_records_the_receipt_and_the_log(tmp_path: Path) -> None:
     home.mkdir()
     workspace = tmp_path / "workspace"
     (workspace / "tasks").mkdir(parents=True)
-    bin_dir = _fake_mise(tmp_path, 'echo "[OK] claude"\necho "[OK] codex"\n')
+    bin_dir = _fake_mise(tmp_path, 'echo "  [OK] claude"\necho "  [OK] codex"\n')
     subprocess.run(
         [str(SCRIPT), str(workspace)], env=_env(home, bin_dir), check=True, timeout=30
     )
