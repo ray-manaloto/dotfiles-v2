@@ -20,7 +20,7 @@ enforced by an `hk` step or a `mise` doctor check.
   `mise run env:doctor --target all`, `mise run env:inventory --target all`)
   must run `mac` and `pc` (and `vm` where applicable) concurrently whenever
   possible with per-target log buffering and fail-closed exit aggregation.
-- **`mise bootstrap` Option A, Tailscale SSH and `[dotfiles]` guest sync:** load the `mise-bootstrap-ops` skill (`unix/home/.agents/skills/mise-bootstrap-ops/SKILL.md`, sections 10-12) before changing Dockerfiles, `mise bootstrap`, Tailscale or guest sync.
+- **`mise bootstrap` Option A, Tailscale SSH and `[dotfiles]` guest sync:** load the `mise-bootstrap-ops` skill (`unix/home/.agents/skills/mise-bootstrap-ops/SKILL.md`, sections 10-12) before changing Dockerfiles, `mise bootstrap`, `mise` configuration (`[dotfiles]`, `conf.d` fragments, the standalone `mise` install), Tailscale or guest sync.
 - **Parallel worktrees & `planning-with-files`:** Create isolated task
   worktrees with `mise run worktree:new <slug>` (remove with `worktree:rm`;
   classify stale ones with read-only `worktree:audit`, whose `--prune-merged`
