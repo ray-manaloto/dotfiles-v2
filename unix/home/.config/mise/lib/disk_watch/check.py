@@ -7,7 +7,9 @@ Four findings, each from a read that needs no root:
   and counted all free space as its own; Apple evicts only at very low free space.
 - docker_raw: reports Docker Desktop's Docker.raw allocated against logical size (`ls -ls`). The file is
   sparse and only grows; deleted images come back to macOS only after Docker Desktop trims it.
-- monit: warns when the monit disk watch is not answering (it was stopped on 2026-11-23 and nothing noticed).
+- monit: warns when the monit disk watch is not answering, when the live monitrc differs from the
+  declaration, or when monit has not reloaded it since it changed (it was stopped on 2026-11-23 and
+  nothing noticed).
 """
 
 from __future__ import annotations
@@ -225,7 +227,11 @@ def monit_loaded_at(runner: Run, home: Path) -> float | None:
                     time.mktime(time.strptime(out.strip(), "%a %b %d %H:%M:%S %Y"))
                 )
     try:
-        tail = (state / "monit.log").read_text(errors="replace").splitlines()[-2000:]
+        # Read only the end: monit.log is append-only and can be large.
+        with open(state / "monit.log", "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 512 * 1024))
+            tail = fh.read().decode("utf-8", "replace").splitlines()[-2000:]
     except OSError:
         tail = []
     for line in tail:
@@ -243,7 +249,10 @@ def monitrc_problem(runner: Run, home: Path | None) -> str | None:
         text, written = live.read_text(), live.stat().st_mtime
     except OSError:
         return None
-    want = rendered_monitrc(home)
+    try:
+        want = rendered_monitrc(home)
+    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError) as exc:
+        return f"cannot read the monitrc declaration from config.macos.toml: {exc}"
     if want is not None and text.strip() != want.strip():
         return (
             "~/.config/monit/monitrc differs from the declaration in config.macos.toml (a fix that was "
