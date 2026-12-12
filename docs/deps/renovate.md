@@ -20,8 +20,10 @@ re-add a rule the preset covers; change the preset instead.
 
 ## Flow
 
-1. **Overnight batching.** Renovate creates and refreshes eligible update branches between midnight and 6 a.m. in
-   `America/Chicago`. The existing non-major grouping and package-specific schedules still apply.
+1. **Twice-daily batching.** Renovate creates and refreshes eligible update branches in two windows,
+   midnight to 6 a.m. and noon to 4 p.m. `America/Chicago`. A release lands in the next window, so within about
+   half a day, and each window still yields one grouped non-major PR and one CI run. The existing non-major grouping
+   and package-specific schedules still apply.
 2. **PR and checks.** Every non-major update is a normal PR; CI runs on it as on
    any other PR. Majors, `hk` and `tailscale` wait for approval on the Dependency
    Dashboard (see Known behaviours), because required CI cannot catch what they
@@ -124,7 +126,7 @@ that require owner review.
   resolves the shared preset from GitHub (the CI hk step passes `GITHUB_TOKEN`, which also serves
   the pinact step), and because CI runs `hk check --all` it runs on every CI run, not only when the
   config changes; it is excluded from pre-push.
-- The overnight schedule applies to branch updates. `minimumReleaseAge` is the settling guard. Merging is not time-limited
+- The batch windows apply to branch updates (`updateNotScheduled: false`, so an open branch is not re-pushed outside them). `minimumReleaseAge` is the settling guard. Merging is not time-limited
   (`automergeSchedule` defaults to any time).
 - The `hk-config` commit pins in `hk.pkl` follow `main` of
   `ray-manaloto/hk-config`, not its releases; only the SHA is bumped, so the

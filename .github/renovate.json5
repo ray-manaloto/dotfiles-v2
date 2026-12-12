@@ -14,7 +14,10 @@
   automerge: true,
   automergeType: "pr",
   timezone: "America/Chicago",
-  schedule: ["* 0-5 * * *"],
+  // Two batch windows a day, not any time: each window builds one group:allNonMajor PR (one CI run), so a release
+  // lands within about half a day without re-pushing the group branch, and cancelling its CI, every time Renovate runs.
+  // Each window is at least 4 hours because the hosted app only promises a run every few hours.
+  schedule: ["* 0-5 * * *", "* 12-15 * * *"],
   updateNotScheduled: false,
   // Rebase a Renovate branch only when it conflicts. The default ("auto") force-pushes every time main moves (about
   // 15 pushes per PR in 6h), and each push cancels the in-flight CI run (`cancel-in-progress` in ci.yml).
