@@ -36,6 +36,12 @@ the native `claude`, `codex`, `agy`, `opencode` and reviewer-plugin installers.
   run. How the 1.83 GB splits between tool archives and the bootstrap installers was not
   measured, so an install-only saving could be larger on a slow link, but still bounded by
   the install time above.
+- The `cargo-home` cache mount keeps Cargo's registry, git checkouts and compiled target
+  across Phase 1b rebuilds (`CARGO_TARGET_DIR=/home/dev/.cargo/target`), so a re-run of the
+  install layer reuses the Rust dependencies of `cargo:` tools such as webclaw instead of
+  recompiling them. Like every `type=cache` mount it is not an image input
+  (`tasks/py/image_inputs.py`), and `docker buildx prune --filter type!=exec.cachemount`
+  keeps it.
 
 Revisit if the bootstrap installers move to their own cached layer or the install exceeds
 a few minutes. A split would then need a guard comparing the files the

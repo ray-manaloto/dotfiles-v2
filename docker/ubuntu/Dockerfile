@@ -222,6 +222,8 @@ COPY --chown=1000:1000 unix/home/.config/mise/tasks/container/phase1b /tmp/phase
 # from installing unlocked, outside the task's locked retry-wrapped install.
 RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,uid=1000,gid=1000 \
     --mount=type=cache,id=uv-cache-${TARGETARCH},target=/home/dev/.cache/uv,uid=1000,gid=1000 \
+    --mount=type=cache,id=cargo-home-${TARGETARCH},target=/home/dev/.cargo,uid=1000,gid=1000 \
+    CARGO_TARGET_DIR=/home/dev/.cargo/target \
     chmod 0644 /tmp/phase1b/mise*.lock \
     && find /tmp/phase1b/locks -type f -exec chmod 0644 {} + \
     && chmod +x /tmp/phase1b/tasks/bootstrap/* /tmp/phase1b/tasks/container/phase1b \
