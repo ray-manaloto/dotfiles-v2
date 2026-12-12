@@ -25,6 +25,23 @@
     }
   },
   "promptSuggestionEnabled": false,
+  "skillOverrides": {
+    "agent-desktop-ffi": "off",
+    "agentsview-ops": "off",
+    "claude-agent": "off",
+    "cli-creator": "off",
+    "clion-debugger": "off",
+    "codebase-memory": "off",
+    "codex-agent": "off",
+    "codex-goal": "off",
+    "codex-team-research": "off",
+    "graphify-continue": "off",
+    "herdr-hermes": "off",
+    "jev-desktop": "off",
+    "migrate-to-codex": "off",
+    "orca-cli": "off",
+    "rex": "off"
+  },
   "statusLine": {
     "command": "$HOME/.claude/statusline.sh",
     "type": "command"

@@ -490,28 +490,12 @@
       "replacement": "EGM upstream skills and scripts"
     },
     {
-      "name": "eli5@claude-community",
-      "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Claude Code explanation prompt"
-    },
-    {
       "name": "fleet-agents@ray-manaloto-skills",
       "kind": "plugin",
       "harnesses": ["claude", "codex"],
       "decision": "keep",
       "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
       "replacement": "Fleet scripts in the skills repository"
-    },
-    {
-      "name": "html-plan@claude-community",
-      "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "Claude Code planning prompt"
     },
     {
       "name": "google-antigravity-sdk",
