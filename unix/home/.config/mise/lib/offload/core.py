@@ -220,10 +220,6 @@ def load_policy(path: Path | None = None) -> OffloadPolicy:
         _validate_rel_subpath(
             rule.remote_prefix, field=f"{target} rule {rule.id}: remote_prefix"
         )
-        if rule.host is OffloadHost.PC and rule.mode is not OffloadMode.COPY:
-            raise ValueError(
-                f"{target} rule {rule.id}: pc rules are copy-only (mode must be 'copy')"
-            )
         if any(not g.strip() for g in rule.include_globs):
             raise ValueError(
                 f"{target} rule {rule.id}: include_globs cannot contain blank patterns"
