@@ -683,6 +683,12 @@ run = "mise -C ~ run --skip-tools harness:config-drift"
 hint = "Render the key from a merge fragment under unix/home/.config/mise/assets and run `mise dot apply`, or allowlist harness-written state in assets/harness-config.json with a cited reason. Keys deleted from a fragment stay live (mise merge never removes keys). Details: docs/harness-config.md and `mise run doctor:explain harness-config-drift`."
 timeout = "2m"
 
+[doctor.checks.experiential-model-available]
+description = "The managed OpenCode config declares experiential/gpt-6.3-astra:free and fnox carries exactly one proxy rule for api.experientiallabs.ai; the live `opencode models` listing is probed as a warning outside CI/repo scope"
+run = "python3 -I -B tasks/py/doctor_checks.py experiential-model-available"
+hint = "Add the provider/model to unix/home/.config/opencode/opencode.json, keep exactly one [proxy] rule for api.experientiallabs.ai in shared.toml, and run `mise run doctor:explain experiential-model-available`. Details: the opencode-add-model skill."
+timeout = "60s"
+
 [doctor.checks.gh-ssh]
 description = "SSH to GitHub authenticates"
 os = "macos"

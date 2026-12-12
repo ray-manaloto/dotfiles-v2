@@ -158,6 +158,8 @@ Run this when the config is mise-managed in a dotfiles-style repo (e.g. dotfiles
 - [ ] Mirror the precedent provider in the same PR: a docs paragraph (`docs/harness-config.md`),
       a config test (`tests/test_opencode_config.py`, with the `altitude-ok:` comment the repo
       requires for static artifact checks), and the fnox secret/proxy rule.
+- [ ] Add or extend the model-availability doctor check that asserts the config declares the
+      model and probes `opencode models` (advisory outside CI/repo scope, like `savant-agent`).
 - [ ] New skills: register the skill in the `agents-skills` dotfile group (explicit entry; the
       group excludes `*`) and declare `metadata.upstream-kind` frontmatter; then run
       `mise run skills:audit` and the skill doctor check.

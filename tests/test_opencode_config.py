@@ -87,7 +87,7 @@ def test_experiential_provider_is_native_v2_with_an_env_key_reference() -> None:
         "no invented effort level: the gateway advertises reasoning support only"
     )
     assert "reasoningEffort" not in model.get("settings", {})
-    assert model["limit"] == {"context": 1050000, "output": 128000}
+    assert model["limit"] == {"context": 1050000, "input": 922000, "output": 128000}
     assert capabilities["tools"] is True
     assert (
         "id" not in model and "contextWindow" not in model and "maxTokens" not in model
