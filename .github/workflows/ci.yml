@@ -175,9 +175,11 @@ jobs:
         # GITHUB_TOKEN is exported to the whole hk suite (steps share this run's env):
         # pinact and renovate-config-validator use it, and anonymous calls share
         # 60 requests/hour on a hosted runner IP.
+        # --github-annotations (hk 2.15.0+) turns findings into inline PR annotations
+        # and appends a job summary; local runs never pass it.
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: hk check --all --skip-step private-paths --junit-xml "${RUNNER_TEMP}/hk.xml"
+        run: hk check --all --skip-step private-paths --junit-xml "${RUNNER_TEMP}/hk.xml" --github-annotations
 
       - name: Run mise doctor project checks
         env:
