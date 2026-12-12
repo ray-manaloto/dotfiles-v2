@@ -1,0 +1,29 @@
+#!/bin/sh
+# Record the zero-token harness-auth preflight at container start.
+#
+# A restart must re-validate the guest's harness logins instead of trusting that
+# the volumes still hold them. env:smoke --dry-run is the existing pre-flight
+# (binaries, quota and auth, no prompt), so this only wraps it: it runs in the
+# background behind a hard timeout, writes the receipt, and never delays
+# tailscaled or fails the container start.
+set -eu
+workspace="${1:-/workspace}"
+state="${HOME}/.local/state/dotfiles-v2"
+command -v mise >/dev/null 2>&1 || exit 0
+[ -d "${workspace}/tasks" ] || exit 0
+mkdir -p "${state}"
+(
+	if command -v timeout >/dev/null 2>&1; then
+		timeout 600 mise -C "${workspace}" run env:smoke --timeout 120 \
+			--harness claude,codex,agy,opencode,zcode --dry-run \
+			>"${state}/harness-auth-receipt.txt" 2>&1 || true
+	else
+		mise -C "${workspace}" run env:smoke --timeout 120 \
+			--harness claude,codex,agy,opencode,zcode --dry-run \
+			>"${state}/harness-auth-receipt.txt" 2>&1 || true
+	fi
+	ok=$(grep -c '^\[OK\]' "${state}/harness-auth-receipt.txt" 2>/dev/null || true)
+	printf '%s preflight ok=%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "${ok}" \
+		>>"${state}/harness-auth.log"
+) &
+exit 0
