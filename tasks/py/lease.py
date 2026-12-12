@@ -319,7 +319,10 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             if args.check:
                 emit(f"EXPIRED {lease['id']} {lease['name']} pid={lease['pid']}")
             else:
-                emit(f"{lease['id']}: {kill_lease(lease, 'expired')}")
+                try:
+                    emit(f"{lease['id']}: {kill_lease(lease, 'expired')}")
+                except SystemExit as exc:
+                    emit(f"{lease['id']}: skipped: {exc}")
     if args.check and expired:
         return 1
     emit(f"sweep: {expired} expired, {dead} dead")
