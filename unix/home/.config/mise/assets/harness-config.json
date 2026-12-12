@@ -91,9 +91,9 @@
     },
     {
       "file": "~/.claude/settings.json",
-      "path": ["skillOverrides"],
+      "path": ["skillOverrides", "source-command-memory-index-curation-skill-*"],
       "layer": "G32-3",
-      "reason": "Ten `off` overrides for hash-suffixed memory-index-curation command skills whose source no longer exists; G32-3 manages or retires skill overrides with the skill set."
+      "reason": "Ten `off` overrides for hash-suffixed memory-index-curation command skills whose source no longer exists; G32-3 retires them. Every other skillOverrides key is owned by settings-common.json, so an unlisted live override fails as unowned."
     }
   ]
 }

@@ -210,3 +210,58 @@ metadata:
   read its receipt the same way. Terminal sends (hc/herdr-app) stay for watched non-OpenCode
   agents and shells. Dispatched ≠ received: hold recreates and syncs until the queued receipt
   confirms no lock, no in-flight sync, and the target ref.
+
+## 10. Option A `mise bootstrap` Architecture (moved from root `AGENTS.md`)
+
+- `docker/ubuntu/Dockerfile` copies `mise` from the digest-pinned multi-arch
+  `ghcr.io/jdx/mise` image on its first `FROM` line (official `mise` Docker
+  cookbook pattern; the version and digest are also pinned in `tasks/vm/up`,
+  `tasks/pc/up` and `mise.toml`, kept aligned by the `mise-version-parity`
+  doctor check), then runs a 2-phase `mise bootstrap` with BuildKit `apt` /
+  `downloads-cas` (`download_cache = true`, `10GiB`) caches and optional
+  `acu-trial` `ubuntu-cache` (`DOTFILES_APT_CACHE`, auto-probed on `pc:3142`
+  via `/healthz`). `tasks/vm/up` installs the same `mise` on macOS via pinned
+  `packslip` (`PACKSLIP_VER` and `PACKSLIP_MISE_PIN` in `tasks/vm/up`;
+  `mise-version-parity` covers the mise pin).
+- Phase 1a (`root`) runs `container-prune-ubuntu` (removes stock `ubuntu`
+  1000:1000) then `container,linux` (creates `dev` 1000:1000, installs pinned
+  `apt` packages, creates directories and `/etc/profile.d/*` files). Phase 1b
+  (`dev`) installs locked `[tools]` (including container Tailscale `1.106.4`
+  from the release-candidate channel via the `http:tailscale` alias) and runs
+  `[tasks.bootstrap]` (`bootstrap:claude`, `bootstrap:opencode`).
+- Container sync (`container:up` / `container:sync`) and Tart VM (`vm:up` /
+  `vm:sync`) run Option A
+  `mise bootstrap --from <repo> --from-dir <checkout> --config-dir <repo-relative .config/mise under unix/home>`,
+  linking `~/.config/mise` directly to the same directory in `<checkout>` (`.config/mise` under its `unix/home`).
+
+## 11. Tailscale SSH & VM Boundaries (moved from root `AGENTS.md`)
+
+- Pin Tailscale `>= 1.104.4` (Tailworm `TS-2026-014` forwarding fix).
+  Containers run non-root `tailscaled --tun=userspace-networking` (`--init`,
+  state dir `0700`) via the `http:tailscale` alias and the release-candidate
+  tarballs configured in `config.container.toml`; accept SSH only as `dev`.
+- Source `/etc/profile.d/{dotfiles-v2-env,agent-secrets}.sh` at line 1 of
+  `~/.bashrc` (via prepended `line` dotfile edit above Ubuntu's interactive
+  guard) so non-login Tailscale SSH (`SSH_SOURCE_BASHRC`) matches login shells
+  without duplicating `PATH` entries.
+- The Tart `vm` pours open-source `brew:tailscale` via `mise` and runs
+  non-root `tailscaled --tun=userspace-networking` as
+  `[bootstrap.macos.launchd.agents.tailscaled]` (`dev.mise.tailscaled` in
+  `gui/$(id -u)` with socket `~/.local/state/tailscale/tailscaled.sock`); it
+  cannot run Docker (`kern.hv_support=0`).
+
+## 12. `mise` `[dotfiles]` & Guest Sync Pitfalls (moved from root `AGENTS.md`)
+
+- Always anchor `dotfiles.root` in the managed `.config/mise/config.toml` (under `unix/home` in the checkout) via
+  symlink-resolving Tera syntax (`"{{ config_source | canonicalize | dirname }}/../.."`),
+  pass `--force-dotfiles` on sync, use `line` (never `block`) for
+  `position = "prepend"`, remove any non-symlink `~/.config/mise` before
+  Option A `--config-dir` linking, and ensure `tart exec` guest scripts trust
+  repo configs (`MISE_TRUSTED_CONFIG_PATHS`).
+- Use `conf.d/<topic>/mise.toml` folder fragments (not single-file
+  `conf.d/*.toml`) for additive `[task_config].includes`.
+- Use only pinned standalone `mise` (`/usr/local/bin/mise` on VM/containers via
+  digest-pinned `ghcr.io/jdx/mise` or `packslip install`, `~/.local/bin/mise`
+  on host) instead of Homebrew `mise`; uninstall any base-image Homebrew `mise`
+  formula (`brew uninstall --force mise`) so `/opt/homebrew/bin/mise` stays
+  absent.
