@@ -206,6 +206,13 @@ mise run doctor:guest-mcp-auth --guest proj-<repo>
 mise run ready:table
 ```
 
+Every container start also records the zero-token preflight in the background
+(`docker/ubuntu/harness-auth-receipt` runs `env:smoke --dry-run` for the five guest harnesses
+under a 600 s timeout): the receipt lands in the guest's
+`~/.local/state/dotfiles-v2/harness-auth-receipt.txt` with one line per run in
+`harness-auth.log`. It never delays tailscaled or fails the start; the `--dry-run` command
+above stays the strict, on-demand version.
+
 Done when `container:guest-smoke` prints READY, `doctor:guest-mcp-auth` passes for the guest, and the
 guest's `ready:table` cells are green. Two known edges: the Claude Remote Control full login stays
 the human step in "First-run trust" above (`container:rc` prints it; `env -u CLAUDE_CODE_OAUTH_TOKEN

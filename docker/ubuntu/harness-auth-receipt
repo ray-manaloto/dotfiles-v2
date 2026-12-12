@@ -1,0 +1,39 @@
+#!/bin/sh
+# Record the zero-token harness-auth preflight at container start.
+#
+# A restart must re-validate the guest's harness logins instead of trusting that
+# the volumes still hold them. env:smoke --dry-run is the existing pre-flight
+# (binaries, quota and auth, no prompt), so this only wraps it: it runs in the
+# background behind a hard timeout, writes the receipt, and never delays
+# tailscaled or fails the container start.
+set -eu
+workspace="${1:-/workspace}"
+state="${HOME}/.local/state/dotfiles-v2"
+command -v mise >/dev/null 2>&1 || exit 0
+[ -d "${workspace}/tasks" ] || exit 0
+mkdir -p "${state}"
+(
+	# The preflight needs what a login shell gets: harness tokens and the hub clients.
+	for file in /etc/profile.d/agent-secrets.sh \
+		"${HOME}/.config/agentsview/env.sh" "${HOME}/.config/board/env.sh"; do
+		if [ -r "${file}" ]; then
+			# shellcheck disable=SC1090 # the profile files are runtime paths
+			. "${file}"
+		fi
+	done
+	# Bounded by timeout -k instead of the lease wrapper: this is system startup
+	# code, not an agent launch, and it must not depend on the /workspace checkout.
+	if command -v timeout >/dev/null 2>&1; then
+		timeout -k 10 600 mise -C "${workspace}" run env:smoke --timeout 120 \
+			--harness claude,codex,agy,opencode,zcode --dry-run \
+			>"${state}/harness-auth-receipt.txt" 2>&1 || true
+	else
+		mise -C "${workspace}" run env:smoke --timeout 120 \
+			--harness claude,codex,agy,opencode,zcode --dry-run \
+			>"${state}/harness-auth-receipt.txt" 2>&1 || true
+	fi
+	ok=$(grep -c '^[[:space:]]*\[OK\]' "${state}/harness-auth-receipt.txt" 2>/dev/null || true)
+	printf '%s preflight ok=%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "${ok}" \
+		>>"${state}/harness-auth.log"
+) &
+exit 0
