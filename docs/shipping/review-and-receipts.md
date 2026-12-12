@@ -23,9 +23,9 @@ Applies to every agent-authored change in this public repository.
   Enabling the repository capability does not by itself merge anything: a PR merges only when an auto-merge request
   exists on that PR and its required checks pass. Request auto-merge only after the receipts in [Steps](#steps), the
   Stage 1/2 gates, the bot sweep and the OpenAI gate pass on the exact head — i.e. only at lead merge time, today
-  through `pr:finish`'s immediate sanctioned merge or as a lead/owner-terminal `--auto` request (see
-  [PR finish](pr-finish.md#pr-finish); `pr:finish` does not yet request auto-merge, and managed Claude policy
-  allows a Claude lead only the immediate `--merge` form) — never at ship time. A task agent never requests it, and
+  through `pr:finish`'s sanctioned `--merge` call (which enqueues the PR on a queue branch) or as a lead/owner-terminal `--auto` request (see
+  [PR finish](pr-finish.md#pr-finish); `pr:finish` does not request auto-merge, and managed Claude policy
+  allows a Claude lead only the `--merge` form) — never at ship time. A task agent never requests it, and
   nobody requests it on a branch whose receipts are missing. `pr:land` remains mandatory after any auto-merge
   fires (learn review, plan close, main fast-forward, lock-step sync); an auto-merged PR with no land dispatcher
   strands its worktree, plan and syncs until `pr:finish`/`pr:land` runs.

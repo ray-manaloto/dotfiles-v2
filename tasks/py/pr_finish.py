@@ -239,12 +239,13 @@ def merge_argv(pr: int, repo: str, sha: str, queue: bool = False) -> list:
 
 QUEUE_QUERY = (
     "query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n)"
-    "{pullRequest(number:$p){isMergeQueueEnabled mergeQueueEntry{state}}}}"
+    "{pullRequest(number:$p){isMergeQueueEnabled state merged headRefOid mergeQueueEntry{state}}}}"
 )
 
 
 def queue_state(repo: str, pr: int) -> dict:
-    """`{"enabled": bool, "entry": str | None}` for the PR's base branch (`gh pr view --json` has no such field)."""
+    """One read of the PR's queue facts (`gh pr view --json` has no such field): `enabled`, queue `entry` state,
+    PR `state`, `merged` and `head`. One query keeps the state and the entry consistent with each other."""
     owner, _, name = repo.partition("/")
     data = gh_json(
         [
@@ -266,7 +267,36 @@ def queue_state(repo: str, pr: int) -> dict:
     return {
         "enabled": bool(node["isMergeQueueEnabled"]),
         "entry": (node.get("mergeQueueEntry") or {}).get("state"),
+        "state": node.get("state"),
+        "merged": bool(node.get("merged")),
+        "head": node.get("headRefOid"),
     }
+
+
+def merge_group_hint(repo: str, pr: int) -> str:
+    """The merge_group run for this PR (queue branch `gh-readonly-queue/<base>/pr-<N>-<sha>`), else the list command."""
+    generic = f"gh run list -R {repo} --event merge_group --limit 5"
+    try:
+        runs = gh_json(
+            [
+                "run",
+                "list",
+                "-R",
+                repo,
+                "--event",
+                "merge_group",
+                "--limit",
+                "30",
+                "--json",
+                "headBranch,url",
+            ]
+        )
+    except Fail:
+        return f"read the merge_group run: {generic}"
+    for r in runs if isinstance(runs, list) else []:
+        if f"/pr-{pr}-" in str(r.get("headBranch")):
+            return f"read the merge_group run: {r.get('url')}"
+    return f"read the merge_group run: {generic}"
 
 
 VERIFIED_EMAIL_TEXT = "does not have a verified email"
@@ -281,7 +311,7 @@ def explain_merge_failure(exc: Fail, queue: bool) -> Fail:
     if VERIFIED_EMAIL_TEXT not in str(exc):
         return exc
     cause = (
-        "GitHub still reported an email problem on the queue form"
+        "unexpected: the queue form (no --author-email) was also rejected; report it on issue #812"
         if queue
         else "the owner's no-reply --author-email is rejected on a merge-queue branch"
     )
@@ -300,31 +330,37 @@ def wait_for_queue_merge(args, repo: str, url: str) -> None:
     say(
         f"#{args.pr} is queued; waiting for the merge queue to merge it (events, up to {total}s)"
     )
+    absent = 0  # consecutive reads of an OPEN PR with no queue entry (the entry can lag the enqueue)
+    listen_failures = 0
+    first = True
     while True:
-        view = gh_json(
-            ["pr", "view", str(args.pr), "-R", repo, "--json", "state,mergeCommit"]
-        )
-        if view.get("state") == "MERGED":
+        q = queue_state(repo, args.pr)
+        if q["merged"] or q["state"] == "MERGED":
+            if q["head"] != args.sha:
+                raise Fail(
+                    f"#{args.pr} merged at {q['head']}, not {args.sha}; learn and land are pending"
+                )
             say(f"#{args.pr} merged by the queue")
             return
-        if view.get("state") != "OPEN":
+        if q["state"] != "OPEN":
             raise Fail(
-                f"#{args.pr} is {view.get('state')} after queueing; read the latest "
-                f"merge_group run: gh run list -R {repo} --event merge_group"
+                f"#{args.pr} is {q['state']} after queueing; {merge_group_hint(repo, args.pr)}"
             )
-        if queue_state(repo, args.pr)["entry"] is None:
+        absent = absent + 1 if q["entry"] is None else 0
+        if absent >= 3:
             raise Fail(
-                f"#{args.pr} left the merge queue unmerged; read the failing merge_group run: "
-                f"gh run list -R {repo} --event merge_group --limit 5"
+                f"#{args.pr} left the merge queue unmerged; {merge_group_hint(repo, args.pr)}"
             )
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise Fail(
-                f"#{args.pr} still queued after {total}s; learn and land are pending. "
-                "Re-run pr:finish once it merges (a merged PR skips the merge call)."
+                f"#{args.pr} is still queued after {total}s (it stays queued); learn and land are "
+                "pending. Re-run pr:finish once it merges (an already queued or merged PR skips the merge call)."
             )
-        # Exit 8 is the slice timeout; every outcome is followed by a fresh state read.
-        subprocess.run(
+        # A short first slice and short re-reads while the entry is absent; exit 8 is the slice timeout.
+        wait_s = min(slice_s, remaining, 60 if first or absent else slice_s)
+        first = False
+        proc = subprocess.run(
             [
                 "gh",
                 "event",
@@ -334,12 +370,22 @@ def wait_for_queue_merge(args, repo: str, url: str) -> None:
                 "--event",
                 "com.github.pull_request.state.changed.v1",
                 "--timeout",
-                f"{max(1, int(min(slice_s, remaining)))}s",
+                f"{max(1, int(wait_s))}s",
             ],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
         )
+        if proc.returncode in (0, 8):
+            listen_failures = 0
+            continue
+        listen_failures += 1
+        if listen_failures >= 2:
+            raise Fail(
+                f"`gh event listen` failed twice (exit {proc.returncode}): "
+                f"{(proc.stderr or proc.stdout).strip()[:300]}. #{args.pr} stays queued; "
+                "re-run pr:finish once it merges."
+            )
 
 
 def review_argv(
@@ -1231,8 +1277,12 @@ def finish(args) -> int:
             ):
                 raise Fail("upper PR head, base or state changed before merge; re-ship")
         queue = queue_state(repo["name"], args.pr)
-        if queue["enabled"] and queue["entry"] and not args.dry_run:
-            say(f"#{args.pr} is already in the merge queue; skipping the merge call")
+        if queue["enabled"] and queue["entry"]:
+            say(
+                f"#{args.pr} is already in the merge queue; "
+                + ("would skip" if args.dry_run else "skipping")
+                + " the merge call"
+            )
         else:
             try:
                 step(
@@ -1242,7 +1292,9 @@ def finish(args) -> int:
                 )
             except Fail as exc:
                 raise explain_merge_failure(exc, queue["enabled"]) from None
-        if queue["enabled"] and not args.dry_run:
+        if queue["enabled"] and args.dry_run:
+            say("would wait for the merge queue to merge the PR (state-change events)")
+        elif queue["enabled"]:
             wait_for_queue_merge(args, repo["name"], view["url"])
         if args.base != "main" and not args.dry_run:
             result = pr_view(args, repo["name"])

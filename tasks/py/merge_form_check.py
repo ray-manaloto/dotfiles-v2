@@ -46,7 +46,9 @@ def live_has_queue() -> bool | None:
         if out.returncode != 0:
             return None
         rules = json.loads(out.stdout)
-    return any(r.get("type") == "merge_queue" for r in rules)
+    if not isinstance(rules, list):
+        return None
+    return any(isinstance(r, dict) and r.get("type") == "merge_queue" for r in rules)
 
 
 def main() -> int:

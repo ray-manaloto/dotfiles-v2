@@ -64,9 +64,10 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    queue since 2026-12-11 (ruleset `main: required CI`, `merge_queue` rule), so on `main` the call only enqueues the PR
    and carries **no** `--author-email`: on a queue branch `gh` always sends `enablePullRequestAutoMerge`, and GitHub
    rejects a no-reply `authorEmail` there with the misleading "does not have a verified email" (issue #812); with the
-   owner's "keep my email private" setting the queue writes the no-reply address on the merge commit anyway. A branch
+   owner's "keep my email private" setting the queue writes the no-reply address on the merge commit anyway (the authors of
+   recent `Merge pull request` commits on `main` show it). A branch
    without a queue (a stack parent `wt/*`, or a repository with no queue rule) keeps
-   `--author-email <owner noreply>` (`pr:ship` prints that hint form; drop the flag on a queue branch). A moved head makes the merge fail closed.
+   `--author-email <owner noreply>`. The merge hint `pr:ship` prints still carries `--author-email`: it is wrong on `main`, so use `pr:finish` or drop the flag. A moved head makes the merge fail closed.
    **Auto-merge (capability after the 0.1.7 pin lands, request lead-only, land still mandatory):** the repository
    flag stays `false` until this pin bump is on `main` — shipkit 0.1.6, still pinned on `main`, refuses `pr:ship`
    while it is `true`. After the merge lands and `pr:land` (steps 7-8) has synced hosts to shipkit 0.1.7, the lead
@@ -85,8 +86,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    That form is lead/owner-terminal only, not a Claude-lead form: managed Claude policy allows a Claude lead only
    the `--merge` form above (never `--auto`), and `pr:finish` does not request auto-merge.
    On a queue branch the `--merge` form is itself the enrollment; `pr:finish` then waits for the real merge (below).
-   This is option (b) — request only after receipts — over fire-and-forget (a): `pr:finish` already merges
-   immediately once checks are green, and the `--auto` form exists so a non-Claude lead can record the merge
+   This is option (b) — request only after receipts — over fire-and-forget (a): `pr:finish` already enqueues
+   the PR (or merges directly on a non-queue branch) once checks are green, and the `--auto` form exists so a non-Claude lead can record the merge
    intent on the PR itself; requesting it earlier would let required CI alone bypass the local gates and review
    receipts. When an auto-merge fires,
    steps 7-8 (`pr:land`: learn review, plan close, main fast-forward, lock-step sync) are still mandatory —

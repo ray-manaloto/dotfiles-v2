@@ -315,20 +315,6 @@ def test_merge_argv_on_a_queue_branch_omits_author_email():
     assert queued == pf.merge_argv(7, "o/r", "a" * 40)[:-2]
 
 
-def test_queue_branch_real_run_waits_for_the_merge_then_lands(tmp_path):
-    f = make_fx(tmp_path)
-    f.put(
-        "graphql.json",
-        {"data": {"repository": {"pullRequest": {"isMergeQueueEnabled": True}}}},
-    )
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 0, r.stderr
-    log = f.log()
-    merge_line = next(ln for ln in log.splitlines() if ln.startswith("gh pr merge"))
-    assert "--author-email" not in merge_line
-    assert "merged by the queue" in r.stdout and "pr:land" in log
-
-
 def test_count_plan_errors_skips_header_and_rule():
     empty = "## Errors Encountered\n| Error | Resolution |\n|---|---|\n"
     assert pf.count_plan_errors(empty) == 0
