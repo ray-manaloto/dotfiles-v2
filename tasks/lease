@@ -14,10 +14,14 @@ set -euo pipefail
 taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 args=("${usage_action:?}")
 [[ -n ${usage_id:-} ]] && args+=(--id "${usage_id}")
-[[ -n ${usage_name:-} ]] && args+=(--name "${usage_name}")
-[[ ${usage_action} == start ]] && args+=(--deadline "${usage_deadline:-15m}")
-[[ -n ${usage_port:-} ]] && args+=(--port "${usage_port}")
-[[ ${usage_until_ready:-false} == true ]] && args+=(--until-ready)
-[[ -n ${usage_cmd:-} ]] && args+=(--cmd "${usage_cmd}")
-[[ ${usage_json:-false} == true ]] && args+=(--json)
+if [[ ${usage_action} == start ]]; then
+	[[ -n ${usage_name:-} ]] && args+=(--name "${usage_name}")
+	args+=(--deadline "${usage_deadline:-15m}")
+fi
+if [[ ${usage_action} == start || ${usage_action} == status || ${usage_action} == wait ]]; then
+	[[ -n ${usage_port:-} ]] && args+=(--port "${usage_port}")
+fi
+[[ ${usage_action} == wait && ${usage_until_ready:-false} == true ]] && args+=(--until-ready)
+[[ ${usage_action} == start && -n ${usage_cmd:-} ]] && args+=(--cmd "${usage_cmd}")
+[[ ${usage_action} == status || ${usage_action} == list ]] && [[ ${usage_json:-false} == true ]] && args+=(--json)
 exec python3 -I -B "${taskdir}/py/lease.py" "${args[@]}"

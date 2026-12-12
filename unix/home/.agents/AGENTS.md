@@ -117,7 +117,7 @@ hosts, Linux containers, and macOS VMs.
 - **Background processes are leased:** A long-lived background command (an SSH
   tunnel, server or watcher) runs under `mise run lease -- start --name <name>
   --deadline <duration> --cmd "<command>"`, never as a bare `&`, `ssh -N` or
-  `ssh -f` (dcg denies those). The lease records the pid, process group, start
+  `ssh -f` (dcg denies the bare ssh forms). The lease records the pid, process group, start
   time and deadline, a watchdog enforces the deadline, and
   `mise run lease -- kill --id <id>` stops the whole group after an identity
   re-check. End every flow by killing its lease; `mise run lease -- list` shows

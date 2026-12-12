@@ -19,6 +19,7 @@ Subcommands: start, status, wait, kill, list, sweep; `_watch` is internal.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import secrets
@@ -121,9 +122,24 @@ def all_leases() -> list[dict]:
     return leases
 
 
+def pid_state(lease: dict) -> str:
+    """alive, gone, or unverified (the pid exists but is not verifiably ours)."""
+    pid = int(lease["pid"])
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return "gone"
+    except PermissionError:
+        pass
+    started = ps_start(pid)
+    if started is None:
+        return "unverified"
+    return "alive" if started == lease.get("started") else "unverified"
+
+
 def alive(lease: dict) -> bool:
     """True only when the recorded pid still is the recorded process."""
-    return ps_start(int(lease["pid"])) == lease.get("started")
+    return pid_state(lease) == "alive"
 
 
 def identity(lease: dict) -> None:
@@ -136,10 +152,14 @@ def identity(lease: dict) -> None:
 
 
 def kill_lease(lease: dict, reason: str) -> str:
-    if ps_start(int(lease["pid"])) is None:
+    state = pid_state(lease)
+    if state == "gone":
         lease_path(lease["id"]).unlink(missing_ok=True)
         return "already gone"
-    identity(lease)
+    if state == "unverified":
+        raise SystemExit(
+            f"lease: refusing to signal {lease['id']}: pid {lease['pid']} is not verifiably the recorded process"
+        )
     pgid = int(lease["pgid"])
     try:
         os.killpg(pgid, signal.SIGTERM)
@@ -150,7 +170,8 @@ def kill_lease(lease: dict, reason: str) -> str:
     while time.time() < deadline and alive(lease):
         time.sleep(0.2)
     if alive(lease):
-        os.killpg(pgid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(pgid, signal.SIGKILL)
     lease_path(lease["id"]).unlink(missing_ok=True)
     return f"killed ({reason})"
 
@@ -172,6 +193,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     root.mkdir(parents=True, exist_ok=True)
     log = root / f"{lease_id}.log"
     deadline = time.time() + parse_duration(args.deadline)
+    log.touch(mode=0o600, exist_ok=True)
     with open(log, "wb") as log_file:
         proc = subprocess.Popen(
             argv,
@@ -212,10 +234,12 @@ def cmd_watch(args: argparse.Namespace) -> int:
     deadline = float(lease["deadline"])
     while time.time() < deadline and alive(lease):
         time.sleep(min(60.0, max(0.2, deadline - time.time())))
-    if alive(lease):
+    state = pid_state(lease)
+    if state == "alive":
         kill_lease(lease, "deadline")
-    elif lease_path(lease["id"]).is_file():
+    elif state == "gone":
         lease_path(lease["id"]).unlink(missing_ok=True)
+    # unverified: keep the record so a human or sweep can inspect it.
     return 0
 
 
@@ -259,15 +283,19 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 def cmd_wait(args: argparse.Namespace) -> int:
     lease = load(args.id)
+    port = args.port if args.port is not None else lease.get("port")
     deadline = float(lease["deadline"])
+    ready = False
     while time.time() < deadline:
-        if args.port and port_open(args.port):
-            emit(f"READY {lease['id']} port {args.port}")
+        if not alive(lease):
+            emit(f"EXITED {lease['id']}")
+            return 1 if (args.until_ready and not ready) else 0
+        if port and port_open(int(port)):
+            if not ready:
+                emit(f"READY {lease['id']} port {port}")
+                ready = True
             if args.until_ready:
                 return 0
-        elif not alive(lease):
-            emit(f"EXITED {lease['id']}")
-            return 0
         time.sleep(1.0)
     emit(f"EXPIRED {lease['id']}")
     return 1
@@ -280,20 +308,28 @@ def cmd_kill(args: argparse.Namespace) -> int:
 
 
 def cmd_sweep(args: argparse.Namespace) -> int:
-    stale = 0
+    expired = dead = 0
     for lease in all_leases():
-        if not alive(lease):
-            lease_path(lease["id"]).unlink(missing_ok=True)
-            stale += 1
+        state = pid_state(lease)
+        if state == "gone":
+            dead += 1
+            if args.check:
+                emit(f"DEAD {lease['id']} {lease['name']}")
+            else:
+                lease_path(lease["id"]).unlink(missing_ok=True)
+        elif state == "unverified":
+            emit(
+                f"UNVERIFIED {lease['id']} {lease['name']} pid={lease['pid']} kept for inspection"
+            )
         elif time.time() >= float(lease["deadline"]):
-            stale += 1
+            expired += 1
             if args.check:
                 emit(f"EXPIRED {lease['id']} {lease['name']} pid={lease['pid']}")
             else:
                 emit(f"{lease['id']}: {kill_lease(lease, 'expired')}")
-    if args.check and stale:
+    if args.check and expired:
         return 1
-    emit(f"sweep: {stale} stale lease(s)")
+    emit(f"sweep: {expired} expired, {dead} dead")
     return 0
 
 
