@@ -811,7 +811,7 @@ def head_of_main(root: Path) -> str | None:
 
 
 def guest_route_state(root: Path, deep: bool) -> tuple[str, str]:
-    """G32-0 `guest-ship-route`: is the deep check on origin/main, and (with --deep) does it pass."""
+    """G32-0 `guest-ship-route`: is the deep check on origin/main, and (unless --no-deep) does it pass."""
     text = ls.git(root, "show", "origin/main:mise/doctor/mise.toml") or ""
     try:
         present = "guest-ship-route" in tomllib.loads(text).get("doctor", {}).get(
@@ -827,7 +827,7 @@ def guest_route_state(root: Path, deep: bool) -> tuple[str, str]:
     if not deep:
         return (
             "missing",
-            "guest-ship-route is on origin/main; rerun with --deep to run `mise -C mise/doctor doctor project`",
+            "guest-ship-route is on origin/main; rerun without --no-deep to run `mise -C mise/doctor doctor project`",
         )
     rc, out, err = run(
         ["mise", "-C", str(root / "mise/doctor"), "doctor", "project", "-J"],
@@ -1085,7 +1085,9 @@ def cmd_table(args: argparse.Namespace) -> int:
             )
             return 64
         names = [n for n in names if n in wanted]
-    route = guest_route_state(root, args.deep)
+    # Only guests carry the G32-0 cell; a host-only run skips the slow deep doctor.
+    has_guest = any(kind_of(n) in ("container", "project") for n in names)
+    route = guest_route_state(root, args.deep and has_guest)
     now = time.time_ns()
     with ThreadPoolExecutor(max_workers=max(1, len(names))) as pool:
         futures = [
@@ -1543,7 +1545,7 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--root", default=root)
     t.add_argument("--json", action="store_true")
     t.add_argument("--targets", default="")
-    t.add_argument("--deep", action="store_true")
+    t.add_argument("--deep", action=argparse.BooleanOptionalAction, default=True)
     t.add_argument("--no-save", action="store_true")
     refresh_group = t.add_mutually_exclusive_group()
     refresh_group.add_argument("--refresh", default="")
