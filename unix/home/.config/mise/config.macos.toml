@@ -7,6 +7,9 @@
 # Also loaded on the Tart VM (auto_env adds macos there).
 SCCACHE_DIR = { default = "{{ xdg_cache_home }}/sccache" }
 HERMES_TUI_DIR = "{{ env.HOME }}/.local/share/hermes-cli.noindex/tui"
+# The Herdr panels (and layouts/main-stats.json) installed by `mise run bootstrap:herdr-mods` and verified by the
+# herdr-mods-drift doctor check: <owner>/<repo>@<full commit>. The one place this pin is declared; Renovate bumps it.
+HERDR_MODS_PIN = "ray-manaloto/herdr-mods@f893f0235b22e25a90ddf9566a4d02572985a6a2"
 HOMEBREW_PREFIX = "{{ system_brew_prefix }}"
 # python.org framework builds (/usr/local/bin/python3) ship an empty openssl dir, so TLS fails with
 # CERTIFICATE_VERIFY_FAILED; point every interpreter at the system bundle (doctor: python-ca-bundle).
@@ -36,24 +39,6 @@ exclude = ["*"]
 # Mac GUI terminal preferences and Global config keys: UI keys only.
 "~/.claude/settings.json/settings-mac" = { source = ".config/mise/assets/claude/settings-mac.json", merge = true, permissions = "0600" }
 "~/.claude.json/global-config-mac" = { source = ".config/mise/assets/claude/global-config-mac.json", merge = true, permissions = "0600" }
-
-[dotfile_groups.herdr-env-stats]
-root = ".config/herdr-app/mods/env-stats"
-target = "~/.config/herdr-app/mods/env-stats"
-mode = "copy"
-exclude = ["gpui-kit.d.ts", "jsconfig.json", ".DS_Store"]
-
-[dotfile_groups.herdr-env-board-controls]
-root = ".config/herdr-app/mods/env-board-controls"
-target = "~/.config/herdr-app/mods/env-board-controls"
-mode = "copy"
-exclude = ["gpui-kit.d.ts", "jsconfig.json", ".DS_Store"]
-
-[dotfile_groups.herdr-disk-stats]
-root = ".config/herdr-app/mods/disk-stats"
-target = "~/.config/herdr-app/mods/disk-stats"
-mode = "copy"
-exclude = ["gpui-kit.d.ts", "jsconfig.json", ".DS_Store"]
 
 # Background services are declared here, never hand-written (see docs/mise-services.md).
 # Apply on the Mac host with `mise run host:services`; the VM applies them through vm:up's bootstrap.

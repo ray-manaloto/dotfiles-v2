@@ -62,3 +62,12 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = "python3 -I -B tasks/py/doctor_checks.py host-load"
 timeout = "60s"
 hint = "Run heavy commands through `mise run gate:slot -- <cmd>` (py:test already does); `mise run gate:slot --status` shows the lanes. Details: `mise run doctor:explain host-load`."
+
+# Herdr panels: fails when an installed panel or main-stats.json differs from the pinned herdr-mods commit
+# (HERDR_MODS_PIN in config.macos.toml) or an owned panel folder holds a file the commit does not have (app-written
+# and session-tree repo files excepted). Skips with one line where Herdr, the private checkout or the commit is absent.
+[doctor.checks.herdr-mods-drift]
+description = "The installed Herdr panels and layouts/main-stats.json match the pinned herdr-mods commit, with no extra files in the seven owned panel folders"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ]; then echo "SKIP: host check (DOTFILES_DOCTOR_SCOPE=repo)"; else mise run bootstrap:herdr-mods --check; fi'
+timeout = "60s"
+hint = "Run `mise run bootstrap:herdr-mods` to install the pinned commit (HERDR_MODS_PIN in unix/home/.config/mise/config.macos.toml); bump the pin there after merging a herdr-mods change. Details: `mise run doctor:explain herdr-mods-drift`."
