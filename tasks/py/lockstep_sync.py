@@ -2066,7 +2066,7 @@ def lag_lines(root: Path, good: dict) -> list[str]:
     return lines
 
 
-def warn_lines(root: Path) -> list[str]:
+def warn_lines(root: Path, lag: list[str] | None = None) -> list[str]:
     state = state_dir()
     lines: list[str] = []
     held, source = held_targets()
@@ -2119,7 +2119,7 @@ def warn_lines(root: Path) -> list[str]:
             "no successful all-target lock-step sync recorded; run `mise run sync:all`"
         )
         return lines
-    lines.extend(lag_lines(root, good))
+    lines.extend(lag_lines(root, good) if lag is None else lag)
     if good.get("held"):
         lines.append(
             f"last all-target sync counted held target(s) {', '.join(good['held'])} as skipped, not synced"
@@ -2142,9 +2142,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "lockstep-sync: not applicable (this host never ran sync:all)\n"
         )
         return 0
-    lines = warn_lines(Path(args.root))
     good = read_json(state_dir() / "last-success.json")
     lag = lag_lines(Path(args.root), good) if good else []
+    lines = warn_lines(Path(args.root), lag)
     # The lag FAILS the check: a sync that keeps failing must stop the doctor, not scroll by as a WARN. Not while a
     # runner is live: env:doctor runs this check inside the run, and the success that clears the lag is recorded
     # only after every target's doctor, so failing then would make every recovery run fail itself.
