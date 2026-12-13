@@ -1,10 +1,10 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 
 [doctor.checks.guest-lease-permissions]
-description = "Every guest GitHub App lease in unix/home/.config/fnox/agents.toml grants the same permissions, including issues=read"
+description = "Every guest GitHub App lease in unix/home/.config/fnox/agents.toml grants the same permissions, including issues=write"
 timeout = "60s"
 run = "python3 -I -B tasks/py/guest_lease_permissions.py static"
-hint = "Give every [leases.gh-*.permissions] table the same keys and values, including issues = \"read\" (D46/D103 parity). The App and its installation must grant a permission before a lease can request it."
+hint = "Give every [leases.gh-*.permissions] table the same keys and values, including issues = \"write\" (D46/D103 parity). The App and its installation must grant a permission before a lease can request it."
 
 [doctor.checks.guest-harness-tasks]
 description = "Project-guest harness tasks stay wired: container:guest-smoke, container:auth, and env:zcode-login --project exist, declare their flags, delegate as documented, and docs/project-containers.md plus the mise-bootstrap-ops runbook still name them"
