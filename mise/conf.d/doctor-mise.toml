@@ -110,9 +110,9 @@ timeout = "60s"
 hint = "Set SSL_CERT_FILE=/etc/ssl/cert.pem or run the Python framework's 'Install Certificates.command'. Details: `mise run doctor:explain python-ca-bundle`."
 
 [doctor.checks.doctor-check-names-unique]
-description = "Every [doctor.checks.<name>] header is defined once across mise.toml and mise/conf.d/*.toml (mise silently overrides a repeated name)"
+description = "Every [doctor.checks.<name>] header is defined once across mise.toml, mise/conf.d/*.toml and the global unix/home/.config/mise/config.toml plus its conf.d/*.toml (mise silently overrides a repeated name)"
 timeout = "30s"
 run = '''
-d=$(grep -ho '^\[doctor\.checks\.[^]]*\]' mise.toml mise/conf.d/*.toml | sort | uniq -d)
+d=$(grep -ho '^\[doctor\.checks\.[^]]*\]' mise.toml mise/conf.d/*.toml unix/home/.config/mise/config.toml unix/home/.config/mise/conf.d/*.toml | sort | uniq -d)
 test -z "$d" || { echo "doctor-check-names-unique: defined more than once: $d" >&2; exit 1; }
 '''

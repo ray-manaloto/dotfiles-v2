@@ -23,7 +23,7 @@ that can drift from it.
 
 | Claim is about | Altitude | Home |
 |---|---|---|
-| A fact in a real repo file (pin, version, workflow text, setting, `hk.pkl`, "A matches B") | doctor check or hk step on the real files | `[doctor.checks.<name>]` in the topic file under `mise/conf.d/doctor-<topic>.toml`, `tasks/py/doctor_checks.py`, `hk.pkl` |
+| A fact in a real repo file (pin, version, workflow text, setting, `hk.pkl`, "A matches B") | doctor check or hk step on the real files | `[doctor.checks.<name>]` in the topic file under `mise/conf.d/doctor-<topic>.toml` (user-global: the `conf.d/doctor-<topic>.toml` beside the global mise `config.toml`), `tasks/py/doctor_checks.py`, `hk.pkl` |
 | Logic in our own code (parsing, branching, retries, decisions, CLI behaviour) | unit test | `tests/test_<area>.py` |
 | Logic inside a doctor check with real branching | unit test of that logic, plus the check's canary | both |
 | A flaky test of real logic | fix the test | the same test |

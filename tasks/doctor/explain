@@ -8,7 +8,7 @@ script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 repo_root="$(cd "${script_dir}/../.." && pwd -P)"
 cd "${repo_root}"
 
-# Every loaded config file can declare [doctor.checks.*] (repo mise.toml, mise/conf.d/doctor-*.toml and the global config).
+# Every loaded config file can declare [doctor.checks.*] (repo mise.toml, mise/conf.d/doctor-*.toml, the global config.toml and its conf.d/doctor-*.toml).
 configs="$(mise config ls --json)"
 run="$(
 	CONFIGS="${configs}" python3 -I -B - "${check}" <<'PY'
