@@ -44,28 +44,23 @@ def registered_checks(repo: Path) -> dict[str, str]:
 def main_checks(repo: Path) -> set[str] | None:
     """Doctor checks registered on origin/main, or None when that ref cannot be read."""
 
-    def show(path: str) -> subprocess.CompletedProcess[str]:
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [
-                "git",
-                *path.split(),
-            ],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            check=False,
+            ["git", *args], cwd=repo, capture_output=True, text=True, check=False
         )
 
-    listing = show("ls-tree --name-only origin/main mise/conf.d/")
-    root = show("show origin/main:mise.toml")
-    if root.returncode != 0 or listing.returncode != 0:
+    listing = git("ls-tree", "-z", "--name-only", "origin/main", "mise/conf.d/")
+    if listing.returncode != 0:
         return None
     names: set[str] = set()
     try:
-        for path in ("mise.toml", *listing.stdout.split()):
-            if path.endswith(".toml"):
-                text = show(f"show origin/main:{path}").stdout
-                names |= set(checks_from(tomllib.loads(text)))
+        for path in ["mise.toml", *listing.stdout.split("\0")]:
+            if not path.endswith(".toml"):
+                continue
+            shown = git("show", f"origin/main:{path}")
+            if shown.returncode != 0:
+                return None
+            names |= set(checks_from(tomllib.loads(shown.stdout)))
     except tomllib.TOMLDecodeError:
         return None
     return names
