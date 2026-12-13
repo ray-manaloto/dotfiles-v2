@@ -37,9 +37,10 @@ timeout = "15s"
 [doctor.checks.worktree-root-not-blanket-trusted]
 description = "Neither the resolved worktree root nor a parent of it is in the effective first-level trust list (MISE_TRUSTED_CONFIG_PATHS when set, else the trusted_config_paths setting)"
 run = '''
-rp() { d=$1; t=; while [ ! -d "$d" ] && [ -n "$d" ]; do t=/${d##*/}$t; d=${d%/*}; done; r=$(cd "${d:-/}" && pwd -P); [ "$r" != / ] || r=; printf '%s%s' "$r" "$t"; }
+# rp: resolve symlinks through the nearest existing ancestor and append the rest; a relative path is kept as written.
+rp() { case $1 in /*) ;; *) printf '%s' "$1"; return ;; esac; d=$1; t=; while [ ! -d "$d" ] && [ -n "$d" ]; do t=/${d##*/}$t; d=${d%/*}; done; r=$(cd "${d:-/}" && pwd -P); [ "$r" != / ] || r=; printf '%s%s' "$r" "$t"; }
 wt=$(mise -C ~ env -J | jq -r '.DOTFILES_WORKTREE_ROOT // ""'); [ -n "$wt" ] || { echo "worktree-root-not-blanket-trusted: no worktree root" >&2; exit 1; }
-wt=$(rp "$wt")
+wt=$(rp "${wt%/}")
 if [ -n "${MISE_TRUSTED_CONFIG_PATHS:-}" ]; then have=$(printf '%s' "$MISE_TRUSTED_CONFIG_PATHS" | tr ':' '\n' | sed "s#^~#$HOME#")
 else raw=$(mise -C ~ settings get trusted_config_paths) || exit 1; have=$(printf '%s' "$raw" | jq -r --arg h "$HOME" '.[] | sub("^~"; $h)') || exit 1; fi
 printf '%s\n' "$have" | while IFS= read -r p; do [ -n "$p" ] || continue; p=$(rp "${p%/}"); case "$wt/" in "$p"/*) echo "worktree-root-not-blanket-trusted: trusted entry '$p' covers the worktree root $wt" >&2; exit 1 ;; esac; done
