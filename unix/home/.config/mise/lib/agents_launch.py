@@ -11,7 +11,7 @@ export of origin/main; the caller's checkout is data only. It refuses (exit 2, o
 - no live tab is already named <slug> or sits in that worktree;
 - the gate slots have a free lane, and resource-bound admission on the gate_slot host signals (load, PSI
   cpu/memory, macOS memory pressure and CPU availability, disk use) allows one more tab, above a safety
-  floor of one tab (see resource_admission); the old Mac tab count is a soft warning, not a cap;
+  floor of one tab (see resource_admission); the number of tabs is never a limit;
 - the managed Claude `permissions.defaultMode` is an allowed mode (never bypassPermissions or dontAsk) and the live
   ~/.claude/settings.json carries the same mode;
 - no other worktree of the caller's repository has been `finished-unshipped` (lib/stream_state.py) for over an hour
@@ -58,16 +58,35 @@ ALLOWED_MODES = ("auto", "default", "acceptEdits", "plan")
 REFUSED_MODES = ("bypassPermissions", "dontAsk")
 SKIP_FLAGS = ("--dangerously-skip-permissions", "--allow-dangerously-skip-permissions")
 AGENT_APPS = ("claude-code", "codex", "antigravity", "opencode")
-# Resource-bound tab admission (replaces the hard Mac agent-tab cap): one more tab is admitted while host
-# headroom allows, judged on the gate_slot signal set. These thresholds mirror gate_slot.py's defaults
-# (PSI_CPU_MAX gate_slot.py:70, PSI_MEM_MAX :71, MEM_LEVEL_MAX :72, CPU-available minimum :351) and the
-# fleet registry disk_fail_percent gate_slot.py reads (:253-267; 95 in fleet-registry.json). A parity
-# test in tests/test_agents_launch.py pins them to gate_slot's constants, so gate_slot stays the owner.
-PSI_CPU_MAX = 90.0
-PSI_MEM_MAX = 25.0
-MEM_LEVEL_MAX = 4.0
-CPU_AVAILABLE_MIN = 8.0
-DISK_FAIL_PERCENT = 95
+# Resource-bound tab admission: one more tab is admitted while host headroom allows, judged on the gate_slot
+# signal set. The thresholds are not copied here: they live once in the fleet registry (`admission`, plus
+# `retention.disk_fail_percent`) and gate_slot.py reads the same file.
+REGISTRY = Path(__file__).resolve().parents[1] / "assets" / "fleet-registry.json"
+ADMISSION_KEYS = (
+    "psi_cpu_max",
+    "psi_mem_max",
+    "mem_level_max",
+    "cpu_available_min",
+    "load_factor",
+)
+
+
+def admission_thresholds(path: Path = REGISTRY) -> dict:
+    """The fleet registry's admission thresholds plus disk_fail_percent; ValueError when unreadable (fail closed)."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        values = {key: raw["admission"][key] for key in ADMISSION_KEYS}
+        values["disk_fail_percent"] = raw["retention"]["disk_fail_percent"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(
+            f"cannot read admission thresholds from {path}: {exc}"
+        ) from exc
+    for key, value in values.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{path}: {key} must be a number")
+    return values
+
+
 HARNESSES = ("auto", "agy", "claude", "codex")
 CONCRETE_HARNESSES = ("agy", "claude", "codex")
 AGENT_TO_HARNESS = {
@@ -80,10 +99,6 @@ TEMPLATE_ARG_VALUE = re.compile(r"[A-Za-z0-9._:/-]+")
 TEMPLATE_ARG_MAX_LEN = 256
 TEMPLATE_PLACEHOLDER = re.compile(r"\{\{([A-Z][A-Z0-9_]{0,31})\}\}")
 ANY_PLACEHOLDER = re.compile(r"\{\{([^}]*)\}\}")
-LOAD_FACTOR = 2.0
-# The old hard cap's value, kept warn-only: at/above this many busy agent tabs the launcher warns (naming
-# the counted tabs) but never refuses for the count alone.
-SOFT_WARN_AGENT_TABS = 5
 # The lead and the shepherd coordinate from the main checkout by design; every other agent tab works in a worktree.
 COORDINATOR_TABS = (
     "dotfiles-v2-lead-claude",
@@ -208,7 +223,7 @@ def local_terminals(hc_ls: object) -> list[dict]:
 
 def busy_agent_tabs(terminals: Sequence[dict]) -> list[str]:
     """Busy agent tabs for admission: every local agent terminal whose status is not "done". The count
-    feeds the safety floor and the soft-warn count in resource_admission; it is never a hard cap."""
+    feeds only the safety floor in resource_admission and the launch record; it is never a limit."""
     return [
         f"{tab_name(t.get('where'))} ({t.get('address')}, {t.get('status')})"
         for t in terminals
@@ -270,14 +285,13 @@ def resource_admission(
     load: float | None,
     cores: int,
     signals: dict | None = None,
-    busy_tabs: Sequence[str] = (),
     gate_pressure_reason: str = "",
-    soft_warn_tabs: int = SOFT_WARN_AGENT_TABS,
+    thresholds: dict | None = None,
 ) -> tuple[list[str], list[str]]:
     """(refusals, warnings) for launching one more agent tab under current host pressure.
 
     Utilization-bound: refuses, naming the metric, when a gate_slot signal crosses its threshold
-    (psi_mem, macOS mem_level, psi_cpu, macOS cpu_available, disk use, or load over LOAD_FACTOR x
+    (psi_mem, macOS mem_level, psi_cpu, macOS cpu_available, disk use, or load over the load_factor x
     cores). Signals are absent (None) on platforms that do not publish them and then never refuse,
     exactly as in gate_slot.blocked_reason. `gate_pressure_reason` is gate:slot's own admission-closed
     reason: when no parsed metric names the pressure (for example a DOTFILES_GATE_* threshold
@@ -285,9 +299,12 @@ def resource_admission(
 
     Safety floor: with no busy agent tab yet, pressure refusals become warnings, so at least one stream
     can always start. A full disk is the exception: it refuses at any count (gate_slot.py:22-25, the
-    2026-12-02 disk-full incident; a lead grant never waives it there either). At/above
-    soft_warn_tabs busy tabs (0 disables) the count warns and lists the counted tabs, but never
-    refuses for the count alone."""
+    2026-12-02 disk-full incident; a lead grant never waives it there either). The number of busy tabs
+    is never itself a reason to hold. Thresholds come from the fleet registry (`admission_thresholds`)."""
+    try:
+        limits = thresholds or admission_thresholds()
+    except ValueError as exc:
+        return [str(exc)], []
     sig = signals or {}
 
     def _num(key: str) -> float | None:
@@ -300,34 +317,36 @@ def resource_admission(
 
     pressure: list[str] = []
     psi_mem = _num("psi_mem")
-    if psi_mem is not None and psi_mem >= PSI_MEM_MAX:
+    if psi_mem is not None and psi_mem >= limits["psi_mem_max"]:
         pressure.append(
-            f"memory pressure mem-psi {psi_mem:.1f}% >= {PSI_MEM_MAX:g}% (gate_slot threshold)"
+            f"memory pressure mem-psi {psi_mem:.1f}% >= {limits['psi_mem_max']:g}% (gate_slot threshold)"
         )
     mem_level = _num("mem_level")
-    if mem_level is not None and mem_level >= MEM_LEVEL_MAX:
+    if mem_level is not None and mem_level >= limits["mem_level_max"]:
         pressure.append(
-            f"macOS memory pressure level {int(mem_level)} >= {MEM_LEVEL_MAX:g} (4 = critical)"
+            f"macOS memory pressure level {int(mem_level)} >= {limits['mem_level_max']:g} (4 = critical)"
         )
     psi_cpu = _num("psi_cpu")
-    if psi_cpu is not None and psi_cpu >= PSI_CPU_MAX:
+    if psi_cpu is not None and psi_cpu >= limits["psi_cpu_max"]:
         pressure.append(
-            f"cpu pressure psi-cpu {psi_cpu:.1f}% >= {PSI_CPU_MAX:g}% (gate_slot threshold)"
+            f"cpu pressure psi-cpu {psi_cpu:.1f}% >= {limits['psi_cpu_max']:g}% (gate_slot threshold)"
         )
     cpu_available = _num("cpu_available")
-    if cpu_available is not None and cpu_available < CPU_AVAILABLE_MIN:
+    if cpu_available is not None and cpu_available < limits["cpu_available_min"]:
         pressure.append(
-            f"macOS CPU idle+nice {cpu_available:.1f}% < {CPU_AVAILABLE_MIN:g}% (gate_slot threshold)"
+            f"macOS CPU idle+nice {cpu_available:.1f}% < {limits['cpu_available_min']:g}% (gate_slot threshold)"
         )
     if load is None:
         pressure.append("load average unavailable")
-    elif load > LOAD_FACTOR * cores:
-        pressure.append(f"load {load:.1f} exceeds {LOAD_FACTOR:g}x {cores} cores")
+    elif load > limits["load_factor"] * cores:
+        pressure.append(
+            f"load {load:.1f} exceeds {limits['load_factor']:g}x {cores} cores"
+        )
     disk_percent = _num("disk_percent")
     disk_full = ""
-    if disk_percent is not None and disk_percent >= DISK_FAIL_PERCENT:
+    if disk_percent is not None and disk_percent >= limits["disk_fail_percent"]:
         disk_full = (
-            f"disk {disk_percent:.0f}% used >= {DISK_FAIL_PERCENT}% (fleet fail threshold); "
+            f"disk {disk_percent:.0f}% used >= {limits['disk_fail_percent']}% (fleet fail threshold); "
             "not launching on a full disk"
         )
     elif "DISK FULL" in gate_pressure_reason:
@@ -346,11 +365,6 @@ def resource_admission(
             )
         else:
             refusals.extend(named)
-    if soft_warn_tabs > 0 and busy_count >= soft_warn_tabs:
-        warnings.append(
-            f"{busy_count} busy agent tabs at/above the soft-warn count {soft_warn_tabs} "
-            f"(warn-only, not a cap); counted: {', '.join(busy_tabs)}"
-        )
     return refusals, warnings
 
 
@@ -650,7 +664,6 @@ def check(
     load: float | None = None,
     cores: int | None = None,
     signals: dict | None = None,
-    soft_warn_tabs: int = SOFT_WARN_AGENT_TABS,
     reason: str = "",
     now_ns: int | None = None,
     harness: str = "auto",
@@ -800,9 +813,7 @@ def check(
         load=load,
         cores=cores,
         signals=effective_signals,
-        busy_tabs=plan.busy_tabs,
         gate_pressure_reason=gate_pressure_reason,
-        soft_warn_tabs=soft_warn_tabs,
     )
     for reason in refusals:
         plan.refuse(reason)

@@ -23,9 +23,9 @@ gate still runs after their launcher dies).
   The 1-minute load average is no longer a gate: it counts runnable threads whatever their nice level or QoS, so a
   deprioritised multi-hour compiler build kept it near 130 on the 12-core Mac and starved every gate behind absolute
   thresholds (60/30/20) that were never normalised per core (the #320 merge waited over 20 minutes). Admission is refused
-  only while a pressure signal is over its limit: Linux PSI `some avg10` for CPU (`DOTFILES_GATE_PSI_CPU_MAX`, 90) and
-  memory (`DOTFILES_GATE_PSI_MEM_MAX`, 25) from `/proc/pressure`, and the macOS `kern.memorystatus_vm_pressure_level`
-  (`DOTFILES_GATE_MEMLEVEL_MAX`, 4 = critical; level 2 "warn" is routine on a busy Mac). macOS also requires at
+  only while a pressure signal is over its limit: Linux PSI `some avg10` for CPU (`DOTFILES_GATE_PSI_CPU_MAX`) and
+  memory (`DOTFILES_GATE_PSI_MEM_MAX`) from `/proc/pressure`, and the macOS `kern.memorystatus_vm_pressure_level`
+  (`DOTFILES_GATE_MEMLEVEL_MAX`; 4 = critical; level 2 "warn" is routine on a busy Mac). macOS also requires at
   least 8% idle plus nice CPU time (`DOTFILES_GATE_CPU_AVAILABLE_MIN`, sampled from Mach CPU ticks at 200 ms intervals for up to two seconds).
   The 8% floor reserves roughly one of the measured Mac's twelve cores. Linux PSI measures stalls across scheduling
   priorities, so a low-priority task can still contribute. After acquiring, the signals are read again and a tripped lane is closed at once, so a
@@ -61,6 +61,7 @@ gate still runs after their launcher dies).
 - **Fail closed (exit 70):** an unreadable operating-system pressure signal, a missing or inaccessible lock dir, or any open/flock error
   other than "busy". A command that is not found exits 127 before taking a lane (a late exec failure: 127 not found, 126 not executable);
   a usage error exits 64 and a timeout 75.
+- **Thresholds and verdict:** every default limit above (and the launcher's load factor) is declared once in the fleet registry's `admission` block (`unix/home/.config/mise/assets/fleet-registry.json`); an env override applies to one invocation. `mise run gate:slot --status --json` prints the machine-readable admit/hold verdict (`admit`, `hold` naming the signal and its value, `signals`, `thresholds`) and exits 0 to admit, 1 to hold; any launcher or dispatcher uses it, and a held task stays queued.
 - **Status:** `mise run gate:slot --status` takes no lane and writes nothing (it never creates the lock dir): each lane is probed with a non-blocking shared `flock`, so
   busy/free is the kernel's answer. The one-line label in the lock file (pid, who, start time, command) is advisory: a busy
   lane without one prints `held, owner unknown`, a label on a free lane is ignored, and holder pids come from `lsof` (`--status` says so when `lsof` is missing or fails). A probe holds a shared lock for microseconds, so a concurrent acquirer can see a free lane as busy once; it falls to the next lane or retries after the poll, never over-admits.
