@@ -360,48 +360,6 @@ owner = "root"
 group = "root"
 mode = "0644"
 
-# rustc defaults to the linker names `cc`/`c++`,
-# but the sanctioned compiler set ships only versioned/explicit names (gcc-16/g++-16,
-# LLVM 23 clang/clang++; never apt:gcc/apt:g++, see config.container-cpp.toml). These
-# wrappers provide the unversioned names from LLVM 23, which owns the unversioned
-# compiler names in guests. Phase 1a writes them before the Phase 1b install.
-[bootstrap.files."/usr/local/bin/cc"]
-content = """
-#!/bin/sh
-exec /usr/lib/llvm-23/bin/clang "$@"
-"""
-group = "root"
-mode = "0755"
-owner = "root"
-
-[bootstrap.files."/usr/local/bin/c++"]
-content = """
-#!/bin/sh
-exec /usr/lib/llvm-23/bin/clang++ "$@"
-"""
-group = "root"
-mode = "0755"
-owner = "root"
-
-# Same problem for the `cmake` binary the btls-sys build script spawns: during the
-# Phase 1b locked install the cmake tool is installed (depends), but its
-# /opt/mise/shims entry does not exist until after the install run, so the spawn
-# fails ENOENT. This wrapper (Phase 1a) resolves the installed tool binary
-# directly; interactive shells still prefer the shim, which precedes
-# /usr/local/bin on the final image PATH.
-[bootstrap.files."/usr/local/bin/cmake"]
-content = """
-#!/bin/sh
-for d in /opt/mise/installs/cmake/latest/*/bin/cmake /opt/mise/installs/cmake/*/cmake-*/bin/cmake; do
-  if [ -x "$d" ]; then exec "$d" "$@"; fi
-done
-echo "cmake wrapper: no mise cmake tool installed under /opt/mise/installs/cmake" >&2
-exit 127
-"""
-group = "root"
-mode = "0755"
-owner = "root"
-
 # D46: dev has root in the guest as on a workstation (tracefs, bpftrace and perf -a via sudo).
 [bootstrap.files."/etc/sudoers.d/dev"]
 content = """
