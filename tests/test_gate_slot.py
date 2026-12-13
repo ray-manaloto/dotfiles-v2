@@ -1844,3 +1844,13 @@ def test_status_json_admits_and_holds_naming_the_signal(tmp_path: Path) -> None:
     verdict = json.loads(res.stdout)
     assert res.returncode == 1 and verdict["admit"] is False
     assert "memory pressure 30.0% >= 25%" in verdict["hold"]
+
+
+def test_status_json_fails_closed_without_the_admission_block(tmp_path: Path) -> None:
+    (tmp_path / "slots").mkdir()
+    reg = tmp_path / "reg.json"
+    reg.write_text(json.dumps({"retention": {"disk_fail_percent": 95}}))
+    res = gate(
+        tmp_path / "slots", 5, "--status", "--json", DOTFILES_GATE_REGISTRY=str(reg)
+    )
+    assert res.returncode == 70 and "admission" in res.stderr and not res.stdout
