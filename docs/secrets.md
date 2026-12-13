@@ -14,8 +14,8 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
 - **fnox profile:** `unix/home/.config/fnox/agents.toml`, profile `agents`, always used with
   `--no-defaults`. Its `github-app` leases (App `ray-manaloto-agents`) mint 1-hour installation
   tokens limited to one repository each. Add a `[leases.gh-<repo>]` table when a new repository
-  gets guests. Every lease requests the same permissions (`contents`, `pull_requests` and `workflows` write,
-  `issues`, `actions`, `checks` and `statuses` read). GitHub mints exactly the requested set, so a grant the App and installation add stays
+  gets guests. Every lease requests the same permissions (`contents`, `pull_requests`, `workflows` and `issues` write,
+  `actions`, `checks` and `statuses` read). GitHub mints exactly the requested set, so a grant the App and installation add stays
   unused until every table requests it. The `guest-lease-permissions` check keeps the tables identical
   (`mise doctor project`) and compares them with the installation and the App (`mise run doctor:online`). A strict, rule-less `[proxy]` keeps the file inert under `fnox proxy run`.
 - **Writer:** `mise run agents:secrets-write` fills every registered folder under
