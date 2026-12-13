@@ -29,8 +29,8 @@ from pathlib import Path
 
 CONFIG_REL = "unix/home/.config/fnox/agents.toml"
 REFERENCE_LEASE = "gh-dotfiles-v2"
-# Lead rulings 2026-12-06: guests read issues, and the Actions runs, check runs and commit statuses pr:ship waits on.
-REQUIRED = {"issues": "read", "actions": "read", "checks": "read", "statuses": "read"}
+# Lead rulings 2026-12-06 and D151: guests write issues (comments), and read the Actions runs, check runs and commit statuses pr:ship waits on.
+REQUIRED = {"issues": "write", "actions": "read", "checks": "read", "statuses": "read"}
 # One real read per required capability, made with each guest's own token (path under repos/<owner>/<repo>/).
 PROBES = {
     "issues": "issues?per_page=1",
@@ -347,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write("\n".join(errors) + "\n")
             return 1
         sys.stdout.write(
-            f"{LABEL}: {len(leases)} guest leases grant the same permissions, including issues, actions, checks and statuses read\n"
+            f"{LABEL}: {len(leases)} guest leases grant the same permissions, including issues write and actions, checks and statuses read\n"
         )
         return 0
     config = args.config or Path(__file__).resolve().parents[2] / CONFIG_REL
