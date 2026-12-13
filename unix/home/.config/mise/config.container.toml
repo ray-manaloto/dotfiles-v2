@@ -31,9 +31,11 @@ strip_components = 1
 
 # conf.d/roots.toml declares worktree_root under the dev root. In a container HOME is the image's writable layer, so that
 # path would vanish on recreate; the per-target value points the same variable at the persistent build volume
-# (`<name>-build` on /build, owned by dev). The env export DOTFILES_WORKTREE_ROOT follows it.
+# (`<name>-build` on /build, owned by dev). The env export DOTFILES_WORKTREE_ROOT follows it. trusted_extra adds the
+# container checkouts to the trust list roots.toml exports (same entries as trusted_config_paths below).
 [vars]
 worktree_root = "/build/worktrees"
+trusted_extra = "/workspace:/project"
 
 [env]
 SCCACHE_DIR = { default = "/build/sccache" }

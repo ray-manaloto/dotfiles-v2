@@ -16,11 +16,16 @@ in `unix/home/.config/mise/conf.d/roots.toml` and exported to every process mise
   `config.container.toml` sets `worktree_root = "/build/worktrees"`. That is one variable with a per-target value:
   a container's `HOME` is not a volume, while `/build` is the persistent `<name>-build` volume owned by `dev`. The Tart VM
   keeps the default (`$HOME/dev/worktrees.noindex` on its persistent disk). <!-- dev-root: ok -->
-- **Trust:** mise `[settings]` are not templated, so `trusted_config_paths` cannot name these vars. mise unions the
-  `MISE_TRUSTED_CONFIG_PATHS` environment variable with that list, so `roots.toml` exports it with `worktree_root`
-  appended (an existing value is kept). It reaches every mise started from an activated shell or a mise task.
-- **Ratchet:** the `dev-root-literals` doctor check fails when more tracked lines hold a literal dev-root path than
-  `mise/dev-root-literals.baseline` records. Convert a literal, then lower the baseline. Prose that must show an example
-  carries `dev-root: ok` on its line. Generated `inventory/` snapshots are not counted.
+- **Trust:** mise `[settings]` are not templated, so `trusted_config_paths` cannot name these vars. The environment
+  variable `MISE_TRUSTED_CONFIG_PATHS` is honoured but replaces that list, so `roots.toml` exports the whole list:
+  the four `config.toml` entries, `worktree_root` and `trusted_extra` (a container sets `/workspace:/project`). It reaches
+  every mise started from an activated shell or a mise task. The `mise-trusted-paths` doctor check fails when the exported
+  list lacks an entry of the setting or the worktree root; keep both lists equal when you edit either.
+- **Ratchet:** the `dev-root-literals` doctor check fails when more tracked lines hold a literal dev-root path (a
+  `~`, `$HOME` or `${HOME}` prefix before `/dev/`, the owner checkout directory, a Python `Path.home()` or
+  `expanduser` form of it) than
+  `mise/dev-root-literals.baseline` records as `<code> <prose>`; prose is `*.md`. Convert a literal, then lower the numbers.
+  Prose that must show an example carries `dev-root: ok` on its line. Generated `inventory/` snapshots
+  (`env:inventory --write-repo`) are not counted. A concurrent PR that adds literals passes until it merges with this check.
 
 This change only declares the roots; worktree creation (shipkit) and each harness keep their current paths until the activation step.

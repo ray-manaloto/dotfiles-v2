@@ -80,17 +80,25 @@ run = "mise run -q gh:actions-audit --check"
 timeout = "30s"
 hint = "Refresh the audit with mise run gh:actions-audit --weekly and inspect the reported findings."
 
-# Ratchet for #852: the literal dev-root paths still in tracked files may only go down. Convert a literal to
-# {{ vars.dev_root }} / {{ vars.repos_root }} / {{ vars.worktree_root }} or $DOTFILES_DEV_ROOT / $DOTFILES_REPOS_ROOT
-# / $DOTFILES_WORKTREE_ROOT, then lower the number in mise/dev-root-literals.baseline. Generated inventory snapshots, the
-# roots fragment and this file are not counted; prose that must show a literal example carries `dev-root: ok` on its line.
+# Ratchet for #852: the literal dev-root paths still in tracked files may only go down, counted as lines of code/config
+# and lines of prose (*.md) so a doc edit cannot mask a new code literal. Convert a literal to {{ vars.dev_root }} /
+# {{ vars.repos_root }} / {{ vars.worktree_root }} or $DOTFILES_DEV_ROOT / $DOTFILES_REPOS_ROOT / $DOTFILES_WORKTREE_ROOT,
+# then lower the numbers in mise/dev-root-literals.baseline ("<code> <prose>"). Generated inventory/ snapshots
+# (`env:inventory --write-repo`), the roots fragment and this file are not counted; prose that must show a literal
+# example carries `dev-root: ok` on its line. The count reads the working tree.
 [doctor.checks.dev-root-literals]
-description = "Tracked lines holding a literal dev-root path (~/dev/, $HOME/dev/, dev/github/ray-manaloto) stay at or below the baseline"
+description = "Tracked lines holding a literal dev-root path (~/dev/, $HOME/dev/, ${HOME}/dev/, dev/github/ray-manaloto, Path.home() / \"dev, expanduser(\"~/dev) stay at or below the code and prose baselines"
 run = '''
-n=$(git grep -I -h -E '~/dev/|\$HOME/dev/|dev/github/ray-manaloto' -- . ':!inventory' ':!mise/conf.d/doctor-repo.toml' ':!unix/home/.config/mise/conf.d/roots.toml' | grep -vc 'dev-root: ok')
-b=$(cat mise/dev-root-literals.baseline)
-[ "$n" -le "$b" ] || { echo "dev-root-literals: $n lines hold a literal dev-root path, baseline $b" >&2; exit 1; }
-echo "dev-root-literals: $n (baseline $b)"
+pat='(~|\$HOME|\$\{HOME\})/dev/|dev/github/ray-manaloto|home\(\) */ *.dev|expanduser\(.~/dev'
+out=$(git grep -I -n -E "$pat" -- . ':!inventory' ':!mise/conf.d/doctor-repo.toml' ':!unix/home/.config/mise/conf.d/roots.toml'); rc=$?
+[ "$rc" -le 1 ] || { echo "dev-root-literals: git grep failed (exit $rc)" >&2; exit 1; }
+out=$(printf '%s\n' "$out" | grep -v 'dev-root: ok' || true)
+prose=$(printf '%s\n' "$out" | grep -c '^[^:]*\.md:' || true)
+code=$(printf '%s\n' "$out" | grep -c . || true); code=$((code - prose))
+read -r bc bp < mise/dev-root-literals.baseline || { echo "dev-root-literals: unreadable mise/dev-root-literals.baseline" >&2; exit 1; }
+case "$bc$bp" in ""|*[!0-9]*) echo "dev-root-literals: baseline must be '<code> <prose>' integers" >&2; exit 1 ;; esac
+[ "$code" -le "$bc" ] && [ "$prose" -le "$bp" ] || { echo "dev-root-literals: code $code (baseline $bc), prose $prose (baseline $bp)" >&2; exit 1; }
+echo "dev-root-literals: code $code/$bc, prose $prose/$bp"
 '''
 hint = "Use the roots from unix/home/.config/mise/conf.d/roots.toml (vars dev_root, repos_root, worktree_root; env DOTFILES_DEV_ROOT, DOTFILES_REPOS_ROOT, DOTFILES_WORKTREE_ROOT) instead of the literal path, or mark prose that must show an example with `dev-root: ok`. After removing literals, lower mise/dev-root-literals.baseline."
 timeout = "30s"
