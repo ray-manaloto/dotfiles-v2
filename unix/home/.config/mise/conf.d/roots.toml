@@ -4,6 +4,7 @@
 #   dev_root       DOTFILES_DEV_ROOT       default <HOME>/dev; export DOTFILES_DEV_ROOT to move all three
 #   repos_root     DOTFILES_REPOS_ROOT     <dev_root>/github: the owner directories (ray-manaloto, jdx, ...) live here
 #   worktree_root  DOTFILES_WORKTREE_ROOT  <dev_root>/worktrees.noindex: Spotlight skips a .noindex directory
+#   scratch_root   DOTFILES_SCRATCH_ROOT   <dev_root>/tmp: disposable scratch (a guest keeps this default: scratch may vanish on recreate)
 # An unset, empty or blank DOTFILES_DEV_ROOT means the default. With HOME unset the default is /dev and the
 # dev-roots-sane doctor check fails (a template error here would abort every mise command, so the fragment reads no
 # files and never references env.HOME). A target that needs another value redeclares the var in its own layer
@@ -12,18 +13,23 @@
 # Trust: mise [settings] are not templated, so trusted_config_paths cannot name these vars. The environment variable
 # MISE_TRUSTED_CONFIG_PATHS is honoured and REPLACES the settings list (it does not add to it), so the export below
 # carries the whole list: the four entries of config.toml's trusted_config_paths, the worktree root and trusted_extra.
-# A value the caller already exported (CI workspace trust) is appended once; the nested mise sees the worktree root in it
-# and appends nothing. It is built in [env] because per-target var values are final there. Keep it equal to that list plus the worktree
+# A value the caller already exported (CI workspace trust) is appended after the list; a nested mise that already sees the
+# list as its prefix re-exports the value unchanged, so caller entries survive any nesting depth. It is built in [env] because per-target var values are final there. Keep it equal to that list plus the worktree
 # root; the mise-trusted-paths doctor check compares the two.
 
 [vars]
 dev_root = "{% set d = get_env(name='DOTFILES_DEV_ROOT', default='') | trim | trim_end(pat='/') %}{% if d %}{{ d }}{% else %}{{ get_env(name='HOME', default='') }}/dev{% endif %}"
 repos_root = "{{ vars.dev_root }}/github"
 worktree_root = "{{ vars.dev_root }}/worktrees.noindex"
+scratch_root = "{{ vars.dev_root }}/tmp"
 trusted_extra = ""
 
 [env]
 DOTFILES_DEV_ROOT = "{{ vars.dev_root }}"
 DOTFILES_REPOS_ROOT = "{{ vars.repos_root }}"
 DOTFILES_WORKTREE_ROOT = "{{ vars.worktree_root }}"
-MISE_TRUSTED_CONFIG_PATHS = "{{ get_env(name='HOME', default='') }}/.config/mise:{{ vars.repos_root }}/ray-manaloto:{{ get_env(name='HOME', default='') }}/.codex/worktrees:{{ vars.dev_root }}/dotfiles-v2:{{ vars.worktree_root }}{% if vars.trusted_extra %}:{{ vars.trusted_extra }}{% endif %}{% set prev = get_env(name='MISE_TRUSTED_CONFIG_PATHS', default='') %}{% if prev and vars.worktree_root not in prev %}:{{ prev }}{% endif %}"
+DOTFILES_SCRATCH_ROOT = "{{ vars.scratch_root }}"
+# The dotfiles-v2 checkout: an exported value (a guest image sets /workspace) wins, else the checkout that holds this
+# fragment through the symlinked global config dir (five levels up from conf.d).
+DOTFILES_V2_ROOT = "{% set pre = get_env(name='DOTFILES_V2_ROOT', default='') | trim %}{% if pre %}{{ pre }}{% else %}{{ [config_source | canonicalize | dirname, '../../../../..'] | join_path | canonicalize }}{% endif %}"
+MISE_TRUSTED_CONFIG_PATHS = "{% set h = get_env(name='HOME', default='') %}{% set base = h ~ '/.config/mise:' ~ vars.repos_root ~ '/ray-manaloto:' ~ h ~ '/.codex/worktrees:' ~ vars.dev_root ~ '/dotfiles-v2:' ~ vars.worktree_root %}{% if vars.trusted_extra %}{% set_global base = base ~ ':' ~ vars.trusted_extra %}{% endif %}{% set prev = get_env(name='MISE_TRUSTED_CONFIG_PATHS', default='') %}{% if prev and prev is starting_with(pat=base) %}{{ prev }}{% elif prev %}{{ base }}:{{ prev }}{% else %}{{ base }}{% endif %}"

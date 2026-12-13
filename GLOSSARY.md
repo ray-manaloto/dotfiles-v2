@@ -36,6 +36,10 @@ _Avoid_: Checkout root
 `<dev root>/worktrees.noindex` by default, mise var `worktree_root` and env `DOTFILES_WORKTREE_ROOT`; task worktrees live at `<worktree root>/<repo>/<slug>`. A project guest redeclares it on its persistent build volume.
 _Avoid_: Sibling directory, worktree dir
 
+**Scratch root**:
+`<dev root>/tmp`, mise var `scratch_root` and env `DOTFILES_SCRATCH_ROOT`; disposable per-task working files that are never committed.
+_Avoid_: Temp dir, sandbox dir
+
 ## Shipping and sync
 
 **Sanctioned task**:

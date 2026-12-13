@@ -8,14 +8,19 @@ in `unix/home/.config/mise/conf.d/roots.toml` and exported to every process mise
 | `dev_root` | `DOTFILES_DEV_ROOT` | `$HOME/dev` | everything below |
 | `repos_root` | `DOTFILES_REPOS_ROOT` | `<dev_root>/github` | `<owner>/<repo>` checkouts (`ray-manaloto`, `jdx`, ...) |
 | `worktree_root` | `DOTFILES_WORKTREE_ROOT` | `<dev_root>/worktrees.noindex` | `<repo>/<slug>` task worktrees; Spotlight skips a `.noindex` directory |
+| `scratch_root` | `DOTFILES_SCRATCH_ROOT` | `<dev_root>/tmp` | disposable per-task scratch (`<scratch_root>/<task>`); Spotlight skips it |
 
 - **Use them:** in a mise template write `{{ vars.dev_root }}` (also `repos_root`, `worktree_root`); in a shell or script read
   the env name. `repos_root` stops at `github` because the owner directory is data (`ray-manaloto` and the read-only
   `jdx`, `risu729` mirrors share it), not a root.
 - **Override:** export `DOTFILES_DEV_ROOT` before mise starts; the other two follow (an empty or blank value counts as unset; keep `trusted_config_paths` in `config.toml` naming the moved checkouts too). The `dev-roots-sane` doctor check fails when a root is not absolute or sits directly under `/`, which is also what an unset `HOME` produces. A layer may redeclare one var:
   `config.container.toml` sets `worktree_root = "/build/worktrees"`. That is one variable with a per-target value:
-  a container's `HOME` is not a volume, while `/build` is the persistent `<name>-build` volume owned by `dev`. The Tart VM
+  a container's `HOME` is not a volume, while `/build` is the persistent `<name>-build` volume owned by `dev`. `scratch_root` keeps its default in a container: scratch is disposable, so a recreate may wipe it, and the build volume is left to builds.
+  The Tart VM
   keeps the default (`$HOME/dev/worktrees.noindex` on its persistent disk). <!-- dev-root: ok -->
+- **Checkout:** `DOTFILES_V2_ROOT` (existing name, set to `/workspace` by the container image) is the dotfiles-v2 checkout. The fragment
+  keeps an exported value and otherwise derives it from the checkout that holds the symlinked global config dir, so a
+  host export needs no second name; private repos such as pc-hub read this one (`dev-roots-sane` checks it).
 - **Trust:** mise `[settings]` are not templated, so `trusted_config_paths` cannot name these vars. The environment
   variable `MISE_TRUSTED_CONFIG_PATHS` is honoured but replaces that list, so `roots.toml` exports the whole list:
   the four `config.toml` entries, `worktree_root` and `trusted_extra` (a container sets `/workspace:/project`). It reaches
