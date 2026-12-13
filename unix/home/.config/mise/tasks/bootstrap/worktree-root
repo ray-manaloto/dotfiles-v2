@@ -3,7 +3,8 @@
 set -euo pipefail
 
 # mise [bootstrap.directories] keys are not templated, so a root derived from the dev_root var is created here instead.
-# A guest also lists its build-volume root there (owner dev); this task is then a no-op.
+# A guest (image build included) gets it from [bootstrap.directories] on the build volume at sync; the image build must not make it.
+[[ ${container:-} == docker ]] && exit 0
 root="${SHIPKIT_WORKTREE_ROOT:-}"
 [[ ${root} == /?*/?* ]] || {
 	printf '%s\n' "bootstrap:worktree-root: SHIPKIT_WORKTREE_ROOT='${root}' is not an absolute path with two or more components" >&2
