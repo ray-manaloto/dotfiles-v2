@@ -32,17 +32,20 @@ hint = "On the host serving this guest, run `mise run agents:secrets-write --onl
 timeout = "15s"
 
 # First-level mise (cron, ssh, docker exec) trusts only the settings list, or the MISE_TRUSTED_CONFIG_PATHS a guest image or
-# login env provides in its place. That effective list must hold the resolved worktree root (conf.d/roots.toml).
-[doctor.checks.mise-trusted-paths]
-description = "The effective first-level trust list (MISE_TRUSTED_CONFIG_PATHS when set, else the trusted_config_paths setting) holds the worktree root; skipped in CI"
+# login env provides in its place. The worktree root (conf.d/roots.toml) has no owner directory under it, so neither that
+# list nor any parent of it may hold it: each worktree is trusted individually (#852).
+[doctor.checks.worktree-root-not-blanket-trusted]
+description = "Neither the resolved worktree root nor a parent of it is in the effective first-level trust list (MISE_TRUSTED_CONFIG_PATHS when set, else the trusted_config_paths setting)"
 run = '''
-[ -z "${CI:-}" ] || { echo "mise-trusted-paths: skipped in CI (the workflow sets its own trust)"; exit 0; }
-wt=$(mise -C ~ env -J | jq -r '.DOTFILES_WORKTREE_ROOT // ""'); [ -n "$wt" ] || { echo "mise-trusted-paths: no worktree root" >&2; exit 1; }
-if [ -n "${MISE_TRUSTED_CONFIG_PATHS:-}" ]; then have=$(printf '%s' "$MISE_TRUSTED_CONFIG_PATHS" | tr ':' '\n')
-else have=$(mise -C ~ settings get trusted_config_paths | jq -r --arg h "$HOME" '.[] | sub("^~"; $h)'); fi
-printf '%s\n' "$have" | grep -qxF "$wt" || { echo "mise-trusted-paths: $wt is not in the effective trusted list" >&2; exit 1; }
+# rp: resolve symlinks through the nearest existing ancestor and append the rest; a relative path is kept as written.
+rp() { case $1 in /*) ;; *) printf '%s' "$1"; return ;; esac; d=$1; t=; while [ ! -d "$d" ] && [ -n "$d" ]; do t=/${d##*/}$t; d=${d%/*}; done; r=$(cd "${d:-/}" && pwd -P); [ "$r" != / ] || r=; printf '%s%s' "$r" "$t"; }
+wt=$(mise -C ~ env -J | jq -r '.DOTFILES_WORKTREE_ROOT // ""'); [ -n "$wt" ] || { echo "worktree-root-not-blanket-trusted: no worktree root" >&2; exit 1; }
+wt=$(rp "${wt%/}")
+if [ -n "${MISE_TRUSTED_CONFIG_PATHS:-}" ]; then have=$(printf '%s' "$MISE_TRUSTED_CONFIG_PATHS" | tr ':' '\n' | sed "s#^~#$HOME#")
+else raw=$(mise -C ~ settings get trusted_config_paths) || exit 1; have=$(printf '%s' "$raw" | jq -r --arg h "$HOME" '.[] | sub("^~"; $h)') || exit 1; fi
+printf '%s\n' "$have" | while IFS= read -r p; do [ -n "$p" ] || continue; p=$(rp "${p%/}"); case "$wt/" in "$p"/*) echo "worktree-root-not-blanket-trusted: trusted entry '$p' covers the worktree root $wt" >&2; exit 1 ;; esac; done
 '''
-hint = "Add the worktree root (a moved DOTFILES_DEV_ROOT: <dev_root>/worktrees.noindex) to trusted_config_paths in config.toml and the target config; mise settings are not templated. A guest also lists it in the image ENV and dotfiles-v2-env.sh."
+hint = "Remove the entry that covers the worktree root from trusted_config_paths (config.toml, config.container.toml) and, in a guest, from MISE_TRUSTED_CONFIG_PATHS in the image ENV and dotfiles-v2-env.sh; trust each worktree with `mise trust <worktree>/mise.toml` instead. See docs/dev-roots.md."
 timeout = "30s"
 
 # A blank or bad DOTFILES_DEV_ROOT, or an unset HOME, must fail loudly instead of creating directories at the filesystem root.

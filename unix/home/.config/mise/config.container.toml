@@ -31,8 +31,8 @@ strip_components = 1
 
 # conf.d/roots.toml declares worktree_root under the dev root. In a container HOME is the image's writable layer, so that
 # path would vanish on recreate; the per-target value points the same variable at the persistent build volume
-# (`<name>-build` on /build, owned by dev). The env export DOTFILES_WORKTREE_ROOT follows it. Its trust entry is the
-# /build/worktrees line of trusted_config_paths below, the image ENV and dotfiles-v2-env.sh.
+# (`<name>-build` on /build, owned by dev). The env export DOTFILES_WORKTREE_ROOT follows it. The root is in no trust
+# list (each worktree is trusted individually).
 [vars]
 worktree_root = "/build/worktrees"
 
@@ -94,7 +94,6 @@ trusted_config_paths = [
   "~/dev/github/ray-manaloto",
   "~/.codex/worktrees",
   "~/dev/dotfiles-v2",
-  "/build/worktrees",
   "/workspace",
   "/project",
 ]
