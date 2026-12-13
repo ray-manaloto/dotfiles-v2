@@ -34,8 +34,9 @@ timeout = "15s"
 # First-level mise (cron, ssh, docker exec) trusts only the settings list, or the MISE_TRUSTED_CONFIG_PATHS a guest image or
 # login env provides in its place. That effective list must hold the resolved worktree root (conf.d/roots.toml).
 [doctor.checks.mise-trusted-paths]
-description = "The effective first-level trust list (MISE_TRUSTED_CONFIG_PATHS when set, else the trusted_config_paths setting) holds the worktree root"
+description = "The effective first-level trust list (MISE_TRUSTED_CONFIG_PATHS when set, else the trusted_config_paths setting) holds the worktree root; skipped in CI"
 run = '''
+[ -z "${CI:-}" ] || { echo "mise-trusted-paths: skipped in CI (the workflow sets its own trust)"; exit 0; }
 wt=$(mise -C ~ env -J | jq -r '.DOTFILES_WORKTREE_ROOT // ""'); [ -n "$wt" ] || { echo "mise-trusted-paths: no worktree root" >&2; exit 1; }
 if [ -n "${MISE_TRUSTED_CONFIG_PATHS:-}" ]; then have=$(printf '%s' "$MISE_TRUSTED_CONFIG_PATHS" | tr ':' '\n')
 else have=$(mise -C ~ settings get trusted_config_paths | jq -r --arg h "$HOME" '.[] | sub("^~"; $h)'); fi
