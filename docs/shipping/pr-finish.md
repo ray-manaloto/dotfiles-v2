@@ -13,7 +13,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    Plain docs can pass the push hook without receipts. Promoting a newly opened draft still requires its
    exact-head Stage 1 receipt, including for docs. Other harnesses keep their independent Stage 1 review.
    Drafts run the normal CI path classification and required checks on open and update. OpenAI review runs on
-   non-draft open and ready-for-review events. Batch review fixes into one push per reviewed head.
+   non-draft open, ready-for-review and every push (`synchronize`) to a same-repo PR (D150). Batch review fixes into one push per reviewed head.
    Managed Claude settings deny direct git pushes with rules anchored on the command (`git push`, `git -* push`,
    `HK=0 git push`, `bash -c`, `mise exec --`; D93), so the word `push` in a `pr:ship --title`, `gh run list --event push`
    or `git log --grep push` is not blocked. Agents publish refs only through `pr:ship`,
@@ -106,7 +106,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    id is in `--ack-comments`); and the OpenAI review disposition for the exact sha.
    The OpenAI gate reuses a completed review, waits for an active one, or dispatches `openai-pr-review.yml`
    on trusted main with the PR number and expected SHA, then waits via `gh:watch-run`. Dry runs are read-only.
-   To dispatch it by hand (agents cannot run raw `gh workflow run`), use `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=N`;
+   The push-triggered run is the normal path and nobody dispatches it; dispatch is only a fallback (a transient failure, or a head with no run). Agents cannot run raw `gh workflow run`, so use `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=N`;
    it dispatches only workflows and inputs in `gh-dispatch-allowlist.json` (repository and `main` ref pinned) and refuses anything else with exit 2.
    To answer a bot comment that `--ack-comments` would otherwise just acknowledge, reply with `~/.local/bin/dotfiles-sanctioned gh:reply --pr N --comment-id ID --body-file F`
    (a review-thread reply) or `... gh:reply --issue N --body-file F` (an issue or PR comment). It posts only to those two endpoints in `ray-manaloto/dotfiles-v2`,

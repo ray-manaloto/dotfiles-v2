@@ -40,6 +40,7 @@ def test_openai_review_runs_on_transition_from_draft():
     assert set(config[True]["pull_request_target"]["types"]) == {
         "opened",
         "ready_for_review",
+        "synchronize",
     }
     assert "!github.event.pull_request.draft" in config["jobs"]["review"]["if"]
 
