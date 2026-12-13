@@ -894,9 +894,9 @@ def _git_worktree_dirs(
     starts = [d for d in (*(starts or [base_dir]), *exact) if d is not None]
     listings: dict[str, list[tuple[Path, str]]] = {}
     for start in starts:
-        listings.setdefault(
-            str(start.resolve(strict=False)), _git_worktree_entries(start)
-        )
+        key = str(start.resolve(strict=False))
+        if key not in listings:
+            listings[key] = _git_worktree_entries(start)
     found: list[Path] = []
     named = {str(d.resolve(strict=False)) for d in exact}
     for entries in listings.values():
@@ -904,7 +904,8 @@ def _git_worktree_dirs(
             resolved = wt_path.resolve(strict=False)
             if str(resolved) in named and resolved not in found:
                 found.append(resolved)
-    if found:
+    if found or exact:
+        # A path the command names is the only target; an unregistered one stays unresolved.
         return found
     for entries in listings.values():
         for wt_path, branch in entries[1:]:
@@ -2456,6 +2457,9 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             assert _rm_decision(real, "mise run worktree:rm rootwt") == _allow(), (
                 "reviewed git-resolved worktree must allow"
             )
+            # An unregistered path never falls back to a same-named registered worktree.
+            res = _rm_decision(real, f"git worktree remove {root / 'gone' / 'rootwt'}")
+            assert res.get("decision") == "deny", f"unregistered path must deny: {res}"
             checks.append("worktree_rm_resolved_through_git_fail_closed")
 
             # 19. Claude/Codex harness modes reuse the same PLAN_ID enforcement:

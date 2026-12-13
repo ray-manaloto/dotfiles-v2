@@ -96,6 +96,16 @@ under_root() {
 	return 1
 }
 
+# common_dir <checkout>: git's common dir as a physical absolute path ("" when git cannot say). Works on git
+# before 2.31, which lacks `rev-parse --path-format`.
+common_dir() {
+	local d
+	d="$(git -C "$1" rev-parse --git-common-dir 2>/dev/null || true)"
+	[[ -n ${d} ]] || return 0
+	[[ ${d} == /* ]] || d="$1/${d}"
+	(cd "${d}" 2>/dev/null && pwd -P) || true
+}
+
 # consider_worktree <path> <branch> <repo>: trust it when git ties it to <repo> (an owner repo found under a
 # root, so the location of the worktree itself does not matter) and it is not agent/* fleet work.
 consider_worktree() {
@@ -103,8 +113,8 @@ consider_worktree() {
 	# Outside the roots only a named branch counts: a detached checkout there may be unreviewed fleet work.
 	[[ -n $2 ]] || under_root "$1" || return 0
 	local wt_common repo_common
-	wt_common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-	repo_common="$(git -C "$3" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+	wt_common="$(common_dir "$1")"
+	repo_common="$(common_dir "$3")"
 	[[ -n ${wt_common} && ${wt_common} == "${repo_common}" ]] || return 0
 	# The path itself must be the worktree's top level, not a plain directory inside some other checkout.
 	local top
