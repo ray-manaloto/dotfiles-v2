@@ -73,8 +73,9 @@ PY
 
 # 0b. Trash retention (Linux): entries `mise run pc:trash` filled are removed once older than
 #     DOTFILES_TRASH_RETENTION_DAYS (declared in config.toml [env]; the doctor check trash-retention reads it too).
-#     Age comes from the `<name>.<YYYYmmddTHHMMSS.NNNNNNNNN+-HHMM>` suffix, else the `DeletionDate` in the
-#     matching info/*.trashinfo (a rename keeps the old mtime), else the entry's own mtime. A failure here is
+#     Age comes from the `<name>.<YYYYmmddTHHMMSS.NNNNNNNNN+-HHMM>[.N]` suffix, else the `DeletionDate` in the
+#     matching info/*.trashinfo. An entry with neither is left in place (a move keeps the old mtime, so mtime would
+#     delete a fresh trash). info files with no entry are removed after the same age. A failure here is
 #     reported last so the other cleanup sections still run.
 trash_rc=0
 if [[ "$(uname -s)" != "Linux" ]]; then
@@ -121,32 +122,29 @@ stamp_re = re.compile(r"\.(\d{8}T\d{6})\.\d{9}([+-]\d{4})(\.\d+)?$")
 deleted_re = re.compile(r"^DeletionDate=(\S+)$", re.MULTILINE)
 
 
-def entry_epoch(entry: os.DirEntry) -> float:
-    match = stamp_re.search(entry.name)
+def deletion_epoch(name: str) -> float | None:
+    """Deletion time from the pc:trash suffix, else the .trashinfo DeletionDate; never the (moved) mtime."""
+    match = stamp_re.search(name)
     if match:
         try:
             return datetime.strptime(match.group(1) + match.group(2), "%Y%m%dT%H%M%S%z").timestamp()
         except ValueError:
             pass
     try:
-        info = (info_dir / f"{entry.name}.trashinfo").read_text(encoding="utf-8", errors="replace")
+        info = (info_dir / f"{name}.trashinfo").read_text(encoding="utf-8", errors="replace")
         found = deleted_re.search(info)
         if found:
             return datetime.fromisoformat(found.group(1)).timestamp()  # naive: local time, per the Trash spec
     except (OSError, ValueError):
         pass
-    return entry.stat(follow_symlinks=False).st_mtime
+    return None
 
 
 failed = False
 for entry in sorted(os.scandir(files_dir), key=lambda e: e.name):
-    try:
-        epoch = entry_epoch(entry)
-    except FileNotFoundError:
-        continue  # restored or emptied since the listing
-    except OSError as exc:
-        print(f"ERROR Trash retention: {entry.path}: {exc}", file=sys.stderr)
-        failed = True
+    epoch = deletion_epoch(entry.name)
+    if epoch is None:
+        print(f"SKIP  Trash entry {entry.path}: no deletion date: left in place")
         continue
     if epoch >= cutoff:
         continue
@@ -165,6 +163,29 @@ for entry in sorted(os.scandir(files_dir), key=lambda e: e.name):
         failed = True
         continue
     print(f"REMOVED Trash entry: {note}")
+
+# Orphan info files (no entry in files/): the .trashinfo is written when the entry is trashed, so its own mtime is the fallback age.
+if info_dir.is_dir() and not info_dir.is_symlink():
+    for orphan in sorted(os.scandir(info_dir), key=lambda e: e.name):
+        stem = orphan.name.removesuffix(".trashinfo")
+        if stem == orphan.name or not orphan.is_file(follow_symlinks=False):
+            continue
+        if os.path.lexists(files_dir / stem):
+            continue
+        epoch = deletion_epoch(stem) or orphan.stat(follow_symlinks=False).st_mtime
+        if epoch >= cutoff:
+            continue
+        note = f"{orphan.path} (age {int((time.time() - epoch) // 86400)}d > {raw_days}d)"
+        if not apply:
+            print(f"WOULD REMOVE orphan Trash info: {note}")
+            continue
+        try:
+            os.unlink(orphan.path)
+        except OSError as exc:
+            print(f"ERROR Trash retention: {orphan.path}: {exc}", file=sys.stderr)
+            failed = True
+            continue
+        print(f"REMOVED orphan Trash info: {note}")
 sys.exit(1 if failed else 0)
 PY
 fi
