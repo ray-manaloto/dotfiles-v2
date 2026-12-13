@@ -1644,3 +1644,16 @@ def test_a_live_guest_session_refuses_unless_replace_and_end_waits_for_exit(
     assert plan.reasons == [] and plan.guest_pids == [11]
     assert al.end_guest_session(plan, _runner(world)) == ""
     assert world["killed"] == ["kill -TERM 11"]
+
+
+def test_end_guest_session_does_not_report_success_when_the_process_read_fails() -> (
+    None
+):
+    plan = al.Plan("a-claude")
+    plan.repo = "other"
+    reads = iter([(0, PS), (0, ""), (1, "")])  # list, kill ok, then the re-read fails
+
+    def run(argv):
+        return next(reads)
+
+    assert "cannot read the processes" in al.end_guest_session(plan, run)

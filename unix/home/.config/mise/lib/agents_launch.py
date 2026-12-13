@@ -1199,7 +1199,7 @@ def end_guest_session(plan: Plan, runner: Runner, wait: float = 30.0) -> str:
     deadline = time.monotonic() + wait
     while not why:
         pids, why = guest_sessions(runner, plan.repo, plan.slug)
-        if not pids:
+        if not pids and not why:
             return ""
         if time.monotonic() >= deadline:
             return f"session {plan.slug} (pid {', '.join(map(str, pids))}) still runs {wait:g}s after kill -TERM"
