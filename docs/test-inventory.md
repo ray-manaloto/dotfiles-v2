@@ -194,7 +194,7 @@ come from a separate serial rerun of the single test, not from the run above.
    | Check | Owns | Surface |
    | --- | --- | --- |
    | `pin-parity` | ollama, Omarchy channel, other cross-file pins | `tasks/py/doctor_checks.py` subcommand, called from `[doctor.checks]` and from an hk step whose glob covers the pinned files |
-   | `doctor-config` | `[doctor.checks]` wiring (`host_check.sh` wrapping, `depends`) and the gh-doctor pre-push block | `doctor_checks.py` subcommand, called from `[doctor.checks]` and from an hk step on `mise.toml` and `unix/home/.config/mise/config.toml` |
+   | `doctor-config` | `[doctor.checks]` wiring (`host_check.sh` wrapping, `depends`) and the gh-doctor pre-push block | `doctor_checks.py` subcommand, called from `[doctor.checks]` and from an hk step on `mise.toml`, `mise/conf.d/*.toml` and `unix/home/.config/mise/conf.d/*.toml` |
    | `guest-path-order` | shim-first PATH in Dockerfile, container env, VM env and `env:doctor` | `doctor_checks.py` subcommand, called from `[doctor.checks]` and from an hk step on those four files |
    | `stdlib-only` | `unix/home/.gemini/config/hooks/*.py` | hk step only (a file lint like `py39-compat`), and it must also be listed in `hooks["pre-push"]` |
    | `herdr-mods` | `mod.json` fields and `herdr-app check` on the committed mod | `doctor_checks.py` subcommand, `[doctor.checks]` only. The `mod.json` part runs everywhere. The `herdr-app check` part skips unless the host is macOS and `herdr-app` is on PATH, as `check_herdr_app_bundle` does. `[doctor.checks]` entries in `mise/conf.d/*.toml` use only `description`, `run`, `hint`, `depends` and `timeout`, so the check skips inside the code, not through an OS key |
