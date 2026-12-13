@@ -265,7 +265,9 @@ fi
 # itself; the compaction percentage is therefore taken as given, not recomputed. The model-window
 # percentage is the documented total_input_tokens * 100 / context_window_size.
 # The installed Claude Code here is 2.1.346; before v2.1.336 used_percentage was relative to
-# context_window_size, so on an older binary the "to compact" label would be wrong.
+# context_window_size, so the "to compact" label is shown only when the payload version is
+# 2.1.336 or later (managed minimumVersion is 2.1.332, so older binaries can exist); older or
+# unknown versions get the neutral "of window" form and no duplicate window figure.
 # remaining_percentage is the documented complement and the only fallback. current_usage is NOT
 # usable here: the schema defines it as an OBJECT of token counts, not a scalar.
 pct=""
@@ -273,6 +275,11 @@ if [[ -n ${used_pct:-} ]]; then
 	pct=${used_pct%.*}
 elif [[ -n ${remain_pct:-} && ${remain_pct%.*} =~ ^[0-9]+$ ]]; then
 	pct=$((100 - ${remain_pct%.*}))
+fi
+new_cc=""
+_vre='^([0-9]+)\.([0-9]+)\.([0-9]+)'
+if [[ ${cc_version:-} =~ $_vre ]]; then
+	((BASH_REMATCH[1] > 2 || (BASH_REMATCH[1] == 2 && (BASH_REMATCH[2] > 1 || (BASH_REMATCH[2] == 1 && BASH_REMATCH[3] >= 336))))) && new_cc=1
 fi
 win_pct=""
 if [[ ${tok_in:-0} =~ ^[0-9]+$ && ${win_size:-} =~ ^[0-9]+$ ]] && ((win_size > 0 && tok_in > 0)); then
@@ -288,11 +295,17 @@ if [[ $pct =~ ^[0-9]+$ ]]; then
 	bar=""
 	for ((i = 0; i < 8; i++)); do ((i < filled)) && bar+="▓" || bar+="░"; done
 	c=$(pct_color "$pct")
-	_ctx="${c}${bar}${C_R} ${c}${pct}%${C_R}${C_DIM} to compact${C_R}"
+	_lbl="of window"
+	[[ -n $new_cc ]] && _lbl="to compact"
+	_ctx="${c}${bar}${C_R} ${c}${pct}%${C_R}${C_DIM} ${_lbl}${C_R}"
 fi
 if [[ -n $win_pct ]]; then
 	[[ -n $_ctx ]] && _ctx="${_ctx}${C_DIM} · ${C_R}"
-	_ctx="${_ctx}${C_DIM}${win_pct}% of $(hum "$win_size") · $(hum "$tok_in")${C_R}"
+	if [[ -n $new_cc ]]; then
+		_ctx="${_ctx}${C_DIM}${win_pct}% of $(hum "$win_size") · $(hum "$tok_in")${C_R}"
+	else
+		_ctx="${_ctx}${C_DIM}$(hum "$tok_in") of $(hum "$win_size")${C_R}"
+	fi
 fi
 [[ -n $_ctx && -n ${exceeds:-} ]] && _ctx="${_ctx} ${C_HOT}⚠200k${C_R}"
 add "$_ctx"

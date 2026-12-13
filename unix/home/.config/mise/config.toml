@@ -600,7 +600,7 @@ _cl_jq='def pinned: type == "number" and (. == 200000 or . == 400000 or . == 500
   | (if .idleCompaction == false then del(.idleCompaction) else . end)
   | (if $pin and ((.modelSettings | type) == "object") then .modelSettings |= map_values(if type == "object" and (.autoCompactWindow | pinned) then del(.autoCompactWindow) else . end) else . end)
   | (if (.env | type) == "object" then del(.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) else . end)'
-if [ -f "${_cl_set}" ] && [ ! -L "${_cl_set}" ] && command -v jq >/dev/null 2>&1 && ! jq -e "${_cl_jq} == ." "${_cl_set}" >/dev/null 2>&1; then
+if [ -f "${_cl_set}" ] && [ ! -L "${_cl_set}" ] && command -v jq >/dev/null 2>&1 && ! jq -e "(${_cl_jq}) == ." "${_cl_set}" >/dev/null 2>&1; then
   _cl_new="$(mktemp "${_cl_set}.XXXXXX")" &&
     jq "${_cl_jq}" "${_cl_set}" >"${_cl_new}" &&
     mv "${_cl_new}" "${_cl_set}" || rm -f "${_cl_new:-}"
