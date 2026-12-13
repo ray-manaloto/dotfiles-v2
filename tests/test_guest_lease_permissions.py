@@ -22,7 +22,7 @@ DECLARED = {
     "contents": "write",
     "pull_requests": "write",
     "workflows": "write",
-    "issues": "read",
+    "issues": "write",
     "actions": "read",
     "checks": "read",
     "statuses": "read",
@@ -50,36 +50,36 @@ def test_static_accepts_identical_tables_and_names_drift() -> None:
     drifted = {
         "gh-dotfiles-v2": _lease(DECLARED),
         "gh-kb": _lease(
-            {**DECLARED, "administration": "read", "issues": "write"}, duration="2h"
+            {**DECLARED, "administration": "read", "issues": "read"}, duration="2h"
         ),
         "gh-old": _lease({k: v for k, v in DECLARED.items() if k != "issues"}),
     }
     errors = "\n".join(glp.check_static(drifted))
     assert "[leases.gh-kb] duration = '2h'" in errors
     assert "[leases.gh-kb.permissions] extra administration = 'read'" in errors
-    assert "[leases.gh-kb.permissions] issues = 'write' (expected 'read')" in errors
-    assert "[leases.gh-old.permissions] missing issues = 'read'" in errors
+    assert "[leases.gh-kb.permissions] issues = 'read' (expected 'write')" in errors
+    assert "[leases.gh-old.permissions] missing issues = 'write'" in errors
 
 
-def test_static_requires_issues_read_on_the_reference() -> None:
+def test_static_requires_issues_write_on_the_reference() -> None:
     no_issues = {k: v for k, v in DECLARED.items() if k != "issues"}
     errors = glp.check_static({"gh-dotfiles-v2": _lease(no_issues)})
     assert errors == [
-        "guest-lease-permissions: [leases.gh-dotfiles-v2.permissions] issues = None (expected 'read')"
+        "guest-lease-permissions: [leases.gh-dotfiles-v2.permissions] issues = None (expected 'write')"
     ]
 
 
 def test_layers_flag_each_disagreement() -> None:
     assert glp.check_layers(DECLARED, INSTALLATION, INSTALLATION, "7") == []
     # (a) the leases ask for more than the installation grants: every mint 422s.
-    over = glp.check_layers(
-        {**DECLARED, "issues": "write"}, INSTALLATION, INSTALLATION, "7"
-    )
+    over = glp.check_layers(DECLARED, *[{**INSTALLATION, "issues": "read"}] * 2, "7")
     assert len(over) == 1 and "(a) leases request issues=write" in over[0]
     # (b) the installation grants what no lease requests (today's main): silently dropped.
     lacking = {k: v for k, v in DECLARED.items() if k != "issues"}
     dropped = glp.check_layers(lacking, INSTALLATION, INSTALLATION, "7")
-    assert len(dropped) == 1 and "(b) the installation grants issues=read" in dropped[0]
+    assert (
+        len(dropped) == 1 and "(b) the installation grants issues=write" in dropped[0]
+    )
     # (c) the App changed but the installation has not accepted: a Review request is pending.
     pending = glp.check_layers(
         DECLARED, INSTALLATION, {**INSTALLATION, "pages": "read"}, "7"
@@ -244,11 +244,11 @@ def test_guests_skip_the_writers_own_dot_folders(tmp_path: Path) -> None:
 
 def test_layers_flag_an_installation_level_above_the_leases() -> None:
     """A write grant the leases only read is as silently unused as a missing key."""
-    raised = {**INSTALLATION, "issues": "write"}
+    raised = {**INSTALLATION, "actions": "write"}
     errors = glp.check_layers(DECLARED, raised, raised, "7")
     assert len(errors) == 1
     assert (
-        "(b) the installation grants issues=write but the leases request read"
+        "(b) the installation grants actions=write but the leases request read"
         in errors[0]
     )
 
@@ -271,7 +271,7 @@ def test_live_runs_the_static_rule_and_says_when_layers_are_unverified(
         == 1
     )
     assert (
-        "[leases.gh-kb.permissions] missing issues = 'read'" in capsys.readouterr().err
+        "[leases.gh-kb.permissions] missing issues = 'write'" in capsys.readouterr().err
     )
     assert (
         glp.run_live(
