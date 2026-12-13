@@ -72,8 +72,7 @@ def test_static_requires_issues_write_on_the_reference() -> None:
 def test_layers_flag_each_disagreement() -> None:
     assert glp.check_layers(DECLARED, INSTALLATION, INSTALLATION, "7") == []
     # (a) the leases ask for more than the installation grants: every mint 422s.
-    narrow = {**INSTALLATION, "issues": "read"}
-    over = glp.check_layers(DECLARED, narrow, narrow, "7")
+    over = glp.check_layers(DECLARED, *[{**INSTALLATION, "issues": "read"}] * 2, "7")
     assert len(over) == 1 and "(a) leases request issues=write" in over[0]
     # (b) the installation grants what no lease requests (today's main): silently dropped.
     lacking = {k: v for k, v in DECLARED.items() if k != "issues"}
