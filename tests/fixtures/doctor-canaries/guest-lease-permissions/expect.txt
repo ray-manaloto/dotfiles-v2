@@ -1,1 +1,1 @@
-[leases.gh-two.permissions] missing issues = 'read'
+[leases.gh-two.permissions] missing issues = 'write'
