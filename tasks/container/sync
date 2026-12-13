@@ -295,7 +295,9 @@ sync_project() {
 		}
 	require_workspace_origin
 	fetch_ref="refs/dotfiles-sync/${project_lock_owner:?}"
-	project_workspace_git fetch -q --no-tags --no-write-fetch-head "${repo_url}" "${ref}:${fetch_ref}"
+	# The second refspec keeps refs/remotes/origin/<ref> at the tip: the repo-scoped doctor checks that compare with
+	# origin/main (dev-root-literals) read it, and a guest that never fetches by remote name leaves it frozen.
+	project_workspace_git fetch -q --no-tags --no-write-fetch-head "${repo_url}" "${ref}:${fetch_ref}" "+${ref}:refs/remotes/origin/${ref}"
 	fetched="$(project_workspace_git rev-parse --verify "${fetch_ref}^{commit}")"
 	workspace_sha="$(project_workspace_git rev-parse --verify "${sha:-${fetched}}^{commit}")"
 	if ! project_workspace_git merge-base --is-ancestor "${workspace_sha}" "${fetched}"; then
@@ -375,7 +377,7 @@ sync_project() {
 }
 
 finish_project_sync() {
-	local rc=$? can_resume=true state
+	local rc=$? can_resume=true state probe_out
 	if [[ -n ${checkout_helper} ]] && ! "${pc_docker[@]}" rm "${checkout_helper}" >/dev/null; then
 		echo "container:sync: could not remove checkout helper ${checkout_helper} on ${host}" >&2
 		if [[ ${checkout_stopped} != true ]]; then can_resume=false; fi
@@ -415,9 +417,17 @@ finish_project_sync() {
 	fi
 	if [[ ${bootstrap_pending} == true ]]; then
 		if [[ ${bootstrap_in_flight} == true ]]; then
-			# docker exec can return a transport error while its guest command is still running.
-			can_resume=false
-			echo "container:sync: verify the bootstrap processes have exited in ${guest_id} before releasing the project lock" >&2
+			# docker exec can return a transport error while its guest command is still running, so a non-zero
+			# bootstrap status alone never proves the guest is idle. `docker top` lists only this container's
+			# processes (the guest shares the host PID namespace, so pgrep would see every guest). The lock is
+			# released only when that listing is readable and holds no bootstrap process; any other outcome keeps it.
+			probe_out="$("${pc_docker[@]}" top "${guest_id}" 2>/dev/null)" || probe_out=""
+			if [[ -n ${probe_out} ]] && ! grep -Eq 'retry-on-download-mismatch\.sh|mise .* bootstrap' <<<"${probe_out}"; then
+				echo "container:sync: bootstrap failed inside ${guest_id} and no bootstrap process remains; releasing the project lock" >&2
+			else
+				can_resume=false
+				echo "container:sync: verify the bootstrap processes have exited in ${guest_id} before releasing the project lock" >&2
+			fi
 		fi
 		echo "container:sync: setup incomplete at ${workspace_sha}; after recovery run mise run container:sync --host ${host} --project ${project_repo} --ref ${ref} --sha ${workspace_sha}" >&2
 	fi

@@ -20,7 +20,7 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
             `DOTFILES_LOCKSTEP_CI_POLL` (30 s), `DOTFILES_LOCKSTEP_CI_TIMEOUT` (6 h).
 * `hold`    Set, clear or show the pause switch that holds `pc:sync` (everything else still proceeds).
 * `status`  Print the last receipt and the last fully successful one.
-* `doctor`  Warn-only check: last all-target sync behind origin/main, or the last run failed on a target.
+* `doctor`  Check: FAILS when the last all-target sync is too many merges or hours behind origin/main (not while a runner is live); WARNS on a failed target, a held target or a pending sync.
 
 Targets (each runs: optional `*:up`, the sync steps, then its own `env:doctor --target <t>`; the union of the
 five per-target doctors is `env:doctor --target all`, and a held pc is never touched by it):
@@ -2046,6 +2046,26 @@ def runner_active() -> bool:
         os.close(fd)
 
 
+def lag_lines(root: Path, good: dict) -> list[str]:
+    """Why the last all-target success is too far behind origin/main (merges or hours); empty when current."""
+    lines: list[str] = []
+    max_merges = int(os.environ.get("DOTFILES_LOCKSTEP_MAX_MERGES", DEFAULT_MAX_MERGES))
+    max_hours = float(os.environ.get("DOTFILES_LOCKSTEP_MAX_HOURS", DEFAULT_MAX_HOURS))
+    age_h = (time.time_ns() - int(good.get("finished_unix_ns", 0))) / 3.6e12
+    behind = git(
+        root, "rev-list", "--count", "--first-parent", f"{good['sha']}..origin/main"
+    )
+    if behind is not None and int(behind) > max_merges:
+        lines.append(
+            f"last all-target sync ({good['sha'][:12]}) is {behind} merges behind origin/main (max {max_merges})"
+        )
+    if age_h > max_hours and behind not in (None, "0"):
+        lines.append(
+            f"last all-target sync is {age_h:.1f}h old and origin/main moved (max {max_hours:g}h)"
+        )
+    return lines
+
+
 def warn_lines(root: Path) -> list[str]:
     state = state_dir()
     lines: list[str] = []
@@ -2099,20 +2119,7 @@ def warn_lines(root: Path) -> list[str]:
             "no successful all-target lock-step sync recorded; run `mise run sync:all`"
         )
         return lines
-    max_merges = int(os.environ.get("DOTFILES_LOCKSTEP_MAX_MERGES", DEFAULT_MAX_MERGES))
-    max_hours = float(os.environ.get("DOTFILES_LOCKSTEP_MAX_HOURS", DEFAULT_MAX_HOURS))
-    age_h = (time.time_ns() - int(good.get("finished_unix_ns", 0))) / 3.6e12
-    behind = git(
-        root, "rev-list", "--count", "--first-parent", f"{good['sha']}..origin/main"
-    )
-    if behind is not None and int(behind) > max_merges:
-        lines.append(
-            f"last all-target sync ({good['sha'][:12]}) is {behind} merges behind origin/main (max {max_merges})"
-        )
-    if age_h > max_hours and behind not in (None, "0"):
-        lines.append(
-            f"last all-target sync is {age_h:.1f}h old and origin/main moved (max {max_hours:g}h)"
-        )
+    lines.extend(lag_lines(root, good))
     if good.get("held"):
         lines.append(
             f"last all-target sync counted held target(s) {', '.join(good['held'])} as skipped, not synced"
@@ -2136,11 +2143,19 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         )
         return 0
     lines = warn_lines(Path(args.root))
+    good = read_json(state_dir() / "last-success.json")
+    lag = lag_lines(Path(args.root), good) if good else []
+    # The lag FAILS the check: a sync that keeps failing must stop the doctor, not scroll by as a WARN. Not while a
+    # runner is live: env:doctor runs this check inside the run, and the success that clears the lag is recorded
+    # only after every target's doctor, so failing then would make every recovery run fail itself.
+    failing = bool(lag) and not runner_active()
     for line in lines:
-        sys.stdout.write(f"WARN  lockstep-sync: {line}\n")
+        level = "FAIL" if failing and line in lag else "WARN"
+        out = sys.stderr if level == "FAIL" else sys.stdout
+        out.write(f"{level}  lockstep-sync: {line}\n")
     if not lines:
         sys.stdout.write("lockstep-sync: last all-target sync is current\n")
-    return 0  # warn-only
+    return 1 if failing else 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:

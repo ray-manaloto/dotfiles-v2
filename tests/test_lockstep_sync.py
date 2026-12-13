@@ -672,7 +672,7 @@ def test_three_rapid_triggers_run_exactly_two_syncs(lk: Env) -> None:
     assert lk.last()["gate"].startswith("ungated")
 
 
-def test_doctor_warns_when_the_last_sync_is_behind(lk: Env) -> None:
+def test_doctor_fails_when_the_last_sync_is_behind(lk: Env) -> None:
     assert (
         "not applicable" in lk.run("doctor").stdout
     )  # a host that never ran sync:all stays quiet
@@ -683,7 +683,8 @@ def test_doctor_warns_when_the_last_sync_is_behind(lk: Env) -> None:
     for n in range(4):
         git(lk.root, "commit", "-q", "--allow-empty", "-m", f"merge {n}")
         git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
-    assert "4 merges behind origin/main" in lk.run("doctor").stdout
+    red = lk.run("doctor")
+    assert red.returncode == 1 and "4 merges behind origin/main" in red.stderr
     assert "skipped" in lk.run("doctor", DOTFILES_DOCTOR_SCOPE="repo").stdout
 
 
