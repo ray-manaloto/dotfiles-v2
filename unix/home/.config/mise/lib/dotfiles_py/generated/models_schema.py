@@ -38,7 +38,7 @@ class Codex(BaseModel):
 
 class HarnessModels(BaseModel):
     """
-    Single source for AI harness model ids. Roles are read by mise [vars] and the doctor checks; add, change or remove a model only here.
+    Single source for AI harness model ids. Today only codex.astra is consumed (mise vars, templates, the egm-deep task, doctor checks); codex.default, review and subagent are recorded for later PRs and not read yet.
     """
 
     model_config = ConfigDict(

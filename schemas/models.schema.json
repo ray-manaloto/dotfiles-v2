@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dotfiles-v2.local/schemas/models.schema.json",
   "title": "HarnessModels",
-  "description": "Single source for AI harness model ids. Roles are read by mise [vars] and the doctor checks; add, change or remove a model only here.",
+  "description": "Single source for AI harness model ids. Today only codex.astra is consumed (mise vars, templates, the egm-deep task, doctor checks); codex.default, review and subagent are recorded for later PRs and not read yet.",
   "type": "object",
   "additionalProperties": false,
   "required": ["$schema", "codex"],
