@@ -1,7 +1,7 @@
 """pr:finish: sanctioned merge, learn review and pr:land for one READY PR.
 
 After `pr:ship` prints READY, the lead repeated the same script: merge with
-`gh pr merge N --merge --match-head-commit <sha> --author-email <owner noreply>`, record each
+`gh pr merge N --merge --match-head-commit <sha> [--author-email <owner noreply>]`, record each
 learn proposal, record the review, run `pr:land`, then check the main checkout. This does it,
 failing closed at each step and skipping the merge when the PR is already MERGED at the same sha.
 
@@ -13,6 +13,11 @@ or OpenAI refusal becomes a warning and the run carries on past it, so one dry r
 three kinds of blocker together instead of one at a time. A retry after a partial run
 is safe: the merge is skipped when already merged and the
 review is not recorded twice for the same `(plan_key, plan_sha256)`.
+
+On a base branch with a merge queue (`isMergeQueueEnabled`) the merge call only enqueues the PR and
+omits `--author-email` (GitHub rejects a no-reply address there with a misleading "verified email"
+error, issue #812); `pr:finish` then waits on the PR's state-change events for the real merge before
+the learn review and `pr:land`.
 
 The merge uses only the form the owner's auto-mode policy allows (never --admin, --auto,
 --squash, --rebase or a force push). dcg screens the agent's own command line, so the
@@ -90,25 +95,29 @@ def say(msg: str) -> None:
     sys.stdout.flush()
 
 
-def run(argv: list, cwd: str | None = None) -> str:
-    """Run a read-only or mutating command, return stdout, raise Fail on a non-zero exit."""
+def run(argv: list, cwd: str | None = None, timeout: float | None = None) -> str:
+    """Run a read-only or mutating command, return stdout, raise Fail on a non-zero exit or a timeout."""
     env = dict(os.environ, MISE_YES="1")
-    proc = subprocess.run(
-        argv,
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise Fail(f"`{' '.join(argv[:4])}` timed out after {timeout}s") from None
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()[:600]
         raise Fail(f"`{' '.join(argv[:4])}` exited {proc.returncode}: {detail}")
     return proc.stdout
 
 
-def gh_json(argv: list):
-    out = run(["gh", *argv])
+def gh_json(argv: list, timeout: float | None = None):
+    out = run(["gh", *argv], timeout=timeout)
     try:
         return json.loads(out)
     except ValueError as exc:
@@ -213,8 +222,10 @@ def count_plan_errors(plan_text: str) -> int:
     return count
 
 
-def merge_argv(pr: int, repo: str, sha: str) -> list:
-    return [
+def merge_argv(pr: int, repo: str, sha: str, queue: bool = False) -> list:
+    """The sanctioned merge. `--author-email` is dropped on a merge-queue branch: `gh` then sends
+    `enablePullRequestAutoMerge`, which rejects a no-reply `authorEmail` (issue #812)."""
+    argv = [
         "gh",
         "pr",
         "merge",
@@ -224,9 +235,198 @@ def merge_argv(pr: int, repo: str, sha: str) -> list:
         "--merge",
         "--match-head-commit",
         sha,
-        "--author-email",
-        OWNER_EMAIL,
     ]
+    if not queue:
+        argv += ["--author-email", OWNER_EMAIL]
+    return argv
+
+
+QUEUE_QUERY = (
+    "query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n)"
+    "{pullRequest(number:$p){isMergeQueueEnabled state merged headRefOid autoMergeRequest{enabledAt} mergeQueueEntry{state}}}}"
+)
+
+
+def queue_state(repo: str, pr: int) -> dict:
+    """One read of the PR's queue facts (`gh pr view --json` has no such field): `enabled`, queue `entry` state,
+    PR `state`, `merged` and `head`. One query keeps the state and the entry consistent with each other."""
+    owner, _, name = repo.partition("/")
+    data = gh_json(
+        [
+            "api",
+            "graphql",
+            "-f",
+            f"query={QUEUE_QUERY}",
+            "-f",
+            f"o={owner}",
+            "-f",
+            f"n={name}",
+            "-F",
+            f"p={pr}",
+        ],
+        timeout=120,
+    )
+    node = ((data.get("data") or {}).get("repository") or {}).get("pullRequest")
+    if not isinstance(node, dict) or "isMergeQueueEnabled" not in node:
+        raise Fail(f"cannot read isMergeQueueEnabled for #{pr}: {str(data)[:200]}")
+    return {
+        "enabled": bool(node["isMergeQueueEnabled"]),
+        "entry": (node.get("mergeQueueEntry") or {}).get("state"),
+        # queued: in the queue, or enrolled (auto-merge requested) and waiting on checks to enter it
+        "queued": bool(node.get("mergeQueueEntry") or node.get("autoMergeRequest")),
+        "state": node.get("state"),
+        "merged": bool(node.get("merged")),
+        "head": node.get("headRefOid"),
+    }
+
+
+def merge_group_hint(repo: str, pr: int) -> str:
+    """The merge_group run for this PR (queue branch `gh-readonly-queue/<base>/pr-<N>-<sha>`), else the list command."""
+    generic = f"gh run list -R {repo} --event merge_group --limit 5"
+    try:
+        runs = gh_json(
+            [
+                "run",
+                "list",
+                "-R",
+                repo,
+                "--event",
+                "merge_group",
+                "--limit",
+                "30",
+                "--json",
+                "headBranch,url",
+            ],
+            timeout=60,
+        )
+    except Fail:
+        return f"read the merge_group run: {generic}"
+    for r in runs if isinstance(runs, list) else []:
+        if f"/pr-{pr}-" in str(r.get("headBranch")):
+            return f"read the merge_group run: {r.get('url')}"
+    return f"read the merge_group run: {generic}"
+
+
+VERIFIED_EMAIL_TEXT = "does not have a verified email"
+QUEUE_WAIT_TOTAL_S = (
+    5400  # the ruleset's check_response_timeout_minutes (60) plus margin
+)
+QUEUE_ABSENT_REFUSE_S = (
+    120  # an OPEN PR with no queue entry this long has left the queue
+)
+QUEUE_WAIT_SLICE_S = 600  # a dequeue emits no event, so re-read the entry this often
+
+
+def explain_merge_failure(exc: Fail, queue: bool) -> Fail:
+    """GitHub answers a rejected no-reply `authorEmail` with a misleading verified-email error."""
+    if VERIFIED_EMAIL_TEXT not in str(exc):
+        return exc
+    cause = (
+        "unexpected: the queue form (no --author-email) was also rejected; report it on issue #812"
+        if queue
+        else "the owner's no-reply --author-email is rejected on a merge-queue branch"
+    )
+    return Fail(
+        f"{exc}\nreal cause: {cause} (enablePullRequestAutoMerge rejects a no-reply "
+        "authorEmail; the account email is fine). Queue branches take "
+        "`gh pr merge N --merge --match-head-commit <sha>` without --author-email (issue #812)."
+    )
+
+
+def wait_for_queue_merge(args, repo: str, url: str) -> None:
+    """Wait on the PR's state-change events until the queue merges the PR, then confirm `merged`."""
+    total = int(os.environ.get("PR_FINISH_QUEUE_WAIT_S", QUEUE_WAIT_TOTAL_S))
+    slice_s = int(os.environ.get("PR_FINISH_QUEUE_SLICE_S", QUEUE_WAIT_SLICE_S))
+    deadline = time.monotonic() + total
+    say(
+        f"#{args.pr} is queued; waiting for the merge queue to merge it (events, up to {total}s)"
+    )
+    seen_entry = False
+    absent_since = None  # when an OPEN PR was first seen with no queue entry (the entry can lag the enqueue)
+    listen_failures = 0
+    first = True
+    read_failures = 0
+    while True:
+        try:
+            q = queue_state(repo, args.pr)
+            read_failures = 0
+        except Fail as exc:  # one slow or failed read must not abort a wait for a PR that stays queued
+            read_failures += 1
+            if read_failures >= 2:
+                raise Fail(
+                    f"{exc}. #{args.pr} stays queued; re-run pr:finish once it merges "
+                    "(an already queued or merged PR skips the merge call)."
+                ) from None
+            continue
+        if q["merged"] or q["state"] == "MERGED":
+            if q["head"] != args.sha:
+                raise Fail(
+                    f"#{args.pr} merged at {q['head']}, not {args.sha}; learn and land are pending"
+                )
+            say(f"#{args.pr} merged by the queue")
+            return
+        if q["state"] != "OPEN":
+            raise Fail(
+                f"#{args.pr} is {q['state']} after queueing; {merge_group_hint(repo, args.pr)}"
+            )
+        if q["head"] != args.sha:
+            raise Fail(
+                f"#{args.pr} head moved to {q['head']} while queued (shipped {args.sha}); "
+                "dequeue it with gh pr merge --disable-auto, then re-ship"
+            )
+        # An auto-merge request alone counts as queued only until the first queue entry is seen; afterwards a
+        # missing entry means the PR left the queue (GitHub may keep the request after a failed merge_group run).
+        seen_entry = seen_entry or q["entry"] is not None
+        in_queue = q["entry"] is not None if seen_entry else q["queued"]
+        if in_queue:
+            absent_since = None
+        elif absent_since is None:
+            absent_since = time.monotonic()
+        # Refuse only after the entry has been absent for a while (a fast listen exit must not shorten it).
+        if (
+            absent_since is not None
+            and time.monotonic() - absent_since >= QUEUE_ABSENT_REFUSE_S
+        ):
+            raise Fail(
+                f"#{args.pr} left the merge queue unmerged; {merge_group_hint(repo, args.pr)}"
+            )
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Fail(
+                f"#{args.pr} is still queued after {total}s (it stays queued); learn and land are "
+                "pending. Re-run pr:finish once it merges (an already queued or merged PR skips the merge call)."
+            )
+        # A short first slice and short re-reads while the entry is absent; exit 8 is the slice timeout.
+        wait_s = min(
+            slice_s, remaining, 60 if first or absent_since is not None else slice_s
+        )
+        first = False
+        proc = subprocess.run(
+            [
+                "gh",
+                "event",
+                "listen",
+                "--resource",
+                url,
+                "--event",
+                "com.github.pull_request.state.changed.v1",
+                "--timeout",
+                f"{max(1, int(wait_s))}s",
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode in (0, 8):
+            listen_failures = 0
+            continue
+        listen_failures += 1
+        if listen_failures >= 2:
+            raise Fail(
+                f"`gh event listen` failed twice (exit {proc.returncode}): "
+                f"{(proc.stderr or proc.stdout).strip()[:300]}. #{args.pr} stays queued; "
+                "re-run pr:finish once it merges."
+            )
 
 
 def review_argv(
@@ -1117,10 +1317,31 @@ def finish(args) -> int:
                 or (current.get("head") or {}).get("sha") != args.sha
             ):
                 raise Fail("upper PR head, base or state changed before merge; re-ship")
-        step(
-            merge_argv(args.pr, repo["name"], args.sha),
-            label=f"sanctioned merge of #{args.pr}",
-        )
+        queue = queue_state(repo["name"], args.pr)
+        if queue["enabled"] and queue["queued"] and queue["head"] != args.sha:
+            raise Fail(
+                f"#{args.pr} is queued at {queue['head']}, not the shipped {args.sha}; "
+                "dequeue it (gh pr merge --disable-auto) and re-ship"
+            )
+        if queue["enabled"] and queue["queued"]:
+            say(
+                f"#{args.pr} is already in the merge queue; "
+                + ("would skip" if args.dry_run else "skipping")
+                + " the merge call"
+            )
+        else:
+            try:
+                step(
+                    merge_argv(args.pr, repo["name"], args.sha, queue["enabled"]),
+                    label=f"sanctioned merge of #{args.pr}"
+                    + (" (merge queue: no --author-email)" if queue["enabled"] else ""),
+                )
+            except Fail as exc:
+                raise explain_merge_failure(exc, queue["enabled"]) from None
+        if queue["enabled"] and args.dry_run:
+            say("would wait for the merge queue to merge the PR (state-change events)")
+        elif queue["enabled"]:
+            wait_for_queue_merge(args, repo["name"], view["url"])
         if args.base != "main" and not args.dry_run:
             result = pr_view(args, repo["name"])
             if (
