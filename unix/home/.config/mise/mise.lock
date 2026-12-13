@@ -1226,6 +1226,12 @@ aube = { path = "locks/npm-skills/1.10.1", digest = "sha256:ba1c271c03579543a79a
 backend = "npm:skills"
 specifiers = ["1.10.1"]
 
+[[tools."npm:typescript"]]
+version = "7.0.2"
+aube = { path = "locks/npm-typescript/7.0.2", digest = "sha256:3d06b3b23564c68cdad7815c356edb1506fab1c42bfb8c54234134fd9650ec17" }
+backend = "npm:typescript"
+specifiers = ["7.0.2"]
+
 [[tools."npm:zcode-app-cli"]]
 version = "4.1.2-52"
 aube = { path = "locks/npm-zcode-app-cli/4.1.2-52", digest = "sha256:2b4db0d4fffa0d536ca4da33649308074f23cb4ea1c06465068721d60cf51999" }
@@ -1260,6 +1266,29 @@ version = "0.82.0"
 aube = { path = "locks/oxfmt/0.82.0", digest = "sha256:e6bc909c647bae25cc737d11c27fdde46a28f36a1d1cfa1739a65a851677efcf" }
 backend = "npm:oxfmt"
 specifiers = ["0.82.0"]
+
+[[tools.oxlint]]
+version = "1.97.0"
+backend = "aqua:oxc-project/oxc/oxlint"
+specifiers = ["1.97.0"]
+
+[tools.oxlint."platforms.linux-arm64"]
+checksum = "sha256:53c4403774bf89b65b9cfd28de9a8566ebd62a3ed0fba13bcc62696adc50a6fc"
+checksum_source = "mise-versions"
+url = "https://github.com/oxc-project/oxc/releases/download/oxlint_v1.97.0/oxlint-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/oxc-project/oxc/releases/assets/845076837"
+
+[tools.oxlint."platforms.linux-x64"]
+checksum = "sha256:4bec99880b5826776df4e1bf46f51c80258bd4807281e4bd6a0dba4212dbcef2"
+checksum_source = "mise-versions"
+url = "https://github.com/oxc-project/oxc/releases/download/oxlint_v1.97.0/oxlint-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/oxc-project/oxc/releases/assets/845077002"
+
+[tools.oxlint."platforms.macos-arm64"]
+checksum = "sha256:4db3dcb0bf7e0b615a693187382798768b30978192ab94660efba1eec1e19035"
+checksum_source = "mise-versions"
+url = "https://github.com/oxc-project/oxc/releases/download/oxlint_v1.97.0/oxlint-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/oxc-project/oxc/releases/assets/845076839"
 
 [[tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996"]]
 version = "21.20261103.0"
