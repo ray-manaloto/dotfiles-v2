@@ -3,7 +3,7 @@ run-name: ${{ inputs.expected_head && format('OpenAI review PR {0} head {1}', in
 
 on:
   pull_request_target: # zizmor: ignore[dangerous-triggers] Loads trusted main; PR patches are data only.
-    types: [opened, ready_for_review]
+    types: [opened, ready_for_review, synchronize]
     branches: [main]
     # paths-ignore cannot negate; a later positive pattern re-includes agent-instruction markdown.
     # pr:finish mirrors this filter (REVIEWED_MARKDOWN in tasks/py/pr_finish.py): keep them in step.

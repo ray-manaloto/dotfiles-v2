@@ -1860,12 +1860,12 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
 
     mise_dir = Path(__file__).resolve().parents[1] / "unix/home/.config/mise"
     assets = mise_dir / "assets/codex"
-    profile_file = assets / "profiles/egm-deep.config.toml"
-    profile = tomllib.loads(profile_file.read_text())
+    astra = json.loads((mise_dir / "data/models.json").read_text())["codex"]["astra"]["model"]  # fmt: skip
+    profile_file = assets / "profiles/egm-deep.config.toml.tera"
+    profile = tomllib.loads(text := profile_file.read_text().replace("{{ vars.codex_astra_model }}", astra))  # fmt: skip
     home = tmp_path / "codex-home"
-    home.mkdir()
-    shutil.copy(profile_file, home)
     shutil.copytree(assets / "egm-deep", home / "egm-deep")
+    (home / "egm-deep.config.toml").write_text(text)
     (tmp_path / "managed").symlink_to(mise_dir, target_is_directory=True)
     stub = tmp_path / "codex"
     stub.write_text(
@@ -6916,7 +6916,7 @@ def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
         "changed (normalized sha256" in e
         for e in errors_for(wf, mise_pin, "version: latest\n")
     )
-    # D150: a Renovate action bump (new SHA and version comment) is masked too; a different action
+    # D151: a Renovate action bump (new SHA and version comment) is masked too; a different action
     # or a moving ref is not.
     co = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
     assert co in live[wf]

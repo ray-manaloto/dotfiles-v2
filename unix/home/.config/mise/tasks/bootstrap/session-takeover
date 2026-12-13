@@ -13,7 +13,7 @@ dst="${config_home}/opencode/plugins/session-takeover"
 
 # Checkout resolution: OPENCODE_UTILS_SRC wins, then HERDR_MODS_SRC (both
 # artifacts come from the same checkout), else the opencode-utils sibling of
-# this dotfiles checkout. Without the checkout the install is skipped, never
+# this repo's main checkout (resolved through git, so a worktree anywhere works). Without the checkout the install is skipped, never
 # failed.
 src_override="${OPENCODE_UTILS_SRC:-${HERDR_MODS_SRC:-}}"
 if [[ -n ${src_override} ]]; then
@@ -23,6 +23,30 @@ else
 	# so a symlinked ~/.config/mise (Option A) would land outside the checkout.
 	script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 	repo_root="$(cd "${script_dir}/../../../../../.." && pwd -P)"
+	# A linked worktree may live anywhere, so the sibling is looked up beside the MAIN checkout
+	# (git's common dir), not beside this worktree.
+	# Only a linked worktree (git dir != common dir) moves; a main checkout keeps its own root. The main
+	# worktree is the common dir's parent. `git worktree list` cannot name it for a --separate-git-dir
+	# checkout (git reports the git dir's parent and records no worktree path), so that one case
+	# falls through to the skip message below, which names the override variable.
+	# Physical absolute git paths without `rev-parse --path-format` (git < 2.31 lacks it).
+	abs_git_path() {
+		local d
+		d="$(git -C "${repo_root}" rev-parse "$1" 2>/dev/null || true)"
+		[[ -n ${d} ]] || return 0
+		[[ ${d} == /* ]] || d="${repo_root}/${d}"
+		(cd "${d}" 2>/dev/null && pwd -P) || true
+	}
+	common_dir="$(abs_git_path --git-common-dir)"
+	git_dir="$(abs_git_path --git-dir)"
+	# The common dir's parent counts only when it really is the dotfiles checkout (a --separate-git-dir
+	# metadata dir is not).
+	if [[ ${common_dir##*/} == ".git" && ${git_dir} != "${common_dir}" && -f "$(dirname "${common_dir}")/unix/home/.config/mise/tasks/bootstrap/session-takeover" ]]; then
+		repo_root="$(dirname "${common_dir}")"
+	elif [[ -n ${git_dir} && ${git_dir} != "${common_dir}" ]]; then
+		# A linked worktree whose main checkout git cannot name: never guess a sibling of the worktree.
+		repo_root="/unresolved-main-checkout/${repo_root##*/}"
+	fi
 	src_root="$(dirname "${repo_root}")/opencode-utils"
 fi
 src_dir="${src_root}/packages/typescript/src/plugin/session-takeover"
@@ -32,7 +56,7 @@ if [[ -d ${src_dir} ]]; then
 elif [[ -n ${src_override} ]]; then
 	echo "bootstrap:session-takeover: ${src_override} is not an opencode-utils checkout (no packages/typescript/src/plugin/session-takeover); skipping plugin install" >&2
 else
-	echo "bootstrap:session-takeover: no opencode-utils checkout at ${src_root}; skipping plugin install" >&2
+	echo "bootstrap:session-takeover: no opencode-utils checkout at ${src_root} (looked beside the main dotfiles checkout; set OPENCODE_UTILS_SRC to override); skipping plugin install" >&2
 fi
 
 # The plugin spawns `agentsview` (Bun.spawn argv) for its takeover tools, so a

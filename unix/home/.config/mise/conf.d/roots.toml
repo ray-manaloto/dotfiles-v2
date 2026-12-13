@@ -1,0 +1,31 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+# One dev root and the roots derived from it (issue #852). Every consumer reads these names instead of a literal
+# dev path: mise templates use {{ vars.<name> }}, processes read the DOTFILES_* env exports.
+#   dev_root       DOTFILES_DEV_ROOT       default <HOME>/dev; export DOTFILES_DEV_ROOT to move all four
+#   repos_root     DOTFILES_REPOS_ROOT     <dev_root>/github: the owner directories (ray-manaloto, jdx, ...) live here
+#   worktree_root  DOTFILES_WORKTREE_ROOT  <dev_root>/worktrees.noindex: Spotlight skips a .noindex directory
+#   scratch_root   DOTFILES_SCRATCH_ROOT   <dev_root>/tmp: disposable scratch (a guest keeps this default: scratch may vanish on recreate)
+# An unset, empty or blank DOTFILES_DEV_ROOT means the default. With HOME unset the default is /dev and the
+# dev-roots-sane doctor check fails (a template error here would abort every mise command, so the fragment reads no
+# files and never references env.HOME). A target that needs another value redeclares the var in its own layer
+# (config.container.toml sets worktree_root).
+#
+# Trust: mise [settings] are not templated, so trusted_config_paths cannot name these vars, and a MISE_TRUSTED_CONFIG_PATHS
+# export would replace the settings list. First-level mise (cron, ssh, launchd, docker exec) sees only the settings list or
+# the image ENV, so the worktree root is deliberately in no trust list (no owner directory under it; each worktree is trusted
+# individually). The worktree-root-not-blanket-trusted doctor check asserts that effective list lacks worktree_root.
+
+[vars]
+dev_root = "{% set d = get_env(name='DOTFILES_DEV_ROOT', default='') | trim | trim_end(pat='/') %}{% if d %}{{ d }}{% else %}{{ get_env(name='HOME', default='') }}/dev{% endif %}"
+repos_root = "{{ vars.dev_root }}/github"
+worktree_root = "{{ vars.dev_root }}/worktrees.noindex"
+scratch_root = "{{ vars.dev_root }}/tmp"
+
+[env]
+DOTFILES_DEV_ROOT = "{{ vars.dev_root }}"
+DOTFILES_REPOS_ROOT = "{{ vars.repos_root }}"
+DOTFILES_WORKTREE_ROOT = "{{ vars.worktree_root }}"
+DOTFILES_SCRATCH_ROOT = "{{ vars.scratch_root }}"
+# The dotfiles-v2 checkout: an exported value (a guest image sets /workspace) wins, else the checkout that holds this
+# fragment through the symlinked global config dir (five levels up from conf.d).
+DOTFILES_V2_ROOT = "{% set pre = get_env(name='DOTFILES_V2_ROOT', default='') | trim %}{% if pre %}{{ pre }}{% else %}{{ [config_source | canonicalize | dirname, '../../../../..'] | join_path | canonicalize }}{% endif %}"
