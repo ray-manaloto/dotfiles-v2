@@ -114,7 +114,7 @@ run = '''
 set -u
 # CHECK_REV greps a git revision instead of the working tree (red proof on main's text); empty = working tree.
 pat='wip ?(<=|cap|limit)|(at most|max(imum)?|no more than|cap(ped)? at) (a |the )?[0-9a-z]+ (concurrent |parallel |busy |live |task |critical-path )*(agents?|tabs?|streams?|prs?)|(cap|limit|max|maximum) of [0-9a-z]+ (concurrent |task |agent )*(agents?|tabs?|streams?)|[0-9a-z]+ (concurrent |parallel )(task )?(agents?|tabs?|streams?)|[0-9a-z]+[ -]tab (cap|rule|limit)|(agent|tab|stream)s? cap\b|up to [0-9]+ (concurrent |parallel )?(agents?|tabs?|streams?)|max_agent_tabs|soft[- ]warn'
-hits=$(git grep -nIiE -e "$pat" ${CHECK_REV:-} -- 'AGENTS.md' 'GLOSSARY.md' 'ROADMAP.md' 'docs/agent-streams.md' 'docs/shipping' 'docs/claude-statusline.md' 'unix/home/.agents' 'unix/home/.config/mise/assets/agent-streams'); rc=$?
+hits=$(git grep -nIiE -e "$pat" ${CHECK_REV:-} -- 'AGENTS.md' 'GLOSSARY.md' 'ROADMAP.md' 'docs/agent-streams.md' 'docs/shipping' 'docs/claude-statusline.md' 'unix/home/.agents' 'unix/home/.config/mise/assets/agent-streams') && rc=0 || rc=$?
 if [ "$rc" -ge 2 ]; then echo "git grep failed (exit $rc)" >&2; exit "$rc"; fi
 if [ "$rc" -eq 0 ]; then
   printf '%s\n' "$hits" >&2
