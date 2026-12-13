@@ -135,7 +135,7 @@ def _runner(world: dict, calls: list | None = None) -> Callable:
         if argv[-1:] == ["--status"]:
             return 0, world["gate"]
         if "container:shell" in argv:  # into a project guest
-            if argv[-1].startswith("kill -TERM"):
+            if "kill -TERM" in argv[-1]:
                 world.setdefault("killed", []).append(argv[-1])
                 world["ps"] = ""
                 return 0, ""
@@ -1646,7 +1646,8 @@ def test_a_live_guest_session_refuses_unless_replace_and_end_waits_for_exit(
     plan = _check(world, "a-claude", replace=True, **kw)
     assert plan.reasons == [] and plan.guest_pids == [11]
     assert al.end_guest_session(plan, _runner(world)) == ""
-    assert world["killed"] == ["kill -TERM 11"]
+    assert len(world["killed"]) == 1 and world["killed"][0].endswith("&& kill -TERM 11")
+    assert "--name a-claude --remote-control a-claude" in world["killed"][0]
 
 
 def test_end_guest_session_does_not_report_success_when_the_process_read_fails() -> (
@@ -1660,3 +1661,10 @@ def test_end_guest_session_does_not_report_success_when_the_process_read_fails()
         return next(reads)
 
     assert "cannot read the processes" in al.end_guest_session(plan, run)
+
+
+def test_dotfiles_v2_uses_the_bare_project_selector_and_the_pinned_export() -> None:
+    assert al.project_arg("dotfiles-v2") == "dotfiles-v2"
+    assert al.project_arg("cpp-core") == "ray-manaloto/cpp-core"
+    argv = al.guest_shell("dotfiles-v2", "ps")
+    assert argv[:3] == ["mise", "-C", str(al.REPO)] and argv[-2] == "dotfiles-v2"

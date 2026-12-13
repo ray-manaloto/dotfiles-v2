@@ -39,7 +39,7 @@ A container session outlives its terminal: ending the Mac-side tab does not stop
 therefore reads the guest's process list (`container:shell ... ps`), matches a `claude` process only when its own args
 carry `--name <name> --remote-control <name>` (project guests share one process list, so `claude` alone never matches),
 and refuses to start a second session while one runs. `--replace` ends it first with `kill -TERM <verified pid>` (never
-a name pattern) and waits up to 30 s for the exit. `--resume` adds `container:rc --resume` (`claude --continue`), so the
+a name pattern) and waits for the exit (30 s budget, checked after each process read, which has its own 60 s subprocess timeout). `--resume` adds `container:rc --resume` (`claude --continue`), so the
 same conversation and remote-control session return in a new window-owned tab.
 
 Doctor row `agent-tabs-in-repo-space` fails when a live agent terminal has no space, is a child that dies with its

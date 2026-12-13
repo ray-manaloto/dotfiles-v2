@@ -1112,11 +1112,11 @@ def _caller_space(runner: Runner) -> str:
 
 def agent_argv(plan: Plan) -> list[str]:
     if plan.target == "container":
-        # container:rc needs a TTY, so it is the tab's own argv; mise runs it from the dotfiles-v2 checkout.
-        dotfiles = repos_path("dotfiles-v2")
+        # container:rc needs a TTY, so it is the tab's own argv; mise loads it from the pinned export this module runs
+        # from (REPO), never from the editable checkout.
         return [
-            "mise", "-C", str(dotfiles), "run", "container:rc",
-            "--project", f"{OWNER}/{plan.repo}", "--name", plan.slug,
+            "mise", "-C", str(REPO), "run", "container:rc",
+            "--project", project_arg(plan.repo), "--name", plan.slug,
             *(["--resume"] if plan.resume else []), *([plan.prompt_text] if plan.prompt_text else []),
         ]  # fmt: skip
     prompt = (
@@ -1145,13 +1145,27 @@ def tab_new_argv(plan: Plan) -> list[str]:
     ]  # fmt: skip
 
 
+def project_arg(repo: str) -> str:
+    """The `-p/--project` selector of container:rc and container:shell: bare for dotfiles-v2, owner/repo otherwise."""
+    return repo if repo == "dotfiles-v2" else f"{OWNER}/{repo}"
+
+
 def guest_shell(repo: str, command: str) -> list[str]:
-    # container:shell is a dotfiles-v2 task, and the caller's directory is another repo's checkout.
-    dotfiles = str(repos_path("dotfiles-v2"))
+    # container:shell is a dotfiles-v2 task and the caller's directory is another repo's checkout, so it runs from
+    # the pinned export (REPO), never from the editable checkout.
     return [
-        "mise", "-C", dotfiles, "run", "-q", "container:shell", "--target", "pc", "--host", "pc",
-        "-p", f"{OWNER}/{repo}", command,
+        "mise", "-C", str(REPO), "run", "-q", "container:shell", "--target", "pc", "--host", "pc",
+        "-p", project_arg(repo), command,
     ]  # fmt: skip
+
+
+def kill_command(pid: int, name: str) -> str:
+    """Guest command that signals `pid` only while its own args still name the session (guards against pid reuse);
+    `name` is a validated slug, so it is safe to embed."""
+    return (
+        f"tr '\\0' ' ' < /proc/{int(pid)}/cmdline | grep -Eq ' --name {name} --remote-control {name}( |$)' "
+        f"&& kill -TERM {int(pid)}"
+    )
 
 
 def session_pids(ps_output: str, name: str) -> list[int]:
@@ -1193,9 +1207,8 @@ def end_guest_session(plan: Plan, runner: Runner, wait: float = 30.0) -> str:
     empty on success, else why a second session must not start."""
     pids, why = guest_sessions(runner, plan.repo, plan.slug)
     for pid in pids:
-        code, out = runner(guest_shell(plan.repo, f"kill -TERM {int(pid)}"))
-        if code != 0:
-            return f"kill -TERM {pid} in proj-{plan.repo} failed: {out.strip()[:200]}"
+        # A failed kill means the process already exited or is no longer that session; the re-read below decides.
+        runner(guest_shell(plan.repo, kill_command(pid, plan.slug)))
     deadline = time.monotonic() + wait
     while not why:
         pids, why = guest_sessions(runner, plan.repo, plan.slug)

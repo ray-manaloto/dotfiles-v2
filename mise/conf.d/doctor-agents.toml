@@ -109,26 +109,28 @@ hint = "Retype the named row's state from the derived one (the first word of the
 
 # Live state check (docs/agent-streams.md, "One space per repository"): every live agent terminal belongs to the
 # window (no parent, so it outlives the tab that started it), sits in a space, and that space is named after its
-# repository. A container session runs in the guest, so its repository is the `-p`/`--project ray-manaloto/<repo>`
-# in its argv and the Mac-side folder does not matter; any other terminal is judged by the folder it was opened in
-# (top-level `cwd` of `hc get`) or runs in (`foreground.cwd`). A host without hc passes.
+# repository. A container session (its argv runs container:rc or container:shell) lives in the guest, so its
+# repository is the `-p`/`--project` of that command and the Mac-side folder does not matter; any other terminal is
+# judged by the folder it runs in (`foreground.cwd`), else the folder it was opened in (`cwd` of `hc get`). A host
+# without hc passes; an unreadable terminal fails the row.
 [doctor.checks.agent-tabs-in-repo-space]
-description = "Fails when a live agent terminal is hidden (no herdr space), is a child that dies with its parent, or sits in a space not named after its repository (the --project of a container session, else the folder it was opened in or runs in); passes without hc"
+description = "Fails when a live agent terminal is hidden (no herdr space), is a child that dies with its parent, or sits in a space not named after its repository (the --project of a container:rc/container:shell command, else the folder it runs in or was opened in), or a terminal cannot be read; passes without hc"
 timeout = "60s"
 run = '''
 set -eu
 command -v hc >/dev/null && hc ls --json >/dev/null 2>&1 || exit 0
 repos="${DOTFILES_REPOS_ROOT:?}/ray-manaloto/"
 wts="${DOTFILES_WORKTREE_ROOT:?}/"
-bad=$(hc ls --json | jq -r '.terminals[] | select(.state == "live" and (.address | contains("/") | not)) | .address' |
-  while read -r t; do hc get "$t" --json; done |
-  jq -rs --arg r "$repos" --arg w "$wts" 'def repo: if startswith($r) then .[($r | length):] | split("/")[0]
+details=$(hc ls --json | jq -r '.terminals[] | select(.state == "live" and (.address | contains("/") | not)) | .address' |
+  while read -r t; do hc get "$t" --json || { echo "agent-tabs-in-repo-space: hc get $t failed" >&2; exit 1; }; done)
+bad=$(printf '%s\n' "$details" | jq -rs --arg r "$repos" --arg w "$wts" 'def repo: if startswith($r) then .[($r | length):] | split("/")[0]
       elif startswith($w) then .[($w | length):] | split("/")[0] else "" end;
-    def project: (.argv // []) as $a | [range(0; ($a | length) - 1) | select($a[.] == "--project" or $a[.] == "-p") | $a[. + 1]
-      | select(startswith("ray-manaloto/")) | ltrimstr("ray-manaloto/")];
+    def project: (.argv // []) as $a | if ($a | any(. == "container:rc" or . == "container:shell")) then
+      [range(0; ($a | length) - 1) | select($a[.] == "--project" or $a[.] == "-p") | $a[. + 1]
+       | select(startswith("ray-manaloto/") or . == "dotfiles-v2") | ltrimstr("ray-manaloto/")] else [] end;
     .[] | select(.status.app as $a | ["claude-code","codex","antigravity","opencode"] | index($a)) |
-    (project) as $proj | ([(.cwd // "" | repo), (.foreground.cwd // "" | repo)] | map(select(. != ""))) as $dirs |
-    (if ($proj | length) > 0 then $proj else $dirs end) as $repos | (.labels["herdr.space"] // "") as $sp |
+    (project) as $proj | ((.foreground.cwd // "" | repo) as $f | (.cwd // "" | repo) as $o | if $f != "" then $f else $o end) as $dir |
+    (if ($proj | length) > 0 then $proj elif $dir != "" then [$dir] else [] end) as $repos | (.labels["herdr.space"] // "") as $sp |
     ((.labels.where // "") | split(" / ")[0]) as $sn |
     (if $sp == "" then "hidden (no space)"
      elif .die_with_parent and .parent then "child of \(.parent), dies with it"
