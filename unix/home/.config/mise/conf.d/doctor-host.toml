@@ -52,7 +52,7 @@ run = '''
 e=$(mise -C ~ env -J) || exit 1
 for v in DOTFILES_DEV_ROOT DOTFILES_REPOS_ROOT DOTFILES_WORKTREE_ROOT DOTFILES_SCRATCH_ROOT; do
   p=$(printf '%s' "$e" | jq -r --arg v "$v" '.[$v] // ""')
-  case "$p" in *//*|*/.|*/..|*/./*|*/../*) ;; /?*/?*) continue ;; esac; echo "dev-roots-sane: $v='$p' must be absolute, have two or more components and no double slash, . or .. component" >&2; exit 1
+  case "$p" in *//*|*/.|*/..|*/./*|*/../*|*:*) ;; /?*/?*) continue ;; esac; echo "dev-roots-sane: $v='$p' must be absolute, have two or more components and no double slash, colon, . or .. component" >&2; exit 1
 done
 v2=$(printf '%s' "$e" | jq -r '.DOTFILES_V2_ROOT // ""')
 [ -f "$v2/unix/home/.config/mise/conf.d/roots.toml" ] || { echo "dev-roots-sane: DOTFILES_V2_ROOT='$v2' does not hold unix/home/.config/mise/conf.d/roots.toml" >&2; exit 1; }
