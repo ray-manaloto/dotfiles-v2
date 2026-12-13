@@ -1,3 +1,0 @@
-#!/bin/sh
-# Stub of the macOS system rsync (openrsync), which rejects --mkpath.
-exit 1
