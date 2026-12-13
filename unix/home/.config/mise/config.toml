@@ -73,7 +73,7 @@ fzf = "0.75.0"
   "vcpkg-standalone-bundle.tar.gz",
 ], rename_exe = "vcpkg", platforms = { macos-arm64 = { asset_pattern = "vcpkg-macos" }, linux-x64 = { asset_pattern = "vcpkg-glibc" }, linux-arm64 = { asset_pattern = "vcpkg-glibc-arm64" } } }
 "github:openai/openai-cli" = { version = "1.64.0", bin = "openai", platforms = { macos-arm64 = { asset_pattern = "openai_*_macos_arm64.zip" }, linux-arm64 = { asset_pattern = "openai_*_linux_arm64.tar.gz" }, linux-x64 = { asset_pattern = "openai_*_linux_amd64.tar.gz" } } }
-"github:ray-manaloto/shipkit" = { version = "0.1.7", minimum_release_age = "0s" }
+"github:ray-manaloto/shipkit" = { version = "0.1.8", minimum_release_age = "0s" }
 ghalint = "1.6.0"
 github-cli = "2.107.0"
 hadolint = "2.16.1"
@@ -88,14 +88,14 @@ mold = { version = "3.0.0", os = ["linux"] }
 ninja = "1.13.2"
 node = "26.15.0"
 "npm:@opencode/browse" = { version = "0.4.0", minimum_release_age = "0s" }
-"npm:@vercel/board" = { version = "0.78.0", minimum_release_age = "0s" }
+"npm:@vercel/board" = { version = "0.79.0", minimum_release_age = "0s" }
 "npm:apify-cli" = "1.15.0"
 "npm:ctx7" = { version = "0.13.3", minimum_release_age = "0s" }
 "npm:firecrawl-cli" = { version = "1.30.0", minimum_release_age = "0s" }
 "npm:openwiki" = { version = "0.9.0", allow_builds = [
   "better-sqlite3",
 ], minimum_release_age = "0s" }
-"npm:renovate" = { version = "45.30.3", trust_policy_excludes = [
+"npm:renovate" = { version = "45.31.0", trust_policy_excludes = [
   "@yarnpkg/libzip@3.2.2",
 ] }
 "npm:skills" = { version = "1.10.1", minimum_release_age = "0s" }
@@ -145,8 +145,8 @@ tombi = "1.12.0"
 ty = "1.4.0"
 typos = "1.53.0"
 usage = { version = "7.6.0", workflow = "publish-cli.yml", minimum_release_age = "0s" }
-uv = "0.13.14"
-yt-dlp = "2026.12.06"
+uv = "0.13.15"
+yt-dlp = "2026.12.12"
 zizmor = "1.33.1"
 zoxide = "0.11.0"
 
@@ -586,6 +586,27 @@ elif [ -d ~/.gemini/config/skills ]; then
   else
     rmdir ~/.gemini/config/skills 2>/dev/null || true
   fi
+fi
+# Retire the Claude compaction pins and idleCompaction=false (D149, which supersedes D127): a merge fragment never
+# deletes a live key (docs/harness-config.md, Retiring a key). The env pin and idleCompaction=false are governed keys, so
+# they go whatever the env value is; a top-level autoCompactWindow goes only at a value this repo pinned (200000, 400000,
+# 500000), so an unknown value stays and drift reports it. modelSettings is the owner's (/autocompact): it is touched only
+# in a run that finds the env pin, the signature of the D127 state. While the pin was set it overrode every per-model
+# window, so no per-model value was in effect and nothing effective is lost; the pin is removed in the same run, so this
+# fires at most once per host, and a window saved later with /autocompact is never touched. In that run every modelSettings
+# entry loses an autoCompactWindow at a pinned value (200000, 400000, 500000); other values and other keys stay.
+# A symlinked settings.json is skipped: the merge entries deliver a regular 0600 file, and mv would replace a link.
+_cl_set=~/.claude/settings.json
+_cl_jq='def pinned: type == "number" and (. == 200000 or . == 400000 or . == 500000);
+  ((.env | type) == "object" and (.env | has("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))) as $pin
+  | (if (.autoCompactWindow | pinned) then del(.autoCompactWindow) else . end)
+  | (if .idleCompaction == false then del(.idleCompaction) else . end)
+  | (if $pin and ((.modelSettings | type) == "object") then .modelSettings |= map_values(if type == "object" and (.autoCompactWindow | pinned) then del(.autoCompactWindow) else . end) else . end)
+  | (if (.env | type) == "object" then del(.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) else . end)'
+if [ -f "${_cl_set}" ] && [ ! -L "${_cl_set}" ] && command -v jq >/dev/null 2>&1 && ! jq -e "(${_cl_jq}) == ." "${_cl_set}" >/dev/null 2>&1; then
+  _cl_new="$(mktemp "${_cl_set}.XXXXXX")" &&
+    jq "${_cl_jq}" "${_cl_set}" >"${_cl_new}" &&
+    mv "${_cl_new}" "${_cl_set}" || rm -f "${_cl_new:-}"
 fi
 '''
 
