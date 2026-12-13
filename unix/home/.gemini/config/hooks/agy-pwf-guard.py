@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -633,9 +634,11 @@ def _split_shell_segments(command: str, *, _depth: int = 0) -> list[list[str]]:
 
 def _extract_worktree_targets(
     command: str, base_dir: Path | None
-) -> list[tuple[str, list[Path]]]:
-    """Extract all `(label_slug, extra_wt_dirs)` from `worktree:rm` and `git worktree remove` calls."""
-    targets: list[tuple[str, list[Path]]] = []
+) -> list[tuple[str, list[Path], tuple[list[Path], list[Path], tuple[str, ...]]]]:
+    """Extract all `(label_slug, extra_wt_dirs, (git_starts, exact_paths, suffix))` from `worktree:rm` and `git worktree remove` calls."""
+    targets: list[
+        tuple[str, list[Path], tuple[list[Path], list[Path], tuple[str, ...]]]
+    ] = []
     seen: set[tuple[str, str]] = set()
     mise_val_flags = {"-C", "--cd", "-E", "--env", "-j", "--jobs", "--profiles"}
     git_val_flags = {
@@ -715,7 +718,8 @@ def _extract_worktree_targets(
                     key = (token, str(mise_dir) if mise_dir else "")
                     if key not in seen:
                         seen.add(key)
-                        targets.append((token, [mise_dir] if mise_dir else []))
+                        mise_dirs = [mise_dir] if mise_dir else []
+                        targets.append((token, mise_dirs, (mise_dirs, [], ())))
                 break
         elif prog == "git":
             git_base = base_dir
@@ -770,12 +774,21 @@ def _extract_worktree_targets(
                     resolved_dirs.append(cand_path.resolve(strict=False))
                 elif git_base is not None:
                     resolved_dirs.append((git_base / cand_path).resolve(strict=False))
-                slug = cand_path.name
+                slug = (
+                    (resolved_dirs[0].name if resolved_dirs else "")
+                    or cand_path.name
+                    or token
+                )
                 if slug:
                     key = (slug, str(resolved_dirs[0]) if resolved_dirs else "")
                     if key not in seen:
                         seen.add(key)
-                        targets.append((slug, resolved_dirs))
+                        git_starts = [git_base] if git_base is not None else []
+                        # A relative argument (`foo`, `ext/foo`) also names a registered worktree by its trailing path.
+                        suffix = () if cand_path.is_absolute() else cand_path.parts
+                        targets.append(
+                            (slug, resolved_dirs, (git_starts, resolved_dirs, suffix))
+                        )
                 break
     return targets
 
@@ -832,6 +845,87 @@ def _plans_for_worktree_dir(wt_dir: Path, slug: str) -> list[Path]:
                 if candidate.parent.name != ".archive":
                     found.append(candidate)
     return [p for p in found if p.is_file()]
+
+
+def _git_worktree_entries(start: Path) -> list[tuple[Path, str]]:
+    """`(path, branch ref)` for every worktree git knows from `start`, main checkout first."""
+    if not start.is_dir():
+        return []
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_DIR")}
+    for key in ("GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
+        env.pop(key, None)
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(start), "worktree", "list", "--porcelain", "-z"],
+            capture_output=True,
+            timeout=5,
+            check=False,
+            env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    entries: list[tuple[Path, str]] = []
+    path: Path | None = None
+    branch = ""
+    for field in [os.fsdecode(f) for f in [*proc.stdout.split(b"\0"), b""]]:
+        if field.startswith("worktree "):
+            path, branch = Path(field[len("worktree ") :]), ""
+        elif field.startswith("branch "):
+            branch = field[len("branch ") :]
+        elif not field and path is not None:
+            entries.append((path, branch))
+            path = None
+    return entries
+
+
+def _git_worktree_dirs(
+    base_dir: Path | None,
+    slug: str,
+    starts: list[Path],
+    exact: list[Path],
+    suffix: tuple[str, ...] = (),
+) -> list[Path]:
+    """Linked worktrees for `slug` as git reports them, wherever they live.
+
+    Asks git from the cwd and every `-C` directory (so the answer is the same from the
+    main checkout or from inside any worktree). When the command names a registered
+    worktree by path (`exact`), that worktree alone is the target; otherwise a worktree
+    matches by its `wt/<slug>` branch or by directory name `<slug>` / `<repo>-<slug>`.
+    """
+    # The command's effective directory (`-C`) replaces the hook cwd; the cwd is used only when
+    # the command does not override it. Each start is listed once.
+    starts = [d for d in (*(starts or [base_dir]),) if d is not None]
+    listings: dict[str, list[tuple[Path, str]]] = {}
+    for start in starts:
+        key = str(start.resolve(strict=False))
+        if key not in listings:
+            listings[key] = _git_worktree_entries(start)
+    found: list[Path] = []
+    named = {str(d.resolve(strict=False)) for d in exact}
+    for entries in listings.values():
+        for wt_path, _ in entries[1:]:
+            resolved = wt_path.resolve(strict=False)
+            if str(resolved) in named and resolved not in found:
+                found.append(resolved)
+    if found or (exact and not suffix):
+        # A path the command names is the only target; an unregistered one stays unresolved.
+        # A bare name (`git worktree remove foo`) may still match a registered worktree by its trailing name.
+        return found
+    for entries in listings.values():
+        for wt_path, branch in entries[1:]:
+            resolved = wt_path.resolve(strict=False)
+            if suffix:
+                # git matches a relative argument against the registered paths' trailing components.
+                if wt_path.parts[-len(suffix) :] == suffix and resolved not in found:
+                    found.append(resolved)
+            elif (
+                branch == f"refs/heads/wt/{slug}"
+                or wt_path.name in (slug, f"{entries[0][0].name}-{slug}")
+            ) and resolved not in found:
+                found.append(resolved)
+    return found
 
 
 def _candidate_worktree_plans(base_dir: Path | None, slug: str) -> list[Path]:
@@ -1087,7 +1181,8 @@ def _check_worktree_rm(
     shared_details = _read_shared_review_details()
     valid_outcomes = ("proposed", "no_new_proposals", "applied")
 
-    for slug, extra_wt_dirs in targets:
+    for slug, extra_wt_dirs, (git_starts, exact_dirs, suffix) in targets:
+        resolved_by_git = False
         plans = _candidate_worktree_plans(base_dir, slug)
         seen_keys = {str(p.resolve(strict=False)) for p in plans}
         for wt_dir in extra_wt_dirs:
@@ -1096,8 +1191,25 @@ def _check_worktree_rm(
                 if ekey not in seen_keys:
                     seen_keys.add(ekey)
                     plans.append(extra_plan)
+        for git_wt in _git_worktree_dirs(
+            base_dir, slug, git_starts, exact_dirs, suffix
+        ):
+            resolved_by_git = True
+            for extra_plan in _plans_for_worktree_dir(git_wt, slug):
+                ekey = str(extra_plan.resolve(strict=False))
+                if ekey not in seen_keys:
+                    seen_keys.add(ekey)
+                    plans.append(extra_plan)
         if not plans:
-            continue
+            if resolved_by_git:
+                continue
+            return _deny(
+                f"PWF/learn guard: cannot resolve a worktree for '{slug}' "
+                "(`git worktree list` has no matching entry). Refusing the removal "
+                "because its plan's `/learn` review cannot be checked; verify the "
+                "slug with `git worktree list` (an already-removed worktree needs no "
+                "`worktree:rm`) and retry from the main checkout."
+            )
 
         for plan_path in plans:
             try:
@@ -2195,6 +2307,183 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
                 f"case 18b matching error_count should allow: {res18b}"
             )
             checks.append("worktree_rm_errors_encountered_cross_check")
+
+            # 18b. Worktrees resolve through git, wherever they live (arbitrary root,
+            # `.worktrees` dir), from the main checkout or another worktree; an unknown
+            # slug fails closed.
+            real = root / "real-repo"
+            real.mkdir()
+            git_env = {
+                **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                "GIT_CONFIG_GLOBAL": os.devnull,
+            }
+
+            def _git(*argv: str) -> None:
+                subprocess.run(
+                    ["git", "-C", str(real), *argv],
+                    check=True,
+                    capture_output=True,
+                    env=git_env,
+                )
+
+            _git("init", "-q", "-b", "main")
+            _git(
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "i",
+            )
+            real_plans: dict[str, Path] = {}
+            for slug, wt_dir in (
+                ("rootwt", root / "wt-root" / "real-repo" / "rootwt"),
+                ("dotwt", root / "real-repo.worktrees" / "dotwt"),
+            ):
+                wt_dir.parent.mkdir(parents=True, exist_ok=True)
+                _git("worktree", "add", "-q", "-b", f"wt/{slug}", str(wt_dir))
+                real_plans[slug] = wt_dir / ".planning" / slug / "task_plan.md"
+                real_plans[slug].parent.mkdir(parents=True)
+                real_plans[slug].write_text(
+                    "# W\n\n### Phase 1: Do\n**Status:** complete\n", encoding="utf-8"
+                )
+
+            def _rm_decision(cwd: Path, command: str) -> dict[str, Any]:
+                return _run_hook(
+                    {
+                        "cwd": str(cwd),
+                        "toolCall": {
+                            "name": "run_command",
+                            "args": {"CommandLine": command},
+                        },
+                    }
+                )
+
+            os.environ["XDG_STATE_HOME"] = str(root / "xdg-state-18b")
+            for slug, plan in real_plans.items():
+                for cwd in (real, plan.parents[2]):
+                    res = _rm_decision(cwd, f"mise run worktree:rm {slug}")
+                    assert res.get("decision") == "deny", (
+                        f"git-resolved {slug} (cwd={cwd}) must deny unreviewed: {res}"
+                    )
+            # A `mise -C <worktree>` directory is not the target; `.` and `..` resolve to a path.
+            noplan_dir = root / "wt-root" / "real-repo" / "noplan"
+            _git("worktree", "add", "-q", "-b", "wt/noplan", str(noplan_dir))
+            dot_cwd = real_plans["dotwt"].parents[2]
+            for cwd, cmd in (
+                (real, f"mise -C {noplan_dir} run worktree:rm bogus"),
+                (dot_cwd, "git worktree remove ."),
+                (dot_cwd, "git worktree remove --force .."),
+            ):
+                res = _rm_decision(cwd, cmd)
+                assert res.get("decision") == "deny", f"{cmd!r} must deny: {res}"
+            # `git -C <repo>` from a cwd outside any repo still resolves the worktree by path.
+            outside = _rm_decision(root, f"git -C {real} worktree remove {noplan_dir}")
+            assert outside == _allow(), (
+                f"-C start must resolve a plan-less worktree: {outside}"
+            )
+            # A worktree whose directory name differs from its branch slug, with a dated plan dir.
+            custom = root / "wt-root" / "real-repo" / "custom"
+            _git("worktree", "add", "-q", "-b", "wt/feature", str(custom))
+            dated = custom / ".planning" / "2026-12-12-feature"
+            dated.mkdir(parents=True)
+            (dated / "task_plan.md").write_text(
+                "# F\n\n### Phase 1: Do\n**Status:** complete\n", encoding="utf-8"
+            )
+            for cmd in (
+                f"git worktree remove {custom}",
+                "mise run worktree:rm feature",
+            ):
+                res = _rm_decision(real, cmd)
+                assert res.get("decision") == "deny", f"{cmd!r} must deny: {res}"
+            # `-C` selects the repository: an unreviewed same-slug worktree in the cwd repo is not its target.
+            other = root / "real-other"
+            other.mkdir()
+            subprocess.run(
+                ["git", "-C", str(other), "init", "-q", "-b", "main"],
+                check=True,
+                capture_output=True,
+                env=git_env,
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(other),
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "i",
+                ],
+                check=True,
+                capture_output=True,
+                env=git_env,
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(other),
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    "wt/rootwt",
+                    str(root / "wt-other" / "rootwt"),
+                ],
+                check=True,
+                capture_output=True,
+                env=git_env,
+            )
+            res = _rm_decision(real, f"mise -C {other} run worktree:rm rootwt")
+            assert res == _allow(), f"-C repo decides, not the cwd repo: {res}"
+            # A path registered only in another repository is not resolved from this one.
+            res = _rm_decision(
+                real, f"git worktree remove {root / 'wt-other' / 'rootwt'}"
+            )
+            assert res.get("decision") == "deny", (
+                f"foreign repo path must not resolve: {res}"
+            )
+            res = _rm_decision(real, "mise run worktree:rm no-such-slug")
+            assert res.get("decision") == "deny", (
+                f"unknown slug must fail closed: {res}"
+            )
+            reviewed = real_plans["rootwt"]
+            reviews_18b = _shared_reviews_path()
+            reviews_18b.parent.mkdir(parents=True, exist_ok=True)
+            reviews_18b.write_text(
+                json.dumps(
+                    {
+                        "plan_key": str(reviewed.resolve()),
+                        "plan_sha256": hashlib.sha256(
+                            reviewed.read_bytes()
+                        ).hexdigest(),
+                        "outcome": "no_new_proposals",
+                        "timestamp_unix_ns": 500,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            assert _rm_decision(real, "mise run worktree:rm rootwt") == _allow(), (
+                "reviewed git-resolved worktree must allow"
+            )
+            # A bare name git resolves by trailing name is checked against that worktree (reviewed: allow).
+            assert _rm_decision(real, "git worktree remove rootwt") == _allow(), (
+                "bare registered name must resolve through git"
+            )
+            # An unregistered path never falls back to a same-named registered worktree.
+            res = _rm_decision(real, f"git worktree remove {root / 'gone' / 'rootwt'}")
+            assert res.get("decision") == "deny", f"unregistered path must deny: {res}"
+            checks.append("worktree_rm_resolved_through_git_fail_closed")
 
             # 19. Claude/Codex harness modes reuse the same PLAN_ID enforcement:
             # no pin (ambiguous plans) denies, mise.local.toml pin allows.
