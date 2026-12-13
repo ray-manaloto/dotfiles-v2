@@ -106,6 +106,10 @@ consider_worktree() {
 	wt_common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 	repo_common="$(git -C "$3" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 	[[ -n ${wt_common} && ${wt_common} == "${repo_common}" ]] || return 0
+	# The path itself must be the worktree's top level, not a plain directory inside some other checkout.
+	local top
+	top="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null || true)"
+	[[ -n ${top} && "$(cd "${top}" && pwd -P)" == "$(cd "$1" && pwd -P)" ]] || return 0
 	add_unique paths "$1"
 }
 for repo in ${repos[@]+"${repos[@]}"}; do

@@ -854,7 +854,7 @@ def _git_worktree_entries(start: Path) -> list[tuple[Path, str]]:
         proc = subprocess.run(
             ["git", "-C", str(start), "worktree", "list", "--porcelain", "-z"],
             capture_output=True,
-            timeout=10,
+            timeout=5,
             check=False,
             env=env,
         )
@@ -889,18 +889,24 @@ def _git_worktree_dirs(
     worktree by path (`exact`), that worktree alone is the target; otherwise a worktree
     matches by its `wt/<slug>` branch or by directory name `<slug>` / `<repo>-<slug>`.
     """
-    starts = [d for d in (base_dir, *starts, *exact) if d is not None]
+    # The command's effective directory (`-C`) replaces the hook cwd; the cwd is used only when
+    # the command does not override it. Each start is listed once.
+    starts = [d for d in (*(starts or [base_dir]), *exact) if d is not None]
+    listings: dict[str, list[tuple[Path, str]]] = {}
+    for start in starts:
+        listings.setdefault(
+            str(start.resolve(strict=False)), _git_worktree_entries(start)
+        )
     found: list[Path] = []
     named = {str(d.resolve(strict=False)) for d in exact}
-    for start in starts:
-        for wt_path, _ in _git_worktree_entries(start)[1:]:
+    for entries in listings.values():
+        for wt_path, _ in entries[1:]:
             resolved = wt_path.resolve(strict=False)
             if str(resolved) in named and resolved not in found:
                 found.append(resolved)
     if found:
         return found
-    for start in starts:
-        entries = _git_worktree_entries(start)
+    for entries in listings.values():
         for wt_path, branch in entries[1:]:
             resolved = wt_path.resolve(strict=False)
             if (
@@ -2380,6 +2386,52 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             ):
                 res = _rm_decision(real, cmd)
                 assert res.get("decision") == "deny", f"{cmd!r} must deny: {res}"
+            # `-C` selects the repository: an unreviewed same-slug worktree in the cwd repo is not its target.
+            other = root / "real-other"
+            other.mkdir()
+            subprocess.run(
+                ["git", "-C", str(other), "init", "-q", "-b", "main"],
+                check=True,
+                capture_output=True,
+                env=git_env,
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(other),
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "i",
+                ],
+                check=True,
+                capture_output=True,
+                env=git_env,
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(other),
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    "wt/rootwt",
+                    str(root / "wt-other" / "rootwt"),
+                ],
+                check=True,
+                capture_output=True,
+                env=git_env,
+            )
+            res = _rm_decision(real, f"mise -C {other} run worktree:rm rootwt")
+            assert res == _allow(), f"-C repo decides, not the cwd repo: {res}"
             res = _rm_decision(real, "mise run worktree:rm no-such-slug")
             assert res.get("decision") == "deny", (
                 f"unknown slug must fail closed: {res}"
