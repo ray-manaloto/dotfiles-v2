@@ -158,12 +158,14 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         `"query": "TODO", "result": "TODO"`, and the guard refuses a `TODO` until it is replaced. A report with no
         `research` is refused with a migration message pointing at `--print-template`. The guard checks the
         report is complete, not that the research was thorough; the reviewer and PR body are still where quality is judged.
-      **Verification altitude (`verification_altitude`, warn-only while missing).** The block carries a top-level
+      **Verification altitude (`verification_altitude`, required).** The block carries a top-level
         `verification_altitude: {"result", "note"}` object, filled per the `verification-altitude` skill. `result` is one of
         `checks-only`, `project-code-tests`, `both`, `reduction-step` or `no-verification-change`; `note` names the check or
         test that verifies the change. `--print-template` emits `TODO` for both, and the guard refuses a `TODO`. A report with no
-        `verification_altitude` draws a stderr warning (migration message pointing at `--print-template`) so in-flight
-        PRs keep shipping; follow-up 2026-12-11: flip it to required once the merge queue drains.
+        `verification_altitude` is refused with a migration message pointing at `--print-template`.
+        Verification budget (#844): a check of live or repo state is a `run =` shell line in `[doctor.checks.*]`, an hk builtin or a short shell task. New lines under `tests/`, `tasks/py/doctor_checks.py` or `tests/fixtures/doctor-canaries/` need a written justification that the change tests logic in our own code (a `Verification-Justification: <reason>` commit trailer; the `verification-budget` pre-push step fails on net growth without one). Proof for a state check is one red and one green run pasted in the PR body.
+        Every harness runs the `verification-altitude-reviewer` definition (read-only) before recording Stage 1; the
+        `verification_altitude.note` carries its verdict line (`verification-altitude-reviewer: ok` or `n findings`, each addressed).
         The `verification-altitude-reviewer` agent (Stage 1, read-only) is the owner of this item: its findings
         must be addressed or explained, a deletion outside a staged reduction series is refused, and the Tier A
         set of the project's reduction plan is never dropped.
