@@ -102,25 +102,3 @@ description = "pc is current (D121-D125): the pc-update timers and the tracked r
 run = "python3 -I -B tasks/py/doctor_checks.py pc-updates-current"
 timeout = "60s"
 hint = "Run `mise run pc:update --plan` to see what is pending, `mise run pc:update` to update now, or `mise run pc:apply-system --apply` when the detector never ran. Details: `mise run doctor:explain pc-updates-current`."
-
-# pc:sync applies only `dotfiles,tools,task`; system files, services and the firewall change only through
-# `pc:apply-system` (docs/shipping/lockstep-sync.md). This live check runs its read-only preview and fails while the
-# plan lists a CHANGE, so a pending system change cannot sit unseen. Offline pc or a sync holding the lock skips with a message.
-[doctor.checks.pc-system-current]
-description = "pc's system files, services and firewall match the declared plan: the read-only `pc:apply-system` preview lists no CHANGE line; skipped in CI and repo scope, and when pc is offline or a sync holds the lock"
-run = '''
-if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-}" = repo ]; then echo "pc-system-current: skipped (CI or repo scope)"; exit 0; fi
-rc=0; out=$(mise run -q pc:apply-system </dev/null 2>&1) || rc=$?
-case "$rc" in 4|75) echo "pc-system-current: skipped (pc offline or a sync holds the lock, exit $rc)"; exit 0;; esac
-changes=$(printf '%s\n' "$out" | grep -E '^(CHANGE|RUNNER|REFUSE) ' || true)
-if printf '%s\n' "$changes" | grep -q '^CHANGE '; then
-  printf '%s\n' "$changes" >&2
-  flag=; printf '%s\n' "$changes" | grep -q '^RUNNER ' && flag=' --allow-runner-change (only when every runner slot is idle)'
-  echo "pc-system-current: pending system change; run: mise run pc:apply-system --apply$flag" >&2
-  exit 1
-fi
-[ "$rc" -eq 0 ] || { printf '%s\n' "$out" | tail -n 5 >&2; echo "pc-system-current: preview failed (exit $rc)" >&2; exit 1; }
-echo "pc-system-current: nothing to apply"
-'''
-timeout = "120s"
-hint = "Run `mise run pc:apply-system` to see the plan, then `mise run pc:apply-system --apply` (add `--allow-runner-change` when a RUNNER line is listed and every slot is idle). Details: `mise run doctor:explain pc-system-current`."

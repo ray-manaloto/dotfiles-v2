@@ -113,10 +113,13 @@ def ns_stamp(ns: int | None = None) -> str:
     return f"{dt:%Y%m%dT%H%M%S}.{rem:09d}{dt:%z}"
 
 
-def state_dir() -> Path:
+def state_dir(create: bool = True) -> Path:
+    """The state directory. Read-only callers pass create=False: the doctor treats a missing directory as
+    "sync:all never ran here", so a status or doctor read must not be what creates it."""
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
     path = Path(base) / "dotfiles-v2" / "lockstep"
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if create:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
     return path
 
 
@@ -219,7 +222,7 @@ def held_targets() -> tuple[dict[str, str], str]:
         for name in names or DEFAULT_HOLD:
             held[name] = "DOTFILES_LOCKSTEP_HOLD"
         source = "env DOTFILES_LOCKSTEP_HOLD"
-    hold_file = state_dir() / "hold"
+    hold_file = state_dir(False) / "hold"
     if hold_file.exists():
         try:
             raw = hold_file.read_text(encoding="utf-8", errors="replace").strip()
@@ -298,7 +301,7 @@ PENDING_KEYS = {"ctr-pc": "pc", "ctr-mac": "mac"}
 
 def pending_recreates() -> dict[str, dict[str, Any]]:
     found: dict[str, dict[str, Any]] = {}
-    for path in sorted(state_dir().glob("pending-recreate-*.json")):
+    for path in sorted(state_dir(False).glob("pending-recreate-*.json")):
         data = read_json(path)
         if isinstance(data, dict):
             found[path.stem.removeprefix("pending-recreate-")] = data
@@ -2032,7 +2035,7 @@ def cmd_runner(args: argparse.Namespace) -> int:
 
 
 def runner_active() -> bool:
-    lock = state_dir() / "runner.lock"
+    lock = state_dir(False) / "runner.lock"
     try:
         fd = os.open(lock, os.O_RDWR)
     except OSError:
@@ -2077,7 +2080,7 @@ def lag_lines(root: Path, good: dict) -> list[str]:
 
 
 def warn_lines(root: Path, lag: list[str] | None = None) -> list[str]:
-    state = state_dir()
+    state = state_dir(False)
     lines: list[str] = []
     held, source = held_targets()
     if held:
@@ -2150,7 +2153,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "lockstep-sync: not applicable (this host never ran sync:all)\n"
         )
         return 0
-    good = read_json(state_dir() / "last-success.json")
+    good = read_json(state_dir(False) / "last-success.json")
     lag = lag_lines(Path(args.root), good) if good else [NO_SUCCESS_LINE]
     lines = warn_lines(Path(args.root), lag)
     # The lag FAILS the check: a sync that keeps failing must stop the doctor, not scroll by as a WARN. Not while a
@@ -2167,7 +2170,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    state = state_dir()
+    state = state_dir(False)
     if runner_active():
         sys.stdout.write(f"RUNNING: {_format_runner_holder()}\n")
     for name in ("last", "last-success"):

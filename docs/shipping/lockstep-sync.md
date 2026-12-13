@@ -79,8 +79,7 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   fails when the lock-step state directory exists but holds no successful all-target sync, and stays silent only where `sync:all` never ran (no state directory).
 - **System files:** the sync never applies them. `pc:sync` runs `--only dotfiles,tools,task`; system files, services and the
   firewall change only through `pc:apply-system` (`--apply`, plus `--allow-runner-change` when runner content changes and every slot is idle).
-  The live `pc-system-current` doctor check runs its read-only preview and fails while the plan lists a `CHANGE` line, printing the
-  lines and the remediation; it skips in CI and repo scope, and when pc is offline or a sync holds the lock.
+  A pending one fails the pc target's `bootstrap-status` and `bootstrap-plan` doctor rows in the sync, and `mise run pc:apply-system` previews it.
 - **Auto trigger (event source):** nothing has to land through `pr:land` any more. The `sync-watch` pitchfork cron (every
   5 minutes, `unix/home/.config/pitchfork/config.toml`, Mac host) runs `mise run sync:watch`: one `git ls-remote origin main`;
   when `main` moved it appends a `dev.dotfiles-v2.main.changed` event (CloudEvents JSON: `data.sha`, `data.previous_sha`) and,
