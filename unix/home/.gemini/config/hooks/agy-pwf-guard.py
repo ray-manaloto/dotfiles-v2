@@ -896,7 +896,7 @@ def _git_worktree_dirs(
     """
     # The command's effective directory (`-C`) replaces the hook cwd; the cwd is used only when
     # the command does not override it. Each start is listed once.
-    starts = [d for d in (*(starts or [base_dir]), *exact) if d is not None]
+    starts = [d for d in (*(starts or [base_dir]),) if d is not None]
     listings: dict[str, list[tuple[Path, str]]] = {}
     for start in starts:
         key = str(start.resolve(strict=False))
@@ -2445,6 +2445,13 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             )
             res = _rm_decision(real, f"mise -C {other} run worktree:rm rootwt")
             assert res == _allow(), f"-C repo decides, not the cwd repo: {res}"
+            # A path registered only in another repository is not resolved from this one.
+            res = _rm_decision(
+                real, f"git worktree remove {root / 'wt-other' / 'rootwt'}"
+            )
+            assert res.get("decision") == "deny", (
+                f"foreign repo path must not resolve: {res}"
+            )
             res = _rm_decision(real, "mise run worktree:rm no-such-slug")
             assert res.get("decision") == "deny", (
                 f"unknown slug must fail closed: {res}"
