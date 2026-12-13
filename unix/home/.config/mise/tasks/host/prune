@@ -85,6 +85,7 @@ else
 import os
 import re
 import shutil
+import stat
 import sys
 import time
 from datetime import datetime
@@ -118,8 +119,25 @@ for sub in (trash, files_dir, info_dir):
         print(f"ERROR Trash retention: {sub} is a symlink or resolves outside {real_data}", file=sys.stderr)
         sys.exit(1)
 
-stamp_re = re.compile(r"\.(\d{8}T\d{6})\.\d{9}([+-]\d{4})(\.\d+)?$")
-deleted_re = re.compile(r"^DeletionDate=(\S+)$", re.MULTILINE)
+# ASCII digits only: the doctor check's shell patterns accept exactly the same shapes.
+stamp_re = re.compile(r"\.([0-9]{8}T[0-9]{6})\.[0-9]{9}([+-][0-9]{4})(\.[0-9]+)?$")
+deleted_re = re.compile(r"^DeletionDate=(.*)$", re.MULTILINE)  # the first such line decides
+iso_re = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}")
+
+
+def read_info(name: str) -> str | None:
+    """Text of info/<name>.trashinfo, or None: a symlink, FIFO or other non-regular file is never opened blocking."""
+    try:
+        fd = os.open(info_dir / f"{name}.trashinfo", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as fh:
+        try:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                return None
+            return fh.read(65536).decode("utf-8", errors="replace")
+        except OSError:
+            return None
 
 
 def deletion_epoch(name: str) -> float | None:
@@ -130,13 +148,13 @@ def deletion_epoch(name: str) -> float | None:
             return datetime.strptime(match.group(1) + match.group(2), "%Y%m%dT%H%M%S%z").timestamp()
         except ValueError:
             pass
-    try:
-        info = (info_dir / f"{name}.trashinfo").read_text(encoding="utf-8", errors="replace")
-        found = deleted_re.search(info)
-        if found:
+    info = read_info(name)
+    found = deleted_re.search(info) if info is not None else None
+    if found and iso_re.fullmatch(found.group(1)):
+        try:
             return datetime.fromisoformat(found.group(1)).timestamp()  # naive: local time, per the Trash spec
-    except (OSError, ValueError):
-        pass
+        except ValueError:
+            pass
     return None
 
 
@@ -172,7 +190,9 @@ if info_dir.is_dir() and not info_dir.is_symlink():
             continue
         if os.path.lexists(files_dir / stem):
             continue
-        epoch = deletion_epoch(stem) or orphan.stat(follow_symlinks=False).st_mtime
+        epoch = deletion_epoch(stem)
+        if epoch is None:
+            epoch = orphan.stat(follow_symlinks=False).st_mtime
         if epoch >= cutoff:
             continue
         note = f"{orphan.path} (age {int((time.time() - epoch) // 86400)}d > {raw_days}d)"
