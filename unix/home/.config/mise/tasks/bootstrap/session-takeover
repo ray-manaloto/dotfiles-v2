@@ -31,7 +31,11 @@ else
 	# falls through to the skip message below, which names the override variable.
 	common_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 	git_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-dir 2>/dev/null || true)"
-	[[ ${common_dir##*/} == ".git" && ${git_dir} != "${common_dir}" ]] && repo_root="$(dirname "${common_dir}")"
+	# The common dir's parent counts only when it really is the dotfiles checkout (a --separate-git-dir
+	# metadata dir is not).
+	if [[ ${common_dir##*/} == ".git" && ${git_dir} != "${common_dir}" && -f "$(dirname "${common_dir}")/unix/home/.config/mise/tasks/bootstrap/session-takeover" ]]; then
+		repo_root="$(dirname "${common_dir}")"
+	fi
 	src_root="$(dirname "${repo_root}")/opencode-utils"
 fi
 src_dir="${src_root}/packages/typescript/src/plugin/session-takeover"
