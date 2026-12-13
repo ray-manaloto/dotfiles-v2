@@ -95,6 +95,7 @@ trusted_config_paths = [
   "~/dev/github/ray-manaloto",
   "~/.codex/worktrees",
   "~/dev/dotfiles-v2",
+  "/build/worktrees",
   "/workspace",
   "/project",
 ]

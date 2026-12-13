@@ -15,7 +15,8 @@
 # carries the whole list: the four entries of config.toml's trusted_config_paths, the worktree root and trusted_extra.
 # A value the caller already exported (CI workspace trust) is appended after the list; a nested mise that already sees the
 # list as its prefix re-exports the value unchanged, so caller entries survive any nesting depth. It is built in [env] because per-target var values are final there. Keep it equal to that list plus the worktree
-# root; the mise-trusted-paths doctor check compares the two.
+# root; the mise-trusted-paths doctor check compares the two. The default worktree root is also a literal entry of the
+# settings lists (first-level mise sees no export); the same check asserts it equals worktree_root.
 
 [vars]
 dev_root = "{% set d = get_env(name='DOTFILES_DEV_ROOT', default='') | trim | trim_end(pat='/') %}{% if d %}{{ d }}{% else %}{{ get_env(name='HOME', default='') }}/dev{% endif %}"

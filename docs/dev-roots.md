@@ -24,7 +24,7 @@ in `unix/home/.config/mise/conf.d/roots.toml` and exported to every process mise
 - **Trust:** mise `[settings]` are not templated, so `trusted_config_paths` cannot name these vars. The environment
   variable `MISE_TRUSTED_CONFIG_PATHS` is honoured but replaces that list, so `roots.toml` exports the whole list:
   the four `config.toml` entries, `worktree_root` and `trusted_extra` (a container sets `/workspace:/project`). It reaches
-  every mise started from an activated shell or a mise task. The `mise-trusted-paths` doctor check fails when the exported
+  every mise started from an activated shell or a mise task. A first-level mise (launchd, cron, ssh, a git hook, `docker exec`) sees only the settings list or the image ENV, so the default worktree root is also a literal `~/dev/worktrees.noindex` entry in `config.toml` (a guest: `/build/worktrees` in `config.container.toml`, the image ENV and `dotfiles-v2-env.sh`; the ENV replaces the settings list). A moved `DOTFILES_DEV_ROOT` is trusted only where the export reaches. The `mise-trusted-paths` doctor check also fails when the setting lacks the default worktree root, and when the exported
   list lacks an entry of the setting or the worktree root; keep both lists equal when you edit either.
 - **Ratchet:** the `dev-root-literals` doctor check stores no number. It counts tracked lines holding a literal dev-root
   path (a `~`, `$HOME` or `${HOME}` prefix before `/dev/`, the owner checkout directory, a Python `Path.home()` or

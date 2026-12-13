@@ -767,6 +767,7 @@ trusted_config_paths = [
   "~/dev/github/ray-manaloto",
   "~/.codex/worktrees",
   "~/dev/dotfiles-v2",
+  "~/dev/worktrees.noindex",
 ]
 upgrade.auto_prune = true
 upgrade.prune_after = "24h"
