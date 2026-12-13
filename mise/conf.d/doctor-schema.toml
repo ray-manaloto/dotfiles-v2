@@ -1,0 +1,25 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[doctor.checks.decisions-log]
+description = "docs/decisions/decisions-log.md has unique D-ids, required fields and valid amends and supersedes refs"
+timeout = "60s"
+run = "python3 -I -B tasks/py/decisions_log_check.py"
+hint = "Fix the rows the check names in docs/decisions/decisions-log.md (see its 'How to add a ruling'). Details: `mise run doctor:explain decisions-log`."
+
+[doctor.checks.schema-first-ast]
+description = "No hand-written BaseModel/dataclass/Enum/TypedDict DTOs outside generated modules and tests"
+timeout = "60s"
+run = "python3 -I -B tasks/py/schema_first_ast.py"
+hint = "Declare DTOs and Enums in schemas/**/*.schema.json and run 'mise run py:codegen'. Details: `mise run doctor:explain schema-first-ast`."
+
+[doctor.checks.schema-contract-check]
+description = "All schemas/**/*.schema.json satisfy Draft 2020-12 and envelope contracts"
+timeout = "60s"
+run = "python3 -I -B tasks/py/schema_contract_check.py"
+hint = "Ensure every schema declares Draft 2020-12, additionalProperties: false, and envelope fields. Details: `mise run doctor:explain schema-contract-check`."
+
+[doctor.checks.mcp-policy]
+description = "Enabled MCP servers and plugins match the approved policy; managed Claude permission rules never mix a mid-pattern * with the trailing :* form, deny every anchored direct git push form without blocking a read-only command in the claude-permission-corpus (D93) and never allow a push"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py mcp-policy"
+hint = "Follow the fix command in each diagnostic; MCP decisions are recorded in unix/home/.config/mise/assets/mcp-policy.json, Claude permission fixes go in the settings fragment the diagnostic names."

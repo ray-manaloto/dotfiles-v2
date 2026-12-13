@@ -1,0 +1,122 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[doctor.checks.native-harnesses]
+description = "Global mise config blocks non-native AI harnesses and mise installs via disable_tools and auto_install_disable_tools"
+timeout = "60s"
+run = '''
+python3 - <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path("unix/home/.config/mise/lib").resolve()))
+from mise_config_files import global_config
+
+mise_dir = Path("unix/home/.config/mise")
+if not (mise_dir / "config.toml").is_file():
+    sys.exit("missing required unix/home/.config/mise/config.toml")
+cfg = global_config(mise_dir)
+tools = set(cfg.get("tools", {}))
+settings = cfg.get("settings", {})
+required = {"claude", "codex", "agy", "opencode", "mise"}
+forbidden_tools = tools & (required | {"antigravity-cli", "npm:antigravity-cli", "npm:@openai/codex", "npm:@anthropic-ai/claude-code"})
+assert not forbidden_tools, f"Native harnesses/mise must not be in [tools]: {sorted(forbidden_tools)}"
+for key in ("disable_tools", "auto_install_disable_tools"):
+    vals = set(settings.get(key, []))
+    missing = required - vals
+    assert not missing, f"{key} missing: {sorted(missing)}"
+pc_cfg = mise_dir / "config.pc.toml"
+if pc_cfg.is_file():
+    import tomllib
+    pc_settings = tomllib.loads(pc_cfg.read_text()).get("settings", {})
+    pc_vals = set(pc_settings.get("disable_tools", []))
+    missing_pc = set(settings.get("disable_tools", [])) - pc_vals
+    assert not missing_pc, f"config.pc.toml disable_tools missing: {sorted(missing_pc)}"
+    assert "http:webclaw" in pc_vals, "config.pc.toml must keep webclaw disabled (owner ruling 2026-12-11)"
+PY
+'''
+hint = "Keep claude, codex, agy, opencode, and mise in disable_tools and auto_install_disable_tools (not [tools]) in unix/home/.config/mise/config.toml, and repeat that list plus webclaw in config.pc.toml. Details: `mise run doctor:explain native-harnesses`."
+
+[doctor.checks.zcode-config]
+description = "Committed ZCode settings and AGENTS.md are registered in [dotfiles] and pass zcode doctor --json"
+timeout = "60s"
+run = '''
+test -f unix/home/.zcode/cli/setting.json
+python3 - <<'PY'
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path("unix/home/.config/mise/lib").resolve()))
+from mise_config_files import global_config
+
+json.loads(Path("unix/home/.zcode/cli/setting.json").read_text(encoding="utf-8"))
+mise_dir = Path("unix/home/.config/mise")
+if not (mise_dir / "config.toml").is_file():
+    sys.exit("missing required unix/home/.config/mise/config.toml")
+cfg = global_config(mise_dir)
+dotfiles = cfg.get("dotfiles", {})
+for key in ("~/.zcode/cli/setting.json", "~/.zcode/AGENTS.md"):
+    assert key in dotfiles, f"Missing {key} in unix/home/.config/mise global [dotfiles] declarations"
+if shutil.which("zcode"):
+    env = dict(os.environ)
+    env["ZCODE_CLI_SETTINGS_FILE"] = str(Path("unix/home/.zcode/cli/setting.json").resolve())
+    out = subprocess.check_output(
+        ["zcode", "doctor", "--json"],
+        stdin=subprocess.DEVNULL,
+        env=env,
+        text=True,
+    )
+    zcfg = json.loads(out).get("configuration", {})
+    assert zcfg.get("ok") is True, zcfg
+    assert zcfg.get("user", {}).get("status") == "loaded", zcfg
+    assert zcfg.get("diagnostics") == [], zcfg
+PY
+'''
+hint = "Keep unix/home/.zcode/cli/setting.json valid, registered in global [dotfiles] declarations with ~/.zcode/AGENTS.md, and passing zcode doctor --json. Details: `mise run doctor:explain zcode-config`."
+
+[doctor.checks.plugin-drift]
+description = "Warn-only: tracked plugins (planning-with-files) trail their latest upstream release"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py plugin-drift"
+hint = "Run `mise run plugins:update` (dry-run) then `--apply`; hook-code changes always need owner review (exit 3). Docs: docs/codex-hook-trust.md or the plugins:update section."
+
+[doctor.checks.foreign-agent-hooks]
+description = "No foreign agent hooks (Orca markers) in Claude, Codex, agy, or opencode configs"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py foreign-agent-hooks"
+hint = "Foreign app hooks reappeared. Preview with `mise run hooks:remove-foreign`, then `mise run hooks:remove-foreign --apply` (backs up to ~/dev/tmp/foreign-hook-removal/, moves opencode plugins to ~/.Trash). Denylist: unix/home/.config/mise/assets/foreign-agent-hooks.json."
+
+[doctor.checks.harness-trust]
+description = "Every owner repo and git worktree under the mise trusted roots is trusted in agy (exact folders) and Codex (repo entries), so no harness asks twice"
+run = "mise run -q host:trust --check"
+timeout = "120s"
+hint = "Run `mise run host:trust`. See docs/harness-trust.md. Details: `mise run doctor:explain harness-trust`."
+
+[doctor.checks.plugin-load-health]
+description = "No installed Claude (and Codex/agy where exposed) plugin reports a load note or error (`claude plugin list --json` notes/noteDetails, the /plugins Errors tab) unless plugin-load-allowlist.json records an upstream-backed exception; allowlisted notes print WARN and stale entries are reported"
+run = "python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
+timeout = "120s"
+hint = "Fix or update the named plugin via the `claude plugin` CLI, or add an entry with a real upstream issue URL to unix/home/.config/mise/assets/plugin-load-allowlist.json. Details: `mise run doctor:explain plugin-load-health`."
+
+# Warn-only like main-checkout-plan-pin. Static: reads the declared configs, never runs mise or systemctl.
+[doctor.checks.native-status-coverage]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): every declared service kind outside `mise bootstrap plan` (launchd agents and daemons, systemd user units, pitchfork) has a native status probe in this repo and a row in docs/mise-services.md"
+run = "python3 -I -B tasks/py/doctor_checks.py native-status-coverage"
+timeout = "30s"
+hint = "Add a fail-closed native status probe for the kind (see docs/mise-services.md, Native status coverage) and register it in SERVICE_KIND_COVERAGE in tasks/py/doctor_checks.py. Details: `mise run doctor:explain native-status-coverage`."
+
+[doctor.checks.skills-6harness-parity]
+description = "Canonical ~/.agents/skills parity across Codex, OpenCode, AGY, Claude, ZCode, and Hermes"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py skills-6harness-parity"
+hint = "Run `mise run bootstrap:skills` and keep canonical skills under unix/home/.agents/skills/. Details: `mise run doctor:explain skills-6harness-parity`."
+
+# Mixed-severity like agent-tab-health: hard upstream-metadata errors fail, while known
+# third-party name collisions print INFO lines and never fail. The hk step of the same
+# name carries the identical check at commit and push time.
+[doctor.checks.agents-skills-upstream]
+description = "Canonical skills declare metadata.upstream-kind matching assets/skills-upstream.json; marketplace copies fail (install the plugin instead), name collisions are INFO only"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py agents-skills-upstream"
+hint = "Declare `metadata:` in the SKILL.md frontmatter (see docs/skills-upstream.md); for a wrapper or mirror run `mise run skills:audit --write` to regenerate the allowlist. Details: `mise run doctor:explain agents-skills-upstream`."

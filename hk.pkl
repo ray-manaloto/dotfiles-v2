@@ -517,6 +517,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tests/fixtures/doctor-canaries/**",
         "tasks/py/**",
         "mise/doctor/**",
+        "mise/conf.d/*.toml",
         "mise.toml",
         ".github/workflows/ci.yml",
         ".dockerignore",

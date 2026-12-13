@@ -1,0 +1,95 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[doctor.checks.agy-skill-cutoff]
+description = "Antigravity 24 KB skill cutoff hook and universal rule are valid and replace hardcoded last30days rule"
+timeout = "60s"
+run = '''
+test -x unix/home/.gemini/config/hooks/agy-skill-cutoff.py
+test -f unix/home/.gemini/config/rules/skill-cutoff-agy.md
+test ! -e unix/home/.gemini/config/rules/last30days-agy.md
+python3 -I -B unix/home/.gemini/config/hooks/agy-skill-cutoff.py --check --no-write --json >/dev/null
+'''
+hint = "Ensure unix/home/.gemini/config/hooks/agy-skill-cutoff.py is executable and skill-cutoff-agy.md replaces last30days-agy.md. Details: `mise run doctor:explain agy-skill-cutoff`."
+
+[doctor.checks.agy-pwf-guard]
+description = "PWF PreToolUse guard (agy, Claude, Codex harness modes) passes --self-check and registers in hooks.json and the claude/codex dcg-hooks fragments"
+timeout = "60s"
+run = '''
+set -eu
+test -x unix/home/.gemini/config/hooks/agy-pwf-guard.py
+python3 -I -B unix/home/.gemini/config/hooks/agy-pwf-guard.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
+grep -q 'agy-pwf-guard.py.*--harness claude' unix/home/.config/mise/assets/claude/dcg-hooks.json
+grep -q 'agy-pwf-guard.py.*--harness codex' unix/home/.config/mise/assets/codex/dcg-hooks.json
+'''
+hint = "Ensure unix/home/.gemini/config/hooks/agy-pwf-guard.py is executable, passes --self-check, registers in hooks.json, and the claude/codex dcg-hooks.json fragments invoke it with --harness. Details: `mise run doctor:explain agy-pwf-guard`."
+
+[doctor.checks.agy-interactive-questions]
+description = "Antigravity interactive-questions PreToolUse/Stop hook, rule, and hooks.json registration are valid"
+timeout = "60s"
+run = '''
+test -x unix/home/.gemini/config/hooks/agy-interactive-questions.py
+test -f unix/home/.gemini/config/rules/interactive-questions.md
+python3 -I -B unix/home/.gemini/config/hooks/agy-interactive-questions.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
+'''
+hint = "Ensure unix/home/.gemini/config/hooks/agy-interactive-questions.py passes --self-check and registers in hooks.json. Details: `mise run doctor:explain agy-interactive-questions`."
+
+[doctor.checks.agy-history-fallback]
+description = "agy-history-fallback skill searches agy conversations and brain artifacts on a scratch fixture (#90)"
+timeout = "60s"
+run = '''
+test -f unix/home/.agents/skills/agy-history-fallback/SKILL.md
+py=python3
+if [ -x /usr/bin/python3 ]; then py=/usr/bin/python3; fi  # macOS 3.9.6: the script's target
+"$py" -I -B unix/home/.agents/skills/agy-history-fallback/scripts/agy-history.py --self-check >/dev/null
+'''
+hint = "Fix unix/home/.agents/skills/agy-history-fallback/scripts/agy-history.py until --self-check passes. Details: `mise run doctor:explain agy-history-fallback`."
+
+[doctor.checks.agy-code-review-guard]
+description = "Antigravity code-review PreToolUse guard hook, always-on protocol rule, and hooks.json registration are valid"
+timeout = "60s"
+run = '''
+test -x unix/home/.gemini/config/hooks/agy-code-review-guard.py
+test -f unix/home/.gemini/config/rules/code-review-protocol.md
+python3 -I -B unix/home/.gemini/config/hooks/agy-code-review-guard.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
+'''
+hint = "Ensure unix/home/.gemini/config/hooks/agy-code-review-guard.py is executable, passes --self-check, and registers with code-review-protocol.md. Details: `mise run doctor:explain agy-code-review-guard`."
+
+[doctor.checks.agy-hc-send-guard]
+description = "Antigravity hc-send PreToolUse guard hook, always-on peer-messaging rule, and hooks.json registration are valid"
+timeout = "60s"
+run = '''
+test -x unix/home/.gemini/config/hooks/agy-hc-send-guard.py
+test -f unix/home/.gemini/config/rules/agy-peer-messaging.md
+python3 -I -B unix/home/.gemini/config/hooks/agy-hc-send-guard.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
+'''
+hint = "Ensure unix/home/.gemini/config/hooks/agy-hc-send-guard.py is executable, passes --self-check, and registers with agy-peer-messaging.md. Details: `mise run doctor:explain agy-hc-send-guard`."
+
+[doctor.checks.heredoc-script-hint]
+description = "Non-blocking heredoc-script-hint PreToolUse hook (interpreter heredocs, dynamic and home-truncating redirects, procsub) passes --self-check and is registered for Antigravity, Claude, and Codex"
+timeout = "60s"
+run = '''
+python3 -I -B unix/home/.gemini/config/hooks/heredoc-script-hint.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
+grep -q 'heredoc-script-hint.py.*--harness claude' unix/home/.config/mise/assets/claude/dcg-hooks.json
+grep -q 'heredoc-script-hint.py.*--harness codex' unix/home/.config/mise/assets/codex/dcg-hooks.json
+grep -q 'heredoc-script-hint.py.*--harness codex --event post-tool-use' unix/home/.config/mise/assets/codex/dcg-hooks.json
+'''
+hint = "Ensure unix/home/.gemini/config/hooks/heredoc-script-hint.py passes --self-check, and is registered in hooks.json and both dcg-hooks.json assets (Codex: PreToolUse and PostToolUse). Details: `mise run doctor:explain heredoc-script-hint`."
+
+[doctor.checks.agy-learn-heal]
+description = "Self-healing agy-learn ledger and schemas pass read-only health check"
+timeout = "60s"
+depends = "py-deps-fresh"
+run = "sh tasks/py/host_check.sh mise run learn:heal --check --repo ."
+hint = "Inspect '$XDG_STATE_HOME/agy-learn/' via 'mise run learn:heal --check' and resolve any owing_learn or proposal bloat. Details: `mise run doctor:explain agy-learn-heal`."
+
+[doctor.checks.agy-rc-health]
+description = "Antigravity CLI Remote Control guard and LaunchAgent health pass on macOS hosts"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py agy-rc-health"
+hint = "Inspect or heal Remote Control via `mise run host:agy-rc-guard`. Details: `mise run doctor:explain agy-rc-health`."
+
+[doctor.checks.agy-plugin-validate]
+description = "Every declared agy plugin (reviewer-plugins.json) is installed and passes `agy plugin validate --strict --json` with no error finding; warnings print WARN; SKIP when agy is absent"
+run = "python3 -I -B tasks/py/doctor_checks.py agy-plugin-validate"
+timeout = "120s"
+hint = "Inspect a named plugin with `agy plugin validate ~/.gemini/config/plugins/<name> --strict --json`; reinstall it with `agy plugin install` if files are broken. Details: `mise run doctor:explain agy-plugin-validate`."

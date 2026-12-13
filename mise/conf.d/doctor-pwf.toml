@@ -1,0 +1,81 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[doctor.checks.git-index-locks]
+description = "hk.pkl keeps GIT_OPTIONAL_LOCKS=0 for steps, and no worktree has a stale index.lock"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py git-index-locks"
+hint = "Keep `env { [\"GIT_OPTIONAL_LOCKS\"] = \"0\" }` at the top of hk.pkl (jdx/hk#1911). For a reported stale lock: confirm no git command runs in that worktree, then remove the named file. Details: `mise run doctor:explain git-index-locks`."
+
+[doctor.checks.main-checkout-on-main]
+description = "The main checkout (git common dir's worktree) is on branch main, not detached or on a wt/* branch; skipped in CI and repo scope"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py main-checkout-on-main"
+hint = "A detached or off-main main checkout breaks pr:land. From the main checkout, once no agent uses it, run `git switch main`; agents must never checkout/switch/reset there. Details: `mise run doctor:explain main-checkout-on-main`."
+
+# Warn-only, always exits 0, so `mise doctor project` never shows its WARN lines (and a hint never
+# prints). They surface in `pr:land` after the fast-forward, in the post-commit advisory on `main`,
+# and in `mise run doctor:explain roadmap-drift`.
+[doctor.checks.roadmap-drift]
+description = "Warn-only: no ROADMAP.md \"Remaining:\" entry names a path or file task that already exists on main"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py roadmap-drift"
+
+[doctor.checks.worktree-stale]
+description = "Warn-only, always passes (mise hides its output; pr:land and doctor:matrix print it, or run `mise run doctor:explain worktree-stale`): branches and worktrees with commits on no remote whose last commit is older than 3 days"
+run = 'shipkit_bin="$(mise which shipkit </dev/null 2>/dev/null || true)"; if [ -x "$shipkit_bin" ]; then "$shipkit_bin" worktree audit --doctor --stale-days 3; else echo "worktree-stale: skipped (shipkit not installed)"; fi'
+# The script gives up after 45s and reports "skipped", so this timeout never fires on a healthy host.
+timeout = "60s"
+hint = "Push or delete each branch named in the WARNING lines; `mise run worktree:audit` classifies them all."
+
+[doctor.checks.pwf-root-mode]
+description = "Committed .mode pins autonomous mode for planning-with-files"
+timeout = "60s"
+run = 'test -f .mode && test "$(tr -d "[:space:]" < .mode)" = "autonomous"'
+hint = "Commit 'autonomous' in .mode at repository root. Details: `mise run doctor:explain pwf-root-mode`."
+
+[doctor.checks.pwf-worktree-plan]
+description = "Worktree PLAN_ID resolves and passes plan-doctor when set"
+timeout = "60s"
+run = '''
+if [ -z "${PLAN_ID:-}" ]; then
+  exit 0
+fi
+rel_json="$HOME/.local/share/agy-pwf/current/.agy-pwf-release.json"
+test -f "$rel_json"
+pkg_rel="$(sed -n 's/.*"skill_pkg_rel"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$rel_json" | head -n 1)"
+pwf_dir="$HOME/.local/share/agy-pwf/current/$pkg_rel"
+resolved="$(sh "$pwf_dir/scripts/resolve-plan-dir.sh")"
+test -n "$resolved" && test -f "$resolved/task_plan.md"
+! sh "$pwf_dir/scripts/plan-doctor.sh" | grep -q "^FAIL "
+'''
+hint = "Run 'mise run worktree:new <slug>' or verify .planning/$PLAN_ID. Details: `mise run doctor:explain pwf-worktree-plan`."
+
+[doctor.checks.pwf-plan-close]
+description = "plan_close honors the installed planning-with-files writer: checked phases close, a carried-forward phase stays open, a rerun is idempotent and a stale attestation is repaired"
+timeout = "60s"
+run = "python3 -I -B tasks/py/pwf_plan_close_check.py"
+hint = "Fix tasks/py/plan_close.py or align the installed planning-with-files scripts (`mise run plugins:update`). Details: `mise run doctor:explain pwf-plan-close`."
+
+[doctor.checks.post-task-learn]
+description = "Antigravity post-task-learn Stop hook, skill, and hooks.json registration are valid"
+timeout = "60s"
+run = '''
+test -x unix/home/.gemini/config/hooks/post-task-learn.py
+test -f unix/home/.agents/skills/post-task-learn/SKILL.md
+python3 -I -B unix/home/.gemini/config/hooks/post-task-learn.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
+'''
+hint = "Ensure unix/home/.gemini/config/hooks/post-task-learn.py passes --self-check and registers in hooks.json. Details: `mise run doctor:explain post-task-learn`."
+
+# Warn-only like worktree-stale. The check resolves the main checkout from any worktree.
+[doctor.checks.main-checkout-plan-pin]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the main checkout's mise.local.toml does not pin a PLAN_ID whose plan is missing, over 2 days old, or already landed"
+run = "python3 -I -B tasks/py/doctor_checks.py main-checkout-plan-pin"
+timeout = "30s"
+hint = "Delete the PLAN_ID line from the main checkout's mise.local.toml (plans belong in `mise run worktree:new` worktrees), then archive its .planning/<PLAN_ID>/. Details: `mise run doctor:explain main-checkout-plan-pin`."
+
+# Warn-only like main-checkout-plan-pin; skips (still passes) when gh is missing or offline.
+[doctor.checks.landed-plan-open-phases]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): a main-checkout .planning plan whose PR merged still has open phases"
+run = "python3 -I -B tasks/py/doctor_checks.py landed-plan-open-phases"
+timeout = "60s"
+hint = "Run `mise run pwf:landed-audit` from the main checkout, then `--apply` to close and archive merged-open plans. Details: `mise run doctor:explain landed-plan-open-phases`."

@@ -13,7 +13,7 @@ issue itself, so paste the tables below into #95.
   home. Some tests also assert that a task script contains a given string.
   These string checks count as tests of project code, so they stay.
 - **migrate**: at least one test asserts committed repo or config state (pins,
-  lockfiles, manifests, `mise.toml` doctor wiring, or a lint run over the real
+  lockfiles, manifests, `mise/conf.d/` doctor wiring, or a lint run over the real
   tree) that no doctor or hk check covers yet, or that a check covers only
   outside push time (see done). The detail table names the target check, which
   has to be added, extended or wired into pre-push before the test can go.
@@ -136,7 +136,7 @@ come from a separate serial rerun of the single test, not from the run above.
 | `test_gates::test_host_hygiene_shim_classification_and_ignored_tracked_configs` (lines 1450-1453 only) | 0.01 | `miserc.toml` keeps the opencode offline path | migrate | `config-hygiene` |
 | `test_gates::test_guest_shim_first_path` | 0.01 | shim-first PATH order in Dockerfile, container env, VM env and `env:doctor` | migrate | new `guest-path-order` |
 | `test_gates::test_reviewer_plugins_lib_parses_on_python39` | 0.00 | `unix/home/.config/mise/lib/reviewer_plugins.py` parses as Python 3.9 | migrate | add the file to the hk `py39-compat` glob and to `pyproject.toml` `per-file-target-version`, and `py39-compat` is now in `hooks["pre-push"]` |
-| `test_wrappers_and_tasks::test_host_doctor_checks_skip_in_repo_scope_and_pre_push_sets_it` | 0.01 | `mise.toml` host-only doctor checks are wrapped by `host_check.sh`; the gh-doctor pre-push block sets `DOTFILES_DOCTOR_SCOPE=repo` | migrate | new `doctor-config` (lint of `[doctor.checks]` wiring) |
+| `test_wrappers_and_tasks::test_host_doctor_checks_skip_in_repo_scope_and_pre_push_sets_it` | 0.01 | `mise/conf.d/` host-only doctor checks are wrapped by `host_check.sh`; the gh-doctor pre-push block sets `DOTFILES_DOCTOR_SCOPE=repo` | migrate | new `doctor-config` (lint of `[doctor.checks]` wiring) |
 | `test_wrappers_and_tasks::test_sync_gemini_and_6harness_parity_retire_legacy_mirrors` (lines 949-980 only) | 0.29 | the `[dotfiles]` gitconfig hook blocks parse with `git config` and end in the expected commands | migrate | `config-hygiene` |
 | `test_agy_code_review_guard::test_agy_code_review_guard_macos_python3_9_compatible` | 0.20 | the hook `--self-check` passes under `/usr/bin/python3` (3.9) | migrate | doctor `agy-code-review-guard`: run under `/usr/bin/python3` when it exists (hk `py39-compat` checks only syntax) |
 | `test_agy_learn::test_hooks_python39_compatibility_and_cross_session_worktree_rm` (first loop only) | 0.89 | four hooks pass `--self-check` under `/usr/bin/python3` | migrate | doctor `post-task-learn`, `agy-pwf-guard`, `agy-hc-send-guard`, `agy-interactive-questions`: same change as above |

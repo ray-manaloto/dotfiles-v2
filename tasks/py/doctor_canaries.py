@@ -29,24 +29,46 @@ TIMEOUT_SECONDS = 60
 
 
 def registered_checks(repo: Path) -> dict[str, str]:
-    return checks_from(tomllib.loads((repo / "mise.toml").read_text(encoding="utf-8")))
+    """Checks from mise/conf.d/*.toml, with root mise.toml last (mise's own override order)."""
+    paths = [*sorted((repo / "mise/conf.d").glob("*.toml")), repo / "mise.toml"]
+    return {
+        name: run
+        for path in paths
+        if path.is_file()
+        for name, run in checks_from(
+            tomllib.loads(path.read_text(encoding="utf-8"))
+        ).items()
+    }
 
 
 def main_checks(repo: Path) -> set[str] | None:
     """Doctor checks registered on origin/main, or None when that ref cannot be read."""
-    proc = subprocess.run(
-        ["git", "show", "origin/main:mise.toml"],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
+
+    def show(path: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                "git",
+                *path.split(),
+            ],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    listing = show("ls-tree --name-only origin/main mise/conf.d/")
+    root = show("show origin/main:mise.toml")
+    if root.returncode != 0 or listing.returncode != 0:
         return None
+    names: set[str] = set()
     try:
-        return set(checks_from(tomllib.loads(proc.stdout)))
+        for path in ("mise.toml", *listing.stdout.split()):
+            if path.endswith(".toml"):
+                text = show(f"show origin/main:{path}").stdout
+                names |= set(checks_from(tomllib.loads(text)))
     except tomllib.TOMLDecodeError:
         return None
+    return names
 
 
 def checks_from(data: dict) -> dict[str, str]:

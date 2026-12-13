@@ -12059,8 +12059,8 @@ ADVISORY_KILL_GRACE_SECONDS = 5
 
 
 def _doctor_timeout_seconds(repo_root: Path, name: str) -> float:
-    """Return the `[doctor.checks.<name>].timeout` from the repo mise.toml."""
-    data = tomllib.loads((repo_root / "mise.toml").read_text(encoding="utf-8"))
+    """Return the `[doctor.checks.<name>].timeout` from the repo mise config."""
+    data = _mise_config_files().project_config(repo_root)
     spec = data.get("doctor", {}).get("checks", {}).get(name)
     raw = spec.get("timeout") if isinstance(spec, dict) else None
     match = (
