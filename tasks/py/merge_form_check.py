@@ -26,10 +26,13 @@ MARKER = re.compile(r"<!--\s*merge-form:\s*(queue|direct)\s*-->")
 
 def live_has_queue() -> bool | None:
     """True/False from the live rules for `main`, None when they cannot be read."""
-    try:
-        rules = _read_rules()
-    except (OSError, ValueError):  # no gh binary, unreadable file, or a non-JSON reply
-        return None
+    if os.environ.get("DOTFILES_DOCTOR_CANARY") == "1":
+        rules = _read_rules()  # a broken fixture must fail, not skip
+    else:
+        try:
+            rules = _read_rules()
+        except (OSError, ValueError):  # no gh binary or a non-JSON reply
+            return None
     if not isinstance(rules, list):
         return None
     return any(isinstance(r, dict) and r.get("type") == "merge_queue" for r in rules)

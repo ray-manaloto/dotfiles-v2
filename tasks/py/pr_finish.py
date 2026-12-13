@@ -305,6 +305,9 @@ VERIFIED_EMAIL_TEXT = "does not have a verified email"
 QUEUE_WAIT_TOTAL_S = (
     5400  # the ruleset's check_response_timeout_minutes (60) plus margin
 )
+QUEUE_ABSENT_REFUSE_S = (
+    120  # an OPEN PR with no queue entry this long has left the queue
+)
 QUEUE_WAIT_SLICE_S = 600  # a dequeue emits no event, so re-read the entry this often
 
 
@@ -332,6 +335,7 @@ def wait_for_queue_merge(args, repo: str, url: str) -> None:
     say(
         f"#{args.pr} is queued; waiting for the merge queue to merge it (events, up to {total}s)"
     )
+    seen_entry = False
     absent_since = None  # when an OPEN PR was first seen with no queue entry (the entry can lag the enqueue)
     listen_failures = 0
     first = True
@@ -348,13 +352,19 @@ def wait_for_queue_merge(args, repo: str, url: str) -> None:
             raise Fail(
                 f"#{args.pr} is {q['state']} after queueing; {merge_group_hint(repo, args.pr)}"
             )
-        if q["queued"]:
+        # An auto-merge request alone counts as queued only until the first queue entry is seen; afterwards a
+        # missing entry means the PR left the queue (GitHub may keep the request after a failed merge_group run).
+        seen_entry = seen_entry or q["entry"] is not None
+        in_queue = q["entry"] is not None if seen_entry else q["queued"]
+        if in_queue:
             absent_since = None
         elif absent_since is None:
             absent_since = time.monotonic()
-        absent = 0 if absent_since is None else 1
         # Refuse only after the entry has been absent for a while (a fast listen exit must not shorten it).
-        if absent_since is not None and time.monotonic() - absent_since >= 120:
+        if (
+            absent_since is not None
+            and time.monotonic() - absent_since >= QUEUE_ABSENT_REFUSE_S
+        ):
             raise Fail(
                 f"#{args.pr} left the merge queue unmerged; {merge_group_hint(repo, args.pr)}"
             )
@@ -365,7 +375,9 @@ def wait_for_queue_merge(args, repo: str, url: str) -> None:
                 "pending. Re-run pr:finish once it merges (an already queued or merged PR skips the merge call)."
             )
         # A short first slice and short re-reads while the entry is absent; exit 8 is the slice timeout.
-        wait_s = min(slice_s, remaining, 60 if first or absent else slice_s)
+        wait_s = min(
+            slice_s, remaining, 60 if first or absent_since is not None else slice_s
+        )
         first = False
         proc = subprocess.run(
             [
