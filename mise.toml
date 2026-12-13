@@ -219,6 +219,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/dispatch_integrity.py"
 hint = "A dispatch counts only with a returned sessionID/background shell id: retry once, then use the alternate route (hc run --bg or opencode --standalone run --archived), and never claim a launch without an id. Details: `mise run doctor:explain dispatch-integrity`."
 
+[doctor.checks.merge-form-docs]
+description = "The merge form documented in docs/shipping/pr-finish.md (queue: no --author-email, direct: with it) matches the live main ruleset"
+timeout = "60s"
+run = "python3 -I -B tasks/py/merge_form_check.py"
+hint = "Flip the `<!-- merge-form: queue|direct -->` marker in docs/shipping/pr-finish.md and the merge text around it to the live ruleset (`gh api repos/ray-manaloto/dotfiles-v2/rules/branches/main`), and align pr_finish.py. Issue #812."
+
 [doctor.checks.no-project-tools]
 description = "Project mise TOMLs declare zero [tools], no root mise.lock, and slim pyproject.toml"
 timeout = "60s"

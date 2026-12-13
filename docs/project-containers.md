@@ -254,7 +254,7 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
   `lease_repo`, non-bot `@users.noreply.github.com` `git user.email` `identity`, `settings`, `land`, mounted `lease_sidecar`, and
   assigned `gh-<repo>` write permissions in `unix/home/.config/fnox/agents.toml`).
 - **Merging:** PRs merge through `~/.local/bin/dotfiles-sanctioned --slot pr:finish` under the owner
-  identity (`gh pr merge --match-head-commit <READY sha> --author-email ...`); a GitHub App
+  identity (`gh pr merge --match-head-commit <READY sha>`, plus `--author-email ...` on a branch without a merge queue); a GitHub App
   installation token cannot author a merge commit (`GraphQL: Invalid email address (mergePullRequest)`).
 
 ## First-run trust and onboarding in a guest
