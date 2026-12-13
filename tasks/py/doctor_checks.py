@@ -5740,8 +5740,9 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
                 expected_entry["permissions"] = "0600"
             if entry != expected_entry:
                 return [f"egm-deep: restore the managed copy of {target}"], ""
-        astra = json.loads((mise_dir / "data/models.json").read_text())["codex"]["astra"]["model"]  # fmt: skip
-        profile = tomllib.loads((assets / "profiles/egm-deep.config.toml.tera").read_text().replace("{{ vars.codex_astra_model }}", astra))  # fmt: skip
+        astra = json.loads((mise_dir / "data/models.json").read_text())["codex"]["astra"]  # fmt: skip
+        render = lambda t: t.replace("{{ vars.codex_astra_model }}", astra["model"]).replace("{{ vars.codex_astra_effort }}", astra["effort"])  # fmt: skip  # noqa: E731
+        profile = tomllib.loads(render((assets / "profiles/egm-deep.config.toml.tera").read_text()))  # fmt: skip
         agents = profile["agents"]
         if not isinstance(agents, dict):
             return ["egm-deep requires an agents table"], ""
@@ -5751,7 +5752,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             or profile.get("approval_policy") != "never"
             or profile.get("model") != "gpt-6.2-sol"
             or profile.get("model_reasoning_effort") != "medium"
-            or agents.get("default_subagent_model") != astra
+            or agents.get("default_subagent_model") != astra["model"]
             or agents.get("default_subagent_reasoning_effort") != "xhigh"
             or json.dumps(profile["features"]["multi_agent_v2"], sort_keys=True)
             != json.dumps(expected_v2, sort_keys=True)
@@ -5833,8 +5834,8 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             run_check("merged config", startup)
             shutil.copytree(assets / "egm-deep", isolated_home / "egm-deep")
             for name in ("astra", "egm-deep", "luna", "review", "sol"):
-                profile = assets / "profiles" / f"{name}.config.toml"
-                shutil.copyfile(profile, config)
+                profile = next((assets / "profiles").glob(f"{name}.config.toml*"))
+                config.write_text(render(profile.read_text()), encoding="utf-8")
                 run_check(profile.name, startup)
             run_check(
                 "execpolicy",

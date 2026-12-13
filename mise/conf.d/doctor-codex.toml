@@ -47,9 +47,8 @@ hint = "Read ~/.local/state/dotfiles-v2/codex-catalog-warm/warm.log, apply the w
 description = "No tracked file hardcodes a bare gpt-6.<n>-astra id (unix/home/.config/mise/data/models.json is the single source; the vendored models.dev schema is exempt), and the installed Codex offers the model that file names"
 run = '''
 d=unix/home/.config/mise/data/models.json
-if bad=$(git grep -nE 'gpt-6\.[0-9]+-astra([^:a-z0-9-]|$)' -- . ":!$d" ':!unix/home/.agents/skills/opencode-add-model/references/schemas'); then
-  echo "literal Astra id outside $d:"; echo "$bad"; exit 1
-fi
+bad=$(git grep -nE 'gpt-6\.[0-9]+-astra([^:a-z0-9-]|$)' -- . ":!$d" ':!unix/home/.agents/skills/opencode-add-model/references/schemas'); rc=$?
+[ $rc -eq 1 ] || { echo "literal Astra id outside $d (or git grep failed, rc=$rc):"; echo "$bad"; exit 1; }
 command -v codex >/dev/null || { echo "codex not installed: offered-model check skipped"; exit 0; }
 m=$(jq -r .codex.astra.model "$d")
 codex debug models </dev/null | jq -e --arg m "$m" 'any(.models[]; .slug == $m)' >/dev/null || { echo "installed Codex does not offer $m"; exit 1; }
