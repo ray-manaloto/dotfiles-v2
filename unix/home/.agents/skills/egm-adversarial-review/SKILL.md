@@ -41,7 +41,7 @@ Codex installs EGM natively (`codex plugin marketplace add google/elephant-goldf
 
 | Tracked Role (`~/.codex/agents/`) | Model / Effort |
 |---|---|
-| `egm-design`, `egm-inventive-catalyst` | `gpt-6.2-astra` / `low` |
+| `egm-design`, `egm-inventive-catalyst` | the `codex.astra` role in the mise `data/models.json` (model and effort) |
 | `egm-codebase-details`, `egm-implementation-readiness`, `egm-zoom-out` | `gpt-6.2-sol` / `medium` |
 | `egm-comprehension`, `egm-structural`, `egm-style` | `gpt-6-luna` / `high` |
 

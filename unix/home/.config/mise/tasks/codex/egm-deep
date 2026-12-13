@@ -15,7 +15,9 @@ require_synced() {
 		exit 1
 	fi
 }
-require_synced "${assets}/profiles/egm-deep.config.toml" "${codex_dir}/egm-deep.config.toml"
+# The model ids come from the single-source data file (assets/../../data/models.json); the profile is a template.
+astra_model="$(jq -r '.codex.astra.model' "${assets}/../../data/models.json")"
+require_synced <(sed "s/{{ vars.codex_astra_model }}/${astra_model}/" "${assets}/profiles/egm-deep.config.toml.tera") "${codex_dir}/egm-deep.config.toml"
 
 # Session flags take precedence over a trusted project's .codex/config.toml.
 args=(--no-daemon --profile egm-deep -s read-only -c approval_policy=never -m gpt-6.2-sol
@@ -24,7 +26,7 @@ args=(--no-daemon --profile egm-deep -s read-only -c approval_policy=never -m gp
 	-c features.multi_agent_v2.max_concurrent_threads_per_session=9
 	-c features.multi_agent_v2.disable_native_tools=false
 	-c features.multi_agent_v2.wait_agent_enabled=true
-	-c agents.default_subagent_model=gpt-6.2-astra
+	-c "agents.default_subagent_model=${astra_model}"
 	-c agents.default_subagent_reasoning_effort=xhigh)
 session_roles="$(mktemp -d)"
 trap 'rm -f -- "$session_roles"/egm-*.toml; rmdir "$session_roles"' EXIT
