@@ -634,9 +634,11 @@ def _split_shell_segments(command: str, *, _depth: int = 0) -> list[list[str]]:
 
 def _extract_worktree_targets(
     command: str, base_dir: Path | None
-) -> list[tuple[str, list[Path], tuple[list[Path], list[Path], bool]]]:
-    """Extract all `(label_slug, extra_wt_dirs, (git_starts, exact_paths, bare))` from `worktree:rm` and `git worktree remove` calls."""
-    targets: list[tuple[str, list[Path], tuple[list[Path], list[Path], bool]]] = []
+) -> list[tuple[str, list[Path], tuple[list[Path], list[Path], tuple[str, ...]]]]:
+    """Extract all `(label_slug, extra_wt_dirs, (git_starts, exact_paths, suffix))` from `worktree:rm` and `git worktree remove` calls."""
+    targets: list[
+        tuple[str, list[Path], tuple[list[Path], list[Path], tuple[str, ...]]]
+    ] = []
     seen: set[tuple[str, str]] = set()
     mise_val_flags = {"-C", "--cd", "-E", "--env", "-j", "--jobs", "--profiles"}
     git_val_flags = {
@@ -717,7 +719,7 @@ def _extract_worktree_targets(
                     if key not in seen:
                         seen.add(key)
                         mise_dirs = [mise_dir] if mise_dir else []
-                        targets.append((token, mise_dirs, (mise_dirs, [], False)))
+                        targets.append((token, mise_dirs, (mise_dirs, [], ())))
                 break
         elif prog == "git":
             git_base = base_dir
@@ -783,9 +785,9 @@ def _extract_worktree_targets(
                         seen.add(key)
                         git_starts = [git_base] if git_base is not None else []
                         # A relative argument (`foo`, `ext/foo`) also names a registered worktree by its trailing path.
-                        bare = not cand_path.is_absolute()
+                        suffix = () if cand_path.is_absolute() else cand_path.parts
                         targets.append(
-                            (slug, resolved_dirs, (git_starts, resolved_dirs, bare))
+                            (slug, resolved_dirs, (git_starts, resolved_dirs, suffix))
                         )
                 break
     return targets
@@ -883,7 +885,7 @@ def _git_worktree_dirs(
     slug: str,
     starts: list[Path],
     exact: list[Path],
-    bare: bool = False,
+    suffix: tuple[str, ...] = (),
 ) -> list[Path]:
     """Linked worktrees for `slug` as git reports them, wherever they live.
 
@@ -907,14 +909,18 @@ def _git_worktree_dirs(
             resolved = wt_path.resolve(strict=False)
             if str(resolved) in named and resolved not in found:
                 found.append(resolved)
-    if found or (exact and not bare):
+    if found or (exact and not suffix):
         # A path the command names is the only target; an unregistered one stays unresolved.
         # A bare name (`git worktree remove foo`) may still match a registered worktree by its trailing name.
         return found
     for entries in listings.values():
         for wt_path, branch in entries[1:]:
             resolved = wt_path.resolve(strict=False)
-            if (
+            if suffix:
+                # git matches a relative argument against the registered paths' trailing components.
+                if wt_path.parts[-len(suffix) :] == suffix and resolved not in found:
+                    found.append(resolved)
+            elif (
                 branch == f"refs/heads/wt/{slug}"
                 or wt_path.name in (slug, f"{entries[0][0].name}-{slug}")
             ) and resolved not in found:
@@ -1175,7 +1181,7 @@ def _check_worktree_rm(
     shared_details = _read_shared_review_details()
     valid_outcomes = ("proposed", "no_new_proposals", "applied")
 
-    for slug, extra_wt_dirs, (git_starts, exact_dirs, bare) in targets:
+    for slug, extra_wt_dirs, (git_starts, exact_dirs, suffix) in targets:
         resolved_by_git = False
         plans = _candidate_worktree_plans(base_dir, slug)
         seen_keys = {str(p.resolve(strict=False)) for p in plans}
@@ -1185,7 +1191,9 @@ def _check_worktree_rm(
                 if ekey not in seen_keys:
                     seen_keys.add(ekey)
                     plans.append(extra_plan)
-        for git_wt in _git_worktree_dirs(base_dir, slug, git_starts, exact_dirs, bare):
+        for git_wt in _git_worktree_dirs(
+            base_dir, slug, git_starts, exact_dirs, suffix
+        ):
             resolved_by_git = True
             for extra_plan in _plans_for_worktree_dir(git_wt, slug):
                 ekey = str(extra_plan.resolve(strict=False))
