@@ -662,29 +662,32 @@ depends = [
 
 [doctor.checks.gh-env-token]
 description = "No stale GH_TOKEN or GITHUB_TOKEN overrides the gh login"
-os = "macos"
 run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] || gh api user --silent'
 hint = "A bad env token beats the keyring with no fallback. Unset it or restart this process; pass tokens only through fnox proxy run."
 timeout = "15s"
 
 [doctor.checks.gh-keyring]
 description = "The stored gh login works without env tokens"
-os = "macos"
-run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || env -u GH_TOKEN -u GITHUB_TOKEN gh api user --silent'
+run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || [ -n "${GITHUB_ACTIONS:-}" ] || env -u GH_TOKEN -u GITHUB_TOKEN gh api user --silent'
 hint = "Run `gh auth login`. Sandboxed agents without keychain access use agent-secrets."
 timeout = "15s"
 
 [doctor.checks.gh-scopes]
-description = "The stored gh login has repo, workflow and read:org (write:org or admin:org include it)"
-os = "macos"
-run = '''[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || { r="$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth status --active --no-refresh --hostname github.com --json hosts --jq '.hosts["github.com"][]? | select(.active) | if .state != "success" or (.scopes | type) != "string" then "unavailable: no readable scopes for the active login (state \(.state))" else (.scopes | split(", ")) as $s | if (["repo","workflow"] - $s | length) == 0 and ([$s[] | select(. == "read:org" or . == "write:org" or . == "admin:org")] | length) > 0 then "ok" else "missing: have \(.scopes)" end end')" || { echo "gh-scopes: gh auth status failed (rc $?); scopes not determined" >&2; false; } && { [ "$r" = ok ] || { echo "gh-scopes: ${r:-no active github.com login}" >&2; false; }; }; }'''
-hint = "Run `gh auth refresh -s repo,workflow,read:org`."
-timeout = "15s"
+description = "The stored gh login holds every scope declared in assets/gh-scopes.json (the refresh command is printed on failure)"
+run = "mise -C ~ run --skip-tools gh:login-check --check scopes"
+hint = "Run the `gh auth refresh -h github.com -s <scopes>` command printed above; GitHub needs one owner consent click (device flow) to grant a scope. The list is unix/home/.config/mise/assets/gh-scopes.json."
+timeout = "30s"
+depends = "gh-keyring"
+
+[doctor.checks.gh-email-readable]
+description = "The stored gh login reads its own verified primary email (gh api user/emails, verified=true; the address is never printed)"
+run = "mise -C ~ run --skip-tools gh:login-check --check email"
+hint = "The login lacks user:email: run the refresh command that `mise run gh:login-check --check scopes` prints (one owner consent click). An unverified primary email is fixed in GitHub settings."
+timeout = "30s"
 depends = "gh-keyring"
 
 [doctor.checks.gh-hosts-file]
 description = "gh keeps its token in the keyring, not in hosts.yml"
-os = "macos"
 run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || [ ! -e ~/.config/gh/hosts.yml ] || ! grep -q oauth_token ~/.config/gh/hosts.yml'
 hint = "Run `gh auth logout`, then `gh auth login` so the token moves to the keyring."
 

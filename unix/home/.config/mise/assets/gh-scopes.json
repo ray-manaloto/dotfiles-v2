@@ -1,0 +1,5 @@
+{
+  "$schema": "../../../../../schemas/gh-scopes.schema.json",
+  "required": ["repo", "workflow", "user:email"],
+  "any_of": [["read:org", "write:org", "admin:org"]]
+}
