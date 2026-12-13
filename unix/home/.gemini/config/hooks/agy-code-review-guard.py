@@ -1335,11 +1335,8 @@ def _check_findings_block(
         )
         raise RuntimeError(msg)
     if isinstance(data, dict) and "verification_altitude" not in data:
-        # Warn-only while in-flight reports migrate; flips to required (follow-up 2026-12-11).
-        sys.stderr.write(
-            f"WARNING --review-report {rel}: $.verification_altitude: missing (becomes required "
-            f"after the merge queue drains). {STAGE1_ALTITUDE_MIGRATION}\n"
-        )
+        msg = f"--review-report {rel}: $.verification_altitude: missing (required). {STAGE1_ALTITUDE_MIGRATION}"
+        raise RuntimeError(msg)
     todo = _research_todo_problems(
         data.get("research") if isinstance(data, dict) else None
     ) + _altitude_todo_problems(

@@ -1,0 +1,4 @@
+[proxy]
+rules = [
+  { secret = "EXPERIENTIAL_API_KEY", domain = "api.experientiallabs.ai", header = "authorization" },
+]

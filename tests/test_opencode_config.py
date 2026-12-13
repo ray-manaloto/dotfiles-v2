@@ -1,4 +1,4 @@
-"""The managed OpenCode config declares web search and the Meta provider without carrying key material."""
+"""The managed OpenCode config declares web search and the Meta and Experiential providers without carrying key material."""
 
 from __future__ import annotations
 
@@ -63,3 +63,32 @@ def test_meta_provider_is_native_v2_with_an_env_key_reference() -> None:
         assert capabilities["reasoning"] == {"supported": True, "effort": ["high"]}
         assert model["settings"]["reasoningEffort"] == "high"
         assert model["limit"] == {"context": 1048576, "output": 131072}
+
+
+def test_experiential_provider_is_native_v2_with_an_env_key_reference() -> None:
+    # altitude-ok: opencode.json is the managed artifact under test; there is no code path to drive with a tmp fixture.
+    experiential = _config()["providers"]["experiential"]
+    assert (
+        experiential["package"] == "@opencode/ai/providers/openai-compatible/responses"
+    )
+    assert experiential["env"] == ["EXPERIENTIAL_API_KEY"]
+    assert experiential["settings"]["baseURL"] == "https://api.experientiallabs.ai/v1"
+    assert experiential["settings"]["apiKey"] == "{env:EXPERIENTIAL_API_KEY}", (
+        "the key is referenced from the environment, never committed"
+    )
+    assert "npm" not in experiential and "options" not in experiential
+    model = experiential["models"]["gpt-6.3-astra:free"]
+    assert "reasoning" not in model and "modalities" not in model
+    assert "options" not in model
+    capabilities = model["capabilities"]
+    assert capabilities["input"] == ["text", "image", "pdf"]
+    assert capabilities["output"] == ["text"]
+    assert capabilities["reasoning"] == {"supported": True}, (
+        "no invented effort level: the gateway advertises reasoning support only"
+    )
+    assert "reasoningEffort" not in model.get("settings", {})
+    assert model["limit"] == {"context": 1050000, "input": 922000, "output": 128000}
+    assert capabilities["tools"] is True
+    assert (
+        "id" not in model and "contextWindow" not in model and "maxTokens" not in model
+    )

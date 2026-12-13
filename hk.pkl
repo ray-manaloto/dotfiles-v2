@@ -510,13 +510,14 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   }
   // Skill verification-altitude: every doctor check with a known-bad fixture under
   // tests/fixtures/doctor-canaries/ must fail on it (a check that cannot fail proves nothing), and each
-  // registered check needs a canary or an entry in that directory's uncovered.txt ratchet.
+  // registered check that runs `tasks/py/` code needs a canary or an entry in that directory's uncovered.txt ratchet (a one-line shell `run` is exempt).
   ["check-canaries"] = new Step {
     glob =
       List(
         "tests/fixtures/doctor-canaries/**",
         "tasks/py/**",
         "mise/doctor/**",
+        "mise/conf.d/*.toml",
         "mise.toml",
         ".github/workflows/ci.yml",
         ".dockerignore",
@@ -977,6 +978,12 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   // Files in the pushed range only (hk pre-push selection), like ruff/ty; the pytest tree test is the whole-tree backstop.
   ["swallowed-lookup-lint"] = fastSteps["swallowed-lookup-lint"]
   ["check-canaries"] = fastSteps["check-canaries"]
+  // #844: net added lines under tests/, tasks/py/doctor_checks.py or the doctor canaries need a `Verification-Justification:`
+  // commit trailer. Pre-push only: it reads the pushed commits against origin/main (not the staged tree), so pre-commit
+  // and CI `check --all` have nothing to compare; every shipped PR passes pre-push.
+  ["verification-budget"] = new Step {
+    check = "bash tasks/pr/verification-budget"
+  }
   ["test-altitude"] = fastSteps["test-altitude"]
   ["usage-flag-parity"] = fastSteps["usage-flag-parity"]
   ["sanctioned-forms"] = fastSteps["sanctioned-forms"]

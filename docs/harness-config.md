@@ -21,22 +21,25 @@ walks the governed live files and fails on any key that nothing here renders.
 
 ### Claude Code compaction
 
-Autocompaction stays on as a safety net at the D127 400K window, and idle compaction is off:
-`assets/claude/settings-common.json` sets `idleCompaction: false` (Boolean, default `true`;
-<https://code.claude.com/docs/en/settings-reference#idlecompaction>) because idle auto-compaction
-discarded context while a session sat idle (anthropics/claude-code#114902).
+Compaction runs on Claude Code's own defaults (D149): no `CLAUDE_CODE_AUTO_COMPACT_WINDOW` env pin, no
+`autoCompactWindow` key (top-level or in `modelSettings`), no `idleCompaction` key, and no per-agent window
+in subagent definitions. The documented default is `auto`, "an auto-compact window that Anthropic tunes per
+model"; on current models with a native 1M window it is 400K, so a session compacts near 400K tokens
+(about 367K measured here), or later in some cases
+(<https://code.claude.com/docs/en/model-config.md#context-window-and-auto-compaction>). Idle compaction is
+on by default (<https://code.claude.com/docs/en/settings-reference#idlecompaction>). The env variable would
+beat `/autocompact`, `--autocompact` and the settings key, so pinning it hides the per-session choice; a
+host that still carries an old pin has it removed by the `pre-dotfiles` hook in
+`unix/home/.config/mise/config.toml` (the env pin and `idleCompaction: false` whatever the value, a top-level window only at 200000, 400000 or 500000, and pinned per-model windows only in the run that removes the env pin, which overrode them, so it fires once per host; `modelSettings` is otherwise never touched), because a merge fragment never deletes a live key (see Retiring a key
+below).
 
-Prescribed bounded read-only subagents (research and review seats that write findings to a file)
-set `autoCompactWindow: 200000` in their frontmatter. The field (v2.1.296+, minimum `100000`)
-only lowers the window: the subagent uses the lowest of the frontmatter value, its model's
-context window and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (400K here), so a worker compacts well
-below the main thread's ~367K trigger
-(<https://code.claude.com/docs/en/sub-agents#auto-compaction>). Keep `inherit`
-(omit the field) for skill-dependent or long-document-writing agents, which re-read reference
-material after each compaction (anthropics/claude-code#113237); #97733 measures 250-300K as the
-cost-efficient band. The field is inert when the session itself runs as the agent (`--agent`) or
-on a 200K-window model. No agent definitions are managed here yet; this is the convention for
-the agents we add.
+The status line (`unix/home/.claude/statusline.sh`) shows both figures with the token count, for example
+`85% to compact · 34% of 1.0M · 340k`. Per
+<https://code.claude.com/docs/en/statusline#context-window-fields>, `used_percentage` is
+`total_input_tokens` as a percentage of the auto-compact window (Claude Code v2.1.336 and later), so it is
+the figure toward compaction; the percentage of the model window is `total_input_tokens * 100 /
+context_window_size`. The payload does not expose the trigger token count, so the script takes the
+documented `used_percentage` as given.
 
 ## Other harnesses
 
@@ -186,6 +189,17 @@ media, reasoning) and `settings` (`reasoningEffort`, `reasoningSummary`, `includ
 the legacy `npm`/`options`/`reasoning`/`modalities` fields, which v2 silently drops under
 `providers`. The key value comes from OpenCode's environment (Doppler-managed), never from the file.
 
+The Experiential Labs provider (`providers.experiential`) uses the same native v2 shape for its
+OpenAI-compatible gateway: `package = @opencode/ai/providers/openai-compatible/responses`,
+`env = ["EXPERIENTIAL_API_KEY"]`, and `settings.baseURL = "https://api.experientiallabs.ai/v1"`
+with `settings.apiKey = "{env:EXPERIENTIAL_API_KEY}"`. Its `gpt-6.3-astra:free` model carries the
+gateway's `:free` suffix on the `gpt-6.3-astra` slug, with the catalog limits (1,050,000
+context, 922,000 input, 128,000 output), tools, text/image/pdf input and reasoning. The key stays proxy-only
+like `NVIDIA_API_KEY`: a `[proxy]` rule injects the authorization header for
+`api.experientiallabs.ai`, so it is never exported into every fnox exec child. The
+`env`/`apiKey` reference is OpenCode's provider contract, not an fnox injection promise: fnox
+keeps the secret at `env = false`, and the proxy rule supplies the header at request time.
+
 ## What the check accepts
 
 `assets/harness-config.json` (schema `schemas/harness_config.schema.json`) lists:
@@ -198,6 +212,7 @@ the legacy `npm`/`options`/`reasoning`/`modalities` fields, which v2 silently dr
   renders the key, because the settings file wins.
 - `allowlist`: key paths the harness writes itself, each with a cited reason.
 - `deferred`: key paths a named stacked G32 layer brings under management. They print as `WARN` lines naming the layer, and that layer removes the entry.
+  A live `skillOverrides` key outside the managed set and the legacy `source-command-memory-index-curation-skill-*` pattern fails as `unowned`: a toggle made in the Claude `/skills` UI is drift, so declare it in `settings-common.json` instead.
 
 Findings name the key path, never the value:
 

@@ -1,0 +1,31 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[doctor.checks.claude-ship-env]
+description = "Managed and live Claude settings never disable feature-flag fetching, /ship or /steward, and keep claude.ai connectors off (env, skillOverrides, disableBundledSkills, disableClaudeAiConnectors, shell env, active checkout venv)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py claude-ship-env"
+hint = "Remove the flagged env var / override; keep disableClaudeAiConnectors=true unless a connector is really needed; scope telemetry opt-outs to a single command. See docs/shipping/review-and-receipts.md (Preconditions kept by guards). Details: `mise run doctor:explain claude-ship-env`."
+
+[doctor.checks.claude-where-line]
+description = "One managed Claude fragment owns the subagent cap, CLAUDE_CODE_PLUGIN_DIRS and statusLine; the where-line mod is complete; live, every PLUGIN_DIRS entry is a mod and the cap matches the host (Mac host 16, guests and pc 20)"
+timeout = "30s"
+run = "python3 -I -B tasks/py/doctor_checks.py claude-where-line"
+hint = "Keep each key in one fragment (assets/claude/env-common.json.tera owns the cap and PLUGIN_DIRS, settings-common.json owns statusLine), then `mise dot apply`. Details: `mise run doctor:explain claude-where-line`."
+
+[doctor.checks.claude-model-routing]
+description = "Managed and live Claude settings set the advisor to Fable (advisorModel) and every subagent's default model to Sonnet (env CLAUDE_CODE_SUBAGENT_MODEL)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py claude-model-routing"
+hint = "Set advisorModel=fable and env.CLAUDE_CODE_SUBAGENT_MODEL=sonnet in unix/home/.config/mise/assets/claude/settings-common.json, then `mise dot apply`. A subagent definition's own `model:` or the Agent tool's model parameter still wins over the env var. Details: `mise run doctor:explain claude-model-routing`."
+
+[doctor.checks.claude-marketplace-validate]
+description = "Every declared Claude marketplace's cached manifest passes `claude plugin validate --strict --json` at its live install location; manifest errors fail (recorded upstream debt prints WARN), warnings/advice print WARN; SKIP when claude is absent"
+run = "python3 -I -B tasks/py/doctor_checks.py claude-marketplace-validate"
+timeout = "240s"
+hint = "Refresh a named marketplace with `claude plugin marketplace update <name>`; drop an upstream-debt entry in tasks/py/doctor_checks.py once the validator is clean. Details: `mise run doctor:explain claude-marketplace-validate`."
+
+[doctor.checks.claude-permission-drift]
+description = "The live ~/.claude/settings.json carries every managed Claude permission allow, ask and deny rule, so a stale over-broad deny cannot outlive its fix (D93)"
+timeout = "30s"
+run = "python3 -I -B tasks/py/doctor_checks.py claude-permission-drift"
+hint = "Apply the managed settings on this host with `mise dotfiles apply`."

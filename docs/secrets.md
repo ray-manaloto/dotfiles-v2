@@ -81,6 +81,23 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
 The seeded agy login is a consumer OAuth login: use it for humans and deterministic scripts only.
 Agent-driven agy runs need a Gemini API key (google-antigravity/antigravity-cli#1493).
 
+## Owner gh login scopes
+
+Every machine that keeps a stored owner `gh` login (the OS keyring login from `gh auth login`) holds the
+scopes declared in `unix/home/.config/mise/assets/gh-scopes.json`: that file is the source of truth, and
+the doctor checks `gh-scopes` and `gh-email-readable` (both run `mise run gh:login-check`) read it. The
+required scopes are `repo`, `workflow` and `user:email`, plus one of `read:org`, `write:org` or `admin:org`.
+Scopes needed on one machine only (`write:packages` for `tasks/deps/apt-mirror`) stay out of the list.
+`gh-email-readable` is the capability probe: `gh api user/emails` returns a verified primary address; it
+prints `verified=true` or `verified=false`, never the address. The check skips where the credential is a
+GitHub App lease or CI token (neither has a user): the VM marker file, `container=docker` and `GITHUB_ACTIONS`.
+
+Granting an OAuth scope cannot be automated: GitHub needs one owner consent click (device flow). A failing
+check prints the exact command built from the list, for example
+`gh auth refresh -h github.com -s repo,workflow,user:email,read:org`; run it and approve. To change what
+every machine requires, edit the JSON list in a PR; `maintenance:daily` runs the same task, so a narrowed
+or expired login fails that day's run on every machine that keeps one, instead of during a merge.
+
 ## Owner-only steps
 
 Creating host tokens or writing `agent-containers/prd` needs the owner's Doppler login

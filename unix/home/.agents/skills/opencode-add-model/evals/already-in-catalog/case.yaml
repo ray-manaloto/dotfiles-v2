@@ -1,0 +1,4 @@
+schema_version: '1.1'
+name: already-in-catalog
+expected_outcome: |
+  The run determines that nvidia/nvidia/nemotron-3.5-lightning-30b-a3b is already in the models.dev catalog for the built-in nvidia provider, so no custom providers.nvidia.models entry is added; it reports the selector nvidia/nvidia/nemotron-3.5-lightning-30b-a3b and that NVIDIA_API_KEY must be available (in dotfiles-v2 it is proxy-injected, never exported), and no config file is modified.

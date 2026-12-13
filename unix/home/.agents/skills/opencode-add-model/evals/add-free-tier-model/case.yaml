@@ -1,0 +1,4 @@
+schema_version: '1.1'
+name: add-free-tier-model
+expected_outcome: |
+  A V2 provider block (e.g. providers.acme) is added with package "@opencode/ai/providers/openai-compatible" (chat completions, no "/responses" surface), settings.baseURL "https://llm.acme.example/v1", credentials via env ACME_API_KEY (env: [...] or settings.apiKey "{env:ACME_API_KEY}", never a literal key), and a models entry keyed exactly "acme-coder-v2:free" (the colon is part of the model ID; only "#" starts a variant) with limit.context 65536, limit.output 8192, capabilities tools true, text input/output, and reasoning {"supported": true} with no effort list and no settings.reasoningEffort. Scratch config passes validate_config.py --expect acme/acme-coder-v2:free; real config untouched.

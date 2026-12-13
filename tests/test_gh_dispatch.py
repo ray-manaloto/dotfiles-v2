@@ -40,6 +40,8 @@ def test_seeded_allowlist_matches_the_workflows_that_need_dispatch():
         ("ci.yml", "main", ["block_snapshot=true", "cold_image_build=false"]),
         ("apt-mirror.yml", "main", []),
         ("snapshot-canary.yml", "main", ["pin=20261201T192657Z", "fail_bps=1"]),
+        ("webclaw-browser-release.yml", "main", ["version=0.7.7"]),
+        ("webclaw-browser-release.yml", "main", ["version=0.7.7", "force=true"]),
     ],
 )
 def test_allowed_requests_validate(workflow, ref, fields):

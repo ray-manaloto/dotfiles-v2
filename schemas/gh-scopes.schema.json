@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/gh-scopes.schema.json",
+  "title": "GhScopes",
+  "description": "OAuth scopes the owner's stored gh login must hold on every machine that keeps one. Read by `mise run gh:login-check`; the refresh hint is built from it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "required", "any_of"],
+  "properties": {
+    "$schema": { "type": "string", "minLength": 1 },
+    "required": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z_]+(:[a-z_]+)?$" },
+      "description": "Scopes the login must hold, each one exactly"
+    },
+    "any_of": {
+      "type": "array",
+      "description": "Groups of scopes where holding any one satisfies the group (a broader scope includes the narrower); the refresh hint requests the first of each group",
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": { "type": "string", "pattern": "^[a-z_]+(:[a-z_]+)?$" }
+      }
+    }
+  }
+}

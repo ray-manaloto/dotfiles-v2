@@ -41,22 +41,20 @@ fd = "10.5.2"
 firebase = "15.39.0"
 fnox = { version = "1.52.0", workflow = "release.yml", minimum_release_age = "0s" }
 fzf = "0.75.0"
-# webclaw is source-built with the browser feature: upstream prebuilt release assets are plain
+# webclaw installs the prebuilt browser artifact published by
+# .github/workflows/webclaw-browser-release.yml: upstream release assets are plain
 # `cargo build --release` without `--features`, so they lack `browser` and `webclaw --version`
 # prints no `+browser` marker. `+browser` is required because opencode-utils capture_mode=browser
 # forces `--render always`, and without the feature single-URL render hard-errors while
-# crawl/batch silently degrade to HTTP-only. MANUAL BUMP: deps:audit (auditor.py) and Renovate
-# do not see `cargo:` pins, so bump the tag by hand and relock all three locks.
-# No install_env RUSTFLAGS: the 2026-12-10 scratch smoke built and rendered without
-# `--cfg reqwest_unstable` (upstream CI/release set it; not needed at v0.7.7).
-# depends makes install ordering explicit: without it a cold install runs cargo
-# before rust exists and mise exits 1 even though the retry succeeds.
-"cargo:https://github.com/0xMassi/webclaw" = { version = "tag:v0.7.7", crate = "webclaw-cli", features = [
-  "browser",
-], locked = true, depends = [
-  "cmake",
-  "rust",
-], minimum_release_age = "0s" }
+# crawl/batch silently degrade to HTTP-only. Building it once here (with the Chrome runtime libs
+# in config.container.toml for guests) removes the per-environment webclaw build and its
+# clang/libclang need.
+# MANUAL BUMP: Renovate does not manage `http:` tools (the release URL is not a datasource), so
+# dispatch the workflow for the new upstream tag, then update `version` (every URL is
+# {{ version }}-templated) and relock all three locks. webclaw is AGPL-3.0-only; its release
+# notes carry the source offer.
+# The `[tools."http:webclaw"]` tables sit at the end of this [tools] section, next to
+# http:chrome-headless-shell, because a TOML table header would capture every following key.
 # codebase-memory-mcp on every environment (mac host, pc host, mac/pc containers, Tart VM). Linux uses the portable
 # (static) tarball, the same asset pc's hub:up used to curl by hand. The agent hooks and MCP entries written by the
 # tool's own `install` command call ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp, so the postinstall keeps
@@ -97,7 +95,7 @@ node = "26.15.0"
 "npm:openwiki" = { version = "0.9.0", allow_builds = [
   "better-sqlite3",
 ], minimum_release_age = "0s" }
-"npm:renovate" = { version = "45.30.2", trust_policy_excludes = [
+"npm:renovate" = { version = "45.30.3", trust_policy_excludes = [
   "@yarnpkg/libzip@3.2.2",
 ] }
 "npm:skills" = { version = "1.10.1", minimum_release_age = "0s" }
@@ -184,6 +182,33 @@ url = "https://storage.googleapis.com/chrome-for-testing-public/{{ version }}/ma
 format = "zip"
 strip_components = 1
 rename_exe = "chrome"
+
+# webclaw's browser artifact: the same per-platform http: shape as chrome-headless-shell.
+# strip_components = 0 is explicit: mise auto-strips a single top-level directory, and the
+# archive root is bin/ (bin/webclaw), which bin_path = "bin" then exposes as the webclaw shim.
+[tools."http:webclaw"]
+version = "0.7.7"
+
+[tools."http:webclaw".platforms.macos-arm64]
+url = "https://github.com/ray-manaloto/dotfiles-v2/releases/download/webclaw-browser-v{{ version }}/webclaw-cli-{{ version }}-macos-arm64.tar.gz"
+checksum_url = "https://github.com/ray-manaloto/dotfiles-v2/releases/download/webclaw-browser-v{{ version }}/webclaw-cli-{{ version }}-macos-arm64.tar.gz.sha256"
+format = "tar.gz"
+strip_components = 0
+bin_path = "bin"
+
+[tools."http:webclaw".platforms.linux-x64]
+url = "https://github.com/ray-manaloto/dotfiles-v2/releases/download/webclaw-browser-v{{ version }}/webclaw-cli-{{ version }}-linux-x64.tar.gz"
+checksum_url = "https://github.com/ray-manaloto/dotfiles-v2/releases/download/webclaw-browser-v{{ version }}/webclaw-cli-{{ version }}-linux-x64.tar.gz.sha256"
+format = "tar.gz"
+strip_components = 0
+bin_path = "bin"
+
+[tools."http:webclaw".platforms.linux-arm64]
+url = "https://github.com/ray-manaloto/dotfiles-v2/releases/download/webclaw-browser-v{{ version }}/webclaw-cli-{{ version }}-linux-arm64.tar.gz"
+checksum_url = "https://github.com/ray-manaloto/dotfiles-v2/releases/download/webclaw-browser-v{{ version }}/webclaw-cli-{{ version }}-linux-arm64.tar.gz.sha256"
+format = "tar.gz"
+strip_components = 0
+bin_path = "bin"
 
 [vars]
 last30days_config_dir = "{{ [xdg_config_home, 'last30days'] | join_path }}"
@@ -291,6 +316,7 @@ exclude = ["*"]
 "~/.agents/skills/gcloud-cli" = { source = "gcloud-cli", mode = "symlink", main_checkout = true }
 "~/.agents/skills/gh-watch-run" = { source = "gh-watch-run", mode = "symlink", main_checkout = true }
 "~/.agents/skills/gwscli" = { source = "gwscli", mode = "symlink", main_checkout = true }
+"~/.agents/skills/opencode-add-model" = { source = "opencode-add-model", mode = "symlink", main_checkout = true }
 "~/.agents/skills/opencode-savant-review" = { source = "opencode-savant-review", mode = "symlink", main_checkout = true }
 "~/.agents/skills/kaggle-cli" = { source = "kaggle-cli", mode = "symlink", main_checkout = true }
 "~/.agents/skills/last30days-browser-fallback" = { source = "last30days-browser-fallback", mode = "symlink", main_checkout = true }
@@ -558,6 +584,27 @@ elif [ -d ~/.gemini/config/skills ]; then
     rmdir ~/.gemini/config/skills 2>/dev/null || true
   fi
 fi
+# Retire the Claude compaction pins and idleCompaction=false (D149, which supersedes D127): a merge fragment never
+# deletes a live key (docs/harness-config.md, Retiring a key). The env pin and idleCompaction=false are governed keys, so
+# they go whatever the env value is; a top-level autoCompactWindow goes only at a value this repo pinned (200000, 400000,
+# 500000), so an unknown value stays and drift reports it. modelSettings is the owner's (/autocompact): it is touched only
+# in a run that finds the env pin, the signature of the D127 state. While the pin was set it overrode every per-model
+# window, so no per-model value was in effect and nothing effective is lost; the pin is removed in the same run, so this
+# fires at most once per host, and a window saved later with /autocompact is never touched. In that run every modelSettings
+# entry loses an autoCompactWindow at a pinned value (200000, 400000, 500000); other values and other keys stay.
+# A symlinked settings.json is skipped: the merge entries deliver a regular 0600 file, and mv would replace a link.
+_cl_set=~/.claude/settings.json
+_cl_jq='def pinned: type == "number" and (. == 200000 or . == 400000 or . == 500000);
+  ((.env | type) == "object" and (.env | has("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))) as $pin
+  | (if (.autoCompactWindow | pinned) then del(.autoCompactWindow) else . end)
+  | (if .idleCompaction == false then del(.idleCompaction) else . end)
+  | (if $pin and ((.modelSettings | type) == "object") then .modelSettings |= map_values(if type == "object" and (.autoCompactWindow | pinned) then del(.autoCompactWindow) else . end) else . end)
+  | (if (.env | type) == "object" then del(.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) else . end)'
+if [ -f "${_cl_set}" ] && [ ! -L "${_cl_set}" ] && command -v jq >/dev/null 2>&1 && ! jq -e "(${_cl_jq}) == ." "${_cl_set}" >/dev/null 2>&1; then
+  _cl_new="$(mktemp "${_cl_set}.XXXXXX")" &&
+    jq "${_cl_jq}" "${_cl_set}" >"${_cl_new}" &&
+    mv "${_cl_new}" "${_cl_set}" || rm -f "${_cl_new:-}"
+fi
 '''
 
 [bootstrap.directories."~/.claude"]
@@ -633,90 +680,6 @@ depends = [
   "bootstrap:zcode",
   "bootstrap:skills",
 ]
-
-[doctor.checks.gh-env-token]
-description = "No stale GH_TOKEN or GITHUB_TOKEN overrides the gh login"
-os = "macos"
-run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] || gh api user --silent'
-hint = "A bad env token beats the keyring with no fallback. Unset it or restart this process; pass tokens only through fnox proxy run."
-timeout = "15s"
-
-[doctor.checks.gh-keyring]
-description = "The stored gh login works without env tokens"
-os = "macos"
-run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || env -u GH_TOKEN -u GITHUB_TOKEN gh api user --silent'
-hint = "Run `gh auth login`. Sandboxed agents without keychain access use agent-secrets."
-timeout = "15s"
-
-[doctor.checks.gh-scopes]
-description = "The stored gh login has repo, workflow and read:org (write:org or admin:org include it)"
-os = "macos"
-run = '''[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || { r="$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth status --active --no-refresh --hostname github.com --json hosts --jq '.hosts["github.com"][]? | select(.active) | if .state != "success" or (.scopes | type) != "string" then "unavailable: no readable scopes for the active login (state \(.state))" else (.scopes | split(", ")) as $s | if (["repo","workflow"] - $s | length) == 0 and ([$s[] | select(. == "read:org" or . == "write:org" or . == "admin:org")] | length) > 0 then "ok" else "missing: have \(.scopes)" end end')" || { echo "gh-scopes: gh auth status failed (rc $?); scopes not determined" >&2; false; } && { [ "$r" = ok ] || { echo "gh-scopes: ${r:-no active github.com login}" >&2; false; }; }; }'''
-hint = "Run `gh auth refresh -s repo,workflow,read:org`."
-timeout = "15s"
-depends = "gh-keyring"
-
-[doctor.checks.gh-hosts-file]
-description = "gh keeps its token in the keyring, not in hosts.yml"
-os = "macos"
-run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || [ ! -e ~/.config/gh/hosts.yml ] || ! grep -q oauth_token ~/.config/gh/hosts.yml'
-hint = "Run `gh auth logout`, then `gh auth login` so the token moves to the keyring."
-
-[doctor.checks.gh-extensions]
-description = "gh-stack and gh-actions-lock are linked into gh at the mise-pinned versions"
-os = "macos"
-run = '''for t in github/gh-stack github/gh-actions-lock; do n="${t#*/}"; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; v="$(mise current "github:$t")" && [ -n "$v" ] && [ "$(readlink "$d/$n")" = "$(mise where "github:$t")/$n" ] && grep -q '^ispinned: true$' "$d/manifest.yml" && grep -Fqx "tag: v$v" "$d/manifest.yml" || { echo "$t is not linked and pinned at the mise-pinned version" >&2; exit 1; }; done'''
-hint = "Run `mise -C ~/.config/mise install --locked`; the tool's postinstall relinks ~/.local/share/gh/extensions/<name> and rewrites its pinned manifest."
-timeout = "30s"
-
-[doctor.checks.codebase-memory-mcp-hook-bin]
-description = "The codebase-memory-mcp binary the Claude and Codex hooks call is executable"
-run = '''B="$HOME/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp"; [ -L "$B" ] && [ -x "$B" ] && "$B" --version >/dev/null 2>&1'''
-hint = "Run `mise -C ~/.config/mise install --locked`; the tool's postinstall relinks ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp. A dangling link makes every Codex SubagentStart hook exit 127."
-timeout = "15s"
-
-[doctor.checks.project-harness-overrides]
-description = "This project's harness config (.claude/settings*.json, .mcp.json, .codex/config.toml, agy and OpenCode project files) agrees with the dotfiles-v2 global baseline"
-run = '"$(mise -C "$HOME" which python)" -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/project_harness_overrides.py"'
-hint = "Fix the file each diagnostic names. Servers need an approved decision in unix/home/.config/mise/assets/mcp-policy.json; never pin plugins or versions, disable hooks, or commit literal credentials. In checkouts owned by another GitHub owner, unlisted or denied MCP servers only warn; owners are PROJECT_HARNESS_OWNED_OWNERS (comma list, default ray-manaloto) and a repo with no remote counts as yours. Rules: unix/home/.config/mise/lib/project_harness_overrides.py."
-timeout = "30s"
-
-[doctor.checks.harness-config-drift]
-description = "Every governed key in this host's live harness config (assets/harness-config.json) is rendered from the repo or allowlisted as harness-written state; live edits are drift"
-run = "mise -C ~ run --skip-tools harness:config-drift"
-hint = "Render the key from a merge fragment under unix/home/.config/mise/assets and run `mise dot apply`, or allowlist harness-written state in assets/harness-config.json with a cited reason. Keys deleted from a fragment stay live (mise merge never removes keys). Details: docs/harness-config.md and `mise run doctor:explain harness-config-drift`."
-timeout = "2m"
-
-[doctor.checks.gh-ssh]
-description = "SSH to GitHub authenticates"
-os = "macos"
-run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || ssh -T -o BatchMode=yes -o ConnectTimeout=8 git@github.com 2>&1 | grep -q "successfully authenticated"'
-hint = "Check your SSH key in the agent and on GitHub."
-timeout = "15s"
-
-# Host disk (2026-12-02 disk-full incident; docs/disk-watch.md): the fleet disk-pressure rule (fail at the registry's
-# 95%), a warning when Content Caching has no CacheLimit or the monit disk watch is not running, and the Docker.raw
-# allocated size. The repo-scoped `disk-pressure` check in the root mise.toml stays for `mise doctor project`.
-[doctor.checks.disk-host]
-description = "This Mac's data volume is under the fleet fail threshold; Content Caching is capped and monit is watching"
-os = "macos"
-run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || mise -C ~ run --skip-tools disk:check'
-hint = "Run `mise run disk:check` for the details. Preview what can go with `mise run host:reclaim`, then add --apply; start the watch with `mise run host:services --apply-files` (docs/disk-watch.md)."
-timeout = "60s"
-
-[doctor.checks.mise-fallback-dir]
-description = "In containers, mise's fallback data dir is empty and read-only"
-os = "linux"
-run = '[ "${container:-}" != "docker" ] || [ "${MISE_DATA_DIR:-}" != "/opt/mise" ] || { d="$HOME/.local/share/mise"; [ -d "$d" ] && [ "$(stat -c %a "$d")" = 555 ] && [ -z "$(ls -A "$d")" ] && awk "/^\\[/ { s = (\$0 == \"[plugins.\\\"codex@repowise\\\".mcp_servers.repowise]\") } s && /^enabled *= *false/ { f = 1 } END { exit !f }" "$HOME/.codex/config.toml"; }'
-hint = "Something ran mise without MISE_DATA_DIR (/opt/mise) and started a second toolset in ~/.local/share/mise, or the dir lost its 0555 mode. Rename the whole dir aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`), then rerun `mise bootstrap` for the container; the repowise plugin MCP server must stay disabled (assets/codex/config-container.toml)."
-
-# Guests only (a mounted agent-secrets folder): the leak-gate patterns agents:secrets-write delivers are linked where
-# tools read them. Checks the link target, mode and size; never reads or prints the patterns.
-[doctor.checks.agent-private-patterns]
-description = "In guests, ~/.config/agents/private-patterns.txt links to the delivered private-patterns, mode 600 and nonempty"
-run = '''for d in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do [ -d "$d" ] || continue; p="$HOME/.config/agents/private-patterns.txt"; m="$(stat -L -c %a "$p" 2>/dev/null || stat -L -f %Lp "$p" 2>/dev/null)"; if [ -L "$p" ] && [ "$(readlink "$p")" = "$d/private-patterns" ] && [ -s "$p" ] && [ "$m" = 600 ]; then exit 0; fi; echo "agent-private-patterns: ~/.config/agents/private-patterns.txt is not a nonempty mode-600 link to $d/private-patterns (mode ${m:-missing})" >&2; exit 1; done'''
-hint = "On the host serving this guest, run `mise run agents:secrets-write --only <guest> --force` (PRIVATE_PATTERNS_TXT in Doppler agent-containers/prd), then, in a container, run container:sync (it creates the link and replaces a stale one; move aside a regular file at that path first); in the VM, move aside any other file or link at that path and open a new shell (env.sh creates a missing link only)."
-timeout = "15s"
 
 [settings]
 # mise is pinned (Renovate, deps:watch, parity checks); the "newer mise available" nag only turns `mise doctor` red.

@@ -74,7 +74,7 @@ namesake is not a copy.
   `tasks/skills/audit`.
 - hk step `skills-upstream-audit` runs the same check at commit and push
   (glob: the skill files, the allowlist, the schema and the audit itself).
-- Doctor check `agents-skills-upstream` in `mise.toml`. It is
+- Doctor check `agents-skills-upstream` in `mise/conf.d/doctor-plugin.toml`. It is
   mixed-severity like `agent-tab-health`: hard metadata errors (missing
   metadata, unlisted wrapper/mirror, allowlist drift, marketplace copies)
   fail, and name-collision `INFO` lines never do. A known-bad canary under

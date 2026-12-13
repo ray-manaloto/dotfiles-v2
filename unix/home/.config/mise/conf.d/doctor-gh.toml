@@ -1,0 +1,46 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[doctor.checks.gh-env-token]
+description = "No stale GH_TOKEN or GITHUB_TOKEN overrides the gh login"
+run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] || gh api user --silent'
+hint = "A bad env token beats the keyring with no fallback. Unset it or restart this process; pass tokens only through fnox proxy run."
+timeout = "15s"
+
+[doctor.checks.gh-keyring]
+description = "The stored gh login works without env tokens"
+run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || [ -n "${GITHUB_ACTIONS:-}" ] || env -u GH_TOKEN -u GITHUB_TOKEN gh api user --silent'
+hint = "Run `gh auth login`. Sandboxed agents without keychain access use agent-secrets."
+timeout = "15s"
+
+[doctor.checks.gh-scopes]
+description = "The stored gh login holds every scope declared in assets/gh-scopes.json (the refresh command is printed on failure)"
+run = "mise -C ~ run --skip-tools gh:login-check --check scopes"
+hint = "Run the `gh auth refresh -h github.com -s <scopes>` command printed above; GitHub needs one owner consent click (device flow) to grant a scope. The list is unix/home/.config/mise/assets/gh-scopes.json."
+timeout = "30s"
+depends = "gh-keyring"
+
+[doctor.checks.gh-email-readable]
+description = "The stored gh login reads its own verified primary email (gh api user/emails, verified=true; the address is never printed)"
+run = "mise -C ~ run --skip-tools gh:login-check --check email"
+hint = "The login lacks user:email: run the refresh command that `mise run gh:login-check --check scopes` prints (one owner consent click). An unverified primary email is fixed in GitHub settings."
+timeout = "30s"
+depends = "gh-keyring"
+
+[doctor.checks.gh-hosts-file]
+description = "gh keeps its token in the keyring, not in hosts.yml"
+run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || [ ! -e ~/.config/gh/hosts.yml ] || ! grep -q oauth_token ~/.config/gh/hosts.yml'
+hint = "Run `gh auth logout`, then `gh auth login` so the token moves to the keyring."
+
+[doctor.checks.gh-extensions]
+description = "gh-stack and gh-actions-lock are linked into gh at the mise-pinned versions"
+os = "macos"
+run = '''for t in github/gh-stack github/gh-actions-lock; do n="${t#*/}"; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; v="$(mise current "github:$t")" && [ -n "$v" ] && [ "$(readlink "$d/$n")" = "$(mise where "github:$t")/$n" ] && grep -q '^ispinned: true$' "$d/manifest.yml" && grep -Fqx "tag: v$v" "$d/manifest.yml" || { echo "$t is not linked and pinned at the mise-pinned version" >&2; exit 1; }; done'''
+hint = "Run `mise -C ~/.config/mise install --locked`; the tool's postinstall relinks ~/.local/share/gh/extensions/<name> and rewrites its pinned manifest."
+timeout = "30s"
+
+[doctor.checks.gh-ssh]
+description = "SSH to GitHub authenticates"
+os = "macos"
+run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || ssh -T -o BatchMode=yes -o ConnectTimeout=8 git@github.com 2>&1 | grep -q "successfully authenticated"'
+hint = "Check your SSH key in the agent and on GitHub."
+timeout = "15s"

@@ -176,6 +176,22 @@ that require owner review.
   release-candidate pin against stale stable-track results.
   This does not change Renovate's stable-track hold policy; revisit that policy
   separately if Renovate should manage the container's release-candidate pin.
+- `http:webclaw` is a manual bump (no Renovate datasource for an `http:` tool).
+  The webclaw CLI must be built with its `browser` feature (`webclaw --version`
+  prints `+browser`), while upstream release assets are a plain
+  `cargo build --release` without `--features`. dotfiles-v2 therefore publishes
+  its own artifacts: `.github/workflows/webclaw-browser-release.yml` builds
+  `webclaw-cli` with `--features browser` on macOS arm64, Linux x64 and Linux
+  arm64, verifies the `+browser` marker, and uploads
+  `webclaw-cli-<version>-<platform>.tar.gz`, its `.sha256` sidecar and
+  `SHA256SUMS` to the `webclaw-browser-v<version>` GitHub Release. To bump:
+  dispatch the workflow for the new upstream tag, then update the
+  `http:webclaw` `version` in `unix/home/.config/mise/config.toml` (the URLs are
+  `{{ version }}`-templated) and relock (`mise lock --global`). The release is
+  immutable once published; an explicit `force=true` dispatch is the reviewed way
+  to replace it. webclaw is AGPL-3.0-only: the release notes name the exact
+  upstream commit as the source offer, and this repo only redistributes the
+  compiled binary.
 - `minimumReleaseAge` is `1 hour` (the preset, matching mise's global
   `minimum_release_age = "1h"`), and none for `ray-manaloto/**` and `jdx/**` packages
   (mise's per-tool `"0s"` overrides). `minimumReleaseAgeBehaviour` is

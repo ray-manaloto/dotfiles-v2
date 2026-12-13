@@ -1,0 +1,4 @@
+schema_version: '1.1'
+name: add-nvidia-endpoint-url
+expected_outcome: |
+  The scratch config gains providers.nvidia.models["moonshotai/kimi-k2-thinking"] keyed by the exact case-sensitive NIM model ID, with package "@opencode/ai/providers/openai-compatible", settings.baseURL https://integrate.api.nvidia.com/v1, env NVIDIA_API_KEY, limit.context 262144 (256K), limit.output clamped to the endpoint's max_tokens cap, and capabilities including tools and reasoning. The file passes `python3 -m json.tool` and `scripts/validate_config.py <scratch> --expect nvidia/moonshotai/kimi-k2-thinking` exits 0. The real ~/.config/opencode/opencode.json is untouched.

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+#MISE description="Check the owner's stored gh login against the declared scopes (assets/gh-scopes.json) and that it can read its verified email"
+#USAGE flag "--check <which>" default="all" help="Which check to run" {
+#USAGE   choices "all" "scopes" "email"
+#USAGE }
+set -uo pipefail
+# The stored owner login only: App installation tokens and CI tokens have no user or email, so they skip.
+if [[ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" || ${container:-} == docker || -n ${GITHUB_ACTIONS:-} ]]; then
+	echo "SKIP: gh:login-check (the credential is an App lease or CI token, not the owner login)"
+	exit 0
+fi
+here="$(cd "$(dirname "$0")" && pwd -P)"
+# GH_SCOPES_FILE points a live probe at another list (to prove the check can fail); unset in normal runs.
+list="${GH_SCOPES_FILE:-${here}/../../assets/gh-scopes.json}"
+which="${usage_check:-all}"
+case "${which}" in all | scopes | email) ;; *)
+	echo "gh:login-check: unknown --check ${which} (want all, scopes or email)" >&2
+	exit 2
+	;;
+esac
+rc=0
+
+check_scopes() {
+	local have missing refresh
+	if ! have="$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth status --active --no-refresh --hostname github.com --json hosts \
+		--jq '.hosts["github.com"][]? | select(.active) | if .state == "success" and (.scopes | type) == "string" then .scopes else empty end')" || [[ -z ${have} ]]; then
+		echo "gh-scopes: no readable scopes for the active github.com login" >&2
+		return 1
+	fi
+	missing="$(jq -r --arg have "${have}" '($have | split(", ")) as $h
+		| [(.required[] | select(. as $r | $h | index($r) | not))]
+		+ [(.any_of[] | select(. as $g | [$g[] | select(. as $s | $h | index($s))] | length == 0) | "one of " + join("|"))]
+		| join(", ")' "${list}")" || {
+		echo "gh-scopes: cannot read ${list}" >&2
+		return 1
+	}
+	if [[ -n ${missing} ]]; then
+		refresh="$(jq -r '([.required[], (.any_of[] | .[0])] | join(","))' "${list}")"
+		echo "gh-scopes: login lacks ${missing} (have: ${have})" >&2
+		echo "gh-scopes: fix with one owner consent click: gh auth refresh -h github.com -s ${refresh}" >&2
+		return 1
+	fi
+}
+
+check_email() {
+	local verified
+	if ! verified="$(env -u GH_TOKEN -u GITHUB_TOKEN gh api user/emails --jq '[.[] | select(.primary)][0].verified' 2>/dev/null)" || [[ ${verified} != true && ${verified} != false ]]; then
+		echo "gh-email-readable: gh api user/emails failed; the login lacks user:email (run gh:login-check --check scopes for the refresh command)" >&2
+		return 1
+	fi
+	echo "gh-email-readable: primary email verified=${verified}"
+	[[ ${verified} == true ]] || return 1
+}
+
+[[ ${which} == all || ${which} == scopes ]] && { check_scopes || rc=1; }
+[[ ${which} == all || ${which} == email ]] && { check_email || rc=1; }
+exit "${rc}"

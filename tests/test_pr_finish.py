@@ -159,6 +159,10 @@ def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
         "artifacts.json",
         {"artifacts": [{"name": f"openai-review-auto-9-main-{sha}-empty"}]},
     )
+    f.put(
+        "graphql.json",
+        {"data": {"repository": {"pullRequest": {"isMergeQueueEnabled": False}}}},
+    )
     (fx / "unknown").write_text("0")
     (bindir / "gh").write_text(
         f"""#!/bin/sh
@@ -171,6 +175,8 @@ case "$*" in
     elif [ "$(cat "$FX/unknown")" -gt 0 ]; then
       echo $(( $(cat "$FX/unknown") - 1 )) > "$FX/unknown"; cat "$FX/view_unknown.json"
     else cat "$FX/view.json"; fi ;;
+  "api graphql"*) cat "$FX/graphql.json" ;;
+  "event listen"*) exit 8 ;;
   "pr checks"*) cat "$FX/checks.json" ;;
   "api"*"/contents/.shipkit.toml?ref=main") cat "$FX/main-shipkit.toml" ;;
   "api"*issues/9/comments*) cat "$FX/issues.json" ;;
@@ -300,6 +306,13 @@ def test_merge_argv_is_the_sanctioned_form():
     ]
     for banned in ("--admin", "--auto", "--squash", "--rebase", "--force"):
         assert banned not in argv
+
+
+def test_merge_argv_on_a_queue_branch_omits_author_email():
+    """GitHub rejects the no-reply authorEmail on enablePullRequestAutoMerge (issue #812)."""
+    queued = pf.merge_argv(7, "o/r", "a" * 40, queue=True)
+    assert "--author-email" not in queued
+    assert queued == pf.merge_argv(7, "o/r", "a" * 40)[:-2]
 
 
 def test_count_plan_errors_skips_header_and_rule():

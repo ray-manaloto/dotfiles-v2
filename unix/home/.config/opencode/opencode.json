@@ -7,6 +7,33 @@
     "provider": "random"
   },
   "providers": {
+    "experiential": {
+      "name": "Experiential Labs",
+      "env": ["EXPERIENTIAL_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible/responses",
+      "settings": {
+        "baseURL": "https://api.experientiallabs.ai/v1",
+        "apiKey": "{env:EXPERIENTIAL_API_KEY}"
+      },
+      "models": {
+        "gpt-6.3-astra:free": {
+          "name": "GPT-6.3 Astra (free)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image", "pdf"],
+            "output": ["text"],
+            "reasoning": {
+              "supported": true
+            }
+          },
+          "limit": {
+            "context": 1050000,
+            "input": 922000,
+            "output": 128000
+          }
+        }
+      }
+    },
     "meta": {
       "name": "Meta Model API",
       "env": ["MUSE_API_KEY"],

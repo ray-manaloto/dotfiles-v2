@@ -30,6 +30,13 @@
         "warn_bps": { "pattern": "^[0-9]{1,12}$" },
         "fail_bps": { "pattern": "^[0-9]{1,12}$" }
       }
+    },
+    "webclaw-browser-release.yml": {
+      "ref_pattern": "^main$",
+      "inputs": {
+        "version": { "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "force": { "pattern": "^(true|false)$" }
+      }
     }
   }
 }

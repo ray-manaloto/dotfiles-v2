@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+#MISE description="Fail when the branch adds net lines under tests/, tasks/py/doctor_checks.py or the doctor canaries without a Verification-Justification commit trailer (#844)"
+set -euo pipefail
+
+# State checks are `run =` shell lines, hk builtins or short shell tasks (skill verification-altitude).
+# Net added lines (added minus deleted) per guarded path against the merge-base with the base ref;
+# a change that only edits existing lines nets zero. A `Verification-Justification: <reason>` trailer
+# on any commit in the range (the reason: this change tests logic in our own code) lifts the failure.
+base=${VERIFICATION_BUDGET_BASE:-origin/main}
+git rev-parse --verify --quiet "${base}^{commit}" >/dev/null || {
+	echo "verification-budget: base ref ${base} not found (set VERIFICATION_BUDGET_BASE)" >&2; exit 1
+}
+
+report=$(git diff --numstat --no-renames "${base}...HEAD" | awk -F'\t' '
+	$1 == "-" { next }
+	{
+		p = ""
+		if ($3 ~ /^tests\/fixtures\/doctor-canaries\//) p = "tests/fixtures/doctor-canaries/"
+		else if ($3 == "tasks/py/doctor_checks.py") p = "tasks/py/doctor_checks.py"
+		else if ($3 ~ /^tests\//) p = "tests/"
+		if (p != "") { add[p] += $1; del[p] += $2 }
+	}
+	END {
+		n = split("tests/ tasks/py/doctor_checks.py tests/fixtures/doctor-canaries/", paths, " ")
+		for (i = 1; i <= n; i++) {
+			p = paths[i]
+			printf "%s added=%d deleted=%d net=%d\n", p, add[p], del[p], add[p] - del[p]
+		}
+	}')
+printf '%s\n' "${report}"
+
+if ! grep -Eq "net=[1-9]" <<<"${report}"; then
+	echo "verification-budget: ok (no net growth in guarded paths)"
+	exit 0
+fi
+
+justification=$(git log --format='%(trailers:key=Verification-Justification,valueonly)' "${base}..HEAD" | tr -d '[:space:]')
+if [[ -n ${justification} ]]; then
+	echo "verification-budget: ok (justified by a Verification-Justification trailer)"
+	exit 0
+fi
+
+echo "verification-budget: FAIL: net lines were added under a guarded path. A state check is a run = shell line in [doctor.checks.*], an hk builtin or a short shell task. If this change tests logic in our own code, add a 'Verification-Justification: <reason>' trailer to a commit." >&2
+exit 1

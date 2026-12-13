@@ -349,18 +349,13 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                 if not fpath.is_file():
                     errors.append(f"Missing {fpath.relative_to(resolved_root)}")
         elif any(
-            (
-                tool_name == "cargo:https://github.com/0xMassi/webclaw"
-                and str(e.get("backend", "")) == tool_name
-            )
-            or (tool_name == "rust" and str(e.get("backend", "")) == "core:rust")
+            tool_name == "rust" and str(e.get("backend", "")) == "core:rust"
             for e in matching
         ):
-            # The webclaw cargo Git source builds in place and core:rust installs
-            # via rustup-init; mise records only version+options for both, with no
-            # per-platform downloads to pin. Scoped to those exact configured
-            # tools with matching lock backends; version parity above still
-            # applies and mise-lock-fresh catches drift from `mise lock`.
+            # core:rust installs via rustup-init; mise records only version+options,
+            # with no per-platform downloads to pin. Scoped to that exact configured
+            # tool with a matching lock backend; version parity above still applies
+            # and mise-lock-fresh catches drift from `mise lock`.
             pass
         elif not (
             re.fullmatch(r"pypi:[\w.-]+/[\w.-]+#subdirectory=.+", tool_name)
@@ -2228,7 +2223,7 @@ def _run_instructions(body: str) -> list[str]:
 
 # Renovate-managed values are masked before hashing, so a routine bump does not trip
 # apt-mirror-pin's review gate: a mise CalVer (`version: YYYY.N.N` in a jdx/mise-action step)
-# and an action's commit SHA with its version comment (D148). Every other byte stays pinned.
+# and an action's commit SHA with its version comment (D150). Every other byte stays pinned.
 # Renovate cannot recompute this digest (it is no datasource value, and the Mend-hosted app
 # runs no postUpgradeTasks).
 _DIGEST_MASKS = (
@@ -2237,7 +2232,7 @@ _DIGEST_MASKS = (
         re.compile(r"^(\s+version:\s*)[0-9]{4}\.[0-9]+\.[0-9]+$"),
         r"\1<mise-calver>",
     ),
-    # A Renovate action bump (D148): the commit SHA and its version comment change, while the action
+    # A Renovate action bump (D150): the commit SHA and its version comment change, while the action
     # itself stays pinned, so swapping in another action or a branch/tag ref still trips the pin.
     (
         re.compile(
@@ -2664,6 +2659,103 @@ def _savant_permission_drift(
                 f"got {list(rules[j1:j2])}"
             )
     return lines
+
+
+def check_experiential_model_available(
+    repo_root: Path,
+) -> tuple[list[str], list[str], str]:
+    """Verify the managed config declares the Experiential model; the live listing is advisory.
+
+    Repo-file facts always run (CI and repo scope included): opencode.json declares
+    ``providers.experiential.models["gpt-6.3-astra:free"]``, and shared.toml carries exactly
+    one ``[proxy]`` rule for ``api.experientiallabs.ai`` (a duplicate was shipped once and
+    removed). Outside CI/repo scope ``opencode models`` is probed; a missing listing warns
+    (the free tier may be retired or offline), never errors, mirroring the savant-agent
+    fail-open probe.
+    """
+    label = "experiential-model-available"
+    errors: list[str] = []
+    warnings: list[str] = []
+    opencode_rel = "unix/home/.config/opencode/opencode.json"
+    opencode_path = repo_root / opencode_rel
+    if not opencode_path.is_file():
+        errors.append(f"{label}: missing {opencode_rel}")
+    else:
+        try:
+            cfg = json.loads(opencode_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            errors.append(f"{label}: {opencode_rel} unreadable or invalid JSON ({exc})")
+        else:
+            model = (
+                cfg.get("providers", {})
+                .get("experiential", {})
+                .get("models", {})
+                .get("gpt-6.3-astra:free")
+            )
+            if model is None:
+                errors.append(
+                    f"{label}: {opencode_rel} has no providers.experiential.models"
+                    '["gpt-6.3-astra:free"] entry'
+                )
+    fnox_rel = "unix/home/.config/fnox/shared.toml"
+    fnox_path = repo_root / fnox_rel
+    if not fnox_path.is_file():
+        errors.append(f"{label}: missing {fnox_rel}")
+    else:
+        domain = "api.experientiallabs.ai"
+        try:
+            fnox_text = fnox_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(f"{label}: {fnox_rel} unreadable ({exc})")
+        else:
+            count = fnox_text.count(f'domain = "{domain}"')
+            if count != 1:
+                errors.append(
+                    f"{label}: {fnox_rel} must carry exactly one proxy rule for {domain} "
+                    f"(found {count})"
+                )
+    if errors:
+        return errors, warnings, ""
+    if _live_host_skipped():
+        return (
+            errors,
+            warnings,
+            _skip_reason("repo facts verified; live model probe skipped"),
+        )
+    binary = shutil.which("opencode")
+    if binary is None:
+        warnings.append(f"{label}: opencode binary not found; live model probe skipped")
+        return (
+            errors,
+            warnings,
+            "repo facts verified; live model probe skipped (no binary)",
+        )
+    try:
+        proc = subprocess.run(
+            [binary, "models"],
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
+        warnings.append(f"{label}: live model probe failed ({exc})")
+        return errors, warnings, "repo facts verified; live model probe inconclusive"
+    if proc.returncode != 0:
+        warnings.append(
+            f"{label}: `opencode models` exited {proc.returncode}; "
+            "live probe inconclusive"
+        )
+        return errors, warnings, "repo facts verified; live model probe inconclusive"
+    listed = {line.strip() for line in proc.stdout.splitlines()}
+    if "experiential/gpt-6.3-astra:free" not in listed:
+        warnings.append(
+            f"{label}: experiential/gpt-6.3-astra:free not listed "
+            "(retired or unavailable? the check stays advisory)"
+        )
+        return errors, warnings, "repo facts verified; model not listed live (see WARN)"
+    return errors, warnings, "model declared and listed live"
 
 
 def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
@@ -10840,7 +10932,10 @@ def parse_outdated_stderr(stderr: str) -> tuple[list[str], list[str]]:
 
 # Tracked outside `mise outdated`: Tailscale's release-candidate track has no version listing mise can
 # read; deps:audit and Renovate follow it (docs/deps/renovate.md).
-OUTDATED_UNLISTED_HTTP_TOOLS = frozenset({"http:tailscale"})
+# Manual-bump http: tools with no latest-version source: tailscale (release-candidate
+# track) and webclaw (a new upstream tag is not installable until this repo's
+# webclaw-browser-release workflow publishes its +browser artifact).
+OUTDATED_UNLISTED_HTTP_TOOLS = frozenset({"http:tailscale", "http:webclaw"})
 
 
 def find_http_tools_without_version_source(config: Mapping[str, Any]) -> list[str]:
@@ -11989,8 +12084,8 @@ ADVISORY_KILL_GRACE_SECONDS = 5
 
 
 def _doctor_timeout_seconds(repo_root: Path, name: str) -> float:
-    """Return the `[doctor.checks.<name>].timeout` from the repo mise.toml."""
-    data = tomllib.loads((repo_root / "mise.toml").read_text(encoding="utf-8"))
+    """Return the `[doctor.checks.<name>].timeout` from the repo mise config."""
+    data = _mise_config_files().project_config(repo_root)
     spec = data.get("doctor", {}).get("checks", {}).get(name)
     raw = spec.get("timeout") if isinstance(spec, dict) else None
     match = (
@@ -12114,6 +12209,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("ci-image-warnings")
     sub.add_parser("apt-mirror-pin")
     sub.add_parser("savant-agent")
+    sub.add_parser("experiential-model-available")
     sub.add_parser("git-index-locks")
     sub.add_parser("main-checkout-on-main")
     sub.add_parser("roadmap-drift")
@@ -12257,6 +12353,13 @@ def main(argv: list[str] | None = None) -> int:
         for warning in savant_warnings:
             sys.stdout.write(f"WARN  {warning}\n")
         return _report("savant-agent", savant_errors, savant_msg)
+    if args.cmd == "experiential-model-available":
+        exp_errors, exp_warnings, exp_msg = check_experiential_model_available(
+            repo_root
+        )
+        for warning in exp_warnings:
+            sys.stdout.write(f"WARN  {warning}\n")
+        return _report("experiential-model-available", exp_errors, exp_msg)
     if args.cmd == "ci-image-warnings":
         return _report(
             "ci-image-warnings",

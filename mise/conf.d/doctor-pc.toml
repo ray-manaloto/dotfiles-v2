@@ -1,0 +1,104 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[doctor.checks.hub-managed-paths]
+description = "No tasks/hub/ installer writes a ~/.local/bin path that [dotfiles] manages (it would replace the managed wrapper)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py hub-managed-paths"
+hint = "Let `mise dot apply` own the path; have the hub install the pinned mise tool and verify it instead. Details: `mise run doctor:explain hub-managed-paths`."
+
+[doctor.checks.vercel-board-config]
+description = "jdx tools, @vercel/board, pitchfork config, bootstrap:skills, and canonical skills are valid"
+timeout = "60s"
+run = '''
+(test -f pitchfork.toml || test -f unix/home/.config/pitchfork/config.toml)
+test -x unix/home/.config/mise/tasks/bootstrap/skills
+test -x unix/home/.config/mise/assets/board/vb-proxy-wrapper.sh
+test -f unix/home/.agents/skills/vercel-board/SKILL.md
+test ! -e unix/home/.claude.mcp-jdx.json
+test ! -e unix/home/.codex/mcp-jdx.toml
+test ! -e unix/home/.config/mise/assets/gemini/mcp-jdx.json
+node --check unix/home/.config/mise/assets/board/server.mjs
+python3 - <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path("unix/home/.config/mise/lib").resolve()))
+from mise_config_files import global_config, global_config_paths, merged_config
+
+mise_dir = Path("unix/home/.config/mise")
+if not (mise_dir / "config.toml").is_file():
+    sys.exit("missing required unix/home/.config/mise/config.toml")
+cfg = global_config(mise_dir)
+tools = set(cfg.get("tools", {}))
+for tool in ("aube", "communique", "fnox", "hk", "npm:@vercel/board", "packslip:grafana/flint", "pitchfork", "usage"):
+    assert tool in tools, f"Missing {tool} in global mise [tools] declarations"
+
+all_dotfiles = dict(cfg.get("dotfiles", {}))
+all_groups = list(cfg.get("dotfile_groups", {}).values())
+for cfg_path in global_config_paths(mise_dir, environments=True):
+    if cfg_path.parent == mise_dir and cfg_path.name != "config.toml":
+        role = merged_config([cfg_path])
+        all_dotfiles.update(role.get("dotfiles", {}))
+        all_groups.extend(role.get("dotfile_groups", {}).values())
+
+skills_task_txt = (mise_dir / "tasks" / "bootstrap" / "skills").read_text(encoding="utf-8")
+
+def has_target(target_key: str) -> bool:
+    if target_key in all_dotfiles:
+        return True
+    if target_key.startswith("~/.agents/skills/"):
+        name = target_key.rsplit("/", 1)[-1]
+        for grp in all_groups:
+            entries = grp.get("entries")
+            if grp.get("root") and grp.get("target") == "~/.agents/skills" and (
+                (isinstance(entries, dict) and target_key in entries)
+                or (
+                    "*" not in (grp.get("exclude") or [])
+                    and (mise_dir.parent.parent / ".agents" / "skills" / name / "SKILL.md").is_file()
+                )
+            ):
+                return True
+            if name in (grp.get("items") or []) and "~/.agents/skills" in str(grp.get("dest_dir") or ""):
+                return True
+    if target_key.startswith("~/.claude/skills/"):
+        name = target_key.rsplit("/", 1)[-1]
+        for grp in all_groups:
+            entries = grp.get("entries")
+            if grp.get("root") and grp.get("target") == "~/.claude/skills" and isinstance(entries, dict) and target_key in entries:
+                return True
+            if name in (grp.get("items") or []) and "~/.claude/skills" in str(grp.get("dest_dir") or ""):
+                return True
+        if '"../../.agents/skills/' in skills_task_txt and (mise_dir.parent.parent / ".agents" / "skills" / name / "SKILL.md").is_file():
+            return True
+    return False
+
+for key in (
+    "~/.agents/skills/vercel-board",
+    "~/.claude/skills/vercel-board",
+    "~/.agents/AGENTS.md",
+):
+    assert has_target(key), f"Missing {key} across global mise [dotfiles]/[dotfile_groups] declarations and bootstrap:skills"
+assert "~/.gemini/config/skills" not in all_dotfiles, "Retired ~/.gemini/config/skills mirror must not be declared in [dotfiles]"
+deps = set(cfg.get("tasks", {}).get("bootstrap", {}).get("depends", []))
+assert "bootstrap:skills" in deps, f"bootstrap:skills missing from [tasks.bootstrap].depends: {deps}"
+PY
+mise run doctor:bootstrap-skills
+'''
+hint = "Ensure pitchfork config, jdx tools, npm:@vercel/board, bootstrap:skills, and canonical ~/.agents/skills are configured cleanly. Details: `mise run doctor:explain vercel-board-config`."
+
+[doctor.checks.board-pc-only]
+description = "Boards are hosted only on pc: no board daemon, port-4100 listener, tailscale serve route, or local BOARD_URL on a Mac"
+run = "python3 -I -B tasks/py/doctor_checks.py board-pc-only"
+timeout = "60s"
+hint = "Stop the Mac board (`pitchfork stop vercel-board`, `tailscale serve --https=443 off`) and run `mise -C ~ run hub:sync-clients`. See unix/home/.agents/skills/vercel-board/SKILL.md. Details: `mise run doctor:explain board-pc-only`."
+
+[doctor.checks.agentsview-pc-only]
+description = "AgentsView is served only by the pc hub: no local `agentsview serve` or daemon on a Mac, and ~/.config/agentsview/env.sh sets AGENTSVIEW_NO_DAEMON=1 so reads never auto-start one"
+run = "python3 -I -B tasks/py/doctor_checks.py agentsview-pc-only"
+timeout = "60s"
+hint = "Stop the local server with `agentsview daemon stop`, then run `mise -C ~ run hub:sync-clients`. See docs/agentsview-hub.md. Details: `mise run doctor:explain agentsview-pc-only`."
+
+[doctor.checks.pc-updates-current]
+description = "pc is current (D121-D125): the pc-update timers and the tracked runner Dockerfile are declared, and no relevant update (kernel, firmware, drivers, container runtime, tailscale, mise, Omarchy, security advisory) has been pending past one nightly window plus 6 h, and no reboot has been owed for 24 h; the live read of the pc detector state is skipped in CI and repo scope"
+run = "python3 -I -B tasks/py/doctor_checks.py pc-updates-current"
+timeout = "60s"
+hint = "Run `mise run pc:update --plan` to see what is pending, `mise run pc:update` to update now, or `mise run pc:apply-system --apply` when the detector never ran. Details: `mise run doctor:explain pc-updates-current`."

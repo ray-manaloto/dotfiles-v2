@@ -23,13 +23,15 @@ that can drift from it.
 
 | Claim is about | Altitude | Home |
 |---|---|---|
-| A fact in a real repo file (pin, version, workflow text, setting, `hk.pkl`, "A matches B") | doctor check or hk step on the real files | `[doctor.checks.<name>]` in `mise.toml`, `tasks/py/doctor_checks.py`, `hk.pkl` |
+| A fact in a real repo file (pin, version, workflow text, setting, `hk.pkl`, "A matches B") | doctor check or hk step on the real files | `[doctor.checks.<name>]` in the topic file under `mise/conf.d/doctor-<topic>.toml` (user-global: the `conf.d/doctor-<topic>.toml` beside the global mise `config.toml`), `tasks/py/doctor_checks.py`, `hk.pkl` |
 | Logic in our own code (parsing, branching, retries, decisions, CLI behaviour) | unit test | `tests/test_<area>.py` |
 | Logic inside a doctor check with real branching | unit test of that logic, plus the check's canary | both |
 | A flaky test of real logic | fix the test | the same test |
 | Live end-state behaviour that needs a real environment (a harness answers, a login is stored) | live gate task or deep/advisory doctor row, never pre-commit | e.g. `container:guest-smoke`, `doctor:guest-mcp-auth` |
 
 Done when each new claim has exactly one home from the table.
+
+Verification budget (#844): a check of live or repo state is a `run =` shell line in `[doctor.checks.*]`, an hk builtin or a short shell task. New lines under `tests/`, `tasks/py/doctor_checks.py` or `tests/fixtures/doctor-canaries/` need a written justification that the change tests logic in our own code (a `Verification-Justification: <reason>` commit trailer; the `verification-budget` pre-push step fails on net growth without one). Proof for a state check is one red and one green run pasted in the PR body.
 
 ## 2. Give every check a known-bad case
 
@@ -39,7 +41,7 @@ repo that violates the check, `expect.txt` names the substring the failure must
 print. The hk step `check-canaries` runs the registered check against each fixture and
 requires a non-zero exit with that substring. Any registered check missing a canary is
 listed in `uncovered.txt`; a new check enters with its canary, and the step refuses a name
-added to the list since `origin/main`. A check already on `origin/main` without a canary only warns, so a concurrent merge never fails your branch. The runner takes a simple argv `run` command.
+added to the list since `origin/main`. A check already on `origin/main` without a canary only warns, so a concurrent merge never fails your branch. The runner takes a simple argv `run` command. A check whose `run` calls nothing under `tasks/py/` (a one-line shell command) needs no fixture: its proof is one red and one green run in the PR body.
 
 Done when `mise exec -- hk check --all --step check-canaries` is green and your check has a canary (or an entry in
 `uncovered.txt` that an existing reduction step already owns).
@@ -63,8 +65,8 @@ Stage 1 reports carry `verification_altitude: {result, note}`:
 - `reduction-step`: a stage of the reduction series, replacement proven first.
 - `no-verification-change`: nothing at this layer moved.
 
-`note` names the check or test that verifies the change. The guard refuses a `TODO` placeholder and any other `result`, and warns on a missing
-line (it becomes required after the merge queue drains; follow-up 2026-12-11).
+`note` names the check or test that verifies the change. The guard refuses a `TODO` placeholder and any other `result`, and refuses a missing
+line.
 
 ## 5. Read the warning
 

@@ -254,7 +254,7 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
   `lease_repo`, non-bot `@users.noreply.github.com` `git user.email` `identity`, `settings`, `land`, mounted `lease_sidecar`, and
   assigned `gh-<repo>` write permissions in `unix/home/.config/fnox/agents.toml`).
 - **Merging:** PRs merge through `~/.local/bin/dotfiles-sanctioned --slot pr:finish` under the owner
-  identity (`gh pr merge --match-head-commit <READY sha> --author-email ...`); a GitHub App
+  identity (`gh pr merge --match-head-commit <READY sha>`, plus `--author-email ...` on a branch without a merge queue); a GitHub App
   installation token cannot author a merge commit (`GraphQL: Invalid email address (mergePullRequest)`).
 
 ## First-run trust and onboarding in a guest
@@ -286,7 +286,7 @@ or whose `host:trust --check` or `codex:hook-trust --check` fails. It also fails
 
 A fresh guest's first `claude` reaches the REPL with nothing to click once the managed config and `host:trust` have
 run: onboarding done (`hasCompletedOnboarding`), `/project` trusted, `tui: "fullscreen"` (D126, which also ends the
-fullscreen upsell) and `CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000` (D127). `mise run container:firstrun-probe
+fullscreen upsell). `mise run container:firstrun-probe
 [--ref <ref>]` proves it with guest home state untouched: it applies the ref's `unix/home` and `host:trust` into a scratch
 HOME inside the guest, runs the trust step and both launches in a disposable project fixture (a fileless git repo with an owner-style origin, in
 the scratch dir, never the real `/project`, so its `.claude` settings, hooks and MCP config are not loaded), launches
@@ -300,7 +300,7 @@ show`, never the working tree), and `--ref` must be a commit already in `HEAD`'s
 `driver=<sha> config=<sha>` so a red and a green run can be compared. A launch that exits with any status other than 0 or the capture timeout is red. Each run uploads its own archive (`mktemp` in the guest) and works in its own
 owner-only scratch dir (`umask 077`, `mktemp -d`); both are removed on exit, the scratch dir kept only with `--keep`,
 so concurrent probes never share state. It cannot log in, so it does not cover the MCP sign-in notice (the
-`guest-mcp-auth` check does) or the autocompact offer (not yet proven; D127).
+`guest-mcp-auth` check does) or the autocompact offer (not proven; D149 removed the pin that was meant to hide it).
 
 What stays human, once per guest, kept on the guest's `-claude` volume (survives a recreate):
 
@@ -410,7 +410,7 @@ mise run cpp:guest-accept --project ray-manaloto/agent-pipelines --preset projec
 `proj-<repo>` guest, four conditions from live read-only probes: (a) D45 C++26 readiness, (b) `mise doctor project` has
 no failure and `claude-permission-drift` passes, (c) an agent can ship through `dotfiles-sanctioned pr:ship`
 (launcher, mise, git, the credential route, and for guests the G32-0 `guest-ship-route` check), (d) a Claude
-remote-control session is registered. It exits 1 unless every cell is green. A repo with no
+remote-control session is registered. It exits 1 unless every cell is green. The deep `guest-ship-route` doctor check behind (c) runs by default; `--no-deep` skips it and guest (c) cells then read `missing`. A repo with no
 `/project/CMakePresets.json` reads `exempt` for (a). A target without a `/project` (see GLOSSARY) reads (a) from
 `cpp:smoke` (D119, definition A of the C++-ready target): the same task there runs `cpp:reflection`,
 then compiles and runs a tiny C++26 program with the pinned clang-p2996 and again with GCC 16, and prints

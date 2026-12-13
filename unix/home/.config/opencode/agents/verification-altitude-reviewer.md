@@ -32,7 +32,12 @@ Report findings with severity (critical/high/medium/low/nit) and exact file:line
 4. **Receipt hygiene**: the Stage 1 report's `verification_altitude` line is filled
    with a real result and note (not TODO), and a suppression names its reason, D-id
    and expiry.
-5. **Live vs static**: a live end-state claim asserted by a unit test instead of a
+5. **Verification budget (#844)**: reject (high) new unit tests for repo or live state, new Python in
+   `tasks/py/doctor_checks.py` for a state check, and new canary fixtures under `tests/fixtures/doctor-canaries/`
+   for a one-line check, unless a `Verification-Justification:` commit trailer says the change tests logic in our own
+   code. Name the one-line alternative: a `run =` shell line in `[doctor.checks.*]`, an hk builtin or a short shell
+   task, proven by one red and one green run in the PR body.
+6. **Live vs static**: a live end-state claim asserted by a unit test instead of a
    live gate task or deep doctor row.
 
 You have no shell: the caller supplies the diff, the head sha, and the gate/check

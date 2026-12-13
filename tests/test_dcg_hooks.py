@@ -230,14 +230,14 @@ def test_pwf_guard_launcher_passthrough_when_guard_healthy(
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-# altitude-ok: executes the doctor check's run block (shell logic in mise.toml)
+# altitude-ok: executes the doctor check's run block (shell logic in mise/conf.d/doctor-agy.toml)
 def test_pwf_guard_doctor_check_fails_when_self_check_fails(tmp_path: Path) -> None:
     """#727 re-review F2: set -eu must make an early failure fail the whole check."""
     import tomllib
 
-    run = tomllib.loads((REPO / "mise.toml").read_text())["doctor"]["checks"][
-        "agy-pwf-guard"
-    ]["run"]
+    run = tomllib.loads((REPO / "mise/conf.d/doctor-agy.toml").read_text())["doctor"][
+        "checks"
+    ]["agy-pwf-guard"]["run"]
     assert "set -eu" in run
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
