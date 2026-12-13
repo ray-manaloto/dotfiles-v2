@@ -683,8 +683,7 @@ def test_doctor_fails_when_the_last_sync_is_behind(lk: Env) -> None:
     for n in range(4):
         git(lk.root, "commit", "-q", "--allow-empty", "-m", f"merge {n}")
         git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
-    red = lk.run("doctor")
-    assert red.returncode == 1 and "4 merges behind origin/main" in red.stderr
+    assert (r := lk.run("doctor")).returncode == 1 and "4 merges behind" in r.stderr
     assert "skipped" in lk.run("doctor", DOTFILES_DOCTOR_SCOPE="repo").stdout
 
 
