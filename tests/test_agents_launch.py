@@ -1668,3 +1668,13 @@ def test_dotfiles_v2_uses_the_bare_project_selector_and_the_pinned_export() -> N
     assert al.project_arg("cpp-core") == "ray-manaloto/cpp-core"
     argv = al.guest_shell("dotfiles-v2", "ps")
     assert argv[:3] == ["mise", "-C", str(al.REPO)] and argv[-2] == "dotfiles-v2"
+
+
+def test_container_target_refuses_a_repo_name_the_project_guest_cannot_take(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repo_world(world, tmp_path, monkeypatch)
+    plan = _check(
+        world, "sess", repo="my_repo", target="container", prompt="go", reason="x"
+    )
+    _refusal(plan, "cannot be a project guest")

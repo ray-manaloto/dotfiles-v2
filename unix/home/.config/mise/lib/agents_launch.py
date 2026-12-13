@@ -73,6 +73,9 @@ OWNER = "ray-manaloto"
 REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 TARGETS = ("host", "container")
 REPO_PROMPT_MAX = 4000
+CONTAINER_REPO = re.compile(
+    r"[a-z0-9][a-z0-9-]*"
+)  # container:shell's project-guest name pattern
 CONTAINER_VERIFY_FACTOR = 3.0
 HARNESSES = ("auto", "agy", "claude", "codex")
 CONCRETE_HARNESSES = ("agy", "claude", "codex")
@@ -722,6 +725,10 @@ def check(
         plan.repo, plan.target, plan.prompt_text = repo, target, prompt.strip()
         plan.prompt_sha = hashlib.sha256(plan.prompt_text.encode("utf-8")).hexdigest()
         checkout = repos_path(repo) if REPO_NAME.fullmatch(repo) else None
+        if target == "container" and not CONTAINER_REPO.fullmatch(repo):
+            plan.refuse(
+                f"--repo {repo!r} cannot be a project guest (container:shell takes lowercase letters, digits and '-')"
+            )
         if target not in TARGETS:
             plan.refuse(f"--target {target!r} must be one of {', '.join(TARGETS)}")
         plan.resume, plan.replace = resume, replace

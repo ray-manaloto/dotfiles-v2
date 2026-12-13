@@ -119,8 +119,9 @@ timeout = "60s"
 run = '''
 set -eu
 command -v hc >/dev/null && hc ls --json >/dev/null 2>&1 || exit 0
-repos="${DOTFILES_REPOS_ROOT:?}/ray-manaloto/"
-wts="${DOTFILES_WORKTREE_ROOT:?}/"
+# An undeclared root matches nothing, so such a terminal is judged only by its --project (or passes).
+repos="${DOTFILES_REPOS_ROOT:-/nonexistent-root}/ray-manaloto/"
+wts="${DOTFILES_WORKTREE_ROOT:-/nonexistent-root}/"
 details=$(hc ls --json | jq -r '.terminals[] | select(.state == "live" and (.address | contains("/") | not)) | .address' |
   while read -r t; do hc get "$t" --json || { echo "agent-tabs-in-repo-space: hc get $t failed" >&2; exit 1; }; done)
 bad=$(printf '%s\n' "$details" | jq -rs --arg r "$repos" --arg w "$wts" 'def repo: if startswith($r) then .[($r | length):] | split("/")[0]
