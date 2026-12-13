@@ -24,11 +24,11 @@ in `unix/home/.config/mise/conf.d/roots.toml` and exported to every process mise
 - **Trust:** mise `[settings]` are not templated, so `trusted_config_paths` cannot name these vars, and a `MISE_TRUSTED_CONFIG_PATHS`
   export would replace that list, so the fragment exports no trust list. A first-level mise (launchd, cron, ssh, a git hook,
   `docker exec`) sees only the settings list (host and VM) or the `MISE_TRUSTED_CONFIG_PATHS` that the guest image ENV and
-  `dotfiles-v2-env.sh` provide in its place. The default worktree root is therefore a literal `trusted_config_paths` entry in
-  `config.toml` (`~/dev/worktrees.noindex`) and `/build/worktrees` in `config.container.toml`, the image ENV and
-  `dotfiles-v2-env.sh`. The `mise-trusted-paths` doctor check fails when that effective list lacks the resolved
-  `worktree_root`. A moved `DOTFILES_DEV_ROOT` needs its own `trusted_config_paths` entry for the moved worktree root
-  (and its repos); until then the check is red and the moved projects are not trusted.
+  `dotfiles-v2-env.sh` provide in its place. The worktree root is deliberately NOT in either list: the layout
+  `<worktree root>/<repo>/<slug>` has no owner directory, so a blanket entry would load a third-party repo's `mise.toml`
+  with no prompt. Each worktree is trusted individually (`mise trust <worktree>/mise.toml`; shipkit's `worktree new` runs
+  `mise trust --all` in the worktree it creates). The `worktree-root-not-blanket-trusted` doctor check fails when the
+  resolved `worktree_root` is in the effective list.
 - **Ratchet:** the `dev-root-literals` doctor check stores no number. It counts tracked lines holding a literal dev-root
   path (a `~`, `$HOME` or `${HOME}` prefix before `/dev/` or a bare `/dev` root (not `/developer` or `/dev-x`), the owner checkout directory, a Python `Path.home()` or
   `expanduser` form of it) in the working tree and at `git merge-base HEAD origin/main`, and fails when the code/config

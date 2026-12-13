@@ -81,8 +81,12 @@ def test_login_shell_trust_keeps_workspace_beside_a_root_override() -> None:
         ("/srv/dotfiles", ["/srv/dotfiles"]),
     ):
         paths = _trusted(root)
-        base = {"/workspace", "/project", "/build/worktrees", "/home/dev/.config/mise"}
-        assert set(paths) == base | set(extra), (root, paths)
+        assert set(paths) == {
+            "/workspace",
+            "/project",
+            "/home/dev/.config/mise",
+            *extra,
+        }, (root, paths)
 
 
 def test_probe_workers_are_capped_at_four(monkeypatch) -> None:

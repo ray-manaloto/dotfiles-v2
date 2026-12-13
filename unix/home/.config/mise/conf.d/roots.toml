@@ -12,9 +12,8 @@
 #
 # Trust: mise [settings] are not templated, so trusted_config_paths cannot name these vars, and a MISE_TRUSTED_CONFIG_PATHS
 # export would replace the settings list. First-level mise (cron, ssh, launchd, docker exec) sees only the settings list or
-# the image ENV, so the default worktree root is a literal entry of trusted_config_paths in config.toml and, in a guest, of
-# config.container.toml, the image ENV and dotfiles-v2-env.sh. The mise-trusted-paths doctor check asserts that effective
-# list holds worktree_root; a moved DOTFILES_DEV_ROOT needs its own trusted_config_paths entry.
+# the image ENV, so the worktree root is deliberately in no trust list (no owner directory under it; each worktree is trusted
+# individually). The worktree-root-not-blanket-trusted doctor check asserts that effective list lacks worktree_root.
 
 [vars]
 dev_root = "{% set d = get_env(name='DOTFILES_DEV_ROOT', default='') | trim | trim_end(pat='/') %}{% if d %}{{ d }}{% else %}{{ get_env(name='HOME', default='') }}/dev{% endif %}"
