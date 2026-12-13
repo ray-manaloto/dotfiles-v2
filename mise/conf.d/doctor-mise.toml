@@ -113,6 +113,6 @@ hint = "Set SSL_CERT_FILE=/etc/ssl/cert.pem or run the Python framework's 'Insta
 description = "Every [doctor.checks.<name>] header is defined once across mise.toml and mise/conf.d/*.toml (mise silently overrides a repeated name)"
 timeout = "30s"
 run = '''
-d=$(grep -h '^\[doctor\.checks\.' mise.toml mise/conf.d/*.toml | sort | uniq -d)
+d=$(grep -ho '^\[doctor\.checks\.[^]]*\]' mise.toml mise/conf.d/*.toml | sort | uniq -d)
 test -z "$d" || { echo "doctor-check-names-unique: defined more than once: $d" >&2; exit 1; }
 '''

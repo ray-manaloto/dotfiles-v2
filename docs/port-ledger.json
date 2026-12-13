@@ -741,7 +741,7 @@
       "status": "ported",
       "location": "mise.toml",
       "slug": null,
-      "notes": "worktree:audit and doctor worktree-stale live in mise.toml.",
+      "notes": "worktree:audit and doctor worktree-stale live in mise.toml and mise/conf.d/doctor-pwf.toml.",
       "verified": "2026-11-30"
     },
     {
