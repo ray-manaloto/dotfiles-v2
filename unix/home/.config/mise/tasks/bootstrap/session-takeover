@@ -35,6 +35,9 @@ else
 	# metadata dir is not).
 	if [[ ${common_dir##*/} == ".git" && ${git_dir} != "${common_dir}" && -f "$(dirname "${common_dir}")/unix/home/.config/mise/tasks/bootstrap/session-takeover" ]]; then
 		repo_root="$(dirname "${common_dir}")"
+	elif [[ -n ${git_dir} && ${git_dir} != "${common_dir}" ]]; then
+		# A linked worktree whose main checkout git cannot name: never guess a sibling of the worktree.
+		repo_root="/unresolved-main-checkout/${repo_root##*/}"
 	fi
 	src_root="$(dirname "${repo_root}")/opencode-utils"
 fi
