@@ -66,7 +66,8 @@ enforced by an `hk` step or a `mise` doctor check.
   `hk-configure`, `hk-debug`, `pitchfork`, `usage`) into `~/.claude/skills/` via
   `bootstrap:skills`.
 - **Hooks & checks:** Add a doctor check to its topic file `mise/conf.d/doctor-<topic>.toml`
-  (never root `mise.toml`; a name defined twice is silently overridden, so the
+  (never root `mise.toml`; a user-global check goes in
+  `unix/home/.config/mise/conf.d/doctor-<topic>.toml`, never its `config.toml`; a name defined twice is silently overridden, so the
   `doctor-check-names-unique` check fails on it). Always invoke `#USAGE` file tasks inside `[doctor.checks]`
   via `mise ... run <task>` rather than direct script paths so `mise` parses
   flags. In `hk.pkl`, pair `Builtins.mise` + `Builtins.mise_config_dir` for all
