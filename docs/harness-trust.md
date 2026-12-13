@@ -36,7 +36,7 @@ What it writes:
 
 Safety scope:
 
-- Third-party clones under a root are skipped.
+- Third-party clones under a root are skipped. The worktree root (`DOTFILES_WORKTREE_ROOT`) is deliberately not a root (#852), so a worktree there is trusted per worktree through its owner repo.
 - A linked worktree is trusted wherever it lives when git ties it to an owner repo under a root. `agent/*` fleet worktrees and worktrees of repos outside the roots are never trusted.
 - It does not touch Codex hook trust. That stays in Codex's `/hooks` screen, which the
   `codex-hook-trust` gate enforces.
