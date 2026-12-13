@@ -854,8 +854,6 @@ def _git_worktree_entries(start: Path) -> list[tuple[Path, str]]:
         proc = subprocess.run(
             ["git", "-C", str(start), "worktree", "list", "--porcelain", "-z"],
             capture_output=True,
-            text=True,
-            errors="replace",
             timeout=10,
             check=False,
             env=env,
@@ -867,7 +865,7 @@ def _git_worktree_entries(start: Path) -> list[tuple[Path, str]]:
     entries: list[tuple[Path, str]] = []
     path: Path | None = None
     branch = ""
-    for field in [*proc.stdout.split("\0"), ""]:
+    for field in [os.fsdecode(f) for f in [*proc.stdout.split(b"\0"), b""]]:
         if field.startswith("worktree "):
             path, branch = Path(field[len("worktree ") :]), ""
         elif field.startswith("branch "):
@@ -2368,6 +2366,20 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             assert outside == _allow(), (
                 f"-C start must resolve a plan-less worktree: {outside}"
             )
+            # A worktree whose directory name differs from its branch slug, with a dated plan dir.
+            custom = root / "wt-root" / "real-repo" / "custom"
+            _git("worktree", "add", "-q", "-b", "wt/feature", str(custom))
+            dated = custom / ".planning" / "2026-12-12-feature"
+            dated.mkdir(parents=True)
+            (dated / "task_plan.md").write_text(
+                "# F\n\n### Phase 1: Do\n**Status:** complete\n", encoding="utf-8"
+            )
+            for cmd in (
+                f"git worktree remove {custom}",
+                "mise run worktree:rm feature",
+            ):
+                res = _rm_decision(real, cmd)
+                assert res.get("decision") == "deny", f"{cmd!r} must deny: {res}"
             res = _rm_decision(real, "mise run worktree:rm no-such-slug")
             assert res.get("decision") == "deny", (
                 f"unknown slug must fail closed: {res}"
