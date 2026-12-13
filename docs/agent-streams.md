@@ -42,7 +42,7 @@ and refuses to start a second session while one runs. `--replace` ends it first 
 a name pattern) and waits up to 30 s for the exit. `--resume` adds `container:rc --resume` (`claude --continue`), so the
 same conversation and remote-control session return in a new window-owned tab.
 
-Doctor row `agent-tabs-in-repo-space` fails when a live agent terminal has no space, is a child that dies with its
+Doctor row `agent-tabs-in-repo-space` (warn-only, so live terminals never block a gate) flags when a live agent terminal has no space, is a child that dies with its
 parent, or sits in a space not named after the repository of the folder it was opened in or runs in.
 
 Limit (Herdr 0.1.21): the window cannot change an existing space's folder or move a tab between spaces. A space

@@ -109,9 +109,9 @@ hint = "Retype the named row's state from the derived one (the first word of the
 
 # Live state check (docs/agent-streams.md, "One space per repository"): every live agent terminal belongs to the
 # window (no parent, so it outlives the tab that started it), sits in a space, and that space is named after the
-# repository of the folder it was opened in (top-level `cwd` of `hc get`) or runs in (`foreground.cwd`). A host without hc passes.
+# repository of the folder it was opened in (top-level `cwd` of `hc get`) or runs in (`foreground.cwd`). A host without hc passes; findings are WARN lines so live state never blocks a gate.
 [doctor.checks.agent-tabs-in-repo-space]
-description = "Fails when a live agent terminal is hidden (no herdr space), is a child that dies with its parent, or sits in a space whose name is not the repository of the folder it was opened in or runs in"
+description = "Warn-only (exit 0, WARN lines printed by doctor:matrix and doctor:explain): a live agent terminal is hidden (no herdr space), is a child that dies with its parent, or sits in a space whose name is not the repository of the folder it was opened in or runs in; passes without hc"
 timeout = "60s"
 run = '''
 set -eu
@@ -129,6 +129,7 @@ bad=$(hc ls --json | jq -r '.terminals[] | select(.state == "live" and (.address
      elif .die_with_parent and .parent then "child of \(.parent), dies with it"
      elif ($repos | any(. != "")) and ($repos | index($sn) | not) then "in space \($sn), repo is \($repos | map(select(. != "")) | join("/"))"
      else empty end) as $why | "\(.address) \(.labels.where // "(untitled)"): \($why)"')
-test -z "$bad" || { echo "$bad"; exit 1; }
+# WARN lines, exit 0: live terminals never block a gate (like agent-tab-health); doctor:matrix and doctor:explain print them.
+printf "%s\n" "$bad" | sed "/^$/d; s/^/WARN /"
 '''
 hint = "Start sessions with `~/.local/bin/dotfiles-sanctioned agents:launch <name> --repo <repo> --prompt <text>` (host worktree or `--target container`): it creates or reuses the repo's space and opens a tab the window owns. Close an offending terminal and relaunch it; herdr 0.1.21 cannot move a tab or change a space's folder. Details: `mise run doctor:explain agent-tabs-in-repo-space`."
