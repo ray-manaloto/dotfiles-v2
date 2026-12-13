@@ -851,6 +851,7 @@ def _git_worktree_entries(start: Path) -> list[tuple[Path, str]]:
             ["git", "-C", str(start), "worktree", "list", "--porcelain", "-z"],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=10,
             check=False,
             env=env,
@@ -2279,7 +2280,10 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             # slug fails closed.
             real = root / "real-repo"
             real.mkdir()
-            git_env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}
+            git_env = {
+                **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                "GIT_CONFIG_GLOBAL": os.devnull,
+            }
 
             def _git(*argv: str) -> None:
                 subprocess.run(

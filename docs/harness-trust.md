@@ -23,8 +23,8 @@ It finds:
 - **Roots:** the trusted roots that exist on this host.
 - **Repos:** the owner's repos that sit directly in those roots. A repo counts when its origin is
   a `ray-manaloto` or `sortakool` repo.
-- **Worktrees:** every git worktree of those repos that lies under a root and is not on an
-  `agent/*` branch.
+- **Worktrees:** every git worktree of those repos, wherever it lives, that is not on an
+  `agent/*` branch (outside the roots, a detached worktree is skipped too).
 
 What it writes:
 
@@ -53,7 +53,7 @@ When it runs:
 
 agy has no pre-trust flag (only `--dangerously-skip-permissions`, which we never use) and no parent-folder trust, so
 its list is the one place a worktree needs an entry. Worktrees made by `worktree:new` get it automatically; one made
-by hand anywhere gets it on the next `host:trust`. Non-git scratch folders are deliberately not trusted.
+by hand anywhere (on a branch) gets it on the next `host:trust`. Non-git scratch folders are deliberately not trusted.
 
 An agy session that was already running when its folder was added keeps its old list until it
 restarts. Answer that session's prompt once; new sessions do not ask.
