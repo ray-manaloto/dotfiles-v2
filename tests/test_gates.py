@@ -5903,7 +5903,7 @@ def test_pr_ship_gates_restores_git_environment_at_callback_boundary(tmp_path) -
     )
     mise_stub.chmod(0o755)
     adapter_path = str(tmp_path / "adapter")
-    env = os.environ.copy()
+    env = {k: v for k, v in os.environ.items() if k != "MISE_PROJECT_ROOT"}
     env.update(
         {
             "PATH": f"{adapter_path}:{original_path}",
