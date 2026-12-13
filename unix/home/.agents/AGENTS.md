@@ -170,9 +170,11 @@ select the personal login with `--owner --project dotfiles --config pc`.
 
 ## Scratch, Spotlight & remote Linux host (`pc`) upgrades
 
-- **Mac Spotlight:** `~/dev` is excluded from Spotlight (`~/dev/tmp/<task>` for
-  scratch); outside `~/dev`, place bulky clones, caches, and build trees inside
-  directories ending in `.noindex`.
+- **Mac Spotlight:** probed 2026-12-13: under `~/dev` only `github`, `tmp` and
+  directories ending in `.noindex` are not indexed; other subdirectories are. Use
+  `~/dev/tmp/<task>` for scratch and place bulky clones, caches, and build trees
+  inside `.noindex` directories (the worktree root defaults to
+  `<dev_root>/worktrees.noindex`).
 - **Remote Linux host (`pc`) upgrades (D121-D125):** `pc` updates itself
   automatically in a nightly window and the owner is told afterwards (D123,
   superseding the earlier owner-approval rule). The wrapper is `mise run pc:update`

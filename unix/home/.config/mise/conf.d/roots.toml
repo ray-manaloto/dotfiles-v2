@@ -1,0 +1,23 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+# One dev root and the roots derived from it (issue #852). Every consumer reads these names instead of a literal
+# ~/dev path: mise templates use {{ vars.<name> }}, processes read the DOTFILES_* env exports.
+#   dev_root       DOTFILES_DEV_ROOT       default <HOME>/dev; export DOTFILES_DEV_ROOT to move all three
+#   repos_root     DOTFILES_REPOS_ROOT     <dev_root>/github: the owner directories (ray-manaloto, jdx, ...) live here
+#   worktree_root  DOTFILES_WORKTREE_ROOT  <dev_root>/worktrees.noindex: Spotlight skips a .noindex directory
+# A target that needs another value redeclares the var in its own layer (config.container.toml sets worktree_root).
+# [settings] are not templated by mise, so trusted_config_paths cannot name these vars; the MISE_TRUSTED_CONFIG_PATHS
+# export below carries the worktree root instead (mise unions it with the settings list).
+
+[vars]
+dev_root = "{{ get_env(name='DOTFILES_DEV_ROOT', default=env.HOME ~ '/dev') }}"
+repos_root = "{{ vars.dev_root }}/github"
+worktree_root = "{{ vars.dev_root }}/worktrees.noindex"
+
+[env]
+DOTFILES_DEV_ROOT = "{{ vars.dev_root }}"
+DOTFILES_REPOS_ROOT = "{{ vars.repos_root }}"
+DOTFILES_WORKTREE_ROOT = "{{ vars.worktree_root }}"
+# mise reads MISE_TRUSTED_CONFIG_PATHS from the environment and unions it with the settings list, so every mise that
+# starts under an activated shell or a mise task sees the worktree root as trusted. An existing value is kept, and the
+# root is appended once (the nested mise sees it already present).
+MISE_TRUSTED_CONFIG_PATHS = "{% set cur = get_env(name='MISE_TRUSTED_CONFIG_PATHS', default='') %}{% if vars.worktree_root in cur %}{{ cur }}{% elif cur %}{{ cur }}:{{ vars.worktree_root }}{% else %}{{ vars.worktree_root }}{% endif %}"

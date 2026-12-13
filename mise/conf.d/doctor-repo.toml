@@ -79,3 +79,18 @@ description = "Warn-only: weekly GitHub Actions snapshot freshness and hygiene f
 run = "mise run -q gh:actions-audit --check"
 timeout = "30s"
 hint = "Refresh the audit with mise run gh:actions-audit --weekly and inspect the reported findings."
+
+# Ratchet for #852: the literal dev-root paths still in tracked files may only go down. Convert a literal to
+# {{ vars.dev_root }} / {{ vars.repos_root }} / {{ vars.worktree_root }} or $DOTFILES_DEV_ROOT / $DOTFILES_REPOS_ROOT
+# / $DOTFILES_WORKTREE_ROOT, then lower the number in mise/dev-root-literals.baseline. Generated inventory snapshots, the
+# roots fragment and this file are not counted; prose that must show a literal example carries `dev-root: ok` on its line.
+[doctor.checks.dev-root-literals]
+description = "Tracked lines holding a literal dev-root path (~/dev/, $HOME/dev/, dev/github/ray-manaloto) stay at or below the baseline"
+run = '''
+n=$(git grep -I -h -E '~/dev/|\$HOME/dev/|dev/github/ray-manaloto' -- . ':!inventory' ':!mise/conf.d/doctor-repo.toml' ':!unix/home/.config/mise/conf.d/roots.toml' | grep -vc 'dev-root: ok')
+b=$(cat mise/dev-root-literals.baseline)
+[ "$n" -le "$b" ] || { echo "dev-root-literals: $n lines hold a literal dev-root path, baseline $b" >&2; exit 1; }
+echo "dev-root-literals: $n (baseline $b)"
+'''
+hint = "Use the roots from unix/home/.config/mise/conf.d/roots.toml (vars dev_root, repos_root, worktree_root; env DOTFILES_DEV_ROOT, DOTFILES_REPOS_ROOT, DOTFILES_WORKTREE_ROOT) instead of the literal path, or mark prose that must show an example with `dev-root: ok`. After removing literals, lower mise/dev-root-literals.baseline."
+timeout = "30s"
