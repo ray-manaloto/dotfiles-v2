@@ -1087,10 +1087,10 @@ timeout = "60s"
 hint = "Set SSL_CERT_FILE=/etc/ssl/cert.pem or run the Python framework's 'Install Certificates.command'. Details: `mise run doctor:explain python-ca-bundle`."
 
 [doctor.checks.rsync-mkpath]
-description = "The rsync on PATH is 3.2.3 or newer (--mkpath); macOS /usr/bin/rsync is openrsync 2.6.9 and copies nothing with it"
-run = "python3 -I -B tasks/py/doctor_checks.py rsync-mkpath"
+description = "The rsync on PATH supports --mkpath (3.2.3 or newer); macOS /usr/bin/rsync is openrsync 2.6.9 and copies nothing with it"
+run = '''sh -c 'if [ -n "$DOTFILES_DOCTOR_CANARY" ]; then PATH="$PWD/bin:/usr/bin:/bin"; elif [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ]; then echo "SKIP: host check (DOTFILES_DOCTOR_SCOPE=repo)"; exit 0; fi; command -v rsync >/dev/null || exit 0; rsync --mkpath --version >/dev/null 2>&1 || { echo "rsync-mkpath: $(command -v rsync) has no --mkpath"; exit 1; }' '''
 timeout = "30s"
-hint = "Run `mise install` for the global conda:rsync pin and keep the mise shims directory ahead of /usr/bin on PATH. Details: `mise run doctor:explain rsync-mkpath`."
+hint = "Install the managed brew:rsync from [bootstrap.packages] in config.macos.toml with `mise run host:services --apply-files` (applies every pending host file, package and service declaration) and keep /opt/homebrew/bin ahead of /usr/bin on PATH. Details: `mise run doctor:explain rsync-mkpath`."
 
 [doctor.checks.cpp26-core]
 description = "Container C++26 core packages, llvm-tarball Dockerfile stage, cache config, and container:up flags satisfy parity"

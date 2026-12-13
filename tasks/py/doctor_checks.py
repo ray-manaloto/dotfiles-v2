@@ -10884,46 +10884,6 @@ def check_python_ca_bundle() -> tuple[list[str], str]:
     return [], f"{len(exes)} distinct python3 interpreter(s) on PATH have a CA bundle"
 
 
-_RSYNC_MIN = (3, 2, 3)  # first release with --mkpath
-_RSYNC_VERSION_RE = re.compile(r"\bversion\s+(\d+)\.(\d+)(?:\.(\d+))?")
-
-
-def check_rsync_mkpath() -> tuple[list[str], str]:
-    """`rsync` on PATH is >= 3.2.3 (--mkpath); macOS /usr/bin/rsync is openrsync 2.6.9 without it."""
-    path = os.environ.get("PATH", "")
-    if os.environ.get("DOTFILES_DOCTOR_CANARY"):
-        # Canary: only the fixture's own bin/ is on PATH, so the check sees its stub rsync.
-        path = str(Path.cwd() / "bin")
-    elif _live_host_skipped():
-        return [], _skip_reason("the rsync on PATH is live-host only")
-    exe = shutil.which("rsync", path=path)
-    if exe is None:
-        return [], "no rsync on PATH"
-    try:
-        out = subprocess.run(
-            [exe, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        ).stdout
-    except (OSError, subprocess.SubprocessError):  # fmt: skip
-        return [f"rsync-mkpath: {exe} --version did not run"], ""
-    # openrsync prints "openrsync: protocol version 29" first, then "rsync version 2.6.9 compatible".
-    match = _RSYNC_VERSION_RE.search(out)
-    if match is None:
-        return [f"rsync-mkpath: cannot read a version from `{exe} --version`"], ""
-    found = tuple(int(g or 0) for g in match.groups())
-    want = ".".join(map(str, _RSYNC_MIN))
-    if found < _RSYNC_MIN:
-        return [
-            f"rsync-mkpath: {exe} is rsync {'.'.join(map(str, found))}, older than {want} "
-            "(no --mkpath: it prints usage and copies nothing); put the mise copy "
-            "(conda:rsync, `mise install`) ahead of /usr/bin on PATH"
-        ], ""
-    return [], f"{exe} is rsync {'.'.join(map(str, found))} (>= {want}, has --mkpath)"
-
-
 _OUTDATED_NO_LATEST_RE = re.compile(
     r"Error getting latest version for (\S+): no latest version found", re.IGNORECASE
 )
@@ -12211,7 +12171,6 @@ def main(argv: list[str] | None = None) -> int:
     p_base.add_argument("--hk-version", default=None)
     p_base.add_argument("--check", action="store_true")
     sub.add_parser("python-ca-bundle")
-    sub.add_parser("rsync-mkpath")
     sub.add_parser("mise-outdated-coverage")
     sub.add_parser("jouet-rules")
     sub.add_parser("usage-lint")
@@ -12643,9 +12602,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "python-ca-bundle":
         errs, msg = check_python_ca_bundle()
         return _report("python-ca-bundle", errs, msg)
-    if args.cmd == "rsync-mkpath":
-        errs, msg = check_rsync_mkpath()
-        return _report("rsync-mkpath", errs, msg)
     if args.cmd == "skills-6harness-parity":
         errs, msg = check_skills_6harness_parity(repo_root)
         return _report("skills-6harness-parity", errs, msg)
