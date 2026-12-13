@@ -863,26 +863,26 @@ url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/867762
 provenance = "github-attestations"
 
 [[tools."github:ray-manaloto/shipkit"]]
-version = "0.1.7"
+version = "0.1.8"
 backend = "github:ray-manaloto/shipkit"
-specifiers = ["0.1.7"]
+specifiers = ["0.1.8"]
 
 [tools."github:ray-manaloto/shipkit"."platforms.linux-arm64"]
-checksum = "sha256:da39ab87246b1658766498b565726660106840d8c4b851781476b17baf1c105d"
-url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.7/shipkit-0.1.7-linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/853114204"
+checksum = "sha256:470c069054488eb7e13d269444353394b5b2c2ed307f3283a19bf25be8a5a994"
+url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.8/shipkit-0.1.8-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/873244949"
 provenance = "github-attestations"
 
 [tools."github:ray-manaloto/shipkit"."platforms.linux-x64"]
-checksum = "sha256:4a9cd246996320d4f0bbdeb66290d9d174564c41b42eeb91c945269127b5c007"
-url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.7/shipkit-0.1.7-linux-x64.tar.gz"
-url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/853114203"
+checksum = "sha256:7aa067ff7c5b9472840cf060384540ece61d17f78cc302691285283293454d1e"
+url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.8/shipkit-0.1.8-linux-x64.tar.gz"
+url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/873244950"
 provenance = "github-attestations"
 
 [tools."github:ray-manaloto/shipkit"."platforms.macos-arm64"]
-checksum = "sha256:1d9344933ddeb91262f795b0275814ba47258c55b93c5b5eef72e5e0d69413f6"
-url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.7/shipkit-0.1.7-macos-arm64.tar.gz"
-url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/853114206"
+checksum = "sha256:3aef97dc09e3c82fe6db39ba1c29a549fa3ea7a6cc0bca1003dc7edc62b6a6ca"
+url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.8/shipkit-0.1.8-macos-arm64.tar.gz"
+url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/873244946"
 provenance = "github-attestations"
 
 [[tools.hadolint]]
@@ -1176,10 +1176,10 @@ backend = "npm:@opencode/browse"
 specifiers = ["0.4.0"]
 
 [[tools."npm:@vercel/board"]]
-version = "0.78.0"
-aube = { path = "locks/npm-vercel-board/0.78.0", digest = "sha256:421fbfc847b75a33b8e569f84cfcea45d9e0f03b7c074c8c352be537e1662be6" }
+version = "0.79.0"
+aube = { path = "locks/npm-vercel-board/0.79.0", digest = "sha256:b381ba1b6bf4e5e38d78b1d3c1f8e480b7f4f83d034b29bc3e638d48aac954a4" }
 backend = "npm:@vercel/board"
-specifiers = ["0.78.0"]
+specifiers = ["0.79.0"]
 
 [[tools."npm:apify-cli"]]
 version = "1.15.0"
@@ -1212,10 +1212,10 @@ allow_builds = '["better-sqlite3"]'
 repository = "github.com/langchain-ai/openwiki"
 
 [[tools."npm:renovate"]]
-version = "45.30.3"
-aube = { path = "locks/npm-renovate/45.30.3~aa673d8d", digest = "sha256:a7503894e43981df13c1b96008787f806b8fffc9fd294ebe9db0b1189368a879" }
+version = "45.31.0"
+aube = { path = "locks/npm-renovate/45.31.0~aa673d8d", digest = "sha256:ba984e7b78cc2315e2c9c02d36672c5efd792c1b291a3b6d73bc76d422c166ad" }
 backend = "npm:renovate"
-specifiers = ["45.30.3"]
+specifiers = ["45.31.0"]
 
 [tools."npm:renovate".options]
 trust_policy_excludes = '["@yarnpkg/libzip@3.2.2"]'
@@ -1821,49 +1821,49 @@ signer = "sigstore-oidc:https://github.com/jdx/usage/.github/workflows/publish-c
 repository_ids = { repository = "677629099" }
 
 [[tools.uv]]
-version = "0.13.14"
+version = "0.13.15"
 backend = "aqua:astral-sh/uv"
-specifiers = ["0.13.14"]
+specifiers = ["0.13.15"]
 
 [tools.uv."platforms.linux-arm64"]
-checksum = "sha256:491d65a789c851fd4c05d7bcd053086bcfd0c949f4bacf80dff267da2d2b16bc"
-url = "https://github.com/astral-sh/uv/releases/download/0.13.14/uv-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/860951053"
+checksum = "sha256:9c7ffc5ef480251577f6388ef1c09b5d717a61df5b23bdbd03ebf63ee9102767"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.15/uv-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/869648134"
 provenance = "github-attestations"
 
 [tools.uv."platforms.linux-x64"]
-checksum = "sha256:7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595"
-url = "https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/860951552"
+checksum = "sha256:0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/869648597"
 provenance = "github-attestations"
 
 [tools.uv."platforms.macos-arm64"]
-checksum = "sha256:698daab0890891db80485b6f400c1952b322c651f0a2a0213ce933da91e6a368"
-url = "https://github.com/astral-sh/uv/releases/download/0.13.14/uv-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/860951007"
+checksum = "sha256:fd5de59c5e2bb987ee79ecfc4176973a0ad0befa8a8833e2dbf09a17678a6c21"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.15/uv-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/869648064"
 provenance = "github-attestations"
 
 [[tools.yt-dlp]]
-version = "2026.12.06"
+version = "2026.12.12"
 backend = "github:yt-dlp/yt-dlp"
-specifiers = ["2026.12.06"]
+specifiers = ["2026.12.12"]
 
 [tools.yt-dlp."platforms.linux-arm64"]
-checksum = "sha256:8e6009b3e511786531c1a34d33f8d6e0b77ac2821a2d345a5052010e6de1d71b"
-url = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux_aarch64.zip"
-url_api = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/assets/838934529"
+checksum = "sha256:e8d0d7891d24b558aa8d99bcd159b0bc9673c07c85c3fb3ba492df8ebae08d16"
+url = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_linux_aarch64.zip"
+url_api = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/assets/872332828"
 provenance = "github-attestations"
 
 [tools.yt-dlp."platforms.linux-x64"]
-checksum = "sha256:a8ecb0d968723bfadfe7df1f68153ac9e95f61beec5382b0f5059081b66969f3"
-url = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux.zip"
-url_api = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/assets/838934474"
+checksum = "sha256:37490532c844b62736f0625b355ef7af7f9006ffc7a7fcb51a4a0edd07294367"
+url = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_linux.zip"
+url_api = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/assets/872332806"
 provenance = "github-attestations"
 
 [tools.yt-dlp."platforms.macos-arm64"]
-checksum = "sha256:c3cbf6c48e3bfcee55a645b4d801b3840641ba49e1223afc2c2db42e7d91f58a"
-url = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_macos.zip"
-url_api = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/assets/838934603"
+checksum = "sha256:29148ce37b511c90c7df1972b0c42746b20eef22dfc307224a1364ca3b5e1991"
+url = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_macos.zip"
+url_api = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/assets/872332917"
 provenance = "github-attestations"
 
 [[tools.zizmor]]

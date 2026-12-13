@@ -8,7 +8,7 @@ ARG MISE_VERSION=2026.12.6@sha256:69dd5e24afd791466468353c293028f47ec9e6cf198f27
 FROM jdxcode/mise:${MISE_VERSION} AS mise
 FROM ghcr.io/actions/actions-runner:${RUNNER_VERSION}
 ARG SCCACHE_VERSION=0.21.0
-ARG UV_VERSION=0.13.14
+ARG UV_VERSION=0.13.15
 
 # The base image names its users; the runner image keeps that.
 # hadolint ignore=DL3066

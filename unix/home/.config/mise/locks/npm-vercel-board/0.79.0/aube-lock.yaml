@@ -9,13 +9,13 @@ importers:
   .:
     dependencies:
       '@vercel/board':
-        specifier: 0.78.0
-        version: 0.78.0
+        specifier: 0.79.0
+        version: 0.79.0
 
 packages:
 
-  '@vercel/board@0.78.0':
-    resolution: {integrity: sha512-0V3S5Obqwklf7kvRkgVq2EP09ogJioEe7t7G4safnOKQ9nd9t9Xjy+cE3UqkPumsKvC+M+Lv+cn0tCcvisJcWw==}
+  '@vercel/board@0.79.0':
+    resolution: {integrity: sha512-F8/K0P4XOas6zGkpO6av76OkARBT38XVxX3XV7isFVxifTsd0kRjnAdy4K0S+cMH4GiUCk3URwrF/TkuZ5JfEg==}
     engines: {node: '>=22.18'}
     hasBin: true
     peerDependencies:
@@ -144,7 +144,7 @@ packages:
 
 snapshots:
 
-  '@vercel/board@0.78.0':
+  '@vercel/board@0.79.0':
     dependencies:
       '@vercel/oidc': 3.8.10
       jose: 6.3.1
