@@ -33,7 +33,13 @@ if [[ -n ${PLAN_ID:-} && -d "${repo}/.planning/${PLAN_ID}" ]]; then
 fi
 out="${dir}/${name}"
 tmo=()
-command -v timeout >/dev/null 2>&1 && tmo=(timeout "${limit}") || printf "review:coderabbit: no timeout binary, the %ss limit is not enforced\n" "${limit}"
+if command -v timeout >/dev/null 2>&1; then
+	tmo=(timeout "${limit}")
+elif command -v gtimeout >/dev/null 2>&1; then
+	tmo=(gtimeout "${limit}")
+else
+	skip "no timeout or gtimeout binary, so the ${limit}s limit cannot be enforced"
+fi
 
 (cd "${repo}" && ${tmo[@]+"${tmo[@]}"} coderabbit review --agent --committed --base "${base}" </dev/null) >"${out}" 2>"${out}.err"
 rc=$?

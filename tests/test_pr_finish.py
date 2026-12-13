@@ -881,6 +881,9 @@ def test_coderabbit_limit_notice_needs_no_ack_but_other_comments_still_do(tmp_pa
         "issues.json", [bot("greptile-apps[bot]", 72, LIMIT_NOTICE.format(reason="x"))]
     )
     assert "72 (greptile-apps[bot], issue)" in finish(f, *NO_NEW).stderr
+    mixed = LIMIT_NOTICE.format(reason="x") + "\n**Actionable comments posted: 2**\n"
+    f.put("issues.json", [bot("coderabbitai[bot]", 74, mixed)])
+    assert "74 (coderabbitai[bot], issue)" in finish(f, *NO_NEW).stderr
     f.put("issues.json", [])
     f.put("pulls.json", [bot("coderabbitai[bot]", 73, LIMIT_NOTICE.format(reason="x"))])
     assert "73 (coderabbitai[bot], line)" in finish(f, *NO_NEW).stderr

@@ -665,6 +665,8 @@ def is_openai_advisory(comment: dict) -> bool:
 
 
 CODERABBIT_BOT = "coderabbitai[bot]"
+# A comment that also carries review output (CodeRabbit edits its summary in place) stays pending.
+CODERABBIT_FINDING_MARKERS = ("Actionable comments posted", "## Walkthrough")
 CODERABBIT_LIMIT_MARKER = (
     "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->"
 )
@@ -684,6 +686,7 @@ def is_coderabbit_limit_notice(comment: dict) -> bool:
             ln.lstrip("> ").strip() == "## Review limit reached"
             for ln in body.splitlines()
         )
+        and not any(m in body for m in CODERABBIT_FINDING_MARKERS)
     )
 
 
