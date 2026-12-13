@@ -26,7 +26,9 @@ else
 	# A linked worktree may live anywhere, so the sibling is looked up beside the MAIN checkout
 	# (git's common dir), not beside this worktree.
 	common_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-	[[ ${common_dir##*/} == ".git" ]] && repo_root="$(dirname "${common_dir}")"
+	git_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-dir 2>/dev/null || true)"
+	# Only a linked worktree (git dir != common dir) moves to the main checkout; a main checkout keeps its own root.
+	[[ ${common_dir##*/} == ".git" && ${git_dir} != "${common_dir}" ]] && repo_root="$(dirname "${common_dir}")"
 	src_root="$(dirname "${repo_root}")/opencode-utils"
 fi
 src_dir="${src_root}/packages/typescript/src/plugin/session-takeover"

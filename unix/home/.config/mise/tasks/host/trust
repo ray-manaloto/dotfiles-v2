@@ -14,6 +14,8 @@
 # and, outside the roots, never when detached. Codex hook trust stays with Codex's
 # /hooks UI; this never writes it. Must run on macOS /bin/bash 3.2. See docs/harness-trust.md.
 set -euo pipefail
+# Inherited git location variables must not redirect the repo and worktree queries below.
+unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX
 
 check="${usage_check:-false}"
 # The check reads live host state (new repos and worktrees appear outside worktree:new). Like the

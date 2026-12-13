@@ -136,9 +136,9 @@ def test_claude_trust_keeps_existing_project_fields_and_ignores_third_party_clon
         encoding="utf-8",
     )
     other = repo.parent / "third-party"
-    _git(repo.parent, "clone", "-q", str(repo), str(other))  # origin is not the owner's
+    _git(repo.parent, "clone", "-q", str(repo), str(other))
+    _git(other, "remote", "set-url", "origin", "https://github.com/someone-else/x.git")
     _git(other, "worktree", "add", "-q", str(home / "tp-wt"), "-b", "wt/tp")
-
     assert _run(env).returncode == 0
     claude = json.loads((home / ".claude.json").read_text(encoding="utf-8"))
     assert claude["keep"] == 1
