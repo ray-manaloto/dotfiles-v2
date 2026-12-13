@@ -62,3 +62,16 @@ v2=$(printf '%s' "$e" | jq -r '.DOTFILES_V2_ROOT // ""')
 '''
 hint = "Unset DOTFILES_DEV_ROOT (the default is the dev directory under HOME) or set it to an absolute directory such as /srv/dev; check that HOME is set. See docs/dev-roots.md."
 timeout = "30s"
+
+# In a project guest the worktree root must outlive a container recreate: HOME is the container's writable layer, /build is
+# the persistent volume (#852). Outside a guest the check does not apply.
+[doctor.checks.guest-worktree-root]
+description = "In a guest, SHIPKIT_WORKTREE_ROOT is exported, the directory exists, is writable and sits on its own mount (not the container's writable layer)"
+run = '''
+[ "${container:-}" = docker ] || { echo "guest-worktree-root: skipped, not a container guest"; exit 0; }
+d=$(mise -C ~ env -J | jq -r '.SHIPKIT_WORKTREE_ROOT // ""'); [ -n "$d" ] || { echo "guest-worktree-root: SHIPKIT_WORKTREE_ROOT is not exported" >&2; exit 1; }
+[ -d "$d" ] && [ -w "$d" ] || { echo "guest-worktree-root: $d is missing or not writable" >&2; exit 1; }
+mp=$(stat -c %m "$d"); [ "$mp" != / ] || { echo "guest-worktree-root: $d is on the container's writable layer (no mount)" >&2; exit 1; }
+'''
+hint = "Run `mise run container:sync` (it creates the directory from [bootstrap.directories] in config.container.toml); the root is the guest's worktree_root var on the build volume. See docs/dev-roots.md."
+timeout = "30s"
