@@ -140,7 +140,7 @@ bootstrap_phase2() {
 		fi
 		# Record this run token, shell pid and process group for container:sync, which keeps the project lock unless
 		# the token matches its own run and neither the shell nor any process of its group is left (no argv matching).
-		echo "$6 $$ $(ps -o pgid= -p $$ | tr -d " ")" >/tmp/.dotfiles-v2-sync-bootstrap.pid
+		echo "${6:-none} $$ $(ps -o pgid= -p $$ | tr -d " ")" >/tmp/.dotfiles-v2-sync-bootstrap.pid
 		workspace_ready "${2:-}"
 		# Leak gates read ~/.config/agents/private-patterns.txt: link it here, not only in a login shell
 		# (env.sh). Refs older than the helper skip it; a failure warns and the doctor check reports it.
