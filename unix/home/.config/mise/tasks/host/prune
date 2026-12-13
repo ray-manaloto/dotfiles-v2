@@ -73,11 +73,14 @@ PY
 
 # 0b. Trash retention (Linux): entries `mise run pc:trash` filled are removed once older than
 #     DOTFILES_TRASH_RETENTION_DAYS (declared in config.toml [env]; the doctor check trash-retention reads it too).
-#     Age comes from the `<name>.<YYYYmmddTHHMMSS.NNNNNNNNN+-HHMM>` suffix, else the entry's own mtime.
+#     Age comes from the `<name>.<YYYYmmddTHHMMSS.NNNNNNNNN+-HHMM>` suffix, else the `DeletionDate` in the
+#     matching info/*.trashinfo (a rename keeps the old mtime), else the entry's own mtime. A failure here is
+#     reported last so the other cleanup sections still run.
+trash_rc=0
 if [[ "$(uname -s)" != "Linux" ]]; then
 	echo "SKIP  Trash retention: only the freedesktop Trash on Linux is managed (macOS Trash is out of scope)"
 else
-	python3 - "${apply}" "${XDG_DATA_HOME:-${home_dir}/.local/share}" <<'PY'
+	python3 - "${apply}" "${XDG_DATA_HOME:-${home_dir}/.local/share}" <<'PY' || trash_rc=$?
 import os
 import re
 import shutil
@@ -86,6 +89,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+sys.stdout.reconfigure(errors="backslashreplace")
+sys.stderr.reconfigure(errors="backslashreplace")
 apply = sys.argv[1] == "true"
 data_home = Path(sys.argv[2])
 trash = data_home / "Trash"
@@ -112,7 +117,8 @@ for sub in (trash, files_dir, info_dir):
         print(f"ERROR Trash retention: {sub} is a symlink or resolves outside {real_data}", file=sys.stderr)
         sys.exit(1)
 
-stamp_re = re.compile(r"\.(\d{8}T\d{6})\.\d{9}([+-]\d{4})$")
+stamp_re = re.compile(r"\.(\d{8}T\d{6})\.\d{9}([+-]\d{4})(\.\d+)?$")
+deleted_re = re.compile(r"^DeletionDate=(\S+)$", re.MULTILINE)
 
 
 def entry_epoch(entry: os.DirEntry) -> float:
@@ -122,6 +128,13 @@ def entry_epoch(entry: os.DirEntry) -> float:
             return datetime.strptime(match.group(1) + match.group(2), "%Y%m%dT%H%M%S%z").timestamp()
         except ValueError:
             pass
+    try:
+        info = (info_dir / f"{entry.name}.trashinfo").read_text(encoding="utf-8", errors="replace")
+        found = deleted_re.search(info)
+        if found:
+            return datetime.fromisoformat(found.group(1)).timestamp()  # naive: local time, per the Trash spec
+    except (OSError, ValueError):
+        pass
     return entry.stat(follow_symlinks=False).st_mtime
 
 
@@ -794,3 +807,6 @@ if prune_blocked and not allow_prune_skip:
     )
     raise SystemExit(1)
 PY
+
+# A Trash retention failure (an entry that would not delete, a bad retention value) fails the run after every other section.
+exit "${trash_rc}"
