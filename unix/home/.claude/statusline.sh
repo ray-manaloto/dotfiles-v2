@@ -11,7 +11,7 @@
 # is dropped when its data is absent rather than rendered empty.
 #
 #   [vim] owner/repo/sub ⎇ branch* ↑1↓2 +1dir ⌂wt │ PR#12 ✓ │ Opus 5 · medium · think
-#   │ ▓▓░░ 13% │ 5h 3%↻4h · wk 2%↻3d │ style X │ ⏱1h04m (api 15m) │ ↑1.2M ↓45k │ $0.42 +120/-8
+#   │ ▓▓░░ 37% to compact · 29% of 1.0M · 367k │ 5h 3%↻4h · wk 2%↻3d │ style X │ ⏱1h04m (api 15m) │ $0.42 +120/-8
 
 set -uo pipefail
 
@@ -33,7 +33,7 @@ done
 # collapses runs of it and drops empty fields, silently shifting every later
 # value one slot left. Most of these fields are conditional and therefore
 # frequently empty, so that failure mode would be constant.
-# Positional slots (win_size, sess_name, wt_branch) are read but intentionally unused.
+# Positional slots (sess_name, wt_branch) are read but intentionally unused.
 # shellcheck disable=SC2034
 IFS=$'\037' read -r owner repo cur_dir proj_dir repo_host added_dirs git_wt \
 	used_pct remain_pct win_size tok_in tok_out exceeds \
@@ -257,17 +257,27 @@ if [[ -n ${model_name:-} ]]; then
 	add "$m"
 fi
 
-# --- 6. context usage bar ---
-# used_percentage is authoritative; remaining_percentage is the documented
-# complement and the only sane fallback. current_usage is NOT usable here — the
-# schema defines it as an OBJECT of token counts, not a scalar.
+# --- 6. context usage: percent toward compaction, percent of the model window, tokens ---
+# Docs (https://code.claude.com/docs/en/statusline#context-window-fields): total_input_tokens is
+# the tokens currently in the context window; used_percentage is that count as a percentage of the
+# AUTO-COMPACT window (Claude Code v2.1.336+, or of context_window_size when auto-compact is off),
+# so it is the percent toward compaction. The payload does not expose the trigger token count
+# itself; the compaction percentage is therefore taken as given, not recomputed. The model-window
+# percentage is the documented total_input_tokens * 100 / context_window_size.
+# remaining_percentage is the documented complement and the only fallback. current_usage is NOT
+# usable here: the schema defines it as an OBJECT of token counts, not a scalar.
 pct=""
 if [[ -n ${used_pct:-} ]]; then
 	pct=${used_pct%.*}
 elif [[ -n ${remain_pct:-} && ${remain_pct%.*} =~ ^[0-9]+$ ]]; then
 	pct=$((100 - ${remain_pct%.*}))
 fi
+win_pct=""
+if [[ ${tok_in:-0} =~ ^[0-9]+$ && ${win_size:-} =~ ^[0-9]+$ ]] && ((win_size > 0 && tok_in > 0)); then
+	win_pct=$((tok_in * 100 / win_size))
+fi
 
+_ctx=""
 if [[ $pct =~ ^[0-9]+$ ]]; then
 	((pct > 100)) && pct=100
 	((pct < 0)) && pct=0
@@ -276,10 +286,14 @@ if [[ $pct =~ ^[0-9]+$ ]]; then
 	bar=""
 	for ((i = 0; i < 8; i++)); do ((i < filled)) && bar+="▓" || bar+="░"; done
 	c=$(pct_color "$pct")
-	_ctx="${c}${bar}${C_R} ${c}${pct}%${C_R}"
-	[[ -n ${exceeds:-} ]] && _ctx="${_ctx} ${C_HOT}⚠200k${C_R}"
-	add "$_ctx"
+	_ctx="${c}${bar}${C_R} ${c}${pct}%${C_R}${C_DIM} to compact${C_R}"
 fi
+if [[ -n $win_pct ]]; then
+	[[ -n $_ctx ]] && _ctx="${_ctx}${C_DIM} · ${C_R}"
+	_ctx="${_ctx}${C_DIM}${win_pct}% of $(hum "$win_size") · $(hum "$tok_in")${C_R}"
+fi
+[[ -n $_ctx && -n ${exceeds:-} ]] && _ctx="${_ctx} ${C_HOT}⚠200k${C_R}"
+add "$_ctx"
 
 # --- 7. subscription rate limits (payload-provided; absent until the first API
 # response of the session, and only for Claude.ai subscribers) ---
@@ -326,13 +340,6 @@ if [[ ${dur_ms:-0} =~ ^[0-9]+$ ]] && ((dur_ms >= 60000)); then
 	[[ ${api_ms:-0} =~ ^[0-9]+$ ]] && ((api_ms > 0)) &&
 		_d="${_d}${C_DIM} (api $(dur "$api_ms"))${C_R}"
 	add "$_d"
-fi
-
-# --- 11. cumulative session tokens (distinct from the context bar, which is
-# only what is resident right now) ---
-if [[ ${tok_in:-0} =~ ^[0-9]+$ && ${tok_out:-0} =~ ^[0-9]+$ ]] &&
-	((tok_in + tok_out > 0)); then
-	add "${C_DIM}↑$(hum "$tok_in")${C_R} ${C_DIM}↓$(hum "$tok_out")${C_R}"
 fi
 
 # --- 12. CLI version and session id ---

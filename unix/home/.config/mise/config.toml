@@ -584,6 +584,14 @@ elif [ -d ~/.gemini/config/skills ]; then
     rmdir ~/.gemini/config/skills 2>/dev/null || true
   fi
 fi
+# Retire the Claude compaction pins and idleCompaction=false (D148): a merge fragment never deletes a live key
+# (docs/harness-config.md, Retiring a key), so a host that applied the earlier fragments would stay drifted.
+_cl_set=~/.claude/settings.json
+if [ -f "${_cl_set}" ] && command -v jq >/dev/null 2>&1 && jq -e 'has("autoCompactWindow") or has("idleCompaction") or ((.env // {}) | has("CLAUDE_CODE_AUTO_COMPACT_WINDOW")) or ([(.modelSettings // {})[] | has("autoCompactWindow")] | any)' "${_cl_set}" >/dev/null 2>&1; then
+  _cl_new="$(mktemp "${_cl_set}.XXXXXX")" &&
+    jq 'del(.autoCompactWindow, .idleCompaction, .env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) | if .modelSettings then .modelSettings |= map_values(del(.autoCompactWindow)) else . end' "${_cl_set}" >"${_cl_new}" &&
+    mv "${_cl_new}" "${_cl_set}" || rm -f "${_cl_new:-}"
+fi
 '''
 
 [bootstrap.directories."~/.claude"]

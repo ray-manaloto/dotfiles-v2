@@ -4,20 +4,18 @@
   "attribution": {
     "sessionUrl": false
   },
-  "autoCompactWindow": 400000,
   "autoDreamEnabled": true,
   "autoUpdatesChannel": "latest",
   "cleanupPeriodDays": 30,
   "crossSessionInbound": "accept",
   "effortLevel": "medium",
   "fallbackModel": ["sonnet"],
-  "model": "opus",
+  "model": "sonnet",
   "modelSettings": {
     "claude-fable-5-2": {
       "effortLevel": "high"
     },
     "claude-opus-5-5": {
-      "autoCompactWindow": 400000,
       "effortLevel": "medium"
     },
     "claude-sonnet-5-5": {
@@ -457,7 +455,6 @@
   },
   "autoCompactEnabled": true,
   "fastMode": false,
-  "idleCompaction": false,
   "skipAutoPermissionPrompt": true,
   "skipDangerousModePermissionPrompt": true,
   "skipWorkflowUsageWarning": true,
