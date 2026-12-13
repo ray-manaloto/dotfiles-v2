@@ -40,7 +40,7 @@ need() { grep -qFx -- "$2" "$1" || { echo "coderabbit-free-tier: $1 lacks the li
 for f in .coderabbit.yaml "$d/central.coderabbit.yaml"; do
   [ -f "$f" ] || { echo "coderabbit-free-tier: $f is missing" >&2; rc=1; continue; }
   need "$f" "# yaml-language-server: \$schema=https://www.coderabbit.ai/integrations/schema.v2.json"
-  for k in "    enabled: true" "    drafts: false" "    auto_incremental_review: true" "    auto_pause_after_reviewed_commits: 1" "    ignore_title_keywords:" "      - renovate[bot]" "      - dependabot[bot]"; do need "$f" "$k"; done
+  for k in "    enabled: true" "    drafts: false" "    auto_incremental_review: true" "    auto_pause_after_reviewed_commits: 1" "    ignore_title_keywords:" "      - (deps)" "      - bump" "      - renovate[bot]" "      - dependabot[bot]" "      - github-actions[bot]"; do need "$f" "$k"; done
 done
 [ -f "$d/private.coderabbit.yaml" ] || { echo "coderabbit-free-tier: $d/private.coderabbit.yaml is missing" >&2; rc=1; }
 [ ! -f "$d/private.coderabbit.yaml" ] || need "$d/private.coderabbit.yaml" "    enabled: false"

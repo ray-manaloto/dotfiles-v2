@@ -25,14 +25,15 @@ grep -q '"authenticated":[[:space:]]*true' <<<"${status}" || skip "not logged in
 git -C "${repo}" rev-parse --verify -q "${base}" >/dev/null || skip "base ${base} not found"
 mise -C "${repo}" run privacy:scan --outgoing </dev/null >/dev/null 2>&1 || skip "outgoing privacy scan reported a hit; fix it before any external review"
 
-dir="${repo}"
+dir="$(git -C "${repo}" rev-parse --git-dir)"
+case "${dir}" in /*) ;; *) dir="${repo}/${dir}" ;; esac
 if [[ -n ${PLAN_ID:-} && -d "${repo}/.planning/${PLAN_ID}" ]]; then
 	dir="${repo}/.planning/${PLAN_ID}/reviews"
 	mkdir -p "${dir}"
 fi
 out="${dir}/${name}"
 tmo=()
-command -v timeout >/dev/null 2>&1 && tmo=(timeout "${limit}")
+command -v timeout >/dev/null 2>&1 && tmo=(timeout "${limit}") || printf "review:coderabbit: no timeout binary, the %ss limit is not enforced\n" "${limit}"
 
 (cd "${repo}" && ${tmo[@]+"${tmo[@]}"} coderabbit review --agent --committed --base "${base}" </dev/null) >"${out}" 2>"${out}.err"
 rc=$?

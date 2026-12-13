@@ -212,11 +212,12 @@ bin_path = "bin"
 
 # CodeRabbit CLI for the advisory pre-push review (`mise run review:coderabbit`, issue #883). The vendor ships a
 # signed zip per platform (no GitHub releases, no registry entry), so each platform pins the sha256 from the
-# release's SHA256SUMS. MANUAL BUMP: read https://cli.coderabbit.ai/releases/latest/VERSION, copy the new
+# release's SHA256SUMS. BUMP: mise outdated reads releases/latest/VERSION; copy the new
 # per-platform hashes from https://cli.coderabbit.ai/releases/<version>/SHA256SUMS, then relock all three locks.
 # The one owner step is a one-time `coderabbit auth login` (browser); the wrapper fails open without it.
 [tools."http:coderabbit"]
 version = "0.9.9"
+version_list_url = "https://cli.coderabbit.ai/releases/latest/VERSION"
 
 [tools."http:coderabbit".platforms.macos-arm64]
 url = "https://cli.coderabbit.ai/releases/{{ version }}/coderabbit-darwin-arm64.zip"

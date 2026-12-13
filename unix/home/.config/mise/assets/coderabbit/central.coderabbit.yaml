@@ -15,7 +15,6 @@ reviews:
     ignore_title_keywords:
       - (deps)
       - bump
-      - wip
     auto_incremental_review: true
     auto_pause_after_reviewed_commits: 1
   poem: false

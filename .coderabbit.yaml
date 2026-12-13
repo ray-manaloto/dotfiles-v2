@@ -19,7 +19,6 @@ reviews:
     ignore_title_keywords:
       - (deps)
       - bump
-      - wip
     # Incremental review stays on, but pauses after one reviewed commit; resume with `@coderabbitai review`.
     auto_incremental_review: true
     auto_pause_after_reviewed_commits: 1
