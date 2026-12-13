@@ -698,6 +698,13 @@ run = '''for t in github/gh-stack github/gh-actions-lock; do n="${t#*/}"; d="${X
 hint = "Run `mise -C ~/.config/mise install --locked`; the tool's postinstall relinks ~/.local/share/gh/extensions/<name> and rewrites its pinned manifest."
 timeout = "30s"
 
+[doctor.checks.rsync-mkpath]
+description = "The rsync on PATH accepts --mkpath (3.2.3 or newer); macOS /usr/bin/rsync is openrsync 2.6.9 and copies nothing with it"
+os = "macos"
+run = 'rsync --mkpath --version >/dev/null 2>&1 || { echo "rsync-mkpath: $(command -v rsync) has no --mkpath" >&2; exit 1; }'
+hint = "Install the managed brew:rsync (config.macos.toml [bootstrap.packages]) with `mise -C ~ bootstrap packages apply --yes`, and keep /opt/homebrew/bin ahead of /usr/bin on PATH."
+timeout = "15s"
+
 [doctor.checks.codebase-memory-mcp-hook-bin]
 description = "The codebase-memory-mcp binary the Claude and Codex hooks call is executable"
 run = '''B="$HOME/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp"; [ -L "$B" ] && [ -x "$B" ] && "$B" --version >/dev/null 2>&1'''
