@@ -23,8 +23,8 @@ It finds:
 - **Roots:** the trusted roots that exist on this host.
 - **Repos:** the owner's repos that sit directly in those roots. A repo counts when its origin is
   a `ray-manaloto` or `sortakool` repo.
-- **Worktrees:** every git worktree of those repos that lies under a root and is not on an
-  `agent/*` branch.
+- **Worktrees:** every git worktree of those repos, wherever it lives, that is not on an
+  `agent/*` branch (outside the roots, a detached worktree is skipped too).
 
 What it writes:
 
@@ -36,10 +36,8 @@ What it writes:
 
 Safety scope:
 
-- Third-party clones under a root are skipped.
-- Worktrees outside the roots (for example `/private/tmp` fleet worktrees) are never trusted. The worktree root
-  (`DOTFILES_WORKTREE_ROOT`) is deliberately not a root (#852), so `host:trust` does not pre-trust agy folders there;
-  trust per worktree is added by the activation work tracked in #852.
+- Third-party clones under a root are skipped. The worktree root (`DOTFILES_WORKTREE_ROOT`) is deliberately not a root (#852), so a worktree there is trusted per worktree through its owner repo.
+- A linked worktree is trusted wherever it lives when git ties it to an owner repo under a root. `agent/*` fleet worktrees and worktrees of repos outside the roots are never trusted.
 - It does not touch Codex hook trust. That stays in Codex's `/hooks` screen, which the
   `codex-hook-trust` gate enforces.
 
@@ -55,7 +53,7 @@ When it runs:
 
 agy has no pre-trust flag (only `--dangerously-skip-permissions`, which we never use) and no parent-folder trust, so
 its list is the one place a worktree needs an entry. Worktrees made by `worktree:new` get it automatically; one made
-by hand elsewhere under a root gets it on the next `host:trust`. Non-git scratch folders are deliberately not trusted.
+by hand anywhere (on a branch) gets it on the next `host:trust`. Non-git scratch folders are deliberately not trusted.
 
 An agy session that was already running when its folder was added keeps its old list until it
 restarts. Answer that session's prompt once; new sessions do not ask.

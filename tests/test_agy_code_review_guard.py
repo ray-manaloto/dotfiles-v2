@@ -679,7 +679,7 @@ def test_hook_shell_unwrapping_tool_matching_and_guards(
         "(git -C /tmp/repo worktree remove --force /tmp/repo-wt); zsh -lc -- 'mise -C /tmp/repo run worktree:rm wt-slug'",
         tmp_path,
     )
-    assert [slug for slug, _ in pwf_targets] == ["repo-wt", "wt-slug"]
+    assert [slug for slug, *_ in pwf_targets] == ["repo-wt", "wt-slug"]
 
     # 2. _tool_call_verified_exit_zero prioritizes "Command exited with code" over inner text and fails closed on missing result
     entries = [
