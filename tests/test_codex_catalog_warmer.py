@@ -10,11 +10,12 @@ import os
 import stat
 import subprocess
 import sys
-import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+
+from mise_config_files import project_config
 
 REPO = Path(__file__).resolve().parents[1]
 MISE_DIR = REPO / "unix/home/.config/mise"
@@ -103,8 +104,7 @@ def test_cache_check_not_applicable_off_macos(scratch, monkeypatch) -> None:
 def test_cache_check_registered_as_advisory_doctor_check() -> None:
     doc = _doctor()
     assert "codex-catalog-cache" in doc.ADVISORY_CHECKS
-    spec = tomllib.loads((REPO / "mise.toml").read_text(encoding="utf-8"))
-    checks = spec["doctor"]["checks"]
+    checks = project_config(REPO)["doctor"]["checks"]
     assert "codex-catalog-cache" in checks and "codex-catalog-warmer" in checks
 
 

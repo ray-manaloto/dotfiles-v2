@@ -84,7 +84,7 @@ overlapping runs.
 | Mac host | `unix/home/.config/pitchfork/config.toml` (`[daemons.drive-offload]`) | Daily at 05:11 (`mise -C ~ run offload:run --apply --scheduled`) |
 | `pc` | `unix/home/.config/mise/config.pc.toml` (`drive-offload`, `drive-offload-timer`, applied via `mise run pc:apply-system --apply`) | 45 min after boot, then daily |
 
-- **`drive-quota` doctor check (`mise.toml`):** runs `sh tasks/py/host_check.sh mise run offload:quota --check`.
+- **`drive-quota` doctor check (`mise/conf.d/doctor-host.toml`):** runs `sh tasks/py/host_check.sh mise run offload:quota --check`.
   It is warn-only and always exits `0` (D3), skipping cleanly under `DOTFILES_DOCTOR_SCOPE=repo`, on
   non-fleet hosts, when credentials are not yet provisioned, or when offline.
 

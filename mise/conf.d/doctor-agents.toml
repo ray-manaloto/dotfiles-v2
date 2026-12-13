@@ -1,0 +1,108 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[doctor.checks.agent-send]
+description = "Herdr file-reference delivery accepts agent tabs and refuses shell tabs"
+timeout = "30s"
+run = '''
+set -eu
+settings=unix/home/.config/mise/assets/claude/settings-common.json
+# Pin the lead ruling on #512: Antigravity doorbells at idle or done, and the
+# tab-less --report and --cancel modes.
+jq -e '(.autoMode.allow | any(startswith("Herdr agent coordination:") and
+    contains("Antigravity receives only a Wake doorbell: read line of up to 220 characters, when its tab is idle or done.") and
+    contains("`agent-send --report`") and contains("`agent-send --cancel <send-id> --reason <text>`"))) and
+  (.permissions.allow | index("Bash(agent-send *)") != null and
+  all(startswith("Bash(mise run agent:send") | not))' "$settings" >/dev/null
+mise tasks info agent:send >/dev/null
+fixture=$(mktemp)
+trap 'rm -f "$fixture"' EXIT
+export AGENT_SEND_DRY_RUN_FIXTURE="$fixture"
+for app in codex antigravity claude-code zsh; do
+  # A Claude Code tab is never typed into (exit 66); the override keeps the state checks covered.
+  allow=""
+  if [ "$app" = claude-code ]; then allow=--allow-claude-typing; fi
+  jq -n --arg app "$app" '{address:"t1",state:"live",status:{app:$app,state:"idle"}}' >"$fixture"
+  if [ "$app" = claude-code ]; then
+    rc=0
+    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run 2>/dev/null || rc=$?
+    test "$rc" = 66
+  fi
+  if unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run $allow; then
+    test "$app" != zsh
+  else
+    test "$app" = zsh
+  fi
+  if [ "$app" != zsh ]; then
+    # A finished turn (done) takes a plain send, Antigravity's doorbell included.
+    jq -n --arg app "$app" '{address:"t1",state:"live",status:{app:$app,state:"done"}}' >"$fixture"
+    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run $allow
+    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run --interrupt $allow
+    # Never type into a person's dialog (9) or an error state (69), even with --interrupt.
+    for state in blocked:9 error:69; do
+      jq -n --arg app "$app" --arg s "${state%%:*}" '{address:"t1",state:"live",status:{app:$app,state:$s}}' >"$fixture"
+      for flag in "" --interrupt; do
+        rc=0
+        unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run $flag $allow 2>/dev/null || rc=$?
+        test "$rc" = "${state#*:}"
+      done
+    done
+  fi
+done
+'''
+hint = "Check the agent:send usage spec, dry-run recipient checks (done delivers, blocked 9, error 69) and managed Claude coordination rule."
+
+[doctor.checks.dispatch-integrity]
+description = "OpenCode session records show no dispatch-like <subagent> text markup without a successful dispatch and no running record that already recorded an end"
+timeout = "60s"
+run = "python3 -I -B tasks/py/dispatch_integrity.py"
+hint = "A dispatch counts only with a returned sessionID/background shell id: retry once, then use the alternate route (hc run --bg or opencode --standalone run --archived), and never claim a launch without an id. Details: `mise run doctor:explain dispatch-integrity`."
+
+[doctor.checks.lease-ownership]
+description = "Long-lived background processes are leased: the lease task exists, the rule is documented, and no live lease is past its deadline"
+timeout = "60s"
+run = "python3 -I -B tasks/py/lease_ownership_check.py"
+hint = "Start long-lived background work with `mise run lease -- start --name <name> --deadline <duration> --cmd \"<command>\"`, stop it with `mise run lease -- kill --id <id>`, and clear expired ones with `mise run lease -- sweep`. Details: `mise run doctor:explain lease-ownership`."
+
+[doctor.checks.herdr-app-bundle]
+description = "macOS Herdr.app lives exclusively under /Applications/Herdr.app without duplicate ~/Applications/Herdr.app"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py herdr-app-bundle"
+hint = "Install Herdr.app cleanly at /Applications/Herdr.app and remove any duplicate ~/Applications/Herdr.app. Details: `mise run doctor:explain herdr-app-bundle`."
+
+# Mixed-severity check: fails non-zero on hook failures, disappeared working
+# directories, unreadable live tab screens, or Herdr inventory errors, and exits
+# 0 with `WARN` stdout on context pressure, low weekly quota, or hosts without
+# `hc`. Because `mise doctor project` hides passing check stdout,
+# `mise run doctor:matrix` and `mise run doctor:explain agent-tab-health`
+# display its `WARN` lines. doctor:explain also prints the `QUOTA` table (agy
+# and Codex from env:quota, Claude from the statusline's
+# ~/.cache/claude-usage.json); weekly windows at 10% left or less, and a stale
+# Claude file, WARN. The check keeps a 160s internal budget under this timeout,
+# and doctor:matrix enforces the timeout itself via `run-advisory`.
+[doctor.checks.agent-tab-health]
+description = "Mixed-severity: fails on live Herdr agent hook failures, disappeared directories, unreadable screens, or inventory errors; warns (printed by doctor:matrix and doctor:explain) on context pressure, low weekly quota, or missing hc"
+run = "python3 -I -B tasks/py/doctor_checks.py agent-tab-health"
+timeout = "180s"
+hint = "Close landed tabs and review changed hooks before restarting the affected tab. Run `mise run doctor:explain agent-tab-health` or `mise run doctor:matrix` to inspect WARN lines for context pressure and weekly quota."
+
+[doctor.checks.agents-config-links]
+description = "No dangling symlink under ~/.config/agents (the retired managed ~/.config/agents/AGENTS.md link left orphaned when the canonical file moved to ~/.agents/AGENTS.md)"
+run = "python3 -I -B tasks/py/doctor_checks.py agents-config-links"
+timeout = "30s"
+hint = "Remove the dangling link (it points at a path that no longer exists); the canonical file is ~/.agents/AGENTS.md, managed by [dotfiles]. Details: `mise run doctor:explain agents-config-links`."
+
+# Mixed severity like agent-tab-health: fails only on the repo fact (the managed Claude defaultMode that
+# agents:launch launches with is an allowed mode); live herdr tab findings are WARN lines (exit 0), so live state
+# never blocks a gate, and CI or repo scope skips them. Reads `foreground.cwd` and `foreground.argv` from
+# `hc get --json` (top-level `cwd` is the folder a tab was opened in). docs/agent-streams.md.
+[doctor.checks.agent-tabs-launched-right]
+description = "Mixed severity: fails when the managed Claude defaultMode is not an allowed agents:launch mode or a committed agent-streams queue entry lacks its prompt or committed handoff; warns (printed by doctor:matrix and doctor:explain) when a live local agent tab (lead and shepherd excepted) is not in a wt/ worktree by foreground.cwd, a Claude tab lacks --name or runs bypassPermissions, dontAsk or a skip-permissions flag, or a non-agent pane sits inside a wt/ worktree"
+run = "python3 -I -B tasks/py/doctor_checks.py agent-tabs-launched-right"
+timeout = "60s"
+hint = "Fix the named entry in unix/home/.config/mise/assets/agent-streams/ (queue.json, prompts/<slug>.md, the committed handoff) or the managed defaultMode; relaunch the named tab with `~/.local/bin/dotfiles-sanctioned agents:launch <slug>` (it opens the tab in its worktree with --name and the managed mode); cd a plain shell out of the worktree or close it. Details: `mise run doctor:explain agent-tabs-launched-right`."
+
+[doctor.checks.roster-state-drift]
+description = "Mixed severity: fails when a typed state in the published stream roster (~/.local/state/dotfiles-v2/agent-streams/roster.md, DOTFILES_ROSTER) contradicts the state derived from worktree facts by lib/stream_state.py (launched, staged, queued, finished-unshipped, none), or a row says it needs gates while the local-gate receipt is at HEAD; warns when no roster is published or herdr/gh cannot be read; skipped on CI and in repo scope"
+run = "python3 -I -B tasks/py/doctor_checks.py roster-state-drift"
+timeout = "120s"
+hint = "Retype the named row's state from the derived one (the first word of the state cell is the claim; free text after it is a note), or re-ship a finished-unshipped worktree with `~/.local/bin/dotfiles-sanctioned pr:reship <worktree>`. Details: `mise run doctor:explain roster-state-drift`."

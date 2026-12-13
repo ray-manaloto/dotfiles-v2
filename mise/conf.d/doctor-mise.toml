@@ -1,0 +1,118 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[doctor.checks.no-project-tools]
+description = "Project mise TOMLs declare zero [tools], no root mise.lock, and slim pyproject.toml"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py no-project-tools"
+hint = "Declare global tools in unix/home/.config/mise/config.toml and keep dev/lint CLI tools out of [project].dependencies. Details: `mise run doctor:explain no-project-tools`."
+
+[doctor.checks.py-deps-fresh]
+description = "Root .venv matches pyproject.toml and uv.lock via mise deps uv --explain"
+timeout = "60s"
+run = "mise deps uv --explain"
+hint = "Run 'mise deps uv' to sync .venv with uv.lock. Details: `mise run doctor:explain py-deps-fresh`."
+
+[doctor.checks.mise-lock-integrity]
+description = "unix/home/.config/mise/mise.lock and locks/ match config.toml across all platforms"
+timeout = "60s"
+run = 'python3 -I -B tasks/py/doctor_checks.py mise-lock-integrity && MISE_OFFLINE=1 MISE_CONFIG_DIR="$PWD/unix/home/.config/mise" mise -C unix/home/.config/mise lock --check --global'
+hint = "Run `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise lock` and ensure 0644 lockfile permissions. Details: `mise run doctor:explain mise-lock-integrity`."
+
+[doctor.checks.mise-lock-fresh]
+description = "An isolated `mise lock --global`, base and once per MISE_ENV, leaves mise.lock and every mise.<env>.lock byte-identical (entry order included)"
+run = '''
+if [ -n "${DOTFILES_LOCK_DIAGNOSTIC:-}" ]; then
+  exec 2>>"$DOTFILES_LOCK_DIAGNOSTIC"
+fi
+exec python3 -I -B tasks/py/doctor_checks.py mise-lock-fresh
+'''
+timeout = "310s"
+hint = "Relock in an empty HOME whose .config/mise links to unix/home/.config/mise (MISE_CONFIG_DIR alone skips the env locks): `mise lock --global`, then `MISE_ENV=<env> mise lock --global` for each env in `python3 -I -B tasks/py/doctor_checks.py mise-lock-envs`; commit the result and never hand-edit a lock. Details: `mise run doctor:explain mise-lock-fresh`."
+
+[doctor.checks.mise-doctor-clean]
+description = "Global mise doctor --json reports 0 errors and 0 warnings"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py mise-doctor-clean"
+hint = "Inspect `mise -C ~ doctor --json` and eliminate any errors or PATH-ordering warnings. Details: `mise run doctor:explain mise-doctor-clean`."
+
+[doctor.checks.mise-prune-health]
+description = "mise prune is unblocked (no stale uv receipts) and the prunable backlog stays bounded; live host only"
+timeout = "120s"
+run = "python3 -I -B tasks/py/doctor_checks.py mise-prune-health"
+hint = "Repair each named receipt with `mise uninstall --all --yes <tool>@<version>` then `mise install <tool>@<version>`; preview the backlog with `mise run host:prune`. Details: `mise run doctor:explain mise-prune-health`."
+
+[doctor.checks.uv-env-integrity]
+description = "uv lockfile, environment packages, and locked dry-run sync pass offline checks"
+timeout = "60s"
+depends = "py-deps-fresh"
+run = "uv lock --check --offline && uv pip check && uv sync --locked --offline --dry-run"
+hint = "Run `mise deps uv` and `uv lock` to reconcile pyproject.toml, uv.lock, and .venv. Details: `mise run doctor:explain uv-env-integrity`."
+
+[doctor.checks.jouet-rules]
+description = "All jouet rules and committed repository rules pass their fires/quiet examples"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py jouet-rules"
+hint = "Run `jouet rule test --all` and fix failing rule patterns or examples. Details: `mise run doctor:explain jouet-rules`."
+
+[doctor.checks.usage-lint]
+description = "All #USAGE task specifications pass `usage lint -W -q`"
+run = "python3 -I -B tasks/py/doctor_checks.py usage-lint"
+# One `usage lint` per task file, serially: scale with host load rather than the default.
+timeout = "300s"
+hint = "Run `usage lint -W -q <task-file>` and fix any warnings or syntax errors. Details: `mise run doctor:explain usage-lint`."
+
+[doctor.checks.pitchfork-config]
+description = "Committed pitchfork config parses cleanly via `pitchfork daemons --json`"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py pitchfork-config"
+hint = "Validate `unix/home/.config/pitchfork/config.toml` with `pitchfork daemons --json`. Details: `mise run doctor:explain pitchfork-config`."
+
+[doctor.checks.mise-version-parity]
+description = "Pinned mise versions match across Dockerfile, tasks/vm/up, tasks/pc/up, env:doctor, CI workflows, AGENTS.md, and configs"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py mise-version-parity"
+hint = "Keep mise version pins synchronized across Dockerfile, tasks/vm/up, tasks/pc/up (incl. PACKSLIP_MISE_PIN), tasks/env/doctor, .github/workflows jdx/mise-action version:, mise.toml, config.toml, and AGENTS.md. Details: `mise run doctor:explain mise-version-parity`."
+
+[doctor.checks.packslip-mise-pin]
+description = "PACKSLIP_MISE_PIN in tasks/vm/up and tasks/pc/up is the signer of the pinned mise release (verified with the pinned packslip; warns and skips when offline locally, fails when skipped in CI)"
+run = "python3 -I -B tasks/py/doctor_checks.py packslip-mise-pin"
+timeout = "120s"
+hint = "Re-derive the pin with `packslip pin <packslip.sigstore.json of the mise release>` and set PACKSLIP_MISE_PIN in tasks/vm/up and tasks/pc/up. Details: `mise run doctor:explain packslip-mise-pin`."
+
+[doctor.checks.config-hygiene]
+description = "mise configs and programs.json pass canonical registry, prerelease, wrapper, and [dotfiles] traversal hygiene checks"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py config-hygiene"
+hint = "Check `unix/home/.config/mise/config*.toml` and `unix/home/.config/herdr-app/programs.json` against Tier 1/2 hygiene rules. Details: `mise run doctor:explain config-hygiene`."
+
+[doctor.checks.mise-task-validate]
+description = "All mise tasks validate cleanly"
+timeout = "60s"
+run = "mise task validate"
+hint = "Run 'mise task validate' to inspect task definition errors. Details: `mise run doctor:explain mise-task-validate`."
+
+[doctor.checks.mise-binary-integrity]
+description = "Compiled mise install binaries are hardened (0555/a-w) and dcg guardrails/hooks are configured"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py mise-binary-integrity"
+hint = "Run `mise run host:harden-bins` and `mise -C unix/home/.config/mise install` to harden installs and configure dcg. Details: `mise run doctor:explain mise-binary-integrity`."
+
+[doctor.checks.mise-outdated-coverage]
+description = "Every configured tool resolves a latest version, so `mise outdated` never prints \"Could not check\""
+run = "python3 -I -B tasks/py/doctor_checks.py mise-outdated-coverage"
+timeout = "180s"
+hint = "Give the tool a version source: a registry/aqua backend, or for `http:` tools version_list_url plus version_json_path or version_regex. Details: `mise run doctor:explain mise-outdated-coverage`."
+
+[doctor.checks.python-ca-bundle]
+description = "Every python3 on PATH has a CA bundle (probed without SSL_CERT_FILE; a set, non-empty SSL_CERT_FILE passes with a note)"
+run = "python3 -I -B tasks/py/doctor_checks.py python-ca-bundle"
+timeout = "60s"
+hint = "Set SSL_CERT_FILE=/etc/ssl/cert.pem or run the Python framework's 'Install Certificates.command'. Details: `mise run doctor:explain python-ca-bundle`."
+
+[doctor.checks.doctor-check-names-unique]
+description = "Every [doctor.checks.<name>] header is defined once across mise.toml and mise/conf.d/*.toml (mise silently overrides a repeated name)"
+timeout = "30s"
+run = '''
+d=$(grep -ho '^\[doctor\.checks\.[^]]*\]' mise.toml mise/conf.d/*.toml | sort | uniq -d)
+test -z "$d" || { echo "doctor-check-names-unique: defined more than once: $d" >&2; exit 1; }
+'''

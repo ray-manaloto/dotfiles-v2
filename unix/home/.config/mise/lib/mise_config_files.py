@@ -197,3 +197,8 @@ def merged_config(paths: Iterable[Path]) -> dict[str, Any]:
 def global_config(config_dir: Path) -> dict[str, Any]:
     """Read declarations shared by all roles, including global fragments."""
     return merged_config(global_config_paths(config_dir))
+
+
+def project_config(root: Path) -> dict[str, Any]:
+    """Read the project's doctor declarations from mise.toml and mise/conf.d fragments."""
+    return merged_config(project_config_paths(root))

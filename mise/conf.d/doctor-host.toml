@@ -1,0 +1,64 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[doctor.checks.host-option-a]
+description = "Strict Option A host parity, no-legacy-symlinks, roll-ownership, and dotfiles status"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py host-option-a --strict-host"
+hint = "Complete Issue #9 Option A host cutover (~/.config/mise -> dotfiles-v2/unix/home/.config/mise) and sync dotfiles. Details: `mise run doctor:explain host-option-a`."
+
+[doctor.checks.host-hygiene]
+description = "Host shims, command-wrappers, mise plugins, pitchfork daemons, vb, local bins, opencode.jsonc, config.local.toml, and skills parity are clean"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py host-hygiene"
+hint = "Run `mise run host:prune --apply` and `mise run bootstrap:skills` to clear stale host residue. Details: `mise run doctor:explain host-hygiene`."
+
+[doctor.checks.disk-pressure]
+description = "This host's data volume is under the fleet registry thresholds (warn at 85%, fail at 95%); live host only"
+run = "sh tasks/py/host_check.sh mise run fleet:status --target host --check disk"
+timeout = "180s"
+hint = "Preview what can go with `mise run host:reclaim`, then add --apply (docs/fleet-registry.md). Details: `mise run doctor:explain disk-pressure`."
+
+[doctor.checks.fleet-drift]
+description = "Warn-only, always passes: workloads on this host that the fleet registry does not declare, or declared ones that are missing"
+run = "sh tasks/py/host_check.sh mise run fleet:status --target host --check drift"
+# Docker version (30s) + three listings (60s each) + tart list (30s) = 240s worst case.
+timeout = "300s"
+hint = "Declare the workload in unix/home/.config/mise/assets/fleet-registry.json or remove it (docs/fleet-registry.md). Details: `mise run doctor:explain fleet-drift`."
+
+[doctor.checks.drive-quota]
+description = "Warn-only, always passes: Google One pooled quota via offload:quota --check (skipped when unprovisioned, offline, or in repo scope)"
+run = "sh tasks/py/host_check.sh mise run offload:quota --check"
+timeout = "150s"
+hint = "Provision RCLONE_GDRIVE_* secrets per docs/offload.md or inspect `mise run offload:quota --refresh`. Details: `mise run doctor:explain drive-quota`."
+
+[doctor.checks.mac-build-disk-guard]
+description = "Every Mac Docker Desktop image build runs under tasks/py/mac_build_guard.py (>= 40 GiB start, < 25 GiB abort)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py mac-build-disk-guard"
+hint = "Wrap every Mac Docker Desktop build (`tasks/container/up` up_mac, `tasks/cpp/cert`) with `python3 -I -B \"${root}/tasks/py/mac_build_guard.py\" -- ...`. Details: `mise run doctor:explain mac-build-disk-guard`."
+
+[doctor.checks.api-spend]
+description = "Warn-only, always passes (run `mise run doctor:explain api-spend` to see it): API-credit pools at 80% of their monthly cap, a corrupt ledger, or api:stop in effect (#139)"
+run = 'mise run -q api:spend --doctor || echo "WARNING api-spend: skipped (api:spend could not run; see mise run api:spend)"'
+timeout = "60s"
+hint = "Run `mise run api:spend` for each pool's spend and cap; `mise run api:stop --clear` lifts a stop."
+
+[doctor.checks.host-gemini-sync]
+description = "Local ~/.gemini/config/ hooks, rules, skills, and hooks.json match unix/home/.gemini/config/ and [dotfiles]"
+timeout = "60s"
+run = "sh tasks/py/host_check.sh mise run host:sync-gemini --check"
+hint = "Run 'mise run host:sync-gemini' to sync ~/.gemini/config/ hooks, rules, skills, and hooks.json on this host. Details: `mise run doctor:explain host-gemini-sync`."
+
+# Warn-only like main-checkout-plan-pin.
+[doctor.checks.host-dns]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the system resolver answers a stable name within 3s; on failure names the culprit (Tailscale MagicDNS 100.100.100.100) with load average"
+run = "python3 -I -B tasks/py/doctor_checks.py host-dns"
+timeout = "30s"
+hint = "Check `uptime` and the Tailscale network extension CPU; restart Tailscale if pegged. Details: `mise run doctor:explain host-dns`."
+
+# Warn-only like host-dns.
+[doctor.checks.host-load]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the 1-minute load average is at most 2x the core count; on failure names the busiest worktrees"
+run = "python3 -I -B tasks/py/doctor_checks.py host-load"
+timeout = "60s"
+hint = "Run heavy commands through `mise run gate:slot -- <cmd>` (py:test already does); `mise run gate:slot --status` shows the lanes. Details: `mise run doctor:explain host-load`."

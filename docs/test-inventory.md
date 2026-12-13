@@ -13,7 +13,7 @@ issue itself, so paste the tables below into #95.
   home. Some tests also assert that a task script contains a given string.
   These string checks count as tests of project code, so they stay.
 - **migrate**: at least one test asserts committed repo or config state (pins,
-  lockfiles, manifests, `mise.toml` doctor wiring, or a lint run over the real
+  lockfiles, manifests, `mise/conf.d/` doctor wiring, or a lint run over the real
   tree) that no doctor or hk check covers yet, or that a check covers only
   outside push time (see done). The detail table names the target check, which
   has to be added, extended or wired into pre-push before the test can go.
@@ -124,7 +124,7 @@ come from a separate serial rerun of the single test, not from the run above.
 
 | Test | Serial s | Assertion | Verdict | Target |
 | --- | ---: | --- | --- | --- |
-| `test_gates::test_tier1_tier2_offline_gates_catch_regressions` (lines 404-410 only) | 0.65 | the real repo passes six offline checks | done | doctor `dockerignore-secret-guard`, `git-index-locks`, `mise-version-parity`, `config-hygiene`, `usage-lint`, `pitchfork-config`. All but `git-index-locks` are also hk steps. `git-index-locks` is doctor only (`mise.toml` `[doctor.checks.git-index-locks]`) and has no hk step |
+| `test_gates::test_tier1_tier2_offline_gates_catch_regressions` (lines 404-410 only) | 0.65 | the real repo passes six offline checks | done | doctor `dockerignore-secret-guard`, `git-index-locks`, `mise-version-parity`, `config-hygiene`, `usage-lint`, `pitchfork-config`. All but `git-index-locks` are also hk steps. `git-index-locks` is doctor only (`mise/conf.d/doctor-pwf.toml` `[doctor.checks.git-index-locks]`) and has no hk step |
 | `test_gates::test_live_host_gates_ci_skip_and_mise_audit_fixable` (lines 611-616 only) | 0.04 † | `check_mise_binary_integrity(repo_root) == []` with an empty `MISE_DATA_DIR`, so only the committed dcg config, pack, hooks and `harden-bins` are checked | done | doctor `mise-binary-integrity` (its committed-file checks run in every scope) |
 | `test_gates::test_worktree_rm_common_dir_and_dcg_hardening` (lines 953-954, committed-file part only) | 1.59 † | the same call after `host:harden-bins` runs on a fixture installs dir | done | doctor `mise-binary-integrity` for the committed files. The fixture-installs part tests `host:harden-bins` behavior and stays |
 | `test_gates::test_real_global_env_keeps_ship_available` | 0.01 | `_check_flag_fetch_env` is clean on the real config | done | hk (pre-push) and doctor `config-hygiene` (calls `_check_flag_fetch_env`) |
@@ -136,7 +136,7 @@ come from a separate serial rerun of the single test, not from the run above.
 | `test_gates::test_host_hygiene_shim_classification_and_ignored_tracked_configs` (lines 1450-1453 only) | 0.01 | `miserc.toml` keeps the opencode offline path | migrate | `config-hygiene` |
 | `test_gates::test_guest_shim_first_path` | 0.01 | shim-first PATH order in Dockerfile, container env, VM env and `env:doctor` | migrate | new `guest-path-order` |
 | `test_gates::test_reviewer_plugins_lib_parses_on_python39` | 0.00 | `unix/home/.config/mise/lib/reviewer_plugins.py` parses as Python 3.9 | migrate | add the file to the hk `py39-compat` glob and to `pyproject.toml` `per-file-target-version`, and `py39-compat` is now in `hooks["pre-push"]` |
-| `test_wrappers_and_tasks::test_host_doctor_checks_skip_in_repo_scope_and_pre_push_sets_it` | 0.01 | `mise.toml` host-only doctor checks are wrapped by `host_check.sh`; the gh-doctor pre-push block sets `DOTFILES_DOCTOR_SCOPE=repo` | migrate | new `doctor-config` (lint of `[doctor.checks]` wiring) |
+| `test_wrappers_and_tasks::test_host_doctor_checks_skip_in_repo_scope_and_pre_push_sets_it` | 0.01 | `mise/conf.d/` host-only doctor checks are wrapped by `host_check.sh`; the gh-doctor pre-push block sets `DOTFILES_DOCTOR_SCOPE=repo` | migrate | new `doctor-config` (lint of `[doctor.checks]` wiring) |
 | `test_wrappers_and_tasks::test_sync_gemini_and_6harness_parity_retire_legacy_mirrors` (lines 949-980 only) | 0.29 | the `[dotfiles]` gitconfig hook blocks parse with `git config` and end in the expected commands | migrate | `config-hygiene` |
 | `test_agy_code_review_guard::test_agy_code_review_guard_macos_python3_9_compatible` | 0.20 | the hook `--self-check` passes under `/usr/bin/python3` (3.9) | migrate | doctor `agy-code-review-guard`: run under `/usr/bin/python3` when it exists (hk `py39-compat` checks only syntax) |
 | `test_agy_learn::test_hooks_python39_compatibility_and_cross_session_worktree_rm` (first loop only) | 0.89 | four hooks pass `--self-check` under `/usr/bin/python3` | migrate | doctor `post-task-learn`, `agy-pwf-guard`, `agy-hc-send-guard`, `agy-interactive-questions`: same change as above |
@@ -197,7 +197,7 @@ come from a separate serial rerun of the single test, not from the run above.
    | `doctor-config` | `[doctor.checks]` wiring (`host_check.sh` wrapping, `depends`) and the gh-doctor pre-push block | `doctor_checks.py` subcommand, called from `[doctor.checks]` and from an hk step on `mise.toml` and `unix/home/.config/mise/config.toml` |
    | `guest-path-order` | shim-first PATH in Dockerfile, container env, VM env and `env:doctor` | `doctor_checks.py` subcommand, called from `[doctor.checks]` and from an hk step on those four files |
    | `stdlib-only` | `unix/home/.gemini/config/hooks/*.py` | hk step only (a file lint like `py39-compat`), and it must also be listed in `hooks["pre-push"]` |
-   | `herdr-mods` | `mod.json` fields and `herdr-app check` on the committed mod | `doctor_checks.py` subcommand, `[doctor.checks]` only. The `mod.json` part runs everywhere. The `herdr-app check` part skips unless the host is macOS and `herdr-app` is on PATH, as `check_herdr_app_bundle` does. `[doctor.checks]` entries in `mise.toml` use only `description`, `run`, `hint`, `depends` and `timeout`, so the check skips inside the code, not through an OS key |
+   | `herdr-mods` | `mod.json` fields and `herdr-app check` on the committed mod | `doctor_checks.py` subcommand, `[doctor.checks]` only. The `mod.json` part runs everywhere. The `herdr-app check` part skips unless the host is macOS and `herdr-app` is on PATH, as `check_herdr_app_bundle` does. `[doctor.checks]` entries in `mise/conf.d/*.toml` use only `description`, `run`, `hint`, `depends` and `timeout`, so the check skips inside the code, not through an OS key |
    | `deps-audit-offline` | `deps:audit --offline` exits 0 on the real repo | `[doctor.checks]` only, `run = "mise run deps:audit --offline"`. AGENTS.md requires `#USAGE` file tasks in `[doctor.checks]` to be called through `mise ... run` |
 
    The `verification-altitude` skill decides doctor check or hk step versus unit

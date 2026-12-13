@@ -1,0 +1,44 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[doctor.checks.codex-managed-config]
+description = "Host validation of managed config, profiles, and execpolicy rules with Codex 0.172.0 or newer"
+run = "python3 -I -B tasks/py/doctor_checks.py codex-managed-config"
+timeout = "65s"
+
+[doctor.checks.codex-hook-trust]
+description = "Audit live Codex hook trust, including project hooks visible from the current directory"
+timeout = "60s"
+depends = "py-deps-fresh"
+run = "python3 -I -B tasks/py/doctor_checks.py codex-hook-trust"
+hint = "Inspect trust drift with `mise run codex:hook-trust --check --json`; the verdict is that command's exit code. Fix with `mise run codex:hook-trust --repair`, then restart the Codex sessions listed by `mise run codex:hook-trust --stale-sessions`. Review changed user hooks before approving them in Codex /hooks. Docs: docs/codex-hook-trust.md."
+
+[doctor.checks.codex-marketplaces]
+description = "Codex uses only allowlisted Codex-native plugin marketplaces and the ChatGPT desktop Claude importer stays off"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py codex-marketplaces"
+hint = "Allowlist: unix/home/.config/mise/assets/codex/marketplaces.json. Remove strays with `codex plugin remove <id>` / `codex plugin marketplace remove <name>`, keep ChatGPT desktop 'Keep imports in sync' off, and run `mise dot apply` to re-pin the import item types."
+
+[doctor.checks.codex-daemon-guest]
+description = "Warn-only, always passes (env:doctor shows it as a WARN row per guest): no `codex app-server` daemon in a container or the VM, since it re-syncs plugins and can silently invalidate Codex /hooks trust"
+run = "python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest"
+timeout = "30s"
+hint = "Stop it with `codex app-server daemon stop` and `kill` the pids the warning lists (never `pkill`: guests share the host PID namespace), then start Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
+
+[doctor.checks.codex-doctor]
+description = "`codex doctor --json` has no blocking non-ok check (network/desktop/title/updates/system/git categories and recorded advisories print WARN) and no unexcused state-parity mismatch; SKIP when codex is absent"
+run = "python3 -I -B tasks/py/doctor_checks.py codex-doctor"
+timeout = "120s"
+hint = "Fix the named Codex check, or record an advisory category in tasks/py/doctor_checks.py. Inspect with `codex doctor --summary`. Details: `mise run doctor:explain codex-doctor`."
+
+[doctor.checks.codex-catalog-warmer]
+description = "The Codex catalog warmer LaunchAgent (dev.mise.codex-catalog-warmer) is declared in config.macos.toml for the Mac host and Tart VM: runs `mise run codex:catalog-warm` every 5-20 minutes, no login shell, no credentials, logs under ~/.local/state/dotfiles-v2/codex-catalog-warm"
+run = "python3 -I -B tasks/py/doctor_checks.py codex-catalog-warmer"
+timeout = "30s"
+hint = "Restore [bootstrap.macos.launchd.agents.codex-catalog-warmer] in unix/home/.config/mise/config.macos.toml, then `mise run host:services` (Mac) or `mise run vm:up` (VM). Details: `mise run doctor:explain codex-catalog-warmer`."
+
+# Warn-only like main-checkout-plan-pin.
+[doctor.checks.codex-catalog-cache]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the Codex remote plugin catalog cache exists and is under 3.5h old (TTL 3h), so lock-step sync never pays the ~140 s refetch"
+run = "python3 -I -B tasks/py/doctor_checks.py codex-catalog-cache"
+timeout = "30s"
+hint = "Read ~/.local/state/dotfiles-v2/codex-catalog-warm/warm.log, apply the warmer with `mise run host:services` (Mac) or `mise run vm:up` (VM), or run `mise run codex:catalog-warm` once. Details: `mise run doctor:explain codex-catalog-cache`."
