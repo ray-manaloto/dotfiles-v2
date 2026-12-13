@@ -1862,3 +1862,13 @@ def test_status_json_holds_on_load_over_the_factor(tmp_path: Path) -> None:
     verdict = json.loads(res.stdout)
     assert res.returncode == 1 and verdict["admit"] is False
     assert "exceeds 2x 2 cores" in verdict["hold"]
+
+
+def test_status_json_thresholds_reflect_env_overrides(tmp_path: Path) -> None:
+    (tmp_path / "slots").mkdir()
+    res = gate(
+        tmp_path / "slots", 5, "--status", "--json", DOTFILES_GATE_PSI_MEM_MAX="40"
+    )
+    verdict = json.loads(res.stdout)
+    assert verdict["thresholds"]["psi_mem_max"] == 40
+    assert verdict["admit"] is True and verdict["thresholds"]["psi_cpu_max"] == 90

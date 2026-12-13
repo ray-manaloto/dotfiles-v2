@@ -356,16 +356,31 @@ def describe(sig: dict[str, float | None]) -> str:
     return ", ".join(parts)
 
 
+def effective_limits() -> dict[str, float | None]:
+    """The registry thresholds with the one-invocation DOTFILES_GATE_* env overrides applied."""
+    limits: dict[str, float | None] = dict(admission_thresholds())
+    for key, name in (
+        ("psi_cpu_max", "DOTFILES_GATE_PSI_CPU_MAX"),
+        ("psi_mem_max", "DOTFILES_GATE_PSI_MEM_MAX"),
+        ("mem_level_max", "DOTFILES_GATE_MEMLEVEL_MAX"),
+        ("cpu_available_min", "DOTFILES_GATE_CPU_AVAILABLE_MIN"),
+    ):
+        limits[key] = env_float(name, limits[key])
+    return limits
+
+
 def blocked_reason(
-    sig: dict[str, float | None], *, waive_cpu: bool = False
+    sig: dict[str, float | None],
+    *,
+    waive_cpu: bool = False,
+    limits: dict[str, float | None] | None = None,
 ) -> str | None:
     """Why no lane may be admitted right now, or None."""
-    limits = admission_thresholds()
-    cpu_max = env_float("DOTFILES_GATE_PSI_CPU_MAX", limits["psi_cpu_max"])
-    mem_max = env_float("DOTFILES_GATE_PSI_MEM_MAX", limits["psi_mem_max"])
+    limits = limits or effective_limits()
+    cpu_max, mem_max = limits["psi_cpu_max"], limits["psi_mem_max"]
     if sig["psi_mem"] is not None and mem_max is not None and sig["psi_mem"] >= mem_max:
         return f"memory pressure {sig['psi_mem']:.1f}% >= {mem_max:g}%"
-    level_max = env_float("DOTFILES_GATE_MEMLEVEL_MAX", limits["mem_level_max"])
+    level_max = limits["mem_level_max"]
     if (
         sig["mem_level"] is not None
         and level_max is not None
@@ -376,7 +391,7 @@ def blocked_reason(
         return None
     if sig["psi_cpu"] is not None and cpu_max is not None and sig["psi_cpu"] >= cpu_max:
         return f"cpu pressure {sig['psi_cpu']:.1f}% >= {cpu_max:g}%"
-    minimum = env_float("DOTFILES_GATE_CPU_AVAILABLE_MIN", limits["cpu_available_min"])
+    minimum = limits["cpu_available_min"]
     available = sig.get("cpu_available")
     if available is not None and minimum is not None and available < minimum:
         return f"macOS CPU idle+nice {available:.1f}% < {minimum:g}%"
@@ -792,18 +807,18 @@ def lane_state(path: Path) -> tuple[bool, str]:
 def status(base: Path, as_json: bool = False) -> int:
     sig = signals()
     gnt = active_grant(base)
-    reason = blocked_reason(sig)
+    limits = effective_limits()
+    reason = blocked_reason(sig, limits=limits)
     reading, limit = disk_reading(), disk_fail_percent()
     full = disk_full_reason(reading, limit)
     path, percent, _ = reading
     if as_json:
-        limits = admission_thresholds()
         load = sig["load"]
         over = (
             "load average unavailable"
             if load is None
             else f"load {load:.1f} exceeds {limits['load_factor']:g}x {ncpu()} cores"
-            if load > limits["load_factor"] * ncpu()
+            if load > (limits["load_factor"] or 0) * ncpu()
             else None
         )
         hold = full or reason or over
@@ -814,7 +829,7 @@ def status(base: Path, as_json: bool = False) -> int:
                     "hold": hold,
                     "signals": {**sig, "disk_percent": percent},
                     "thresholds": {
-                        **admission_thresholds(),
+                        **limits,
                         "disk_fail_percent": limit,
                     },
                 },

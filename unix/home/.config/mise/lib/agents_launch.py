@@ -352,7 +352,7 @@ def resource_admission(
     disk_full = ""
     if disk_percent is not None and disk_percent >= limits["disk_fail_percent"]:
         disk_full = (
-            f"disk {disk_percent:.0f}% used >= {limits['disk_fail_percent']}% (fleet fail threshold); "
+            f"disk {disk_percent:.0f}% used >= {limits['disk_fail_percent']:g}% (fleet fail threshold); "
             "not launching on a full disk"
         )
     elif "DISK FULL" in gate_pressure_reason:
