@@ -39,7 +39,7 @@ run = '''
 want=$(env -u MISE_TRUSTED_CONFIG_PATHS mise -C ~ settings get trusted_config_paths | jq -r --arg h "$HOME" '.[] | sub("^~"; $h)')
 e=$(mise -C ~ env -J); have=$(printf '%s' "$e" | jq -r '.MISE_TRUSTED_CONFIG_PATHS // ""'); wt=$(printf '%s' "$e" | jq -r '.DOTFILES_WORKTREE_ROOT // ""')
 [ -n "$want" ] && [ -n "$wt" ] || { echo "mise-trusted-paths: no settings list or worktree root" >&2; exit 1; }
-[ -n "$HOME" ] && case "$wt" in "$HOME"/dev/*|/build/*) printf '%s\n' "$want" | grep -qxF "$wt" || { echo "mise-trusted-paths: trusted_config_paths lacks $wt (first-level trust)" >&2; exit 1; } ;; esac
+[ -n "$HOME" ] && case "$wt" in "$HOME"/dev/*|/build/*) printf '%s\n' "$want" | grep -qxF "$wt" || { echo "mise-trusted-paths: trusted_config_paths lacks $wt (first-level trust)" >&2; exit 1; } ;; esac # dev-root: ok (compares the settings literal with the variable)
 printf '%s\n' "$want" "$wt" | while IFS= read -r p; do case ":$have:" in *":$p:"*) ;; *) echo "mise-trusted-paths: $p missing from MISE_TRUSTED_CONFIG_PATHS" >&2; exit 1 ;; esac; done || exit 1
 '''
 hint = "A moved DOTFILES_DEV_ROOT also needs the moved checkout directories and the worktree root named in trusted_config_paths (config.toml and the target config). Keep MISE_TRUSTED_CONFIG_PATHS in conf.d/roots.toml (plus trusted_extra in the target config) equal to trusted_config_paths in config.toml and the target config; mise does not template settings."
