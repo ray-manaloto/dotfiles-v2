@@ -1244,7 +1244,8 @@ def _sha(path: Path) -> str:
 def verify(
     plan: Plan, terminal: str, runner: Runner, deadline: float
 ) -> tuple[bool, str]:
-    """Wait until the new tab runs the expected harness in the worktree (foreground.cwd) and shows the pointer."""
+    """Wait until the new tab is verifiably the session: a host tab runs the harness in the worktree (foreground.cwd)
+    and shows the pointer; a container tab has a claude process of that exact name in the guest."""
     container = plan.target == "container"
     last = "no reading yet"
     while True:
@@ -1313,17 +1314,17 @@ def launch(
 ) -> int:
     settings = live_settings_path()
     before = _sha(settings) if plan.harness == "claude" else ""
-    if plan.guest_pids:
-        ended = end_guest_session(plan, runner)
-        if ended:
-            sys.stderr.write(f"agents:launch: not started: {ended}\n")
-            return EX_FAILED
     if plan.repo and not plan.space:
         plan.space, why = repo_space(
             runner, plan.repo
         )  # re-read: another launch may have created it
         if why:
             sys.stderr.write(f"agents:launch: not started: {why}\n")
+            return EX_FAILED
+    if plan.guest_pids:
+        ended = end_guest_session(plan, runner)
+        if ended:
+            sys.stderr.write(f"agents:launch: not started: {ended}\n")
             return EX_FAILED
     if plan.repo and not plan.space:
         code, out = runner(space_new_argv(plan))
