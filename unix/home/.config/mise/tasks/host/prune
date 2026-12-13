@@ -140,7 +140,14 @@ def entry_epoch(entry: os.DirEntry) -> float:
 
 failed = False
 for entry in sorted(os.scandir(files_dir), key=lambda e: e.name):
-    epoch = entry_epoch(entry)
+    try:
+        epoch = entry_epoch(entry)
+    except FileNotFoundError:
+        continue  # restored or emptied since the listing
+    except OSError as exc:
+        print(f"ERROR Trash retention: {entry.path}: {exc}", file=sys.stderr)
+        failed = True
+        continue
     if epoch >= cutoff:
         continue
     note = f"{entry.path} (age {int((time.time() - epoch) // 86400)}d > {raw_days}d)"
