@@ -31,7 +31,7 @@ that can drift from it.
 
 Done when each new claim has exactly one home from the table.
 
-Verification budget (#844): A check of live or repo state is a `run =` shell line in `[doctor.checks.*]`, an hk builtin or a short shell task. New lines under `tests/`, `tasks/py/doctor_checks.py` or `tests/fixtures/doctor-canaries/` need a written justification that the change tests logic in our own code (a `Verification-Justification: <reason>` commit trailer; the `verification-budget` pre-push step fails on net growth without one). Proof for a state check is one red and one green run pasted in the PR body.
+Verification budget (#844): a check of live or repo state is a `run =` shell line in `[doctor.checks.*]`, an hk builtin or a short shell task. New lines under `tests/`, `tasks/py/doctor_checks.py` or `tests/fixtures/doctor-canaries/` need a written justification that the change tests logic in our own code (a `Verification-Justification: <reason>` commit trailer; the `verification-budget` pre-push step fails on net growth without one). Proof for a state check is one red and one green run pasted in the PR body.
 
 ## 2. Give every check a known-bad case
 

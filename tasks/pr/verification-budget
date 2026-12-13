@@ -7,8 +7,11 @@ set -euo pipefail
 # a change that only edits existing lines nets zero. A `Verification-Justification: <reason>` trailer
 # on any commit in the range (the reason: this change tests logic in our own code) lifts the failure.
 base=${VERIFICATION_BUDGET_BASE:-origin/main}
+git rev-parse --verify --quiet "${base}^{commit}" >/dev/null || {
+	echo "verification-budget: base ref ${base} not found (set VERIFICATION_BUDGET_BASE)" >&2; exit 1
+}
 
-report=$(git diff --numstat "${base}...HEAD" | awk -F'\t' '
+report=$(git diff --numstat --no-renames "${base}...HEAD" | awk -F'\t' '
 	$1 == "-" { next }
 	{
 		p = ""

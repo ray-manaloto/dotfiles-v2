@@ -57,7 +57,7 @@ Every reviewer brief must carry:
   (`critical`, `high`, `medium`, `low`, `nit`).
 
 Required in every harness: run the `verification-altitude-reviewer` read-only on the diff, using
-`opencode/agents/verification-altitude-reviewer.md` (the repo's opencode agents directory) as its instructions (OpenCode runs the agent
+the repo path ending `opencode/agents/verification-altitude-reviewer.md` as its instructions (OpenCode runs the agent
 natively on a free model; Claude, Codex and agy run a read-only subagent with that file; no per-harness copies).
 Record its verdict in `verification_altitude.note` (`verification-altitude-reviewer: ok` or `n findings`, each addressed).
 **Verification budget (#844).** A check of live or repo state is a `run =` shell line in `[doctor.checks.*]`, an hk builtin or a short shell task. New lines under `tests/`, `tasks/py/doctor_checks.py` or `tests/fixtures/doctor-canaries/` need a written justification that the change tests logic in our own code (a `Verification-Justification: <reason>` commit trailer; the `verification-budget` pre-push step fails on net growth without one). Proof for a state check is one red and one green run pasted in the PR body.
