@@ -61,7 +61,7 @@ def test_static_accepts_identical_tables_and_names_drift() -> None:
     assert "[leases.gh-old.permissions] missing issues = 'write'" in errors
 
 
-def test_static_requires_issues_read_on_the_reference() -> None:
+def test_static_requires_issues_write_on_the_reference() -> None:
     no_issues = {k: v for k, v in DECLARED.items() if k != "issues"}
     errors = glp.check_static({"gh-dotfiles-v2": _lease(no_issues)})
     assert errors == [
