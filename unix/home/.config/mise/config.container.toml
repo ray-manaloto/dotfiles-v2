@@ -37,9 +37,6 @@ strip_components = 1
 worktree_root = "/build/worktrees"
 
 [env]
-# shipkit reads its own name (SHIPKIT_WORKTREE_ROOT, shipkit 0.1.8 `worktree new`), not DOTFILES_WORKTREE_ROOT. Exported in guests
-# only: a host keeps the sibling layout until its activation step.
-SHIPKIT_WORKTREE_ROOT = "{{ vars.worktree_root }}"
 SCCACHE_DIR = { default = "/build/sccache" }
 # Guests run with --network host, so sccache's default 127.0.0.1:4226 daemon (and any abstract
 # socket) would be shared with the Docker host and other guests, whose filesystems differ. A
@@ -168,7 +165,7 @@ owner = "dev"
 group = "dev"
 mode = "0755"
 
-# The worktree_root var above, created at sync so `worktree:new` finds it on the persistent build volume (keep both in step;
+# The worktree_root var above, created at sync (owner dev; bootstrap:worktree-root is then a no-op) so `worktree:new` finds it on the persistent build volume (keep both in step;
 # the guest-worktree-root doctor check fails when the exported root is missing or not on a mount).
 [bootstrap.directories."/build/worktrees"]
 owner = "dev"
