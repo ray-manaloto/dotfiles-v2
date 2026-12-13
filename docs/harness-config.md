@@ -30,7 +30,7 @@ model"; on current models with a native 1M window it is 400K, so a session compa
 on by default (<https://code.claude.com/docs/en/settings-reference#idlecompaction>). The env variable would
 beat `/autocompact`, `--autocompact` and the settings key, so pinning it hides the per-session choice; a
 host that still carries an old pin has it removed by the `pre-dotfiles` hook in
-`unix/home/.config/mise/config.toml`, because a merge fragment never deletes a live key (see Retiring a key
+`unix/home/.config/mise/config.toml` (the env pin and `idleCompaction: false` whatever the value, a top-level window only at 200000, 400000 or 500000, and pinned per-model windows only in the run that removes the env pin, which overrode them, so it fires once per host; `modelSettings` is otherwise never touched), because a merge fragment never deletes a live key (see Retiring a key
 below).
 
 The status line (`unix/home/.claude/statusline.sh`) shows both figures with the token count, for example

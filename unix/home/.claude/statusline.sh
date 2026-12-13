@@ -264,6 +264,8 @@ fi
 # so it is the percent toward compaction. The payload does not expose the trigger token count
 # itself; the compaction percentage is therefore taken as given, not recomputed. The model-window
 # percentage is the documented total_input_tokens * 100 / context_window_size.
+# The installed Claude Code here is 2.1.346; before v2.1.336 used_percentage was relative to
+# context_window_size, so on an older binary the "to compact" label would be wrong.
 # remaining_percentage is the documented complement and the only fallback. current_usage is NOT
 # usable here: the schema defines it as an OBJECT of token counts, not a scalar.
 pct=""
