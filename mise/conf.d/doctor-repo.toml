@@ -91,7 +91,7 @@ description = "Code lines holding a literal dev-root path (~/dev/, $HOME/dev/, $
 run = '''
 cd "$(git rev-parse --show-toplevel)" || exit 1
 pat='(~|\$HOME|\$\{HOME\})/dev/|dev/github/ray-manaloto|home\(\) */ *.dev|expanduser\(.~/dev'
-cnt() { o=$(git grep -I -n -E "$pat" $1 -- . ':!inventory' ':!mise/conf.d/doctor-repo.toml' ':!unix/home/.config/mise/conf.d/roots.toml'); [ $? -le 1 ] || exit 1
+cnt() { o=$(git -c core.quotePath=false grep --no-color -I -n -E "$pat" $1 -- . ':!inventory' ':!mise/conf.d/doctor-repo.toml' ':!unix/home/.config/mise/conf.d/roots.toml'); [ $? -le 1 ] || exit 1
   printf '%s\n' "$o" | sed 's/^[0-9a-f]\{40\}://' | grep -v 'dev-root: ok' | awk -F: '/^[^:]*\.md:/ { p++; next } NF { c++ } END { print c+0, p+0 }'; }
 git rev-parse -q --verify origin/main >/dev/null || { echo "dev-root-literals: skipped, no origin/main (shallow checkout)"; exit 0; }
 base=$(git merge-base HEAD origin/main) || { echo "dev-root-literals: skipped, no merge base with origin/main"; exit 0; }

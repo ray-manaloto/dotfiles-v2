@@ -36,7 +36,7 @@ timeout = "15s"
 [doctor.checks.mise-trusted-paths]
 description = "The exported MISE_TRUSTED_CONFIG_PATHS holds every trusted_config_paths entry and the worktree root"
 run = '''
-want=$(env -u MISE_TRUSTED_CONFIG_PATHS mise -C ~ settings get trusted_config_paths | jq -r '.[]' | sed "s#^~#$HOME#")
+want=$(env -u MISE_TRUSTED_CONFIG_PATHS mise -C ~ settings get trusted_config_paths | jq -r --arg h "$HOME" '.[] | sub("^~"; $h)')
 e=$(mise -C ~ env -J); have=$(printf '%s' "$e" | jq -r '.MISE_TRUSTED_CONFIG_PATHS // ""'); wt=$(printf '%s' "$e" | jq -r '.DOTFILES_WORKTREE_ROOT // ""')
 [ -n "$want" ] && [ -n "$wt" ] || { echo "mise-trusted-paths: no settings list or worktree root" >&2; exit 1; }
 [ -n "$HOME" ] && case "$wt" in "$HOME"/dev/*|/build/*) printf '%s\n' "$want" | grep -qxF "$wt" || { echo "mise-trusted-paths: trusted_config_paths lacks $wt (first-level trust)" >&2; exit 1; } ;; esac

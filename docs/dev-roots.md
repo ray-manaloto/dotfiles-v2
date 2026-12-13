@@ -32,6 +32,6 @@ in `unix/home/.config/mise/conf.d/roots.toml` and exported to every process mise
   count rises; prose (`*.md`) is reported only. Convert a literal and the next PR's comparison point drops with it. A line that
   must show an example carries `dev-root: ok`; generated `inventory/` snapshots (`env:inventory --write-repo`) are not counted.
   The check skips with a message on `origin/main` itself and where `origin/main` or a merge base is missing: CI's doctor job
-  checks out one commit, so the local ship gates are where it is enforced (`pr:ship-gates` runs `mise doctor project` with `origin/main` fetched, and a failure blocks the receipt and the push).
+  checks out one commit, so the local ship gates are where it is enforced (`pr:ship-gates` runs `mise doctor project` but does not fetch: `origin/main` must exist locally, which any worktree made from it does, and `pr:ship`'s pre-push fetch refreshes it; a failure blocks the receipt and the push).
 
 This change only declares the roots; worktree creation (shipkit) and each harness keep their current paths until the activation step.
