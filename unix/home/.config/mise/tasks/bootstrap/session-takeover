@@ -29,8 +29,16 @@ else
 	# worktree is the common dir's parent. `git worktree list` cannot name it for a --separate-git-dir
 	# checkout (git reports the git dir's parent and records no worktree path), so that one case
 	# falls through to the skip message below, which names the override variable.
-	common_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-	git_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-dir 2>/dev/null || true)"
+	# Physical absolute git paths without `rev-parse --path-format` (git < 2.31 lacks it).
+	abs_git_path() {
+		local d
+		d="$(git -C "${repo_root}" rev-parse "$1" 2>/dev/null || true)"
+		[[ -n ${d} ]] || return 0
+		[[ ${d} == /* ]] || d="${repo_root}/${d}"
+		(cd "${d}" 2>/dev/null && pwd -P) || true
+	}
+	common_dir="$(abs_git_path --git-common-dir)"
+	git_dir="$(abs_git_path --git-dir)"
 	# The common dir's parent counts only when it really is the dotfiles checkout (a --separate-git-dir
 	# metadata dir is not).
 	if [[ ${common_dir##*/} == ".git" && ${git_dir} != "${common_dir}" && -f "$(dirname "${common_dir}")/unix/home/.config/mise/tasks/bootstrap/session-takeover" ]]; then
