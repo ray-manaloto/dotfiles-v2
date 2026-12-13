@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/models.schema.json",
+  "title": "HarnessModels",
+  "description": "Single source for AI harness model ids. Today only codex.astra is consumed (mise vars, templates, the egm-deep task, doctor checks); codex.default, review and subagent are recorded for later PRs and not read yet.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "codex"],
+  "properties": {
+    "$schema": { "type": "string", "minLength": 1 },
+    "codex": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["default", "review", "subagent", "astra"],
+      "properties": {
+        "default": { "$ref": "#/$defs/role" },
+        "review": { "$ref": "#/$defs/role" },
+        "subagent": { "$ref": "#/$defs/role" },
+        "astra": { "allOf": [{ "$ref": "#/$defs/role" }, { "required": ["effort"] }] }
+      }
+    }
+  },
+  "$defs": {
+    "role": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model"],
+      "properties": {
+        "model": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$" },
+        "effort": { "enum": ["minimal", "low", "medium", "high", "xhigh"] }
+      }
+    }
+  }
+}

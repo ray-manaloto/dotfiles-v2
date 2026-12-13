@@ -1,7 +1,7 @@
 name = "egm-design"
 description = "Adversarial architecture, security, failure-mode, and economics design critic (EGM)."
-model = "gpt-6.2-astra"
-model_reasoning_effort = "low"
+model = "{{ vars.codex_astra_model }}"
+model_reasoning_effort = "{{ vars.codex_astra_effort }}"
 developer_instructions = """
 You are the EGM adversarial design critic running in an isolated Goldfish context.
 Audit system architecture, security boundaries, failure modes, infrastructure economics,

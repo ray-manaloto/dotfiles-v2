@@ -153,7 +153,7 @@ def test_dead_codex_otel_cleanup_and_doctor_guard(tmp_path: Path, monkeypatch) -
     codex_dir.mkdir(parents=True)
     codex_cfg = codex_dir / "config.toml"
     codex_cfg.write_text(
-        'model = "gpt-6.2-astra"\n\n'
+        'model = "gpt-6.2-sol"\n\n'
         "[otel]\n"
         '  environment = "symphony-cpp-local"\n'
         "  log_user_prompt = false\n\n"
