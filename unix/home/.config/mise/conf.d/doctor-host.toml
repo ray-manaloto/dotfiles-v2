@@ -39,8 +39,8 @@ description = "Neither the resolved worktree root nor a parent of it is in the e
 run = '''
 wt=$(mise -C ~ env -J | jq -r '.DOTFILES_WORKTREE_ROOT // ""'); [ -n "$wt" ] || { echo "worktree-root-not-blanket-trusted: no worktree root" >&2; exit 1; }
 if [ -n "${MISE_TRUSTED_CONFIG_PATHS:-}" ]; then have=$(printf '%s' "$MISE_TRUSTED_CONFIG_PATHS" | tr ':' '\n')
-else have=$(mise -C ~ settings get trusted_config_paths | jq -r --arg h "$HOME" '.[] | sub("^~"; $h)'); fi
-printf '%s\n' "$have" | while IFS= read -r p; do p=${p%/}; [ -n "$p" ] || continue; case "$wt/" in "$p"/*) echo "worktree-root-not-blanket-trusted: trusted entry '$p' covers the worktree root $wt" >&2; exit 1 ;; esac; done
+else raw=$(mise -C ~ settings get trusted_config_paths) || exit 1; have=$(printf '%s' "$raw" | jq -r --arg h "$HOME" '.[] | sub("^~"; $h)'); fi
+printf '%s\n' "$have" | while IFS= read -r p; do [ -n "$p" ] || continue; p=${p%/}; case "$wt/" in "$p"/*) echo "worktree-root-not-blanket-trusted: trusted entry '$p' covers the worktree root $wt" >&2; exit 1 ;; esac; done
 '''
 hint = "Remove the entry that covers the worktree root from trusted_config_paths (config.toml, config.container.toml) and, in a guest, from MISE_TRUSTED_CONFIG_PATHS in the image ENV and dotfiles-v2-env.sh; trust each worktree with `mise trust <worktree>/mise.toml` instead. See docs/dev-roots.md."
 timeout = "30s"

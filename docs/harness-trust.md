@@ -37,7 +37,9 @@ What it writes:
 Safety scope:
 
 - Third-party clones under a root are skipped.
-- Worktrees outside the roots (for example `/private/tmp` fleet worktrees) are never trusted.
+- Worktrees outside the roots (for example `/private/tmp` fleet worktrees) are never trusted. The worktree root
+  (`DOTFILES_WORKTREE_ROOT`) is deliberately not a root (#852), so `host:trust` does not pre-trust agy folders there;
+  trust per worktree is added by the activation work tracked in #852.
 - It does not touch Codex hook trust. That stays in Codex's `/hooks` screen, which the
   `codex-hook-trust` gate enforces.
 

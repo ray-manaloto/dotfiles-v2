@@ -26,8 +26,8 @@ in `unix/home/.config/mise/conf.d/roots.toml` and exported to every process mise
   `docker exec`) sees only the settings list (host and VM) or the `MISE_TRUSTED_CONFIG_PATHS` that the guest image ENV and
   `dotfiles-v2-env.sh` provide in its place. The worktree root is deliberately NOT in either list: the layout
   `<worktree root>/<repo>/<slug>` has no owner directory, so a blanket entry would load a third-party repo's `mise.toml`
-  with no prompt. Each worktree is trusted individually (`mise trust <worktree>/mise.toml`; shipkit's `worktree new` runs
-  `mise trust --all` in the worktree it creates). The `worktree-root-not-blanket-trusted` doctor check fails when the
+  with no prompt. Each worktree is trusted individually (`mise trust <worktree>/mise.toml`; a worktree of a trusted main checkout also shares its trust, and shipkit's
+  `worktree new` was proven to leave a loadable worktree in an untrusted root, #852). The `worktree-root-not-blanket-trusted` doctor check fails when the
   resolved `worktree_root` is in the effective list.
 - **Ratchet:** the `dev-root-literals` doctor check stores no number. It counts tracked lines holding a literal dev-root
   path (a `~`, `$HOME` or `${HOME}` prefix before `/dev/` or a bare `/dev` root (not `/developer` or `/dev-x`), the owner checkout directory, a Python `Path.home()` or
