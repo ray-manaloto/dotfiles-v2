@@ -1854,3 +1854,11 @@ def test_status_json_fails_closed_without_the_admission_block(tmp_path: Path) ->
         tmp_path / "slots", 5, "--status", "--json", DOTFILES_GATE_REGISTRY=str(reg)
     )
     assert res.returncode == 70 and "admission" in res.stderr and not res.stdout
+
+
+def test_status_json_holds_on_load_over_the_factor(tmp_path: Path) -> None:
+    (tmp_path / "slots").mkdir()
+    res = gate(tmp_path / "slots", 50, "--status", "--json", DOTFILES_GATE_NCPU="2")
+    verdict = json.loads(res.stdout)
+    assert res.returncode == 1 and verdict["admit"] is False
+    assert "exceeds 2x 2 cores" in verdict["hold"]
