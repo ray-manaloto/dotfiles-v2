@@ -27,8 +27,8 @@ run = '''
 case "${XDG_DATA_HOME:-}" in /*) t="$XDG_DATA_HOME/Trash/files" ;; *) t="$HOME/.local/share/Trash/files" ;; esac
 [ -d "$t" ] || exit 0
 v="${DOTFILES_TRASH_RETENTION_DAYS:-}"
-case "$v" in ""|*[!0-9]*|0*) v=bad ;; esac
-if [ "$v" = bad ] || [ "${#v}" -gt 5 ] || [ "$v" -gt 36500 ]; then
+case "$v" in ""|*[!0-9]*|0*|??????*) v=bad ;; esac
+if [ "$v" = bad ] || [ "$v" -gt 36500 ]; then
   echo "trash-retention: DOTFILES_TRASH_RETENTION_DAYS must be an integer from 1 to 36500 (config.toml [env])" >&2
   exit 1
 fi

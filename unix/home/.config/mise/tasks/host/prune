@@ -196,6 +196,23 @@ def same_object(name: str, dir_fd: int, before: os.stat_result) -> bool:
     return (again.st_dev, again.st_ino, again.st_mtime_ns) == (before.st_dev, before.st_ino, before.st_mtime_ns)
 
 
+def mounted_at_or_under(name: str) -> bool:
+    """True when a mount point is the entry or lies inside it (a volume or a same-filesystem bind mount: st_dev cannot see
+    those). An unreadable mount table counts as mounted: refuse rather than guess."""
+    try:
+        base = os.readlink(f"/proc/self/fd/{files_fd}") + "/" + name
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), line.split()[4])
+                if point == base or point.startswith(base + "/"):
+                    return True
+    except FileNotFoundError:
+        return False  # no /proc: not Linux (this step only runs on Linux, where it exists)
+    except (OSError, IndexError):
+        return True
+    return False
+
+
 def prepare_tree(name: str, top: os.stat_result) -> bool:
     """False when the tree crosses onto another filesystem (a bind mount or volume): rmtree has no mount boundary.
     Directories of ours without owner rwx (read-only build trees) get it so rmtree does not stop half way."""
@@ -235,7 +252,7 @@ for entry in entries:
             print(f"SKIP  Trash entry {where}: changed while pruning: left in place")
             continue
         if stat.S_ISDIR(st.st_mode):
-            if not prepare_tree(entry.name, st):
+            if mounted_at_or_under(entry.name) or not prepare_tree(entry.name, st):
                 print(f"SKIP  Trash entry {where}: crosses a filesystem boundary: left in place")
                 continue
             shutil.rmtree(entry.name, dir_fd=files_fd)
