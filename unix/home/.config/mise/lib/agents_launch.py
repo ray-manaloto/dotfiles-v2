@@ -72,6 +72,7 @@ DISK_FAIL_PERCENT = 95
 OWNER = "ray-manaloto"
 REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 TARGETS = ("host", "container")
+REPO_PROMPT_MAX = 4000
 CONTAINER_VERIFY_FACTOR = 3.0
 HARNESSES = ("auto", "agy", "claude", "codex")
 CONCRETE_HARNESSES = ("agy", "claude", "codex")
@@ -563,6 +564,9 @@ class Plan:
         self.repo = ""
         self.target = "host"
         self.checkout = ""
+        self.resume = False
+        self.replace = False
+        self.guest_pids: list[int] = []
         self.folder = ""
         self.reason = ""
         self.finished: list[str] = []
@@ -697,6 +701,8 @@ def check(
     now_ns: int | None = None,
     harness: str = "auto",
     template_args: Sequence[str] = (),
+    resume: bool = False,
+    replace: bool = False,
     repo: str = "",
     target: str = "host",
     prompt: str = "",
@@ -718,8 +724,17 @@ def check(
         checkout = repos_path(repo) if REPO_NAME.fullmatch(repo) else None
         if target not in TARGETS:
             plan.refuse(f"--target {target!r} must be one of {', '.join(TARGETS)}")
-        if not plan.prompt_text:
-            plan.refuse("--repo needs a non-empty --prompt")
+        plan.resume, plan.replace = resume, replace
+        if (resume or replace) and target != "container":
+            plan.refuse("--resume and --replace apply to --target container only")
+        if not plan.prompt_text and not resume:
+            plan.refuse("--repo needs a non-empty --prompt (or --resume)")
+        elif plan.prompt_text.startswith("-"):
+            plan.refuse(
+                "--prompt must not start with '-' (container:rc would read it as a flag)"
+            )
+        elif len(plan.prompt_text) > REPO_PROMPT_MAX:
+            plan.refuse(f"--prompt exceeds {REPO_PROMPT_MAX} characters")
         if template_args:
             plan.refuse("--arg applies to roster template streams, not --repo sessions")
         if space:
@@ -735,6 +750,8 @@ def check(
         else:
             plan.checkout = str(checkout)
             caller = checkout
+        if plan.reasons:
+            return plan
         if harness in ("agy", "codex") and target == "container":
             plan.refuse(
                 "--target container runs Claude (container:rc); --harness must be auto or claude"
@@ -844,6 +861,18 @@ def check(
                 )
         finished_refusal(plan, runner, caller, tabs, now_ns)
         plan.busy_tabs = busy_agent_tabs(terminals)
+    if plan.target == "container" and plan.checkout:
+        # A container session survives its terminal: the guest process list is the duplicate check (a session
+        # name must match exactly, because project guests share one process list).
+        pids, why = guest_sessions(runner, plan.repo, slug)
+        plan.guest_pids = pids
+        if why:
+            plan.refuse(why)
+        elif pids and not plan.replace:
+            plan.refuse(
+                f"a Claude session named {slug} already runs in proj-{plan.repo} (pid {', '.join(map(str, pids))}); "
+                "pass --replace to end it (verified by its own session name) and start the new one"
+            )
     if repo:
         # 1:1 space to repository: reuse the space named after the repo, else launch() creates it.
         plan.space, space_error = repo_space(runner, repo)
@@ -1087,7 +1116,8 @@ def agent_argv(plan: Plan) -> list[str]:
         dotfiles = repos_path("dotfiles-v2")
         return [
             "mise", "-C", str(dotfiles), "run", "container:rc",
-            "--project", f"{OWNER}/{plan.repo}", "--name", plan.slug, plan.prompt_text,
+            "--project", f"{OWNER}/{plan.repo}", "--name", plan.slug,
+            *(["--resume"] if plan.resume else []), *([plan.prompt_text] if plan.prompt_text else []),
         ]  # fmt: skip
     prompt = (
         plan.prompt_text.rstrip()
@@ -1113,6 +1143,64 @@ def tab_new_argv(plan: Plan) -> list[str]:
         "--focus", "false",
         "--argv", json.dumps(agent_argv(plan)),
     ]  # fmt: skip
+
+
+def guest_shell(repo: str, command: str) -> list[str]:
+    return [
+        "mise", "run", "-q", "container:shell", "--target", "pc", "--host", "pc",
+        "-p", f"{OWNER}/{repo}", command,
+    ]  # fmt: skip
+
+
+def session_pids(ps_output: str, name: str) -> list[int]:
+    """Pids of `claude` processes whose own args name the session `name` (`--name <name> --remote-control <name>`).
+    Project guests share one process list, so a match always includes the name, never just `claude`."""
+    pids = []
+    for line in ps_output.splitlines():
+        tokens = line.split()
+        if (
+            len(tokens) < 6
+            or not tokens[0].isdigit()
+            or Path(tokens[1]).name != "claude"
+        ):
+            continue
+        args = tokens[2:]
+        named = [args[i + 1] for i in range(len(args) - 1) if args[i] == "--name"]
+        remote = [
+            args[i + 1] for i in range(len(args) - 1) if args[i] == "--remote-control"
+        ]
+        if named == [name] and remote == [name]:
+            pids.append(int(tokens[0]))
+    return pids
+
+
+def guest_sessions(runner: Runner, repo: str, name: str) -> tuple[list[int], str]:
+    code, out = runner(guest_shell(repo, "ps -eo pid=,args="))
+    if code != 0:
+        return (
+            [],
+            f"cannot read the processes of proj-{repo} (container:shell exited {code}); is the guest up?",
+        )
+    return session_pids(out, name), ""
+
+
+def end_guest_session(plan: Plan, runner: Runner, wait: float = 30.0) -> str:
+    """End the old guest session by its verified pid (kill -TERM, never a name pattern) and wait for it to exit;
+    empty on success, else why a second session must not start."""
+    pids, why = guest_sessions(runner, plan.repo, plan.slug)
+    for pid in pids:
+        code, out = runner(guest_shell(plan.repo, f"kill -TERM {int(pid)}"))
+        if code != 0:
+            return f"kill -TERM {pid} in proj-{plan.repo} failed: {out.strip()[:200]}"
+    deadline = time.monotonic() + wait
+    while not why:
+        pids, why = guest_sessions(runner, plan.repo, plan.slug)
+        if not pids:
+            return ""
+        if time.monotonic() >= deadline:
+            return f"session {plan.slug} (pid {', '.join(map(str, pids))}) still runs {wait:g}s after kill -TERM"
+        time.sleep(VERIFY_POLL)
+    return why
 
 
 def space_new_argv(plan: Plan) -> list[str]:
@@ -1155,13 +1243,22 @@ def verify(
     """Wait until the new tab runs the expected harness in the worktree (foreground.cwd) and shows the pointer."""
     container = plan.target == "container"
     # A container session shows its first prompt line on the remote Claude's screen; a host one shows the footer.
-    marker = plan.prompt_text.splitlines()[0][:40] if container else MARKER
+    marker = (plan.prompt_text.splitlines() or [""])[0][:40] if container else MARKER
     last = "no reading yet"
     while True:
         cwd = _foreground_cwd(runner, terminal)
         argv = _foreground_argv(runner, terminal)
         in_wt = container or bool(cwd and _real(cwd) == _real(plan.worktree))
-        matched, mismatch = (True, "") if container else _is_launched_agent(plan, argv)
+        # mise echoes the command line (prompt included) before the task runs: wait until the foreground process
+        # is past mise, so a failed container:rc is not reported as a success.
+        matched, mismatch = (
+            (
+                bool(argv) and argv[0] != "mise",
+                f"foreground is still {' '.join(argv[:3]) or '(unknown)'}",
+            )
+            if container
+            else _is_launched_agent(plan, argv)
+        )
         if in_wt and not matched:
             last = mismatch
         elif in_wt:
@@ -1213,6 +1310,11 @@ def launch(
 ) -> int:
     settings = live_settings_path()
     before = _sha(settings) if plan.harness == "claude" else ""
+    if plan.guest_pids:
+        ended = end_guest_session(plan, runner)
+        if ended:
+            sys.stderr.write(f"agents:launch: not started: {ended}\n")
+            return EX_FAILED
     if plan.repo and not plan.space:
         code, out = runner(space_new_argv(plan))
         made = _json(out) if code == 0 else None
@@ -1261,6 +1363,7 @@ def launch(
         "target": plan.target,
         "plan_id": plan.plan_id,
         "prompt": str(plan.prompt),
+        "prompt_text": plan.prompt_text if plan.repo else "",
         "prompt_sha256": plan.prompt_sha,
         "verified": ok,
         "detail": detail,
@@ -1431,6 +1534,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--prompt", default="", help="--repo only: the session's first prompt"
     )
     parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="--target container only: continue the guest session's conversation (container:rc --resume)",
+    )
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="--target container only: end a still-running guest session of that name first",
+    )
+    parser.add_argument(
         "--harness",
         default="auto",
         choices=HARNESSES,
@@ -1449,6 +1562,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="launch although finished-unshipped worktrees wait; logged to launches.jsonl",
     )
     args = parser.parse_args(argv)
+    if not args.repo and (
+        args.prompt or args.target != "host" or args.resume or args.replace
+    ):
+        parser.error(
+            "--prompt, --target, --resume and --replace apply only with --repo"
+        )
     caller = Path(os.environ.get("DOTFILES_CALLER_DIR") or os.getcwd())
     trusted = os.environ.get("DOTFILES_TRUSTED_ROOT", "")
     if not trusted or _real(trusted) != _real(str(REPO)):
@@ -1484,6 +1603,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         repo=args.repo,
         target=args.target,
         prompt=args.prompt,
+        resume=args.resume,
+        replace=args.replace,
     )
     if plan.reasons:
         sys.stderr.writelines(f"agents:launch: refused: {r}\n" for r in plan.reasons)

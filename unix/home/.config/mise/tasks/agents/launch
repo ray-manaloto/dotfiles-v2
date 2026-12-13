@@ -8,6 +8,8 @@
 #USAGE   choices "host" "container"
 #USAGE }
 #USAGE flag "--prompt <text>" help="With --repo: the session's first prompt"
+#USAGE flag "--resume" help="With --repo --target container: continue the guest session's conversation"
+#USAGE flag "--replace" help="With --repo --target container: end a still-running guest session of that name first"
 #USAGE flag "--harness <name>" default="auto" help="Agent harness to launch" {
 #USAGE   choices "auto" "agy" "claude" "codex"
 #USAGE }
@@ -21,6 +23,8 @@ args=("${usage_slug:?}")
 [[ ${usage_dry_run:-false} == "true" ]] && args+=(--dry-run)
 [[ -n ${usage_space:-} ]] && args+=(--space="${usage_space}")
 [[ -n ${usage_repo:-} ]] && args+=(--repo="${usage_repo}" --target="${usage_target:-host}" --prompt="${usage_prompt:-}")
+[[ ${usage_resume:-false} == "true" ]] && args+=(--resume)
+[[ ${usage_replace:-false} == "true" ]] && args+=(--replace)
 [[ -n ${usage_harness:-} ]] && args+=(--harness="${usage_harness}")
 if [[ -n ${usage_arg:-} ]]; then
 	# var=#true: usage hands over the repeated values as one shell-quoted string; split without eval.

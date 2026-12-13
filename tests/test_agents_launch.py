@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -133,6 +134,12 @@ def _runner(world: dict, calls: list | None = None) -> Callable:
             return 0, world.get("screen", "")
         if argv[-1:] == ["--status"]:
             return 0, world["gate"]
+        if argv[:3] == ["mise", "run", "-q"]:  # container:shell into a project guest
+            if argv[-1].startswith("kill -TERM"):
+                world.setdefault("killed", []).append(argv[-1])
+                world["ps"] = ""
+                return 0, ""
+            return 0, world.get("ps", "")
         if argv[:2] == ["herdr-app", "ls"]:
             return 0, json.dumps({"spaces": world.get("spaces", [])})
         if argv[:3] == ["herdr-app", "do", "space.new"]:
@@ -1560,13 +1567,13 @@ def test_repo_session_refuses_two_spaces_a_missing_prompt_and_a_space_flag(
 ) -> None:
     _repo_world(world, tmp_path, monkeypatch)
     world["spaces"] = [{"id": "a", "name": "other"}, {"id": "b", "name": "other"}]
-    plan = _check(world, "sess", repo="other", target="container", prompt="", space="x")
-    for needle in (
-        "2 herdr spaces are named other",
-        "non-empty --prompt",
-        "--space cannot",
-    ):
-        _refusal(plan, needle)
+    two = _check(
+        world, "sess", repo="other", target="container", prompt="go", reason="x"
+    )
+    _refusal(two, "2 herdr spaces are named other")
+    bad = _check(world, "sess", repo="other", target="container", prompt="", space="x")
+    for needle in ("non-empty --prompt", "--space cannot"):
+        _refusal(bad, needle)
 
 
 def test_window_owned_refuses_a_child_terminal_and_a_foreign_space(world: dict) -> None:
@@ -1577,3 +1584,58 @@ def test_window_owned_refuses_a_child_terminal_and_a_foreign_space(world: dict) 
     assert "child of t1" in al.window_owned(run, "c", "s")
     assert "not s" in al.window_owned(run, "f", "s")
     assert al.window_owned(run, "ok", "s") == ""
+
+
+def test_repo_session_refuses_a_flag_like_prompt_and_a_bad_repo_name(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repo_world(world, tmp_path, monkeypatch)
+    flag = _check(world, "sess", repo="other", target="container", prompt="--name=x")
+    _refusal(flag, "must not start with '-'")
+    bad = _check(world, "sess", repo="../other", target="container", prompt="go")
+    _refusal(bad, "invalid or DOTFILES_REPOS_ROOT")
+    assert not any("no worktree on branch" in r for r in bad.reasons)
+
+
+def test_container_verify_waits_past_mise_echo(world: dict) -> None:
+    plan = al.Plan("sess")
+    plan.target, plan.repo, plan.prompt_text = "container", "other", "go now"
+    world["details"]["t9"] = {"foreground": {"argv": ["mise", "run", "container:rc"]}}
+    world["screen"] = "[container:rc] $ ... go now"
+    ok, why = al.verify(plan, "t9", _runner(world), time.monotonic())
+    assert not ok and "still mise" in why
+    world["details"]["t9"] = {"foreground": {"argv": ["claude", "--name", "sess"]}}
+    assert al.verify(plan, "t9", _runner(world), time.monotonic())[0]
+
+
+PS = (
+    " 11 /home/dev/.local/bin/claude --name a-claude --remote-control a-claude --continue\n"
+    " 12 /home/dev/.local/bin/claude --name b-claude --remote-control b-claude\n"
+    " 13 node cli.js mcp --name a-claude --remote-control a-claude\n"
+    " 14 /bin/sh -c claude --name a-claude --remote-control a-claude\n"
+)
+
+
+def test_session_pids_match_the_session_name_exactly_and_only_claude() -> None:
+    assert al.session_pids(PS, "a-claude") == [11]
+    assert al.session_pids(PS, "b-claude") == [12]
+    assert al.session_pids(PS, "a") == []
+
+
+def test_a_live_guest_session_refuses_unless_replace_and_end_waits_for_exit(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repo_world(world, tmp_path, monkeypatch)
+    world["ps"] = PS
+    kw: dict = {
+        "repo": "other",
+        "target": "container",
+        "prompt": "go",
+        "reason": "fixture",
+    }
+    plan = _check(world, "a-claude", **kw)
+    _refusal(plan, "already runs in proj-other (pid 11)")
+    plan = _check(world, "a-claude", replace=True, **kw)
+    assert plan.reasons == [] and plan.guest_pids == [11]
+    assert al.end_guest_session(plan, _runner(world)) == ""
+    assert world["killed"] == ["kill -TERM 11"]
