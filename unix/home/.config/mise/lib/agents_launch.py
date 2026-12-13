@@ -68,6 +68,11 @@ PSI_MEM_MAX = 25.0
 MEM_LEVEL_MAX = 4.0
 CPU_AVAILABLE_MIN = 8.0
 DISK_FAIL_PERCENT = 95
+# One Herdr space per repository: `--repo <name>` opens the session as a tab in the space named <name>.
+OWNER = "ray-manaloto"
+REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+TARGETS = ("host", "container")
+CONTAINER_VERIFY_FACTOR = 3.0
 HARNESSES = ("auto", "agy", "claude", "codex")
 CONCRETE_HARNESSES = ("agy", "claude", "codex")
 AGENT_TO_HARNESS = {
@@ -555,6 +560,10 @@ class Plan:
         self.template = False
         self.args: dict[str, str] = {}
         self.space = ""
+        self.repo = ""
+        self.target = "host"
+        self.checkout = ""
+        self.folder = ""
         self.reason = ""
         self.finished: list[str] = []
         self.busy_tabs: list[str] = []
@@ -638,6 +647,39 @@ def _caller_agent(runner: Runner, terminals: Sequence[dict]) -> str:
     return app if isinstance(app, str) else ""
 
 
+def repos_path(*parts: str) -> Path | None:
+    """A path under the declared repos root (DOTFILES_REPOS_ROOT); None when the root is not declared."""
+    root = os.environ.get("DOTFILES_REPOS_ROOT", "").strip()
+    return Path(root, OWNER, *parts) if root else None
+
+
+def _origin_refusal(runner: Runner, path: str) -> str:
+    code, origin = runner(["git", "-C", path, "config", "--get", "remote.origin.url"])
+    if code != 0 or not ORIGIN.match(origin.strip()):
+        return f"{path} has origin {origin.strip() or '(none)'}; only github.com/{OWNER} repositories launch"
+    return ""
+
+
+def repo_space(runner: Runner, repo: str) -> tuple[str, str]:
+    """(space id, error) of the local herdr space named `repo`; both empty when none exists yet."""
+    code, out = runner(["herdr-app", "ls"])
+    data = _json(out) if code == 0 else None
+    spaces = data.get("spaces") if isinstance(data, dict) else None
+    if not isinstance(spaces, list):
+        return "", "`herdr-app ls` failed or has no spaces list; herdr must be running"
+    ids = [
+        str(s.get("id"))
+        for s in spaces
+        if isinstance(s, dict) and s.get("name") == repo and not s.get("machine")
+    ]
+    if len(ids) > 1:
+        return (
+            "",
+            f"{len(ids)} herdr spaces are named {repo}; keep one (1:1 space to repository)",
+        )
+    return (ids[0] if ids else ""), ""
+
+
 def check(
     slug: str,
     *,
@@ -655,6 +697,9 @@ def check(
     now_ns: int | None = None,
     harness: str = "auto",
     template_args: Sequence[str] = (),
+    repo: str = "",
+    target: str = "host",
+    prompt: str = "",
 ) -> Plan:
     """Evaluate every precondition; the plan carries all refusal reasons, not only the first."""
     plan = Plan(slug)
@@ -664,15 +709,50 @@ def check(
     if not SLUG.fullmatch(slug):
         plan.refuse(f"slug {slug!r} must match {SLUG.pattern}")
         return plan
-    entry, reasons = roster_entry(repo_root, slug)
-    plan.reasons.extend(reasons)
+    entry: dict | None = None
+    if repo:
+        # Repository mode: the session belongs to another repository, so the dotfiles roster does not apply; the
+        # prompt is given at launch and its sha256 goes into the launch record.
+        plan.repo, plan.target, plan.prompt_text = repo, target, prompt.strip()
+        plan.prompt_sha = hashlib.sha256(plan.prompt_text.encode("utf-8")).hexdigest()
+        checkout = repos_path(repo) if REPO_NAME.fullmatch(repo) else None
+        if target not in TARGETS:
+            plan.refuse(f"--target {target!r} must be one of {', '.join(TARGETS)}")
+        if not plan.prompt_text:
+            plan.refuse("--repo needs a non-empty --prompt")
+        if template_args:
+            plan.refuse("--arg applies to roster template streams, not --repo sessions")
+        if space:
+            plan.refuse(
+                "--space cannot be combined with --repo (the space is the repository's)"
+            )
+        if checkout is None:
+            plan.refuse(
+                f"--repo {repo!r} is invalid or DOTFILES_REPOS_ROOT is not declared"
+            )
+        elif not (checkout / ".git").exists():
+            plan.refuse(f"{checkout} is not a checkout of {OWNER}/{repo}")
+        else:
+            plan.checkout = str(checkout)
+            caller = checkout
+        if harness in ("agy", "codex") and target == "container":
+            plan.refuse(
+                "--target container runs Claude (container:rc); --harness must be auto or claude"
+            )
+    else:
+        entry, reasons = roster_entry(repo_root, slug)
+        plan.reasons.extend(reasons)
     if entry is not None:
         plan.prompt = repo_root / ROSTER_REL / "prompts" / f"{slug}.md"
         plan.prompt_text = plan.prompt.read_text(encoding="utf-8")
         plan.prompt_sha = hashlib.sha256(plan.prompt_text.encode("utf-8")).hexdigest()
         plan.handoff = str(entry.get("handoff"))
         _resolve_template_args(plan, entry, template_args)
-    elif template_args and not any("is not a template" in r for r in plan.reasons):
+    elif (
+        template_args
+        and not repo
+        and not any("is not a template" in r for r in plan.reasons)
+    ):
         if any("is not queued" in r for r in plan.reasons):
             pass
         else:
@@ -682,8 +762,18 @@ def check(
     code, porcelain = runner(
         ["git", "-C", str(caller), "worktree", "list", "--porcelain"]
     )
-    worktree, main = worktree_for(porcelain, slug) if code == 0 else ("", "")
-    if code != 0:
+    worktree, main = (
+        worktree_for(porcelain, slug)
+        if code == 0 and plan.target == "host"
+        else ("", "")
+    )
+    if plan.target == "container":
+        # The session runs in the project container, so there is no host worktree: the tab opens in the checkout.
+        plan.folder = plan.checkout
+        origin_refusal = _origin_refusal(runner, plan.checkout) if plan.checkout else ""
+        if origin_refusal:
+            plan.refuse(origin_refusal)
+    elif code != 0:
         plan.refuse(f"{caller} is not in a git repository (git worktree list failed)")
     elif not worktree:
         plan.refuse(
@@ -694,14 +784,10 @@ def check(
             f"wt/{slug} is checked out in the main checkout {main}, not a worktree"
         )
     else:
-        plan.worktree = worktree
-        code, origin = runner(
-            ["git", "-C", worktree, "config", "--get", "remote.origin.url"]
-        )
-        if code != 0 or not ORIGIN.match(origin.strip()):
-            plan.refuse(
-                f"{main} has origin {origin.strip() or '(none)'}; only github.com/ray-manaloto repositories launch"
-            )
+        plan.worktree = plan.folder = worktree
+        origin_refusal = _origin_refusal(runner, worktree)
+        if origin_refusal:
+            plan.refuse(origin_refusal)
         handoff = [plan.handoff] if plan.handoff else []
         plan.reasons.extend(session_config_refusals(runner, worktree, main, handoff))
         local = Path(worktree) / "mise.local.toml"
@@ -758,11 +844,17 @@ def check(
                 )
         finished_refusal(plan, runner, caller, tabs, now_ns)
         plan.busy_tabs = busy_agent_tabs(terminals)
-    plan.space = space or _caller_space(runner)
-    if not plan.space:
-        plan.refuse(
-            "no herdr space: run from a herdr tab (HC_TERMINAL_ID) or pass --space <id>"
-        )
+    if repo:
+        # 1:1 space to repository: reuse the space named after the repo, else launch() creates it.
+        plan.space, space_error = repo_space(runner, repo)
+        if space_error:
+            plan.refuse(space_error)
+    else:
+        plan.space = space or _caller_space(runner)
+        if not plan.space:
+            plan.refuse(
+                "no herdr space: run from a herdr tab (HC_TERMINAL_ID) or pass --space <id>"
+            )
 
     # Capacity: a free gate lane (WIP) plus resource-bound admission on the gate_slot signals. A
     # pressure-only admission closure goes to resource_admission (so the safety floor can apply);
@@ -820,6 +912,8 @@ def check(
     else:
         caller_app = _caller_agent(runner, terminals) if isinstance(rows, list) else ""
         plan.harness = AGENT_TO_HARNESS.get(caller_app, "claude")
+    if plan.target == "container":
+        plan.harness = "claude"
 
     # Mode: Claude launches require managed defaultMode matched by live settings.
     if plan.harness == "claude":
@@ -988,6 +1082,13 @@ def _caller_space(runner: Runner) -> str:
 
 
 def agent_argv(plan: Plan) -> list[str]:
+    if plan.target == "container":
+        # container:rc needs a TTY, so it is the tab's own argv; mise runs it from the dotfiles-v2 checkout.
+        dotfiles = repos_path("dotfiles-v2")
+        return [
+            "mise", "-C", str(dotfiles), "run", "container:rc",
+            "--project", f"{OWNER}/{plan.repo}", "--name", plan.slug, plan.prompt_text,
+        ]  # fmt: skip
     prompt = (
         plan.prompt_text.rstrip()
         + "\n\n"
@@ -1008,10 +1109,34 @@ def tab_new_argv(plan: Plan) -> list[str]:
         "herdr-app", "do", "tab.new",
         "--space", plan.space,
         "--name", plan.slug,
-        "--folder", plan.worktree,
+        "--folder", plan.folder or plan.worktree,
         "--focus", "false",
         "--argv", json.dumps(agent_argv(plan)),
     ]  # fmt: skip
+
+
+def space_new_argv(plan: Plan) -> list[str]:
+    """Create the repository's space (its default shell tab included); the agent tab is added with tab.new."""
+    return [
+        "herdr-app", "do", "space.new",
+        "--name", plan.repo,
+        "--folder", plan.checkout,
+        "--focus", "false",
+    ]  # fmt: skip
+
+
+def window_owned(runner: Runner, terminal: str, space: str) -> str:
+    """Empty when `terminal` belongs to the window in `space` (no parent, so it outlives the caller), else why not."""
+    code, out = runner(["hc", "get", terminal, "--json"])
+    detail = _json(out) if code == 0 else None
+    if not isinstance(detail, dict):
+        return f"cannot read {terminal} (`hc get` failed)"
+    labels = _dict(detail.get("labels"))
+    if detail.get("parent"):
+        return f"{terminal} is a child of {detail['parent']}"
+    if labels.get("herdr.space") != space:
+        return f"{terminal} is in space {labels.get('herdr.space') or '(none)'}, not {space}"
+    return ""
 
 
 def _stamp() -> str:
@@ -1028,13 +1153,15 @@ def verify(
     plan: Plan, terminal: str, runner: Runner, deadline: float
 ) -> tuple[bool, str]:
     """Wait until the new tab runs the expected harness in the worktree (foreground.cwd) and shows the pointer."""
-    marker = MARKER
+    container = plan.target == "container"
+    # A container session shows its first prompt line on the remote Claude's screen; a host one shows the footer.
+    marker = plan.prompt_text.splitlines()[0][:40] if container else MARKER
     last = "no reading yet"
     while True:
         cwd = _foreground_cwd(runner, terminal)
         argv = _foreground_argv(runner, terminal)
-        in_wt = bool(cwd and _real(cwd) == _real(plan.worktree))
-        matched, mismatch = _is_launched_agent(plan, argv)
+        in_wt = container or bool(cwd and _real(cwd) == _real(plan.worktree))
+        matched, mismatch = (True, "") if container else _is_launched_agent(plan, argv)
         if in_wt and not matched:
             last = mismatch
         elif in_wt:
@@ -1086,6 +1213,16 @@ def launch(
 ) -> int:
     settings = live_settings_path()
     before = _sha(settings) if plan.harness == "claude" else ""
+    if plan.repo and not plan.space:
+        code, out = runner(space_new_argv(plan))
+        made = _json(out) if code == 0 else None
+        space = made.get("space") if isinstance(made, dict) else None
+        plan.space = str((space.get("id") if isinstance(space, dict) else space) or "")
+        if not plan.space:
+            sys.stderr.write(
+                f"agents:launch: herdr-app space.new failed (exit {code}): {out.strip()[:300]}\n"
+            )
+            return EX_FAILED
     code, out = runner(tab_new_argv(plan))
     created = _json(out) if code == 0 else None
     terminal = str(created.get("terminal") or "") if isinstance(created, dict) else ""
@@ -1096,7 +1233,15 @@ def launch(
         )
         ok, detail = False, "tab.new failed"
     else:
-        ok, detail = verify(plan, terminal, runner, time.monotonic() + verify_seconds)
+        seconds = verify_seconds * (
+            CONTAINER_VERIFY_FACTOR if plan.target == "container" else 1
+        )
+        ok, detail = verify(plan, terminal, runner, time.monotonic() + seconds)
+        orphaned = (
+            window_owned(runner, terminal, plan.space) if ok and plan.repo else ""
+        )
+        if orphaned:
+            ok, detail = False, orphaned
     settings_unchanged: bool | None = (
         (_sha(settings) == before) if plan.harness == "claude" else None
     )
@@ -1112,6 +1257,8 @@ def launch(
         "session_name": plan.slug,
         "mode": plan.mode,
         "worktree": plan.worktree,
+        "repo": plan.repo,
+        "target": plan.target,
         "plan_id": plan.plan_id,
         "prompt": str(plan.prompt),
         "prompt_sha256": plan.prompt_sha,
@@ -1145,7 +1292,7 @@ def launch(
     detail_tail = f", mode {plan.mode}" if plan.mode else ""
     confirm = "; confirm it in ListAgents" if plan.harness == "claude" else ""
     sys.stdout.write(
-        f"agents:launch: launched {plan.slug} ({plan.harness}) as {plan.slug} ({terminal}) in {plan.worktree}"
+        f"agents:launch: launched {plan.slug} ({plan.harness}) as {plan.slug} ({terminal}) in {plan.folder or plan.worktree}"
         f"{detail_tail}{confirm}. Logged to {log}\n"
     )
     return 0
@@ -1270,6 +1417,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--space", default="")
     parser.add_argument(
+        "--repo",
+        default="",
+        help=f"repository name under {OWNER}: open the session as a tab in the herdr space named after it (created if missing)",
+    )
+    parser.add_argument(
+        "--target",
+        default="host",
+        choices=TARGETS,
+        help="--repo only: a wt/<slug> worktree on this host, or the project container",
+    )
+    parser.add_argument(
+        "--prompt", default="", help="--repo only: the session's first prompt"
+    )
+    parser.add_argument(
         "--harness",
         default="auto",
         choices=HARNESSES,
@@ -1320,6 +1481,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         reason=args.reason,
         harness=args.harness,
         template_args=args.template_args,
+        repo=args.repo,
+        target=args.target,
+        prompt=args.prompt,
     )
     if plan.reasons:
         sys.stderr.writelines(f"agents:launch: refused: {r}\n" for r in plan.reasons)
@@ -1334,6 +1498,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write(f"agents:launch: warning: {warning}\n")
     if args.dry_run:
         sys.stdout.write("agents:launch: dry run, all preconditions hold; would run:\n")
+        if plan.repo and not plan.space:
+            sys.stdout.write(json.dumps(space_new_argv(plan)) + "\n")
         sys.stdout.write(json.dumps(tab_new_argv(plan)) + "\n")
         return 0
     return launch(plan)

@@ -106,3 +106,29 @@ description = "Mixed severity: fails when a typed state in the published stream 
 run = "python3 -I -B tasks/py/doctor_checks.py roster-state-drift"
 timeout = "120s"
 hint = "Retype the named row's state from the derived one (the first word of the state cell is the claim; free text after it is a note), or re-ship a finished-unshipped worktree with `~/.local/bin/dotfiles-sanctioned pr:reship <worktree>`. Details: `mise run doctor:explain roster-state-drift`."
+
+# Live state check (docs/agent-streams.md, "One space per repository"): every live agent terminal belongs to the
+# window (no parent, so it outlives the tab that started it), sits in a space, and that space is named after the
+# repository of the folder it was opened in (top-level `cwd` of `hc get`) or runs in (`foreground.cwd`). A host without hc passes.
+[doctor.checks.agent-tabs-in-repo-space]
+description = "Fails when a live agent terminal is hidden (no herdr space), is a child that dies with its parent, or sits in a space whose name is not the repository of the folder it was opened in or runs in"
+timeout = "60s"
+run = '''
+set -eu
+command -v hc >/dev/null && hc ls --json >/dev/null 2>&1 || exit 0
+repos="${DOTFILES_REPOS_ROOT:?}/ray-manaloto/"
+wts="${DOTFILES_WORKTREE_ROOT:?}/"
+bad=$(hc ls --json | jq -r '.terminals[] | select(.state == "live" and (.address | contains("/") | not)) | .address' |
+  while read -r t; do hc get "$t" --json; done |
+  jq -rs --arg r "$repos" --arg w "$wts" 'def repo: if startswith($r) then .[($r | length):] | split("/")[0]
+      elif startswith($w) then .[($w | length):] | split("/")[0] else "" end;
+    .[] | select(.status.app as $a | ["claude-code","codex","antigravity","opencode"] | index($a)) |
+    [(.cwd // "" | repo), (.foreground.cwd // "" | repo)] as $repos | (.labels["herdr.space"] // "") as $sp |
+    ((.labels.where // "") | split(" / ")[0]) as $sn |
+    (if $sp == "" then "hidden (no space)"
+     elif .die_with_parent and .parent then "child of \(.parent), dies with it"
+     elif ($repos | any(. != "")) and ($repos | index($sn) | not) then "in space \($sn), repo is \($repos | map(select(. != "")) | join("/"))"
+     else empty end) as $why | "\(.address) \(.labels.where // "(untitled)"): \($why)"')
+test -z "$bad" || { echo "$bad"; exit 1; }
+'''
+hint = "Start sessions with `~/.local/bin/dotfiles-sanctioned agents:launch <name> --repo <repo> --prompt <text>` (host worktree or `--target container`): it creates or reuses the repo's space and opens a tab the window owns. Close an offending terminal and relaunch it; herdr 0.1.21 cannot move a tab or change a space's folder. Details: `mise run doctor:explain agent-tabs-in-repo-space`."

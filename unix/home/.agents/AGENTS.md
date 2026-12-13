@@ -150,7 +150,9 @@ Claude tab (`--task` or final `--argv` element), verify delivery with
 `ListAgents` shows its delivery name. Use the tab name as the session title
 when the harness supports it. Close temporary tabs when finished and refer to terminals
 as `tab-name (id)`. In dotfiles-v2, start a queued task-agent stream only with
-`~/.local/bin/dotfiles-sanctioned agents:launch <slug>` (docs/agent-streams.md);
+`~/.local/bin/dotfiles-sanctioned agents:launch <slug>`, and a session for any other
+repo with `... agents:launch <name> --repo <repo> --prompt <text>` (its own Herdr space,
+a tab not a hidden `hc run` child; docs/agent-streams.md);
 no permission rule allows `herdr-app do tab.new` directly.
 
 ## Environment credentials and Doppler

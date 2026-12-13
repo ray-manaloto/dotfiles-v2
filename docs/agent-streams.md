@@ -13,6 +13,32 @@ The managed Claude settings allow exactly that form (`Bash(~/.local/bin/dotfiles
 decision 2026-12-06 "Sanctioned form + drop tab.new allow"). `herdr-app do tab.new` itself has no allow rule, so a
 hand-built launch goes through the auto-mode classifier like any other unlisted command.
 
+## One space per repository (`--repo`)
+
+A session for any `ray-manaloto` repository starts with the same command, with the session name as the slug:
+
+```sh
+~/.local/bin/dotfiles-sanctioned agents:launch <name> --repo <repo> --prompt "<first prompt>"                      # host: wt/<name> worktree of <repo>
+~/.local/bin/dotfiles-sanctioned agents:launch <name> --repo <repo> --target container --prompt "<first prompt>"  # project container (container:rc)
+```
+
+The launcher finds the Herdr space named `<repo>` (`herdr-app ls`), creates it with the checkout
+`$DOTFILES_REPOS_ROOT/ray-manaloto/<repo>` as its folder when none exists, and opens the session with `tab.new` in
+it. A terminal made by `tab.new` belongs to the window: it has no parent, so it survives the caller's tab (a
+background `hc run` terminal is a hidden child with `die_with_parent`). The launcher checks that after the launch and
+fails the launch otherwise. `--repo` skips the dotfiles roster (the prompt comes from `--prompt` and its sha256 is
+logged), refuses `--space` and `--arg`, and keeps every other check: origin, session-config equality, no duplicate tab
+name, no tab already in the folder, finished-unshipped work, admission and the Claude mode. The `host` target needs a
+`wt/<name>` worktree of `<repo>` (`worktree:new` run in that repo); `container` opens the checkout as the tab folder,
+runs `mise run container:rc --project ray-manaloto/<repo> --name <name> "<prompt>"` as the tab's argv (it needs a TTY),
+always with Claude, and verifies that the first prompt line shows on screen.
+
+Doctor row `agent-tabs-in-repo-space` fails when a live agent terminal has no space, is a child that dies with its
+parent, or sits in a space not named after the repository of the folder it was opened in or runs in.
+
+Limit (Herdr 0.1.21): the window cannot change an existing space's folder or move a tab between spaces. A space
+created with a wrong folder keeps it until it is recreated, so the launcher always passes the folder explicitly.
+
 ## Queueing a stream: a merged PR
 
 The roster is committed in `unix/home/.config/mise/assets/agent-streams/`, and the launcher reads it only from the

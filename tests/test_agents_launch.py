@@ -133,6 +133,10 @@ def _runner(world: dict, calls: list | None = None) -> Callable:
             return 0, world.get("screen", "")
         if argv[-1:] == ["--status"]:
             return 0, world["gate"]
+        if argv[:2] == ["herdr-app", "ls"]:
+            return 0, json.dumps({"spaces": world.get("spaces", [])})
+        if argv[:3] == ["herdr-app", "do", "space.new"]:
+            return 0, json.dumps({"space": "spnew", "tab": "tb0", "terminal": "t0"})
         if argv[:3] == ["herdr-app", "do", "tab.new"]:
             return world.get(
                 "tab_new", (0, json.dumps({"terminal": "t9", "tab": "tb9"}))
@@ -1510,3 +1514,66 @@ def test_facade_forwards_harness_and_repeatable_args_without_eval(
         "--arg=MERGES_SINCE_RETRO=5",
         "--arg=-bad",
     ]
+
+
+def _repo_world(world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A repos root holding ray-manaloto/other, a checkout whose origin is the owner's."""
+    other = tmp_path / "repos" / "ray-manaloto" / "other"
+    other.mkdir(parents=True)
+    _git(other, "init", "-q")
+    _git(other, "remote", "add", "origin", "git@github.com:ray-manaloto/other.git")
+    monkeypatch.setenv("DOTFILES_REPOS_ROOT", str(tmp_path / "repos"))
+    return other
+
+
+def test_repo_session_reuses_the_repo_space_and_opens_the_container_tab_there(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = _repo_world(world, tmp_path, monkeypatch)
+    world["spaces"] = [{"id": "spother", "name": "other"}, {"id": "spx", "name": "x"}]
+    plan = _check(
+        world, "sess", repo="other", target="container", prompt="go", reason="fixture"
+    )
+    assert plan.reasons == [] and plan.space == "spother" and plan.harness == "claude"
+    argv = al.tab_new_argv(plan)
+    assert argv[argv.index("--space") + 1] == "spother"
+    assert argv[argv.index("--folder") + 1] == str(other)
+    tab = json.loads(argv[argv.index("--argv") + 1])
+    assert tab[-5:] == ["--project", "ray-manaloto/other", "--name", "sess", "go"]
+
+
+def test_repo_session_without_a_space_creates_it_with_the_checkout_as_folder(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = _repo_world(world, tmp_path, monkeypatch)
+    plan = _check(
+        world, "sess", repo="other", target="container", prompt="go", reason="fixture"
+    )
+    assert plan.reasons == [] and plan.space == ""
+    argv = al.space_new_argv(plan)
+    assert argv[argv.index("--name") + 1] == "other"
+    assert argv[argv.index("--folder") + 1] == str(other)
+
+
+def test_repo_session_refuses_two_spaces_a_missing_prompt_and_a_space_flag(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repo_world(world, tmp_path, monkeypatch)
+    world["spaces"] = [{"id": "a", "name": "other"}, {"id": "b", "name": "other"}]
+    plan = _check(world, "sess", repo="other", target="container", prompt="", space="x")
+    for needle in (
+        "2 herdr spaces are named other",
+        "non-empty --prompt",
+        "--space cannot",
+    ):
+        _refusal(plan, needle)
+
+
+def test_window_owned_refuses_a_child_terminal_and_a_foreign_space(world: dict) -> None:
+    world["details"]["c"] = {"parent": "t1", "labels": {"herdr.space": "s"}}
+    world["details"]["f"] = {"parent": None, "labels": {"herdr.space": "other"}}
+    world["details"]["ok"] = {"parent": None, "labels": {"herdr.space": "s"}}
+    run = _runner(world)
+    assert "child of t1" in al.window_owned(run, "c", "s")
+    assert "not s" in al.window_owned(run, "f", "s")
+    assert al.window_owned(run, "ok", "s") == ""
