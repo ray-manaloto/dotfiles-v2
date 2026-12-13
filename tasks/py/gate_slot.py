@@ -800,8 +800,10 @@ def status(base: Path, as_json: bool = False) -> int:
         limits = admission_thresholds()
         load = sig["load"]
         over = (
-            f"load {load:.1f} exceeds {limits['load_factor']:g}x {ncpu()} cores"
-            if load is not None and load > limits["load_factor"] * ncpu()
+            "load average unavailable"
+            if load is None
+            else f"load {load:.1f} exceeds {limits['load_factor']:g}x {ncpu()} cores"
+            if load > limits["load_factor"] * ncpu()
             else None
         )
         hold = full or reason or over
