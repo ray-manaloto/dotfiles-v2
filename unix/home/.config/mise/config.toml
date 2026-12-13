@@ -213,6 +213,9 @@ bin_path = "bin"
 [vars]
 last30days_config_dir = "{{ [xdg_config_home, 'last30days'] | join_path }}"
 last30days_memory_dir = "{% if os() == 'macos' %}{{ [xdg_data_home, 'last30days', 'briefings.noindex'] | join_path }}{% else %}{{ [xdg_data_home, 'last30days', 'briefings'] | join_path }}{% endif %}"
+# Harness model ids: data/models.json is the single source (schemas/models.schema.json); fragments read these as {{ vars.<name> }}.
+codex_astra_model = "{{ read_json(path='data/models.json')['codex']['astra']['model'] }}"
+codex_astra_effort = "{{ read_json(path='data/models.json')['codex']['astra']['effort'] }}"
 
 [env]
 # Never set DO_NOT_TRACK / DISABLE_TELEMETRY here: Claude Code skips feature-flag fetching and
@@ -395,16 +398,16 @@ exclude = ["*"]
 ] }
 "~/.codex/agents/egm-codebase-details.toml" = { source = "assets/codex/agents/egm-codebase-details.toml", mode = "copy", permissions = "0600" }
 "~/.codex/agents/egm-comprehension.toml" = { source = "assets/codex/agents/egm-comprehension.toml", mode = "copy", permissions = "0600" }
-"~/.codex/agents/egm-design.toml" = { source = "assets/codex/agents/egm-design.toml", mode = "copy", permissions = "0600" }
+"~/.codex/agents/egm-design.toml" = { source = "assets/codex/agents/egm-design.toml.tera", mode = "template", permissions = "0600" }
 "~/.codex/agents/egm-implementation-readiness.toml" = { source = "assets/codex/agents/egm-implementation-readiness.toml", mode = "copy", permissions = "0600" }
-"~/.codex/agents/egm-inventive-catalyst.toml" = { source = "assets/codex/agents/egm-inventive-catalyst.toml", mode = "copy", permissions = "0600" }
+"~/.codex/agents/egm-inventive-catalyst.toml" = { source = "assets/codex/agents/egm-inventive-catalyst.toml.tera", mode = "template", permissions = "0600" }
 "~/.codex/agents/egm-structural.toml" = { source = "assets/codex/agents/egm-structural.toml", mode = "copy", permissions = "0600" }
 "~/.codex/agents/egm-style.toml" = { source = "assets/codex/agents/egm-style.toml", mode = "copy", permissions = "0600" }
 "~/.codex/agents/egm-zoom-out.toml" = { source = "assets/codex/agents/egm-zoom-out.toml", mode = "copy", permissions = "0600" }
-"~/.codex/astra.config.toml" = { source = "assets/codex/profiles/astra.config.toml", mode = "copy", permissions = "0600" }
+"~/.codex/astra.config.toml" = { source = "assets/codex/profiles/astra.config.toml.tera", mode = "template", permissions = "0600" }
 "~/.codex/config.toml/common" = { source = "assets/codex/config-common.toml", merge = true, permissions = "0600" }
 "~/.codex/egm-deep" = { source = "assets/codex/egm-deep", mode = "copy" }
-"~/.codex/egm-deep.config.toml" = { source = "assets/codex/profiles/egm-deep.config.toml", mode = "copy", permissions = "0600" }
+"~/.codex/egm-deep.config.toml" = { source = "assets/codex/profiles/egm-deep.config.toml.tera", mode = "template", permissions = "0600" }
 "~/.codex/hooks.json/dcg-hooks" = { source = "assets/codex/dcg-hooks.json", merge = true, permissions = "0600" }
 "~/.codex/hooks.json/learn-hooks" = { source = "assets/codex/learn-hooks.json", merge = true, permissions = "0600" }
 "~/.codex/luna.config.toml" = { source = "assets/codex/profiles/luna.config.toml", mode = "copy", permissions = "0600" }

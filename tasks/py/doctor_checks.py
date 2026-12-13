@@ -5730,31 +5730,28 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
         if not isinstance(dotfiles, dict):
             return ["egm-deep: invalid mise [dotfiles] table"], ""
         for target, source in (
-            ("egm-deep.config.toml", "profiles/egm-deep.config.toml"),
+            ("egm-deep.config.toml", "profiles/egm-deep.config.toml.tera"),
             ("egm-deep", "egm-deep"),
         ):
             entry = dotfiles[f"~/.codex/{target}"]
-            expected_entry = {"source": f"assets/codex/{source}", "mode": "copy"}
+            mode = "template" if source.endswith(".tera") else "copy"
+            expected_entry = {"source": f"assets/codex/{source}", "mode": mode}
             if target.endswith(".toml"):
                 expected_entry["permissions"] = "0600"
             if entry != expected_entry:
                 return [f"egm-deep: restore the managed copy of {target}"], ""
-        profile = tomllib.loads((assets / "profiles/egm-deep.config.toml").read_text())
+        astra = json.loads((mise_dir / "data/models.json").read_text())["codex"]["astra"]["model"]  # fmt: skip
+        profile = tomllib.loads((assets / "profiles/egm-deep.config.toml.tera").read_text().replace("{{ vars.codex_astra_model }}", astra))  # fmt: skip
         agents = profile["agents"]
         if not isinstance(agents, dict):
             return ["egm-deep requires an agents table"], ""
-        expected_v2 = {
-            "enabled": True,
-            "max_concurrent_threads_per_session": 9,
-            "disable_native_tools": False,
-            "wait_agent_enabled": True,
-        }
+        expected_v2 = {"enabled": True, "max_concurrent_threads_per_session": 9, "disable_native_tools": False, "wait_agent_enabled": True}  # fmt: skip
         if (
             profile.get("sandbox_mode") != "read-only"
             or profile.get("approval_policy") != "never"
             or profile.get("model") != "gpt-6.2-sol"
             or profile.get("model_reasoning_effort") != "medium"
-            or agents.get("default_subagent_model") != "gpt-6.2-astra"
+            or agents.get("default_subagent_model") != astra
             or agents.get("default_subagent_reasoning_effort") != "xhigh"
             or json.dumps(profile["features"]["multi_agent_v2"], sort_keys=True)
             != json.dumps(expected_v2, sort_keys=True)
@@ -5762,15 +5759,17 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             return [
                 "egm-deep requires a read-only Sol/medium lead, Astra/xhigh reviewers and nine slots"
             ], ""
-        defaults = sorted((assets / "agents").glob("egm-*.toml"))
+        defaults = sorted((assets / "agents").glob("egm-*.toml*"))
         if len(defaults) != 8:
             return ["expected eight default EGM roles"], ""
         for path in defaults:
             role = tomllib.loads(path.read_text())
-            name = path.stem.replace("egm-", "egm-deep-", 1)
+            name = Path(path.name.removesuffix(".tera")).stem.replace(
+                "egm-", "egm-deep-", 1
+            )
             role["name"] = name
             del role["model"], role["model_reasoning_effort"]
-            relative = f"egm-deep/{path.name}"
+            relative = f"egm-deep/{path.name.removesuffix('.tera')}"
             if agents[name]["config_file"] != relative:
                 return [f"{name}: expected config_file {relative}"], ""
             deep = assets / relative
