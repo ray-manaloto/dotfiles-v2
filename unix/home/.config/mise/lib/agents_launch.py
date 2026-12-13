@@ -37,6 +37,7 @@ import datetime
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -61,7 +62,10 @@ AGENT_APPS = ("claude-code", "codex", "antigravity", "opencode")
 # Resource-bound tab admission: one more tab is admitted while host headroom allows, judged on the gate_slot
 # signal set. The thresholds are not copied here: they live once in the fleet registry (`admission`, plus
 # `retention.disk_fail_percent`) and gate_slot.py reads the same file.
-REGISTRY = Path(__file__).resolve().parents[1] / "assets" / "fleet-registry.json"
+REGISTRY = (
+    Path(__file__).resolve().parents[5]
+    / "unix/home/.config/mise/assets/fleet-registry.json"
+)  # the file gate_slot.py reads
 ADMISSION_KEYS = (
     "psi_cpu_max",
     "psi_mem_max",
@@ -84,6 +88,8 @@ def admission_thresholds(path: Path = REGISTRY) -> dict:
     for key, value in values.items():
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"{path}: {key} must be a number")
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f"{path}: {key} must be a number >= 0")
     return values
 
 
@@ -302,7 +308,7 @@ def resource_admission(
     2026-12-02 disk-full incident; a lead grant never waives it there either). The number of busy tabs
     is never itself a reason to hold. Thresholds come from the fleet registry (`admission_thresholds`)."""
     try:
-        limits = thresholds or admission_thresholds()
+        limits = thresholds if thresholds is not None else admission_thresholds()
     except ValueError as exc:
         return [str(exc)], []
     sig = signals or {}

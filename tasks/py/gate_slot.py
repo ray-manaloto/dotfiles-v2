@@ -12,7 +12,8 @@ it counts runnable threads regardless of nice or QoS and so cannot tell depriori
 * macOS CPU availability (idle and nice CPU ticks, minimum `DOTFILES_GATE_CPU_AVAILABLE_MIN`).
 The default for each limit is the fleet registry's `admission` block (`unix/home/.config/mise/assets/fleet-registry.json`), the one
 source `agents:launch` reads too; an env override applies to one invocation. `--status --json` prints the machine-readable verdict
-(`admit`, `hold` naming the signal and its value, `signals`, `thresholds`) and exits 0 to admit, 1 to hold.
+(`admit`, `hold` naming the signal and its value, `signals`, `thresholds`) and exits 0 to admit, 1 to hold, 70 when the
+registry is unreadable. Unlike a lane, the verdict also holds when the load average exceeds `load_factor` x cores.
 Run long compiler builds through `mise run bg:heavy -- <cmd>` so they are deprioritised.
 
 * Wait: rechecks the signals after each acquire and gives the lane back when they trip, so a waiter never sits on a lane it
@@ -796,7 +797,14 @@ def status(base: Path, as_json: bool = False) -> int:
     full = disk_full_reason(reading, limit)
     path, percent, _ = reading
     if as_json:
-        hold = full or reason
+        limits = admission_thresholds()
+        load = sig["load"]
+        over = (
+            f"load {load:.1f} exceeds {limits['load_factor']:g}x {ncpu()} cores"
+            if load is not None and load > limits["load_factor"] * ncpu()
+            else None
+        )
+        hold = full or reason or over
         out(
             json.dumps(
                 {
