@@ -11,7 +11,7 @@
 # is dropped when its data is absent rather than rendered empty.
 #
 #   [vim] owner/repo/sub ⎇ branch* ↑1↓2 +1dir ⌂wt │ PR#12 ✓ │ Opus 5 · medium · think
-#   │ ▓▓░░ 37% to compact · 29% of 1.0M · 367k │ 5h 3%↻4h · wk 2%↻3d │ style X │ ⏱1h04m (api 15m) │ $0.42 +120/-8
+#   │ ▓▓▓▓▓▓▓░ 85% to compact · 34% of 1.0M · 340k │ 5h 3%↻4h · wk 2%↻3d │ style X │ ⏱1h04m (api 15m) │ $0.42 +120/-8
 
 set -uo pipefail
 
