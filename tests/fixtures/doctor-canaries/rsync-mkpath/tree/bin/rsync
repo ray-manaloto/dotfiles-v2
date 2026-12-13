@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stub of the macOS system rsync (openrsync), which has no --mkpath.
+echo "openrsync: protocol version 29"
+echo "rsync version 2.6.9 compatible"
