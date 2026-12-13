@@ -90,7 +90,7 @@ hint = "Refresh the audit with mise run gh:actions-audit --weekly and inspect th
 description = "Code lines holding a literal dev-root path (~/dev/, $HOME/dev/, ${HOME}/dev/, dev/github/ray-manaloto, Path.home() / \"dev, expanduser(\"~/dev) do not rise above the merge base with origin/main"
 run = '''
 cd "$(git rev-parse --show-toplevel)" || exit 1
-pat='(~|\$HOME|\$\{HOME\}).?/dev/|dev/github/ray-manaloto|home\(\) */ *.dev|expanduser\(.~/dev'
+pat='(~|\$HOME|\$\{HOME\}).?/dev([^-[:alnum:]_.]|$)|dev/github/ray-manaloto|home\(\) */ *.dev|expanduser\(.~/dev'
 cnt() { r=; for s in ':!*.md' '*.md'; do o=$(git -c core.quotePath=false grep --no-color -I -h -E "$pat" $1 -- "$s" ':!inventory' ':!mise/conf.d/doctor-repo.toml' ':!unix/home/.config/mise/conf.d/roots.toml'); [ $? -le 1 ] || return 1
   r="$r$(printf '%s\n' "$o" | grep -v 'dev-root: ok' | grep -c .) "; done; echo "$r"; }
 git rev-parse -q --verify origin/main >/dev/null || { [ -n "$GITHUB_ACTIONS" ] || { echo "dev-root-literals: skipped, no origin/main (shallow checkout)"; exit 0; }

@@ -31,18 +31,17 @@ run = '''for d in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; d
 hint = "On the host serving this guest, run `mise run agents:secrets-write --only <guest> --force` (PRIVATE_PATTERNS_TXT in Doppler agent-containers/prd), then, in a container, run container:sync (it creates the link and replaces a stale one; move aside a regular file at that path first); in the VM, move aside any other file or link at that path and open a new shell (env.sh creates a missing link only)."
 timeout = "15s"
 
-# MISE_TRUSTED_CONFIG_PATHS (exported by conf.d/roots.toml) replaces the trusted_config_paths setting, so it must carry
-# every entry of that setting and the worktree root.
+# First-level mise (cron, ssh, docker exec) trusts only the settings list, or the MISE_TRUSTED_CONFIG_PATHS a guest image or
+# login env provides in its place. That effective list must hold the resolved worktree root (conf.d/roots.toml).
 [doctor.checks.mise-trusted-paths]
-description = "The exported MISE_TRUSTED_CONFIG_PATHS holds every trusted_config_paths entry and the worktree root"
+description = "The effective first-level trust list (MISE_TRUSTED_CONFIG_PATHS when set, else the trusted_config_paths setting) holds the worktree root"
 run = '''
-want=$(env -u MISE_TRUSTED_CONFIG_PATHS mise -C ~ settings get trusted_config_paths | jq -r --arg h "$HOME" '.[] | sub("^~"; $h)')
-e=$(mise -C ~ env -J); have=$(printf '%s' "$e" | jq -r '.MISE_TRUSTED_CONFIG_PATHS // ""'); wt=$(printf '%s' "$e" | jq -r '.DOTFILES_WORKTREE_ROOT // ""')
-[ -n "$want" ] && [ -n "$wt" ] || { echo "mise-trusted-paths: no settings list or worktree root" >&2; exit 1; }
-[ -n "$HOME" ] && case "$wt" in "$HOME"/dev/*|/build/*) printf '%s\n' "$want" | grep -qxF "$wt" || { echo "mise-trusted-paths: trusted_config_paths lacks $wt (first-level trust)" >&2; exit 1; } ;; esac # dev-root: ok (compares the settings literal with the variable)
-printf '%s\n' "$want" "$wt" | while IFS= read -r p; do case ":$have:" in *":$p:"*) ;; *) echo "mise-trusted-paths: $p missing from MISE_TRUSTED_CONFIG_PATHS" >&2; exit 1 ;; esac; done || exit 1
+wt=$(mise -C ~ env -J | jq -r '.DOTFILES_WORKTREE_ROOT // ""'); [ -n "$wt" ] || { echo "mise-trusted-paths: no worktree root" >&2; exit 1; }
+if [ -n "${MISE_TRUSTED_CONFIG_PATHS:-}" ]; then have=$(printf '%s' "$MISE_TRUSTED_CONFIG_PATHS" | tr ':' '\n')
+else have=$(mise -C ~ settings get trusted_config_paths | jq -r --arg h "$HOME" '.[] | sub("^~"; $h)'); fi
+printf '%s\n' "$have" | grep -qxF "$wt" || { echo "mise-trusted-paths: $wt is not in the effective trusted list" >&2; exit 1; }
 '''
-hint = "A moved DOTFILES_DEV_ROOT also needs the moved checkout directories and the worktree root named in trusted_config_paths (config.toml and the target config). Keep MISE_TRUSTED_CONFIG_PATHS in conf.d/roots.toml (plus trusted_extra in the target config) equal to trusted_config_paths in config.toml and the target config; mise does not template settings."
+hint = "Add the worktree root (a moved DOTFILES_DEV_ROOT: <dev_root>/worktrees.noindex) to trusted_config_paths in config.toml and the target config; mise settings are not templated. A guest also lists it in the image ENV and dotfiles-v2-env.sh."
 timeout = "30s"
 
 # A blank or bad DOTFILES_DEV_ROOT, or an unset HOME, must fail loudly instead of creating directories at the filesystem root.
@@ -57,5 +56,5 @@ done
 v2=$(printf '%s' "$e" | jq -r '.DOTFILES_V2_ROOT // ""')
 [ -f "$v2/unix/home/.config/mise/conf.d/roots.toml" ] || { echo "dev-roots-sane: DOTFILES_V2_ROOT='$v2' does not hold unix/home/.config/mise/conf.d/roots.toml" >&2; exit 1; }
 '''
-hint = "Unset DOTFILES_DEV_ROOT (the default is $HOME/dev) or set it to an absolute directory such as /srv/dev; check that HOME is set. See docs/dev-roots.md."
+hint = "Unset DOTFILES_DEV_ROOT (the default is the dev directory under HOME) or set it to an absolute directory such as /srv/dev; check that HOME is set. See docs/dev-roots.md."
 timeout = "30s"

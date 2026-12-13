@@ -21,13 +21,16 @@ in `unix/home/.config/mise/conf.d/roots.toml` and exported to every process mise
 - **Checkout:** `DOTFILES_V2_ROOT` (existing name, set to `/workspace` by the container image) is the dotfiles-v2 checkout. The fragment
   keeps an exported value and otherwise derives it from the checkout that holds the symlinked global config dir, so a
   host export needs no second name; private repos such as pc-hub read this one (`dev-roots-sane` checks it).
-- **Trust:** mise `[settings]` are not templated, so `trusted_config_paths` cannot name these vars. The environment
-  variable `MISE_TRUSTED_CONFIG_PATHS` is honoured but replaces that list, so `roots.toml` exports the whole list:
-  the four `config.toml` entries, `worktree_root` and `trusted_extra` (a container sets `/workspace:/project`). It reaches
-  every mise started from an activated shell or a mise task. A first-level mise (launchd, cron, ssh, a git hook, `docker exec`) sees only the settings list or the image ENV, so the default worktree root is also a literal `~/dev/worktrees.noindex` entry in `config.toml` (a guest: `/build/worktrees` in `config.container.toml`, the image ENV and `dotfiles-v2-env.sh`; the ENV replaces the settings list). A moved `DOTFILES_DEV_ROOT` is trusted only where the export reaches. The `mise-trusted-paths` doctor check also fails when the setting lacks the default worktree root, and when the exported
-  list lacks an entry of the setting or the worktree root; keep both lists equal when you edit either.
+- **Trust:** mise `[settings]` are not templated, so `trusted_config_paths` cannot name these vars, and a `MISE_TRUSTED_CONFIG_PATHS`
+  export would replace that list, so the fragment exports no trust list. A first-level mise (launchd, cron, ssh, a git hook,
+  `docker exec`) sees only the settings list (host and VM) or the `MISE_TRUSTED_CONFIG_PATHS` that the guest image ENV and
+  `dotfiles-v2-env.sh` provide in its place. The default worktree root is therefore a literal `trusted_config_paths` entry in
+  `config.toml` (`~/dev/worktrees.noindex`) and `/build/worktrees` in `config.container.toml`, the image ENV and
+  `dotfiles-v2-env.sh`. The `mise-trusted-paths` doctor check fails when that effective list lacks the resolved
+  `worktree_root`. A moved `DOTFILES_DEV_ROOT` needs its own `trusted_config_paths` entry for the moved worktree root
+  (and its repos); until then the check is red and the moved projects are not trusted.
 - **Ratchet:** the `dev-root-literals` doctor check stores no number. It counts tracked lines holding a literal dev-root
-  path (a `~`, `$HOME` or `${HOME}` prefix before `/dev/`, the owner checkout directory, a Python `Path.home()` or
+  path (a `~`, `$HOME` or `${HOME}` prefix before `/dev/` or a bare `/dev` root (not `/developer` or `/dev-x`), the owner checkout directory, a Python `Path.home()` or
   `expanduser` form of it) in the working tree and at `git merge-base HEAD origin/main`, and fails when the code/config
   count rises; prose (`*.md`) is reported only. Convert a literal and the next PR's comparison point drops with it. A line that
   must show an example carries `dev-root: ok`; generated `inventory/` snapshots (`env:inventory --write-repo`) are not counted.
