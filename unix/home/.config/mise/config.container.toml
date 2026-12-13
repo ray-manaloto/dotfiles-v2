@@ -29,6 +29,13 @@ checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_a
 format = "tar.gz"
 strip_components = 1
 
+# conf.d/roots.toml declares worktree_root under the dev root. In a container HOME is the image's writable layer, so that
+# path would vanish on recreate; the per-target value points the same variable at the persistent build volume
+# (`<name>-build` on /build, owned by dev). The env export DOTFILES_WORKTREE_ROOT follows it. Its trust entry is the
+# /build/worktrees line of trusted_config_paths below, the image ENV and dotfiles-v2-env.sh.
+[vars]
+worktree_root = "/build/worktrees"
+
 [env]
 SCCACHE_DIR = { default = "/build/sccache" }
 # Guests run with --network host, so sccache's default 127.0.0.1:4226 daemon (and any abstract
@@ -87,6 +94,7 @@ trusted_config_paths = [
   "~/dev/github/ray-manaloto",
   "~/.codex/worktrees",
   "~/dev/dotfiles-v2",
+  "/build/worktrees",
   "/workspace",
   "/project",
 ]
