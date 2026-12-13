@@ -1,7 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # One dev root and the roots derived from it (issue #852). Every consumer reads these names instead of a literal
 # dev path: mise templates use {{ vars.<name> }}, processes read the DOTFILES_* env exports.
-#   dev_root       DOTFILES_DEV_ROOT       default <HOME>/dev; export DOTFILES_DEV_ROOT to move all three
+#   dev_root       DOTFILES_DEV_ROOT       default <HOME>/dev; export DOTFILES_DEV_ROOT to move all four
 #   repos_root     DOTFILES_REPOS_ROOT     <dev_root>/github: the owner directories (ray-manaloto, jdx, ...) live here
 #   worktree_root  DOTFILES_WORKTREE_ROOT  <dev_root>/worktrees.noindex: Spotlight skips a .noindex directory
 #   scratch_root   DOTFILES_SCRATCH_ROOT   <dev_root>/tmp: disposable scratch (a guest keeps this default: scratch may vanish on recreate)

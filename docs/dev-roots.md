@@ -13,7 +13,7 @@ in `unix/home/.config/mise/conf.d/roots.toml` and exported to every process mise
 - **Use them:** in a mise template write `{{ vars.dev_root }}` (also `repos_root`, `worktree_root`); in a shell or script read
   the env name. `repos_root` stops at `github` because the owner directory is data (`ray-manaloto` and the read-only
   `jdx`, `risu729` mirrors share it), not a root.
-- **Override:** export `DOTFILES_DEV_ROOT` before mise starts; the other two follow (an empty or blank value counts as unset; keep `trusted_config_paths` in `config.toml` naming the moved checkouts too). The `dev-roots-sane` doctor check fails when a root is not absolute or sits directly under `/`, which is also what an unset `HOME` produces. A layer may redeclare one var:
+- **Override:** export `DOTFILES_DEV_ROOT` before mise starts; the other three follow (an empty or blank value counts as unset; keep `trusted_config_paths` in `config.toml` naming the moved checkouts too). The `dev-roots-sane` doctor check fails when a root is not absolute or sits directly under `/`, which is also what an unset `HOME` produces. A layer may redeclare one var:
   `config.container.toml` sets `worktree_root = "/build/worktrees"`. That is one variable with a per-target value:
   a container's `HOME` is not a volume, while `/build` is the persistent `<name>-build` volume owned by `dev`. `scratch_root` keeps its default in a container: scratch is disposable, so a recreate may wipe it, and the build volume is left to builds.
   The Tart VM
