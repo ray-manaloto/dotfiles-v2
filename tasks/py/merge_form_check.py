@@ -20,6 +20,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+REPO = "ray-manaloto/dotfiles-v2"  # the canonical repository the docs describe, not a fork's `gh repo view`
 DOC = Path("docs/shipping/pr-finish.md")
 MARKER = re.compile(r"<!--\s*merge-form:\s*(queue|direct)\s*-->")
 
@@ -31,7 +32,11 @@ def live_has_queue() -> bool | None:
     else:
         try:
             rules = _read_rules()
-        except (OSError, ValueError):  # no gh binary or a non-JSON reply
+        except (
+            OSError,
+            ValueError,
+            subprocess.TimeoutExpired,
+        ):  # no gh, a hang or a non-JSON reply
             return None
     if not isinstance(rules, list):
         return None
@@ -41,24 +46,16 @@ def live_has_queue() -> bool | None:
 def _read_rules():
     if os.environ.get("DOTFILES_DOCTOR_CANARY") == "1":
         return json.loads(Path(".merge-form/rules.json").read_text(encoding="utf-8"))
-    else:
-        repo = subprocess.run(
-            ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-        )
-        if repo.returncode != 0 or "/" not in repo.stdout:
-            raise ValueError("gh repo view failed")
-        out = subprocess.run(
-            ["gh", "api", f"repos/{repo.stdout.strip()}/rules/branches/main"],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-        )
-        if out.returncode != 0:
-            raise ValueError("gh api rules failed")
-        return json.loads(out.stdout)
+    out = subprocess.run(
+        ["gh", "api", f"repos/{REPO}/rules/branches/main"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+    )
+    if out.returncode != 0:
+        raise ValueError("gh api rules failed")
+    return json.loads(out.stdout)
 
 
 def main() -> int:

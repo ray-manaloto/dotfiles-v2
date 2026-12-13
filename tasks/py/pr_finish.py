@@ -95,25 +95,29 @@ def say(msg: str) -> None:
     sys.stdout.flush()
 
 
-def run(argv: list, cwd: str | None = None) -> str:
-    """Run a read-only or mutating command, return stdout, raise Fail on a non-zero exit."""
+def run(argv: list, cwd: str | None = None, timeout: float | None = None) -> str:
+    """Run a read-only or mutating command, return stdout, raise Fail on a non-zero exit or a timeout."""
     env = dict(os.environ, MISE_YES="1")
-    proc = subprocess.run(
-        argv,
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise Fail(f"`{' '.join(argv[:4])}` timed out after {timeout}s") from None
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()[:600]
         raise Fail(f"`{' '.join(argv[:4])}` exited {proc.returncode}: {detail}")
     return proc.stdout
 
 
-def gh_json(argv: list):
-    out = run(["gh", *argv])
+def gh_json(argv: list, timeout: float | None = None):
+    out = run(["gh", *argv], timeout=timeout)
     try:
         return json.loads(out)
     except ValueError as exc:
@@ -259,7 +263,8 @@ def queue_state(repo: str, pr: int) -> dict:
             f"n={name}",
             "-F",
             f"p={pr}",
-        ]
+        ],
+        timeout=120,
     )
     node = ((data.get("data") or {}).get("repository") or {}).get("pullRequest")
     if not isinstance(node, dict) or "isMergeQueueEnabled" not in node:
@@ -291,7 +296,8 @@ def merge_group_hint(repo: str, pr: int) -> str:
                 "30",
                 "--json",
                 "headBranch,url",
-            ]
+            ],
+            timeout=60,
         )
     except Fail:
         return f"read the merge_group run: {generic}"
@@ -351,6 +357,11 @@ def wait_for_queue_merge(args, repo: str, url: str) -> None:
         if q["state"] != "OPEN":
             raise Fail(
                 f"#{args.pr} is {q['state']} after queueing; {merge_group_hint(repo, args.pr)}"
+            )
+        if q["head"] != args.sha:
+            raise Fail(
+                f"#{args.pr} head moved to {q['head']} while queued (shipped {args.sha}); "
+                "dequeue it with gh pr merge --disable-auto, then re-ship"
             )
         # An auto-merge request alone counts as queued only until the first queue entry is seen; afterwards a
         # missing entry means the PR left the queue (GitHub may keep the request after a failed merge_group run).
@@ -1296,6 +1307,11 @@ def finish(args) -> int:
             ):
                 raise Fail("upper PR head, base or state changed before merge; re-ship")
         queue = queue_state(repo["name"], args.pr)
+        if queue["enabled"] and queue["queued"] and queue["head"] != args.sha:
+            raise Fail(
+                f"#{args.pr} is queued at {queue['head']}, not the shipped {args.sha}; "
+                "dequeue it (gh pr merge --disable-auto) and re-ship"
+            )
         if queue["enabled"] and queue["queued"]:
             say(
                 f"#{args.pr} is already in the merge queue; "
