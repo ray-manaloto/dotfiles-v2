@@ -24,7 +24,7 @@ timeout = "60s"
 description = "The Linux Trash holds no entry older than DOTFILES_TRASH_RETENTION_DAYS + 2 days (host:prune retention is running)"
 os = "linux"
 run = '''
-t="${XDG_DATA_HOME:-$HOME/.local/share}/Trash/files"
+case "${XDG_DATA_HOME:-}" in /*) t="$XDG_DATA_HOME/Trash/files" ;; *) t="$HOME/.local/share/Trash/files" ;; esac
 [ -d "$t" ] || exit 0
 v="${DOTFILES_TRASH_RETENTION_DAYS:-}"
 case "$v" in ""|*[!0-9]*|0*) v=bad ;; esac
@@ -45,6 +45,7 @@ for p in "$t"/* "$t"/.[!.]* "$t"/..?*; do
   case "${n##*.}" in ""|*[!0-9]*) alt="$n" ;; *) alt="${n%.*}" ;; esac
   for m in "$n" "$alt"; do
     ns="${m##*.}"; a="${m%.*}"; d="${a##*.}"
+    [ "$a" != "$d" ] || continue
     case "$d.$ns" in
       [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][+-][0-9][0-9][0-9][0-9])
         z="${ns#?????????}"
@@ -58,6 +59,8 @@ for p in "$t"/* "$t"/.[!.]* "$t"/..?*; do
       [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]) ei=$(date -d "$dd" +%s 2>/dev/null) ;;
     esac
   fi
+  [ -z "$es" ] || [ "$es" -ge 946684800 ] || es=""
+  [ -z "$ei" ] || [ "$ei" -ge 946684800 ] || ei=""
   e="$ei"
   if [ -n "$es" ] && { [ -z "$e" ] || [ "$es" -gt "$e" ]; }; then e="$es"; fi
   if [ -z "$e" ]; then
