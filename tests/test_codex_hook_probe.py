@@ -474,7 +474,7 @@ def test_probe_requested_codex_harness_missing_fails_closed(tmp_path: Path) -> N
 
 def test_automatic_hook_checks_only_inspect_trust():
     hk = (REPO_ROOT / "hk.pkl").read_text()
-    mise = (REPO_ROOT / "mise.toml").read_text()
+    mise = (REPO_ROOT / "mise/conf.d/doctor-codex.toml").read_text()
     assert "codex-hooks-live" in hk
     assert "codex-hook-guard" in hk
     assert "codex-hook-trust" in mise

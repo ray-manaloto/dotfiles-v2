@@ -1,0 +1,81 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[doctor.checks.merge-form-docs]
+description = "The merge form documented in docs/shipping/pr-finish.md (queue: no --author-email, direct: with it) matches the live main ruleset"
+timeout = "60s"
+run = "python3 -I -B tasks/py/merge_form_check.py"
+hint = "Flip the `<!-- merge-form: queue|direct -->` marker in docs/shipping/pr-finish.md and the merge text around it to the live ruleset (`gh api repos/ray-manaloto/dotfiles-v2/rules/branches/main`), and align pr_finish.py. Issue #812."
+
+[doctor.checks.env-policy-language]
+description = "Agent docs state each rule once for every environment: no policy keyed to host, guest, container or VM (D103)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/env_policy_language_lint.py"
+hint = "Rewrite the flagged line as one environment-neutral rule, or keep a real technical difference as a mechanism and mark the line `env-policy: ok <reason>`. See `docs/project-containers.md` Parity classes (D103)."
+
+# Warn-only like roadmap-drift (always exits 0, so mise hides the WARN lines): `pr:land` prints them before it triggers
+# the next sync, and `mise run sync:all --status` or `mise run doctor:explain lockstep-sync` shows them.
+[doctor.checks.lockstep-sync]
+description = "Warn-only: the last all-target (D20) lock-step sync is behind origin/main by more than 3 merges or 24h, failed on a target, or a target is held; skipped in CI and repo scope"
+run = "python3 -I -B tasks/py/lockstep_sync.py doctor"
+timeout = "60s"
+hint = "Run `mise run sync:all` (or wait for the background sync after the next `pr:land`); a held pc is cleared with `mise run sync:hold --off`. Details: `mise run doctor:explain lockstep-sync`."
+
+# Warn-only until the C++-ready plan ends: reads the snapshot `mise run ready:table` stores and never probes (the row runs
+# inside the doctor that ready:table itself runs). Flip it with doctor_mode "fail" in assets/ready-table-policy.json.
+[doctor.checks.cpp-ready-table]
+description = "Warn-only (doctor_mode in assets/ready-table-policy.json flips it to fail): the last `mise run ready:table` snapshot has a red cell (cpp26, doctor, pr:ship route or remote-control) or is older than the policy limit; skipped in CI and repo scope"
+run = "python3 -I -B tasks/py/ready_table.py doctor"
+timeout = "30s"
+hint = "Warn-only rows exit 0, so mise hides their lines: run `mise run doctor:explain cpp-ready-table` for every red cell and why, and `mise run ready:table` for the live table."
+
+[doctor.checks.no-repo-skills]
+description = "No duplicated repo-level .agents/skills or .claude/skills directories"
+timeout = "60s"
+# Only skill dirs are forbidden: Claude Code writes runtime state under .claude/ (e.g. scheduled_tasks.lock for
+# /ship and /steward watch timers), so forbidding all of .claude/ blocked every watch's pre-push.
+run = "test ! -e .agents/skills && test ! -e .claude/skills"
+hint = "Remove .agents/skills/ and .claude/skills/ from the repository root; canonical skills live in unix/home/.agents/skills/. Details: `mise run doctor:explain no-repo-skills`."
+
+[doctor.checks.research-workflows]
+description = "Four named research workflows parse with literal metadata and run against isolated offline mocks"
+timeout = "60s"
+run = "node tasks/doctor/validate-workflows.mjs && node tasks/doctor/smoke-workflows.mjs"
+hint = "Install the locked doctor packages with mise deps bun if absent. Fix the file the check names; run 'node tasks/doctor/validate-workflows.mjs --sync' to re-splice the shared ROUTES block from tasks/doctor/research-routes.block.js. Details: `mise run doctor:explain research-workflows`."
+
+[doctor.checks.hk-validate]
+description = "hk.pkl configuration evaluates cleanly with zero warnings"
+timeout = "60s"
+run = "hk validate --json --deny-warnings"
+hint = "Run 'hk validate --json --deny-warnings' to inspect hk.pkl errors or warnings. Details: `mise run doctor:explain hk-validate`."
+
+[doctor.checks.ship-protocol]
+description = "The shipping protocol is enforced: hk pre-push review-receipts gate (pr:ship-only wt/* pushes with an independent review report and Stage 2 receipt), pr:ship marks its push, and the dcg custom.ship_protocol pack is present and linked"
+run = "python3 -I -B tasks/py/doctor_checks.py ship-protocol"
+timeout = "30s"
+hint = "See docs/shipping/review-and-receipts.md (Enforcement). Restore the hk.pkl review-receipts step, the DOTFILES_PR_SHIP marker in tasks/pr/ship, or the dcg pack, then `mise dot apply`. Details: `mise run doctor:explain ship-protocol`."
+
+# Warn-only like worktree-stale: `ports:check --warn-only` prints WARN lines and always exits 0.
+[doctor.checks.port-ledger]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): docs/port-ledger.json validates, has no duplicates, and every ported/superseded location exists"
+run = "mise run -q ports:check --warn-only"
+timeout = "60s"
+hint = "Fix docs/port-ledger.json (ported entries must point at live paths; check the ledger before building). Details: `mise run doctor:explain port-ledger`."
+
+# Warn-only like main-checkout-plan-pin. State comes from `mise run deps:watch --write`.
+[doctor.checks.stale-workaround]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): no watched upstream fix (assets/watched-issues.json) has shipped in a release we pin, so its workaround can be removed"
+run = "python3 -I -B tasks/py/doctor_checks.py stale-workaround"
+timeout = "30s"
+hint = "Remove the listed workaround and its watched-issues.json entry. Refresh states with `mise run deps:watch --write`. Details: `mise run doctor:explain stale-workaround`."
+
+[doctor.checks.renovate-canary-ignores]
+description = "Renovate never manages a doctor canary: every tree under tests/fixtures/doctor-canaries/ is covered by an ignorePaths pattern in .github/renovate.json5 (a canary is a known-bad repo, so a bot bump would rewrite the fact it asserts)"
+run = "python3 -I -B tasks/py/doctor_checks.py renovate-canary-ignores"
+timeout = "60s"
+hint = "Add the canary tree's path to `ignorePaths` in `.github/renovate.json5` (the shared preset deliberately disables `:ignoreModulesAndTests`, and ignorePaths does not merge upstream). Details: `mise run doctor:explain renovate-canary-ignores`."
+
+[doctor.checks.actions-audit]
+description = "Warn-only: weekly GitHub Actions snapshot freshness and hygiene findings"
+run = "mise run -q gh:actions-audit --check"
+timeout = "30s"
+hint = "Refresh the audit with mise run gh:actions-audit --weekly and inspect the reported findings."
