@@ -2046,6 +2046,11 @@ def runner_active() -> bool:
         os.close(fd)
 
 
+NO_SUCCESS_LINE = (
+    "no successful all-target lock-step sync recorded; run `mise run sync:all`"
+)
+
+
 def lag_lines(root: Path, good: dict) -> list[str]:
     """Why the last all-target success is too far behind origin/main (merges or hours); empty when current."""
     lines: list[str] = []
@@ -2053,11 +2058,16 @@ def lag_lines(root: Path, good: dict) -> list[str]:
     max_hours = float(os.environ.get("DOTFILES_LOCKSTEP_MAX_HOURS", DEFAULT_MAX_HOURS))
     age_h = (time.time_ns() - int(good.get("finished_unix_ns", 0))) / 3.6e12
     behind = git(
-        root, "rev-list", "--count", "--first-parent", f"{good['sha']}..origin/main"
+        root, "rev-list", "--count", "--first-parent", f"{good.get('sha')}..origin/main"
     )
-    if behind is not None and int(behind) > max_merges:
+    if behind is None:
+        # Fail closed: a lag that cannot be measured must not read as current.
         lines.append(
-            f"last all-target sync ({good['sha'][:12]}) is {behind} merges behind origin/main (max {max_merges})"
+            f"cannot measure how far {str(good.get('sha'))[:12]} is behind origin/main (ref or sha unreadable)"
+        )
+    elif int(behind) > max_merges:
+        lines.append(
+            f"last all-target sync ({str(good.get('sha'))[:12]}) is {behind} merges behind origin/main (max {max_merges})"
         )
     if age_h > max_hours and behind not in (None, "0"):
         lines.append(
@@ -2115,9 +2125,7 @@ def warn_lines(root: Path, lag: list[str] | None = None) -> list[str]:
         )
     good = read_json(state / "last-success.json")
     if not good:
-        lines.append(
-            "no successful all-target lock-step sync recorded; run `mise run sync:all`"
-        )
+        lines.append(NO_SUCCESS_LINE)
         return lines
     lines.extend(lag_lines(root, good) if lag is None else lag)
     if good.get("held"):
@@ -2143,7 +2151,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         )
         return 0
     good = read_json(state_dir() / "last-success.json")
-    lag = lag_lines(Path(args.root), good) if good else []
+    lag = lag_lines(Path(args.root), good) if good else [NO_SUCCESS_LINE]
     lines = warn_lines(Path(args.root), lag)
     # The lag FAILS the check: a sync that keeps failing must stop the doctor, not scroll by as a WARN. Not while a
     # runner is live: env:doctor runs this check inside the run, and the success that clears the lag is recorded
