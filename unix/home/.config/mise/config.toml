@@ -210,6 +210,32 @@ format = "tar.gz"
 strip_components = 0
 bin_path = "bin"
 
+# CodeRabbit CLI for the advisory pre-push review (`mise run review:coderabbit`, issue #883). The vendor ships a
+# signed zip per platform (no GitHub releases, no registry entry), so each platform pins the sha256 from the
+# release's SHA256SUMS. MANUAL BUMP: read https://cli.coderabbit.ai/releases/latest/VERSION, copy the new
+# per-platform hashes from https://cli.coderabbit.ai/releases/<version>/SHA256SUMS, then relock all three locks.
+# The one owner step is a one-time `coderabbit auth login` (browser); the wrapper fails open without it.
+[tools."http:coderabbit"]
+version = "0.9.9"
+
+[tools."http:coderabbit".platforms.macos-arm64]
+url = "https://cli.coderabbit.ai/releases/{{ version }}/coderabbit-darwin-arm64.zip"
+checksum = "sha256:dd29fab586da0744173efd018680be534268354f8a719b10ba44dba3cac901b5"
+format = "zip"
+strip_components = 0
+
+[tools."http:coderabbit".platforms.linux-x64]
+url = "https://cli.coderabbit.ai/releases/{{ version }}/coderabbit-linux-x64.zip"
+checksum = "sha256:c3ad77b04571e74ae76649bbd861fb5f74a0167f567365f39ff13f7df09c0e2d"
+format = "zip"
+strip_components = 0
+
+[tools."http:coderabbit".platforms.linux-arm64]
+url = "https://cli.coderabbit.ai/releases/{{ version }}/coderabbit-linux-arm64.zip"
+checksum = "sha256:3e0118d8d73710e5f287ae81e6be38448d79e2dc7c3c5521a2f1d11f708cb03e"
+format = "zip"
+strip_components = 0
+
 [vars]
 last30days_config_dir = "{{ [xdg_config_home, 'last30days'] | join_path }}"
 last30days_memory_dir = "{% if os() == 'macos' %}{{ [xdg_data_home, 'last30days', 'briefings.noindex'] | join_path }}{% else %}{{ [xdg_data_home, 'last30days', 'briefings'] | join_path }}{% endif %}"

@@ -953,6 +953,27 @@ url = "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/li
 checksum = "sha256:ecc6d4de24a3b0319fd1c6b7c284d05c6798ce4649c4b74a7d657fd6ad1b4c3b"
 url = "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/mac-arm64/chrome-headless-shell-mac-arm64.zip"
 
+[[tools."http:coderabbit"]]
+version = "0.9.9"
+backend = "http:coderabbit"
+specifiers = ["0.9.9"]
+
+[tools."http:coderabbit".options]
+format = "zip"
+strip_components = "0"
+
+[tools."http:coderabbit"."platforms.linux-arm64"]
+checksum = "sha256:3e0118d8d73710e5f287ae81e6be38448d79e2dc7c3c5521a2f1d11f708cb03e"
+url = "https://cli.coderabbit.ai/releases/0.9.9/coderabbit-linux-arm64.zip"
+
+[tools."http:coderabbit"."platforms.linux-x64"]
+checksum = "sha256:c3ad77b04571e74ae76649bbd861fb5f74a0167f567365f39ff13f7df09c0e2d"
+url = "https://cli.coderabbit.ai/releases/0.9.9/coderabbit-linux-x64.zip"
+
+[tools."http:coderabbit"."platforms.macos-arm64"]
+checksum = "sha256:dd29fab586da0744173efd018680be534268354f8a719b10ba44dba3cac901b5"
+url = "https://cli.coderabbit.ai/releases/0.9.9/coderabbit-darwin-arm64.zip"
+
 [[tools."http:webclaw"]]
 version = "0.7.7"
 backend = "http:webclaw"

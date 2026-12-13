@@ -26,3 +26,25 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = "python3 -I -B tasks/py/doctor_checks.py reviewer-plugins-auth"
 timeout = "300s"
 hint = "In Claude Code run /mcp -> <server> -> Authenticate. Details: `mise run doctor:explain reviewer-plugins-auth`."
+
+# Issue #883: the free CodeRabbit allowance is spent on reviews that matter. The repo config and the shared file for the
+# public repos skip drafts and dependency-bump PRs and pause incremental reviews after one reviewed commit; the file for
+# the private repos turns automatic review off. Exact indented lines, so a commented-out key does not pass.
+[doctor.checks.coderabbit-free-tier]
+description = "CodeRabbit config declares the free-tier settings: repo and shared files skip drafts and dependency bumps and pause after 1 reviewed commit; the private-repo file disables automatic review"
+run = '''
+cd "$(git rev-parse --show-toplevel)" || exit 1
+d=unix/home/.config/mise/assets/coderabbit
+rc=0
+need() { grep -qFx -- "$2" "$1" || { echo "coderabbit-free-tier: $1 lacks the line '$2'" >&2; rc=1; }; }
+for f in .coderabbit.yaml "$d/central.coderabbit.yaml"; do
+  [ -f "$f" ] || { echo "coderabbit-free-tier: $f is missing" >&2; rc=1; continue; }
+  need "$f" "# yaml-language-server: \$schema=https://www.coderabbit.ai/integrations/schema.v2.json"
+  for k in "    enabled: true" "    drafts: false" "    auto_incremental_review: true" "    auto_pause_after_reviewed_commits: 1" "    ignore_title_keywords:" "      - renovate[bot]" "      - dependabot[bot]"; do need "$f" "$k"; done
+done
+[ -f "$d/private.coderabbit.yaml" ] || { echo "coderabbit-free-tier: $d/private.coderabbit.yaml is missing" >&2; rc=1; }
+[ ! -f "$d/private.coderabbit.yaml" ] || need "$d/private.coderabbit.yaml" "    enabled: false"
+exit $rc
+'''
+hint = "Edit .coderabbit.yaml and unix/home/.config/mise/assets/coderabbit/{central,private}.coderabbit.yaml (the files for the coderabbit repo and the private repos); see issue #883."
+timeout = "30s"

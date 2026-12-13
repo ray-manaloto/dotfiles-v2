@@ -664,6 +664,29 @@ def is_openai_advisory(comment: dict) -> bool:
     )
 
 
+CODERABBIT_BOT = "coderabbitai[bot]"
+CODERABBIT_LIMIT_MARKER = (
+    "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->"
+)
+
+
+def is_coderabbit_limit_notice(comment: dict) -> bool:
+    """CodeRabbit's own 'Review limit reached' issue comment (free-tier or cancelled-subscription cap).
+
+    Recognised by structure: the bot's issue comment carries CodeRabbit's rate-limit marker line and a
+    `## Review limit reached` alert heading. It holds no finding (D3: a rate-limited review is best effort).
+    """
+    body = comment.get("body") or ""
+    return (
+        (comment.get("user") or {}).get("login") == CODERABBIT_BOT
+        and CODERABBIT_LIMIT_MARKER in body
+        and any(
+            ln.lstrip("> ").strip() == "## Review limit reached"
+            for ln in body.splitlines()
+        )
+    )
+
+
 def pending_bot_comments(issue_comments: list, review_comments: list) -> list:
     """Bot comments on the PR that no human replied to (line comments) and that are not OpenAI's own."""
     replied = {
@@ -675,6 +698,8 @@ def pending_bot_comments(issue_comments: list, review_comments: list) -> list:
     for kind, comments in (("line", review_comments), ("issue", issue_comments)):
         for c in comments:
             if not is_bot(c) or is_openai_advisory(c) or c.get("id") in replied:
+                continue
+            if kind == "issue" and is_coderabbit_limit_notice(c):
                 continue
             pending.append(
                 {

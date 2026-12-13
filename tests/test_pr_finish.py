@@ -854,6 +854,38 @@ def test_bot_issue_comment_counts_but_openai_advisory_does_not(tmp_path):
     assert r.returncode == 0, r.stderr
 
 
+LIMIT_NOTICE = (
+    "<!-- coderabbit-ai-generated:v1 -->\n\n"
+    "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+    "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n"
+    "> [!WARNING]\n> ## Review limit reached\n>\n> {reason}\n"
+)
+
+
+def test_coderabbit_limit_notice_needs_no_ack_but_other_comments_still_do(tmp_path):
+    f = make_fx(tmp_path)
+    for reason in (
+        "You've used all free OSS reviews for now.",
+        "This organization's CodeRabbit subscription is cancelled.",
+    ):
+        f.put(
+            "issues.json",
+            [bot("coderabbitai[bot]", 70, LIMIT_NOTICE.format(reason=reason))],
+        )
+        r = finish(f, *NO_NEW, "--dry-run")
+        assert "unaddressed bot comments on PR #9: 0" in r.stdout, r.stdout
+    # Other bots, a finding on a line, and the same words without the marker stay pending.
+    f.put("issues.json", [bot("coderabbitai[bot]", 71, "Review limit reached")])
+    assert "71 (coderabbitai[bot], issue)" in finish(f, *NO_NEW).stderr
+    f.put(
+        "issues.json", [bot("greptile-apps[bot]", 72, LIMIT_NOTICE.format(reason="x"))]
+    )
+    assert "72 (greptile-apps[bot], issue)" in finish(f, *NO_NEW).stderr
+    f.put("issues.json", [])
+    f.put("pulls.json", [bot("coderabbitai[bot]", 73, LIMIT_NOTICE.format(reason="x"))])
+    assert "73 (coderabbitai[bot], line)" in finish(f, *NO_NEW).stderr
+
+
 def test_human_reply_addresses_a_bot_line_comment(tmp_path):
     f = make_fx(tmp_path)
     human = {"id": 56, "in_reply_to_id": 55, "user": {"login": "me", "type": "User"}}

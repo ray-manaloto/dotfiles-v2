@@ -1,18 +1,28 @@
-# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
-# CodeRabbit repo config. Goal: stop review-bot churn on big, long-lived PRs
-# (cpp26 PR #281 took 15 review rounds, 11 of them bot-driven).
-# Reference: https://docs.coderabbit.ai/reference/configuration
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit repo config (issue #883). The org is on CodeRabbit's Free plan, and every push to an open PR is one
+# review event against a rolling hourly allowance, so this file spends it on reviews that matter and stops
+# review-bot churn on big, long-lived PRs. Bot reviews stay advisory (D3). The files for the `coderabbit` repo
+# and the private repos are kept in step by the `coderabbit-free-tier` doctor check; see
+# unix/home/.config/mise/assets/coderabbit/README.md.
+# Reference: https://docs.coderabbit.ai/pr-reviews/when-reviews-run
 reviews:
   auto_review:
+    enabled: true
+    # Draft PRs are skipped (the default, kept explicit); marking one ready triggers the first review.
+    drafts: false
+    # Bot and bulk dependency-bump PRs: author filter plus title filter (a punctuation edge such as `(deps)`
+    # matches anywhere in the title, so the human-authored bulk bump PRs are skipped too).
     ignore_usernames:
       - renovate[bot]
       - dependabot[bot]
       - github-actions[bot]
-    # Incremental review is the default; keep it explicit so it stays on.
+    ignore_title_keywords:
+      - (deps)
+      - bump
+      - wip
+    # Incremental review stays on, but pauses after one reviewed commit; resume with `@coderabbitai review`.
     auto_incremental_review: true
-    # Pause automatic reviews after 2 reviewed commits (default 5, 0 disables
-    # pausing). A paused PR resumes on demand with `@coderabbitai review`.
-    auto_pause_after_reviewed_commits: 2
+    auto_pause_after_reviewed_commits: 1
   # Exclude generated or machine-owned files (a leading `!` excludes).
   # Lockfiles and generated code add diff volume and no reviewable intent.
   path_filters:
