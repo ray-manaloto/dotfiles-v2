@@ -771,7 +771,11 @@ def _extract_worktree_targets(
                     resolved_dirs.append(cand_path.resolve(strict=False))
                 elif git_base is not None:
                     resolved_dirs.append((git_base / cand_path).resolve(strict=False))
-                slug = cand_path.name
+                slug = (
+                    (resolved_dirs[0].name if resolved_dirs else "")
+                    or cand_path.name
+                    or token
+                )
                 if slug:
                     key = (slug, str(resolved_dirs[0]) if resolved_dirs else "")
                     if key not in seen:
@@ -876,10 +880,9 @@ def _git_worktree_dirs(
 
     Asks git from the cwd and every `-C`/path argument (so the answer is the same from the
     main checkout or from inside any worktree). A worktree matches by its `wt/<slug>`
-    branch, by an exact path argument, or by directory name `<slug>` / `<repo>-<slug>`.
+    branch or by directory name `<slug>` / `<repo>-<slug>`.
     """
     starts = [d for d in (base_dir, *extra_wt_dirs) if d is not None]
-    wanted = {str(d.resolve(strict=False)) for d in extra_wt_dirs}
     found: list[Path] = []
     for start in starts:
         entries = _git_worktree_entries(start)
@@ -887,7 +890,6 @@ def _git_worktree_dirs(
             resolved = wt_path.resolve(strict=False)
             if (
                 branch == f"refs/heads/wt/{slug}"
-                or str(resolved) in wanted
                 or wt_path.name in (slug, f"{entries[0][0].name}-{slug}")
             ) and resolved not in found:
                 found.append(resolved)
@@ -1171,7 +1173,8 @@ def _check_worktree_rm(
                 f"PWF/learn guard: cannot resolve a worktree for '{slug}' "
                 "(`git worktree list` has no matching entry). Refusing the removal "
                 "because its plan's `/learn` review cannot be checked; verify the "
-                "slug with `git worktree list` and retry from the main checkout."
+                "slug with `git worktree list` (an already-removed worktree needs no "
+                "`worktree:rm`) and retry from the main checkout."
             )
 
         for plan_path in plans:

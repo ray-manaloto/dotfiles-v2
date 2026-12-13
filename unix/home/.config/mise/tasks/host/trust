@@ -9,8 +9,9 @@
 # - Codex keys trust by repository; worktrees inherit their main repo's trust.
 # - agy (Antigravity CLI) trusts exact folders only, so every root, repo and worktree is listed.
 # Repos count as the owner's when their origin is a ray-manaloto or sortakool GitHub repo;
-# third-party clones under a trusted root are skipped. A linked worktree counts wherever it lives when
-# git ties it (same git common dir) to such an owner repo, and never on agent/* branches (unreviewed fleet work). Codex hook trust stays with Codex's
+# third-party clones under a trusted root are skipped. A linked worktree counts wherever it lives when git
+# ties it (same git common dir) to such an owner repo, never on agent/* branches (unreviewed fleet work),
+# and, outside the roots, never when detached. Codex hook trust stays with Codex's
 # /hooks UI; this never writes it. Must run on macOS /bin/bash 3.2. See docs/harness-trust.md.
 set -euo pipefail
 
@@ -85,10 +86,20 @@ done
 paths=()
 for r in "${roots[@]}"; do add_unique paths "${r}"; done
 
+under_root() {
+	local r
+	for r in "${roots[@]}"; do
+		[[ $1 == "${r}" || $1 == "${r}"/* ]] && return 0
+	done
+	return 1
+}
+
 # consider_worktree <path> <branch> <repo>: trust it when git ties it to <repo> (an owner repo found under a
 # root, so the location of the worktree itself does not matter) and it is not agent/* fleet work.
 consider_worktree() {
 	[[ -n $1 && -d $1 && $2 != agent/* ]] || return 0
+	# Outside the roots only a named branch counts: a detached checkout there may be unreviewed fleet work.
+	[[ -n $2 ]] || under_root "$1" || return 0
 	local wt_common repo_common
 	wt_common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 	repo_common="$(git -C "$3" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
