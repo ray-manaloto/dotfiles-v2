@@ -61,7 +61,7 @@ apply=$?
 echo "apply exit=$apply"
 tail -3 "$S/apply.log" | cut -c1-160
 echo "-- managed keys in scratch settings.json"
-jq -c '{tui, theme, env: (.env|{CLAUDE_CODE_AUTO_COMPACT_WINDOW})}' "$S/.claude/settings.json" 2>&1
+jq -c '{tui, theme, model}' "$S/.claude/settings.json" 2>&1
 echo "-- scratch .claude.json after apply"
 jq -c '{hasCompletedOnboarding, projects: (.projects|keys?)}' "$S/.claude/.claude.json" 2>&1
 echo "-- host:trust (scratch, in the project fixture)"

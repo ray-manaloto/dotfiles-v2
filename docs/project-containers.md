@@ -286,7 +286,7 @@ or whose `host:trust --check` or `codex:hook-trust --check` fails. It also fails
 
 A fresh guest's first `claude` reaches the REPL with nothing to click once the managed config and `host:trust` have
 run: onboarding done (`hasCompletedOnboarding`), `/project` trusted, `tui: "fullscreen"` (D126, which also ends the
-fullscreen upsell) and `CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000` (D127). `mise run container:firstrun-probe
+fullscreen upsell). `mise run container:firstrun-probe
 [--ref <ref>]` proves it with guest home state untouched: it applies the ref's `unix/home` and `host:trust` into a scratch
 HOME inside the guest, runs the trust step and both launches in a disposable project fixture (a fileless git repo with an owner-style origin, in
 the scratch dir, never the real `/project`, so its `.claude` settings, hooks and MCP config are not loaded), launches
@@ -300,7 +300,7 @@ show`, never the working tree), and `--ref` must be a commit already in `HEAD`'s
 `driver=<sha> config=<sha>` so a red and a green run can be compared. A launch that exits with any status other than 0 or the capture timeout is red. Each run uploads its own archive (`mktemp` in the guest) and works in its own
 owner-only scratch dir (`umask 077`, `mktemp -d`); both are removed on exit, the scratch dir kept only with `--keep`,
 so concurrent probes never share state. It cannot log in, so it does not cover the MCP sign-in notice (the
-`guest-mcp-auth` check does) or the autocompact offer (not yet proven; D127).
+`guest-mcp-auth` check does) or the autocompact offer (not proven; D149 removed the pin that was meant to hide it).
 
 What stays human, once per guest, kept on the guest's `-claude` volume (survives a recreate):
 
