@@ -802,7 +802,9 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
         if latest["status"] != "completed" and not args.dry_run:
             return wait_for_review(args, repo, latest["id"])
         verdict = classify_review_run(args, repo, issue_comments, latest)
-        if verdict["kind"] != "missing":
+        # A run at this exact head that was cancelled was superseded by a newer run in the
+        # same per-PR concurrency group (a dispatch); look for that run instead of failing.
+        if verdict["kind"] != "missing" and latest.get("conclusion") != "cancelled":
             return verdict
     else:
         verdict = {
