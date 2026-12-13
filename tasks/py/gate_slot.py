@@ -87,6 +87,7 @@ EX_GRANT = 65
 HIGH_FD = 100
 CONSUMED_ENV = (
     "usage_status",
+    "usage_json",
     "usage_timeout",
     "usage_label",
     "usage_cmd",
