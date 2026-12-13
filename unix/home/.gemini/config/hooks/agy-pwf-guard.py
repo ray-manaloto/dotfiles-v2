@@ -782,8 +782,8 @@ def _extract_worktree_targets(
                     if key not in seen:
                         seen.add(key)
                         git_starts = [git_base] if git_base is not None else []
-                        # `git worktree remove foo` also names a registered worktree by its trailing name.
-                        bare = not cand_path.is_absolute() and len(cand_path.parts) == 1
+                        # A relative argument (`foo`, `ext/foo`) also names a registered worktree by its trailing path.
+                        bare = not cand_path.is_absolute()
                         targets.append(
                             (slug, resolved_dirs, (git_starts, resolved_dirs, bare))
                         )
