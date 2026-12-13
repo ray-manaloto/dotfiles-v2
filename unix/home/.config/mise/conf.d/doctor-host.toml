@@ -36,11 +36,23 @@ timeout = "15s"
 [doctor.checks.mise-trusted-paths]
 description = "The exported MISE_TRUSTED_CONFIG_PATHS holds every trusted_config_paths entry and the worktree root"
 run = '''
-[ -f "${MISE_CONFIG_DIR:-$HOME/.config/mise}/conf.d/roots.toml" ] || exit 0
 want=$(env -u MISE_TRUSTED_CONFIG_PATHS mise -C ~ settings get trusted_config_paths | tr -d '[]" ' | tr ',' '\n' | sed "s#^~#$HOME#")
 e=$(mise -C ~ env -J); have=$(printf '%s' "$e" | jq -r '.MISE_TRUSTED_CONFIG_PATHS // ""'); wt=$(printf '%s' "$e" | jq -r '.DOTFILES_WORKTREE_ROOT // ""')
 [ -n "$want" ] && [ -n "$wt" ] || { echo "mise-trusted-paths: no settings list or worktree root" >&2; exit 1; }
 for p in $want "$wt"; do case ":$have:" in *":$p:"*) ;; *) echo "mise-trusted-paths: $p missing from MISE_TRUSTED_CONFIG_PATHS" >&2; exit 1 ;; esac; done
 '''
-hint = "Keep MISE_TRUSTED_CONFIG_PATHS in conf.d/roots.toml (plus trusted_extra in the target config) equal to trusted_config_paths in config.toml and the target config; mise does not template settings."
+hint = "A moved DOTFILES_DEV_ROOT also needs trusted_config_paths in config.toml to name the moved checkout directories. Keep MISE_TRUSTED_CONFIG_PATHS in conf.d/roots.toml (plus trusted_extra in the target config) equal to trusted_config_paths in config.toml and the target config; mise does not template settings."
+timeout = "30s"
+
+# A blank or bad DOTFILES_DEV_ROOT, or an unset HOME, must fail loudly instead of creating directories at the filesystem root.
+[doctor.checks.dev-roots-sane]
+description = "The three resolved roots (DOTFILES_DEV_ROOT, DOTFILES_REPOS_ROOT, DOTFILES_WORKTREE_ROOT) are absolute and not directly under /"
+run = '''
+e=$(mise -C ~ env -J) || exit 1
+for v in DOTFILES_DEV_ROOT DOTFILES_REPOS_ROOT DOTFILES_WORKTREE_ROOT; do
+  p=$(printf '%s' "$e" | jq -r --arg v "$v" '.[$v] // ""')
+  case "$p" in /?*/?*) ;; *) echo "dev-roots-sane: $v='$p' must be absolute with at least two path components" >&2; exit 1 ;; esac
+done
+'''
+hint = "Unset DOTFILES_DEV_ROOT (the default is $HOME/dev) or set it to an absolute directory such as /srv/dev; check that HOME is set. See docs/dev-roots.md."
 timeout = "30s"
