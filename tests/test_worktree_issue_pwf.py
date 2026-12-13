@@ -62,6 +62,8 @@ def _clean_git_env(extra: dict[str, str] | None = None) -> dict[str, str]:
         *local_vars,
         "PLAN_ID",
         "PWF_PLAN_ROOT",
+        # The fixtures pin the sibling default; the mise [env] export (#852) would otherwise move them under the root.
+        "SHIPKIT_WORKTREE_ROOT",
         "GITHUB_ISSUE",
         "GITHUB_ISSUE_URL",
         "AGY_DISABLE_PWF_GUARD",
