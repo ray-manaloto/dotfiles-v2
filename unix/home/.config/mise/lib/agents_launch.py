@@ -1146,8 +1146,10 @@ def tab_new_argv(plan: Plan) -> list[str]:
 
 
 def guest_shell(repo: str, command: str) -> list[str]:
+    # container:shell is a dotfiles-v2 task, and the caller's directory is another repo's checkout.
+    dotfiles = str(repos_path("dotfiles-v2"))
     return [
-        "mise", "run", "-q", "container:shell", "--target", "pc", "--host", "pc",
+        "mise", "-C", dotfiles, "run", "-q", "container:shell", "--target", "pc", "--host", "pc",
         "-p", f"{OWNER}/{repo}", command,
     ]  # fmt: skip
 
@@ -1165,6 +1167,8 @@ def session_pids(ps_output: str, name: str) -> list[int]:
         ):
             continue
         args = tokens[2:]
+        if "--" in args:  # the free-form prompt follows `--`; its words are not flags
+            args = args[: args.index("--")]
         named = [args[i + 1] for i in range(len(args) - 1) if args[i] == "--name"]
         remote = [
             args[i + 1] for i in range(len(args) - 1) if args[i] == "--remote-control"

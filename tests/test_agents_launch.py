@@ -134,7 +134,7 @@ def _runner(world: dict, calls: list | None = None) -> Callable:
             return 0, world.get("screen", "")
         if argv[-1:] == ["--status"]:
             return 0, world["gate"]
-        if argv[:3] == ["mise", "run", "-q"]:  # container:shell into a project guest
+        if "container:shell" in argv:  # into a project guest
             if argv[-1].startswith("kill -TERM"):
                 world.setdefault("killed", []).append(argv[-1])
                 world["ps"] = ""
@@ -1620,6 +1620,11 @@ def test_session_pids_match_the_session_name_exactly_and_only_claude() -> None:
     assert al.session_pids(PS, "a-claude") == [11]
     assert al.session_pids(PS, "b-claude") == [12]
     assert al.session_pids(PS, "a") == []
+    prompt_words = (
+        " 15 /x/claude --name c --remote-control c -- go --name d --remote-control d"
+    )
+    assert al.session_pids(prompt_words, "c") == [15]
+    assert al.session_pids(prompt_words, "d") == []
 
 
 def test_a_live_guest_session_refuses_unless_replace_and_end_waits_for_exit(
