@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#MISE description="Create the worktree root declared by conf.d/roots.toml (vars.worktree_root, exported as SHIPKIT_WORKTREE_ROOT) so worktree new lands there on every host and guest"
+set -euo pipefail
+
+# mise [bootstrap.directories] keys are not templated, so a root derived from the dev_root var is created here instead.
+# container:sync applies only dotfiles, tools and this task (not [bootstrap.directories]), so a guest gets /build/worktrees here, on the
+# build volume. The image build (phase1b) has neither the var nor the volume: skip it.
+[[ ${MISE_CONFIG_DIR:-} == /tmp/phase1b ]] && exit 0
+root="${SHIPKIT_WORKTREE_ROOT:-}"
+[[ ${root} == /?*/?* ]] || {
+	printf '%s\n' "bootstrap:worktree-root: SHIPKIT_WORKTREE_ROOT='${root}' is not an absolute path with two or more components" >&2
+	exit 1
+}
+mkdir -p -- "${root}"

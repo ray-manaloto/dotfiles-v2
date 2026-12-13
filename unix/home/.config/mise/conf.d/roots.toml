@@ -25,6 +25,8 @@ scratch_root = "{{ vars.dev_root }}/tmp"
 DOTFILES_DEV_ROOT = "{{ vars.dev_root }}"
 DOTFILES_REPOS_ROOT = "{{ vars.repos_root }}"
 DOTFILES_WORKTREE_ROOT = "{{ vars.worktree_root }}"
+# shipkit (>= 0.1.8) reads this name: `worktree new` places <root>/<repo>/<slug> here on every host and guest. bootstrap:worktree-root creates it.
+SHIPKIT_WORKTREE_ROOT = "{{ vars.worktree_root }}"
 DOTFILES_SCRATCH_ROOT = "{{ vars.scratch_root }}"
 # The dotfiles-v2 checkout: an exported value (a guest image sets /workspace) wins, else the checkout that holds this
 # fragment through the symlinked global config dir (five levels up from conf.d).
