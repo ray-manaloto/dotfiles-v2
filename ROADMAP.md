@@ -48,8 +48,8 @@
   - **Operating rules:**
     - Freeze, but keep CI green: work that moves no row waits in the backlog;
       anything that turns main's checks red is fixed immediately.
-    - WIP cap of 3: at most 3 PRs in flight on the critical path, plus the
-      keep-CI-green lane.
+    - Admission is resource-based (D152):
+      `mise run gate:slot --status`; a held task stays queued.
     - Stop rule: 2 review rounds per PR; after that only critical and high
       findings get commits. Bot and AI reviews are advisory and a depleted service
       never blocks (G44 enforces this in `pr:finish`).
@@ -290,8 +290,8 @@
   - [ ] [#28](https://github.com/ray-manaloto/dotfiles-v2/issues/28) Upstream
     tracker: Antigravity CLI (`agy`) Remote Control macOS bugs.
 - [ ] **Backlog (2026-11-30 lead tracker):** one line per slug; each runs in its
-  own `wt/<slug>` worktree with a `planning-with-files` plan. At most 3 task
-  agents run at once; the rest wait here.
+  own `wt/<slug>` worktree with a `planning-with-files` plan. Admission is
+  resource-based (`mise run gate:slot --status`); held tasks wait here.
   - [ ] `codex-marketplace-pin` (PR `#322`): commit-pin hook-bearing Codex
     marketplaces so upstream commits stop re-prompting hook approval.
   - [ ] `load-flaky-wallclock` (PR `#326`): load-aware wall-clock gates.
@@ -307,7 +307,7 @@
     (the pc-hub OTel fixtures now live in `ray-manaloto/pc-hub`).
   - [ ] `pc-systemd-units`: `pc:apply-system` applies allowlisted systemd units.
   - [ ] `decisions-check-hardening`: validate decisions-log rows (after `#314`).
-  - [ ] Decision rows in `#314`: at most 3 concurrent task agents; pc runner
+  - [ ] Decision rows in `#314`: pc runner
     image builds declined (Image Build stays hosted).
   - [x] `mise` bump: shipped as `2026.12.0` (not `2026.11.17`) in the
     `wt/mise-2026-12-0` PR, with the upstream CDN checksum fix

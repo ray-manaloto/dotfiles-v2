@@ -54,7 +54,7 @@ survive as launchd orphans.
 
 ## Open questions / rulings
 
-- Lead ruling: WIP cap, targeted single tests only; stop before gate:slot/pr:ship-gates/pr:ship and reply "ready for slot".
+- Lead ruling: while `mise run gate:slot --status` shows a hold, targeted single tests only; stop before gate:slot/pr:ship-gates/pr:ship and reply "ready for slot".
 - Open: is depth limit 8 acceptable (legit nesting is 1-2 levels)? Does the `push` branch's `env -u` path need the counter unset? (It is inherited; harmless.)
 - One dcg block hit (redirect to dynamic path in a heredoc script); resolved by writing the script with the Write tool, no re-run of the same command.
 

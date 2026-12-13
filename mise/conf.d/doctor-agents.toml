@@ -106,3 +106,18 @@ description = "Mixed severity: fails when a typed state in the published stream 
 run = "python3 -I -B tasks/py/doctor_checks.py roster-state-drift"
 timeout = "120s"
 hint = "Retype the named row's state from the derived one (the first word of the state cell is the claim; free text after it is a note), or re-ship a finished-unshipped worktree with `~/.local/bin/dotfiles-sanctioned pr:reship <worktree>`. Details: `mise run doctor:explain roster-state-drift`."
+
+[doctor.checks.no-agent-count-cap]
+description = "Tracked agent-facing docs, skills and handoff templates state no agent, tab or stream count cap as a rule (D152: admission is resource-based, `mise run gate:slot --status`)"
+timeout = "30s"
+run = '''
+set -u
+# CHECK_REV greps a git revision instead of the working tree (red proof on main's text); empty = working tree.
+pat='wip (cap|limit)|at most (a |the )?[0-9a-z]+ (concurrent |parallel |busy |live |task )*(agents?|tabs?|streams?)|(cap|limit|max|maximum) of [0-9a-z]+ (concurrent |task |agent )*(agents?|tabs?|streams?)|[0-9a-z]+[ -]tab (cap|rule|limit)|(agent|tab|stream)s? cap\b|soft[- ]warn'
+if hits=$(git grep -nIiE -e "$pat" ${CHECK_REV:-} -- 'AGENTS.md' 'ROADMAP.md' 'docs/agent-streams.md' 'unix/home/.agents' 'unix/home/.config/mise/assets/agent-streams'); then
+  printf '%s\n' "$hits" >&2
+  echo "agent count cap stated as a rule; admission is resource-based (D152): mise run gate:slot --status" >&2
+  exit 1
+fi
+'''
+hint = "Reword the lines above to 'admission is resource-based: `mise run gate:slot --status`'; the owner retired every agent, tab and stream count cap (D152). Historical records live in docs/decisions/."

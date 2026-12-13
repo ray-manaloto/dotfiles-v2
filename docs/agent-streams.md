@@ -93,20 +93,23 @@ crossed its threshold:
 | 1-minute load | over 2x the core count |
 
 A signal a platform does not publish (PSI off Linux, memory level off macOS) never refuses, exactly as in
-gate_slot. The launcher's thresholds mirror gate_slot's defaults, and a test pins them to gate_slot's constants.
+gate_slot. The thresholds are declared once in the fleet registry (`admission` block and
+`retention.disk_fail_percent` in `unix/home/.config/mise/assets/fleet-registry.json`); `gate_slot.py` and the
+launcher both read them from there, and `mise run gate:slot --status --json` prints the machine-readable verdict
+for any other launcher or dispatcher (`admit`, `hold` naming the signal and its value; exit 0 admits, 1 holds).
+A held task stays queued; it is not refused for good.
 
 Busy tabs are the local `claude-code`, `codex`, `antigravity` and `opencode` tabs whose status is not `done`
-(counted from `hc ls --json`). Two count rules apply, neither of them a cap:
+(counted from `hc ls --json`). The count feeds one rule, and it is not a cap:
 
 - **Safety floor (1):** with no busy agent tab, resource pressure warns instead of refusing, so one stream can
   always start. A full disk is the exception: it refuses at any count, because a launch onto a full disk fails
   every agent (the 2026-12-02 disk-full incident; gate:slot never waives its disk guard either).
-- **Soft warning (5):** at or above five busy agent tabs the launcher prints a warning naming the counted tabs
-  and records the busy tabs and any admission warnings in `launches.jsonl` — but the count alone never refuses.
-  Five is the old hard cap's value, kept only as an operator-visible marker.
+
+The launcher records the busy tabs and any admission warnings in `launches.jsonl`.
 
 The gate lanes are separate: no free lane (or an unrecognised/failed `gate:slot --status`) still refuses,
-whatever the headroom, because the three lanes are the WIP limit for heavy local gates.
+whatever the headroom, because the lanes hold the heavy local gates.
 
 ## What a launch does
 

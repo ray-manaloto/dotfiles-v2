@@ -41,7 +41,7 @@ Not verified:
 
 ## Next steps (exact order; hold until the shepherd releases a slot)
 
-1. Wait for the shepherd's release message (owner WIP cap of 3, Mac load was ~350). Run no gates or tests before that.
+1. Wait for the shepherd's release message (admission is resource-based: `mise run gate:slot --status`; Mac load was ~350). Run no gates or tests before that.
 2. `git -C <worktree> fetch origin`, merge `origin/main` if it moved (never rebase), and check whether `wt/pc-unattended-boot` has merged; the preflight code guards a missing script, so either order works.
 3. `cd <worktree> && MISE_YES=1 mise run gate:pc </dev/null` on the committed head; require exit 0 (rerun once if only the unrelated `test_pc_runner_stop` timing flake fails).
 4. Stage 1 round 3: one read-only general-purpose Agent reviewer on `git diff origin/main...HEAD`, focused on `git diff 1214385a..HEAD` minus the merge. Fix every critical, high, medium finding, commit, re-review. Because `.planning/2026-12-06-pc-update-resume/reviews/stage1.md` already exists, generate the template without overwriting (`python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template --head <sha>` to stdout or pass a new file path — `--review-report <existing>` fails with `file already exists`), keep the research array and `verification_altitude` already filled, and run `--record`.

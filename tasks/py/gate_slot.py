@@ -7,9 +7,12 @@ every child that inherits it keeps the lane busy, and the kernel frees the lane 
 
 Resource signals (a lane is admitted only while none is over its limit; the 1-minute load average is shown, never a gate, because
 it counts runnable threads regardless of nice or QoS and so cannot tell deprioritised background work from real contention):
-* Linux PSI `/proc/pressure/{cpu,memory}` `some avg10` (limits `DOTFILES_GATE_PSI_CPU_MAX` default 90, `DOTFILES_GATE_PSI_MEM_MAX` 25).
-* macOS `kern.memorystatus_vm_pressure_level` (blocks at `DOTFILES_GATE_MEMLEVEL_MAX`, default 4 = critical; warn is routine on a busy Mac).
-* macOS CPU availability (idle and nice CPU ticks, 8 percent minimum by default).
+* Linux PSI `/proc/pressure/{cpu,memory}` `some avg10` (limits `DOTFILES_GATE_PSI_CPU_MAX`, `DOTFILES_GATE_PSI_MEM_MAX`).
+* macOS `kern.memorystatus_vm_pressure_level` (blocks at `DOTFILES_GATE_MEMLEVEL_MAX`; 4 = critical; warn is routine on a busy Mac).
+* macOS CPU availability (idle and nice CPU ticks, minimum `DOTFILES_GATE_CPU_AVAILABLE_MIN`).
+The default for each limit is the fleet registry's `admission` block (`unix/home/.config/mise/assets/fleet-registry.json`), the one
+source `agents:launch` reads too; an env override applies to one invocation. `--status --json` prints the machine-readable verdict
+(`admit`, `hold` naming the signal and its value, `signals`, `thresholds`) and exits 0 to admit, 1 to hold.
 Run long compiler builds through `mise run bg:heavy -- <cmd>` so they are deprioritised.
 
 * Wait: rechecks the signals after each acquire and gives the lane back when they trip, so a waiter never sits on a lane it
@@ -67,9 +70,6 @@ GRANT_FILE = "bypass-grants.jsonl"
 GRANT_TTL = 900
 MIN_REASON = 20
 DEFAULT_MAX_WAIT = 1800.0
-PSI_CPU_MAX = 90.0
-PSI_MEM_MAX = 25.0
-MEM_LEVEL_MAX = 4.0
 HELD_ENV = "DOTFILES_GATE_HELD"
 SHIP_HELD_ENV = "DOTFILES_GATE_SHIP_HELD"
 DEFAULT_DIR = "~/dev/tmp/gate-slots"
@@ -267,6 +267,31 @@ def disk_fail_percent() -> int:
     return value
 
 
+ADMISSION_KEYS = (
+    "psi_cpu_max",
+    "psi_mem_max",
+    "mem_level_max",
+    "cpu_available_min",
+    "load_factor",
+)
+
+
+def admission_thresholds() -> dict[str, float]:
+    """The fleet registry's admission thresholds (the one source); fail closed when unreadable."""
+    path = Path(disk_hook("DOTFILES_GATE_REGISTRY") or REGISTRY)
+    try:
+        block = json.loads(path.read_text(encoding="utf-8"))["admission"]
+        values = {key: block[key] for key in ADMISSION_KEYS}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        die(EX_FAIL_CLOSED, f"cannot read admission thresholds from {path}: {exc}")
+    for key, value in values.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            die(EX_FAIL_CLOSED, f"{path}: admission.{key} must be a number")
+        if not math.isfinite(value) or value < 0:
+            die(EX_FAIL_CLOSED, f"{path}: admission.{key} must be a number >= 0")
+    return {key: float(value) for key, value in values.items()}
+
+
 def disk_reading() -> tuple[str, int, int | None]:
     """(path, used percent as df reports it, free bytes or None when stubbed)."""
     # macOS: always the data volume (never a fallback to the sealed system volume `/`); fail closed if unreadable.
@@ -333,11 +358,12 @@ def blocked_reason(
     sig: dict[str, float | None], *, waive_cpu: bool = False
 ) -> str | None:
     """Why no lane may be admitted right now, or None."""
-    cpu_max = env_float("DOTFILES_GATE_PSI_CPU_MAX", PSI_CPU_MAX)
-    mem_max = env_float("DOTFILES_GATE_PSI_MEM_MAX", PSI_MEM_MAX)
+    limits = admission_thresholds()
+    cpu_max = env_float("DOTFILES_GATE_PSI_CPU_MAX", limits["psi_cpu_max"])
+    mem_max = env_float("DOTFILES_GATE_PSI_MEM_MAX", limits["psi_mem_max"])
     if sig["psi_mem"] is not None and mem_max is not None and sig["psi_mem"] >= mem_max:
         return f"memory pressure {sig['psi_mem']:.1f}% >= {mem_max:g}%"
-    level_max = env_float("DOTFILES_GATE_MEMLEVEL_MAX", MEM_LEVEL_MAX)
+    level_max = env_float("DOTFILES_GATE_MEMLEVEL_MAX", limits["mem_level_max"])
     if (
         sig["mem_level"] is not None
         and level_max is not None
@@ -348,7 +374,7 @@ def blocked_reason(
         return None
     if sig["psi_cpu"] is not None and cpu_max is not None and sig["psi_cpu"] >= cpu_max:
         return f"cpu pressure {sig['psi_cpu']:.1f}% >= {cpu_max:g}%"
-    minimum = env_float("DOTFILES_GATE_CPU_AVAILABLE_MIN", 8.0)
+    minimum = env_float("DOTFILES_GATE_CPU_AVAILABLE_MIN", limits["cpu_available_min"])
     available = sig.get("cpu_available")
     if available is not None and minimum is not None and available < minimum:
         return f"macOS CPU idle+nice {available:.1f}% < {minimum:g}%"
@@ -761,13 +787,30 @@ def lane_state(path: Path) -> tuple[bool, str]:
         os.close(fd)
 
 
-def status(base: Path) -> int:
+def status(base: Path, as_json: bool = False) -> int:
     sig = signals()
     gnt = active_grant(base)
     reason = blocked_reason(sig)
     reading, limit = disk_reading(), disk_fail_percent()
     full = disk_full_reason(reading, limit)
     path, percent, _ = reading
+    if as_json:
+        hold = full or reason
+        out(
+            json.dumps(
+                {
+                    "admit": hold is None,
+                    "hold": hold,
+                    "signals": {**sig, "disk_percent": percent},
+                    "thresholds": {
+                        **admission_thresholds(),
+                        "disk_fail_percent": limit,
+                    },
+                },
+                sort_keys=True,
+            )
+        )
+        return 0 if hold is None else 1
     out(
         f"slots dir: {base} ({describe(sig)}; disk {path} {percent}% used (fail at {limit}%)"
         f"; admission: {('DISK FULL' if full else None) or reason or 'open'}"
@@ -808,6 +851,7 @@ class UsageParser(argparse.ArgumentParser):
 def parse(argv: list[str]) -> argparse.Namespace:
     parser = UsageParser(prog="gate_slot.py", add_help=True)
     parser.add_argument("--status", action="store_true")
+    parser.add_argument("--json", action="store_true")
     parser.add_argument("--grant", default=None, metavar="REASON")
     parser.add_argument("--max-uses", type=int)
     parser.add_argument("--ttl", type=int)
@@ -1178,6 +1222,8 @@ def publish_reason(cmd: list[str]) -> str | None:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
+    if args.json and not args.status:
+        die(EX_USAGE, "--json requires --status")
     if args.status and (args.grant is not None or args.revoke or args.cmd):
         die(
             EX_USAGE, "--status cannot be combined with --grant, --revoke, or a command"
@@ -1199,7 +1245,7 @@ def main(argv: list[str] | None = None) -> int:
             die(EX_DISK_FULL, full)
     base = lock_dir(create=not args.status)
     if args.status:
-        return status(base)
+        return status(base, args.json)
     if args.grant is not None or args.revoke:
         if args.cmd or (args.grant is not None and args.revoke):
             die(EX_USAGE, "--grant and --revoke take no command and exclude each other")
