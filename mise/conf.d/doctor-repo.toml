@@ -80,25 +80,26 @@ run = "mise run -q gh:actions-audit --check"
 timeout = "30s"
 hint = "Refresh the audit with mise run gh:actions-audit --weekly and inspect the reported findings."
 
-# Ratchet for #852: the literal dev-root paths still in tracked files may only go down, counted as lines of code/config
-# and lines of prose (*.md) so a doc edit cannot mask a new code literal. Convert a literal to {{ vars.dev_root }} /
-# {{ vars.repos_root }} / {{ vars.worktree_root }} or $DOTFILES_DEV_ROOT / $DOTFILES_REPOS_ROOT / $DOTFILES_WORKTREE_ROOT,
-# then lower the numbers in mise/dev-root-literals.baseline ("<code> <prose>"). Generated inventory/ snapshots
-# (`env:inventory --write-repo`), the roots fragment and this file are not counted; prose that must show a literal
-# example carries `dev-root: ok` on its line. The count reads the working tree.
+# Ratchet for #852, no stored number: the count of tracked lines holding a literal dev-root path is compared with the count
+# at the merge base with origin/main and may not rise in code/config (prose, *.md, is reported only). Convert a literal to
+# {{ vars.dev_root }} / {{ vars.repos_root }} / {{ vars.worktree_root }} or $DOTFILES_DEV_ROOT / $DOTFILES_REPOS_ROOT /
+# $DOTFILES_WORKTREE_ROOT. Generated inventory/ snapshots (`env:inventory --write-repo`), the roots fragment and this file are
+# not counted; a line that must show a literal example carries `dev-root: ok`. The working tree is counted. Without
+# origin/main or a merge base (CI's depth-1 checkout) or on main itself the check skips with a message; the pre-push gates enforce it.
 [doctor.checks.dev-root-literals]
-description = "Tracked lines holding a literal dev-root path (~/dev/, $HOME/dev/, ${HOME}/dev/, dev/github/ray-manaloto, Path.home() / \"dev, expanduser(\"~/dev) stay at or below the code and prose baselines"
+description = "Code lines holding a literal dev-root path (~/dev/, $HOME/dev/, ${HOME}/dev/, dev/github/ray-manaloto, Path.home() / \"dev, expanduser(\"~/dev) do not rise above the merge base with origin/main"
 run = '''
 pat='(~|\$HOME|\$\{HOME\})/dev/|dev/github/ray-manaloto|home\(\) */ *.dev|expanduser\(.~/dev'
-out=$(git grep -I -n -E "$pat" -- . ':!inventory' ':!mise/conf.d/doctor-repo.toml' ':!unix/home/.config/mise/conf.d/roots.toml'); rc=$?
-[ "$rc" -le 1 ] || { echo "dev-root-literals: git grep failed (exit $rc)" >&2; exit 1; }
-out=$(printf '%s\n' "$out" | grep -v 'dev-root: ok' || true)
-prose=$(printf '%s\n' "$out" | grep -c '^[^:]*\.md:' || true)
-code=$(printf '%s\n' "$out" | grep -c . || true); code=$((code - prose))
-read -r bc bp < mise/dev-root-literals.baseline || { echo "dev-root-literals: unreadable mise/dev-root-literals.baseline" >&2; exit 1; }
-case "$bc$bp" in ""|*[!0-9]*) echo "dev-root-literals: baseline must be '<code> <prose>' integers" >&2; exit 1 ;; esac
-[ "$code" -le "$bc" ] && [ "$prose" -le "$bp" ] || { echo "dev-root-literals: code $code (baseline $bc), prose $prose (baseline $bp)" >&2; exit 1; }
-echo "dev-root-literals: code $code/$bc, prose $prose/$bp"
+cnt() { o=$(git grep -I -n -E "$pat" $1 -- . ':!inventory' ':!mise/conf.d/doctor-repo.toml' ':!unix/home/.config/mise/conf.d/roots.toml'); [ $? -le 1 ] || exit 1
+  printf '%s\n' "$o" | sed 's/^[0-9a-f]\{40\}://' | grep -v 'dev-root: ok' | awk -F: '/^[^:]*\.md:/ { p++; next } NF { c++ } END { print c+0, p+0 }'; }
+git rev-parse -q --verify origin/main >/dev/null || { echo "dev-root-literals: skipped, no origin/main (shallow checkout)"; exit 0; }
+base=$(git merge-base HEAD origin/main) || { echo "dev-root-literals: skipped, no merge base with origin/main"; exit 0; }
+[ "$base" != "$(git rev-parse HEAD)" ] || { echo "dev-root-literals: on origin/main, nothing to compare"; exit 0; }
+a=$(cnt "$base") || { echo "dev-root-literals: git grep failed at the merge base" >&2; exit 1; }
+b=$(cnt "") || { echo "dev-root-literals: git grep failed" >&2; exit 1; }
+set -- $a $b
+[ "$3" -le "$1" ] || { echo "dev-root-literals: code lines with a literal dev-root path rose from $1 to $3 (prose $2 -> $4)" >&2; exit 1; }
+echo "dev-root-literals: code $1 -> $3, prose $2 -> $4 (merge base ${base%${base#???????}})"
 '''
-hint = "Use the roots from unix/home/.config/mise/conf.d/roots.toml (vars dev_root, repos_root, worktree_root; env DOTFILES_DEV_ROOT, DOTFILES_REPOS_ROOT, DOTFILES_WORKTREE_ROOT) instead of the literal path, or mark prose that must show an example with `dev-root: ok`. After removing literals, lower mise/dev-root-literals.baseline."
-timeout = "30s"
+hint = "Use the roots from unix/home/.config/mise/conf.d/roots.toml (vars dev_root, repos_root, worktree_root; env DOTFILES_DEV_ROOT, DOTFILES_REPOS_ROOT, DOTFILES_WORKTREE_ROOT) instead of the literal path, or mark a line that must show an example with `dev-root: ok`. See docs/dev-roots.md."
+timeout = "60s"

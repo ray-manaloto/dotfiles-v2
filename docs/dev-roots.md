@@ -21,11 +21,12 @@ in `unix/home/.config/mise/conf.d/roots.toml` and exported to every process mise
   the four `config.toml` entries, `worktree_root` and `trusted_extra` (a container sets `/workspace:/project`). It reaches
   every mise started from an activated shell or a mise task. The `mise-trusted-paths` doctor check fails when the exported
   list lacks an entry of the setting or the worktree root; keep both lists equal when you edit either.
-- **Ratchet:** the `dev-root-literals` doctor check fails when more tracked lines hold a literal dev-root path (a
-  `~`, `$HOME` or `${HOME}` prefix before `/dev/`, the owner checkout directory, a Python `Path.home()` or
-  `expanduser` form of it) than
-  `mise/dev-root-literals.baseline` records as `<code> <prose>`; prose is `*.md`. Convert a literal, then lower the numbers.
-  Prose that must show an example carries `dev-root: ok` on its line. Generated `inventory/` snapshots
-  (`env:inventory --write-repo`) are not counted. A concurrent PR that adds literals passes until it merges with this check.
+- **Ratchet:** the `dev-root-literals` doctor check stores no number. It counts tracked lines holding a literal dev-root
+  path (a `~`, `$HOME` or `${HOME}` prefix before `/dev/`, the owner checkout directory, a Python `Path.home()` or
+  `expanduser` form of it) in the working tree and at `git merge-base HEAD origin/main`, and fails when the code/config
+  count rises; prose (`*.md`) is reported only. Convert a literal and the next PR's comparison point drops with it. A line that
+  must show an example carries `dev-root: ok`; generated `inventory/` snapshots (`env:inventory --write-repo`) are not counted.
+  The check skips with a message on `origin/main` itself and where `origin/main` or a merge base is missing: CI's doctor job
+  checks out one commit, so the pre-push gates (which fetch `origin/main`) are where it is enforced.
 
 This change only declares the roots; worktree creation (shipkit) and each harness keep their current paths until the activation step.
