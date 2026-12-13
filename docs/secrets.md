@@ -90,7 +90,7 @@ required scopes are `repo`, `workflow` and `user:email`, plus one of `read:org`,
 Scopes needed on one machine only (`write:packages` for `tasks/deps/apt-mirror`) stay out of the list.
 `gh-email-readable` is the capability probe: `gh api user/emails` returns a verified primary address; it
 prints `verified=true` or `verified=false`, never the address. The check skips where the credential is a
-GitHub App lease (an installation token has no user): the lease-provisioned markers, the VM marker file and `container=docker`.
+GitHub App lease or CI token (neither has a user): the VM marker file, `container=docker` and `GITHUB_ACTIONS`.
 
 Granting an OAuth scope cannot be automated: GitHub needs one owner consent click (device flow). A failing
 check prints the exact command built from the list, for example

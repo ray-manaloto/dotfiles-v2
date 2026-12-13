@@ -4,9 +4,9 @@
 #USAGE   choices "all" "scopes" "email"
 #USAGE }
 set -uo pipefail
-# The stored owner login only: guests use App installation tokens (no user, no email), so they skip.
-if [[ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" || ${container:-} == docker ]]; then
-	echo "SKIP: gh:login-check (guest credential is an App lease, not the owner login)"
+# The stored owner login only: App installation tokens and CI tokens have no user or email, so they skip.
+if [[ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" || ${container:-} == docker || -n ${GITHUB_ACTIONS:-} ]]; then
+	echo "SKIP: gh:login-check (the credential is an App lease or CI token, not the owner login)"
 	exit 0
 fi
 here="$(cd "$(dirname "$0")" && pwd -P)"

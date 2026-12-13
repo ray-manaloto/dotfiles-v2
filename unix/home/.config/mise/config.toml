@@ -668,7 +668,7 @@ timeout = "15s"
 
 [doctor.checks.gh-keyring]
 description = "The stored gh login works without env tokens"
-run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || env -u GH_TOKEN -u GITHUB_TOKEN gh api user --silent'
+run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || [ -n "${GITHUB_ACTIONS:-}" ] || env -u GH_TOKEN -u GITHUB_TOKEN gh api user --silent'
 hint = "Run `gh auth login`. Sandboxed agents without keychain access use agent-secrets."
 timeout = "15s"
 
