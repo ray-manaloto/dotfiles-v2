@@ -24,6 +24,15 @@ class Role(BaseModel):
     effort: Effort | None = None
 
 
+class Astra(Role):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    effort: Effort
+
+
 class Codex(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -33,7 +42,7 @@ class Codex(BaseModel):
     default: Role
     review: Role
     subagent: Role
-    astra: Role
+    astra: Astra
 
 
 class HarnessModels(BaseModel):

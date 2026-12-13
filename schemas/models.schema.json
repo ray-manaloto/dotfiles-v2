@@ -16,7 +16,7 @@
         "default": { "$ref": "#/$defs/role" },
         "review": { "$ref": "#/$defs/role" },
         "subagent": { "$ref": "#/$defs/role" },
-        "astra": { "$ref": "#/$defs/role" }
+        "astra": { "allOf": [{ "$ref": "#/$defs/role" }, { "required": ["effort"] }] }
       }
     }
   },
