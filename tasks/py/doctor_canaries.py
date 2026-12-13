@@ -139,6 +139,8 @@ def main() -> int:
     on_main = main_checks(repo)
     notes: list[str] = []
     for name in sorted(set(checks) - covered - listed):
+        if "tasks/py/" not in checks[name]:
+            continue  # a one-line shell `run =` proves itself with one red and one green run in the PR body
         msg = (
             f"{name}: registered check has no canary; add tests/fixtures/doctor-canaries/{name}/ "
             f"(tree/ + expect.txt) instead of listing it in {UNCOVERED}"

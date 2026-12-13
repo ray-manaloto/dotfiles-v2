@@ -1359,13 +1359,13 @@ def test_stage1_verification_altitude_is_required_and_checked(
         _record(_load_guard(), repo, _report(data))
 
 
-def test_stage1_missing_verification_altitude_only_warns(
+def test_stage1_missing_verification_altitude_is_refused(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     data = _block(_head(repo), [])
     del data["verification_altitude"]
-    _record(_load_guard(), repo, _report(data))
-    assert "verification_altitude: missing" in capsys.readouterr().err
+    with pytest.raises(RuntimeError, match="verification_altitude: missing"):
+        _record(_load_guard(), repo, _report(data))
 
 
 def _research_fails(repo: Path, research: Any, match: str) -> None:
