@@ -2332,6 +2332,17 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
                     assert res.get("decision") == "deny", (
                         f"git-resolved {slug} (cwd={cwd}) must deny unreviewed: {res}"
                     )
+            # A `mise -C <worktree>` directory is not the target; `.` and `..` resolve to a path.
+            noplan_dir = root / "wt-root" / "real-repo" / "noplan"
+            _git("worktree", "add", "-q", "-b", "wt/noplan", str(noplan_dir))
+            dot_cwd = real_plans["dotwt"].parents[2]
+            for cwd, cmd in (
+                (real, f"mise -C {noplan_dir} run worktree:rm bogus"),
+                (dot_cwd, "git worktree remove ."),
+                (dot_cwd, "git worktree remove --force .."),
+            ):
+                res = _rm_decision(cwd, cmd)
+                assert res.get("decision") == "deny", f"{cmd!r} must deny: {res}"
             res = _rm_decision(real, "mise run worktree:rm no-such-slug")
             assert res.get("decision") == "deny", (
                 f"unknown slug must fail closed: {res}"
