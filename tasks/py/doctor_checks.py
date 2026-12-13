@@ -5834,7 +5834,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             run_check("merged config", startup)
             shutil.copytree(assets / "egm-deep", isolated_home / "egm-deep")
             for name in ("astra", "egm-deep", "luna", "review", "sol"):
-                profile = next((assets / "profiles").glob(f"{name}.config.toml*"))
+                profile = next((assets / "profiles").glob(f"{name}.config.toml*"), assets / "profiles" / name)  # fmt: skip
                 config.write_text(render(profile.read_text()), encoding="utf-8")
                 run_check(profile.name, startup)
             run_check(
