@@ -72,10 +72,14 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   docker on the `pc` host) holds those targets while the rest proceeds; the run is still `ok` (so `last-success` advances and the age/behind
   warnings stop), the receipt lists `held`, and `HELD` is reported. A run where every target is held is `partial`.
   `--off` clears it. A bare `touch <state>/hold` or `DOTFILES_LOCKSTEP_HOLD=1` does the same.
-- **Doctor:** the warn-only `lockstep-sync` check warns when the last all-target sync is more than
-  `DOTFILES_LOCKSTEP_MAX_MERGES` (3) merges or `DOTFILES_LOCKSTEP_MAX_HOURS` (24) hours behind `origin/main`, when a target
+- **Doctor:** the `lockstep-sync` check FAILS when the last all-target sync is more than
+  `DOTFILES_LOCKSTEP_MAX_MERGES` (3) merges or `DOTFILES_LOCKSTEP_MAX_HOURS` (24) hours behind `origin/main` (it only warns while
+  a runner is live, because the doctors that run inside a sync would otherwise fail the sync that clears the lag). It warns when a target
   failed, when a target is held, or when a pending sync has no runner. `pr:land` prints the same lines before it triggers the next sync. It
-  stays silent on a machine that never ran `sync:all`.
+  fails when the lock-step state directory exists but holds no successful all-target sync, and stays silent only where `sync:all` never ran (no state directory).
+- **System files:** the sync never applies them. `pc:sync` runs `--only dotfiles,tools,task`; system files, services and the
+  firewall change only through `pc:apply-system` (`--apply`, plus `--allow-runner-change` when runner content changes and every slot is idle).
+  A pending one fails the pc target's `bootstrap-status` and `bootstrap-plan` doctor rows in the sync, and `mise run pc:apply-system` previews it.
 - **Auto trigger (event source):** nothing has to land through `pr:land` any more. The `sync-watch` pitchfork cron (every
   5 minutes, `unix/home/.config/pitchfork/config.toml`, Mac host) runs `mise run sync:watch`: one `git ls-remote origin main`;
   when `main` moved it appends a `dev.dotfiles-v2.main.changed` event (CloudEvents JSON: `data.sha`, `data.previous_sha`) and,

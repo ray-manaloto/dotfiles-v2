@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+#MISE description="Install the planning-with-files release store (~/.local/share/agy-pwf/current) from the Codex plugin cache so shipkit worktree new can read its manifest in a guest"
+set -euo pipefail
+
+# shipkit's worktree new reads ~/.local/share/agy-pwf/current/.agy-pwf-release.json. A Mac host fills it through the agy-pwf-sync
+# LaunchAgent and session hook; a guest has neither, so every bootstrap run syncs it once from the guest's own Codex plugin cache.
+# The image build has no Codex plugin cache yet and an unrelated HOME layout: skip there and wherever the cache is absent.
+[[ ${container:-} == docker ]] || exit 0
+cache="${HOME}/.codex/plugins/cache/planning-with-files"
+[[ -d ${cache} ]] || {
+	printf '%s\n' "bootstrap:agy-pwf: no Codex planning-with-files plugin cache at ${cache}; skipped" >&2
+	exit 0
+}
+hook="${HOME}/.gemini/config/hooks/agy-pwf-sync.py"
+[[ -f ${hook} ]] || {
+	printf '%s\n' "bootstrap:agy-pwf: ${hook} is missing; skipped" >&2
+	exit 0
+}
+exec python3 -I -B "${hook}" --json </dev/null

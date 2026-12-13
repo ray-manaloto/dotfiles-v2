@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Remove a sibling git worktree and its wt/<slug> branch"
+#MISE description="Remove a git worktree (any layout) and its wt/<slug> branch"
 #USAGE arg "<slug>" help="Worktree slug to remove"
 #USAGE flag "--force" help="Force remove even with uncommitted changes or unmerged branch"
 set -euo pipefail

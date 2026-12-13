@@ -685,6 +685,8 @@ depends = [
   "bootstrap:opencode",
   "bootstrap:zcode",
   "bootstrap:skills",
+  "bootstrap:worktree-root",
+  "bootstrap:agy-pwf",
 ]
 
 [settings]

@@ -4,7 +4,7 @@
 #USAGE flag "--sha <sha>" help="Pin the guest checkout to this commit (40 hex, must be on origin/<ref>) instead of the branch tip"
 #USAGE flag "--allow-rewind" help="Allow moving the guest checkout to a ref that does not contain its HEAD"
 # Exit codes: 3 refused by the clean-tree or monotonic guard, 5 guest mise older than the min_version floor, 4 VM not reachable, 75 another
-# vm:sync holds the lock. Bootstrap runs `--only dotfiles,tools,task`: launchd agents, services and
+# vm:sync holds the lock. Bootstrap runs `--only dotfiles,tools,task`, then applies `[bootstrap.packages]`: launchd agents, services and
 # the other `files`-style parts belong to `vm:up`, so a sync never restarts the guest's tailscaled.
 set -euo pipefail
 
@@ -127,6 +127,9 @@ export MISE_YES=1
   --config-dir unix/home/.config/mise \
   --only dotfiles,tools,task \
   --force-dotfiles --yes
+# Declared brew packages (config.macos.toml, config.vm.toml) are user-level and idempotent; without this a package
+# added after vm:up (brew:rsync, #843) never reaches the VM and doctor rsync-mkpath and mise-doctor-clean stay red.
+/usr/local/bin/mise -E macos,vm -C "${HOME}" bootstrap packages apply --yes </dev/null
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune --apply --allow-prune-skip
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune-codex-otel --apply
 # Trust the checkout and the managed config dir for agy and Codex (harness-trust).

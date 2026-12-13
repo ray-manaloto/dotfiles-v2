@@ -12,10 +12,11 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/env_policy_language_lint.py"
 hint = "Rewrite the flagged line as one environment-neutral rule, or keep a real technical difference as a mechanism and mark the line `env-policy: ok <reason>`. See `docs/project-containers.md` Parity classes (D103)."
 
-# Warn-only like roadmap-drift (always exits 0, so mise hides the WARN lines): `pr:land` prints them before it triggers
-# the next sync, and `mise run sync:all --status` or `mise run doctor:explain lockstep-sync` shows them.
+# Fails when the last all-target sync is behind origin/main by more than the allowed merges or hours (unless a runner is live:
+# the doctors inside a sync run this check). A failed or held target only warns, and a warning exits 0 so mise hides its
+# line: `pr:land` prints them before it triggers the next sync, and `mise run sync:all --status` or `mise run doctor:explain lockstep-sync` shows them.
 [doctor.checks.lockstep-sync]
-description = "Warn-only: the last all-target (D20) lock-step sync is behind origin/main by more than 3 merges or 24h, failed on a target, or a target is held; skipped in CI and repo scope"
+description = "The last all-target (D20) lock-step sync is at most 3 merges and 24h behind origin/main (fails past that, except while a runner is live); a failed or held target warns; skipped in CI and repo scope"
 run = "python3 -I -B tasks/py/lockstep_sync.py doctor"
 timeout = "60s"
 hint = "Run `mise run sync:all` (or wait for the background sync after the next `pr:land`); a held pc is cleared with `mise run sync:hold --off`. Details: `mise run doctor:explain lockstep-sync`."

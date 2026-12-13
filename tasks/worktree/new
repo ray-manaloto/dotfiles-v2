@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Create a sibling git worktree with an isolated planning-with-files PLAN_ID pinned in mise.local.toml"
+#MISE description="Create a git worktree at <worktree root>/<repo>/<slug> (SHIPKIT_WORKTREE_ROOT) with an isolated planning-with-files PLAN_ID pinned in mise.local.toml"
 #USAGE arg "<slug>" help="Worktree and plan slug (lowercase alphanumeric, dashes, underscores)"
 #USAGE flag "--base <ref>" default="HEAD" help="Git ref to branch from"
 #USAGE flag "--issue <issue>" help="GitHub issue number to link with this worktree and PLAN_ID"
