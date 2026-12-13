@@ -53,5 +53,5 @@ command -v codex >/dev/null || { echo "codex not installed: offered-model check 
 m=$(jq -r .codex.astra.model "$d")
 codex debug models </dev/null | jq -e --arg m "$m" 'any(.models[]; .slug == $m)' >/dev/null || { echo "installed Codex does not offer $m"; exit 1; }
 '''
-hint = "Name the model only in unix/home/.config/mise/data/models.json and read it from mise `[vars]` (`{{ vars.codex_astra_model }}`); update Codex (`codex --version`) when it does not list the id."
+hint = "Name the model only in unix/home/.config/mise/data/models.json and read it through the mise var codex_astra_model; update Codex (`codex --version`) when it does not list the id."
 timeout = "30s"
