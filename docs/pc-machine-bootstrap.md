@@ -495,6 +495,11 @@ copy started; anything added or replaced afterwards is left and reported as `not
 verified copy`. A concurrent writer can still race the single unlink of an entry between its
 check and its removal; the source tree is not isolated during the copy.
 
+Trash entries are kept for `DOTFILES_TRASH_RETENTION_DAYS` (default 30, declared once in the global mise `config.toml`
+`[env]`; owner: "make configurable, default to 30 days"). `host:prune --apply`, run daily by `maintenance:daily`, removes older
+entries and their `.trashinfo` (age from the timestamp suffix, else mtime; a dry run only lists them), and the doctor check
+`trash-retention` fails when one is older than the retention plus 2 days.
+
 Quote the path. If your shell expands `~` to the local home, the
 task maps it back to the remote home. Add `--dry-run` to preview the move.
 

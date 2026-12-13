@@ -17,6 +17,16 @@ run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "doc
 hint = "Run `mise run disk:check` for the details. Preview what can go with `mise run host:reclaim`, then add --apply; start the watch with `mise run host:services --apply-files` (docs/disk-watch.md)."
 timeout = "60s"
 
+# The Trash that `pc:trash` fills is pruned by `host:prune --apply` (maintenance:daily): an entry older than the declared
+# retention (DOTFILES_TRASH_RETENTION_DAYS) plus 2 days means that job is not running. Age comes from the
+# `<name>.<YYYYmmddTHHMMSS.NNNNNNNNN+-HHMM>` suffix, else mtime.
+[doctor.checks.trash-retention]
+description = "The Linux Trash holds no entry older than DOTFILES_TRASH_RETENTION_DAYS + 2 days (host:prune retention is running)"
+os = "linux"
+run = '''t="${XDG_DATA_HOME:-$HOME/.local/share}/Trash/files"; [ -d "$t" ] || exit 0; : "${DOTFILES_TRASH_RETENTION_DAYS:?not set (config.toml [env])}"; lim=$(( $(date +%s) - (DOTFILES_TRASH_RETENTION_DAYS + 2) * 86400 )); rc=0; for p in "$t"/* "$t"/.[!.]*; do [ -e "$p" ] || [ -L "$p" ] || continue; n="${p##*/}"; ns="${n##*.}"; a="${n%.*}"; d="${a##*.}"; e=""; case "$d.$ns" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][+-][0-9][0-9][0-9][0-9]) z="${ns#?????????}"; e=$(date -d "$(echo "$d" | sed 's/\(....\)\(..\)\(..\)T\(..\)\(..\)\(..\)/\1-\2-\3 \4:\5:\6/') $z" +%s 2>/dev/null) ;; esac; [ -n "$e" ] || e=$(stat -c %Y "$p"); if [ "$e" -lt "$lim" ]; then echo "trash-retention: $n is older than ${DOTFILES_TRASH_RETENTION_DAYS}+2 days" >&2; rc=1; fi; done; exit $rc'''
+hint = "The Trash retention is not running: `mise run host:prune` lists the entries, `mise run host:prune --apply` removes them; check the maintenance-daily timer (docs/fleet-registry.md, Maintenance umbrella)."
+timeout = "30s"
+
 [doctor.checks.mise-fallback-dir]
 description = "In containers, mise's fallback data dir is empty and read-only"
 os = "linux"

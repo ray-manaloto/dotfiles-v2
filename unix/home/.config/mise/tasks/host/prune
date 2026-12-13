@@ -71,6 +71,84 @@ for link in sorted(tracked_dir.iterdir()):
             print(f"WOULD UNTRACK ignored config: {link.name} -> {target}")
 PY
 
+# 0b. Trash retention (Linux): entries `mise run pc:trash` filled are removed once older than
+#     DOTFILES_TRASH_RETENTION_DAYS (declared in config.toml [env]; the doctor check trash-retention reads it too).
+#     Age comes from the `<name>.<YYYYmmddTHHMMSS.NNNNNNNNN+-HHMM>` suffix, else the entry's own mtime.
+if [[ "$(uname -s)" != "Linux" ]]; then
+	echo "SKIP  Trash retention: only the freedesktop Trash on Linux is managed (macOS Trash is out of scope)"
+else
+	python3 - "${apply}" "${XDG_DATA_HOME:-${home_dir}/.local/share}" <<'PY'
+import os
+import re
+import shutil
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+apply = sys.argv[1] == "true"
+data_home = Path(sys.argv[2])
+trash = data_home / "Trash"
+files_dir = trash / "files"
+info_dir = trash / "info"
+
+if not files_dir.is_dir():
+    print(f"SKIP  Trash retention: no {files_dir}")
+    sys.exit(0)
+
+raw_days = os.environ.get("DOTFILES_TRASH_RETENTION_DAYS", "")
+if not re.fullmatch(r"[1-9][0-9]*", raw_days):
+    print(
+        f"ERROR Trash retention: DOTFILES_TRASH_RETENTION_DAYS must be a positive integer, got '{raw_days}'",
+        file=sys.stderr,
+    )
+    sys.exit(2)
+cutoff = time.time() - int(raw_days) * 86400
+
+# Stay inside the data dir: a symlinked Trash, files or info dir is refused, never followed.
+real_data = data_home.resolve(strict=True)
+for sub in (trash, files_dir, info_dir):
+    if sub.is_symlink() or (sub.exists() and real_data not in sub.resolve(strict=True).parents):
+        print(f"ERROR Trash retention: {sub} is a symlink or resolves outside {real_data}", file=sys.stderr)
+        sys.exit(1)
+
+stamp_re = re.compile(r"\.(\d{8}T\d{6})\.\d{9}([+-]\d{4})$")
+
+
+def entry_epoch(entry: os.DirEntry) -> float:
+    match = stamp_re.search(entry.name)
+    if match:
+        try:
+            return datetime.strptime(match.group(1) + match.group(2), "%Y%m%dT%H%M%S%z").timestamp()
+        except ValueError:
+            pass
+    return entry.stat(follow_symlinks=False).st_mtime
+
+
+failed = False
+for entry in sorted(os.scandir(files_dir), key=lambda e: e.name):
+    epoch = entry_epoch(entry)
+    if epoch >= cutoff:
+        continue
+    note = f"{entry.path} (age {int((time.time() - epoch) // 86400)}d > {raw_days}d)"
+    if not apply:
+        print(f"WOULD REMOVE Trash entry: {note}")
+        continue
+    try:
+        if entry.is_dir(follow_symlinks=False):
+            shutil.rmtree(entry.path)
+        else:
+            os.unlink(entry.path)
+        (info_dir / f"{entry.name}.trashinfo").unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"ERROR Trash retention: {entry.path}: {exc}", file=sys.stderr)
+        failed = True
+        continue
+    print(f"REMOVED Trash entry: {note}")
+sys.exit(1 if failed else 0)
+PY
+fi
+
 # 1. mise prune --configs, mise prune (enabled + disabled backends), cache prune, and mise reshim --force
 if [[ ${apply} == "true" ]]; then
 	mise -C "${home_dir}" prune --configs --yes
