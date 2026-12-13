@@ -73,7 +73,7 @@ d=$(mise -C ~ env -J | jq -r '.SHIPKIT_WORKTREE_ROOT // ""'); [ -n "$d" ] || { e
 [ -d "$d" ] && [ -w "$d" ] || { echo "guest-worktree-root: $d is missing or not writable" >&2; exit 1; }
 mp=$(stat -c %m "$d"); [ "$mp" != / ] || { echo "guest-worktree-root: $d is on the container's writable layer (no mount)" >&2; exit 1; }
 '''
-hint = "Run `mise run container:sync` (it creates the directory from [bootstrap.directories] in config.container.toml); the root is the guest's worktree_root var on the build volume. See docs/dev-roots.md."
+hint = "Run `mise run container:sync` (its bootstrap task bootstrap:worktree-root creates the directory); the root is the guest's worktree_root var on the build volume. See docs/dev-roots.md."
 timeout = "30s"
 
 # New worktrees belong under the worktree root (<root>/<repo>/<slug>; shipkit reads SHIPKIT_WORKTREE_ROOT). Older ones are migrated

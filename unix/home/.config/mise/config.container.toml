@@ -165,13 +165,6 @@ owner = "dev"
 group = "dev"
 mode = "0755"
 
-# The worktree_root var above, created at sync (owner dev; bootstrap:worktree-root is then a no-op) so `worktree:new` finds it on the persistent build volume (keep both in step;
-# the guest-worktree-root doctor check fails when the exported root is missing or not on a mount).
-[bootstrap.directories."/build/worktrees"]
-owner = "dev"
-group = "dev"
-mode = "0755"
-
 [bootstrap.directories."/build/sccache"]
 owner = "dev"
 group = "dev"
