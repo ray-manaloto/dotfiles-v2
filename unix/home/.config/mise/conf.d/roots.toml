@@ -12,11 +12,12 @@
 # Trust: mise [settings] are not templated, so trusted_config_paths cannot name these vars. The environment variable
 # MISE_TRUSTED_CONFIG_PATHS is honoured and REPLACES the settings list (it does not add to it), so the export below
 # carries the whole list: the four entries of config.toml's trusted_config_paths, the worktree root and trusted_extra.
-# It is built in [env] because per-target var values are final there. Keep it equal to that list plus the worktree
+# A value the caller already exported (CI workspace trust) is appended once; the nested mise sees the worktree root in it
+# and appends nothing. It is built in [env] because per-target var values are final there. Keep it equal to that list plus the worktree
 # root; the mise-trusted-paths doctor check compares the two.
 
 [vars]
-dev_root = "{% set d = get_env(name='DOTFILES_DEV_ROOT', default='') | trim %}{% if d %}{{ d }}{% else %}{{ get_env(name='HOME', default='') }}/dev{% endif %}"
+dev_root = "{% set d = get_env(name='DOTFILES_DEV_ROOT', default='') | trim | trim_end(pat='/') %}{% if d %}{{ d }}{% else %}{{ get_env(name='HOME', default='') }}/dev{% endif %}"
 repos_root = "{{ vars.dev_root }}/github"
 worktree_root = "{{ vars.dev_root }}/worktrees.noindex"
 trusted_extra = ""
@@ -25,4 +26,4 @@ trusted_extra = ""
 DOTFILES_DEV_ROOT = "{{ vars.dev_root }}"
 DOTFILES_REPOS_ROOT = "{{ vars.repos_root }}"
 DOTFILES_WORKTREE_ROOT = "{{ vars.worktree_root }}"
-MISE_TRUSTED_CONFIG_PATHS = "{{ get_env(name='HOME', default='') }}/.config/mise:{{ vars.repos_root }}/ray-manaloto:{{ get_env(name='HOME', default='') }}/.codex/worktrees:{{ vars.dev_root }}/dotfiles-v2:{{ vars.worktree_root }}{% if vars.trusted_extra %}:{{ vars.trusted_extra }}{% endif %}"
+MISE_TRUSTED_CONFIG_PATHS = "{{ get_env(name='HOME', default='') }}/.config/mise:{{ vars.repos_root }}/ray-manaloto:{{ get_env(name='HOME', default='') }}/.codex/worktrees:{{ vars.dev_root }}/dotfiles-v2:{{ vars.worktree_root }}{% if vars.trusted_extra %}:{{ vars.trusted_extra }}{% endif %}{% set prev = get_env(name='MISE_TRUSTED_CONFIG_PATHS', default='') %}{% if prev and vars.worktree_root not in prev %}:{{ prev }}{% endif %}"

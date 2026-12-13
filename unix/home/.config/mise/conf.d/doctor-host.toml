@@ -51,7 +51,7 @@ run = '''
 e=$(mise -C ~ env -J) || exit 1
 for v in DOTFILES_DEV_ROOT DOTFILES_REPOS_ROOT DOTFILES_WORKTREE_ROOT; do
   p=$(printf '%s' "$e" | jq -r --arg v "$v" '.[$v] // ""')
-  case "$p" in /?*/?*) ;; *) echo "dev-roots-sane: $v='$p' must be absolute with at least two path components" >&2; exit 1 ;; esac
+  case "$p" in *//*) ;; /?*/?*) continue ;; esac; echo "dev-roots-sane: $v='$p' must be absolute, have two or more components and no double slash" >&2; exit 1
 done
 '''
 hint = "Unset DOTFILES_DEV_ROOT (the default is $HOME/dev) or set it to an absolute directory such as /srv/dev; check that HOME is set. See docs/dev-roots.md."

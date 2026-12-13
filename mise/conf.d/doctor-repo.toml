@@ -85,16 +85,17 @@ hint = "Refresh the audit with mise run gh:actions-audit --weekly and inspect th
 # {{ vars.dev_root }} / {{ vars.repos_root }} / {{ vars.worktree_root }} or $DOTFILES_DEV_ROOT / $DOTFILES_REPOS_ROOT /
 # $DOTFILES_WORKTREE_ROOT. Generated inventory/ snapshots (`env:inventory --write-repo`), the roots fragment and this file are
 # not counted; a line that must show a literal example carries `dev-root: ok`. The working tree is counted. Without
-# origin/main or a merge base (CI's depth-1 checkout) or on main itself the check skips with a message; the pre-push gates enforce it.
+# origin/main or a merge base (CI's depth-1 checkout) or on main itself the check skips with a message; the local ship gates enforce it (pr:ship-gates runs `mise doctor project`).
 [doctor.checks.dev-root-literals]
 description = "Code lines holding a literal dev-root path (~/dev/, $HOME/dev/, ${HOME}/dev/, dev/github/ray-manaloto, Path.home() / \"dev, expanduser(\"~/dev) do not rise above the merge base with origin/main"
 run = '''
+cd "$(git rev-parse --show-toplevel)" || exit 1
 pat='(~|\$HOME|\$\{HOME\})/dev/|dev/github/ray-manaloto|home\(\) */ *.dev|expanduser\(.~/dev'
 cnt() { o=$(git grep -I -n -E "$pat" $1 -- . ':!inventory' ':!mise/conf.d/doctor-repo.toml' ':!unix/home/.config/mise/conf.d/roots.toml'); [ $? -le 1 ] || exit 1
   printf '%s\n' "$o" | sed 's/^[0-9a-f]\{40\}://' | grep -v 'dev-root: ok' | awk -F: '/^[^:]*\.md:/ { p++; next } NF { c++ } END { print c+0, p+0 }'; }
 git rev-parse -q --verify origin/main >/dev/null || { echo "dev-root-literals: skipped, no origin/main (shallow checkout)"; exit 0; }
 base=$(git merge-base HEAD origin/main) || { echo "dev-root-literals: skipped, no merge base with origin/main"; exit 0; }
-[ "$base" != "$(git rev-parse HEAD)" ] || { echo "dev-root-literals: on origin/main, nothing to compare"; exit 0; }
+[ "$base" != "$(git rev-parse HEAD)" ] || ! git diff --quiet HEAD || { echo "dev-root-literals: on origin/main, nothing to compare"; exit 0; }
 a=$(cnt "$base") || { echo "dev-root-literals: git grep failed at the merge base" >&2; exit 1; }
 b=$(cnt "") || { echo "dev-root-literals: git grep failed" >&2; exit 1; }
 set -- $a $b
