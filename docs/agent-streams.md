@@ -40,7 +40,7 @@ therefore reads the guest's process list (`container:shell ... ps`), matches a `
 carry `--name <name> --remote-control <name>` (project guests share one process list, so `claude` alone never matches),
 and refuses to start a second session while one runs. `--replace` ends it first with `kill -TERM <verified pid>` (never
 a name pattern) and waits for the exit (30 s budget, checked after each process read, which has its own 60 s subprocess timeout). `--resume` adds `container:rc --resume` (`claude --continue`), so the
-same conversation and remote-control session return in a new window-owned tab.
+same conversation and remote-control session return in a new window-owned tab. `--continue` picks the project guest's most recent conversation, not one selected by name (a name lookup can open an interactive picker); that is right while each project guest runs one named session.
 
 Doctor row `agent-tabs-in-repo-space` fails when a live agent terminal has no space, is a child that dies with its
 parent, or sits in a space not named after its repository: the `--project` in its argv for a container session (it runs in the guest, so the Mac-side folder is irrelevant), else the folder it was opened in or runs in.
