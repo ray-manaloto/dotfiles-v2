@@ -110,7 +110,7 @@ def test_new_worktree_needs_only_an_agy_folder_and_no_extra_claude_or_codex_entr
 ) -> None:
     env, home, repo = _scratch(tmp_path)
     assert _run(env).returncode == 0
-    wt = home / "dev" / "github" / "ray-manaloto" / "proj-wt"
+    wt = home / "elsewhere" / "proj" / "x"
     _git(repo, "worktree", "add", "-q", str(wt), "-b", "wt/x")
 
     red = _run(env, "--check")
@@ -136,9 +136,8 @@ def test_claude_trust_keeps_existing_project_fields_and_ignores_third_party_clon
         encoding="utf-8",
     )
     other = repo.parent / "third-party"
-    other.mkdir()
-    _git(other, "init", "-q", ".")
-    _git(other, "remote", "add", "origin", "https://github.com/someone-else/x.git")
+    _git(repo.parent, "clone", "-q", str(repo), str(other))  # origin is not the owner's
+    _git(other, "worktree", "add", "-q", str(home / "tp-wt"), "-b", "wt/tp")
 
     assert _run(env).returncode == 0
     claude = json.loads((home / ".claude.json").read_text(encoding="utf-8"))
@@ -148,6 +147,7 @@ def test_claude_trust_keeps_existing_project_fields_and_ignores_third_party_clon
         "hasTrustDialogAccepted": True,
     }
     assert str(other) not in claude["projects"]
+    assert "tp-wt" not in (home / ".gemini/antigravity-cli/settings.json").read_text()
 
 
 @needs_tools

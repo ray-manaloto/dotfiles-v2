@@ -23,7 +23,7 @@ controls_dst="${mods_dir}/env-board-controls"
 disk_dst="${mods_dir}/disk-stats"
 
 # Checkout resolution: HERDR_MODS_SRC wins, else the opencode-utils sibling
-# of this dotfiles checkout. Without the checkout (guests, CI) the owned-mod
+# of this repo's main checkout (resolved through git, so a worktree anywhere works). Without the checkout (guests, CI) the owned-mod
 # sync is skipped, never failed. HERDR_USAGE_LIMITS_SRC is retired with the
 # upstream clone-rsync (it named a nozikov clone, not this checkout).
 if [[ -n ${HERDR_USAGE_LIMITS_SRC:-} && -z ${HERDR_MODS_SRC:-} ]]; then
@@ -37,6 +37,10 @@ else
 	# so a symlinked ~/.config/mise (Option A) would land outside the checkout.
 	script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 	repo_root="$(cd "${script_dir}/../../../../../.." && pwd -P)"
+	# A linked worktree may live anywhere, so the sibling is looked up beside the MAIN checkout
+	# (git's common dir), not beside this worktree.
+	common_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+	[[ ${common_dir##*/} == ".git" ]] && repo_root="$(dirname "${common_dir}")"
 	src_root="$(dirname "${repo_root}")/opencode-utils"
 fi
 src_mods="${src_root}/tools/herdr-mods/mods"
@@ -47,7 +51,7 @@ if [[ -d ${src_mods} && -d ${src_kit} ]]; then
 elif [[ -n ${src_override} ]]; then
 	echo "bootstrap:herdr-mods: ${src_override} is not an opencode-utils checkout (no tools/herdr-mods); skipping owned-mod sync" >&2
 else
-	echo "bootstrap:herdr-mods: no opencode-utils checkout at ${src_root}; skipping owned-mod sync" >&2
+	echo "bootstrap:herdr-mods: no opencode-utils checkout at ${src_root} (looked beside the main dotfiles checkout; set HERDR_MODS_SRC to override); skipping owned-mod sync" >&2
 fi
 
 # Managed copy set: upstream test/ and the Herdr-written generated/ surfaces

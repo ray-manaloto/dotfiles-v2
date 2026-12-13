@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -834,6 +835,65 @@ def _plans_for_worktree_dir(wt_dir: Path, slug: str) -> list[Path]:
     return [p for p in found if p.is_file()]
 
 
+def _git_worktree_entries(start: Path) -> list[tuple[Path, str]]:
+    """`(path, branch ref)` for every worktree git knows from `start`, main checkout first."""
+    if not start.is_dir():
+        return []
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_DIR")}
+    for key in ("GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
+        env.pop(key, None)
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(start), "worktree", "list", "--porcelain", "-z"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    entries: list[tuple[Path, str]] = []
+    path: Path | None = None
+    branch = ""
+    for field in [*proc.stdout.split("\0"), ""]:
+        if field.startswith("worktree "):
+            path, branch = Path(field[len("worktree ") :]), ""
+        elif field.startswith("branch "):
+            branch = field[len("branch ") :]
+        elif not field and path is not None:
+            entries.append((path, branch))
+            path = None
+    return entries
+
+
+def _git_worktree_dirs(
+    base_dir: Path | None, slug: str, extra_wt_dirs: list[Path]
+) -> list[Path]:
+    """Linked worktrees for `slug` as git reports them, wherever they live.
+
+    Asks git from the cwd and every `-C`/path argument (so the answer is the same from the
+    main checkout or from inside any worktree). A worktree matches by its `wt/<slug>`
+    branch, by an exact path argument, or by directory name `<slug>` / `<repo>-<slug>`.
+    """
+    starts = [d for d in (base_dir, *extra_wt_dirs) if d is not None]
+    wanted = {str(d.resolve(strict=False)) for d in extra_wt_dirs}
+    found: list[Path] = []
+    for start in starts:
+        entries = _git_worktree_entries(start)
+        for wt_path, branch in entries[1:]:
+            resolved = wt_path.resolve(strict=False)
+            if (
+                branch == f"refs/heads/wt/{slug}"
+                or str(resolved) in wanted
+                or wt_path.name in (slug, f"{entries[0][0].name}-{slug}")
+            ) and resolved not in found:
+                found.append(resolved)
+    return found
+
+
 def _candidate_worktree_plans(base_dir: Path | None, slug: str) -> list[Path]:
     roots: list[Path] = []
     pwf_root_raw = os.environ.get("PWF_PLAN_ROOT", "").strip()
@@ -1088,6 +1148,7 @@ def _check_worktree_rm(
     valid_outcomes = ("proposed", "no_new_proposals", "applied")
 
     for slug, extra_wt_dirs in targets:
+        resolved_by_git = False
         plans = _candidate_worktree_plans(base_dir, slug)
         seen_keys = {str(p.resolve(strict=False)) for p in plans}
         for wt_dir in extra_wt_dirs:
@@ -1096,8 +1157,22 @@ def _check_worktree_rm(
                 if ekey not in seen_keys:
                     seen_keys.add(ekey)
                     plans.append(extra_plan)
+        for git_wt in _git_worktree_dirs(base_dir, slug, extra_wt_dirs):
+            resolved_by_git = True
+            for extra_plan in _plans_for_worktree_dir(git_wt, slug):
+                ekey = str(extra_plan.resolve(strict=False))
+                if ekey not in seen_keys:
+                    seen_keys.add(ekey)
+                    plans.append(extra_plan)
         if not plans:
-            continue
+            if resolved_by_git:
+                continue
+            return _deny(
+                f"PWF/learn guard: cannot resolve a worktree for '{slug}' "
+                "(`git worktree list` has no matching entry). Refusing the removal "
+                "because its plan's `/learn` review cannot be checked; verify the "
+                "slug with `git worktree list` and retry from the main checkout."
+            )
 
         for plan_path in plans:
             try:
@@ -2195,6 +2270,90 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
                 f"case 18b matching error_count should allow: {res18b}"
             )
             checks.append("worktree_rm_errors_encountered_cross_check")
+
+            # 18b. Worktrees resolve through git, wherever they live (arbitrary root,
+            # `.worktrees` dir), from the main checkout or another worktree; an unknown
+            # slug fails closed.
+            real = root / "real-repo"
+            real.mkdir()
+            git_env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}
+
+            def _git(*argv: str) -> None:
+                subprocess.run(
+                    ["git", "-C", str(real), *argv],
+                    check=True,
+                    capture_output=True,
+                    env=git_env,
+                )
+
+            _git("init", "-q", "-b", "main")
+            _git(
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "i",
+            )
+            real_plans: dict[str, Path] = {}
+            for slug, wt_dir in (
+                ("rootwt", root / "wt-root" / "real-repo" / "rootwt"),
+                ("dotwt", root / "real-repo.worktrees" / "dotwt"),
+            ):
+                wt_dir.parent.mkdir(parents=True, exist_ok=True)
+                _git("worktree", "add", "-q", "-b", f"wt/{slug}", str(wt_dir))
+                real_plans[slug] = wt_dir / ".planning" / slug / "task_plan.md"
+                real_plans[slug].parent.mkdir(parents=True)
+                real_plans[slug].write_text(
+                    "# W\n\n### Phase 1: Do\n**Status:** complete\n", encoding="utf-8"
+                )
+
+            def _rm_decision(cwd: Path, command: str) -> dict[str, Any]:
+                return _run_hook(
+                    {
+                        "cwd": str(cwd),
+                        "toolCall": {
+                            "name": "run_command",
+                            "args": {"CommandLine": command},
+                        },
+                    }
+                )
+
+            os.environ["XDG_STATE_HOME"] = str(root / "xdg-state-18b")
+            for slug, plan in real_plans.items():
+                for cwd in (real, plan.parents[2]):
+                    res = _rm_decision(cwd, f"mise run worktree:rm {slug}")
+                    assert res.get("decision") == "deny", (
+                        f"git-resolved {slug} (cwd={cwd}) must deny unreviewed: {res}"
+                    )
+            res = _rm_decision(real, "mise run worktree:rm no-such-slug")
+            assert res.get("decision") == "deny", (
+                f"unknown slug must fail closed: {res}"
+            )
+            reviewed = real_plans["rootwt"]
+            reviews_18b = _shared_reviews_path()
+            reviews_18b.parent.mkdir(parents=True, exist_ok=True)
+            reviews_18b.write_text(
+                json.dumps(
+                    {
+                        "plan_key": str(reviewed.resolve()),
+                        "plan_sha256": hashlib.sha256(
+                            reviewed.read_bytes()
+                        ).hexdigest(),
+                        "outcome": "no_new_proposals",
+                        "timestamp_unix_ns": 500,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            assert _rm_decision(real, "mise run worktree:rm rootwt") == _allow(), (
+                "reviewed git-resolved worktree must allow"
+            )
+            checks.append("worktree_rm_resolved_through_git_fail_closed")
 
             # 19. Claude/Codex harness modes reuse the same PLAN_ID enforcement:
             # no pin (ambiguous plans) denies, mise.local.toml pin allows.

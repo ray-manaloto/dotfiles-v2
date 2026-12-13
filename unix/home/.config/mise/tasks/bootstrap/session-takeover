@@ -13,7 +13,7 @@ dst="${config_home}/opencode/plugins/session-takeover"
 
 # Checkout resolution: OPENCODE_UTILS_SRC wins, then HERDR_MODS_SRC (both
 # artifacts come from the same checkout), else the opencode-utils sibling of
-# this dotfiles checkout. Without the checkout the install is skipped, never
+# this repo's main checkout (resolved through git, so a worktree anywhere works). Without the checkout the install is skipped, never
 # failed.
 src_override="${OPENCODE_UTILS_SRC:-${HERDR_MODS_SRC:-}}"
 if [[ -n ${src_override} ]]; then
@@ -23,6 +23,10 @@ else
 	# so a symlinked ~/.config/mise (Option A) would land outside the checkout.
 	script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 	repo_root="$(cd "${script_dir}/../../../../../.." && pwd -P)"
+	# A linked worktree may live anywhere, so the sibling is looked up beside the MAIN checkout
+	# (git's common dir), not beside this worktree.
+	common_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+	[[ ${common_dir##*/} == ".git" ]] && repo_root="$(dirname "${common_dir}")"
 	src_root="$(dirname "${repo_root}")/opencode-utils"
 fi
 src_dir="${src_root}/packages/typescript/src/plugin/session-takeover"
@@ -32,7 +36,7 @@ if [[ -d ${src_dir} ]]; then
 elif [[ -n ${src_override} ]]; then
 	echo "bootstrap:session-takeover: ${src_override} is not an opencode-utils checkout (no packages/typescript/src/plugin/session-takeover); skipping plugin install" >&2
 else
-	echo "bootstrap:session-takeover: no opencode-utils checkout at ${src_root}; skipping plugin install" >&2
+	echo "bootstrap:session-takeover: no opencode-utils checkout at ${src_root} (looked beside the main dotfiles checkout; set OPENCODE_UTILS_SRC to override); skipping plugin install" >&2
 fi
 
 # The plugin spawns `agentsview` (Bun.spawn argv) for its takeover tools, so a

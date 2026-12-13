@@ -37,7 +37,7 @@ What it writes:
 Safety scope:
 
 - Third-party clones under a root are skipped.
-- Worktrees outside the roots (for example `/private/tmp` fleet worktrees) are never trusted.
+- A linked worktree is trusted wherever it lives when git ties it to an owner repo under a root. `agent/*` fleet worktrees and worktrees of repos outside the roots are never trusted.
 - It does not touch Codex hook trust. That stays in Codex's `/hooks` screen, which the
   `codex-hook-trust` gate enforces.
 
@@ -53,7 +53,7 @@ When it runs:
 
 agy has no pre-trust flag (only `--dangerously-skip-permissions`, which we never use) and no parent-folder trust, so
 its list is the one place a worktree needs an entry. Worktrees made by `worktree:new` get it automatically; one made
-by hand elsewhere under a root gets it on the next `host:trust`. Non-git scratch folders are deliberately not trusted.
+by hand anywhere gets it on the next `host:trust`. Non-git scratch folders are deliberately not trusted.
 
 An agy session that was already running when its folder was added keeps its old list until it
 restarts. Answer that session's prompt once; new sessions do not ask.
