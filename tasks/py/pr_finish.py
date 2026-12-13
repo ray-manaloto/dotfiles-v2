@@ -345,8 +345,19 @@ def wait_for_queue_merge(args, repo: str, url: str) -> None:
     absent_since = None  # when an OPEN PR was first seen with no queue entry (the entry can lag the enqueue)
     listen_failures = 0
     first = True
+    read_failures = 0
     while True:
-        q = queue_state(repo, args.pr)
+        try:
+            q = queue_state(repo, args.pr)
+            read_failures = 0
+        except Fail as exc:  # one slow or failed read must not abort a wait for a PR that stays queued
+            read_failures += 1
+            if read_failures >= 2:
+                raise Fail(
+                    f"{exc}. #{args.pr} stays queued; re-run pr:finish once it merges "
+                    "(an already queued or merged PR skips the merge call)."
+                ) from None
+            continue
         if q["merged"] or q["state"] == "MERGED":
             if q["head"] != args.sha:
                 raise Fail(

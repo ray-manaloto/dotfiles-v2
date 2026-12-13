@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 REPO = "ray-manaloto/dotfiles-v2"  # the canonical repository the docs describe, not a fork's `gh repo view`
+UNREADABLE: list[str] = []  # why the live read failed (for the SKIP line)
 DOC = Path("docs/shipping/pr-finish.md")
 MARKER = re.compile(r"<!--\s*merge-form:\s*(queue|direct)\s*-->")
 
@@ -36,7 +37,8 @@ def live_has_queue() -> bool | None:
             OSError,
             ValueError,
             subprocess.TimeoutExpired,
-        ):  # no gh, a hang or a non-JSON reply
+        ) as exc:  # no gh, a hang, an API error or a non-JSON reply
+            UNREADABLE.append(str(exc)[:200])
             return None
     if not isinstance(rules, list):
         return None
@@ -54,7 +56,7 @@ def _read_rules():
         timeout=60,
     )
     if out.returncode != 0:
-        raise ValueError("gh api rules failed")
+        raise ValueError(f"gh api rules failed: {(out.stderr or out.stdout).strip()}")
     return json.loads(out.stdout)
 
 
@@ -69,9 +71,15 @@ def main() -> int:
         return 0
     queue = live_has_queue()
     if queue is None:
-        sys.stdout.write(
-            "merge-form-docs: SKIP (live ruleset unreadable: gh not authenticated or offline)\n"
-        )
+        reason = UNREADABLE[0] if UNREADABLE else "unexpected rules payload"
+        if (
+            "404" in reason
+        ):  # the canonical repository constant is stale (rename) or the repo is gone
+            sys.stdout.write(
+                f"merge-form-docs: {REPO} rules endpoint returned 404; update REPO in this check ({reason})\n"
+            )
+            return 1
+        sys.stdout.write(f"merge-form-docs: SKIP (live ruleset unreadable: {reason})\n")
         return 0
     match = MARKER.search(DOC.read_text(encoding="utf-8")) if DOC.is_file() else None
     if not match:
