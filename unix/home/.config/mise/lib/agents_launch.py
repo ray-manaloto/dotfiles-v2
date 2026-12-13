@@ -1246,32 +1246,31 @@ def verify(
 ) -> tuple[bool, str]:
     """Wait until the new tab runs the expected harness in the worktree (foreground.cwd) and shows the pointer."""
     container = plan.target == "container"
-    # A container session shows its first prompt line on the remote Claude's screen; a host one shows the footer.
-    marker = (plan.prompt_text.splitlines() or [""])[0][:40] if container else MARKER
     last = "no reading yet"
     while True:
-        cwd = _foreground_cwd(runner, terminal)
-        argv = _foreground_argv(runner, terminal)
-        in_wt = container or bool(cwd and _real(cwd) == _real(plan.worktree))
-        # mise echoes the command line (prompt included) before the task runs: wait until the foreground process
-        # is past mise, so a failed container:rc is not reported as a success.
-        matched, mismatch = (
-            (
-                bool(argv) and argv[0] != "mise",
-                f"foreground is still {' '.join(argv[:3]) or '(unknown)'}",
-            )
-            if container
-            else _is_launched_agent(plan, argv)
-        )
-        if in_wt and not matched:
-            last = mismatch
-        elif in_wt:
-            code, screen = runner(["hc", "read", terminal])
-            if code == 0 and marker in screen:
-                return True, f"{terminal} runs in {cwd} and shows the prompt"
-            last = f"foreground.cwd {cwd}; prompt not on screen yet"
+        if container:
+            # Positive evidence: the guest runs a claude process carrying this exact session name (mise's own
+            # echo of the command line, or a wrapper shell, never counts).
+            pids, why = guest_sessions(runner, plan.repo, plan.slug)
+            if pids:
+                return (
+                    True,
+                    f"{terminal} runs {plan.slug} in proj-{plan.repo} (pid {pids[0]})",
+                )
+            last = why or f"no claude session named {plan.slug} in proj-{plan.repo} yet"
         else:
-            last = f"foreground.cwd {cwd or '(unknown)'} is not {plan.worktree}"
+            cwd = _foreground_cwd(runner, terminal)
+            argv = _foreground_argv(runner, terminal)
+            matched, mismatch = _is_launched_agent(plan, argv)
+            if not (cwd and _real(cwd) == _real(plan.worktree)):
+                last = f"foreground.cwd {cwd or '(unknown)'} is not {plan.worktree}"
+            elif not matched:
+                last = mismatch
+            else:
+                code, screen = runner(["hc", "read", terminal])
+                if code == 0 and MARKER in screen:
+                    return True, f"{terminal} runs in {cwd} and shows the prompt"
+                last = f"foreground.cwd {cwd}; prompt not on screen yet"
         if time.monotonic() >= deadline:
             return False, last
         time.sleep(VERIFY_POLL)
@@ -1318,6 +1317,13 @@ def launch(
         ended = end_guest_session(plan, runner)
         if ended:
             sys.stderr.write(f"agents:launch: not started: {ended}\n")
+            return EX_FAILED
+    if plan.repo and not plan.space:
+        plan.space, why = repo_space(
+            runner, plan.repo
+        )  # re-read: another launch may have created it
+        if why:
+            sys.stderr.write(f"agents:launch: not started: {why}\n")
             return EX_FAILED
     if plan.repo and not plan.space:
         code, out = runner(space_new_argv(plan))
@@ -1367,7 +1373,6 @@ def launch(
         "target": plan.target,
         "plan_id": plan.plan_id,
         "prompt": str(plan.prompt),
-        "prompt_text": plan.prompt_text if plan.repo else "",
         "prompt_sha256": plan.prompt_sha,
         "verified": ok,
         "detail": detail,

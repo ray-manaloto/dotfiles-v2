@@ -1597,14 +1597,17 @@ def test_repo_session_refuses_a_flag_like_prompt_and_a_bad_repo_name(
     assert not any("no worktree on branch" in r for r in bad.reasons)
 
 
-def test_container_verify_waits_past_mise_echo(world: dict) -> None:
+def test_container_verify_needs_the_named_claude_process_in_the_guest(
+    world: dict,
+) -> None:
     plan = al.Plan("sess")
     plan.target, plan.repo, plan.prompt_text = "container", "other", "go now"
-    world["details"]["t9"] = {"foreground": {"argv": ["mise", "run", "container:rc"]}}
-    world["screen"] = "[container:rc] $ ... go now"
+    world["ps"] = (
+        " 9 /bin/sh -c claude --name sess --remote-control sess"  # mise echo / wrapper, not claude
+    )
     ok, why = al.verify(plan, "t9", _runner(world), time.monotonic())
-    assert not ok and "still mise" in why
-    world["details"]["t9"] = {"foreground": {"argv": ["claude", "--name", "sess"]}}
+    assert not ok and "no claude session named sess" in why
+    world["ps"] = " 9 /h/claude --name sess --remote-control sess"
     assert al.verify(plan, "t9", _runner(world), time.monotonic())[0]
 
 

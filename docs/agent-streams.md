@@ -30,10 +30,10 @@ fails the launch otherwise. `--repo` skips the dotfiles roster (the prompt comes
 logged), refuses `--space` and `--arg`, and keeps the origin, no-duplicate-tab-name, finished-unshipped, admission and Claude-mode checks. The `host`
 target also keeps session-config equality and the no-tab-already-in-the-worktree check; the `container` target has
 no worktree, so it skips those two. Trust change: the prompt is caller-supplied instead of a merged roster file, so it
-must not start with `-`, is capped at 4000 characters, and its full text goes into `launches.jsonl`. The `host` target needs a
+must not start with `-`, is capped at 4000 characters, and only its sha256 is logged (the prompt may hold sensitive text). The `host` target needs a
 `wt/<name>` worktree of `<repo>` (`worktree:new` run in that repo); `container` opens the checkout as the tab folder,
 runs `mise run container:rc --project ray-manaloto/<repo> --name <name> "<prompt>"` as the tab's argv (it needs a TTY),
-always with Claude, and verifies that the first prompt line shows on screen.
+always with Claude, and verifies the launch by the named `claude` process in the guest (not by the screen).
 
 A container session outlives its terminal: ending the Mac-side tab does not stop the guest's Claude. The launcher
 therefore reads the guest's process list (`container:shell ... ps`), matches a `claude` process only when its own args
@@ -42,8 +42,8 @@ and refuses to start a second session while one runs. `--replace` ends it first 
 a name pattern) and waits up to 30 s for the exit. `--resume` adds `container:rc --resume` (`claude --continue`), so the
 same conversation and remote-control session return in a new window-owned tab.
 
-Doctor row `agent-tabs-in-repo-space` (warn-only, so live terminals never block a gate) flags when a live agent terminal has no space, is a child that dies with its
-parent, or sits in a space not named after the repository of the folder it was opened in or runs in.
+Doctor row `agent-tabs-in-repo-space` fails when a live agent terminal has no space, is a child that dies with its
+parent, or sits in a space not named after its repository: the `--project` in its argv for a container session (it runs in the guest, so the Mac-side folder is irrelevant), else the folder it was opened in or runs in.
 
 Limit (Herdr 0.1.21): the window cannot change an existing space's folder or move a tab between spaces. A space
 created with a wrong folder keeps it until it is recreated, so the launcher always passes the folder explicitly.
