@@ -296,7 +296,8 @@ sync_project() {
 	require_workspace_origin
 	fetch_ref="refs/dotfiles-sync/${project_lock_owner:?}"
 	# The second refspec keeps refs/remotes/origin/<ref> at the tip: the repo-scoped doctor checks that compare with
-	# origin/main (dev-root-literals) read it, and a guest that never fetches by remote name leaves it frozen.
+	# origin/main (dev-root-literals) read it, and a guest that never fetches by remote name leaves it frozen. It tracks the
+	# branch tip even when --sha pins an older commit; the doctor's drift row already retries that case.
 	project_workspace_git fetch -q --no-tags --no-write-fetch-head "${repo_url}" "${ref}:${fetch_ref}" "+${ref}:refs/remotes/origin/${ref}"
 	fetched="$(project_workspace_git rev-parse --verify "${fetch_ref}^{commit}")"
 	workspace_sha="$(project_workspace_git rev-parse --verify "${sha:-${fetched}}^{commit}")"
@@ -421,6 +422,8 @@ finish_project_sync() {
 			# bootstrap status alone never proves the guest is idle. `docker top` lists only this container's
 			# processes (the guest shares the host PID namespace, so pgrep would see every guest). The lock is
 			# released only when that listing is readable and holds no bootstrap process; any other outcome keeps it.
+			# The match relies on bootstrap_phase2 passing its script inline (`bash -c <script>`), so the outer shell's
+			# argv names both literals while it lives; keep the script inline or change this pattern with it.
 			probe_out="$("${pc_docker[@]}" top "${guest_id}" 2>/dev/null)" || probe_out=""
 			if [[ -n ${probe_out} ]] && ! grep -Eq 'retry-on-download-mismatch\.sh|mise .* bootstrap' <<<"${probe_out}"; then
 				echo "container:sync: bootstrap failed inside ${guest_id} and no bootstrap process remains; releasing the project lock" >&2

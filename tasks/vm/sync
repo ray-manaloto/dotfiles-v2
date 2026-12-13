@@ -129,7 +129,7 @@ export MISE_YES=1
   --force-dotfiles --yes
 # Declared brew packages (config.macos.toml, config.vm.toml) are user-level and idempotent; without this a package
 # added after vm:up (brew:rsync, #843) never reaches the VM and doctor rsync-mkpath and mise-doctor-clean stay red.
-/usr/local/bin/mise -E macos,vm -C "${HOME}" bootstrap packages apply --yes
+/usr/local/bin/mise -E macos,vm -C "${HOME}" bootstrap packages apply --yes </dev/null
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune --apply --allow-prune-skip
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune-codex-otel --apply
 # Trust the checkout and the managed config dir for agy and Codex (harness-trust).
