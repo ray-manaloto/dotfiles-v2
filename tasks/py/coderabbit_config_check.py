@@ -98,9 +98,10 @@ def problems(path: Path, *, private: bool) -> list[str]:
         "ignore_title_keywords": SKIPPED_TITLES,
     }
     for key, want in expected.items():
-        if auto.get(key) != want:
+        got = auto.get(key)
+        if got != want or type(got) is not type(want):
             found.append(
-                f"{path}: reviews.auto_review.{key} must be {want!r}, is {auto.get(key)!r}"
+                f"{path}: reviews.auto_review.{key} must be {want!r}, is {got!r}"
             )
     return found
 

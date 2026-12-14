@@ -41,3 +41,9 @@ def test_private_file_must_disable_auto_review(tmp_path):
     on = "reviews:\n  auto_review:\n    enabled: true\n"
     assert check(tmp_path, on, private=True)
     assert not check(tmp_path, on.replace("true", "false"), private=True)
+
+
+def test_wrong_scalar_type_fails(tmp_path):
+    assert check(
+        tmp_path, GOOD.replace("reviewed_commits: 1", "reviewed_commits: true")
+    )

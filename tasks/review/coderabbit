@@ -18,6 +18,9 @@ repo="$(git -C "${caller_cwd}" rev-parse --show-toplevel 2>/dev/null)" || skip "
 base="${usage_base:-origin/main}"
 limit="${usage_timeout_sec:-900}"
 name="${usage_out:-coderabbit.jsonl}"
+case "${name}" in
+"" | */* | .* | *[!A-Za-z0-9._-]*) skip "--out must be a plain file name (letters, digits, dot, dash, underscore)" ;;
+esac
 
 command -v coderabbit >/dev/null 2>&1 || skip "coderabbit CLI not installed (mise install http:coderabbit)"
 if command -v timeout >/dev/null 2>&1; then
@@ -38,13 +41,21 @@ to_sha="$(git -C "${repo}" rev-parse HEAD 2>/dev/null)" || skip "cannot resolve 
 	skip "private-path scan of ${base}..HEAD reported a hit or failed; fix it before any external review"
 (cd "${repo}" && HK_FROM_REF="${from_sha}" HK_TO_REF="${to_sha}" python3 -I -B tasks/py/push_leak_scan.py " " </dev/null) >/dev/null 2>&1 ||
 	skip "secret scan of ${base}..HEAD reported a hit or failed; fix it before any external review"
+# The CLI can also read whole changed files, not only the patch, so scan every tracked file of a frozen tree.
+[[ -z "$(git -C "${repo}" status --porcelain 2>/dev/null)" ]] || skip "working tree has uncommitted changes; commit or stash so the scanned files are the reviewed files"
+(cd "${repo}" && mise run privacy:scan </dev/null) >/dev/null 2>&1 || skip "private-path scan of the tracked files reported a hit or failed"
+(cd "${repo}" && git ls-files -z | BETTERLEAKS_CONFIG=.betterleaks.toml xargs -0 betterleaks dir --no-banner) >/dev/null 2>&1 ||
+	skip "secret scan of the tracked files reported a hit or failed"
 
 dir="$(git -C "${repo}" rev-parse --git-dir)"
 case "${dir}" in /*) ;; *) dir="${repo}/${dir}" ;; esac
 if [[ -n ${PLAN_ID:-} && -d "${repo}/.planning/${PLAN_ID}" ]]; then
 	dir="${repo}/.planning/${PLAN_ID}/reviews"
-	mkdir -p "${dir}"
+else
+	dir="${dir}/coderabbit-review"
 fi
+mkdir -p "${dir}" || skip "cannot create the report directory"
+[[ ! -L "${dir}/${name}" && ! -L "${dir}/${name}.err" ]] || skip "report path is a symlink"
 out="${dir}/${name}"
 (cd "${repo}" && "${tc}" -k 10 "${limit}" coderabbit review --agent --committed --base "${base}" </dev/null) >"${out}" 2>"${out}.err"
 rc=$?
