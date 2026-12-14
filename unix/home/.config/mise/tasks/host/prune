@@ -358,6 +358,10 @@ for entry in entries:
     # still reach through Trash/files.
     name = entry.name
     sfd = get_stage(True)
+    if sfd is None:  # never hand a missing descriptor to rename: dst_dir_fd=None means the working directory
+        print(f"ERROR Trash retention: {where}: Trash/{STAGE} could not be opened: left in place", file=sys.stderr)
+        failed = True
+        continue
     try:
         if not same_object(name, files_fd, st):
             print(f"SKIP  Trash entry {where}: changed while pruning: left in place")
@@ -378,14 +382,19 @@ for entry in entries:
         failed = True
         continue
 
-    def put_back(reason: str) -> None:
-        """Return a staged entry to files/ (never over an existing name); otherwise leave it staged and say so."""
+    def put_back(reason: str, info_staged: bool = False) -> None:
+        """Return a staged entry (and its staged info) to files/ and info/, never over an existing name; otherwise leave
+        it staged and say so."""
         global failed
         try:
-            os.stat(name, dir_fd=files_fd, follow_symlinks=False)
-            raise FileExistsError(name)
-        except FileNotFoundError:
+            try:
+                os.stat(name, dir_fd=files_fd, follow_symlinks=False)
+                raise FileExistsError(name)
+            except FileNotFoundError:
+                pass
             os.rename(name, name, src_dir_fd=sfd, dst_dir_fd=files_fd)
+            if info_staged:
+                os.rename(f"{name}.trashinfo", f"{name}.trashinfo", src_dir_fd=sfd, dst_dir_fd=info_fd)
             print(f"ERROR Trash retention: {where}: {reason}: put back in Trash/files", file=sys.stderr)
         except OSError as exc:
             print(f"ERROR Trash retention: {where}: {reason}; could not put it back ({exc}): left in Trash/{STAGE}/{name}", file=sys.stderr)
@@ -400,14 +409,25 @@ for entry in entries:
     if (staged_st.st_dev, staged_st.st_ino) != (st.st_dev, st.st_ino):
         put_back("a different object than the one selected reached staging")
         continue
+    info_staged = False
     if info_fd is not None:
         try:
             os.rename(f"{name}.trashinfo", f"{name}.trashinfo", src_dir_fd=info_fd, dst_dir_fd=sfd)
+            info_staged = True
         except FileNotFoundError:
             pass
         except OSError as exc:
             put_back(f"cannot stage its info ({exc})")
             continue
+    # The record that travelled with the payload is the one current for it: a restore and re-trash under the same name
+    # between selection and the rename (same inode, same mtime) brings a fresh date, and then the entry stays.
+    try:
+        current = deletion_epoch(name, sfd)
+    except InfoUnusable:
+        current = None
+    if current is None or current >= cutoff:
+        put_back("its deletion date is no longer expired (re-trashed while pruning)", info_staged)
+        continue
     delete_staged(name, staged_st, where, note)
 
 # Orphan info files (no entry in files/). A pc:trash reservation in flight has a fresh DeletionDate and mtime, so the
