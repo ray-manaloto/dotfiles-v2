@@ -842,13 +842,13 @@ def test_corrupt_registration_refuses(tmp_path, monkeypatch):
     assert not ledger_path(home).exists()
 
 
-def test_late_pid_after_deadline_is_not_accepted(tmp_path, monkeypatch):
-    # A new pid that only becomes reachable after the verification deadline must
-    # not be accepted as a successful restart. Post-restart discovery (the status
-    # stub sleeps 5) outlasts the 1s budget by a wide margin, so it is cut off at
-    # the deadline and the verification records info-unavailable. (The stub used
-    # to sleep exactly the budget, which made the verdict a race between
-    # `timeout 1` and `sleep 1`.)
+def test_post_restart_discovery_timeout_is_not_a_success(tmp_path, monkeypatch):
+    # A restart whose post-restart discovery outlasts the verification budget is
+    # never recorded as a success. The status stub sleeps 5 against a 1s budget,
+    # so discovery is cut off at the deadline and the verification records
+    # info-unavailable. (The stub used to sleep exactly the budget, which made
+    # the verdict a race between `timeout 1` and `sleep 1`; a late /api/info
+    # answer is covered by test_late_answer_gets_no_second_verification_budget.)
     home, _ = prepare(
         tmp_path,
         monkeypatch,

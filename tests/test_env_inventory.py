@@ -972,11 +972,12 @@ def test_discover_local_hostnames_ignores_reverse_dns_fqdn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     arpa = "1." + "0." * 8 + "ip6.arpa"
-    monkeypatch.setattr(collector_mod.socket, "gethostname", lambda: "vmbox.local")
+    monkeypatch.setattr(collector_mod.socket, "gethostname", lambda: "vmbox.home.arpa")
     monkeypatch.setattr(collector_mod.socket, "getfqdn", lambda: arpa)
-    monkeypatch.setattr(collector_mod.platform, "node", lambda: "vmbox.local")
+    monkeypatch.setattr(collector_mod.platform, "node", lambda: "vmbox.home.arpa")
     monkeypatch.setattr(collector_mod.sys, "platform", "linux")
     names = collector_mod._discover_local_hostnames(lambda *_a, **_k: (1, "", ""))
-    assert {"vmbox.local", "vmbox"} <= names
+    # A real private name under home.arpa is still a hostname to redact.
+    assert {"vmbox.home.arpa", "vmbox"} <= names
     assert "1" not in names
-    assert not any(n.endswith(".arpa") for n in names)
+    assert arpa not in names

@@ -5242,6 +5242,7 @@ def test_env_doctor_harness_probe_normalizes_versions(tmp_path) -> None:
     empty = tmp_path / "empty"
     empty.mkdir()
     for fixed in ("/usr/local/bin", "/opt/homebrew/bin"):
+        assert fixed in line
         line = line.replace(fixed, str(empty))
     probe = tmp_path / "probe.sh"
     probe.write_text(line + '\nbash -c "${harness_probe}"\n')
