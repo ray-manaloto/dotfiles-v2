@@ -312,8 +312,17 @@ if sfd is not None:
         if st.st_uid != uid:
             print(f"SKIP  staged Trash entry {where}: not owned by you: left in staging")
             continue
+        # A run interrupted between the payload rename and the record rename leaves the record in info/: that live record
+        # is then the one that dates the payload (a newer date keeps it), never the name suffix alone.
         try:
-            epoch = deletion_epoch(name, meta_fd)
+            os.stat(f"{name}.trashinfo", dir_fd=meta_fd, follow_symlinks=False)
+            record_dir = meta_fd
+        except FileNotFoundError:
+            record_dir = info_fd
+        except OSError:
+            record_dir = meta_fd
+        try:
+            epoch = deletion_epoch(name, record_dir)
         except InfoUnusable:
             epoch = None
         if epoch is None:
