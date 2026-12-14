@@ -26,7 +26,10 @@ prepare)
 		git init -q repo
 	fi
 	cd repo
-	if ! GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags https://github.com/ray-manaloto/dotfiles-v2.git refs/heads/main:refs/remotes/gate/main; then
+	# A real GitHub origin, as in /workspace: the guest doctor's pr:ship preflight resolves it.
+	git remote remove origin 2>/dev/null || true
+	git remote add origin https://github.com/ray-manaloto/dotfiles-v2.git
+	if ! GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags origin refs/heads/main:refs/remotes/gate/main; then
 		echo "remote-legs: main fetch failed; checking available objects" >&2
 	fi
 	if git cat-file -e "$head^{commit}" 2>/dev/null; then
@@ -70,7 +73,7 @@ run)
 	{
 		env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
 			HOME="$PWD/../install-home" mise install --locked &&
-			mise exec -- uv sync --locked &&
+			mise exec -- mise deps uv &&
 			mise exec -- mise deps bun
 	} </dev/null >../results/prep.log 2>&1 || prep=$?
 	note prep_rc "$prep"
