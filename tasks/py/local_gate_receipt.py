@@ -464,7 +464,7 @@ def run_remote_gates(receipt: Path, repo_root: Path) -> int:
             reasons, scratch = legs.run_remote_legs(repo_root, head, guest, workdir)
         except legs.RemoteLegsError as exc:
             sys.exit(
-                f"Remote gate legs failed closed: {exc}. Fix it or rerun with --local."
+                f"Remote gate legs failed closed: {exc}. Fix it or rerun `mise run pr:ship-gates --local`."
             )
         if reasons:
             sys.exit(

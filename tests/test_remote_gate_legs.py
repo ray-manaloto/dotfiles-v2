@@ -337,3 +337,35 @@ def test_failed_cleanup_after_passing_legs_still_passes(tmp_path: Path) -> None:
     )
     assert (reasons, scratch) == ([], "")
     assert any("not removed" in line for line in lines)
+
+
+def test_every_doctor_summary_line_must_be_clean() -> None:
+    assert legs.doctor_summary_error("0", "130 passed, 0 failed\n") == ""
+    twice = "130 passed, 0 failed\n10 passed, 2 failed\n"
+    assert legs.doctor_summary_error("0", twice)
+
+
+def test_malformed_plan_records_are_a_named_failure() -> None:
+    for plan in ({"steps": [None]}, {"steps": [{"name": "x", "reasons": [None]}]}):
+        with pytest.raises(legs.RemoteLegsError, match="malformed step"):
+            legs.excluded_steps(plan)
+
+
+def test_failed_bundle_list_heads_is_not_reported_as_head_moved(tmp_path: Path) -> None:
+    class ListHeadsFails(FakeGuest):
+        def __call__(self, argv, **kwargs):
+            if argv[:3] == ["git", "bundle", "list-heads"]:
+                return subprocess.CompletedProcess(argv, 128, "", "fatal: bad bundle")
+            return super().__call__(argv, **kwargs)
+
+    work = tmp_path / "w"
+    work.mkdir()
+    with pytest.raises(legs.RemoteLegsError, match="list-heads failed"):
+        legs.run_remote_legs(
+            tmp_path,
+            HEAD,
+            "dev@box",
+            work,
+            run=ListHeadsFails(None),
+            out=lambda _: None,
+        )

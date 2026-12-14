@@ -74,15 +74,20 @@ def excluded_steps(plan: object) -> list[str]:
     """Steps the hk plan drops by exclusion (the same reasons local_gate_receipt.validate_hk_plan refuses)."""
     if not isinstance(plan, dict) or not isinstance(plan.get("steps"), list):
         raise RemoteLegsError("guest hk plan is not a plan document")
-    return sorted(
-        step["name"]
-        for step in plan["steps"]
-        if step.get("status") == "skipped"
-        and any(
-            reason.get("kind") in EXCLUDING_REASONS
-            for reason in step.get("reasons", [])
-        )
-    )
+    excluded = []
+    for step in plan["steps"]:
+        reasons = step.get("reasons", []) if isinstance(step, dict) else None
+        if (
+            not isinstance(reasons, list)
+            or not isinstance(step.get("name"), str)
+            or not all(isinstance(reason, dict) for reason in reasons)
+        ):
+            raise RemoteLegsError("guest hk plan has a malformed step record")
+        if step.get("status") == "skipped" and any(
+            reason.get("kind") in EXCLUDING_REASONS for reason in reasons
+        ):
+            excluded.append(step["name"])
+    return sorted(excluded)
 
 
 def pytest_case_error(junit: Path) -> str:
@@ -98,10 +103,12 @@ def pytest_case_error(junit: Path) -> str:
 
 
 def doctor_summary_error(doctor_rc: str, log: str) -> str:
-    match = DOCTOR_SUMMARY.search(log)
+    summaries = DOCTOR_SUMMARY.findall(log)
     if doctor_rc != "0":
         return f"repo doctor exited {doctor_rc}"
-    if not match or match.group(2) != "0" or match.group(1) == "0":
+    if not summaries or any(
+        failed != "0" or passed == "0" for passed, failed in summaries
+    ):
         return "repo doctor summary is missing or reports failures"
     return ""
 
@@ -303,6 +310,10 @@ def legs_in_scratch(
             text=True,
             check=False,
         )
+        if heads.returncode != 0:
+            raise RemoteLegsError(
+                f"git bundle list-heads failed: {heads.stderr.strip()[-300:]}"
+            )
         if heads.stdout.strip() != f"{head} HEAD":
             raise RemoteLegsError("bundle does not carry the exact HEAD (HEAD moved)")
         try:

@@ -100,7 +100,7 @@ run)
 		note clean 1
 	else
 		note clean 0
-		git status --porcelain=v1 --untracked-files=all | head -20 >../results/dirty.txt
+		git status --porcelain=v1 --untracked-files=all >../results/dirty.txt || true
 	fi
 	pytest_receipt=$(cat "$(git rev-parse --path-format=absolute --git-path dotfiles-local-pytest-v2)" 2>/dev/null || true)
 	note pytest_receipt "$pytest_receipt"
