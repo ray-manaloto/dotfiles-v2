@@ -1,19 +1,83 @@
 #!/usr/bin/env bash
-#MISE description="Install the planning-with-files release store (~/.local/share/agy-pwf/current) from the Codex plugin cache so shipkit worktree new can read its manifest in a guest"
+#MISE description="Install the planning-with-files release store (~/.local/share/agy-pwf/current) from the pinned plugin so shipkit worktree new can read its manifest in a guest"
+#MISE wait_for=["bootstrap:reviewer-plugins"]
 set -euo pipefail
 
 # shipkit's worktree new reads ~/.local/share/agy-pwf/current/.agy-pwf-release.json. A Mac host fills it through the agy-pwf-sync
-# LaunchAgent and session hook; a guest has neither, so every bootstrap run syncs it once from the guest's own Codex plugin cache.
-# The image build has no Codex plugin cache yet and an unrelated HOME layout: skip there and wherever the cache is absent.
-[[ ${container:-} == docker ]] || exit 0
-cache="${HOME}/.codex/plugins/cache/planning-with-files"
-[[ -d ${cache} ]] || {
-	printf '%s\n' "bootstrap:agy-pwf: no Codex planning-with-files plugin cache at ${cache}; skipped" >&2
+# LaunchAgent and session hook; a guest has neither, so every bootstrap run makes sure the store matches the Codex marketplace pin.
+#
+# The guest's own Codex plugin cache cannot be trusted for that: `codex plugin add` keeps an installed plugin whose version string is
+# unchanged (a guest synced before a pin bump keeps the older commit under the same version) and the Codex CLI writes no
+# .codex-marketplace-install.json receipt. So the store is built from a throwaway CODEX_HOME instead: the pinned plugin is installed
+# there (a public git marketplace, no Codex sign-in needed), a receipt is recorded from its git HEAD, and agy-pwf-sync --codex-home
+# re-verifies origin, HEAD, a clean tree and the bytes before writing the store. The live ~/.codex cache and config are never touched, so
+# there is nothing to roll back. wait_for orders this after reviewer-plugins (which registers the marketplace pin) without turning a
+# reviewer-plugins failure into a skipped task. The image build has no sync hook: skip quietly. A guest is a container or the Tart VM (its
+# readable vm-env.sh marker, as in bootstrap:agy); the Mac host fills its store through the LaunchAgent and exits at the guard.
+# A store that cannot be built for a reason outside the sync (no codex, plugin disabled or not pinned, marketplace unreachable) is one
+# WARNING line and exit 0; a staged plugin that is not at the pin, or a sync that blocks, fails.
+[[ ${container:-} == docker || -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]] || exit 0
+
+remediation="mise run bootstrap:reviewer-plugins && mise run bootstrap:agy-pwf"
+warn() {
+	printf 'WARNING bootstrap:agy-pwf: %s; shipkit worktree new fails in this guest until it is fixed (remediation: %s)\n' "$1" "${remediation}" >&2
 	exit 0
 }
+
 hook="${HOME}/.gemini/config/hooks/agy-pwf-sync.py"
-[[ -f ${hook} ]] || {
-	printf '%s\n' "bootstrap:agy-pwf: ${hook} is missing; skipped" >&2
+[[ -f ${hook} ]] || exit 0
+
+plugin="planning-with-files@planning-with-files"
+codex="${HOME}/.local/bin/codex"
+config="${HOME}/.codex/config.toml"
+release="${HOME}/.local/share/agy-pwf/current/.agy-pwf-release.json"
+
+[[ -x ${codex} ]] || warn "codex is not installed at ${codex}"
+[[ -f ${config} ]] || warn "${config} is missing, so the marketplace pin is unknown"
+# Prints the marketplace pin, its source and the plugin's enabled flag on one tab-separated line ("-" when absent).
+read_config='
+import sys, tomllib
+cfg = tomllib.load(open(sys.argv[1], "rb"))
+mp = cfg.get("marketplaces", {}).get("planning-with-files", {})
+pl = cfg.get("plugins", {}).get("planning-with-files@planning-with-files", {})
+print(mp.get("ref") or "-", mp.get("source") or "-", str(pl.get("enabled", True)).lower(), sep="\t")
+'
+# `read`, not `mapfile`: the macOS VM runs the system bash 3.2.
+IFS=$'\t' read -r pin source_url enabled < <(python3 -I -B -c "${read_config}" "${config}" 2>/dev/null || true) || true
+pin="${pin:--}"
+source_url="${source_url:--}"
+enabled="${enabled:-true}"
+[[ ${pin} =~ ^[0-9a-f]{40}$ && ${source_url} != - ]] ||
+	warn "the Codex marketplace planning-with-files is not pinned to a commit with a source in ${config}"
+[[ ${enabled} != false ]] || warn "the Codex plugin ${plugin} is disabled in ${config}"
+
+# Already at the pin: nothing to do.
+# "At the pin" needs the manifest revision AND the skill file it points at; a manifest over a broken store is rebuilt.
+IFS=$'\t' read -r have_rev have_pkg < <(python3 -I -B -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("revision", ""), d.get("skill_pkg_rel", ""), sep="\t")' "${release}" 2>/dev/null || true) || true
+if [[ ${have_rev:-} == "${pin}" && -n ${have_pkg:-} && -f ${release%/*}/${have_pkg}/SKILL.md ]]; then
+	printf '%s\n' "bootstrap:agy-pwf: store already at ${pin}"
 	exit 0
+fi
+
+mkdir -p "${HOME}/.cache"
+stage="$(mktemp -d "${HOME}/.cache/pwf-stage.XXXXXX")"
+trap 'rm -rf -- "${stage}"' EXIT
+# The stage lives outside /tmp, which Codex rejects for its helper binaries.
+if ! { CODEX_HOME="${stage}" timeout 300 "${codex}" plugin marketplace add "${source_url}" --ref "${pin}" </dev/null >/dev/null 2>&1 &&
+	CODEX_HOME="${stage}" timeout 300 "${codex}" plugin add "${plugin}" </dev/null >/dev/null 2>&1; }; then
+	warn "the pinned plugin could not be installed from the configured planning-with-files marketplace (unreachable or plugin not installable)"
+fi
+
+staged=0
+for dir in "${stage}/plugins/cache/planning-with-files/planning-with-files"/*/; do
+	[[ -d ${dir} ]] || continue
+	[[ $(git -C "${dir}" rev-parse HEAD 2>/dev/null) == "${pin}" ]] || continue
+	python3 -I -B -c 'import json, sys; json.dump({"source_type": "git", "source": sys.argv[2], "ref_name": sys.argv[3], "sparse_paths": [], "revision": sys.argv[3]}, open(sys.argv[1], "w"), indent=2)' \
+		"${dir}.codex-marketplace-install.json" "${source_url}" "${pin}"
+	staged=1
+done
+[[ ${staged} == 1 ]] || {
+	printf '%s\n' "bootstrap:agy-pwf: the staged plugin is not at the pinned commit ${pin}; compare the marketplace ref in ${config} with reviewer-plugins.json" >&2
+	exit 1
 }
-exec python3 -I -B "${hook}" --json </dev/null
+python3 -I -B "${hook}" --json --codex-home "${stage}" </dev/null

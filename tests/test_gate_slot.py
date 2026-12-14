@@ -473,6 +473,7 @@ def test_only_one_concurrent_waiter_can_consume_a_grant(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(("siblings", "workers"), [(0, 6), (1, 4), (2, 2)])
+@pytest.mark.macos_host
 @pytest.mark.skipif(sys.platform != "darwin", reason="Mac capacity policy")
 def test_mac_sizes_new_suite_by_busy_siblings(
     tmp_path: Path, siblings: int, workers: int

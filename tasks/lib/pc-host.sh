@@ -10,7 +10,9 @@ pc_on_host() {
 # pc_run <ssh_host> <simple-word command...>: stdin passes through in both modes. Only the default
 # alias `pc` means "this host"; any other --host still goes over ssh. The local branch starts in
 # $HOME and drops the invoking task's MISE_*, FNOX_* and DOPPLER_* variables, as an ssh login
-# would, so the same remote payloads see the same state. Arguments must be plain words (ssh
+# would, so the same remote payloads see the same state; MISE_ENV=linux,pc is set again, as the pc
+# login profile does, so a task the payload starts (the update's verification runs `mise run
+# pc:doctor`) still sees it is on pc instead of dialling the alias `pc`. Arguments must be plain words (ssh
 # re-parses them remotely).
 pc_run() {
 	local host="$1" name
@@ -20,7 +22,7 @@ pc_run() {
 		while IFS= read -r name; do
 			scrub+=(-u "$name")
 		done < <(compgen -e | grep -E '^(MISE_|FNOX_|DOPPLER_)' || true)
-		(cd "$HOME" && env "${scrub[@]}" "$@")
+		(cd "$HOME" && env "${scrub[@]}" MISE_ENV=linux,pc "$@")
 	else
 		ssh -o BatchMode=yes -- "$host" "$@"
 	fi

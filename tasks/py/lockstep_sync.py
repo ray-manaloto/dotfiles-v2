@@ -167,6 +167,22 @@ def pin_fingerprint(root: Path, sha: str) -> str:
 # --- hold switch -----------------------------------------------------------------------------------------
 
 
+def on_pc_host() -> bool:
+    """True when this process runs on the pc host (the pc profile's MISE_ENV carries a `pc` token).
+
+    Python twin of `pc_on_host` in tasks/lib/pc-host.sh: transport only, so a command that must run
+    on pc runs locally there and over ssh from anywhere else."""
+    return "pc" in os.environ.get("MISE_ENV", "").split(",")
+
+
+def pc_docker() -> list[str]:
+    """argv prefix for the docker engine on pc: the local engine on pc, the ssh engine elsewhere."""
+    # --host wins over DOCKER_HOST and DOCKER_CONTEXT, so on pc the probe cannot reach another daemon.
+    if on_pc_host():
+        return ["docker", "--host", "unix:///var/run/docker.sock"]
+    return ["docker", "--host", "ssh://pc"]
+
+
 def is_proj(name: str) -> bool:
     return bool(PROJ_RE.fullmatch(name))
 
@@ -179,9 +195,7 @@ def discover_proj() -> tuple[list[str], str]:
     """Running `proj-*` guests on pc: (sorted names, error). An error means discovery itself failed."""
     out = probe(
         [
-            "docker",
-            "--host",
-            "ssh://pc",
+            *pc_docker(),
             "ps",
             "--filter",
             "name=^proj-",
@@ -414,9 +428,7 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
         plan["doctor"] = (
             "mise doctor project",
             [
-                "docker",
-                "--host",
-                "ssh://pc",
+                *pc_docker(),
                 "exec",
                 "-w",
                 "/workspace",
@@ -545,7 +557,7 @@ def probe(argv: list[str]) -> str | None:
 def docker_target(name: str) -> list[str]:
     if name == "ctr-mac":
         return ["env", "-u", "DOCKER_HOST", "docker", "--context", "desktop-linux"]
-    return ["docker", "--host", "ssh://pc"]
+    return pc_docker()
 
 
 def image_matches(

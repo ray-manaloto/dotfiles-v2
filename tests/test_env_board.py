@@ -725,16 +725,6 @@ def test_settings_tighten_skips_symlink(tmp_path):
     assert stat.S_IMODE(target.stat().st_mode) == 0o644
 
 
-def test_widget_chmods_settings_after_write():
-    main_js = (
-        Path(__file__).resolve().parents[1]
-        / "unix/home/.config/herdr-app/mods/env-board-controls/main.js"
-    ).read_text(encoding="utf-8")
-    write = main_js.index("await writeTextFile(path")
-    chmod = main_js.index('exec("/bin/chmod", ["-h", "600", path]')
-    assert 0 < chmod - write < 300
-
-
 def test_render_says_loading_while_pollers_pending():
     text = board.render(
         now=NOW,

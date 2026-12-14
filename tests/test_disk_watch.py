@@ -283,6 +283,7 @@ def test_a_failed_baseline_write_is_reported(
     assert "No space left" in capsys.readouterr().err
 
 
+@pytest.mark.macos_host
 @pytest.mark.skipif(sys.platform != "darwin", reason="libproc is macOS only")
 def test_real_counters_read_this_process() -> None:
     found, _refused = watch.written()

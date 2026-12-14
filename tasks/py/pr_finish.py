@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -77,6 +78,8 @@ PASSING_BUCKETS = ("pass", "skipping")
 OPENAI_WORKFLOW = "openai-pr-review.yml"
 ADVISORY_HEADING = "## Advisory OpenAI review"
 ACTIONS_BOT = "github-actions[bot]"
+# The agents GitHub App every guest agent replies as (unix/home/.config/fnox/agents.toml). Exactly this login, never any Bot.
+AGENT_APP_LOGIN = "ray-manaloto-agents[bot]"
 BLOCKING_SEVERITIES = ("critical", "high", "medium")
 # Markdown files the OpenAI workflow still reviews (see `paths:` in openai-pr-review.yml).
 REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md")
@@ -95,9 +98,15 @@ def say(msg: str) -> None:
     sys.stdout.flush()
 
 
-def run(argv: list, cwd: str | None = None, timeout: float | None = None) -> str:
+def run(
+    argv: list,
+    cwd: str | None = None,
+    timeout: float | None = None,
+    env: dict | None = None,
+    echo_stderr: bool = False,
+) -> str:
     """Run a read-only or mutating command, return stdout, raise Fail on a non-zero exit or a timeout."""
-    env = dict(os.environ, MISE_YES="1")
+    env = dict(os.environ, MISE_YES="1") if env is None else env
     try:
         proc = subprocess.run(
             argv,
@@ -113,6 +122,8 @@ def run(argv: list, cwd: str | None = None, timeout: float | None = None) -> str
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()[:600]
         raise Fail(f"`{' '.join(argv[:4])}` exited {proc.returncode}: {detail}")
+    if echo_stderr and proc.stderr.strip():
+        sys.stderr.write(proc.stderr)
     return proc.stdout
 
 
@@ -690,17 +701,33 @@ def is_coderabbit_limit_notice(comment: dict) -> bool:
     )
 
 
+def _posted_after(reply: dict, parent: dict) -> bool:
+    """True unless both timestamps are known and the reply is not later (an ISO-8601 UTC string compares in order)."""
+    posted, original = reply.get("created_at"), parent.get("created_at")
+    return not (posted and original) or posted > original
+
+
 def pending_bot_comments(issue_comments: list, review_comments: list) -> list:
-    """Bot comments on the PR that no human replied to (line comments) and that are not OpenAI's own."""
+    """Bot comments on the PR that no human, nor our own agent App, replied to later in the same thread (line comments)
+    and that are not OpenAI's own."""
+    by_id = {c.get("id"): c for c in review_comments}
     replied = {
         c.get("in_reply_to_id")
         for c in review_comments
-        if not is_bot(c) and c.get("in_reply_to_id")
+        if c.get("in_reply_to_id")
+        and (not is_bot(c) or (c.get("user") or {}).get("login") == AGENT_APP_LOGIN)
+        and _posted_after(c, by_id.get(c.get("in_reply_to_id"), {}))
     }
     pending = []
     for kind, comments in (("line", review_comments), ("issue", issue_comments)):
         for c in comments:
-            if not is_bot(c) or is_openai_advisory(c) or c.get("id") in replied:
+            if (
+                not is_bot(c)
+                or is_openai_advisory(c)
+                or c.get("id") in replied
+                or (c.get("user") or {}).get("login")
+                == AGENT_APP_LOGIN  # our own comments are not review findings
+            ):
                 continue
             if kind == "issue" and is_coderabbit_limit_notice(c):
                 continue
@@ -1060,11 +1087,9 @@ def state_dir() -> Path:
     return base / "agy-learn"
 
 
-def read_jsonl(path: Path) -> list:
+def parse_jsonl(text: str) -> list:
     rows = []
-    if not path.is_file():
-        return rows
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in text.splitlines():
         try:
             row = json.loads(line)
         except ValueError:
@@ -1072,6 +1097,27 @@ def read_jsonl(path: Path) -> list:
         if isinstance(row, dict):
             rows.append(row)
     return rows
+
+
+def read_jsonl(path: Path) -> list:
+    if not path.is_file():
+        return []
+    return parse_jsonl(path.read_text(encoding="utf-8", errors="replace"))
+
+
+class GuestLedger:
+    """The learn ledger of the guest, read through the transport: `pr:land` runs there and reads that one."""
+
+    def __init__(self, guest, writable: bool) -> None:
+        self.guest = guest
+        self.writable = writable
+
+    def rows(self, name: str) -> list:
+        return parse_jsonl(guest_call(self.guest.ledger_text, name))
+
+
+def ledger_rows(ledger, name: str) -> list:
+    return ledger.rows(name) if ledger else read_jsonl(state_dir() / name)
 
 
 # Outcomes that are a finished review. Mirrors shipkit's is_done_outcome (src/lib/learn.cpp:27),
@@ -1103,7 +1149,9 @@ def first_commit_ns(view: dict) -> int | None:
     return min(stamps) if stamps else None
 
 
-def review_satisfies_land(plan_id: str, slug: str, since_ns: int | None) -> bool:
+def review_satisfies_land(
+    plan_id: str, slug: str, since_ns: int | None, ledger=None
+) -> bool:
     """The predicate of shipkit's has_review_for_land (src/lib/learn.cpp), which pr:land enforces.
 
     A row counts only with the same plan_id (the slug when plan_id is empty), a finished outcome
@@ -1120,11 +1168,13 @@ def review_satisfies_land(plan_id: str, slug: str, since_ns: int | None) -> bool
         and isinstance(r.get("timestamp_unix_ns"), int)
         and not isinstance(r.get("timestamp_unix_ns"), bool)
         and r["timestamp_unix_ns"] >= since_ns
-        for r in read_jsonl(state_dir() / "reviews.jsonl")
+        for r in ledger_rows(ledger, "reviews.jsonl")
     )
 
 
-def validate_learn_inputs(args, proposals: list, errors: int, plan_key: str) -> None:
+def validate_learn_inputs(
+    args, proposals: list, errors: int, plan_key: str, ledger=None
+) -> None:
     """Refuse bad learn inputs before the irreversible merge (mirrors the record-review gates)."""
     if Path(plan_key).name != "task_plan.md":
         raise Fail(f"plan file {plan_key} must be a task_plan.md")
@@ -1141,18 +1191,259 @@ def validate_learn_inputs(args, proposals: list, errors: int, plan_key: str) -> 
                 "(>= 5 words, >= 4 distinct)"
             )
     if args.closes_proposal:
-        known = {
-            r.get("proposal_id") for r in read_jsonl(state_dir() / "proposals.jsonl")
-        }
+        known = {r.get("proposal_id") for r in ledger_rows(ledger, "proposals.jsonl")}
         unknown = [p for p in args.closes_proposal if p not in known]
         if unknown:
             raise Fail(
                 "--closes-proposal ids not in the learn ledger: " + ", ".join(unknown)
             )
+    if ledger is not None:
+        if not ledger.writable:
+            raise Fail("the guest's learn state dir is not writable")
+        return
     directory = state_dir()
     probe = directory if directory.exists() else directory.parent
     if not os.access(probe if probe.exists() else Path.home(), os.W_OK):
         raise Fail(f"the learn state dir {directory} is not writable")
+
+
+# ---------------------------------------------------------------- guest and main checkout
+
+
+_GUEST_MODULE = None
+
+
+def guest_module():
+    """pr_finish_guest.py, loaded by path: `python3 -I` keeps this script's directory off sys.path."""
+    global _GUEST_MODULE
+    if _GUEST_MODULE is None:
+        spec = importlib.util.spec_from_file_location(
+            "pr_finish_guest", Path(__file__).with_name("pr_finish_guest.py")
+        )
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _GUEST_MODULE = module
+    return _GUEST_MODULE
+
+
+def guest_call(fn, *a, **k):
+    """A guest read or task; its failure is a refusal."""
+    try:
+        return fn(*a, **k)
+    except guest_module().GuestError as exc:
+        raise Fail(str(exc)) from None
+
+
+def run_step(
+    args, argv: list, cwd=None, label: str = "", env=None, echo_stderr: bool = False
+) -> str:
+    if args.dry_run:
+        say(
+            "would run: "
+            + " ".join(_q(a) for a in argv)
+            + (f" (in {cwd})" if cwd else "")
+        )
+        return ""
+    say("running: " + label if label else "running: " + " ".join(argv[:5]))
+    return run(argv, cwd=cwd, env=env, echo_stderr=echo_stderr)
+
+
+def guest_step(args, guest, argv: list, label: str) -> str:
+    """A pinned `mise run <task>` (built for the Mac) run in the verified guest worktree instead."""
+    prefix = ["mise", "-C", str(TRUSTED_ROOT), "run"]
+    if argv[:4] != prefix:
+        raise Fail(f"only mise tasks run in a guest, not {argv[:2]}")
+    task = argv[4:]
+    if args.dry_run:
+        say(
+            f"would run in guest {guest.name}: mise run "
+            + " ".join(_q(a) for a in task)
+        )
+        return ""
+    say(f"running in guest {guest.name}: {label}")
+    out = guest_call(guest.run_task, task, in_worktree=task[0] == "pr:land")
+    for line in out.strip().splitlines()[-12:]:
+        say(f"  [{guest.name}] {line}")
+    return out
+
+
+def main_root_of_cwd() -> str:
+    common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
+    return str(Path(common.strip()).parent)
+
+
+def main_checkout_preflight(args, main_root: str) -> None:
+    """The Mac main checkout must be able to fast-forward after the merge: on main and clean."""
+    branch = run(["git", "-C", main_root, "rev-parse", "--abbrev-ref", "HEAD"]).strip()
+    if branch != "main":
+        soft_fail(
+            args,
+            f"the main checkout {main_root} is on {branch}, not main; it cannot fast-forward",
+        )
+    dirty = run(["git", "-C", main_root, "status", "--porcelain"]).strip()
+    if dirty:
+        soft_fail(
+            args,
+            f"the main checkout {main_root} is not clean ({len(dirty.splitlines())} path(s))",
+        )
+    if args.dry_run:
+        say(
+            "dry run: not fetching origin/main; the Mac fast-forward is checked against it in a real run"
+        )
+        return
+    run(
+        [
+            "git",
+            "-C",
+            main_root,
+            "-c",
+            "core.hooksPath=/dev/null",
+            "fetch",
+            "-q",
+            "--no-tags",
+            "origin",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ]
+    )
+    behind = subprocess.run(
+        [
+            "git",
+            "-C",
+            main_root,
+            "merge-base",
+            "--is-ancestor",
+            "HEAD",
+            "refs/remotes/origin/main",
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+    )
+    if behind.returncode != 0:
+        soft_fail(
+            args,
+            f"the main checkout {main_root} has commits origin/main lacks; it cannot fast-forward",
+        )
+
+
+def refresh_uv(args, main_root: str, env: dict) -> None:
+    """Resync main's .venv when uv.lock or pyproject.toml changed (bounded, warn-only, as the normal land does)."""
+    if args.dry_run:
+        say(
+            f"would run: mise deps uv (in {main_root}) when `mise deps uv --explain` reports it stale"
+        )
+        return
+    try:
+        stale = subprocess.run(
+            ["mise", "-C", main_root, "deps", "uv", "--explain"],
+            cwd=main_root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=60,
+        ).returncode
+        if stale != 0:
+            run(
+                ["mise", "-C", main_root, "deps", "uv"],
+                cwd=main_root,
+                timeout=300,
+                env=env,
+            )
+            say("uv.lock or pyproject.toml changed; synced main's .venv (mise deps uv)")
+    except (OSError, subprocess.TimeoutExpired, Fail) as exc:
+        say(
+            f"WARNING: could not verify or sync main's .venv ({exc}); run `mise deps uv` in main"
+        )
+
+
+def finish_main_checkout(args, main_root: str, msha: str) -> int:
+    """Fast-forward the Mac main checkout to the fetched origin/main tip, which must hold the merge commit, then run
+    the post-land steps `pr:land` runs on the host: apply and check rendered dotfiles, trust, lock-step sync."""
+    git = ["git", "-C", main_root, "-c", "core.hooksPath=/dev/null"]
+    run_step(
+        args,
+        [
+            *git,
+            "fetch",
+            "-q",
+            "--no-tags",
+            "origin",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ],
+        label="fetch origin main",
+    )
+    if not args.dry_run:
+        tip = run([*git, "rev-parse", "refs/remotes/origin/main"]).strip()
+        held = subprocess.run(
+            [*git, "merge-base", "--is-ancestor", msha, tip],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+        )
+        if held.returncode != 0:
+            raise Fail(f"merge commit {msha} is not on the fetched origin/main {tip}")
+    if not args.dry_run:
+        # The preflight ran before the gates: the checkout must still be main and clean right before it moves.
+        now = run([*git, "rev-parse", "--abbrev-ref", "HEAD"]).strip()
+        if now != "main" or run([*git, "status", "--porcelain"]).strip():
+            raise Fail(
+                f"the main checkout changed during the finish (on {now}, or dirty); fast-forward it by hand"
+            )
+    run_step(
+        args,
+        [*git, "merge", "--ff-only", "refs/remotes/origin/main"],
+        label="fast-forward the main checkout",
+    )
+    if not args.dry_run:
+        head = run([*git, "rev-parse", "HEAD"]).strip()
+        if head != tip:
+            raise Fail(
+                f"the main checkout is at {head}, not the fetched origin/main {tip} "
+                "(unpublished commits on main?); not running the post-land steps"
+            )
+    keep = (
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "PATH",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "XDG_DATA_HOME",
+        "SSH_AUTH_SOCK",
+        "MISE_ENV",
+        "container",
+        "DOTFILES_LOCKSTEP_HOLD",
+    )
+    clean = {k: os.environ[k] for k in keep if os.environ.get(k)}
+    clean["MISE_YES"] = "1"
+    run_step(
+        args,
+        ["bash", f"{main_root}/tasks/pr/land-dotfiles", "--apply", main_root],
+        label="land-dotfiles --apply (re-apply rendered dotfiles)",
+        env=clean,
+        echo_stderr=True,
+    )
+    refresh_uv(args, main_root, clean)
+    run_step(
+        args,
+        ["bash", f"{main_root}/tasks/pr/land-after", main_root],
+        label="land-after (host trust, lock-step sync, dotfiles check)",
+        env=clean,
+        echo_stderr=True,
+    )
+    if args.dry_run:
+        say(
+            f"would print the merge sha and `git -C {main_root}` branch/head after land"
+        )
+        return 0
+    cbranch = run(["git", "-C", main_root, "rev-parse", "--abbrev-ref", "HEAD"]).strip()
+    say(f"merge sha {msha}; main checkout on {cbranch} at {tip}")
+    if cbranch != "main":
+        raise Fail(f"main checkout is on {cbranch}, not main")
+    return 0
 
 
 # ---------------------------------------------------------------- main
@@ -1178,6 +1469,11 @@ def main(argv: list) -> int:
     ap.add_argument("--skip-openai-review", action="store_true")
     ap.add_argument("--openai-review-reason", default="")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument(
+        "--guest",
+        default="",
+        help="Where the task worktree lives when the PR was shipped from a guest: vm, ctr-pc or ctr-mac",
+    )
     args = ap.parse_args(argv)
     try:
         return finish(args)
@@ -1217,23 +1513,147 @@ def validate_args(args) -> list:
     return proposals
 
 
+def read_guest(args, proposals: list):
+    """The task worktree's facts, read through the guest transport and bound to the READY sha.
+
+    Returns (ctx, None) with the verified facts, or (None, exit_code) when the guest already landed and only the Mac
+    main checkout was left to finish.
+    """
+    mod = guest_module()
+    repo = detect_repo(args)
+    view = pr_view(args, repo["name"])
+    branch = view.get("headRefName") or ""
+    if not branch.startswith("wt/"):
+        raise Fail(f"PR #{args.pr} head {branch!r} is not a wt/* task branch")
+    main_root = main_root_of_cwd()
+    origin = run(["git", "-C", main_root, "remote", "get-url", "origin"]).strip()
+    if mod.repo_from_url(origin) != repo["name"].lower():
+        raise Fail(
+            f"the main checkout {main_root} is not a checkout of {repo['name']}; run pr:finish --guest from that repository"
+        )
+    if args.base == "main":
+        main_checkout_preflight(args, main_root)
+    guest = guest_call(mod.Guest, args.guest, TRUSTED_ROOT, repo["name"])
+    entry = guest_call(guest.discover, branch)
+    if entry is None:
+        msha = (view.get("mergeCommit") or {}).get("oid", "")
+        if (
+            view.get("state") == "MERGED"
+            and view.get("headRefOid") == args.sha
+            and FULL_SHA.match(msha)
+            and args.base == "main"
+            and guest_call(guest.landed, branch, msha)
+        ):
+            say(
+                f"{branch} already landed in guest {args.guest}; only the main checkout is left"
+            )
+            return None, finish_main_checkout(args, main_root, msha)
+        raise Fail(
+            f"guest {args.guest} has no worktree on {branch}; wrong --guest or --pr, or it was removed before the merge"
+        )
+    root = entry["worktree"]
+    state = guest_call(guest.state, root, branch, args.sha)
+    if state["dirty"]:
+        soft_fail(
+            args,
+            f"the guest worktree is not clean (e.g. `{state['dirty'].splitlines()[0]}`)",
+        )
+    facts = guest_call(
+        guest.facts, args.sha, state["plan_id"], view.get("state") != "MERGED"
+    )
+    if facts["plan"] is None:
+        raise Fail(
+            f"plan file .planning/{state['plan_id']}/task_plan.md not found in guest {args.guest}"
+        )
+    needed = [*mod.REQUIRED_TASKS]
+    if proposals:
+        needed.append("learn:propose")
+    if args.closes_proposal:
+        needed.append("learn:mark")
+    missing = [t for t in needed if t not in facts["tasks"]]
+    if missing:
+        soft_fail(
+            args,
+            f"guest {args.guest} has no mise task {', '.join(missing)}; the merge would strand the learn and land steps",
+        )
+    if facts["main_ahead"]:
+        soft_fail(
+            args,
+            f"guest {args.guest}'s main has commits its origin/main lacks; pr:land there could not fast-forward it",
+        )
+    if facts["main_branch"] != "main" or facts["main_dirty"]:
+        soft_fail(
+            args,
+            f"guest {args.guest}'s main checkout is on {facts['main_branch']!r}"
+            + (" with tracked changes" if facts["main_dirty"] else "")
+            + "; pr:land there would refuse after the merge",
+        )
+    if not facts["gh_auth"]:
+        soft_fail(
+            args,
+            f"guest {args.guest} cannot authenticate gh, so shipkit pr land cannot verify the merge there",
+        )
+    if not facts["shipkit"]:
+        soft_fail(
+            args, f"guest {args.guest} has no shipkit, so pr:land cannot run there"
+        )
+    ledger = GuestLedger(guest, facts["writable"])
+    # A ledger that exists but cannot be read is found now, not after the merge.
+    for name in ("reviews.jsonl", "proposals.jsonl"):
+        ledger.rows(name)
+    return {
+        "guest": guest,
+        "repo": repo,
+        "view": view,
+        "root": root,
+        "branch": branch,
+        "plan_id": state["plan_id"],
+        "plan_bytes": facts["plan"],
+        "receipt": facts["receipt"],
+        "ledger": ledger,
+        "main_root": main_root,
+    }, None
+
+
 def finish(args) -> int:
     proposals = validate_args(args)
-    root = run(["git", "rev-parse", "--show-toplevel"]).strip()
-    plan_id = resolve_plan_id(root)
-    branch = run(["git", "-C", root, "rev-parse", "--abbrev-ref", "HEAD"]).strip()
-    if not branch.startswith("wt/"):
-        raise Fail(f"run from a wt/* task worktree (on {branch})")
+    guest = ledger = receipt = None
+    repo: dict = {}
+    view: dict = {}
+    if args.guest:
+        ctx, done = read_guest(args, proposals)
+        if ctx is None:
+            return done
+        guest, ledger, repo, view = (
+            ctx["guest"],
+            ctx["ledger"],
+            ctx["repo"],
+            ctx["view"],
+        )
+        root, plan_id, branch = ctx["root"], ctx["plan_id"], ctx["branch"]
+        plan_bytes, receipt, main_root = (
+            ctx["plan_bytes"],
+            ctx["receipt"],
+            ctx["main_root"],
+        )
+        plan_key = f"{root}/.planning/{plan_id}/task_plan.md"
+    else:
+        root = run(["git", "rev-parse", "--show-toplevel"]).strip()
+        plan_id = resolve_plan_id(root)
+        branch = run(["git", "-C", root, "rev-parse", "--abbrev-ref", "HEAD"]).strip()
+        if not branch.startswith("wt/"):
+            raise Fail(f"run from a wt/* task worktree (on {branch})")
     slug = branch[len("wt/") :]
     if args.base != "main" and (not args.base.startswith("wt/") or args.base == branch):
         raise Fail("--base must name main or a distinct wt/* stack parent")
-    local_preflight(args, root)
-    plan_rel = f".planning/{plan_id}/task_plan.md"
-    plan_file = Path(root) / plan_rel
-    if not plan_file.is_file():
-        raise Fail(f"plan file {plan_rel} not found")
-    plan_key = str(plan_file.resolve())
-    plan_bytes = plan_file.read_bytes()
+    if not guest:
+        local_preflight(args, root)
+        plan_rel = f".planning/{plan_id}/task_plan.md"
+        plan_file = Path(root) / plan_rel
+        if not plan_file.is_file():
+            raise Fail(f"plan file {plan_rel} not found")
+        plan_key = str(plan_file.resolve())
+        plan_bytes = plan_file.read_bytes()
     plan_sha = hashlib.sha256(plan_bytes).hexdigest()
     errors = count_plan_errors(plan_bytes.decode("utf-8", "replace"))
     # Learn-input validation is pure-local (plan text, flags, ledger reads):
@@ -1247,26 +1667,26 @@ def finish(args) -> int:
             raise Fail(
                 f"the plan logged {errors} error(s); a no_new_proposals review needs --plan-error-ref"
             )
-        validate_learn_inputs(args, proposals, errors, plan_key)
+        validate_learn_inputs(args, proposals, errors, plan_key, ledger)
     except Fail as exc:
         soft_fail(args, str(exc))
-    main_root = str(
-        Path(
-            run(
-                [
-                    "git",
-                    "-C",
-                    root,
-                    "rev-parse",
-                    "--path-format=absolute",
-                    "--git-common-dir",
-                ]
-            ).strip()
-        ).parent
-    )
-
-    repo = detect_repo(args)
-    view = pr_view(args, repo["name"])
+    if not guest:
+        main_root = str(
+            Path(
+                run(
+                    [
+                        "git",
+                        "-C",
+                        root,
+                        "rev-parse",
+                        "--path-format=absolute",
+                        "--git-common-dir",
+                    ]
+                ).strip()
+            ).parent
+        )
+        repo = detect_repo(args)
+        view = pr_view(args, repo["name"])
     if args.base != "main" and view.get("isCrossRepository") is not False:
         raise Fail("a stack layer must belong to the same repository as its parent")
     if view.get("headRefName") != branch or view.get("baseRefName") != args.base:
@@ -1289,18 +1709,22 @@ def finish(args) -> int:
         say("WARNING (a real run would refuse): " + msg)
     if not merged:
         try:
-            run(
-                [
-                    sys.executable,
-                    "-I",
-                    "-B",
-                    str(Path(__file__).with_name("pr_ship_receipts.py")),
-                    "--repo",
-                    root,
-                    "--merge-receipt",
-                    args.sha,
-                ]
-            )
+            if guest:
+                if receipt is None or receipt:
+                    raise Fail(receipt or "the guest merge-receipt check did not run")
+            else:
+                run(
+                    [
+                        sys.executable,
+                        "-I",
+                        "-B",
+                        str(Path(__file__).with_name("pr_ship_receipts.py")),
+                        "--repo",
+                        root,
+                        "--merge-receipt",
+                        args.sha,
+                    ]
+                )
         except Fail as exc:
             soft_fail(args, str(exc))
         issue_comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
@@ -1321,15 +1745,9 @@ def finish(args) -> int:
             )
 
     def step(argv: list, cwd: str | None = None, label: str = "") -> str:
-        if args.dry_run:
-            say(
-                "would run: "
-                + " ".join(_q(a) for a in argv)
-                + (f" (in {cwd})" if cwd else "")
-            )
-            return ""
-        say("running: " + label if label else "running: " + " ".join(argv[:5]))
-        return run(argv, cwd=cwd)
+        if guest and argv[:2] == ["mise", "-C"]:
+            return guest_step(args, guest, argv, label or " ".join(argv[4:7]))
+        return run_step(args, argv, cwd=cwd, label=label)
 
     if not merged:
         if args.base != "main":
@@ -1360,6 +1778,13 @@ def finish(args) -> int:
                 + " the merge call"
             )
         else:
+            if guest and not args.dry_run:
+                # The gates took minutes: the guest worktree must still be exactly what was verified.
+                recheck = guest_call(guest.state, root, branch, args.sha)
+                if recheck["dirty"]:
+                    raise Fail(
+                        "the guest worktree changed while the gates ran; nothing was merged, re-run pr:finish"
+                    )
             try:
                 step(
                     merge_argv(args.pr, repo["name"], args.sha, queue["enabled"]),
@@ -1384,7 +1809,7 @@ def finish(args) -> int:
                 )
 
     since_ns = first_commit_ns(view)
-    recorded = review_satisfies_land(plan_id, slug, since_ns)
+    recorded = review_satisfies_land(plan_id, slug, since_ns, ledger)
     ids = []
     for item in proposals:
         out = step(
@@ -1429,7 +1854,7 @@ def finish(args) -> int:
         if (
             not args.dry_run
             and since_ns is not None
-            and not review_satisfies_land(plan_id, slug, since_ns)
+            and not review_satisfies_land(plan_id, slug, since_ns, ledger)
         ):
             raise Fail(
                 f"learn:record-review ran, but no review for PLAN_ID {plan_id} would satisfy "
@@ -1466,6 +1891,30 @@ def finish(args) -> int:
         say(f"Stack parent {args.base}; pr:land deferred until the stack reaches main.")
         return 0
     step(mise_run("pr:land", "--pr", str(args.pr)), cwd=root, label="pr:land")
+
+    if guest:
+        msha = ""
+        if not args.dry_run:
+            final = gh_json(
+                [
+                    "pr",
+                    "view",
+                    str(args.pr),
+                    "-R",
+                    repo["name"],
+                    "--json",
+                    "state,mergeCommit",
+                ]
+            )
+            msha = (final.get("mergeCommit") or {}).get("oid", "")
+            if final.get("state") != "MERGED" or not FULL_SHA.match(msha):
+                raise Fail(f"PR #{args.pr} is {final.get('state')} after merge")
+            if not guest_call(guest.landed, branch, msha):
+                raise Fail(
+                    f"pr:land ran in guest {args.guest} but {branch} remains or {msha} is not on its main; "
+                    "re-run pr:finish after fixing the guest"
+                )
+        return finish_main_checkout(args, main_root, msha)
 
     # The worktree is gone after a real land; read everything from the main checkout.
     if args.dry_run:

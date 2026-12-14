@@ -1,223 +1,180 @@
 #!/usr/bin/env bash
-#MISE description="Sync the opencode-utils-owned Herdr mods (pr-flow, hft-repair-status, usage-limits + kit), main-stats layout, and validate the dotfiles-owned mods (macOS host only)"
-#USAGE flag "--check" help="Verify Herdr mods and main-stats layout without modifying files"
+#MISE description="Install the Herdr panels and the main-stats layout from the pinned herdr-mods commit (macOS host only); --check reports drift without writing"
+#USAGE flag "--check" help="Report drift between the installed panels and the pinned commit without modifying files; exit 1 on drift"
+#USAGE flag "--prune" help="Also delete files in the seven owned panel folders that the pinned commit does not have (without it they are listed and kept)"
 set -euo pipefail
 
+# The pin (repo and full commit sha) is declared once, as HERDR_MODS_PIN in
+# unix/home/.config/mise/config.macos.toml. The bytes come from `git archive` of that
+# commit in the local checkout <repos root>/<repo>, never from its working tree.
+# A host without the checkout or without access to the (private) repository
+# skips with one line and exits 0: a bootstrap never fails for that.
+
+say() { printf 'bootstrap:herdr-mods: %s\n' "$1"; }
+fail() {
+	printf 'bootstrap:herdr-mods: %s\n' "$1" >&2
+	exit 1
+}
+
 if [[ -n ${CI:-} || ${container:-} == "docker" || "$(uname -s)" != "Darwin" || -r "${HOME}/.config/dotfiles-v2/vm-env.sh" || ${MISE_ENV:-} == *vm* ]]; then
+	say "skipped: the Herdr panels are installed on the macOS host only"
 	exit 0
 fi
 
 check_only="${usage_check:-false}"
+prune="${usage_prune:-false}"
 herdr_home="${HERDR_APP_HOME:-${HOME}/.config/herdr-app}"
 mods_dir="${herdr_home}/mods"
 layouts_dir="${herdr_home}/layouts"
-main_layout="${layouts_dir}/main.json"
-stats_layout="${layouts_dir}/main-stats.json"
 
-# pr-flow, hft-repair-status, usage-limits and the kit are owned by
-# ray-manaloto/opencode-utils (tools/herdr-mods); env-stats,
-# env-board-controls and disk-stats stay dotfiles-owned.
-owned_mods="pr-flow hft-repair-status usage-limits"
-env_stats_dst="${mods_dir}/env-stats"
-controls_dst="${mods_dir}/env-board-controls"
-disk_dst="${mods_dir}/disk-stats"
+# The seven owned panel folders. Everything else under mods/ (built-in mods) is never touched.
+owned_mods="disk-stats env-stats env-board-controls hft-repair-status pr-flow session-tree usage-limits"
 
-# Checkout resolution: HERDR_MODS_SRC wins, else the opencode-utils sibling
-# of this repo's main checkout (resolved through git, so a worktree anywhere works). Without the checkout (guests, CI) the owned-mod
-# sync is skipped, never failed. HERDR_USAGE_LIMITS_SRC is retired with the
-# upstream clone-rsync (it named a nozikov clone, not this checkout).
-if [[ -n ${HERDR_USAGE_LIMITS_SRC:-} && -z ${HERDR_MODS_SRC:-} ]]; then
-	echo "bootstrap:herdr-mods: HERDR_USAGE_LIMITS_SRC is retired (the upstream clone-rsync is gone); set HERDR_MODS_SRC to the opencode-utils checkout - using the default sibling path" >&2
+pin="${HERDR_MODS_PIN:-}"
+repo="${pin%@*}"
+sha="${pin#*@}"
+if [[ ${pin} != *@* || ! ${repo} =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*/[A-Za-z0-9_][A-Za-z0-9._-]*$ || ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
+	fail "HERDR_MODS_PIN must be <owner>/<repo>@<40-hex commit> (declared in unix/home/.config/mise/config.macos.toml)"
 fi
-src_override="${HERDR_MODS_SRC:-}"
-if [[ -n ${src_override} ]]; then
-	src_root="${src_override}"
-else
-	# Resolve the physical task dir first: bash's `cd -L` walks `..` lexically,
-	# so a symlinked ~/.config/mise (Option A) would land outside the checkout.
-	script_dir="$(cd "$(dirname "$0")" && pwd -P)"
-	repo_root="$(cd "${script_dir}/../../../../../.." && pwd -P)"
-	# A linked worktree may live anywhere, so the sibling is looked up beside the MAIN checkout
-	# (git's common dir), not beside this worktree.
-	# Only a linked worktree (git dir != common dir) moves; a main checkout keeps its own root. The main
-	# worktree is the common dir's parent. `git worktree list` cannot name it for a --separate-git-dir
-	# checkout (git reports the git dir's parent and records no worktree path), so that one case
-	# falls through to the skip message below, which names the override variable.
-	# Physical absolute git paths without `rev-parse --path-format` (git < 2.31 lacks it).
-	abs_git_path() {
-		local d
-		d="$(git -C "${repo_root}" rev-parse "$1" 2>/dev/null || true)"
-		[[ -n ${d} ]] || return 0
-		[[ ${d} == /* ]] || d="${repo_root}/${d}"
-		(cd "${d}" 2>/dev/null && pwd -P) || true
-	}
-	common_dir="$(abs_git_path --git-common-dir)"
-	git_dir="$(abs_git_path --git-dir)"
-	# The common dir's parent counts only when it really is the dotfiles checkout (a --separate-git-dir
-	# metadata dir is not).
-	if [[ ${common_dir##*/} == ".git" && ${git_dir} != "${common_dir}" && -f "$(dirname "${common_dir}")/unix/home/.config/mise/tasks/bootstrap/herdr-mods" ]]; then
-		repo_root="$(dirname "${common_dir}")"
-	elif [[ -n ${git_dir} && ${git_dir} != "${common_dir}" ]]; then
-		# A linked worktree whose main checkout git cannot name: never guess a sibling of the worktree.
-		repo_root="/unresolved-main-checkout/${repo_root##*/}"
+
+if [[ ! -d ${herdr_home} ]]; then
+	say "skipped: Herdr is not set up on this host (no ${herdr_home})"
+	exit 0
+fi
+if [[ -z ${DOTFILES_REPOS_ROOT:-} ]]; then
+	say "skipped: DOTFILES_REPOS_ROOT is not set (run through mise so conf.d/roots.toml applies)"
+	exit 0
+fi
+src_repo="${DOTFILES_REPOS_ROOT}/${repo}"
+if ! git -C "${src_repo}" rev-parse --git-dir >/dev/null 2>&1; then
+	say "skipped: no ${repo} checkout at ${src_repo} (private repository; clone it there to install the panels)"
+	exit 0
+fi
+if ! git -C "${src_repo}" cat-file -e "${sha}^{commit}" 2>/dev/null; then
+	if [[ ${check_only} == "true" ]]; then
+		fail "cannot verify: pinned commit ${sha} is not in ${src_repo}; run mise run bootstrap:herdr-mods to fetch it"
 	fi
-	src_root="$(dirname "${repo_root}")/opencode-utils"
+	if ! GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" git -C "${src_repo}" fetch --quiet origin "${sha}" 2>/dev/null ||
+		! git -C "${src_repo}" cat-file -e "${sha}^{commit}" 2>/dev/null; then
+		say "skipped: pinned commit ${sha} is not in ${src_repo} and could not be fetched (no access to the private repository)"
+		exit 0
+	fi
 fi
-src_mods="${src_root}/tools/herdr-mods/mods"
-src_kit="${src_root}/tools/herdr-mods/kit"
-have_source="false"
-if [[ -d ${src_mods} && -d ${src_kit} ]]; then
-	have_source="true"
-elif [[ -n ${src_override} ]]; then
-	echo "bootstrap:herdr-mods: ${src_override} is not an opencode-utils checkout (no tools/herdr-mods); skipping owned-mod sync" >&2
-else
-	echo "bootstrap:herdr-mods: no opencode-utils checkout at ${src_root} (looked beside the main dotfiles checkout; set HERDR_MODS_SRC to override); skipping owned-mod sync" >&2
+if ! command -v rsync >/dev/null 2>&1; then
+	fail "rsync is required to install or compare the panels"
 fi
 
-# Managed copy set: upstream test/ and the Herdr-written generated/ surfaces
-# stay out (generated/ is preserved by --delete and refreshed by the app).
-rsync_excludes=(--exclude='test' --exclude='generated' --exclude='__pycache__' --exclude='.DS_Store')
+# Export exactly the pinned commit into a scratch tree. usage-limits/test is not installed.
+stage="$(mktemp -d "${TMPDIR:-/tmp}/herdr-mods-stage.XXXXXX")"
+trap 'rm -rf "${stage}"' EXIT
+git -C "${src_repo}" archive "${sha}" mods layouts | tar -x -C "${stage}" --exclude 'mods/usage-limits/test'
+# rsync -rcp skips symlinks, which would hide them from install and drift check alike.
+[[ -z "$(find "${stage}/mods" "${stage}/layouts" -type l -print -quit)" ]] || fail "commit ${sha} contains a symlink; the installer does not support symlinks"
+for name in ${owned_mods}; do
+	[[ -f "${stage}/mods/${name}/mod.json" ]] || fail "commit ${sha} has no mods/${name}/mod.json"
+done
+[[ -f "${stage}/layouts/main-stats.json" ]] || fail "commit ${sha} has no layouts/main-stats.json"
 
-kit_pairs="lib-kit.js:kit.js ui-kit.js:ui-kit.js"
+# Names that belong to the app or the owner: never deleted and never counted as drift. The app-written
+# generated/, gpui-kit.d.ts and jsconfig.json at any depth and the Python and Finder caches are rsync protect
+# rules (P ...: a same-named file in the commit is still installed; /*** covers everything under a folder). For
+# session-tree its own repo (.git, .github) and the untracked fixed seed history.json are anchored excludes,
+# so a commit can never overwrite them either.
+preserve_args() {
+	printf '%s\n' "--filter=P generated/***" "--filter=P gpui-kit.d.ts" "--filter=P jsconfig.json" "--filter=P __pycache__/***" "--filter=P .DS_Store"
+	if [[ $1 == "session-tree" ]]; then
+		printf '%s\n' --exclude=/.git --exclude=/.github --exclude=/history.json
+	fi
+}
+
+# rsync -rcp: content (checksum) and mode, never mtime. Every caller passes --delete (list or remove extras) or not.
+sync_panel() { # sync_panel <name> [extra rsync flags]
+	local name="$1" line
+	shift
+	local -a ex=()
+	while IFS= read -r line; do ex+=("${line}"); done < <(preserve_args "${name}")
+	rsync -rcp --itemize-changes "$@" "${ex[@]}" "${stage}/mods/${name}/" "${mods_dir}/${name}/"
+}
+# A directory-only attribute line is not a change.
+real_changes() { grep -Ev '^\.d|^$' || true; }
+
+stats_src="${stage}/layouts/main-stats.json"
+stats_dst="${layouts_dir}/main-stats.json"
 
 if [[ ${check_only} == "true" ]]; then
+	drift=0
 	for name in ${owned_mods}; do
-		if [[ ! -f "${mods_dir}/${name}/main.js" ]]; then
-			# Without the checkout, sync would skip these mods too: nothing to verify.
-			if [[ ${have_source} == "true" ]]; then
-				echo "bootstrap:herdr-mods: missing ${mods_dir}/${name}" >&2
-				exit 1
-			fi
-			echo "bootstrap:herdr-mods: ${mods_dir}/${name} not deployed and no checkout to deploy from; skipping"
+		dst="${mods_dir}/${name}"
+		if [[ -L ${dst} ]]; then
+			echo "bootstrap:herdr-mods: ${dst} is a symlink; expected a real folder" >&2
+			drift=1
+			continue
+		fi
+		if [[ ! -d ${dst} ]]; then
+			echo "bootstrap:herdr-mods: ${name} is not installed" >&2
+			drift=1
+			continue
+		fi
+		if ! raw="$(sync_panel "${name}" -n --delete)"; then
+			echo "bootstrap:herdr-mods: comparison failed for ${name}" >&2
+			drift=1
+			continue
+		fi
+		changes="$(printf '%s\n' "${raw}" | real_changes)"
+		if [[ -n ${changes} ]]; then
+			echo "bootstrap:herdr-mods: ${name} differs from ${repo}@${sha} (>f = differs or missing, *deleting = extra installed file):" >&2
+			printf '%s\n' "${changes}" >&2
+			drift=1
 		fi
 	done
-	if [[ ! -d ${env_stats_dst} || ! -f "${env_stats_dst}/main.js" ]]; then
-		echo "bootstrap:herdr-mods: missing ${env_stats_dst}" >&2
+	if ! cmp -s "${stats_src}" "${stats_dst}" 2>/dev/null; then
+		echo "bootstrap:herdr-mods: layouts/main-stats.json differs from ${repo}@${sha}" >&2
+		drift=1
+	fi
+	if [[ ${drift} != 0 ]]; then
+		echo "bootstrap:herdr-mods: drift found; run mise run bootstrap:herdr-mods (add --prune to delete extra files) to install ${repo}@${sha}" >&2
 		exit 1
 	fi
-	if [[ ! -d ${controls_dst} || ! -f "${controls_dst}/main.js" ]]; then
-		echo "bootstrap:herdr-mods: missing ${controls_dst}" >&2
-		exit 1
-	fi
-	for file in main.js mod.json data.js; do
-		if [[ ! -f "${disk_dst}/${file}" ]]; then
-			echo "bootstrap:herdr-mods: missing ${disk_dst}/${file}" >&2
-			exit 1
-		fi
-	done
-	if [[ ${have_source} == "true" && -z $(command -v rsync) ]]; then
-		echo "bootstrap:herdr-mods: rsync is required to compare the owned mods with ${src_mods}" >&2
-		exit 1
-	fi
-	if [[ ${have_source} == "true" ]]; then
-		drift=0
-		for name in ${owned_mods}; do
-			# -rn (no -t) so mtime-only changes are not drift; --checksum compares
-			# content. lib/{kit,ui-kit}.js are overwritten from the canonical kit
-			# after rsync, so they are compared against kit below instead.
-			if ! raw_changes="$(rsync -rn --checksum --delete --itemize-changes "${rsync_excludes[@]}" --exclude='lib/kit.js' --exclude='lib/ui-kit.js' "${src_mods}/${name}/" "${mods_dir}/${name}/")"; then
-				echo "bootstrap:herdr-mods: rsync comparison failed for ${name}" >&2
-				drift=1
-				continue
-			fi
-			changes="$(printf '%s\n' "${raw_changes}" | grep -Ev '^\.d|^[.>]f\.\.[tT]\.* ' || true)"
-			if [[ -n ${changes} ]]; then
-				echo "bootstrap:herdr-mods: ${name} differs from ${src_mods}/${name}" >&2
-				echo "${changes}" >&2
-				drift=1
-			fi
-			for pair in ${kit_pairs}; do
-				if ! cmp -s "${src_kit}/${pair%%:*}" "${mods_dir}/${name}/lib/${pair##*:}"; then
-					echo "bootstrap:herdr-mods: ${name}/lib/${pair##*:} differs from kit ${pair%%:*}" >&2
-					drift=1
-				fi
-			done
-		done
-		[[ ${drift} == 0 ]] || exit 1
-	fi
-	if command -v herdr-app >/dev/null 2>&1; then
-		for name in ${owned_mods}; do
-			[[ -d "${mods_dir}/${name}" ]] && herdr-app check "${mods_dir}/${name}"
-		done
-		herdr-app check "${env_stats_dst}"
-		herdr-app check "${controls_dst}"
-		herdr-app check "${disk_dst}"
-	fi
+	say "ok: seven panels and main-stats layout match ${repo}@${sha}"
 	exit 0
 fi
 
-if [[ ${have_source} == "true" ]]; then
-	if ! command -v rsync >/dev/null 2>&1; then
-		echo "bootstrap:herdr-mods: rsync is required to sync the owned mods" >&2
-		exit 1
+kept_extras=0
+for name in ${owned_mods}; do
+	dst="${mods_dir}/${name}"
+	[[ ! -L ${dst} ]] || fail "${dst} is a symlink; refusing to sync into it (move it aside)"
+	mkdir -p "${dst}"
+	if [[ ${prune} == "true" ]]; then
+		raw="$(sync_panel "${name}" --delete)" || fail "rsync failed for ${name}"
+	else
+		raw="$(sync_panel "${name}")" || fail "rsync failed for ${name}"
+		extras="$(sync_panel "${name}" -n --delete | grep '^\*deleting' || true)"
+		if [[ -n ${extras} ]]; then
+			printf '%s\n' "${extras}" | sed "s|^|bootstrap:herdr-mods: ${name}: kept extra file (rerun with --prune to delete): |"
+			kept_extras=1
+		fi
 	fi
-	for name in ${owned_mods}; do
-		mkdir -p "${mods_dir}/${name}/lib"
-		rsync -a --delete "${rsync_excludes[@]}" "${src_mods}/${name}/" "${mods_dir}/${name}/"
-		for pair in ${kit_pairs}; do
-			cp "${src_kit}/${pair%%:*}" "${mods_dir}/${name}/lib/${pair##*:}"
-		done
-	done
+	changes="$(printf '%s\n' "${raw}" | real_changes)"
+	if [[ -n ${changes} ]]; then
+		printf '%s\n' "${changes}" | sed "s|^|bootstrap:herdr-mods: ${name}: |"
+	fi
+done
+
+mkdir -p "${layouts_dir}"
+if ! cmp -s "${stats_src}" "${stats_dst}" 2>/dev/null; then
+	tmp_layout="${layouts_dir}/.main-stats.json.herdr-mods.$$"
+	cp "${stats_src}" "${tmp_layout}"
+	mv -f "${tmp_layout}" "${stats_dst}"
+	say "installed layouts/main-stats.json"
 fi
-
-if [[ -f ${main_layout} ]]; then
-	python3 - "${main_layout}" "${stats_layout}" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-main_path = Path(sys.argv[1])
-stats_path = Path(sys.argv[2])
-try:
-    data = json.loads(main_path.read_text(encoding="utf-8"))
-except (OSError, json.JSONDecodeError):
-    sys.exit(0)
-
-def _replace_status(node: object) -> bool:
-    if not isinstance(node, dict):
-        return False
-    children = node.get("children")
-    if isinstance(children, list):
-        for idx, child in enumerate(children):
-            if isinstance(child, dict) and child.get("id") == "status":
-                children[idx] = {
-                    "id": "status-row",
-                    "type": "row",
-                    "size": {"px": 28},
-                    "resizable": False,
-                    "children": [
-                        {
-                            "id": "status",
-                            "type": "block",
-                            "size": {"weight": 1},
-                            "content": {"mod": "workspace-status"},
-                        },
-                        {
-                            "id": "usage-limits",
-                            "type": "block",
-                            "size": {"weight": 2.2},
-                            "min": 130,
-                            "content": {"mod": "usage-limits"},
-                        },
-                    ],
-                }
-                return True
-            if _replace_status(child):
-                return True
-    return False
-
-_replace_status(data)
-stats_path.parent.mkdir(parents=True, exist_ok=True)
-stats_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-PY
+say "installed ${repo}@${sha}"
+if [[ ${kept_extras} != 0 ]]; then
+	say "WARNING: extra files kept, so herdr-mods-drift stays red until they are removed or pruned"
 fi
 
 if command -v herdr-app >/dev/null 2>&1; then
 	for name in ${owned_mods}; do
-		if [[ -d "${mods_dir}/${name}" ]]; then herdr-app check "${mods_dir}/${name}"; fi
+		herdr-app check "${mods_dir}/${name}" || echo "bootstrap:herdr-mods: WARNING herdr-app check failed for ${name}" >&2
 	done
-	if [[ -d ${disk_dst} ]]; then herdr-app check "${disk_dst}"; fi
-	if [[ -d ${env_stats_dst} ]]; then herdr-app check "${env_stats_dst}"; fi
-	if [[ -d ${controls_dst} ]]; then herdr-app check "${controls_dst}"; fi
 fi
 exit 0

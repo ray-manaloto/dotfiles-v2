@@ -1366,3 +1366,32 @@ def test_openai_missing_hint_names_the_sanctioned_dispatch_task():
         "dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=564 "
         f"-f expected_head={'b' * 40}" in str(err.value)
     )
+
+
+def _line(cid, login, kind, created, reply_to=None):
+    return {
+        "id": cid,
+        "user": {"login": login, "type": kind},
+        "created_at": created,
+        "in_reply_to_id": reply_to,
+        "body": "x",
+    }
+
+
+def test_pending_bot_comments_count_a_reply_by_a_human_or_our_agent_app_only() -> None:
+    bot = _line(1, "coderabbitai[bot]", "Bot", "2026-12-13T10:00:00Z")
+    app_reply = _line(2, pf.AGENT_APP_LOGIN, "Bot", "2026-12-13T10:05:00Z", 1)
+    other_bot_reply = _line(3, "other-app[bot]", "Bot", "2026-12-13T10:05:00Z", 1)
+    early_app_reply = _line(4, pf.AGENT_APP_LOGIN, "Bot", "2026-12-13T09:00:00Z", 1)
+    human_reply = _line(5, "owner", "User", "2026-12-13T10:06:00Z", 1)
+    other_thread = _line(6, pf.AGENT_APP_LOGIN, "Bot", "2026-12-13T10:05:00Z", 99)
+
+    def ids(*replies):
+        return [c["id"] for c in pf.pending_bot_comments([], [bot, *replies])]
+
+    assert ids() == [1]
+    assert ids(app_reply) == []  # our App's later reply in the same thread answers it
+    assert ids(other_bot_reply) == [1, 3]  # any other Bot never does
+    assert ids(early_app_reply) == [1]  # posted before the comment it answers
+    assert ids(other_thread) == [1]  # a different thread
+    assert ids(human_reply) == []

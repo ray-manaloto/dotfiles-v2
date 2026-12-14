@@ -55,6 +55,26 @@ run = "python3 -I -B tasks/py/doctor_checks.py ship-protocol"
 timeout = "30s"
 hint = "See docs/shipping/review-and-receipts.md (Enforcement). Restore the hk.pkl review-receipts step, the DOTFILES_PR_SHIP marker in tasks/pr/ship, or the dcg pack, then `mise dot apply`. Details: `mise run doctor:explain ship-protocol`."
 
+[doctor.checks.prepush-review-wired]
+description = "pr:ship runs the pre-push Codex review before its shipkit exec, the review task exists, and the global AGENTS.md has a Code Review Rules section"
+timeout = "30s"
+run = '''
+set -eu
+review=$(grep -n 'py/prepush_review.py' tasks/pr/ship | head -n 1 | cut -d: -f1)
+exec_line=$(grep -n '^DOTFILES_PR_SHIP=1 exec ' tasks/pr/ship | head -n 1 | cut -d: -f1)
+test -n "$review"
+test -n "$exec_line"
+test "$review" -lt "$exec_line"
+marker=$(grep -n '^export DOTFILES_PREPUSH_REVIEW=1$' tasks/pr/ship | head -n 1 | cut -d: -f1)
+test -n "$marker"
+test "$review" -lt "$marker"
+test "$marker" -lt "$exec_line"
+test -x tasks/pr/review-prepush
+ls tasks/*/prepush_review.py >/dev/null
+grep -q '^## Code Review Rules$' unix/home/.agents/AGENTS.md
+'''
+hint = "Restore the prepush_review.py call before the shipkit exec in tasks/pr/ship, tasks/pr/review-prepush, or the '## Code Review Rules' section of unix/home/.agents/AGENTS.md. See docs/shipping/review-and-receipts.md (Pre-push Codex review). Details: `mise run doctor:explain prepush-review-wired`."
+
 # Warn-only like worktree-stale: `ports:check --warn-only` prints WARN lines and always exits 0.
 [doctor.checks.port-ledger]
 description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): docs/port-ledger.json validates, has no duplicates, and every ported/superseded location exists"
@@ -108,3 +128,9 @@ echo "dev-root-literals: code $1 -> $3, prose $2 -> $4 (base ${base%${base#?????
 '''
 hint = "Use the roots from unix/home/.config/mise/conf.d/roots.toml (vars dev_root, repos_root, worktree_root; env DOTFILES_DEV_ROOT, DOTFILES_REPOS_ROOT, DOTFILES_WORKTREE_ROOT) instead of the literal path, or mark a line that must show an example with `dev-root: ok`. See docs/dev-roots.md."
 timeout = "60s"
+
+[doctor.checks.ship-env-no-leak]
+description = "Every project-scoped [env] key of the root mise.toml is unset in tasks/pr/ship before it execs shipkit, so a caller repo's gates never inherit dotfiles-v2's UV_PYTHON or pytest worker count"
+timeout = "30s"
+run = '''python3 -I -B -c 'import re,sys,tomllib;k=[x for x in tomllib.load(open("mise.toml","rb")).get("env",{}) if not x.startswith("_")];s=open("tasks/pr/ship").read();m=[x for x in k if not re.search("^unset (.* )?"+re.escape(x)+"( |$)",s,re.M)];sys.exit(print("mise.toml [env] keys not unset in tasks/pr/ship:",m or "no keys found") or 1) if m or not k else 0''''
+hint = "Add the key to the `unset UV_PYTHON ...` line in tasks/pr/ship (a project-scoped key must not reach the caller repo's gates), or move a key that every repo needs to the global mise config. Issue #909."

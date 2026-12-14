@@ -9,7 +9,9 @@ data and cache dirs (read-mostly installs, no re-download) and trusts the repo c
 
 from __future__ import annotations
 
+import inspect
 import os
+import re
 import shutil
 import subprocess
 import types
@@ -200,3 +202,68 @@ def _isolated_home(
         "MISE_TRUSTED_CONFIG_PATHS",
         os.pathsep.join(p for p in (str(REPO_ROOT), trusted) if p),
     )
+
+
+# --- macos_host selection -------------------------------------------------------------------------------------
+# The ship gate runs everything on a Linux guest, so a test that takes a platform branch (it passes on Linux by
+# taking the other branch, or skips there) would never run on macOS. Any test whose own source, whose fixtures, or
+# whose same-package helpers it calls mention the platform gets `macos_host`; the shipping Mac runs that subset
+# (tasks/py/local_gate_receipt.py). Hand markers cover what this cannot see.
+_PLATFORM_REF = re.compile(
+    r"sys\.platform|platform\.system|platform\.uname|os\.uname|\bdarwin\b|Darwin|IN_GUEST|\bIS_MAC\b"
+)
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_PLATFORM_CACHE: dict[object, bool] = {}
+
+
+def _source_of(func: object) -> str:
+    try:
+        return inspect.getsource(func)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+    except (OSError, TypeError):
+        return ""
+
+
+def _refs_platform(func: object, namespace: dict, seen: set[int]) -> bool:
+    """True when `func`, or a function it names in `namespace` (transitively, same file only), mentions the platform."""
+    if id(func) in seen:
+        return False
+    seen.add(id(func))
+    source = _source_of(func)
+    if _PLATFORM_REF.search(source):
+        return True
+    home = getattr(func, "__code__", None)
+    home_file = home.co_filename if home else None
+    for name in set(_NAME.findall(source)):
+        target = namespace.get(name)
+        if (
+            callable(target)
+            and getattr(getattr(target, "__code__", None), "co_filename", None)
+            == home_file
+            and _refs_platform(target, namespace, seen)
+        ):
+            return True
+    return False
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    for item in items:
+        func = getattr(item, "function", None)
+        module = getattr(item, "module", None)
+        if func is None or module is None:
+            continue
+        namespace = vars(module)
+        found = _refs_platform(func, namespace, set())
+        if not found:
+            info = getattr(item, "_fixtureinfo", None)
+            for defs in (getattr(info, "name2fixturedefs", None) or {}).values():
+                for definition in defs:
+                    fixture = getattr(definition, "func", None)
+                    if fixture is not None and _refs_platform(
+                        fixture, vars(inspect.getmodule(fixture) or module), set()
+                    ):
+                        found = True
+                        break
+                if found:
+                    break
+        if found:
+            item.add_marker(pytest.mark.macos_host)

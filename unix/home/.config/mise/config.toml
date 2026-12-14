@@ -99,9 +99,11 @@ node = "26.15.0"
   "@yarnpkg/libzip@3.2.2",
 ] }
 "npm:skills" = { version = "1.10.1", minimum_release_age = "0s" }
+"npm:typescript" = "7.0.2"
 "npm:zcode-app-cli" = { version = "4.1.2-52", prerelease = true, minimum_release_age = "0s" }
 osv-scanner = "2.7.1"
 oxfmt = "0.82.0"
+oxlint = "1.97.0"
 # Pin Linux builds in config.container.toml, where the image provides the required libxml2.so.16.
 "packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "21.20261103.0", workflow = "publish.yml@refs/heads/main", os = [
   "macos/arm64",

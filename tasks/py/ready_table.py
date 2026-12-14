@@ -780,6 +780,9 @@ def transport(name: str, kind: str, root: Path) -> list[str]:
     if name == "mac":
         return ["zsh", "-l", "-s"]
     if name == "pc":
+        if ls.on_pc_host():
+            # Already on pc: ssh would need the alias `pc`, which does not resolve there.
+            return ["env", "-C", str(Path.home()), "bash", "-ls"]
         return [
             "ssh",
             "-o",

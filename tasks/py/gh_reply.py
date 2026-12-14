@@ -172,7 +172,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return REFUSED
     rp = _load_ref_publish()
     try:
-        gh = rp._resolve_tool("gh")
+        gh = rp._resolve_tool("gh", guest_lease=True)
         env = rp._tool_env(rp._sanitized_env(), gh)
     except rp.Refused as exc:
         sys.stderr.write(f"gh:reply: refused: {exc}\n")

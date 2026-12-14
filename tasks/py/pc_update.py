@@ -618,6 +618,49 @@ def stop_unit(report: dict, unit: str) -> bool:
     return True
 
 
+def container_unit(name: str) -> str | None:
+    """The systemd unit that owns a container: `<name>.service`, loaded, whose ExecStart starts that very
+    container (`docker start [-a] <name>` or `docker run ... --name <name>`). None for every other container.
+    OSError when systemd cannot be asked: ownership is then unknown, never "unmanaged"."""
+    unit = f"{name}.service"
+    rc, out = sh(
+        ["systemctl", "show", "-p", "LoadState", "-p", "ExecStart", "--", unit],
+        timeout=20,
+    )
+    if rc != 0:
+        raise OSError(f"systemctl show {unit} failed: {out.strip()[:150]}")
+    if "LoadState=loaded" not in out.splitlines():
+        return None
+    pattern = (
+        rf"docker (?:start (?:-a )?|run [^;]*?--name[= ]){re.escape(name)}(?=[\s;]|$)"
+    )
+    return unit if re.search(pattern, out) else None
+
+
+def unit_active(unit: str) -> bool:
+    return sh(["systemctl", "is-active", "--quiet", "--", unit], timeout=20)[0] == 0
+
+
+def container_running(name: str) -> bool | None:
+    """True or False as docker says; a removed container (`--rm`) is not running. None when the state
+    cannot be read, which callers must not take as stopped."""
+    rc, out = sh(["docker", "inspect", "-f", "{{.State.Running}}", name], timeout=20)
+    if rc == 0:
+        return out.strip() == "true"
+    return False if re.search(r"no such (container|object)", out.lower()) else None
+
+
+def wait_running(name: str, seconds: int = 60) -> bool:
+    """A Type=simple unit reports started before docker has started the container: wait for it."""
+    deadline = time.monotonic() + seconds
+    while True:
+        if container_running(name) is True:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(2)
+
+
 def stop_containers(report: dict, dry_run: bool) -> bool:
     rc, out = sh(["docker", "ps", "--format", "{{.Names}}"], timeout=30)
     if rc != 0:
@@ -642,7 +685,20 @@ def stop_containers(report: dict, dry_run: bool) -> bool:
     for name in names:
         # Recorded first: a stop that fails half way still leaves the name for restore().
         report["stopped_containers"].append(name)
-        rc, out = sh(["docker", "stop", "-t", "30", name], timeout=90)
+        try:
+            unit = container_unit(name)
+        except OSError as exc:
+            fail(report, "container-stop-failed", f"{name}: {exc}")
+            return False
+        if unit and unit_active(unit):
+            # A unit-managed container stops through its unit (ExecStop runs docker stop), so the unit
+            # is not left active-then-exited and neither restarts it mid-window nor stays inactive after.
+            rc, out = sh(["sudo", "-n", "systemctl", "stop", unit], timeout=120)
+            if rc == 0 and container_running(name) is not False:
+                # systemctl stop succeeds even when ExecStop failed: stop the container itself.
+                rc, out = sh(["docker", "stop", "-t", "30", name], timeout=90)
+        else:
+            rc, out = sh(["docker", "stop", "-t", "30", name], timeout=90)
         if rc != 0:
             fail(report, "container-stop-failed", f"{name}: {out.strip()[:200]}")
             return False
@@ -670,12 +726,24 @@ def restore(report: dict) -> bool:
             restored = False
             fail(report, "restore-failed", f"{unit}: {out.strip()[:200]}")
     for name in report["stopped_containers"]:
-        rc, out = sh(
-            ["docker", "inspect", "-f", "{{.State.Running}}", name], timeout=20
-        )
-        if rc == 0 and out.strip() == "true":
+        try:
+            unit = container_unit(name)
+        except OSError as exc:
+            restored = False
+            fail(report, "restore-failed", f"{name}: {exc}")
             continue
-        rc, out = sh(["docker", "start", name], timeout=60)
+        if unit:
+            # Brought back through its unit: `docker start` cannot recreate a --rm container, and a
+            # directly started container leaves the declared unit inactive (drift).
+            if unit_active(unit) and container_running(name) is True:
+                continue
+            rc, out = sh(["sudo", "-n", "systemctl", "start", unit], timeout=120)
+            if rc == 0 and not (wait_running(name) and unit_active(unit)):
+                rc, out = 1, f"{unit} started but it or its container is not running"
+        else:
+            if container_running(name) is True:
+                continue
+            rc, out = sh(["docker", "start", name], timeout=60)
         step(
             report,
             f"start {name}",
@@ -756,6 +824,12 @@ def verification(report: dict, checkout: str) -> None:
         step(report, name, "ok" if rc == 0 else "failed", f"exit {rc}")
 
 
+def failed_verification_note(report: dict) -> str:
+    """Names the verification commands that failed, so the owner's notice says what to look at."""
+    names = [n for n, v in report["verification"].items() if v["exit"]]
+    return f" (verification failed: {', '.join(names)})" if names else ""
+
+
 def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -> int:
     report["outcome"] = outcome
     report["finished_at"] = ts_ns()
@@ -777,6 +851,9 @@ def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -
             kept = read_json(state_path)
             if isinstance(kept, dict):
                 kept["phase"] = "draining"
+                # The record on disk predates the drain: carry the units and containers this run stopped.
+                for key in ("drained_units", "stopped_containers"):
+                    kept["report"][key] = list(report[key])
                 write_json(state_path, kept)
         else:
             os.unlink(state_path)
@@ -961,7 +1038,8 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
     return finish(
         report,
         "ok" if ok else "failed",
-        f"pc update {'ok' if ok else 'FAILED'}: {len(report['steps'])} steps",
+        f"pc update {'ok' if ok else 'FAILED'}: {len(report['steps'])} steps"
+        f"{failed_verification_note(report)}",
         state_path,
         True,
     )
@@ -1152,7 +1230,8 @@ def cmd_resume(args) -> int:
     return finish(
         report,
         "ok" if ok else "failed",
-        f"pc update {'ok' if ok else 'FAILED'} after reboot",
+        f"pc update {'ok' if ok else 'FAILED'} after reboot"
+        f"{failed_verification_note(report)}",
         state_path,
         True,
     )
