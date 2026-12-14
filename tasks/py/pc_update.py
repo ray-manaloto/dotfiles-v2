@@ -647,7 +647,7 @@ def container_running(name: str) -> bool | None:
     rc, out = sh(["docker", "inspect", "-f", "{{.State.Running}}", name], timeout=20)
     if rc == 0:
         return out.strip() == "true"
-    return False if "no such" in out.lower() else None
+    return False if re.search(r"no such (container|object)", out.lower()) else None
 
 
 def wait_running(name: str, seconds: int = 60) -> bool:
@@ -851,6 +851,9 @@ def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -
             kept = read_json(state_path)
             if isinstance(kept, dict):
                 kept["phase"] = "draining"
+                # The record on disk predates the drain: carry the units and containers this run stopped.
+                for key in ("drained_units", "stopped_containers"):
+                    kept["report"][key] = list(report[key])
                 write_json(state_path, kept)
         else:
             os.unlink(state_path)

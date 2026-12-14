@@ -423,11 +423,16 @@ def test_finish_keeps_the_recovery_record_when_a_restore_failed(monkeypatch, tmp
     monkeypatch.setattr(pu, "STATE_DIR", str(tmp_path))
     state_path = str(tmp_path / "run.json")
     report = pu.new_report("run", "20261206T000001")
+    pu.write_json(
+        state_path, {"phase": "rebooting", "report": json.loads(json.dumps(report))}
+    )
+    report["stopped_containers"].append("alpha")  # stopped after the record was written
     pu.fail(report, "restore-failed", "alpha: no such container")
-    pu.write_json(state_path, {"phase": "rebooting", "report": report})
     pu.finish(report, "failed", "restore failed", state_path, False)
     kept = pu.read_json(state_path)
     assert kept["phase"] == "draining"
+    assert kept["report"]["stopped_containers"] == ["alpha"]
+    assert kept["report"]["errors"] == []  # resume must not inherit the old failure
 
 
 def test_finish_removes_the_recovery_record_after_a_clean_run(monkeypatch, tmp_path):
