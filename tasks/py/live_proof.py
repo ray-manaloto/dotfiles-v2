@@ -247,30 +247,75 @@ def make_plan(root: Path, head: str, base: str) -> dict[str, Any]:
 # ---- exports ----------------------------------------------------------------------------------------------------
 
 
-def build_export(root: Path, ref: str, check_names: list[str]) -> str:
-    """base64 tar.gz: `git archive ref` of the whole checkout plus one `.lp/check.<n>.sh` body per check. Checks read files
-    all over the repo (hooks, hk.pkl, docs), so a partial export would fail on both refs and read as "pre-existing"."""
-    have = ["."]
-    raw = subprocess.run(
-        ["git", "-C", str(root), "archive", "--format=tar", ref, "--", *have],
-        capture_output=True,
-        check=True,
-    ).stdout
+def _check_members(root: Path, ref: str, check_names: list[str]):
     bodies = check_bodies(root, ref)
+    for n in check_names:
+        if n in bodies:
+            data = bodies[n][0].encode()
+            info = tarfile.TarInfo(f".lp/check.{n}.sh")
+            info.size, info.mode, info.mtime = len(data), 0o644, int(time.time())
+            yield info, data
+
+
+def build_export(
+    root: Path,
+    ref: str,
+    check_names: list[str],
+    only: list[str] | None = None,
+    delete: list[str] | None = None,
+) -> str:
+    """base64 tar.gz: `git archive ref` plus one `.lp/check.<n>.sh` body per check. Checks read files all over the repo
+    (hooks, hk.pkl, docs), so the head export is the whole checkout. The base export is only a delta (`only` = the paths
+    that differ from the head, `delete` = paths the head has and the base does not), which the remote overlays on a copy
+    of the head: the payload stays one checkout, not two, which is what a guest transport can carry."""
+    cmd = ["git", "-C", str(root), "archive", "--format=tar", ref, "--"]
+    raw = (
+        subprocess.run(
+            [*cmd, *(only if only is not None else ["."])],
+            capture_output=True,
+            check=True,
+        ).stdout
+        if (only is None or only)
+        else b""
+    )
     buf = io.BytesIO()
-    with (
-        tarfile.open(fileobj=io.BytesIO(raw)) as src,
-        tarfile.open(fileobj=buf, mode="w:gz") as out,
-    ):
-        for member in src:
-            out.addfile(member, src.extractfile(member) if member.isfile() else None)
-        for n in check_names:
-            if n in bodies:
-                data = bodies[n][0].encode()
-                info = tarfile.TarInfo(f".lp/check.{n}.sh")
-                info.size, info.mode, info.mtime = len(data), 0o644, int(time.time())
-                out.addfile(info, io.BytesIO(data))
+    with tarfile.open(fileobj=buf, mode="w:gz") as out:
+        if raw:
+            with tarfile.open(fileobj=io.BytesIO(raw)) as src:
+                for member in src:
+                    out.addfile(
+                        member, src.extractfile(member) if member.isfile() else None
+                    )
+        for info, data in _check_members(root, ref, check_names):
+            out.addfile(info, io.BytesIO(data))
+        if delete is not None:
+            data = "\n".join(delete).encode()
+            info = tarfile.TarInfo(".lp/deleted")
+            info.size, info.mode, info.mtime = len(data), 0o644, int(time.time())
+            out.addfile(info, io.BytesIO(data))
     return base64.b64encode(buf.getvalue()).decode()
+
+
+def base_delta(
+    root: Path, head: str, base: str, check_names: list[str]
+) -> tuple[list[str], list[str]]:
+    """(paths whose base version must be overlaid, paths to remove) to turn the head checkout into the base checkout."""
+    changed = [
+        p
+        for p in git(
+            root, "diff", "--name-only", "--no-renames", "-z", base, head
+        ).split("\0")
+        if p
+    ]
+    only = [p for p in changed if exists_at(root, base, p)]
+    delete = [p for p in changed if not exists_at(root, base, p)]
+    head_bodies, base_bodies = check_bodies(root, head), check_bodies(root, base)
+    delete += [
+        f".lp/check.{n}.sh"
+        for n in check_names
+        if n in head_bodies and n not in base_bodies
+    ]
+    return only, delete
 
 
 # ---- environments -----------------------------------------------------------------------------------------------
@@ -585,7 +630,9 @@ def run_proof(
         return record
     exports = {
         "head": build_export(root, head, plan["checks"]),
-        "base": build_export(root, base, plan["checks"]),
+        "base": build_export(
+            root, base, plan["checks"], *base_delta(root, head, base, plan["checks"])
+        ),
     }
     results: dict[str, dict[str, Any]] = {}
     if serial or len(runnable) < 2:

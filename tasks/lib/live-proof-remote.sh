@@ -26,9 +26,14 @@ mkdir -p "$S/head" "$S/base"
 base64 -d <<'LP_HEAD_EXPORT' | tar -xz -C "$S/head"
 @HEAD_B64@
 LP_HEAD_EXPORT
+cp -RP "$S/head/." "$S/base/" # the base is the head with the differing paths overlaid (the export carries only the delta)
+rm -f "$S"/base/.lp/check.*.sh
 base64 -d <<'LP_BASE_EXPORT' | tar -xz -C "$S/base"
 @BASE_B64@
 LP_BASE_EXPORT
+while IFS= read -r gone; do
+	[ -n "$gone" ] && rm -rf -- "${S:?}/base/${gone}"
+done <"$S/base/.lp/deleted"
 
 lines=0
 emit() { # ref kind name rc secs msg
