@@ -83,6 +83,7 @@ ENV_EXACT = frozenset(
         "http_proxy", "https_proxy", "all_proxy", "no_proxy",
         "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY", "SSL_CERT_FILE", "DOTFILES_TS_PROXY_PORT",
         "HC_TERMINAL_ID", "HERDR_TERMINAL",
+        "DOTFILES_GATE_REMOTE_GUEST", "DOTFILES_GATE_LOCAL",
     }
 )  # fmt: skip
 ENV_PREFIX = ("LC_",)

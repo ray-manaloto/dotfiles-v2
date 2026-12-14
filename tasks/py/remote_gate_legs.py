@@ -20,8 +20,20 @@ GUEST_ENV = "DOTFILES_GATE_REMOTE_GUEST"
 GUEST_SCRIPT = (
     Path(__file__).resolve().parents[2] / "libexec" / "gate" / "remote-legs-guest.sh"
 )
-# The one hk step that judges the machine it runs on (home paths), so it stays on the Mac.
-MAC_ONLY_STEP = "private-paths"
+# hk steps that judge the machine they run on (its home paths, live hook trust, installed plugins and
+# catalog warmer, the shared .git/config and git-ignored plan or harness files of this worktree). They stay on
+# the shipping machine; every other step runs in the guest. The hk plan evidence must exclude exactly this set.
+MAC_ONLY_STEPS = (
+    "codex-catalog-warmer",
+    "codex-hooks-live",
+    "no-core-worktree",
+    "plugin-load-health",
+    "private-paths",
+    "project-harness-overrides",
+    "pwf-worktree-plan",
+)
+PROBE_TIMEOUT = 5
+REQUIRED_DOCTOR_PASS = "dev-root-literals"
 SSH_OPTS = (
     "-o",
     "BatchMode=yes",
@@ -129,9 +141,9 @@ def evaluate(results: Path, head: str) -> list[str]:
     try:
         plan = json.loads((results / "plan.json").read_text())
         excluded = excluded_steps(plan)
-        if excluded != [MAC_ONLY_STEP]:
+        if excluded != sorted(MAC_ONLY_STEPS):
             reasons.append(
-                f"remote hk plan excludes {excluded}, expected only [{MAC_ONLY_STEP!r}]"
+                f"remote hk plan excludes {excluded}, expected exactly {sorted(MAC_ONLY_STEPS)}"
             )
     except (OSError, ValueError, RemoteLegsError) as exc:
         reasons.append(f"remote hk plan unusable ({exc})")
@@ -160,6 +172,12 @@ def evaluate(results: Path, head: str) -> list[str]:
     error = doctor_summary_error(result.get("doctor_rc", "?"), log)
     if error:
         reasons.append(error)
+    # A doctor check that exits 0 without comparing anything (dev-root-literals with no origin/main) would
+    # otherwise be credited: require the baseline and that the check really ran and passed.
+    if result.get("baseline") != "1":
+        reasons.append("remote scratch has no origin/main merge base for doctor")
+    if f"PASS {REQUIRED_DOCTOR_PASS}:" not in log:
+        reasons.append(f"remote doctor did not pass {REQUIRED_DOCTOR_PASS}")
     if result.get("clean") != "1":
         reasons.append("remote checkout changed during the legs (see dirty.txt)")
     return reasons
@@ -203,6 +221,35 @@ def scp(args: list[str], run: Run, what: str, timeout: int) -> None:
         raise RemoteLegsError(f"{what} failed: {exc}") from exc
     if proc.returncode != 0:
         raise RemoteLegsError(f"{what} failed: {proc.stderr.strip()[-300:]}")
+
+
+def probe_guest(guest: str, run: Run = subprocess.run) -> None:
+    """One bounded reachability probe, so an unreachable guest fails fast with a precise reason."""
+    try:
+        proc = run(
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                f"ConnectTimeout={PROBE_TIMEOUT}",
+                guest,
+                "true",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=PROBE_TIMEOUT + 3,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RemoteLegsError(
+            f"guest {guest} not reachable within {PROBE_TIMEOUT}s: {exc}"
+        ) from exc
+    if proc.returncode != 0:
+        raise RemoteLegsError(
+            f"guest {guest} not reachable within {PROBE_TIMEOUT}s (rc {proc.returncode}): "
+            f"{proc.stderr.strip()[-200:]}"
+        )
 
 
 def guest_step(
@@ -327,7 +374,7 @@ def legs_in_scratch(
             bundle.unlink(missing_ok=True)
     ran = ssh(
         guest,
-        ["bash", "-se", "--", "run", scratch, head],
+        ["bash", "-se", "--", "run", scratch, head, ",".join(MAC_ONLY_STEPS)],
         run,
         stdin=GUEST_SCRIPT.read_text(),
         timeout=3000,

@@ -2,7 +2,7 @@
 # Guest half of the remote gate legs (tasks/py/remote_gate_legs.py streams this file to
 # `ssh <guest> bash -se -- <subcommand> ...`). Runs only inside the dotfiles-v2 Linux container.
 #   prepare <scratch> <head> <basis>   clone shared objects, report cached|range|full
-#   run <scratch> <head>               install, then hk (private-paths excluded) and repo doctor
+#   run <scratch> <head> <skip-steps>  install, then hk (comma-separated host-only steps skipped) and repo doctor
 #   clean <scratch>                    remove this run's scratch directory
 # `run` never exits non-zero because a leg failed: every leg writes its rc to <scratch>/results/result.txt and
 # the caller decides. A non-zero exit means the script itself broke (a missing result is a failed gate).
@@ -26,23 +26,34 @@ prepare)
 		git init -q repo
 	fi
 	cd repo
-	# A real GitHub origin, as in /workspace: the guest doctor's pr:ship preflight resolves it.
+	# A real GitHub origin, as in /workspace: the guest doctor's pr:ship preflight resolves it, and the
+	# dev-root-literals check compares against refs/remotes/origin/main (it exits 0 uncompared without it).
 	git remote remove origin 2>/dev/null || true
 	git remote add origin https://github.com/ray-manaloto/dotfiles-v2.git
-	if ! GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags origin refs/heads/main:refs/remotes/gate/main; then
+	if ! GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags origin refs/heads/main:refs/remotes/origin/main; then
 		echo "remote-legs: main fetch failed; checking available objects" >&2
 	fi
 	if git cat-file -e "$head^{commit}" 2>/dev/null; then
-		echo cached
+		transfer=cached
 	elif [[ $basis != none ]] && git cat-file -e "$basis^{commit}" 2>/dev/null; then
 		git update-ref refs/gate/basis "$basis"
-		echo range
+		transfer=range
 	else
-		echo full
+		transfer=full
 	fi
+	# Offline fallback: the caller's merge base with its origin/main is a valid comparison baseline.
+	if ! git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
+		if [[ $basis != none ]] && git cat-file -e "$basis^{commit}" 2>/dev/null; then
+			git update-ref refs/remotes/origin/main "$basis"
+		else
+			echo "remote-legs: no origin/main baseline in the scratch checkout" >&2
+			exit 3
+		fi
+	fi
+	echo "$transfer"
 	;;
 run)
-	scratch=$1 head=$2
+	scratch=$1 head=$2 skip_steps=$3
 	scratch_ok "$scratch"
 	cd "$scratch"
 	mkdir -p results
@@ -82,25 +93,34 @@ run)
 		exit 0
 	fi
 	# Evidence that only the Mac-only step is excluded, and that no ambient hk setting filters the run.
-	HK_SKIP_STEPS=private-paths mise exec -- hk check --all --plan --json </dev/null >../results/plan.json 2>../results/plan.err || note plan_rc "$?"
+	HK_SKIP_STEPS="$skip_steps" mise exec -- hk check --all --plan --json </dev/null >../results/plan.json 2>../results/plan.err || note plan_rc "$?"
 	mise exec -- hk config get exclude --json </dev/null >../results/exclude.json 2>/dev/null || true
 	mise exec -- hk config get skip_hooks --json </dev/null >../results/skip_hooks.json 2>/dev/null || true
 	t0=$(secs)
 	hk_rc=0
-	HK_SKIP_STEPS=private-paths mise run gate:slot -- mise exec -- hk check --all --junit-xml ../results/hk.xml \
+	HK_SKIP_STEPS="$skip_steps" mise run gate:slot -- mise exec -- hk check --all --junit-xml ../results/hk.xml \
 		</dev/null >../results/hk.log 2>&1 || hk_rc=$?
 	note hk_rc "$hk_rc"
 	note hk_secs "$(($(secs) - t0))"
+	# The doctor leg needs a baseline: origin/main and a merge base with it (dev-root-literals skips without).
+	if git rev-parse -q --verify refs/remotes/origin/main >/dev/null && git merge-base HEAD origin/main >/dev/null 2>&1; then
+		note baseline 1
+	else
+		note baseline 0
+	fi
 	t0=$(secs)
 	doctor_rc=0
 	DOTFILES_DOCTOR_SCOPE=repo mise exec -- mise doctor project </dev/null >../results/doctor.log 2>&1 || doctor_rc=$?
 	note doctor_rc "$doctor_rc"
 	note doctor_secs "$(($(secs) - t0))"
-	if [[ -z $(git status --porcelain=v1 --untracked-files=all) && $(git rev-parse HEAD) == "$head" ]]; then
+	# A failed `git status` must not read as clean: test its exit code, not just its (empty) output.
+	status_rc=0
+	status=$(git status --porcelain=v1 --untracked-files=all 2>../results/status.err) || status_rc=$?
+	if ((status_rc == 0)) && [[ -z $status && $(git rev-parse HEAD) == "$head" ]]; then
 		note clean 1
 	else
 		note clean 0
-		git status --porcelain=v1 --untracked-files=all >../results/dirty.txt || true
+		printf 'status_rc=%s\n%s\n' "$status_rc" "$status" >../results/dirty.txt
 	fi
 	pytest_receipt=$(cat "$(git rev-parse --path-format=absolute --git-path dotfiles-local-pytest-v2)" 2>/dev/null || true)
 	note pytest_receipt "$pytest_receipt"

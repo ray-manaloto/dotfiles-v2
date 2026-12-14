@@ -18,11 +18,14 @@ HEAD = "a" * 40
 PLAN_OK = {
     "steps": [
         {"name": "ruff", "status": "included", "reasons": []},
-        {
-            "name": "private-paths",
-            "status": "skipped",
-            "reasons": [{"kind": "env_exclude"}],
-        },
+        *(
+            {
+                "name": name,
+                "status": "skipped",
+                "reasons": [{"kind": "env_exclude"}],
+            }
+            for name in legs.MAC_ONLY_STEPS
+        ),
         {"name": "pytest", "status": "skipped", "reasons": [{"kind": "no_files"}]},
     ]
 }
@@ -49,6 +52,7 @@ def write_results(
         "hk_rc": "0",
         "doctor_rc": "0",
         "clean": "1",
+        "baseline": "1",
         "pytest_receipt": HEAD,
         "prep_secs": "3",
         "hk_secs": "200",
@@ -63,7 +67,10 @@ def write_results(
     (results / "skip_hooks.json").write_text(files.pop("skip_hooks", "[]"))
     (results / "hk.xml").write_text(files.pop("hk_xml", JUNIT_OK))
     (results / "doctor.log").write_text(
-        files.pop("doctor", "130 passed, 0 failed, 4 skipped\n")
+        files.pop(
+            "doctor",
+            "PASS dev-root-literals: x\n130 passed, 0 failed, 4 skipped\n",
+        )
     )
     return results
 
@@ -82,6 +89,8 @@ def test_all_legs_passing_qualify_the_head(tmp_path: Path) -> None:
         ({"result": {"hk_rc": "1"}}, "hk check exited 1"),
         ({"result": {"doctor_rc": "1"}}, "doctor exited 1"),
         ({"result": {"clean": "0"}}, "checkout changed"),
+        ({"result": {"baseline": "0"}}, "no origin/main merge base"),
+        ({"doctor": "130 passed, 0 failed\n"}, "did not pass dev-root-literals"),
         ({"result": {"pytest_receipt": ""}}, "pytest did not qualify"),
         ({"hk_xml": JUNIT_BAD}, "passing pytest step"),
         ({"doctor": "no summary here\n"}, "doctor summary"),
@@ -98,7 +107,7 @@ def test_each_failed_leg_is_a_named_reason(
     assert any(needle in reason for reason in reasons), reasons
 
 
-def test_only_private_paths_may_be_excluded(tmp_path: Path) -> None:
+def test_exactly_the_host_steps_may_be_excluded(tmp_path: Path) -> None:
     extra = {
         "steps": [
             *PLAN_OK["steps"],
@@ -109,7 +118,7 @@ def test_only_private_paths_may_be_excluded(tmp_path: Path) -> None:
     assert any("'ty'" in reason for reason in reasons)
     none = {"steps": [{"name": "ruff", "status": "included", "reasons": []}]}
     reasons = legs.evaluate(write_results(tmp_path / "b", plan=none), HEAD)
-    assert any("expected only" in reason for reason in reasons)
+    assert any("expected exactly" in reason for reason in reasons)
 
 
 def test_missing_results_fail_closed(tmp_path: Path) -> None:
@@ -227,7 +236,8 @@ def receipt_env(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(receipt_mod, "in_guest", lambda: False)
     monkeypatch.setattr(receipt_mod, "clean_head", lambda root: HEAD)
     monkeypatch.setattr(receipt_mod, "gate_input_environment", lambda root: {})
-    monkeypatch.setattr(receipt_mod, "run_private_paths", lambda env, root, tmp: None)
+    monkeypatch.setattr(receipt_mod, "run_host_steps", lambda env, root, tmp: None)
+    monkeypatch.setattr(legs, "probe_guest", lambda guest, run=None: None)
     monkeypatch.setattr(receipt_mod, "remote_legs", lambda: legs)
     monkeypatch.setattr(legs, "guest_from_env", lambda env=None: "dev@box")
     return receipt
@@ -369,3 +379,48 @@ def test_failed_bundle_list_heads_is_not_reported_as_head_moved(tmp_path: Path) 
             run=ListHeadsFails(None),
             out=lambda _: None,
         )
+
+
+def test_host_judging_steps_stay_local() -> None:
+    assert {
+        "private-paths",
+        "codex-hooks-live",
+        "plugin-load-health",
+        "no-core-worktree",
+        "pwf-worktree-plan",
+        "codex-catalog-warmer",
+        "project-harness-overrides",
+    } == set(legs.MAC_ONLY_STEPS)
+
+
+def test_probe_reports_an_unreachable_guest_in_bounded_time() -> None:
+    seen: list[dict] = []
+
+    def down(argv, **kwargs):
+        seen.append(kwargs)
+        return subprocess.CompletedProcess(argv, 255, "", "ssh: timed out")
+
+    with pytest.raises(legs.RemoteLegsError, match="not reachable within 5s"):
+        legs.probe_guest("dev@box", run=down)
+    assert seen[0]["timeout"] <= 10
+
+    def hangs(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, 8)
+
+    with pytest.raises(legs.RemoteLegsError, match="not reachable within 5s"):
+        legs.probe_guest("dev@box", run=hangs)
+
+
+def test_unreachable_guest_names_the_local_path_and_writes_no_receipt(
+    receipt_env, monkeypatch
+) -> None:
+    def down(guest, run=None):
+        raise legs.RemoteLegsError("guest dev@box not reachable within 5s")
+
+    monkeypatch.setattr(legs, "probe_guest", down)
+    with pytest.raises(SystemExit) as exc:
+        receipt_mod.run_remote_gates(receipt_env, Path.cwd())
+    text = str(exc.value)
+    assert "pr:ship-gates --local" in text and "gate:slot" in text
+    assert "DOTFILES_GATE_LOCAL=1" in text and "nothing fell back" in text
+    assert not receipt_env.exists()

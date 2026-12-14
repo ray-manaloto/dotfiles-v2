@@ -406,30 +406,40 @@ def in_guest() -> bool:
     return Path("/.dockerenv").exists() or os.environ.get("container") == "docker"  # noqa: SIM112 (systemd convention)
 
 
-def run_private_paths(env: dict[str, str], repo_root: Path, tmp: Path) -> None:
-    """The Mac-only hk step, judged on this machine; the rest of `hk check --all` ran in the guest."""
-    step = remote_legs().MAC_ONLY_STEP
-    junit = tmp / "private-paths.xml"
+def run_host_steps(env: dict[str, str], repo_root: Path, tmp: Path) -> None:
+    """The hk steps that judge this machine, run here; the rest of `hk check --all` ran in the guest."""
+    steps = remote_legs().MAC_ONLY_STEPS
+    junit = tmp / "host-steps.xml"
+    flags = [flag for step in steps for flag in ("--step", step)]
     subprocess.run(
-        ["hk", "check", "--all", "--step", step, "--junit-xml", str(junit)],
+        ["hk", "check", "--all", *flags, "--junit-xml", str(junit)],
         env=env,
         close_fds=False,
         check=True,
         cwd=repo_root,
     )
-    cases = ElementTree.parse(junit).findall(
-        f".//testcase[@classname='hk.check'][@name='{step}']"
-    )
-    if len(cases) != 1 or any(
-        cases[0].find(tag) is not None for tag in ("skipped", "error", "failure")
-    ):
-        sys.exit(
-            f"hk did not record a passing {step} step. No local gates receipt issued."
-        )
+    root = ElementTree.parse(junit)
+    for step in steps:
+        cases = root.findall(f".//testcase[@classname='hk.check'][@name='{step}']")
+        if len(cases) != 1 or any(
+            cases[0].find(tag) is not None for tag in ("skipped", "error", "failure")
+        ):
+            sys.exit(
+                f"hk did not record a passing {step} step. No local gates receipt issued."
+            )
+
+
+LOCAL_ADVICE = (
+    "No receipt was written and nothing fell back to this machine. The explicit all-local path (loads this "
+    "machine, so it takes a gate lane): `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates --local </dev/null` "
+    "in the worktree, then ship with `~/.local/bin/dotfiles-sanctioned --slot pr:ship` (or `pr:reship <worktree>`), "
+    "which reuses that receipt. From a shipkit-launched pr:ship the same switch is DOTFILES_GATE_LOCAL=1; "
+    "DOTFILES_GATE_REMOTE_GUEST names another guest."
+)
 
 
 def run_remote_gates(receipt: Path, repo_root: Path) -> int:
-    """Same receipt as run_gates, but hk (all but private-paths) and repo doctor ran in the Linux guest.
+    """Same receipt as run_gates, but hk (all but the host-judging steps) and repo doctor ran in the Linux guest.
 
     No gate lane: the heavy legs use no Mac CPU. Fails closed with the reason; `--local` is the explicit
     all-Mac path. The receipt is written only when every leg passed for this HEAD and the worktree is unchanged."""
@@ -458,20 +468,20 @@ def run_remote_gates(receipt: Path, repo_root: Path) -> int:
         workdir = None
         try:
             guest = legs.guest_from_env()
+            legs.probe_guest(guest)
             with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
-                run_private_paths(env, repo_root, Path(tmp))
+                run_host_steps(env, repo_root, Path(tmp))
             workdir = legs.make_workdir(receipt.parent / "gate-remote", head)
             reasons, scratch = legs.run_remote_legs(repo_root, head, guest, workdir)
         except legs.RemoteLegsError as exc:
-            sys.exit(
-                f"Remote gate legs failed closed: {exc}. Fix it or rerun `mise run pr:ship-gates --local`."
-            )
+            sys.exit(f"Remote gate legs failed closed: {exc}. {LOCAL_ADVICE}")
         if reasons:
             sys.exit(
                 f"Remote gate legs failed for {head}: "
                 + "; ".join(reasons)
                 + f". Results: {workdir / 'results'}; guest scratch kept: {guest}:{scratch}."
-                + " No local gates receipt issued."
+                + " No local gates receipt issued. If the guest is the problem, "
+                + LOCAL_ADVICE
             )
         if clean_head(repo_root) != head:
             sys.exit(

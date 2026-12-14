@@ -27,6 +27,8 @@ root=${MISE_PROJECT_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
 # The one declaration of the remote Linux guest (an ssh target); an ambient value overrides it. It lives here, not in
 # the root mise.toml [env], because pr:ship unsets every project-scoped [env] key before shipkit calls this task.
 export DOTFILES_GATE_REMOTE_GUEST=${DOTFILES_GATE_REMOTE_GUEST:-dev@dotfiles-v2-pc}
+# Remote is the default; the all-local path is explicit: --local or DOTFILES_GATE_LOCAL=1 (the only switch a
+# shipkit-launched pr:ship can carry).
 mode=remote
-[[ ${usage_local:-false} == "true" ]] && mode=run
+[[ ${usage_local:-false} == "true" || ${DOTFILES_GATE_LOCAL:-} == "1" ]] && mode=run
 exec "$("${mise_bin:-mise}" -C "${root}" which python)" -I -B "${root}/tasks/py/local_gate_receipt.py" "${mode}" </dev/null
