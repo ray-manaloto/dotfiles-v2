@@ -58,7 +58,7 @@ cron = { schedule = "0 47 3 * * *", retrigger = "finish" }
 
 # Daily Claude Console balance refresh at 10:07 for the Herdr usage-limits panel (6-field cron; ray-manaloto/herdr-mods).
 # One run a day, no retry: the helper always exits 0, records a failure (or "Chrome not running", when it opens no
-# tab) in ${XDG_CACHE_HOME:-~/.cache}/herdr-usage-limits/console-balance.json, and keeps the last good reading. It
+# tab) in ~/.cache/herdr-usage-limits/console-balance.json, and keeps the last good reading. It
 # takes its own lock. The job skips cleanly where the installed helper is absent (VM, a host without the panels).
 # The helper needs mise and jq on PATH. Doctor: console-balance-job (docs/herdr-mods.md).
 [daemons.console-balance]
@@ -69,7 +69,10 @@ if [ ! -x "$helper" ]; then
   exit 0
 fi
 export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
-exec "$helper" refresh
+# mise sets XDG_CACHE_HOME (~/Library/Caches) for its children; the panel reads ~/.cache, so pin that path (the doctor check reads it too).
+export HERDR_USAGE_CONSOLE_CACHE="${HERDR_USAGE_CONSOLE_CACHE:-$HOME/.cache/herdr-usage-limits/console-balance.json}"
+# The helper prints the cache (balance data); keep it out of pitchfork's log database. Its exit status is kept.
+"$helper" refresh >/dev/null
 '''
 mise = true
 cron = { schedule = "0 7 10 * * *", retrigger = "finish" }

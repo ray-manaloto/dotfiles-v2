@@ -61,7 +61,7 @@ The usage-limits panel reads a cache that its helper writes
 (`<herdr-app config>/mods/usage-limits/helpers/console-balance.sh refresh`). The
 pitchfork daemon `console-balance` (`unix/home/.config/pitchfork/config.toml`) runs it
 once a day at 10:07 local, with no retry. The helper exits 0 even when the read
-fails: it records the reason in `${XDG_CACHE_HOME:-~/.cache}/herdr-usage-limits/console-balance.json`
+fails: it records the reason in `~/.cache/herdr-usage-limits/console-balance.json` (the job and the check pin that path, because mise sets `XDG_CACHE_HOME` to `~/Library/Caches` for its children)
 (`attempted_at`, `error`, last good `reading`), and opens no Chrome tab when Chrome is
 closed. Where the helper is not installed (the VM, a host without the panels) the job
 prints one `skipped:` line and exits 0. The doctor check `console-balance-job` (Mac host
