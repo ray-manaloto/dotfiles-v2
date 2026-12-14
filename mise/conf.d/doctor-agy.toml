@@ -95,7 +95,7 @@ timeout = "120s"
 hint = "Inspect a named plugin with `agy plugin validate ~/.gemini/config/plugins/<name> --strict --json`; reinstall it with `agy plugin install` if files are broken. Details: `mise run doctor:explain agy-plugin-validate`."
 
 [doctor.checks.agy-statusline-cpu-budget]
-description = "agy-statusline renders within its 25 ms CPU budget and a 250 ms wall bound that catches blocking (one call out of 15 must meet both); SKIP while gate:slot reports the host busy or jq is absent"
+description = "agy-statusline renders within its 25 ms CPU budget and a 250 ms wall bound that catches blocking (one call must meet both, in any of up to 8 windows of 15 calls 10 s apart and a 75 s deadline so transient sibling-guest load cannot fail it); SKIP while gate:slot reports the host busy or jq is absent"
 timeout = "120s"
 run = '''
 set -eu
@@ -114,22 +114,46 @@ tmp = os.environ["TMP"]
 env = {"HOME": tmp, "XDG_CACHE_HOME": tmp + "/cache", "HERDR_USAGE_AGY_CACHE": tmp + "/cache/q.json", "PATH": os.environ["JQ_DIR"] + ":" + os.environ["PATH"]}
 payload = json.dumps({"conversation_id": "12345678-abcd-ef01-2345-6789abcdef01", "model": {"id": "m", "display_name": "M"}, "agent_state": "working", "context_window": {"context_window_size": 1048576, "used_percentage": 24.22, "current_usage": {"input_tokens": 200000}}, "quota": {"gemini-5h": {"remaining_fraction": 0.65, "reset_time": "2026-11-30T20:00:00Z"}}})
 calls = []  # (cpu ms, wall ms) of one invocation, kept paired
-for _ in range(15):
-    before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    t0 = time.perf_counter()
-    out = subprocess.run([os.environ["AGY_STATUSLINE"]], cwd=tmp, env=env, input=payload, text=True, capture_output=True, check=True).stdout
-    wall_ms = (time.perf_counter() - t0) * 1000
-    after = resource.getrusage(resource.RUSAGE_CHILDREN)
-    calls.append(((after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime) * 1000, wall_ms))
-    if "jq unavailable" in out:
-        print("SKIP agy-statusline-cpu-budget: jq is not runnable by the renderer: " + out.strip())
-        sys.exit(0)
-    if "[working]" not in out:
-        print("FAIL agy-statusline-cpu-budget: unexpected renderer output: " + out.strip())
-        sys.exit(1)
-best = min(calls, key=lambda c: (c[0] >= 25 or c[1] >= 250, c[0]))
-print(f"agy-statusline best of 15 calls: child CPU {best[0]:.2f} ms (budget 25 ms), wall {best[1]:.2f} ms (bound 250 ms), both from the same call")
+# Parallel guests slow every process, CPU time included (SMT, caches, clocks: 12 ms renders measured 25-35 ms
+# while four sibling doctors ran). That load is transient, so a window of 15 calls that misses the budget is
+# retried after a pause, up to 8 windows. Every call is bounded to 5 s and no call or window starts after the
+# 75 s deadline, so the check ends within about 80 s of its start, leaving 40 s of the 120 s timeout for the gate:slot probe. A statusline that is genuinely slow or
+# blocking misses in every window.
+deadline = time.monotonic() + 75
+for window in range(8):
+    window_start = len(calls)
+    if window:
+        time.sleep(10)
+    for _ in range(15):
+        if time.monotonic() > deadline:
+            break
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        t0 = time.perf_counter()
+        try:
+            out = subprocess.run([os.environ["AGY_STATUSLINE"]], cwd=tmp, env=env, input=payload, text=True, capture_output=True, check=True, timeout=5).stdout
+        except subprocess.TimeoutExpired:
+            calls.append((0.0, 5000.0))  # blocked: counts as a wall miss
+            continue
+        wall_ms = (time.perf_counter() - t0) * 1000
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        calls.append(((after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime) * 1000, wall_ms))
+        if "jq unavailable" in out:
+            print("SKIP agy-statusline-cpu-budget: jq is not runnable by the renderer: " + out.strip())
+            sys.exit(0)
+        if "[working]" not in out:
+            print("FAIL agy-statusline-cpu-budget: unexpected renderer output: " + out.strip())
+            sys.exit(1)
+    best = min(calls, key=lambda c: (c[0] >= 25 or c[1] >= 250, c[0]))
+    if best[0] < 25 and best[1] < 250:
+        break
+    if calls[window_start:] and min(c[1] for c in calls[window_start:]) >= 2000:
+        break  # every call of this window took 2 s or more (load alone was never seen above 120 ms): blocked, so retrying only delays the red
+    if time.monotonic() > deadline - 20:
+        break
+if len(calls) > 15 or not (best[0] < 25 and best[1] < 250):
+    print("calls cpu/wall ms: " + " ".join(f"{c[0]:.0f}/{c[1]:.0f}" for c in calls))
+print(f"agy-statusline best of {len(calls)} calls in {window + 1} window(s): child CPU {best[0]:.2f} ms (budget 25 ms), wall {best[1]:.2f} ms (bound 250 ms), both from the same call")
 sys.exit(0 if best[0] < 25 and best[1] < 250 else 1)
 PY
 '''
-hint = "agy-statusline exceeded 25 ms of CPU or 250 ms of wall time in every one of 15 calls (a single call must meet both). Profile unix/home/.local/bin/agy-statusline for new forks or jq passes. Details: `mise run doctor:explain agy-statusline-cpu-budget`."
+hint = "agy-statusline exceeded 25 ms of CPU or 250 ms of wall time in every call it was given (up to 8 windows, 75 s) (a single call must meet both). Profile unix/home/.local/bin/agy-statusline for new forks or jq passes. Details: `mise run doctor:explain agy-statusline-cpu-budget`."
