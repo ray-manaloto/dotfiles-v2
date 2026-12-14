@@ -17,6 +17,10 @@ See [shipping roles](shipping/review-and-receipts.md#roles).
 
 See [worktree, gate, review, and receipt steps](shipping/review-and-receipts.md#steps) and [shipping, waiting, merging, and landing](shipping/pr-finish.md#pr-finish).
 
+## Finishing a PR shipped from a guest
+
+See [pr:finish --guest](shipping/pr-finish.md#finishing-a-pr-shipped-from-a-guest).
+
 ## Lock-step sync
 
 See the [lock-step sync procedure](shipping/lockstep-sync.md#lock-step-sync).

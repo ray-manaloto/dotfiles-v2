@@ -163,6 +163,46 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    The warn-only doctor check `landed-plan-open-phases` prints a WARN for each `merged-open` or `closed-unarchived` plan and skips when `gh` is offline.
    Last, `pr:land` triggers the background lock-step sync of the new `main` to every target (see [Lock-step sync](lockstep-sync.md#lock-step-sync)); it never blocks the land.
 
+## Finishing a PR shipped from a guest
+
+A task agent in a guest (the lock-step target names `vm`, `ctr-pc`, `ctr-mac` or `proj-<repo>`) ships to READY there, so its plan, Stage 1/2 and review
+receipts, learn ledger and branch live in the guest's worktree and git dir. A guest never holds the merge credential, so the lead finishes from the Mac <!-- env-policy: ok the guest transport is a mechanism, not a rule -->
+with the same command plus the guest's name:
+
+```text
+~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <READY sha> --guest <vm|ctr-pc|ctr-mac|proj-repo> (--proposals <file.json> | --no-new-proposals --reason <text>) [--dry-run]
+```
+
+`shipkit` prints the READY line, so it does not name the guest: the guest is the environment the task agent ran in, and the task worktree is found from the
+PR itself, never guessed (there is no slug flag). `--guest` changes only where the task worktree is read and where the learn and land steps run. The merge,
+the bot-comment and OpenAI gates, the merge queue wait and every refusal are those of step 6; there is no second merge path.
+
+**Reads** (read-only, through `vm:shell` or `container:shell`; one `sh -s` script per read, bracketed by nonce markers, and a missing end marker is a refusal):
+
+| Fact | Source in the guest | Check |
+|---|---|---|
+| The worktree | `git worktree list --porcelain` in the project checkout: the one entry on the PR's head branch | the checkout's `origin` is the PR's repository; exactly one entry; none refuses (or resumes, below) |
+| HEAD, branch, top level | `git -C <wt> rev-parse`, in every read | HEAD equals `--sha` (a hard refusal, also in `--dry-run`: a stale or foreign worktree); branch equals the PR head |
+| Clean tree | `git -C <wt> status --porcelain` | as local: a refusal, and a warning in `--dry-run` |
+| PLAN_ID | `<wt>/mise.local.toml` only | no environment fallback: the lead's own `PLAN_ID` is not the task's |
+| Plan and its errors table | `<wt>/.planning/<PLAN_ID>/task_plan.md` bytes (sha256 and error count computed on the Mac) | the file exists |
+| Merge receipt | the trusted `pr_ship_receipts.py --merge-receipt <sha>` streamed to the guest, judging the guest's git common dir and review queue | the local refusal |
+| Review ledger | `$XDG_STATE_HOME/agy-learn/{reviews,proposals}.jsonl` of the guest | the "already recorded" predicate, `--closes-proposal` ids, writable |
+| Tooling | `mise tasks ls`, `mise which shipkit` in the worktree | `pr:land`, `learn:record-review` (plus `learn:propose`, `learn:mark` when used) and `shipkit` exist, found before the merge |
+| Main checkout on the Mac | branch and tree | `main` and clean, so the fast-forward below can run |
+
+**Writes, after the Mac merge, in order:** `learn:propose`, `learn:record-review` and `learn:mark` run in the guest worktree (`shipkit pr land` reads the
+guest's own ledger, so the review is recorded there); `pr:land --pr N` runs in the guest (worktree and `wt/*` branch removed, guest main fast-forwarded,
+its post-land hooks); the Mac then confirms the branch is gone and the merge commit is on the guest's `main`, fast-forwards its own main checkout to the merge
+commit (`fetch origin main`, `merge --ff-only`, never a reset) and runs `tasks/pr/land-after` (host trust, lock-step sync trigger, dotfiles check).
+`--dry-run` performs every read above and prints each write as `would run in guest <name>`.
+
+**Resume:** a re-run after a late failure skips the merge when the PR is MERGED at `--sha`. When the guest has no worktree on the branch, the run goes on only <!-- env-policy: ok the guest transport is a mechanism, not a rule -->
+with positive evidence that the guest landed (the branch ref is gone and the merge commit is an ancestor of the guest's `main`), then finishes the Mac main
+checkout; otherwise it refuses. A review already recorded is not recorded twice (the predicate is read from the guest's ledger).
+
+Guest ledgers are not aggregated on the Mac, as before; a guest `pr:land` runs the guest's own post-land hooks, as for any agent landing there.
+
 ## Known limits
 
 - `gh event listen` is a preview feature; if it fails, `pr:ship` falls back to re-reading state every 60 s.
