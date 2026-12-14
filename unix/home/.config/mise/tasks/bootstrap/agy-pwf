@@ -52,7 +52,8 @@ enabled="${cfg[2]:-true}"
 [[ ${enabled} != false ]] || warn "the Codex plugin ${plugin} is disabled in ${config}"
 
 # Already at the pin: nothing to do.
-if [[ -f ${release} ]] && grep -q "\"revision\": \"${pin}\"" "${release}"; then
+have="$(python3 -I -B -c 'import json, sys; print(json.load(open(sys.argv[1])).get("revision", ""))' "${release}" 2>/dev/null || true)"
+if [[ ${have} == "${pin}" ]]; then
 	printf '%s\n' "bootstrap:agy-pwf: store already at ${pin}"
 	exit 0
 fi
