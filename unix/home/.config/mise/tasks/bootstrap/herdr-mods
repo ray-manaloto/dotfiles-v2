@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Install the Herdr panels and the main-stats layout from the pinned herdr-mods commit (macOS host only); --check reports drift without writing"
 #USAGE flag "--check" help="Report drift between the installed panels and the pinned commit without modifying files; exit 1 on drift"
+#USAGE flag "--prune" help="Also delete files in the seven owned panel folders that the pinned commit does not have (without it they are listed and kept)"
 set -euo pipefail
 
 # The pin (repo and full commit sha) is declared once, as HERDR_MODS_PIN in
@@ -21,6 +22,7 @@ if [[ -n ${CI:-} || ${container:-} == "docker" || "$(uname -s)" != "Darwin" || -
 fi
 
 check_only="${usage_check:-false}"
+prune="${usage_prune:-false}"
 herdr_home="${HERDR_APP_HOME:-${HOME}/.config/herdr-app}"
 mods_dir="${herdr_home}/mods"
 layouts_dir="${herdr_home}/layouts"
@@ -31,7 +33,7 @@ owned_mods="disk-stats env-stats env-board-controls hft-repair-status pr-flow se
 pin="${HERDR_MODS_PIN:-}"
 repo="${pin%@*}"
 sha="${pin#*@}"
-if [[ ${pin} != *@* || ! ${repo} =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ || ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
+if [[ ${pin} != *@* || ! ${repo} =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*/[A-Za-z0-9_][A-Za-z0-9._-]*$ || ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
 	fail "HERDR_MODS_PIN must be <owner>/<repo>@<40-hex commit> (declared in unix/home/.config/mise/config.macos.toml)"
 fi
 
@@ -50,8 +52,7 @@ if ! git -C "${src_repo}" rev-parse --git-dir >/dev/null 2>&1; then
 fi
 if ! git -C "${src_repo}" cat-file -e "${sha}^{commit}" 2>/dev/null; then
 	if [[ ${check_only} == "true" ]]; then
-		say "skipped: pinned commit ${sha} is not in ${src_repo} (run mise run bootstrap:herdr-mods to fetch it)"
-		exit 0
+		fail "cannot verify: pinned commit ${sha} is not in ${src_repo}; run mise run bootstrap:herdr-mods to fetch it"
 	fi
 	if ! GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" git -C "${src_repo}" fetch --quiet origin "${sha}" 2>/dev/null ||
 		! git -C "${src_repo}" cat-file -e "${sha}^{commit}" 2>/dev/null; then
@@ -72,23 +73,24 @@ for name in ${owned_mods}; do
 done
 [[ -f "${stage}/layouts/main-stats.json" ]] || fail "commit ${sha} has no layouts/main-stats.json"
 
-# Names that belong to the app or the owner and are never deleted, overwritten or counted as drift:
-# the app-written generated/, gpui-kit.d.ts and jsconfig.json at any depth, Python and Finder caches, and for
-# session-tree its own repo (.git, .github) and the untracked fixed seed history.json.
+# Names that belong to the app or the owner: never deleted and never counted as drift (rsync protect rules:
+# a same-named file in the commit is still installed). They are the app-written generated/, gpui-kit.d.ts and
+# jsconfig.json at any depth, Python and Finder caches, and for session-tree its own repo (.git, .github) and
+# the untracked fixed seed history.json.
 preserve_args() {
-	printf '%s\n' --exclude=generated --exclude=gpui-kit.d.ts --exclude=jsconfig.json --exclude=__pycache__ --exclude=.DS_Store
+	printf '%s\n' "--filter=P generated" "--filter=P gpui-kit.d.ts" "--filter=P jsconfig.json" "--filter=P __pycache__" "--filter=P .DS_Store"
 	if [[ $1 == "session-tree" ]]; then
-		printf '%s\n' --exclude=/.git --exclude=/.github --exclude=/history.json
+		printf '%s\n' "--filter=P /.git" "--filter=P /.github" "--filter=P /history.json"
 	fi
 }
 
-# rsync -rcp: content (checksum) and mode, never mtime.
+# rsync -rcp: content (checksum) and mode, never mtime. Every caller passes --delete (list or remove extras) or not.
 sync_panel() { # sync_panel <name> [extra rsync flags]
 	local name="$1" line
 	shift
 	local -a ex=()
 	while IFS= read -r line; do ex+=("${line}"); done < <(preserve_args "${name}")
-	rsync -rcp --delete --itemize-changes "$@" "${ex[@]}" "${stage}/mods/${name}/" "${mods_dir}/${name}/"
+	rsync -rcp --itemize-changes "$@" "${ex[@]}" "${stage}/mods/${name}/" "${mods_dir}/${name}/"
 }
 # A directory-only attribute line is not a change.
 real_changes() { grep -Ev '^\.d|^$' || true; }
@@ -110,7 +112,7 @@ if [[ ${check_only} == "true" ]]; then
 			drift=1
 			continue
 		fi
-		if ! raw="$(sync_panel "${name}" -n)"; then
+		if ! raw="$(sync_panel "${name}" -n --delete)"; then
 			echo "bootstrap:herdr-mods: comparison failed for ${name}" >&2
 			drift=1
 			continue
@@ -127,18 +129,28 @@ if [[ ${check_only} == "true" ]]; then
 		drift=1
 	fi
 	if [[ ${drift} != 0 ]]; then
-		echo "bootstrap:herdr-mods: drift found; run mise run bootstrap:herdr-mods to install ${repo}@${sha}" >&2
+		echo "bootstrap:herdr-mods: drift found; run mise run bootstrap:herdr-mods (add --prune to delete extra files) to install ${repo}@${sha}" >&2
 		exit 1
 	fi
 	say "ok: seven panels and main-stats layout match ${repo}@${sha}"
 	exit 0
 fi
 
+kept_extras=0
 for name in ${owned_mods}; do
 	dst="${mods_dir}/${name}"
 	[[ ! -L ${dst} ]] || fail "${dst} is a symlink; refusing to sync into it (move it aside)"
 	mkdir -p "${dst}"
-	raw="$(sync_panel "${name}")" || fail "rsync failed for ${name}"
+	if [[ ${prune} == "true" ]]; then
+		raw="$(sync_panel "${name}" --delete)" || fail "rsync failed for ${name}"
+	else
+		raw="$(sync_panel "${name}")" || fail "rsync failed for ${name}"
+		extras="$(sync_panel "${name}" -n --delete | grep '^\*deleting' || true)"
+		if [[ -n ${extras} ]]; then
+			printf '%s\n' "${extras}" | sed "s|^|bootstrap:herdr-mods: ${name}: kept extra file (rerun with --prune to delete): |"
+			kept_extras=1
+		fi
+	fi
 	changes="$(printf '%s\n' "${raw}" | real_changes)"
 	if [[ -n ${changes} ]]; then
 		printf '%s\n' "${changes}" | sed "s|^|bootstrap:herdr-mods: ${name}: |"
@@ -153,6 +165,9 @@ if ! cmp -s "${stats_src}" "${stats_dst}" 2>/dev/null; then
 	say "installed layouts/main-stats.json"
 fi
 say "installed ${repo}@${sha}"
+if [[ ${kept_extras} != 0 ]]; then
+	say "WARNING: extra files kept, so herdr-mods-drift stays red until they are removed or pruned"
+fi
 
 if command -v herdr-app >/dev/null 2>&1; then
 	for name in ${owned_mods}; do

@@ -37,11 +37,13 @@ the installed copy drifts. Tracking issue: #892.
   installed.
 - These stay untouched in the installed folders: `generated/`, `gpui-kit.d.ts`,
   `jsconfig.json` and Python caches (app-written), and in `session-tree` its
-  own `.git`, `.github` and the untracked seed `history.json`. Every other file
-  in an owned folder that the commit does not have is removed by the install.
-- Without the checkout, the commit or access to the private repository, on a
-  machine without Herdr, in a guest or in CI, the task prints one `skipped:`
-  line and exits 0. A bootstrap never fails for that.
+  own `.git`, `.github` and the untracked seed `history.json`. Any other file
+  in an owned folder that the commit does not have is listed and kept; it counts
+  as drift until you remove it or run `mise run bootstrap:herdr-mods --prune`.
+- Without the checkout or access to the private repository, on a machine
+  without Herdr, in a guest or in CI, the task prints one `skipped:` line and
+  exits 0. A bootstrap never fails for that. Only `--check` with a checkout that
+  lacks the pinned commit fails, because it cannot verify anything.
 
 ## Checking for drift
 
