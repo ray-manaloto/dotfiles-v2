@@ -1,0 +1,314 @@
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- This is an auto-generated comment: summarize by coderabbit.ai -->
+<!-- review_stack_entry_start -->
+
+<a href="https://app.coderabbit.ai/change-stack/ray-manaloto/dotfiles-v2/pull/889?scope=SCOPE&amp;cs_source=review_comment"><picture><source media="(prefers-color-scheme: dark)" srcset="https://storage.googleapis.com/coderabbit_public_assets/review-stack-buttons-v1/explain-change-dark.svg"><source media="(prefers-color-scheme: light)" srcset="https://storage.googleapis.com/coderabbit_public_assets/review-stack-buttons-v1/explain-change.svg"><img src="https://storage.googleapis.com/coderabbit_public_assets/review-stack-buttons-v1/explain-change.svg" alt="Explain Change →" height="32"></picture></a>
+
+<!-- review_stack_entry_end -->
+<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->
+
+> [!WARNING]
+>
+> ## Review limit reached
+>
+> You've used all free OSS reviews for now. Wait for the free limit to reset to keep reviewing this public repository.
+>
+> **Next included review available in 2 minutes.**
+>
+> [Check out review usage here](https://app.coderabbit.ai/dashboard/review-capacity?orgId=ORG).
+>
+> <details>
+> <summary><strong>View limit details</strong></summary>
+> <dl>
+> <dd>
+> <br>
+>
+> **Limit details:** You've used the included review currently available.
+>
+> [Learn how review limits work](https://docs.coderabbit.ai/management/rate-limits).
+>
+> **Review configuration:**
+>
+> <details>
+> <summary><strong><picture><source media="(prefers-color-scheme: dark)" srcset="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/cog-dark.svg"><img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/cog.svg" width="16" height="16" align="absmiddle" alt=""></picture> Run configuration</strong></summary>
+> <dl>
+> <dd>
+> <br>
+>
+> * **Source mode**: Auto
+> * **Repository**: [ray-manaloto/dotfiles-v2](<https://github.com/ray-manaloto/dotfiles-v2>)
+> * **Branch**: [wt/admission-no-count-cap](<https://github.com/ray-manaloto/dotfiles-v2/tree/wt%2Fadmission-no-count-cap>)
+> * **File**: [.coderabbit.yaml](<https://github.com/ray-manaloto/dotfiles-v2/blob/4e7c1e100e7bf960b75970c0517ecb1e6d4f3526/.coderabbit.yaml>)
+> * **Commit**: [4e7c1e1](<https://github.com/ray-manaloto/dotfiles-v2/commit/4e7c1e100e7bf960b75970c0517ecb1e6d4f3526>)
+> * **Layers**: Repository YAML
+> * **Review profile**: CHILL
+> * **Plan**: Advanced
+> * **Run ID**: `022eb46b-d593-4395-9e78-34ee1bdadc63`
+>
+> </dd>
+> </dl>
+> </details>
+>
+> <details>
+> <summary><strong><picture><source media="(prefers-color-scheme: dark)" srcset="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/git-commit-horizontal-dark.svg"><img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/git-commit-horizontal.svg" width="16" height="16" align="absmiddle" alt=""></picture> Commits</strong></summary>
+> <dl>
+> <dd>
+> <br>
+>
+> Reviewing files that changed from the base of the PR and between cf43f09f3663c08c723db699a48f102f0adcfd96 and 4e7c1e100e7bf960b75970c0517ecb1e6d4f3526.
+>
+> </dd>
+> </dl>
+> </details>
+>
+> <details>
+> <summary><strong><picture><source media="(prefers-color-scheme: dark)" srcset="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/file-minus-corner-dark.svg"><img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/file-minus-corner.svg" width="16" height="16" align="absmiddle" alt=""></picture> Files ignored due to path filters: 1</strong></summary>
+> <dl>
+> <dd>
+> <br>
+>
+> * `unix/home/.config/mise/lib/dotfiles_py/generated/fleet_registry_schema.py` is excluded by `!**/generated/**`, `!unix/home/.config/mise/lib/dotfiles_py/generated/**`
+>
+> </dd>
+> </dl>
+> </details>
+>
+> <details>
+> <summary><strong><picture><source media="(prefers-color-scheme: dark)" srcset="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/file-plus-corner-dark.svg"><img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/file-plus-corner.svg" width="16" height="16" align="absmiddle" alt=""></picture> Files selected for processing: 20</strong></summary>
+> <dl>
+> <dd>
+> <br>
+>
+> * `ROADMAP.md`
+> * `docs/agent-streams.md`
+> * `docs/claude-statusline.md`
+> * `docs/decisions/decisions-log.md`
+> * `docs/decisions/owner-directives.md`
+> * `docs/shipping/gate-slots.md`
+> * `mise/conf.d/doctor-agents.toml`
+> * `schemas/fleet_registry.schema.json`
+> * `tasks/gate/slot`
+> * `tasks/py/gate_slot.py`
+> * `tests/test_agents_launch.py`
+> * `tests/test_gate_slot.py`
+> * `unix/home/.config/mise/assets/agent-streams/handoffs/deps-bulk-publish-error.md`
+> * `unix/home/.config/mise/assets/agent-streams/handoffs/guest-tool-state.md`
+> * `unix/home/.config/mise/assets/agent-streams/handoffs/pc-unattended-boot.md`
+> * `unix/home/.config/mise/assets/agent-streams/handoffs/pc-update-resume.md`
+> * `unix/home/.config/mise/assets/agent-streams/handoffs/sanctioned-shim-leak.md`
+> * `unix/home/.config/mise/assets/agent-streams/handoffs/shepherd-messaging-wording.md`
+> * `unix/home/.config/mise/assets/fleet-registry.json`
+> * `unix/home/.config/mise/lib/agents_launch.py`
+>
+> </dd>
+> </dl>
+> </details>
+>
+> </dd>
+> </dl>
+> </details>
+
+<!-- end of auto-generated comment: rate limited by coderabbit.ai -->
+
+<!-- walkthrough_start -->
+
+<details>
+<summary><strong>Walkthrough</strong></summary>
+<dl>
+<dd>
+<br>
+
+Admission thresholds now come from the fleet registry. The launcher and gate-slot checks use resource signals instead of agent-count limits. Gate-slot status supports a JSON admit/hold verdict, and operating guidance directs held tasks to remain queued.
+
+**Changes: Resource-Based Admission**
+
+|Layer / File(s)|Summary|
+|:---|:---|
+|**Registry thresholds and launcher admission** <br> `schemas/fleet_registry.schema.json`, `unix/home/.config/mise/assets/fleet-registry.json`, `unix/home/.config/mise/lib/agents_launch.py`, `tests/test_agents_launch.py`|The registry schema and configuration define admission thresholds. The launcher loads and validates them, uses them for resource admission, and no longer warns based on busy-tab count. Tests cover invalid registry data, threshold parity, and the removal of tab-count warnings.|
+|**Gate-slot thresholds and JSON status** <br> `tasks/gate/slot`, `tasks/py/gate_slot.py`, `tests/test_gate_slot.py`, `docs/shipping/gate-slots.md`|Gate-slot admission uses registry thresholds and supports `--status --json` output with an admit/hold verdict. Tests cover pressure and load holds, missing registry data, and status output. The documentation describes the verdict and exit codes.|
+|**Admission policy and operating guidance** <br> `ROADMAP.md`, `docs/decisions/*`, `docs/agent-streams.md`, `docs/claude-statusline.md`, `mise/conf.d/doctor-agents.toml`, `unix/home/.config/mise/assets/agent-streams/handoffs/*`|Operating guidance replaces agent-count caps with resource-based status checks. Decision records mark earlier caps as superseded. The new doctor check searches tracked agent-facing content for count-cap statements.|
+
+<!-- change_assessment_start -->
+
+**Estimated code review effort:** 3 (Moderate) | ~25 minutes
+
+<!-- change_assessment_commit:"cf43f09f3663c08c723db699a48f102f0adcfd96" -->
+<!-- change_assessment_priority:{"version":1,"urgency":"p2","manual":false} -->
+**Change:** Feature
+<!-- change_assessment_end -->
+
+### Sequence Diagram(s)
+
+```mermaid
+sequenceDiagram
+  participant GateSlotCommand
+  participant gate_slot.py
+  participant FleetRegistry
+  GateSlotCommand->>gate_slot.py: Forward --status --json
+  gate_slot.py->>FleetRegistry: Read admission thresholds
+  FleetRegistry-->>gate_slot.py: Return thresholds
+  gate_slot.py-->>GateSlotCommand: Return JSON admit/hold verdict
+```
+
+**Possibly related issues**
+
+* ray-manaloto/dotfiles-v2#866 — The PR supersedes the cited D26 and D109 count-cap decisions and removes the busy-tab soft-warning rule. Other findings in the issue remain open.
+* ray-manaloto/dotfiles-v2#854 — The PR moves admission thresholds into the fleet registry and makes both `agents_launch.py` and `gate_slot.py` read them. The issue's wider scope remains open.
+
+</dd>
+</dl>
+</details>
+
+<!-- walkthrough_end -->
+<details>
+<summary><strong>Merge Risk:</strong> <strong><picture><img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/risk-normal-16.svg" width="16" height="16" align="absmiddle" alt=""></picture> Moderate</strong> · previous review <code>cf43f</code> · assessed changes only</summary>
+<dl>
+<dd>
+<br>
+
+<!-- final_review_risk_start -->
+<!-- final_review_risk_label
+**Merge Risk:** **🟡 Moderate** · up to `cf43f`
+-->
+<!-- final_review_risk_coverage:{"sourceCommitId":"cf43f09f3663c08c723db699a48f102f0adcfd96","coveredCommitId":"cf43f09f3663c08c723db699a48f102f0adcfd96","kind":"reviewed","pathFiltersExcludedFiles":true} -->
+
+Path filters excluded changed files. This rating applies only to the assessed changes.
+
+[View Merge Risk details in Change Stack](https://app.coderabbit.ai/change-stack/ray-manaloto/dotfiles-v2/pull/889/overview?scope=SCOPE)
+<!-- final_review_risk_end -->
+
+</dd>
+</dl>
+</details>
+<!-- pre_merge_checks_walkthrough_start -->
+
+<details>
+<summary><strong>Pre-merge checks: <sup><picture><img src="https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-counter-passed-14-v2.svg" width="14" height="14" align="middle" alt="Passed" title="Passed"></picture></sup> 3 · <sup><picture><img src="https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-counter-failed-14-v2.svg" width="14" height="14" align="middle" alt="Failed" title="Failed"></picture></sup> 1</strong></summary>
+<dl>
+<dd>
+<br>
+
+<strong><sup><picture><img src="https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-counter-failed-14-v2.svg" width="14" height="14" align="middle" alt="Failed" title="Failed"></picture></sup> Failed checks: 1 warning</strong>
+
+|      Check name     |                                              Status                                              | Explanation                                                                                                                                                                                               | Resolution                                                                                                                                                                                                                                        |
+| :----------------- | :----------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Linked Issues check | ![Warning](https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-warning.svg) | Directly linked issue `#821` has three coding objectives. (1) Resource-based ADMIT/HOLD instead of an agent-count cap: Addressed. `tasks/py/gate_slot.py` resolves thresholds from the fleet registry `adm… | Change `no-agent-count-cap` in `mise/conf.d/doctor-agents.toml` so that matches print a warning and the check exits 0. Keep the same search scope and `CHECK_REV` behavior. Re-run `mise doctor project` and show that matches report as warning… |  |
+
+<details>
+<summary><strong><sup><picture><img src="https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-counter-passed-14-v2.svg" width="14" height="14" align="middle" alt="Passed" title="Passed"></picture></sup> Passed checks: 3 passed</strong></summary>
+<dl>
+<dd>
+<br>
+
+|         Check name         |                                             Status                                             | Explanation                                                                                                                                                                                               |
+| :------------------------ | :--------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+|      Description Check     | ![Passed](https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-passed.svg) | Check skipped - CodeRabbit's high-level summary is enabled.                                                                                                                                               |
+|         Title check        | ![Passed](https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-passed.svg) | The title names the feat(admission) change: resource-based admission with thresholds declared once in the fleet registry. The changeset does this: it adds an admission block to fleet-registry.json, ma… |
+| Out of Scope Changes check | ![Passed](https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-passed.svg) | The changes in this PR serve `#821` or the D152 ruling it implements. The `admission` block in `fleet-registry.json`, its schema, and the readers in `gate_slot.py` and `agents_launch.py` implement the s… |
+
+<details>
+<summary><strong>Full details: Title check</strong></summary>
+<dl>
+<dd>
+<br>
+
+**Explanation**
+
+The title names the feat(admission) change: resource-based admission with thresholds declared once in the fleet registry. The changeset does this: it adds an admission block to fleet-registry.json, makes gate_slot.py and agents_launch.py read it, and replaces the agent-count cap with a measured resource check. The title is specific and on topic. It uses a conventional commit prefix and an issue reference, which is acceptable. It is 96 characters, slightly above a short ideal, but still clear.
+
+</dd>
+</dl>
+</details>
+
+<details>
+<summary><strong>Full details: Out of Scope Changes check</strong></summary>
+<dl>
+<dd>
+<br>
+
+**Explanation**
+
+The changes in this PR serve `#821` or the D152 ruling it implements. The `admission` block in `fleet-registry.json`, its schema, and the readers in `gate_slot.py` and `agents_launch.py` implement the shared probe. The `--status --json` flag in `tasks/gate/slot` and `gate_slot.py` implements the verdict. The tests cover those readers and the verdict. The doctor check enforces the no-cap rule. The ROADMAP, `docs/agent-streams.md`, `docs/claude-statusline.md`, `docs/shipping/gate-slots.md`, and the decisions and owner-directives records reflect the same rule. The six queued handoff templates use the same admission wording. The PR keeps the one-tab safety floor and full-disk refusal, which the description explains as safety rules rather than agent counts. Historical `docs/decisions/*` and `docs/research/2026-12-07-*` text is kept. The excluded generated `fleet_registry_schema.py` is not reviewed. No requirement was shown to depend on it, so this does not change the verdict.
+
+</dd>
+</dl>
+</details>
+
+</dd>
+</dl>
+</details>
+
+<details>
+<summary><strong>Full details: Linked Issues check</strong></summary>
+<dl>
+<dd>
+<br>
+
+**Explanation**
+
+Directly linked issue `#821` has three coding objectives. (1) Resource-based ADMIT/HOLD instead of an agent-count cap: Addressed. `tasks/py/gate_slot.py` resolves thresholds from the fleet registry `admission` block and `mise run gate:slot --status --json` returns `admit` or `hold` with the signal and value. The verdict uses PSI CPU, PSI memory, memory level, CPU available, load over `load_factor` times cores, and disk. `lib/agents_launch.py` reads the same registry, and the copied constants and `SOFT_WARN_AGENT_TABS` are removed. Tests cover admit, hold, load hold, missing block, and shared values. (2) Matches the Mac agent-tab cap and PC idle-runner goals: Addressed by the shared probe and the removal of the count-based soft warning. (3) Warn-only doctor check: Unaddressed. The new `doctor.checks.no-agent-count-cap` in `mise/conf.d/doctor-agents.toml` fails with exit 1 when matches exist. The PR description shows `red exit=1` and the summary states that it fails with matching lines. This is a hard failure, not the warn-only check the issue requests. Verification through `mise doctor project` and hk is reported as passing. Stack evidence was not supplied, so the assessment covers this PR only.
+
+**Resolution**
+
+Change `no-agent-count-cap` in `mise/conf.d/doctor-agents.toml` so that matches print a warning and the check exits 0. Keep the same search scope and `CHECK_REV` behavior. Re-run `mise doctor project` and show that matches report as warnings without failing doctor.
+
+</dd>
+</dl>
+</details>
+
+</dd>
+</dl>
+</details>
+
+<!-- pre_merge_checks_walkthrough_end -->
+<!-- finishing_touch_checkbox_start -->
+
+<details>
+<summary><strong>Finishing Touches</strong></summary>
+<dl>
+<dd>
+<br>
+
+<details open>
+<summary><strong>Generate unit tests</strong></summary>
+<dl>
+<dd>
+<br>
+
+* [ ] <!-- {"checkboxId": "6ba7b810-9dad-11d1-80b4-00c04fd430c8", "radioGroupId": "utg-output-choice-group-unknown_comment_id"} --> Commit to this branch
+* [ ] <!-- {"checkboxId": "f47ac10b-58cc-4372-a567-0e02b2c3d479", "radioGroupId": "utg-output-choice-group-unknown_comment_id"} --> Create a new PR
+
+</dd>
+</dl>
+</details>
+
+</dd>
+</dl>
+</details>
+
+<!-- finishing_touch_checkbox_end -->
+
+<!-- autopilot:start -->
+* [ ] <!-- {"checkboxId":"2708ad07-9f24-4260-9c11-7dc76a49f2e3"} --> <strong title="Keep fixing CodeRabbit findings and required CI, and resolving merge conflicts">Autofix</strong> · Keep fixing CodeRabbit findings and required CI, and resolving merge conflicts
+<!-- autopilot:end -->
+<!-- tips_start -->
+
+Thanks for using [CodeRabbit](https://coderabbit.ai?utm_source=oss&utm_medium=github&utm_campaign=ray-manaloto/dotfiles-v2&utm_content=889)! It's free for OSS, and your support helps us grow. If you like it, consider giving us a shout-out.
+
+<details>
+<summary><strong>Share</strong></summary>
+<dl>
+<dd>
+<br>
+
+* [X](https://twitter.com/intent/tweet?text=I%20just%20used%20%40coderabbitai%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20the%20proprietary%20code.%20Check%20it%20out%3A&url=https%3A//coderabbit.ai)
+* [Mastodon](https://mastodon.social/share?text=I%20just%20used%20%40coderabbitai%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20the%20proprietary%20code.%20Check%20it%20out%3A%20https%3A%2F%2Fcoderabbit.ai)
+* [Reddit](https://www.reddit.com/submit?title=Great%20tool%20for%20code%20review%20-%20CodeRabbit&text=I%20just%20used%20CodeRabbit%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20proprietary%20code.%20Check%20it%20out%3A%20https%3A//coderabbit.ai)
+* [LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fcoderabbit.ai&mini=true&title=Great%20tool%20for%20code%20review%20-%20CodeRabbit&summary=I%20just%20used%20CodeRabbit%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20proprietary%20code)
+
+</dd>
+</dl>
+</details>
+
+<!-- tips_end -->

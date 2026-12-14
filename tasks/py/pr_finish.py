@@ -675,6 +675,98 @@ def is_openai_advisory(comment: dict) -> bool:
     )
 
 
+CODERABBIT_BOT = "coderabbitai[bot]"
+CODERABBIT_LIMIT_MARKER = (
+    "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->"
+)
+_CR_COMMENT_LINE = re.compile(r"^<!--(?:(?!-->).)*-->$")
+_CR_NOTICE_END = "<!-- end of auto-generated comment: rate limited by coderabbit.ai -->"
+# CodeRabbit's fixed boilerplate regions, each a start marker, an allowlist of line shapes and an end marker.
+_CR_SHARE_HOSTS = (
+    r"(?:twitter\.com|mastodon\.social|www\.reddit\.com|www\.linkedin\.com)"
+)
+_CR_REGIONS = {
+    "<!-- autopilot:start -->": (
+        "<!-- autopilot:end -->",
+        (
+            re.compile(
+                r'^[-*] \[ \] <!-- \{"checkboxId":"[0-9a-f-]+"\} --> <strong title="[^"<>]*">Autofix</strong>'
+                r" · [^<>]*$"
+            ),
+        ),
+    ),
+    "<!-- tips_start -->": (
+        "<!-- tips_end -->",
+        (
+            re.compile(
+                r"^Thanks for using \[CodeRabbit\]\(https://coderabbit\.ai\?[^)\s]*\)! It's free for OSS, and your "
+                r"support helps us grow\. If you like it, consider giving us a shout-out\.$"
+            ),
+            re.compile(
+                r"^</?(?:details|dl|dd)>$|^<br>$|^<summary><strong>Share</strong></summary>$"
+            ),
+            re.compile(
+                r"^[-*] \[(?:X|Mastodon|Reddit|LinkedIn)\]\(https://"
+                + _CR_SHARE_HOSTS
+                + r"/[^\s)]+\)$"
+            ),
+        ),
+    ),
+    "<!-- review_stack_entry_start -->": (
+        "<!-- review_stack_entry_end -->",
+        (
+            re.compile(
+                r'^<a href="https://app\.coderabbit\.ai/change-stack/[^"]*"><picture>.*</picture></a>$'
+            ),
+        ),
+    ),
+}
+
+
+def is_coderabbit_limit_notice(comment: dict) -> bool:
+    """CodeRabbit's own 'Review limit reached' issue comment (free-tier or cancelled-subscription cap) and nothing else.
+
+    Decided positively, line by line, and closed on anything unknown (D3: a rate-limited review is best effort, but
+    a finding must never be skipped). Every line must be one of: blank; a one-line HTML comment; a line of the
+    notice block (between the rate-limit marker and its end comment: column-0 `>` quote lines whose only heading is
+    `## Review limit reached`); or a line of one of CodeRabbit's fixed boilerplate regions (autofix checkbox, share
+    footer, change-stack link), each matching its own allowlist with paired start and end markers. A walkthrough,
+    a pre-merge table, quoted text outside the notice block or any unknown addition makes the comment pending.
+    """
+    if (comment.get("user") or {}).get("login") != CODERABBIT_BOT:
+        return False
+    in_notice = seen_notice = seen_heading = False
+    end_marker = ""
+    shapes: tuple = ()
+    for raw in (comment.get("body") or "").splitlines():
+        line = raw.strip()
+        if end_marker:
+            if line == end_marker:
+                end_marker = ""
+            elif line and not any(sh.match(line) for sh in shapes):
+                return False
+        elif in_notice:
+            if line == _CR_NOTICE_END:
+                in_notice = False
+            elif not line:
+                continue
+            elif not raw.startswith(">"):
+                return False
+            elif raw.lstrip("> ").startswith("#"):
+                if raw.lstrip("> ").strip() != "## Review limit reached":
+                    return False
+                seen_heading = True
+        elif not line:
+            continue
+        elif line == CODERABBIT_LIMIT_MARKER:
+            in_notice = seen_notice = True
+        elif line in _CR_REGIONS:
+            end_marker, shapes = _CR_REGIONS[line]
+        elif not _CR_COMMENT_LINE.match(line) or raw != line:
+            return False
+    return seen_notice and seen_heading and not in_notice and not end_marker
+
+
 def _posted_after(reply: dict, parent: dict) -> bool:
     """True unless both timestamps are known and the reply is not later (an ISO-8601 UTC string compares in order)."""
     posted, original = reply.get("created_at"), parent.get("created_at")
@@ -702,6 +794,8 @@ def pending_bot_comments(issue_comments: list, review_comments: list) -> list:
                 or (c.get("user") or {}).get("login")
                 == AGENT_APP_LOGIN  # our own comments are not review findings
             ):
+                continue
+            if kind == "issue" and is_coderabbit_limit_notice(c):
                 continue
             pending.append(
                 {

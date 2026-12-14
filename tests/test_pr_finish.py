@@ -854,6 +854,42 @@ def test_bot_issue_comment_counts_but_openai_advisory_does_not(tmp_path):
     assert r.returncode == 0, r.stderr
 
 
+LIMIT_NOTICE = (
+    "<!-- coderabbit-ai-generated:v1 -->\n\n"
+    "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+    "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n"
+    "> [!WARNING]\n> ## Review limit reached\n>\n> {reason}\n\n"
+    "<!-- end of auto-generated comment: rate limited by coderabbit.ai -->\n"
+)
+
+
+def test_coderabbit_limit_notice_needs_no_ack_but_other_comments_still_do(tmp_path):
+    f = make_fx(tmp_path)
+    for reason in (
+        "You've used all free OSS reviews for now.",
+        "This organization's CodeRabbit subscription is cancelled.",
+    ):
+        f.put(
+            "issues.json",
+            [bot("coderabbitai[bot]", 70, LIMIT_NOTICE.format(reason=reason))],
+        )
+        r = finish(f, *NO_NEW, "--dry-run")
+        assert "unaddressed bot comments on PR #9: 0" in r.stdout, r.stdout
+    # Other bots, a finding on a line, and the same words without the marker stay pending.
+    f.put("issues.json", [bot("coderabbitai[bot]", 71, "Review limit reached")])
+    assert "71 (coderabbitai[bot], issue)" in finish(f, *NO_NEW).stderr
+    f.put(
+        "issues.json", [bot("greptile-apps[bot]", 72, LIMIT_NOTICE.format(reason="x"))]
+    )
+    assert "72 (greptile-apps[bot], issue)" in finish(f, *NO_NEW).stderr
+    mixed = LIMIT_NOTICE.format(reason="x") + "\n**Actionable comments posted: 2**\n"
+    f.put("issues.json", [bot("coderabbitai[bot]", 74, mixed)])
+    assert "74 (coderabbitai[bot], issue)" in finish(f, *NO_NEW).stderr
+    f.put("issues.json", [])
+    f.put("pulls.json", [bot("coderabbitai[bot]", 73, LIMIT_NOTICE.format(reason="x"))])
+    assert "73 (coderabbitai[bot], line)" in finish(f, *NO_NEW).stderr
+
+
 def test_human_reply_addresses_a_bot_line_comment(tmp_path):
     f = make_fx(tmp_path)
     human = {"id": 56, "in_reply_to_id": 55, "user": {"login": "me", "type": "User"}}
@@ -1360,3 +1396,49 @@ def test_pending_bot_comments_count_a_reply_by_a_human_or_our_agent_app_only() -
     assert ids(early_app_reply) == [1]  # posted before the comment it answers
     assert ids(other_thread) == [1]  # a different thread
     assert ids(human_reply) == []
+
+
+def test_coderabbit_limit_notice_is_decided_on_real_comment_bodies():
+    """Real bodies from public PRs: the notice alone is exempt; the notice plus walkthrough and a failed check is not."""
+    fixtures = ROOT / "tests/fixtures/coderabbit-comments"
+    notice = (fixtures / "limit-notice-only.txt").read_text()
+    mixed = (fixtures / "limit-notice-with-walkthrough.txt").read_text()
+    assert "Linked Issues check" in mixed and "## Review limit reached" in mixed
+    assert pf.is_coderabbit_limit_notice(bot("coderabbitai[bot]", 1, notice))
+    assert not pf.is_coderabbit_limit_notice(bot("coderabbitai[bot]", 2, mixed))
+    # An unknown shape (any visible text outside the quoted notice and CodeRabbit's boilerplate) stays pending.
+    assert not pf.is_coderabbit_limit_notice(
+        bot("coderabbitai[bot]", 3, notice + "\nSomething new CodeRabbit added.\n")
+    )
+    # An unterminated boilerplate region hides nothing.
+    cut = notice.replace("<!-- tips_end -->", "")
+    assert not pf.is_coderabbit_limit_notice(bot("coderabbitai[bot]", 4, cut))
+
+
+def test_coderabbit_limit_notice_hides_nothing_in_quotes_or_boilerplate():
+    notice = (
+        ROOT / "tests/fixtures/coderabbit-comments/limit-notice-only.txt"
+    ).read_text()
+
+    def pending(body: str) -> bool:
+        return not pf.is_coderabbit_limit_notice(bot("coderabbitai[bot]", 1, body))
+
+    assert not pending(notice)
+    # Finding text quoted after the notice block, indented, inside boilerplate, or across mismatched markers.
+    assert pending(notice + "\n> **Actionable comments posted: 3**\n> finding\n")
+    assert pending(notice + "\n    > quoted finding\n")
+    assert pending(
+        notice.replace("<!-- tips_start -->", "<!-- tips_start -->\n## Walkthrough")
+    )
+    assert pending(notice.replace("<!-- autopilot:end -->", "<!-- tips_end -->"))
+    assert pending(
+        notice.replace(
+            "> ## Review limit reached", "> ## Review limit reached\n> ### Finding"
+        )
+    )
+    assert pending(
+        notice.replace(
+            "<!-- end of auto-generated comment: rate limited by coderabbit.ai -->\n",
+            "",
+        )
+    )

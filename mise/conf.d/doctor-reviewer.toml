@@ -26,3 +26,12 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = "python3 -I -B tasks/py/doctor_checks.py reviewer-plugins-auth"
 timeout = "300s"
 hint = "In Claude Code run /mcp -> <server> -> Authenticate. Details: `mise run doctor:explain reviewer-plugins-auth`."
+
+# Issue #883: the free CodeRabbit allowance is spent on reviews that matter. The repo config and the shared file for the
+# public repos skip drafts and dependency-bump PRs and pause incremental reviews after one reviewed commit; the file for
+# the private repos turns automatic review off. Values are read at their YAML keys (tasks/py/coderabbit_config_check.py).
+[doctor.checks.coderabbit-free-tier]
+description = "CodeRabbit config declares the free-tier settings: repo and shared files skip drafts and dependency bumps and pause after 1 reviewed commit; the private-repo file disables automatic review"
+run = "python3 -I -B tasks/py/coderabbit_config_check.py"
+hint = "Edit .coderabbit.yaml and unix/home/.config/mise/assets/coderabbit/{central,private}.coderabbit.yaml (the files for the coderabbit repo and the private repos); see issue #883."
+timeout = "30s"
