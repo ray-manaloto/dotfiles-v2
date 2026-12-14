@@ -1,9 +1,10 @@
-"""bootstrap:herdr-mods and bootstrap:session-takeover deploy the opencode-utils-owned
-artifacts as managed copies: sync, honest read-only --check, and skip-without-checkout."""
+"""bootstrap:session-takeover deploys the opencode-utils-owned plugin as a managed copy, and
+bootstrap:herdr-mods installs the pinned herdr-mods panels: sync that keeps the owner's files,
+honest read-only --check, and skip-without-checkout."""
 
 from __future__ import annotations
 
-import json
+import os
 import shutil
 import subprocess
 import sys
@@ -16,8 +17,15 @@ MISE_TASKS_DIR = ROOT / "unix" / "home" / ".config" / "mise" / "tasks"
 HERDR_MODS_TASK = MISE_TASKS_DIR / "bootstrap" / "herdr-mods"
 SESSION_TAKEOVER_TASK = MISE_TASKS_DIR / "bootstrap" / "session-takeover"
 
-OWNED_MODS = ("pr-flow", "hft-repair-status", "usage-limits")
-LOCAL_MODS = ("env-stats", "env-board-controls", "disk-stats")
+PANELS = (
+    "disk-stats",
+    "env-stats",
+    "env-board-controls",
+    "hft-repair-status",
+    "pr-flow",
+    "session-tree",
+    "usage-limits",
+)
 SESSION_TAKEOVER_FILES = (
     "index.ts",
     "agentsview.ts",
@@ -67,190 +75,6 @@ def _run(task: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", str(task)], env=env, capture_output=True, text=True, check=False
     )
-
-
-def _write_owned_mod(root: Path, name: str) -> None:
-    mod = root / "tools" / "herdr-mods" / "mods" / name
-    (mod / "lib").mkdir(parents=True)
-    (mod / "test").mkdir()
-    (mod / "generated" / "lib").mkdir(parents=True)
-    (mod / "main.js").write_text(f"// {name} main\n", encoding="utf-8")
-    (mod / "mod.json").write_text('{"place":"none"}\n', encoding="utf-8")
-    (mod / "lib" / "kit.js").write_text("// stale kit copy\n", encoding="utf-8")
-    (mod / "lib" / "ui-kit.js").write_text("// stale ui-kit copy\n", encoding="utf-8")
-    (mod / "test" / "upstream.mjs").write_text("// upstream test\n", encoding="utf-8")
-    (mod / "generated" / "herdr.d.ts").write_text("// generated\n", encoding="utf-8")
-    (mod / "generated" / "lib" / "gpui-kit.d.ts").write_text(
-        "// generated\n", encoding="utf-8"
-    )
-
-
-def _write_kit(root: Path) -> None:
-    kit = root / "tools" / "herdr-mods" / "kit"
-    kit.mkdir(parents=True)
-    (kit / "lib-kit.js").write_text("export const K = 1;\n", encoding="utf-8")
-    (kit / "ui-kit.js").write_text("export const U = 1;\n", encoding="utf-8")
-
-
-def _write_local_mods(herdr_home: Path) -> None:
-    mods = herdr_home / "mods"
-    for name in ("env-stats", "env-board-controls"):
-        (mods / name).mkdir(parents=True)
-        (mods / name / "main.js").write_text("// local\n", encoding="utf-8")
-    (mods / "disk-stats").mkdir(parents=True)
-    for file in ("main.js", "mod.json", "data.js"):
-        (mods / "disk-stats" / file).write_text("// local\n", encoding="utf-8")
-
-
-def _write_main_layout(herdr_home: Path) -> None:
-    layouts = herdr_home / "layouts"
-    layouts.mkdir(parents=True)
-    (layouts / "main.json").write_text(
-        json.dumps(
-            {
-                "id": "root",
-                "type": "column",
-                "children": [
-                    {
-                        "id": "status",
-                        "type": "block",
-                        "size": {"px": 28},
-                        "content": {"mod": "workspace-status"},
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-
-def _herdr_fixture(tmp_path: Path) -> tuple[Path, Path, Path]:
-    home = tmp_path / "home"
-    herdr_home = home / ".config" / "herdr-app"
-    _write_local_mods(herdr_home)
-    _write_main_layout(herdr_home)
-    src = tmp_path / "opencode-utils"
-    for name in OWNED_MODS:
-        _write_owned_mod(src, name)
-    _write_kit(src)
-    return home, herdr_home, src
-
-
-@requires_rsync
-def test_herdr_mods_bootstrap_syncs_owned_mods_and_kit(tmp_path: Path) -> None:
-    home, herdr_home, src = _herdr_fixture(tmp_path)
-    live_ul = herdr_home / "mods" / "usage-limits"
-    (live_ul / "generated").mkdir(parents=True)
-    (live_ul / "generated" / "herdr.d.ts").write_text(
-        "// app-written\n", encoding="utf-8"
-    )
-    (live_ul / "stale-upstream.js").write_text(
-        "// old upstream clone\n", encoding="utf-8"
-    )
-
-    res = _run(HERDR_MODS_TASK, _probe_env(tmp_path, home, HERDR_MODS_SRC=str(src)))
-    assert res.returncode == 0, res.stderr
-
-    for name in OWNED_MODS:
-        deployed = herdr_home / "mods" / name
-        assert (deployed / "main.js").is_file()
-        assert not (deployed / "test").exists()
-        if name != "usage-limits":
-            assert not (deployed / "generated").exists()
-        assert (deployed / "lib" / "kit.js").read_text(
-            encoding="utf-8"
-        ) == "export const K = 1;\n"
-        assert (deployed / "lib" / "ui-kit.js").read_text(
-            encoding="utf-8"
-        ) == "export const U = 1;\n"
-    # The app-written generated/ surface survives --delete; stale upstream files do not.
-    assert (live_ul / "generated" / "herdr.d.ts").read_text(
-        encoding="utf-8"
-    ) == "// app-written\n"
-    assert not (live_ul / "stale-upstream.js").exists()
-
-    stats = json.loads(
-        (herdr_home / "layouts" / "main-stats.json").read_text(encoding="utf-8")
-    )
-    assert stats["children"][0]["id"] == "status-row"
-    assert stats["children"][0]["children"][1]["content"]["mod"] == "usage-limits"
-
-    calls = (home / "herdr-app-calls.log").read_text(encoding="utf-8").splitlines()
-    checked = {
-        Path(line.split()[-1]).name for line in calls if line.startswith("check ")
-    }
-    assert set(OWNED_MODS) | set(LOCAL_MODS) <= checked
-
-
-@requires_rsync
-def test_herdr_mods_check_is_read_only_and_honest(tmp_path: Path) -> None:
-    home, herdr_home, src = _herdr_fixture(tmp_path)
-    env = _probe_env(tmp_path, home, HERDR_MODS_SRC=str(src))
-    assert _run(HERDR_MODS_TASK, env).returncode == 0
-
-    check_env = {**env, "usage_check": "true"}
-    ok = _run(HERDR_MODS_TASK, check_env)
-    assert ok.returncode == 0, ok.stderr
-
-    # mtime-only changes are not drift: the comparison is checksum-based.
-    touched = herdr_home / "mods" / "pr-flow" / "main.js"
-    touched.touch()
-    assert _run(HERDR_MODS_TASK, check_env).returncode == 0
-
-    drifted = herdr_home / "mods" / "usage-limits" / "main.js"
-    drifted.write_text("// drift\n", encoding="utf-8")
-    bad = _run(HERDR_MODS_TASK, check_env)
-    assert bad.returncode != 0
-    assert "usage-limits differs" in bad.stderr
-    assert drifted.read_text(encoding="utf-8") == "// drift\n"
-
-    drifted.unlink()
-    missing = _run(HERDR_MODS_TASK, check_env)
-    assert missing.returncode != 0
-    assert "missing" in missing.stderr
-
-
-@requires_rsync
-def test_herdr_mods_default_checkout_resolves_through_symlinked_config(
-    tmp_path: Path,
-) -> None:
-    # The Option A deploy links ~/.config/mise into the checkout; walking `..`
-    # lexically from that symlink would land outside the repo and silently skip.
-    fake_repo = tmp_path / "dotfiles-v2"
-    task_dir = fake_repo / "unix" / "home" / ".config" / "mise" / "tasks" / "bootstrap"
-    task_dir.mkdir(parents=True)
-    shutil.copy2(HERDR_MODS_TASK, task_dir / "herdr-mods")
-    src = tmp_path / "opencode-utils"
-    for name in OWNED_MODS:
-        _write_owned_mod(src, name)
-    _write_kit(src)
-    home = tmp_path / "home"
-    link = home / ".config" / "mise"
-    link.parent.mkdir(parents=True)
-    link.symlink_to(fake_repo / "unix" / "home" / ".config" / "mise")
-    herdr_home = home / ".config" / "herdr-app"
-
-    res = _run(link / "tasks" / "bootstrap" / "herdr-mods", _probe_env(tmp_path, home))
-    assert res.returncode == 0, res.stderr
-    for name in OWNED_MODS:
-        assert (herdr_home / "mods" / name / "main.js").is_file()
-
-
-def test_herdr_mods_bootstrap_skips_without_checkout(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    herdr_home = home / ".config" / "herdr-app"
-    _write_local_mods(herdr_home)
-    env = _probe_env(tmp_path, home, HERDR_MODS_SRC=str(tmp_path / "absent"))
-    res = _run(HERDR_MODS_TASK, env)
-    assert res.returncode == 0
-    assert "skipping owned-mod sync" in res.stderr
-    for name in OWNED_MODS:
-        assert not (herdr_home / "mods" / name).exists()
-
-    # --check agrees with the sync contract: missing owned mods are skipped too.
-    check = _run(HERDR_MODS_TASK, {**env, "usage_check": "true"})
-    assert check.returncode == 0, check.stderr
-    assert "no checkout to deploy from" in check.stdout
 
 
 def _write_session_takeover_src(root: Path) -> Path:
@@ -311,3 +135,130 @@ def test_session_takeover_bootstrap_skips_without_checkout_and_warns_agentsview(
     check = _run(SESSION_TAKEOVER_TASK, {**env, "usage_check": "true"})
     assert check.returncode == 0, check.stderr
     assert "no checkout to deploy from" in check.stdout
+
+
+def _git(repo: Path, *args: str) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "HK": "0",
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    res = subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return res.stdout.strip()
+
+
+@requires_rsync
+def test_herdr_mods_installs_pinned_commit_keeps_owner_files_and_checks_drift(
+    tmp_path: Path,
+) -> None:
+    repos = tmp_path / "repos"
+    src = repos / "own" / "mods-repo"
+    src.mkdir(parents=True)
+    _git(src, "init", "-q")
+    for name in PANELS:
+        panel = src / "mods" / name
+        panel.mkdir(parents=True)
+        (panel / "mod.json").write_text('{"place":"none"}\n', encoding="utf-8")
+        (panel / "main.js").write_text(f"// {name} v1\n", encoding="utf-8")
+    (src / "mods" / "env-stats" / "generated").mkdir()
+    (src / "mods" / "env-stats" / "generated" / "c.js").write_text(
+        "// c\n", encoding="utf-8"
+    )
+    (src / "mods" / "usage-limits" / "test").mkdir()
+    (src / "mods" / "usage-limits" / "test" / "t.js").write_text(
+        "// t\n", encoding="utf-8"
+    )
+    (src / "layouts").mkdir()
+    (src / "layouts" / "main-stats.json").write_text('{"usage":1}\n', encoding="utf-8")
+    _git(src, "add", "-A")
+    _git(src, "commit", "-qm", "pinned")
+    sha = _git(src, "rev-parse", "HEAD")
+    # The working tree moves on after the pin: the install must read the commit, not this file.
+    (src / "mods" / "pr-flow" / "main.js").write_text("// UNPINNED\n", encoding="utf-8")
+
+    home = tmp_path / "home"
+    herdr = home / ".config" / "herdr-app"
+    tree = herdr / "mods" / "session-tree"
+    tree.mkdir(parents=True)
+    (tree / "history.json").write_text("seed\n", encoding="utf-8")
+    (tree / ".git").mkdir()
+    (tree / "gpui-kit.d.ts").write_text("app\n", encoding="utf-8")
+    builtin = herdr / "mods" / "tabs"
+    builtin.mkdir(parents=True)
+    (builtin / "main.js").write_text("// built-in\n", encoding="utf-8")
+    (herdr / "mods" / "env-stats" / "generated").mkdir(parents=True)
+    (herdr / "mods" / "env-stats" / "generated" / "app.js").write_text(
+        "// app\n", encoding="utf-8"
+    )
+    (herdr / "mods" / "pr-flow").mkdir()
+    (herdr / "mods" / "pr-flow" / "stray.txt").write_text("x\n", encoding="utf-8")
+    (herdr / "layouts").mkdir()
+    (herdr / "layouts" / "main.json").write_text("{}\n", encoding="utf-8")
+
+    env = _probe_env(
+        tmp_path,
+        home,
+        DOTFILES_REPOS_ROOT=str(repos),
+        HERDR_MODS_PIN=f"own/mods-repo@{sha}",
+    )
+    check_env = {**env, "usage_check": "true"}
+    red = _run(HERDR_MODS_TASK, check_env)
+    assert red.returncode == 1
+    assert "pr-flow differs" in red.stderr and "stray.txt" in red.stderr
+    assert not (herdr / "mods" / "disk-stats").exists()  # --check wrote nothing
+
+    done = _run(HERDR_MODS_TASK, env)
+    assert done.returncode == 0, done.stderr
+    assert (herdr / "mods" / "pr-flow" / "main.js").read_text() == "// pr-flow v1\n"
+    assert (herdr / "mods" / "pr-flow" / "stray.txt").exists()  # kept without --prune
+    assert "kept extra file" in done.stdout
+    assert _run(HERDR_MODS_TASK, check_env).returncode == 1  # the extra is still drift
+    pruned = _run(HERDR_MODS_TASK, {**env, "usage_prune": "true"})
+    assert pruned.returncode == 0, pruned.stderr
+    assert not (herdr / "mods" / "pr-flow" / "stray.txt").exists()
+    assert not (herdr / "mods" / "usage-limits" / "test").exists()
+    assert (herdr / "layouts" / "main-stats.json").read_text() == '{"usage":1}\n'
+    assert (herdr / "layouts" / "main.json").read_text() == "{}\n"
+    assert (tree / "history.json").read_text() == "seed\n"
+    assert (tree / ".git").is_dir() and (tree / "gpui-kit.d.ts").is_file()
+    assert (builtin / "main.js").is_file()
+    assert (herdr / "mods" / "env-stats" / "generated" / "app.js").is_file()
+    assert (herdr / "mods" / "env-stats" / "generated" / "c.js").is_file()
+    assert _run(HERDR_MODS_TASK, check_env).returncode == 0
+
+    (herdr / "mods" / "env-stats" / "main.js").write_text(
+        "// edited\n", encoding="utf-8"
+    )
+    assert _run(HERDR_MODS_TASK, check_env).returncode == 1
+
+
+def test_herdr_mods_skips_without_checkout_and_rejects_a_bad_pin(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    (home / ".config" / "herdr-app").mkdir(parents=True)
+    pin = "own/mods-repo@" + "a" * 40
+    env = _probe_env(
+        tmp_path, home, DOTFILES_REPOS_ROOT=str(tmp_path / "none"), HERDR_MODS_PIN=pin
+    )
+    for extra in ({}, {"usage_check": "true"}):
+        res = _run(HERDR_MODS_TASK, {**env, **extra})
+        assert res.returncode == 0
+        assert "skipped: no own/mods-repo checkout" in res.stdout
+    bad = _run(HERDR_MODS_TASK, {**env, "HERDR_MODS_PIN": "own/mods-repo@main"})
+    assert bad.returncode == 1
+    # A checkout that lacks the pinned commit cannot be verified: --check fails, never skips green.
+    _git(tmp_path, "init", "-q", str(tmp_path / "none" / "own" / "mods-repo"))
+    lacking = _run(HERDR_MODS_TASK, {**env, "usage_check": "true"})
+    assert lacking.returncode == 1
+    assert "cannot verify" in lacking.stderr

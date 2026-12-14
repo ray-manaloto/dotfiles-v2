@@ -211,6 +211,17 @@
     },
     {
       customType: "regex",
+      description: "Updates the commit-pinned private ray-manaloto/herdr-mods Herdr panels (HERDR_MODS_PIN in config.macos.toml); needs the Renovate app to read that private repo, otherwise the pin is bumped by hand",
+      managerFilePatterns: ["/^unix\\/home\\/\\.config\\/mise\\/config\\.macos\\.toml$/"],
+      datasourceTemplate: "git-refs",
+      packageNameTemplate: "https://github.com/{{{depName}}}",
+      currentValueTemplate: "main",
+      matchStrings: [
+        'HERDR_MODS_PIN = "(?<depName>ray-manaloto/herdr-mods)@(?<currentDigest>[a-f0-9]{40})"',
+      ],
+    },
+    {
+      customType: "regex",
       description: "Updates the commit-pinned ray-manaloto/hk-config preset imports in hk.pkl (the preset's own manager only matches v-tag URLs)",
       managerFilePatterns: ["/(^|/)hk\\.pkl$/"],
       datasourceTemplate: "git-refs",
@@ -289,6 +300,14 @@
       groupName: "codex hook-bearing marketplaces",
       schedule: ["* 0-5 1 * *"],
       automerge: false,
+    },
+    {
+      description: "The herdr-mods pin changes the panels on the owner's Herdr window: dashboard approval, never automerged, no release-age wait (owner-controlled repo).",
+      matchDatasources: ["git-refs"],
+      matchDepNames: ["ray-manaloto/herdr-mods"],
+      dependencyDashboardApproval: true,
+      automerge: false,
+      minimumReleaseAge: null,
     },
     {
       description: "The preset gates its policy repos by package name (ray-manaloto/hk-config); hk.pkl here pins hk-config by commit through the git-refs datasource, whose package name is the repo URL, so gate that pin locally: it needs dashboard approval, never automerges and (owner-controlled, like the preset's ray-manaloto/** rule) has no release-age wait.",
