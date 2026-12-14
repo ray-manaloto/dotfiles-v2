@@ -900,6 +900,7 @@ def test_doctor_rejects_malformed_trust_json(
         )
     doctor = _doctor_module()
     (tmp_path / "config.toml").touch()
+    (tmp_path / "hooks.json").touch()
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr(doctor, "_live_host_skipped", lambda: False)
     monkeypatch.setattr(doctor.shutil, "which", lambda binary: binary)
