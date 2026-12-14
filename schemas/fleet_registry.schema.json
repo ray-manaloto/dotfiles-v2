@@ -5,7 +5,7 @@
   "description": "Desired state of the long-running workloads on the Mac host, pc and the Tart VM, plus the retention policy host:reclaim applies. fleet:status reports drift against it.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["$schema", "retention", "workloads"],
+  "required": ["$schema", "retention", "admission", "workloads"],
   "properties": {
     "$schema": {
       "type": "string",
@@ -13,6 +13,9 @@
     },
     "retention": {
       "$ref": "#/$defs/FleetRetention"
+    },
+    "admission": {
+      "$ref": "#/$defs/FleetAdmission"
     },
     "workloads": {
       "type": "array",
@@ -73,6 +76,45 @@
           "type": "boolean",
           "default": false,
           "description": "Present only in some valid configurations (e.g. the pc hub's telemetry profile). Never reported missing; still shields from reclaim when persistent or protected."
+        }
+      }
+    },
+    "FleetAdmission": {
+      "type": "object",
+      "description": "Resource thresholds for admitting work (gate:slot lanes and agents:launch tabs). Admission is resource-based, never a count of agents: `mise run gate:slot --status` shows the verdict. A held task stays queued.",
+      "additionalProperties": false,
+      "required": [
+        "psi_cpu_max",
+        "psi_mem_max",
+        "mem_level_max",
+        "cpu_available_min",
+        "load_factor"
+      ],
+      "properties": {
+        "psi_cpu_max": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Hold while Linux CPU PSI some avg10 is at or above this percent."
+        },
+        "psi_mem_max": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Hold while Linux memory PSI some avg10 is at or above this percent."
+        },
+        "mem_level_max": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Hold while the macOS memory pressure level is at or above this (4 = critical)."
+        },
+        "cpu_available_min": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Hold while macOS idle plus nice CPU is below this percent."
+        },
+        "load_factor": {
+          "type": "number",
+          "minimum": 0,
+          "description": "agents:launch holds while the 1-minute load average exceeds this multiple of the core count."
         }
       }
     },

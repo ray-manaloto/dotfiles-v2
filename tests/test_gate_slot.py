@@ -1525,9 +1525,24 @@ def test_disk_below_fail_threshold_runs(tmp_path: Path) -> None:
     assert marker.exists()
 
 
+def registry_json(disk_fail_percent: int) -> str:
+    return json.dumps(
+        {
+            "retention": {"disk_fail_percent": disk_fail_percent},
+            "admission": {
+                "psi_cpu_max": 90,
+                "psi_mem_max": 25,
+                "mem_level_max": 4,
+                "cpu_available_min": 8,
+                "load_factor": 2,
+            },
+        }
+    )
+
+
 def test_disk_threshold_comes_from_the_registry(tmp_path: Path) -> None:
     reg = tmp_path / "reg.json"
-    reg.write_text(json.dumps({"retention": {"disk_fail_percent": 50}}))
+    reg.write_text(registry_json(50))
     res = gate(
         tmp_path / "slots",
         5,
@@ -1595,7 +1610,7 @@ def test_nested_gate_is_refused_on_a_full_disk(tmp_path: Path) -> None:
 def test_disk_rechecked_after_the_lane_is_acquired(tmp_path: Path, monkeypatch) -> None:
     mod = load_module("gate_slot")
     reg = tmp_path / "registry.json"
-    reg.write_text(json.dumps({"retention": {"disk_fail_percent": 95}}))
+    reg.write_text(registry_json(95))
     monkeypatch.setenv("DOTFILES_GATE_TEST_HOOKS", "1")
     monkeypatch.setenv("DOTFILES_GATE_DISK_USED", "10")
     monkeypatch.setenv("DOTFILES_GATE_REGISTRY", str(reg))
@@ -1606,7 +1621,7 @@ def test_disk_rechecked_after_the_lane_is_acquired(tmp_path: Path, monkeypatch) 
     def acquire_then_fill(*args, **kwargs):
         held = acquire(*args, **kwargs)
         updated = tmp_path / "updated.json"
-        updated.write_text(json.dumps({"retention": {"disk_fail_percent": 5}}))
+        updated.write_text(registry_json(5))
         updated.replace(reg)
         return held
 
@@ -1637,7 +1652,7 @@ def test_a_waiting_gate_is_refused_when_the_disk_fills(tmp_path: Path) -> None:
     slots = tmp_path / "slots"
     flag = tmp_path / "done"
     reg = tmp_path / "reg.json"
-    reg.write_text(json.dumps({"retention": {"disk_fail_percent": 95}}))
+    reg.write_text(registry_json(95))
     holder = spawn(
         slots,
         5,
@@ -1667,7 +1682,7 @@ def test_a_waiting_gate_is_refused_when_the_disk_fills(tmp_path: Path) -> None:
         line = waiter.stderr.readline()
         assert "waiting" in line, line
         updated = tmp_path / "registry-next.json"
-        updated.write_text(json.dumps({"retention": {"disk_fail_percent": 5}}))
+        updated.write_text(registry_json(5))
         updated.replace(reg)
         _, err = waiter.communicate(timeout=30)
         assert waiter.returncode == 73, err
@@ -1817,3 +1832,55 @@ def test_gate_slot_refuses_a_payload_that_publishes_refs(cmd, capsys) -> None:
 def test_gate_slot_keeps_sanctioned_and_unrelated_payloads(cmd) -> None:
     mod = load_module("gate_slot")
     assert mod.publish_reason(cmd) is None
+
+
+def test_status_json_admits_and_holds_naming_the_signal(tmp_path: Path) -> None:
+    (tmp_path / "slots").mkdir()
+    res = gate(tmp_path / "slots", 5, "--status", "--json")
+    verdict = json.loads(res.stdout)
+    assert res.returncode == 0 and verdict["admit"] is True and verdict["hold"] is None
+    assert verdict["thresholds"]["psi_mem_max"] == 25
+    res = gate(tmp_path / "slots", 5, "--status", "--json", DOTFILES_GATE_PSI_MEM="30")
+    verdict = json.loads(res.stdout)
+    assert res.returncode == 1 and verdict["admit"] is False
+    assert "memory pressure 30.0% >= 25%" in verdict["hold"]
+
+
+def test_status_json_fails_closed_without_the_admission_block(tmp_path: Path) -> None:
+    (tmp_path / "slots").mkdir()
+    reg = tmp_path / "reg.json"
+    reg.write_text(json.dumps({"retention": {"disk_fail_percent": 95}}))
+    res = gate(
+        tmp_path / "slots", 5, "--status", "--json", DOTFILES_GATE_REGISTRY=str(reg)
+    )
+    assert res.returncode == 70 and "admission" in res.stderr and not res.stdout
+
+
+def test_status_json_holds_on_load_over_the_factor(tmp_path: Path) -> None:
+    (tmp_path / "slots").mkdir()
+    res = gate(tmp_path / "slots", 50, "--status", "--json", DOTFILES_GATE_NCPU="2")
+    verdict = json.loads(res.stdout)
+    assert res.returncode == 1 and verdict["admit"] is False
+    assert "exceeds 2x 2 cores" in verdict["hold"]
+
+
+def test_status_json_thresholds_reflect_env_overrides(tmp_path: Path) -> None:
+    (tmp_path / "slots").mkdir()
+    res = gate(
+        tmp_path / "slots", 5, "--status", "--json", DOTFILES_GATE_PSI_MEM_MAX="40"
+    )
+    verdict = json.loads(res.stdout)
+    assert verdict["thresholds"]["psi_mem_max"] == 40
+    assert verdict["admit"] is True and verdict["thresholds"]["psi_cpu_max"] == 90
+
+
+def test_status_json_fails_closed_on_an_oversized_threshold(tmp_path: Path) -> None:
+    (tmp_path / "slots").mkdir()
+    reg = tmp_path / "reg.json"
+    reg.write_text(
+        registry_json(95).replace('"psi_mem_max": 25', '"psi_mem_max": 1' + "0" * 400)
+    )
+    res = gate(
+        tmp_path / "slots", 5, "--status", "--json", DOTFILES_GATE_REGISTRY=str(reg)
+    )
+    assert res.returncode == 70 and "psi_mem_max" in res.stderr and not res.stdout
