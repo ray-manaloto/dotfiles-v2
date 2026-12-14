@@ -93,7 +93,9 @@ pin="$(sed -n "$section{s/^ref = \"\([0-9a-f]\{40\}\)\"\$/\1/p;}" "$HOME/.codex/
 cache="$HOME/.codex/plugins/cache/planning-with-files/planning-with-files"
 if [ -f "$rel" ]; then
   have="$(sed -n 's/.*"revision"[[:space:]]*:[[:space:]]*"\([0-9a-f]*\)".*/\1/p' "$rel" | head -n 1)"
-  if [ -z "$pin" ] || [ "$have" = "$pin" ]; then echo "pwf-store: present at ${have:-unknown}"; exit 0; fi
+  [ -n "$have" ] || { echo "pwf-store: FAIL $rel has no readable revision"; exit 1; }
+  [ -n "$pin" ] || { echo "pwf-store: WARNING store present at $have but the Codex marketplace pin is unreadable in ~/.codex/config.toml"; exit 0; }
+  if [ "$have" = "$pin" ]; then echo "pwf-store: present at $have"; exit 0; fi
   echo "pwf-store: FAIL store is at $have, the Codex marketplace pin is $pin"; exit 1
 fi
 if [ -z "$(ls -A "$cache" 2>/dev/null)" ]; then cause="the Codex planning-with-files plugin is not installed"; else cause="the Codex plugin cache is stale or has no receipt"; fi
