@@ -50,14 +50,16 @@ description = "The only credential helper git runs for GitHub is the declared `g
 run = '''
 t="$(command -v timeout || command -v gtimeout)" || { echo "no timeout(1) on PATH" >&2; exit 1; }
 cd "$HOME" || exit 1
-trace="$(printf 'protocol=https\nhost=github.com\n\n' | GIT_TRACE=1 GIT_TERMINAL_PROMPT=0 "$t" 15 git credential fill 2>&1 >/dev/null)"
+trace="$(printf 'protocol=https\nhost=github.com\n\n' | GIT_TRACE=1 GIT_TERMINAL_PROMPT=0 "$t" -k 3 15 git credential fill 2>&1 >/dev/null)"
 rc=$?
 helpers="$(printf '%s\n' "$trace" | sed -n "s/.*run_command: '\(.*\) get'\$/\1/p")"
 case "$helpers" in
+*"
+"*) echo "git runs more than one GitHub credential helper; declared: gh auth git-credential" >&2; git config --show-origin --get-all credential.helper >&2; exit 1 ;;
 "gh auth git-credential" | */gh" auth git-credential") ;;
 *) echo "effective GitHub credential helper: ${helpers:-none}; declared: gh auth git-credential" >&2; git config --show-origin --get-all credential.helper >&2; exit 1 ;;
 esac
-[ "$rc" -ne 124 ] || { echo "git credential fill hung: killed after 15s" >&2; exit 1; }
+[ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || { echo "git credential fill hung: killed after 15s" >&2; exit 1; }
 echo "ok: helper=$helpers, fill returned (exit $rc)"
 '''
 hint = "Something in ~/.gitconfig (git-credential-manager configure, osxkeychain, `gh auth setup-git`) resets credential.helper after the managed ~/.config/git/config. In the Tart VM, `mise run vm:sync` retires the base image's Git Credential Manager; elsewhere remove the offending ~/.gitconfig [credential] lines. Details: `mise run doctor:explain gh-credential-helper`."
