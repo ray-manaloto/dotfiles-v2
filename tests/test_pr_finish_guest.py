@@ -8,6 +8,7 @@ code runs for real; only `gh` and `mise` are stubs. The Mac side is a clone of t
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -128,6 +129,7 @@ case "$*" in
   *learn:record-review*)
     echo "env ignored=$MISE_IGNORED_CONFIG_PATHS caller=$DOTFILES_CALLER_DIR" >> '{f.calls}'
     [ ! -e '{f.fx}/dirty-after-record' ] || echo late > '{f.wt}/late.txt'
+    [ ! -e '{f.fx}/switch-after-record' ] || git -C '{f.wt}' checkout -q -b other
     mkdir -p "$XDG_STATE_HOME/agy-learn"
     echo '{{"plan_id": "PID", "worktree_slug": "fixture", "outcome": "no_new_proposals", "timestamp_unix_ns": 4102444800000000000}}' >> "$XDG_STATE_HOME/agy-learn/reviews.jsonl" ;;
   *pr:land*)
@@ -227,6 +229,8 @@ def test_guest_real_run_merges_then_records_and_lands_in_the_guest_then_the_main
     ],
 )
 def test_guest_refusals_happen_before_the_merge(tmp_path, setup, needle):
+    if setup in ("unreadable-plan", "ledger-not-appendable") and os.geteuid() == 0:
+        pytest.skip("root ignores file modes, so chmod cannot deny access")
     f, mac = guest_fx(tmp_path)
     sha = f.sha
     if setup == "wrong-sha":
@@ -349,3 +353,11 @@ def test_a_worktree_that_changes_after_the_merge_is_not_landed(tmp_path):
     r = guest_finish(f, mac, *NO_NEW)
     assert r.returncode == 1 and "changed since it was verified" in r.stderr
     assert "run pr:land" not in f.log() and f.wt.exists()
+
+
+def test_a_worktree_switched_to_another_branch_after_the_merge_is_not_landed(tmp_path):
+    f, mac = guest_fx(tmp_path)
+    (f.fx / "switch-after-record").write_text("")
+    r = guest_finish(f, mac, *NO_NEW)
+    assert r.returncode == 1 and "changed since it was verified" in r.stderr
+    assert "run pr:land" not in f.log()

@@ -147,6 +147,7 @@ class Guest:
         self.runner = runner
         self.path = ""  # the verified worktree's guest path, once its state is read
         self.sha = ""  # the READY sha it was verified at
+        self.branch = ""  # and the branch it was verified on
 
     # ------------------------------------------------------------------ transport
 
@@ -238,6 +239,7 @@ class Guest:
         """Dirtiness and the pinned PLAN_ID of the worktree at `path`, which must be at `sha` on `branch`."""
         self.path = path
         self.sha = sha
+        self.branch = branch
         got = self.sh(
             self._verify_head(sha)
             + 'sec top\ngit -C "$wt" rev-parse --show-toplevel </dev/null 2>&1\n'
@@ -349,8 +351,11 @@ class Guest:
         got = self.sh(
             f'wt={shlex.quote(self.path)}\nproj="$PWD"\nsec task\n'
             # The guest agent may still be working: a task runs only on the worktree exactly as it was verified.
-            f'if [ "$(git -C "$wt" rev-parse HEAD </dev/null 2>&1)" != {shlex.quote(self.sha)} ] || [ -n "$(GIT_OPTIONAL_LOCKS=0 git -C "$wt" status --porcelain </dev/null 2>&1)" ]; then\n'
-            '  out="the worktree changed since it was verified at the READY sha"; rc=97\nelse\n'
+            'head="$(git -C "$wt" rev-parse HEAD </dev/null 2>&1)"\n'
+            'br="$(git -C "$wt" symbolic-ref --short -q HEAD </dev/null 2>&1)"\n'
+            'st="$(GIT_OPTIONAL_LOCKS=0 git -C "$wt" status --porcelain </dev/null 2>&1)"; strc=$?\n'
+            f'if [ "$head" != {shlex.quote(self.sha)} ] || [ "$br" != {shlex.quote(self.branch)} ] || [ "$strc" != 0 ] || [ -n "$st" ]; then\n'
+            '  out="the worktree changed since it was verified at the READY sha and branch"; rc=97\nelse\n'
             # Only `pr:land` works on the worktree; the learn tasks take explicit paths and run from the guest's main
             # checkout, so a PR's own Python or tool pins never reach them.
             f"  dir={'$wt' if in_worktree else '$proj'}\n"
