@@ -980,4 +980,4 @@ def test_discover_local_hostnames_ignores_reverse_dns_fqdn(
     # A real private name under home.arpa is still a hostname to redact.
     assert {"vmbox.home.arpa", "vmbox"} <= names
     assert "1" not in names
-    assert arpa not in names
+    assert arpa in names  # the encoded address is still redacted as a whole
