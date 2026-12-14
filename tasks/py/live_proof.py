@@ -27,6 +27,7 @@ import os
 import re
 import secrets
 import shlex
+import signal
 import subprocess
 import sys
 import tarfile
@@ -53,6 +54,13 @@ HOST_ONLY = frozenset(
     STATIC_ENVS
 )  # carry a dotfiles-v2 checkout, so the repo-level doctor checks run there
 ENV_TIMEOUT_S = 900
+SUBPROCESS_TIMEOUT_S = (
+    120  # every helper command the gate starts (git, sysctl, gh) is bounded
+)
+ARCHIVE_TIMEOUT_S = 300
+GATE_DEADLINE_S = (
+    600  # the whole `gate` command; LIVE_PROOF_GATE_DEADLINE_S overrides (tests)
+)
 MIN_REASON = 20
 DECL_RE = re.compile(r"^#\s*live-proof:\s*(.+?)\s*$", re.MULTILINE)
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -65,13 +73,30 @@ class Refused(Exception):
     pass
 
 
+class GateTimeout(Refused):
+    """A command the gate started, or the gate itself, ran out of time: a failure of the gate, never a pass."""
+
+
+def bounded(
+    cmd: list[str], timeout: int = SUBPROCESS_TIMEOUT_S, **kw: Any
+) -> subprocess.CompletedProcess:
+    """subprocess.run with stdin from /dev/null and a deadline; a timeout names the command."""
+    try:
+        return subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+            capture_output=True,
+            **kw,
+        )
+    except subprocess.TimeoutExpired:
+        raise GateTimeout(
+            f"gate failure: `{' '.join(cmd[:4])}` did not finish within {timeout}s"
+        ) from None
+
+
 def git(root: Path, *args: str, check: bool = True) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(root), *args],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    proc = bounded(["git", "-C", str(root), *args], text=True)
     if check and proc.returncode:
         raise Refused(f"git {' '.join(args[:3])} failed: {proc.stderr.strip()[:200]}")
     return proc.stdout
@@ -79,10 +104,7 @@ def git(root: Path, *args: str, check: bool = True) -> str:
 
 def exists_at(root: Path, ref: str, path: str) -> bool:
     return (
-        subprocess.run(
-            ["git", "-C", str(root), "cat-file", "-e", f"{ref}:{path}"],
-            capture_output=True,
-        ).returncode
+        bounded(["git", "-C", str(root), "cat-file", "-e", f"{ref}:{path}"]).returncode
         == 0
     )
 
@@ -301,10 +323,8 @@ def build_export(
         "--",
     ]
     raw = (
-        subprocess.run(
-            [*cmd, *(only if only is not None else ["."])],
-            capture_output=True,
-            check=True,
+        bounded(
+            [*cmd, *(only if only is not None else ["."])], ARCHIVE_TIMEOUT_S
         ).stdout
         if (only is None or only)
         else b""
@@ -390,13 +410,10 @@ def is_mac_host() -> bool:
     """True only on the physical Mac: Darwin and not a virtual machine (the tart guest is Darwin too)."""
     if sys.platform != "darwin":
         return False
-    proc = subprocess.run(
-        ["sysctl", "-n", "kern.hv_vmm_present"],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-        check=False,
-    )
+    try:
+        proc = bounded(["sysctl", "-n", "kern.hv_vmm_present"], 10, text=True)
+    except GateTimeout:
+        return False  # cannot prove it is the physical Mac: the transport refuses
     return proc.returncode == 0 and proc.stdout.strip() == "0"
 
 
@@ -940,17 +957,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0 if record["verdict"] in ("PASS", "NO-PROOF-NEEDED") else 1
 
 
-def owner_accepted_targets(root: Path, head: str) -> set[str]:
-    """Targets an owner accepted for `head` on its open PR (comments by human admins only); empty when unreadable."""
-    proc = subprocess.run(
-        ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
-    repo = proc.stdout.strip()
-    if proc.returncode or not repo:
+def owner_accepted_targets(root: Path, head: str, slug: str = "") -> set[str]:
+    """Targets an owner accepted for `head` on its open PR (comments by human admins only); empty when unreadable.
+    The repository is the caller's `--slug` or the origin remote; no `gh repo view` (it can recurse through the
+    pr-draft shim and never returns)."""
+    repo = slug or origin_repo(root)
+    if not repo:
         return set()
     found = owner_acceptance.lookup(
         repo,
@@ -974,7 +986,18 @@ def applies(root: Path, slug: str = "") -> bool:
     return (slug or origin_repo(root)).lower() == gh_reply.PINNED_REPOSITORY.lower()
 
 
+def arm_deadline(seconds: int) -> None:
+    def expired(_signum: int, _frame: Any) -> None:
+        raise GateTimeout(
+            f"gate failure: the gate itself exceeded its {seconds}s deadline"
+        )
+
+    signal.signal(signal.SIGALRM, expired)
+    signal.alarm(seconds)
+
+
 def cmd_gate(args: argparse.Namespace) -> int:
+    arm_deadline(int(os.environ.get("LIVE_PROOF_GATE_DEADLINE_S", GATE_DEADLINE_S)))
     root = Path(git(Path(args.repo), "rev-parse", "--show-toplevel").strip())
     if not applies(root, args.slug):
         sys.stdout.write(
@@ -993,7 +1016,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
     problems = gate_problems(root, head, base, args.at)
     if problems:  # only a blocked gate needs the GitHub lookup for an owner acceptance
         problems = gate_problems(
-            root, head, base, args.at, owner_accepted_targets(root, head)
+            root, head, base, args.at, owner_accepted_targets(root, head, args.slug)
         )
     for p in problems:
         sys.stderr.write(f"live-proof: {p}\n")

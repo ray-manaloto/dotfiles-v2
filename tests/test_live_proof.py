@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -525,3 +528,75 @@ def test_a_truncated_doctor_payload_is_no_result_not_a_crash():
     plan = {"checks": [], "tasks": {}, "check_scopes": {}}
     _, problem = lp.parse_output(f"LPJ|head|{blob}\n", "pc", plan, True)
     assert problem
+
+
+def _hung_gh_gate(changed, tmp_path, env_extra):
+    """Run the real `gate` CLI in a blocked repo (no receipt) with a gh that never returns."""
+    root, base, head = changed
+    sh(
+        root,
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/ray-manaloto/dotfiles-v2.git",
+    )
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    gh = fake / "gh"
+    gh.write_text("#!/bin/sh\nexec sleep 600\n")
+    gh.chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", **env_extra}
+    started = time.monotonic()
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(lp.HERE),
+            "gate",
+            "--repo",
+            str(root),
+            "--head",
+            head,
+            "--base",
+            base,
+            "--at",
+            "ship",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+    )
+    return proc, time.monotonic() - started
+
+
+def test_a_gh_that_never_returns_is_a_named_gate_failure_within_the_gh_bound(
+    changed, tmp_path
+):
+    proc, took = _hung_gh_gate(
+        changed,
+        tmp_path,
+        {"LIVE_PROOF_GH_TIMEOUT_S": "2", "LIVE_PROOF_GATE_DEADLINE_S": "40"},
+    )
+    assert proc.returncode == 1 and took < 30
+    assert (
+        "gate failure: `gh api" in proc.stderr
+        and "did not finish within 2s" in proc.stderr
+    )
+    assert "no live-proof receipt" in proc.stderr  # still blocked, never "proceed"
+
+
+def test_the_gate_as_a_whole_has_a_deadline_named_in_the_failure(changed, tmp_path):
+    proc, took = _hung_gh_gate(
+        changed,
+        tmp_path,
+        {"LIVE_PROOF_GH_TIMEOUT_S": "300", "LIVE_PROOF_GATE_DEADLINE_S": "3"},
+    )
+    assert proc.returncode == 1 and took < 30
+    assert "the gate itself exceeded its 3s deadline" in proc.stderr
+
+
+def test_the_gate_never_shells_out_to_gh_repo_view():
+    assert '"repo", "view"' not in lp.HERE.read_text()

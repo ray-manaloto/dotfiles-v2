@@ -14,10 +14,14 @@ author and permission are trusted; the admin lookup is injected so the predicate
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
+import sys
 from collections.abc import Callable
 from typing import Any
+
+GH_TIMEOUT_S = int(os.environ.get("LIVE_PROOF_GH_TIMEOUT_S", "60"))
 
 KIND_LIVE_PROOF = "live-proof"
 KIND_OPENAI = "openai-findings"
@@ -64,13 +68,19 @@ def accepted(
 
 
 def gh_json(args: list[str]) -> Any:
-    proc = subprocess.run(
-        ["gh", *args],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["gh", *args],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            check=False,
+            timeout=GH_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        msg = f"`gh {' '.join(args[:2])}` did not finish within {GH_TIMEOUT_S}s"
+        sys.stderr.write(f"live-proof: gate failure: {msg}\n")
+        raise OSError(msg) from None
     if proc.returncode:
         raise OSError(proc.stderr.strip()[:200])
     return json.loads(proc.stdout or "null")
