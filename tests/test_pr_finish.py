@@ -1395,3 +1395,20 @@ def test_pending_bot_comments_count_a_reply_by_a_human_or_our_agent_app_only() -
     assert ids(early_app_reply) == [1]  # posted before the comment it answers
     assert ids(other_thread) == [1]  # a different thread
     assert ids(human_reply) == []
+
+
+def test_coderabbit_limit_notice_is_decided_on_real_comment_bodies():
+    """Real bodies from public PRs: the notice alone is exempt; the notice plus walkthrough and a failed check is not."""
+    fixtures = ROOT / "tests/fixtures/coderabbit-comments"
+    notice = (fixtures / "limit-notice-only.txt").read_text()
+    mixed = (fixtures / "limit-notice-with-walkthrough.txt").read_text()
+    assert "Linked Issues check" in mixed and "## Review limit reached" in mixed
+    assert pf.is_coderabbit_limit_notice(bot("coderabbitai[bot]", 1, notice))
+    assert not pf.is_coderabbit_limit_notice(bot("coderabbitai[bot]", 2, mixed))
+    # An unknown shape (any visible text outside the quoted notice and CodeRabbit's boilerplate) stays pending.
+    assert not pf.is_coderabbit_limit_notice(
+        bot("coderabbitai[bot]", 3, notice + "\nSomething new CodeRabbit added.\n")
+    )
+    # An unterminated boilerplate region hides nothing.
+    cut = notice.replace("<!-- tips_end -->", "")
+    assert not pf.is_coderabbit_limit_notice(bot("coderabbitai[bot]", 4, cut))

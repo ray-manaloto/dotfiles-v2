@@ -676,28 +676,40 @@ def is_openai_advisory(comment: dict) -> bool:
 
 
 CODERABBIT_BOT = "coderabbitai[bot]"
-# A comment that also carries review output (CodeRabbit edits its summary in place) stays pending.
-CODERABBIT_FINDING_MARKERS = ("Actionable comments posted", "## Walkthrough")
 CODERABBIT_LIMIT_MARKER = (
     "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->"
 )
+# CodeRabbit's fixed boilerplate regions (autofix checkbox, share footer, change-stack link). A region whose end
+# marker is missing is not removed, so it stays visible and the comment stays pending.
+_CODERABBIT_BOILERPLATE = re.compile(
+    r"<!-- (autopilot:start|tips_start|review_stack_entry_start) -->.*?"
+    r"<!-- (autopilot:end|tips_end|review_stack_entry_end) -->",
+    re.DOTALL,
+)
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 
 
 def is_coderabbit_limit_notice(comment: dict) -> bool:
-    """CodeRabbit's own 'Review limit reached' issue comment (free-tier or cancelled-subscription cap).
+    """CodeRabbit's own 'Review limit reached' issue comment (free-tier or cancelled-subscription cap) and nothing else.
 
-    Recognised by structure: the bot's issue comment carries CodeRabbit's rate-limit marker line and a
-    `## Review limit reached` alert heading. It holds no finding (D3: a rate-limited review is best effort).
+    Decided positively (D3: a rate-limited review is best effort, but a finding must never be skipped): the bot's
+    issue comment carries the rate-limit marker line and the `## Review limit reached` heading, and once the notice's
+    blockquote, HTML comments and CodeRabbit's fixed boilerplate regions are removed, no visible text is left. A
+    walkthrough, a pre-merge table or any unknown addition leaves text behind, so the comment stays pending.
     """
     body = comment.get("body") or ""
-    return (
-        (comment.get("user") or {}).get("login") == CODERABBIT_BOT
-        and CODERABBIT_LIMIT_MARKER in body
-        and any(
+    if (
+        (comment.get("user") or {}).get("login") != CODERABBIT_BOT
+        or CODERABBIT_LIMIT_MARKER not in body
+        or not any(
             ln.lstrip("> ").strip() == "## Review limit reached"
             for ln in body.splitlines()
         )
-        and not any(m in body for m in CODERABBIT_FINDING_MARKERS)
+    ):
+        return False
+    rest = _HTML_COMMENT.sub("", _CODERABBIT_BOILERPLATE.sub("", body))
+    return not any(
+        ln.strip() and not ln.lstrip().startswith(">") for ln in rest.splitlines()
     )
 
 

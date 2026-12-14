@@ -78,9 +78,12 @@ def problems(path: Path, *, private: bool) -> list[str]:
     text = path.read_text()
     found: list[str] = []
     try:
-        auto = parse(text).get("reviews", {}).get("auto_review", {})
+        reviews = parse(text).get("reviews", {})
     except ConfigError as error:
         return [f"{path}: {error}"]
+    if not isinstance(reviews, dict):
+        return [f"{path}: reviews is not a mapping"]
+    auto = reviews.get("auto_review", {})
     if not isinstance(auto, dict):
         return [f"{path}: reviews.auto_review is not a mapping"]
     if private:

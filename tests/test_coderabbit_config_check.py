@@ -43,3 +43,9 @@ def test_wrong_scalar_type_fails(tmp_path):
     assert check(
         tmp_path, GOOD.replace("reviewed_commits: 1", "reviewed_commits: true")
     )
+
+
+def test_scalar_where_a_mapping_belongs_is_a_named_refusal(tmp_path):
+    for text in ("reviews: false\n", "reviews:\n  auto_review: false\n"):
+        found = check(tmp_path, text, private=True) + check(tmp_path, text)
+        assert found and all("not a mapping" in line for line in found), found

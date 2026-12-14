@@ -103,7 +103,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    logged errors with no proposals needs `--plan-error-ref`; the `task_plan.md` path, `--plan-error-ref` shape, `--reason` substance for an
    error-logging no-proposals review, and `--closes-proposal` ids present in the learn ledger); PR head, required checks and `MERGEABLE` (a short
    bounded re-read while GitHub says `UNKNOWN`); unaddressed bot comments on both `/issues/N/comments` and `/pulls/N/comments` (refuses unless each
-   id is in `--ack-comments`; CodeRabbit's own "Review limit reached" issue comment, recognised by its rate-limit marker line and alert heading, is not counted: a rate-limited review holds no finding, D3); and the OpenAI review disposition for the exact sha.
+   id is in `--ack-comments`; CodeRabbit's own "Review limit reached" issue comment, recognised by its rate-limit marker line and alert heading with no visible text left once the notice blockquote, HTML comments and CodeRabbit's fixed boilerplate are removed, is not counted; a walkthrough or any other addition keeps the comment pending: a rate-limited review holds no finding, D3); and the OpenAI review disposition for the exact sha.
    The OpenAI gate reuses a completed review, waits for an active one, or dispatches `openai-pr-review.yml`
    on trusted main with the PR number and expected SHA, then waits via `gh:watch-run`. Dry runs are read-only.
    The push-triggered run is the normal path and nobody dispatches it; dispatch is only a fallback (a head with no run, or a same-head run that was cancelled, for example by a dispatch). Agents cannot run raw `gh workflow run`; use `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=N`;
