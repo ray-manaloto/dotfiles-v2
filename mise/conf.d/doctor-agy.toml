@@ -108,16 +108,16 @@ BUSY_LOAD_PER_CORE = 1.0  # skip at or above this load average per core
 BUSY_CPU_PSI = 15.0  # skip at or above this Linux cpu pressure some avg10, percent
 v = None
 for line in sys.stdin.read().splitlines():
-    if line.startswith("{"):
+    if "{" in line:  # mise may prefix the line with the task name
         try:
-            v = json.loads(line)
+            v = json.loads(line[line.index("{"):])
         except ValueError:
             pass
 if not isinstance(v, dict):
     sys.exit(0)
 sig = v.get("signals") or {}
 why = None
-if v.get("admit") is False:
+if v.get("admit") is False and sig.get("load") is not None:  # an unreadable load is no proof of contention
     why = "gate:slot verdict hold: " + str(v.get("hold"))
 elif isinstance(sig.get("load"), (int, float)) and sig["load"] / (os.cpu_count() or 1) >= BUSY_LOAD_PER_CORE:
     why = "load %.1f is %.2f/core >= %.2f/core" % (sig["load"], sig["load"] / (os.cpu_count() or 1), BUSY_LOAD_PER_CORE)
