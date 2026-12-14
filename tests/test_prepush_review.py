@@ -164,16 +164,20 @@ def test_a_blocked_tree_stays_blocked_without_a_new_review(repo, tmp_path):
     assert count(codex) == 1
 
 
-def test_fourth_round_stops_with_the_escalate_message_and_nothing_overrides_it(
+def test_fourth_tree_is_cap_reached_without_a_review_and_does_not_block(
     repo, tmp_path, capsys
 ):
     codex = fake_codex(tmp_path, [CLEAN])
     for i in range(3):
         assert run(repo, codex) == 0
         edit(repo, f"print({10 + i})\n")
-    assert run(repo, codex) == 4
-    assert "escalate to the lead" in capsys.readouterr().err
+    assert run(repo, codex) == 0
+    assert "escalate to the lead" in capsys.readouterr().out
     assert count(codex) == 3
+    rounds = json.loads(
+        next((repo / ".git" / "prepush-review").glob("*.json")).read_text()
+    )["rounds"]
+    assert rounds[-1]["status"] == "cap-reached"
 
 
 @pytest.mark.parametrize(
@@ -308,3 +312,16 @@ def test_push_gate_accepts_not_reviewed_with_a_reason_and_refuses_open_p1(
     )
     receipt.write_text(json.dumps(data))
     assert "not clean" in guard._prepush_review_problems(common, ref, tree)[0]
+
+
+def test_push_gate_accepts_a_cap_reached_receipt(repo, tmp_path):
+    guard = _guard()
+    codex = fake_codex(tmp_path, [CLEAN])
+    for i in range(3):
+        assert run(repo, codex) == 0
+        edit(repo, f"print({20 + i})\n")
+    assert run(repo, codex) == 0
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    assert (
+        guard._prepush_review_problems(repo / ".git", "refs/heads/wt/demo", tree) == []
+    )

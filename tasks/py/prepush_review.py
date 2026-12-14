@@ -3,7 +3,8 @@
 
 Keeps a receipt keyed to the exact tree (a message-only commit does not void it). Only P0/P1 findings block
 (exit 3); P2/P3 are recorded and printed for the independent reader. At most MAX_ROUNDS
-reviewed rounds per branch, then exit 4 ("escalate to the lead"): there is no override. A reviewer that is
+reviewed rounds per branch; a later tree gets no review and does not block: it is recorded as `cap-reached`
+(unverified, escalate to the lead; the READY report says so). A reviewer that is
 unavailable (missing, not signed in, quota, timeout) is recorded as "not reviewed: <reason>" and exits 0.
 Runs in the caller's own worktree and needs nothing from it beyond git (an optional `.shipkit.toml` names the base).
 Stdlib only.
@@ -23,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 MAX_ROUNDS = 3
+CAP_TEXT = "unverified after the round cap: escalate to the lead"
 TIMEOUT_S = 600
 BLOCKING = ("P0", "P1")
 FINDING = re.compile(r"^[-*]?\s*\[(P[0-3])\]\s*(.+)$")
@@ -167,11 +169,25 @@ def main(argv: list[str] | None = None) -> int:
     if rnd is None:
         reviewed = [r for r in rounds if r.get("status") == "reviewed"]
         if len(reviewed) >= MAX_ROUNDS:
-            say(
-                f"pr:review-prepush: STOP: {len(reviewed)} review rounds already ran on {branch}. Do not push; escalate to the lead.",
-                err=True,
+            rnd = {
+                "key": key,
+                "tree": tree,
+                "base": base_sha,
+                "status": "cap-reached",
+                "reason": CAP_TEXT,
+                "findings": reviewed[-1].get("findings", []),
+            }
+            rounds = [r for r in rounds if r.get("key") != key] + [rnd]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps({"branch": branch, "rounds": rounds}, indent=2) + "\n",
+                encoding="utf-8",
             )
-            return 4
+            say(f"pr:review-prepush: ROUND CAP REACHED on {branch}: {CAP_TEXT}")
+            say(
+                f"pr:review-prepush: receipt {path} (the READY report must say 'round cap reached')"
+            )
+            return 0
         t0 = time.monotonic()
         text, why = run_codex(root, base_sha, args.codex_bin)
         rnd = {

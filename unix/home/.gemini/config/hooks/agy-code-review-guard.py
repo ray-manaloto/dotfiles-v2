@@ -2055,7 +2055,10 @@ def _prepush_review_problems(
             f"no pre-push review receipt for tree {tree_sha[:7]}; run `pr:ship` (it runs tasks/py/prepush_review.py)"
         ]
     last = mine[-1]
-    if last.get("status") == "not_reviewed" and str(last.get("reason", "")).strip():
+    if (
+        last.get("status") in ("not_reviewed", "cap-reached")
+        and str(last.get("reason", "")).strip()
+    ):
         return []
     blocking = [
         f

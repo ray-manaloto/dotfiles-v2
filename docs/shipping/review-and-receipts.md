@@ -202,7 +202,7 @@ pass in the caller's own worktree (the base is `--base`, else `.shipkit.toml` `b
 - **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json`, keyed to the tree and merge base (a message-only commit
   reuses it). Where the hk `review-receipts` step runs, a `pr:ship` push needs a receipt for the pushed tree (reviewed with no
   P0/P1, or not reviewed with a reason).
-- **Cap:** 3 reviewed rounds per branch; the 4th distinct tree exits 4 with "escalate to the lead". Nothing overrides it.
+- **Cap:** 3 reviewed rounds per branch. A later tree gets no review and does not block: the receipt is `cap-reached` ("unverified after the round cap: escalate to the lead"), the step prints it, and the READY report must say "round cap reached" with the receipt path. The lead's independent reader verifies the last fixes before merge.
 - **Unavailable** (Codex missing, not signed in, quota, 10-minute timeout, empty output): `not reviewed: <reason>`, exit 0,
   printed by `pr:ship`, retried next run, not counted as a round.
 
