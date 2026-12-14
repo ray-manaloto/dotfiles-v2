@@ -55,6 +55,19 @@ run the install. To move to a newer panel version, merge the change in
 `herdr-mods`, edit the commit in `HERDR_MODS_PIN`, run the install, and check
 again.
 
+## Daily Console balance refresh
+
+The usage-limits panel reads a cache that its helper writes
+(`<herdr-app config>/mods/usage-limits/helpers/console-balance.sh refresh`). The
+pitchfork daemon `console-balance` (`unix/home/.config/pitchfork/config.toml`) runs it
+once a day at 10:07 local, with no retry. The helper exits 0 even when the read
+fails: it records the reason in `${XDG_CACHE_HOME:-~/.cache}/herdr-usage-limits/console-balance.json`
+(`attempted_at`, `error`, last good `reading`), and opens no Chrome tab when Chrome is
+closed. Where the helper is not installed (the VM, a host without the panels) the job
+prints one `skipped:` line and exits 0. The doctor check `console-balance-job` (Mac host
+only) fails when the pitchfork supervisor does not list the enabled daemon and warns when
+`attempted_at` is missing or older than two days.
+
 ## Remains here
 
 - `herdr_roll` core: `models.py`, `herdr.py`, `adapters.py` and `graph.py` are
