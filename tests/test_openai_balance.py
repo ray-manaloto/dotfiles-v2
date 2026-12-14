@@ -194,3 +194,11 @@ def test_negative_balance_duplicate_and_malformed_expiry_and_renamed_label() -> 
         )["ok"]
         is False
     )
+
+
+def test_ambiguous_or_negative_expiry_line_fails_closed() -> None:
+    assert (
+        openai_balance.parse(URL, PAGE.replace("2031.", "2031 or Jan 10, 2031."))["ok"]
+        is False
+    )
+    assert openai_balance.parse(URL, PAGE.replace("$2.50", "-$2.50"))["ok"] is False

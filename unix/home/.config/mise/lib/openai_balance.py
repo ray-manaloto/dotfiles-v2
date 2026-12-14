@@ -22,8 +22,8 @@ BALANCE = re.compile(
 )
 EXPIRY = re.compile(
     r"^Next expiration:[ \t]*"
-    + AMOUNT
-    + r" on ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4})(?![0-9])",
+    + AMOUNT.replace("(-?)", "()")
+    + r" on ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4})(?:\.(?:[ \t]+View credit grants)?)?[ \t]*$",
     re.MULTILINE,
 )
 

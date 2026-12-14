@@ -44,7 +44,7 @@ tab="${new_tab}"
 # Runs in the page: wait up to 25 s for the single-page app to draw the balance, then return only the URL and the
 # visible text. The parser decides; a page that never draws the balance fails closed there.
 read -r -d '' expr <<'JS' || true
-const ready = () => /API credit balance\s*\n\s*\$[0-9]/.test(document.body.innerText);
+const ready = () => /API credit balance\s*\n\s*-?\$[0-9]/.test(document.body.innerText);
 for (let i = 0; i < 50 && !ready(); i++) await new Promise(r => setTimeout(r, 500));
 return { url: location.href, text: document.body.innerText };
 JS
