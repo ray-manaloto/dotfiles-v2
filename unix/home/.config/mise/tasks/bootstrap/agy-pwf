@@ -13,10 +13,11 @@ set -euo pipefail
 # there (a public git marketplace, no Codex sign-in needed), a receipt is recorded from its git HEAD, and agy-pwf-sync --codex-home
 # re-verifies origin, HEAD, a clean tree and the bytes before writing the store. The live ~/.codex cache and config are never touched, so
 # there is nothing to roll back. wait_for orders this after reviewer-plugins (which registers the marketplace pin) without turning a
-# reviewer-plugins failure into a skipped task. The image build has no sync hook: skip quietly.
+# reviewer-plugins failure into a skipped task. The image build has no sync hook: skip quietly. A guest is a container or the Tart VM (its
+# readable vm-env.sh marker, as in bootstrap:agy); the Mac host fills its store through the LaunchAgent and exits at the guard.
 # A store that cannot be built for a reason outside the sync (no codex, plugin disabled or not pinned, marketplace unreachable) is one
 # WARNING line and exit 0; a staged plugin that is not at the pin, or a sync that blocks, fails.
-[[ ${container:-} == docker ]] || exit 0
+[[ ${container:-} == docker || -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]] || exit 0
 
 remediation="mise run bootstrap:reviewer-plugins && mise run bootstrap:agy-pwf"
 warn() {
@@ -34,20 +35,19 @@ release="${HOME}/.local/share/agy-pwf/current/.agy-pwf-release.json"
 
 [[ -x ${codex} ]] || warn "codex is not installed at ${codex}"
 [[ -f ${config} ]] || warn "${config} is missing, so the marketplace pin is unknown"
-# Prints the marketplace pin, its source and the plugin's enabled flag, one per line ("-" when absent).
+# Prints the marketplace pin, its source and the plugin's enabled flag on one tab-separated line ("-" when absent).
 read_config='
 import sys, tomllib
 cfg = tomllib.load(open(sys.argv[1], "rb"))
 mp = cfg.get("marketplaces", {}).get("planning-with-files", {})
 pl = cfg.get("plugins", {}).get("planning-with-files@planning-with-files", {})
-print(mp.get("ref", "-"))
-print(mp.get("source", "-"))
-print(str(pl.get("enabled", True)).lower())
+print(mp.get("ref") or "-", mp.get("source") or "-", str(pl.get("enabled", True)).lower(), sep="\t")
 '
-mapfile -t cfg < <(python3 -I -B -c "${read_config}" "${config}" 2>/dev/null) || cfg=()
-pin="${cfg[0]:--}"
-source_url="${cfg[1]:--}"
-enabled="${cfg[2]:-true}"
+# `read`, not `mapfile`: the macOS VM runs the system bash 3.2.
+IFS=$'\t' read -r pin source_url enabled < <(python3 -I -B -c "${read_config}" "${config}" 2>/dev/null || true) || true
+pin="${pin:--}"
+source_url="${source_url:--}"
+enabled="${enabled:-true}"
 [[ ${pin} =~ ^[0-9a-f]{40}$ && ${source_url} != - ]] ||
 	warn "the Codex marketplace planning-with-files is not pinned to a commit with a source in ${config}"
 [[ ${enabled} != false ]] || warn "the Codex plugin ${plugin} is disabled in ${config}"

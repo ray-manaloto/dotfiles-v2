@@ -86,7 +86,7 @@ hint = "Run `mise run pwf:landed-audit` from the main checkout, then `--apply` t
 description = "Guest: the planning-with-files release store is present at the Codex marketplace pin; absent (WARNING with cause), at another revision or unverifiable (fails)"
 timeout = "60s"
 run = '''
-[ "${container:-}" = docker ] || { echo "pwf-store: skipped (not a guest)"; exit 0; }
+[ "${container:-}" = docker ] || [ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || { echo "pwf-store: skipped (not a guest)"; exit 0; }
 rel="$HOME/.local/share/agy-pwf/current/.agy-pwf-release.json"
 pin="$(python3 -I -B -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb")).get("marketplaces", {}).get("planning-with-files", {}).get("ref", ""))' "$HOME/.codex/config.toml" 2>/dev/null)"
 if [ -f "$rel" ]; then
