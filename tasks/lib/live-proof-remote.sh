@@ -22,13 +22,14 @@ case $S in /tmp/lpg.${LP_RUN}.??????) ;; *)
 	;;
 esac
 case $S/ in "$REAL_HOME"/*) exit 97 ;; esac # never under $HOME: the ancestor walk would load the real user config
-mkdir -p "$S/head" "$S/base"
-base64 -d <<'LP_HEAD_EXPORT' | tar -xz -C "$S/head"
+set -o pipefail
+mkdir -p "$S/head" "$S/base" || exit 96
+base64 -d <<'LP_HEAD_EXPORT' | tar -xz -C "$S/head" || exit 96
 @HEAD_B64@
 LP_HEAD_EXPORT
-cp -RP "$S/head/." "$S/base/" # the base is the head with the differing paths overlaid (the export carries only the delta)
+cp -RP "$S/head/." "$S/base/" || exit 96 # the base is the head with the differing paths overlaid (the export carries only the delta)
 rm -f "$S"/base/.lp/check.*.sh
-base64 -d <<'LP_BASE_EXPORT' | tar -xz -C "$S/base"
+base64 -d <<'LP_BASE_EXPORT' | tar -xz -C "$S/base" || exit 96
 @BASE_B64@
 LP_BASE_EXPORT
 while IFS= read -r gone; do
@@ -82,6 +83,7 @@ for ref in head base; do
 			H="$S/home.$ref.$tname"
 			mkdir -p "$H"
 			for rel in ${tinputs//,/ }; do
+				case $rel in /* | *..*) continue ;; esac # inputs are relative to $HOME and never climb out of it
 				[ -e "$REAL_HOME/$rel" ] || continue
 				mkdir -p "$H/$(dirname "$rel")"
 				cp -R "$REAL_HOME/$rel" "$H/$rel" # a copy: a task that writes its input must not write the real one

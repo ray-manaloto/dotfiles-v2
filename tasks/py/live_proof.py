@@ -173,6 +173,17 @@ def is_new_task(name: str) -> bool:
     return not (ENGINE_ROOT / G / "tasks/bootstrap" / name).is_file()
 
 
+# the engine's own files are proven by running the engine: they never force the whole doctor
+ENGINE_SELF = frozenset(
+    {
+        "tasks/py/live_proof.py",
+        "tasks/py/owner_acceptance.py",
+        "tasks/py/lockstep_sync.py",
+        "tasks/lib/live-proof-remote.sh",
+    }
+)
+
+
 def make_plan(root: Path, head: str, base: str) -> dict[str, Any]:
     """What this change needs: tier, changed items, the environment classes that execute them."""
     paths = [
@@ -203,8 +214,14 @@ def make_plan(root: Path, head: str, base: str) -> dict[str, Any]:
         n for n, v in head_checks.items() if base_checks.get(n) != v
     )
     tasks: dict[str, dict[str, Any]] = {}
+    nested: list[str] = []
     for p in live:
         if p.startswith(G + "tasks/bootstrap/") and exists_at(root, head, p):
+            if "/" in p[len(G + "tasks/bootstrap/") :]:
+                nested.append(
+                    p
+                )  # the remote runs top-level tasks only: a nested one cannot be proven
+                continue
             tasks[Path(p).name] = task_declaration(root, head, Path(p).name)
     classes: set[str] = set()
     for p in live:
@@ -218,15 +235,17 @@ def make_plan(root: Path, head: str, base: str) -> dict[str, Any]:
     runnable_tasks = {n: d for n, d in tasks.items() if d["mode"] != "none"}
     # a new (or renamed) task that declares "none" cannot be checked by anyone: the owner has to accept it
     new_undeclared = sorted(
-        n for n, d in tasks.items() if d["mode"] == "none" and is_new_task(n)
+        {n for n, d in tasks.items() if d["mode"] == "none" and is_new_task(n)}
+        | {Path(p).name for p in nested}
     )
-    if (
-        tier == "items"
-        and live
-        and not changed_checks
-        and not runnable_tasks
-        and not new_undeclared
-    ):
+    other_live = [
+        p
+        for p in live
+        if p not in ENGINE_SELF
+        and not (p.endswith(".toml") and os.path.basename(p).startswith("doctor-"))
+        and not p.startswith(G + "tasks/bootstrap/")
+    ]
+    if tier == "items" and other_live:
         tier = "full"  # a script, lib or config the checks read changed: only the whole doctor sees its effect
     return {
         "tier": tier,

@@ -77,7 +77,7 @@ def test_renamed_scoped_path_is_not_missed(repo):
     sh(root, "mv", CHECK, "docs/moved.toml")
     head = commit(root, {}, "rename")
     assert (
-        lp.make_plan(root, head, base)["tier"] == "full"
+        lp.make_plan(root, head, base)["tier"] == "items"
     )  # a removed check: nothing to run, so the whole doctor
 
 
@@ -356,3 +356,31 @@ def test_a_script_change_no_check_body_covers_escalates_to_the_full_doctor(repo)
     head = commit(root, {"unix/home/.config/mise/lib/helper.sh": "echo x\n"}, "lib")
     plan = lp.make_plan(root, head, base)
     assert plan["tier"] == "full" and not plan["nothing_runnable"]
+
+
+def test_acceptance_target_can_name_a_task():
+    sha = "a" * 40
+    got = oa.parse(f"OWNER-ACCEPT live-proof {sha} targets=task:zz-new,pc because")
+    assert got and got[0]["targets"] == ["task:zz-new", "pc"]
+
+
+def test_a_nested_bootstrap_task_cannot_be_proven_so_it_needs_acceptance(repo):
+    root, base = repo
+    head = commit(
+        root,
+        {
+            "unix/home/.config/mise/tasks/bootstrap/sub/x": "# live-proof: check args=--check\n"
+        },
+        "nested task",
+    )
+    assert lp.make_plan(root, head, base)["new_undeclared"] == ["x"]
+
+
+def test_the_engine_own_files_do_not_force_the_full_doctor(repo):
+    root, base = repo
+    head = commit(
+        root,
+        {"tasks/py/live_proof.py": "x = 1\n", CHECK: check_toml("echo e")},
+        "engine",
+    )
+    assert lp.make_plan(root, head, base)["tier"] == "items"

@@ -32,7 +32,7 @@ def parse(body: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for m in LINE_RE.finditer(body or ""):
         rest = m.group("rest")
-        t = re.search(r"\btargets=([A-Za-z0-9_,*-]+)", rest)
+        t = re.search(r"\btargets=([A-Za-z0-9_,*:.-]+)", rest)
         out.append(
             {
                 "kind": m.group("kind"),
