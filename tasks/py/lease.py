@@ -76,15 +76,27 @@ def ps_start(pid: int) -> str | None:
     return value or None
 
 
-def ps_zombie(pid: int) -> bool:
-    """True when the pid is an exited-but-unreaped process (ps state Z)."""
+def group_live(pgid: int) -> bool:
+    """True while the process group has a member that has not exited (ps state not Z).
+
+    An exited, unreaped leader (a zombie) is not live: nothing in a zombie-only group can be
+    signalled, and macOS killpg on such a group fails with EPERM.
+    """
     out = subprocess.run(
-        ["ps", "-o", "stat=", "-p", str(pid)],
+        ["ps", "-A", "-o", "pgid=,stat="],
         capture_output=True,
         text=True,
         check=False,
     )
-    return out.stdout.strip().startswith("Z")
+    for line in out.stdout.splitlines():
+        fields = line.split()
+        if (
+            len(fields) == 2
+            and fields[0] == str(pgid)
+            and not fields[1].startswith("Z")
+        ):
+            return True
+    return False
 
 
 def ps_command(pid: int) -> str | None:
@@ -171,19 +183,16 @@ def kill_lease(lease: dict, reason: str) -> str:
         lease_path(lease["id"]).unlink(missing_ok=True)
         return "already gone"
     except PermissionError:
-        # macOS refuses killpg with EPERM on a group whose only member is an exited,
-        # unreaped leader (a zombie): nothing is left to signal.
-        if not ps_zombie(int(lease["pid"])):
+        # macOS refuses killpg with EPERM on a group that holds only an exited, unreaped
+        # leader: nothing is left to signal. Any other EPERM is a real failure.
+        if group_live(pgid):
             raise
         lease_path(lease["id"]).unlink(missing_ok=True)
         return "already gone"
     deadline = time.time() + KILL_GRACE_SECONDS
-    pid = int(lease["pid"])
-    while time.time() < deadline and alive(lease) and not ps_zombie(pid):
+    while time.time() < deadline and group_live(pgid):
         time.sleep(0.2)
-    if alive(lease):
-        # A zombie leader still counts as alive; live group members get the KILL, and a
-        # zombie-only group (EPERM on macOS) has nothing left to kill.
+    if group_live(pgid):
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(pgid, signal.SIGKILL)
     lease_path(lease["id"]).unlink(missing_ok=True)
