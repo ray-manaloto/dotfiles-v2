@@ -88,6 +88,9 @@ def group_live(pgid: int) -> bool:
         text=True,
         check=False,
     )
+    if out.returncode != 0 or not out.stdout.strip():
+        # ps unreadable: assume live rather than skip the grace and the KILL
+        return True
     for line in out.stdout.splitlines():
         fields = line.split()
         if (

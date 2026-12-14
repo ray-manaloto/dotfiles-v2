@@ -107,7 +107,7 @@ esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # The renderer runs with a scratch HOME, so hand it a real jq binary, not a mise shim.
-jq_bin=$(mise which jq 2>/dev/null || command -v jq || echo /usr/bin/jq)
+if [ -x /usr/bin/jq ]; then jq_bin=/usr/bin/jq; else jq_bin=$(mise which jq 2>/dev/null || command -v jq || echo /usr/bin/jq); fi
 JQ_DIR=$(dirname "$jq_bin") AGY_STATUSLINE="$PWD/unix/home/.local/bin/agy-statusline" TMP="$tmp" python3 -I -B - <<'PY'
 import json, os, resource, subprocess, sys, time
 tmp = os.environ["TMP"]
