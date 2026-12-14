@@ -271,7 +271,8 @@ class Guest:
             + 'if [ -d "$d" ]; then p="$d"; else p="$(dirname "$d")"; [ -d "$p" ] || p="$HOME"; fi\n'
             + '[ -w "$p" ] && { [ ! -e "$d/reviews.jsonl" ] || { [ -f "$d/reviews.jsonl" ] && [ -w "$d/reviews.jsonl" ]; }; } '
             + '&& { [ ! -e "$d/proposals.jsonl" ] || { [ -f "$d/proposals.jsonl" ] && [ -w "$d/proposals.jsonl" ]; }; } && echo yes || echo no\n'
-            + 'sec ghauth\n(cd "$proj" && gh auth status </dev/null >/dev/null 2>&1) && echo yes || echo no\n'
+            + 'sec ghauth\n(cd "$wt" && DOTFILES_CALLER_DIR="$wt" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" '
+            + 'mise -C "$proj" exec -- gh auth status </dev/null >/dev/null 2>&1) && echo yes || echo no\n'
         )
         if with_receipt:
             # The trusted script text is streamed as `-c`: the guest worktree never supplies the check that judges it.
@@ -339,7 +340,7 @@ class Guest:
 
     # ------------------------------------------------------------------ the one write path
 
-    def run_task(self, args: list) -> str:
+    def run_task(self, args: list, in_worktree: bool = True) -> str:
         """`mise run <args>` with the task definitions of the guest's project (main) checkout and the verified worktree as
         the task's directory, its mise configuration hidden from every nested `mise`, exactly as `dotfiles-sanctioned`
         pins them on the Mac; its output on success, GuestError otherwise."""
@@ -350,7 +351,10 @@ class Guest:
             # The guest agent may still be working: a task runs only on the worktree exactly as it was verified.
             f'if [ "$(git -C "$wt" rev-parse HEAD </dev/null 2>&1)" != {shlex.quote(self.sha)} ] || [ -n "$(GIT_OPTIONAL_LOCKS=0 git -C "$wt" status --porcelain </dev/null 2>&1)" ]; then\n'
             '  out="the worktree changed since it was verified at the READY sha"; rc=97\nelse\n'
-            f'  out="$(cd "$wt" && DOTFILES_CALLER_DIR="$wt" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" mise -C "$proj" run {shlex.join(args)} </dev/null 2>&1)"; rc=$?\nfi\n'
+            # Only `pr:land` works on the worktree; the learn tasks take explicit paths and run from the guest's main
+            # checkout, so a PR's own Python or tool pins never reach them.
+            f"  dir={'$wt' if in_worktree else '$proj'}\n"
+            f'  out="$(cd "$dir" && DOTFILES_CALLER_DIR="$dir" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" mise -C "$proj" run {shlex.join(args)} </dev/null 2>&1)"; rc=$?\nfi\n'
             'echo "$rc"\nprintf \'%s\\n\' "$out"\n',
             timeout=TASK_TIMEOUT_S,
         )

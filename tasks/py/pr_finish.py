@@ -1234,7 +1234,7 @@ def guest_step(args, guest, argv: list, label: str) -> str:
         )
         return ""
     say(f"running in guest {guest.name}: {label}")
-    out = guest_call(guest.run_task, task)
+    out = guest_call(guest.run_task, task, in_worktree=task[0] == "pr:land")
     for line in out.strip().splitlines()[-12:]:
         say(f"  [{guest.name}] {line}")
     return out
@@ -1752,7 +1752,11 @@ def finish(args) -> int:
         else:
             if guest and not args.dry_run:
                 # The gates took minutes: the guest worktree must still be exactly what was verified.
-                guest_call(guest.state, root, branch, args.sha)
+                recheck = guest_call(guest.state, root, branch, args.sha)
+                if recheck["dirty"]:
+                    raise Fail(
+                        "the guest worktree changed while the gates ran; nothing was merged, re-run pr:finish"
+                    )
             try:
                 step(
                     merge_argv(args.pr, repo["name"], args.sha, queue["enabled"]),

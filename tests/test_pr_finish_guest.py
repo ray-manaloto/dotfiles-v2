@@ -118,6 +118,7 @@ case "$*" in
   *vm:shell*)
     [ ! -e '{f.fx}/transport-fail' ] || {{ echo "tart: VM is not running" >&2; exit 1; }}
     cd '{guest_main}' && exec sh -s ;;
+  *"exec -- gh auth status"*) [ ! -e '{f.fx}/no-gh-auth' ] || exit 1 ;;
   "tasks ls"*)
     for t in pr:land learn:record-review learn:propose learn:mark; do
       [ -e '{f.fx}'/"no-$t" ] || echo "$t  a task"
@@ -126,7 +127,7 @@ case "$*" in
   *learn:propose*) echo '{{"proposal_id": "prop-fixture1"}}' ;;
   *learn:record-review*)
     echo "env ignored=$MISE_IGNORED_CONFIG_PATHS caller=$DOTFILES_CALLER_DIR" >> '{f.calls}'
-    [ ! -e '{f.fx}/dirty-after-record' ] || echo late > "$PWD/late.txt"
+    [ ! -e '{f.fx}/dirty-after-record' ] || echo late > '{f.wt}/late.txt'
     mkdir -p "$XDG_STATE_HOME/agy-learn"
     echo '{{"plan_id": "PID", "worktree_slug": "fixture", "outcome": "no_new_proposals", "timestamp_unix_ns": 4102444800000000000}}' >> "$XDG_STATE_HOME/agy-learn/reviews.jsonl" ;;
   *pr:land*)
@@ -196,7 +197,7 @@ def test_guest_real_run_merges_then_records_and_lands_in_the_guest_then_the_main
     assert "mise run learn" not in log, (
         "guest tasks resolve from the guest's main checkout, not the PR worktree"
     )
-    assert f"env ignored={f.wt} caller={f.wt}" in log, (
+    assert f"env ignored={f.wt} caller={f.main}" in log, (
         "the worktree's mise config is hidden"
     )
     assert not f.wt.exists(), "the guest worktree is removed by the guest land"
