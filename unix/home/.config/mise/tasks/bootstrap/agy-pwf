@@ -65,7 +65,7 @@ trap 'rm -rf -- "${stage}"' EXIT
 # The stage lives outside /tmp, which Codex rejects for its helper binaries.
 if ! { CODEX_HOME="${stage}" timeout 300 "${codex}" plugin marketplace add "${source_url}" --ref "${pin}" </dev/null >/dev/null 2>&1 &&
 	CODEX_HOME="${stage}" timeout 300 "${codex}" plugin add "${plugin}" </dev/null >/dev/null 2>&1; }; then
-	warn "the pinned plugin could not be installed from ${source_url} (marketplace unreachable or plugin not installable)"
+	warn "the pinned plugin could not be installed from the configured planning-with-files marketplace (unreachable or plugin not installable)"
 fi
 
 staged=0
