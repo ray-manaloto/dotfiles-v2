@@ -95,7 +95,7 @@ timeout = "120s"
 hint = "Inspect a named plugin with `agy plugin validate ~/.gemini/config/plugins/<name> --strict --json`; reinstall it with `agy plugin install` if files are broken. Details: `mise run doctor:explain agy-plugin-validate`."
 
 [doctor.checks.agy-statusline-cpu-budget]
-description = "agy-statusline renders within its 25 ms CPU budget and a 250 ms wall bound that catches blocking (one call must meet both, in any of up to 6 windows of 15 calls 8 s apart so transient sibling-guest load cannot fail it); SKIP while gate:slot reports the host busy or jq is absent"
+description = "agy-statusline renders within its 25 ms CPU budget and a 250 ms wall bound that catches blocking (one call must meet both, in any of up to 8 windows of 15 calls 10 s apart within a 95 s deadline so transient sibling-guest load cannot fail it); SKIP while gate:slot reports the host busy or jq is absent"
 timeout = "120s"
 run = '''
 set -eu
@@ -116,10 +116,11 @@ payload = json.dumps({"conversation_id": "12345678-abcd-ef01-2345-6789abcdef01",
 calls = []  # (cpu ms, wall ms) of one invocation, kept paired
 # Parallel guests slow every process, CPU time included (SMT, caches, clocks: 12 ms renders measured 25-35 ms
 # while four sibling doctors ran). That load is transient, so a window of 15 calls that misses the budget is
-# retried after a pause, up to 6 windows; a statusline that is genuinely slow or blocking misses in all of them.
-for window in range(6):
+# retried after a pause, up to 8 windows (deadline 95 s, inside the 120 s timeout); a statusline that is genuinely slow or blocking misses in all of them.
+t_start = time.monotonic()
+for window in range(8):
     if window:
-        time.sleep(8)
+        time.sleep(10)
     for _ in range(15):
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         t0 = time.perf_counter()
@@ -138,9 +139,11 @@ for window in range(6):
         break
     if min(c[1] for c in calls[-15:]) >= 250:
         break  # every call of this window blocked: load never does that, so retrying only delays the red
+    if time.monotonic() - t_start > 80:
+        break  # one more window needs under 15 s, so this stays inside 95 s of the 120 s timeout
 print("calls cpu/wall ms: " + " ".join(f"{c[0]:.0f}/{c[1]:.0f}" for c in calls))
 print(f"agy-statusline best of {len(calls)} calls in {window + 1} window(s): child CPU {best[0]:.2f} ms (budget 25 ms), wall {best[1]:.2f} ms (bound 250 ms), both from the same call")
 sys.exit(0 if best[0] < 25 and best[1] < 250 else 1)
 PY
 '''
-hint = "agy-statusline exceeded 25 ms of CPU or 250 ms of wall time in every call of all 6 windows (a single call must meet both). Profile unix/home/.local/bin/agy-statusline for new forks or jq passes. Details: `mise run doctor:explain agy-statusline-cpu-budget`."
+hint = "agy-statusline exceeded 25 ms of CPU or 250 ms of wall time in every call of all (up to 8) windows (a single call must meet both). Profile unix/home/.local/bin/agy-statusline for new forks or jq passes. Details: `mise run doctor:explain agy-statusline-cpu-budget`."
