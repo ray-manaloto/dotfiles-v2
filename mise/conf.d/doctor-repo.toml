@@ -112,5 +112,5 @@ timeout = "60s"
 [doctor.checks.ship-env-no-leak]
 description = "Every project-scoped [env] key of the root mise.toml is unset in tasks/pr/ship before it execs shipkit, so a caller repo's gates never inherit dotfiles-v2's UV_PYTHON or pytest worker count"
 timeout = "30s"
-run = '''keys=$(awk '/^\[env\]/{e=1;next} /^\[/{e=0} e&&/^"?[A-Za-z_][A-Za-z0-9_]*"? *=/{sub(/"? *=.*/,"");sub(/^"/,"");print}' mise.toml); [ -n "$keys" ] || { echo "no [env] keys found in mise.toml"; exit 1; }; for k in $keys; do grep -Eq "^unset (.* )?$k( |$)" tasks/pr/ship || { echo "$k is in mise.toml [env] but not unset in tasks/pr/ship"; exit 1; }; done'''
+run = '''python3 -I -B -c 'import re,sys,tomllib;k=[x for x in tomllib.load(open("mise.toml","rb")).get("env",{}) if not x.startswith("_")];s=open("tasks/pr/ship").read();m=[x for x in k if not re.search("^unset (.* )?"+re.escape(x)+"( |$)",s,re.M)];sys.exit(print("mise.toml [env] keys not unset in tasks/pr/ship:",m or "no keys found") or 1) if m or not k else 0''''
 hint = "Add the key to the `unset UV_PYTHON ...` line in tasks/pr/ship (a project-scoped key must not reach the caller repo's gates), or move a key that every repo needs to the global mise config. Issue #909."
