@@ -72,6 +72,10 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   docker on the `pc` host) holds those targets while the rest proceeds; the run is still `ok` (so `last-success` advances and the age/behind
   warnings stop), the receipt lists `held`, and `HELD` is reported. A run where every target is held is `partial`.
   `--off` clears it. A bare `touch <state>/hold` or `DOTFILES_LOCKSTEP_HOLD=1` does the same.
+- **Red sync stops the line (#939):** a run that ends `failed` on a target that is not held pages the lead once per run (marker
+  `notified/<run_id>.json` in the state directory; `hc ls` plus `agent-send`, as `pr:land` does), `pr:finish` refuses to merge into `main` until a
+  newer receipt is not failed (`mise run sync:all --targets <failed list>` re-runs only those), and the `sync-red` doctor check is red
+  (warn only while a runner is live). Overrides and the revert path: `docs/shipping/pr-finish.md`.
 - **Doctor:** the `lockstep-sync` check FAILS when the last all-target sync is more than
   `DOTFILES_LOCKSTEP_MAX_MERGES` (3) merges or `DOTFILES_LOCKSTEP_MAX_HOURS` (24) hours behind `origin/main` (it only warns while
   a runner is live, because the doctors that run inside a sync would otherwise fail the sync that clears the lag). It warns when a target

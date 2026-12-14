@@ -159,6 +159,19 @@ def gh_pages(endpoint: str) -> list:
     return items
 
 
+def red_sync_gate(args) -> None:
+    """Refuse to merge while main's last lock-step sync is red (#939; decision logic in sync_red.py)."""
+    if args.base != "main":
+        return
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import sync_red
+
+    allowed, line = sync_red.gate(args.red_sync_run, args.red_sync_reason)
+    if not allowed:
+        raise Fail(line)
+    say(line)
+
+
 def soft_fail(args, msg: str) -> None:
     """Refuse in a real run; in --dry-run print what a real run would refuse and carry on."""
     if not args.dry_run:
@@ -1440,6 +1453,8 @@ def main(argv: list) -> int:
     ap.add_argument("--allow-openai-findings", action="store_true")
     ap.add_argument("--skip-openai-review", action="store_true")
     ap.add_argument("--openai-review-reason", default="")
+    ap.add_argument("--red-sync-run", default="")
+    ap.add_argument("--red-sync-reason", default="")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument(
         "--guest",
@@ -1482,6 +1497,8 @@ def validate_args(args) -> list:
         )
     if reason.startswith("-"):
         raise Fail("--openai-review-reason must not start with '-'")
+    if bool(args.red_sync_run) != bool(args.red_sync_reason.strip()):
+        raise Fail("--red-sync-run and --red-sync-reason go together")
     return proposals
 
 
@@ -1680,6 +1697,10 @@ def finish(args) -> int:
             raise Fail(msg)
         say("WARNING (a real run would refuse): " + msg)
     if not merged:
+        try:
+            red_sync_gate(args)
+        except Fail as exc:
+            soft_fail(args, str(exc))
         try:
             if guest:
                 if receipt is None or receipt:

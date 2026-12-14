@@ -1,0 +1,329 @@
+"""A red lock-step sync stops the line (#939): the decision `pr:finish` and the doctor share, and the one lead notice.
+
+Lock-step receipts (`tasks/py/lockstep_sync.py`, `$XDG_STATE_HOME/dotfiles-v2/lockstep/`) are the post-merge proof
+for the Mac, the pc host and the VM. `verdict()` reads them and answers one question: may another PR merge into main?
+
+    pass          the newest completed main sync is ok, partial, synced-unverified, or failed only on held targets
+    red           it failed on a target that is not held: refuse (a lead flag naming the run overrides)
+    red-running   it failed and a sync is running now: wait for that run, then retry (refuse, but says wait)
+    not-proven    no receipt for main exists on this host: printed, never silent (sync:all never ran where this runs)
+    unreadable    a receipt exists but cannot be read: refuse (a check that cannot run must not read as green)
+
+Choices that are not obvious:
+- `skipped` receipts (CI was red or timed out, nothing synced) are looked through: they prove nothing, so an
+  earlier failed run stays the newest verdict instead of being hidden by a skip.
+- The newest receipt wins, so a re-run of only the failed targets (`sync:all --targets <list>`) that passes clears the block.
+  Nothing classifies a failure as transient or a regression; the lead decides and re-runs.
+- The state directory comes from `$XDG_STATE_HOME`, which `dotfiles-sanctioned` drops from the task environment,
+  so an agent cannot point `pr:finish` at a different directory through the sanctioned launcher.
+
+`notify_red()` tells the lead once per red run (a marker file per run id) with the existing lead path, `hc ls` plus
+`agent-send` (the same one `pr_land_handoff.py` uses).
+
+Stdlib only. CLI: `python3 -I -B tasks/py/sync_red.py [--quiet]` (exit 1 when red or unreadable).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+LEAD_TAB = "dotfiles-v2-lead-claude"
+MIN_REASON = 20
+PASSING = frozenset({"ok", "partial", "synced-unverified"})
+ROW_LIMIT = 5
+
+REVERT_HINT = (
+    "To revert the merge instead: `mise run worktree:new revert-<slug>`, in that worktree "
+    "`git revert -m 1 <merge sha>`, ship it with `~/.local/bin/dotfiles-sanctioned --slot pr:ship`, "
+    "and merge it with the same --red-sync-run/--red-sync-reason flags"
+)
+
+
+def state_dir() -> Path:
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / "dotfiles-v2" / "lockstep"
+
+
+def _read(path: Path) -> dict | None:
+    """The parsed receipt, or None when the file is not a JSON object."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def failed_targets(receipt: dict) -> list[str]:
+    targets = receipt.get("targets")
+    if not isinstance(targets, dict):
+        return []
+    return sorted(
+        n
+        for n, r in targets.items()
+        if isinstance(r, dict) and r.get("status") == "failed"
+    )
+
+
+def retry_command(names: list[str]) -> str:
+    return f"mise run sync:all --targets {','.join(names)}"
+
+
+def _newest_main(state: Path) -> tuple[dict | None, str]:
+    """(receipt, problem): the newest non-skipped receipt for main, or why none could be read."""
+    files = [state / "last.json", *sorted((state / "receipts").glob("*.json"))]
+    seen: dict[str, dict] = {}
+    unreadable = ""
+    for path in files:
+        if not path.exists():
+            continue
+        data = _read(path)
+        if data is None:
+            if path.name == "last.json":
+                unreadable = f"{path.name} is not a readable receipt"
+            continue
+        if data.get("ref") != "main":
+            continue
+        if not isinstance(data.get("status"), str):
+            unreadable = f"receipt {path.name} has no status"
+            continue
+        seen[str(data.get("run_id") or path.stem)] = data
+    if unreadable:
+        return None, unreadable
+    ordered = sorted(
+        seen.values(), key=lambda r: int(r.get("finished_unix_ns") or 0), reverse=True
+    )
+    for receipt in ordered:
+        if receipt["status"] != "skipped":
+            return receipt, ""
+    return None, ""
+
+
+def verdict(
+    state: Path | None = None,
+    held: dict[str, str] | None = None,
+    running: bool | None = None,
+) -> dict:
+    """The merge verdict for main. `held`/`running` default to the live lock-step values."""
+    state = state or state_dir()
+    if not state.is_dir():
+        return {
+            "kind": "not-proven",
+            "detail": "no lock-step state here (sync:all never ran here): main's post-merge sync is not proven",
+        }
+    receipt, problem = _newest_main(state)
+    if problem:
+        return {
+            "kind": "unreadable",
+            "detail": f"cannot read the lock-step receipts ({problem}); refusing rather than guessing",
+        }
+    if receipt is None:
+        return {
+            "kind": "not-proven",
+            "detail": "no completed lock-step sync of main is recorded: main's post-merge sync is not proven",
+        }
+    if held is None or running is None:
+        import lockstep_sync
+
+        held = lockstep_sync.held_targets()[0] if held is None else held
+        running = lockstep_sync.runner_active() if running is None else running
+    status = receipt["status"]
+    run_id = str(receipt.get("run_id", "?"))
+    base = {"run_id": run_id, "sha": str(receipt.get("sha", "")), "status": status}
+    if status in PASSING:
+        return {
+            **base,
+            "kind": "pass",
+            "detail": f"newest main sync {run_id} is {status}",
+        }
+    if status != "failed":
+        return {
+            "kind": "unreadable",
+            "detail": f"newest main sync {run_id} has the unknown status {status!r}; refusing rather than guessing",
+        }
+    bad = [n for n in failed_targets(receipt) if n not in held]
+    if not bad and not receipt.get("error") and failed_targets(receipt):
+        return {
+            **base,
+            "kind": "pass",
+            "detail": f"sync {run_id} failed only on held target(s) {', '.join(failed_targets(receipt))}",
+        }
+    detail = (
+        f"main's last lock-step sync is FAILED: run {run_id}, sha {base['sha'][:12]}, "
+        + (
+            f"targets {', '.join(bad)}"
+            if bad
+            else f"dispatcher error: {str(receipt.get('error', ''))[:200]}"
+        )
+    )
+    return {
+        **base,
+        "kind": "red-running" if running else "red",
+        "targets": bad,
+        "detail": detail,
+        "retry": retry_command(bad) if bad else "mise run sync:all",
+    }
+
+
+def refusal(v: dict) -> str:
+    """The text pr:finish refuses with: the run, the red targets, the re-run command, the revert path, the flag."""
+    if v["kind"] == "red-running":
+        return (
+            f"{v['detail']}; a sync is running now, wait for it to finish "
+            "(`mise run sync:all --status`) and re-run pr:finish"
+        )
+    if v["kind"] != "red":
+        return v["detail"]
+    return (
+        f"{v['detail']}. Merging more work on a red main is blocked until it is fixed or reverted. "
+        f"Re-run only the failed targets: `{v['retry']}` (a pass at the same sha clears the block; "
+        f"decide yourself whether the failure was infrastructure or a regression). "
+        f"{REVERT_HINT}. The lead merges the fix with "
+        f'`--red-sync-run {v["run_id"]} --red-sync-reason "<why, at least {MIN_REASON} characters>"`'
+    )
+
+
+def gate(
+    run: str,
+    reason: str,
+    state: Path | None = None,
+    held: dict[str, str] | None = None,
+    running: bool | None = None,
+) -> tuple[bool, str]:
+    """(allowed, line to print). The lead flag passes only for exactly the current red run and a real reason."""
+    v = verdict(state, held, running)
+    if v["kind"] == "pass":
+        return True, f"lock-step sync: {v['detail']}"
+    if v["kind"] == "not-proven":
+        return True, f"lock-step sync: NOT PROVEN: {v['detail']}"
+    if v["kind"] in {"red", "red-running"} and run:
+        if run != v["run_id"]:
+            return False, f"--red-sync-run {run} is not the red run: {refusal(v)}"
+        if len(reason.strip()) < MIN_REASON:
+            return (
+                False,
+                f"--red-sync-reason needs at least {MIN_REASON} characters: {refusal(v)}",
+            )
+        return True, (
+            f"RED-SYNC OVERRIDE: merging past the failed lock-step run {run} "
+            f"({', '.join(v['targets']) or 'dispatcher'}): {reason.strip()}"
+        )
+    return False, refusal(v)
+
+
+# --- the lead notice ----------------------------------------------------------------------------------------
+
+
+def failing_rows(receipt: dict) -> list[str]:
+    rows: list[str] = []
+    for name in failed_targets(receipt):
+        res = receipt["targets"][name]
+        found: list[str] = []
+        try:
+            text = Path(res["log"]).read_text(encoding="utf-8", errors="replace")
+            found = [ln.strip() for ln in text.splitlines() if ln.startswith("FAIL ")]
+        except (KeyError, OSError, TypeError):
+            pass
+        rows.append(f"{name} (rc={res.get('rc')})")
+        rows.extend(f"  {ln[:200]}" for ln in found[:ROW_LIMIT])
+    return rows
+
+
+def notify_lead(path: str) -> str:
+    """Send the notice file to the lead tab exactly as pr_land_handoff does. Returns the outcome; never raises."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return "skipped under pytest"
+    try:
+        inv = json.loads(
+            subprocess.run(
+                ["hc", "ls", "--json"], capture_output=True, text=True, timeout=30,
+                stdin=subprocess.DEVNULL, check=True,
+            ).stdout
+        )  # fmt: skip
+        tabs = inv if isinstance(inv, list) else inv["terminals"]
+        targets = [
+            t["address"] for t in tabs
+            if t.get("where", "").split(" / ")[-1] == LEAD_TAB and t.get("state") != "finished"
+        ]  # fmt: skip
+        if len(targets) != 1:
+            return "not sent: could not identify the lead terminal"
+        sent = subprocess.run(
+            ["agent-send", targets[0], "--file", path], check=False, timeout=90,
+            stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        return f"not sent: {type(exc).__name__}"
+    # Exit 66: the lead is a Claude tab, so agent-send defers the file to agent-inbox for the shepherd to relay.
+    return (
+        "sent"
+        if sent.returncode in (0, 66)
+        else f"not sent: agent-send exit {sent.returncode}"
+    )
+
+
+def notify_red(
+    receipt: dict, state: Path, send: Callable[[str], str] = notify_lead
+) -> str:
+    """Notify the lead once for a red main run. Returns what happened; never raises."""
+    if receipt.get("ref") != "main" or receipt.get("status") != "failed":
+        return "not red"
+    bad = failed_targets(receipt)
+    if not bad and not receipt.get("error"):
+        return "not red"
+    run_id = str(receipt.get("run_id", "unknown"))
+    marker = state / "notified" / f"{run_id}.json"
+    try:
+        marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with marker.open(
+            "x", encoding="utf-8"
+        ) as fh:  # exclusive: the second caller for this run loses
+            fh.write("{}\n")
+    except FileExistsError:
+        return "already notified"
+    except OSError as exc:
+        return f"not sent: {type(exc).__name__}"
+    text = "\n".join(
+        [
+            f"RED lock-step sync of main: run {run_id}, sha {str(receipt.get('sha', ''))[:12]}",
+            f"failed targets: {', '.join(bad) or 'none (dispatcher error: ' + str(receipt.get('error', ''))[:200] + ')'}",
+            *failing_rows(receipt),
+            "pr:finish refuses to merge until this is fixed, re-run green or reverted.",
+            f"re-run only the failed targets: {retry_command(bad) if bad else 'mise run sync:all'}",
+            f"check: mise run sync:red. {REVERT_HINT}.",
+        ]
+    )
+    notice = marker.with_suffix(".md")
+    notice.write_text(text + "\n", encoding="utf-8")
+    outcome = send(str(notice))
+    marker.write_text(
+        json.dumps({"run_id": run_id, "outcome": outcome}) + "\n", encoding="utf-8"
+    )
+    return outcome
+
+
+def main(argv: list[str]) -> int:
+    """Doctor/CLI form. A red run FAILS unless a sync is running now: the doctors inside a sync run this check,
+    and failing them would make the very sync that clears the red fail itself (same rule as `lockstep-sync`)."""
+    if os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo" or os.environ.get("CI"):
+        sys.stdout.write("sync-red: skipped (repo scope or CI)\n")
+        return 0
+    v = verdict()
+    if v["kind"] in {"red", "unreadable"}:
+        sys.stderr.write(f"sync-red: FAIL {refusal(v)}\n")
+        return 1
+    if v["kind"] == "red-running":
+        sys.stdout.write(f"sync-red: WARN {refusal(v)}\n")
+        return 0
+    if "--quiet" not in argv:
+        sys.stdout.write(f"sync-red: {v['kind']}: {v['detail']}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

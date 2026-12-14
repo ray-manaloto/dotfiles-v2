@@ -991,6 +991,12 @@ def publish_receipt(receipt: dict) -> None:
     write_json(state / "targets.json", per_target)
     for old in sorted((state / "receipts").glob("*.json"))[:-KEEP_RECEIPTS]:
         old.unlink(missing_ok=True)
+    with contextlib.suppress(Exception):  # a failed notice must never fail the run
+        import sync_red
+
+        outcome = sync_red.notify_red(receipt, state)
+        if outcome not in {"not red", "already notified"}:
+            sys.stderr.write(f"sync:all: red sync notice for the lead: {outcome}\n")
     runs = sorted(p for p in (state / "runs").glob("*") if p.is_dir())
     for old in runs[:-KEEP_RUNS]:
         shutil.rmtree(old, ignore_errors=True)

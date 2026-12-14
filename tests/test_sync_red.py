@@ -1,0 +1,136 @@
+"""The red-sync merge gate (#939): the verdict, the lead-flag gate and the once-per-run notice."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from tasks_py_loader import load_module
+
+sr = load_module("sync_red")
+REASON = "this merge is the fix for the red run"
+
+
+def receipt(
+    run_id: str, status: str, ns: int, ref: str = "main", **targets: str
+) -> dict:
+    return {
+        "run_id": run_id,
+        "sha": "a" * 40,
+        "ref": ref,
+        "status": status,
+        "finished_unix_ns": ns,
+        "targets": {n: {"status": s, "rc": 1} for n, s in targets.items()},
+    }
+
+
+def seed(tmp_path: Path, *receipts: dict, last: dict | str | None = None) -> Path:
+    state = tmp_path / "lockstep"
+    (state / "receipts").mkdir(parents=True)
+    for r in receipts:
+        (state / "receipts" / f"{r['run_id']}.json").write_text(json.dumps(r))
+    newest = last if last is not None else (receipts[-1] if receipts else None)
+    if isinstance(newest, str):
+        (state / "last.json").write_text(newest)
+    elif newest:
+        (state / "last.json").write_text(json.dumps(newest))
+    return state
+
+
+def kind(state: Path, held=None, running=False) -> str:
+    return sr.verdict(state, held or {}, running)["kind"]
+
+
+@pytest.mark.parametrize("status", ["ok", "synced-unverified", "partial"])
+def test_passing_statuses_pass(tmp_path, status):
+    assert kind(seed(tmp_path, receipt("r1", status, 1, mac="ok"))) == "pass"
+
+
+def test_failed_is_red_and_names_run_targets_rerun_and_revert(tmp_path):
+    state = seed(tmp_path, receipt("r1", "failed", 1, mac="ok", ctr_pc="failed"))
+    v = sr.verdict(state, {}, False)
+    text = sr.refusal(v)
+    assert v["kind"] == "red" and v["targets"] == ["ctr_pc"]
+    assert "run r1" in text and "sync:all --targets ctr_pc" in text
+    assert "git revert -m 1" in text and "--red-sync-run r1" in text
+
+
+def test_failed_only_on_held_targets_passes(tmp_path):
+    state = seed(tmp_path, receipt("r1", "failed", 1, pc="failed", mac="ok"))
+    assert kind(state, held={"pc": "hold"}) == "pass"
+
+
+def test_rerun_of_the_failed_target_that_passes_clears_it(tmp_path):
+    state = seed(
+        tmp_path,
+        receipt("r1", "failed", 1, pc="failed"),
+        receipt("r2", "ok", 2, pc="ok"),
+    )
+    assert kind(state) == "pass"
+
+
+def test_skipped_run_does_not_hide_an_earlier_red(tmp_path):
+    state = seed(
+        tmp_path, receipt("r1", "failed", 1, pc="failed"), receipt("r2", "skipped", 2)
+    )
+    assert sr.verdict(state, {}, False)["run_id"] == "r1"
+
+
+def test_red_while_a_sync_runs_says_wait(tmp_path):
+    state = seed(tmp_path, receipt("r1", "failed", 1, pc="failed"))
+    v = sr.verdict(state, {}, True)
+    assert v["kind"] == "red-running" and "wait" in sr.refusal(v)
+
+
+def test_non_main_receipts_are_ignored(tmp_path):
+    state = seed(tmp_path, receipt("r1", "failed", 1, ref="wt/x", pc="failed"))
+    assert kind(state) == "not-proven"
+
+
+def test_no_state_or_no_receipt_is_printed_not_proven_never_silent(tmp_path):
+    assert sr.verdict(tmp_path / "none", {}, False)["kind"] == "not-proven"
+    ok, line = sr.gate("", "", tmp_path / "none", {}, False)
+    assert ok and "NOT PROVEN" in line
+
+
+@pytest.mark.parametrize(
+    "last", ["not json", "[]", json.dumps({"ref": "main", "run_id": "r"})]
+)
+def test_unreadable_or_status_less_receipt_refuses(tmp_path, last):
+    state = seed(tmp_path, last=last)
+    assert kind(state) == "unreadable"
+    assert sr.gate("", "", state, {}, False)[0] is False
+
+
+def test_lead_flag_needs_the_current_red_run_and_a_real_reason(tmp_path):
+    state = seed(tmp_path, receipt("r1", "failed", 1, pc="failed"))
+    assert sr.gate("", "", state, {}, False)[0] is False
+    assert sr.gate("other", REASON, state, {}, False)[0] is False
+    assert sr.gate("r1", "too short", state, {}, False)[0] is False
+    ok, line = sr.gate("r1", REASON, state, {}, False)
+    assert ok and "RED-SYNC OVERRIDE" in line and "r1" in line and REASON in line
+
+
+def test_notice_goes_out_once_per_red_run(tmp_path):
+    state = seed(tmp_path)
+    sent: list[str] = []
+    red = receipt("r1", "failed", 1, pc="failed", mac="ok")
+    log = tmp_path / "pc.log"
+    log.write_text("PASS a\nFAIL mise-lock-fresh: boom\n")
+    red["targets"]["pc"]["log"] = str(log)
+    assert sr.notify_red(red, state, lambda p: sent.append(p) or "sent") == "sent"
+    assert (
+        sr.notify_red(red, state, lambda p: sent.append(p) or "sent")
+        == "already notified"
+    )
+    assert len(sent) == 1
+    body = Path(sent[0]).read_text()
+    assert "r1" in body and "pc (rc=1)" in body and "FAIL mise-lock-fresh" in body
+    assert "sync:all --targets pc" in body
+    # ok, held-only and non-main runs never page
+    for quiet in (
+        receipt("r2", "ok", 2),
+        receipt("r3", "failed", 3, ref="wt/x", pc="failed"),
+    ):
+        assert sr.notify_red(quiet, state, lambda p: "sent") == "not red"

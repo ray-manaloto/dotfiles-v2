@@ -117,6 +117,14 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    or untriaged findings unless `--allow-openai-findings --openai-review-reason "<20+ chars>"`, and refuses a failed or missing run unless
    `--skip-openai-review --openai-review-reason "<20+ chars>"`; an override is appended to the review notes. Docs-only (the workflow's `paths:` filter, which
    still reviews `AGENTS.md`, `SKILL.md` and `CLAUDE.md`), fork and private cases skip cleanly.
+   **Red main sync (#939).** Before the bot and review gates, a PR into `main` is refused while the newest completed lock-step receipt for `main` is `failed`
+   on a target that is not held (`tasks/py/sync_red.py`; `mise run sync:red` prints the same verdict). `skipped` receipts are looked through; `ok`, `partial`,
+   `synced-unverified` and a failure only on held targets pass; a sync that is running now makes the refusal say wait (re-run `pr:finish` afterwards).
+   No receipt for `main` where pr:finish runs (sync:all never ran there) prints `NOT PROVEN` and continues; a receipt that cannot be read refuses. The refusal names the run, the
+   red targets, `mise run sync:all --targets <failed list>` (a pass at the same sha clears the block; nothing classifies transient against regression) and the revert
+   path: `mise run worktree:new revert-<slug>`, `git revert -m 1 <merge sha>` there, then ship it like any change. The lead merges the fix or the revert with
+   `--red-sync-run <run id> --red-sync-reason "<20+ chars>"`; the run id must be the current red run and the reason is printed as `RED-SYNC OVERRIDE`. There is no
+   environment override (`dotfiles-sanctioned` drops `XDG_STATE_HOME`, which locates the receipts). `--dry-run` warns instead of refusing.
    Before any merge or ledger write it refuses when the PR has no usable commit timestamp (`pr:land`'s review window cannot be computed; `--dry-run` warns).
    It then merges with exactly the sanctioned command (skipped when the PR is already MERGED at the same sha or already in the queue). It reads `isMergeQueueEnabled` for the PR
    (a GraphQL read; `gh pr view --json` has no such field): when true the command omits `--author-email`, and after the call
