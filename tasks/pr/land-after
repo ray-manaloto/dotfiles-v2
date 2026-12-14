@@ -3,7 +3,7 @@ set -euo pipefail
 main_root="$1"
 (cd "${HOME}" && mise -C "${HOME}" run -q host:trust </dev/null) ||
 	echo "pr:land: WARNING: host:trust failed; run 'mise run host:trust'" >&2
-# Trust managed pinned Codex plugin hooks only (D37, D103); leave other modified/untrusted hooks for explicit review.
+# Trust managed pinned Codex plugin hooks and the repo-declared user hooks (D37, D103); leave every other modified/untrusted hook for explicit review.
 (cd "${HOME}" && mise -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null) ||
 	echo "pr:land: WARNING: codex:hook-trust --repair --managed-plugins-only failed; run 'mise run codex:hook-trust --check'" >&2
 

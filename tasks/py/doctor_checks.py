@@ -6026,7 +6026,7 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
             errors.append(
                 "fix: first confirm the changed plugin bundle matches the pinned, reviewed version "
                 "(`mise run codex:plugin-update <plugin>` shows the hook-surface diff; --repair accepts the installed hash as-is), "
-                "then run `mise run codex:hook-trust --repair` (plugin hooks only; review changed user hooks in Codex /hooks) "
+                "then run `mise run codex:hook-trust --repair` (plugin hooks and the repo-declared user hooks; review any other user hook in Codex /hooks) "
                 "and restart the Codex sessions it lists (docs/codex-hook-trust.md)"
             )
         else:

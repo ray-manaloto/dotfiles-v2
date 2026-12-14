@@ -22,17 +22,18 @@ started earlier fail their hooks until restarted.
   a sibling hook of the same plugin still lacks `trusted_content_hash`. Once every
   sibling is migrated it is benign.
 - Orphaned `[hooks.state]` entries are advisory findings (WARN, no error).
-- `--repair` re-trusts plugin hooks, prunes orphans and prunes benign legacy
-  baselines, then prints the restart list. Run it on the live host only. <!-- env-policy: ok hook trust state lives where the live Codex runs -->
-  A machine with no human at `/hooks` (a mechanism, not a policy split), so
-  container bootstrap (`container:up`, `container:sync`) runs `--repair --trust-managed-user-hooks`, which also records
-  trust for the repo-declared user hooks in `hooks.json` (dcg, heredoc hint, learn) and nothing else.
+- `--repair` re-trusts plugin hooks and the repo-declared user hooks, prunes orphans and prunes benign legacy
+  baselines, then prints the restart list. Trust is established once, by this one mechanism, after the hooks file is
+  rendered, on every environment. A user hook counts as repo-declared only when it comes from the user `hooks.json` and
+  its command equals, exactly, a command in `assets/codex/dcg-hooks.json` or `assets/codex/learn-hooks.json` (dcg, heredoc
+  hint, planning guard, learn). Any other user hook, and every project hooks file, stays unapproved for review in
+  Codex `/hooks`; the check reports it as a warning.
 - Every sync path runs `--repair --managed-plugins-only` right after `host:trust`, on every target (container:up/sync, pc:sync,
   vm:up/sync, pr:land): only declared Codex plugins whose installed cache tree matches their pinned commit in
   `reviewer-plugins.json` are approved automatically (D37, D103), with repaired keys printed rather than hidden;
-  other modified, unpinned, or untrusted hooks stay unapproved for explicit review. User hooks still need Codex's
-  `/hooks` review on host/VM. The step is warn-only there; the `codex-hook-trust` and `guest-harness-trust` checks
-  are the gates.
+  other modified, unpinned, or untrusted hooks stay unapproved for explicit review. The Mac lock-step sync repeats the
+  repair after it renders `hooks.json`. The step is warn-only; the `codex-hook-trust` and `guest-harness-trust` checks
+  are the gates, and `codex-hook-trust` fails when a declared hook has no trusted row or is modified.
 
 ## Probe and restart-list guarantees
 

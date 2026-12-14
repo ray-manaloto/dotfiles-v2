@@ -389,6 +389,20 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                         str(main_root),
                     ],
                 ),
+                # Trust is recorded only after the apply above renders hooks.json (land-after repairs before it).
+                (
+                    "codex-hook-trust",
+                    [
+                        "mise",
+                        "-C",
+                        str(Path.home()),
+                        "run",
+                        "-q",
+                        "codex:hook-trust",
+                        "--repair",
+                        "--managed-plugins-only",
+                    ],
+                ),
             ],
             "doctor": "mac-host",
         },

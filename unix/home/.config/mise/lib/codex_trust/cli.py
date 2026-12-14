@@ -124,9 +124,6 @@ def _build_app() -> cyclopts.App:
         stale_sessions: Annotated[
             bool, cyclopts.Parameter(name="--stale-sessions", negative="")
         ] = False,
-        trust_managed_user_hooks: Annotated[
-            bool, cyclopts.Parameter(name="--trust-managed-user-hooks", negative="")
-        ] = False,
         managed_plugins_only: Annotated[
             bool, cyclopts.Parameter(name="--managed-plugins-only", negative="")
         ] = False,
@@ -140,9 +137,6 @@ def _build_app() -> cyclopts.App:
     ) -> int:
         """Inspect Codex hooks visible from one cwd, repair plugin hook trust, or list stale sessions."""
         _ = check
-        if trust_managed_user_hooks and not repair:
-            sys.stderr.write("codex-trust: --trust-managed-user-hooks needs --repair\n")
-            return 2
         if managed_plugins_only and not repair:
             sys.stderr.write("codex-trust: --managed-plugins-only needs --repair\n")
             return 2
@@ -159,7 +153,6 @@ def _build_app() -> cyclopts.App:
             resp = repair_hook_trust(
                 cwd=cwd,
                 codex_home=codex_home,
-                trust_managed_user_hooks=trust_managed_user_hooks,
                 managed_plugins_only=managed_plugins_only,
             )
         else:
