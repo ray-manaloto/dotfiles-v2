@@ -29,6 +29,30 @@ MKDIR_FIXTURE = ROOT / "tests/fixtures/gate-slot-mkdir-v1/slot.txt"
 GATE = [sys.executable, "-I", "-B", str(PY)]
 
 
+# Every host-derived admission signal the gate reads, pinned to a quiet host: no test depends on the runner's real
+# load, CPU idle, PSI, memory level, core count or disk. gate_slot.py reads them only through these stubs.
+HOST_PINS = {
+    "DOTFILES_GATE_LOAD": "5",
+    "DOTFILES_GATE_POLL": "0.1",
+    "DOTFILES_GATE_PSI_CPU": "1",
+    "DOTFILES_GATE_PSI_MEM": "1",
+    "DOTFILES_GATE_MEMPRESSURE": "1",
+    "DOTFILES_GATE_CPU_AVAILABLE": "50",
+    "DOTFILES_GATE_NCPU": "10",
+    "DOTFILES_GATE_DISK_USED": "10",
+    "DOTFILES_GATE_TEST_HOOKS": "1",
+}
+
+
+@pytest.fixture(autouse=True)
+def hermetic_host_signals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test, including the ones that spawn the gate with the inherited environment, sees the quiet pinned host."""
+    for key in [k for k in os.environ if k.startswith(("usage_", "DOTFILES_GATE"))]:
+        monkeypatch.delenv(key)
+    for key, value in HOST_PINS.items():
+        monkeypatch.setenv(key, value)
+
+
 def env_for(slots: Path, load: float | str = 5, **extra: str) -> dict[str, str]:
     env = {
         k: v
@@ -36,17 +60,10 @@ def env_for(slots: Path, load: float | str = 5, **extra: str) -> dict[str, str]:
         if not k.startswith(("usage_", "DOTFILES_GATE", "PLAN_ID"))
     }
     env.update(
+        HOST_PINS,
         PLAN_ID="test-plan",
         DOTFILES_GATE_SLOTS_DIR=str(slots),
         DOTFILES_GATE_LOAD=str(load),
-        DOTFILES_GATE_POLL="0.1",
-        DOTFILES_GATE_PSI_CPU="1",
-        DOTFILES_GATE_PSI_MEM="1",
-        DOTFILES_GATE_MEMPRESSURE="1",
-        DOTFILES_GATE_CPU_AVAILABLE="50",
-        DOTFILES_GATE_NCPU="10",
-        DOTFILES_GATE_DISK_USED="10",
-        DOTFILES_GATE_TEST_HOOKS="1",
     )
     if str(load) == "45":  # historical: load 45 meant only s1 was eligible
         env["DOTFILES_GATE_LANE_COUNT"] = "1"
@@ -196,18 +213,11 @@ def test_repository_worker_default_gated_and_ungated(
     ]
     if gated:
         env.update(
+            HOST_PINS,
             DOTFILES_GATE_SLOTS_DIR=str(tmp_path / "slots"),
-            DOTFILES_GATE_LOAD="5",
-            DOTFILES_GATE_POLL="0.1",
-            DOTFILES_GATE_PSI_CPU="1",
-            DOTFILES_GATE_PSI_MEM="1",
-            DOTFILES_GATE_MEMPRESSURE="1",
-            DOTFILES_GATE_CPU_AVAILABLE="50",
             DOTFILES_GATE_MAX_WAIT="1",
             DOTFILES_GATE_NCPU=ncpus,
             DOTFILES_GATE_LANE_COUNT="3",
-            DOTFILES_GATE_DISK_USED="10",
-            DOTFILES_GATE_TEST_HOOKS="1",
         )
         command = [*GATE, "--", *command]
     result = subprocess.run(
@@ -1101,17 +1111,10 @@ def test_mise_does_not_erase_an_explicit_empty_grant(tmp_path: Path) -> None:
         if not key.startswith(("usage_", "DOTFILES_GATE", "PLAN_ID"))
     }
     env.update(
+        HOST_PINS,
         DOTFILES_GATE_SLOTS_DIR=str(slots),
-        DOTFILES_GATE_LOAD="5",
-        DOTFILES_GATE_POLL="0.1",
-        DOTFILES_GATE_PSI_CPU="1",
-        DOTFILES_GATE_PSI_MEM="1",
-        DOTFILES_GATE_MEMPRESSURE="1",
-        DOTFILES_GATE_CPU_AVAILABLE="50",
         DOTFILES_GATE_MAX_WAIT="1",
         DOTFILES_GATE_NCPU="12",
-        DOTFILES_GATE_DISK_USED="10",
-        DOTFILES_GATE_TEST_HOOKS="1",
         MISE_AUTO_INSTALL="0",
         MISE_NOT_FOUND_AUTO_INSTALL="0",
     )
@@ -1148,6 +1151,9 @@ def test_sigterm_reaches_the_gate_and_lane_frees_only_after_the_family_drains(
 ) -> None:
     slots = tmp_path / "slots"
     ready = tmp_path / "ready"
+    # `open(...).write(...)` left the file to be finalized after the call; a SIGTERM landing in that window ran drain(),
+    # and the SystemExit it raised was swallowed by the finalizer, so the family kept sleeping (issue #948). The ready
+    # file is closed by `with`, and the idle loop uses short sleeps so no signal can wait behind one long sleep.
     family = (
         "import os, signal, subprocess, sys, time\n"
         "kids = [subprocess.Popen(['sleep', '60']) for _ in range(2)]\n"
@@ -1157,8 +1163,10 @@ def test_sigterm_reaches_the_gate_and_lane_frees_only_after_the_family_drains(
         "    time.sleep(0.5)\n"
         "    sys.exit(143)\n"
         "signal.signal(signal.SIGTERM, drain)\n"
-        f"open({str(ready)!r}, 'w').write('1')\n"
-        "time.sleep(60)\n"
+        f"with open({str(ready)!r}, 'w') as f:\n"
+        "    f.write('1')\n"
+        "while True:\n"
+        "    time.sleep(0.05)\n"
     )
     holder = spawn(slots, 45, "--", sys.executable, "-c", family)
     wait_for(ready.exists, "family start")
@@ -1576,7 +1584,10 @@ def test_status_shows_disk(tmp_path: Path) -> None:
     )
 
 
-def test_real_statvfs_reading_is_sane() -> None:
+def test_real_statvfs_reading_is_sane(monkeypatch) -> None:
+    monkeypatch.delenv(
+        "DOTFILES_GATE_DISK_USED"
+    )  # the one test that reads the real disk, only for its shape
     mod = load_module("gate_slot")
     path, percent, free = mod.disk_reading()
     assert path and 0 <= percent <= 100 and free is not None and free >= 0
