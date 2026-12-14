@@ -136,6 +136,8 @@ for window in range(6):
     best = min(calls, key=lambda c: (c[0] >= 25 or c[1] >= 250, c[0]))
     if best[0] < 25 and best[1] < 250:
         break
+    if min(c[1] for c in calls[-15:]) >= 250:
+        break  # every call of this window blocked: load never does that, so retrying only delays the red
 print("calls cpu/wall ms: " + " ".join(f"{c[0]:.0f}/{c[1]:.0f}" for c in calls))
 print(f"agy-statusline best of {len(calls)} calls in {window + 1} window(s): child CPU {best[0]:.2f} ms (budget 25 ms), wall {best[1]:.2f} ms (bound 250 ms), both from the same call")
 sys.exit(0 if best[0] < 25 and best[1] < 250 else 1)
