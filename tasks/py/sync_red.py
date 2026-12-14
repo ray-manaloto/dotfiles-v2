@@ -76,6 +76,13 @@ def retry_command(names: list[str]) -> str:
     return f"mise run sync:all --targets {','.join(names)}"
 
 
+def _finished(receipt: dict) -> int:
+    try:
+        return int(receipt.get("finished_unix_ns") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _main_receipts(state: Path) -> tuple[list[dict], str]:
     """(receipts for main newest first, problem). Any receipt file that cannot be read is a problem, not a skip."""
     files = [state / "last.json", *sorted((state / "receipts").glob("*.json"))]
@@ -91,9 +98,7 @@ def _main_receipts(state: Path) -> tuple[list[dict], str]:
         if not isinstance(data.get("status"), str):
             return [], f"receipt {path.name} has no status"
         seen[str(data.get("run_id") or path.stem)] = data
-    ordered = sorted(
-        seen.values(), key=lambda r: int(r.get("finished_unix_ns") or 0), reverse=True
-    )
+    ordered = sorted(seen.values(), key=_finished, reverse=True)
     return ordered, ""
 
 
@@ -110,10 +115,15 @@ def _outstanding(
     cleared: set[str] = set()
     for receipt in receipts:
         status = receipt["status"]
-        if status == "skipped":
-            continue
+        if status == "skipped" or (status not in PASSING and status != "failed"):
+            continue  # skipped synced nothing; an unrecognised old status proves nothing
         raw = receipt.get("targets")
         targets: dict = raw if isinstance(raw, dict) else {}
+        good = {
+            n
+            for n, r in targets.items()
+            if isinstance(r, dict) and r.get("status") in {"ok", "held"}
+        }
         if status == "failed":
             names = failed_targets(receipt) or [DISPATCHER]
             bad = [
@@ -123,14 +133,10 @@ def _outstanding(
             ]
             if bad:
                 return receipt, bad
+            cleared |= good
             continue
-        good = {
-            n
-            for n, r in targets.items()
-            if isinstance(r, dict) and r.get("status") in {"ok", "held"}
-        }
         cleared |= good
-        if status in PASSING and set(base) <= good:
+        if set(base) <= good:
             return None, []
     return None, []
 

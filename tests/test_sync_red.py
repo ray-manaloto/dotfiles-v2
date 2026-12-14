@@ -179,3 +179,13 @@ def test_a_notice_that_did_not_get_through_is_retried(tmp_path):
         == "not sent: no lead tab"
     )
     assert sr.notify_red(red, state, lambda p: "sent") == "sent"
+
+
+def test_a_newer_failure_still_credits_its_ok_targets(tmp_path):
+    state = seed(
+        tmp_path,
+        receipt("r1", "failed", 1, mac="failed"),
+        receipt("r2", "failed", 2, mac="ok", **{"ctr-pc": "failed"}),
+        receipt("r3", "ok", 3, **{"ctr-pc": "ok"}),
+    )
+    assert kind(state) == "pass"
