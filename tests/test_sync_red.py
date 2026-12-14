@@ -207,3 +207,10 @@ def test_a_target_failure_does_not_hide_a_dispatcher_error(tmp_path):
 def test_a_receipt_that_cannot_be_ordered_is_unreadable(tmp_path):
     bad = {**receipt("r1", "failed", 1, pc="failed"), "finished_unix_ns": "soon"}
     assert kind(seed(tmp_path, bad)) == "unreadable"
+
+
+def test_an_explicit_target_list_does_not_prove_discovery(tmp_path):
+    base = dict(mac="ok", pc="ok", **{"ctr-pc": "ok", "ctr-mac": "ok", "vm": "ok"})
+    crashed = {**receipt("r1", "failed", 1), "error": "discovery failed"}
+    explicit = {**receipt("r2", "ok", 2, **base), "explicit_targets": True}
+    assert kind(seed(tmp_path, crashed, explicit)) == "red"

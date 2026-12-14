@@ -115,7 +115,7 @@ def _outstanding(
     A failed target stays red until a newer receipt has it `ok` (or `held`): a re-run of other targets, or an
     older run, never clears it. A project guest (`proj-*`) is cleared
     only by its own ok run: an explicit target list never checked it. `skipped` runs synced nothing and are ignored.
-    A dispatcher failure (a receipt with `error` and no failed target) is cleared only by a newer full run.
+    A dispatcher or discovery failure (a receipt with `error`) is cleared only by a newer default-target run covering every base target.
     """
     cleared: set[str] = set()
     for receipt in receipts:
@@ -145,7 +145,7 @@ def _outstanding(
             cleared |= good
             continue
         cleared |= good
-        if set(base) <= good:
+        if set(base) <= good and not receipt.get("explicit_targets"):
             cleared.add(
                 DISPATCHER
             )  # only a full run proves the dispatcher itself works again

@@ -110,6 +110,10 @@
           "description": "Targets deliberately held by the pause switch and not synced; they do not stop a run from being ok.",
           "items": { "$ref": "#/$defs/LockstepTargetName" }
         },
+        "explicit_targets": {
+          "type": "boolean",
+          "description": "Set when the run used an explicit --targets list, so project-guest discovery did not run."
+        },
         "synced_sha": {
           "type": "string",
           "description": "Set with status synced-unverified: the newer origin/<ref> tip the targets may actually have synced to, which main CI has not verified."

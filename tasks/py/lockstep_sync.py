@@ -1672,6 +1672,10 @@ def _cmd_run_locked(
         ci_gate=args.ci_gate,
         synced_sha=synced_sha,
     )
+    if explicit:
+        receipt["explicit_targets"] = (
+            True  # discovery of project guests did not run (sync_red clears a discovery error only by a default run)
+        )
     publish_receipt(receipt)
     print_summary(receipt, run_dir)
     # Publish the completed sync before advisory receipt refreshes so SIGTERM during a long smoke cannot lose it.
