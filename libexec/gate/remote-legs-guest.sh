@@ -80,6 +80,7 @@ run)
 	prep=0
 	{
 		env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
+			CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
 			HOME="$PWD/../install-home" mise install --locked &&
 			mise exec -- mise deps uv &&
 			mise exec -- mise deps bun
