@@ -102,7 +102,7 @@ set -eu
 # Busy-host skip: the gate:slot --status --json verdict (admit/hold from the fleet registry thresholds), plus this check's
 # own declared limits, because the registry admits at 1.7 load/core and 23% CPU pressure while the 25 ms budget
 # is already missed in every window (measured 2026-12-14, #947). A missing or unparsable probe measures anyway.
-busy=$(mise run gate:slot --status --json 2>/dev/null </dev/null | python3 -I -B -c '
+busy=$(mise run gate:slot --status --json 2>&1 </dev/null | python3 -I -B -c '
 import json, os, sys
 BUSY_LOAD_PER_CORE = 1.0  # skip at or above this load average per core
 BUSY_CPU_PSI = 15.0  # skip at or above this Linux cpu pressure some avg10, percent
