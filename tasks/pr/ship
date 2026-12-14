@@ -130,6 +130,8 @@ fi
 # Receipt gates (not skippable with --skip-local-gates): stale Stage 1/2 receipts after a merge,
 # and an empty plan Errors table despite review findings. See docs/pr-shipping-protocol.md.
 python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
+# Independent pre-push Codex review (docs/shipping/review-and-receipts.md): exit 3 = open P0/P1; unavailable or past the round cap = recorded, not blocking.
+python3 -I -B "${here}/../py/prepush_review.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit $?
 
 # Shipkit has no post-push callback. On a direct gate:slot-owned ship invocation,
 # resolve its one top-level push through a tiny Git adapter. The adapter restores PATH before
@@ -192,4 +194,6 @@ unset MISE_IGNORED_CONFIG_PATHS MISE_TRUSTED_CONFIG_PATHS
 # only (UV_PYTHON is its python and would fail a caller whose requires-python differs; the xdist count is its lane budget).
 # dotfiles-v2's own gates lose nothing: its hooks and gates run under `mise x`/`mise run` in this repo, which re-inject them.
 unset UV_PYTHON PYTEST_XDIST_AUTO_NUM_WORKERS
+# The push gate requires the review receipt only when this ship ran the step above (an older ship from main cannot write one).
+export DOTFILES_PREPUSH_REVIEW=1
 DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}

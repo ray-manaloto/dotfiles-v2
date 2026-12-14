@@ -207,6 +207,24 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
      proof; only the last `&&`/`;` statement is judged, so an earlier failing check is not caught; the reviewer still reads
      the proof.
 
+## Pre-push Codex review
+
+`tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) before the push: one `codex review --base <sha>`
+pass in the caller's own worktree (the base is `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main`).
+
+- **The value is the list.** The step prints every finding and writes it to the receipt. Only a P0 or P1 blocks the push (exit 3);
+  in the replay all 8 CI-class findings Codex matched were P2, so the block does not catch them. The task agent's READY report
+  names the receipt path and the independent reader judges the P2s from it. The guard does not check P2 dispositions.
+- **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json`, keyed to the tree and merge base (a message-only commit
+  reuses it). Where the hk `review-receipts` step runs, a `pr:ship` push needs a receipt for the pushed tree (reviewed with no
+  P0/P1, or not reviewed with a reason) only when that ship ran the step: `tasks/pr/ship` exports `DOTFILES_PREPUSH_REVIEW=1`
+  after it, so a branch with this guard shipped by an older ship is not refused. Every exit that skips the review (unresolved
+  base, empty diff, unreadable receipt) writes a `not reviewed` receipt. An unreadable receipt is replaced atomically and
+  marked `rounds_unknown`, which stops further review on that branch instead of reopening the rounds.
+- **Cap:** 3 reviewed rounds per branch. A later tree gets no review and does not block: the receipt is `cap-reached` ("unverified after the round cap: escalate to the lead"), the step prints it, and the READY report must say "round cap reached" with the receipt path. The lead's independent reader verifies the last fixes before merge.
+- **Unavailable** (Codex missing, not signed in, quota, 10-minute timeout, empty output, more finding headers than parsed findings and no parsed P0/P1; a parsed P0/P1 still blocks): `not reviewed: <reason>`, exit 0,
+  printed by `pr:ship`, retried next run, not counted as a round.
+
 ## Enforcement
 
 Until 2026-11-28 these steps were voluntary in Claude and Codex: the receipt guard ran only as an agy hook, and nothing
