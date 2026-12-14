@@ -63,7 +63,7 @@ args+=(--head-wait "${usage_head_wait:-300}")
 # Resolve the gh every ship call uses once, before anything else (pr-draft adapter, shipkit and git's credential helper).
 DOTFILES_DRAFT_GH="$(command -v gh || true)"
 # A guest with a lease mount: the launcher names the lease shim (DOTFILES_GUEST_GH); never swap it for the real gh.
-if [[ -n ${DOTFILES_GUEST_GH:-} && -x ${DOTFILES_GUEST_GH} ]]; then
+if [[ ${DOTFILES_GUEST_GH:-} == "${HOME}/.config/agent-secrets/bin/gh" && -x ${DOTFILES_GUEST_GH} ]]; then
 	DOTFILES_DRAFT_GH="${DOTFILES_GUEST_GH}"
 elif [[ -L ${DOTFILES_DRAFT_GH} ]]; then
 	if gh_target="$(readlink "${DOTFILES_DRAFT_GH}" 2>/dev/null)" && [[ ${gh_target} == */mise || ${gh_target} == mise ]]; then

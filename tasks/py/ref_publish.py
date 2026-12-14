@@ -172,17 +172,17 @@ def _resolve_tool(name: str) -> str:
     """Absolute path of a credential-bearing tool, from the mise install tree, never from the inherited PATH."""
     if name in _resolved:
         return _resolved[name]
+    home = _sanitized_env()["HOME"]
     # A guest with a lease mount: the sanctioned launcher names the lease shim; the real gh has no token there.
+    # Only that exact account path is accepted, so a forged variable cannot name another program.
     guest_gh = os.environ.get("DOTFILES_GUEST_GH", "")
     if (
         name == "gh"
-        and guest_gh
-        and os.path.isabs(guest_gh)
+        and guest_gh == f"{home}/.config/agent-secrets/bin/gh"
         and os.access(guest_gh, os.X_OK)
     ):
         _resolved[name] = guest_gh
         return guest_gh
-    home = _sanitized_env()["HOME"]
     roots = [r if r.startswith("/") else f"{home}/{r}" for r in _TRUSTED_ROOTS]
     # A fixed environment: no inherited PATH or MISE_* steers the lookup; the data dir is the account's or a guest's.
     data_dir = os.environ.get("MISE_DATA_DIR", roots[0])
