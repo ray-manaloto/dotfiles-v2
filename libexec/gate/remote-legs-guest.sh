@@ -2,7 +2,7 @@
 # Guest half of the remote gate legs (tasks/py/remote_gate_legs.py streams this file to
 # `ssh <guest> bash -se -- <subcommand> ...`). Runs only inside the dotfiles-v2 Linux container.
 #   prepare <scratch> <head> <basis>   clone shared objects, report cached|range|full
-#   run <scratch> <head> <skip-steps>  install, then hk (comma-separated host-only steps skipped) and repo doctor
+#   run <scratch> <head> <skip-steps> <basis>  install, then hk (comma-separated host-only steps skipped) and repo doctor
 #   clean <scratch>                    remove this run's scratch directory
 # `run` never exits non-zero because a leg failed: every leg writes its rc to <scratch>/results/result.txt and
 # the caller decides. A non-zero exit means the script itself broke (a missing result is a failed gate).
@@ -41,19 +41,10 @@ prepare)
 	else
 		transfer=full
 	fi
-	# Offline fallback: the caller's merge base with its origin/main is a valid comparison baseline.
-	if ! git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
-		if [[ $basis != none ]] && git cat-file -e "$basis^{commit}" 2>/dev/null; then
-			git update-ref refs/remotes/origin/main "$basis"
-		else
-			echo "remote-legs: no origin/main baseline in the scratch checkout" >&2
-			exit 3
-		fi
-	fi
 	echo "$transfer"
 	;;
 run)
-	scratch=$1 head=$2 skip_steps=$3
+	scratch=$1 head=$2 skip_steps=$3 basis=$4
 	scratch_ok "$scratch"
 	cd "$scratch"
 	mkdir -p results
@@ -68,6 +59,12 @@ run)
 	cd repo
 	[[ $(git rev-parse HEAD) == "$head" ]]
 	note head "$head"
+	# Offline fallback (main fetch failed): the caller's merge base with its origin/main, now present because the
+	# bundle is imported, is a valid comparison baseline for dev-root-literals.
+	if ! git rev-parse -q --verify refs/remotes/origin/main >/dev/null && [[ $basis != none ]] &&
+		git cat-file -e "$basis^{commit}" 2>/dev/null; then
+		git update-ref refs/remotes/origin/main "$basis"
+	fi
 	export MISE_CONFIG_DIR="$PWD/unix/home/.config/mise" MISE_TRUSTED_CONFIG_PATHS="$PWD" MISE_YES=1
 	# Do not discover home-level project config above this scratch checkout.
 	export MISE_CEILING_PATHS="${PWD%/*}"

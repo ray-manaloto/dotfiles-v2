@@ -374,7 +374,16 @@ def legs_in_scratch(
             bundle.unlink(missing_ok=True)
     ran = ssh(
         guest,
-        ["bash", "-se", "--", "run", scratch, head, ",".join(MAC_ONLY_STEPS)],
+        [
+            "bash",
+            "-se",
+            "--",
+            "run",
+            scratch,
+            head,
+            ",".join(MAC_ONLY_STEPS),
+            basis,
+        ],
         run,
         stdin=GUEST_SCRIPT.read_text(),
         timeout=3000,
