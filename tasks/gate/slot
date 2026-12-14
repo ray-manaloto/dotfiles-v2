@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Run a heavy gate while holding a shared host slot (kernel flock, up to 3 lanes admitted by holder count and pressure signals); --status shows the kernel's view"
 #USAGE flag "--status" help="Read-only: probe each lane with a non-blocking flock; labels are advisory"
+#USAGE flag "--json" help="With --status: print the machine-readable admit/hold verdict (exit 0 admit, 1 hold)"
 #USAGE flag "--timeout <seconds>" help="Give up waiting after this many seconds (exit 75, command not run); default DOTFILES_GATE_MAX_WAIT, 1800"
 #USAGE flag "--grant <reason>" help="Lead only: issue one CPU pressure waiver for the explicit label (reason >= 20 chars)"
 #USAGE flag "--max-uses <count>" help="With --grant, specify 1"
@@ -17,6 +18,7 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 args=()
 if [[ ${usage_status:-false} == "true" ]]; then args+=(--status); fi
+if [[ ${usage_json:-false} == "true" ]]; then args+=(--json); fi
 if [[ -n ${usage_timeout:-} ]]; then args+=(--timeout "${usage_timeout}"); fi
 if [[ ${usage_grant+x} == x ]]; then args+=(--grant "${usage_grant}"); fi
 if [[ -n ${usage_max_uses:-} ]]; then args+=(--max-uses "${usage_max_uses}"); fi

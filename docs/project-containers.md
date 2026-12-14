@@ -176,7 +176,10 @@ These are credential-delivery mechanisms; the rules an agent follows are the sam
   passes the token to the real gh in its environment, so a long-running agent never holds an expired
   token and the token is never in argv or `docker inspect`. git uses it through the managed
   `credential.https://github.com.helper = !gh auth git-credential`. The lease owns the gh and git credentials, so `gh auth login` and
-  `gh auth setup-git` would only replace it.
+  `gh auth setup-git` would only replace it. The Tart VM's base image ships Git Credential Manager, whose `configure` writes a
+  `credential.helper` into `~/.gitconfig` after the managed one and hangs `git push`; `vm:up` and `vm:sync` retire it, and the
+  `gh-credential-helper` doctor check (every environment that pushes) fails when git runs any other GitHub helper or a bounded
+  `git credential fill` does not return.
 - **Claude:** `CLAUDE_CODE_OAUTH_TOKEN` comes from `claude-oauth-token`; `claude auth status` shows
   `oauth_token`. Never pass `--bare`, which skips OAuth.
 - **agy:** `agy-oauth-token` is a seed (`docs/secrets.md`): it is copied to `~/.gemini/antigravity-cli/antigravity-oauth-token`
@@ -232,7 +235,7 @@ the `gh auth git-credential` helper (no gates, push or PR), and a `git push --dr
 `pr:ship` ran before 895. The doctor check `guest-ship-gh-preflight` exercises that path in a guest with a lease
 mount (it runs the pinned `main` copy, so it reflects a change only after it merges); run
 `~/.local/bin/dotfiles-sanctioned pr:ship --preflight` in the guest to see it. The Tart VM
-has no `shipkit`, so it cannot ship yet.
+ships through the same sanctioned `pr:ship` path as every other environment (proven on 2026-12-13).
 
 All targets follow the same D103 shipping contract through `~/.local/bin/dotfiles-sanctioned --slot pr:ship`
 (which enforces D67 by running gates from a pinned export of `origin/main`) and `shipkit-land-gh`:

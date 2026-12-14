@@ -6,6 +6,7 @@ import importlib.util
 import json
 import re
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -422,11 +423,16 @@ def test_finish_keeps_the_recovery_record_when_a_restore_failed(monkeypatch, tmp
     monkeypatch.setattr(pu, "STATE_DIR", str(tmp_path))
     state_path = str(tmp_path / "run.json")
     report = pu.new_report("run", "20261206T000001")
+    pu.write_json(
+        state_path, {"phase": "rebooting", "report": json.loads(json.dumps(report))}
+    )
+    report["stopped_containers"].append("alpha")  # stopped after the record was written
     pu.fail(report, "restore-failed", "alpha: no such container")
-    pu.write_json(state_path, {"phase": "rebooting", "report": report})
     pu.finish(report, "failed", "restore failed", state_path, False)
     kept = pu.read_json(state_path)
     assert kept["phase"] == "draining"
+    assert kept["report"]["stopped_containers"] == ["alpha"]
+    assert kept["report"]["errors"] == []  # resume must not inherit the old failure
 
 
 def test_finish_removes_the_recovery_record_after_a_clean_run(monkeypatch, tmp_path):
@@ -436,3 +442,159 @@ def test_finish_removes_the_recovery_record_after_a_clean_run(monkeypatch, tmp_p
     pu.write_json(state_path, {"phase": "draining", "report": report})
     pu.finish(report, "ok", "done", state_path, False)
     assert not Path(state_path).exists()
+
+
+def test_notice_names_the_verification_that_failed():
+    report = pu.new_report("run", "20261214T000001")
+    report["verification"] = {
+        "pc-doctor": {"exit": 1, "tail": ""},
+        "ready-table": {"exit": 0, "tail": ""},
+    }
+    assert pu.failed_verification_note(report) == " (verification failed: pc-doctor)"
+    report["verification"]["pc-doctor"]["exit"] = 0
+    assert pu.failed_verification_note(report) == ""
+
+
+class _UnitHost:
+    """pc with acu-trial owned by a `docker start -a` unit, scrutiny by a `docker run --name` unit, `docker`
+    a unit that is not a container's, and alpha owned by none. Units and containers keep their own state."""
+
+    SHOW: ClassVar[dict[str, str]] = {
+        "acu-trial": "LoadState=loaded\nExecStart={ path=/usr/bin/docker ; argv[]=/usr/bin/docker start -a acu-trial ; ignore_errors=no }",
+        "scrutiny": "LoadState=loaded\nExecStart={ path=/bin/sh ; argv[]=/bin/sh -c exec /usr/bin/docker run --rm --name scrutiny img ; ignore_errors=no }",
+        "docker": "LoadState=loaded\nExecStart={ path=/usr/bin/dockerd ; argv[]=/usr/bin/dockerd -H fd:// ; ignore_errors=no }",
+    }
+
+    def __init__(self, active, *, unit_stop_leaves_container=False):
+        self.calls = []
+        self.active = set(active)
+        self.running = {"alpha", "acu-trial", "scrutiny", "docker"}
+        self.leave = unit_stop_leaves_container
+
+    def sh(self, argv, timeout=60, env=None, pass_fds=(), stdin_null=True):
+        self.calls.append(list(argv))
+        if argv[:2] == ["docker", "ps"]:
+            return 0, "\n".join(sorted(self.running)) + "\n"
+        if argv[:2] == ["systemctl", "show"]:
+            name = argv[-1].removesuffix(".service")
+            return 0, self.SHOW.get(name, "LoadState=not-found\nExecStart=")
+        if argv[:2] == ["systemctl", "is-active"]:
+            return (0 if argv[-1] in self.active else 3), ""
+        if argv[:3] == ["sudo", "-n", "systemctl"]:
+            unit = argv[4]
+            name = unit.removesuffix(".service")
+            if argv[3] == "stop":
+                self.active.discard(unit)
+                if not self.leave:
+                    self.running.discard(name)
+            else:
+                self.active.add(unit)
+                self.running.add(name)
+            return 0, ""
+        if argv[:2] == ["docker", "inspect"]:
+            return 0, "true" if argv[-1] in self.running else "false"
+        if argv[:2] == ["docker", "stop"]:
+            self.running.discard(argv[-1])
+        if argv[:2] == ["docker", "start"]:
+            self.running.add(argv[-1])
+        return 0, ""
+
+
+def _calls(host, *prefix):
+    return [c[len(prefix) :] for c in host.calls if c[: len(prefix)] == list(prefix)]
+
+
+def test_unit_managed_containers_stop_and_return_through_their_units(monkeypatch):
+    host = _UnitHost(active={"acu-trial.service", "scrutiny.service"})
+    monkeypatch.setattr(pu, "sh", host.sh)
+    monkeypatch.setattr(pu, "live_agent_containers", lambda names: [])
+    report = pu.new_report("run", "20261214T000000")
+    assert pu.stop_containers(report, False) is True
+    assert host.running == set()
+    assert pu.restore(report) is True
+    assert _calls(host, "sudo", "-n", "systemctl", "stop") == [
+        ["acu-trial.service"],
+        ["scrutiny.service"],
+    ]
+    assert _calls(host, "sudo", "-n", "systemctl", "start") == [
+        ["acu-trial.service"],
+        ["scrutiny.service"],
+    ]
+    assert host.active == {"acu-trial.service", "scrutiny.service"}
+    # alpha has no unit and `docker` is a unit whose ExecStart is not that container: docker directly
+    assert _calls(host, "docker", "stop") == [
+        ["-t", "30", "alpha"],
+        ["-t", "30", "docker"],
+    ]
+    assert _calls(host, "docker", "start") == [["alpha"], ["docker"]]
+
+
+def test_restore_starts_an_inactive_unit_even_when_its_container_runs(monkeypatch):
+    # The drift left by the old restore: container up, declared unit inactive.
+    host = _UnitHost(active=set())
+    monkeypatch.setattr(pu, "sh", host.sh)
+    report = pu.new_report("run", "20261214T000001")
+    report["stopped_containers"] = ["acu-trial"]
+    assert pu.restore(report) is True
+    assert ["acu-trial.service"] in _calls(host, "sudo", "-n", "systemctl", "start")
+    assert _calls(host, "docker", "start") == []
+
+
+def test_a_unit_stop_that_leaves_the_container_running_falls_back_to_docker_stop(
+    monkeypatch,
+):
+    host = _UnitHost(active={"acu-trial.service"}, unit_stop_leaves_container=True)
+    monkeypatch.setattr(pu, "sh", host.sh)
+    monkeypatch.setattr(pu, "live_agent_containers", lambda names: [])
+    report = pu.new_report("run", "20261214T000002")
+    assert pu.stop_containers(report, False) is True
+    assert "acu-trial" not in host.running
+
+
+def test_a_unit_that_never_brings_its_container_up_fails_the_restore(monkeypatch):
+    host = _UnitHost(active=set())
+    host.running.discard("acu-trial")
+    monkeypatch.setattr(pu, "sh", host.sh)
+    monkeypatch.setattr(pu, "wait_running", lambda name, seconds=60: False)
+    report = pu.new_report("run", "20261214T000003")
+    report["stopped_containers"] = ["acu-trial"]
+    assert pu.restore(report) is False
+    assert report["errors"][-1]["code"] == "restore-failed"
+
+
+def test_a_failed_unit_lookup_fails_the_stop_and_the_restore_closed(monkeypatch):
+    host = _UnitHost(active={"acu-trial.service"})
+    real = host.sh
+
+    def broken_show(argv, **kw):
+        if argv[:2] == ["systemctl", "show"]:
+            return 1, "Failed to connect to bus"
+        return real(argv, **kw)
+
+    monkeypatch.setattr(pu, "sh", broken_show)
+    monkeypatch.setattr(pu, "live_agent_containers", lambda names: [])
+    report = pu.new_report("run", "20261214T000004")
+    assert pu.stop_containers(report, False) is False
+    assert report["errors"][-1]["code"] == "container-stop-failed"
+    assert _calls(host, "docker", "stop") == []
+    report["stopped_containers"] = ["acu-trial"]
+    assert pu.restore(report) is False
+    assert report["errors"][-1]["code"] == "restore-failed"
+
+
+def test_an_unreadable_container_state_after_a_unit_stop_is_not_taken_as_stopped(
+    monkeypatch,
+):
+    host = _UnitHost(active={"acu-trial.service"})
+    real = host.sh
+
+    def unreadable(argv, **kw):
+        if argv[:2] == ["docker", "inspect"]:
+            return 1, "Cannot connect to the Docker daemon"
+        return real(argv, **kw)
+
+    monkeypatch.setattr(pu, "sh", unreadable)
+    monkeypatch.setattr(pu, "live_agent_containers", lambda names: [])
+    report = pu.new_report("run", "20261214T000005")
+    pu.stop_containers(report, False)
+    assert ["-t", "30", "acu-trial"] in _calls(host, "docker", "stop")

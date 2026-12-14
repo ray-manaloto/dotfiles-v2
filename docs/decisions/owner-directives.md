@@ -125,7 +125,15 @@ Interactive answers (`ask_question`) on uniform GitHub merge credentials and `co
 
 Source: owner interactive `ask_question` responses of 2026-12-07 to `lead-agy` (`mac~antigravity-cli:e9293cb3-2c77-46ff-8f7b-8fb3468b523b`), recorded in `~/dev/tmp/lead-2026-11-30/ruling-2026-12-07-agy-takeover.md`.
 
-## 2026-12-07 (D152)
+## 2026-12-13 (D152)
+
+> the rule shouldnt be based on the number of agents but dynamically based on cpu/memory/disk/network utilization/bandwidth
+>
+> why are we still capping by 5 streams here?
+
+Source: owner messages of 2026-12-13, relayed by the lead. The owner then selected the option labelled "One shared probe, thresholds in the fleet registry"; only that label is the owner's selection. The option text (D26, D109 and the 5-tab rule retired; a held task stays queued rather than refused) was written by the lead. This supersedes the "Plan file + WIP cap 3" selection of 2026-12-06 (D109) as an operating rule: admission is resource-based, `mise run gate:slot --status`.
+
+## 2026-12-07 (D153)
 
 > Also action SHAs
 

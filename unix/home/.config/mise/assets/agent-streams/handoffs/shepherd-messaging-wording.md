@@ -16,7 +16,7 @@ Add one sentence to the "Agent communication" bullet of `unix/home/.agents/AGENT
 
 ## Next steps
 
-1. Pre-launch (shepherd): wait for a slot (owner WIP cap / Mac load check), merge `origin/main` into `wt/shepherd-messaging-wording`, verify clean worktree, then launch with `agents:launch`.
+1. Pre-launch (shepherd): wait for a slot (admission is resource-based: `mise run gate:slot --status --json`), merge `origin/main` into `wt/shepherd-messaging-wording`, verify clean worktree, then launch with `agents:launch`.
 2. In-session: confirm or re-run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` for the merged `HEAD`.
 3. Stage 1 review and Stage 2 receipts per `task-agent-brief` (`unix/home/.agents/AGENTS.md` is not excluded by `_is_doc_path` in `agy-code-review-guard.py:63-81`, so full Stage 1/2 receipts and OpenAI review still apply, with `local` used plus one-line other routes); redo receipts if `origin/main` moves again before push.
 4. `~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "docs(agents): shepherd may SendMessage any live peer" --body-file <file> </dev/null` (note `pr:ship` already runs `gh event listen` to wait for checks); PR body ends with the active harness footer.

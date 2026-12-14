@@ -1389,3 +1389,18 @@ def test_cmd_refresh_smoke_refuses_unreadable_caller_head_before_running_smoke(
         args = SimpleNamespace(refresh_if_changed="mac", root=str(bad_root), refresh="")
         assert rt.cmd_refresh_if_changed(args) == 2
         assert "cannot read the caller HEAD" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("mise_env", "local"),
+    [("linux,pc", True), ("linux", False), ("container", False), ("mac,pcx", False)],
+)
+def test_pc_probes_run_locally_only_on_the_pc_host(
+    monkeypatch: pytest.MonkeyPatch, mise_env: str, local: bool
+) -> None:
+    monkeypatch.setenv("MISE_ENV", mise_env)
+    argv = rt.transport("pc", "host", ROOT)
+    engine = rt.ls.docker_target("ctr-pc")
+    assert ("ssh" not in argv) is local
+    assert ("ssh://pc" not in engine) is local
+    assert rt.ls.pc_docker() == engine

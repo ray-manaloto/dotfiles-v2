@@ -14,6 +14,7 @@
 #USAGE flag "--openai-review-reason <text>" help="Why the OpenAI review disposition is overridden (>= 20 chars; recorded in the review notes)"
 #USAGE flag "--repo <owner/name>" help="GitHub repository (default: the checkout's, from gh repo view)"
 #USAGE flag "--dry-run" help="Run only the read-only checks; print each command instead of running it"
+#USAGE flag "--guest <name>" help="The PR was shipped from a guest: vm, ctr-pc or ctr-mac; its worktree is read through the guest transport and landed there"
 set -euo pipefail
 
 args=(--pr "${usage_pr:?--pr is required}" --sha "${usage_sha:?--sha is required}")
@@ -22,6 +23,7 @@ args=(--pr "${usage_pr:?--pr is required}" --sha "${usage_sha:?--sha is required
 [[ ${usage_no_new_proposals:-false} == "true" ]] && args+=(--no-new-proposals)
 [[ -n ${usage_reason:-} ]] && args+=(--reason "${usage_reason}")
 [[ -n ${usage_repo:-} ]] && args+=(--repo "${usage_repo}")
+[[ -n ${usage_guest:-} ]] && args+=(--guest "${usage_guest}")
 [[ ${usage_dry_run:-false} == "true" ]] && args+=(--dry-run)
 [[ ${usage_allow_openai_findings:-false} == "true" ]] && args+=(--allow-openai-findings)
 [[ ${usage_skip_openai_review:-false} == "true" ]] && args+=(--skip-openai-review)
