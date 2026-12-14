@@ -25,9 +25,12 @@ guest_rc_shell_quote() {
 	printf '%s' "${sq}${1//${sq}/${sq}\\${sq}${sq}}${sq}"
 }
 
-# guest_rc_launch <name> [prompt]: print the command to run in the guest.
+# guest_rc_launch <name> [prompt] [resume]: print the command to run in the guest (resume = true adds --continue).
 guest_rc_launch() {
 	local line="exec ${guest_rc_unset_env} ${guest_rc_bin} --name $1 --remote-control $1"
+	if [[ ${3:-} == true ]]; then
+		line+=" --continue"
+	fi
 	if [[ -n ${2:-} ]]; then
 		line+=" -- $(guest_rc_shell_quote "$2")"
 	fi

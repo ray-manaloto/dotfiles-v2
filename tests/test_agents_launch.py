@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -133,6 +134,16 @@ def _runner(world: dict, calls: list | None = None) -> Callable:
             return 0, world.get("screen", "")
         if argv[-1:] == ["--status"]:
             return 0, world["gate"]
+        if "container:shell" in argv:  # into a project guest
+            if "kill -TERM" in argv[-1]:
+                world.setdefault("killed", []).append(argv[-1])
+                world["ps"] = ""
+                return 0, ""
+            return 0, world.get("ps", "")
+        if argv[:2] == ["herdr-app", "ls"]:
+            return 0, json.dumps({"spaces": world.get("spaces", [])})
+        if argv[:3] == ["herdr-app", "do", "space.new"]:
+            return 0, json.dumps({"space": "spnew", "tab": "tb0", "terminal": "t0"})
         if argv[:3] == ["herdr-app", "do", "tab.new"]:
             return world.get(
                 "tab_new", (0, json.dumps({"terminal": "t9", "tab": "tb9"}))
@@ -1510,3 +1521,160 @@ def test_facade_forwards_harness_and_repeatable_args_without_eval(
         "--arg=MERGES_SINCE_RETRO=5",
         "--arg=-bad",
     ]
+
+
+def _repo_world(world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A repos root holding ray-manaloto/other, a checkout whose origin is the owner's."""
+    other = tmp_path / "repos" / "ray-manaloto" / "other"
+    other.mkdir(parents=True)
+    _git(other, "init", "-q")
+    _git(other, "remote", "add", "origin", "git@github.com:ray-manaloto/other.git")
+    monkeypatch.setenv("DOTFILES_REPOS_ROOT", str(tmp_path / "repos"))
+    return other
+
+
+def test_repo_session_reuses_the_repo_space_and_opens_the_container_tab_there(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = _repo_world(world, tmp_path, monkeypatch)
+    world["spaces"] = [{"id": "spother", "name": "other"}, {"id": "spx", "name": "x"}]
+    plan = _check(
+        world, "sess", repo="other", target="container", prompt="go", reason="fixture"
+    )
+    assert plan.reasons == [] and plan.space == "spother" and plan.harness == "claude"
+    argv = al.tab_new_argv(plan)
+    assert argv[argv.index("--space") + 1] == "spother"
+    assert argv[argv.index("--folder") + 1] == str(other)
+    tab = json.loads(argv[argv.index("--argv") + 1])
+    assert tab[-5:] == ["--project", "ray-manaloto/other", "--name", "sess", "go"]
+
+
+def test_repo_session_without_a_space_creates_it_with_the_checkout_as_folder(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = _repo_world(world, tmp_path, monkeypatch)
+    plan = _check(
+        world, "sess", repo="other", target="container", prompt="go", reason="fixture"
+    )
+    assert plan.reasons == [] and plan.space == ""
+    argv = al.space_new_argv(plan)
+    assert argv[argv.index("--name") + 1] == "other"
+    assert argv[argv.index("--folder") + 1] == str(other)
+
+
+def test_repo_session_refuses_two_spaces_a_missing_prompt_and_a_space_flag(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repo_world(world, tmp_path, monkeypatch)
+    world["spaces"] = [{"id": "a", "name": "other"}, {"id": "b", "name": "other"}]
+    two = _check(
+        world, "sess", repo="other", target="container", prompt="go", reason="x"
+    )
+    _refusal(two, "2 herdr spaces are named other")
+    bad = _check(world, "sess", repo="other", target="container", prompt="", space="x")
+    for needle in ("non-empty --prompt", "--space cannot"):
+        _refusal(bad, needle)
+
+
+def test_window_owned_refuses_a_child_terminal_and_a_foreign_space(world: dict) -> None:
+    world["details"]["c"] = {"parent": "t1", "labels": {"herdr.space": "s"}}
+    world["details"]["f"] = {"parent": None, "labels": {"herdr.space": "other"}}
+    world["details"]["ok"] = {"parent": None, "labels": {"herdr.space": "s"}}
+    run = _runner(world)
+    assert "child of t1" in al.window_owned(run, "c", "s")
+    assert "not s" in al.window_owned(run, "f", "s")
+    assert al.window_owned(run, "ok", "s") == ""
+
+
+def test_repo_session_refuses_a_flag_like_prompt_and_a_bad_repo_name(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repo_world(world, tmp_path, monkeypatch)
+    flag = _check(world, "sess", repo="other", target="container", prompt="--name=x")
+    _refusal(flag, "must not start with '-'")
+    bad = _check(world, "sess", repo="../other", target="container", prompt="go")
+    _refusal(bad, "invalid or DOTFILES_REPOS_ROOT")
+    assert not any("no worktree on branch" in r for r in bad.reasons)
+
+
+def test_container_verify_needs_the_named_claude_process_in_the_guest(
+    world: dict,
+) -> None:
+    plan = al.Plan("sess")
+    plan.target, plan.repo, plan.prompt_text = "container", "other", "go now"
+    world["ps"] = (
+        " 9 /bin/sh -c claude --name sess --remote-control sess"  # mise echo / wrapper, not claude
+    )
+    ok, why = al.verify(plan, "t9", _runner(world), time.monotonic())
+    assert not ok and "no claude session named sess" in why
+    world["ps"] = " 9 /h/claude --name sess --remote-control sess"
+    assert al.verify(plan, "t9", _runner(world), time.monotonic())[0]
+
+
+PS = (
+    " 11 /home/dev/.local/bin/claude --name a-claude --remote-control a-claude --continue\n"
+    " 12 /home/dev/.local/bin/claude --name b-claude --remote-control b-claude\n"
+    " 13 node cli.js mcp --name a-claude --remote-control a-claude\n"
+    " 14 /bin/sh -c claude --name a-claude --remote-control a-claude\n"
+)
+
+
+def test_session_pids_match_the_session_name_exactly_and_only_claude() -> None:
+    assert al.session_pids(PS, "a-claude") == [11]
+    assert al.session_pids(PS, "b-claude") == [12]
+    assert al.session_pids(PS, "a") == []
+    prompt_words = (
+        " 15 /x/claude --name c --remote-control c -- go --name d --remote-control d"
+    )
+    assert al.session_pids(prompt_words, "c") == [15]
+    assert al.session_pids(prompt_words, "d") == []
+
+
+def test_a_live_guest_session_refuses_unless_replace_and_end_waits_for_exit(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repo_world(world, tmp_path, monkeypatch)
+    world["ps"] = PS
+    kw: dict = {
+        "repo": "other",
+        "target": "container",
+        "prompt": "go",
+        "reason": "fixture",
+    }
+    plan = _check(world, "a-claude", **kw)
+    _refusal(plan, "already runs in proj-other (pid 11)")
+    plan = _check(world, "a-claude", replace=True, **kw)
+    assert plan.reasons == [] and plan.guest_pids == [11]
+    assert al.end_guest_session(plan, _runner(world)) == ""
+    assert len(world["killed"]) == 1 and world["killed"][0].endswith("&& kill -TERM 11")
+    assert "--name a-claude --remote-control a-claude" in world["killed"][0]
+
+
+def test_end_guest_session_does_not_report_success_when_the_process_read_fails() -> (
+    None
+):
+    plan = al.Plan("a-claude")
+    plan.repo = "other"
+    reads = iter([(0, PS), (0, ""), (1, "")])  # list, kill ok, then the re-read fails
+
+    def run(argv):
+        return next(reads)
+
+    assert "cannot read the processes" in al.end_guest_session(plan, run)
+
+
+def test_dotfiles_v2_uses_the_bare_project_selector_and_the_pinned_export() -> None:
+    assert al.project_arg("dotfiles-v2") == "dotfiles-v2"
+    assert al.project_arg("cpp-core") == "ray-manaloto/cpp-core"
+    argv = al.guest_shell("dotfiles-v2", "ps")
+    assert argv[:3] == ["mise", "-C", str(al.REPO)] and argv[-2] == "dotfiles-v2"
+
+
+def test_container_target_refuses_a_repo_name_the_project_guest_cannot_take(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repo_world(world, tmp_path, monkeypatch)
+    plan = _check(
+        world, "sess", repo="my_repo", target="container", prompt="go", reason="x"
+    )
+    _refusal(plan, "cannot be a project guest")
