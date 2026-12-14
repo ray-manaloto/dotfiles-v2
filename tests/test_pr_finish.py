@@ -858,7 +858,8 @@ LIMIT_NOTICE = (
     "<!-- coderabbit-ai-generated:v1 -->\n\n"
     "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
     "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n"
-    "> [!WARNING]\n> ## Review limit reached\n>\n> {reason}\n"
+    "> [!WARNING]\n> ## Review limit reached\n>\n> {reason}\n\n"
+    "<!-- end of auto-generated comment: rate limited by coderabbit.ai -->\n"
 )
 
 
@@ -1412,3 +1413,32 @@ def test_coderabbit_limit_notice_is_decided_on_real_comment_bodies():
     # An unterminated boilerplate region hides nothing.
     cut = notice.replace("<!-- tips_end -->", "")
     assert not pf.is_coderabbit_limit_notice(bot("coderabbitai[bot]", 4, cut))
+
+
+def test_coderabbit_limit_notice_hides_nothing_in_quotes_or_boilerplate():
+    notice = (
+        ROOT / "tests/fixtures/coderabbit-comments/limit-notice-only.txt"
+    ).read_text()
+
+    def pending(body: str) -> bool:
+        return not pf.is_coderabbit_limit_notice(bot("coderabbitai[bot]", 1, body))
+
+    assert not pending(notice)
+    # Finding text quoted after the notice block, indented, inside boilerplate, or across mismatched markers.
+    assert pending(notice + "\n> **Actionable comments posted: 3**\n> finding\n")
+    assert pending(notice + "\n    > quoted finding\n")
+    assert pending(
+        notice.replace("<!-- tips_start -->", "<!-- tips_start -->\n## Walkthrough")
+    )
+    assert pending(notice.replace("<!-- autopilot:end -->", "<!-- tips_end -->"))
+    assert pending(
+        notice.replace(
+            "> ## Review limit reached", "> ## Review limit reached\n> ### Finding"
+        )
+    )
+    assert pending(
+        notice.replace(
+            "<!-- end of auto-generated comment: rate limited by coderabbit.ai -->\n",
+            "",
+        )
+    )

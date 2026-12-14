@@ -679,38 +679,79 @@ CODERABBIT_BOT = "coderabbitai[bot]"
 CODERABBIT_LIMIT_MARKER = (
     "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->"
 )
-# CodeRabbit's fixed boilerplate regions (autofix checkbox, share footer, change-stack link). A region whose end
-# marker is missing is not removed, so it stays visible and the comment stays pending.
-_CODERABBIT_BOILERPLATE = re.compile(
-    r"<!-- (autopilot:start|tips_start|review_stack_entry_start) -->.*?"
-    r"<!-- (autopilot:end|tips_end|review_stack_entry_end) -->",
-    re.DOTALL,
-)
-_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_CR_COMMENT_LINE = re.compile(r"^<!--(?:(?!-->).)*-->$")
+_CR_NOTICE_END = "<!-- end of auto-generated comment: rate limited by coderabbit.ai -->"
+# CodeRabbit's fixed boilerplate regions, each a start marker, an allowlist of line shapes and an end marker.
+_CR_REGIONS = {
+    "<!-- autopilot:start -->": (
+        "<!-- autopilot:end -->",
+        (
+            re.compile(
+                r"^[-*] \[ \] <!-- \{.*\} --> <strong title=.*Autofix</strong>.*$"
+            ),
+        ),
+    ),
+    "<!-- tips_start -->": (
+        "<!-- tips_end -->",
+        (
+            re.compile(
+                r"^Thanks for using \[CodeRabbit\]\(https://coderabbit\.ai[^)]*\)!.*$"
+            ),
+            re.compile(
+                r"^</?(?:details|dl|dd)>$|^<br>$|^<summary><strong>Share</strong></summary>$"
+            ),
+            re.compile(r"^[-*] \[(?:X|Mastodon|Reddit|LinkedIn)\]\(https://[^\s)]+\)$"),
+        ),
+    ),
+    "<!-- review_stack_entry_start -->": (
+        "<!-- review_stack_entry_end -->",
+        (re.compile(r'^<a href="https://app\.coderabbit\.ai/[^"]*">.*</a>$'),),
+    ),
+}
 
 
 def is_coderabbit_limit_notice(comment: dict) -> bool:
     """CodeRabbit's own 'Review limit reached' issue comment (free-tier or cancelled-subscription cap) and nothing else.
 
-    Decided positively (D3: a rate-limited review is best effort, but a finding must never be skipped): the bot's
-    issue comment carries the rate-limit marker line and the `## Review limit reached` heading, and once the notice's
-    blockquote, HTML comments and CodeRabbit's fixed boilerplate regions are removed, no visible text is left. A
-    walkthrough, a pre-merge table or any unknown addition leaves text behind, so the comment stays pending.
+    Decided positively, line by line, and closed on anything unknown (D3: a rate-limited review is best effort, but
+    a finding must never be skipped). Every line must be one of: blank; a one-line HTML comment; a line of the
+    notice block (between the rate-limit marker and its end comment: column-0 `>` quote lines whose only heading is
+    `## Review limit reached`); or a line of one of CodeRabbit's fixed boilerplate regions (autofix checkbox, share
+    footer, change-stack link), each matching its own allowlist with paired start and end markers. A walkthrough,
+    a pre-merge table, quoted text outside the notice block or any unknown addition makes the comment pending.
     """
-    body = comment.get("body") or ""
-    if (
-        (comment.get("user") or {}).get("login") != CODERABBIT_BOT
-        or CODERABBIT_LIMIT_MARKER not in body
-        or not any(
-            ln.lstrip("> ").strip() == "## Review limit reached"
-            for ln in body.splitlines()
-        )
-    ):
+    if (comment.get("user") or {}).get("login") != CODERABBIT_BOT:
         return False
-    rest = _HTML_COMMENT.sub("", _CODERABBIT_BOILERPLATE.sub("", body))
-    return not any(
-        ln.strip() and not ln.lstrip().startswith(">") for ln in rest.splitlines()
-    )
+    in_notice = seen_notice = seen_heading = False
+    end_marker = ""
+    shapes: tuple = ()
+    for raw in (comment.get("body") or "").splitlines():
+        line = raw.strip()
+        if end_marker:
+            if line == end_marker:
+                end_marker = ""
+            elif line and not any(sh.match(line) for sh in shapes):
+                return False
+        elif in_notice:
+            if line == _CR_NOTICE_END:
+                in_notice = False
+            elif not line:
+                continue
+            elif not raw.startswith(">"):
+                return False
+            elif raw.lstrip("> ").startswith("#"):
+                if raw.lstrip("> ").strip() != "## Review limit reached":
+                    return False
+                seen_heading = True
+        elif not line:
+            continue
+        elif line == CODERABBIT_LIMIT_MARKER:
+            in_notice = seen_notice = True
+        elif line in _CR_REGIONS:
+            end_marker, shapes = _CR_REGIONS[line]
+        elif not _CR_COMMENT_LINE.match(line) or raw != line:
+            return False
+    return seen_notice and seen_heading and not in_notice and not end_marker
 
 
 def _posted_after(reply: dict, parent: dict) -> bool:
