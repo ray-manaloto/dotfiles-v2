@@ -217,11 +217,12 @@ def kill_lease(lease: dict, reason: str) -> str:
         except PermissionError as exc:
             kill_error = exc
         verify = time.time() + KILL_VERIFY_SECONDS
-        while time.time() < verify and group_live(pgid, started):
-            time.sleep(0.05)
-        if group_live(pgid, started):
-            # Keep the lease so the survivors stay tracked and a later sweep can retry.
+        survivors = live_members(pgid, started)
+        while (survivors is None or survivors) and time.time() < verify:
+            time.sleep(0.1)
             survivors = live_members(pgid, started)
+        if survivors is None or survivors:
+            # Keep the lease so the survivors stay tracked and a later sweep can retry.
             detail = f"; SIGKILL failed: {kill_error}" if kill_error else ""
             raise SystemExit(
                 f"lease: {lease['id']}: group {pgid} still has live members after SIGKILL "
@@ -363,7 +364,7 @@ def cmd_kill(args: argparse.Namespace) -> int:
 
 
 def cmd_sweep(args: argparse.Namespace) -> int:
-    expired = dead = 0
+    expired = dead = survivors = 0
     for lease in all_leases():
         state = pid_state(lease)
         if state == "gone":
@@ -384,11 +385,12 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 try:
                     emit(f"{lease['id']}: {kill_lease(lease, 'expired')}")
                 except SystemExit as exc:
+                    survivors += 1
                     emit(f"{lease['id']}: skipped: {exc}")
     if args.check and expired:
         return 1
-    emit(f"sweep: {expired} expired, {dead} dead")
-    return 0
+    emit(f"sweep: {expired} expired, {dead} dead, {survivors} not killed")
+    return 1 if survivors else 0
 
 
 def build_parser() -> argparse.ArgumentParser:

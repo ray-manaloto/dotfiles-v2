@@ -91,7 +91,15 @@ def test_sweep_check_flags_then_kills_an_expired_lease(capsys, monkeypatch):
         }[pgid]
 
     monkeypatch.setattr(lease.os, "killpg", fake_killpg)
+    real_live_members = lease.live_members
     monkeypatch.setattr(lease, "group_live", fake_group_live)
+    monkeypatch.setattr(
+        lease,
+        "live_members",
+        lambda pgid, started=None: (
+            [pgid + 1, pgid + 2] if fake_group_live(pgid) else []
+        ),
+    )
     monkeypatch.setattr(lease, "pid_state", lambda rec: "alive")
     monkeypatch.setattr(lease, "KILL_GRACE_SECONDS", 0.0)
     monkeypatch.setattr(lease, "KILL_VERIFY_SECONDS", 0.0)
@@ -133,9 +141,19 @@ def test_sweep_check_flags_then_kills_an_expired_lease(capsys, monkeypatch):
     # survivors after SIGKILL (still live, or SIGKILL refused): report them, keep the lease,
     # never claim `killed`
     for pgid in (4646, 4747):
-        with pytest.raises(SystemExit, match="still has live members after SIGKILL"):
+        with pytest.raises(
+            SystemExit,
+            match=rf"still has live members after SIGKILL \(pids \[{pgid + 1}, {pgid + 2}\]\)"
+            + ("; SIGKILL failed: .*Operation not permitted" if pgid == 4747 else ""),
+        ):
             lease.kill_lease(add(pgid), "test")
         assert lease.lease_path(f"lease{pgid}").exists()
+    lease.lease_path("lease4545").unlink()  # its EPERM was asserted above
+    # the sweep reports the survivors and exits non-zero rather than claiming success
+    assert lease.main(["sweep"]) == 1
+    out = capsys.readouterr().out
+    assert "lease4646: skipped" in out and "lease4747: skipped" in out
+    assert "2 not killed" in out
     # a group id reused by an unrelated group (pid == pgid, different start time) is not ours;
     # members of our own group whose leader exited are
     ps_table = [
@@ -149,12 +167,23 @@ def test_sweep_check_flags_then_kills_an_expired_lease(capsys, monkeypatch):
     def fake_ps(*_a, **_k):
         return SimpleNamespace(returncode=0, stdout="\n".join(ps_table))
 
+    monkeypatch.setattr(lease, "live_members", real_live_members)
     monkeypatch.setattr(lease.subprocess, "run", fake_ps)
     assert lease.live_members(100, "Sun Dec 6 10:00:00 2026") == [100, 101]
     assert lease.live_members(100, "Sat Dec  5 08:00:00 2026") == []  # pgid reused
     assert lease.live_members(200, "Mon Dec 7 11:00:00 2026") == [200]  # zombie skipped
     assert lease.live_members(300, "Sun Dec  6 08:00:00 2026") == [301]  # leader gone
     assert lease.live_members(999) == []
+    # an unreadable ps is unknown, and unknown means live
+    monkeypatch.setattr(
+        lease.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=1, stdout=""),
+    )
+    assert lease.live_members(100) is None
+    monkeypatch.undo()
+    monkeypatch.setattr(lease, "live_members", lambda pgid, started=None: None)
+    assert lease.group_live(100) is True
 
 
 def test_watchdog_enforces_the_deadline(capsys):
