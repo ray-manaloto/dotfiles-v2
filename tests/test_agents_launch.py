@@ -1501,6 +1501,7 @@ GOOD_ADMISSION = {
         {k: v for k, v in GOOD_ADMISSION.items() if k != "load_factor"},
         {**GOOD_ADMISSION, "psi_mem_max": True},
         {**GOOD_ADMISSION, "psi_mem_max": -1},
+        {**GOOD_ADMISSION, "psi_mem_max": 10**400},  # too large for a float
         "not-a-block",
     ],
 )

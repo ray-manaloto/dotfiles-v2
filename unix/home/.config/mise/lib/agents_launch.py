@@ -88,7 +88,11 @@ def admission_thresholds(path: Path = REGISTRY) -> dict:
     for key, value in values.items():
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"{path}: {key} must be a number")
-        if not math.isfinite(value) or value < 0:
+        try:
+            ok = math.isfinite(value) and value >= 0
+        except OverflowError:  # an int too large for a float
+            ok = False
+        if not ok:
             raise ValueError(f"{path}: {key} must be a number >= 0")
     return values
 

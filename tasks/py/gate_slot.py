@@ -289,7 +289,11 @@ def admission_thresholds() -> dict[str, float]:
     for key, value in values.items():
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             die(EX_FAIL_CLOSED, f"{path}: admission.{key} must be a number")
-        if not math.isfinite(value) or value < 0:
+        try:
+            ok = math.isfinite(value) and value >= 0
+        except OverflowError:  # an int too large for a float
+            ok = False
+        if not ok:
             die(EX_FAIL_CLOSED, f"{path}: admission.{key} must be a number >= 0")
     return {key: float(value) for key, value in values.items()}
 

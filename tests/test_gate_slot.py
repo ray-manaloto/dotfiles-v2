@@ -1872,3 +1872,15 @@ def test_status_json_thresholds_reflect_env_overrides(tmp_path: Path) -> None:
     verdict = json.loads(res.stdout)
     assert verdict["thresholds"]["psi_mem_max"] == 40
     assert verdict["admit"] is True and verdict["thresholds"]["psi_cpu_max"] == 90
+
+
+def test_status_json_fails_closed_on_an_oversized_threshold(tmp_path: Path) -> None:
+    (tmp_path / "slots").mkdir()
+    reg = tmp_path / "reg.json"
+    reg.write_text(
+        registry_json(95).replace('"psi_mem_max": 25', '"psi_mem_max": 1' + "0" * 400)
+    )
+    res = gate(
+        tmp_path / "slots", 5, "--status", "--json", DOTFILES_GATE_REGISTRY=str(reg)
+    )
+    assert res.returncode == 70 and "psi_mem_max" in res.stderr and not res.stdout

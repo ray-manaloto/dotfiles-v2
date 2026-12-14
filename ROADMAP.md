@@ -49,7 +49,7 @@
     - Freeze, but keep CI green: work that moves no row waits in the backlog;
       anything that turns main's checks red is fixed immediately.
     - Admission is resource-based (D152):
-      `mise run gate:slot --status`; a held task stays queued.
+      `mise run gate:slot --status --json`; a held task stays queued.
     - Stop rule: 2 review rounds per PR; after that only critical and high
       findings get commits. Bot and AI reviews are advisory and a depleted service
       never blocks (G44 enforces this in `pr:finish`).
@@ -291,7 +291,7 @@
     tracker: Antigravity CLI (`agy`) Remote Control macOS bugs.
 - [ ] **Backlog (2026-11-30 lead tracker):** one line per slug; each runs in its
   own `wt/<slug>` worktree with a `planning-with-files` plan. Admission is
-  resource-based (`mise run gate:slot --status`); held tasks wait here.
+  resource-based (`mise run gate:slot --status --json`); held tasks wait here.
   - [ ] `codex-marketplace-pin` (PR `#322`): commit-pin hook-bearing Codex
     marketplaces so upstream commits stop re-prompting hook approval.
   - [ ] `load-flaky-wallclock` (PR `#326`): load-aware wall-clock gates.
