@@ -429,6 +429,11 @@ def run_host_steps(env: dict[str, str], repo_root: Path, tmp: Path) -> None:
             )
 
 
+# macos_host tests that need an optional macOS tool may skip for that reason alone; the rest must run.
+MACOS_TOOL_SKIP = "needs herdr-app"
+MACOS_MIN_RAN = 4
+
+
 def run_macos_host_tests(env: dict[str, str], repo_root: Path, tmp: Path) -> None:
     """The `macos_host` pytest subset on this machine: the guest cannot run it (Linux skips it) and CI is
     Linux only. Only a macOS shipping machine runs it; the guest runs every other test."""
@@ -451,19 +456,34 @@ def run_macos_host_tests(env: dict[str, str], repo_root: Path, tmp: Path) -> Non
             "--junitxml",
             str(junit),
         ],
-        env={**env, "DOTFILES_GATE_NO_AUTO_SLOT": "1"},
+        env={
+            **{
+                k: v
+                for k, v in env.items()
+                if k not in ("UV_WORKING_DIR", "UV_ENV_FILE")
+            },
+            "DOTFILES_GATE_NO_AUTO_SLOT": "1",
+        },
         close_fds=False,
         check=True,
         cwd=repo_root,
     )
     cases = ElementTree.parse(junit).findall(".//testcase")
-    if not cases or any(
-        case.find(tag) is not None
-        for case in cases
-        for tag in ("skipped", "error", "failure")
-    ):
+    ran = 0
+    for case in cases:
+        if any(case.find(tag) is not None for tag in ("error", "failure")):
+            sys.exit("A macos_host test failed. No local gates receipt issued.")
+        skipped = case.find("skipped")
+        if skipped is None:
+            ran += 1
+        elif MACOS_TOOL_SKIP not in skipped.get("message", ""):
+            sys.exit(
+                "A macos_host test was skipped for a reason other than a missing optional tool. "
+                "No local gates receipt issued."
+            )
+    if ran < MACOS_MIN_RAN:
         sys.exit(
-            "The macos_host tests did not all run and pass here. No local gates receipt issued."
+            f"Only {ran} macos_host tests ran (expected at least {MACOS_MIN_RAN}). No local gates receipt issued."
         )
 
 

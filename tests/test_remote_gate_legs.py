@@ -451,7 +451,7 @@ def test_macos_subset_is_skipped_off_darwin(tmp_path: Path, monkeypatch) -> None
     "xml",
     [
         "<testsuites><testsuite/></testsuites>",
-        "<testsuites><testsuite><testcase name='a'><skipped/></testcase></testsuite></testsuites>",
+        "<testsuites><testsuite><testcase name='a'><skipped message='no'/></testcase></testsuite></testsuites>",
         "<testsuites><testsuite><testcase name='a'><failure/></testcase></testsuite></testsuites>",
     ],
 )
@@ -466,6 +466,11 @@ def test_macos_subset_needs_every_case_to_run_and_pass(
 
 def test_macos_subset_passes_when_all_cases_pass(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(receipt_mod.sys, "platform", "darwin")
-    ok = "<testsuites><testsuite><testcase name='a'/></testsuite></testsuites>"
+    ok = (
+        "<testsuites><testsuite>"
+        + "<testcase name='a'/>" * 4
+        + "<testcase name='h'><skipped message='x needs herdr-app y'/></testcase>"
+        + "</testsuite></testsuites>"
+    )
     monkeypatch.setattr(receipt_mod.subprocess, "run", _fake_pytest(ok))
     receipt_mod.run_macos_host_tests({}, tmp_path, tmp_path)

@@ -1079,6 +1079,7 @@ def test_herdr_check_overload_policy_and_timeout_handling(
     ]
 
 
+@pytest.mark.macos_host
 @pytest.mark.skipif(
     not (shutil.which("herdr-app") and sys.platform == "darwin"),
     reason="herdr-app check needs herdr-app on macOS",
