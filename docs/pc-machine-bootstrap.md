@@ -497,7 +497,7 @@ check and its removal; the source tree is not isolated during the copy.
 
 Trash entries are kept for `DOTFILES_TRASH_RETENTION_DAYS` (default 30, declared once in the global mise `config.toml`
 `[env]`; owner: "make configurable, default to 30 days"). `host:prune --apply`, run daily by `maintenance:daily`, removes older
-entries and their `.trashinfo` (age is the newer of the `.trashinfo` `DeletionDate` and the timestamp suffix; an entry with neither, or not owned by you, is left in place and named; scans and deletes go through `O_NOFOLLOW` directory descriptors, and `.trashinfo` files with no entry go too; a dry run only lists them), and the doctor check
+entries and their `.trashinfo` (age is the newer of the `.trashinfo` `DeletionDate` and the timestamp suffix; an entry with neither, or not owned by you, is left in place and named; scans and deletes go through `O_NOFOLLOW` directory descriptors; an expired entry is first renamed (atomically) with its `.trashinfo` into `Trash/.prune-staging` and deleted there, so a restore never races the delete, and a failed delete stays in staging, named, until the next run retries it by its recorded date (the doctor check fails while staging is non-empty); `.trashinfo` files with no entry go too; a dry run only lists them), and the doctor check
 `trash-retention` fails when one is older than the retention plus 2 days.
 
 Quote the path. If your shell expands `~` to the local home, the

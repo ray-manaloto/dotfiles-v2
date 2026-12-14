@@ -153,13 +153,13 @@ class InfoUnusable(Exception):
     """An info file exists but cannot be trusted or read (symlink, FIFO, directory, foreign-owned, unreadable)."""
 
 
-def read_info(name: str) -> str | None:
-    """Text of info/<name>.trashinfo; None when there is no such file. A file that exists but is not a regular file of
-    ours, or cannot be read, raises InfoUnusable: the entry's age is then unknown and it stays."""
-    if info_fd is None:
+def read_info(name: str, dfd: int | None) -> str | None:
+    """Text of <name>.trashinfo inside directory dfd (info/ or the staging dir); None when there is no such file. A file
+    that exists but is not a regular file of ours, or cannot be read, raises InfoUnusable: the age is then unknown."""
+    if dfd is None:
         return None
     try:
-        fd = os.open(f"{name}.trashinfo", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=info_fd)
+        fd = os.open(f"{name}.trashinfo", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -176,11 +176,11 @@ def read_info(name: str) -> str | None:
         os.close(fd)
 
 
-def deletion_epoch(name: str) -> float | None:
+def deletion_epoch(name: str, dfd: int | None) -> float | None:
     """The newer of the .trashinfo DeletionDate and the pc:trash name suffix (never earlier than either says); None if neither.
     Raises InfoUnusable when an info file exists but cannot be trusted or read."""
     found = []
-    info = read_info(name)  # raises InfoUnusable: the caller keeps the entry
+    info = read_info(name, dfd)  # raises InfoUnusable: the caller keeps the entry
     date = deleted_re.search(info) if info is not None else None
     if date and iso_re.fullmatch(date.group(1)):
         try:
@@ -206,11 +206,11 @@ def same_object(name: str, dir_fd: int, before: os.stat_result) -> bool:
     return (again.st_dev, again.st_ino, again.st_mtime_ns) == (before.st_dev, before.st_ino, before.st_mtime_ns)
 
 
-def mounted_at_or_under(name: str) -> bool:
+def mounted_at_or_under(name: str, dfd: int) -> bool:
     """True when a mount point is the entry or lies inside it (a volume or a same-filesystem bind mount: st_dev cannot see
     those). A missing or unreadable mount table counts as mounted: refuse rather than guess."""
     try:
-        base = os.fsencode(os.readlink(f"/proc/self/fd/{files_fd}")) + b"/" + os.fsencode(name)
+        base = os.fsencode(os.readlink(f"/proc/self/fd/{dfd}")) + b"/" + os.fsencode(name)
         with open("/proc/self/mountinfo", "rb") as fh:  # bytes: a non-UTF-8 mount path must still compare exactly
             for line in fh:
                 point = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m.group(1), 8)]), line.split()[4])
@@ -221,12 +221,12 @@ def mounted_at_or_under(name: str) -> bool:
     return False
 
 
-def prepare_tree(name: str, top: os.stat_result) -> bool:
+def prepare_tree(name: str, top: os.stat_result, dfd: int) -> bool:
     """False when the tree crosses onto another filesystem (a bind mount or volume: rmtree has no mount boundary) or a
     subtree cannot be inspected (rmtree would then stop half way). Directories of ours without owner rwx (read-only
     build trees) get it so rmtree does not stop half way either."""
     unreadable = []
-    for _root, _dirs, _files, dfd in os.fwalk(name, dir_fd=files_fd, follow_symlinks=False, onerror=unreadable.append):
+    for _root, _dirs, _files, dfd in os.fwalk(name, dir_fd=dfd, follow_symlinks=False, onerror=unreadable.append):
         here = os.fstat(dfd)
         if here.st_dev != top.st_dev:
             return False
@@ -236,6 +236,99 @@ def prepare_tree(name: str, top: os.stat_result) -> bool:
 
 
 failed = False
+STAGE = ".prune-staging"
+stage_fd = None
+
+
+def get_stage(create: bool) -> int | None:
+    """Trash/.prune-staging, a private directory beside files/ and info/ (same filesystem, so a rename into it is atomic).
+    None when absent and not asked to create it."""
+    global stage_fd
+    if stage_fd is None:
+        if create:
+            try:
+                os.mkdir(STAGE, 0o700, dir_fd=trash_fd)
+            except FileExistsError:
+                pass
+        stage_fd = open_dir(STAGE, trash_fd)
+        if stage_fd is not None and os.fstat(stage_fd).st_dev != os.fstat(files_fd).st_dev:
+            refuse(f"Trash/{STAGE} is on another filesystem than Trash/files; refusing")
+    return stage_fd
+
+
+def delete_staged(name: str, st: os.stat_result, where: str, note: str) -> None:
+    """Delete an entry that already sits in staging, then its staged info. A failure leaves it in staging, named, and fails the run."""
+    global failed
+    try:
+        if stat.S_ISDIR(st.st_mode):
+            if mounted_at_or_under(name, stage_fd) or not prepare_tree(name, st, stage_fd):
+                print(f"ERROR Trash retention: {where}: crosses a filesystem boundary or cannot be inspected: left in Trash/{STAGE}/{name}", file=sys.stderr)
+                failed = True
+                return
+            shutil.rmtree(name, dir_fd=stage_fd)
+        else:
+            os.unlink(name, dir_fd=stage_fd)
+        try:
+            os.unlink(f"{name}.trashinfo", dir_fd=stage_fd)
+        except FileNotFoundError:
+            pass
+    except OSError as exc:
+        print(f"ERROR Trash retention: {where}: {exc}: left in Trash/{STAGE}/{name}", file=sys.stderr)
+        failed = True
+        return
+    print(f"REMOVED Trash entry: {note}")
+
+
+# 1. Leftovers of an interrupted run. A staged entry keeps its info beside it, so its recorded deletion date (and name
+#    suffix) decides, by the same rule as a live entry and never by mtime: past the retention it goes, anything else
+#    (no date, unreadable info) stays in staging, named. Staged infos with no entry age by the newest of date and mtime.
+sfd = get_stage(False)
+if sfd is not None:
+    with os.scandir(sfd) as scan:
+        staged = sorted(scan, key=lambda e: e.name)
+    names = {e.name for e in staged}
+    for item in staged:
+        name = item.name
+        where = f"Trash/{STAGE}/{name}"
+        try:
+            st = item.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if st.st_uid != uid:
+            print(f"SKIP  staged Trash entry {where}: not owned by you: left in staging")
+            continue
+        is_info = name.endswith(".trashinfo") and stat.S_ISREG(st.st_mode)
+        if is_info and name.removesuffix(".trashinfo") in names:
+            continue  # the info of a staged entry: handled with it
+        try:
+            if is_info:
+                stem = name.removesuffix(".trashinfo")
+                epoch = max(x for x in (deletion_epoch(stem, sfd), st.st_mtime) if x is not None)
+            else:
+                epoch = deletion_epoch(name, sfd)
+        except InfoUnusable:
+            epoch = None
+        if epoch is None:
+            print(f"SKIP  staged Trash entry {where}: no deletion date: left in staging")
+            continue
+        if epoch >= cutoff:
+            continue
+        note = f"{where} (age {int((now - epoch) // 86400)}d > {raw_days}d)"
+        if not apply:
+            print(f"WOULD REMOVE staged Trash {'info' if is_info else 'entry'}: {note}")
+            continue
+        if is_info:
+            try:
+                os.unlink(name, dir_fd=sfd)
+            except OSError as exc:
+                print(f"ERROR Trash retention: {where}: {exc}", file=sys.stderr)
+                failed = True
+                continue
+            print(f"REMOVED staged Trash info: {note}")
+        else:
+            delete_staged(name, st, where, note)
+
+# 2. Live entries.
 with os.scandir(files_fd) as scan:
     entries = sorted(scan, key=lambda e: e.name)
 for entry in entries:
@@ -248,7 +341,7 @@ for entry in entries:
         print(f"SKIP  Trash entry {where}: not owned by you: left in place")
         continue
     try:
-        epoch = deletion_epoch(entry.name)
+        epoch = deletion_epoch(entry.name, info_fd)
     except InfoUnusable:
         epoch = None
     if epoch is None:
@@ -260,27 +353,62 @@ for entry in entries:
     if not apply:
         print(f"WOULD REMOVE Trash entry: {note}")
         continue
+    # Claim the entry by an atomic rename into staging, then delete it there: a restore before the rename makes the
+    # rename fail (the entry is kept), a restore after it finds nothing. The rmtree never walks a directory a user can
+    # still reach through Trash/files.
+    name = entry.name
+    sfd = get_stage(True)
     try:
-        if not same_object(entry.name, files_fd, st):
+        if not same_object(name, files_fd, st):
             print(f"SKIP  Trash entry {where}: changed while pruning: left in place")
             continue
-        if stat.S_ISDIR(st.st_mode):
-            if mounted_at_or_under(entry.name) or not prepare_tree(entry.name, st):
-                print(f"SKIP  Trash entry {where}: crosses a filesystem boundary or cannot be inspected: left in place")
-                continue
-            shutil.rmtree(entry.name, dir_fd=files_fd)
-        else:
-            os.unlink(entry.name, dir_fd=files_fd)
-        if info_fd is not None:
-            try:
-                os.unlink(f"{entry.name}.trashinfo", dir_fd=info_fd)
-            except FileNotFoundError:
-                pass
+        # before the staging rename
+        try:
+            os.stat(name, dir_fd=sfd, follow_symlinks=False)
+            print(f"SKIP  Trash entry {where}: Trash/{STAGE} already holds an entry of that name: left in place")
+            continue
+        except FileNotFoundError:
+            pass
+        os.rename(name, name, src_dir_fd=files_fd, dst_dir_fd=sfd)
+    except FileNotFoundError:
+        print(f"SKIP  Trash entry {where}: restored or moved away before it could be staged: kept")
+        continue
     except OSError as exc:
-        print(f"ERROR Trash retention: {where}: {exc}", file=sys.stderr)
+        print(f"ERROR Trash retention: {where}: cannot stage it: {exc}", file=sys.stderr)
         failed = True
         continue
-    print(f"REMOVED Trash entry: {note}")
+
+    def put_back(reason: str) -> None:
+        """Return a staged entry to files/ (never over an existing name); otherwise leave it staged and say so."""
+        global failed
+        try:
+            os.stat(name, dir_fd=files_fd, follow_symlinks=False)
+            raise FileExistsError(name)
+        except FileNotFoundError:
+            os.rename(name, name, src_dir_fd=sfd, dst_dir_fd=files_fd)
+            print(f"ERROR Trash retention: {where}: {reason}: put back in Trash/files", file=sys.stderr)
+        except OSError as exc:
+            print(f"ERROR Trash retention: {where}: {reason}; could not put it back ({exc}): left in Trash/{STAGE}/{name}", file=sys.stderr)
+        failed = True
+
+    try:
+        staged_st = os.stat(name, dir_fd=sfd, follow_symlinks=False)
+    except OSError as exc:
+        print(f"ERROR Trash retention: {where}: staged entry unreadable: {exc}", file=sys.stderr)
+        failed = True
+        continue
+    if (staged_st.st_dev, staged_st.st_ino) != (st.st_dev, st.st_ino):
+        put_back("a different object than the one selected reached staging")
+        continue
+    if info_fd is not None:
+        try:
+            os.rename(f"{name}.trashinfo", f"{name}.trashinfo", src_dir_fd=info_fd, dst_dir_fd=sfd)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            put_back(f"cannot stage its info ({exc})")
+            continue
+    delete_staged(name, staged_st, where, note)
 
 # Orphan info files (no entry in files/). A pc:trash reservation in flight has a fresh DeletionDate and mtime, so the
 # newest of the date, the name suffix and the info file's own mtime decides: never earlier than any of them says.
@@ -305,7 +433,7 @@ if info_fd is not None:
         except OSError:
             continue
         try:
-            epoch = max(x for x in (deletion_epoch(stem), st.st_mtime) if x is not None)
+            epoch = max(x for x in (deletion_epoch(stem, info_fd), st.st_mtime) if x is not None)
         except InfoUnusable:
             continue  # the record exists but cannot be read: its date is unknown, keep it
         if epoch >= cutoff:
