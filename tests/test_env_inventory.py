@@ -963,5 +963,6 @@ def test_vm_home_probe_failure_is_visible_and_guesses_no_account_home(
         and "HOME probe" in (e.message or "")
         for e in inv.errors
     )
+    assert any("printenv" in argv and "HOME" in argv for argv in invoked)
     # Home-dependent probes are skipped, so no command names a guessed account home.
     assert not any("mise" in argv and "-C" in argv for argv in invoked)
