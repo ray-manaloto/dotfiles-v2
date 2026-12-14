@@ -39,6 +39,7 @@ HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parents[2] / "unix/home/.config/mise/lib"))
 import ci_changes  # noqa: E402
+import gh_reply  # noqa: E402  (the pinned repository name: one source)
 import owner_acceptance  # noqa: E402
 import ready_table as rt  # noqa: E402  (reused: transports' names, holds, run())
 
@@ -385,6 +386,20 @@ def held_targets() -> tuple[dict[str, str], dict[str, Any]]:
     return held, meta
 
 
+def is_mac_host() -> bool:
+    """True only on the physical Mac: Darwin and not a virtual machine (the tart guest is Darwin too)."""
+    if sys.platform != "darwin":
+        return False
+    proc = subprocess.run(
+        ["sysctl", "-n", "kern.hv_vmm_present"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
+    return proc.returncode == 0 and proc.stdout.strip() == "0"
+
+
 def transport(name: str) -> list[str]:
     ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "pc"]
     if name == "mac":
@@ -454,10 +469,13 @@ def parse_output(
     """({"kind:name": {ref: {rc, secs, msg}}, "doctor": {ref: {name: status}}}, incomplete-reason or None)."""
     items: dict[str, dict[str, Any]] = {}
     doctor: dict[str, dict[str, str]] = {}
-    lines = end = 0
+    lines = 0
+    end: int | None = (
+        None  # None: no end marker at all; 0 is a completed run with no item rows
+    )
     for line in out.splitlines():
         if line.startswith("LP-END|"):
-            end = int(line.split("|", 1)[1] or -1) if line[7:].isdigit() else -1
+            end = int(line[7:]) if line[7:].isdigit() else -1
             continue
         if line.startswith("LPJ|"):
             lines += 1
@@ -478,7 +496,7 @@ def parse_output(
                 "secs": secs,
                 "msg": msg.strip(),
             }
-    if not end or end != lines:
+    if end is None or end != lines:
         return {
             "items": items,
             "doctor": doctor,
@@ -541,10 +559,34 @@ def cleanup_script(run_id: str) -> str:
     )
 
 
+def partial_failures(parsed: dict[str, Any]) -> dict[str, str]:
+    """Head failures present in output that ended early: {item: "NEW-FAILURE"}. The base may not have run yet, so a red
+    head item counts unless the base was parsed and red too; a red head doctor row counts the same way."""
+    out = {
+        k: judge_item(v, changed=k.startswith("check:"))
+        for k, v in parsed["items"].items()
+        if "head" in v and not k.startswith("doctor-run:")
+    }
+    out = {k: v for k, v in out.items() if v == "NEW-FAILURE"}
+    doctor = parsed["doctor"]
+    if "head" in doctor:
+        for name, v in judge_doctor(doctor).items():
+            if v == "NEW-FAILURE":
+                out[f"doctor:{name}"] = v
+    return out
+
+
 def run_env(
     env: str, plan: dict[str, Any], exports: dict[str, str], full: bool
 ) -> dict[str, Any]:
     t_start = time.monotonic()
+    if env == "mac" and not is_mac_host():
+        return {
+            "env": env,
+            "status": "unreachable",
+            "reason": "the runner is not the Mac host (a local shell would record its own results as Mac evidence)",
+            "seconds": 0.0,
+        }
     argv = transport(env)
     run_ids: list[str] = []
     # one retry when the transport itself failed before anything ran (tart exec flakes under load)
@@ -576,11 +618,20 @@ def run_env(
     if crc != 0:
         res["cleanup_error"] = "could not verify the scratch dir was removed"
     if problem:
-        res.update(
-            status="unreachable",
-            reason=problem,
-            seconds=round(time.monotonic() - t_start, 1),
-        )
+        seen = partial_failures(parsed)
+        if seen:  # a failure already parsed is evidence, whatever the transport did afterwards
+            res.update(
+                status="NEW-FAILURE",
+                reason=f"{problem}; failures parsed before it: {', '.join(sorted(seen))}",
+                items={k: {"judged": v} for k, v in seen.items()},
+                seconds=round(time.monotonic() - t_start, 1),
+            )
+        else:
+            res.update(
+                status="unreachable",
+                reason=problem,
+                seconds=round(time.monotonic() - t_start, 1),
+            )
         return res
     # the doctor run's own exit code is non-zero whenever any check fails: its per-check rows are judged instead
     judged = {
@@ -901,8 +952,25 @@ def owner_accepted_targets(root: Path, head: str) -> set[str]:
     return {t for rec in found for t in rec["targets"]}
 
 
+def origin_repo(root: Path) -> str:
+    """owner/name of the origin remote (https, ssh or scp form), "" when there is none."""
+    url = git(root, "remote", "get-url", "origin", check=False).strip()
+    m = re.search(r"[:/]([^/:]+/[^/:]+?)(?:\.git)?/?$", url)
+    return m.group(1) if m else ""
+
+
+def applies(root: Path) -> bool:
+    """The gate is dotfiles-v2's own: identity is the origin remote, never which files exist in the checkout."""
+    return origin_repo(root).lower() == gh_reply.PINNED_REPOSITORY.lower()
+
+
 def cmd_gate(args: argparse.Namespace) -> int:
     root = Path(git(Path(args.repo), "rev-parse", "--show-toplevel").strip())
+    if not applies(root):
+        sys.stdout.write(
+            f"live-proof: not applicable ({origin_repo(root) or 'no origin remote'} is not {gh_reply.PINNED_REPOSITORY})\n"
+        )
+        return 0
     head, base = resolve(root, args)
     if args.at == "merge" and make_plan(root, head, base)["tier"] != "none":
         args.full = args.no_receipt = args.serial = False

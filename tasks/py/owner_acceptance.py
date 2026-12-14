@@ -55,8 +55,8 @@ def accepted(
     for c in comments:
         user = c.get("user") or {}
         login = user.get("login") or ""
-        if not login or user.get("type") != "User":
-            continue
+        if not login or user.get("type") != "User" or c.get("performed_via_github_app"):
+            continue  # a bot, or a comment posted through an App (the agents' identity), never counts
         for rec in parse(c.get("body") or ""):
             if rec["kind"] == kind and rec["sha"] == sha and is_admin(login):
                 found.append({**rec, "login": login, "comment_id": c.get("id")})

@@ -196,3 +196,13 @@ def test_a_caller_set_tmpdir_does_not_widen_the_body_roots(tmp_path, monkeypatch
     monkeypatch.delenv("DOTFILES_CALLER_DIR", raising=False)
     roots = {str(root) for root in gr.body_roots()}
     assert "/etc" not in roots and "/private/etc" not in roots
+
+
+def test_a_body_with_an_owner_accept_line_is_refused(tmp_path):
+    body = tmp_path / "b.txt"
+    body.write_text("thanks\nOWNER-ACCEPT live-proof " + "a" * 40 + " targets=vm\n")
+    with pytest.raises(gr.Refused, match="OWNER-ACCEPT"):
+        gr.read_body(str(body))
+    plain = tmp_path / "ok.txt"
+    plain.write_text("the marker OWNER-ACCEPT in prose, not a line with a sha\n")
+    assert gr.read_body(str(plain)).startswith("the marker")

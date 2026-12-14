@@ -406,3 +406,75 @@ def test_no_resolvable_base_means_the_empty_tree_so_everything_counts(repo):
     head = sh(root, "rev-parse", "HEAD")
     assert lp.resolve_base(root, head, "no-such-branch") == lp.EMPTY_TREE
     assert lp.make_plan(root, head, lp.EMPTY_TREE)["tier"] != "none"
+
+
+# ---- review round 3 (#897): five blocking defects --------------------------------------------------------------
+
+
+def test_an_acceptance_posted_through_an_app_never_counts():
+    sha = "b" * 40
+    line = f"OWNER-ACCEPT live-proof {sha} targets=vm"
+    human = {"id": 1, "user": {"login": "o", "type": "User"}, "body": line}
+    via_app = {**human, "id": 2, "performed_via_github_app": {"slug": "agent"}}
+    got = oa.accepted([via_app, human], "live-proof", sha, lambda _l: True)
+    assert [g["comment_id"] for g in got] == [1]
+
+
+@pytest.mark.parametrize(
+    ("url", "applies"),
+    [
+        ("https://github.com/ray-manaloto/dotfiles-v2.git", True),
+        ("git@github.com:ray-manaloto/dotfiles-v2.git", True),
+        ("https://github.com/ray-manaloto/cpp-core", False),
+        ("", False),
+    ],
+)
+def test_the_gate_applies_to_dotfiles_v2_by_origin_remote_not_by_files(
+    tmp_path, url, applies
+):
+    sh(tmp_path, "init", "-q", "-b", "main")
+    commit(tmp_path, {"mise.toml": "x\n"}, "base")
+    if url:
+        sh(tmp_path, "remote", "add", "origin", url)
+    assert lp.applies(tmp_path) is applies
+
+
+def test_gate_in_another_repo_is_not_applicable_even_with_scoped_files(
+    tmp_path, capsys
+):
+    sh(tmp_path, "init", "-q", "-b", "main")
+    commit(tmp_path, {"README.md": "a\n"}, "base")
+    sh(
+        tmp_path,
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/ray-manaloto/cpp-core.git",
+    )
+    commit(tmp_path, {"mise.toml": "changed\n"}, "config only")
+    rc = lp.main(["gate", "--repo", str(tmp_path), "--at", "ship"])
+    assert rc == 0 and "not applicable" in capsys.readouterr().out
+
+
+def test_end_marker_zero_is_a_completed_run_not_a_dropped_connection():
+    plan = {"checks": [], "tasks": {}, "check_scopes": {}}
+    parsed, problem = lp.parse_output("LP-END|0\n", "pc", plan, False)
+    assert problem is None and parsed["items"] == {}
+    _, dropped = lp.parse_output("", "pc", plan, False)
+    assert dropped
+
+
+def test_a_head_failure_parsed_before_the_connection_dropped_stays_a_failure():
+    plan = {"checks": ["a"], "tasks": {}, "check_scopes": {"a": "global"}}
+    out = "LP|head|check|a|1|0|boom\n"  # no base rows, no end marker
+    parsed, problem = lp.parse_output(out, "pc", plan, False)
+    assert problem
+    assert lp.partial_failures(parsed) == {"check:a": "NEW-FAILURE"}
+    ok = "LP|head|check|a|0|0|\n"
+    assert lp.partial_failures(lp.parse_output(ok, "pc", plan, False)[0]) == {}
+
+
+def test_the_mac_transport_refuses_when_the_runner_is_not_the_mac_host(monkeypatch):
+    monkeypatch.setattr(lp, "is_mac_host", lambda: False)
+    res = lp.run_env("mac", {"checks": [], "tasks": {}, "check_scopes": {}}, {}, False)
+    assert res["status"] == "unreachable" and "not the Mac host" in res["reason"]
