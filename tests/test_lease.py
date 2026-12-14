@@ -69,32 +69,44 @@ def test_kill_never_signals_a_reused_pid(capsys):
 
 def test_sweep_check_flags_then_kills_an_expired_lease(capsys, monkeypatch):
     # Deterministic: no real child, watcher or signal. A real `sleep` raced the lease's own
-    # watchdog (which killed it first and left an unreaped zombie, so macOS killpg failed with EPERM).
-    me = os.getpid()
-    monkeypatch.setattr(lease, "ps_zombie", lambda pid: True)
-    assert lease.pid_state({"pid": me, "started": lease.ps_start(me)}) == "gone"
-    monkeypatch.setattr(lease, "ps_zombie", lambda pid: False)
-    assert lease.pid_state({"pid": me, "started": lease.ps_start(me)}) == "alive"
-
+    # watchdog, which killed it first and left an unreaped zombie on which macOS killpg
+    # fails with EPERM; both outcomes are injected here instead.
     killed = []
+
+    def fake_killpg(pgid, sig):
+        killed.append((pgid, sig))
+        if pgid == 4343:
+            raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(lease.os, "killpg", fake_killpg)
     monkeypatch.setattr(
-        lease.os, "killpg", lambda pgid, sig: killed.append((pgid, sig))
+        lease,
+        "pid_state",
+        lambda rec: "gone" if (rec["pgid"], signal.SIGTERM) in killed else "alive",
     )
-    monkeypatch.setattr(lease, "pid_state", lambda rec: "gone" if killed else "alive")
-    record = {
-        "id": "deadbeef",
-        "name": "t",
-        "pid": 4242,
-        "pgid": 4242,
-        "started": "x",
-        "deadline": time.time() - 1,
-    }
-    lease.save(record)
+    monkeypatch.setattr(lease, "ps_zombie", lambda pid: pid == 4343)
+    expired = time.time() - 1
+    for lease_id, pgid in (("aaaa0001", 4242), ("bbbb0002", 4343)):
+        lease.save(
+            {
+                "id": lease_id,
+                "name": "t",
+                "pid": pgid,
+                "pgid": pgid,
+                "started": "x",
+                "deadline": expired,
+            }
+        )
     assert lease.main(["sweep", "--check"]) == 1
-    assert "EXPIRED deadbeef" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "EXPIRED aaaa0001" in out and "EXPIRED bbbb0002" in out
     assert killed == []
     assert lease.main(["sweep"]) == 0
-    assert killed == [(4242, signal.SIGTERM)]
+    out = capsys.readouterr().out
+    assert "aaaa0001: killed (expired)" in out
+    # the zombie-only group (EPERM, leader is a zombie) counts as already gone
+    assert "bbbb0002: already gone" in out
+    assert killed == [(4242, signal.SIGTERM), (4343, signal.SIGTERM)]
     assert lease.all_leases() == []
 
 

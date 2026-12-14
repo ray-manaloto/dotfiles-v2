@@ -142,10 +142,6 @@ def pid_state(lease: dict) -> str:
         return "gone"
     except PermissionError:
         pass
-    # An exited child its parent has not reaped still answers kill(pid, 0) and ps, but
-    # nothing is left to signal (macOS killpg on a zombie-only group fails with EPERM).
-    if ps_zombie(pid):
-        return "gone"
     started = ps_start(pid)
     if started is None:
         return "unknown"
@@ -174,11 +170,21 @@ def kill_lease(lease: dict, reason: str) -> str:
     except ProcessLookupError:
         lease_path(lease["id"]).unlink(missing_ok=True)
         return "already gone"
+    except PermissionError:
+        # macOS refuses killpg with EPERM on a group whose only member is an exited,
+        # unreaped leader (a zombie): nothing is left to signal.
+        if not ps_zombie(int(lease["pid"])):
+            raise
+        lease_path(lease["id"]).unlink(missing_ok=True)
+        return "already gone"
     deadline = time.time() + KILL_GRACE_SECONDS
-    while time.time() < deadline and alive(lease):
+    pid = int(lease["pid"])
+    while time.time() < deadline and alive(lease) and not ps_zombie(pid):
         time.sleep(0.2)
     if alive(lease):
-        with contextlib.suppress(ProcessLookupError):
+        # A zombie leader still counts as alive; live group members get the KILL, and a
+        # zombie-only group (EPERM on macOS) has nothing left to kill.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(pgid, signal.SIGKILL)
     lease_path(lease["id"]).unlink(missing_ok=True)
     return f"killed ({reason})"
