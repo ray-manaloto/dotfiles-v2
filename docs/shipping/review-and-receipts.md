@@ -86,7 +86,7 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       CI runs its own gates. A new commit or merge requires new evidence.
 
       By default the heavy legs run in the dotfiles-v2 Linux container on the remote host (`DOTFILES_GATE_REMOTE_GUEST`,
-      set in `mise.toml`), so they use no Mac CPU and hold no Mac gate lane: the exact committed HEAD (unpushed commits
+      defaulted in `tasks/pr/ship-gates`), so they use no Mac CPU and hold no Mac gate lane: the exact committed HEAD (unpushed commits
       included) is bundled to a per-run scratch directory there, `hk check --all` runs with only `private-paths`
       excluded (it judges the machine it runs on) plus repo doctor, and `private-paths` runs on the Mac. The receipt
       is written in the Mac worktree only when every leg passed for that HEAD and the worktree is unchanged, and

@@ -53,7 +53,7 @@ def guest_from_env(env: dict[str, str] | None = None) -> str:
     guest = (os.environ if env is None else env).get(GUEST_ENV, "").strip()
     if not guest:
         raise RemoteLegsError(
-            f"{GUEST_ENV} is not set (declared in mise.toml [env]); cannot reach the remote Linux guest"
+            f"{GUEST_ENV} is not set (exported by tasks/pr/ship-gates); cannot reach the remote Linux guest"
         )
     if guest.startswith("-") or any(c.isspace() for c in guest):
         raise RemoteLegsError(f"{GUEST_ENV} must be a plain ssh target, got {guest!r}")

@@ -24,6 +24,9 @@ root=${MISE_PROJECT_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
 # local_gate_receipt imports tomllib (3.11+) and loads doctor_checks.py in-process; after the PATH
 # restore above, bare python3 can be macOS system 3.9.6. Pin mise-managed python via the
 # pre-restore mise binary resolved in this repo's context, never the restored PATH's python3.
+# The one declaration of the remote Linux guest (an ssh target); an ambient value overrides it. It lives here, not in
+# the root mise.toml [env], because pr:ship unsets every project-scoped [env] key before shipkit calls this task.
+export DOTFILES_GATE_REMOTE_GUEST=${DOTFILES_GATE_REMOTE_GUEST:-dev@dotfiles-v2-pc}
 mode=remote
 [[ ${usage_local:-false} == "true" ]] && mode=run
 exec "$("${mise_bin:-mise}" -C "${root}" which python)" -I -B "${root}/tasks/py/local_gate_receipt.py" "${mode}" </dev/null
