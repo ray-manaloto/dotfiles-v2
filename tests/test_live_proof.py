@@ -384,3 +384,18 @@ def test_the_engine_own_files_do_not_force_the_full_doctor(repo):
         "engine",
     )
     assert lp.make_plan(root, head, base)["tier"] == "items"
+
+
+def test_a_changed_check_that_is_red_on_the_head_blocks_even_when_the_base_was_red():
+    item = {"head": {"rc": "2"}, "base": {"rc": "1"}}
+    assert lp.judge_item(item) == "pre-existing-failure"
+    assert lp.judge_item(item, changed=True) == "NEW-FAILURE"
+
+
+def test_a_hold_that_is_gone_invalidates_a_held_record(changed, monkeypatch):
+    root, base, head = changed
+    record(root, head, base, {**GREEN, "pc": {"status": "held", "reason": "owner"}})
+    monkeypatch.setattr(lp, "currently_held", lambda name: name != "pc")
+    assert any("hold is gone" in p for p in lp.gate_problems(root, head, base, "ship"))
+    monkeypatch.setattr(lp, "currently_held", lambda name: True)
+    assert lp.gate_problems(root, head, base, "ship") == []

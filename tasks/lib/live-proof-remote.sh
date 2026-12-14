@@ -29,12 +29,16 @@ base64 -d <<'LP_HEAD_EXPORT' | tar -xz -C "$S/head" || exit 96
 LP_HEAD_EXPORT
 cp -RP "$S/head/." "$S/base/" || exit 96 # the base is the head with the differing paths overlaid (the export carries only the delta)
 rm -f "$S"/base/.lp/check.*.sh
-base64 -d <<'LP_BASE_EXPORT' | tar -xz -C "$S/base" || exit 96
+mkdir -p "$S/delta" || exit 96
+base64 -d <<'LP_BASE_EXPORT' | tar -xz -C "$S/delta" || exit 96
 @BASE_B64@
 LP_BASE_EXPORT
+# remove every path the delta touches (a symlink the head left there must not be written through), then overlay it
 while IFS= read -r gone; do
-	[ -n "$gone" ] && rm -rf -- "${S:?}/base/${gone}"
-done <"$S/base/.lp/deleted"
+	case $gone in '' | /* | *..*) continue ;; esac
+	rm -rf -- "${S:?}/base/${gone}"
+done <"$S/delta/.lp/deleted"
+cp -RP "$S/delta/." "$S/base/" || exit 96
 
 lines=0
 emit() { # ref kind name rc secs msg
@@ -45,6 +49,17 @@ now() { date +%s; }
 # bash 3.2 (the macOS /bin/bash) has no mapfile and trips set -u on empty arrays: every array here is non-empty by construction.
 cenv=(LP_NOP=1)
 [ "${LP_CONTAINER}" = 1 ] && cenv=(container=docker)
+lp_wait() { # pid seconds: waits for the item; a hang is killed and reported as rc 124 (a failure, not "unreachable")
+	local w
+	(sleep "$2" && kill -9 "$1" 2>/dev/null) &
+	w=$!
+	wait "$1"
+	rc=$?
+	kill "$w" 2>/dev/null
+	wait "$w" 2>/dev/null
+	[ "$rc" -eq 137 ] && rc=124
+	return 0
+}
 first_line() { # file: the first 240 characters of the output, newlines and the field separator flattened
 	head -c 240 "$1" 2>/dev/null | tr '|\r\n' '   '
 }
@@ -62,8 +77,8 @@ for ref in head base; do
 		(
 			cd "$S/$ref" || exit 99
 			exec env "${cenv[@]}" "${benv[@]}" bash -e "$f"
-		) >"$S/out.$ref.check.$n" 2>&1 </dev/null
-		rc=$?
+		) >"$S/out.$ref.check.$n" 2>&1 </dev/null &
+		lp_wait $! 300
 		emit "$ref" check "$n" "$rc" $(($(now) - t0)) "$(first_line "$S/out.$ref.check.$n")"
 	done
 	# LP_TASKS: one `name|mode|args|inputs` per line, declared by the engine's own tree (never by the ref under test).
@@ -76,8 +91,8 @@ for ref in head base; do
 		t0=$(now)
 		case $tmode in
 		check) # the task's own read-only flag, through mise so usage parses it (a bare `bash task --check` would not)
-			(cd "$S/$ref" && exec env "${cenv[@]}" "${benv[@]}" mise run "bootstrap:$tname" ${targs:+$targs}) >"$S/out.$ref.task.$tname" 2>&1 </dev/null
-			rc=$?
+			(cd "$S/$ref" && exec env "${cenv[@]}" "${benv[@]}" mise run "bootstrap:$tname" ${targs:+$targs}) >"$S/out.$ref.task.$tname" 2>&1 </dev/null &
+			lp_wait $! 300
 			;;
 		scratch-home) # no read-only flag: run with a throwaway HOME that links only the declared inputs
 			H="$S/home.$ref.$tname"
@@ -92,8 +107,8 @@ for ref in head base; do
 				cd "$S/$ref" || exit 99
 				eval "$(env "${benv[@]}" mise env --shell bash 2>/dev/null)"
 				exec env "${cenv[@]}" "${benv[@]}" HOME="$H" bash "$tfile"
-			) >"$S/out.$ref.task.$tname" 2>&1 </dev/null
-			rc=$?
+			) >"$S/out.$ref.task.$tname" 2>&1 </dev/null &
+			lp_wait $! 300
 			;;
 		*)
 			emit "$ref" task "$tname" nomode 0 "no check mode declared"

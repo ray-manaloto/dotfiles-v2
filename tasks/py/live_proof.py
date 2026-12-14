@@ -287,7 +287,16 @@ def build_export(
     (hooks, hk.pkl, docs), so the head export is the whole checkout. The base export is only a delta (`only` = the paths
     that differ from the head, `delete` = paths the head has and the base does not), which the remote overlays on a copy
     of the head: the payload stays one checkout, not two, which is what a guest transport can carry."""
-    cmd = ["git", "-C", str(root), "archive", "--format=tar", ref, "--"]
+    cmd = [
+        "git",
+        "--literal-pathspecs",
+        "-C",
+        str(root),
+        "archive",
+        "--format=tar",
+        ref,
+        "--",
+    ]
     raw = (
         subprocess.run(
             [*cmd, *(only if only is not None else ["."])],
@@ -315,6 +324,13 @@ def build_export(
     return base64.b64encode(buf.getvalue()).decode()
 
 
+def _overlay(delta: tuple[list[str], list[str]]) -> tuple[list[str], list[str]]:
+    """(paths to archive, paths the remote removes from the copied head first): every touched path is removed before
+    the overlay, so an archive member can never be written through a symlink the head left in its place."""
+    only, delete = delta
+    return only, [*delete, *only]
+
+
 def base_delta(
     root: Path, head: str, base: str, check_names: list[str]
 ) -> tuple[list[str], list[str]]:
@@ -338,6 +354,12 @@ def base_delta(
 
 
 # ---- environments -----------------------------------------------------------------------------------------------
+
+
+def currently_held(name: str) -> bool:
+    """True when `name` is held right now (the hold file, plus the always-held container)."""
+    held, _ = held_targets()
+    return bool(rt.effective_hold(name, held))
 
 
 def held_targets() -> tuple[dict[str, str], dict[str, Any]]:
@@ -473,7 +495,8 @@ def parse_output(
     return {"items": items, "doctor": doctor}, None
 
 
-def judge_item(item: dict[str, Any]) -> str:
+def judge_item(item: dict[str, Any], changed: bool = False) -> str:
+    """`changed`: the item's own body changed in this PR, so a red head is the PR's own doing, whatever the base did."""
     h, b = item.get("head", {}), item.get("base", {})
     if h.get("rc") in (None, "absent"):
         return "n/a"
@@ -483,7 +506,7 @@ def judge_item(item: dict[str, Any]) -> str:
         return "no-check-mode"
     return (
         "pre-existing-failure"
-        if b.get("rc") not in (None, "absent", "0", "nomode")
+        if not changed and b.get("rc") not in (None, "absent", "0", "nomode")
         else "NEW-FAILURE"
     )
 
@@ -559,7 +582,7 @@ def run_env(
         return res
     # the doctor run's own exit code is non-zero whenever any check fails: its per-check rows are judged instead
     judged = {
-        k: judge_item(v)
+        k: judge_item(v, changed=k.startswith("check:"))
         for k, v in parsed["items"].items()
         if not k.startswith("doctor-run:")
     }
@@ -650,7 +673,10 @@ def run_proof(
     exports = {
         "head": build_export(root, head, plan["checks"]),
         "base": build_export(
-            root, base, plan["checks"], *base_delta(root, head, base, plan["checks"])
+            root,
+            base,
+            plan["checks"],
+            *_overlay(base_delta(root, head, base, plan["checks"])),
         ),
     }
     results: dict[str, dict[str, Any]] = {}
@@ -770,6 +796,10 @@ def gate_problems(
                 f"the {tier}-tier receipt has no proj-* discovery result: rerun `{cmd}`"
             )
         for name, e in sorted(envs.items()):
+            if e.get("status") == "held" and not currently_held(name):
+                problems.append(
+                    f"{name}: recorded as held, but the hold is gone: rerun `{cmd}`"
+                )
             if e.get("cleanup_ok") is False:
                 problems.append(
                     f"{name}: the scratch dir could not be verified removed ({tier} tier): clean it up and rerun `{cmd}`"
