@@ -1,0 +1,371 @@
+"""pr:finish --guest: read a task worktree that lives in a guest (VM or container) through the guest transport.
+
+A task agent in a guest ships its PR to READY there, so the plan, the Stage 1/2 receipts, the review ledger and the
+branch live in the guest's worktree and git dir. The lead merges on the Mac under the lead identity (a guest never holds
+that credential), so `pr:finish --guest <name>` reads those facts through the declared transport (`vm:shell` or
+`container:shell`, the same tasks a human uses), merges as it always does, then records the learn review and runs
+`pr:land` inside the guest, where `shipkit pr land` reads its own ledger.
+
+Everything here is a read-only script piped to the transport shell, or one named `mise run` task in the verified
+worktree. Each script is bracketed by nonce-marked sections, so login-shell noise is ignored and a missing end marker
+(a truncated or failed transport) fails closed. Nothing is copied by hand and nothing is decided by a heuristic: the
+worktree is the one entry of `git worktree list --porcelain` whose branch is the PR's head branch, in a checkout whose
+origin is the repository, at exactly the READY sha.
+
+Guest names are the lock-step target names (GLOSSARY.md) of the dotfiles-v2 guests: `vm`, `ctr-pc`, `ctr-mac`.
+Project guests (`proj-<repo>`) ship other repositories and are not finished here.
+
+Stdlib only; imported by pr_finish.py (which owns the refusal type, so this module raises GuestError).
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+import re
+import secrets
+import shlex
+import subprocess
+import tomllib
+from pathlib import Path
+
+GUEST_NAMES = ("vm", "ctr-pc", "ctr-mac")
+PLAN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# Tasks the guest always runs after the merge; their absence is found before the merge, never after it.
+# (learn:propose and learn:mark are added by pr:finish only when the run uses them.)
+REQUIRED_TASKS = ("pr:land", "learn:record-review")
+READ_TIMEOUT_S = 120.0
+TASK_TIMEOUT_S = 1800.0
+RECEIPTS_SCRIPT = Path(__file__).with_name("pr_ship_receipts.py")
+
+
+class GuestError(Exception):
+    """A guest read or task failed; pr:finish turns it into a refusal."""
+
+
+def transport_args(name: str) -> list:
+    """The `mise run` arguments of the transport task for one guest (cd into the project checkout, then the shell)."""
+    if name == "vm":
+        return ["-q", "vm:shell", "zsh -s"]
+    if name == "ctr-pc":
+        return [
+            "-q",
+            "container:shell",
+            "--target",
+            "pc",
+            "-p",
+            "dotfiles-v2",
+            "bash -s",
+        ]
+    if name == "ctr-mac":
+        return [
+            "-q",
+            "container:shell",
+            "--target",
+            "mac",
+            "-p",
+            "dotfiles-v2",
+            "bash -s",
+        ]
+    raise GuestError(f"unknown guest {name!r} (expected vm, ctr-pc or ctr-mac)")
+
+
+def repo_from_url(url: str) -> str:
+    """`owner/name` (lowercase) from an https, scp-style or ssh GitHub remote URL, or ''."""
+    m = re.fullmatch(
+        r"(?:https://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([^/\s]+/[^/\s]+?)(?:\.git)?/?",
+        url.strip(),
+    )
+    return m.group(1).lower() if m else ""
+
+
+def parse_worktrees(porcelain: str) -> list:
+    """`git worktree list --porcelain` as a list of {worktree, HEAD, branch, ...} dicts."""
+    entries: list = []
+    cur: dict = {}
+    for line in porcelain.splitlines():
+        if not line.strip():
+            if cur:
+                entries.append(cur)
+            cur = {}
+            continue
+        key, _, val = line.partition(" ")
+        cur[key] = val
+    if cur:
+        entries.append(cur)
+    return entries
+
+
+def parse_sections(output: str, nonce: str) -> dict:
+    """Sections between `@@<nonce>@@ <name>` markers; output before the first marker is ignored.
+
+    The `end` marker is mandatory, so a transport that died halfway is an error, never a short read.
+    """
+    marker = re.compile(rf"^@@{re.escape(nonce)}@@ (\S+)$")
+    sections: dict = {}
+    name = None
+    for line in output.splitlines():
+        m = marker.match(line)
+        if m:
+            name = m.group(1)
+            if name in sections:
+                raise GuestError(f"guest output repeats section {name}")
+            sections[name] = []
+        elif name is not None:
+            sections[name].append(line)
+    if "end" not in sections:
+        raise GuestError(
+            "guest output is incomplete (no end marker); the transport failed or was cut short"
+        )
+    return {key: "\n".join(lines) for key, lines in sections.items()}
+
+
+def local_plan_id(local_toml: str) -> str:
+    """PLAN_ID from the worktree's mise.local.toml text. No environment fallback: the lead's own PLAN_ID is not the task's."""
+    try:
+        data = tomllib.loads(local_toml)
+    except ValueError as exc:
+        raise GuestError(
+            f"cannot parse the guest worktree's mise.local.toml: {exc}"
+        ) from None
+    pinned = (data.get("env") or {}).get("PLAN_ID")
+    if not isinstance(pinned, str) or not PLAN_ID.match(pinned.strip()):
+        raise GuestError(
+            "the guest worktree's mise.local.toml does not pin a valid PLAN_ID"
+        )
+    return pinned.strip()
+
+
+class Guest:
+    def __init__(
+        self, name: str, trusted_root: Path, repo: str, runner=subprocess.run
+    ) -> None:
+        self.args = transport_args(name)  # validates the name
+        self.name = name
+        self.trusted_root = trusted_root
+        self.repo = repo.lower()
+        self.runner = runner
+        self.path = ""  # the verified worktree's guest path, once its state is read
+        self.sha = ""  # the READY sha it was verified at
+        self.branch = ""  # and the branch it was verified on
+
+    # ------------------------------------------------------------------ transport
+
+    def sh(self, body: str, timeout: float = READ_TIMEOUT_S) -> dict:
+        """Run a POSIX shell body in the guest project checkout; return its sections.
+
+        Every command in the body needs `</dev/null`: the shell reads this script from stdin.
+        """
+        nonce = secrets.token_hex(8)
+        script = f'NONCE={nonce}\nsec() {{ printf "@@%s@@ %s\\n" "$NONCE" "$1"; }}\n{body}\nsec end\n'
+        try:
+            proc = self.runner(
+                ["mise", "-C", str(self.trusted_root), "run", *self.args],
+                input=script,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=dict(os.environ, MISE_YES="1"),
+            )
+        except subprocess.TimeoutExpired:
+            raise GuestError(
+                f"guest {self.name} did not answer within {timeout:g}s (a task started there may still be running; check before re-running)"
+            ) from None
+        except OSError as exc:
+            raise GuestError(f"cannot start the {self.name} transport: {exc}") from None
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()[-600:]
+            raise GuestError(
+                f"the {self.name} transport exited {proc.returncode}: {detail}"
+            )
+        return parse_sections(proc.stdout, nonce)
+
+    # ------------------------------------------------------------------ reads (read-only)
+
+    def discover(self, branch: str) -> dict | None:
+        """The guest worktree whose branch is `branch`, or None when no such worktree exists.
+
+        Refuses a project checkout that is not this repository, and more than one worktree on the branch.
+        """
+        ref = shlex.quote("refs/heads/" + branch)
+        got = self.sh(
+            "sec origin\ngit remote get-url origin </dev/null 2>&1\n"
+            "sec worktrees\ngit worktree list --porcelain </dev/null 2>&1\n"
+            f"sec branch\ngit show-ref --verify --quiet {ref} </dev/null; echo $?\n"
+        )
+        if repo_from_url(got["origin"]) != self.repo:
+            raise GuestError(
+                f"the {self.name} project checkout's origin is {repo_from_url(got['origin']) or 'not a recognized GitHub remote'}, not {self.repo}; refusing a foreign checkout"
+            )
+        found = [
+            e
+            for e in parse_worktrees(got["worktrees"])
+            if e.get("branch") == f"refs/heads/{branch}"
+        ]
+        if len(found) > 1:
+            raise GuestError(
+                f"{self.name} has {len(found)} worktrees on {branch}; refusing to choose"
+            )
+        if not found:
+            code = got["branch"].strip()
+            if code == "0":
+                raise GuestError(f"{branch} exists in {self.name} but has no worktree")
+            if code != "1":
+                raise GuestError(
+                    f"the {self.name} ref lookup for {branch} failed (exit {code})"
+                )
+            return None
+        path = found[0].get("worktree", "")
+        if not path.startswith("/"):
+            raise GuestError(
+                f"{self.name} reported a non-absolute worktree path {path!r}"
+            )
+        return found[0]
+
+    def _verify_head(self, sha: str) -> str:
+        """Shell lines that mark whether the worktree is at the READY sha; every read checks the answer."""
+        return (
+            f"wt={shlex.quote(self.path)}\n"
+            f'sec head\n[ "$(git -C "$wt" rev-parse HEAD </dev/null 2>&1)" = {shlex.quote(sha)} ] && echo ok || echo mismatch\n'
+        )
+
+    def _require_head(self, got: dict) -> None:
+        if got.get("head", "").strip() != "ok":
+            raise GuestError(
+                f"the {self.name} worktree {self.path} is not at the READY sha; stale or foreign worktree"
+            )
+
+    def state(self, path: str, branch: str, sha: str) -> dict:
+        """Dirtiness and the pinned PLAN_ID of the worktree at `path`, which must be at `sha` on `branch`."""
+        self.path = path
+        self.sha = sha
+        self.branch = branch
+        got = self.sh(
+            self._verify_head(sha)
+            + 'sec top\ngit -C "$wt" rev-parse --show-toplevel </dev/null 2>&1\n'
+            'sec branch\ngit -C "$wt" rev-parse --abbrev-ref HEAD </dev/null 2>&1\n'
+            'sec status\nGIT_OPTIONAL_LOCKS=0 git -C "$wt" status --porcelain </dev/null 2>&1\n'
+            'sec local\nif [ -f "$wt/mise.local.toml" ]; then cat "$wt/mise.local.toml" </dev/null; else echo "@@absent"; fi\n'
+        )
+        self._require_head(got)
+        if got["top"].strip() != path or got["branch"].strip() != branch:
+            raise GuestError(
+                f"the {self.name} worktree at {path} is on {got['branch'].strip()!r} with top level {got['top'].strip()!r}, not {branch!r}"
+            )
+        if got["local"].strip() == "@@absent":
+            raise GuestError(
+                "the guest worktree has no mise.local.toml, so no PLAN_ID is pinned"
+            )
+        return {"dirty": got["status"].strip(), "plan_id": local_plan_id(got["local"])}
+
+    def facts(self, sha: str, plan_id: str, with_receipt: bool) -> dict:
+        """The plan bytes, tooling, ledger writability and (before the merge) the merge-receipt verdict."""
+        plan = shlex.quote(f"{self.path}/.planning/{plan_id}/task_plan.md")
+        body = (
+            self._verify_head(sha)
+            + f'sec plan\nif [ -f {plan} ]; then out="$(base64 < {plan})" && printf "%s\\n" "$out" || echo UNREADABLE; else echo MISSING; fi\n'
+            + 'proj="$PWD"\nsec tasks\n(cd "$proj" && mise tasks ls --no-header </dev/null 2>&1)\n'
+            + 'sec shipkit\n(cd "$proj" && mise which shipkit </dev/null >/dev/null 2>&1) && echo found || echo missing\n'
+            + 'sec mainbranch\ngit -C "$proj" rev-parse --abbrev-ref HEAD </dev/null 2>&1\n'
+            + 'sec maindirty\nGIT_OPTIONAL_LOCKS=0 git -C "$proj" status --porcelain --untracked-files=no </dev/null 2>&1\n'
+            + 'sec mainahead\ngit -C "$proj" merge-base --is-ancestor main refs/remotes/origin/main </dev/null >/dev/null 2>&1 && echo no || echo yes\n'
+            + 'sec writable\nd="${XDG_STATE_HOME:-$HOME/.local/state}/agy-learn"\n'
+            + 'if [ -d "$d" ]; then p="$d"; else p="$(dirname "$d")"; [ -d "$p" ] || p="$HOME"; fi\n'
+            + '[ -w "$p" ] && { [ ! -e "$d/reviews.jsonl" ] || { [ -f "$d/reviews.jsonl" ] && [ -w "$d/reviews.jsonl" ]; }; } '
+            + '&& { [ ! -e "$d/proposals.jsonl" ] || { [ -f "$d/proposals.jsonl" ] && [ -w "$d/proposals.jsonl" ]; }; } && echo yes || echo no\n'
+            + 'sec ghauth\n(cd "$wt" && DOTFILES_CALLER_DIR="$wt" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" '
+            + 'mise -C "$proj" exec -- gh auth status </dev/null >/dev/null 2>&1) && echo yes || echo no\n'
+        )
+        if with_receipt:
+            # The trusted script text is streamed as `-c`: the guest worktree never supplies the check that judges it.
+            source = shlex.quote(RECEIPTS_SCRIPT.read_text(encoding="utf-8"))
+            body += (
+                f'sec receipt\nout="$(python3 -I -B -c {source} --repo "$wt" --merge-receipt {shlex.quote(sha)} </dev/null 2>&1)"; rc=$?\n'
+                'echo "$rc"\nprintf \'%s\\n\' "$out"\n'
+            )
+        got = self.sh(body)
+        self._require_head(got)
+        out: dict = {
+            "plan": None,
+            "tasks": {ln.split()[0] for ln in got["tasks"].splitlines() if ln.split()},
+            "shipkit": got["shipkit"].strip() == "found",
+            "main_branch": got["mainbranch"].strip(),
+            "main_dirty": got["maindirty"].strip(),
+            "main_ahead": got["mainahead"].strip() == "yes",
+            "gh_auth": got["ghauth"].strip() == "yes",
+            "writable": got["writable"].strip() == "yes",
+            "receipt": None,
+        }
+        if got["plan"].strip() == "UNREADABLE":
+            raise GuestError("the guest plan file exists but cannot be read")
+        if got["plan"].strip() != "MISSING":
+            try:
+                out["plan"] = base64.b64decode(got["plan"])
+            except ValueError:
+                raise GuestError("the guest plan file could not be read back") from None
+        if with_receipt:
+            rc, _, detail = got["receipt"].partition("\n")
+            out["receipt"] = (
+                ""
+                if rc.strip() == "0"
+                else (detail.strip() or f"merge receipt check exited {rc.strip()}")
+            )
+        return out
+
+    def ledger_text(self, name: str) -> str:
+        """A learn ledger file (`reviews.jsonl`, `proposals.jsonl`) of the guest, '' when it does not exist yet."""
+        if name not in ("reviews.jsonl", "proposals.jsonl"):
+            raise GuestError(f"unknown ledger file {name}")
+        got = self.sh(
+            f'sec ledger\nf="${{XDG_STATE_HOME:-$HOME/.local/state}}/agy-learn/{name}"\n'
+            'if [ -f "$f" ]; then out="$(base64 < "$f")" && printf "%s\\n" "$out" || echo UNREADABLE; elif [ -e "$f" ]; then echo UNREADABLE; fi\n'
+        )
+        if got["ledger"].strip() == "UNREADABLE":
+            raise GuestError(f"the guest ledger {name} exists but cannot be read")
+        try:
+            return base64.b64decode(got["ledger"]).decode("utf-8", "replace")
+        except ValueError:
+            raise GuestError(
+                f"the guest ledger {name} could not be read back"
+            ) from None
+
+    def landed(self, branch: str, merge_sha: str) -> bool:
+        """True only with positive evidence: the branch is gone and the merge commit is on the guest's main."""
+        ref = shlex.quote("refs/heads/" + branch)
+        got = self.sh(
+            f"sec ref\ngit show-ref --verify --quiet {ref} </dev/null; echo $?\n"
+            f"sec main\ngit merge-base --is-ancestor {shlex.quote(merge_sha)} main </dev/null >/dev/null 2>&1 && echo yes || echo no\n"
+        )
+        if got["ref"].strip() not in ("0", "1"):
+            raise GuestError(f"the {self.name} ref lookup for {branch} failed")
+        return got["ref"].strip() == "1" and got["main"].strip() == "yes"
+
+    # ------------------------------------------------------------------ the one write path
+
+    def run_task(self, args: list, in_worktree: bool = True) -> str:
+        """`mise run <args>` with the task definitions of the guest's project (main) checkout and the verified worktree as
+        the task's directory, its mise configuration hidden from every nested `mise`, exactly as `dotfiles-sanctioned`
+        pins them on the Mac; its output on success, GuestError otherwise."""
+        if not self.path:
+            raise GuestError("no verified guest worktree to run a task in")
+        got = self.sh(
+            f'wt={shlex.quote(self.path)}\nproj="$PWD"\nsec task\n'
+            # The guest agent may still be working: a task runs only on the worktree exactly as it was verified.
+            'head="$(git -C "$wt" rev-parse HEAD </dev/null 2>&1)"\n'
+            'br="$(git -C "$wt" symbolic-ref --short -q HEAD </dev/null 2>&1)"\n'
+            'st="$(GIT_OPTIONAL_LOCKS=0 git -C "$wt" status --porcelain </dev/null 2>&1)"; strc=$?\n'
+            f'if [ "$head" != {shlex.quote(self.sha)} ] || [ "$br" != {shlex.quote(self.branch)} ] || [ "$strc" != 0 ] || [ -n "$st" ]; then\n'
+            '  out="the worktree changed since it was verified at the READY sha and branch"; rc=97\nelse\n'
+            # Only `pr:land` works on the worktree; the learn tasks take explicit paths and run from the guest's main
+            # checkout, so a PR's own Python or tool pins never reach them.
+            f"  dir={'$wt' if in_worktree else '$proj'}\n"
+            f'  out="$(cd "$dir" && DOTFILES_CALLER_DIR="$dir" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" mise -C "$proj" run {shlex.join(args)} </dev/null 2>&1)"; rc=$?\nfi\n'
+            'echo "$rc"\nprintf \'%s\\n\' "$out"\n',
+            timeout=TASK_TIMEOUT_S,
+        )
+        rc, _, out = got["task"].partition("\n")
+        if rc.strip() != "0":
+            raise GuestError(
+                f"`mise run {' '.join(args[:3])}` exited {rc.strip()} in {self.name}: {out.strip()[-600:]}"
+            )
+        return out
