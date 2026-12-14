@@ -429,6 +429,44 @@ def run_host_steps(env: dict[str, str], repo_root: Path, tmp: Path) -> None:
             )
 
 
+def run_macos_host_tests(env: dict[str, str], repo_root: Path, tmp: Path) -> None:
+    """The `macos_host` pytest subset on this machine: the guest cannot run it (Linux skips it) and CI is
+    Linux only. Only a macOS shipping machine runs it; the guest runs every other test."""
+    if sys.platform != "darwin":
+        return
+    junit = tmp / "macos-host.xml"
+    subprocess.run(
+        [
+            "uv",
+            "run",
+            "--offline",
+            "--locked",
+            "pytest",
+            "-c",
+            "pyproject.toml",
+            "-n",
+            "0",
+            "-m",
+            "macos_host",
+            "--junitxml",
+            str(junit),
+        ],
+        env={**env, "DOTFILES_GATE_NO_AUTO_SLOT": "1"},
+        close_fds=False,
+        check=True,
+        cwd=repo_root,
+    )
+    cases = ElementTree.parse(junit).findall(".//testcase")
+    if not cases or any(
+        case.find(tag) is not None
+        for case in cases
+        for tag in ("skipped", "error", "failure")
+    ):
+        sys.exit(
+            "The macos_host tests did not all run and pass here. No local gates receipt issued."
+        )
+
+
 LOCAL_ADVICE = (
     "No receipt was written and nothing fell back to this machine. The explicit all-local path (loads this "
     "machine, so it takes a gate lane): `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates --local </dev/null` "
@@ -471,6 +509,7 @@ def run_remote_gates(receipt: Path, repo_root: Path) -> int:
             legs.probe_guest(guest)
             with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
                 run_host_steps(env, repo_root, Path(tmp))
+                run_macos_host_tests(env, repo_root, Path(tmp))
             workdir = legs.make_workdir(receipt.parent / "gate-remote", head)
             reasons, scratch = legs.run_remote_legs(repo_root, head, guest, workdir)
         except legs.RemoteLegsError as exc:

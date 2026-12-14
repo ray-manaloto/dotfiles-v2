@@ -237,6 +237,9 @@ def receipt_env(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(receipt_mod, "clean_head", lambda root: HEAD)
     monkeypatch.setattr(receipt_mod, "gate_input_environment", lambda root: {})
     monkeypatch.setattr(receipt_mod, "run_host_steps", lambda env, root, tmp: None)
+    monkeypatch.setattr(
+        receipt_mod, "run_macos_host_tests", lambda env, root, tmp: None
+    )
     monkeypatch.setattr(legs, "probe_guest", lambda guest, run=None: None)
     monkeypatch.setattr(receipt_mod, "remote_legs", lambda: legs)
     monkeypatch.setattr(legs, "guest_from_env", lambda env=None: "dev@box")
@@ -424,3 +427,45 @@ def test_unreachable_guest_names_the_local_path_and_writes_no_receipt(
     assert "pr:ship-gates --local" in text and "gate:slot" in text
     assert "DOTFILES_GATE_LOCAL=1" in text and "nothing fell back" in text
     assert not receipt_env.exists()
+
+
+def _fake_pytest(xml: str):
+    def run(argv, **kwargs):
+        Path(argv[argv.index("--junitxml") + 1]).write_text(xml)
+        return subprocess.CompletedProcess(argv, 0)
+
+    return run
+
+
+def test_macos_subset_is_skipped_off_darwin(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(receipt_mod.sys, "platform", "linux")
+
+    def never(*a, **k):
+        raise AssertionError("must not run pytest off darwin")
+
+    monkeypatch.setattr(receipt_mod.subprocess, "run", never)
+    receipt_mod.run_macos_host_tests({}, tmp_path, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "xml",
+    [
+        "<testsuites><testsuite/></testsuites>",
+        "<testsuites><testsuite><testcase name='a'><skipped/></testcase></testsuite></testsuites>",
+        "<testsuites><testsuite><testcase name='a'><failure/></testcase></testsuite></testsuites>",
+    ],
+)
+def test_macos_subset_needs_every_case_to_run_and_pass(
+    tmp_path: Path, monkeypatch, xml: str
+) -> None:
+    monkeypatch.setattr(receipt_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(receipt_mod.subprocess, "run", _fake_pytest(xml))
+    with pytest.raises(SystemExit, match="macos_host"):
+        receipt_mod.run_macos_host_tests({}, tmp_path, tmp_path)
+
+
+def test_macos_subset_passes_when_all_cases_pass(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(receipt_mod.sys, "platform", "darwin")
+    ok = "<testsuites><testsuite><testcase name='a'/></testsuite></testsuites>"
+    monkeypatch.setattr(receipt_mod.subprocess, "run", _fake_pytest(ok))
+    receipt_mod.run_macos_host_tests({}, tmp_path, tmp_path)
