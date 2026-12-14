@@ -1498,9 +1498,7 @@ def read_guest(args, proposals: list):
     if not branch.startswith("wt/"):
         raise Fail(f"PR #{args.pr} head {branch!r} is not a wt/* task branch")
     main_root = main_root_of_cwd()
-    origin = run(
-        ["git", "-C", main_root, "config", "--get", "remote.origin.url"]
-    ).strip()
+    origin = run(["git", "-C", main_root, "remote", "get-url", "origin"]).strip()
     if mod.repo_from_url(origin) != repo["name"].lower():
         raise Fail(
             f"the main checkout {main_root} is not a checkout of {repo['name']}; run pr:finish --guest from that repository"
@@ -1561,6 +1559,11 @@ def read_guest(args, proposals: list):
             f"guest {args.guest}'s main checkout is on {facts['main_branch']!r}"
             + (" with tracked changes" if facts["main_dirty"] else "")
             + "; pr:land there would refuse after the merge",
+        )
+    if not facts["gh_auth"]:
+        soft_fail(
+            args,
+            f"guest {args.guest} cannot authenticate gh, so shipkit pr land cannot verify the merge there",
         )
     if not facts["shipkit"]:
         soft_fail(
@@ -1747,6 +1750,9 @@ def finish(args) -> int:
                 + " the merge call"
             )
         else:
+            if guest and not args.dry_run:
+                # The gates took minutes: the guest worktree must still be exactly what was verified.
+                guest_call(guest.state, root, branch, args.sha)
             try:
                 step(
                     merge_argv(args.pr, repo["name"], args.sha, queue["enabled"]),

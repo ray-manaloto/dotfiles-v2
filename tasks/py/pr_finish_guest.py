@@ -188,9 +188,9 @@ class Guest:
         """
         ref = shlex.quote("refs/heads/" + branch)
         got = self.sh(
-            "sec origin\ngit config --get remote.origin.url </dev/null 2>&1\n"
+            "sec origin\ngit remote get-url origin </dev/null 2>&1\n"
             "sec worktrees\ngit worktree list --porcelain </dev/null 2>&1\n"
-            f"sec branch\ngit show-ref --verify --quiet {ref} </dev/null && echo yes || echo no\n"
+            f"sec branch\ngit show-ref --verify --quiet {ref} </dev/null; echo $?\n"
         )
         if repo_from_url(got["origin"]) != self.repo:
             raise GuestError(
@@ -206,8 +206,13 @@ class Guest:
                 f"{self.name} has {len(found)} worktrees on {branch}; refusing to choose"
             )
         if not found:
-            if got["branch"].strip() == "yes":
+            code = got["branch"].strip()
+            if code == "0":
                 raise GuestError(f"{branch} exists in {self.name} but has no worktree")
+            if code != "1":
+                raise GuestError(
+                    f"the {self.name} ref lookup for {branch} failed (exit {code})"
+                )
             return None
         path = found[0].get("worktree", "")
         if not path.startswith("/"):
@@ -237,7 +242,7 @@ class Guest:
             self._verify_head(sha)
             + 'sec top\ngit -C "$wt" rev-parse --show-toplevel </dev/null 2>&1\n'
             'sec branch\ngit -C "$wt" rev-parse --abbrev-ref HEAD </dev/null 2>&1\n'
-            'sec status\ngit -C "$wt" status --porcelain </dev/null 2>&1\n'
+            'sec status\nGIT_OPTIONAL_LOCKS=0 git -C "$wt" status --porcelain </dev/null 2>&1\n'
             'sec local\nif [ -f "$wt/mise.local.toml" ]; then cat "$wt/mise.local.toml" </dev/null; else echo "@@absent"; fi\n'
         )
         self._require_head(got)
@@ -260,12 +265,13 @@ class Guest:
             + 'proj="$PWD"\nsec tasks\n(cd "$proj" && mise tasks ls --no-header </dev/null 2>&1)\n'
             + 'sec shipkit\n(cd "$proj" && mise which shipkit </dev/null >/dev/null 2>&1) && echo found || echo missing\n'
             + 'sec mainbranch\ngit -C "$proj" rev-parse --abbrev-ref HEAD </dev/null 2>&1\n'
-            + 'sec maindirty\ngit -C "$proj" status --porcelain --untracked-files=no </dev/null 2>&1\n'
+            + 'sec maindirty\nGIT_OPTIONAL_LOCKS=0 git -C "$proj" status --porcelain --untracked-files=no </dev/null 2>&1\n'
             + 'sec mainahead\ngit -C "$proj" merge-base --is-ancestor main refs/remotes/origin/main </dev/null >/dev/null 2>&1 && echo no || echo yes\n'
             + 'sec writable\nd="${XDG_STATE_HOME:-$HOME/.local/state}/agy-learn"\n'
             + 'if [ -d "$d" ]; then p="$d"; else p="$(dirname "$d")"; [ -d "$p" ] || p="$HOME"; fi\n'
-            + '[ -w "$p" ] && { [ ! -e "$d/reviews.jsonl" ] || [ -w "$d/reviews.jsonl" ]; } '
-            + '&& { [ ! -e "$d/proposals.jsonl" ] || [ -w "$d/proposals.jsonl" ]; } && echo yes || echo no\n'
+            + '[ -w "$p" ] && { [ ! -e "$d/reviews.jsonl" ] || { [ -f "$d/reviews.jsonl" ] && [ -w "$d/reviews.jsonl" ]; }; } '
+            + '&& { [ ! -e "$d/proposals.jsonl" ] || { [ -f "$d/proposals.jsonl" ] && [ -w "$d/proposals.jsonl" ]; }; } && echo yes || echo no\n'
+            + 'sec ghauth\n(cd "$proj" && gh auth status </dev/null >/dev/null 2>&1) && echo yes || echo no\n'
         )
         if with_receipt:
             # The trusted script text is streamed as `-c`: the guest worktree never supplies the check that judges it.
@@ -283,6 +289,7 @@ class Guest:
             "main_branch": got["mainbranch"].strip(),
             "main_dirty": got["maindirty"].strip(),
             "main_ahead": got["mainahead"].strip() == "yes",
+            "gh_auth": got["ghauth"].strip() == "yes",
             "writable": got["writable"].strip() == "yes",
             "receipt": None,
         }
@@ -308,7 +315,7 @@ class Guest:
             raise GuestError(f"unknown ledger file {name}")
         got = self.sh(
             f'sec ledger\nf="${{XDG_STATE_HOME:-$HOME/.local/state}}/agy-learn/{name}"\n'
-            'if [ -f "$f" ]; then out="$(base64 < "$f")" && printf "%s\\n" "$out" || echo UNREADABLE; fi\n'
+            'if [ -f "$f" ]; then out="$(base64 < "$f")" && printf "%s\\n" "$out" || echo UNREADABLE; elif [ -e "$f" ]; then echo UNREADABLE; fi\n'
         )
         if got["ledger"].strip() == "UNREADABLE":
             raise GuestError(f"the guest ledger {name} exists but cannot be read")
@@ -323,10 +330,12 @@ class Guest:
         """True only with positive evidence: the branch is gone and the merge commit is on the guest's main."""
         ref = shlex.quote("refs/heads/" + branch)
         got = self.sh(
-            f"sec ref\ngit show-ref --verify --quiet {ref} </dev/null && echo yes || echo no\n"
+            f"sec ref\ngit show-ref --verify --quiet {ref} </dev/null; echo $?\n"
             f"sec main\ngit merge-base --is-ancestor {shlex.quote(merge_sha)} main </dev/null >/dev/null 2>&1 && echo yes || echo no\n"
         )
-        return got["ref"].strip() == "no" and got["main"].strip() == "yes"
+        if got["ref"].strip() not in ("0", "1"):
+            raise GuestError(f"the {self.name} ref lookup for {branch} failed")
+        return got["ref"].strip() == "1" and got["main"].strip() == "yes"
 
     # ------------------------------------------------------------------ the one write path
 
@@ -339,7 +348,7 @@ class Guest:
         got = self.sh(
             f'wt={shlex.quote(self.path)}\nproj="$PWD"\nsec task\n'
             # The guest agent may still be working: a task runs only on the worktree exactly as it was verified.
-            f'if [ "$(git -C "$wt" rev-parse HEAD </dev/null 2>&1)" != {shlex.quote(self.sha)} ] || [ -n "$(git -C "$wt" status --porcelain </dev/null 2>&1)" ]; then\n'
+            f'if [ "$(git -C "$wt" rev-parse HEAD </dev/null 2>&1)" != {shlex.quote(self.sha)} ] || [ -n "$(GIT_OPTIONAL_LOCKS=0 git -C "$wt" status --porcelain </dev/null 2>&1)" ]; then\n'
             '  out="the worktree changed since it was verified at the READY sha"; rc=97\nelse\n'
             f'  out="$(cd "$wt" && DOTFILES_CALLER_DIR="$wt" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" mise -C "$proj" run {shlex.join(args)} </dev/null 2>&1)"; rc=$?\nfi\n'
             'echo "$rc"\nprintf \'%s\\n\' "$out"\n',

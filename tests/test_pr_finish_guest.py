@@ -8,6 +8,7 @@ code runs for real; only `gh` and `mise` are stubs. The Mac side is a clone of t
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -93,9 +94,22 @@ def guest_fx(tmp_path: Path):
         f'#!/bin/sh\necho "land-dotfiles $*" >> "{f.calls}"\n'
     )
     (mac / ".git/info/exclude").write_text("tasks/\n")
-    # origin is the repository's URL; fetches are redirected to the guest's main checkout
+    # origin is the repository's URL; a git wrapper redirects only the fetch to the guest's main checkout
     git(mac, "remote", "set-url", "origin", "https://github.com/o/r.git")
-    git(mac, "config", f"url.{guest_main}.insteadOf", "https://github.com/o/r.git")
+    real_git = shutil.which("git")
+    wrapper = Path(f.bin / "git")
+    wrapper.write_text(
+        f'#!/bin/sh\ncase " $* " in *" fetch "*) exec {real_git} -c url.{guest_main}.insteadOf=https://github.com/o/r.git "$@" ;; esac\nexec {real_git} "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    gh = Path(f.bin / "gh")
+    gh.write_text(
+        gh.read_text().replace(
+            '"repo view"*)',
+            f'"auth status"*) [ ! -e "{f.fx}/no-gh-auth" ] || exit 1 ;;\n  "repo view"*)',
+            1,
+        )
+    )
     stub = Path(f.bin / "mise")
     stub.write_text(
         f"""#!/bin/sh
@@ -206,6 +220,8 @@ def test_guest_real_run_merges_then_records_and_lands_in_the_guest_then_the_main
         ("unreadable-plan", "exists but cannot be read"),
         ("foreign-mac-checkout", "is not a checkout of o/r"),
         ("guest-main-ahead", "has commits its origin/main lacks"),
+        ("no-gh-auth", "cannot authenticate gh"),
+        ("ledger-is-a-directory", "exists but cannot be read"),
         ("ledger-not-appendable", "learn state dir is not writable"),
     ],
 )
@@ -234,6 +250,10 @@ def test_guest_refusals_happen_before_the_merge(tmp_path, setup, needle):
         git(mac, "checkout", "-q", "-b", "feature")
     elif setup == "guest-main-off-main":
         git(f.main, "checkout", "-q", "-b", "feature")
+    elif setup == "no-gh-auth":
+        (f.fx / "no-gh-auth").write_text("")
+    elif setup == "ledger-is-a-directory":
+        (f.state / "agy-learn/reviews.jsonl").mkdir(parents=True)
     elif setup == "guest-main-ahead":
         git(f.main, "commit", "-q", "--allow-empty", "-m", "unpublished")
     elif setup == "ledger-not-appendable":
