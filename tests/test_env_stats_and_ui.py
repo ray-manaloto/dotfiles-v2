@@ -6,7 +6,6 @@ import contextlib
 import json
 import os
 import re
-import resource
 import shutil
 import signal
 import stat
@@ -14,7 +13,6 @@ import subprocess
 import sys
 import time
 import tomllib
-import warnings
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
@@ -1189,7 +1187,7 @@ def test_realtime_stats_concurrent_runs_add_one_widget(tmp_path: Path) -> None:
     assert sum(c.startswith("do pane.split") for c in calls) == 1
 
 
-def test_agy_statusline_atomic_output_cache_and_sub25ms_latency(tmp_path: Path) -> None:
+def test_agy_statusline_atomic_output_and_quota_cache(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     cid = "12345678-abcd-ef01-2345-6789abcdef01"
     swarm_dir = (
@@ -1319,64 +1317,6 @@ def test_agy_statusline_atomic_output_cache_and_sub25ms_latency(tmp_path: Path) 
     )
     merged_q = json.loads(quota_cache.read_text(encoding="utf-8"))
     assert merged_q["quota"]["gemini-5h"]["remaining_fraction"] == 0.65
-
-    # Benchmark latency across 10 invocations:
-    # - Always verify the median call's child CPU time (user+sys) < 25ms. Contention (cache and
-    #   TLB misses, SMT sharing, frequency drops) inflates a few calls, which skews a mean but
-    #   not the median, while a regression on most calls raises the median.
-    # - In isolated runs (no PYTEST_XDIST_WORKER), strictly require wall-clock median < 25ms.
-    # - Under parallel xdist load, allow OS scheduler jitter up to 75ms wall-clock median.
-    timings_ms: list[float] = []
-    cpu_ms: list[float] = []
-    load_before = os.getloadavg()[0]
-    for _ in range(10):
-        ru_before = resource.getrusage(resource.RUSAGE_CHILDREN)
-        t0 = time.perf_counter()
-        subprocess.run(
-            [str(AGY_STATUSLINE)],
-            cwd=ws_dir,
-            env=env,
-            input=payload,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            check=True,
-        )
-        timings_ms.append((time.perf_counter() - t0) * 1000.0)
-        ru_after = resource.getrusage(resource.RUSAGE_CHILDREN)
-        cpu_ms.append(
-            (
-                (ru_after.ru_utime - ru_before.ru_utime)
-                + (ru_after.ru_stime - ru_before.ru_stime)
-            )
-            * 1000.0
-        )
-    cpu_per_call_ms = sorted(cpu_ms)[len(cpu_ms) // 2]
-    timings_ms.sort()
-    median_ms = timings_ms[len(timings_ms) // 2]
-    assert cpu_per_call_ms < 25.0, (
-        f"agy-statusline median-call child CPU {cpu_per_call_ms:.2f}ms >= 25ms ({cpu_ms})"
-    )
-    # The wall-clock median catches blocking latency (sleeps, I/O) that CPU time cannot
-    # see, but it only means something on a quiet host. Above 0.7 load per core the
-    # scheduler sets the latency, so say so loudly and rely on the CPU bound alone.
-    # CI (quiet hosted runners) always enforces it, so it is the guaranteed gate.
-    load = max(load_before, os.getloadavg()[0])
-    if not os.environ.get("CI") and load > 0.7 * (os.cpu_count() or 1):
-        warnings.warn(
-            f"agy-statusline wall-clock assertion skipped: load {load:.1f} on "
-            f"{os.cpu_count()} cores (median was {median_ms:.1f}ms)",
-            stacklevel=1,
-        )
-        return
-    if os.environ.get("PYTEST_XDIST_WORKER"):
-        assert median_ms < 75.0, (
-            f"agy-statusline parallel wall median {median_ms:.2f}ms >= 75ms ({timings_ms})"
-        )
-    else:
-        assert median_ms < 25.0, (
-            f"agy-statusline isolated wall median {median_ms:.2f}ms >= 25ms ({timings_ms})"
-        )
 
 
 def test_env_stats_schema_first_collector_and_cli(tmp_path: Path) -> None:

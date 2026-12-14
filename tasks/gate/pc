@@ -2,6 +2,12 @@
 #MISE description="Run Linux pytest for this worktree's committed HEAD inside the dotfiles-v2 container on pc"
 set -euo pipefail
 
+# A guest is already the Linux container this task drives from a Mac; there is no pc to ssh to from inside it.
+if [[ -f /.dockerenv || ${container:-} == docker ]]; then
+	echo "gate:pc: not applicable inside a guest container (this is already Linux: run the pytest through gate:slot here)" >&2
+	exit 2
+fi
+
 guest=dev@dotfiles-v2-pc
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
 cd "$(git rev-parse --show-toplevel)"

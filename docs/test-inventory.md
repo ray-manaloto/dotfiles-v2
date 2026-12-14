@@ -57,7 +57,7 @@ including parametrized cases, at the timing-run base commit above.
 | `tests/test_agy_code_review_guard.py` | 7 | 5.36 | migrate | doctor `agy-code-review-guard` must also run under `/usr/bin/python3` |
 | `tests/test_responses_agent.py` | 18 | 4.12 | keep | |
 | `tests/test_worktree_issue_pwf.py` | 4 | 3.88 | keep | `test_guard_self_check_and_nanosecond_receipt` overlaps doctor `agy-pwf-guard`, but it also checks the self-check names and timestamp format, which the doctor check does not |
-| `tests/test_env_stats_and_ui.py` | 5 | 3.43 | migrate | `mise-lock-integrity`, `config-hygiene`, new `herdr-mods`; `test_agy_statusline_..._sub25ms_latency` failed its strict 25 ms wall-clock median in the serial run on a busy host and passed when rerun alone. It is a timing budget, so expect it to be flaky |
+| `tests/test_env_stats_and_ui.py` | 5 | 3.43 | migrate | `mise-lock-integrity`, `config-hygiene`, new `herdr-mods`; the statusline 25 ms budget moved to the `agy-statusline-cpu-budget` doctor check (best of 15 CPU-time calls, retried in up to 8 windows 10 s apart so sibling-guest load cannot fail it, skipped while the host is busy); the unit test keeps only output and quota-cache logic (#887) |
 | `tests/test_agy_learn.py` | 23 | 2.62 | migrate | done: doctor `post-task-learn` (`hooks.json` registration); migrate: doctor `post-task-learn`, `agy-pwf-guard`, `agy-hc-send-guard`, `agy-interactive-questions` must also run under `/usr/bin/python3` |
 | `tests/test_env_smoke.py` | 140 | 2.57 | keep | |
 | `tests/test_dcg_hooks.py` | 70 | 2.24 | keep | runs the commands from the shipped hook JSON against fake `dcg`, so it tests behavior |

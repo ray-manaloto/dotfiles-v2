@@ -241,9 +241,14 @@ def _discover_local_hostnames(runner: CommandRunner) -> set[str]:
         os.uname().nodename,
     ):
         cleaned = cand.strip()
+        # `getfqdn()` can return a reverse-DNS PTR name (`1.0.0....ip6.arpa`, as in the Tart VM). It
+        # encodes an address, so the full name is still redacted, but its first label (`1`) is not a
+        # hostname and would redact every `1` in a report.
         if cleaned:
             names.add(cleaned)
-            if "." in cleaned:
+            if "." in cleaned and not cleaned.lower().endswith(
+                (".in-addr.arpa", ".ip6.arpa")
+            ):
                 names.add(cleaned.split(".", 1)[0])
     if sys.platform == "darwin":
         for key in ("LocalHostName", "ComputerName", "HostName"):
@@ -1378,16 +1383,19 @@ def _collect_target_inventory_with_discovered(
                     None,
                 )
 
-            rc_home, out_home, _ = run_vm(["printenv", "HOME"], 10.0)
-            target_home = (
-                out_home.strip()
-                if rc_home == 0 and out_home.strip()
-                else "/Users/admin"
-            )
-            extra_homes.append(target_home)
-            vm_user = Path(target_home).name
-            if vm_user:
-                extra_users.append(vm_user)
+            rc_home, out_home, err_home = run_vm(["printenv", "HOME"], 10.0)
+            # No guessed account home: a literal one in this tracked file is a private
+            # path to the scan, which derives its patterns from the running machine's home.
+            target_home = out_home.strip() if rc_home == 0 else ""
+            if target_home:
+                extra_homes.append(target_home)
+                vm_user = Path(target_home).name
+                if vm_user:
+                    extra_users.append(vm_user)
+            else:
+                _record_probe_failure(
+                    errors, f"Tart VM {VM_NAME} HOME probe", rc_home, err_home
+                )
 
             rc_un, out_un, _ = run_vm(["uname", "-ms"], 10.0)
             if rc_un == 0 and out_un.strip():
@@ -1398,8 +1406,9 @@ def _collect_target_inventory_with_discovered(
                     )
                     arch = parts[1]
 
-            mise_inv = _probe_mise(run_vm, target_home, errors)
-            harnesses = _probe_harnesses(target, run_vm, target_home, errors)
+            if target_home:
+                mise_inv = _probe_mise(run_vm, target_home, errors)
+                harnesses = _probe_harnesses(target, run_vm, target_home, errors)
             returns.append(
                 InventoryReturnEntry(
                     code=(

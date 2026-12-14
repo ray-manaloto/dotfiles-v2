@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -392,6 +393,195 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
     return 0
 
 
+def remote_legs():
+    """The remote-legs module, imported lazily (-I leaves this script's directory off sys.path)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import remote_gate_legs
+
+    return remote_gate_legs
+
+
+def in_guest() -> bool:
+    """True inside a dotfiles-v2 Linux container, which already is the remote Linux host."""
+    return Path("/.dockerenv").exists() or os.environ.get("container") == "docker"  # noqa: SIM112 (systemd convention)
+
+
+def run_host_steps(env: dict[str, str], repo_root: Path, tmp: Path) -> None:
+    """The hk steps that judge this machine, run here; the rest of `hk check --all` ran in the guest."""
+    steps = remote_legs().MAC_ONLY_STEPS
+    junit = tmp / "host-steps.xml"
+    flags = [flag for step in steps for flag in ("--step", step)]
+    subprocess.run(
+        ["hk", "check", "--all", *flags, "--junit-xml", str(junit)],
+        env=env,
+        close_fds=False,
+        check=True,
+        cwd=repo_root,
+    )
+    root = ElementTree.parse(junit)
+    for step in steps:
+        cases = root.findall(f".//testcase[@classname='hk.check'][@name='{step}']")
+        if len(cases) != 1 or any(
+            cases[0].find(tag) is not None for tag in ("skipped", "error", "failure")
+        ):
+            sys.exit(
+                f"hk did not record a passing {step} step. No local gates receipt issued."
+            )
+
+
+# A macos_host test may skip on the Mac only because its premise is another platform's or an optional tool is
+# absent; any other skip, a failure, or a collected case with no result fails the leg.
+MACOS_SKIP_REASONS = (
+    "needs herdr-app",
+    "exercise the installed Linux launcher",
+    "slot-add integration uses the Linux host's stat and flock tools",
+)
+
+
+def macos_pytest(extra: list[str], env: dict[str, str], repo_root: Path):
+    done = subprocess.run(
+        [
+            "uv",
+            "run",
+            "--offline",
+            "--locked",
+            "pytest",
+            "-c",
+            "pyproject.toml",
+            "-n",
+            "0",
+            "-m",
+            "macos_host",
+            *extra,
+        ],
+        env={
+            **{
+                k: v
+                for k, v in env.items()
+                if k not in ("UV_WORKING_DIR", "UV_ENV_FILE")
+            },
+            "DOTFILES_GATE_NO_AUTO_SLOT": "1",
+        },
+        close_fds=False,
+        check=False,
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    if done.returncode != 0:
+        sys.stderr.write(done.stdout[-4000:] + done.stderr[-1000:])
+        sys.exit(
+            f"macos_host pytest exited {done.returncode}. No local gates receipt issued."
+        )
+    return done
+
+
+def run_macos_host_tests(env: dict[str, str], repo_root: Path, tmp: Path) -> None:
+    """The `macos_host` pytest subset on this machine: tests that name the platform (tests/conftest.py marks them)
+    or are marked by hand. The guest runs them on Linux, where they take the other branch or skip, and CI is Linux
+    only, so only a macOS shipping machine can run them. Floor = the collected count, computed here."""
+    if sys.platform != "darwin":
+        return
+    collected = [
+        line
+        for line in macos_pytest(["--collect-only"], env, repo_root).stdout.splitlines()
+        if "::" in line
+    ]
+    if not collected:
+        sys.exit("No macos_host tests were collected. No local gates receipt issued.")
+    junit = tmp / "macos-host.xml"
+    result = macos_pytest(["--junitxml", str(junit)], env, repo_root)
+    sys.stdout.write(result.stdout[-400:])
+    cases = ElementTree.parse(junit).findall(".//testcase")
+    for case in cases:
+        if any(case.find(tag) is not None for tag in ("error", "failure")):
+            sys.exit("A macos_host test failed. No local gates receipt issued.")
+        skipped = case.find("skipped")
+        if skipped is not None and not any(
+            reason in skipped.get("message", "") for reason in MACOS_SKIP_REASONS
+        ):
+            sys.exit(
+                "A macos_host test was skipped for an unexpected reason. No local gates receipt issued."
+            )
+    if len(cases) != len(collected):
+        sys.exit(
+            f"{len(collected)} macos_host tests collected but {len(cases)} reported. No local gates receipt issued."
+        )
+    sys.stdout.write(
+        f"macos_host leg: {len(cases)} tests ran or skipped as expected.\n"
+    )
+
+
+LOCAL_ADVICE = (
+    "No receipt was written and nothing fell back to this machine. The explicit all-local path (loads this "
+    "machine, so it takes a gate lane): `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates --local </dev/null` "
+    "in the worktree, then ship with `~/.local/bin/dotfiles-sanctioned --slot pr:ship` (or `pr:reship <worktree>`), "
+    "which reuses that receipt. From a shipkit-launched pr:ship the same switch is DOTFILES_GATE_LOCAL=1; "
+    "DOTFILES_GATE_REMOTE_GUEST names another guest."
+)
+
+
+def run_remote_gates(receipt: Path, repo_root: Path) -> int:
+    """Same receipt as run_gates, but hk (all but the host-judging steps) and repo doctor ran in the Linux guest.
+
+    No gate lane: the heavy legs use no Mac CPU. Fails closed with the reason; `--local` is the explicit
+    all-Mac path. The receipt is written only when every leg passed for this HEAD and the worktree is unchanged."""
+    if os.environ.get("CI") or in_guest():
+        sys.stdout.write(
+            "Remote legs do not apply on CI or inside a guest (already Linux): running the local gates.\n"
+        )
+        return run_gates(receipt, repo_root)
+    legs = remote_legs()
+    with receipt.with_suffix(".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(
+                "Local gates are already running in this worktree. Retry once that run finishes."
+            )
+        head = clean_head(repo_root)
+        if not head:
+            sys.exit("Local shipping gates require a clean, committed worktree.")
+        env = gate_input_environment(repo_root)
+        if matches(receipt, head):
+            sys.stdout.write(
+                f"Local hk, pytest and repo doctor already passed for {head}.\n"
+            )
+            return 0
+        workdir = None
+        try:
+            guest = legs.guest_from_env()
+            legs.probe_guest(guest)
+            with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
+                run_host_steps(env, repo_root, Path(tmp))
+                run_macos_host_tests(env, repo_root, Path(tmp))
+            workdir = legs.make_workdir(receipt.parent / "gate-remote", head)
+            reasons, scratch = legs.run_remote_legs(repo_root, head, guest, workdir)
+        except legs.RemoteLegsError as exc:
+            sys.exit(f"Remote gate legs failed closed: {exc}. {LOCAL_ADVICE}")
+        if reasons:
+            sys.exit(
+                f"Remote gate legs failed for {head}: "
+                + "; ".join(reasons)
+                + f". Results: {workdir / 'results'}; guest scratch kept: {guest}:{scratch}."
+                + " No local gates receipt issued. If the guest is the problem, "
+                + LOCAL_ADVICE
+            )
+        if clean_head(repo_root) != head:
+            sys.exit(
+                "Worktree or HEAD changed during local shipping gates. Run them on the new clean head."
+            )
+        with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
+            pending = Path(tmp) / "receipt"
+            pending.write_text(head + "\n", encoding="ascii")
+            pending.replace(receipt)
+        shutil.rmtree(workdir, ignore_errors=True)
+        sys.stdout.write(
+            f"Local hk (remote legs), pytest and repo doctor passed for {head}.\n"
+        )
+    return 0
+
+
 def main(mode: str, pytest_args: list[str] | None = None) -> int:
     scrub_git_environment()
     show_caller_config()
@@ -411,6 +601,8 @@ def main(mode: str, pytest_args: list[str] | None = None) -> int:
         )
     if mode == "run":
         return run_gates(receipt, repo_root)
+    if mode == "remote":
+        return run_remote_gates(receipt, repo_root)
     head = clean_head(repo_root)
     if not matches(receipt, head):
         return 1
@@ -432,11 +624,13 @@ if __name__ == "__main__":
     arguments = sys.argv[1:]
     if (
         not arguments
-        or arguments[0] not in ("run", "suite", "check", "push", "slot")
+        or arguments[0] not in ("run", "suite", "check", "push", "slot", "remote")
         or (arguments[0] not in ("suite", "slot") and len(arguments) != 1)
         or (arguments[0] == "slot" and len(arguments) < 2)
     ):
-        sys.exit("usage: local_gate_receipt.py run|suite|check|push|slot <command>...")
+        sys.exit(
+            "usage: local_gate_receipt.py run|remote|suite|check|push|slot <command>..."
+        )
     show_caller_config()
     if arguments[0] == "slot":
         wrapped = slotted(arguments[1:])
