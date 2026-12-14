@@ -117,7 +117,7 @@ if not isinstance(v, dict):
     sys.exit(0)
 sig = v.get("signals") or {}
 why = None
-if v.get("admit") is False and sig.get("load") is not None:  # an unreadable load is no proof of contention
+if v.get("admit") is False and v.get("hold") != "load average unavailable":  # an unreadable load alone is no proof of contention
     why = "gate:slot verdict hold: " + str(v.get("hold"))
 elif isinstance(sig.get("load"), (int, float)) and sig["load"] / (os.cpu_count() or 1) >= BUSY_LOAD_PER_CORE:
     why = "load %.1f is %.2f/core >= %.2f/core" % (sig["load"], sig["load"] / (os.cpu_count() or 1), BUSY_LOAD_PER_CORE)
