@@ -172,8 +172,17 @@ hosts. Bound those with each provider's project budget or spend limit.
 - **Anthropic:** run `mise run api:balance`. It reads the Console balance and expiry through the browse
   extension, and no cookie leaves Chrome. The Admin API is not available to individual Console accounts
   (see #172).
-- **OpenAI:** open Settings, then Billing, then Credit grants in the platform dashboard. Very small runs
-  don't show up there.
+- **OpenAI:** run `mise run api:openai-balance [--json]`. It opens a background tab on the signed-in
+  billing overview (`platform.openai.com/settings/organization/billing/overview`) through the browse
+  extension, reads only the visible page text and closes the tab. It reads no cookie, local storage or
+  bearer token and never calls `api.openai.com`. `--json` prints `{ok: true, total_usd, next_expiry_usd,
+  next_expiry_at, read_at}` (`next_expiry_at` is a `YYYY-MM-DD` date; the two expiry fields are `null` only
+  for a zero balance) or `{ok: false, error}` with exit status 1. It fails closed on a sign-in page, a layout
+  that does not match, or more than one candidate number, and reads nothing when Chrome is not running.
+  The Mac host is the only place it runs: a guest without the browse CLI exits 1 with
+  `{ok: false, error: "the browse CLI is not installed ..."}`. The usage-limits panel's daily cache job
+  calls this task (`mise run -q api:openai-balance --json`); the pitchfork job itself stays in the panels
+  helper (`docs/herdr-mods.md`). Very small runs don't show up on the page.
 - **Google:** open the Cloud Billing report for the project linked to the credits.
 
 ## Notes
