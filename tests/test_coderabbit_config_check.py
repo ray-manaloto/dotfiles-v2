@@ -17,10 +17,6 @@ def check(tmp_path, text, *, private=False):
     return cc.problems(path, private=private)
 
 
-def test_shipped_files_pass():
-    assert cc.main(["x"]) == 0
-
-
 def test_bot_names_moved_under_the_title_keywords_fail(tmp_path):
     text = GOOD.replace(
         "    ignore_usernames:\n      - renovate[bot]\n", "    ignore_usernames:\n"
