@@ -21,12 +21,17 @@ if [[ -n ${shipkit_bin} ]]; then
 		exit 1
 	}
 else
-	shipkit_bin="$(MISE_CONFIG_DIR="${shipkit_config}" mise which shipkit </dev/null 2>/dev/null || true)"
+	# Resolve from HOME so the checkout's own mise.toml (untrusted in a branch export or a worktree not yet trusted) cannot fail
+	# the lookup; the pin still comes from this checkout's config dir. Keep mise's stderr: a trust error is not "shipkit absent" (#901).
+	shipkit_err="$(mktemp)"
+	shipkit_bin="$(cd "${HOME}" && MISE_CONFIG_DIR="${shipkit_config}" mise which shipkit </dev/null 2>"${shipkit_err}" || true)"
 fi
 [[ -x ${shipkit_bin} ]] || {
 	printf '%s\n' 'pr:ship requires shipkit. Install managed tools with mise -C unix/home/.config/mise install --locked.' >&2
+	[[ -s ${shipkit_err:-/dev/null} ]] && head -n 5 "${shipkit_err}" >&2
 	exit 1
 }
+[[ -z ${shipkit_err:-} ]] || rm -f "${shipkit_err}"
 
 ship_help="$("${shipkit_bin}" pr ship --help </dev/null 2>/dev/null || true)"
 [[ ${ship_help} == *--allow-docs-only-skips* ]] || {
