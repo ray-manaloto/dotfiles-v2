@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Install the planning-with-files release store (~/.local/share/agy-pwf/current) from the pinned plugin so shipkit worktree new can read its manifest in a guest"
 #MISE wait_for=["bootstrap:reviewer-plugins"]
+# live-proof: scratch-home inputs=.codex/plugins/cache/planning-with-files,.codex/config.toml,.gemini/config/hooks/agy-pwf-sync.py
 set -euo pipefail
 
 # shipkit's worktree new reads ~/.local/share/agy-pwf/current/.agy-pwf-release.json. A Mac host fills it through the agy-pwf-sync

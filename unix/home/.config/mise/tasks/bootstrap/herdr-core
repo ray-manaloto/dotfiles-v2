@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Install native herdr-core (hc) CLI idempotently"
+# live-proof: none installs the CLI, no read-only flag
 set -euo pipefail
 
 mkdir -p "${HOME}/.local/bin"

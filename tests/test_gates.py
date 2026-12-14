@@ -5667,6 +5667,8 @@ def test_pr_ship_keeps_cached_gates_skip_explicit(tmp_path) -> None:
             ["git", "-C", str(work), "commit", "-q", "-m", "add receipt helper"],
             check=True,
         )
+        # the helper files are the fixture's baseline, not a change under proof: the live-proof gate diffs against main
+        subprocess.run(["git", "-C", str(work), "branch", "main"], check=True)
         head = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=work, text=True
         ).strip()

@@ -158,7 +158,83 @@ def diff_adds_links(base: str, paths: list[str]) -> bool:
     return False
 
 
+# Paths whose change needs a live proof on every environment that executes them (docs/pr-shipping-protocol.md,
+# "Live proof"): user-level mise config, doctor checks, bootstrap tasks, container/sync tasks and the image.
+# A prefix ends in "/". The proof tier is "items" (the changed checks and check-mode tasks) for any of them,
+# "full" (the whole doctor per environment) when a config file (tool pins, env, settings) changed too.
+LIVE_PROOF_PREFIXES = (
+    "unix/home/.config/mise/",
+    "mise/",
+    "tasks/container/",
+    "tasks/sync/",
+    "tasks/vm/",
+    "tasks/pc/",
+    "docker/ubuntu/",
+    "unix/home/.gemini/config/",
+    "unix/home/.local/bin/",
+)
+LIVE_PROOF_FILES = (
+    "hk.pkl",
+    ".miserc.toml",
+    "fnox.toml",
+    "tasks/py/doctor_checks.py",
+    "tasks/py/lockstep_sync.py",
+    "tasks/py/live_proof.py",
+    "tasks/py/owner_acceptance.py",
+    "tasks/lib/live-proof-remote.sh",
+    "mise.toml",
+    "mise.lock",
+)
+# Config files inside those prefixes: everything that is neither a doctor check file nor a task or library body.
+LIVE_PROOF_CONFIG_PREFIXES = (
+    "unix/home/.config/mise/config",
+    "unix/home/.config/mise/conf.d/",
+    "unix/home/.config/mise/assets/",
+    "unix/home/.config/mise/mise.",
+    "unix/home/.config/mise/.miserc",
+    "unix/home/.config/mise/miserc",
+)
+LIVE_PROOF_CONFIG_FILES = (
+    "mise.toml",
+    "mise.lock",
+    "hk.pkl",
+    ".miserc.toml",
+    "fnox.toml",
+)
+
+
+def live_proof_tier(paths: list[str]) -> str:
+    """ "none", "items" or "full": how much live proof a change set needs. Fails toward more proof."""
+    paths = [p for p in paths if p]
+    if not paths:
+        return "items"  # no diff to judge: demand the cheap proof rather than none
+    needs = [
+        p for p in paths if p.startswith(LIVE_PROOF_PREFIXES) or p in LIVE_PROOF_FILES
+    ]
+    if not needs:
+        return "none"
+    for p in needs:
+        base = os.path.basename(p)
+        if p in LIVE_PROOF_CONFIG_FILES:
+            return "full"
+        if p.startswith(LIVE_PROOF_CONFIG_PREFIXES) and not base.startswith("doctor-"):
+            return "full"
+    return "items"
+
+
 def classify(
+    paths: list[str], *, base: str | None = None, root: str | Path = "."
+) -> dict[str, object]:
+    result = _classify(paths, base=base, root=root)
+    tier = live_proof_tier([p for p in paths if p])
+    if result.get("docs_only"):
+        tier = "none"
+    result["live_proof"] = tier != "none"
+    result["live_proof_tier"] = tier
+    return result
+
+
+def _classify(
     paths: list[str], *, base: str | None = None, root: str | Path = "."
 ) -> dict[str, object]:
     paths = [p for p in paths if p]
@@ -218,6 +294,8 @@ def main(argv: list[str] | None = None) -> int:
     result: dict[str, object] = {
         "docs_only": False,
         "image": True,
+        "live_proof": True,
+        "live_proof_tier": "full",
         "reason": f"event {args.event!r}: running everything",
     }
     if args.event in ("pull_request", "push") and args.base.strip("0"):

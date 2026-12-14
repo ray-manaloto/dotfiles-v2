@@ -2,6 +2,7 @@
 #MISE description="Install or verify the pinned official Google Workspace CLI (gwscli) idempotently"
 #USAGE flag "--upgrade" help="Re-verify and replace gwscli from the pinned release when the local binary mismatches"
 #USAGE flag "--dry-run" help="Report whether gwscli would be installed, verified/upgraded, or kept without making changes"
+# live-proof: check args=--dry-run
 set -euo pipefail
 
 # Static binaries published at https://dl.google.com/workspace-cli/<platform>/gwscli.

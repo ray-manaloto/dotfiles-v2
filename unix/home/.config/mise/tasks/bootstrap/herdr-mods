@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Sync the opencode-utils-owned Herdr mods (pr-flow, hft-repair-status, usage-limits + kit), main-stats layout, and validate the dotfiles-owned mods (macOS host only)"
 #USAGE flag "--check" help="Verify Herdr mods and main-stats layout without modifying files"
+# live-proof: check args=--check
 set -euo pipefail
 
 if [[ -n ${CI:-} || ${container:-} == "docker" || "$(uname -s)" != "Darwin" || -r "${HOME}/.config/dotfiles-v2/vm-env.sh" || ${MISE_ENV:-} == *vm* ]]; then

@@ -50,6 +50,10 @@ _Avoid_: Allowed command, trusted task
 The automatic rollout of every merged change on `main` to every target, verified on each, with no manual step.
 _Avoid_: Deploy, mirror
 
+**Live proof**:
+A head-bound receipt that a change's doctor checks and bootstrap check modes ran green, relative to the merge base, on every environment that executes them; `pr:ship` and `pr:finish` refuse without it.
+_Avoid_: Smoke test, preview sync
+
 **Held target**:
 A target the lock-step sync skips on purpose while the rest proceeds, until the hold is cleared. Holding `pc` also holds the guests on it.
 _Avoid_: Paused target, frozen target

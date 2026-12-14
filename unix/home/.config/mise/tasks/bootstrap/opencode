@@ -2,6 +2,7 @@
 #MISE description="Install or optionally upgrade native OpenCode v2 CLI idempotently"
 #USAGE flag "--upgrade" help="Upgrade OpenCode to latest (or --version) when already installed"
 #USAGE flag "--version <version>" help="Target version for --upgrade, e.g. 2.4.2 (default: latest)"
+# live-proof: none installs the CLI, no read-only flag
 set -euo pipefail
 
 bin="${HOME}/.opencode/bin/opencode"

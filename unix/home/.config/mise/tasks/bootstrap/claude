@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Install or optionally upgrade native Claude Code CLI idempotently"
 #USAGE flag "--upgrade" help="Upgrade Claude Code CLI to latest when already installed"
+# live-proof: none installs the CLI, no read-only flag
 set -euo pipefail
 
 mkdir -p "${HOME}/.local/bin"

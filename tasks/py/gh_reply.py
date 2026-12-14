@@ -46,6 +46,17 @@ def _load_ref_publish():
     return module
 
 
+def _load_owner_acceptance():
+    """The acceptance line pattern has one source: owner_acceptance.LINE_RE."""
+    spec = importlib.util.spec_from_file_location(
+        "owner_acceptance", Path(__file__).with_name("owner_acceptance.py")
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 class Refused(Exception):
     """A request the task will not perform; the message names the rule."""
 
@@ -128,6 +139,10 @@ def read_body(path: str) -> str:
         raise Refused("--body-file contains a NUL byte")
     if not text.strip():
         raise Refused("--body-file is empty")
+    if _load_owner_acceptance().LINE_RE.search(text):
+        raise Refused(
+            "the body carries an OWNER-ACCEPT line: an acceptance is the owner's own comment, never an agent's reply"
+        )
     return text
 
 

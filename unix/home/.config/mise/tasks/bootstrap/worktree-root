@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Create the worktree root declared by conf.d/roots.toml (vars.worktree_root, exported as SHIPKIT_WORKTREE_ROOT) so worktree new lands there on every host and guest"
+# live-proof: none creates the worktree root outside HOME, so a run is a mutation
 set -euo pipefail
 
 # mise [bootstrap.directories] keys are not templated, so a root derived from the dev_root var is created here instead.

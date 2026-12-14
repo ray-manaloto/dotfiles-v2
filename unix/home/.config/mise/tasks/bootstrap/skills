@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Sync mise/jdx tool skills, install agentsview skills, mirror ~/.agents/skills into ~/.claude/skills, retire ~/.zcode/skills mirrors, and configure Hermes external_dirs"
+# live-proof: none syncs the real skill mirrors, no read-only flag
 set -euo pipefail
 
 # Never bake temporary Docker Phase 1b paths into image layers.

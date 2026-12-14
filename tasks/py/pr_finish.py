@@ -1293,6 +1293,32 @@ def finish(args) -> int:
             )
         except Fail as exc:
             soft_fail(args, str(exc))
+        # Live proof "again at merge": re-runs the changed-items proof on the exact sha, then checks the receipts.
+        try:
+            run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(Path(__file__).with_name("live_proof.py")),
+                    "gate",
+                    "--repo",
+                    root,
+                    "--head",
+                    args.sha,
+                    "--base",
+                    args.base,
+                    "--at",
+                    "merge",
+                    "--slug",
+                    repo[
+                        "name"
+                    ],  # the destination the PR merges into, not whatever `origin` is
+                ],
+                timeout=1500,
+            )
+        except Fail as exc:
+            soft_fail(args, str(exc))
         issue_comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
         review_comments = gh_pages(f"repos/{repo['name']}/pulls/{args.pr}/comments")
         bot_comment_gate(args, issue_comments, review_comments)

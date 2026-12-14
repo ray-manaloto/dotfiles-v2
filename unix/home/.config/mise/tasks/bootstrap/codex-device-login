@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Start native Codex device authorization for a headless guest"
 #USAGE after_long_help "Enable device code authorization in ChatGPT, then approve the one-time code from a separate browser."
+# live-proof: none interactive login, no read-only mode
 set -euo pipefail
 
 codex="${HOME}/.local/bin/codex"

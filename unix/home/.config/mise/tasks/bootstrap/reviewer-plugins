@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Install declared Claude/Codex/agy plugins at user scope; OAuth stays a one-time human step"
 #MISE depends=["bootstrap:claude", "bootstrap:codex"]
+# live-proof: none installs plugins over the network, no read-only flag
 set -euo pipefail
 
 # Source of truth: assets/reviewer-plugins.json (OpenCode entries live in ~/.config/opencode/opencode.json).
