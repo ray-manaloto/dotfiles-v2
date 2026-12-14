@@ -1085,15 +1085,16 @@ def _run_hook_trust(
                 )
             )
 
-    # Report (never prune) user-hook state rows whose hook no longer exists in this home's hooks.json.
+    # User-hook state rows whose hook no longer exists in this home's hooks.json: warned about by --check, pruned by --repair.
     user_prefix = f"{resolved_home / 'hooks.json'}:"
     for skey in sorted(state_tbl):
         if skey.startswith(user_prefix) and skey not in seen_keys:
+            orphaned_keys.append(skey)
             findings.append(
                 CodexHookFinding(
                     key=skey,
                     status=CodexHookStatus.ORPHANED,
-                    issue="stale user-hook [hooks.state] entry: no hook at this position in hooks.json",
+                    issue="stale user-hook [hooks.state] entry: no hook at this position in hooks.json (--repair prunes it)",
                     advisory=True,
                 )
             )
