@@ -69,7 +69,7 @@ source_url="${source_url%%$'\n'*}"
 # marketplace is reachable and the plugin installable before anything is removed, so an offline guest keeps its cache.
 mkdir -p "${HOME}/.cache"
 stage="$(mktemp -d "${HOME}/.cache/pwf-stage.XXXXXX")"
-trap 'rm -rf -- "${stage:-}" "${backup:-}"' EXIT
+trap 'rm -rf -- "${stage:-}"' EXIT
 staged=0
 if CODEX_HOME="${stage}" timeout 300 "${codex}" plugin marketplace add "${source_url}" --ref "${pin}" </dev/null >/dev/null 2>&1 &&
 	CODEX_HOME="${stage}" timeout 300 "${codex}" plugin add "${plugin}" </dev/null >/dev/null 2>&1; then
@@ -79,25 +79,36 @@ rm -rf -- "${stage}"
 [[ ${staged} == 1 ]] ||
 	warn "the pinned plugin could not be staged from ${source_url} (marketplace unreachable or plugin not installable), so the existing cache was left untouched"
 
-# Keep the previous cache and config so a failed replacement can be rolled back.
+# Keep the previous cache and config until the replacement is validated AND synced; any failure after the move restores both.
 backup="$(mktemp -d "${HOME}/.cache/pwf-backup.XXXXXX")"
 cp -p "${config}" "${backup}/config.toml"
 [[ -d ${cache} ]] && mv "${cache}" "${backup}/cache"
-timeout 300 "${codex}" plugin remove "${plugin}" </dev/null >/dev/null 2>&1 || true
-if ! timeout 300 "${codex}" plugin add "${plugin}" </dev/null >/dev/null 2>&1; then
+restore_backup() {
 	rm -rf -- "${cache}"
 	[[ ! -d ${backup}/cache ]] || { mkdir -p "$(dirname "${cache}")" && mv "${backup}/cache" "${cache}"; }
 	cp -p "${backup}/config.toml" "${config}"
+	rm -rf -- "${backup}"
+}
+timeout 300 "${codex}" plugin remove "${plugin}" </dev/null >/dev/null 2>&1 || true
+if ! timeout 300 "${codex}" plugin add "${plugin}" </dev/null >/dev/null 2>&1; then
+	restore_backup
 	warn "codex plugin add ${plugin} failed after the stage succeeded; the previous cache and config were restored"
 fi
 
 marketplace="${HOME}/.codex/.tmp/marketplaces/planning-with-files"
-# A cache without .git is trusted only when its files equal the pinned commit's tree in the marketplace clone.
+# Entry types, symlink targets and executable bits of a tree (the .git directory and the receipt excluded).
+tree_shape() {
+	(cd "$1" && find . -path ./.git -prune -o ! -name .codex-marketplace-install.json \( -printf '%y %l %p\n' \) | sort &&
+		find . -path ./.git -prune -o -type f -perm -u+x -printf 'x %p\n' | sort)
+}
+# A cache without .git is trusted only when its files equal the pinned commit's tree in the marketplace clone:
+# same entry types, symlink targets (not dereferenced), executable bits and file contents.
 matches_pin_tree() {
 	local tree
 	tree="$(mktemp -d "${HOME}/.cache/pwf-tree.XXXXXX")"
 	if git -C "${marketplace}" archive "${pin}" | tar -x -C "${tree}" &&
-		diff -rq -x .git -x .codex-marketplace-install.json "${tree}" "${1%/}" >/dev/null; then
+		[[ "$(tree_shape "${tree}")" == "$(tree_shape "${1%/}")" ]] &&
+		diff -rq --no-dereference -x .git -x .codex-marketplace-install.json "${tree}" "${1%/}" >/dev/null; then
 		rm -rf -- "${tree}"
 		return 0
 	fi
@@ -119,9 +130,17 @@ for dir in "${cache}"/*/; do
 	fi
 	refreshed=1
 done
-[[ ${refreshed} == 1 ]] || {
-	printf '%s\n' "bootstrap:agy-pwf: codex plugin add left no cache at pinned revision ${pin} under ${cache}; compare the marketplace ref in ${config} with reviewer-plugins.json" >&2
+if [[ ${refreshed} != 1 ]]; then
+	restore_backup
+	printf '%s\n' "bootstrap:agy-pwf: codex plugin add left no cache at pinned revision ${pin} under ${cache}; the previous cache and config were restored; compare the marketplace ref in ${config} with reviewer-plugins.json" >&2
 	exit 1
-}
-rm -rf -- "${backup}"
-exec python3 -I -B "${hook}" --json </dev/null
+fi
+if out="$(sync_store)"; then
+	rm -rf -- "${backup}"
+	printf '%s\n' "${out}"
+	exit 0
+fi
+restore_backup
+printf '%s\n' "${out}" >&2
+printf '%s\n' "bootstrap:agy-pwf: the refreshed cache failed agy-pwf-sync; the previous cache and config were restored" >&2
+exit 1
