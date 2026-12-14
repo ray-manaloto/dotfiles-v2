@@ -62,3 +62,53 @@ v2=$(printf '%s' "$e" | jq -r '.DOTFILES_V2_ROOT // ""')
 '''
 hint = "Unset DOTFILES_DEV_ROOT (the default is the dev directory under HOME) or set it to an absolute directory such as /srv/dev; check that HOME is set. See docs/dev-roots.md."
 timeout = "30s"
+
+# In a project guest the worktree root must outlive a container recreate: HOME is the container's writable layer, /build is
+# the persistent volume (#852). Outside a guest the check does not apply.
+[doctor.checks.guest-worktree-root]
+description = "In a guest, SHIPKIT_WORKTREE_ROOT is exported, the directory exists, is writable and sits on its own mount (not the container's writable layer)"
+run = '''
+[ "${container:-}" = docker ] || { echo "guest-worktree-root: skipped, not a container guest"; exit 0; }
+d=$(mise -C ~ env -J | jq -r '.SHIPKIT_WORKTREE_ROOT // ""'); [ -n "$d" ] || { echo "guest-worktree-root: SHIPKIT_WORKTREE_ROOT is not exported" >&2; exit 1; }
+[ -d "$d" ] && [ -w "$d" ] || { echo "guest-worktree-root: $d is missing or not writable" >&2; exit 1; }
+mp=$(stat -c %m "$d"); [ "$mp" != / ] || { echo "guest-worktree-root: $d is on the container's writable layer (no mount)" >&2; exit 1; }
+'''
+hint = "Run `mise run container:sync` (its bootstrap task bootstrap:worktree-root creates the directory); the root is the guest's worktree_root var on the build volume. See docs/dev-roots.md."
+timeout = "30s"
+
+# New worktrees belong under the worktree root (<root>/<repo>/<slug>; shipkit reads SHIPKIT_WORKTREE_ROOT). Older ones are migrated
+# separately, so only a worktree whose admin dir was created on or after the cutoff counts (1797120000 = 2026-12-13T00:00:00Z; the
+# admin dir's gitdir file is written once, when `git worktree add` runs). Repos scanned: main checkouts under the repos root.
+[doctor.checks.worktree-outside-root]
+description = "No git worktree created on or after 2026-12-13 of a repo under the repos root lives outside the worktree root"
+run = '''
+e=$(mise -C ~ env -J) || exit 1
+wt=$(printf '%s' "$e" | jq -r '.SHIPKIT_WORKTREE_ROOT // ""'); rr=$(printf '%s' "$e" | jq -r '.DOTFILES_REPOS_ROOT // ""')
+[ -n "$wt" ] && [ -n "$rr" ] || { echo "worktree-outside-root: SHIPKIT_WORKTREE_ROOT or DOTFILES_REPOS_ROOT is not exported" >&2; exit 1; }
+wt=$(cd "$wt" 2>/dev/null && pwd -P || printf '%s' "${wt%/}")
+out=$(for d in "$rr"/*/*/; do
+  d=${d%/}; [ -d "$d/.git" ] || continue
+  git -C "$d" worktree list --porcelain | awk '/^worktree /{n++; if (n>1) print substr($0,10)}' | while IFS= read -r w; do
+    g=$(git -C "$w" rev-parse --absolute-git-dir 2>/dev/null) || continue
+    t=$(stat -c %Y "$g/gitdir" 2>/dev/null || stat -f %m "$g/gitdir" 2>/dev/null) || continue
+    [ "$t" -ge 1797120000 ] || continue
+    p=$(cd "$w" && pwd -P); [ "${p#"$wt"/}" != "$p" ] || echo "$p"
+  done
+done)
+[ -z "$out" ] || { printf 'worktree-outside-root: outside %s:\n%s\n' "$wt" "$out" >&2; exit 1; }
+'''
+hint = "Create worktrees with `mise run worktree:new <slug>` (shipkit places them at <root>/<repo>/<slug> from SHIPKIT_WORKTREE_ROOT, conf.d/roots.toml; `mise run bootstrap:worktree-root` creates the root). Move a listed worktree with `git worktree move <path> <root>/<repo>/<slug>` once nothing works in it; a flat sibling means shipkit ran without the root."
+timeout = "60s"
+
+# Every environment ships through shipkit (pr:ship, pr:land, worktree:new); the global config pins one version for all of them (#901).
+[doctor.checks.shipkit-pinned-installed]
+description = "shipkit is installed at the version the global config pins and the resolved binary reports that version"
+run = '''
+j=$(mise -C ~ ls --current --json github:ray-manaloto/shipkit) || { echo "shipkit-pinned-installed: mise ls failed" >&2; exit 1; }
+want=$(printf '%s' "$j" | jq -r '.[0].requested_version // ""'); [ -n "$want" ] || { echo "shipkit-pinned-installed: the global config does not pin github:ray-manaloto/shipkit" >&2; exit 1; }
+[ "$(printf '%s' "$j" | jq -r '.[0].installed')" = true ] || { echo "shipkit-pinned-installed: shipkit $want is pinned but not installed" >&2; exit 1; }
+bin=$(MISE_AUTO_INSTALL=0 mise -C ~ which shipkit) && got=$("$bin" --version </dev/null) || { echo "shipkit-pinned-installed: no runnable shipkit resolved through mise" >&2; exit 1; }
+case " $got " in *" $want "*) ;; *) echo "shipkit-pinned-installed: pinned $want but the resolved binary reports '$got'" >&2; exit 1 ;; esac
+'''
+hint = "Run `mise -C ~/.config/mise install --locked` (the VM and pc get it from `mise run vm:sync` / `pc:sync`); the pin is the github:ray-manaloto/shipkit line in config.toml and the release must ship an asset for this platform."
+timeout = "30s"

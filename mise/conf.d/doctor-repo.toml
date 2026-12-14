@@ -12,10 +12,11 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/env_policy_language_lint.py"
 hint = "Rewrite the flagged line as one environment-neutral rule, or keep a real technical difference as a mechanism and mark the line `env-policy: ok <reason>`. See `docs/project-containers.md` Parity classes (D103)."
 
-# Warn-only like roadmap-drift (always exits 0, so mise hides the WARN lines): `pr:land` prints them before it triggers
-# the next sync, and `mise run sync:all --status` or `mise run doctor:explain lockstep-sync` shows them.
+# Fails when the last all-target sync is behind origin/main by more than the allowed merges or hours (unless a runner is live:
+# the doctors inside a sync run this check). A failed or held target only warns, and a warning exits 0 so mise hides its
+# line: `pr:land` prints them before it triggers the next sync, and `mise run sync:all --status` or `mise run doctor:explain lockstep-sync` shows them.
 [doctor.checks.lockstep-sync]
-description = "Warn-only: the last all-target (D20) lock-step sync is behind origin/main by more than 3 merges or 24h, failed on a target, or a target is held; skipped in CI and repo scope"
+description = "The last all-target (D20) lock-step sync is at most 3 merges and 24h behind origin/main (fails past that, except while a runner is live); a failed or held target warns; skipped in CI and repo scope"
 run = "python3 -I -B tasks/py/lockstep_sync.py doctor"
 timeout = "60s"
 hint = "Run `mise run sync:all` (or wait for the background sync after the next `pr:land`); a held pc is cleared with `mise run sync:hold --off`. Details: `mise run doctor:explain lockstep-sync`."
@@ -53,6 +54,26 @@ description = "The shipping protocol is enforced: hk pre-push review-receipts ga
 run = "python3 -I -B tasks/py/doctor_checks.py ship-protocol"
 timeout = "30s"
 hint = "See docs/shipping/review-and-receipts.md (Enforcement). Restore the hk.pkl review-receipts step, the DOTFILES_PR_SHIP marker in tasks/pr/ship, or the dcg pack, then `mise dot apply`. Details: `mise run doctor:explain ship-protocol`."
+
+[doctor.checks.prepush-review-wired]
+description = "pr:ship runs the pre-push Codex review before its shipkit exec, the review task exists, and the global AGENTS.md has a Code Review Rules section"
+timeout = "30s"
+run = '''
+set -eu
+review=$(grep -n 'py/prepush_review.py' tasks/pr/ship | head -n 1 | cut -d: -f1)
+exec_line=$(grep -n '^DOTFILES_PR_SHIP=1 exec ' tasks/pr/ship | head -n 1 | cut -d: -f1)
+test -n "$review"
+test -n "$exec_line"
+test "$review" -lt "$exec_line"
+marker=$(grep -n '^export DOTFILES_PREPUSH_REVIEW=1$' tasks/pr/ship | head -n 1 | cut -d: -f1)
+test -n "$marker"
+test "$review" -lt "$marker"
+test "$marker" -lt "$exec_line"
+test -x tasks/pr/review-prepush
+ls tasks/*/prepush_review.py >/dev/null
+grep -q '^## Code Review Rules$' unix/home/.agents/AGENTS.md
+'''
+hint = "Restore the prepush_review.py call before the shipkit exec in tasks/pr/ship, tasks/pr/review-prepush, or the '## Code Review Rules' section of unix/home/.agents/AGENTS.md. See docs/shipping/review-and-receipts.md (Pre-push Codex review). Details: `mise run doctor:explain prepush-review-wired`."
 
 # Warn-only like worktree-stale: `ports:check --warn-only` prints WARN lines and always exits 0.
 [doctor.checks.port-ledger]
@@ -107,3 +128,9 @@ echo "dev-root-literals: code $1 -> $3, prose $2 -> $4 (base ${base%${base#?????
 '''
 hint = "Use the roots from unix/home/.config/mise/conf.d/roots.toml (vars dev_root, repos_root, worktree_root; env DOTFILES_DEV_ROOT, DOTFILES_REPOS_ROOT, DOTFILES_WORKTREE_ROOT) instead of the literal path, or mark a line that must show an example with `dev-root: ok`. See docs/dev-roots.md."
 timeout = "60s"
+
+[doctor.checks.ship-env-no-leak]
+description = "Every project-scoped [env] key of the root mise.toml is unset in tasks/pr/ship before it execs shipkit, so a caller repo's gates never inherit dotfiles-v2's UV_PYTHON or pytest worker count"
+timeout = "30s"
+run = '''python3 -I -B -c 'import re,sys,tomllib;k=[x for x in tomllib.load(open("mise.toml","rb")).get("env",{}) if not x.startswith("_")];s=open("tasks/pr/ship").read();m=[x for x in k if not re.search("^unset (.* )?"+re.escape(x)+"( |$)",s,re.M)];sys.exit(print("mise.toml [env] keys not unset in tasks/pr/ship:",m or "no keys found") or 1) if m or not k else 0''''
+hint = "Add the key to the `unset UV_PYTHON ...` line in tasks/pr/ship (a project-scoped key must not reach the caller repo's gates), or move a key that every repo needs to the global mise config. Issue #909."

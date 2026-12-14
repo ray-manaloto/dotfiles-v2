@@ -5237,6 +5237,13 @@ def test_env_doctor_harness_probe_normalizes_versions(tmp_path) -> None:
         stub = bin_dir / name
         stub.write_text(f"#!/bin/sh\necho '{banner}'\n")
         stub.chmod(0o755)
+    # The probe prepends fixed install dirs to PATH, ahead of the stubs; point them at an empty dir so a
+    # real harness installed on the machine running the test cannot shadow a stub.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    for fixed in ("/usr/local/bin", "/opt/homebrew/bin"):
+        assert fixed in line
+        line = line.replace(fixed, str(empty))
     probe = tmp_path / "probe.sh"
     probe.write_text(line + '\nbash -c "${harness_probe}"\n')
     out = subprocess.run(
@@ -5244,7 +5251,7 @@ def test_env_doctor_harness_probe_normalizes_versions(tmp_path) -> None:
         capture_output=True,
         text=True,
         check=True,
-        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
     ).stdout
     assert out.splitlines() == [
         "claude=2.1.332",

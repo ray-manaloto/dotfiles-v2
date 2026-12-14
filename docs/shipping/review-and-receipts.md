@@ -73,7 +73,8 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
 
 1. **Worktree**: `mise run worktree:new <slug>`; commit on `wt/<slug>`.
 2. **Gates on the exact head**, in order:
-   1. Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. This runs
+   1. Run `MISE_YES=1 mise run pr:ship-gates </dev/null` on the clean commit (no lane: the default remote legs use no
+      Mac CPU; the explicit all-Mac form is `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates --local </dev/null`). This runs
       `hk check --all` (including full pytest) and repo-scoped `mise doctor project`. It checks hk's effective plan for exclusions, its JUnit result for pytest
       and the clean commit before and after the run, then atomically stores the SHA in the worktree's Git directory.
       The hk pytest step and an unfiltered `py:test` run from the repository root share a per-worktree full-suite receipt
@@ -84,6 +85,20 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       Pre-push reuses pytest when every outgoing head matches the receipt. Other pushes run the ordinary pre-push
       pytest check in the current worktree. The separate review-receipts step checks each pushed stack commit.
       CI runs its own gates. A new commit or merge requires new evidence.
+
+      By default the heavy legs run in the dotfiles-v2 Linux container on the remote host (`DOTFILES_GATE_REMOTE_GUEST`,
+      defaulted in `tasks/pr/ship-gates`), so they use no Mac CPU and hold no Mac gate lane: the exact committed HEAD (unpushed commits
+      included) is bundled to a per-run scratch directory there, `hk check --all` runs with only `private-paths`
+      excluded (it judges the machine it runs on) plus repo doctor, and the host-judging hk steps plus the `macos_host` pytest subset (`pytest -m macos_host`: tests
+      that name the platform, marked automatically by `tests/conftest.py` or by hand, about a minute; skipped by
+      mechanism on a non-macOS machine; the floor is the collected count) run on the Mac. The receipt
+      is written in the Mac worktree only when every leg passed for that HEAD and the worktree is unchanged, and
+      `pr:reship` accepts it unchanged. An unreachable host, a prep failure or a missing result fails the gate with the
+      reason and keeps the scratch path; `mise run pr:ship-gates --local` runs everything on the Mac (in a lane) and
+      is never selected silently (only `--local` needs the lane wrapper; the remote legs hold no
+      lane; a machine that cannot reach the guest, such as the VM, exports `DOTFILES_GATE_LOCAL=1`, which selects the same all-local mode, so there too wrap it as `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null`). The scratch is removed on success; a failed cleanup after passing legs only warns. Inside a guest container or on CI the legs
+      already are Linux and run in place.
+
    2. An independent read-only subagent review of `git diff origin/main...HEAD` (Claude uses the Agent tool; Antigravity
       (`agy`) uses its native read-only `invoke_subagent(TypeName="research")` subagent — never `agy -p`/`agy acp`
       per D18 and without falling back to `claude -p`; Codex uses the [agy reviewer pool](pr-finish.md#pr-finish);
@@ -169,6 +184,7 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         The `verification-altitude-reviewer` agent (Stage 1, read-only) is the owner of this item: its findings
         must be addressed or explained, a deletion outside a staged reduction series is refused, and the Tier A
         set of the project's reduction plan is never dropped.
+
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
 --summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a
       failed `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see [Enforcement](#enforcement)).
@@ -190,6 +206,24 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
      The classification is a heuristic on the command text (quotes and comments are masked) and one script file, not a
      proof; only the last `&&`/`;` statement is judged, so an earlier failing check is not caught; the reviewer still reads
      the proof.
+
+## Pre-push Codex review
+
+`tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) before the push: one `codex review --base <sha>`
+pass in the caller's own worktree (the base is `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main`).
+
+- **The value is the list.** The step prints every finding and writes it to the receipt. Only a P0 or P1 blocks the push (exit 3);
+  in the replay all 8 CI-class findings Codex matched were P2, so the block does not catch them. The task agent's READY report
+  names the receipt path and the independent reader judges the P2s from it. The guard does not check P2 dispositions.
+- **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json`, keyed to the tree and merge base (a message-only commit
+  reuses it). Where the hk `review-receipts` step runs, a `pr:ship` push needs a receipt for the pushed tree (reviewed with no
+  P0/P1, or not reviewed with a reason) only when that ship ran the step: `tasks/pr/ship` exports `DOTFILES_PREPUSH_REVIEW=1`
+  after it, so a branch with this guard shipped by an older ship is not refused. Every exit that skips the review (unresolved
+  base, empty diff, unreadable receipt) writes a `not reviewed` receipt. An unreadable receipt is replaced atomically and
+  marked `rounds_unknown`, which stops further review on that branch instead of reopening the rounds.
+- **Cap:** 3 reviewed rounds per branch. A later tree gets no review and does not block: the receipt is `cap-reached` ("unverified after the round cap: escalate to the lead"), the step prints it, and the READY report must say "round cap reached" with the receipt path. The lead's independent reader verifies the last fixes before merge.
+- **Unavailable** (Codex missing, not signed in, quota, 10-minute timeout, empty output, more finding headers than parsed findings and no parsed P0/P1; a parsed P0/P1 still blocks): `not reviewed: <reason>`, exit 0,
+  printed by `pr:ship`, retried next run, not counted as a round.
 
 ## Enforcement
 

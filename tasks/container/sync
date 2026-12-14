@@ -138,6 +138,9 @@ bootstrap_phase2() {
 			mise_floor_guard mise /dev/stdin ""
 			exit
 		fi
+		# Record this run token, shell pid and process group for container:sync, which keeps the project lock unless
+		# the token matches its own run and neither the shell nor any process of its group is left (no argv matching).
+		echo "${6:-none} $$ $(ps -o pgid= -p $$ | tr -d " ")" >/tmp/.dotfiles-v2-sync-bootstrap.pid
 		workspace_ready "${2:-}"
 		# Leak gates read ~/.config/agents/private-patterns.txt: link it here, not only in a login shell
 		# (env.sh). Refs older than the helper skip it; a failure warns and the doctor check reports it.
@@ -180,7 +183,7 @@ bootstrap_phase2() {
 		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only --trust-managed-user-hooks </dev/null ||
 			echo "WARN  codex:hook-trust --repair --managed-plugins-only failed in the guest; run it by hand (docs/codex-hook-trust.md)" >&2
 		MISE_YES=1 mise -C /workspace deps
-	' bash "${repo_url}" "${expect_sha}" "${rollback}" "--target ${target} --host ${host}${project_repo:+ --project ${project_repo}}" "${floor_only:-false}"
+	' bash "${repo_url}" "${expect_sha}" "${rollback}" "--target ${target} --host ${host}${project_repo:+ --project ${project_repo}}" "${floor_only:-false}" "${project_lock_owner:-none}"
 }
 
 slug_repo="ray-manaloto/dotfiles-v2"
@@ -296,6 +299,13 @@ sync_project() {
 	require_workspace_origin
 	fetch_ref="refs/dotfiles-sync/${project_lock_owner:?}"
 	project_workspace_git fetch -q --no-tags --no-write-fetch-head "${repo_url}" "${ref}:${fetch_ref}"
+	# Keep refs/remotes/origin/<ref> at the tip: the repo-scoped doctor checks that compare with origin/main
+	# (dev-root-literals) read it, and a guest that never fetches by remote name leaves it frozen. It tracks the branch
+	# tip even when --sha pins an older commit; the doctor's drift row already retries that case. A separate, non-fatal
+	# fetch: a stale ref that blocks the name (refs/remotes/origin/<ref>/x) must not abort the sync before checkout; the
+	# check then fails loudly on the old base, and the warning names the cause.
+	project_workspace_git fetch -q --no-tags --no-write-fetch-head "${repo_url}" "+${ref}:refs/remotes/origin/${ref}" ||
+		echo "container:sync: WARN could not update refs/remotes/origin/${ref} in the guest; dev-root-literals compares with the old ref" >&2
 	fetched="$(project_workspace_git rev-parse --verify "${fetch_ref}^{commit}")"
 	workspace_sha="$(project_workspace_git rev-parse --verify "${sha:-${fetched}}^{commit}")"
 	if ! project_workspace_git merge-base --is-ancestor "${workspace_sha}" "${fetched}"; then
@@ -375,7 +385,7 @@ sync_project() {
 }
 
 finish_project_sync() {
-	local rc=$? can_resume=true state
+	local rc=$? can_resume=true state probe_out
 	if [[ -n ${checkout_helper} ]] && ! "${pc_docker[@]}" rm "${checkout_helper}" >/dev/null; then
 		echo "container:sync: could not remove checkout helper ${checkout_helper} on ${host}" >&2
 		if [[ ${checkout_stopped} != true ]]; then can_resume=false; fi
@@ -415,9 +425,19 @@ finish_project_sync() {
 	fi
 	if [[ ${bootstrap_pending} == true ]]; then
 		if [[ ${bootstrap_in_flight} == true ]]; then
-			# docker exec can return a transport error while its guest command is still running.
-			can_resume=false
-			echo "container:sync: verify the bootstrap processes have exited in ${guest_id} before releasing the project lock" >&2
+			# docker exec can return a transport error while its guest command is still running, so a non-zero
+			# bootstrap status alone never proves the guest is idle. The setup shell records this run token, its pid and
+			# its process group in the guest (see bootstrap_phase2); the lock is released only when that record is
+			# this run's and neither the pid nor any process of the group is left. A missing or foreign record (an
+			# earlier run, or a docker exec that never started the shell), a live process, or any docker or ssh
+			# error keeps the lock.
+			probe_out="$("${pc_docker[@]}" exec "${guest_id}" /bin/bash -c 'command -v pgrep >/dev/null || exit 4; read -r o p g </tmp/.dotfiles-v2-sync-bootstrap.pid && [[ ${o} == "$1" && ${p} =~ ^[0-9]+$ && ${g} =~ ^[0-9]+$ ]] || exit 3; if [[ -d /proc/${p} ]] || pgrep -g "${g}" >/dev/null; then echo running; else echo idle; fi' bash "${project_lock_owner:-none}" 2>/dev/null)" || probe_out=""
+			if [[ ${probe_out} == idle ]]; then
+				echo "container:sync: bootstrap failed inside ${guest_id} and its setup shell has exited; releasing the project lock" >&2
+			else
+				can_resume=false
+				echo "container:sync: verify the bootstrap processes have exited in ${guest_id} before releasing the project lock" >&2
+			fi
 		fi
 		echo "container:sync: setup incomplete at ${workspace_sha}; after recovery run mise run container:sync --host ${host} --project ${project_repo} --ref ${ref} --sha ${workspace_sha}" >&2
 	fi

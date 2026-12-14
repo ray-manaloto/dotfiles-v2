@@ -93,3 +93,43 @@ description = "Every declared agy plugin (reviewer-plugins.json) is installed an
 run = "python3 -I -B tasks/py/doctor_checks.py agy-plugin-validate"
 timeout = "120s"
 hint = "Inspect a named plugin with `agy plugin validate ~/.gemini/config/plugins/<name> --strict --json`; reinstall it with `agy plugin install` if files are broken. Details: `mise run doctor:explain agy-plugin-validate`."
+
+[doctor.checks.agy-statusline-cpu-budget]
+description = "agy-statusline renders within its 25 ms CPU budget and a 250 ms wall bound that catches blocking (one call out of 15 must meet both); SKIP while gate:slot reports the host busy or jq is absent"
+timeout = "120s"
+run = '''
+set -eu
+status=$(mise run gate:slot --status 2>&1 || true)
+case $status in
+*"admission: open"* | "") ;;
+*"admission:"*) echo "SKIP agy-statusline-cpu-budget: host busy (gate:slot admission closed)"; exit 0 ;;
+esac
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+# The renderer runs with a scratch HOME, so hand it a real jq binary, not a mise shim.
+if [ -x /usr/bin/jq ]; then jq_bin=/usr/bin/jq; else jq_bin=$(mise which jq 2>/dev/null || command -v jq || echo /usr/bin/jq); fi
+JQ_DIR=$(dirname "$jq_bin") AGY_STATUSLINE="$PWD/unix/home/.local/bin/agy-statusline" TMP="$tmp" python3 -I -B - <<'PY'
+import json, os, resource, subprocess, sys, time
+tmp = os.environ["TMP"]
+env = {"HOME": tmp, "XDG_CACHE_HOME": tmp + "/cache", "HERDR_USAGE_AGY_CACHE": tmp + "/cache/q.json", "PATH": os.environ["JQ_DIR"] + ":" + os.environ["PATH"]}
+payload = json.dumps({"conversation_id": "12345678-abcd-ef01-2345-6789abcdef01", "model": {"id": "m", "display_name": "M"}, "agent_state": "working", "context_window": {"context_window_size": 1048576, "used_percentage": 24.22, "current_usage": {"input_tokens": 200000}}, "quota": {"gemini-5h": {"remaining_fraction": 0.65, "reset_time": "2026-11-30T20:00:00Z"}}})
+calls = []  # (cpu ms, wall ms) of one invocation, kept paired
+for _ in range(15):
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    t0 = time.perf_counter()
+    out = subprocess.run([os.environ["AGY_STATUSLINE"]], cwd=tmp, env=env, input=payload, text=True, capture_output=True, check=True).stdout
+    wall_ms = (time.perf_counter() - t0) * 1000
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    calls.append(((after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime) * 1000, wall_ms))
+    if "jq unavailable" in out:
+        print("SKIP agy-statusline-cpu-budget: jq is not runnable by the renderer: " + out.strip())
+        sys.exit(0)
+    if "[working]" not in out:
+        print("FAIL agy-statusline-cpu-budget: unexpected renderer output: " + out.strip())
+        sys.exit(1)
+best = min(calls, key=lambda c: (c[0] >= 25 or c[1] >= 250, c[0]))
+print(f"agy-statusline best of 15 calls: child CPU {best[0]:.2f} ms (budget 25 ms), wall {best[1]:.2f} ms (bound 250 ms), both from the same call")
+sys.exit(0 if best[0] < 25 and best[1] < 250 else 1)
+PY
+'''
+hint = "agy-statusline exceeded 25 ms of CPU or 250 ms of wall time in every one of 15 calls (a single call must meet both). Profile unix/home/.local/bin/agy-statusline for new forks or jq passes. Details: `mise run doctor:explain agy-statusline-cpu-budget`."

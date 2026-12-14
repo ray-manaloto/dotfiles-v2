@@ -19,7 +19,6 @@ Subcommands: start, status, wait, kill, list, sweep; `_watch` is internal.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import secrets
@@ -33,6 +32,7 @@ from pathlib import Path
 
 DEFAULT_DEADLINE = "15m"
 KILL_GRACE_SECONDS = 5.0
+KILL_VERIFY_SECONDS = 2.0
 
 
 def emit(message: str) -> None:
@@ -74,6 +74,44 @@ def ps_start(pid: int) -> str | None:
     )
     value = out.stdout.strip()
     return value or None
+
+
+def live_members(pgid: int, started: str | None = None) -> list[int] | None:
+    """Pids in the process group that have not exited (ps state not Z); None when ps is unreadable.
+
+    An exited, unreaped leader (a zombie) is not live: nothing in a zombie-only group can be
+    signalled, and macOS killpg on such a group fails with EPERM. When `started` (the leader's
+    recorded start time) is given and a process holding pid == pgid has a different start time,
+    the group id was reused by an unrelated group and nothing here belongs to the lease.
+    """
+    out = subprocess.run(
+        ["ps", "-A", "-o", "pid=,pgid=,stat=,lstart="],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if out.returncode != 0 or not out.stdout.strip():
+        return None
+    members = []
+    for line in out.stdout.splitlines():
+        fields = line.split(None, 3)
+        if len(fields) < 4 or fields[1] != str(pgid):
+            continue
+        if (
+            started is not None
+            and fields[0] == str(pgid)
+            and " ".join(fields[3].split()) != " ".join(started.split())
+        ):
+            return []
+        if not fields[2].startswith("Z"):
+            members.append(int(fields[0]))
+    return members
+
+
+def group_live(pgid: int, started: str | None = None) -> bool:
+    """True while the lease's process group has a live member (fail closed when ps is unreadable)."""
+    members = live_members(pgid, started)
+    return members is None or bool(members)
 
 
 def ps_command(pid: int) -> str | None:
@@ -154,17 +192,42 @@ def kill_lease(lease: dict, reason: str) -> str:
             f"lease: refusing to signal {lease['id']}: pid {lease['pid']} exists but ps cannot read it"
         )
     pgid = int(lease["pgid"])
+    started = lease.get("started")
     try:
         os.killpg(pgid, signal.SIGTERM)
     except ProcessLookupError:
         lease_path(lease["id"]).unlink(missing_ok=True)
         return "already gone"
+    except PermissionError:
+        # macOS refuses killpg with EPERM on a group that holds only an exited, unreaped
+        # leader: nothing is left to signal. Any other EPERM is a real failure.
+        if group_live(pgid, started):
+            raise
+        lease_path(lease["id"]).unlink(missing_ok=True)
+        return "already gone"
     deadline = time.time() + KILL_GRACE_SECONDS
-    while time.time() < deadline and alive(lease):
+    while time.time() < deadline and group_live(pgid, started):
         time.sleep(0.2)
-    if alive(lease):
-        with contextlib.suppress(ProcessLookupError):
+    if group_live(pgid, started):
+        kill_error = None
+        try:
             os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError as exc:
+            kill_error = exc
+        verify = time.time() + KILL_VERIFY_SECONDS
+        survivors = live_members(pgid, started)
+        while (survivors is None or survivors) and time.time() < verify:
+            time.sleep(0.1)
+            survivors = live_members(pgid, started)
+        if survivors is None or survivors:
+            # Keep the lease so the survivors stay tracked and a later sweep can retry.
+            detail = f"; SIGKILL failed: {kill_error}" if kill_error else ""
+            raise SystemExit(
+                f"lease: {lease['id']}: group {pgid} still has live members after SIGKILL "
+                f"(pids {survivors if survivors is not None else 'unknown: ps unreadable'}){detail}; lease kept"
+            )
     lease_path(lease["id"]).unlink(missing_ok=True)
     return f"killed ({reason})"
 
@@ -301,7 +364,7 @@ def cmd_kill(args: argparse.Namespace) -> int:
 
 
 def cmd_sweep(args: argparse.Namespace) -> int:
-    expired = dead = 0
+    expired = dead = survivors = 0
     for lease in all_leases():
         state = pid_state(lease)
         if state == "gone":
@@ -322,11 +385,12 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 try:
                     emit(f"{lease['id']}: {kill_lease(lease, 'expired')}")
                 except SystemExit as exc:
+                    survivors += 1
                     emit(f"{lease['id']}: skipped: {exc}")
     if args.check and expired:
         return 1
-    emit(f"sweep: {expired} expired, {dead} dead")
-    return 0
+    emit(f"sweep: {expired} expired, {dead} dead, {survivors} not killed")
+    return 1 if survivors else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
