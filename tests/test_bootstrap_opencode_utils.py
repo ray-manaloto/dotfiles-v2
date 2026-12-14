@@ -170,6 +170,10 @@ def test_herdr_mods_installs_pinned_commit_keeps_owner_files_and_checks_drift(
         panel.mkdir(parents=True)
         (panel / "mod.json").write_text('{"place":"none"}\n', encoding="utf-8")
         (panel / "main.js").write_text(f"// {name} v1\n", encoding="utf-8")
+    (src / "mods" / "env-stats" / "generated").mkdir()
+    (src / "mods" / "env-stats" / "generated" / "c.js").write_text(
+        "// c\n", encoding="utf-8"
+    )
     (src / "mods" / "usage-limits" / "test").mkdir()
     (src / "mods" / "usage-limits" / "test" / "t.js").write_text(
         "// t\n", encoding="utf-8"
@@ -192,6 +196,10 @@ def test_herdr_mods_installs_pinned_commit_keeps_owner_files_and_checks_drift(
     builtin = herdr / "mods" / "tabs"
     builtin.mkdir(parents=True)
     (builtin / "main.js").write_text("// built-in\n", encoding="utf-8")
+    (herdr / "mods" / "env-stats" / "generated").mkdir(parents=True)
+    (herdr / "mods" / "env-stats" / "generated" / "app.js").write_text(
+        "// app\n", encoding="utf-8"
+    )
     (herdr / "mods" / "pr-flow").mkdir()
     (herdr / "mods" / "pr-flow" / "stray.txt").write_text("x\n", encoding="utf-8")
     (herdr / "layouts").mkdir()
@@ -224,6 +232,8 @@ def test_herdr_mods_installs_pinned_commit_keeps_owner_files_and_checks_drift(
     assert (tree / "history.json").read_text() == "seed\n"
     assert (tree / ".git").is_dir() and (tree / "gpui-kit.d.ts").is_file()
     assert (builtin / "main.js").is_file()
+    assert (herdr / "mods" / "env-stats" / "generated" / "app.js").is_file()
+    assert (herdr / "mods" / "env-stats" / "generated" / "c.js").is_file()
     assert _run(HERDR_MODS_TASK, check_env).returncode == 0
 
     (herdr / "mods" / "env-stats" / "main.js").write_text(
@@ -247,3 +257,8 @@ def test_herdr_mods_skips_without_checkout_and_rejects_a_bad_pin(
         assert "skipped: no own/mods-repo checkout" in res.stdout
     bad = _run(HERDR_MODS_TASK, {**env, "HERDR_MODS_PIN": "own/mods-repo@main"})
     assert bad.returncode == 1
+    # A checkout that lacks the pinned commit cannot be verified: --check fails, never skips green.
+    _git(tmp_path, "init", "-q", str(tmp_path / "none" / "own" / "mods-repo"))
+    lacking = _run(HERDR_MODS_TASK, {**env, "usage_check": "true"})
+    assert lacking.returncode == 1
+    assert "cannot verify" in lacking.stderr

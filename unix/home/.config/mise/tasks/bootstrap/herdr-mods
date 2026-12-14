@@ -68,19 +68,22 @@ fi
 stage="$(mktemp -d "${TMPDIR:-/tmp}/herdr-mods-stage.XXXXXX")"
 trap 'rm -rf "${stage}"' EXIT
 git -C "${src_repo}" archive "${sha}" mods layouts | tar -x -C "${stage}" --exclude 'mods/usage-limits/test'
+# rsync -rcp skips symlinks, which would hide them from install and drift check alike.
+[[ -z "$(find "${stage}/mods" "${stage}/layouts" -type l -print -quit)" ]] || fail "commit ${sha} contains a symlink; the installer does not support symlinks"
 for name in ${owned_mods}; do
 	[[ -f "${stage}/mods/${name}/mod.json" ]] || fail "commit ${sha} has no mods/${name}/mod.json"
 done
 [[ -f "${stage}/layouts/main-stats.json" ]] || fail "commit ${sha} has no layouts/main-stats.json"
 
-# Names that belong to the app or the owner: never deleted and never counted as drift (rsync protect rules:
-# a same-named file in the commit is still installed). They are the app-written generated/, gpui-kit.d.ts and
-# jsconfig.json at any depth, Python and Finder caches, and for session-tree its own repo (.git, .github) and
-# the untracked fixed seed history.json.
+# Names that belong to the app or the owner: never deleted and never counted as drift. The app-written
+# generated/, gpui-kit.d.ts and jsconfig.json at any depth and the Python and Finder caches are rsync protect
+# rules (P ...: a same-named file in the commit is still installed; /*** covers everything under a folder). For
+# session-tree its own repo (.git, .github) and the untracked fixed seed history.json are anchored excludes,
+# so a commit can never overwrite them either.
 preserve_args() {
-	printf '%s\n' "--filter=P generated" "--filter=P gpui-kit.d.ts" "--filter=P jsconfig.json" "--filter=P __pycache__" "--filter=P .DS_Store"
+	printf '%s\n' "--filter=P generated/***" "--filter=P gpui-kit.d.ts" "--filter=P jsconfig.json" "--filter=P __pycache__/***" "--filter=P .DS_Store"
 	if [[ $1 == "session-tree" ]]; then
-		printf '%s\n' "--filter=P /.git" "--filter=P /.github" "--filter=P /history.json"
+		printf '%s\n' --exclude=/.git --exclude=/.github --exclude=/history.json
 	fi
 }
 
