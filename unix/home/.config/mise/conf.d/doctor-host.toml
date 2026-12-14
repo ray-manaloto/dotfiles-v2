@@ -25,10 +25,11 @@ description = "The Linux Trash holds no entry older than DOTFILES_TRASH_RETENTIO
 os = "linux"
 run = '''
 t="$HOME/.local/share/Trash/files"
-[ -d "$t" ] || exit 0
+[ -e "$t" ] || [ -L "$t" ] || exit 0
 for d in "${t%/files}" "$t" "${t%/files}/info"; do
   if [ -L "$d" ]; then echo "trash-retention: $d is a symlink; host:prune refuses an unsupported Trash layout and prunes nothing" >&2; exit 1; fi
 done
+if [ ! -d "$t" ]; then echo "trash-retention: $t is not a directory; host:prune refuses an unsupported Trash layout" >&2; exit 1; fi
 if [ ! -r "$t" ] || [ ! -x "$t" ]; then echo "trash-retention: $t cannot be listed; host:prune cannot read it either" >&2; exit 1; fi
 v="${DOTFILES_TRASH_RETENTION_DAYS:-}"
 case "$v" in ""|*[!0-9]*|0*|??????*) v=bad ;; esac

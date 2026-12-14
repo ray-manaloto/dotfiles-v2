@@ -108,10 +108,10 @@ def refuse(message: str, code: int = 1) -> None:
     sys.exit(code)
 
 
-def open_dir(name: str, parent_fd: int | None = None) -> int | None:
-    """Open a directory without following a symlink; it must belong to this user. None when absent."""
+def open_dir(name: str, parent_fd: int | None = None, follow: bool = False) -> int | None:
+    """Open a directory (a symlink is followed only with follow=True); it must belong to this user. None when absent."""
     try:
-        fd = os.open(name, DIR_FLAGS, dir_fd=parent_fd)
+        fd = os.open(name, (DIR_FLAGS & ~os.O_NOFOLLOW if follow else DIR_FLAGS), dir_fd=parent_fd)
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -124,7 +124,7 @@ def open_dir(name: str, parent_fd: int | None = None) -> int | None:
 # Every scan, stat and delete below goes through these descriptors, never through a path string again: a
 # directory swapped for a symlink after this point cannot redirect a delete. The data dir itself is the user's
 # own ~/.local/share (it may legitimately be a symlinked home); Trash, files and info are opened with O_NOFOLLOW.
-data_fd = open_dir(data_home)
+data_fd = open_dir(data_home, follow=True)
 trash_fd = open_dir("Trash", data_fd) if data_fd is not None else None
 files_fd = open_dir("files", trash_fd) if trash_fd is not None else None
 if files_fd is None:
@@ -177,12 +177,10 @@ def read_info(name: str) -> str | None:
 
 
 def deletion_epoch(name: str) -> float | None:
-    """The newer of the .trashinfo DeletionDate and the pc:trash name suffix (never earlier than either says); None if neither."""
+    """The newer of the .trashinfo DeletionDate and the pc:trash name suffix (never earlier than either says); None if neither.
+    Raises InfoUnusable when an info file exists but cannot be trusted or read."""
     found = []
-    try:
-        info = read_info(name)
-    except InfoUnusable:
-        return None
+    info = read_info(name)  # raises InfoUnusable: the caller keeps the entry
     date = deleted_re.search(info) if info is not None else None
     if date and iso_re.fullmatch(date.group(1)):
         try:
@@ -224,15 +222,17 @@ def mounted_at_or_under(name: str) -> bool:
 
 
 def prepare_tree(name: str, top: os.stat_result) -> bool:
-    """False when the tree crosses onto another filesystem (a bind mount or volume): rmtree has no mount boundary.
-    Directories of ours without owner rwx (read-only build trees) get it so rmtree does not stop half way."""
-    for _root, _dirs, _files, dfd in os.fwalk(name, dir_fd=files_fd, follow_symlinks=False):
+    """False when the tree crosses onto another filesystem (a bind mount or volume: rmtree has no mount boundary) or a
+    subtree cannot be inspected (rmtree would then stop half way). Directories of ours without owner rwx (read-only
+    build trees) get it so rmtree does not stop half way either."""
+    unreadable = []
+    for _root, _dirs, _files, dfd in os.fwalk(name, dir_fd=files_fd, follow_symlinks=False, onerror=unreadable.append):
         here = os.fstat(dfd)
         if here.st_dev != top.st_dev:
             return False
         if here.st_uid == uid and here.st_mode & 0o700 != 0o700:
             os.fchmod(dfd, stat.S_IMODE(here.st_mode) | 0o700)
-    return True
+    return not unreadable
 
 
 failed = False
@@ -247,7 +247,10 @@ for entry in entries:
     if st.st_uid != uid:
         print(f"SKIP  Trash entry {where}: not owned by you: left in place")
         continue
-    epoch = deletion_epoch(entry.name)
+    try:
+        epoch = deletion_epoch(entry.name)
+    except InfoUnusable:
+        epoch = None
     if epoch is None:
         print(f"SKIP  Trash entry {where}: no deletion date: left in place")
         continue
@@ -263,7 +266,7 @@ for entry in entries:
             continue
         if stat.S_ISDIR(st.st_mode):
             if mounted_at_or_under(entry.name) or not prepare_tree(entry.name, st):
-                print(f"SKIP  Trash entry {where}: crosses a filesystem boundary: left in place")
+                print(f"SKIP  Trash entry {where}: crosses a filesystem boundary or cannot be inspected: left in place")
                 continue
             shutil.rmtree(entry.name, dir_fd=files_fd)
         else:
@@ -301,7 +304,10 @@ if info_fd is not None:
             pass
         except OSError:
             continue
-        epoch = max(x for x in (deletion_epoch(stem), st.st_mtime) if x is not None)
+        try:
+            epoch = max(x for x in (deletion_epoch(stem), st.st_mtime) if x is not None)
+        except InfoUnusable:
+            continue  # the record exists but cannot be read: its date is unknown, keep it
         if epoch >= cutoff:
             continue
         where = f"Trash/info/{orphan.name}"
