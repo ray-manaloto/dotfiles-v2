@@ -450,8 +450,9 @@ def test_notice_names_the_verification_that_failed():
     assert pu.failed_verification_note(report) == ""
 
 
-class _UnitHost(_Host):
-    """acu-trial is owned by a unit (`docker start -a`), scrutiny by a `docker run --name` unit, alpha by none."""
+class _UnitHost:
+    """pc with acu-trial owned by a `docker start -a` unit, scrutiny by a `docker run --name` unit, `docker`
+    a unit that is not a container's, and alpha owned by none. Units and containers keep their own state."""
 
     SHOW: ClassVar[dict[str, str]] = {
         "acu-trial": "LoadState=loaded\nExecStart={ path=/usr/bin/docker ; argv[]=/usr/bin/docker start -a acu-trial ; ignore_errors=no }",
@@ -459,20 +460,43 @@ class _UnitHost(_Host):
         "docker": "LoadState=loaded\nExecStart={ path=/usr/bin/dockerd ; argv[]=/usr/bin/dockerd -H fd:// ; ignore_errors=no }",
     }
 
-    def __init__(self, active):
-        super().__init__()
+    def __init__(self, active, *, unit_stop_leaves_container=False):
+        self.calls = []
         self.active = set(active)
+        self.running = {"alpha", "acu-trial", "scrutiny", "docker"}
+        self.leave = unit_stop_leaves_container
 
     def sh(self, argv, timeout=60, env=None, pass_fds=(), stdin_null=True):
+        self.calls.append(list(argv))
         if argv[:2] == ["docker", "ps"]:
-            self.calls.append(list(argv))
-            return 0, "alpha\nacu-trial\nscrutiny\ndocker\n"
+            return 0, "\n".join(sorted(self.running)) + "\n"
         if argv[:2] == ["systemctl", "show"]:
             name = argv[-1].removesuffix(".service")
             return 0, self.SHOW.get(name, "LoadState=not-found\nExecStart=")
         if argv[:2] == ["systemctl", "is-active"]:
             return (0 if argv[-1] in self.active else 3), ""
-        return super().sh(argv, timeout, env, pass_fds, stdin_null)
+        if argv[:3] == ["sudo", "-n", "systemctl"]:
+            unit = argv[4]
+            name = unit.removesuffix(".service")
+            if argv[3] == "stop":
+                self.active.discard(unit)
+                if not self.leave:
+                    self.running.discard(name)
+            else:
+                self.active.add(unit)
+                self.running.add(name)
+            return 0, ""
+        if argv[:2] == ["docker", "inspect"]:
+            return 0, "true" if argv[-1] in self.running else "false"
+        if argv[:2] == ["docker", "stop"]:
+            self.running.discard(argv[-1])
+        if argv[:2] == ["docker", "start"]:
+            self.running.add(argv[-1])
+        return 0, ""
+
+
+def _calls(host, *prefix):
+    return [c[len(prefix) :] for c in host.calls if c[: len(prefix)] == list(prefix)]
 
 
 def test_unit_managed_containers_stop_and_return_through_their_units(monkeypatch):
@@ -481,23 +505,23 @@ def test_unit_managed_containers_stop_and_return_through_their_units(monkeypatch
     monkeypatch.setattr(pu, "live_agent_containers", lambda names: [])
     report = pu.new_report("run", "20261214T000000")
     assert pu.stop_containers(report, False) is True
-    host.active.clear()  # the stops took the units down
+    assert host.running == set()
     assert pu.restore(report) is True
-    sudo = [c[4] for c in host.calls if c[:4] == ["sudo", "-n", "systemctl", "stop"]]
-    assert sudo == ["acu-trial.service", "scrutiny.service"]
-    started = [
-        c[4] for c in host.calls if c[:4] == ["sudo", "-n", "systemctl", "start"]
+    assert _calls(host, "sudo", "-n", "systemctl", "stop") == [
+        ["acu-trial.service"],
+        ["scrutiny.service"],
     ]
-    assert started == ["acu-trial.service", "scrutiny.service"]
-    # alpha has no unit; `docker` is a unit whose ExecStart is not that container: both use docker directly
-    assert [c[-1] for c in host.calls if c[:2] == ["docker", "stop"]] == [
-        "alpha",
-        "docker",
+    assert _calls(host, "sudo", "-n", "systemctl", "start") == [
+        ["acu-trial.service"],
+        ["scrutiny.service"],
     ]
-    assert [c[2] for c in host.calls if c[:2] == ["docker", "start"]] == [
-        "alpha",
-        "docker",
+    assert host.active == {"acu-trial.service", "scrutiny.service"}
+    # alpha has no unit and `docker` is a unit whose ExecStart is not that container: docker directly
+    assert _calls(host, "docker", "stop") == [
+        ["-t", "30", "alpha"],
+        ["-t", "30", "docker"],
     ]
+    assert _calls(host, "docker", "start") == [["alpha"], ["docker"]]
 
 
 def test_restore_starts_an_inactive_unit_even_when_its_container_runs(monkeypatch):
@@ -507,5 +531,27 @@ def test_restore_starts_an_inactive_unit_even_when_its_container_runs(monkeypatc
     report = pu.new_report("run", "20261214T000001")
     report["stopped_containers"] = ["acu-trial"]
     assert pu.restore(report) is True
-    assert ["sudo", "-n", "systemctl", "start", "acu-trial.service"] in host.calls
-    assert not any(c[:2] == ["docker", "start"] for c in host.calls)
+    assert ["acu-trial.service"] in _calls(host, "sudo", "-n", "systemctl", "start")
+    assert _calls(host, "docker", "start") == []
+
+
+def test_a_unit_stop_that_leaves_the_container_running_falls_back_to_docker_stop(
+    monkeypatch,
+):
+    host = _UnitHost(active={"acu-trial.service"}, unit_stop_leaves_container=True)
+    monkeypatch.setattr(pu, "sh", host.sh)
+    monkeypatch.setattr(pu, "live_agent_containers", lambda names: [])
+    report = pu.new_report("run", "20261214T000002")
+    assert pu.stop_containers(report, False) is True
+    assert "acu-trial" not in host.running
+
+
+def test_a_unit_that_never_brings_its_container_up_fails_the_restore(monkeypatch):
+    host = _UnitHost(active=set())
+    host.running.discard("acu-trial")
+    monkeypatch.setattr(pu, "sh", host.sh)
+    monkeypatch.setattr(pu, "wait_running", lambda name, seconds=60: False)
+    report = pu.new_report("run", "20261214T000003")
+    report["stopped_containers"] = ["acu-trial"]
+    assert pu.restore(report) is False
+    assert report["errors"][-1]["code"] == "restore-failed"

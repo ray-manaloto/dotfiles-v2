@@ -628,12 +628,31 @@ def container_unit(name: str) -> str | None:
     )
     if rc != 0 or "LoadState=loaded" not in out.splitlines():
         return None
-    pattern = rf"(?:--name[= ]|docker start (?:-a )?){re.escape(name)}(?=[\s;]|$)"
+    pattern = (
+        rf"docker (?:start (?:-a )?|run [^;]*?--name[= ]){re.escape(name)}(?=[\s;]|$)"
+    )
     return unit if re.search(pattern, out) else None
 
 
 def unit_active(unit: str) -> bool:
     return sh(["systemctl", "is-active", "--quiet", "--", unit], timeout=20)[0] == 0
+
+
+def container_running(name: str) -> bool:
+    """True only when docker says the container runs; a removed container (`--rm`) is not running."""
+    rc, out = sh(["docker", "inspect", "-f", "{{.State.Running}}", name], timeout=20)
+    return rc == 0 and out.strip() == "true"
+
+
+def wait_running(name: str, seconds: int = 60) -> bool:
+    """A Type=simple unit reports started before docker has started the container: wait for it."""
+    deadline = time.monotonic() + seconds
+    while True:
+        if container_running(name):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(2)
 
 
 def stop_containers(report: dict, dry_run: bool) -> bool:
@@ -665,6 +684,9 @@ def stop_containers(report: dict, dry_run: bool) -> bool:
             # A unit-managed container stops through its unit (ExecStop runs docker stop), so the unit
             # is not left active-then-exited and neither restarts it mid-window nor stays inactive after.
             rc, out = sh(["sudo", "-n", "systemctl", "stop", unit], timeout=120)
+            if rc == 0 and container_running(name):
+                # systemctl stop succeeds even when ExecStop failed: stop the container itself.
+                rc, out = sh(["docker", "stop", "-t", "30", name], timeout=90)
         else:
             rc, out = sh(["docker", "stop", "-t", "30", name], timeout=90)
         if rc != 0:
@@ -698,14 +720,13 @@ def restore(report: dict) -> bool:
         if unit:
             # Brought back through its unit: `docker start` cannot recreate a --rm container, and a
             # directly started container leaves the declared unit inactive (drift).
-            if unit_active(unit):
+            if unit_active(unit) and container_running(name):
                 continue
             rc, out = sh(["sudo", "-n", "systemctl", "start", unit], timeout=120)
+            if rc == 0 and not wait_running(name):
+                rc, out = 1, f"{unit} started but the container is not running"
         else:
-            rc, out = sh(
-                ["docker", "inspect", "-f", "{{.State.Running}}", name], timeout=20
-            )
-            if rc == 0 and out.strip() == "true":
+            if container_running(name):
                 continue
             rc, out = sh(["docker", "start", name], timeout=60)
         step(
