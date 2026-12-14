@@ -180,7 +180,13 @@ class Env:
             "DOTFILES_LOCKSTEP_CI_POLL": "0.1",
             "DOTFILES_LOCKSTEP_CI_TIMEOUT": "30",
         }
-        for var in ("DOTFILES_LOCKSTEP_HOLD", "DOTFILES_DOCTOR_SCOPE", "CI"):
+        # `container` is the guest signal: a gate run inside a guest must still exercise the lead-host paths.
+        for var in (
+            "DOTFILES_LOCKSTEP_HOLD",
+            "DOTFILES_DOCTOR_SCOPE",
+            "CI",
+            "container",
+        ):
             self.env.pop(var, None)
 
     def set_pin(self, version: str) -> None:
