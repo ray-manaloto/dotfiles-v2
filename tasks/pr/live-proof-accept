@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="OWNER TERMINAL ONLY: accept named not-proven live-proof targets for one head with a recorded reason (never a new failure; not on the sanctioned launcher, so no allow rule covers it)"
+#USAGE flag "--head <sha>" help="Commit the acceptance applies to (default: HEAD)"
+#USAGE flag "--target <list>" help="Comma list of not-proven environments to accept"
+#USAGE flag "--reason <text>" help="Why the owner accepts them (>= 20 characters; recorded)"
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec python3 -I -B "${here}/../py/live_proof.py" accept --repo . --head "${usage_head:-HEAD}" --target "${usage_target:?--target is required}" --reason "${usage_reason:?--reason is required}"

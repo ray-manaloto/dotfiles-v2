@@ -2,6 +2,7 @@
 #MISE description="Install or optionally upgrade the native Antigravity CLI (agy) idempotently"
 #USAGE flag "--upgrade" help="Update agy to the latest release (agy update)"
 #USAGE flag "--dry-run" help="Report whether agy would be installed or upgraded without making changes"
+# live-proof: check args=--dry-run
 set -euo pipefail
 
 # The official installer (https://antigravity.google/cli/install.sh) puts agy at ~/.local/bin/agy,

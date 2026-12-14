@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Adopt or install Herdr.app desktop cask in /Applications on macOS hosts (skipped on VM, containers, CI, and offline runs)"
+# live-proof: none installs the app, no read-only flag
 set -euo pipefail
 
 if [[ -n ${CI:-} || ${container:-} == "docker" || "$(uname -s)" != "Darwin" || -r "${HOME}/.config/dotfiles-v2/vm-env.sh" || ${MISE_ENV:-} == *vm* ]]; then

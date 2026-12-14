@@ -5,6 +5,7 @@
 #USAGE flag "--dry-run" help="Print the decisions; emit, upgrade and record nothing"
 #USAGE flag "--containers <where>" help="Also upgrade running dotfiles-v2 containers in place: local, mac, pc or all (scheduled runs pick their own)"
 #USAGE flag "--tool <tool>" help="Limit to one harness (claude, codex, opencode, agy)"
+# live-proof: check args=--dry-run
 # The release event feeds the future release-review (docs/harness-upgrades.md); this task carries no review logic.
 set -euo pipefail
 

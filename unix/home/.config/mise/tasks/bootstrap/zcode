@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Initialize headless ZCode credential secret (runtime only) and verify zcode CLI"
+# live-proof: none installs the CLI, no read-only flag
 set -euo pipefail
 
 mkdir -p "${HOME}/.zcode/cli" "${HOME}/.zcode/v2"

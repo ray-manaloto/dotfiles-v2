@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+#MISE description="Live proof: run the branch's changed doctor checks and check-mode bootstrap tasks (and the full doctor for a config change) in every environment that executes them, baseline-relative, and record a head-bound receipt (run as `~/.local/bin/dotfiles-sanctioned pr:live-proof`)"
+#USAGE flag "--head <sha>" help="Commit to prove (default: HEAD)"
+#USAGE flag "--base <branch|sha>" help="Target branch (default main) or a base commit; the proof compares against the merge base"
+#USAGE flag "--full" help="Also run the whole doctor per environment (implied when a config file changed)"
+#USAGE flag "--serial" help="Run the environments one after another instead of in parallel"
+#USAGE flag "--json" help="Print the receipt record as JSON"
+#USAGE flag "--no-receipt" help="Replays of other commits: record nothing"
+#USAGE flag "--envs <list>" help="Debug only: restrict to these environments (the receipt is marked partial and the gate refuses it)"
+set -euo pipefail
+# Thin facade: all logic is tasks/py/live_proof.py (docs/pr-shipping-protocol.md, "Live proof").
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+args=(run --repo .)
+[[ -n ${usage_head:-} ]] && args+=(--head "${usage_head}")
+[[ -n ${usage_base:-} ]] && args+=(--base "${usage_base}")
+[[ ${usage_full:-false} == "true" ]] && args+=(--full)
+[[ ${usage_serial:-false} == "true" ]] && args+=(--serial)
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+[[ ${usage_no_receipt:-false} == "true" ]] && args+=(--no-receipt)
+[[ -n ${usage_envs:-} ]] && args+=(--envs "${usage_envs}")
+exec python3 -I -B "${here}/../py/live_proof.py" "${args[@]}"

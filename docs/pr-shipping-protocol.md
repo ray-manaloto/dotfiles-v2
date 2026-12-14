@@ -17,6 +17,19 @@ See [shipping roles](shipping/review-and-receipts.md#roles).
 
 See [worktree, gate, review, and receipt steps](shipping/review-and-receipts.md#steps) and [shipping, waiting, merging, and landing](shipping/pr-finish.md#pr-finish).
 
+## Live proof
+
+A PR that changes user-level mise config (`unix/home/.config/mise/**`), doctor checks (`mise/conf.d/doctor-*.toml` and the user-global ones), bootstrap tasks, container, VM, pc or sync tasks, or the image (`docker/ubuntu/**`) cannot be reported READY or merged until its changes ran on every environment that executes them. The path scope is the third output (`live_proof`, `live_proof_tier`) of `tasks/py/ci_changes.py`; docs-only and unrelated PRs need nothing.
+
+1. Run `~/.local/bin/dotfiles-sanctioned pr:live-proof` on the committed head (`--base <sha>` replays another commit). It exports the head and the merge base with `git archive` into a mktemp dir under `/tmp` inside each environment (Mac host, `pc`, the VM, the dotfiles containers, every running `proj-*` guest), runs the head's changed doctor-check bodies and the check-mode bootstrap tasks there against the export's own global config, does the same for the base, prints one row per environment and removes the scratch dir (verified on a second connection). It syncs nothing, takes no project lock and never changes a guest's branch. Environments run in parallel with per-environment buffering, and the exit status is the fail-closed aggregate.
+2. A change to a config file (tool pins, env, settings: `config*.toml`, non-doctor `conf.d`, `assets/`, `mise.toml`) also runs the whole `mise doctor project` per environment (the "full" tier).
+3. Baseline-relative: a failure that is new on the head blocks; a failure already on the base is listed and does not. A bootstrap task runs only through the read-only mode it declares on a `# live-proof:` line (`check args=...`, `scratch-home inputs=...` with a throwaway HOME, or `none <reason>`). The declaration is read from the engine's own tree, so a PR cannot declare its task away. A changed task declared `none` is listed as "no check mode" and not run; the `bootstrap-live-proof-declared` doctor check fails when a task has no line.
+4. Unavailable targets: a target in the lock-step hold file (today the Mac container; `DOTFILES_LOCKSTEP_HOLD` is ignored here) is listed as held and never blocks. An unreachable target, or output that ends before its end marker, is "not proven" and blocks READY and merge, because only environments the changed files execute on are probed.
+5. The receipt lives in `<git-common-dir>/live-proof-receipt.json`, keyed by the head sha and bound to its tree and merge base. `pr:ship` runs `live_proof.py gate --at ship` before shipkit (not skippable with `--skip-local-gates`). `pr:finish` runs `gate --at merge`: it re-runs the changed-items proof on the exact merge sha, recomputes the scope from the diff, and refuses a missing, stale, partial or red receipt. A new commit, a merge of `main`, or a receipt copied from another sha invalidates it.
+6. Override: nothing for agents or the lead. The owner alone runs `mise run pr:live-proof-accept --target <env> --reason <text>` in an interactive terminal; it records acceptance of a named not-proven target for one head and refuses a target with a new failure (the gate ignores such an acceptance too). "Owner only" is a terminal on stdin and stderr plus a typed confirmation, with user and terminal recorded in `live-proof-acceptance.json`. An agent without a terminal is refused, but anyone holding the owner's login and a terminal can run it: a guard plus an audit record, not a credential.
+
+The post-merge lock-step sync stays as the backstop.
+
 ## Lock-step sync
 
 See the [lock-step sync procedure](shipping/lockstep-sync.md#lock-step-sync).

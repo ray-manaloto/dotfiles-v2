@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Install the opencode-utils-owned session-takeover OpenCode plugin into ~/.config/opencode/plugins (macOS host only; skips without the checkout)"
 #USAGE flag "--check" help="Verify the deployed session-takeover plugin without modifying files"
+# live-proof: check args=--check
 set -euo pipefail
 
 if [[ -n ${CI:-} || ${container:-} == "docker" || "$(uname -s)" != "Darwin" || -r "${HOME}/.config/dotfiles-v2/vm-env.sh" || ${MISE_ENV:-} == *vm* ]]; then

@@ -77,8 +77,9 @@ hint = "Run `mise run container:sync` (its bootstrap task bootstrap:worktree-roo
 timeout = "30s"
 
 # New worktrees belong under the worktree root (<root>/<repo>/<slug>; shipkit reads SHIPKIT_WORKTREE_ROOT). Older ones are migrated
-# separately, so only a worktree whose admin dir was created on or after the cutoff counts (1797120000 = 2026-12-13T00:00:00Z; the
-# admin dir's gitdir file is written once, when `git worktree add` runs). Repos scanned: main checkouts under the repos root.
+# separately, so only a worktree created on or after the cutoff counts (1797120000 = 2026-12-13T00:00:00Z). Creation is the first
+# line of the admin dir's logs/HEAD reflog, which `git worktree move` leaves alone (the gitdir file's mtime it rewrites). Repos
+# scanned: main checkouts under the repos root, plus /project where a guest keeps its one repo (a guest has no repos root).
 [doctor.checks.worktree-outside-root]
 description = "No git worktree created on or after 2026-12-13 of a repo under the repos root lives outside the worktree root"
 run = '''
@@ -86,11 +87,12 @@ e=$(mise -C ~ env -J) || exit 1
 wt=$(printf '%s' "$e" | jq -r '.SHIPKIT_WORKTREE_ROOT // ""'); rr=$(printf '%s' "$e" | jq -r '.DOTFILES_REPOS_ROOT // ""')
 [ -n "$wt" ] && [ -n "$rr" ] || { echo "worktree-outside-root: SHIPKIT_WORKTREE_ROOT or DOTFILES_REPOS_ROOT is not exported" >&2; exit 1; }
 wt=$(cd "$wt" 2>/dev/null && pwd -P || printf '%s' "${wt%/}")
-out=$(for d in "$rr"/*/*/; do
+out=$(for d in "$rr"/*/*/ /project/; do
   d=${d%/}; [ -d "$d/.git" ] || continue
   git -C "$d" worktree list --porcelain | awk '/^worktree /{n++; if (n>1) print substr($0,10)}' | while IFS= read -r w; do
     g=$(git -C "$w" rev-parse --absolute-git-dir 2>/dev/null) || continue
-    t=$(stat -c %Y "$g/gitdir" 2>/dev/null || stat -f %m "$g/gitdir" 2>/dev/null) || continue
+    t=$(head -n1 "$g/logs/HEAD" 2>/dev/null | awk -F'\t' '{n=split($1,a," "); if (n>1) print a[n-1]}')
+    [ "$t" -ge 0 ] 2>/dev/null || t=$(stat -c %Y "$g/gitdir" 2>/dev/null || stat -f %m "$g/gitdir" 2>/dev/null) || continue
     [ "$t" -ge 1797120000 ] || continue
     p=$(cd "$w" && pwd -P); [ "${p#"$wt"/}" != "$p" ] || echo "$p"
   done

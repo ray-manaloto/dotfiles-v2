@@ -90,6 +90,10 @@ fi
 # and an empty plan Errors table despite review findings. See docs/pr-shipping-protocol.md.
 python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
 
+# Live-proof gate (not skippable with --skip-local-gates, no bypass flag): a change to user-level mise config, doctor checks,
+# bootstrap, container/sync tasks or the image needs a head-bound receipt from every environment that runs it.
+python3 -I -B "${here}/../py/live_proof.py" gate --repo . --at ship ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
+
 # Shipkit has no post-push callback. On a direct gate:slot-owned ship invocation,
 # resolve its one top-level push through a tiny Git adapter. The adapter restores PATH before
 # execing real Git (so hooks and nested Git calls remain untouched) and releases this inherited
