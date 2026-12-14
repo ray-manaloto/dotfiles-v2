@@ -1231,17 +1231,36 @@ def test_user_hook_state_row_without_a_hook_warns_on_check_and_is_pruned_by_repa
         f'[hooks.state."{other}"]\ntrusted_hash = "sha256:old"\n',
         encoding="utf-8",
     )
-    client = _FakeRpcClient(config_path=config, hooks_rows=[])
+    live = {
+        **_declared_row(),
+        "source": "user",
+        "key": f"{tmp_path.resolve() / 'hooks.json'}:stop:0:0",
+        "sourcePath": str(tmp_path / "hooks.json"),
+        "enabled": True,
+        "trustStatus": "trusted",
+        "currentHash": "sha256:live",
+    }
+    client = _FakeRpcClient(config_path=config, hooks_rows=[live])
     check = inspect_hook_trust(cwd=tmp_path, codex_home=tmp_path, client=client)
-    assert [(f.key, f.status, f.advisory) for f in check.findings] == [
-        (stale, CodexHookStatus.ORPHANED, True)
-    ]
+    assert [
+        (f.key, f.status, f.advisory)
+        for f in check.findings
+        if f.status is CodexHookStatus.ORPHANED
+    ] == [(stale, CodexHookStatus.ORPHANED, True)]
     assert check.rc == 0
 
     repair = repair_hook_trust(cwd=tmp_path, codex_home=tmp_path, client=client)
     assert repair.pruned_orphans == [stale]
     text = config.read_text(encoding="utf-8")
     assert stale not in text and other in text  # another file's rows are never touched
+
+    # No live user hook at all (feature off, empty parse): warn, never prune.
+    config.write_text(f'[hooks.state."{stale}"]\ntrusted_hash = "sha256:old"\n')
+    empty = _FakeRpcClient(config_path=config, hooks_rows=[])
+    assert not repair_hook_trust(
+        cwd=tmp_path, codex_home=tmp_path, client=empty
+    ).pruned_orphans
+    assert stale in config.read_text(encoding="utf-8")
 
 
 def test_declared_hook_missing_from_the_user_hooks_file_fails_the_check(

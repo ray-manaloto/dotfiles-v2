@@ -1089,7 +1089,11 @@ def _run_hook_trust(
     user_prefix = f"{resolved_home / 'hooks.json'}:"
     for skey in sorted(state_tbl):
         if skey.startswith(user_prefix) and skey not in seen_keys:
-            orphaned_keys.append(skey)
+            # With no live user hook at all (feature off, empty parse) every row would look stale: warn, never prune.
+            if any(
+                isinstance(r, dict) and r.get("source") == "user" for r in live_hooks
+            ):
+                orphaned_keys.append(skey)
             findings.append(
                 CodexHookFinding(
                     key=skey,
