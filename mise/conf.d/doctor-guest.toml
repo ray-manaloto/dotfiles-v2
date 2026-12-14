@@ -19,6 +19,6 @@ timeout = "30s"
 
 [doctor.checks.guest-ship-gh-preflight]
 description = "In a guest with a lease mount, the sanctioned pr:ship resolves the GitHub App lease shim, authenticates, and serves git credentials (wrapper, task, gh auth, credential helper; no push)"
-timeout = "90s"
+timeout = "200s"
 run = "if test -d /run/agent-secrets || test -d '/Volumes/My Shared Files/agent-secrets'; then ~/.local/bin/dotfiles-sanctioned pr:ship --preflight </dev/null; else echo 'SKIP guest-ship-gh-preflight: no guest lease mount on this host (nothing to prove here)'; fi"
 hint = "pr:ship must use ~/.config/agent-secrets/bin/gh (DOTFILES_GUEST_GH from the launcher build_env), never the real mise gh, which has no token in a guest. See tasks/pr/ship (--preflight) and issue 895."

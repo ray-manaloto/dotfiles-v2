@@ -168,8 +168,12 @@ _TRUSTED_ROOTS = (".local/share/mise", "/opt/mise")
 _resolved: dict[str, str] = {}
 
 
-def _resolve_tool(name: str) -> str:
-    """Absolute path of a credential-bearing tool, from the mise install tree, never from the inherited PATH."""
+def _resolve_tool(name: str, *, guest_lease: bool = False) -> str:
+    """Absolute path of a credential-bearing tool, from the mise install tree, never from the inherited PATH.
+
+    `guest_lease` (gh:reply and gh:dispatch only) lets a guest with a lease mount use the lease shim. A caller that
+    mints a more privileged token (release:tag) never sets it: the shim is writable by the guest agent.
+    """
     if name in _resolved:
         return _resolved[name]
     home = _sanitized_env()["HOME"]
@@ -178,6 +182,7 @@ def _resolve_tool(name: str) -> str:
     guest_gh = os.environ.get("DOTFILES_GUEST_GH", "")
     if (
         name == "gh"
+        and guest_lease
         and guest_gh == f"{home}/.config/agent-secrets/bin/gh"
         and os.access(guest_gh, os.X_OK)
     ):
