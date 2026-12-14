@@ -223,3 +223,34 @@ def test_uncommitted_tracked_edits_are_refused_before_codex_runs(
 def test_an_unresolvable_base_is_not_reviewed_and_not_blocking(repo, tmp_path, capsys):
     assert run(repo, fake_codex(tmp_path, [CLEAN]), "--base", "nope") == 0
     assert "not reviewed: cannot resolve base" in capsys.readouterr().out
+
+
+def test_empty_codex_output_is_not_a_clean_review(repo, tmp_path, capsys):
+    codex = fake_codex(tmp_path, [""])
+    assert run(repo, codex) == 0
+    assert "not reviewed: codex returned no review text" in capsys.readouterr().out
+
+
+def test_the_base_moving_does_not_void_the_receipt(repo, tmp_path):
+    codex = fake_codex(tmp_path, [CLEAN])
+    assert run(repo, codex) == 0 and count(codex) == 1
+    git(repo, "checkout", "-q", "main")
+    (repo / "other.txt").write_text("x\n")
+    git(repo, "add", "other.txt")
+    git(repo, "commit", "-q", "-m", "main moves")
+    git(repo, "checkout", "-q", "wt/demo")
+    assert run(repo, codex) == 0 and count(codex) == 1
+
+
+def test_a_branch_with_no_change_against_the_base_runs_no_review(
+    repo, tmp_path, capsys
+):
+    git(repo, "checkout", "-q", "main")
+    git(repo, "checkout", "-q", "-b", "wt/empty")
+    codex = fake_codex(tmp_path, [CLEAN])
+    assert run(repo, codex) == 0 and count(codex) == 0
+    assert "nothing to review" in capsys.readouterr().out
+
+
+def test_only_top_level_finding_headers_count(tmp_path):
+    assert pr.parse_findings("  - [P1] quoted example — a.py:1\n", tmp_path) == []

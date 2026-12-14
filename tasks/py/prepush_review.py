@@ -25,7 +25,7 @@ from typing import Any
 MAX_ROUNDS = 3
 TIMEOUT_S = 600
 BLOCKING = ("P0", "P1")
-FINDING = re.compile(r"^\s*[-*]?\s*\[(P[0-3])\]\s*(.+)$")
+FINDING = re.compile(r"^[-*]?\s*\[(P[0-3])\]\s*(.+)$")
 WHERE = re.compile(r"^(.*?)\s+[—-]+\s+(\S+?):(\d+)(?:-\d+)?\s*$")
 
 
@@ -103,6 +103,8 @@ def run_codex(root: Path, base_sha: str, codex: str) -> tuple[str, str]:
         if re.search(r"usage limit|quota|rate.?limit|429|credits", low):
             return "", "Codex quota exhausted or rate limited"
         return "", f"codex exited {proc.returncode}"
+    if not proc.stdout.strip():
+        return "", "codex returned no review text"
     return proc.stdout, ""
 
 
@@ -133,6 +135,10 @@ def main(argv: list[str] | None = None) -> int:
             f"pr:review-prepush: not reviewed: cannot resolve base {base!r} (not blocking)"
         )
         return 0
+    merge_base = git(root, "merge-base", base_sha, "HEAD")
+    if not merge_base or not git(root, "diff", "--name-only", merge_base, "HEAD"):
+        say("pr:review-prepush: nothing to review (no change against the base)")
+        return 0
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         say(
             "pr:review-prepush: tracked files have uncommitted changes; commit them first (Codex reads the worktree)",
@@ -153,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     rounds = (
         receipt.get("rounds", []) if isinstance(receipt.get("rounds"), list) else []
     )
-    key = f"{tree}:{base_sha}"
+    key = f"{tree}:{merge_base}"
     rnd: dict[str, Any] | None = next(
         (r for r in rounds if r.get("key") == key and r.get("status") == "reviewed"),
         None,
@@ -181,7 +187,6 @@ def main(argv: list[str] | None = None) -> int:
                 status="reviewed",
                 round=len(reviewed) + 1,
                 findings=parse_findings(text, root),
-                raw_tail=text[-1500:],
             )
         rounds = [r for r in rounds if r.get("key") != key] + [rnd]
         path.parent.mkdir(parents=True, exist_ok=True)
