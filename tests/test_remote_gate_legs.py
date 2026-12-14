@@ -1,0 +1,288 @@
+"""Remote gate legs (tasks/py/remote_gate_legs.py + local_gate_receipt.py remote): decisions, fail-closed paths.
+
+The guest is a fake `run` that models ssh/scp/git; no network. Each red case is one reason a gate must not pass."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from tasks_py_loader import load_module
+
+legs = load_module("remote_gate_legs")
+receipt_mod = load_module("local_gate_receipt")
+
+HEAD = "a" * 40
+PLAN_OK = {
+    "steps": [
+        {"name": "ruff", "status": "included", "reasons": []},
+        {
+            "name": "private-paths",
+            "status": "skipped",
+            "reasons": [{"kind": "env_exclude"}],
+        },
+        {"name": "pytest", "status": "skipped", "reasons": [{"kind": "no_files"}]},
+    ]
+}
+JUNIT_OK = (
+    "<testsuites><testsuite>"
+    "<testcase classname='hk.check' name='pytest'/>"
+    "</testsuite></testsuites>"
+)
+JUNIT_BAD = (
+    "<testsuites><testsuite>"
+    "<testcase classname='hk.check' name='pytest'><failure/></testcase>"
+    "</testsuite></testsuites>"
+)
+
+
+def write_results(
+    root: Path, *, result: dict | None = None, plan: object = PLAN_OK, **files: str
+) -> Path:
+    results = root / "results"
+    results.mkdir(parents=True)
+    fields = {
+        "head": HEAD,
+        "prep_rc": "0",
+        "hk_rc": "0",
+        "doctor_rc": "0",
+        "clean": "1",
+        "pytest_receipt": HEAD,
+        "prep_secs": "3",
+        "hk_secs": "200",
+        "doctor_secs": "9",
+    }
+    fields.update(result or {})
+    (results / "result.txt").write_text(
+        "".join(f"{k}={v}\n" for k, v in fields.items())
+    )
+    (results / "plan.json").write_text(json.dumps(plan))
+    (results / "exclude.json").write_text(files.pop("exclude", "[]"))
+    (results / "skip_hooks.json").write_text(files.pop("skip_hooks", "[]"))
+    (results / "hk.xml").write_text(files.pop("hk_xml", JUNIT_OK))
+    (results / "doctor.log").write_text(
+        files.pop("doctor", "130 passed, 0 failed, 4 skipped\n")
+    )
+    return results
+
+
+def test_all_legs_passing_qualify_the_head(tmp_path: Path) -> None:
+    results = write_results(tmp_path)
+    assert legs.evaluate(results, HEAD) == []
+    assert legs.timings(results) == "prep 3s, hk 200s, doctor 9s"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "needle"),
+    [
+        ({"result": {"prep_rc": "1"}}, "prep failed"),
+        ({"result": {"head": "b" * 40}}, "not " + HEAD),
+        ({"result": {"hk_rc": "1"}}, "hk check exited 1"),
+        ({"result": {"doctor_rc": "1"}}, "doctor exited 1"),
+        ({"result": {"clean": "0"}}, "checkout changed"),
+        ({"result": {"pytest_receipt": ""}}, "pytest did not qualify"),
+        ({"hk_xml": JUNIT_BAD}, "passing pytest step"),
+        ({"doctor": "no summary here\n"}, "doctor summary"),
+        ({"doctor": "129 passed, 1 failed, 4 skipped\n"}, "doctor summary"),
+        ({"exclude": '["tests/**"]'}, "filters files"),
+        ({"skip_hooks": '["check"]'}, "skips the check hook"),
+    ],
+)
+def test_each_failed_leg_is_a_named_reason(
+    tmp_path: Path, kwargs: dict, needle: str
+) -> None:
+    reasons = legs.evaluate(write_results(tmp_path, **kwargs), HEAD)
+    assert reasons
+    assert any(needle in reason for reason in reasons), reasons
+
+
+def test_only_private_paths_may_be_excluded(tmp_path: Path) -> None:
+    extra = {
+        "steps": [
+            *PLAN_OK["steps"],
+            {"name": "ty", "status": "skipped", "reasons": [{"kind": "cli_exclude"}]},
+        ]
+    }
+    reasons = legs.evaluate(write_results(tmp_path / "a", plan=extra), HEAD)
+    assert any("'ty'" in reason for reason in reasons)
+    none = {"steps": [{"name": "ruff", "status": "included", "reasons": []}]}
+    reasons = legs.evaluate(write_results(tmp_path / "b", plan=none), HEAD)
+    assert any("expected only" in reason for reason in reasons)
+
+
+def test_missing_results_fail_closed(tmp_path: Path) -> None:
+    empty = tmp_path / "results"
+    empty.mkdir()
+    assert "missing remote result.txt" in legs.evaluate(empty, HEAD)[0]
+    results = write_results(tmp_path / "x")
+    (results / "plan.json").write_text("{not json")
+    assert any("plan unusable" in r for r in legs.evaluate(results, HEAD))
+
+
+def test_guest_must_come_from_the_environment() -> None:
+    with pytest.raises(legs.RemoteLegsError, match="DOTFILES_GATE_REMOTE_GUEST"):
+        legs.guest_from_env({})
+    assert legs.guest_from_env({legs.GUEST_ENV: " dev@box "}) == "dev@box"
+
+
+class FakeGuest:
+    """ssh/scp/git calls modelled: records them and can fail a chosen one."""
+
+    def __init__(self, results: Path | None, fail: str = "") -> None:
+        self.results = results
+        self.fail = fail
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str], **kwargs) -> subprocess.CompletedProcess:
+        self.calls.append(argv)
+        joined = " ".join(argv)
+        rc, out, err = 0, "", ""
+        if self.fail and self.fail in joined:
+            rc, err = 255, "ssh: Could not resolve hostname"
+        elif argv[0] == "ssh" and "mktemp" in joined:
+            out = ".cache/gate-remote.AbCd1234\n"
+        elif argv[0] == "ssh" and " prepare " in f" {joined} ":
+            out = "range\n"
+        elif argv[:2] == ["git", "rev-parse"]:
+            out = "b" * 40 + "\n"
+        elif argv[:2] == ["git", "merge-base"]:
+            out = "c" * 40 + "\n"
+        elif argv[:3] == ["git", "bundle", "list-heads"]:
+            out = f"{HEAD} HEAD\n"
+        elif argv[0] == "scp" and argv[2:4] == ["-o", "BatchMode=yes"] and "-r" in argv:
+            if self.results is None:
+                rc, err = 1, "scp: no such file"
+            else:
+                dest = Path(argv[-1])
+                dest.mkdir()
+                for item in self.results.iterdir():
+                    (dest / item.name).write_bytes(item.read_bytes())
+        return subprocess.CompletedProcess(argv, rc, out, err)
+
+    def guest_subcommands(self) -> list[str]:
+        return [
+            c[c.index("--") + 1]
+            for c in self.calls
+            if c[0] == "ssh"
+            and "--" in c
+            and c[c.index("--") + 1] in {"prepare", "run", "clean"}
+        ]
+
+
+def test_unreachable_guest_fails_closed_without_touching_anything(
+    tmp_path: Path,
+) -> None:
+    guest = FakeGuest(None, fail="mktemp")
+    with pytest.raises(legs.RemoteLegsError, match="cannot start a scratch"):
+        legs.run_remote_legs(
+            tmp_path, HEAD, "dev@nowhere", tmp_path, run=guest, out=lambda _: None
+        )
+    assert guest.guest_subcommands() == []
+
+
+def test_success_cleans_the_scratch_and_failure_keeps_it(tmp_path: Path) -> None:
+    ok = write_results(tmp_path / "ok")
+    guest = FakeGuest(ok)
+    work = tmp_path / "w1"
+    work.mkdir()
+    reasons, scratch = legs.run_remote_legs(
+        tmp_path, HEAD, "dev@box", work, run=guest, out=lambda _: None
+    )
+    assert (reasons, scratch) == ([], "")
+    assert guest.guest_subcommands() == ["prepare", "run", "clean"]
+
+    bad = write_results(tmp_path / "bad", result={"hk_rc": "1"})
+    guest = FakeGuest(bad)
+    work = tmp_path / "w2"
+    work.mkdir()
+    reasons, scratch = legs.run_remote_legs(
+        tmp_path, HEAD, "dev@box", work, run=guest, out=lambda _: None
+    )
+    assert reasons and scratch == ".cache/gate-remote.AbCd1234"
+    assert guest.guest_subcommands() == ["prepare", "run"]
+
+
+def test_missing_download_is_a_failed_gate(tmp_path: Path) -> None:
+    guest = FakeGuest(None)
+    work = tmp_path / "w"
+    work.mkdir()
+    with pytest.raises(legs.RemoteLegsError, match="cannot download results"):
+        legs.run_remote_legs(
+            tmp_path, HEAD, "dev@box", work, run=guest, out=lambda _: None
+        )
+
+
+def test_concurrent_runs_get_distinct_workdirs(tmp_path: Path) -> None:
+    one = legs.make_workdir(tmp_path, HEAD)
+    two = legs.make_workdir(tmp_path, HEAD)
+    assert one != two and one.is_dir() and two.is_dir()
+
+
+@pytest.fixture
+def receipt_env(tmp_path: Path, monkeypatch):
+    receipt = tmp_path / "dotfiles-local-gates-v2"
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setattr(receipt_mod, "in_guest", lambda: False)
+    monkeypatch.setattr(receipt_mod, "clean_head", lambda root: HEAD)
+    monkeypatch.setattr(receipt_mod, "gate_input_environment", lambda root: {})
+    monkeypatch.setattr(receipt_mod, "run_private_paths", lambda env, root, tmp: None)
+    monkeypatch.setattr(receipt_mod, "remote_legs", lambda: legs)
+    monkeypatch.setattr(legs, "guest_from_env", lambda env=None: "dev@box")
+    return receipt
+
+
+def test_receipt_written_only_when_every_remote_leg_passed(
+    receipt_env, monkeypatch
+) -> None:
+    monkeypatch.setattr(legs, "run_remote_legs", lambda *a, **k: ([], ""))
+    assert receipt_mod.run_remote_gates(receipt_env, Path.cwd()) == 0
+    assert receipt_env.read_text() == HEAD + "\n"
+
+
+def test_failed_remote_leg_writes_no_receipt(receipt_env, monkeypatch) -> None:
+    monkeypatch.setattr(
+        legs,
+        "run_remote_legs",
+        lambda *a, **k: (["remote hk check exited 1"], ".cache/x"),
+    )
+    with pytest.raises(SystemExit) as exc:
+        receipt_mod.run_remote_gates(receipt_env, Path.cwd())
+    assert "remote hk check exited 1" in str(exc.value)
+    assert not receipt_env.exists()
+
+
+def test_guest_error_writes_no_receipt_and_names_local_flag(
+    receipt_env, monkeypatch
+) -> None:
+    def boom(*a, **k):
+        raise legs.RemoteLegsError("ssh to dev@box failed")
+
+    monkeypatch.setattr(legs, "run_remote_legs", boom)
+    with pytest.raises(SystemExit) as exc:
+        receipt_mod.run_remote_gates(receipt_env, Path.cwd())
+    assert "--local" in str(exc.value) and not receipt_env.exists()
+
+
+def test_head_moving_during_the_legs_writes_no_receipt(
+    receipt_env, monkeypatch
+) -> None:
+    heads = iter([HEAD, "d" * 40])
+    monkeypatch.setattr(receipt_mod, "clean_head", lambda root: next(heads))
+    monkeypatch.setattr(legs, "run_remote_legs", lambda *a, **k: ([], ""))
+    with pytest.raises(SystemExit, match="changed during"):
+        receipt_mod.run_remote_gates(receipt_env, Path.cwd())
+    assert not receipt_env.exists()
+
+
+def test_existing_receipt_is_reused_without_touching_the_guest(
+    receipt_env, monkeypatch
+) -> None:
+    receipt_env.write_text(HEAD + "\n")
+
+    def never(*a, **k):
+        raise AssertionError("guest must not be contacted")
+
+    monkeypatch.setattr(legs, "run_remote_legs", never)
+    assert receipt_mod.run_remote_gates(receipt_env, Path.cwd()) == 0

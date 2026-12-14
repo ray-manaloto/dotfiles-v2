@@ -7,6 +7,12 @@ from pathlib import Path
 import pytest
 
 GATE = Path(__file__).resolve().parents[1] / "tasks/gate/pc"
+# gate:pc refuses to run inside a guest container (it is already Linux there), so the transport cannot be
+# exercised in the container that runs the remote gate legs; the Mac and CI runs cover it.
+IN_GUEST = (
+    Path("/.dockerenv").exists() or os.environ.get("container") == "docker"  # noqa: SIM112 - the OCI convention is lowercase
+)
+pytestmark = pytest.mark.skipif(IN_GUEST, reason="gate:pc is not applicable in a guest")
 
 
 @pytest.mark.parametrize(

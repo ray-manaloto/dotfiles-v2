@@ -84,6 +84,17 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       Pre-push reuses pytest when every outgoing head matches the receipt. Other pushes run the ordinary pre-push
       pytest check in the current worktree. The separate review-receipts step checks each pushed stack commit.
       CI runs its own gates. A new commit or merge requires new evidence.
+
+      By default the heavy legs run in the dotfiles-v2 Linux container on the remote host (`DOTFILES_GATE_REMOTE_GUEST`,
+      set in `mise.toml`), so they use no Mac CPU and hold no Mac gate lane: the exact committed HEAD (unpushed commits
+      included) is bundled to a per-run scratch directory there, `hk check --all` runs with only `private-paths`
+      excluded (it judges the machine it runs on) plus repo doctor, and `private-paths` runs on the Mac. The receipt
+      is written in the Mac worktree only when every leg passed for that HEAD and the worktree is unchanged, and
+      `pr:reship` accepts it unchanged. An unreachable host, a prep failure or a missing result fails the gate with the
+      reason and keeps the scratch path; `mise run pr:ship-gates --local` runs everything on the Mac (in a lane) and
+      is never selected silently. The scratch is removed on success. Inside a guest container or on CI the legs
+      already are Linux and run in place.
+
    2. An independent read-only subagent review of `git diff origin/main...HEAD` (Claude uses the Agent tool; Antigravity
       (`agy`) uses its native read-only `invoke_subagent(TypeName="research")` subagent — never `agy -p`/`agy acp`
       per D18 and without falling back to `claude -p`; Codex uses the [agy reviewer pool](pr-finish.md#pr-finish);
@@ -169,6 +180,7 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         The `verification-altitude-reviewer` agent (Stage 1, read-only) is the owner of this item: its findings
         must be addressed or explained, a deletion outside a staged reduction series is refused, and the Tier A
         set of the project's reduction plan is never dropped.
+
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
 --summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a
       failed `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see [Enforcement](#enforcement)).
