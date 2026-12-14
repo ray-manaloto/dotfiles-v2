@@ -176,7 +176,10 @@ These are credential-delivery mechanisms; the rules an agent follows are the sam
   passes the token to the real gh in its environment, so a long-running agent never holds an expired
   token and the token is never in argv or `docker inspect`. git uses it through the managed
   `credential.https://github.com.helper = !gh auth git-credential`. The lease owns the gh and git credentials, so `gh auth login` and
-  `gh auth setup-git` would only replace it.
+  `gh auth setup-git` would only replace it. The Tart VM's base image ships Git Credential Manager, whose `configure` writes a
+  `credential.helper` into `~/.gitconfig` after the managed one and hangs `git push`; `vm:up` and `vm:sync` retire it, and the
+  `gh-credential-helper` doctor check (every environment that pushes) fails when git runs any other GitHub helper or a bounded
+  `git credential fill` does not return.
 - **Claude:** `CLAUDE_CODE_OAUTH_TOKEN` comes from `claude-oauth-token`; `claude auth status` shows
   `oauth_token`. Never pass `--bare`, which skips OAuth.
 - **agy:** `agy-oauth-token` is a seed (`docs/secrets.md`): it is copied to `~/.gemini/antigravity-cli/antigravity-oauth-token`
