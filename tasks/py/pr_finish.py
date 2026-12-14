@@ -1353,6 +1353,13 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
         )
         if held.returncode != 0:
             raise Fail(f"merge commit {msha} is not on the fetched origin/main {tip}")
+    if not args.dry_run:
+        # The preflight ran before the gates: the checkout must still be main and clean right before it moves.
+        now = run([*git, "rev-parse", "--abbrev-ref", "HEAD"]).strip()
+        if now != "main" or run([*git, "status", "--porcelain"]).strip():
+            raise Fail(
+                f"the main checkout changed during the finish (on {now}, or dirty); fast-forward it by hand"
+            )
     run_step(
         args,
         [*git, "merge", "--ff-only", "refs/remotes/origin/main"],

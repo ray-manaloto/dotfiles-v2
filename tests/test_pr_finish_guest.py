@@ -112,6 +112,7 @@ case "$*" in
   *learn:propose*) echo '{{"proposal_id": "prop-fixture1"}}' ;;
   *learn:record-review*)
     echo "env ignored=$MISE_IGNORED_CONFIG_PATHS caller=$DOTFILES_CALLER_DIR" >> '{f.calls}'
+    [ ! -e '{f.fx}/dirty-after-record' ] || echo late > "$PWD/late.txt"
     mkdir -p "$XDG_STATE_HOME/agy-learn"
     echo '{{"plan_id": "PID", "worktree_slug": "fixture", "outcome": "no_new_proposals", "timestamp_unix_ns": 4102444800000000000}}' >> "$XDG_STATE_HOME/agy-learn/reviews.jsonl" ;;
   *pr:land*)
@@ -319,3 +320,11 @@ def test_unpublished_commits_on_the_mac_main_stop_before_the_merge(tmp_path):
     r = guest_finish(f, mac, *NO_NEW)
     assert r.returncode == 1 and "has commits origin/main lacks" in r.stderr
     assert "pr merge" not in f.log() and "land-after" not in f.log()
+
+
+def test_a_worktree_that_changes_after_the_merge_is_not_landed(tmp_path):
+    f, mac = guest_fx(tmp_path)
+    (f.fx / "dirty-after-record").write_text("")
+    r = guest_finish(f, mac, *NO_NEW)
+    assert r.returncode == 1 and "changed since it was verified" in r.stderr
+    assert "run pr:land" not in f.log() and f.wt.exists()

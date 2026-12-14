@@ -146,6 +146,7 @@ class Guest:
         self.repo = repo.lower()
         self.runner = runner
         self.path = ""  # the verified worktree's guest path, once its state is read
+        self.sha = ""  # the READY sha it was verified at
 
     # ------------------------------------------------------------------ transport
 
@@ -167,7 +168,7 @@ class Guest:
             )
         except subprocess.TimeoutExpired:
             raise GuestError(
-                f"guest {self.name} did not answer within {timeout:g}s"
+                f"guest {self.name} did not answer within {timeout:g}s (a task started there may still be running; check before re-running)"
             ) from None
         except OSError as exc:
             raise GuestError(f"cannot start the {self.name} transport: {exc}") from None
@@ -231,6 +232,7 @@ class Guest:
     def state(self, path: str, branch: str, sha: str) -> dict:
         """Dirtiness and the pinned PLAN_ID of the worktree at `path`, which must be at `sha` on `branch`."""
         self.path = path
+        self.sha = sha
         got = self.sh(
             self._verify_head(sha)
             + 'sec top\ngit -C "$wt" rev-parse --show-toplevel </dev/null 2>&1\n'
@@ -336,7 +338,10 @@ class Guest:
             raise GuestError("no verified guest worktree to run a task in")
         got = self.sh(
             f'wt={shlex.quote(self.path)}\nproj="$PWD"\nsec task\n'
-            f'out="$(cd "$wt" && DOTFILES_CALLER_DIR="$wt" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" mise -C "$proj" run {shlex.join(args)} </dev/null 2>&1)"; rc=$?\n'
+            # The guest agent may still be working: a task runs only on the worktree exactly as it was verified.
+            f'if [ "$(git -C "$wt" rev-parse HEAD </dev/null 2>&1)" != {shlex.quote(self.sha)} ] || [ -n "$(git -C "$wt" status --porcelain </dev/null 2>&1)" ]; then\n'
+            '  out="the worktree changed since it was verified at the READY sha"; rc=97\nelse\n'
+            f'  out="$(cd "$wt" && DOTFILES_CALLER_DIR="$wt" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" mise -C "$proj" run {shlex.join(args)} </dev/null 2>&1)"; rc=$?\nfi\n'
             'echo "$rc"\nprintf \'%s\\n\' "$out"\n',
             timeout=TASK_TIMEOUT_S,
         )
