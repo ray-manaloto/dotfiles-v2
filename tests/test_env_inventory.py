@@ -30,6 +30,7 @@ from dotfiles_py.generated.env_inventory_schema import (
 from env_inventory import (
     build_privacy_context,
     collect_inventory,
+    collect_target_inventory,
     sanitize_model,
     sanitize_text,
     validate_no_privacy_leaks,
@@ -931,3 +932,37 @@ def test_parallel_container_up_and_env_doctor_and_buildx_flags() -> None:
         "[[ ${fail_count} -eq 0 ]]",
     ):
         assert required in env_doctor, f"Missing {required!r} in tasks/env/doctor"
+
+
+def test_vm_home_probe_failure_is_visible_and_guesses_no_account_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A VM whose HOME cannot be read reports it; no guessed home is probed or recorded."""
+    fake_home = tmp_path / "Users" / "alice"
+    fake_home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: fake_home))
+    runner, invoked = _fake_runner_factory(
+        home_dir=fake_home,
+        alive_targets={"vm"},
+        failing_cmds={"printenv HOME"},
+    )
+    ctx = build_privacy_context(
+        ssh_host="pc", runner=runner, extra_homes=[], extra_users=[]
+    )
+    inv = collect_target_inventory(
+        InventoryTargetKind.VM,
+        state_dir=tmp_path / "state",
+        repo_root=tmp_path / "repo",
+        runner=runner,
+        privacy_ctx=ctx,
+    )
+    assert inv.reachable is True
+    assert any(
+        e.code is InventoryErrorCode.ERR_SUBPROCESS_FAILED
+        and "HOME probe" in (e.message or "")
+        for e in inv.errors
+    )
+    assert any("printenv" in argv and "HOME" in argv for argv in invoked)
+    # Home-dependent probes are skipped, so no command names a guessed account home.
+    assert not any("mise" in argv and "-C" in argv for argv in invoked)
