@@ -431,7 +431,11 @@ def run_host_steps(env: dict[str, str], repo_root: Path, tmp: Path) -> None:
 
 # A macos_host test may skip on the Mac only because its premise is another platform's or an optional tool is
 # absent; any other skip, a failure, or a collected case with no result fails the leg.
-MACOS_SKIP_REASONS = ("needs herdr-app", "Linux")
+MACOS_SKIP_REASONS = (
+    "needs herdr-app",
+    "exercise the installed Linux launcher",
+    "slot-add integration uses the Linux host's stat and flock tools",
+)
 
 
 def macos_pytest(extra: list[str], env: dict[str, str], repo_root: Path):

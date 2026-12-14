@@ -461,6 +461,13 @@ def test_macos_subset_is_skipped_off_darwin(tmp_path: Path, monkeypatch) -> None
     [
         (_suite(), 0, 0),
         (_suite("<testcase name='a'><skipped message='no'/></testcase>"), 1, 0),
+        (
+            _suite(
+                "<testcase name='a'><skipped message='could not reach the Linux fixture'/></testcase>"
+            ),
+            1,
+            0,
+        ),
         (_suite("<testcase name='a'><failure/></testcase>"), 1, 0),
         (_suite("<testcase name='a'/>"), 2, 0),
         (_suite("<testcase name='a'/>"), 1, 1),
@@ -482,7 +489,7 @@ def test_macos_subset_floor_is_the_collected_count(tmp_path: Path, monkeypatch) 
     ok = _suite(
         "<testcase name='a'/>" * 3,
         "<testcase name='h'><skipped message='x needs herdr-app y'/></testcase>",
-        "<testcase name='l'><skipped message='uses the Linux host tools'/></testcase>",
+        "<testcase name='l'><skipped message='exercise the installed Linux launcher on pc'/></testcase>",
     )
     monkeypatch.setattr(receipt_mod.subprocess, "run", _fake_pytest(ok, 5))
     receipt_mod.run_macos_host_tests({}, tmp_path, tmp_path)

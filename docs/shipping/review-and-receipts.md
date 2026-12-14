@@ -96,7 +96,7 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       `pr:reship` accepts it unchanged. An unreachable host, a prep failure or a missing result fails the gate with the
       reason and keeps the scratch path; `mise run pr:ship-gates --local` runs everything on the Mac (in a lane) and
       is never selected silently (only `--local` needs the lane wrapper; the remote legs hold no
-      lane; a machine that cannot reach the guest, such as the VM, exports `DOTFILES_GATE_LOCAL=1`). The scratch is removed on success; a failed cleanup after passing legs only warns. Inside a guest container or on CI the legs
+      lane; a machine that cannot reach the guest, such as the VM, exports `DOTFILES_GATE_LOCAL=1`, which selects the same all-local mode, so there too wrap it as `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null`). The scratch is removed on success; a failed cleanup after passing legs only warns. Inside a guest container or on CI the legs
       already are Linux and run in place.
 
    2. An independent read-only subagent review of `git diff origin/main...HEAD` (Claude uses the Agent tool; Antigravity

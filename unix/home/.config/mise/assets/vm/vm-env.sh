@@ -19,7 +19,7 @@ unset _df_p _df_new _df_old
 unset -f _df_prepend_path
 export PATH
 export MISE_ENV=vm
-# The VM cannot reach the remote gate guest by design: pr:ship-gates runs its legs here (lane-held), never remote.
+# The VM cannot reach the remote gate guest by design: pr:ship-gates runs its legs here, never remote. Wrap it in gate:slot (docs/shipping/review-and-receipts.md).
 export DOTFILES_GATE_LOCAL=1
 export ZCODE_CREDENTIAL_SECRET_FILE="${HOME}/.zcode/v2/credential-secret"
 if [ -r "${HOME}/.config/agent-secrets/env.sh" ]; then
