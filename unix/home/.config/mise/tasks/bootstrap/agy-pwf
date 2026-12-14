@@ -69,6 +69,7 @@ source_url="${source_url%%$'\n'*}"
 # marketplace is reachable and the plugin installable before anything is removed, so an offline guest keeps its cache.
 mkdir -p "${HOME}/.cache"
 stage="$(mktemp -d "${HOME}/.cache/pwf-stage.XXXXXX")"
+trap 'rm -rf -- "${stage:-}" "${backup:-}"' EXIT
 staged=0
 if CODEX_HOME="${stage}" timeout 300 "${codex}" plugin marketplace add "${source_url}" --ref "${pin}" </dev/null >/dev/null 2>&1 &&
 	CODEX_HOME="${stage}" timeout 300 "${codex}" plugin add "${plugin}" </dev/null >/dev/null 2>&1; then
@@ -78,9 +79,17 @@ rm -rf -- "${stage}"
 [[ ${staged} == 1 ]] ||
 	warn "the pinned plugin could not be staged from ${source_url} (marketplace unreachable or plugin not installable), so the existing cache was left untouched"
 
+# Keep the previous cache and config so a failed replacement can be rolled back.
+backup="$(mktemp -d "${HOME}/.cache/pwf-backup.XXXXXX")"
+cp -p "${config}" "${backup}/config.toml"
+[[ -d ${cache} ]] && mv "${cache}" "${backup}/cache"
 timeout 300 "${codex}" plugin remove "${plugin}" </dev/null >/dev/null 2>&1 || true
-timeout 300 "${codex}" plugin add "${plugin}" </dev/null >/dev/null 2>&1 ||
-	warn "codex plugin add ${plugin} failed after the stage succeeded; the plugin was removed"
+if ! timeout 300 "${codex}" plugin add "${plugin}" </dev/null >/dev/null 2>&1; then
+	rm -rf -- "${cache}"
+	[[ ! -d ${backup}/cache ]] || { mkdir -p "$(dirname "${cache}")" && mv "${backup}/cache" "${cache}"; }
+	cp -p "${backup}/config.toml" "${config}"
+	warn "codex plugin add ${plugin} failed after the stage succeeded; the previous cache and config were restored"
+fi
 
 marketplace="${HOME}/.codex/.tmp/marketplaces/planning-with-files"
 # A cache without .git is trusted only when its files equal the pinned commit's tree in the marketplace clone.
@@ -114,4 +123,5 @@ done
 	printf '%s\n' "bootstrap:agy-pwf: codex plugin add left no cache at pinned revision ${pin} under ${cache}; compare the marketplace ref in ${config} with reviewer-plugins.json" >&2
 	exit 1
 }
+rm -rf -- "${backup}"
 exec python3 -I -B "${hook}" --json </dev/null
