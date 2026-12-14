@@ -222,9 +222,14 @@ def _tool_env(env: dict[str, str], tool: str, *extra_tools: str) -> dict[str, st
     inherited PATH.
     """
     dirs = list(dict.fromkeys(os.path.dirname(t) for t in (tool, *extra_tools)))
-    if tool == os.environ.get("DOTFILES_GUEST_GH"):
+    guest_shim = tool == os.environ.get("DOTFILES_GUEST_GH")
+    if guest_shim:
         dirs.append("/usr/local/bin")  # the lease shim finds the real gh through mise
     out = {**env, "PATH": ":".join([*dirs, "/usr/bin", "/bin"])}
+    if guest_shim and os.environ.get("MISE_DATA_DIR") == "/opt/mise":
+        out["MISE_DATA_DIR"] = (
+            "/opt/mise"  # the guest's fixed tool root, set by the launcher, never the caller
+        )
     out.pop(
         "SSH_AUTH_SOCK", None
     )  # only git over ssh needs the agent; gh and fnox talk https
