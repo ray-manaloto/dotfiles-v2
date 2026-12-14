@@ -190,6 +190,6 @@ fi
 unset MISE_IGNORED_CONFIG_PATHS MISE_TRUSTED_CONFIG_PATHS
 # Also drop every project-scoped [env] key of this repo's root mise.toml (doctor check ship-env-no-leak): they tune dotfiles-v2
 # only (UV_PYTHON is its python and would fail a caller whose requires-python differs; the xdist count is its lane budget).
-# Gates run by mise inside dotfiles-v2 re-inject them; a caller repo gets its own.
-unset UV_PYTHON PYTEST_XDIST_AUTO_NUM_WORKERS
+# A caller repo gets its own; dotfiles-v2 shipping itself keeps them for its bare `uv run` pre-push hk steps.
+[[ -x "$(git rev-parse --show-toplevel)/tasks/pr/ship-gates" ]] || unset UV_PYTHON PYTEST_XDIST_AUTO_NUM_WORKERS
 DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}
