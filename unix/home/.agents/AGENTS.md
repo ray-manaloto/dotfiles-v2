@@ -191,6 +191,20 @@ Split diffs exceeding ~1,000 changed lines across up to 6 parallel read-only
 subagents covering the full `(file, rule)` checklist, verify every reported
 finding directly at `path:line`, and merge deduplicated confirmed findings.
 
+## Code Review Rules
+
+Applies to every reviewer (the pre-push Codex review, bot reviews, Stage 1). Priorities: P0 drop everything, P1 fix
+before merge, P2 normal, P3 low.
+
+- **Scope:** Review the diff from the merge base. Report only consequences the patch introduces, exposes or worsens.
+- **Findings:** State a supported trigger and a concrete consequence. Omit speculative defects, style preferences and
+  unrelated cleanup. Leave anything lint, format or a test suite catches to CI.
+- **Recurring classes:** an identity or ownership decision made by heuristic; state changed before a step that can
+  fail; a parse, lookup or check that fails open; a secret or private path printed or written to a log, file or PR;
+  behaviour that differs between environments (OS, container, VM, remote host, another repository).
+- **Blocks the push:** a P0 or P1. Record every P2 with a disposition in Stage 1 (fixed, rejected with evidence, or
+  deferred to an issue); settled items are not raised again.
+
 ## Context7 docs lookup
 
 When looking up library, framework, SDK, API, or CLI syntax/configuration, use

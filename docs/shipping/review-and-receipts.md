@@ -191,6 +191,24 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
      proof; only the last `&&`/`;` statement is judged, so an earlier failing check is not caught; the reviewer still reads
      the proof.
 
+## Pre-push Codex review
+
+`tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) before the push, so review findings
+arrive before CI. It is the independent reviewer evidence Stage 1 consumes, not a second review contract. Run it on the
+committed head before recording Stage 1.
+
+- **Reviewer:** one `codex review --base <sha>` pass (default prompt) in the caller's own worktree; Codex loads that
+  repository's `AGENTS.md`, including its `## Code Review Rules`. The base is resolved in one function: `--base`, else
+  `.shipkit.toml` `base_branch`, else `main`. Nothing else is required of the caller.
+- **Block:** a P0 or P1 stops the push (exit 3). P2 and P3 are printed and kept in the receipt. Stage 1 records a
+  disposition for every P2 (fixed, rejected with evidence, or deferred to an issue); the harm judgment is the Stage 1
+  reviewer's. This is a documented step: the guard does not check it yet.
+- **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json`, keyed to the tree and base: a message-only commit
+  reuses it, a content change is a new round.
+- **Cap:** 3 reviewed rounds per branch; the 4th distinct tree exits 4 with "escalate to the lead". Nothing overrides it.
+- **Unavailable** (Codex missing, not signed in, quota, 10-minute timeout): `not reviewed: <reason>`, exit 0, printed by
+  `pr:ship`, retried next run, not counted as a round.
+
 ## Enforcement
 
 Until 2026-11-28 these steps were voluntary in Claude and Codex: the receipt guard ran only as an agy hook, and nothing

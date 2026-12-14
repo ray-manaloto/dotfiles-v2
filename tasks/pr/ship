@@ -130,6 +130,8 @@ fi
 # Receipt gates (not skippable with --skip-local-gates): stale Stage 1/2 receipts after a merge,
 # and an empty plan Errors table despite review findings. See docs/pr-shipping-protocol.md.
 python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
+# Independent pre-push Codex review (docs/shipping/review-and-receipts.md): exit 3 = open P0/P1, 4 = round cap; unavailable = not blocking.
+python3 -I -B "${here}/../py/prepush_review.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit $?
 
 # Shipkit has no post-push callback. On a direct gate:slot-owned ship invocation,
 # resolve its one top-level push through a tiny Git adapter. The adapter restores PATH before

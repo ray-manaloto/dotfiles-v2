@@ -1,0 +1,225 @@
+"""Pre-push review step (tasks/py/prepush_review.py): parsing, base resolution, the P0/P1 block, the tree-keyed
+receipt, the round cap and the unavailable-reviewer path. A fake `codex` script stands in for the CLI; the repos are real."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+from tasks_py_loader import load_module
+
+pr = load_module("prepush_review")
+GIT_ENV = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_SYSTEM": os.devnull,
+}
+HOOK_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+
+
+def git(cwd: Path, *args: str) -> str:
+    env = {k: v for k, v in os.environ.items() if k not in HOOK_VARS} | GIT_ENV
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
+        stdin=subprocess.DEVNULL,
+    ).stdout.strip()
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch):
+    for var in HOOK_VARS:
+        monkeypatch.delenv(var, raising=False)
+    for key, val in GIT_ENV.items():
+        monkeypatch.setenv(key, val)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "work"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    (root / "a.py").write_text("print(1)\n")
+    git(root, "add", "a.py")
+    git(root, "commit", "-q", "-m", "base")
+    git(root, "checkout", "-q", "-b", "wt/demo")
+    (root / "a.py").write_text("print(2)\n")
+    git(root, "commit", "-q", "-am", "change")
+    return root
+
+
+def fake_codex(tmp_path: Path, plan: list, name: str = "fakecodex") -> Path:
+    """Call N prints plan[N-1] (a string), or fails when it is ('fail', rc, stderr), or sleeps for 'sleep'."""
+    d = tmp_path / name
+    d.mkdir(exist_ok=True)
+    (d / "plan.json").write_text(json.dumps(plan))
+    script = d / "codex"
+    script.write_text(
+        f"""#!/usr/bin/env python3
+import json, pathlib, sys, time
+d = pathlib.Path({str(d)!r})
+n = int((d / "count").read_text()) + 1 if (d / "count").exists() else 1
+(d / "count").write_text(str(n))
+(d / "argv").write_text(" ".join(sys.argv[1:]))
+plan = json.loads((d / "plan.json").read_text())
+item = plan[min(n, len(plan)) - 1]
+if item == "sleep":
+    time.sleep(30)
+elif isinstance(item, list):
+    sys.stderr.write(item[2])
+    sys.exit(item[1])
+else:
+    sys.stdout.write(item)
+"""
+    )
+    script.chmod(0o755)
+    return script
+
+
+def count(codex: Path) -> int:
+    f = codex.parent / "count"
+    return int(f.read_text()) if f.exists() else 0
+
+
+def run(repo: Path, codex: Path | str, *extra: str) -> int:
+    return pr.main(["--repo", str(repo), "--codex-bin", str(codex), *extra])
+
+
+def edit(repo: Path, text: str) -> None:
+    (repo / "a.py").write_text(text)
+    git(repo, "commit", "-q", "-am", "edit")
+
+
+P1 = "Review comment:\n- [P1] Fails open on empty input — {repo}/a.py:3-5\n  body\n"
+P2 = "- [P2] Odd name — a.py:1\n"
+CLEAN = "The patch looks correct.\n"
+
+
+def test_parse_findings_reads_priority_file_line_and_title(tmp_path):
+    text = f"x\n- [P0] Boom — {tmp_path}/src/m.py:10-12\n  detail\n- [P3] Nit - a.py:4\nplain line\n"
+    got = pr.parse_findings(text, tmp_path)
+    assert [(f["priority"], f["file"], f["line"], f["title"]) for f in got] == [
+        ("P0", "src/m.py", 10, "Boom"),
+        ("P3", "a.py", 4, "Nit"),
+    ]
+
+
+def test_base_is_resolved_in_one_place(tmp_path):
+    assert pr.resolve_base(tmp_path, "release") == "release"
+    assert pr.resolve_base(tmp_path, "") == "main"
+    (tmp_path / ".shipkit.toml").write_text('base_branch = "trunk"\n')
+    assert pr.resolve_base(tmp_path, "") == "trunk"
+    assert pr.resolve_base(tmp_path, "x") == "x"
+
+
+def test_p1_blocks_and_the_review_runs_against_the_resolved_base_sha(
+    repo, tmp_path, capsys
+):
+    codex = fake_codex(tmp_path, [P1.format(repo=repo)])
+    assert run(repo, codex) == 3
+    captured = capsys.readouterr()
+    assert (
+        "[P1] a.py:3 Fails open on empty input" in captured.out
+        and "BLOCKED" in captured.err
+    )
+    assert (
+        codex.parent / "argv"
+    ).read_text() == f"review --base {git(repo, 'rev-parse', 'main')}"
+
+
+def test_p2_and_p3_are_recorded_and_printed_but_do_not_block(repo, tmp_path, capsys):
+    codex = fake_codex(tmp_path, [P2 + "- [P3] Typo — a.py:2\n"])
+    assert run(repo, codex) == 0
+    out = capsys.readouterr().out
+    assert (
+        "0 P0, 0 P1, 1 P2, 1 P3" in out and "Stage 1 must record a disposition" in out
+    )
+
+
+def test_receipt_is_keyed_to_the_tree(repo, tmp_path):
+    codex = fake_codex(tmp_path, [CLEAN])
+    assert run(repo, codex) == 0 and count(codex) == 1
+    git(repo, "commit", "-q", "--amend", "-m", "reworded")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "empty")
+    assert (
+        run(repo, codex) == 0 and count(codex) == 1
+    )  # message-only: same tree, same receipt
+    edit(repo, "print(3)\n")
+    assert run(repo, codex) == 0 and count(codex) == 2  # content change: a new round
+
+
+def test_a_blocked_tree_stays_blocked_without_a_new_review(repo, tmp_path):
+    codex = fake_codex(tmp_path, [P1.format(repo=repo)])
+    assert run(repo, codex) == 3 and run(repo, codex) == 3
+    assert count(codex) == 1
+
+
+def test_fourth_round_stops_with_the_escalate_message_and_nothing_overrides_it(
+    repo, tmp_path, capsys
+):
+    codex = fake_codex(tmp_path, [CLEAN])
+    for i in range(3):
+        assert run(repo, codex) == 0
+        edit(repo, f"print({10 + i})\n")
+    assert run(repo, codex) == 4
+    assert "escalate to the lead" in capsys.readouterr().err
+    assert count(codex) == 3
+
+
+@pytest.mark.parametrize(
+    ("plan", "reason"),
+    [
+        ([["fail", 1, "Error: not logged in"]], "not signed in"),
+        ([["fail", 1, "You exceeded your usage limit"]], "quota"),
+        ([["fail", 2, "boom"]], "codex exited 2"),
+    ],
+)
+def test_unavailable_reviewer_is_recorded_and_never_blocks(
+    repo, tmp_path, capsys, plan, reason
+):
+    codex = fake_codex(tmp_path, plan)
+    assert run(repo, codex) == 0
+    assert "not reviewed: " in capsys.readouterr().out
+    rec = json.loads(
+        next((repo / ".git" / "prepush-review").glob("*.json")).read_text()
+    )["rounds"][0]
+    assert rec["status"] == "not_reviewed" and reason.lower() in rec["reason"].lower()
+
+
+def test_missing_codex_and_timeout_do_not_block_and_do_not_spend_a_round(
+    repo, tmp_path, capsys, monkeypatch
+):
+    assert run(repo, tmp_path / "nope") == 0
+    assert "not reviewed: codex is not installed" in capsys.readouterr().out
+    monkeypatch.setattr(pr, "TIMEOUT_S", 1)
+    assert run(repo, fake_codex(tmp_path, ["sleep"])) == 0
+    assert "not reviewed: timeout" in capsys.readouterr().out
+    good = fake_codex(tmp_path, [CLEAN], "good")
+    assert run(repo, good) == 0
+    rounds = json.loads(
+        next((repo / ".git" / "prepush-review").glob("*.json")).read_text()
+    )["rounds"]
+    assert [r["status"] for r in rounds] == ["reviewed"] and rounds[0]["round"] == 1
+
+
+def test_uncommitted_tracked_edits_are_refused_before_codex_runs(
+    repo, tmp_path, capsys
+):
+    codex = fake_codex(tmp_path, [CLEAN])
+    (repo / "a.py").write_text("print(9)\n")
+    assert run(repo, codex) == 2 and count(codex) == 0
+    assert "uncommitted" in capsys.readouterr().err
+
+
+def test_an_unresolvable_base_is_not_reviewed_and_not_blocking(repo, tmp_path, capsys):
+    assert run(repo, fake_codex(tmp_path, [CLEAN]), "--base", "nope") == 0
+    assert "not reviewed: cannot resolve base" in capsys.readouterr().out

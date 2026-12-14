@@ -55,6 +55,22 @@ run = "python3 -I -B tasks/py/doctor_checks.py ship-protocol"
 timeout = "30s"
 hint = "See docs/shipping/review-and-receipts.md (Enforcement). Restore the hk.pkl review-receipts step, the DOTFILES_PR_SHIP marker in tasks/pr/ship, or the dcg pack, then `mise dot apply`. Details: `mise run doctor:explain ship-protocol`."
 
+[doctor.checks.prepush-review-wired]
+description = "pr:ship runs the pre-push Codex review before its shipkit exec, the review task exists, and the global AGENTS.md has a Code Review Rules section"
+timeout = "30s"
+run = '''
+set -eu
+review=$(grep -n 'py/prepush_review.py' tasks/pr/ship | head -n 1 | cut -d: -f1)
+exec_line=$(grep -n '^DOTFILES_PR_SHIP=1 exec ' tasks/pr/ship | head -n 1 | cut -d: -f1)
+test -n "$review"
+test -n "$exec_line"
+test "$review" -lt "$exec_line"
+test -x tasks/pr/review-prepush
+ls tasks/*/prepush_review.py >/dev/null
+grep -q '^## Code Review Rules$' unix/home/.agents/AGENTS.md
+'''
+hint = "Restore the prepush_review.py call before the shipkit exec in tasks/pr/ship, tasks/pr/review-prepush, or the '## Code Review Rules' section of unix/home/.agents/AGENTS.md. See docs/shipping/review-and-receipts.md (Pre-push Codex review). Details: `mise run doctor:explain prepush-review-wired`."
+
 # Warn-only like worktree-stale: `ports:check --warn-only` prints WARN lines and always exits 0.
 [doctor.checks.port-ledger]
 description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): docs/port-ledger.json validates, has no duplicates, and every ported/superseded location exists"
