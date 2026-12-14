@@ -52,8 +52,9 @@ enabled="${cfg[2]:-true}"
 [[ ${enabled} != false ]] || warn "the Codex plugin ${plugin} is disabled in ${config}"
 
 # Already at the pin: nothing to do.
-have="$(python3 -I -B -c 'import json, sys; print(json.load(open(sys.argv[1])).get("revision", ""))' "${release}" 2>/dev/null || true)"
-if [[ ${have} == "${pin}" ]]; then
+# "At the pin" needs the manifest revision AND the skill file it points at; a manifest over a broken store is rebuilt.
+IFS=$'\t' read -r have_rev have_pkg < <(python3 -I -B -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("revision", ""), d.get("skill_pkg_rel", ""), sep="\t")' "${release}" 2>/dev/null || true) || true
+if [[ ${have_rev:-} == "${pin}" && -n ${have_pkg:-} && -f ${release%/*}/${have_pkg}/SKILL.md ]]; then
 	printf '%s\n' "bootstrap:agy-pwf: store already at ${pin}"
 	exit 0
 fi

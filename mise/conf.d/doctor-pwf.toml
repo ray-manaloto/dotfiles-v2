@@ -93,7 +93,11 @@ if [ -f "$rel" ]; then
   have="$(python3 -I -B -c 'import json, sys; print(json.load(open(sys.argv[1])).get("revision", ""))' "$rel" 2>/dev/null)"
   [ -n "$have" ] || { echo "pwf-store: FAIL $rel has no readable revision"; exit 1; }
   [ -n "$pin" ] || { echo "pwf-store: FAIL store is at $have but the Codex marketplace pin is unreadable in ~/.codex/config.toml, so it cannot be verified"; exit 1; }
-  if [ "$have" = "$pin" ]; then echo "pwf-store: present at $have"; exit 0; fi
+  pkg="$(python3 -I -B -c 'import json, sys; print(json.load(open(sys.argv[1])).get("skill_pkg_rel", ""))' "$rel" 2>/dev/null)"
+  if [ "$have" = "$pin" ]; then
+    [ -n "$pkg" ] && [ -f "${rel%/*}/$pkg/SKILL.md" ] || { echo "pwf-store: FAIL manifest says $have but the skill files it points at are missing"; exit 1; }
+    echo "pwf-store: present at $have"; exit 0
+  fi
   echo "pwf-store: FAIL store is at $have, the Codex marketplace pin is $pin"; exit 1
 fi
 [ ! -e "$HOME/.local/share/agy-pwf/current" ] && [ ! -L "$HOME/.local/share/agy-pwf/current" ] || { echo "pwf-store: FAIL $HOME/.local/share/agy-pwf/current exists but has no readable release manifest"; exit 1; }
