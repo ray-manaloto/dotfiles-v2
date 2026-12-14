@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-#MISE description="Local shipping gates invoked by shipkit pr ship"
+#MISE description="Local shipping gates invoked by shipkit pr ship: hk and repo doctor run in the Linux container (private-paths on this machine); --local runs everything here in a gate lane"
+#USAGE flag "--local" help="Run every leg on this machine (all-local path, needs a gate lane) instead of the remote Linux container"
 set -euo pipefail
 
 # Resolve mise before the PATH restore below: the restored PATH is the very hazard this pin
@@ -23,4 +24,6 @@ root=${MISE_PROJECT_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
 # local_gate_receipt imports tomllib (3.11+) and loads doctor_checks.py in-process; after the PATH
 # restore above, bare python3 can be macOS system 3.9.6. Pin mise-managed python via the
 # pre-restore mise binary resolved in this repo's context, never the restored PATH's python3.
-exec "$("${mise_bin:-mise}" -C "${root}" which python)" -I -B "${root}/tasks/py/local_gate_receipt.py" run </dev/null
+mode=remote
+[[ ${usage_local:-false} == "true" ]] && mode=run
+exec "$("${mise_bin:-mise}" -C "${root}" which python)" -I -B "${root}/tasks/py/local_gate_receipt.py" "${mode}" </dev/null

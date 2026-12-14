@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -392,6 +393,101 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
     return 0
 
 
+def remote_legs():
+    """The remote-legs module, imported lazily (-I leaves this script's directory off sys.path)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import remote_gate_legs
+
+    return remote_gate_legs
+
+
+def in_guest() -> bool:
+    """True inside a dotfiles-v2 Linux container, which already is the remote Linux host."""
+    return Path("/.dockerenv").exists() or os.environ.get("container") == "docker"  # noqa: SIM112 (systemd convention)
+
+
+def run_private_paths(env: dict[str, str], repo_root: Path, tmp: Path) -> None:
+    """The Mac-only hk step, judged on this machine; the rest of `hk check --all` ran in the guest."""
+    step = remote_legs().MAC_ONLY_STEP
+    junit = tmp / "private-paths.xml"
+    subprocess.run(
+        ["hk", "check", "--all", "--step", step, "--junit-xml", str(junit)],
+        env=env,
+        close_fds=False,
+        check=True,
+        cwd=repo_root,
+    )
+    cases = ElementTree.parse(junit).findall(
+        f".//testcase[@classname='hk.check'][@name='{step}']"
+    )
+    if len(cases) != 1 or any(
+        cases[0].find(tag) is not None for tag in ("skipped", "error", "failure")
+    ):
+        sys.exit(
+            f"hk did not record a passing {step} step. No local gates receipt issued."
+        )
+
+
+def run_remote_gates(receipt: Path, repo_root: Path) -> int:
+    """Same receipt as run_gates, but hk (all but private-paths) and repo doctor ran in the Linux guest.
+
+    No gate lane: the heavy legs use no Mac CPU. Fails closed with the reason; `--local` is the explicit
+    all-Mac path. The receipt is written only when every leg passed for this HEAD and the worktree is unchanged."""
+    if os.environ.get("CI") or in_guest():
+        sys.stdout.write(
+            "Remote legs do not apply on CI or inside a guest (already Linux): running the local gates.\n"
+        )
+        return run_gates(receipt, repo_root)
+    legs = remote_legs()
+    with receipt.with_suffix(".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(
+                "Local gates are already running in this worktree. Retry once that run finishes."
+            )
+        head = clean_head(repo_root)
+        if not head:
+            sys.exit("Local shipping gates require a clean, committed worktree.")
+        env = gate_input_environment(repo_root)
+        if matches(receipt, head):
+            sys.stdout.write(
+                f"Local hk, pytest and repo doctor already passed for {head}.\n"
+            )
+            return 0
+        workdir = None
+        try:
+            guest = legs.guest_from_env()
+            with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
+                run_private_paths(env, repo_root, Path(tmp))
+            workdir = legs.make_workdir(receipt.parent / "gate-remote", head)
+            reasons, scratch = legs.run_remote_legs(repo_root, head, guest, workdir)
+        except legs.RemoteLegsError as exc:
+            sys.exit(
+                f"Remote gate legs failed closed: {exc}. Fix it or rerun with --local."
+            )
+        if reasons:
+            sys.exit(
+                f"Remote gate legs failed for {head}: "
+                + "; ".join(reasons)
+                + f". Results: {workdir / 'results'}; guest scratch kept: {guest}:{scratch}."
+                + " No local gates receipt issued."
+            )
+        if clean_head(repo_root) != head:
+            sys.exit(
+                "Worktree or HEAD changed during local shipping gates. Run them on the new clean head."
+            )
+        with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
+            pending = Path(tmp) / "receipt"
+            pending.write_text(head + "\n", encoding="ascii")
+            pending.replace(receipt)
+        shutil.rmtree(workdir, ignore_errors=True)
+        sys.stdout.write(
+            f"Local hk (remote legs), pytest and repo doctor passed for {head}.\n"
+        )
+    return 0
+
+
 def main(mode: str, pytest_args: list[str] | None = None) -> int:
     scrub_git_environment()
     show_caller_config()
@@ -411,6 +507,8 @@ def main(mode: str, pytest_args: list[str] | None = None) -> int:
         )
     if mode == "run":
         return run_gates(receipt, repo_root)
+    if mode == "remote":
+        return run_remote_gates(receipt, repo_root)
     head = clean_head(repo_root)
     if not matches(receipt, head):
         return 1
@@ -432,11 +530,13 @@ if __name__ == "__main__":
     arguments = sys.argv[1:]
     if (
         not arguments
-        or arguments[0] not in ("run", "suite", "check", "push", "slot")
+        or arguments[0] not in ("run", "suite", "check", "push", "slot", "remote")
         or (arguments[0] not in ("suite", "slot") and len(arguments) != 1)
         or (arguments[0] == "slot" and len(arguments) < 2)
     ):
-        sys.exit("usage: local_gate_receipt.py run|suite|check|push|slot <command>...")
+        sys.exit(
+            "usage: local_gate_receipt.py run|remote|suite|check|push|slot <command>..."
+        )
     show_caller_config()
     if arguments[0] == "slot":
         wrapped = slotted(arguments[1:])
