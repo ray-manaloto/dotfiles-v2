@@ -139,19 +139,16 @@ tools (`betterleaks`, `rg`, `ruff`, `ty`, `tombi`, `jq`, `agnix`, `zizmor`,
 
 ## Watched agents open as herdr-app tabs
 
-Open any agent the owner may watch as a tab in the current `herdr-app` space
-instead of a background popup:
-`herdr-app do tab.new --space <id> --name <name> --folder <dir> --argv '["codex", "--no-daemon", "<task>"]'`.
-Always pass `--no-daemon` for watched Herdr Codex tabs, and use scoped
-`fnox -c ~/.config/fnox/<profile>.toml -P <profile> --no-defaults proxy run` (or
-`mise run opencode:paid`) instead of whole-harness wrappers. Pass an initial prompt when opening a
-Claude tab (`--task` or final `--argv` element), verify delivery with
-`hc read <t>`. Pass the tab name to Claude as `--name <tab-name>` so
-`ListAgents` shows its delivery name. Use the tab name as the session title
-when the harness supports it. Close temporary tabs when finished and refer to terminals
-as `tab-name (id)`. In dotfiles-v2, start a queued task-agent stream only with
-`~/.local/bin/dotfiles-sanctioned agents:launch <slug>` (docs/agent-streams.md);
-no permission rule allows `herdr-app do tab.new` directly.
+Open any agent the owner may watch as a tab in the current `herdr-app` space instead of a background popup:
+`herdr-app do tab.new --space <id> --name <name> --folder <dir> --argv '["codex", "--no-daemon", "<task>"]'`. Always
+pass `--no-daemon` for watched Herdr Codex tabs, and use scoped
+`fnox -c ~/.config/fnox/<profile>.toml -P <profile> --no-defaults proxy run` (or `mise run opencode:paid`) instead of
+whole-harness wrappers. Pass an initial prompt when opening a Claude tab (`--task` or final `--argv` element), verify
+delivery with `hc read <t>`. Pass the tab name to Claude as `--name <tab-name>` so `ListAgents` shows its delivery
+name. Use the tab name as the session title when the harness supports it. Close temporary tabs when finished and refer
+to terminals as `tab-name (id)`. In dotfiles-v2, start a queued task-agent stream only with
+`~/.local/bin/dotfiles-sanctioned agents:launch <slug>` (docs/agent-streams.md); no permission rule allows
+`herdr-app do tab.new` directly.
 
 ## Environment credentials and Doppler
 
@@ -170,40 +167,28 @@ select the personal login with `--owner --project dotfiles --config pc`.
 
 ## Scratch, Spotlight & remote Linux host (`pc`) upgrades
 
-- **Mac Spotlight:** probed with `mdfind`: under `~/dev` only `github`, `tmp` and
-  directories ending in `.noindex` are not indexed; other subdirectories are. Use
-  `~/dev/tmp/<task>` for scratch and place bulky clones, caches, and build trees
-  inside `.noindex` directories (the declared worktree root default is
-  `<dev_root>/worktrees.noindex`).
-- **Remote Linux host (`pc`) upgrades (D121-D125):** `pc` updates itself
-  automatically in a nightly window and the owner is told afterwards (D123,
-  superseding the earlier owner-approval rule). The wrapper is `mise run pc:update`
-  (drain runners, stop containers, `omarchy update -y`, reboot only when required);
-  never run `pacman -Syu`.
-- **Sunset repositories:** `ray-manaloto/cpp-standard` and
-  `ray-manaloto/dotfiles-legacy` are archived. File and fix in `dotfiles-v2`.
-- **Remote soft-delete:** `mise run pc:trash '<path>'` (never `rm` on pc; see
-  `docs/pc-machine-bootstrap.md`).
+- **Mac Spotlight:** probed with `mdfind`: under `~/dev` only `github`, `tmp` and directories ending in `.noindex` are
+  not indexed; other subdirectories are. Use `~/dev/tmp/<task>` for scratch and place bulky clones, caches, and build
+  trees inside `.noindex` directories (the declared worktree root default is `<dev_root>/worktrees.noindex`).
+- **Remote Linux host (`pc`) upgrades (D121-D125):** `pc` updates itself automatically in a nightly window and the
+  owner is told afterwards (D123, superseding the earlier owner-approval rule). The wrapper is `mise run pc:update`
+  (drain runners, stop containers, `omarchy update -y`, reboot only when required); never run `pacman -Syu`.
+- **Sunset repositories:** `ray-manaloto/cpp-standard` and `ray-manaloto/dotfiles-legacy` are archived. File and fix
+  in `dotfiles-v2`.
+- **Remote soft-delete:** `mise run pc:trash '<path>'` (never `rm` on pc; see `docs/pc-machine-bootstrap.md`).
 
 ## Large reviews fan out
 
-Split diffs exceeding ~1,000 changed lines across up to 6 parallel read-only
-subagents covering the full `(file, rule)` checklist, verify every reported
-finding directly at `path:line`, and merge deduplicated confirmed findings.
+Split diffs exceeding ~1,000 changed lines across up to 6 parallel read-only subagents covering the full
+`(file, rule)` checklist, verify every reported finding directly at `path:line`, and merge deduplicated confirmed
+findings.
 
 ## Code Review Rules
 
-Applies to every reviewer (the pre-push Codex review, bot reviews, Stage 1). Priorities: P0 drop everything, P1 fix
-before merge, P2 normal, P3 low.
-
-- **Scope:** Review the diff from the merge base. Report only consequences the patch introduces, exposes or worsens.
-- **Findings:** State a supported trigger and a concrete consequence. Omit speculative defects, style preferences and
-  unrelated cleanup. Leave anything lint, format or a test suite catches to CI.
-- **Recurring classes:** an identity or ownership decision made by heuristic; state changed before a step that can
-  fail; a parse, lookup or check that fails open; a secret or private path printed or written to a log, file or PR;
-  behaviour that differs between environments (OS, container, VM, remote host, another repository).
-- **Blocks the push:** a P0 or P1. Every P2 and P3 is listed in the receipt and the READY report for the independent
-  reader to judge; settled items are not raised again.
+- **Scope:** For every reviewer (pre-push Codex, bots, Stage 1): review the diff from the merge base; report only consequences the patch introduces, exposes or worsens.
+- **Findings:** State a supported trigger and a concrete consequence. Omit speculative defects, style and cleanup; leave what lint or tests catch to CI.
+- **Recurring classes:** identity or ownership decided by heuristic; state changed before a step that can fail; a parse, lookup or check that fails open; a secret or private path printed or logged; behaviour that differs between environments.
+- **Blocks the push:** P0 or P1 only. Every P2 and P3 is listed in the receipt and READY report for the independent reader; settled items are not raised again.
 
 ## Context7 docs lookup
 
