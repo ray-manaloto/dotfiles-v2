@@ -26,6 +26,9 @@ os = "linux"
 run = '''
 case "${XDG_DATA_HOME:-}" in /*) t="$XDG_DATA_HOME/Trash/files" ;; *) t="$HOME/.local/share/Trash/files" ;; esac
 [ -d "$t" ] || exit 0
+for d in "${t%/files}" "$t" "${t%/files}/info"; do
+  if [ -L "$d" ]; then echo "trash-retention: $d is a symlink; host:prune refuses an unsupported Trash layout and prunes nothing" >&2; exit 1; fi
+done
 v="${DOTFILES_TRASH_RETENTION_DAYS:-}"
 case "$v" in ""|*[!0-9]*|0*|??????*) v=bad ;; esac
 if [ "$v" = bad ] || [ "$v" -gt 36500 ]; then
