@@ -7,6 +7,7 @@
 #USAGE flag "--wait-timeout <dur>" help="Timeout for each gh event listen wait"
 #USAGE flag "--max-waits <n>" help="Maximum event waits before giving up"
 #USAGE flag "--author-email <email>" help="Override noreply author email for the merge hint (under a guest GitHub App lease, defaults from guest git identity)"
+#USAGE flag "--preflight" help="Resolve gh, prove gh and git credentials authenticate, then stop (no gates, push or PR)"
 #USAGE flag "--head-wait <seconds>" help="Seconds to wait for the PR head to catch up after the push (1-600; shipkit rejects values outside it)" default="300"
 set -euo pipefail
 
@@ -21,12 +22,19 @@ if [[ -n ${shipkit_bin} ]]; then
 		exit 1
 	}
 else
-	shipkit_bin="$(MISE_CONFIG_DIR="${shipkit_config}" mise which shipkit </dev/null 2>/dev/null || true)"
+	# Resolve from HOME so the checkout's own mise.toml (untrusted in a branch export or a worktree not yet trusted) cannot fail
+	# the lookup; the pin still comes from this checkout's config dir. Keep mise's stderr: a trust error is not "shipkit absent" (#901).
+	shipkit_err="$(mktemp)"
+	shipkit_bin="$(cd "${HOME}" && MISE_CONFIG_DIR="${shipkit_config}" mise which shipkit </dev/null 2>"${shipkit_err}" || true)"
 fi
 [[ -x ${shipkit_bin} ]] || {
 	printf '%s\n' 'pr:ship requires shipkit. Install managed tools with mise -C unix/home/.config/mise install --locked.' >&2
+	[[ -z ${shipkit_bin} ]] || printf '%s\n' "resolved but not executable: ${shipkit_bin}" >&2
+	[[ -s ${shipkit_err:-/dev/null} ]] && head -n 5 "${shipkit_err}" >&2
+	[[ -z ${shipkit_err:-} ]] || rm -f "${shipkit_err}"
 	exit 1
 }
+[[ -z ${shipkit_err:-} ]] || rm -f "${shipkit_err}"
 
 ship_help="$("${shipkit_bin}" pr ship --help </dev/null 2>/dev/null || true)"
 [[ ${ship_help} == *--allow-docs-only-skips* ]] || {
@@ -58,6 +66,39 @@ fi
 # used to refuse with "head is <old sha>". 300 s covers that lag; it costs nothing once the head converges, and
 # stays under shipkit's 600 s cap (its own default is 60 s, which was too short).
 args+=(--head-wait "${usage_head_wait:-300}")
+
+# Resolve the gh every ship call uses once, before anything else (pr-draft adapter, shipkit and git's credential helper).
+DOTFILES_DRAFT_GH="$(command -v gh || true)"
+# A guest with a lease mount: the launcher names the lease shim (DOTFILES_GUEST_GH); never swap it for the real gh.
+if [[ ${DOTFILES_GUEST_GH:-} == "${HOME}/.config/agent-secrets/bin/gh" && -x ${DOTFILES_GUEST_GH} ]]; then
+	DOTFILES_DRAFT_GH="${DOTFILES_GUEST_GH}"
+elif [[ -L ${DOTFILES_DRAFT_GH} ]]; then
+	if gh_target="$(readlink "${DOTFILES_DRAFT_GH}" 2>/dev/null)" && [[ ${gh_target} == */mise || ${gh_target} == mise ]]; then
+		if real_gh="$(MISE_CONFIG_DIR="${shipkit_config}" mise which --tool github-cli gh </dev/null 2>/dev/null)" && [[ -x ${real_gh} ]]; then
+			DOTFILES_DRAFT_GH="${real_gh}"
+		fi
+	fi
+fi
+# --preflight: prove the resolved gh authenticates and serves git credentials, then stop: no gates, no push, no PR.
+if [[ ${usage_preflight:-false} == "true" || ${usage_preflight:-} == "1" ]]; then
+	[[ -x ${DOTFILES_DRAFT_GH} ]] || {
+		echo "pr:ship preflight: FAIL no gh resolved" >&2
+		exit 3
+	}
+	echo "pr:ship preflight: gh=${DOTFILES_DRAFT_GH} lease-shim=$([[ -n ${DOTFILES_GUEST_GH:-} && ${DOTFILES_DRAFT_GH} == "${DOTFILES_GUEST_GH}" ]] && echo yes || echo no)"
+	if [[ -n ${DOTFILES_GUEST_GH:-} && ${DOTFILES_DRAFT_GH} != "${DOTFILES_GUEST_GH}" ]]; then
+		echo "pr:ship preflight: FAIL a guest with a lease must ship through ${DOTFILES_GUEST_GH}" >&2
+		exit 3
+	fi
+	"${DOTFILES_DRAFT_GH}" repo view --json name --jq '"repo view: ok " + .name' </dev/null || exit 3
+	cred="$(printf 'protocol=https\nhost=github.com\n\n' | "${DOTFILES_DRAFT_GH}" auth git-credential get 2>/dev/null || true)"
+	[[ ${cred} == *$'\npassword='?* || ${cred} == password=?* ]] || {
+		echo "pr:ship preflight: FAIL gh auth git-credential returned no password" >&2
+		exit 3
+	}
+	echo "git-credential: ok"
+	exit 0
+fi
 
 author_email="${usage_author_email:-}"
 unset usage_author_email
@@ -128,14 +169,6 @@ fi
 # to its direct gh calls, including when resuming an existing draft.
 export DOTFILES_DRAFT_PARENT=$$
 DOTFILES_DRAFT_GIT="${DOTFILES_PR_SHIP_REAL_GIT:-$(command -v git || true)}"
-DOTFILES_DRAFT_GH="$(command -v gh || true)"
-if [[ -L ${DOTFILES_DRAFT_GH} ]]; then
-	if gh_target="$(readlink "${DOTFILES_DRAFT_GH}" 2>/dev/null)" && [[ ${gh_target} == */mise || ${gh_target} == mise ]]; then
-		if real_gh="$(MISE_CONFIG_DIR="${shipkit_config}" mise which --tool github-cli gh </dev/null 2>/dev/null)" && [[ -x ${real_gh} ]]; then
-			DOTFILES_DRAFT_GH="${real_gh}"
-		fi
-	fi
-fi
 [[ -x ${DOTFILES_DRAFT_GH} && -x ${DOTFILES_DRAFT_GIT} ]] || {
 	echo "pr:ship: draft promotion requires executable git and gh" >&2
 	exit 4

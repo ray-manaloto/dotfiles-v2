@@ -28,7 +28,7 @@ def _hook(tmp_path_factory, monkeypatch):
     hook.write_text("#!/bin/sh\nexit 0\n")
     hook.chmod(0o755)
     HOOK = hook
-    monkeypatch.setattr(rp, "_resolve_tool", lambda name: f"/trusted/bin/{name}")
+    monkeypatch.setattr(rp, "_resolve_tool", lambda name, **_: f"/trusted/bin/{name}")
 
 
 class FakeRun:
@@ -751,3 +751,37 @@ def test_allowlist_accepts_a_pattern_ending_in_an_escaped_backslash(tmp_path) ->
     entry = {"repository": "ray-manaloto/x", "tag_pattern": "^v\\\\$", "lease": "gh-x"}
     path.write_text(json.dumps({"repos": {"x": entry}}), encoding="utf-8")
     assert "x" in rp.load_allowlist(path)
+
+
+def test_resolve_tool_uses_only_the_exact_guest_lease_shim_for_lease_callers(
+    tmp_path, monkeypatch
+) -> None:
+    shim = _tool(tmp_path / ".config/agent-secrets/bin/gh")
+    seen = _resolver_home(tmp_path, monkeypatch, lambda home: "/nowhere")
+    monkeypatch.setenv("DOTFILES_GUEST_GH", str(shim))
+    assert rp._resolve_tool("gh", guest_lease=True) == str(shim)
+    assert seen == []  # no mise lookup: the real gh has no token in a guest
+    monkeypatch.setattr(rp, "_resolved", {})
+    # release:tag mints a more privileged token and never takes the agent-writable shim.
+    with pytest.raises(rp.Refused):
+        rp._resolve_tool("gh")
+    # A forged variable naming another program is ignored.
+    other = _tool(tmp_path / "other/gh")
+    monkeypatch.setenv("DOTFILES_GUEST_GH", str(other))
+    monkeypatch.setattr(rp, "_resolved", {})
+    with pytest.raises(rp.Refused):
+        rp._resolve_tool("gh", guest_lease=True)
+
+
+def test_tool_env_gives_the_guest_shim_mise_and_the_guest_data_dir(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("DOTFILES_GUEST_GH", "/home/dev/.config/agent-secrets/bin/gh")
+    monkeypatch.setenv("MISE_DATA_DIR", "/opt/mise")
+    env = rp._tool_env({}, "/home/dev/.config/agent-secrets/bin/gh")
+    assert env["PATH"].split(":")[:2] == [
+        "/home/dev/.config/agent-secrets/bin",
+        "/usr/local/bin",
+    ]
+    assert env["MISE_DATA_DIR"] == "/opt/mise"
+    assert "MISE_DATA_DIR" not in rp._tool_env({}, "/opt/mise/installs/gh/1/bin/gh")

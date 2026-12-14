@@ -168,11 +168,25 @@ _TRUSTED_ROOTS = (".local/share/mise", "/opt/mise")
 _resolved: dict[str, str] = {}
 
 
-def _resolve_tool(name: str) -> str:
-    """Absolute path of a credential-bearing tool, from the mise install tree, never from the inherited PATH."""
+def _resolve_tool(name: str, *, guest_lease: bool = False) -> str:
+    """Absolute path of a credential-bearing tool, from the mise install tree, never from the inherited PATH.
+
+    `guest_lease` (gh:reply and gh:dispatch only) lets a guest with a lease mount use the lease shim. A caller that
+    mints a more privileged token (release:tag) never sets it: the shim is writable by the guest agent.
+    """
+    home = _sanitized_env()["HOME"]
+    # A guest with a lease mount: the sanctioned launcher names the lease shim; the real gh has no token there.
+    # Only that exact account path is accepted, so a forged variable cannot name another program.
+    guest_gh = os.environ.get("DOTFILES_GUEST_GH", "")
+    if (
+        name == "gh"
+        and guest_lease
+        and guest_gh == f"{home}/.config/agent-secrets/bin/gh"
+        and os.access(guest_gh, os.X_OK)
+    ):
+        return guest_gh  # never cached: a later plain call must not inherit the shim
     if name in _resolved:
         return _resolved[name]
-    home = _sanitized_env()["HOME"]
     roots = [r if r.startswith("/") else f"{home}/{r}" for r in _TRUSTED_ROOTS]
     # A fixed environment: no inherited PATH or MISE_* steers the lookup; the data dir is the account's or a guest's.
     data_dir = os.environ.get("MISE_DATA_DIR", roots[0])
@@ -212,7 +226,14 @@ def _tool_env(env: dict[str, str], tool: str, *extra_tools: str) -> dict[str, st
     inherited PATH.
     """
     dirs = list(dict.fromkeys(os.path.dirname(t) for t in (tool, *extra_tools)))
+    guest_shim = tool == os.environ.get("DOTFILES_GUEST_GH")
+    if guest_shim:
+        dirs.append("/usr/local/bin")  # the lease shim finds the real gh through mise
     out = {**env, "PATH": ":".join([*dirs, "/usr/bin", "/bin"])}
+    if guest_shim and os.environ.get("MISE_DATA_DIR") == "/opt/mise":
+        out["MISE_DATA_DIR"] = (
+            "/opt/mise"  # the guest's fixed tool root, set by the launcher, never the caller
+        )
     out.pop(
         "SSH_AUTH_SOCK", None
     )  # only git over ssh needs the agent; gh and fnox talk https

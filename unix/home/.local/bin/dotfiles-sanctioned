@@ -434,6 +434,10 @@ def build_env(export: Path, real_mise: str, caller: Path, home: Path) -> dict[st
     if has_lease_mount and Path(home, ".config/agent-secrets/bin").is_dir():
         # Guest gh and pinact wrappers read the rotating App lease on each call and must beat mise shims.
         path.append(f"{home}/.config/agent-secrets/bin")
+        # The one place the guest gh is decided: tasks that bypass PATH (pr:ship's draft adapter, gh:reply) use it.
+        guest_gh = Path(home, ".config/agent-secrets/bin/gh")
+        if guest_gh.is_file() and os.access(guest_gh, os.X_OK):
+            env["DOTFILES_GUEST_GH"] = str(guest_gh)
     path.extend([str(Path(real_mise).parent), f"{home}/.local/bin"])
     path.extend(d for d in GUEST_SYSTEM_PATH if Path(d).is_dir())
     path.extend(SYSTEM_PATH)

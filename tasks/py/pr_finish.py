@@ -77,6 +77,8 @@ PASSING_BUCKETS = ("pass", "skipping")
 OPENAI_WORKFLOW = "openai-pr-review.yml"
 ADVISORY_HEADING = "## Advisory OpenAI review"
 ACTIONS_BOT = "github-actions[bot]"
+# The agents GitHub App every guest agent replies as (unix/home/.config/fnox/agents.toml). Exactly this login, never any Bot.
+AGENT_APP_LOGIN = "ray-manaloto-agents[bot]"
 BLOCKING_SEVERITIES = ("critical", "high", "medium")
 # Markdown files the OpenAI workflow still reviews (see `paths:` in openai-pr-review.yml).
 REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md")
@@ -664,17 +666,33 @@ def is_openai_advisory(comment: dict) -> bool:
     )
 
 
+def _posted_after(reply: dict, parent: dict) -> bool:
+    """True unless both timestamps are known and the reply is not later (an ISO-8601 UTC string compares in order)."""
+    posted, original = reply.get("created_at"), parent.get("created_at")
+    return not (posted and original) or posted > original
+
+
 def pending_bot_comments(issue_comments: list, review_comments: list) -> list:
-    """Bot comments on the PR that no human replied to (line comments) and that are not OpenAI's own."""
+    """Bot comments on the PR that no human, nor our own agent App, replied to later in the same thread (line comments)
+    and that are not OpenAI's own."""
+    by_id = {c.get("id"): c for c in review_comments}
     replied = {
         c.get("in_reply_to_id")
         for c in review_comments
-        if not is_bot(c) and c.get("in_reply_to_id")
+        if c.get("in_reply_to_id")
+        and (not is_bot(c) or (c.get("user") or {}).get("login") == AGENT_APP_LOGIN)
+        and _posted_after(c, by_id.get(c.get("in_reply_to_id"), {}))
     }
     pending = []
     for kind, comments in (("line", review_comments), ("issue", issue_comments)):
         for c in comments:
-            if not is_bot(c) or is_openai_advisory(c) or c.get("id") in replied:
+            if (
+                not is_bot(c)
+                or is_openai_advisory(c)
+                or c.get("id") in replied
+                or (c.get("user") or {}).get("login")
+                == AGENT_APP_LOGIN  # our own comments are not review findings
+            ):
                 continue
             pending.append(
                 {

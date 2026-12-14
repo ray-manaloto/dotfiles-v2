@@ -99,3 +99,16 @@ done)
 '''
 hint = "Create worktrees with `mise run worktree:new <slug>` (shipkit places them at <root>/<repo>/<slug> from SHIPKIT_WORKTREE_ROOT, conf.d/roots.toml; `mise run bootstrap:worktree-root` creates the root). Move a listed worktree with `git worktree move <path> <root>/<repo>/<slug>` once nothing works in it; a flat sibling means shipkit ran without the root."
 timeout = "60s"
+
+# Every environment ships through shipkit (pr:ship, pr:land, worktree:new); the global config pins one version for all of them (#901).
+[doctor.checks.shipkit-pinned-installed]
+description = "shipkit is installed at the version the global config pins and the resolved binary reports that version"
+run = '''
+j=$(mise -C ~ ls --current --json github:ray-manaloto/shipkit) || { echo "shipkit-pinned-installed: mise ls failed" >&2; exit 1; }
+want=$(printf '%s' "$j" | jq -r '.[0].requested_version // ""'); [ -n "$want" ] || { echo "shipkit-pinned-installed: the global config does not pin github:ray-manaloto/shipkit" >&2; exit 1; }
+[ "$(printf '%s' "$j" | jq -r '.[0].installed')" = true ] || { echo "shipkit-pinned-installed: shipkit $want is pinned but not installed" >&2; exit 1; }
+bin=$(MISE_AUTO_INSTALL=0 mise -C ~ which shipkit) && got=$("$bin" --version </dev/null) || { echo "shipkit-pinned-installed: no runnable shipkit resolved through mise" >&2; exit 1; }
+case " $got " in *" $want "*) ;; *) echo "shipkit-pinned-installed: pinned $want but the resolved binary reports '$got'" >&2; exit 1 ;; esac
+'''
+hint = "Run `mise -C ~/.config/mise install --locked` (the VM and pc get it from `mise run vm:sync` / `pc:sync`); the pin is the github:ray-manaloto/shipkit line in config.toml and the release must ship an asset for this platform."
+timeout = "30s"
