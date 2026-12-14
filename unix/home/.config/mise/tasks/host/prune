@@ -169,7 +169,10 @@ def read_info(name: str, dfd: int | None) -> str | None:
         if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
             raise InfoUnusable("not a regular file owned by you")
         with os.fdopen(fd, "rb", closefd=False) as fh:
-            return fh.read(65536).decode("utf-8", errors="replace")
+            data = fh.read(65537)
+        if len(data) > 65536:
+            raise InfoUnusable("metadata larger than 64 KiB")
+        return data.decode("utf-8", errors="replace")
     except OSError as exc:
         raise InfoUnusable(str(exc))
     finally:
@@ -237,22 +240,35 @@ def prepare_tree(name: str, top: os.stat_result, dfd: int) -> bool:
 
 failed = False
 STAGE = ".prune-staging"
-stage_fd = None
+stage_fd = None  # Trash/.prune-staging/payload: entries
+meta_fd = None  # Trash/.prune-staging/meta: their .trashinfo (a payload named x.trashinfo can never be mistaken for one)
 
 
 def get_stage(create: bool) -> int | None:
-    """Trash/.prune-staging, a private directory beside files/ and info/ (same filesystem, so a rename into it is atomic).
-    None when absent and not asked to create it."""
-    global stage_fd
+    """Trash/.prune-staging/{payload,meta}, private directories beside files/ and info/ (same filesystem, so a rename
+    into them is atomic). Returns the payload descriptor; None when absent (and not asked to create it) or unusable."""
+    global stage_fd, meta_fd
     if stage_fd is None:
         if create:
             try:
                 os.mkdir(STAGE, 0o700, dir_fd=trash_fd)
             except FileExistsError:
                 pass
-        stage_fd = open_dir(STAGE, trash_fd)
-        if stage_fd is not None and os.fstat(stage_fd).st_dev != os.fstat(files_fd).st_dev:
+        root = open_dir(STAGE, trash_fd)
+        if root is None:
+            return None
+        if os.fstat(root).st_dev != os.fstat(files_fd).st_dev:
             refuse(f"Trash/{STAGE} is on another filesystem than Trash/files; refusing")
+        if create:
+            for sub in ("payload", "meta"):
+                try:
+                    os.mkdir(sub, 0o700, dir_fd=root)
+                except FileExistsError:
+                    pass
+        payload, meta = open_dir("payload", root), open_dir("meta", root)
+        if payload is None or meta is None:
+            return None
+        stage_fd, meta_fd = payload, meta
     return stage_fd
 
 
@@ -262,34 +278,33 @@ def delete_staged(name: str, st: os.stat_result, where: str, note: str) -> None:
     try:
         if stat.S_ISDIR(st.st_mode):
             if mounted_at_or_under(name, stage_fd) or not prepare_tree(name, st, stage_fd):
-                print(f"ERROR Trash retention: {where}: crosses a filesystem boundary or cannot be inspected: left in Trash/{STAGE}/{name}", file=sys.stderr)
+                print(f"ERROR Trash retention: {where}: crosses a filesystem boundary or cannot be inspected: left in Trash/{STAGE}/payload/{name}", file=sys.stderr)
                 failed = True
                 return
             shutil.rmtree(name, dir_fd=stage_fd)
         else:
             os.unlink(name, dir_fd=stage_fd)
         try:
-            os.unlink(f"{name}.trashinfo", dir_fd=stage_fd)
+            os.unlink(f"{name}.trashinfo", dir_fd=meta_fd)
         except FileNotFoundError:
             pass
     except OSError as exc:
-        print(f"ERROR Trash retention: {where}: {exc}: left in Trash/{STAGE}/{name}", file=sys.stderr)
+        print(f"ERROR Trash retention: {where}: {exc}: left in Trash/{STAGE}/payload/{name}", file=sys.stderr)
         failed = True
         return
     print(f"REMOVED Trash entry: {note}")
 
 
-# 1. Leftovers of an interrupted run. A staged entry keeps its info beside it, so its recorded deletion date (and name
-#    suffix) decides, by the same rule as a live entry and never by mtime: past the retention it goes, anything else
-#    (no date, unreadable info) stays in staging, named. Staged infos with no entry age by the newest of date and mtime.
+# 1. Leftovers of an interrupted run. A staged entry keeps its info in staging/meta, so its recorded deletion date (and
+#    name suffix) decides, by the same rule as a live entry and never by mtime: past the retention it goes, anything
+#    else (no date, unreadable info) stays in staging, named. Staged infos with no entry age by the newest of date and mtime.
 sfd = get_stage(False)
 if sfd is not None:
     with os.scandir(sfd) as scan:
         staged = sorted(scan, key=lambda e: e.name)
-    names = {e.name for e in staged}
     for item in staged:
         name = item.name
-        where = f"Trash/{STAGE}/{name}"
+        where = f"Trash/{STAGE}/payload/{name}"
         try:
             st = item.stat(follow_symlinks=False)
         except OSError:
@@ -297,15 +312,8 @@ if sfd is not None:
         if st.st_uid != uid:
             print(f"SKIP  staged Trash entry {where}: not owned by you: left in staging")
             continue
-        is_info = name.endswith(".trashinfo") and stat.S_ISREG(st.st_mode)
-        if is_info and name.removesuffix(".trashinfo") in names:
-            continue  # the info of a staged entry: handled with it
         try:
-            if is_info:
-                stem = name.removesuffix(".trashinfo")
-                epoch = max(x for x in (deletion_epoch(stem, sfd), st.st_mtime) if x is not None)
-            else:
-                epoch = deletion_epoch(name, sfd)
+            epoch = deletion_epoch(name, meta_fd)
         except InfoUnusable:
             epoch = None
         if epoch is None:
@@ -315,18 +323,50 @@ if sfd is not None:
             continue
         note = f"{where} (age {int((now - epoch) // 86400)}d > {raw_days}d)"
         if not apply:
-            print(f"WOULD REMOVE staged Trash {'info' if is_info else 'entry'}: {note}")
+            print(f"WOULD REMOVE staged Trash entry: {note}")
             continue
-        if is_info:
-            try:
-                os.unlink(name, dir_fd=sfd)
-            except OSError as exc:
-                print(f"ERROR Trash retention: {where}: {exc}", file=sys.stderr)
-                failed = True
-                continue
-            print(f"REMOVED staged Trash info: {note}")
-        else:
-            delete_staged(name, st, where, note)
+        delete_staged(name, st, where, note)
+    with os.scandir(meta_fd) as scan:
+        metas = sorted(scan, key=lambda e: e.name)
+    for item in metas:
+        stem = item.name.removesuffix(".trashinfo")
+        if stem == item.name or not stem:
+            continue
+        where = f"Trash/{STAGE}/meta/{item.name}"
+        try:
+            st = item.stat(follow_symlinks=False)
+            os.stat(stem, dir_fd=sfd, follow_symlinks=False)
+            continue  # its payload is staged: handled above
+        except FileNotFoundError:
+            pass
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+            continue
+        try:
+            os.stat(stem, dir_fd=files_fd, follow_symlinks=False)
+            continue  # its entry is live again
+        except FileNotFoundError:
+            pass
+        except OSError:
+            continue
+        try:
+            epoch = max(x for x in (deletion_epoch(stem, meta_fd), st.st_mtime) if x is not None)
+        except InfoUnusable:
+            continue
+        if epoch >= cutoff:
+            continue
+        note = f"{where} (age {int((now - epoch) // 86400)}d > {raw_days}d)"
+        if not apply:
+            print(f"WOULD REMOVE staged Trash info: {note}")
+            continue
+        try:
+            os.unlink(item.name, dir_fd=meta_fd)
+        except OSError as exc:
+            print(f"ERROR Trash retention: {where}: {exc}", file=sys.stderr)
+            failed = True
+            continue
+        print(f"REMOVED staged Trash info: {note}")
 
 # 2. Live entries.
 with os.scandir(files_fd) as scan:
@@ -394,10 +434,10 @@ for entry in entries:
                 pass
             os.rename(name, name, src_dir_fd=sfd, dst_dir_fd=files_fd)
             if info_staged:
-                os.rename(f"{name}.trashinfo", f"{name}.trashinfo", src_dir_fd=sfd, dst_dir_fd=info_fd)
+                os.rename(f"{name}.trashinfo", f"{name}.trashinfo", src_dir_fd=meta_fd, dst_dir_fd=info_fd)
             print(f"ERROR Trash retention: {where}: {reason}: put back in Trash/files", file=sys.stderr)
         except OSError as exc:
-            print(f"ERROR Trash retention: {where}: {reason}; could not put it back ({exc}): left in Trash/{STAGE}/{name}", file=sys.stderr)
+            print(f"ERROR Trash retention: {where}: {reason}; could not put it back ({exc}): left in Trash/{STAGE}/payload/{name}", file=sys.stderr)
         failed = True
 
     try:
@@ -412,7 +452,12 @@ for entry in entries:
     info_staged = False
     if info_fd is not None:
         try:
-            os.rename(f"{name}.trashinfo", f"{name}.trashinfo", src_dir_fd=info_fd, dst_dir_fd=sfd)
+            try:
+                os.stat(f"{name}.trashinfo", dir_fd=meta_fd, follow_symlinks=False)
+                raise FileExistsError(f"{name}.trashinfo")  # a record of that name is already staged: never replace it
+            except FileNotFoundError:
+                pass
+            os.rename(f"{name}.trashinfo", f"{name}.trashinfo", src_dir_fd=info_fd, dst_dir_fd=meta_fd)
             info_staged = True
         except FileNotFoundError:
             pass
@@ -422,7 +467,7 @@ for entry in entries:
     # The record that travelled with the payload is the one current for it: a restore and re-trash under the same name
     # between selection and the rename (same inode, same mtime) brings a fresh date, and then the entry stays.
     try:
-        current = deletion_epoch(name, sfd)
+        current = deletion_epoch(name, meta_fd)
     except InfoUnusable:
         current = None
     if current is None or current >= cutoff:

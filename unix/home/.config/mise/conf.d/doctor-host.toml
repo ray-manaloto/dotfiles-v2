@@ -25,6 +25,12 @@ description = "The Linux Trash holds no entry older than DOTFILES_TRASH_RETENTIO
 os = "linux"
 run = '''
 t="$HOME/.local/share/Trash/files"
+s="${t%/files}/.prune-staging"
+if [ -e "$s" ] || [ -L "$s" ]; then
+  if [ -L "$s" ] || [ ! -d "$s" ] || [ ! -O "$s" ] || [ ! -r "$s" ] || [ ! -x "$s" ]; then echo "trash-retention: $s cannot be inspected (not a plain directory of yours); host:prune refuses it" >&2; exit 1; fi
+  left=$(find "$s" -mindepth 2 -print -quit 2>&1) || { echo "trash-retention: $s cannot be listed: $left" >&2; exit 1; }
+  if [ -n "$left" ]; then echo "trash-retention: $s holds entries a failed host:prune --apply left behind ($left); the next run retries them, or remove them by hand" >&2; exit 1; fi
+fi
 [ -e "$t" ] || [ -L "$t" ] || exit 0
 for d in "${t%/files}" "$t" "${t%/files}/info"; do
   if [ -L "$d" ]; then echo "trash-retention: $d is a symlink; host:prune refuses an unsupported Trash layout and prunes nothing" >&2; exit 1; fi
@@ -32,10 +38,6 @@ done
 for d in "${t%/files}" "$t" "${t%/files}/info"; do
   if [ -e "$d" ] && { [ ! -d "$d" ] || [ ! -O "$d" ]; }; then echo "trash-retention: $d is not a directory of yours; host:prune refuses an unsupported Trash layout" >&2; exit 1; fi
 done
-if [ -d "${t%/files}/.prune-staging" ] && [ -n "$(ls -A "${t%/files}/.prune-staging" 2>/dev/null)" ]; then
-  echo "trash-retention: ${t%/files}/.prune-staging holds entries a failed host:prune --apply left behind; the next run retries them, or remove them by hand" >&2
-  exit 1
-fi
 if [ ! -r "$t" ] || [ ! -x "$t" ]; then echo "trash-retention: $t cannot be listed; host:prune cannot read it either" >&2; exit 1; fi
 v="${DOTFILES_TRASH_RETENTION_DAYS:-}"
 case "$v" in ""|*[!0-9]*|0*|??????*) v=bad ;; esac
