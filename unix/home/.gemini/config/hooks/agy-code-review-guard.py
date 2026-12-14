@@ -2028,13 +2028,13 @@ def _pushed_paths(repo_root: Path, local_sha: str) -> list[str] | None:
 
 
 def _prepush_review_problems(
-    common_dir: Path, local_ref: str, tree_sha: str
+    common_dir: Path, remote_ref: str, tree_sha: str
 ) -> list[str]:
     """The pushed tree needs a pre-push review receipt (tasks/py/prepush_review.py): reviewed with no P0/P1, or not reviewed with a reason."""
     branch = (
-        local_ref[len("refs/heads/") :]
-        if local_ref.startswith("refs/heads/")
-        else local_ref
+        remote_ref[len("refs/heads/") :]
+        if remote_ref.startswith("refs/heads/")
+        else remote_ref
     )
     path = (
         common_dir
@@ -2289,7 +2289,7 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
                 repo_root, "rev-parse", "--verify", f"{local_sha}^{{tree}}"
             )
             problems += (
-                _prepush_review_problems(common_dir, local_ref, tree)
+                _prepush_review_problems(common_dir, remote_ref, tree)
                 if rc_t == 0
                 else []
             )
