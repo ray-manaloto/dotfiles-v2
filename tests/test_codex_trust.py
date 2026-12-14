@@ -318,6 +318,7 @@ def test_check_fails_on_declared_user_hook_drift_and_repair_trusts_it(
         "key": key,
         "sourcePath": str(tmp_path / "hooks.json"),
         "eventName": event_name,
+        "matcher": declaration["hooks"][event][group].get("matcher"),
         "command": declaration["hooks"][event][group]["hooks"][0]["command"],
         "enabled": True,
         "trustStatus": status.value,
@@ -757,16 +758,18 @@ def test_repo_managed_hook_source_path_is_compared_resolved(tmp_path: Path) -> N
     link.symlink_to(real)
     row = {
         "source": "user",
-        "eventName": sorted(trust._declared_user_hooks())[0][0],
-        "command": sorted(trust._declared_user_hooks())[0][1],
+        "eventName": sorted(trust._declared_user_hooks(), key=repr)[0][0],
+        "matcher": sorted(trust._declared_user_hooks(), key=repr)[0][1],
+        "command": sorted(trust._declared_user_hooks(), key=repr)[0][2],
     }
     assert trust._is_repo_managed_user_hook(row, real, str(link / "hooks.json"))
     assert trust._is_repo_managed_user_hook(row, link, str(real / "hooks.json"))
     assert not trust._is_repo_managed_user_hook(row, real, str(tmp_path / "hooks.json"))
-    # A declared command registered under another event is not the declared hook.
-    assert not trust._is_repo_managed_user_hook(
-        {**row, "eventName": "notAnEvent"}, real, str(real / "hooks.json")
-    )
+    # The declared command under another event or matcher is not the declared hook.
+    for other in ({"eventName": "notAnEvent"}, {"matcher": "not-the-matcher"}):
+        assert not trust._is_repo_managed_user_hook(
+            {**row, **other}, real, str(real / "hooks.json")
+        )
 
 
 def test_repo_managed_hook_symlink_loop_is_a_non_match(tmp_path: Path) -> None:
@@ -776,8 +779,9 @@ def test_repo_managed_hook_symlink_loop_is_a_non_match(tmp_path: Path) -> None:
     loop.symlink_to(loop)
     row = {
         "source": "user",
-        "eventName": sorted(trust._declared_user_hooks())[0][0],
-        "command": sorted(trust._declared_user_hooks())[0][1],
+        "eventName": sorted(trust._declared_user_hooks(), key=repr)[0][0],
+        "matcher": sorted(trust._declared_user_hooks(), key=repr)[0][1],
+        "command": sorted(trust._declared_user_hooks(), key=repr)[0][2],
     }
     assert not trust._is_repo_managed_user_hook(row, tmp_path, str(loop / "hooks.json"))
     assert not trust._is_repo_managed_user_hook(row, loop, str(tmp_path / "hooks.json"))
@@ -794,6 +798,7 @@ def test_repair_trusts_only_exactly_declared_user_hooks(tmp_path: Path) -> None:
         "key": key,
         "sourcePath": str(tmp_path / "hooks.json"),
         "eventName": "stop",
+        "matcher": None,
         "command": declaration["hooks"]["Stop"][0]["hooks"][0]["command"],
         "enabled": True,
         "trustStatus": CodexHookStatus.UNTRUSTED.value,
@@ -1210,3 +1215,14 @@ def test_user_hook_state_row_without_a_hook_is_an_advisory_orphan(
     ]
     assert resp.rc == 0 and not resp.orphaned_keys and not resp.pruned_orphans
     assert config.read_text(encoding="utf-8") == before
+
+
+def test_declared_hook_missing_from_the_user_hooks_file_fails_the_check(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "config.toml").write_text("", encoding="utf-8")
+    (tmp_path / "hooks.json").write_text("{}", encoding="utf-8")
+    client = _FakeRpcClient(config_path=tmp_path / "config.toml", hooks_rows=[])
+    resp = inspect_hook_trust(cwd=tmp_path, codex_home=tmp_path, client=client)
+    assert resp.rc == 1
+    assert all(not f.advisory for f in resp.findings) and resp.findings

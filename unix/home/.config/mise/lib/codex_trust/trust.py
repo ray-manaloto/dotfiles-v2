@@ -584,14 +584,23 @@ def _is_repo_managed_user_hook(
         return False
     if not same:
         return False
-    declared = (str(row.get("eventName") or ""), str(row.get("command") or ""))
-    return declared in _declared_user_hooks()
+    return _hook_identity(row) in _declared_user_hooks()
 
 
-def _declared_user_hooks() -> frozenset[tuple[str, str]]:
-    """Every (Codex eventName, command) the repo declares for the shared hooks.json (dcg, heredoc hint, planning guard, learn)."""
+def _hook_identity(row: dict[str, Any]) -> tuple[str, str | None, str]:
+    """The (eventName, matcher, command) triple that names one declared user hook."""
+    matcher = row.get("matcher")
+    return (
+        str(row.get("eventName") or ""),
+        matcher if isinstance(matcher, str) else None,
+        str(row.get("command") or ""),
+    )
+
+
+def _declared_user_hooks() -> frozenset[tuple[str, str | None, str]]:
+    """Every (Codex eventName, matcher, command) the repo declares for the shared hooks.json (dcg, heredoc hint, planning guard, learn)."""
     assets = Path(__file__).resolve().parents[2] / "assets" / "codex"
-    declared_hooks: set[tuple[str, str]] = set()
+    declared_hooks: set[tuple[str, str | None, str]] = set()
     for name in ("dcg-hooks.json", "learn-hooks.json"):
         try:
             declared = orjson.loads((assets / name).read_bytes())
@@ -601,9 +610,16 @@ def _declared_user_hooks() -> frozenset[tuple[str, str]]:
         for event, entries in (groups or {}).items():
             event_name = event[:1].lower() + event[1:]  # PreToolUse -> preToolUse
             for entry in entries if isinstance(entries, list) else []:
+                matcher = entry.get("matcher") if isinstance(entry, dict) else None
                 for hook in entry.get("hooks", []) if isinstance(entry, dict) else []:
                     if isinstance(hook, dict) and isinstance(hook.get("command"), str):
-                        declared_hooks.add((event_name, hook["command"]))
+                        declared_hooks.add(
+                            (
+                                event_name,
+                                matcher if isinstance(matcher, str) else None,
+                                hook["command"],
+                            )
+                        )
     return frozenset(declared_hooks)
 
 
@@ -1041,6 +1057,29 @@ def _run_hook_trust(
                 ),
             )
         )
+
+    # A declared hook that hooks/list does not show at all (hooks.json unrendered or stale) can never be trusted:
+    # it is as blocking as an untrusted one. Only judged once the user hooks file exists.
+    if (resolved_home / "hooks.json").is_file():
+        live_declared = {
+            _hook_identity(row)
+            for row in live_hooks
+            if isinstance(row, dict)
+            and _is_repo_managed_user_hook(
+                row, resolved_home, str(row.get("sourcePath") or "")
+            )
+        }
+        for event_name, matcher, command in sorted(
+            _declared_user_hooks() - live_declared, key=repr
+        ):
+            findings.append(
+                CodexHookFinding(
+                    key=f"missing:{event_name}:{matcher or '-'}:{command[:40]}",
+                    event_name=event_name,
+                    status=CodexHookStatus.UNTRUSTED,
+                    issue="declared hook is absent from hooks.json: run `mise dot apply` to render it, then repair",
+                )
+            )
 
     # Report (never prune) user-hook state rows whose hook no longer exists in this home's hooks.json.
     user_prefix = f"{resolved_home / 'hooks.json'}:"
