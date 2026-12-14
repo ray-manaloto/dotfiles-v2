@@ -29,7 +29,9 @@ CAP_TEXT = "unverified after the round cap: escalate to the lead"
 TIMEOUT_S = 600
 BLOCKING = ("P0", "P1")
 FINDING = re.compile(r"^[-*]?\s*\[(P[0-3])\]\s*(.+)$")
-PRIORITY_TAG = re.compile(r"\[P[0-3]\]")
+# A finding header: optional bullet, number or bold marker, then the tag. Tags inside prose do not count.
+HEADER_TAG = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*(?:\*\*|__)?\[P[0-3]\]", re.M)
+NO_RESPONSE = "reviewer failed to output a response"
 WHERE = re.compile(r"^(.*?)\s+[—-]+\s+(\S+?):(\d+)(?:-\d+)?\s*$")
 
 
@@ -142,6 +144,8 @@ def run_codex(root: Path, base_sha: str, codex: str) -> tuple[str, str]:
         return "", f"codex exited {proc.returncode}"
     if not proc.stdout.strip():
         return "", "codex returned no review text"
+    if NO_RESPONSE in proc.stdout.lower() and not HEADER_TAG.search(proc.stdout):
+        return "", "reviewer returned no response"
     return proc.stdout, ""
 
 
@@ -208,7 +212,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if unknown:
         return not_reviewed(
-            "receipt unreadable: round count unknown, no further review on this branch"
+            f"receipt unreadable: round count unknown, no further review on this branch; a human may delete {path} to resume reviews"
         )
     rnd: dict[str, Any] | None = next(
         (r for r in rounds if r.get("key") == key and r.get("status") == "reviewed"),
@@ -245,7 +249,9 @@ def main(argv: list[str] | None = None) -> int:
             "wall_seconds": round(time.monotonic() - t0, 1),
         }
         found = parse_findings(text, root) if not why else []
-        if not why and len(PRIORITY_TAG.findall(text)) > len(found):
+        partial = not why and len(HEADER_TAG.findall(text)) > len(found)
+        # Partial parsing still blocks on a P0/P1 that was parsed; only "partial and nothing blocking" is not reviewed.
+        if partial and not any(f["priority"] in BLOCKING for f in found):
             raw = path.with_suffix(".raw.txt")
             raw.parent.mkdir(parents=True, exist_ok=True)
             raw.write_text(text, encoding="utf-8")
@@ -253,7 +259,12 @@ def main(argv: list[str] | None = None) -> int:
         if why:
             rnd.update(status="not_reviewed", reason=why, findings=[])
         else:
-            rnd.update(status="reviewed", round=len(reviewed) + 1, findings=found)
+            rnd.update(
+                status="reviewed",
+                round=len(reviewed) + 1,
+                findings=found,
+                partial=partial,
+            )
         write_receipt(
             path, branch, [r for r in rounds if r.get("key") != key] + [rnd], unknown
         )

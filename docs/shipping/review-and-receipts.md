@@ -206,7 +206,7 @@ pass in the caller's own worktree (the base is `--base`, else `.shipkit.toml` `[
   base, empty diff, unreadable receipt) writes a `not reviewed` receipt. An unreadable receipt is replaced atomically and
   marked `rounds_unknown`, which stops further review on that branch instead of reopening the rounds.
 - **Cap:** 3 reviewed rounds per branch. A later tree gets no review and does not block: the receipt is `cap-reached` ("unverified after the round cap: escalate to the lead"), the step prints it, and the READY report must say "round cap reached" with the receipt path. The lead's independent reader verifies the last fixes before merge.
-- **Unavailable** (Codex missing, not signed in, quota, 10-minute timeout, empty output, output with more priority tags than parsed findings): `not reviewed: <reason>`, exit 0,
+- **Unavailable** (Codex missing, not signed in, quota, 10-minute timeout, empty output, more finding headers than parsed findings and no parsed P0/P1; a parsed P0/P1 still blocks): `not reviewed: <reason>`, exit 0,
   printed by `pr:ship`, retried next run, not counted as a round.
 
 ## Enforcement

@@ -406,3 +406,49 @@ def test_push_gate_asks_for_the_review_receipt_only_when_ship_ran_the_step(
     assert any("pre-push review receipt" in x for x in lines) is refused
     if refused:
         assert "pr:ship` again" in "\n".join(lines) and rc == 1
+
+
+def test_a_tag_in_prose_does_not_discard_a_real_p1(repo, tmp_path):
+    text = (
+        "- [P1] Fails open — a.py:3\n"
+        "  The earlier [P1] label from the base is unrelated.\n"
+        "  Also see [P2] in the notes.\n"
+    )
+    assert run(repo, fake_codex(tmp_path, [text])) == 3
+    rec = _recs(repo)[-1]
+    assert rec["status"] == "reviewed" and rec["findings"][0]["priority"] == "P1"
+
+
+def test_a_parsed_p1_still_blocks_when_another_header_is_unparsed(repo, tmp_path):
+    text = "- [P1] Fails open — a.py:3\n1. [P2] Numbered header — a.py:4\n"
+    assert run(repo, fake_codex(tmp_path, [text])) == 3
+    assert _recs(repo)[-1]["partial"] is True
+
+
+def test_the_captured_real_output_parses_completely():
+    raw = Path(__file__).parent / "fixtures" / "prepush_review_codex_raw.txt"
+    text = raw.read_text()
+    assert (
+        len(pr.HEADER_TAG.findall(text))
+        == len(pr.parse_findings(text, Path("/x")))
+        == 7
+    )
+
+
+def test_the_reviewer_no_response_text_is_not_a_clean_review(repo, tmp_path, capsys):
+    codex = fake_codex(tmp_path, ["Reviewer failed to output a response.\n"])
+    assert run(repo, codex) == 0
+    assert "not reviewed: reviewer returned no response" in capsys.readouterr().out
+    assert _recs(repo)[-1]["status"] == "not_reviewed"
+
+
+def test_the_unreadable_receipt_message_names_the_file_to_delete(
+    repo, tmp_path, capsys
+):
+    codex = fake_codex(tmp_path, [CLEAN])
+    assert run(repo, codex) == 0
+    _receipt(repo).write_text("not json")
+    edit(repo, "print(31)\n")
+    assert run(repo, codex) == 0
+    out = capsys.readouterr().out
+    assert "a human may delete" in out and str(_receipt(repo)) in out
