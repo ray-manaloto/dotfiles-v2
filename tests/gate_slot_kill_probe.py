@@ -43,6 +43,9 @@ def env_for(slots: Path, cmd: str, timeout: int | None) -> dict[str, str]:
         DOTFILES_GATE_MEMPRESSURE="1",
         DOTFILES_GATE_PSI_CPU="1",
         DOTFILES_GATE_PSI_MEM="1",
+        DOTFILES_GATE_NCPU="10",
+        DOTFILES_GATE_DISK_USED="10",
+        DOTFILES_GATE_TEST_HOOKS="1",
         DOTFILES_GATE_POLL="1",  # an integer: the old bash design only does integer arithmetic
         usage_cmd=cmd,
     )
