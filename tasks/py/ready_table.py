@@ -767,11 +767,11 @@ def run(
             _finish_sigterm()
         try:
             out, err = proc.communicate(stdin, timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as first:
             _kill_group(proc)
-            partial = ""
+            partial = first.stdout if isinstance(first.stdout, str) else ""
             with contextlib.suppress(subprocess.TimeoutExpired):
-                partial = proc.communicate(timeout=5)[0] or ""
+                partial = proc.communicate(timeout=5)[0] or partial
             # keep_output: the rows printed before the timeout are evidence (a failure already seen stays a failure)
             return (
                 124,

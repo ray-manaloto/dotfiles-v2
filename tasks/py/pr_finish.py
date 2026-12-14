@@ -1310,7 +1310,10 @@ def finish(args) -> int:
                     args.base,
                     "--at",
                     "merge",
-                    *(["--slug", args.repo] if args.repo else []),
+                    "--slug",
+                    repo[
+                        "name"
+                    ],  # the destination the PR merges into, not whatever `origin` is
                 ],
                 timeout=1500,
             )

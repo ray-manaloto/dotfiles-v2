@@ -479,7 +479,10 @@ def parse_output(
             continue
         if line.startswith("LPJ|"):
             lines += 1
-            _, ref, blob = line.split("|", 2)
+            parts = line.split("|", 2)
+            if len(parts) < 3:
+                continue  # a row cut short by a timeout: the end-marker check marks the output incomplete
+            _, ref, blob = parts
             try:
                 rows = json.loads(gzip.decompress(base64.b64decode(blob)))["checks"]
                 got = {r["name"]: str(r.get("status")) for r in rows}
@@ -490,7 +493,10 @@ def parse_output(
             continue
         if line.startswith("LP|"):
             lines += 1
-            _, ref, kind, name, rc, secs, msg = [*line.split("|", 6), ""][:7]
+            fields = [*line.split("|", 6), ""][:7]
+            if len(fields) < 7 or not fields[2] or not fields[3]:
+                continue  # a row cut short by a timeout
+            _, ref, kind, name, rc, secs, msg = fields
             items.setdefault(f"{kind}:{name}", {})[ref] = {
                 "rc": rc,
                 "secs": secs,
@@ -768,7 +774,9 @@ def render(record: dict[str, Any]) -> str:
         detail = e.get("reason", "")
         for k, v in (e.get("items") or {}).items():
             if v["judged"] not in ("ok", "n/a"):
-                detail += f" {k}={v['judged']} {v['head'].get('msg', '')[:100]}"
+                detail += (
+                    f" {k}={v['judged']} {(v.get('head') or {}).get('msg', '')[:100]}"
+                )
         bad = e.get("doctor_failures") or {}
         new = sorted(k for k, v in bad.items() if v == "NEW-FAILURE")
         old = sorted(k for k, v in bad.items() if v != "NEW-FAILURE")

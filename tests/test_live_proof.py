@@ -494,3 +494,22 @@ def test_the_destination_repository_the_caller_names_decides_applicability(tmp_p
     sh(tmp_path, "remote", "add", "origin", "https://github.com/someone/fork.git")
     assert lp.applies(tmp_path) is False
     assert lp.applies(tmp_path, "ray-manaloto/dotfiles-v2") is True
+
+
+def test_truncated_rows_and_summary_only_entries_do_not_crash():
+    plan = {"checks": ["a"], "tasks": {}, "check_scopes": {"a": "global"}}
+    out = "LP|head|check|a|1|0|boom\nLP|base|check\nLPJ|hea"
+    parsed, problem = lp.parse_output(out, "pc", plan, False)
+    assert problem and lp.partial_failures(parsed) == {"check:a": "NEW-FAILURE"}
+    record = {
+        "tier": "items",
+        "base_sha": "a" * 40,
+        "verdict": "BLOCK",
+        "environments": {
+            "pc": {
+                "status": "NEW-FAILURE",
+                "items": {"check:a": {"judged": "NEW-FAILURE"}},
+            }
+        },
+    }
+    assert "check:a=NEW-FAILURE" in lp.render(record)

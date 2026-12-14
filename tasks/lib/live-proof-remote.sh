@@ -51,7 +51,7 @@ cenv=(LP_NOP=1)
 [ "${LP_CONTAINER}" = 1 ] && cenv=(container=docker)
 lp_wait() { # pid seconds: waits for the item; a hang is killed and reported as rc 124 (a failure, not "unreachable")
 	local w
-	(sleep "$2" && kill -9 "$1" 2>/dev/null) &
+	(sleep "$2" && kill -9 "$1" 2>/dev/null) >/dev/null 2>&1 </dev/null & # off the transport's pipe: an orphan sleep must not hold the session open
 	w=$!
 	wait "$1"
 	rc=$?
