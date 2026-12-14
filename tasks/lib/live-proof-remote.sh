@@ -33,17 +33,17 @@ emit() { # ref kind name rc secs msg
 	printf 'LP|%s|%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" "$5" "$6"
 }
 now() { date +%s; }
-# bash 3.2 (the macOS /bin/bash) has no mapfile and trips set -u on empty arrays: plain word-split strings, paths hold no spaces.
-cenv=LP_NOP=1
-[ "${LP_CONTAINER}" = 1 ] && cenv=container=docker
-first_line() { # file
-	grep -a -m1 -E 'error|ERROR|fail|FAIL|missing' "$1" 2>/dev/null | head -c 240 | tr '|\r' '  '
+# bash 3.2 (the macOS /bin/bash) has no mapfile and trips set -u on empty arrays: every array here is non-empty by construction.
+cenv=(LP_NOP=1)
+[ "${LP_CONTAINER}" = 1 ] && cenv=(container=docker)
+first_line() { # file: the first 240 characters of the output, newlines and the field separator flattened
+	head -c 240 "$1" 2>/dev/null | tr '|\r\n' '   '
 }
 
 for ref in head base; do
 	cfg="$S/$ref/$G"
 	# Same resolution for every item: the export's global config replaces the user's (the mechanism gate:pc and CI use).
-	benv="MISE_CONFIG_DIR=$cfg MISE_TRUSTED_CONFIG_PATHS=$S/$ref MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0"
+	benv=("MISE_CONFIG_DIR=$cfg" "MISE_TRUSTED_CONFIG_PATHS=$S/$ref" MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0)
 	for n in ${LP_CHECKS}; do
 		f="$S/$ref/.lp/check.$n.sh"
 		if [ ! -f "$f" ]; then
@@ -52,8 +52,7 @@ for ref in head base; do
 		t0=$(now)
 		(
 			cd "$S/$ref" || exit 99
-			eval "$(env "$benv" mise env --shell bash 2>/dev/null)"
-			exec env $cenv "$benv" bash -e "$f"
+			exec env "${cenv[@]}" "${benv[@]}" bash -e "$f"
 		) >"$S/out.$ref.check.$n" 2>&1 </dev/null
 		rc=$?
 		emit "$ref" check "$n" "$rc" $(($(now) - t0)) "$(first_line "$S/out.$ref.check.$n")"
@@ -68,7 +67,7 @@ for ref in head base; do
 		t0=$(now)
 		case $tmode in
 		check) # the task's own read-only flag, through mise so usage parses it (a bare `bash task --check` would not)
-			(cd "$S/$ref" && exec env $cenv "$benv" mise run "bootstrap:$tname" "$targs") >"$S/out.$ref.task.$tname" 2>&1 </dev/null
+			(cd "$S/$ref" && exec env "${cenv[@]}" "${benv[@]}" mise run "bootstrap:$tname" ${targs:+$targs}) >"$S/out.$ref.task.$tname" 2>&1 </dev/null
 			rc=$?
 			;;
 		scratch-home) # no read-only flag: run with a throwaway HOME that links only the declared inputs
@@ -81,8 +80,8 @@ for ref in head base; do
 			done
 			(
 				cd "$S/$ref" || exit 99
-				eval "$(env "$benv" mise env --shell bash 2>/dev/null)"
-				exec env $cenv "$benv" HOME="$H" bash "$tfile"
+				eval "$(env "${benv[@]}" mise env --shell bash 2>/dev/null)"
+				exec env "${cenv[@]}" "${benv[@]}" HOME="$H" bash "$tfile"
 			) >"$S/out.$ref.task.$tname" 2>&1 </dev/null
 			rc=$?
 			;;
@@ -100,7 +99,7 @@ for ref in head base; do
 			wd="$S/empty.$ref"
 			mkdir -p "$wd"
 		fi
-		(cd "$wd" && exec env $cenv "$benv" mise doctor project -J) >"$S/out.$ref.doctor.json" 2>"$S/out.$ref.doctor.err" </dev/null
+		(cd "$wd" && exec env "${cenv[@]}" "${benv[@]}" mise doctor project -J) >"$S/out.$ref.doctor.json" 2>"$S/out.$ref.doctor.err" </dev/null
 		rc=$?
 		if [ -s "$S/out.$ref.doctor.json" ]; then
 			lines=$((lines + 1))

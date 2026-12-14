@@ -11,8 +11,8 @@ is taken, no guest changes branch, and the scratch dir is removed (and verified 
 The receipt is bound to the head sha (git common dir, beside the review receipts). `gate` (run by `pr:ship` before it can
 report READY and by `pr:finish` at merge) recomputes the scope from the diff and refuses a missing, stale, partial or
 red receipt. A target held in the lock-step hold file is listed and never blocks; an unreachable target blocks only when
-the changed files execute on it; only `accept` (a human terminal, per head, with a reason) can accept a not-proven target
-and nothing can accept a new failure. Python 3.11+ (ready_table imports tomllib); the environments need bash, tar, base64.
+the changed files execute on it; only an owner acceptance (tasks/py/owner_acceptance.py: a PR comment by a human admin naming
+the head and the target) can accept a not-proven target, and nothing can accept a new failure. Python 3.11+ (ready_table imports tomllib); the environments need bash, tar, base64.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import base64
 import concurrent.futures as cf
-import getpass
 import gzip
 import io
 import json
@@ -40,13 +39,13 @@ HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parents[2] / "unix/home/.config/mise/lib"))
 import ci_changes  # noqa: E402
+import owner_acceptance  # noqa: E402
 import ready_table as rt  # noqa: E402  (reused: transports' names, holds, run())
 
 ls = rt.ls  # lockstep_sync: TARGETS, discover_proj, held_targets, ns_stamp, state_dir
 ENGINE_ROOT = HERE.parents[2]
 G = "unix/home/.config/mise/"
 RECEIPT_FILENAME = "live-proof-receipt.json"
-ACCEPT_FILENAME = "live-proof-acceptance.json"
 REMOTE_SCRIPT = HERE.parents[1] / "lib/live-proof-remote.sh"
 EXPORT_PATHS = (G.rstrip("/"), "mise", "tasks", "mise.toml")
 STATIC_ENVS = ("mac", "pc", "vm", "ctr-pc", "ctr-mac")
@@ -410,16 +409,27 @@ def run_env(
     env: str, plan: dict[str, Any], exports: dict[str, str], full: bool
 ) -> dict[str, Any]:
     t_start = time.monotonic()
-    run_id = secrets.token_hex(6)
     argv = transport(env)
-    rc, out, err = rt.run(
-        argv, stdin=script_for(env, plan, run_id, exports, full), timeout=ENV_TIMEOUT_S
-    )
-    parsed, problem = parse_output(out, env, plan, full)
-    if rc != 0 and not parsed["items"] and not parsed["doctor"]:
-        problem = (err.strip().splitlines() or ["no output"])[-1][:200]
-    crc, cout, _ = rt.run(argv, stdin=cleanup_script(run_id), timeout=60)
-    leftovers = cout.count("leftover ")
+    run_ids: list[str] = []
+    # one retry when the transport itself failed before anything ran (tart exec flakes under load)
+    for _attempt in range(2):
+        run_id = secrets.token_hex(6)
+        run_ids.append(run_id)
+        rc, out, err = rt.run(
+            argv,
+            stdin=script_for(env, plan, run_id, exports, full),
+            timeout=ENV_TIMEOUT_S,
+        )
+        parsed, problem = parse_output(out, env, plan, full)
+        if rc != 0 and not parsed["items"] and not parsed["doctor"]:
+            problem = (err.strip().splitlines() or ["no output"])[-1][:200]
+            continue
+        break
+    leftovers, crc = 0, 0
+    for rid in run_ids:  # second connection: confirm (and if a killed run left one, remove) every scratch dir of this run
+        c, cout, _ = rt.run(argv, stdin=cleanup_script(rid), timeout=60)
+        crc = crc or c
+        leftovers += cout.count("leftover ")
     res: dict[str, Any] = {
         "env": env,
         "transport": argv[0],
@@ -590,15 +600,9 @@ def render(record: dict[str, Any]) -> str:
 # ---- gate -------------------------------------------------------------------------------------------------------
 
 
-def accepted_targets(common: Path, head: str) -> set[str]:
-    return set(
-        load_entries(common / ACCEPT_FILENAME, "acceptances")
-        .get(head, {})
-        .get("targets", [])
-    )
-
-
-def gate_problems(root: Path, head: str, base: str, at: str) -> list[str]:
+def gate_problems(
+    root: Path, head: str, base: str, at: str, accepted: set[str] | None = None
+) -> list[str]:
     """Why `head` may not be reported READY / merged ('' list = it may). Recomputes everything from the diff."""
     plan = make_plan(root, head, base)
     if plan["tier"] == "none":
@@ -617,7 +621,7 @@ def gate_problems(root: Path, head: str, base: str, at: str) -> list[str]:
         ]
     needed = ["items", "full"] if plan["tier"] == "full" else ["items"]
     problems: list[str] = []
-    ok_accept = accepted_targets(common, head)
+    ok_accept = accepted or set()
     classes = set(plan["classes"])
     for tier in needed:
         rec = (entry.get("runs") or {}).get(tier)
@@ -654,7 +658,7 @@ def gate_problems(root: Path, head: str, base: str, at: str) -> list[str]:
                 )
             elif e.get("status") == "unreachable" and name not in ok_accept:
                 problems.append(
-                    f"{name}: not proven ({e.get('reason', '')[:120]}); bring it up and rerun, or the owner runs `pr:live-proof-accept`"
+                    f"{name}: not proven ({e.get('reason', '')[:120]}); bring it up and rerun, or the owner comments `OWNER-ACCEPT live-proof {head} targets={name}` on the PR"
                 )
     return problems
 
@@ -662,61 +666,6 @@ def gate_problems(root: Path, head: str, base: str, at: str) -> list[str]:
 def resolve_base(root: Path, head: str, base: str) -> str:
     ref = base if SHA_RE.match(base) else f"refs/remotes/origin/{base}"
     return git(root, "merge-base", ref, head).strip()
-
-
-# ---- accept (owner) ---------------------------------------------------------------------------------------------
-
-
-def cmd_accept(args: argparse.Namespace) -> int:
-    root = Path(git(Path(args.repo), "rev-parse", "--show-toplevel").strip())
-    head = git(root, "rev-parse", args.head).strip()
-    targets = [t for t in args.target.split(",") if t]
-    reason = args.reason.strip()
-    if len(reason) < MIN_REASON:
-        raise Refused(f"--reason needs at least {MIN_REASON} characters")
-    if not (sys.stdin.isatty() and sys.stderr.isatty()):
-        raise Refused(
-            "owner terminal only: run this in an interactive terminal, not from an agent or a script"
-        )
-    common = common_dir(root)
-    entry = load_entries(common / RECEIPT_FILENAME, "receipts").get(head)
-    if not entry:
-        raise Refused(f"no live-proof receipt for {head[:12]}")
-    runs = entry.get("runs") or {}
-    for tier, rec in runs.items():
-        for name, e in rec.get("environments", {}).items():
-            if e.get("status") == "NEW-FAILURE":
-                raise Refused(
-                    f"{name} has a NEW failure in the {tier} proof: a new failure can never be accepted"
-                )
-    for t in targets:
-        states = {
-            rec.get("environments", {}).get(t, {}).get("status")
-            for rec in runs.values()
-        }
-        if "unreachable" not in states:
-            raise Refused(
-                f"{t} is not a not-proven target in the receipt for {head[:12]}; only those can be accepted"
-            )
-    sys.stderr.write(
-        f"Accepting {', '.join(targets)} as not proven for {head[:12]}.\nReason: {reason}\nType the first 8 characters of the head to confirm: "
-    )
-    sys.stderr.flush()
-    if sys.stdin.readline().strip() != head[:8]:
-        raise Refused("confirmation did not match; nothing recorded")
-    book = load_entries(common / ACCEPT_FILENAME, "acceptances")
-    prior = set(book.get(head, {}).get("targets", []))
-    book[head] = {
-        "commit_sha": head,
-        "targets": sorted(prior | set(targets)),
-        "reason": reason,
-        "by": getpass.getuser(),
-        "tty": os.ttyname(0) if sys.stdin.isatty() else "",
-        "recorded_at": ls.ns_stamp(),
-    }
-    write_entries(common / ACCEPT_FILENAME, "acceptances", book)
-    sys.stdout.write(f"recorded acceptance of {','.join(targets)} for {head[:12]}\n")
-    return 0
 
 
 # ---- commands ---------------------------------------------------------------------------------------------------
@@ -762,6 +711,27 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0 if record["verdict"] in ("PASS", "NO-PROOF-NEEDED") else 1
 
 
+def owner_accepted_targets(root: Path, head: str) -> set[str]:
+    """Targets an owner accepted for `head` on its open PR (comments by human admins only); empty when unreadable."""
+    proc = subprocess.run(
+        ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+    )
+    repo = proc.stdout.strip()
+    if proc.returncode or not repo:
+        return set()
+    found = owner_acceptance.lookup(
+        repo,
+        owner_acceptance.pr_for_sha(repo, head),
+        owner_acceptance.KIND_LIVE_PROOF,
+        head,
+    )
+    return {t for rec in found for t in rec["targets"]}
+
+
 def cmd_gate(args: argparse.Namespace) -> int:
     root = Path(git(Path(args.repo), "rev-parse", "--show-toplevel").strip())
     head, base = resolve(root, args)
@@ -773,7 +743,9 @@ def cmd_gate(args: argparse.Namespace) -> int:
             root, head, base, "items", args
         )  # "again at merge": the cheap tier runs afresh on the exact sha
         sys.stdout.write("live proof re-run at merge:\n" + render(record) + "\n")
-    problems = gate_problems(root, head, base, args.at)
+    problems = gate_problems(
+        root, head, base, args.at, owner_accepted_targets(root, head)
+    )
     for p in problems:
         sys.stderr.write(f"live-proof: {p}\n")
     return 1 if problems else 0
@@ -782,7 +754,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("run", "gate", "accept"):
+    for name in ("run", "gate"):
         p = sub.add_parser(name)
         p.add_argument("--repo", default=".")
         p.add_argument("--head", default="")
@@ -801,13 +773,9 @@ def main(argv: list[str] | None = None) -> int:
         "--no-receipt", action="store_true", help="replays: record nothing"
     )
     sub.choices["gate"].add_argument("--at", choices=("ship", "merge"), required=True)
-    sub.choices["accept"].add_argument(
-        "--target", required=True, help="comma list of not-proven environments"
-    )
-    sub.choices["accept"].add_argument("--reason", required=True)
     args = ap.parse_args(argv)
     try:
-        return {"run": cmd_run, "gate": cmd_gate, "accept": cmd_accept}[args.cmd](args)
+        return {"run": cmd_run, "gate": cmd_gate}[args.cmd](args)
     except Refused as exc:
         sys.stderr.write(f"live-proof: {exc}\n")
         return 1

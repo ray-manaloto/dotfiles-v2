@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from tasks_py_loader import load_module
 
 ci = load_module("ci_changes")
 lp = load_module("live_proof")
+oa = load_module("owner_acceptance")
 
 CHECK = "unix/home/.config/mise/conf.d/doctor-x.toml"
 
@@ -241,12 +241,10 @@ def test_docs_only_change_needs_no_receipt(repo):
 def test_new_failure_blocks_and_cannot_be_accepted(changed):
     root, base, head = changed
     record(root, head, base, {**GREEN, "pc": {"status": "NEW-FAILURE"}})
-    lp.write_entries(
-        lp.common_dir(root) / lp.ACCEPT_FILENAME,
-        "acceptances",
-        {head: {"targets": ["pc"], "reason": "x" * 30}},
-    )
-    assert any("NEW failure" in p for p in lp.gate_problems(root, head, base, "merge"))
+    got = lp.gate_problems(
+        root, head, base, "merge", {"pc", "vm"}
+    )  # even an accepted target blocks on a new failure
+    assert any("NEW failure" in p for p in got)
 
 
 def test_unreachable_target_blocks_until_the_owner_accepts_it(changed):
@@ -257,12 +255,10 @@ def test_unreachable_target_blocks_until_the_owner_accepts_it(changed):
     assert any(
         "vm: not proven" in p for p in lp.gate_problems(root, head, base, "ship")
     )
-    lp.write_entries(
-        lp.common_dir(root) / lp.ACCEPT_FILENAME,
-        "acceptances",
-        {head: {"targets": ["vm"], "reason": "x" * 30}},
-    )
-    assert lp.gate_problems(root, head, base, "ship") == []
+    assert lp.gate_problems(root, head, base, "ship", {"vm"}) == []
+    assert any(
+        "pc" in p for p in lp.gate_problems(root, head, base, "ship", {"pc"})
+    )  # only the named target
 
 
 def test_held_target_is_listed_and_never_blocks(changed):
@@ -293,50 +289,39 @@ def test_config_change_needs_the_full_tier_too(repo):
     )
 
 
-# ---- owner override --------------------------------------------------------------------------------------------
+# ---- owner acceptance (shared with pr:finish's override of open review findings) ------------------------------
+
+SHA = "a" * 40
 
 
-def accept_args(root, head, **kw):
-    import argparse
+def comment(login, body, kind="User"):
+    return {"id": 1, "user": {"login": login, "type": kind}, "body": body}
 
-    return argparse.Namespace(
-        repo=str(root),
-        head=head,
-        target=kw.get("target", "vm"),
-        reason=kw.get("reason", "r" * 30),
+
+def test_owner_acceptance_needs_a_human_admin_and_the_exact_sha_and_kind():
+    line = f"OWNER-ACCEPT live-proof {SHA} targets=vm,pc down for maintenance"
+    admin = lambda login: login == "owner"  # noqa: E731
+    got = oa.accepted([comment("owner", line)], "live-proof", SHA, admin)
+    assert got and got[0]["targets"] == ["vm", "pc"] and got[0]["login"] == "owner"
+    assert not oa.accepted(
+        [comment("lead", line)], "live-proof", SHA, admin
+    )  # not an admin
+    assert not oa.accepted(
+        [comment("owner", line, kind="Bot")], "live-proof", SHA, admin
+    )  # a bot never counts
+    assert not oa.accepted(
+        [comment("owner", line)], "live-proof", "b" * 40, admin
+    )  # another head
+    assert not oa.accepted(
+        [comment("owner", line)], "openai-findings", SHA, admin
+    )  # another kind
+    assert not oa.accepted(
+        [comment("owner", f"OWNER-ACCEPT live-proof {SHA[:12]}")],
+        "live-proof",
+        SHA,
+        admin,
     )
 
 
-def test_accept_refuses_without_a_terminal(changed):
-    root, base, head = changed
-    record(
-        root, head, base, {**GREEN, "vm": {"status": "unreachable", "reason": "down"}}
-    )
-    with pytest.raises(lp.Refused, match="owner terminal only"):
-        lp.cmd_accept(
-            accept_args(root, head)
-        )  # pytest's stdin is not a tty: the same refusal an agent gets
-
-
-def test_accept_refuses_a_short_reason(changed):
-    root, _base, head = changed
-    with pytest.raises(lp.Refused, match="at least"):
-        lp.cmd_accept(accept_args(root, head, reason="too short"))
-
-
-def test_accept_refuses_a_new_failure_even_on_a_terminal(changed, monkeypatch):
-    root, base, head = changed
-    record(
-        root,
-        head,
-        base,
-        {**GREEN, "vm": {"status": "unreachable"}, "pc": {"status": "NEW-FAILURE"}},
-    )
-    monkeypatch.setattr(lp.sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr(lp.sys.stderr, "isatty", lambda: True)
-    with pytest.raises(lp.Refused, match="never be accepted"):
-        lp.cmd_accept(accept_args(root, head))
-    assert json.loads(
-        (lp.common_dir(root) / lp.RECEIPT_FILENAME).read_text()
-    )  # untouched, no acceptance written
-    assert not (lp.common_dir(root) / lp.ACCEPT_FILENAME).exists()
+def test_owner_acceptance_for_a_pr_that_does_not_exist_yet_is_empty():
+    assert oa.lookup("o/r", None, "live-proof", SHA) == []

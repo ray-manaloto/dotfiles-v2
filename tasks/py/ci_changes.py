@@ -174,6 +174,7 @@ LIVE_PROOF_PREFIXES = (
 LIVE_PROOF_FILES = (
     "tasks/py/lockstep_sync.py",
     "tasks/py/live_proof.py",
+    "tasks/py/owner_acceptance.py",
     "tasks/lib/live-proof-remote.sh",
     "mise.toml",
     "mise.lock",
