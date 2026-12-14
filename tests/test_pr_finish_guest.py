@@ -299,9 +299,9 @@ def test_foreign_origin_refusal_does_not_echo_credentials(tmp_path):
     assert "tok" + "en" not in r.stderr and "user:" not in r.stderr
 
 
-def test_unpublished_commits_on_the_mac_main_stop_before_the_post_land_steps(tmp_path):
+def test_unpublished_commits_on_the_mac_main_stop_before_the_merge(tmp_path):
     f, mac = guest_fx(tmp_path)
     git(mac, "commit", "-q", "--allow-empty", "-m", "unpublished")
     r = guest_finish(f, mac, *NO_NEW)
-    assert r.returncode == 1 and "not the fetched origin/main" in r.stderr
-    assert "land-after" not in f.log() and "land-dotfiles" not in f.log()
+    assert r.returncode == 1 and "has commits origin/main lacks" in r.stderr
+    assert "pr merge" not in f.log() and "land-after" not in f.log()

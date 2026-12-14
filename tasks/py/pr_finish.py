@@ -103,6 +103,7 @@ def run(
     cwd: str | None = None,
     timeout: float | None = None,
     env: dict | None = None,
+    echo_stderr: bool = False,
 ) -> str:
     """Run a read-only or mutating command, return stdout, raise Fail on a non-zero exit or a timeout."""
     env = dict(os.environ, MISE_YES="1") if env is None else env
@@ -121,6 +122,8 @@ def run(
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()[:600]
         raise Fail(f"`{' '.join(argv[:4])}` exited {proc.returncode}: {detail}")
+    if echo_stderr and proc.stderr.strip():
+        sys.stderr.write(proc.stderr)
     return proc.stdout
 
 
@@ -1204,7 +1207,9 @@ def guest_call(fn, *a, **k):
         raise Fail(str(exc)) from None
 
 
-def run_step(args, argv: list, cwd=None, label: str = "", env=None) -> str:
+def run_step(
+    args, argv: list, cwd=None, label: str = "", env=None, echo_stderr: bool = False
+) -> str:
     if args.dry_run:
         say(
             "would run: "
@@ -1213,7 +1218,7 @@ def run_step(args, argv: list, cwd=None, label: str = "", env=None) -> str:
         )
         return ""
     say("running: " + label if label else "running: " + " ".join(argv[:5]))
-    return run(argv, cwd=cwd, env=env)
+    return run(argv, cwd=cwd, env=env, echo_stderr=echo_stderr)
 
 
 def guest_step(args, guest, argv: list, label: str) -> str:
@@ -1253,6 +1258,38 @@ def main_checkout_preflight(args, main_root: str) -> None:
         soft_fail(
             args,
             f"the main checkout {main_root} is not clean ({len(dirty.splitlines())} path(s))",
+        )
+    run(
+        [
+            "git",
+            "-C",
+            main_root,
+            "-c",
+            "core.hooksPath=/dev/null",
+            "fetch",
+            "-q",
+            "--no-tags",
+            "origin",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ]
+    )
+    behind = subprocess.run(
+        [
+            "git",
+            "-C",
+            main_root,
+            "merge-base",
+            "--is-ancestor",
+            "HEAD",
+            "refs/remotes/origin/main",
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+    )
+    if behind.returncode != 0:
+        soft_fail(
+            args,
+            f"the main checkout {main_root} has commits origin/main lacks; it cannot fast-forward",
         )
 
 
@@ -1317,12 +1354,14 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
         ["bash", f"{main_root}/tasks/pr/land-dotfiles", "--apply", main_root],
         label="land-dotfiles --apply (re-apply rendered dotfiles)",
         env=clean,
+        echo_stderr=True,
     )
     run_step(
         args,
         ["bash", f"{main_root}/tasks/pr/land-after", main_root],
         label="land-after (host trust, lock-step sync, dotfiles check)",
         env=clean,
+        echo_stderr=True,
     )
     if args.dry_run:
         say(
@@ -1479,6 +1518,10 @@ def read_guest(args, proposals: list):
         soft_fail(
             args, f"guest {args.guest} has no shipkit, so pr:land cannot run there"
         )
+    ledger = GuestLedger(guest, facts["writable"])
+    # A ledger that exists but cannot be read is found now, not after the merge.
+    for name in ("reviews.jsonl", "proposals.jsonl"):
+        ledger.rows(name)
     return {
         "guest": guest,
         "repo": repo,
@@ -1488,7 +1531,7 @@ def read_guest(args, proposals: list):
         "plan_id": state["plan_id"],
         "plan_bytes": facts["plan"],
         "receipt": facts["receipt"],
-        "ledger": GuestLedger(guest, facts["writable"]),
+        "ledger": ledger,
         "main_root": main_root,
     }, None
 
