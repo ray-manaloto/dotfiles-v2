@@ -966,3 +966,18 @@ def test_vm_home_probe_failure_is_visible_and_guesses_no_account_home(
     assert any("printenv" in argv and "HOME" in argv for argv in invoked)
     # Home-dependent probes are skipped, so no command names a guessed account home.
     assert not any("mise" in argv and "-C" in argv for argv in invoked)
+
+
+def test_discover_local_hostnames_ignores_reverse_dns_fqdn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    arpa = "1." + "0." * 8 + "ip6.arpa"
+    monkeypatch.setattr(collector_mod.socket, "gethostname", lambda: "vmbox.home.arpa")
+    monkeypatch.setattr(collector_mod.socket, "getfqdn", lambda: arpa)
+    monkeypatch.setattr(collector_mod.platform, "node", lambda: "vmbox.home.arpa")
+    monkeypatch.setattr(collector_mod.sys, "platform", "linux")
+    names = collector_mod._discover_local_hostnames(lambda *_a, **_k: (1, "", ""))
+    # A real private name under home.arpa is still a hostname to redact.
+    assert {"vmbox.home.arpa", "vmbox"} <= names
+    assert "1" not in names
+    assert arpa in names  # the encoded address is still redacted as a whole

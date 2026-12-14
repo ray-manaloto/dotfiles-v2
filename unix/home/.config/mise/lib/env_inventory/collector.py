@@ -241,9 +241,14 @@ def _discover_local_hostnames(runner: CommandRunner) -> set[str]:
         os.uname().nodename,
     ):
         cleaned = cand.strip()
+        # `getfqdn()` can return a reverse-DNS PTR name (`1.0.0....ip6.arpa`, as in the Tart VM). It
+        # encodes an address, so the full name is still redacted, but its first label (`1`) is not a
+        # hostname and would redact every `1` in a report.
         if cleaned:
             names.add(cleaned)
-            if "." in cleaned:
+            if "." in cleaned and not cleaned.lower().endswith(
+                (".in-addr.arpa", ".ip6.arpa")
+            ):
                 names.add(cleaned.split(".", 1)[0])
     if sys.platform == "darwin":
         for key in ("LocalHostName", "ComputerName", "HostName"):
