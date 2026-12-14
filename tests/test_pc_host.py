@@ -1443,6 +1443,20 @@ def test_pc_run_local_keeps_stdin_cwd_exit_code_and_scrubs_mise_env(
     assert result.stdout.splitlines() == ["piped", str(home), "leak=unset"]
 
 
+def test_pc_run_local_payload_still_knows_it_is_on_pc(tmp_path: Path) -> None:
+    # The nightly update's verification starts `mise run pc:doctor` from inside such a payload; with
+    # MISE_ENV scrubbed it dialled the alias `pc`, which does not resolve on pc itself.
+    result = _pc_run(
+        tmp_path,
+        "linux,pc",
+        "pc",
+        "/bin/bash",
+        "-c",
+        f'. "{ROOT}/tasks/lib/pc-host.sh"; pc_on_host && echo on-pc',
+    )
+    assert result.stdout == "on-pc\n"
+
+
 def test_pc_run_uses_ssh_for_a_non_default_host_even_on_pc(tmp_path: Path) -> None:
     ssh = tmp_path / "ssh"
     ssh.write_text('#!/bin/sh\necho "ssh $*"\n')

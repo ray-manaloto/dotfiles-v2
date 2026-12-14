@@ -756,6 +756,12 @@ def verification(report: dict, checkout: str) -> None:
         step(report, name, "ok" if rc == 0 else "failed", f"exit {rc}")
 
 
+def failed_verification_note(report: dict) -> str:
+    """Names the verification commands that failed, so the owner's notice says what to look at."""
+    names = [n for n, v in report["verification"].items() if v["exit"]]
+    return f" (verification failed: {', '.join(names)})" if names else ""
+
+
 def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -> int:
     report["outcome"] = outcome
     report["finished_at"] = ts_ns()
@@ -961,7 +967,8 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
     return finish(
         report,
         "ok" if ok else "failed",
-        f"pc update {'ok' if ok else 'FAILED'}: {len(report['steps'])} steps",
+        f"pc update {'ok' if ok else 'FAILED'}: {len(report['steps'])} steps"
+        f"{failed_verification_note(report)}",
         state_path,
         True,
     )
@@ -1152,7 +1159,8 @@ def cmd_resume(args) -> int:
     return finish(
         report,
         "ok" if ok else "failed",
-        f"pc update {'ok' if ok else 'FAILED'} after reboot",
+        f"pc update {'ok' if ok else 'FAILED'} after reboot"
+        f"{failed_verification_note(report)}",
         state_path,
         True,
     )

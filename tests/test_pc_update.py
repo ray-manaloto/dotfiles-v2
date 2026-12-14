@@ -436,3 +436,14 @@ def test_finish_removes_the_recovery_record_after_a_clean_run(monkeypatch, tmp_p
     pu.write_json(state_path, {"phase": "draining", "report": report})
     pu.finish(report, "ok", "done", state_path, False)
     assert not Path(state_path).exists()
+
+
+def test_notice_names_the_verification_that_failed():
+    report = pu.new_report("run", "20261214T000001")
+    report["verification"] = {
+        "pc-doctor": {"exit": 1, "tail": ""},
+        "ready-table": {"exit": 0, "tail": ""},
+    }
+    assert pu.failed_verification_note(report) == " (verification failed: pc-doctor)"
+    report["verification"]["pc-doctor"]["exit"] = 0
+    assert pu.failed_verification_note(report) == ""
