@@ -1378,6 +1378,7 @@ def seed_red_sync(f: Fx) -> None:
 
 def test_red_main_sync_refuses_the_merge_and_the_lead_flag_passes(tmp_path):
     f = make_fx(tmp_path)
+    f.put("repo.json", {"nameWithOwner": pf.SYNC_REPO, "isPrivate": False})
     seed_red_sync(f)
     refused = finish(f, *NO_NEW)
     assert refused.returncode == 1 and not merged(f)

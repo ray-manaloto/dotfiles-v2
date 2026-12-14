@@ -93,10 +93,12 @@ def _main_receipts(state: Path) -> tuple[list[dict], str]:
         data = _read(path)
         if data is None:
             return [], f"{path.name} is not a readable receipt"
-        if data.get("ref") != "main":
+        if not isinstance(data.get("ref"), str) or not isinstance(
+            data.get("status"), str
+        ):
+            return [], f"receipt {path.name} has no ref or status"
+        if data["ref"] != "main":
             continue
-        if not isinstance(data.get("status"), str):
-            return [], f"receipt {path.name} has no status"
         seen[str(data.get("run_id") or path.stem)] = data
     ordered = sorted(seen.values(), key=_finished, reverse=True)
     return ordered, ""
@@ -108,9 +110,9 @@ def _outstanding(
     """The newest failed receipt and the targets of it no newer run has put right.
 
     A failed target stays red until a newer receipt has it `ok` (or `held`): a re-run of other targets, or an
-    older run, never clears it. A newer ok run covering every base target clears everything older (a project
-    guest that no longer runs would otherwise stay red for good). `skipped` runs synced nothing and are ignored.
-    A dispatcher failure (a receipt with `error` and no failed target) is cleared only by that full run.
+    older run, never clears it. A project guest (`proj-*`) is cleared
+    only by its own ok run: an explicit target list never checked it. `skipped` runs synced nothing and are ignored.
+    A dispatcher failure (a receipt with `error` and no failed target) is cleared only by a newer full run.
     """
     cleared: set[str] = set()
     for receipt in receipts:
@@ -137,7 +139,9 @@ def _outstanding(
             continue
         cleared |= good
         if set(base) <= good:
-            return None, []
+            cleared.add(
+                DISPATCHER
+            )  # only a full run proves the dispatcher itself works again
     return None, []
 
 
@@ -255,6 +259,14 @@ def failing_rows(receipt: dict) -> list[str]:
             found = [ln.strip() for ln in text.splitlines() if ln.startswith("FAIL ")]
         except (KeyError, OSError, TypeError):
             pass
+        if not found:  # a build or sync step failed before doctor ran: name the failed steps instead
+            steps = res.get("steps") if isinstance(res.get("steps"), list) else []
+            found = [
+                f"step {st.get('name')} rc={st.get('rc')}"
+                for st in steps
+                if isinstance(st, dict) and st.get("rc") not in (0, None)
+            ]
+            found = [f"FAIL {ln}" for ln in found]
         rows.append(f"{name} (rc={res.get('rc')})")
         rows.extend(f"  {ln[:200]}" for ln in found[:ROW_LIMIT])
     return rows

@@ -159,10 +159,15 @@ def gh_pages(endpoint: str) -> list:
     return items
 
 
-def red_sync_gate(args) -> None:
-    """Refuse to merge while main's last lock-step sync is red (#939; decision logic in sync_red.py)."""
-    if args.base != "main":
-        return
+SYNC_REPO = "ray-manaloto/dotfiles-v2"  # the repository whose merges the lock-step receipts prove
+
+
+def red_sync_gate(args, repo: dict) -> str:
+    """Refuse to merge while main's last lock-step sync is red (#939; decision logic in sync_red.py).
+
+    Returns the override line (empty when no override was used) for the durable review notes."""
+    if args.base != "main" or repo.get("name") != SYNC_REPO:
+        return ""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import sync_red
 
@@ -170,6 +175,7 @@ def red_sync_gate(args) -> None:
     if not allowed:
         raise Fail(line)
     say(line)
+    return line if line.startswith("RED-SYNC OVERRIDE") else ""
 
 
 def soft_fail(args, msg: str) -> None:
@@ -1688,6 +1694,7 @@ def finish(args) -> int:
         say("WARNING (a real run would refuse): " + msg)
     merged, view = check_pr(args, view, repo["name"])
     openai_note = ""
+    override_note = ""
     if first_commit_ns(view) is None:
         msg = (
             f"PR #{args.pr} has no usable commit timestamp, so pr:land's review window "
@@ -1698,7 +1705,7 @@ def finish(args) -> int:
         say("WARNING (a real run would refuse): " + msg)
     if not merged:
         try:
-            red_sync_gate(args)
+            override_note = red_sync_gate(args, repo)
         except Fail as exc:
             soft_fail(args, str(exc))
         try:
@@ -1771,6 +1778,10 @@ def finish(args) -> int:
                 + " the merge call"
             )
         else:
+            try:  # the bot and review gates took minutes: read the receipts again right before the merge request
+                override_note = red_sync_gate(args, repo) or override_note
+            except Fail as exc:
+                soft_fail(args, str(exc))
             if guest and not args.dry_run:
                 # The gates took minutes: the guest worktree must still be exactly what was verified.
                 recheck = guest_call(guest.state, root, branch, args.sha)
@@ -1826,7 +1837,9 @@ def finish(args) -> int:
         outcome = "proposed" if proposals else "no_new_proposals"
         tail = ": " + args.reason.strip() if args.reason else ""
         step_text = f"pr:finish #{args.pr} ({args.sha[:7]}){tail}"
-        notes = " ".join(p for p in (args.reason.strip(), openai_note) if p)
+        notes = " ".join(
+            p for p in (args.reason.strip(), openai_note, override_note) if p
+        )
         step(
             review_argv(
                 plan_key,

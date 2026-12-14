@@ -77,17 +77,24 @@ def test_rerun_of_other_targets_does_not_clear_the_failed_one(tmp_path):
     assert v["kind"] == "red" and v["targets"] == ["pc"] and v["run_id"] == "r1"
 
 
-def test_a_full_ok_run_clears_older_failures(tmp_path):
-    full = receipt(
-        "r2",
-        "ok",
-        2,
-        mac="ok",
-        pc="ok",
-        **{"ctr-pc": "ok", "ctr-mac": "ok", "vm": "ok"},
-    )
-    state = seed(tmp_path, receipt("r1", "failed", 1, **{"proj-x": "failed"}), full)
-    assert kind(state) == "pass"
+def test_a_project_guest_failure_is_cleared_only_by_that_guest(tmp_path):
+    base = dict(mac="ok", pc="ok", **{"ctr-pc": "ok", "ctr-mac": "ok", "vm": "ok"})
+    failed = receipt("r1", "failed", 1, **{"proj-x": "failed"})
+    full = receipt("r2", "ok", 2, **base)
+    assert kind(seed(tmp_path, failed, full)) == "red"
+    again = receipt("r3", "ok", 3, **{"proj-x": "ok"})
+    assert kind(seed(tmp_path / "b", failed, full, again)) == "pass"
+
+
+def test_a_dispatcher_failure_is_cleared_only_by_a_full_run(tmp_path):
+    crashed = {**receipt("r1", "failed", 1), "error": "runner crashed"}
+    assert kind(seed(tmp_path, crashed, receipt("r2", "ok", 2, mac="ok"))) == "red"
+    base = dict(mac="ok", pc="ok", **{"ctr-pc": "ok", "ctr-mac": "ok", "vm": "ok"})
+    assert kind(seed(tmp_path / "b", crashed, receipt("r2", "ok", 2, **base))) == "pass"
+
+
+def test_a_receipt_without_ref_is_damaged_state_not_absent(tmp_path):
+    assert kind(seed(tmp_path, last="{}")) == "unreadable"
 
 
 def test_a_corrupt_receipt_file_refuses_instead_of_being_skipped(tmp_path):
