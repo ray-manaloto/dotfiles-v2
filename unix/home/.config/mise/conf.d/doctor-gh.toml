@@ -48,16 +48,17 @@ timeout = "15s"
 [doctor.checks.gh-credential-helper]
 description = "The only credential helper git runs for GitHub is the declared `gh auth git-credential`, and a bounded `git credential fill` returns without hanging (a guest base image's Git Credential Manager in ~/.gitconfig shadows it, #930)"
 run = '''
+[ -z "${GITHUB_ACTIONS:-}" ] || { echo "skip: a CI runner never pushes through this helper"; exit 0; }
 t="$(command -v timeout || command -v gtimeout)" || { echo "no timeout(1) on PATH" >&2; exit 1; }
 cd "$HOME" || exit 1
-trace="$(printf 'protocol=https\nhost=github.com\n\n' | GIT_TRACE=1 GIT_TERMINAL_PROMPT=0 "$t" -k 3 15 git credential fill 2>&1 >/dev/null)"
-rc=$?
+rc=0
+trace="$(printf 'protocol=https\nhost=github.com\n\n' | GIT_TRACE=1 GIT_TERMINAL_PROMPT=0 "$t" -k 3 15 git credential fill 2>&1 >/dev/null)" || rc=$?
 helpers="$(printf '%s\n' "$trace" | sed -n "s/.*run_command: '\(.*\) get'\$/\1/p")"
 case "$helpers" in
 *"
-"*) echo "git runs more than one GitHub credential helper; declared: gh auth git-credential" >&2; git config --show-origin --get-all credential.helper >&2; exit 1 ;;
+"*) echo "git runs more than one GitHub credential helper; declared: gh auth git-credential" >&2; git config --show-origin --name-only --get-regexp "^credential.*helper" >&2; exit 1 ;;
 "gh auth git-credential" | */gh" auth git-credential") ;;
-*) echo "effective GitHub credential helper: ${helpers:-none}; declared: gh auth git-credential" >&2; git config --show-origin --get-all credential.helper >&2; exit 1 ;;
+*) echo "effective GitHub credential helper: ${helpers%% *} (arguments not shown); declared: gh auth git-credential" >&2; git config --show-origin --name-only --get-regexp "^credential.*helper" >&2; exit 1 ;;
 esac
 [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || { echo "git credential fill hung: killed after 15s" >&2; exit 1; }
 echo "ok: helper=$helpers, fill returned (exit $rc)"

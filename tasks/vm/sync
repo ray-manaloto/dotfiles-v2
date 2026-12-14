@@ -124,10 +124,10 @@ done
 # `gh auth git-credential` and `git push` then hangs in `git-credential-manager get` (#930). The guest has no use for it.
 if [[ -x /usr/local/bin/git-credential-manager ]]; then
   /usr/local/bin/git-credential-manager unconfigure </dev/null || true
-  if git config --file "${HOME}/.gitconfig" --get-all credential.helper </dev/null >/dev/null 2>&1; then
-    echo "git-credential-manager unconfigure left a credential.helper entry in ~/.gitconfig; remove it (it resets the declared gh helper)" >&2
-    exit 1
-  fi
+fi
+if git config --file "${HOME}/.gitconfig" --get-all credential.helper </dev/null >/dev/null 2>&1; then
+  echo "~/.gitconfig still sets credential.helper, which resets the declared gh helper; remove it" >&2
+  exit 1
 fi
 if [[ -x /opt/homebrew/bin/brew ]] && /opt/homebrew/bin/brew list --cask git-credential-manager >/dev/null 2>&1; then
   /opt/homebrew/bin/brew uninstall --force --cask git-credential-manager </dev/null
