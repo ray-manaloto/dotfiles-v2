@@ -81,6 +81,7 @@ def guest_fx(tmp_path: Path):
     f = make_fx(tmp_path)
     guest_main = f.main
     git(guest_main, "remote", "add", "origin", "https://github.com/o/r.git")
+    git(guest_main, "update-ref", "refs/remotes/origin/main", "HEAD")
     (f.wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "PID"\n')
     mac = tmp_path / "mac"
     subprocess.run(["git", "clone", "-q", str(guest_main), str(mac)], check=True)
@@ -110,6 +111,7 @@ case "$*" in
   "which shipkit") [ ! -e '{f.fx}/no-shipkit' ] || exit 1; echo /bin/shipkit ;;
   *learn:propose*) echo '{{"proposal_id": "prop-fixture1"}}' ;;
   *learn:record-review*)
+    echo "env ignored=$MISE_IGNORED_CONFIG_PATHS caller=$DOTFILES_CALLER_DIR" >> '{f.calls}'
     mkdir -p "$XDG_STATE_HOME/agy-learn"
     echo '{{"plan_id": "PID", "worktree_slug": "fixture", "outcome": "no_new_proposals", "timestamp_unix_ns": 4102444800000000000}}' >> "$XDG_STATE_HOME/agy-learn/reviews.jsonl" ;;
   *pr:land*)
@@ -179,6 +181,9 @@ def test_guest_real_run_merges_then_records_and_lands_in_the_guest_then_the_main
     assert "mise run learn" not in log, (
         "guest tasks resolve from the guest's main checkout, not the PR worktree"
     )
+    assert f"env ignored={f.wt} caller={f.wt}" in log, (
+        "the worktree's mise config is hidden"
+    )
     assert not f.wt.exists(), "the guest worktree is removed by the guest land"
     assert f"main checkout on main at {f.sha}" in r.stdout
 
@@ -199,6 +204,8 @@ def test_guest_real_run_merges_then_records_and_lands_in_the_guest_then_the_main
         ("guest-main-off-main", "main checkout is on 'feature'"),
         ("unreadable-plan", "exists but cannot be read"),
         ("foreign-mac-checkout", "is not a checkout of o/r"),
+        ("guest-main-ahead", "has commits its origin/main lacks"),
+        ("ledger-not-appendable", "learn state dir is not writable"),
     ],
 )
 def test_guest_refusals_happen_before_the_merge(tmp_path, setup, needle):
@@ -226,6 +233,13 @@ def test_guest_refusals_happen_before_the_merge(tmp_path, setup, needle):
         git(mac, "checkout", "-q", "-b", "feature")
     elif setup == "guest-main-off-main":
         git(f.main, "checkout", "-q", "-b", "feature")
+    elif setup == "guest-main-ahead":
+        git(f.main, "commit", "-q", "--allow-empty", "-m", "unpublished")
+    elif setup == "ledger-not-appendable":
+        ledger = f.state / "agy-learn"
+        ledger.mkdir(parents=True)
+        (ledger / "reviews.jsonl").write_text("")
+        (ledger / "reviews.jsonl").chmod(0o444)
     elif setup == "unreadable-plan":
         (f.wt / ".planning/PID/task_plan.md").chmod(0)
     elif setup == "foreign-mac-checkout":

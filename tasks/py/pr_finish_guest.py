@@ -259,9 +259,11 @@ class Guest:
             + 'sec shipkit\n(cd "$proj" && mise which shipkit </dev/null >/dev/null 2>&1) && echo found || echo missing\n'
             + 'sec mainbranch\ngit -C "$proj" rev-parse --abbrev-ref HEAD </dev/null 2>&1\n'
             + 'sec maindirty\ngit -C "$proj" status --porcelain --untracked-files=no </dev/null 2>&1\n'
+            + 'sec mainahead\ngit -C "$proj" merge-base --is-ancestor main refs/remotes/origin/main </dev/null >/dev/null 2>&1 && echo no || echo yes\n'
             + 'sec writable\nd="${XDG_STATE_HOME:-$HOME/.local/state}/agy-learn"\n'
             + 'if [ -d "$d" ]; then p="$d"; else p="$(dirname "$d")"; [ -d "$p" ] || p="$HOME"; fi\n'
-            + '[ -w "$p" ] && echo yes || echo no\n'
+            + '[ -w "$p" ] && { [ ! -e "$d/reviews.jsonl" ] || [ -w "$d/reviews.jsonl" ]; } '
+            + '&& { [ ! -e "$d/proposals.jsonl" ] || [ -w "$d/proposals.jsonl" ]; } && echo yes || echo no\n'
         )
         if with_receipt:
             # The trusted script text is streamed as `-c`: the guest worktree never supplies the check that judges it.
@@ -278,6 +280,7 @@ class Guest:
             "shipkit": got["shipkit"].strip() == "found",
             "main_branch": got["mainbranch"].strip(),
             "main_dirty": got["maindirty"].strip(),
+            "main_ahead": got["mainahead"].strip() == "yes",
             "writable": got["writable"].strip() == "yes",
             "receipt": None,
         }
@@ -327,12 +330,13 @@ class Guest:
 
     def run_task(self, args: list) -> str:
         """`mise run <args>` with the task definitions of the guest's project (main) checkout and the verified worktree as
-        the task's directory, as `dotfiles-sanctioned` pins them on the Mac; its output on success, GuestError otherwise."""
+        the task's directory, its mise configuration hidden from every nested `mise`, exactly as `dotfiles-sanctioned`
+        pins them on the Mac; its output on success, GuestError otherwise."""
         if not self.path:
             raise GuestError("no verified guest worktree to run a task in")
         got = self.sh(
             f'wt={shlex.quote(self.path)}\nproj="$PWD"\nsec task\n'
-            f'out="$(cd "$wt" && DOTFILES_CALLER_DIR="$wt" mise -C "$proj" run {shlex.join(args)} </dev/null 2>&1)"; rc=$?\n'
+            f'out="$(cd "$wt" && DOTFILES_CALLER_DIR="$wt" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" mise -C "$proj" run {shlex.join(args)} </dev/null 2>&1)"; rc=$?\n'
             'echo "$rc"\nprintf \'%s\\n\' "$out"\n',
             timeout=TASK_TIMEOUT_S,
         )

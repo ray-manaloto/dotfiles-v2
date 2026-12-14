@@ -1259,6 +1259,11 @@ def main_checkout_preflight(args, main_root: str) -> None:
             args,
             f"the main checkout {main_root} is not clean ({len(dirty.splitlines())} path(s))",
         )
+    if args.dry_run:
+        say(
+            "dry run: not fetching origin/main; the Mac fast-forward is checked against it in a real run"
+        )
+        return
     run(
         [
             "git",
@@ -1290,6 +1295,36 @@ def main_checkout_preflight(args, main_root: str) -> None:
         soft_fail(
             args,
             f"the main checkout {main_root} has commits origin/main lacks; it cannot fast-forward",
+        )
+
+
+def refresh_uv(args, main_root: str, env: dict) -> None:
+    """Resync main's .venv when uv.lock or pyproject.toml changed (bounded, warn-only, as the normal land does)."""
+    if args.dry_run:
+        say(
+            f"would run: mise deps uv (in {main_root}) when `mise deps uv --explain` reports it stale"
+        )
+        return
+    try:
+        stale = subprocess.run(
+            ["mise", "-C", main_root, "deps", "uv", "--explain"],
+            cwd=main_root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=60,
+        ).returncode
+        if stale != 0:
+            run(
+                ["mise", "-C", main_root, "deps", "uv"],
+                cwd=main_root,
+                timeout=300,
+                env=env,
+            )
+            say("uv.lock or pyproject.toml changed; synced main's .venv (mise deps uv)")
+    except (OSError, subprocess.TimeoutExpired, Fail) as exc:
+        say(
+            f"WARNING: could not verify or sync main's .venv ({exc}); run `mise deps uv` in main"
         )
 
 
@@ -1356,6 +1391,7 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
         env=clean,
         echo_stderr=True,
     )
+    refresh_uv(args, main_root, clean)
     run_step(
         args,
         ["bash", f"{main_root}/tasks/pr/land-after", main_root],
@@ -1506,6 +1542,11 @@ def read_guest(args, proposals: list):
         soft_fail(
             args,
             f"guest {args.guest} has no mise task {', '.join(missing)}; the merge would strand the learn and land steps",
+        )
+    if facts["main_ahead"]:
+        soft_fail(
+            args,
+            f"guest {args.guest}'s main has commits its origin/main lacks; pr:land there could not fast-forward it",
         )
     if facts["main_branch"] != "main" or facts["main_dirty"]:
         soft_fail(
