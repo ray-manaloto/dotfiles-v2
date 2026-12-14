@@ -5952,6 +5952,11 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
         return [], "live Codex hook trust not verified: no config.toml"
     if not shutil.which("codex"):
         return [], "live Codex hook trust not verified: Codex not installed"
+    if not (codex_home / "hooks.json").is_file():
+        return [
+            "codex-hook-trust: the declared user hooks are not rendered (no hooks.json in the Codex home). "
+            "Fix: run `mise dot apply`, then `mise run codex:hook-trust --repair`"
+        ], ""
     venv_py = _codex_trust_python(repo_root)
     if venv_py is None:
         return [

@@ -320,6 +320,9 @@ def test_check_fails_on_declared_user_hook_drift_and_repair_trusts_it(
         "eventName": event_name,
         "matcher": declaration["hooks"][event][group].get("matcher"),
         "command": declaration["hooks"][event][group]["hooks"][0]["command"],
+        "handlerType": "command",
+        "timeoutSec": declaration["hooks"][event][group]["hooks"][0]["timeout"],
+        "async": False,
         "enabled": True,
         "trustStatus": status.value,
         "currentHash": "sha256:new",
@@ -748,6 +751,22 @@ def test_hook_surface_normalizes_referenced_manifest_and_flags_hook_changes(
     assert any(c.path == "hooks/hooks.json" for c in changes)
 
 
+def _declared_row() -> dict[str, Any]:
+    from codex_trust import trust
+
+    event, matcher, command, timeout, is_async = sorted(
+        trust._declared_user_hooks(), key=repr
+    )[0]
+    return {
+        "eventName": event,
+        "matcher": matcher,
+        "command": command,
+        "handlerType": "command",
+        "timeoutSec": timeout,
+        "async": is_async,
+    }
+
+
 def test_repo_managed_hook_source_path_is_compared_resolved(tmp_path: Path) -> None:
     """A symlinked CODEX_HOME (or /var vs /private/var) must not demote a managed hook to advisory."""
     from codex_trust import trust
@@ -758,15 +777,19 @@ def test_repo_managed_hook_source_path_is_compared_resolved(tmp_path: Path) -> N
     link.symlink_to(real)
     row = {
         "source": "user",
-        "eventName": sorted(trust._declared_user_hooks(), key=repr)[0][0],
-        "matcher": sorted(trust._declared_user_hooks(), key=repr)[0][1],
-        "command": sorted(trust._declared_user_hooks(), key=repr)[0][2],
+        **_declared_row(),
     }
     assert trust._is_repo_managed_user_hook(row, real, str(link / "hooks.json"))
     assert trust._is_repo_managed_user_hook(row, link, str(real / "hooks.json"))
     assert not trust._is_repo_managed_user_hook(row, real, str(tmp_path / "hooks.json"))
     # The declared command under another event or matcher is not the declared hook.
-    for other in ({"eventName": "notAnEvent"}, {"matcher": "not-the-matcher"}):
+    for other in (
+        {"eventName": "notAnEvent"},
+        {"matcher": "not-the-matcher"},
+        {"timeoutSec": 99999},
+        {"async": True},
+        {"handlerType": "prompt"},
+    ):
         assert not trust._is_repo_managed_user_hook(
             {**row, **other}, real, str(real / "hooks.json")
         )
@@ -779,9 +802,7 @@ def test_repo_managed_hook_symlink_loop_is_a_non_match(tmp_path: Path) -> None:
     loop.symlink_to(loop)
     row = {
         "source": "user",
-        "eventName": sorted(trust._declared_user_hooks(), key=repr)[0][0],
-        "matcher": sorted(trust._declared_user_hooks(), key=repr)[0][1],
-        "command": sorted(trust._declared_user_hooks(), key=repr)[0][2],
+        **_declared_row(),
     }
     assert not trust._is_repo_managed_user_hook(row, tmp_path, str(loop / "hooks.json"))
     assert not trust._is_repo_managed_user_hook(row, loop, str(tmp_path / "hooks.json"))
@@ -799,6 +820,9 @@ def test_repair_trusts_only_exactly_declared_user_hooks(tmp_path: Path) -> None:
         "sourcePath": str(tmp_path / "hooks.json"),
         "eventName": "stop",
         "matcher": None,
+        "handlerType": "command",
+        "timeoutSec": declaration["hooks"]["Stop"][0]["hooks"][0]["timeout"],
+        "async": False,
         "command": declaration["hooks"]["Stop"][0]["hooks"][0]["command"],
         "enabled": True,
         "trustStatus": CodexHookStatus.UNTRUSTED.value,

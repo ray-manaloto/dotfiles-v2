@@ -587,20 +587,22 @@ def _is_repo_managed_user_hook(
     return _hook_identity(row) in _declared_user_hooks()
 
 
-def _hook_identity(row: dict[str, Any]) -> tuple[str, str | None, str]:
-    """The (eventName, matcher, command) triple that names one declared user hook."""
+def _hook_identity(row: dict[str, Any]) -> tuple[str, str | None, str, object, bool]:
+    """The (eventName, matcher, command, timeout, async) that names one declared command hook."""
     matcher = row.get("matcher")
     return (
         str(row.get("eventName") or ""),
         matcher if isinstance(matcher, str) else None,
-        str(row.get("command") or ""),
+        str(row.get("command") or "") if row.get("handlerType") == "command" else "",
+        row.get("timeoutSec"),
+        bool(row.get("async")),
     )
 
 
-def _declared_user_hooks() -> frozenset[tuple[str, str | None, str]]:
+def _declared_user_hooks() -> frozenset[tuple[str, str | None, str, object, bool]]:
     """Every (Codex eventName, matcher, command) the repo declares for the shared hooks.json (dcg, heredoc hint, planning guard, learn)."""
     assets = Path(__file__).resolve().parents[2] / "assets" / "codex"
-    declared_hooks: set[tuple[str, str | None, str]] = set()
+    declared_hooks: set[tuple[str, str | None, str, object, bool]] = set()
     for name in ("dcg-hooks.json", "learn-hooks.json"):
         try:
             declared = orjson.loads((assets / name).read_bytes())
@@ -618,6 +620,8 @@ def _declared_user_hooks() -> frozenset[tuple[str, str | None, str]]:
                                 event_name,
                                 matcher if isinstance(matcher, str) else None,
                                 hook["command"],
+                                hook.get("timeout", 600),  # Codex default
+                                bool(hook.get("async", False)),
                             )
                         )
     return frozenset(declared_hooks)
@@ -1069,7 +1073,7 @@ def _run_hook_trust(
                 row, resolved_home, str(row.get("sourcePath") or "")
             )
         }
-        for event_name, matcher, command in sorted(
+        for event_name, matcher, command, _timeout, _async in sorted(
             _declared_user_hooks() - live_declared, key=repr
         ):
             findings.append(
@@ -1077,7 +1081,7 @@ def _run_hook_trust(
                     key=f"missing:{event_name}:{matcher or '-'}:{command[:40]}",
                     event_name=event_name,
                     status=CodexHookStatus.UNTRUSTED,
-                    issue="declared hook is absent from hooks.json: run `mise dot apply` to render it, then repair",
+                    issue="declared hook is absent or changed in hooks.json: run `mise dot apply`, then repair",
                 )
             )
 
