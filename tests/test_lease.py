@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 from tasks_py_loader import load_module
@@ -75,22 +76,25 @@ def test_sweep_check_flags_then_kills_an_expired_lease(capsys, monkeypatch):
 
     def fake_killpg(pgid, sig):
         killed.append((pgid, sig))
-        if pgid in (4343, 4545):
+        if pgid in (4343, 4545) or (pgid == 4747 and sig == signal.SIGKILL):
             raise PermissionError(1, "Operation not permitted")
 
-    def fake_group_live(pgid):
+    def fake_group_live(pgid, started=None):
         sent = {sig for p, sig in killed if p == pgid}
         return {
             4242: signal.SIGTERM not in sent,  # exits within the grace period
             4343: False,  # zombie-only group
             4444: signal.SIGKILL not in sent,  # ignores TERM, dies to KILL
             4545: True,  # live members and a real EPERM
+            4646: True,  # survives SIGKILL
+            4747: True,  # SIGKILL refused with EPERM
         }[pgid]
 
     monkeypatch.setattr(lease.os, "killpg", fake_killpg)
     monkeypatch.setattr(lease, "group_live", fake_group_live)
     monkeypatch.setattr(lease, "pid_state", lambda rec: "alive")
     monkeypatch.setattr(lease, "KILL_GRACE_SECONDS", 0.0)
+    monkeypatch.setattr(lease, "KILL_VERIFY_SECONDS", 0.0)
     expired = time.time() - 1
 
     def add(pgid):
@@ -126,6 +130,31 @@ def test_sweep_check_flags_then_kills_an_expired_lease(capsys, monkeypatch):
     # an EPERM with live group members is a real failure, never "already gone"
     with pytest.raises(PermissionError):
         lease.kill_lease(add(4545), "test")
+    # survivors after SIGKILL (still live, or SIGKILL refused): report them, keep the lease,
+    # never claim `killed`
+    for pgid in (4646, 4747):
+        with pytest.raises(SystemExit, match="still has live members after SIGKILL"):
+            lease.kill_lease(add(pgid), "test")
+        assert lease.lease_path(f"lease{pgid}").exists()
+    # a group id reused by an unrelated group (pid == pgid, different start time) is not ours;
+    # members of our own group whose leader exited are
+    ps_table = [
+        "100 100 S Sun Dec  6 10:00:00 2026",
+        "101 100 S Sun Dec  6 10:00:01 2026",
+        "200 200 S Mon Dec  7 11:00:00 2026",
+        "201 200 Z Mon Dec  7 11:00:01 2026",
+        "301 300 S Sun Dec  6 09:00:00 2026",
+    ]
+
+    def fake_ps(*_a, **_k):
+        return SimpleNamespace(returncode=0, stdout="\n".join(ps_table))
+
+    monkeypatch.setattr(lease.subprocess, "run", fake_ps)
+    assert lease.live_members(100, "Sun Dec 6 10:00:00 2026") == [100, 101]
+    assert lease.live_members(100, "Sat Dec  5 08:00:00 2026") == []  # pgid reused
+    assert lease.live_members(200, "Mon Dec 7 11:00:00 2026") == [200]  # zombie skipped
+    assert lease.live_members(300, "Sun Dec  6 08:00:00 2026") == [301]  # leader gone
+    assert lease.live_members(999) == []
 
 
 def test_watchdog_enforces_the_deadline(capsys):

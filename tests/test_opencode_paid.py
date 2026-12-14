@@ -401,12 +401,19 @@ def assert_gone(pid: int, timeout: float = 5.0) -> None:
         except ProcessLookupError:
             return
         # kill(pid, 0) succeeds on an exited process nobody has reaped yet (state Z), which is
-        # dead for this assertion; only a live survivor may fail it.
-        state = subprocess.run(
-            ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
-        ).stdout.strip()
-        if not state or state.startswith("Z"):
-            return
+        # dead for this assertion; only a live survivor may fail it. `ps -p` exits 1 with no
+        # output for a pid that no longer exists; an unusable ps (missing, other failure) proves
+        # nothing, so it never counts as gone.
+        try:
+            probe = subprocess.run(
+                ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
+            )
+        except OSError:
+            probe = None
+        if probe is not None:
+            state = probe.stdout.strip()
+            if state.startswith("Z") or (probe.returncode == 1 and not state):
+                return
         time.sleep(0.05)
     raise AssertionError(f"pid {pid} still exists after {timeout}s")
 
