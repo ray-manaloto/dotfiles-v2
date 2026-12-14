@@ -170,3 +170,7 @@ def test_task_reads_nothing_when_chrome_is_not_running(tmp_path: Path) -> None:
     got, calls = _run_task(tmp_path, "closed")
     assert got.returncode == 1 and json.loads(got.stdout)["ok"] is False
     assert "eval" not in calls
+
+
+def test_expiring_amount_above_the_balance_fails_closed() -> None:
+    assert openai_balance.parse(URL, PAGE.replace("$12.34", "$1.00"))["ok"] is False

@@ -10,7 +10,8 @@ from __future__ import annotations
 import json
 import re
 import sys
-from datetime import UTC, datetime
+import time
+from datetime import datetime
 from urllib.parse import urlsplit
 
 PAGE_HOST = "platform.openai.com"
@@ -30,7 +31,7 @@ def _usd(raw: str) -> float:
     return float(raw.replace(",", ""))
 
 
-def parse(url: object, text: object, now: datetime | None = None) -> dict:
+def parse(url: object, text: object) -> dict:
     if not isinstance(url, str) or not isinstance(text, str):
         return _fail("page read has no url or text")
     parts = urlsplit(url)
@@ -65,17 +66,25 @@ def parse(url: object, text: object, now: datetime | None = None) -> dict:
         except ValueError:
             return _fail("billing overview layout changed: unparsable expiration date")
         expiry_usd = _usd(raw_usd)
+        if expiry_usd > total:
+            return _fail(
+                "billing overview layout changed: expiring amount exceeds the balance"
+            )
     elif total > 0:
         return _fail(
             "billing overview layout changed: balance shown without a next-expiration line"
         )
-    stamp = (now or datetime.now(UTC)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
+    now = time.time()
+    stamp = (
+        time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now))
+        + f".{int(now % 1 * 1000):03d}Z"
+    )
     return {
         "ok": True,
         "total_usd": total,
         "next_expiry_usd": expiry_usd,
         "next_expiry_at": expiry_at,
-        "read_at": stamp[:-3] + "Z",
+        "read_at": stamp,
     }
 
 
