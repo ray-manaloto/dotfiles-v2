@@ -360,7 +360,10 @@ restart_bounded() {
 # `restart_pid=$!`, and missing the job there would orphan it.
 on_signal() {
 	local code="$1" pid
-	trap - INT TERM
+	# Ignore repeats rather than reset to the default action: a terminal Ctrl-C arrives twice (directly
+	# and forwarded by flock_exec), and a default-action second signal would end this handler during
+	# the KILL grace, before the group is killed, orphaning the restart.
+	trap '' INT TERM
 	pid="${restart_pid:-}"
 	if [[ -z ${pid} ]]; then
 		pid="$(jobs -pr 2>/dev/null | head -1 || true)"

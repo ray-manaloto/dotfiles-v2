@@ -35,7 +35,7 @@ case "$*" in
 "service status")
 	if [[ ${SERVICE_STATUS_HANG:-0} == 1 ]]; then exec sleep 30; fi
 	if [[ ${SERVICE_STATUS_TERM_EXIT0:-0} == 1 ]]; then trap 'exit 0' TERM; sleep 30 & wait $!; exit 0; fi
-	if [[ ${STATUS_DELAY:-0} == 1 && -f ${FIXTURE}/restarted ]]; then sleep 1; printf 'http://127.0.0.1:1\\n'; exit 0; fi
+	if [[ ${STATUS_DELAY:-0} == 1 && -f ${FIXTURE}/restarted ]]; then sleep 5; printf 'http://127.0.0.1:1\\n'; exit 0; fi
 	if [[ -f ${FIXTURE}/restarted ]]; then printf 'http://127.0.0.1:1\\n'; exit 0; fi
 	if [[ ${REGISTERED_STOPPED:-0} == 1 ]]; then printf 'stopped\\n'; exit 1; fi
 	if [[ ${SERVER_DOWN:-0} == 1 ]]; then printf 'not running\\n'; exit 1; fi
@@ -400,6 +400,20 @@ def assert_gone(pid: int, timeout: float = 5.0) -> None:
             os.kill(pid, 0)
         except ProcessLookupError:
             return
+        # kill(pid, 0) succeeds on an exited process nobody has reaped yet (state Z), which is
+        # dead for this assertion; only a live survivor may fail it. `ps -p` exits 1 with no
+        # output for a pid that no longer exists; an unusable ps (missing, other failure) proves
+        # nothing, so it never counts as gone.
+        try:
+            probe = subprocess.run(
+                ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
+            )
+        except OSError:
+            probe = None
+        if probe is not None:
+            state = probe.stdout.strip()
+            if state.startswith("Z") or (probe.returncode == 1 and not state):
+                return
         time.sleep(0.05)
     raise AssertionError(f"pid {pid} still exists after {timeout}s")
 
@@ -828,11 +842,13 @@ def test_corrupt_registration_refuses(tmp_path, monkeypatch):
     assert not ledger_path(home).exists()
 
 
-def test_late_pid_after_deadline_is_not_accepted(tmp_path, monkeypatch):
-    # A new pid first observed after the verification deadline must not be
-    # accepted as a successful restart. Post-restart discovery takes a real 1s
-    # (status stub sleeps 1), so with a 1s budget the fast info answer
-    # carrying the new pid lands at/after the wait deadline.
+def test_post_restart_discovery_timeout_is_not_a_success(tmp_path, monkeypatch):
+    # A restart whose post-restart discovery outlasts the verification budget is
+    # never recorded as a success. The status stub sleeps 5 against a 1s budget,
+    # so discovery is cut off at the deadline and the verification records
+    # info-unavailable. (The stub used to sleep exactly the budget, which made
+    # the verdict a race between `timeout 1` and `sleep 1`; a late /api/info
+    # answer is covered by test_late_answer_gets_no_second_verification_budget.)
     home, _ = prepare(
         tmp_path,
         monkeypatch,
@@ -1172,6 +1188,13 @@ def test_interrupt_kills_bounded_restart_before_releasing_lock(tmp_path, monkeyp
             time.sleep(0.05)
         stub_pid = int(pid_file.read_text().strip())
         os.killpg(proc.pid, signal.SIGINT)
+        # A terminal Ctrl-C reaches the task twice: directly (it is in the foreground group) and
+        # forwarded by flock_exec. The second one lands while the handler waits out the KILL grace
+        # (the stub ignores TERM); it must not abort the handler before the group is killed. Sent
+        # inside that window on purpose, so the test does not depend on machine load for the race.
+        time.sleep(0.3)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGINT)
         _out, err = proc.communicate(timeout=30)
     finally:
         if proc.poll() is None:

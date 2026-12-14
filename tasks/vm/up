@@ -204,6 +204,25 @@ GUEST
 
 # Retire legacy root tailscale LaunchDaemon + legacy RC blocks, then run one declarative Option A mise bootstrap.
 tart exec -i "${VM_NAME}" env REPO_URL="${REPO_URL}" /bin/bash -euo pipefail <<'GUEST'
+# gcm-retire:begin (same block in tasks/vm/sync)
+# The Cirrus base image installs Git Credential Manager (a Homebrew cask) and runs `git-credential-manager configure`,
+# which writes credential.helper into ~/.gitconfig after the managed ~/.config/git/config. That resets the declared
+# `gh auth git-credential` and `git push` then hangs in `git-credential-manager get` (#930). The guest has no use for it.
+if [[ -x /usr/local/bin/git-credential-manager ]]; then
+  /usr/local/bin/git-credential-manager unconfigure </dev/null || true
+fi
+if git config --file "${HOME}/.gitconfig" --get-all credential.helper </dev/null >/dev/null 2>&1; then
+  echo "~/.gitconfig still sets credential.helper, which resets the declared gh helper; remove it" >&2
+  exit 1
+fi
+if [[ -x /opt/homebrew/bin/brew ]] && /opt/homebrew/bin/brew list --cask git-credential-manager >/dev/null 2>&1; then
+  /opt/homebrew/bin/brew uninstall --force --cask git-credential-manager </dev/null
+fi
+if [[ -e /usr/local/bin/git-credential-manager || -e /usr/local/share/gcm-core ]]; then
+  echo "git-credential-manager still present after Homebrew cleanup; inspect and remove the unmanaged install" >&2
+  exit 1
+fi
+# gcm-retire:end
 if [[ -e /Library/LaunchDaemons/sh.brew.tailscale.plist ]]; then
   sudo /opt/homebrew/bin/brew services stop tailscale >/dev/null 2>&1 || true
   sudo launchctl bootout system/sh.brew.tailscale >/dev/null 2>&1 || true
