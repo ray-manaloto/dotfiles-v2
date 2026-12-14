@@ -73,7 +73,8 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
 
 1. **Worktree**: `mise run worktree:new <slug>`; commit on `wt/<slug>`.
 2. **Gates on the exact head**, in order:
-   1. Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. This runs
+   1. Run `MISE_YES=1 mise run pr:ship-gates </dev/null` on the clean commit (no lane: the default remote legs use no
+      Mac CPU; the explicit all-Mac form is `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates --local </dev/null`). This runs
       `hk check --all` (including full pytest) and repo-scoped `mise doctor project`. It checks hk's effective plan for exclusions, its JUnit result for pytest
       and the clean commit before and after the run, then atomically stores the SHA in the worktree's Git directory.
       The hk pytest step and an unfiltered `py:test` run from the repository root share a per-worktree full-suite receipt
@@ -84,6 +85,20 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       Pre-push reuses pytest when every outgoing head matches the receipt. Other pushes run the ordinary pre-push
       pytest check in the current worktree. The separate review-receipts step checks each pushed stack commit.
       CI runs its own gates. A new commit or merge requires new evidence.
+
+      By default the heavy legs run in the dotfiles-v2 Linux container on the remote host (`DOTFILES_GATE_REMOTE_GUEST`,
+      defaulted in `tasks/pr/ship-gates`), so they use no Mac CPU and hold no Mac gate lane: the exact committed HEAD (unpushed commits
+      included) is bundled to a per-run scratch directory there, `hk check --all` runs with only `private-paths`
+      excluded (it judges the machine it runs on) plus repo doctor, and the host-judging hk steps plus the `macos_host` pytest subset (`pytest -m macos_host`: tests
+      that name the platform, marked automatically by `tests/conftest.py` or by hand, about a minute; skipped by
+      mechanism on a non-macOS machine; the floor is the collected count) run on the Mac. The receipt
+      is written in the Mac worktree only when every leg passed for that HEAD and the worktree is unchanged, and
+      `pr:reship` accepts it unchanged. An unreachable host, a prep failure or a missing result fails the gate with the
+      reason and keeps the scratch path; `mise run pr:ship-gates --local` runs everything on the Mac (in a lane) and
+      is never selected silently (only `--local` needs the lane wrapper; the remote legs hold no
+      lane; a machine that cannot reach the guest, such as the VM, exports `DOTFILES_GATE_LOCAL=1`, which selects the same all-local mode, so there too wrap it as `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null`). The scratch is removed on success; a failed cleanup after passing legs only warns. Inside a guest container or on CI the legs
+      already are Linux and run in place.
+
    2. An independent read-only subagent review of `git diff origin/main...HEAD` (Claude uses the Agent tool; Antigravity
       (`agy`) uses its native read-only `invoke_subagent(TypeName="research")` subagent — never `agy -p`/`agy acp`
       per D18 and without falling back to `claude -p`; Codex uses the [agy reviewer pool](pr-finish.md#pr-finish);
@@ -169,6 +184,7 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         The `verification-altitude-reviewer` agent (Stage 1, read-only) is the owner of this item: its findings
         must be addressed or explained, a deletion outside a staged reduction series is refused, and the Tier A
         set of the project's reduction plan is never dropped.
+
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
 --summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a
       failed `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see [Enforcement](#enforcement)).

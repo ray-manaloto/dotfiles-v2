@@ -17,7 +17,11 @@ sys.path.insert(0, str(ROOT / "unix/home/.config/mise/lib"))
 from fleet import tab_health  # noqa: E402
 
 # macOS ships /bin/bash 3.2 (no printf %()T); Linux hosts run bash 5.
-BASHES = sorted({p for p in ("/bin/bash", shutil.which("bash")) if p})
+# The /bin/bash cases carry macos_host so the shipping Mac runs them (Bash 3.2 timestamp fallback).
+BASHES = [
+    pytest.param(p, marks=pytest.mark.macos_host)
+    for p in sorted({p for p in ("/bin/bash", shutil.which("bash")) if p})
+]
 pytestmark = pytest.mark.skipif(not shutil.which("jq"), reason="statusline needs jq")
 
 
