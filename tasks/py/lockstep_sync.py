@@ -177,7 +177,10 @@ def on_pc_host() -> bool:
 
 def pc_docker() -> list[str]:
     """argv prefix for the docker engine on pc: the local engine on pc, the ssh engine elsewhere."""
-    return ["docker"] if on_pc_host() else ["docker", "--host", "ssh://pc"]
+    # --host wins over DOCKER_HOST and DOCKER_CONTEXT, so on pc the probe cannot reach another daemon.
+    if on_pc_host():
+        return ["docker", "--host", "unix:///var/run/docker.sock"]
+    return ["docker", "--host", "ssh://pc"]
 
 
 def is_proj(name: str) -> bool:

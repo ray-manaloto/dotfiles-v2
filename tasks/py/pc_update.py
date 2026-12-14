@@ -618,6 +618,24 @@ def stop_unit(report: dict, unit: str) -> bool:
     return True
 
 
+def container_unit(name: str) -> str | None:
+    """The systemd unit that owns a container: `<name>.service`, loaded, whose ExecStart starts that very
+    container (`docker start [-a] <name>` or `docker run ... --name <name>`). None for every other container."""
+    unit = f"{name}.service"
+    rc, out = sh(
+        ["systemctl", "show", "-p", "LoadState", "-p", "ExecStart", "--", unit],
+        timeout=20,
+    )
+    if rc != 0 or "LoadState=loaded" not in out.splitlines():
+        return None
+    pattern = rf"(?:--name[= ]|docker start (?:-a )?){re.escape(name)}(?=[\s;]|$)"
+    return unit if re.search(pattern, out) else None
+
+
+def unit_active(unit: str) -> bool:
+    return sh(["systemctl", "is-active", "--quiet", "--", unit], timeout=20)[0] == 0
+
+
 def stop_containers(report: dict, dry_run: bool) -> bool:
     rc, out = sh(["docker", "ps", "--format", "{{.Names}}"], timeout=30)
     if rc != 0:
@@ -642,7 +660,13 @@ def stop_containers(report: dict, dry_run: bool) -> bool:
     for name in names:
         # Recorded first: a stop that fails half way still leaves the name for restore().
         report["stopped_containers"].append(name)
-        rc, out = sh(["docker", "stop", "-t", "30", name], timeout=90)
+        unit = container_unit(name)
+        if unit and unit_active(unit):
+            # A unit-managed container stops through its unit (ExecStop runs docker stop), so the unit
+            # is not left active-then-exited and neither restarts it mid-window nor stays inactive after.
+            rc, out = sh(["sudo", "-n", "systemctl", "stop", unit], timeout=120)
+        else:
+            rc, out = sh(["docker", "stop", "-t", "30", name], timeout=90)
         if rc != 0:
             fail(report, "container-stop-failed", f"{name}: {out.strip()[:200]}")
             return False
@@ -670,12 +694,20 @@ def restore(report: dict) -> bool:
             restored = False
             fail(report, "restore-failed", f"{unit}: {out.strip()[:200]}")
     for name in report["stopped_containers"]:
-        rc, out = sh(
-            ["docker", "inspect", "-f", "{{.State.Running}}", name], timeout=20
-        )
-        if rc == 0 and out.strip() == "true":
-            continue
-        rc, out = sh(["docker", "start", name], timeout=60)
+        unit = container_unit(name)
+        if unit:
+            # Brought back through its unit: `docker start` cannot recreate a --rm container, and a
+            # directly started container leaves the declared unit inactive (drift).
+            if unit_active(unit):
+                continue
+            rc, out = sh(["sudo", "-n", "systemctl", "start", unit], timeout=120)
+        else:
+            rc, out = sh(
+                ["docker", "inspect", "-f", "{{.State.Running}}", name], timeout=20
+            )
+            if rc == 0 and out.strip() == "true":
+                continue
+            rc, out = sh(["docker", "start", name], timeout=60)
         step(
             report,
             f"start {name}",

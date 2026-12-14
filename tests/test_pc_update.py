@@ -6,6 +6,7 @@ import importlib.util
 import json
 import re
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -447,3 +448,64 @@ def test_notice_names_the_verification_that_failed():
     assert pu.failed_verification_note(report) == " (verification failed: pc-doctor)"
     report["verification"]["pc-doctor"]["exit"] = 0
     assert pu.failed_verification_note(report) == ""
+
+
+class _UnitHost(_Host):
+    """acu-trial is owned by a unit (`docker start -a`), scrutiny by a `docker run --name` unit, alpha by none."""
+
+    SHOW: ClassVar[dict[str, str]] = {
+        "acu-trial": "LoadState=loaded\nExecStart={ path=/usr/bin/docker ; argv[]=/usr/bin/docker start -a acu-trial ; ignore_errors=no }",
+        "scrutiny": "LoadState=loaded\nExecStart={ path=/bin/sh ; argv[]=/bin/sh -c exec /usr/bin/docker run --rm --name scrutiny img ; ignore_errors=no }",
+        "docker": "LoadState=loaded\nExecStart={ path=/usr/bin/dockerd ; argv[]=/usr/bin/dockerd -H fd:// ; ignore_errors=no }",
+    }
+
+    def __init__(self, active):
+        super().__init__()
+        self.active = set(active)
+
+    def sh(self, argv, timeout=60, env=None, pass_fds=(), stdin_null=True):
+        if argv[:2] == ["docker", "ps"]:
+            self.calls.append(list(argv))
+            return 0, "alpha\nacu-trial\nscrutiny\ndocker\n"
+        if argv[:2] == ["systemctl", "show"]:
+            name = argv[-1].removesuffix(".service")
+            return 0, self.SHOW.get(name, "LoadState=not-found\nExecStart=")
+        if argv[:2] == ["systemctl", "is-active"]:
+            return (0 if argv[-1] in self.active else 3), ""
+        return super().sh(argv, timeout, env, pass_fds, stdin_null)
+
+
+def test_unit_managed_containers_stop_and_return_through_their_units(monkeypatch):
+    host = _UnitHost(active={"acu-trial.service", "scrutiny.service"})
+    monkeypatch.setattr(pu, "sh", host.sh)
+    monkeypatch.setattr(pu, "live_agent_containers", lambda names: [])
+    report = pu.new_report("run", "20261214T000000")
+    assert pu.stop_containers(report, False) is True
+    host.active.clear()  # the stops took the units down
+    assert pu.restore(report) is True
+    sudo = [c[4] for c in host.calls if c[:4] == ["sudo", "-n", "systemctl", "stop"]]
+    assert sudo == ["acu-trial.service", "scrutiny.service"]
+    started = [
+        c[4] for c in host.calls if c[:4] == ["sudo", "-n", "systemctl", "start"]
+    ]
+    assert started == ["acu-trial.service", "scrutiny.service"]
+    # alpha has no unit; `docker` is a unit whose ExecStart is not that container: both use docker directly
+    assert [c[-1] for c in host.calls if c[:2] == ["docker", "stop"]] == [
+        "alpha",
+        "docker",
+    ]
+    assert [c[2] for c in host.calls if c[:2] == ["docker", "start"]] == [
+        "alpha",
+        "docker",
+    ]
+
+
+def test_restore_starts_an_inactive_unit_even_when_its_container_runs(monkeypatch):
+    # The drift left by the old restore: container up, declared unit inactive.
+    host = _UnitHost(active=set())
+    monkeypatch.setattr(pu, "sh", host.sh)
+    report = pu.new_report("run", "20261214T000001")
+    report["stopped_containers"] = ["acu-trial"]
+    assert pu.restore(report) is True
+    assert ["sudo", "-n", "systemctl", "start", "acu-trial.service"] in host.calls
+    assert not any(c[:2] == ["docker", "start"] for c in host.calls)

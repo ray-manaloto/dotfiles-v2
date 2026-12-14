@@ -8,10 +8,7 @@ Requires=docker.service tailscale-online.target
 Type=simple
 ExecStart=/usr/bin/docker start -a acu-trial
 ExecStop=/usr/bin/docker stop acu-trial
-# `docker start -a` exits 0 when the container is stopped from outside (the nightly pc update stops it),
-# which Restart=on-failure treats as a clean end and leaves the unit inactive; always brings it back.
-# An explicit `systemctl stop` still stops it.
-Restart=always
+Restart=on-failure
 RestartSec=10
 
 [Install]
