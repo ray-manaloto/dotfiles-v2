@@ -130,7 +130,7 @@ def test_main_posts_and_reports_the_url(tmp_path, monkeypatch, capsys):
         Refused = RuntimeError
 
         @staticmethod
-        def _resolve_tool(name):
+        def _resolve_tool(name, **_):
             return "/abs/gh"
 
         @staticmethod
