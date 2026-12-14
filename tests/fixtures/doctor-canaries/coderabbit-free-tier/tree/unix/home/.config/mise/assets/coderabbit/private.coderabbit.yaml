@@ -1,0 +1,8 @@
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit config for the private repos (herdr-mods, opencode-utils, pc-hub, knowledge-base-v2), issue #883.
+# The org is on the Free plan with a cancelled subscription, so a review there only posts a "subscription is
+# cancelled" notice. Copy this file to `.coderabbit.yaml` at the repo root. A manual `@coderabbitai review` still
+# works within the 1 per hour allowance. Reference: https://docs.coderabbit.ai/pr-reviews/when-reviews-run
+reviews:
+  auto_review:
+    enabled: false
