@@ -528,7 +528,9 @@ def test_one_failed_target_fails_closed_but_the_rest_finish(lk: Env) -> None:
     )  # no verify after a failed sync
     assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
     doctor = lk.run("doctor")
-    assert doctor.returncode == 0  # warn-only
+    assert (
+        doctor.returncode == 1
+    )  # no all-target success yet: fails, still lists the failed target
     assert f"for sha {receipt['sha'][:12]} failed on vm" in doctor.stdout
 
 
@@ -672,18 +674,18 @@ def test_three_rapid_triggers_run_exactly_two_syncs(lk: Env) -> None:
     assert lk.last()["gate"].startswith("ungated")
 
 
-def test_doctor_warns_when_the_last_sync_is_behind(lk: Env) -> None:
+def test_doctor_fails_when_the_last_sync_is_behind(lk: Env) -> None:
     assert (
         "not applicable" in lk.run("doctor").stdout
     )  # a host that never ran sync:all stays quiet
     assert lk.run("hold", "--off").returncode == 0  # creates the state dir
-    assert "no successful all-target" in lk.run("doctor").stdout
+    assert "no successful all-target" in lk.run("doctor").stderr
     assert lk.run("run").returncode == 0
     assert "is current" in lk.run("doctor").stdout
     for n in range(4):
         git(lk.root, "commit", "-q", "--allow-empty", "-m", f"merge {n}")
         git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
-    assert "4 merges behind origin/main" in lk.run("doctor").stdout
+    assert (r := lk.run("doctor")).returncode == 1 and "4 merges behind" in r.stderr
     assert "skipped" in lk.run("doctor", DOTFILES_DOCTOR_SCOPE="repo").stdout
 
 
@@ -807,7 +809,7 @@ def test_malformed_hold_files_hold_pc_and_never_crash(lk: Env) -> None:
     hold.unlink()
     hold.mkdir()  # unreadable as a file
     assert "HELD" in lk.run("hold").stdout
-    assert lk.run("doctor").returncode == 0
+    assert lk.run("doctor").returncode == 1
 
 
 def test_doctor_flags_a_pending_marker_without_a_runner(lk: Env) -> None:
@@ -1336,7 +1338,7 @@ def test_status_tolerates_a_malformed_pending_recreate(lk: Env) -> None:
         '{"since_unix": "soon", "exec_sessions": null}', encoding="utf-8"
     )
     result = lk.run("doctor")
-    assert result.returncode == 0
+    assert result.returncode == 1
     assert "recreate deferred: mac pending" in result.stdout + lk.run("status").stdout
 
 
