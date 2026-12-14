@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-#MISE description="Install the planning-with-files release store (~/.local/share/agy-pwf/current) from the Codex plugin cache so shipkit worktree new can read its manifest in a guest"
+#MISE description="Install the planning-with-files release store (~/.local/share/agy-pwf/current) from the pinned plugin so shipkit worktree new can read its manifest in a guest"
 #MISE wait_for=["bootstrap:reviewer-plugins"]
 set -euo pipefail
 
 # shipkit's worktree new reads ~/.local/share/agy-pwf/current/.agy-pwf-release.json. A Mac host fills it through the agy-pwf-sync
-# LaunchAgent and session hook; a guest has neither, so every bootstrap run syncs it once from the guest's own Codex plugin cache.
-# The image build has no Codex plugin cache yet and an unrelated HOME layout (the sync hook is absent there): skip quietly.
-# wait_for orders this after reviewer-plugins in `mise run bootstrap` without turning a reviewer-plugins failure into a skipped task.
+# LaunchAgent and session hook; a guest has neither, so every bootstrap run makes sure the store matches the Codex marketplace pin.
 #
-# The plugin cache must be the revision pinned in the Codex marketplace config (reviewer-plugins.json). `codex plugin add` keeps an
-# installed plugin whose version string is unchanged, so a guest synced before a pin bump keeps the old tree (same version,
-# older commit), and the Codex CLI writes no .codex-marketplace-install.json receipt. This task therefore refreshes a stale cache
-# with `codex plugin remove` + `codex plugin add` (no Codex sign-in needed: the marketplace is a public git repo), records the
-# receipt from the cache's own git HEAD (agy-pwf-sync re-verifies HEAD, provenance and a clean tree), and syncs again.
-# A store that cannot be built for a reason outside the sync (no plugin, no network) is one WARNING line and exit 0;
-# a cache that is still wrong after a refresh is a real defect and fails.
+# The guest's own Codex plugin cache cannot be trusted for that: `codex plugin add` keeps an installed plugin whose version string is
+# unchanged (a guest synced before a pin bump keeps the older commit under the same version) and the Codex CLI writes no
+# .codex-marketplace-install.json receipt. So the store is built from a throwaway CODEX_HOME instead: the pinned plugin is installed
+# there (a public git marketplace, no Codex sign-in needed), a receipt is recorded from its git HEAD, and agy-pwf-sync --codex-home
+# re-verifies origin, HEAD, a clean tree and the bytes before writing the store. The live ~/.codex cache and config are never touched, so
+# there is nothing to roll back. wait_for orders this after reviewer-plugins (which registers the marketplace pin) without turning a
+# reviewer-plugins failure into a skipped task. The image build has no sync hook: skip quietly.
+# A store that cannot be built for a reason outside the sync (no codex, plugin disabled or not pinned, marketplace unreachable) is one
+# WARNING line and exit 0; a staged plugin that is not at the pin, or a sync that blocks, fails.
 [[ ${container:-} == docker ]] || exit 0
 
 remediation="mise run bootstrap:reviewer-plugins && mise run bootstrap:agy-pwf"
@@ -27,120 +27,55 @@ hook="${HOME}/.gemini/config/hooks/agy-pwf-sync.py"
 [[ -f ${hook} ]] || exit 0
 
 plugin="planning-with-files@planning-with-files"
-cache="${HOME}/.codex/plugins/cache/planning-with-files/planning-with-files"
 codex="${HOME}/.local/bin/codex"
 config="${HOME}/.codex/config.toml"
+release="${HOME}/.local/share/agy-pwf/current/.agy-pwf-release.json"
 
-sync_store() { python3 -I -B "${hook}" --json </dev/null 2>&1; }
-
-cache_present() { [[ -d ${cache} ]] && [[ -n "$(ls -A "${cache}" 2>/dev/null)" ]]; }
-
-if cache_present; then
-	if out="$(sync_store)"; then
-		printf '%s\n' "${out}"
-		exit 0
-	fi
-	code="$(printf '%s\n' "${out}" | sed -n 's/.*"code": "\([a-z_]*\)".*/\1/p')"
-	code="${code%%$'\n'*}"
-	case "${code}" in
-	blocked_incomplete_or_mismatched_cache) ;;
-	blocked_missing_cache | blocked_missing_codex_config | blocked_missing_marketplace | blocked_plugin_disabled_or_missing)
-		warn "the Codex planning-with-files plugin is not usable (${code})"
-		;;
-	*)
-		printf '%s\n' "${out}" >&2
-		exit 1
-		;;
-	esac
-fi
-
-# Absent or stale cache: refresh it to the pinned revision.
 [[ -x ${codex} ]] || warn "codex is not installed at ${codex}"
 [[ -f ${config} ]] || warn "${config} is missing, so the marketplace pin is unknown"
-section='/^\[marketplaces\.planning-with-files\]/,/^\[/'
-pin="$(sed -n "${section}{s/^ref = \"\([0-9a-f]\{40\}\)\"\$/\1/p;}" "${config}")"
-pin="${pin%%$'\n'*}"
-source_url="$(sed -n "${section}{s/^source = \"\(.*\)\"\$/\1/p;}" "${config}")"
-source_url="${source_url%%$'\n'*}"
-[[ -n ${pin} && -n ${source_url} ]] ||
-	warn "the Codex marketplace planning-with-files is not pinned to a commit in ${config}"
+# Prints the marketplace pin, its source and the plugin's enabled flag, one per line ("-" when absent).
+read_config='
+import sys, tomllib
+cfg = tomllib.load(open(sys.argv[1], "rb"))
+mp = cfg.get("marketplaces", {}).get("planning-with-files", {})
+pl = cfg.get("plugins", {}).get("planning-with-files@planning-with-files", {})
+print(mp.get("ref", "-"))
+print(mp.get("source", "-"))
+print(str(pl.get("enabled", True)).lower())
+'
+mapfile -t cfg < <(python3 -I -B -c "${read_config}" "${config}" 2>/dev/null) || cfg=()
+pin="${cfg[0]:--}"
+source_url="${cfg[1]:--}"
+enabled="${cfg[2]:-true}"
+[[ ${pin} =~ ^[0-9a-f]{40}$ && ${source_url} != - ]] ||
+	warn "the Codex marketplace planning-with-files is not pinned to a commit with a source in ${config}"
+[[ ${enabled} != false ]] || warn "the Codex plugin ${plugin} is disabled in ${config}"
 
-# Stage the pinned plugin in a throwaway CODEX_HOME first (outside /tmp, which Codex rejects for its helper binaries): it proves the
-# marketplace is reachable and the plugin installable before anything is removed, so an offline guest keeps its cache.
-mkdir -p "${HOME}/.cache"
-stage="$(mktemp -d "${HOME}/.cache/pwf-stage.XXXXXX")"
-trap 'rm -rf -- "${stage:-}"' EXIT
-staged=0
-if CODEX_HOME="${stage}" timeout 300 "${codex}" plugin marketplace add "${source_url}" --ref "${pin}" </dev/null >/dev/null 2>&1 &&
-	CODEX_HOME="${stage}" timeout 300 "${codex}" plugin add "${plugin}" </dev/null >/dev/null 2>&1; then
-	staged=1
-fi
-rm -rf -- "${stage}"
-[[ ${staged} == 1 ]] ||
-	warn "the pinned plugin could not be staged from ${source_url} (marketplace unreachable or plugin not installable), so the existing cache was left untouched"
-
-# Keep the previous cache and config until the replacement is validated AND synced; any failure after the move restores both.
-backup="$(mktemp -d "${HOME}/.cache/pwf-backup.XXXXXX")"
-cp -p "${config}" "${backup}/config.toml"
-[[ -d ${cache} ]] && mv "${cache}" "${backup}/cache"
-restore_backup() {
-	rm -rf -- "${cache}"
-	[[ ! -d ${backup}/cache ]] || { mkdir -p "$(dirname "${cache}")" && mv "${backup}/cache" "${cache}"; }
-	cp -p "${backup}/config.toml" "${config}"
-	rm -rf -- "${backup}"
-}
-timeout 300 "${codex}" plugin remove "${plugin}" </dev/null >/dev/null 2>&1 || true
-if ! timeout 300 "${codex}" plugin add "${plugin}" </dev/null >/dev/null 2>&1; then
-	restore_backup
-	warn "codex plugin add ${plugin} failed after the stage succeeded; the previous cache and config were restored"
-fi
-
-marketplace="${HOME}/.codex/.tmp/marketplaces/planning-with-files"
-# Entry types, symlink targets and executable bits of a tree (the .git directory and the receipt excluded).
-tree_shape() {
-	(cd "$1" && find . -path ./.git -prune -o ! -name .codex-marketplace-install.json \( -printf '%y %l %p\n' \) | sort &&
-		find . -path ./.git -prune -o -type f -perm -u+x -printf 'x %p\n' | sort)
-}
-# A cache without .git is trusted only when its files equal the pinned commit's tree in the marketplace clone:
-# same entry types, symlink targets (not dereferenced), executable bits and file contents.
-matches_pin_tree() {
-	local tree
-	tree="$(mktemp -d "${HOME}/.cache/pwf-tree.XXXXXX")"
-	if git -C "${marketplace}" archive "${pin}" | tar -x -C "${tree}" &&
-		[[ "$(tree_shape "${tree}")" == "$(tree_shape "${1%/}")" ]] &&
-		diff -rq --no-dereference -x .git -x .codex-marketplace-install.json "${tree}" "${1%/}" >/dev/null; then
-		rm -rf -- "${tree}"
-		return 0
-	fi
-	rm -rf -- "${tree}"
-	return 1
-}
-
-refreshed=0
-for dir in "${cache}"/*/; do
-	[[ -d ${dir} ]] || continue
-	if [[ -e ${dir}.git ]]; then
-		[[ $(git -C "${dir}" rev-parse HEAD 2>/dev/null) == "${pin}" ]] || continue
-	else
-		matches_pin_tree "${dir}" || continue
-	fi
-	if [[ ! -e ${dir}.codex-marketplace-install.json ]]; then
-		python3 -I -B -c 'import json, sys; json.dump({"source_type": "git", "source": sys.argv[2], "ref_name": sys.argv[3], "sparse_paths": [], "revision": sys.argv[3]}, open(sys.argv[1], "w"), indent=2)' \
-			"${dir}.codex-marketplace-install.json" "${source_url}" "${pin}"
-	fi
-	refreshed=1
-done
-if [[ ${refreshed} != 1 ]]; then
-	restore_backup
-	printf '%s\n' "bootstrap:agy-pwf: codex plugin add left no cache at pinned revision ${pin} under ${cache}; the previous cache and config were restored; compare the marketplace ref in ${config} with reviewer-plugins.json" >&2
-	exit 1
-fi
-if out="$(sync_store)"; then
-	rm -rf -- "${backup}"
-	printf '%s\n' "${out}"
+# Already at the pin: nothing to do.
+if [[ -f ${release} ]] && grep -q "\"revision\": \"${pin}\"" "${release}"; then
+	printf '%s\n' "bootstrap:agy-pwf: store already at ${pin}"
 	exit 0
 fi
-restore_backup
-printf '%s\n' "${out}" >&2
-printf '%s\n' "bootstrap:agy-pwf: the refreshed cache failed agy-pwf-sync; the previous cache and config were restored" >&2
-exit 1
+
+mkdir -p "${HOME}/.cache"
+stage="$(mktemp -d "${HOME}/.cache/pwf-stage.XXXXXX")"
+trap 'rm -rf -- "${stage}"' EXIT
+# The stage lives outside /tmp, which Codex rejects for its helper binaries.
+if ! { CODEX_HOME="${stage}" timeout 300 "${codex}" plugin marketplace add "${source_url}" --ref "${pin}" </dev/null >/dev/null 2>&1 &&
+	CODEX_HOME="${stage}" timeout 300 "${codex}" plugin add "${plugin}" </dev/null >/dev/null 2>&1; }; then
+	warn "the pinned plugin could not be installed from ${source_url} (marketplace unreachable or plugin not installable)"
+fi
+
+staged=0
+for dir in "${stage}/plugins/cache/planning-with-files/planning-with-files"/*/; do
+	[[ -d ${dir} ]] || continue
+	[[ $(git -C "${dir}" rev-parse HEAD 2>/dev/null) == "${pin}" ]] || continue
+	python3 -I -B -c 'import json, sys; json.dump({"source_type": "git", "source": sys.argv[2], "ref_name": sys.argv[3], "sparse_paths": [], "revision": sys.argv[3]}, open(sys.argv[1], "w"), indent=2)' \
+		"${dir}.codex-marketplace-install.json" "${source_url}" "${pin}"
+	staged=1
+done
+[[ ${staged} == 1 ]] || {
+	printf '%s\n' "bootstrap:agy-pwf: the staged plugin is not at the pinned commit ${pin}; compare the marketplace ref in ${config} with reviewer-plugins.json" >&2
+	exit 1
+}
+python3 -I -B "${hook}" --json --codex-home "${stage}" </dev/null

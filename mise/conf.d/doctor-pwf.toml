@@ -81,24 +81,21 @@ timeout = "60s"
 hint = "Run `mise run pwf:landed-audit` from the main checkout, then `--apply` to close and archive merged-open plans. Details: `mise run doctor:explain landed-plan-open-phases`."
 
 # Guest-only state fact: is the planning-with-files release store (read by `shipkit worktree new`) present and at the pinned commit?
-# Fails only when the store exists but is not the pin; an absent store is a printed WARNING with its cause (exit 0, shown by doctor:explain and doctor:matrix).
+# Fails when the store exists but is not the pin or cannot be verified against it; an absent store is a printed WARNING with its cause (exit 0, shown by doctor:explain and doctor:matrix).
 [doctor.checks.pwf-store]
-description = "Guest: the planning-with-files release store is present at the Codex marketplace pin; absent (WARNING with cause) or at another revision (fails)"
+description = "Guest: the planning-with-files release store is present at the Codex marketplace pin; absent (WARNING with cause), at another revision or unverifiable (fails)"
 timeout = "60s"
 run = '''
 [ "${container:-}" = docker ] || { echo "pwf-store: skipped (not a guest)"; exit 0; }
 rel="$HOME/.local/share/agy-pwf/current/.agy-pwf-release.json"
-section='/^\[marketplaces\.planning-with-files\]/,/^\[/'
-pin="$(sed -n "$section{s/^ref = \"\([0-9a-f]\{40\}\)\"\$/\1/p;}" "$HOME/.codex/config.toml" 2>/dev/null | head -n 1)"
-cache="$HOME/.codex/plugins/cache/planning-with-files/planning-with-files"
+pin="$(python3 -I -B -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb")).get("marketplaces", {}).get("planning-with-files", {}).get("ref", ""))' "$HOME/.codex/config.toml" 2>/dev/null)"
 if [ -f "$rel" ]; then
-  have="$(sed -n 's/.*"revision"[[:space:]]*:[[:space:]]*"\([0-9a-f]*\)".*/\1/p' "$rel" | head -n 1)"
+  have="$(python3 -I -B -c 'import json, sys; print(json.load(open(sys.argv[1])).get("revision", ""))' "$rel" 2>/dev/null)"
   [ -n "$have" ] || { echo "pwf-store: FAIL $rel has no readable revision"; exit 1; }
-  [ -n "$pin" ] || { echo "pwf-store: WARNING store present at $have but the Codex marketplace pin is unreadable in ~/.codex/config.toml"; exit 0; }
+  [ -n "$pin" ] || { echo "pwf-store: FAIL store is at $have but the Codex marketplace pin is unreadable in ~/.codex/config.toml, so it cannot be verified"; exit 1; }
   if [ "$have" = "$pin" ]; then echo "pwf-store: present at $have"; exit 0; fi
   echo "pwf-store: FAIL store is at $have, the Codex marketplace pin is $pin"; exit 1
 fi
-if [ -z "$(ls -A "$cache" 2>/dev/null)" ]; then cause="the Codex planning-with-files plugin is not installed"; else cause="the Codex plugin cache is stale or has no receipt"; fi
-echo "pwf-store: WARNING store absent ($cause); shipkit worktree new fails in this guest"; exit 0
+echo "pwf-store: WARNING store absent (not built by bootstrap:agy-pwf, or the Codex plugin is not installed or pinned); shipkit worktree new fails in this guest"; exit 0
 '''
 hint = "Run `mise run bootstrap:reviewer-plugins && mise run bootstrap:agy-pwf` in the guest. Details: `mise run doctor:explain pwf-store`."
