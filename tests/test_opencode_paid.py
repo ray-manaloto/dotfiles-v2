@@ -400,6 +400,13 @@ def assert_gone(pid: int, timeout: float = 5.0) -> None:
             os.kill(pid, 0)
         except ProcessLookupError:
             return
+        # kill(pid, 0) succeeds on an exited process nobody has reaped yet (state Z), which is
+        # dead for this assertion; only a live survivor may fail it.
+        state = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
+        ).stdout.strip()
+        if not state or state.startswith("Z"):
+            return
         time.sleep(0.05)
     raise AssertionError(f"pid {pid} still exists after {timeout}s")
 

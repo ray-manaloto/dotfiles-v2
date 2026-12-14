@@ -67,15 +67,34 @@ def test_kill_never_signals_a_reused_pid(capsys):
         os.kill(original, signal.SIGTERM)
 
 
-def test_sweep_check_flags_then_kills_an_expired_lease(capsys):
-    lease_id = _start(None, capsys, command="sleep 60")
-    path = lease.lease_path(lease_id)
-    record = json.loads(path.read_text())
-    record["deadline"] = time.time() - 1
-    path.write_text(json.dumps(record))
+def test_sweep_check_flags_then_kills_an_expired_lease(capsys, monkeypatch):
+    # Deterministic: no real child, watcher or signal. A real `sleep` raced the lease's own
+    # watchdog (which killed it first and left an unreaped zombie, so macOS killpg failed with EPERM).
+    me = os.getpid()
+    monkeypatch.setattr(lease, "ps_zombie", lambda pid: True)
+    assert lease.pid_state({"pid": me, "started": lease.ps_start(me)}) == "gone"
+    monkeypatch.setattr(lease, "ps_zombie", lambda pid: False)
+    assert lease.pid_state({"pid": me, "started": lease.ps_start(me)}) == "alive"
+
+    killed = []
+    monkeypatch.setattr(
+        lease.os, "killpg", lambda pgid, sig: killed.append((pgid, sig))
+    )
+    monkeypatch.setattr(lease, "pid_state", lambda rec: "gone" if killed else "alive")
+    record = {
+        "id": "deadbeef",
+        "name": "t",
+        "pid": 4242,
+        "pgid": 4242,
+        "started": "x",
+        "deadline": time.time() - 1,
+    }
+    lease.save(record)
     assert lease.main(["sweep", "--check"]) == 1
-    assert f"EXPIRED {lease_id}" in capsys.readouterr().out
+    assert "EXPIRED deadbeef" in capsys.readouterr().out
+    assert killed == []
     assert lease.main(["sweep"]) == 0
+    assert killed == [(4242, signal.SIGTERM)]
     assert lease.all_leases() == []
 
 

@@ -76,6 +76,17 @@ def ps_start(pid: int) -> str | None:
     return value or None
 
 
+def ps_zombie(pid: int) -> bool:
+    """True when the pid is an exited-but-unreaped process (ps state Z)."""
+    out = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return out.stdout.strip().startswith("Z")
+
+
 def ps_command(pid: int) -> str | None:
     out = subprocess.run(
         ["ps", "-o", "command=", "-p", str(pid)],
@@ -131,6 +142,10 @@ def pid_state(lease: dict) -> str:
         return "gone"
     except PermissionError:
         pass
+    # An exited child its parent has not reaped still answers kill(pid, 0) and ps, but
+    # nothing is left to signal (macOS killpg on a zombie-only group fails with EPERM).
+    if ps_zombie(pid):
+        return "gone"
     started = ps_start(pid)
     if started is None:
         return "unknown"
