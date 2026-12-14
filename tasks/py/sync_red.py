@@ -96,6 +96,11 @@ def _main_receipts(state: Path) -> tuple[list[dict], str]:
             return [], f"receipt {path.name} has no ref or status"
         if data["ref"] != "main":
             continue
+        if data["status"] not in PASSING | {"failed", "skipped"}:
+            return (
+                [],
+                f"receipt {path.name} has the unrecognised status {data['status']!r}",
+            )
         seen[str(data.get("run_id") or path.stem)] = data
     try:
         ordered = sorted(seen.values(), key=_finished, reverse=True)
@@ -109,7 +114,7 @@ def _main_receipts(state: Path) -> tuple[list[dict], str]:
 
 def _outstanding(
     receipts: list[dict], base: tuple[str, ...]
-) -> tuple[dict | None, list[str]]:
+) -> tuple[dict | None, list[str], bool]:
     """The newest failed receipt and the targets of it no newer run has put right.
 
     A failed target stays red until a newer receipt has it `ok` (or `held`): a re-run of other targets, or an
@@ -118,10 +123,13 @@ def _outstanding(
     A dispatcher or discovery failure (a receipt with `error`) is cleared only by a newer default-target run covering every base target.
     """
     cleared: set[str] = set()
+    anchored = (
+        False  # a default-target run covering every base target is inside the archive
+    )
     for receipt in receipts:
         status = receipt["status"]
-        if status == "skipped" or (status not in PASSING and status != "failed"):
-            continue  # skipped synced nothing; an unrecognised old status proves nothing
+        if status == "skipped":
+            continue  # synced nothing
         raw = receipt.get("targets")
         targets: dict = raw if isinstance(raw, dict) else {}
         good = {
@@ -141,7 +149,7 @@ def _outstanding(
                 if n not in cleared and n not in (receipt.get("held") or [])
             ]
             if bad:
-                return receipt, bad
+                return receipt, bad, anchored
             cleared |= good
             continue
         cleared |= good
@@ -149,7 +157,8 @@ def _outstanding(
             cleared.add(
                 DISPATCHER
             )  # only a full run proves the dispatcher itself works again
-    return None, []
+            anchored = True
+    return None, [], anchored
 
 
 def verdict(state: Path | None = None, running: bool | None = None) -> dict:
@@ -190,7 +199,18 @@ def verdict(state: Path | None = None, running: bool | None = None) -> dict:
             "kind": "unreadable",
             "detail": f"newest main sync {newest.get('run_id')} has the unknown status {newest['status']!r}; refusing rather than guessing",
         }
-    red, bad = _outstanding(receipts, lockstep_sync.TARGETS)
+    red, bad, anchored = _outstanding(receipts, lockstep_sync.TARGETS)
+    if (
+        red is None
+        and not anchored
+        and len(list((state / "receipts").glob("*.json")))
+        >= lockstep_sync.KEEP_RECEIPTS
+    ):
+        # Fail closed: the archive is full and holds no default-target run, so rotation may have dropped an old failure.
+        return {
+            "kind": "unreadable",
+            "detail": f"the {lockstep_sync.KEEP_RECEIPTS} kept receipts hold no default-target run covering every base target, so an older failure may have been pruned; run `mise run sync:all`",
+        }
     if red is None:
         run_id = str(newest.get("run_id", "?"))
         return {
@@ -334,6 +354,9 @@ def notify_red(
     except FileExistsError:
         return "already notified"
     except OSError as exc:
+        marker.unlink(
+            missing_ok=True
+        )  # created but not written or closed: release it so the page can be retried
         return f"not sent: {type(exc).__name__}"
     text = "\n".join(
         [

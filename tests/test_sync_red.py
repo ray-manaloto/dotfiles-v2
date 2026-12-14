@@ -56,15 +56,25 @@ def test_failed_is_red_and_names_run_targets_rerun_and_revert(tmp_path):
     assert "git revert -m 1" in text and "--red-sync-run r1" in text
 
 
-def test_a_hold_set_after_the_failure_does_not_clear_it(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOTFILES_LOCKSTEP_HOLD", "1")
-    state = seed(tmp_path, receipt("r1", "failed", 1, pc="failed", mac="ok"))
-    assert kind(state) == "red"
+BASE_OK = dict(mac="ok", pc="ok", **{"ctr-pc": "ok", "ctr-mac": "ok", "vm": "ok"})
 
 
-def test_a_run_that_held_the_target_is_ok_not_red(tmp_path):
-    held = receipt("r1", "ok", 1, pc="held", mac="ok")
-    assert kind(seed(tmp_path, held)) == "pass"
+@pytest.mark.parametrize(
+    ("receipts", "expected"),
+    [
+        # a hold set after the failure, or a skipped run, never clears a red run
+        ([receipt("r1", "failed", 1, pc="failed", mac="ok")], "red"),
+        ([receipt("r1", "failed", 1, pc="failed"), receipt("r2", "skipped", 2)], "red"),
+        # a run that held the target, or a re-run that passes it, is not red
+        ([receipt("r1", "ok", 1, pc="held", mac="ok")], "pass"),
+        (
+            [receipt("r1", "failed", 1, pc="failed"), receipt("r2", "ok", 2, pc="ok")],
+            "pass",
+        ),
+    ],
+)
+def test_red_and_green_scenarios(tmp_path, receipts, expected):
+    assert kind(seed(tmp_path, *receipts)) == expected
 
 
 def test_rerun_of_other_targets_does_not_clear_the_failed_one(tmp_path):
@@ -78,9 +88,8 @@ def test_rerun_of_other_targets_does_not_clear_the_failed_one(tmp_path):
 
 
 def test_a_project_guest_failure_is_cleared_only_by_that_guest(tmp_path):
-    base = dict(mac="ok", pc="ok", **{"ctr-pc": "ok", "ctr-mac": "ok", "vm": "ok"})
     failed = receipt("r1", "failed", 1, **{"proj-x": "failed"})
-    full = receipt("r2", "ok", 2, **base)
+    full = receipt("r2", "ok", 2, **BASE_OK)
     assert kind(seed(tmp_path, failed, full)) == "red"
     again = receipt("r3", "ok", 3, **{"proj-x": "ok"})
     assert kind(seed(tmp_path / "b", failed, full, again)) == "pass"
@@ -89,8 +98,9 @@ def test_a_project_guest_failure_is_cleared_only_by_that_guest(tmp_path):
 def test_a_dispatcher_failure_is_cleared_only_by_a_full_run(tmp_path):
     crashed = {**receipt("r1", "failed", 1), "error": "runner crashed"}
     assert kind(seed(tmp_path, crashed, receipt("r2", "ok", 2, mac="ok"))) == "red"
-    base = dict(mac="ok", pc="ok", **{"ctr-pc": "ok", "ctr-mac": "ok", "vm": "ok"})
-    assert kind(seed(tmp_path / "b", crashed, receipt("r2", "ok", 2, **base))) == "pass"
+    assert (
+        kind(seed(tmp_path / "b", crashed, receipt("r2", "ok", 2, **BASE_OK))) == "pass"
+    )
 
 
 def test_a_receipt_without_ref_is_damaged_state_not_absent(tmp_path):
@@ -101,22 +111,6 @@ def test_a_corrupt_receipt_file_refuses_instead_of_being_skipped(tmp_path):
     state = seed(tmp_path, receipt("r1", "ok", 1, mac="ok"))
     (state / "receipts" / "r0.json").write_text("{")
     assert kind(state) == "unreadable"
-
-
-def test_rerun_of_the_failed_target_that_passes_clears_it(tmp_path):
-    state = seed(
-        tmp_path,
-        receipt("r1", "failed", 1, pc="failed"),
-        receipt("r2", "ok", 2, pc="ok"),
-    )
-    assert kind(state) == "pass"
-
-
-def test_skipped_run_does_not_hide_an_earlier_red(tmp_path):
-    state = seed(
-        tmp_path, receipt("r1", "failed", 1, pc="failed"), receipt("r2", "skipped", 2)
-    )
-    assert sr.verdict(state, False)["run_id"] == "r1"
 
 
 def test_a_running_sync_refuses_whatever_the_last_receipt_says_and_no_flag_overrides(
@@ -144,10 +138,25 @@ def test_no_state_or_no_receipt_is_printed_not_proven_never_silent(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "last", ["not json", "[]", json.dumps({"ref": "main", "run_id": "r"})]
+    ("last", "older"),
+    [
+        ("not json", []),
+        ("[]", []),
+        (json.dumps({"ref": "main", "run_id": "r"}), []),
+        # an unrecognised status in an older main receipt fails closed too
+        (None, [receipt("r1", "weird", 1, mac="ok"), receipt("r2", "ok", 2, mac="ok")]),
+        # a full archive with no default-target run in it cannot prove nothing older failed
+        (
+            None,
+            [
+                {**receipt(f"r{i}", "ok", i, mac="ok"), "explicit_targets": True}
+                for i in range(1, 31)
+            ],
+        ),
+    ],
 )
-def test_unreadable_or_status_less_receipt_refuses(tmp_path, last):
-    state = seed(tmp_path, last=last)
+def test_unreadable_or_status_less_receipt_refuses(tmp_path, last, older):
+    state = seed(tmp_path, *older, last=last)
     assert kind(state) == "unreadable"
     assert sr.gate("", "", state, False)[0] is False
 
@@ -217,9 +226,8 @@ def test_a_receipt_that_cannot_be_ordered_is_unreadable(tmp_path):
 
 
 def test_an_explicit_target_list_does_not_prove_discovery(tmp_path):
-    base = dict(mac="ok", pc="ok", **{"ctr-pc": "ok", "ctr-mac": "ok", "vm": "ok"})
     crashed = {**receipt("r1", "failed", 1), "error": "discovery failed"}
-    explicit = {**receipt("r2", "ok", 2, **base), "explicit_targets": True}
+    explicit = {**receipt("r2", "ok", 2, **BASE_OK), "explicit_targets": True}
     assert kind(seed(tmp_path, crashed, explicit)) == "red"
 
 
