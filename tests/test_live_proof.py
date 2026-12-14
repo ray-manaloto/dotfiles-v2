@@ -615,3 +615,25 @@ def test_a_newer_full_run_supersedes_an_older_red_items_run(changed, monkeypatch
     lp.do_run(root, head, base, "full", args)
     book = lp.load_entries(lp.common_dir(root) / lp.RECEIPT_FILENAME, "receipts")
     assert book[head]["runs"]["items"]["verdict"] == "PASS"
+
+
+def test_a_red_full_run_never_clears_an_older_red_items_run(changed, monkeypatch):
+    import types
+
+    root, base, head = changed
+    args = types.SimpleNamespace(envs="", serial=False, no_receipt=False)
+    monkeypatch.setattr(lp, "run_proof", lambda *a, **k: {"verdict": "BLOCK", "n": 1})
+    lp.do_run(root, head, base, "items", args)
+    monkeypatch.setattr(
+        lp, "run_proof", lambda *a, **k: {"verdict": "NOT-PROVEN", "n": 2}
+    )
+    lp.do_run(root, head, base, "full", args)
+    book = lp.load_entries(lp.common_dir(root) / lp.RECEIPT_FILENAME, "receipts")
+    assert book[head]["runs"]["items"]["n"] == 1
+
+
+def test_a_failed_git_archive_refuses_the_export(tmp_path):
+    sh(tmp_path, "init", "-q", "-b", "main")
+    commit(tmp_path, {"a": "1\n"}, "base")
+    with pytest.raises(lp.Refused, match="git archive"):
+        lp.build_export(tmp_path, "0" * 40, [], None)

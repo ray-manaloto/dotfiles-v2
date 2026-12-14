@@ -322,13 +322,16 @@ def build_export(
         ref,
         "--",
     ]
-    raw = (
-        bounded(
+    raw = b""
+    if only is None or only:
+        arch = bounded(
             [*cmd, *(only if only is not None else ["."])], ARCHIVE_TIMEOUT_S
-        ).stdout
-        if (only is None or only)
-        else b""
-    )
+        )
+        if arch.returncode:
+            raise Refused(
+                f"git archive of {ref[:8]} failed: {arch.stderr.decode(errors='replace').strip()[:200]}"
+            )
+        raw = arch.stdout
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as out:
         if raw:
@@ -908,6 +911,8 @@ def resolve_base(root: Path, head: str, base: str) -> str:
     ):
         try:
             return git(root, "merge-base", ref, head).strip()
+        except GateTimeout:
+            raise
         except Refused:
             continue
     # no base at all (a repo with no main): the empty tree, so every path counts as changed (more proof, never less)
@@ -936,9 +941,12 @@ def do_run(
         )
         entry.setdefault("runs", {})[tier] = record
         if tier == "full":  # the full tier includes the cheap one
-            entry["runs"]["items"] = (
-                record  # the newest full run supersedes an older, possibly red, items run
-            )
+            if (
+                record["verdict"] == "PASS"
+            ):  # only a clean full run supersedes an older, red items run
+                entry["runs"]["items"] = record
+            else:
+                entry["runs"].setdefault("items", record)
         book[head] = entry
         write_entries(path, "receipts", book)
     return record
@@ -990,9 +998,12 @@ def applies(root: Path, slug: str = "") -> bool:
 
 def arm_deadline(seconds: int) -> None:
     def expired(_signum: int, _frame: Any) -> None:
-        raise GateTimeout(
-            f"gate failure: the gate itself exceeded its {seconds}s deadline"
+        # a hard stop: an exception would unwind through the worker pool, which waits for stalled transports
+        sys.stderr.write(
+            f"live-proof: gate failure: the gate itself exceeded its {seconds}s deadline\n"
         )
+        sys.stderr.flush()
+        os._exit(1)
 
     signal.signal(signal.SIGALRM, expired)
     signal.alarm(seconds)
