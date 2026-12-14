@@ -32,8 +32,9 @@ started earlier fail their hooks until restarted.
   vm:up/sync, pr:land): only declared Codex plugins whose installed cache tree matches their pinned commit in
   `reviewer-plugins.json` are approved automatically (D37, D103), with repaired keys printed rather than hidden;
   other modified, unpinned, or untrusted hooks stay unapproved for explicit review. The Mac lock-step sync repeats the
-  repair after it renders `hooks.json`. The step is warn-only; the `codex-hook-trust` and `guest-harness-trust` checks
-  are the gates, and `codex-hook-trust` fails when a declared hook has no trusted row or is modified.
+  repair after it renders `hooks.json` and then fails the target on `--check`. The other repair steps are warn-only; the
+  `codex-hook-trust` and `guest-harness-trust` checks are the gates, and `codex-hook-trust` fails when a declared hook
+  has no trusted row or is modified.
 
 ## Probe and restart-list guarantees
 

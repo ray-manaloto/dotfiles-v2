@@ -396,7 +396,9 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                         "bash",
                         "-c",
                         'mise -C "$HOME" run -q codex:hook-trust --repair --managed-plugins-only </dev/null'
-                        " || echo 'WARN codex:hook-trust --repair failed; the codex-hook-trust check will report it' >&2",
+                        " || echo 'WARN codex:hook-trust --repair failed' >&2;"
+                        # The verdict is the read-only check: it fails the Mac target on an untrusted declared hook.
+                        ' mise -C "$HOME" run -q codex:hook-trust --check </dev/null',
                     ],
                 ),
             ],

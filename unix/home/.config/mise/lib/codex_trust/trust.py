@@ -584,25 +584,27 @@ def _is_repo_managed_user_hook(
         return False
     if not same:
         return False
-    return str(row.get("command") or "") in _declared_user_hook_commands()
+    declared = (str(row.get("eventName") or ""), str(row.get("command") or ""))
+    return declared in _declared_user_hooks()
 
 
-def _declared_user_hook_commands() -> frozenset[str]:
-    """Every hook command the repo declares for the shared hooks.json (dcg, heredoc hint, planning guard, learn)."""
+def _declared_user_hooks() -> frozenset[tuple[str, str]]:
+    """Every (Codex eventName, command) the repo declares for the shared hooks.json (dcg, heredoc hint, planning guard, learn)."""
     assets = Path(__file__).resolve().parents[2] / "assets" / "codex"
-    commands: set[str] = set()
+    declared_hooks: set[tuple[str, str]] = set()
     for name in ("dcg-hooks.json", "learn-hooks.json"):
         try:
             declared = orjson.loads((assets / name).read_bytes())
         except (OSError, ValueError):
             continue
         groups = declared.get("hooks") if isinstance(declared, dict) else None
-        for entries in (groups or {}).values():
+        for event, entries in (groups or {}).items():
+            event_name = event[:1].lower() + event[1:]  # PreToolUse -> preToolUse
             for entry in entries if isinstance(entries, list) else []:
                 for hook in entry.get("hooks", []) if isinstance(entry, dict) else []:
                     if isinstance(hook, dict) and isinstance(hook.get("command"), str):
-                        commands.add(hook["command"])
-    return frozenset(commands)
+                        declared_hooks.add((event_name, hook["command"]))
+    return frozenset(declared_hooks)
 
 
 def _load_managed_codex_spec(

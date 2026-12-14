@@ -757,12 +757,16 @@ def test_repo_managed_hook_source_path_is_compared_resolved(tmp_path: Path) -> N
     link.symlink_to(real)
     row = {
         "source": "user",
-        "eventName": "preToolUse",
-        "command": sorted(trust._declared_user_hook_commands())[0],
+        "eventName": sorted(trust._declared_user_hooks())[0][0],
+        "command": sorted(trust._declared_user_hooks())[0][1],
     }
     assert trust._is_repo_managed_user_hook(row, real, str(link / "hooks.json"))
     assert trust._is_repo_managed_user_hook(row, link, str(real / "hooks.json"))
     assert not trust._is_repo_managed_user_hook(row, real, str(tmp_path / "hooks.json"))
+    # A declared command registered under another event is not the declared hook.
+    assert not trust._is_repo_managed_user_hook(
+        {**row, "eventName": "notAnEvent"}, real, str(real / "hooks.json")
+    )
 
 
 def test_repo_managed_hook_symlink_loop_is_a_non_match(tmp_path: Path) -> None:
@@ -772,8 +776,8 @@ def test_repo_managed_hook_symlink_loop_is_a_non_match(tmp_path: Path) -> None:
     loop.symlink_to(loop)
     row = {
         "source": "user",
-        "eventName": "preToolUse",
-        "command": sorted(trust._declared_user_hook_commands())[0],
+        "eventName": sorted(trust._declared_user_hooks())[0][0],
+        "command": sorted(trust._declared_user_hooks())[0][1],
     }
     assert not trust._is_repo_managed_user_hook(row, tmp_path, str(loop / "hooks.json"))
     assert not trust._is_repo_managed_user_hook(row, loop, str(tmp_path / "hooks.json"))
