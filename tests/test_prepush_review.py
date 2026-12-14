@@ -116,7 +116,7 @@ def test_parse_findings_reads_priority_file_line_and_title(tmp_path):
 def test_base_is_resolved_in_one_place(tmp_path):
     assert pr.resolve_base(tmp_path, "release") == "release"
     assert pr.resolve_base(tmp_path, "") == "main"
-    (tmp_path / ".shipkit.toml").write_text('base_branch = "trunk"\n')
+    (tmp_path / ".shipkit.toml").write_text('[ship]\nbase_branch = "trunk"\n')
     assert pr.resolve_base(tmp_path, "") == "trunk"
     assert pr.resolve_base(tmp_path, "x") == "x"
 
@@ -325,3 +325,84 @@ def test_push_gate_accepts_a_cap_reached_receipt(repo, tmp_path):
     assert (
         guard._prepush_review_problems(repo / ".git", "refs/heads/wt/demo", tree) == []
     )
+
+
+def _receipt(repo: Path) -> Path:
+    return next((repo / ".git" / "prepush-review").glob("*.json"))
+
+
+def _recs(repo: Path) -> list:
+    return json.loads(_receipt(repo).read_text())["rounds"]
+
+
+def test_top_level_base_branch_is_not_what_shipkit_reads(tmp_path):
+    (tmp_path / ".shipkit.toml").write_text('base_branch = "trunk"\n')
+    assert pr.resolve_base(tmp_path, "") == "main"
+
+
+@pytest.mark.parametrize(
+    "garbage", ["[1, 2]", "not json {", '{"rounds": null}', '{"rounds": [1]}']
+)
+def test_a_malformed_receipt_is_not_reviewed_and_never_reopens_the_rounds(
+    repo, tmp_path, garbage, capsys
+):
+    codex = fake_codex(tmp_path, [CLEAN])
+    assert run(repo, codex) == 0 and count(codex) == 1
+    _receipt(repo).write_text(garbage)
+    edit(repo, "print(11)\n")
+    assert run(repo, codex) == 0 and count(codex) == 1  # no new Codex call
+    assert "receipt unreadable" in capsys.readouterr().out
+    data = json.loads(_receipt(repo).read_text())
+    assert data["rounds_unknown"] is True
+    assert data["rounds"][-1]["status"] == "not_reviewed"
+    edit(repo, "print(12)\n")  # a later tree stays closed too
+    assert run(repo, codex) == 0 and count(codex) == 1
+    assert not list(_receipt(repo).parent.glob("*.tmp"))
+
+
+def test_a_bold_or_numbered_priority_line_is_never_read_as_clean(
+    repo, tmp_path, capsys
+):
+    text = "1. [P1] Fails open — a.py:3\n- **[P2] Other** — a.py:4\n"
+    assert run(repo, fake_codex(tmp_path, [text])) == 0
+    rec = _recs(repo)[-1]
+    assert rec["status"] == "not_reviewed" and "not fully parsed" in rec["reason"]
+    assert Path(rec["reason"].split("raw output: ")[1].rstrip(")")).read_text() == text
+    assert "not reviewed" in capsys.readouterr().out
+
+
+def test_unresolved_base_and_empty_diff_write_a_receipt_for_the_push_gate(
+    repo, tmp_path
+):
+    guard = _guard()
+    codex = fake_codex(tmp_path, [CLEAN])
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    assert run(repo, codex, "--base", "nope") == 0
+    assert (
+        guard._prepush_review_problems(repo / ".git", "refs/heads/wt/demo", tree) == []
+    )
+    git(repo, "checkout", "-q", "main")
+    git(repo, "checkout", "-q", "-b", "wt/empty")
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    assert run(repo, codex) == 0 and count(codex) == 0
+    assert (
+        guard._prepush_review_problems(repo / ".git", "refs/heads/wt/empty", tree) == []
+    )
+
+
+@pytest.mark.parametrize(("marker", "refused"), [(None, False), ("1", True)])
+def test_push_gate_asks_for_the_review_receipt_only_when_ship_ran_the_step(
+    repo, monkeypatch, marker, refused
+):
+    guard = _guard()
+    monkeypatch.setenv("DOTFILES_PR_SHIP", "1")
+    monkeypatch.delenv("DOTFILES_OWNER_PUSH", raising=False)
+    monkeypatch.delenv("DOTFILES_PREPUSH_REVIEW", raising=False)
+    if marker:
+        monkeypatch.setenv("DOTFILES_PREPUSH_REVIEW", marker)
+    sha = git(repo, "rev-parse", "HEAD")
+    line = f"refs/heads/wt/demo {sha} refs/heads/wt/demo {'0' * 40}\n"
+    rc, lines = guard._check_push(repo, line)
+    assert any("pre-push review receipt" in x for x in lines) is refused
+    if refused:
+        assert "pr:ship` again" in "\n".join(lines) and rc == 1

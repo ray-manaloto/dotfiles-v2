@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -28,6 +29,7 @@ CAP_TEXT = "unverified after the round cap: escalate to the lead"
 TIMEOUT_S = 600
 BLOCKING = ("P0", "P1")
 FINDING = re.compile(r"^[-*]?\s*\[(P[0-3])\]\s*(.+)$")
+PRIORITY_TAG = re.compile(r"\[P[0-3]\]")
 WHERE = re.compile(r"^(.*?)\s+[—-]+\s+(\S+?):(\d+)(?:-\d+)?\s*$")
 
 
@@ -47,13 +49,14 @@ def git(root: Path, *args: str) -> str:
 
 
 def resolve_base(root: Path, explicit: str) -> str:
-    """The one place the target branch is decided: --base, else `.shipkit.toml` base_branch (what shipkit uses), else main."""
+    """The one place the target branch is decided: --base, else `.shipkit.toml` [ship] base_branch (what shipkit uses), else main."""
     if explicit:
         return explicit
     try:
-        configured = tomllib.loads(
-            (root / ".shipkit.toml").read_text(encoding="utf-8")
-        ).get("base_branch")
+        ship = tomllib.loads((root / ".shipkit.toml").read_text(encoding="utf-8")).get(
+            "ship"
+        )
+        configured = ship.get("base_branch") if isinstance(ship, dict) else None
     except (OSError, tomllib.TOMLDecodeError):
         configured = None
     return configured if isinstance(configured, str) and configured.strip() else "main"
@@ -80,6 +83,38 @@ def parse_findings(text: str, root: Path) -> list[dict]:
             }
         )
     return found
+
+
+def load_rounds(path: Path) -> tuple[list[dict], bool]:
+    """(rounds, unreadable). A missing receipt is a fresh branch; any malformed one is unreadable, never an empty history."""
+    if not path.exists():
+        return [], False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], True
+    rounds = data.get("rounds") if isinstance(data, dict) else None
+    if (
+        not isinstance(rounds, list)
+        or not all(isinstance(r, dict) for r in rounds)
+        or data.get("rounds_unknown")
+    ):
+        return [], True
+    return rounds, False
+
+
+def write_receipt(path: Path, branch: str, rounds: list[dict], unknown: bool) -> None:
+    """Atomic: a temp file in the same directory, then rename."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(
+        json.dumps(
+            {"branch": branch, "rounds_unknown": unknown, "rounds": rounds}, indent=2
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    os.replace(tmp, path)
 
 
 def run_codex(root: Path, base_sha: str, codex: str) -> tuple[str, str]:
@@ -132,21 +167,6 @@ def main(argv: list[str] | None = None) -> int:
         f"refs/remotes/origin/{base}^{{commit}}",
     ) or git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{base}^{{commit}}")
     tree = git(root, "rev-parse", "HEAD^{tree}")
-    if not base_sha or not tree:
-        say(
-            f"pr:review-prepush: not reviewed: cannot resolve base {base!r} (not blocking)"
-        )
-        return 0
-    merge_base = git(root, "merge-base", base_sha, "HEAD")
-    if not merge_base or not git(root, "diff", "--name-only", merge_base, "HEAD"):
-        say("pr:review-prepush: nothing to review (no change against the base)")
-        return 0
-    if git(root, "status", "--porcelain", "--untracked-files=no"):
-        say(
-            "pr:review-prepush: tracked files have uncommitted changes; commit them first (Codex reads the worktree)",
-            err=True,
-        )
-        return 2
     branch = git(root, "branch", "--show-current") or "detached"
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     path = (
@@ -154,14 +174,42 @@ def main(argv: list[str] | None = None) -> int:
         / "prepush-review"
         / f"{hashlib.sha256(branch.encode()).hexdigest()[:12]}.json"
     )
-    try:
-        receipt = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        receipt = {}
-    rounds = (
-        receipt.get("rounds", []) if isinstance(receipt.get("rounds"), list) else []
-    )
-    key = f"{tree}:{merge_base}"
+    rounds, unknown = load_rounds(path)
+    merge_base = git(root, "merge-base", base_sha, "HEAD") if base_sha else ""
+    key = f"{tree}:{merge_base or 'none'}"
+
+    def not_reviewed(reason: str) -> int:
+        """Record `not reviewed: <reason>` for this tree (the push gate needs a receipt); never blocks."""
+        rec = {
+            "key": key,
+            "tree": tree,
+            "base": base_sha,
+            "status": "not_reviewed",
+            "reason": reason,
+            "findings": [],
+        }
+        write_receipt(
+            path, branch, [r for r in rounds if r.get("key") != key] + [rec], unknown
+        )
+        say(
+            f"pr:review-prepush: not reviewed: {reason} (not blocking; recorded in the receipt)"
+        )
+        return 0
+
+    if not base_sha or not tree or not common:
+        return not_reviewed(f"cannot resolve base {base!r}")
+    if not merge_base or not git(root, "diff", "--name-only", merge_base, "HEAD"):
+        return not_reviewed("nothing to review (no change against the base)")
+    if git(root, "status", "--porcelain", "--untracked-files=no"):
+        say(
+            "pr:review-prepush: tracked files have uncommitted changes; commit them first (Codex reads the worktree)",
+            err=True,
+        )
+        return 2
+    if unknown:
+        return not_reviewed(
+            "receipt unreadable: round count unknown, no further review on this branch"
+        )
     rnd: dict[str, Any] | None = next(
         (r for r in rounds if r.get("key") == key and r.get("status") == "reviewed"),
         None,
@@ -177,11 +225,11 @@ def main(argv: list[str] | None = None) -> int:
                 "reason": CAP_TEXT,
                 "findings": reviewed[-1].get("findings", []),
             }
-            rounds = [r for r in rounds if r.get("key") != key] + [rnd]
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                json.dumps({"branch": branch, "rounds": rounds}, indent=2) + "\n",
-                encoding="utf-8",
+            write_receipt(
+                path,
+                branch,
+                [r for r in rounds if r.get("key") != key] + [rnd],
+                unknown,
             )
             say(f"pr:review-prepush: ROUND CAP REACHED on {branch}: {CAP_TEXT}")
             say(
@@ -196,19 +244,18 @@ def main(argv: list[str] | None = None) -> int:
             "base": base_sha,
             "wall_seconds": round(time.monotonic() - t0, 1),
         }
+        found = parse_findings(text, root) if not why else []
+        if not why and len(PRIORITY_TAG.findall(text)) > len(found):
+            raw = path.with_suffix(".raw.txt")
+            raw.parent.mkdir(parents=True, exist_ok=True)
+            raw.write_text(text, encoding="utf-8")
+            why = f"output not fully parsed (raw output: {raw})"
         if why:
             rnd.update(status="not_reviewed", reason=why, findings=[])
         else:
-            rnd.update(
-                status="reviewed",
-                round=len(reviewed) + 1,
-                findings=parse_findings(text, root),
-            )
-        rounds = [r for r in rounds if r.get("key") != key] + [rnd]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps({"branch": branch, "rounds": rounds}, indent=2) + "\n",
-            encoding="utf-8",
+            rnd.update(status="reviewed", round=len(reviewed) + 1, findings=found)
+        write_receipt(
+            path, branch, [r for r in rounds if r.get("key") != key] + [rnd], unknown
         )
     if rnd["status"] == "not_reviewed":
         say(

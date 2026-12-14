@@ -99,6 +99,7 @@ MAX_OUTPUT_TAIL = 800
 MIN_PROOF_LEN = 15
 MIN_EVIDENCE_LEN = 20
 ZERO_SHA_RE = re.compile(r"^0+$")
+PREPUSH_REVIEW_ENV = "DOTFILES_PREPUSH_REVIEW"  # exported by pr:ship only after it ran tasks/py/prepush_review.py
 SHIP_PUSH_ENV = "DOTFILES_PR_SHIP"
 OWNER_PUSH_ENV = "DOTFILES_OWNER_PUSH"
 SEPARATORS = frozenset(
@@ -2045,6 +2046,8 @@ def _prepush_review_problems(
         rounds = json.loads(path.read_text(encoding="utf-8")).get("rounds", [])
     except (OSError, ValueError, AttributeError):
         rounds = []
+    if not isinstance(rounds, list):
+        rounds = []
     mine = [
         r
         for r in rounds
@@ -2052,7 +2055,7 @@ def _prepush_review_problems(
     ]
     if not mine:
         return [
-            f"no pre-push review receipt for tree {tree_sha[:7]}; run `pr:ship` (it runs tasks/py/prepush_review.py)"
+            f"no pre-push review receipt for tree {tree_sha[:7]} although pr:ship ran the review step: the branch changed after it; commit, then run `pr:ship` again"
         ]
     last = mine[-1]
     if (
@@ -2287,7 +2290,7 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
         )
         report_root = _layer_worktree(repo_root, local_ref) if via_stack else repo_root
         problems += _push_ref_problems(report_root, common_dir, local_sha)
-        if via_ship:
+        if via_ship and os.environ.get(PREPUSH_REVIEW_ENV) == "1":
             rc_t, tree = _git_output(
                 repo_root, "rev-parse", "--verify", f"{local_sha}^{{tree}}"
             )

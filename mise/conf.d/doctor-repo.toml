@@ -65,6 +65,10 @@ exec_line=$(grep -n '^DOTFILES_PR_SHIP=1 exec ' tasks/pr/ship | head -n 1 | cut 
 test -n "$review"
 test -n "$exec_line"
 test "$review" -lt "$exec_line"
+marker=$(grep -n '^export DOTFILES_PREPUSH_REVIEW=1$' tasks/pr/ship | head -n 1 | cut -d: -f1)
+test -n "$marker"
+test "$review" -lt "$marker"
+test "$marker" -lt "$exec_line"
 test -x tasks/pr/review-prepush
 ls tasks/*/prepush_review.py >/dev/null
 grep -q '^## Code Review Rules$' unix/home/.agents/AGENTS.md
