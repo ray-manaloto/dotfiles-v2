@@ -96,6 +96,7 @@ if [ -f "$rel" ]; then
   if [ "$have" = "$pin" ]; then echo "pwf-store: present at $have"; exit 0; fi
   echo "pwf-store: FAIL store is at $have, the Codex marketplace pin is $pin"; exit 1
 fi
+[ ! -e "$HOME/.local/share/agy-pwf/current" ] && [ ! -L "$HOME/.local/share/agy-pwf/current" ] || { echo "pwf-store: FAIL $HOME/.local/share/agy-pwf/current exists but has no readable release manifest"; exit 1; }
 echo "pwf-store: WARNING store absent (not built by bootstrap:agy-pwf, or the Codex plugin is not installed or pinned); shipkit worktree new fails in this guest"; exit 0
 '''
 hint = "Run `mise run bootstrap:reviewer-plugins && mise run bootstrap:agy-pwf` in the guest. Details: `mise run doctor:explain pwf-store`."
