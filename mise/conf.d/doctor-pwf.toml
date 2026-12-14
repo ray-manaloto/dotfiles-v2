@@ -79,3 +79,24 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = "python3 -I -B tasks/py/doctor_checks.py landed-plan-open-phases"
 timeout = "60s"
 hint = "Run `mise run pwf:landed-audit` from the main checkout, then `--apply` to close and archive merged-open plans. Details: `mise run doctor:explain landed-plan-open-phases`."
+
+# Guest-only state fact: is the planning-with-files release store (read by `shipkit worktree new`) present and at the pinned commit?
+# Fails only when the store exists but is not the pin; an absent store is a printed WARNING with its cause (exit 0, shown by doctor:explain and doctor:matrix).
+[doctor.checks.pwf-store]
+description = "Guest: the planning-with-files release store is present at the Codex marketplace pin; absent (WARNING with cause) or at another revision (fails)"
+timeout = "60s"
+run = '''
+[ "${container:-}" = docker ] || { echo "pwf-store: skipped (not a guest)"; exit 0; }
+rel="$HOME/.local/share/agy-pwf/current/.agy-pwf-release.json"
+section='/^\[marketplaces\.planning-with-files\]/,/^\[/'
+pin="$(sed -n "$section{s/^ref = \"\([0-9a-f]\{40\}\)\"\$/\1/p;}" "$HOME/.codex/config.toml" 2>/dev/null | head -n 1)"
+cache="$HOME/.codex/plugins/cache/planning-with-files/planning-with-files"
+if [ -f "$rel" ]; then
+  have="$(sed -n 's/.*"revision"[[:space:]]*:[[:space:]]*"\([0-9a-f]*\)".*/\1/p' "$rel" | head -n 1)"
+  if [ -z "$pin" ] || [ "$have" = "$pin" ]; then echo "pwf-store: present at ${have:-unknown}"; exit 0; fi
+  echo "pwf-store: FAIL store is at $have, the Codex marketplace pin is $pin"; exit 1
+fi
+if [ -z "$(ls -A "$cache" 2>/dev/null)" ]; then cause="the Codex planning-with-files plugin is not installed"; else cause="the Codex plugin cache is stale or has no receipt"; fi
+echo "pwf-store: WARNING store absent ($cause); shipkit worktree new fails in this guest"; exit 0
+'''
+hint = "Run `mise run bootstrap:reviewer-plugins && mise run bootstrap:agy-pwf` in the guest. Details: `mise run doctor:explain pwf-store`."

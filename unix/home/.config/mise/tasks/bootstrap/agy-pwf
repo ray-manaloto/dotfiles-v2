@@ -1,19 +1,76 @@
 #!/usr/bin/env bash
 #MISE description="Install the planning-with-files release store (~/.local/share/agy-pwf/current) from the Codex plugin cache so shipkit worktree new can read its manifest in a guest"
+#MISE depends=["bootstrap:reviewer-plugins"]
 set -euo pipefail
 
 # shipkit's worktree new reads ~/.local/share/agy-pwf/current/.agy-pwf-release.json. A Mac host fills it through the agy-pwf-sync
 # LaunchAgent and session hook; a guest has neither, so every bootstrap run syncs it once from the guest's own Codex plugin cache.
-# The image build has no Codex plugin cache yet and an unrelated HOME layout: skip there and wherever the cache is absent.
+# The image build has no Codex plugin cache yet and an unrelated HOME layout: skip there.
+#
+# The plugin cache must be the revision pinned in the Codex marketplace config (reviewer-plugins.json). `codex plugin add` keeps an
+# installed plugin whose version string is unchanged, so a guest synced before a pin bump keeps the old tree (same version,
+# older commit), and the Codex CLI writes no .codex-marketplace-install.json receipt. This task therefore refreshes a stale cache
+# with `codex plugin remove` + `codex plugin add` (no Codex sign-in needed: the marketplace is a public git repo), records the
+# receipt from the cache's own git HEAD (agy-pwf-sync re-verifies HEAD, provenance and a clean tree), and syncs again.
+# A store that cannot be built for a reason outside the sync (no plugin, no network) is one WARNING line and exit 0;
+# a cache that is still wrong after a refresh is a real defect and fails.
 [[ ${container:-} == docker ]] || exit 0
-cache="${HOME}/.codex/plugins/cache/planning-with-files"
-[[ -d ${cache} ]] || {
-	printf '%s\n' "bootstrap:agy-pwf: no Codex planning-with-files plugin cache at ${cache}; skipped" >&2
+
+remediation="mise run bootstrap:reviewer-plugins && mise run bootstrap:agy-pwf"
+warn() {
+	printf 'WARNING bootstrap:agy-pwf: %s; shipkit worktree new fails in this guest until it is fixed (remediation: %s)\n' "$1" "${remediation}" >&2
 	exit 0
 }
+
 hook="${HOME}/.gemini/config/hooks/agy-pwf-sync.py"
-[[ -f ${hook} ]] || {
-	printf '%s\n' "bootstrap:agy-pwf: ${hook} is missing; skipped" >&2
-	exit 0
+[[ -f ${hook} ]] || warn "${hook} is missing"
+
+plugin="planning-with-files@planning-with-files"
+cache="${HOME}/.codex/plugins/cache/planning-with-files/planning-with-files"
+codex="${HOME}/.local/bin/codex"
+config="${HOME}/.codex/config.toml"
+
+sync_store() { python3 -I -B "${hook}" --json </dev/null 2>&1; }
+
+cache_present() { [[ -d ${cache} ]] && [[ -n "$(ls -A "${cache}" 2>/dev/null)" ]]; }
+
+if cache_present; then
+	if out="$(sync_store)"; then
+		printf '%s\n' "${out}"
+		exit 0
+	fi
+	code="$(printf '%s\n' "${out}" | sed -n 's/.*"code": "\([a-z_]*\)".*/\1/p' | head -n 1)"
+	if [[ ${code} != blocked_incomplete_or_mismatched_cache ]]; then
+		printf '%s\n' "${out}" >&2
+		exit 1
+	fi
+fi
+
+# Absent or stale cache: refresh it to the pinned revision.
+[[ -x ${codex} ]] || warn "codex is not installed at ${codex}"
+[[ -f ${config} ]] || warn "${config} is missing, so the marketplace pin is unknown"
+section='/^\[marketplaces\.planning-with-files\]/,/^\[/'
+pin="$(sed -n "${section}{s/^ref = \"\([0-9a-f]\{40\}\)\"\$/\1/p;}" "${config}" | head -n 1)"
+source_url="$(sed -n "${section}{s/^source = \"\(.*\)\"\$/\1/p;}" "${config}" | head -n 1)"
+[[ -n ${pin} && -n ${source_url} ]] ||
+	warn "the Codex marketplace planning-with-files is not pinned to a commit in ${config}"
+
+timeout 300 "${codex}" plugin remove "${plugin}" </dev/null >/dev/null 2>&1 || true
+timeout 300 "${codex}" plugin add "${plugin}" </dev/null >/dev/null 2>&1 ||
+	warn "codex plugin add ${plugin} failed (marketplace unreachable or plugin not installable)"
+
+refreshed=0
+for dir in "${cache}"/*/; do
+	[[ -d ${dir} ]] || continue
+	[[ $(git -C "${dir}" rev-parse HEAD 2>/dev/null) == "${pin}" ]] || continue
+	if [[ ! -e ${dir}.codex-marketplace-install.json ]]; then
+		python3 -I -B -c 'import json, sys; json.dump({"source_type": "git", "source": sys.argv[2], "ref_name": sys.argv[3], "sparse_paths": [], "revision": sys.argv[3]}, open(sys.argv[1], "w"), indent=2)' \
+			"${dir}.codex-marketplace-install.json" "${source_url}" "${pin}"
+	fi
+	refreshed=1
+done
+[[ ${refreshed} == 1 ]] || {
+	printf '%s\n' "bootstrap:agy-pwf: codex plugin add left no cache at pinned revision ${pin} under ${cache}; compare the marketplace ref in ${config} with reviewer-plugins.json" >&2
+	exit 1
 }
 exec python3 -I -B "${hook}" --json </dev/null
