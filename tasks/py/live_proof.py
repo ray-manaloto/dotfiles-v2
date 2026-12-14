@@ -597,6 +597,7 @@ def run_env(
             argv,
             stdin=script_for(env, plan, run_id, exports, full),
             timeout=ENV_TIMEOUT_S,
+            keep_output=True,
         )
         parsed, problem = parse_output(out, env, plan, full)
         if rc != 0 and not parsed["items"] and not parsed["doctor"]:
@@ -959,16 +960,17 @@ def origin_repo(root: Path) -> str:
     return m.group(1) if m else ""
 
 
-def applies(root: Path) -> bool:
-    """The gate is dotfiles-v2's own: identity is the origin remote, never which files exist in the checkout."""
-    return origin_repo(root).lower() == gh_reply.PINNED_REPOSITORY.lower()
+def applies(root: Path, slug: str = "") -> bool:
+    """The gate is dotfiles-v2's own. Identity is the repository the caller names (`pr:finish --repo`, the PR's
+    destination) or else the origin remote; never which files exist in the checkout."""
+    return (slug or origin_repo(root)).lower() == gh_reply.PINNED_REPOSITORY.lower()
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
     root = Path(git(Path(args.repo), "rev-parse", "--show-toplevel").strip())
-    if not applies(root):
+    if not applies(root, args.slug):
         sys.stdout.write(
-            f"live-proof: not applicable ({origin_repo(root) or 'no origin remote'} is not {gh_reply.PINNED_REPOSITORY})\n"
+            f"live-proof: not applicable ({args.slug or origin_repo(root) or 'no origin remote'} is not {gh_reply.PINNED_REPOSITORY})\n"
         )
         return 0
     head, base = resolve(root, args)
@@ -1012,6 +1014,9 @@ def main(argv: list[str] | None = None) -> int:
         "--no-receipt", action="store_true", help="replays: record nothing"
     )
     sub.choices["gate"].add_argument("--at", choices=("ship", "merge"), required=True)
+    sub.choices["gate"].add_argument(
+        "--slug", default="", help="owner/name of the PR's destination repository"
+    )
     args = ap.parse_args(argv)
     try:
         return {"run": cmd_run, "gate": cmd_gate}[args.cmd](args)

@@ -700,7 +700,10 @@ def load_policy(root: Path) -> dict[str, Any]:
 
 
 def run(
-    argv: list[str], stdin: str | None = None, timeout: int = PROBE_TIMEOUT_S
+    argv: list[str],
+    stdin: str | None = None,
+    timeout: int = PROBE_TIMEOUT_S,
+    keep_output: bool = False,
 ) -> tuple[int, str, str]:
     is_main = threading.current_thread() is threading.main_thread()
     prev_sigterm = signal.getsignal(signal.SIGTERM) if is_main else None
@@ -766,9 +769,15 @@ def run(
             out, err = proc.communicate(stdin, timeout=timeout)
         except subprocess.TimeoutExpired:
             _kill_group(proc)
+            partial = ""
             with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.communicate(timeout=5)
-            return 124, "", f"timed out after {timeout}s: {argv[0]}"
+                partial = proc.communicate(timeout=5)[0] or ""
+            # keep_output: the rows printed before the timeout are evidence (a failure already seen stays a failure)
+            return (
+                124,
+                partial if keep_output else "",
+                f"timed out after {timeout}s: {argv[0]}",
+            )
         return proc.returncode, out, err
     finally:
         if installed:

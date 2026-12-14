@@ -1310,6 +1310,7 @@ def finish(args) -> int:
                     args.base,
                     "--at",
                     "merge",
+                    *(["--slug", args.repo] if args.repo else []),
                 ],
                 timeout=1500,
             )

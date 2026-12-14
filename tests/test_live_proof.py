@@ -478,3 +478,19 @@ def test_the_mac_transport_refuses_when_the_runner_is_not_the_mac_host(monkeypat
     monkeypatch.setattr(lp, "is_mac_host", lambda: False)
     res = lp.run_env("mac", {"checks": [], "tasks": {}, "check_scopes": {}}, {}, False)
     assert res["status"] == "unreachable" and "not the Mac host" in res["reason"]
+
+
+def test_rows_printed_before_a_timeout_are_kept_when_asked():
+    rc, out, _ = lp.rt.run(
+        ["bash", "-c", "echo LP-row; sleep 30"], timeout=1, keep_output=True
+    )
+    assert rc == 124 and "LP-row" in out
+    assert lp.rt.run(["bash", "-c", "echo x; sleep 30"], timeout=1)[1] == ""
+
+
+def test_the_destination_repository_the_caller_names_decides_applicability(tmp_path):
+    sh(tmp_path, "init", "-q", "-b", "main")
+    commit(tmp_path, {"mise.toml": "x\n"}, "base")
+    sh(tmp_path, "remote", "add", "origin", "https://github.com/someone/fork.git")
+    assert lp.applies(tmp_path) is False
+    assert lp.applies(tmp_path, "ray-manaloto/dotfiles-v2") is True

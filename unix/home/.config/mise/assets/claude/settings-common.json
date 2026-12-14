@@ -454,7 +454,10 @@
       "Bash(gh pr comment *OWNER-ACCEPT*)",
       "Bash(gh pr review *OWNER-ACCEPT*)",
       "Bash(gh issue comment *OWNER-ACCEPT*)",
-      "Bash(gh api *OWNER-ACCEPT*)"
+      "Bash(gh api * -f *OWNER-ACCEPT*)",
+      "Bash(gh api * -F *OWNER-ACCEPT*)",
+      "Bash(gh api * --field *OWNER-ACCEPT*)",
+      "Bash(gh api * --raw-field *OWNER-ACCEPT*)"
     ]
   },
   "autoCompactEnabled": true,
