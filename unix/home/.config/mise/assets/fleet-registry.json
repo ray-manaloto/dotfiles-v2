@@ -9,6 +9,13 @@
     "disk_warn_percent": 85,
     "disk_fail_percent": 95
   },
+  "admission": {
+    "psi_cpu_max": 90,
+    "psi_mem_max": 25,
+    "mem_level_max": 4,
+    "cpu_available_min": 8,
+    "load_factor": 2
+  },
   "workloads": [
     {
       "host": "mac",

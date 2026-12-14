@@ -34,7 +34,7 @@ Fix `mise run deps:bulk --apply` (no `--ship`) failing with "cannot discard side
 
 ## Next steps, in order
 
-1. HOLD: no hk/pytest gates, pr:ship-gates, pr:ship or deps:bulk --apply until the shepherd releases a slot (lead rule "Plan file + WIP cap 3"; Mac load was ~350). Wave position: the lead has not given one; ask the shepherd.
+1. HOLD: no hk/pytest gates, pr:ship-gates, pr:ship or deps:bulk --apply until the shepherd releases a slot (admission is resource-based: `mise run gate:slot --status --json`; Mac load was ~350). Wave position: the lead has not given one; ask the shepherd.
 2. With a slot: run the three new tests (`mise run py:test -- tests/test_deps_bulk.py tests/test_deps_bulk_mise.py -k "rollback or reordered"`); show red on old code for the keep-referenced and reorder tests; fix the refusal test if it still misbehaves.
 3. Commit by file name (message via file, `git commit -F`, trailer `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`); never --no-verify.
 4. Re-run `mise run deps:bulk --apply` on the worktree (needs a clean committed tree or it says "Cannot establish the source snapshot"); read the plan table to report coverage of #514, #574, #575, #582. Known from the plan: #574 google-colab-cli 0.8.1 is selected.

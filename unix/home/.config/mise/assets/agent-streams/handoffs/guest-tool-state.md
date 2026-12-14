@@ -37,7 +37,7 @@
 
 ## Next steps, in order
 
-1. Hold until the shepherd releases a slot (wave 2 #7, WIP cap 3). Start no gate:slot, pr:ship-gates or pr:ship before that.
+1. Hold until the shepherd releases a slot (wave 2 #7; admission is resource-based: `mise run gate:slot --status --json`). Start no gate:slot, pr:ship-gates or pr:ship before that.
 2. `git -C <worktree> fetch origin`. If origin/main moved, merge it (never rebase), then redo `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates`, and re-record Stage 1 (--record) and Stage 2 (--verify) for the new head.
 3. `~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "<title above>" --body-file <scratch>/guest-tool-state/prbody.md </dev/null`. Run it in the background: the slot wait can exceed 10 minutes. Do not wrap it in `timeout`, which kills the waiter. Read every bot thread.
 4. Per the lead: `mise run container:sync --project ray-manaloto/shipkit --target pc --ref wt/guest-tool-state` (proj-shipkit only; never recreate; leave the live agent alone). Then `mise run ready:table --refresh proj-shipkit`, run from the worktree. Expect (a) ok. Then run `mise doctor project` in the guest for (b).
