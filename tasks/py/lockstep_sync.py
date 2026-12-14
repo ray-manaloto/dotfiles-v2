@@ -393,14 +393,10 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                 (
                     "codex-hook-trust",
                     [
-                        "mise",
-                        "-C",
-                        str(Path.home()),
-                        "run",
-                        "-q",
-                        "codex:hook-trust",
-                        "--repair",
-                        "--managed-plugins-only",
+                        "bash",
+                        "-c",
+                        'mise -C "$HOME" run -q codex:hook-trust --repair --managed-plugins-only </dev/null'
+                        " || echo 'WARN codex:hook-trust --repair failed; the codex-hook-trust check will report it' >&2",
                     ],
                 ),
             ],

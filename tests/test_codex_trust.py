@@ -1185,3 +1185,24 @@ def test_managed_plugins_only_catches_subprocess_timeout_on_checkout(
             "planning-with-files",
         )
     assert err.value.code == "ERR_GIT_FAILED"
+
+
+def test_user_hook_state_row_without_a_hook_is_an_advisory_orphan(
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "config.toml"
+    stale = f"{tmp_path.resolve() / 'hooks.json'}:stop:1:0"
+    other = "/elsewhere/hooks.json:stop:0:0"
+    config.write_text(
+        f'[hooks.state."{stale}"]\ntrusted_hash = "sha256:old"\n'
+        f'[hooks.state."{other}"]\ntrusted_hash = "sha256:old"\n',
+        encoding="utf-8",
+    )
+    before = config.read_text(encoding="utf-8")
+    client = _FakeRpcClient(config_path=config, hooks_rows=[])
+    resp = repair_hook_trust(cwd=tmp_path, codex_home=tmp_path, client=client)
+    assert [(f.key, f.status, f.advisory) for f in resp.findings] == [
+        (stale, CodexHookStatus.ORPHANED, True)
+    ]
+    assert resp.rc == 0 and not resp.orphaned_keys and not resp.pruned_orphans
+    assert config.read_text(encoding="utf-8") == before

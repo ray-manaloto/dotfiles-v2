@@ -588,7 +588,7 @@ def _is_repo_managed_user_hook(
 
 
 def _declared_user_hook_commands() -> frozenset[str]:
-    """Every hook command the repo declares for the shared hooks.json (dcg, heredoc hint, learn)."""
+    """Every hook command the repo declares for the shared hooks.json (dcg, heredoc hint, planning guard, learn)."""
     assets = Path(__file__).resolve().parents[2] / "assets" / "codex"
     commands: set[str] = set()
     for name in ("dcg-hooks.json", "learn-hooks.json"):
