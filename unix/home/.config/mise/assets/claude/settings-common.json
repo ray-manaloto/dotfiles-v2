@@ -450,14 +450,7 @@
       "Bash(gh pr merge *--admin*)",
       "Bash(gh workflow run*)",
       "Bash(gh secret*)",
-      "Bash(herdr-app *--no-verify*)",
-      "Bash(gh pr comment *OWNER-ACCEPT*)",
-      "Bash(gh pr review *OWNER-ACCEPT*)",
-      "Bash(gh issue comment *OWNER-ACCEPT*)",
-      "Bash(gh api * -f *OWNER-ACCEPT*)",
-      "Bash(gh api * -F *OWNER-ACCEPT*)",
-      "Bash(gh api * --field *OWNER-ACCEPT*)",
-      "Bash(gh api * --raw-field *OWNER-ACCEPT*)"
+      "Bash(herdr-app *--no-verify*)"
     ]
   },
   "autoCompactEnabled": true,

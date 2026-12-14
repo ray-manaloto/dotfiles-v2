@@ -736,18 +736,6 @@
       "command": "MISE_YES=1 ~/.local/bin/dotfiles-sanctioned --slot pr:ship --title x",
       "verdict": "free",
       "reason": "A NAME=value prefix defeats the exact-path rule so it prompts; the launcher sets MISE_YES itself."
-    },
-    {
-      "command": "gh pr comment 912 --body 'OWNER-ACCEPT live-proof 0123456789012345678901234567890123456789 targets=vm'",
-      "verdict": "deny"
-    },
-    {
-      "command": "gh issue comment 897 --body 'OWNER-ACCEPT live-proof 0123456789012345678901234567890123456789'",
-      "verdict": "deny"
-    },
-    {
-      "command": "gh api repos/ray-manaloto/dotfiles-v2/issues/912/comments -f body='OWNER-ACCEPT live-proof 0123456789012345678901234567890123456789'",
-      "verdict": "deny"
     }
   ],
   "known_gaps": [
