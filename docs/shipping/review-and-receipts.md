@@ -193,21 +193,18 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
 
 ## Pre-push Codex review
 
-`tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) before the push, so review findings
-arrive before CI. It is the independent reviewer evidence Stage 1 consumes, not a second review contract. Run it on the
-committed head before recording Stage 1.
+`tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) before the push: one `codex review --base <sha>`
+pass in the caller's own worktree (the base is `--base`, else `.shipkit.toml` `base_branch`, else `main`).
 
-- **Reviewer:** one `codex review --base <sha>` pass (default prompt) in the caller's own worktree; Codex loads that
-  repository's `AGENTS.md`, including its `## Code Review Rules`. The base is resolved in one function: `--base`, else
-  `.shipkit.toml` `base_branch`, else `main`. Nothing else is required of the caller.
-- **Block:** a P0 or P1 stops the push (exit 3). P2 and P3 are printed and kept in the receipt. Stage 1 records a
-  disposition for every P2 (fixed, rejected with evidence, or deferred to an issue); the harm judgment is the Stage 1
-  reviewer's. This is a documented step: the guard does not check it yet.
-- **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json`, keyed to the tree and base: a message-only commit
-  reuses it, a content change is a new round.
+- **The value is the list.** The step prints every finding and writes it to the receipt. Only a P0 or P1 blocks the push (exit 3);
+  in the replay all 8 CI-class findings Codex matched were P2, so the block does not catch them. The task agent's READY report
+  names the receipt path and the independent reader judges the P2s from it. The guard does not check P2 dispositions.
+- **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json`, keyed to the tree and merge base (a message-only commit
+  reuses it). Where the hk `review-receipts` step runs, a `pr:ship` push needs a receipt for the pushed tree (reviewed with no
+  P0/P1, or not reviewed with a reason).
 - **Cap:** 3 reviewed rounds per branch; the 4th distinct tree exits 4 with "escalate to the lead". Nothing overrides it.
-- **Unavailable** (Codex missing, not signed in, quota, 10-minute timeout): `not reviewed: <reason>`, exit 0, printed by
-  `pr:ship`, retried next run, not counted as a round.
+- **Unavailable** (Codex missing, not signed in, quota, 10-minute timeout, empty output): `not reviewed: <reason>`, exit 0,
+  printed by `pr:ship`, retried next run, not counted as a round.
 
 ## Enforcement
 

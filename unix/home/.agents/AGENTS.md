@@ -202,8 +202,8 @@ before merge, P2 normal, P3 low.
 - **Recurring classes:** an identity or ownership decision made by heuristic; state changed before a step that can
   fail; a parse, lookup or check that fails open; a secret or private path printed or written to a log, file or PR;
   behaviour that differs between environments (OS, container, VM, remote host, another repository).
-- **Blocks the push:** a P0 or P1. Record every P2 with a disposition in Stage 1 (fixed, rejected with evidence, or
-  deferred to an issue); settled items are not raised again.
+- **Blocks the push:** a P0 or P1. Every P2 and P3 is listed in the receipt and the READY report for the independent
+  reader to judge; settled items are not raised again.
 
 ## Context7 docs lookup
 

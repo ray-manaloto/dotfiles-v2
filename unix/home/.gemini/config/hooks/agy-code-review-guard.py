@@ -2027,6 +2027,48 @@ def _pushed_paths(repo_root: Path, local_sha: str) -> list[str] | None:
     return [line for line in out.splitlines() if line.strip()]
 
 
+def _prepush_review_problems(
+    common_dir: Path, local_ref: str, tree_sha: str
+) -> list[str]:
+    """The pushed tree needs a pre-push review receipt (tasks/py/prepush_review.py): reviewed with no P0/P1, or not reviewed with a reason."""
+    branch = (
+        local_ref[len("refs/heads/") :]
+        if local_ref.startswith("refs/heads/")
+        else local_ref
+    )
+    path = (
+        common_dir
+        / "prepush-review"
+        / f"{hashlib.sha256(branch.encode()).hexdigest()[:12]}.json"
+    )
+    try:
+        rounds = json.loads(path.read_text(encoding="utf-8")).get("rounds", [])
+    except (OSError, ValueError, AttributeError):
+        rounds = []
+    mine = [
+        r
+        for r in rounds
+        if isinstance(r, dict) and str(r.get("key", "")).startswith(tree_sha + ":")
+    ]
+    if not mine:
+        return [
+            f"no pre-push review receipt for tree {tree_sha[:7]}; run `pr:ship` (it runs tasks/py/prepush_review.py)"
+        ]
+    last = mine[-1]
+    if last.get("status") == "not_reviewed" and str(last.get("reason", "")).strip():
+        return []
+    blocking = [
+        f
+        for f in last.get("findings") or []
+        if isinstance(f, dict) and f.get("priority") in ("P0", "P1")
+    ]
+    if last.get("status") != "reviewed" or blocking:
+        return [
+            f"the pre-push review of tree {tree_sha[:7]} is not clean (open P0/P1 or an unusable receipt)"
+        ]
+    return []
+
+
 def _push_ref_problems(repo_root: Path, common_dir: Path, local_sha: str) -> list[str]:
     """Why a wt/* head may not be pushed: receipts, review report and Stage 2 for that sha."""
     rc, tree_sha = _git_output(
@@ -2242,6 +2284,15 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
         )
         report_root = _layer_worktree(repo_root, local_ref) if via_stack else repo_root
         problems += _push_ref_problems(report_root, common_dir, local_sha)
+        if via_ship:
+            rc_t, tree = _git_output(
+                repo_root, "rev-parse", "--verify", f"{local_sha}^{{tree}}"
+            )
+            problems += (
+                _prepush_review_problems(common_dir, local_ref, tree)
+                if rc_t == 0
+                else []
+            )
         if problems:
             rc = 1
             lines.extend(

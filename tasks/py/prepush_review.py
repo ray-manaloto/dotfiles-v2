@@ -2,7 +2,7 @@
 """Independent pre-push review: one `codex review` pass against one resolved base, run by `pr:ship` before the push.
 
 Keeps a receipt keyed to the exact tree (a message-only commit does not void it). Only P0/P1 findings block
-(exit 3); P2/P3 are recorded and printed, and Stage 1 records a disposition for every P2. At most MAX_ROUNDS
+(exit 3); P2/P3 are recorded and printed for the independent reader. At most MAX_ROUNDS
 reviewed rounds per branch, then exit 4 ("escalate to the lead"): there is no override. A reviewer that is
 unavailable (missing, not signed in, quota, timeout) is recorded as "not reviewed: <reason>" and exits 0.
 Runs in the caller's own worktree and needs nothing from it beyond git (an optional `.shipkit.toml` names the base).
@@ -209,10 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     for f in findings:
         say(f"  [{f['priority']}] {f['file']}:{f['line']} {f['title']}")
-    if any(f["priority"] == "P2" for f in findings):
-        say(
-            "pr:review-prepush: Stage 1 must record a disposition (fixed / rejected with evidence / deferred to an issue) for every P2"
-        )
+    say(f"pr:review-prepush: receipt {path} (list every finding in the READY report)")
     if any(f["priority"] in BLOCKING for f in findings):
         say(
             "pr:review-prepush: BLOCKED by P0/P1 findings: fix, commit and run pr:ship again (a new round)",

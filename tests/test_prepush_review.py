@@ -141,7 +141,8 @@ def test_p2_and_p3_are_recorded_and_printed_but_do_not_block(repo, tmp_path, cap
     assert run(repo, codex) == 0
     out = capsys.readouterr().out
     assert (
-        "0 P0, 0 P1, 1 P2, 1 P3" in out and "Stage 1 must record a disposition" in out
+        "0 P0, 0 P1, 1 P2, 1 P3" in out
+        and "list every finding in the READY report" in out
     )
 
 
@@ -254,3 +255,56 @@ def test_a_branch_with_no_change_against_the_base_runs_no_review(
 
 def test_only_top_level_finding_headers_count(tmp_path):
     assert pr.parse_findings("  - [P1] quoted example — a.py:1\n", tmp_path) == []
+
+
+# ---- the hk pre-push gate (agy-code-review-guard.py) requires a review receipt for the pushed tree
+
+
+def _guard():
+    import importlib.util
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "unix/home/.gemini/config/hooks/agy-code-review-guard.py"
+    )
+    spec = importlib.util.spec_from_file_location("guard_under_test", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_push_gate_needs_a_review_receipt_for_the_pushed_tree(repo, tmp_path):
+    guard = _guard()
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    common = repo / ".git"
+    ref = "refs/heads/wt/demo"
+    assert (
+        "no pre-push review receipt"
+        in guard._prepush_review_problems(common, ref, tree)[0]
+    )
+    assert run(repo, fake_codex(tmp_path, [CLEAN])) == 0
+    assert guard._prepush_review_problems(common, ref, tree) == []
+    # a different pushed tree has no receipt
+    edit(repo, "print(7)\n")
+    assert guard._prepush_review_problems(
+        common, ref, git(repo, "rev-parse", "HEAD^{tree}")
+    )
+
+
+def test_push_gate_accepts_not_reviewed_with_a_reason_and_refuses_open_p1(
+    repo, tmp_path
+):
+    guard = _guard()
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    common, ref = repo / ".git", "refs/heads/wt/demo"
+    assert run(repo, tmp_path / "nope") == 0  # not reviewed: codex is not installed
+    assert guard._prepush_review_problems(common, ref, tree) == []
+    receipt = next((common / "prepush-review").glob("*.json"))
+    data = json.loads(receipt.read_text())
+    data["rounds"][0].update(
+        status="reviewed",
+        findings=[{"priority": "P1", "file": "a.py", "line": 1, "title": "x"}],
+    )
+    receipt.write_text(json.dumps(data))
+    assert "not clean" in guard._prepush_review_problems(common, ref, tree)[0]
