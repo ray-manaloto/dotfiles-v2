@@ -47,7 +47,6 @@ ENGINE_ROOT = HERE.parents[2]
 G = "unix/home/.config/mise/"
 RECEIPT_FILENAME = "live-proof-receipt.json"
 REMOTE_SCRIPT = HERE.parents[1] / "lib/live-proof-remote.sh"
-EXPORT_PATHS = (G.rstrip("/"), "mise", "tasks", "mise.toml")
 STATIC_ENVS = ("mac", "pc", "vm", "ctr-pc", "ctr-mac")
 HOST_ONLY = frozenset(
     STATIC_ENVS
@@ -56,7 +55,9 @@ ENV_TIMEOUT_S = 900
 MIN_REASON = 20
 DECL_RE = re.compile(r"^#\s*live-proof:\s*(.+?)\s*$", re.MULTILINE)
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-FAILING = frozenset({"fail", "error"})
+OK_STATUSES = frozenset(
+    {"pass", "skipped"}
+)  # ready_table.doctor_cell reads every other status as red
 
 
 class Refused(Exception):
@@ -107,18 +108,16 @@ def env_classes(path: str) -> set[str]:
     return everything
 
 
-def check_bodies(root: Path, ref: str) -> dict[str, tuple[str, str]]:
-    """{check name: (run body, "global" | "repo")} for every doctor check declared at `ref`."""
-    out: dict[str, tuple[str, str]] = {}
-    for kind, prefix, accepts in (
-        ("global", G + "conf.d/", lambda n: "/doctor-" in n),
-        ("repo", "mise/", lambda n: "/doctor-" in n or n.endswith("/doctor/mise.toml")),
-    ):
+def check_bodies(root: Path, ref: str) -> dict[str, tuple[str, str, str]]:
+    """{check name: (run body, "global" | "repo", the whole spec as JSON)} for every doctor check declared at `ref`, in any
+    toml file under the global conf.d or the repo-level mise config."""
+    out: dict[str, tuple[str, str, str]] = {}
+    for kind, prefix in (("global", G + "conf.d/"), ("repo", "mise/")):
         names = git(
             root, "ls-tree", "-r", "--name-only", ref, "--", prefix
         ).splitlines()
         for n in names:
-            if not n.endswith(".toml") or not accepts(n):
+            if not n.endswith(".toml"):
                 continue
             try:
                 data = tomllib.loads(git(root, "show", f"{ref}:{n}"))
@@ -127,8 +126,17 @@ def check_bodies(root: Path, ref: str) -> dict[str, tuple[str, str]]:
             for name, spec in data.get("doctor", {}).get("checks", {}).items():
                 run = spec.get("run") if isinstance(spec, dict) else None
                 if isinstance(run, str):
-                    out[name] = (run, kind)
+                    out[name] = (run, kind, json.dumps(spec, sort_keys=True))
     return out
+
+
+def doctor_file_is_checks_only(root: Path, ref: str, path: str) -> bool:
+    """False when a doctor-*.toml also carries tools, env or settings: that is a config change, whatever the file name."""
+    try:
+        data = tomllib.loads(git(root, "show", f"{ref}:{path}"))
+    except (Refused, tomllib.TOMLDecodeError):
+        return False
+    return set(data) <= {"doctor"}
 
 
 def parse_declaration(text: str) -> dict[str, Any]:
@@ -160,6 +168,11 @@ def task_declaration(root: Path, head: str, name: str) -> dict[str, Any]:
     return {"mode": "none", "reason": "not declared"}
 
 
+def is_new_task(name: str) -> bool:
+    """True for a bootstrap task the engine's own tree does not know: its declaration is the PR's own word."""
+    return not (ENGINE_ROOT / G / "tasks/bootstrap" / name).is_file()
+
+
 def make_plan(root: Path, head: str, base: str) -> dict[str, Any]:
     """What this change needs: tier, changed items, the environment classes that execute them."""
     paths = [
@@ -170,6 +183,15 @@ def make_plan(root: Path, head: str, base: str) -> dict[str, Any]:
         if p
     ]
     tier = "items" if not paths else ci_changes.live_proof_tier(paths)
+    if tier == "items" and any(
+        p.endswith(".toml")
+        and os.path.basename(p).startswith("doctor-")
+        and p.startswith((G + "conf.d/", "mise/"))
+        and exists_at(root, head, p)
+        and not doctor_file_is_checks_only(root, head, p)
+        for p in paths
+    ):
+        tier = "full"
     live = [
         p
         for p in paths
@@ -194,6 +216,18 @@ def make_plan(root: Path, head: str, base: str) -> dict[str, Any]:
             else set(STATIC_ENVS)
         )
     runnable_tasks = {n: d for n, d in tasks.items() if d["mode"] != "none"}
+    # a new (or renamed) task that declares "none" cannot be checked by anyone: the owner has to accept it
+    new_undeclared = sorted(
+        n for n, d in tasks.items() if d["mode"] == "none" and is_new_task(n)
+    )
+    if (
+        tier == "items"
+        and live
+        and not changed_checks
+        and not runnable_tasks
+        and not new_undeclared
+    ):
+        tier = "full"  # a script, lib or config the checks read changed: only the whole doctor sees its effect
     return {
         "tier": tier,
         "paths": paths,
@@ -203,6 +237,7 @@ def make_plan(root: Path, head: str, base: str) -> dict[str, Any]:
         "check_scopes": {n: head_checks[n][1] for n in changed_checks},
         "tasks": runnable_tasks,
         "no_check_mode": sorted(n for n in tasks if n not in runnable_tasks),
+        "new_undeclared": new_undeclared,
         "nothing_runnable": not changed_checks
         and not runnable_tasks
         and tier != "full",
@@ -212,10 +247,10 @@ def make_plan(root: Path, head: str, base: str) -> dict[str, Any]:
 # ---- exports ----------------------------------------------------------------------------------------------------
 
 
-def build_export(root: Path, ref: str, check_names: list[str], whole: bool) -> str:
-    """base64 tar.gz: `git archive ref` plus one `.lp/check.<n>.sh` body per check. The items tier needs only the config
-    tree, tasks and repo mise config; the full doctor reads the whole checkout, so a partial export would fail on both refs."""
-    have = ["."] if whole else [p for p in EXPORT_PATHS if exists_at(root, ref, p)]
+def build_export(root: Path, ref: str, check_names: list[str]) -> str:
+    """base64 tar.gz: `git archive ref` of the whole checkout plus one `.lp/check.<n>.sh` body per check. Checks read files
+    all over the repo (hooks, hk.pkl, docs), so a partial export would fail on both refs and read as "pre-existing"."""
+    have = ["."]
     raw = subprocess.run(
         ["git", "-C", str(root), "archive", "--format=tar", ref, "--", *have],
         capture_output=True,
@@ -243,14 +278,20 @@ def build_export(root: Path, ref: str, check_names: list[str], whole: bool) -> s
 
 def held_targets() -> tuple[dict[str, str], dict[str, Any]]:
     """The lock-step hold file only: an env var is not owner state, so DOTFILES_LOCKSTEP_HOLD is ignored here."""
-    saved = os.environ.pop("DOTFILES_LOCKSTEP_HOLD", None)
+    scrubbed = {
+        k: os.environ.pop(k)
+        for k in (
+            "DOTFILES_LOCKSTEP_HOLD",
+            "XDG_STATE_HOME",
+        )  # neither is owner state: the hold is under the real home
+        if k in os.environ
+    }
     try:
         held, _ = ls.held_targets()
+        obj = ls.read_json(ls.state_dir(False) / "hold")
     finally:
-        if saved is not None:
-            os.environ["DOTFILES_LOCKSTEP_HOLD"] = saved
+        os.environ.update(scrubbed)
     meta: dict[str, Any] = {}
-    obj = ls.read_json(ls.state_dir(False) / "hold")
     if obj:
         meta = {k: obj.get(k) for k in ("owner", "since", "reason") if obj.get(k)}
     return held, meta
@@ -335,9 +376,11 @@ def parse_output(
             _, ref, blob = line.split("|", 2)
             try:
                 rows = json.loads(gzip.decompress(base64.b64decode(blob)))["checks"]
-                doctor[ref] = {r["name"]: str(r.get("status")) for r in rows}
+                got = {r["name"]: str(r.get("status")) for r in rows}
+                if got:  # an empty or unparsable result is "no doctor result", never "no failures"
+                    doctor[ref] = got
             except (ValueError, KeyError, OSError, TypeError):
-                doctor[ref] = {}
+                pass
             continue
         if line.startswith("LP|"):
             lines += 1
@@ -384,11 +427,11 @@ def judge_item(item: dict[str, Any]) -> str:
 def judge_doctor(doctor: dict[str, dict[str, str]]) -> dict[str, str]:
     out: dict[str, str] = {}
     for name, status in doctor.get("head", {}).items():
-        if status not in FAILING:
+        if status in OK_STATUSES:
             continue
         out[name] = (
             "pre-existing-failure"
-            if doctor.get("base", {}).get(name) in FAILING
+            if doctor.get("base", {}).get(name, "pass") not in OK_STATUSES
             else "NEW-FAILURE"
         )
     return out
@@ -402,7 +445,11 @@ def env_status(items: dict[str, str], doctor_bad: dict[str, str]) -> str:
 
 
 def cleanup_script(run_id: str) -> str:
-    return f'for d in /tmp/lpg.{run_id}.??????; do [ -d "$d" ] && printf "leftover %s\\n" "$d" && rm -r -- "$d"; done; true\n'
+    """Runs on a second connection: removes any scratch dir of this run and exits non-zero unless it is gone."""
+    return (
+        f'for d in /tmp/lpg.{run_id}.??????; do [ -d "$d" ] || continue; printf "leftover %s\\n" "$d"; rm -r -- "$d"; '
+        f'[ ! -e "$d" ] || {{ printf "leftover-FAILED %s\\n" "$d"; exit 3; }}; done\n'
+    )
 
 
 def run_env(
@@ -412,7 +459,7 @@ def run_env(
     argv = transport(env)
     run_ids: list[str] = []
     # one retry when the transport itself failed before anything ran (tart exec flakes under load)
-    for _attempt in range(2):
+    for _attempt in range(3):
         run_id = secrets.token_hex(6)
         run_ids.append(run_id)
         rc, out, err = rt.run(
@@ -537,8 +584,8 @@ def run_proof(
         record["wall_seconds"] = round(time.monotonic() - t0, 1)
         return record
     exports = {
-        "head": build_export(root, head, plan["checks"], full),
-        "base": build_export(root, base, plan["checks"], full),
+        "head": build_export(root, head, plan["checks"]),
+        "base": build_export(root, base, plan["checks"]),
     }
     results: dict[str, dict[str, Any]] = {}
     if serial or len(runnable) < 2:
@@ -622,6 +669,11 @@ def gate_problems(
     needed = ["items", "full"] if plan["tier"] == "full" else ["items"]
     problems: list[str] = []
     ok_accept = accepted or set()
+    for n in plan["new_undeclared"]:
+        if f"task:{n}" not in ok_accept:
+            problems.append(
+                f"task {n} is new and declares no check mode: nothing can prove it; the owner comments `OWNER-ACCEPT live-proof {head} targets=task:{n}` on the PR"
+            )
     classes = set(plan["classes"])
     for tier in needed:
         rec = (entry.get("runs") or {}).get(tier)
@@ -652,6 +704,10 @@ def gate_problems(
                 f"the {tier}-tier receipt has no proj-* discovery result: rerun `{cmd}`"
             )
         for name, e in sorted(envs.items()):
+            if e.get("cleanup_ok") is False:
+                problems.append(
+                    f"{name}: the scratch dir could not be verified removed ({tier} tier): clean it up and rerun `{cmd}`"
+                )
             if e.get("status") == "NEW-FAILURE":
                 problems.append(
                     f"{name}: NEW failure on the head ({tier} tier); fix it, nothing can accept it"
@@ -664,8 +720,19 @@ def gate_problems(
 
 
 def resolve_base(root: Path, head: str, base: str) -> str:
-    ref = base if SHA_RE.match(base) else f"refs/remotes/origin/{base}"
-    return git(root, "merge-base", ref, head).strip()
+    if SHA_RE.match(base):
+        return git(root, "merge-base", base, head).strip()
+    # a branch name: the fetched remote ref, then a local ref, then main (a wider diff, so never a weaker proof)
+    for ref in (
+        f"refs/remotes/origin/{base}",
+        f"refs/heads/{base}",
+        "refs/remotes/origin/main",
+    ):
+        try:
+            return git(root, "merge-base", ref, head).strip()
+        except Refused:
+            continue
+    raise Refused(f"cannot resolve a merge base for {base} and {head[:8]}")
 
 
 # ---- commands ---------------------------------------------------------------------------------------------------
@@ -743,9 +810,11 @@ def cmd_gate(args: argparse.Namespace) -> int:
             root, head, base, "items", args
         )  # "again at merge": the cheap tier runs afresh on the exact sha
         sys.stdout.write("live proof re-run at merge:\n" + render(record) + "\n")
-    problems = gate_problems(
-        root, head, base, args.at, owner_accepted_targets(root, head)
-    )
+    problems = gate_problems(root, head, base, args.at)
+    if problems:  # only a blocked gate needs the GitHub lookup for an owner acceptance
+        problems = gate_problems(
+            root, head, base, args.at, owner_accepted_targets(root, head)
+        )
     for p in problems:
         sys.stderr.write(f"live-proof: {p}\n")
     return 1 if problems else 0

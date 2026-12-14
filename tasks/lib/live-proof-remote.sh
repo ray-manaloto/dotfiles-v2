@@ -15,10 +15,13 @@ G=unix/home/.config/mise
 REAL_HOME=$HOME
 case ${LP_RUN} in *[!0-9a-f]* | '') exit 97 ;; esac
 S=$(mktemp -d "/tmp/lpg.${LP_RUN}.XXXXXX") || exit 97
-case $S in /tmp/lpg.${LP_RUN}.??????) ;; *) exit 97 ;; esac
-case $S/ in "$REAL_HOME"/*) exit 97 ;; esac # never under $HOME: the ancestor walk would load the real user config
 cleanup() { cd / && rm -r -- "$S"; }
 trap cleanup EXIT
+case $S in /tmp/lpg.${LP_RUN}.??????) ;; *)
+	trap - EXIT; exit 97
+	;;
+esac
+case $S/ in "$REAL_HOME"/*) exit 97 ;; esac # never under $HOME: the ancestor walk would load the real user config
 mkdir -p "$S/head" "$S/base"
 base64 -d <<'LP_HEAD_EXPORT' | tar -xz -C "$S/head"
 @HEAD_B64@
@@ -76,7 +79,7 @@ for ref in head base; do
 			for rel in ${tinputs//,/ }; do
 				[ -e "$REAL_HOME/$rel" ] || continue
 				mkdir -p "$H/$(dirname "$rel")"
-				ln -s "$REAL_HOME/$rel" "$H/$rel"
+				cp -R "$REAL_HOME/$rel" "$H/$rel" # a copy: a task that writes its input must not write the real one
 			done
 			(
 				cd "$S/$ref" || exit 99

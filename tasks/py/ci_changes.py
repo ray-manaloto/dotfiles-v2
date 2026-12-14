@@ -170,8 +170,14 @@ LIVE_PROOF_PREFIXES = (
     "tasks/vm/",
     "tasks/pc/",
     "docker/ubuntu/",
+    "unix/home/.gemini/config/",
+    "unix/home/.local/bin/",
 )
 LIVE_PROOF_FILES = (
+    "hk.pkl",
+    ".miserc.toml",
+    "fnox.toml",
+    "tasks/py/doctor_checks.py",
     "tasks/py/lockstep_sync.py",
     "tasks/py/live_proof.py",
     "tasks/py/owner_acceptance.py",
@@ -188,7 +194,13 @@ LIVE_PROOF_CONFIG_PREFIXES = (
     "unix/home/.config/mise/.miserc",
     "unix/home/.config/mise/miserc",
 )
-LIVE_PROOF_CONFIG_FILES = ("mise.toml", "mise.lock")
+LIVE_PROOF_CONFIG_FILES = (
+    "mise.toml",
+    "mise.lock",
+    "hk.pkl",
+    ".miserc.toml",
+    "fnox.toml",
+)
 
 
 def live_proof_tier(paths: list[str]) -> str:

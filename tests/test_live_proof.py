@@ -76,7 +76,9 @@ def test_renamed_scoped_path_is_not_missed(repo):
     root, base = repo
     sh(root, "mv", CHECK, "docs/moved.toml")
     head = commit(root, {}, "rename")
-    assert lp.make_plan(root, head, base)["tier"] == "items"
+    assert (
+        lp.make_plan(root, head, base)["tier"] == "full"
+    )  # a removed check: nothing to run, so the whole doctor
 
 
 # ---- declarations ----------------------------------------------------------------------------------------------
@@ -98,10 +100,17 @@ def test_parse_declaration_forms():
     )  # unparsable: no mode
 
 
-# altitude-ok: tests the engine-wins decision of our own code; it reads one real declaration only as input
-def test_task_declaration_comes_from_the_engine_tree_not_the_head(repo):
+def test_task_declaration_comes_from_the_engine_tree_not_the_head(
+    repo, tmp_path, monkeypatch
+):
     root, _base = repo
-    name = "agy-pwf"  # declared check-mode in the engine's own tree
+    name = "agy-pwf"
+    engine = (
+        tmp_path / "engine" / lp.G / "tasks/bootstrap"
+    )  # a fixture engine tree, not the real one
+    engine.mkdir(parents=True)
+    (engine / name).write_text("# live-proof: scratch-home inputs=.x\n")
+    monkeypatch.setattr(lp, "ENGINE_ROOT", tmp_path / "engine")
     head = commit(
         root,
         {f"{lp.G}tasks/bootstrap/{name}": "# live-proof: none rewritten by the PR\n"},
@@ -257,8 +266,9 @@ def test_unreachable_target_blocks_until_the_owner_accepts_it(changed):
     )
     assert lp.gate_problems(root, head, base, "ship", {"vm"}) == []
     assert any(
-        "pc" in p for p in lp.gate_problems(root, head, base, "ship", {"pc"})
-    )  # only the named target
+        "vm: not proven" in p
+        for p in lp.gate_problems(root, head, base, "ship", {"pc"})
+    )  # only the named target is accepted
 
 
 def test_held_target_is_listed_and_never_blocks(changed):
@@ -325,3 +335,24 @@ def test_owner_acceptance_needs_a_human_admin_and_the_exact_sha_and_kind():
 
 def test_owner_acceptance_for_a_pr_that_does_not_exist_yet_is_empty():
     assert oa.lookup("o/r", None, "live-proof", SHA) == []
+
+
+def test_a_new_task_declaring_no_check_mode_needs_an_owner_acceptance(repo, tmp_path):
+    root, base = repo
+    head = commit(
+        root,
+        {"unix/home/.config/mise/tasks/bootstrap/zz-new": "# live-proof: none x\n"},
+        "new task",
+    )
+    plan = lp.make_plan(root, head, base)
+    assert plan["new_undeclared"] == ["zz-new"]
+    record(root, head, base, GREEN)
+    assert any("zz-new" in p for p in lp.gate_problems(root, head, base, "ship"))
+    assert lp.gate_problems(root, head, base, "ship", {"task:zz-new"}) == []
+
+
+def test_a_script_change_no_check_body_covers_escalates_to_the_full_doctor(repo):
+    root, base = repo
+    head = commit(root, {"unix/home/.config/mise/lib/helper.sh": "echo x\n"}, "lib")
+    plan = lp.make_plan(root, head, base)
+    assert plan["tier"] == "full" and not plan["nothing_runnable"]
