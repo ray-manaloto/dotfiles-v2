@@ -193,7 +193,9 @@ def make_plan(root: Path, head: str, base: str) -> dict[str, Any]:
         ).split("\0")
         if p
     ]
-    tier = "items" if not paths else ci_changes.live_proof_tier(paths)
+    tier = (
+        "none" if not paths else ci_changes.live_proof_tier(paths)
+    )  # an empty diff changes nothing
     if tier == "items" and any(
         p.endswith(".toml")
         and os.path.basename(p).startswith("doctor-")
@@ -815,6 +817,9 @@ def gate_problems(
     return problems
 
 
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
 def resolve_base(root: Path, head: str, base: str) -> str:
     if SHA_RE.match(base):
         return git(root, "merge-base", base, head).strip()
@@ -828,7 +833,8 @@ def resolve_base(root: Path, head: str, base: str) -> str:
             return git(root, "merge-base", ref, head).strip()
         except Refused:
             continue
-    raise Refused(f"cannot resolve a merge base for {base} and {head[:8]}")
+    # no base at all (a repo with no main): the empty tree, so every path counts as changed (more proof, never less)
+    return EMPTY_TREE
 
 
 # ---- commands ---------------------------------------------------------------------------------------------------
@@ -836,7 +842,7 @@ def resolve_base(root: Path, head: str, base: str) -> str:
 
 def resolve(root: Path, args: argparse.Namespace) -> tuple[str, str]:
     head = git(root, "rev-parse", args.head or "HEAD").strip()
-    return head, resolve_base(root, args.base or "main", head)
+    return head, resolve_base(root, head, args.base or "main")
 
 
 def do_run(

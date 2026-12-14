@@ -399,3 +399,10 @@ def test_a_hold_that_is_gone_invalidates_a_held_record(changed, monkeypatch):
     assert any("hold is gone" in p for p in lp.gate_problems(root, head, base, "ship"))
     monkeypatch.setattr(lp, "currently_held", lambda name: True)
     assert lp.gate_problems(root, head, base, "ship") == []
+
+
+def test_no_resolvable_base_means_the_empty_tree_so_everything_counts(repo):
+    root, _base = repo
+    head = sh(root, "rev-parse", "HEAD")
+    assert lp.resolve_base(root, head, "no-such-branch") == lp.EMPTY_TREE
+    assert lp.make_plan(root, head, lp.EMPTY_TREE)["tier"] != "none"
