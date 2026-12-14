@@ -555,3 +555,41 @@ def test_a_unit_that_never_brings_its_container_up_fails_the_restore(monkeypatch
     report["stopped_containers"] = ["acu-trial"]
     assert pu.restore(report) is False
     assert report["errors"][-1]["code"] == "restore-failed"
+
+
+def test_a_failed_unit_lookup_fails_the_stop_and_the_restore_closed(monkeypatch):
+    host = _UnitHost(active={"acu-trial.service"})
+    real = host.sh
+
+    def broken_show(argv, **kw):
+        if argv[:2] == ["systemctl", "show"]:
+            return 1, "Failed to connect to bus"
+        return real(argv, **kw)
+
+    monkeypatch.setattr(pu, "sh", broken_show)
+    monkeypatch.setattr(pu, "live_agent_containers", lambda names: [])
+    report = pu.new_report("run", "20261214T000004")
+    assert pu.stop_containers(report, False) is False
+    assert report["errors"][-1]["code"] == "container-stop-failed"
+    assert _calls(host, "docker", "stop") == []
+    report["stopped_containers"] = ["acu-trial"]
+    assert pu.restore(report) is False
+    assert report["errors"][-1]["code"] == "restore-failed"
+
+
+def test_an_unreadable_container_state_after_a_unit_stop_is_not_taken_as_stopped(
+    monkeypatch,
+):
+    host = _UnitHost(active={"acu-trial.service"})
+    real = host.sh
+
+    def unreadable(argv, **kw):
+        if argv[:2] == ["docker", "inspect"]:
+            return 1, "Cannot connect to the Docker daemon"
+        return real(argv, **kw)
+
+    monkeypatch.setattr(pu, "sh", unreadable)
+    monkeypatch.setattr(pu, "live_agent_containers", lambda names: [])
+    report = pu.new_report("run", "20261214T000005")
+    pu.stop_containers(report, False)
+    assert ["-t", "30", "acu-trial"] in _calls(host, "docker", "stop")
