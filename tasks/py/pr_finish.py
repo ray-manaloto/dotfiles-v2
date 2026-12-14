@@ -682,12 +682,16 @@ CODERABBIT_LIMIT_MARKER = (
 _CR_COMMENT_LINE = re.compile(r"^<!--(?:(?!-->).)*-->$")
 _CR_NOTICE_END = "<!-- end of auto-generated comment: rate limited by coderabbit.ai -->"
 # CodeRabbit's fixed boilerplate regions, each a start marker, an allowlist of line shapes and an end marker.
+_CR_SHARE_HOSTS = (
+    r"(?:twitter\.com|mastodon\.social|www\.reddit\.com|www\.linkedin\.com)"
+)
 _CR_REGIONS = {
     "<!-- autopilot:start -->": (
         "<!-- autopilot:end -->",
         (
             re.compile(
-                r"^[-*] \[ \] <!-- \{.*\} --> <strong title=.*Autofix</strong>.*$"
+                r'^[-*] \[ \] <!-- \{"checkboxId":"[0-9a-f-]+"\} --> <strong title="[^"<>]*">Autofix</strong>'
+                r" · [^<>]*$"
             ),
         ),
     ),
@@ -695,17 +699,26 @@ _CR_REGIONS = {
         "<!-- tips_end -->",
         (
             re.compile(
-                r"^Thanks for using \[CodeRabbit\]\(https://coderabbit\.ai[^)]*\)!.*$"
+                r"^Thanks for using \[CodeRabbit\]\(https://coderabbit\.ai\?[^)\s]*\)! It's free for OSS, and your "
+                r"support helps us grow\. If you like it, consider giving us a shout-out\.$"
             ),
             re.compile(
                 r"^</?(?:details|dl|dd)>$|^<br>$|^<summary><strong>Share</strong></summary>$"
             ),
-            re.compile(r"^[-*] \[(?:X|Mastodon|Reddit|LinkedIn)\]\(https://[^\s)]+\)$"),
+            re.compile(
+                r"^[-*] \[(?:X|Mastodon|Reddit|LinkedIn)\]\(https://"
+                + _CR_SHARE_HOSTS
+                + r"/[^\s)]+\)$"
+            ),
         ),
     ),
     "<!-- review_stack_entry_start -->": (
         "<!-- review_stack_entry_end -->",
-        (re.compile(r'^<a href="https://app\.coderabbit\.ai/[^"]*">.*</a>$'),),
+        (
+            re.compile(
+                r'^<a href="https://app\.coderabbit\.ai/change-stack/[^"]*"><picture>.*</picture></a>$'
+            ),
+        ),
     ),
 }
 
