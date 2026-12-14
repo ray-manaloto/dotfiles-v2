@@ -121,9 +121,9 @@ GUEST_OWNER_LINE = (
 def guest_signal(
     environ: dict[str, str] | None = None, home: Path | None = None
 ) -> str:
-    """Why this machine is a dotfiles-v2 guest, or "" on the lead host. Same signals as the doctor checks
-    (`_is_guest`) and the guest launchers: `container=docker` (set on every guest container) or the VM's
-    `vm-env.sh` marker. The lead host owns the lock-step sync; a guest never marks it dirty or runs a runner."""
+    """Why this machine is a dotfiles-v2 guest, or "" on the lead host. The doctor's `_is_guest` signals minus
+    `/.dockerenv`: `container=docker` (set on every guest container by the launchers, D46) or the VM's `vm-env.sh`
+    marker. `/.dockerenv` is left out so a gate run inside a guest can still exercise the lead-host path. The lead host owns the lock-step sync; a guest never marks it dirty or runs a runner."""
     env = os.environ if environ is None else environ
     if env.get("container") == "docker":
         return "container=docker"
