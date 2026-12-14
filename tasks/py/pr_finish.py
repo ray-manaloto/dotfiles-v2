@@ -1778,10 +1778,6 @@ def finish(args) -> int:
                 + " the merge call"
             )
         else:
-            try:  # the bot and review gates took minutes: read the receipts again right before the merge request
-                override_note = red_sync_gate(args, repo) or override_note
-            except Fail as exc:
-                soft_fail(args, str(exc))
             if guest and not args.dry_run:
                 # The gates took minutes: the guest worktree must still be exactly what was verified.
                 recheck = guest_call(guest.state, root, branch, args.sha)
@@ -1789,6 +1785,10 @@ def finish(args) -> int:
                     raise Fail(
                         "the guest worktree changed while the gates ran; nothing was merged, re-run pr:finish"
                     )
+            try:  # the bot and review gates took minutes: read the receipts again right before the merge request
+                override_note = red_sync_gate(args, repo) or override_note
+            except Fail as exc:
+                soft_fail(args, str(exc))
             try:
                 step(
                     merge_argv(args.pr, repo["name"], args.sha, queue["enabled"]),

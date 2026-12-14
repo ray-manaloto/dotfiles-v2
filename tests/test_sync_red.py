@@ -196,3 +196,14 @@ def test_a_newer_failure_still_credits_its_ok_targets(tmp_path):
         receipt("r3", "ok", 3, **{"ctr-pc": "ok"}),
     )
     assert kind(state) == "pass"
+
+
+def test_a_target_failure_does_not_hide_a_dispatcher_error(tmp_path):
+    both = {**receipt("r1", "failed", 1, pc="failed"), "error": "discovery failed"}
+    again = receipt("r2", "ok", 2, pc="ok")
+    assert sr.verdict(seed(tmp_path, both, again), False)["targets"] == ["<dispatcher>"]
+
+
+def test_a_receipt_that_cannot_be_ordered_is_unreadable(tmp_path):
+    bad = {**receipt("r1", "failed", 1, pc="failed"), "finished_unix_ns": "soon"}
+    assert kind(seed(tmp_path, bad)) == "unreadable"

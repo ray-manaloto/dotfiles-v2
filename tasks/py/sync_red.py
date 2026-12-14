@@ -77,10 +77,7 @@ def retry_command(names: list[str]) -> str:
 
 
 def _finished(receipt: dict) -> int:
-    try:
-        return int(receipt.get("finished_unix_ns") or 0)
-    except (TypeError, ValueError):
-        return 0
+    return int(receipt["finished_unix_ns"])
 
 
 def _main_receipts(state: Path) -> tuple[list[dict], str]:
@@ -100,7 +97,13 @@ def _main_receipts(state: Path) -> tuple[list[dict], str]:
         if data["ref"] != "main":
             continue
         seen[str(data.get("run_id") or path.stem)] = data
-    ordered = sorted(seen.values(), key=_finished, reverse=True)
+    try:
+        ordered = sorted(seen.values(), key=_finished, reverse=True)
+    except (KeyError, TypeError, ValueError):
+        return (
+            [],
+            "a receipt has no readable finished_unix_ns, so the runs cannot be ordered",
+        )
     return ordered, ""
 
 
@@ -127,7 +130,11 @@ def _outstanding(
             if isinstance(r, dict) and r.get("status") in {"ok", "held"}
         }
         if status == "failed":
-            names = failed_targets(receipt) or [DISPATCHER]
+            names = failed_targets(receipt) + (
+                [DISPATCHER]
+                if receipt.get("error") or not failed_targets(receipt)
+                else []
+            )
             bad = [
                 n
                 for n in names
