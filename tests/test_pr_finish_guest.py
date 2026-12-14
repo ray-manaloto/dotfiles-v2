@@ -69,10 +69,7 @@ def test_transport_names_follow_the_lockstep_targets():
         "mac",
         "-p",
     ]
-    assert (
-        gm.transport_args("proj-agent-pipelines")[5] == "ray-manaloto/agent-pipelines"
-    )
-    for bad in ("pc", "mac", "proj-", "vm; x", ""):
+    for bad in ("pc", "mac", "proj-agent-pipelines", "vm; x", ""):
         with pytest.raises(gm.GuestError):
             gm.transport_args(bad)
 
@@ -91,7 +88,13 @@ def guest_fx(tmp_path: Path):
     (mac / "tasks/pr/land-after").write_text(
         f'#!/bin/sh\necho "land-after $*" >> "{f.calls}"\n'
     )
+    (mac / "tasks/pr/land-dotfiles").write_text(
+        f'#!/bin/sh\necho "land-dotfiles $*" >> "{f.calls}"\n'
+    )
     (mac / ".git/info/exclude").write_text("tasks/\n")
+    # origin is the repository's URL; fetches are redirected to the guest's main checkout
+    git(mac, "remote", "set-url", "origin", "https://github.com/o/r.git")
+    git(mac, "config", f"url.{guest_main}.insteadOf", "https://github.com/o/r.git")
     stub = Path(f.bin / "mise")
     stub.write_text(
         f"""#!/bin/sh
@@ -166,12 +169,16 @@ def test_guest_real_run_merges_then_records_and_lands_in_the_guest_then_the_main
         log.index(m)
         for m in (
             "gh pr merge 9",
-            "mise run learn:record-review",
-            "mise run pr:land",
+            f"mise -C {f.main} run learn:record-review",
+            f"mise -C {f.main} run pr:land",
+            "land-dotfiles --apply",
             "land-after",
         )
     ]
     assert order == sorted(order), log
+    assert "mise run learn" not in log, (
+        "guest tasks resolve from the guest's main checkout, not the PR worktree"
+    )
     assert not f.wt.exists(), "the guest worktree is removed by the guest land"
     assert f"main checkout on main at {f.sha}" in r.stdout
 
@@ -189,6 +196,9 @@ def test_guest_real_run_merges_then_records_and_lands_in_the_guest_then_the_main
         ("no-receipt", "record Stage 1"),
         ("no-pin", "no PLAN_ID is pinned"),
         ("mac-not-main", "is on feature, not main"),
+        ("guest-main-off-main", "main checkout is on 'feature'"),
+        ("unreadable-plan", "exists but cannot be read"),
+        ("foreign-mac-checkout", "is not a checkout of o/r"),
     ],
 )
 def test_guest_refusals_happen_before_the_merge(tmp_path, setup, needle):
@@ -214,6 +224,12 @@ def test_guest_refusals_happen_before_the_merge(tmp_path, setup, needle):
         (f.wt / "mise.local.toml").unlink()
     elif setup == "mac-not-main":
         git(mac, "checkout", "-q", "-b", "feature")
+    elif setup == "guest-main-off-main":
+        git(f.main, "checkout", "-q", "-b", "feature")
+    elif setup == "unreadable-plan":
+        (f.wt / ".planning/PID/task_plan.md").chmod(0)
+    elif setup == "foreign-mac-checkout":
+        git(mac, "config", "remote.origin.url", "https://github.com/o/elsewhere.git")
     if setup == "dirty":
         subprocess.run(["git", "-C", str(f.wt), "add", "-N", "tracked"], check=True)
     r = guest_finish(f, mac, *NO_NEW, sha=sha)
@@ -267,3 +283,25 @@ def test_a_vanished_worktree_without_a_landed_merge_is_refused(tmp_path):
     r = guest_finish(f, mac, *NO_NEW)
     assert r.returncode == 1 and "has no worktree on wt/fixture" in r.stderr
     assert "land-after" not in f.log()
+
+
+def test_foreign_origin_refusal_does_not_echo_credentials(tmp_path):
+    f, mac = guest_fx(tmp_path)
+    git(
+        f.main,
+        "remote",
+        "set-url",
+        "origin",
+        "https://user:" + "tok" + "en@example.com/o/r.git",
+    )
+    r = guest_finish(f, mac, *NO_NEW)
+    assert r.returncode == 1 and "refusing a foreign checkout" in r.stderr
+    assert "tok" + "en" not in r.stderr and "user:" not in r.stderr
+
+
+def test_unpublished_commits_on_the_mac_main_stop_before_the_post_land_steps(tmp_path):
+    f, mac = guest_fx(tmp_path)
+    git(mac, "commit", "-q", "--allow-empty", "-m", "unpublished")
+    r = guest_finish(f, mac, *NO_NEW)
+    assert r.returncode == 1 and "not the fetched origin/main" in r.stderr
+    assert "land-after" not in f.log() and "land-dotfiles" not in f.log()

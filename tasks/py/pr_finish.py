@@ -1257,18 +1257,42 @@ def main_checkout_preflight(args, main_root: str) -> None:
 
 
 def finish_main_checkout(args, main_root: str, msha: str) -> int:
-    """Fast-forward the Mac main checkout to the merge commit and run the post-land step `pr:land` runs there."""
+    """Fast-forward the Mac main checkout to the fetched origin/main tip, which must hold the merge commit, then run
+    the post-land steps `pr:land` runs on the host: apply and check rendered dotfiles, trust, lock-step sync."""
     git = ["git", "-C", main_root, "-c", "core.hooksPath=/dev/null"]
     run_step(
         args,
-        [*git, "fetch", "-q", "--no-tags", "origin", "main"],
+        [
+            *git,
+            "fetch",
+            "-q",
+            "--no-tags",
+            "origin",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ],
         label="fetch origin main",
     )
+    if not args.dry_run:
+        tip = run([*git, "rev-parse", "refs/remotes/origin/main"]).strip()
+        held = subprocess.run(
+            [*git, "merge-base", "--is-ancestor", msha, tip],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+        )
+        if held.returncode != 0:
+            raise Fail(f"merge commit {msha} is not on the fetched origin/main {tip}")
     run_step(
         args,
-        [*git, "merge", "--ff-only", msha or "<merge-sha>"],
+        [*git, "merge", "--ff-only", "refs/remotes/origin/main"],
         label="fast-forward the main checkout",
     )
+    if not args.dry_run:
+        head = run([*git, "rev-parse", "HEAD"]).strip()
+        if head != tip:
+            raise Fail(
+                f"the main checkout is at {head}, not the fetched origin/main {tip} "
+                "(unpublished commits on main?); not running the post-land steps"
+            )
     keep = (
         "HOME",
         "USER",
@@ -1290,6 +1314,12 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
     clean["MISE_YES"] = "1"
     run_step(
         args,
+        ["bash", f"{main_root}/tasks/pr/land-dotfiles", "--apply", main_root],
+        label="land-dotfiles --apply (re-apply rendered dotfiles)",
+        env=clean,
+    )
+    run_step(
+        args,
         ["bash", f"{main_root}/tasks/pr/land-after", main_root],
         label="land-after (host trust, lock-step sync, dotfiles check)",
         env=clean,
@@ -1300,15 +1330,7 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
         )
         return 0
     cbranch = run(["git", "-C", main_root, "rev-parse", "--abbrev-ref", "HEAD"]).strip()
-    chead = run(["git", "-C", main_root, "rev-parse", "HEAD"]).strip()
-    say(f"merge sha {msha}; main checkout on {cbranch} at {chead}")
-    ancestor = subprocess.run(
-        ["git", "-C", main_root, "merge-base", "--is-ancestor", msha, chead],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-    )
-    if ancestor.returncode != 0:
-        raise Fail(f"merge commit {msha} is not an ancestor of the main checkout head")
+    say(f"merge sha {msha}; main checkout on {cbranch} at {tip}")
     if cbranch != "main":
         raise Fail(f"main checkout is on {cbranch}, not main")
     return 0
@@ -1340,7 +1362,7 @@ def main(argv: list) -> int:
     ap.add_argument(
         "--guest",
         default="",
-        help="Where the task worktree lives when the PR was shipped from a guest: vm, ctr-pc, ctr-mac or proj-<repo>",
+        help="Where the task worktree lives when the PR was shipped from a guest: vm, ctr-pc or ctr-mac",
     )
     args = ap.parse_args(argv)
     try:
@@ -1394,6 +1416,13 @@ def read_guest(args, proposals: list):
     if not branch.startswith("wt/"):
         raise Fail(f"PR #{args.pr} head {branch!r} is not a wt/* task branch")
     main_root = main_root_of_cwd()
+    origin = run(
+        ["git", "-C", main_root, "config", "--get", "remote.origin.url"]
+    ).strip()
+    if mod.repo_from_url(origin) != repo["name"].lower():
+        raise Fail(
+            f"the main checkout {main_root} is not a checkout of {repo['name']}; run pr:finish --guest from that repository"
+        )
     if args.base == "main":
         main_checkout_preflight(args, main_root)
     guest = guest_call(mod.Guest, args.guest, TRUSTED_ROOT, repo["name"])
@@ -1438,6 +1467,13 @@ def read_guest(args, proposals: list):
         soft_fail(
             args,
             f"guest {args.guest} has no mise task {', '.join(missing)}; the merge would strand the learn and land steps",
+        )
+    if facts["main_branch"] != "main" or facts["main_dirty"]:
+        soft_fail(
+            args,
+            f"guest {args.guest}'s main checkout is on {facts['main_branch']!r}"
+            + (" with tracked changes" if facts["main_dirty"] else "")
+            + "; pr:land there would refuse after the merge",
         )
     if not facts["shipkit"]:
         soft_fail(

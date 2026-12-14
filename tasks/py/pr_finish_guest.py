@@ -12,7 +12,8 @@ worktree. Each script is bracketed by nonce-marked sections, so login-shell nois
 worktree is the one entry of `git worktree list --porcelain` whose branch is the PR's head branch, in a checkout whose
 origin is the repository, at exactly the READY sha.
 
-Guest names are the lock-step target names (GLOSSARY.md): `vm`, `ctr-pc`, `ctr-mac` and `proj-<repo>`.
+Guest names are the lock-step target names (GLOSSARY.md) of the dotfiles-v2 guests: `vm`, `ctr-pc`, `ctr-mac`.
+Project guests (`proj-<repo>`) ship other repositories and are not finished here.
 
 Stdlib only; imported by pr_finish.py (which owns the refusal type, so this module raises GuestError).
 """
@@ -28,7 +29,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-GUEST_NAME = re.compile(r"^(vm|ctr-pc|ctr-mac|proj-[a-z0-9][a-z0-9-]*)$")
+GUEST_NAMES = ("vm", "ctr-pc", "ctr-mac")
 PLAN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # Tasks the guest always runs after the merge; their absence is found before the merge, never after it.
 # (learn:propose and learn:mark are added by pr:finish only when the run uses them.)
@@ -66,19 +67,7 @@ def transport_args(name: str) -> list:
             "dotfiles-v2",
             "bash -s",
         ]
-    if GUEST_NAME.match(name) and name.startswith("proj-"):
-        return [
-            "-q",
-            "container:shell",
-            "--target",
-            "pc",
-            "-p",
-            f"ray-manaloto/{name[len('proj-') :]}",
-            "bash -s",
-        ]
-    raise GuestError(
-        f"unknown guest {name!r} (expected vm, ctr-pc, ctr-mac or proj-<repo>)"
-    )
+    raise GuestError(f"unknown guest {name!r} (expected vm, ctr-pc or ctr-mac)")
 
 
 def repo_from_url(url: str) -> str:
@@ -198,13 +187,13 @@ class Guest:
         """
         ref = shlex.quote("refs/heads/" + branch)
         got = self.sh(
-            "sec origin\ngit remote get-url origin </dev/null 2>&1\n"
+            "sec origin\ngit config --get remote.origin.url </dev/null 2>&1\n"
             "sec worktrees\ngit worktree list --porcelain </dev/null 2>&1\n"
             f"sec branch\ngit show-ref --verify --quiet {ref} </dev/null && echo yes || echo no\n"
         )
         if repo_from_url(got["origin"]) != self.repo:
             raise GuestError(
-                f"the {self.name} project checkout's origin is {got['origin'].strip()!r}, not {self.repo}; refusing a foreign checkout"
+                f"the {self.name} project checkout's origin is {repo_from_url(got['origin']) or 'not a recognized GitHub remote'}, not {self.repo}; refusing a foreign checkout"
             )
         found = [
             e
@@ -265,9 +254,11 @@ class Guest:
         plan = shlex.quote(f"{self.path}/.planning/{plan_id}/task_plan.md")
         body = (
             self._verify_head(sha)
-            + f"sec plan\nif [ -f {plan} ]; then base64 < {plan}; else echo MISSING; fi\n"
-            + 'sec tasks\n(cd "$wt" && mise tasks ls --no-header </dev/null 2>&1)\n'
-            + 'sec shipkit\n(cd "$wt" && mise which shipkit </dev/null >/dev/null 2>&1) && echo found || echo missing\n'
+            + f'sec plan\nif [ -f {plan} ]; then out="$(base64 < {plan})" && printf "%s\\n" "$out" || echo UNREADABLE; else echo MISSING; fi\n'
+            + 'proj="$PWD"\nsec tasks\n(cd "$proj" && mise tasks ls --no-header </dev/null 2>&1)\n'
+            + 'sec shipkit\n(cd "$proj" && mise which shipkit </dev/null >/dev/null 2>&1) && echo found || echo missing\n'
+            + 'sec mainbranch\ngit -C "$proj" rev-parse --abbrev-ref HEAD </dev/null 2>&1\n'
+            + 'sec maindirty\ngit -C "$proj" status --porcelain --untracked-files=no </dev/null 2>&1\n'
             + 'sec writable\nd="${XDG_STATE_HOME:-$HOME/.local/state}/agy-learn"\n'
             + 'if [ -d "$d" ]; then p="$d"; else p="$(dirname "$d")"; [ -d "$p" ] || p="$HOME"; fi\n'
             + '[ -w "$p" ] && echo yes || echo no\n'
@@ -285,9 +276,13 @@ class Guest:
             "plan": None,
             "tasks": {ln.split()[0] for ln in got["tasks"].splitlines() if ln.split()},
             "shipkit": got["shipkit"].strip() == "found",
+            "main_branch": got["mainbranch"].strip(),
+            "main_dirty": got["maindirty"].strip(),
             "writable": got["writable"].strip() == "yes",
             "receipt": None,
         }
+        if got["plan"].strip() == "UNREADABLE":
+            raise GuestError("the guest plan file exists but cannot be read")
         if got["plan"].strip() != "MISSING":
             try:
                 out["plan"] = base64.b64decode(got["plan"])
@@ -308,8 +303,10 @@ class Guest:
             raise GuestError(f"unknown ledger file {name}")
         got = self.sh(
             f'sec ledger\nf="${{XDG_STATE_HOME:-$HOME/.local/state}}/agy-learn/{name}"\n'
-            'if [ -f "$f" ]; then base64 < "$f"; fi\n'
+            'if [ -f "$f" ]; then out="$(base64 < "$f")" && printf "%s\\n" "$out" || echo UNREADABLE; fi\n'
         )
+        if got["ledger"].strip() == "UNREADABLE":
+            raise GuestError(f"the guest ledger {name} exists but cannot be read")
         try:
             return base64.b64decode(got["ledger"]).decode("utf-8", "replace")
         except ValueError:
@@ -329,11 +326,13 @@ class Guest:
     # ------------------------------------------------------------------ the one write path
 
     def run_task(self, args: list) -> str:
-        """`mise run <args>` in the verified worktree; its output on success, GuestError on a non-zero exit."""
+        """`mise run <args>` with the task definitions of the guest's project (main) checkout and the verified worktree as
+        the task's directory, as `dotfiles-sanctioned` pins them on the Mac; its output on success, GuestError otherwise."""
         if not self.path:
             raise GuestError("no verified guest worktree to run a task in")
         got = self.sh(
-            f'wt={shlex.quote(self.path)}\nsec task\nout="$(cd "$wt" && mise run {shlex.join(args)} </dev/null 2>&1)"; rc=$?\n'
+            f'wt={shlex.quote(self.path)}\nproj="$PWD"\nsec task\n'
+            f'out="$(cd "$wt" && DOTFILES_CALLER_DIR="$wt" mise -C "$proj" run {shlex.join(args)} </dev/null 2>&1)"; rc=$?\n'
             'echo "$rc"\nprintf \'%s\\n\' "$out"\n',
             timeout=TASK_TIMEOUT_S,
         )
