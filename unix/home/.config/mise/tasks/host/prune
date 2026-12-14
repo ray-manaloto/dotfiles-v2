@@ -432,6 +432,14 @@ if info_fd is not None:
             pass
         except OSError:
             continue
+        if stage_fd is not None:
+            try:
+                os.stat(stem, dir_fd=stage_fd, follow_symlinks=False)
+                continue  # its entry is stuck in staging (interrupted run): the info is its only record, keep it
+            except FileNotFoundError:
+                pass
+            except OSError:
+                continue
         try:
             epoch = max(x for x in (deletion_epoch(stem, info_fd), st.st_mtime) if x is not None)
         except InfoUnusable:
