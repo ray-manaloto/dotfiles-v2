@@ -429,12 +429,21 @@ def test_unreachable_guest_names_the_local_path_and_writes_no_receipt(
     assert not receipt_env.exists()
 
 
-def _fake_pytest(xml: str):
+def _fake_pytest(xml: str, collected: int = 1, returncode: int = 0):
+    """uv run pytest: --collect-only lists ids, the real run writes the junit file."""
+
     def run(argv, **kwargs):
+        if "--collect-only" in argv:
+            ids = "".join(f"tests/t.py::test_{i}\n" for i in range(collected))
+            return subprocess.CompletedProcess(argv, 0, ids, "")
         Path(argv[argv.index("--junitxml") + 1]).write_text(xml)
-        return subprocess.CompletedProcess(argv, 0)
+        return subprocess.CompletedProcess(argv, returncode, "1 passed\n", "")
 
     return run
+
+
+def _suite(*cases: str) -> str:
+    return f"<testsuites><testsuite>{''.join(cases)}</testsuite></testsuites>"
 
 
 def test_macos_subset_is_skipped_off_darwin(tmp_path: Path, monkeypatch) -> None:
@@ -448,29 +457,32 @@ def test_macos_subset_is_skipped_off_darwin(tmp_path: Path, monkeypatch) -> None
 
 
 @pytest.mark.parametrize(
-    "xml",
+    ("xml", "collected", "returncode"),
     [
-        "<testsuites><testsuite/></testsuites>",
-        "<testsuites><testsuite><testcase name='a'><skipped message='no'/></testcase></testsuite></testsuites>",
-        "<testsuites><testsuite><testcase name='a'><failure/></testcase></testsuite></testsuites>",
+        (_suite(), 0, 0),
+        (_suite("<testcase name='a'><skipped message='no'/></testcase>"), 1, 0),
+        (_suite("<testcase name='a'><failure/></testcase>"), 1, 0),
+        (_suite("<testcase name='a'/>"), 2, 0),
+        (_suite("<testcase name='a'/>"), 1, 1),
     ],
 )
-def test_macos_subset_needs_every_case_to_run_and_pass(
-    tmp_path: Path, monkeypatch, xml: str
+def test_macos_subset_needs_every_collected_case_to_run_and_pass(
+    tmp_path: Path, monkeypatch, xml: str, collected: int, returncode: int
 ) -> None:
     monkeypatch.setattr(receipt_mod.sys, "platform", "darwin")
-    monkeypatch.setattr(receipt_mod.subprocess, "run", _fake_pytest(xml))
-    with pytest.raises(SystemExit, match="macos_host"):
+    monkeypatch.setattr(
+        receipt_mod.subprocess, "run", _fake_pytest(xml, collected, returncode)
+    )
+    with pytest.raises(SystemExit):
         receipt_mod.run_macos_host_tests({}, tmp_path, tmp_path)
 
 
-def test_macos_subset_passes_when_all_cases_pass(tmp_path: Path, monkeypatch) -> None:
+def test_macos_subset_floor_is_the_collected_count(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(receipt_mod.sys, "platform", "darwin")
-    ok = (
-        "<testsuites><testsuite>"
-        + "<testcase name='a'/>" * 4
-        + "<testcase name='h'><skipped message='x needs herdr-app y'/></testcase>"
-        + "</testsuite></testsuites>"
+    ok = _suite(
+        "<testcase name='a'/>" * 3,
+        "<testcase name='h'><skipped message='x needs herdr-app y'/></testcase>",
+        "<testcase name='l'><skipped message='uses the Linux host tools'/></testcase>",
     )
-    monkeypatch.setattr(receipt_mod.subprocess, "run", _fake_pytest(ok))
+    monkeypatch.setattr(receipt_mod.subprocess, "run", _fake_pytest(ok, 5))
     receipt_mod.run_macos_host_tests({}, tmp_path, tmp_path)

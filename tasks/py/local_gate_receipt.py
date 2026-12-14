@@ -429,18 +429,13 @@ def run_host_steps(env: dict[str, str], repo_root: Path, tmp: Path) -> None:
             )
 
 
-# macos_host tests that need an optional macOS tool may skip for that reason alone; the rest must run.
-MACOS_TOOL_SKIP = "needs herdr-app"
-MACOS_MIN_RAN = 4
+# A macos_host test may skip on the Mac only because its premise is another platform's or an optional tool is
+# absent; any other skip, a failure, or a collected case with no result fails the leg.
+MACOS_SKIP_REASONS = ("needs herdr-app", "Linux")
 
 
-def run_macos_host_tests(env: dict[str, str], repo_root: Path, tmp: Path) -> None:
-    """The `macos_host` pytest subset on this machine: the guest cannot run it (Linux skips it) and CI is
-    Linux only. Only a macOS shipping machine runs it; the guest runs every other test."""
-    if sys.platform != "darwin":
-        return
-    junit = tmp / "macos-host.xml"
-    subprocess.run(
+def macos_pytest(extra: list[str], env: dict[str, str], repo_root: Path):
+    done = subprocess.run(
         [
             "uv",
             "run",
@@ -453,8 +448,7 @@ def run_macos_host_tests(env: dict[str, str], repo_root: Path, tmp: Path) -> Non
             "0",
             "-m",
             "macos_host",
-            "--junitxml",
-            str(junit),
+            *extra,
         ],
         env={
             **{
@@ -465,26 +459,53 @@ def run_macos_host_tests(env: dict[str, str], repo_root: Path, tmp: Path) -> Non
             "DOTFILES_GATE_NO_AUTO_SLOT": "1",
         },
         close_fds=False,
-        check=True,
+        check=False,
         cwd=repo_root,
+        capture_output=True,
+        text=True,
     )
+    if done.returncode != 0:
+        sys.stderr.write(done.stdout[-4000:] + done.stderr[-1000:])
+        sys.exit(
+            f"macos_host pytest exited {done.returncode}. No local gates receipt issued."
+        )
+    return done
+
+
+def run_macos_host_tests(env: dict[str, str], repo_root: Path, tmp: Path) -> None:
+    """The `macos_host` pytest subset on this machine: tests that name the platform (tests/conftest.py marks them)
+    or are marked by hand. The guest runs them on Linux, where they take the other branch or skip, and CI is Linux
+    only, so only a macOS shipping machine can run them. Floor = the collected count, computed here."""
+    if sys.platform != "darwin":
+        return
+    collected = [
+        line
+        for line in macos_pytest(["--collect-only"], env, repo_root).stdout.splitlines()
+        if "::" in line
+    ]
+    if not collected:
+        sys.exit("No macos_host tests were collected. No local gates receipt issued.")
+    junit = tmp / "macos-host.xml"
+    result = macos_pytest(["--junitxml", str(junit)], env, repo_root)
+    sys.stdout.write(result.stdout[-400:])
     cases = ElementTree.parse(junit).findall(".//testcase")
-    ran = 0
     for case in cases:
         if any(case.find(tag) is not None for tag in ("error", "failure")):
             sys.exit("A macos_host test failed. No local gates receipt issued.")
         skipped = case.find("skipped")
-        if skipped is None:
-            ran += 1
-        elif MACOS_TOOL_SKIP not in skipped.get("message", ""):
+        if skipped is not None and not any(
+            reason in skipped.get("message", "") for reason in MACOS_SKIP_REASONS
+        ):
             sys.exit(
-                "A macos_host test was skipped for a reason other than a missing optional tool. "
-                "No local gates receipt issued."
+                "A macos_host test was skipped for an unexpected reason. No local gates receipt issued."
             )
-    if ran < MACOS_MIN_RAN:
+    if len(cases) != len(collected):
         sys.exit(
-            f"Only {ran} macos_host tests ran (expected at least {MACOS_MIN_RAN}). No local gates receipt issued."
+            f"{len(collected)} macos_host tests collected but {len(cases)} reported. No local gates receipt issued."
         )
+    sys.stdout.write(
+        f"macos_host leg: {len(cases)} tests ran or skipped as expected.\n"
+    )
 
 
 LOCAL_ADVICE = (

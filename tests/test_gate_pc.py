@@ -12,7 +12,10 @@ GATE = Path(__file__).resolve().parents[1] / "tasks/gate/pc"
 IN_GUEST = (
     Path("/.dockerenv").exists() or os.environ.get("container") == "docker"  # noqa: SIM112 - the OCI convention is lowercase
 )
-pytestmark = pytest.mark.skipif(IN_GUEST, reason="gate:pc is not applicable in a guest")
+pytestmark = [
+    pytest.mark.skipif(IN_GUEST, reason="gate:pc is not applicable in a guest"),
+    pytest.mark.macos_host,
+]
 
 
 @pytest.mark.parametrize(
