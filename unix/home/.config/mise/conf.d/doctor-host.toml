@@ -24,11 +24,12 @@ timeout = "60s"
 description = "The Linux Trash holds no entry older than DOTFILES_TRASH_RETENTION_DAYS + 2 days (host:prune retention is running)"
 os = "linux"
 run = '''
-case "${XDG_DATA_HOME:-}" in /*) t="$XDG_DATA_HOME/Trash/files" ;; *) t="$HOME/.local/share/Trash/files" ;; esac
+t="$HOME/.local/share/Trash/files"
 [ -d "$t" ] || exit 0
 for d in "${t%/files}" "$t" "${t%/files}/info"; do
   if [ -L "$d" ]; then echo "trash-retention: $d is a symlink; host:prune refuses an unsupported Trash layout and prunes nothing" >&2; exit 1; fi
 done
+if [ ! -r "$t" ] || [ ! -x "$t" ]; then echo "trash-retention: $t cannot be listed; host:prune cannot read it either" >&2; exit 1; fi
 v="${DOTFILES_TRASH_RETENTION_DAYS:-}"
 case "$v" in ""|*[!0-9]*|0*|??????*) v=bad ;; esac
 if [ "$v" = bad ] || [ "$v" -gt 36500 ]; then
@@ -56,11 +57,14 @@ for p in "$t"/* "$t"/.[!.]* "$t"/..?*; do
     esac
   done
   i="${t%/files}/info/$n.trashinfo"
-  if [ -f "$i" ] && [ ! -L "$i" ] && [ -O "$i" ]; then
+  if [ -f "$i" ] && [ ! -L "$i" ] && [ -O "$i" ] && [ -r "$i" ]; then
     dd=$(head -c 65536 "$i" 2>/dev/null | sed -n 's/^DeletionDate=//p' | head -n 1)
     case "$dd" in
       [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]) ei=$(date -d "$dd" +%s 2>/dev/null) ;;
     esac
+  elif [ -e "$i" ] || [ -L "$i" ]; then
+    echo "WARN trash-retention: $n has an info file host:prune cannot trust (symlink, directory, foreign-owned or unreadable): left in place" >&2
+    continue
   fi
   [ -z "$es" ] || [ "$es" -ge 946684800 ] || es=""
   [ -z "$ei" ] || [ "$ei" -ge 946684800 ] || ei=""
