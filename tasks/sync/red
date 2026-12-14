@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Is main's last lock-step sync red? Exit 1 when it failed on a target that is not held (pr:finish refuses to merge until it is fixed, re-run green or reverted)"
+# Thin shim over tasks/py/sync_red.py (#939). Prints the verdict; the refusal text names the run, the targets, the re-run command and the revert path.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+exec python3 -I -B "${root}/tasks/py/sync_red.py"

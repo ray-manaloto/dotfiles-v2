@@ -1020,6 +1020,12 @@ def publish_receipt(receipt: dict) -> None:
     runs = sorted(p for p in (state / "runs").glob("*") if p.is_dir())
     for old in runs[:-KEEP_RUNS]:
         shutil.rmtree(old, ignore_errors=True)
+    with contextlib.suppress(Exception):  # a failed notice must never fail the run
+        import sync_red
+
+        outcome = sync_red.notify_red(receipt, state)
+        if outcome not in {"not red", "already notified"}:
+            sys.stderr.write(f"sync:all: red sync notice for the lead: {outcome}\n")
 
 
 def print_summary(receipt: dict, run_dir: Path | None) -> None:
@@ -1693,6 +1699,10 @@ def _cmd_run_locked(
         ci_gate=args.ci_gate,
         synced_sha=synced_sha,
     )
+    if explicit:
+        receipt["explicit_targets"] = (
+            True  # discovery of project guests did not run (sync_red clears a discovery error only by a default run)
+        )
     publish_receipt(receipt)
     print_summary(receipt, run_dir)
     # Publish the completed sync before advisory receipt refreshes so SIGTERM during a long smoke cannot lose it.

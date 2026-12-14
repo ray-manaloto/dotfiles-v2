@@ -159,6 +159,10 @@ class LockstepReceipt(BaseModel):
     """
     Targets deliberately held by the pause switch and not synced; they do not stop a run from being ok.
     """
+    explicit_targets: StrictBool | None = None
+    """
+    Set when the run used an explicit --targets list, so project-guest discovery did not run.
+    """
     synced_sha: StrictStr | None = None
     """
     Set with status synced-unverified: the newer origin/<ref> tip the targets may actually have synced to, which main CI has not verified.
