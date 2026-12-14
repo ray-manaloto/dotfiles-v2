@@ -65,20 +65,45 @@ source_url="${source_url%%$'\n'*}"
 [[ -n ${pin} && -n ${source_url} ]] ||
 	warn "the Codex marketplace planning-with-files is not pinned to a commit in ${config}"
 
-# Prove the marketplace is reachable before removing anything, so an offline guest keeps its (stale but working) cache.
-timeout 60 git ls-remote --exit-code "${source_url}" HEAD </dev/null >/dev/null 2>&1 ||
-	warn "the marketplace ${source_url} is unreachable, so the stale cache was left untouched"
+# Stage the pinned plugin in a throwaway CODEX_HOME first (outside /tmp, which Codex rejects for its helper binaries): it proves the
+# marketplace is reachable and the plugin installable before anything is removed, so an offline guest keeps its cache.
+mkdir -p "${HOME}/.cache"
+stage="$(mktemp -d "${HOME}/.cache/pwf-stage.XXXXXX")"
+staged=0
+if CODEX_HOME="${stage}" timeout 300 "${codex}" plugin marketplace add "${source_url}" --ref "${pin}" </dev/null >/dev/null 2>&1 &&
+	CODEX_HOME="${stage}" timeout 300 "${codex}" plugin add "${plugin}" </dev/null >/dev/null 2>&1; then
+	staged=1
+fi
+rm -rf -- "${stage}"
+[[ ${staged} == 1 ]] ||
+	warn "the pinned plugin could not be staged from ${source_url} (marketplace unreachable or plugin not installable), so the existing cache was left untouched"
+
 timeout 300 "${codex}" plugin remove "${plugin}" </dev/null >/dev/null 2>&1 || true
 timeout 300 "${codex}" plugin add "${plugin}" </dev/null >/dev/null 2>&1 ||
-	warn "codex plugin add ${plugin} failed (marketplace unreachable or plugin not installable)"
+	warn "codex plugin add ${plugin} failed after the stage succeeded; the plugin was removed"
+
+marketplace="${HOME}/.codex/.tmp/marketplaces/planning-with-files"
+# A cache without .git is trusted only when its files equal the pinned commit's tree in the marketplace clone.
+matches_pin_tree() {
+	local tree
+	tree="$(mktemp -d "${HOME}/.cache/pwf-tree.XXXXXX")"
+	if git -C "${marketplace}" archive "${pin}" | tar -x -C "${tree}" &&
+		diff -rq -x .git -x .codex-marketplace-install.json "${tree}" "${1%/}" >/dev/null; then
+		rm -rf -- "${tree}"
+		return 0
+	fi
+	rm -rf -- "${tree}"
+	return 1
+}
 
 refreshed=0
 for dir in "${cache}"/*/; do
 	[[ -d ${dir} ]] || continue
-	# agy-pwf-sync accepts a cache without .git when the marketplace clone holds the pinned commit.
-	repo="${dir}"
-	[[ -e ${dir}.git ]] || repo="${HOME}/.codex/.tmp/marketplaces/planning-with-files"
-	[[ $(git -C "${repo}" rev-parse HEAD 2>/dev/null) == "${pin}" ]] || continue
+	if [[ -e ${dir}.git ]]; then
+		[[ $(git -C "${dir}" rev-parse HEAD 2>/dev/null) == "${pin}" ]] || continue
+	else
+		matches_pin_tree "${dir}" || continue
+	fi
 	if [[ ! -e ${dir}.codex-marketplace-install.json ]]; then
 		python3 -I -B -c 'import json, sys; json.dump({"source_type": "git", "source": sys.argv[2], "ref_name": sys.argv[3], "sparse_paths": [], "revision": sys.argv[3]}, open(sys.argv[1], "w"), indent=2)' \
 			"${dir}.codex-marketplace-install.json" "${source_url}" "${pin}"
