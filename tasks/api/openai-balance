@@ -52,6 +52,9 @@ JS
 # The app can still be redirecting when the tab reports loaded, which detaches browse mid-command; retry once.
 args="$(jq -cn --argjson t "${tab}" --arg e "${expr}" '{tab: $t, world: "main", expression: $e, timeout: 40000}')"
 out="$(browse eval --json "${args}" 2>/dev/null)" || out="$(browse eval --json "${args}")" || fail "browse eval failed"
+# Close the tab before reporting: a failed close must not read as a clean run (the EXIT trap stays as cleanup).
+browse tabs --json "{\"action\":\"close\",\"tab\":${tab}}" >/dev/null 2>&1 || fail "browse could not close the billing tab"
+tab=""
 result="$(python3 -I -B "${parser}" <<<"${out}")" || {
 	fail "$(jq -r '.error // "unexpected parser output"' <<<"${result}" 2>/dev/null || echo "unexpected parser output")"
 }

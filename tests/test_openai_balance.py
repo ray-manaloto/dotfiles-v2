@@ -174,3 +174,23 @@ def test_task_reads_nothing_when_chrome_is_not_running(tmp_path: Path) -> None:
 
 def test_expiring_amount_above_the_balance_fails_closed() -> None:
     assert openai_balance.parse(URL, PAGE.replace("$12.34", "$1.00"))["ok"] is False
+
+
+def test_negative_balance_duplicate_and_malformed_expiry_and_renamed_label() -> None:
+    owed = openai_balance.parse(URL, "API credit balance\n-$1.25\nOFF\n")
+    assert (
+        owed["ok"] is True
+        and owed["total_usd"] == -1.25
+        and owed["next_expiry_at"] is None
+    )
+    assert openai_balance.parse(URL, PAGE + "Next expiration: oops\n")["ok"] is False
+    assert (
+        openai_balance.parse(URL, PAGE.replace("Jan 9, 2031", "Jan 9, 20310"))["ok"]
+        is False
+    )
+    assert (
+        openai_balance.parse(
+            URL, PAGE.replace("API credit balance", "Previous API credit balance")
+        )["ok"]
+        is False
+    )

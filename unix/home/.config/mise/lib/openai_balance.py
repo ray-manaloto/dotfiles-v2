@@ -16,10 +16,15 @@ from urllib.parse import urlsplit
 
 PAGE_HOST = "platform.openai.com"
 PAGE_PATH = "/settings/organization/billing/overview"
-AMOUNT = r"\$([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})|[0-9]+(?:\.[0-9]{2}))"
-BALANCE = re.compile(r"API credit balance[ \t]*\n[ \t]*" + AMOUNT + r"[ \t]*(?:\n|$)")
+AMOUNT = r"(-?)\$([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})|[0-9]+(?:\.[0-9]{2}))"
+BALANCE = re.compile(
+    r"^API credit balance[ \t]*\n[ \t]*" + AMOUNT + r"[ \t]*$", re.MULTILINE
+)
 EXPIRY = re.compile(
-    r"Next expiration:[ \t]*" + AMOUNT + r" on ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4})"
+    r"^Next expiration:[ \t]*"
+    + AMOUNT
+    + r" on ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4})(?![0-9])",
+    re.MULTILINE,
 )
 
 
@@ -27,8 +32,8 @@ def _fail(message: str) -> dict:
     return {"ok": False, "error": message}
 
 
-def _usd(raw: str) -> float:
-    return float(raw.replace(",", ""))
+def _usd(sign: str, raw: str) -> float:
+    return float(sign + raw.replace(",", ""))
 
 
 def parse(url: object, text: object) -> dict:
@@ -43,7 +48,7 @@ def parse(url: object, text: object) -> dict:
         return _fail(
             "not the billing overview page (is Chrome signed in to platform.openai.com?)"
         )
-    if text.count("API credit balance") != 1:
+    if len(re.findall(r"API credit balance", text)) != 1:
         return _fail(
             "billing overview layout changed: expected one 'API credit balance' label"
         )
@@ -52,20 +57,21 @@ def parse(url: object, text: object) -> dict:
         return _fail(
             "billing overview layout changed: no single balance amount under the label"
         )
-    total = _usd(balances[0])
+    total = _usd(*balances[0])
+    labels = text.count("Next expiration:")
     expiries = EXPIRY.findall(text)
-    if len(expiries) > 1:
+    if labels > 1 or len(expiries) != labels:
         return _fail(
             "billing overview layout changed: more than one next-expiration line"
         )
     expiry_usd = expiry_at = None
     if expiries:
-        raw_usd, raw_date = expiries[0]
+        raw_sign, raw_usd, raw_date = expiries[0]
         try:
             expiry_at = datetime.strptime(raw_date, "%b %d, %Y").date().isoformat()
         except ValueError:
             return _fail("billing overview layout changed: unparsable expiration date")
-        expiry_usd = _usd(raw_usd)
+        expiry_usd = _usd(raw_sign, raw_usd)
         if expiry_usd > total:
             return _fail(
                 "billing overview layout changed: expiring amount exceeds the balance"
