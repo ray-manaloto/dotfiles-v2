@@ -174,8 +174,6 @@ def _resolve_tool(name: str, *, guest_lease: bool = False) -> str:
     `guest_lease` (gh:reply and gh:dispatch only) lets a guest with a lease mount use the lease shim. A caller that
     mints a more privileged token (release:tag) never sets it: the shim is writable by the guest agent.
     """
-    if name in _resolved:
-        return _resolved[name]
     home = _sanitized_env()["HOME"]
     # A guest with a lease mount: the sanctioned launcher names the lease shim; the real gh has no token there.
     # Only that exact account path is accepted, so a forged variable cannot name another program.
@@ -186,8 +184,9 @@ def _resolve_tool(name: str, *, guest_lease: bool = False) -> str:
         and guest_gh == f"{home}/.config/agent-secrets/bin/gh"
         and os.access(guest_gh, os.X_OK)
     ):
-        _resolved[name] = guest_gh
-        return guest_gh
+        return guest_gh  # never cached: a later plain call must not inherit the shim
+    if name in _resolved:
+        return _resolved[name]
     roots = [r if r.startswith("/") else f"{home}/{r}" for r in _TRUSTED_ROOTS]
     # A fixed environment: no inherited PATH or MISE_* steers the lookup; the data dir is the account's or a guest's.
     data_dir = os.environ.get("MISE_DATA_DIR", roots[0])
