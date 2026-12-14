@@ -232,7 +232,7 @@ the `gh auth git-credential` helper (no gates, push or PR), and a `git push --dr
 `pr:ship` ran before 895. The doctor check `guest-ship-gh-preflight` exercises that path in a guest with a lease
 mount (it runs the pinned `main` copy, so it reflects a change only after it merges); run
 `~/.local/bin/dotfiles-sanctioned pr:ship --preflight` in the guest to see it. The Tart VM
-has no `shipkit`, so it cannot ship yet.
+ships through the same sanctioned `pr:ship` path as every other environment (proven on 2026-12-13).
 
 All targets follow the same D103 shipping contract through `~/.local/bin/dotfiles-sanctioned --slot pr:ship`
 (which enforces D67 by running gates from a pinned export of `origin/main`) and `shipkit-land-gh`:
