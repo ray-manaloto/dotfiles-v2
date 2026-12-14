@@ -92,7 +92,8 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       is written in the Mac worktree only when every leg passed for that HEAD and the worktree is unchanged, and
       `pr:reship` accepts it unchanged. An unreachable host, a prep failure or a missing result fails the gate with the
       reason and keeps the scratch path; `mise run pr:ship-gates --local` runs everything on the Mac (in a lane) and
-      is never selected silently. The scratch is removed on success. Inside a guest container or on CI the legs
+      is never selected silently (the lane wrapper in the command above is only needed for `--local`; the remote legs hold no
+      lane). The scratch is removed on success; a failed cleanup after passing legs only warns. Inside a guest container or on CI the legs
       already are Linux and run in place.
 
    2. An independent read-only subagent review of `git diff origin/main...HEAD` (Claude uses the Agent tool; Antigravity

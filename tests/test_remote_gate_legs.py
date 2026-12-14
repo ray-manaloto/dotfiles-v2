@@ -208,7 +208,7 @@ def test_missing_download_is_a_failed_gate(tmp_path: Path) -> None:
     guest = FakeGuest(None)
     work = tmp_path / "w"
     work.mkdir()
-    with pytest.raises(legs.RemoteLegsError, match="cannot download results"):
+    with pytest.raises(legs.RemoteLegsError, match=r"results download .* failed"):
         legs.run_remote_legs(
             tmp_path, HEAD, "dev@box", work, run=guest, out=lambda _: None
         )
@@ -286,3 +286,54 @@ def test_existing_receipt_is_reused_without_touching_the_guest(
 
     monkeypatch.setattr(legs, "run_remote_legs", never)
     assert receipt_mod.run_remote_gates(receipt_env, Path.cwd()) == 0
+
+
+def test_option_looking_or_spaced_guest_is_refused() -> None:
+    for bad in ("-oProxyCommand=x", "dev@box -p 1"):
+        with pytest.raises(legs.RemoteLegsError, match="plain ssh target"):
+            legs.guest_from_env({legs.GUEST_ENV: bad})
+
+
+def test_failed_hk_plan_command_is_a_reason(tmp_path: Path) -> None:
+    results = write_results(tmp_path, result={"plan_rc": "2"})
+    assert any("plan command exited 2" in r for r in legs.evaluate(results, HEAD))
+
+
+def test_scp_timeout_is_a_named_failure_with_the_kept_scratch(tmp_path: Path) -> None:
+    class Hanging(FakeGuest):
+        def __call__(self, argv, **kwargs):
+            if argv[0] == "scp":
+                raise subprocess.TimeoutExpired(argv, 600)
+            return super().__call__(argv, **kwargs)
+
+    work = tmp_path / "w"
+    work.mkdir()
+    with pytest.raises(legs.RemoteLegsError) as exc:
+        legs.run_remote_legs(
+            tmp_path, HEAD, "dev@box", work, run=Hanging(None), out=lambda _: None
+        )
+    assert "bundle transfer failed" in str(exc.value)
+    assert "dev@box:.cache/gate-remote.AbCd1234" in str(exc.value)
+    assert not (work / "head.bundle").exists()
+
+
+def test_failed_cleanup_after_passing_legs_still_passes(tmp_path: Path) -> None:
+    class CleanFails(FakeGuest):
+        def __call__(self, argv, **kwargs):
+            if argv[0] == "ssh" and "clean" in argv:
+                return subprocess.CompletedProcess(argv, 255, "", "ssh: dropped")
+            return super().__call__(argv, **kwargs)
+
+    work = tmp_path / "w"
+    work.mkdir()
+    lines: list[str] = []
+    reasons, scratch = legs.run_remote_legs(
+        tmp_path,
+        HEAD,
+        "dev@box",
+        work,
+        run=CleanFails(write_results(tmp_path / "ok")),
+        out=lines.append,
+    )
+    assert (reasons, scratch) == ([], "")
+    assert any("not removed" in line for line in lines)

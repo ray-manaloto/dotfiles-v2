@@ -55,6 +55,8 @@ def guest_from_env(env: dict[str, str] | None = None) -> str:
         raise RemoteLegsError(
             f"{GUEST_ENV} is not set (declared in mise.toml [env]); cannot reach the remote Linux guest"
         )
+    if guest.startswith("-") or any(c.isspace() for c in guest):
+        raise RemoteLegsError(f"{GUEST_ENV} must be a plain ssh target, got {guest!r}")
     return guest
 
 
@@ -115,6 +117,8 @@ def evaluate(results: Path, head: str) -> list[str]:
     if result.get("prep_rc") != "0":
         return [f"remote prep failed (rc {result.get('prep_rc')}); see prep.log"]
     reasons: list[str] = []
+    if "plan_rc" in result:
+        reasons.append(f"remote hk plan command exited {result['plan_rc']}")
     try:
         plan = json.loads((results / "plan.json").read_text())
         excluded = excluded_steps(plan)
@@ -178,6 +182,22 @@ def ssh(
         raise RemoteLegsError(f"ssh to {guest} failed: {exc}") from exc
 
 
+def scp(args: list[str], run: Run, what: str, timeout: int) -> None:
+    """One scp call; a failure, a launch error or a timeout is a RemoteLegsError."""
+    try:
+        proc = run(
+            ["scp", *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RemoteLegsError(f"{what} failed: {exc}") from exc
+    if proc.returncode != 0:
+        raise RemoteLegsError(f"{what} failed: {proc.stderr.strip()[-300:]}")
+
+
 def guest_step(
     guest: str, sub: str, args: list[str], run: Run, timeout: int
 ) -> subprocess.CompletedProcess:
@@ -220,6 +240,21 @@ def run_remote_legs(
             f"{proc.stderr.strip()[-300:] or 'not the Linux container'}"
         )
     out(f"remote legs: guest={guest} scratch={scratch}")
+    try:
+        return legs_in_scratch(repo_root, head, guest, scratch, workdir, run, out)
+    except RemoteLegsError as exc:
+        raise RemoteLegsError(f"{exc} (guest scratch kept: {guest}:{scratch})") from exc
+
+
+def legs_in_scratch(
+    repo_root: Path,
+    head: str,
+    guest: str,
+    scratch: str,
+    workdir: Path,
+    run: Run,
+    out,
+) -> tuple[list[str], str]:
     basis = "none"
     main = run(
         [
@@ -270,18 +305,15 @@ def run_remote_legs(
         )
         if heads.stdout.strip() != f"{head} HEAD":
             raise RemoteLegsError("bundle does not carry the exact HEAD (HEAD moved)")
-        sent = run(
-            ["scp", *SSH_OPTS, str(bundle), f"{guest}:{scratch}/head.bundle"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=600,
-        )
-        bundle.unlink(missing_ok=True)
-        if sent.returncode != 0:
-            raise RemoteLegsError(
-                f"bundle transfer failed: {sent.stderr.strip()[-300:]}"
+        try:
+            scp(
+                [*SSH_OPTS, str(bundle), f"{guest}:{scratch}/head.bundle"],
+                run,
+                "bundle transfer",
+                600,
             )
+        finally:
+            bundle.unlink(missing_ok=True)
     ran = ssh(
         guest,
         ["bash", "-se", "--", "run", scratch, head],
@@ -290,17 +322,12 @@ def run_remote_legs(
         timeout=3000,
     )
     results = workdir / "results"
-    fetched = run(
-        ["scp", "-r", *SSH_OPTS, f"{guest}:{scratch}/results", str(results)],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=300,
+    scp(
+        ["-r", *SSH_OPTS, f"{guest}:{scratch}/results", str(results)],
+        run,
+        f"results download (guest run rc {ran.returncode})",
+        300,
     )
-    if fetched.returncode != 0:
-        raise RemoteLegsError(
-            f"cannot download results (guest run rc {ran.returncode}): {fetched.stderr.strip()[-300:]}"
-        )
     reasons = evaluate(results, head)
     if ran.returncode != 0:
         reasons.append(
@@ -308,7 +335,11 @@ def run_remote_legs(
         )
     if not reasons:
         out(f"remote legs passed ({timings(results)})")
-        guest_step(guest, "clean", [scratch], run, 120)
+        try:
+            guest_step(guest, "clean", [scratch], run, 120)
+        except RemoteLegsError as exc:
+            # Every leg passed for this HEAD; a stale scratch must not fail the gate.
+            out(f"remote legs: warning, scratch {guest}:{scratch} not removed: {exc}")
         return [], ""
     return reasons, scratch
 
