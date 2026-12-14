@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 from tasks_py_loader import load_module
@@ -67,16 +68,122 @@ def test_kill_never_signals_a_reused_pid(capsys):
         os.kill(original, signal.SIGTERM)
 
 
-def test_sweep_check_flags_then_kills_an_expired_lease(capsys):
-    lease_id = _start(None, capsys, command="sleep 60")
-    path = lease.lease_path(lease_id)
-    record = json.loads(path.read_text())
-    record["deadline"] = time.time() - 1
-    path.write_text(json.dumps(record))
+def test_sweep_check_flags_then_kills_an_expired_lease(capsys, monkeypatch):
+    # Deterministic: no real child, watcher or signal. A real `sleep` raced the lease's own
+    # watchdog, which killed it first and left an unreaped zombie on which macOS killpg
+    # fails with EPERM; the outcomes are injected here instead.
+    killed = []
+
+    def fake_killpg(pgid, sig):
+        killed.append((pgid, sig))
+        if pgid in (4343, 4545) or (pgid == 4747 and sig == signal.SIGKILL):
+            raise PermissionError(1, "Operation not permitted")
+
+    def fake_group_live(pgid, started=None):
+        sent = {sig for p, sig in killed if p == pgid}
+        return {
+            4242: signal.SIGTERM not in sent,  # exits within the grace period
+            4343: False,  # zombie-only group
+            4444: signal.SIGKILL not in sent,  # ignores TERM, dies to KILL
+            4545: True,  # live members and a real EPERM
+            4646: True,  # survives SIGKILL
+            4747: True,  # SIGKILL refused with EPERM
+        }[pgid]
+
+    monkeypatch.setattr(lease.os, "killpg", fake_killpg)
+    real_live_members = lease.live_members
+    monkeypatch.setattr(lease, "group_live", fake_group_live)
+    monkeypatch.setattr(
+        lease,
+        "live_members",
+        lambda pgid, started=None: (
+            [pgid + 1, pgid + 2] if fake_group_live(pgid) else []
+        ),
+    )
+    monkeypatch.setattr(lease, "pid_state", lambda rec: "alive")
+    monkeypatch.setattr(lease, "KILL_GRACE_SECONDS", 0.0)
+    monkeypatch.setattr(lease, "KILL_VERIFY_SECONDS", 0.0)
+    expired = time.time() - 1
+
+    def add(pgid):
+        record = {
+            "id": f"lease{pgid}",
+            "name": "t",
+            "pid": pgid,
+            "pgid": pgid,
+            "started": "x",
+            "deadline": expired,
+        }
+        lease.save(record)
+        return record
+
+    for pgid in (4242, 4343, 4444):
+        add(pgid)
     assert lease.main(["sweep", "--check"]) == 1
-    assert f"EXPIRED {lease_id}" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert all(f"EXPIRED lease{p}" in out for p in (4242, 4343, 4444))
+    assert killed == []
     assert lease.main(["sweep"]) == 0
+    out = capsys.readouterr().out
+    assert "lease4242: killed (expired)" in out
+    assert "lease4343: already gone" in out  # EPERM on a zombie-only group
+    assert "lease4444: killed (expired)" in out
+    assert killed == [
+        (4242, signal.SIGTERM),
+        (4343, signal.SIGTERM),
+        (4444, signal.SIGTERM),
+        (4444, signal.SIGKILL),
+    ]
     assert lease.all_leases() == []
+    # an EPERM with live group members is a real failure, never "already gone"
+    with pytest.raises(PermissionError):
+        lease.kill_lease(add(4545), "test")
+    # survivors after SIGKILL (still live, or SIGKILL refused): report them, keep the lease,
+    # never claim `killed`
+    for pgid in (4646, 4747):
+        with pytest.raises(
+            SystemExit,
+            match=rf"still has live members after SIGKILL \(pids \[{pgid + 1}, {pgid + 2}\]\)"
+            + ("; SIGKILL failed: .*Operation not permitted" if pgid == 4747 else ""),
+        ):
+            lease.kill_lease(add(pgid), "test")
+        assert lease.lease_path(f"lease{pgid}").exists()
+    lease.lease_path("lease4545").unlink()  # its EPERM was asserted above
+    # the sweep reports the survivors and exits non-zero rather than claiming success
+    assert lease.main(["sweep"]) == 1
+    out = capsys.readouterr().out
+    assert "lease4646: skipped" in out and "lease4747: skipped" in out
+    assert "2 not killed" in out
+    # a group id reused by an unrelated group (pid == pgid, different start time) is not ours;
+    # members of our own group whose leader exited are
+    ps_table = [
+        "100 100 S Sun Dec  6 10:00:00 2026",
+        "101 100 S Sun Dec  6 10:00:01 2026",
+        "200 200 S Mon Dec  7 11:00:00 2026",
+        "201 200 Z Mon Dec  7 11:00:01 2026",
+        "301 300 S Sun Dec  6 09:00:00 2026",
+    ]
+
+    def fake_ps(*_a, **_k):
+        return SimpleNamespace(returncode=0, stdout="\n".join(ps_table))
+
+    monkeypatch.setattr(lease, "live_members", real_live_members)
+    monkeypatch.setattr(lease.subprocess, "run", fake_ps)
+    assert lease.live_members(100, "Sun Dec 6 10:00:00 2026") == [100, 101]
+    assert lease.live_members(100, "Sat Dec  5 08:00:00 2026") == []  # pgid reused
+    assert lease.live_members(200, "Mon Dec 7 11:00:00 2026") == [200]  # zombie skipped
+    assert lease.live_members(300, "Sun Dec  6 08:00:00 2026") == [301]  # leader gone
+    assert lease.live_members(999) == []
+    # an unreadable ps is unknown, and unknown means live
+    monkeypatch.setattr(
+        lease.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=1, stdout=""),
+    )
+    assert lease.live_members(100) is None
+    monkeypatch.undo()
+    monkeypatch.setattr(lease, "live_members", lambda pgid, started=None: None)
+    assert lease.group_live(100) is True
 
 
 def test_watchdog_enforces_the_deadline(capsys):
