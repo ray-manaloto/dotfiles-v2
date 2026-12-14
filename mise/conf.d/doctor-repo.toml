@@ -114,3 +114,9 @@ description = "Every bootstrap task declares its live-proof mode on a `# live-pr
 timeout = "30s"
 run = "! grep -L '^# live-proof: ' unix/home/.config/mise/tasks/bootstrap/* | grep ."
 hint = "Add `# live-proof: check args=<read-only flag>`, `# live-proof: scratch-home inputs=<HOME-relative paths>` or `# live-proof: none <reason>` under the #MISE header of each task listed (docs/pr-shipping-protocol.md, Live proof)."
+
+[doctor.checks.ship-env-no-leak]
+description = "Every project-scoped [env] key of the root mise.toml is unset in tasks/pr/ship before it execs shipkit, so a caller repo's gates never inherit dotfiles-v2's UV_PYTHON or pytest worker count"
+timeout = "30s"
+run = '''python3 -I -B -c 'import re,sys,tomllib;k=[x for x in tomllib.load(open("mise.toml","rb")).get("env",{}) if not x.startswith("_")];s=open("tasks/pr/ship").read();m=[x for x in k if not re.search("^unset (.* )?"+re.escape(x)+"( |$)",s,re.M)];sys.exit(print("mise.toml [env] keys not unset in tasks/pr/ship:",m or "no keys found") or 1) if m or not k else 0''''
+hint = "Add the key to the `unset UV_PYTHON ...` line in tasks/pr/ship (a project-scoped key must not reach the caller repo's gates), or move a key that every repo needs to the global mise config. Issue #909."

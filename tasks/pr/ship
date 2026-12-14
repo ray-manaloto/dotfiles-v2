@@ -192,4 +192,8 @@ fi
 # [settings].trusted_config_paths, and project shims (e.g. cpplint, gersemi) even in repos
 # without a local_gate_receipt.py wrapper.
 unset MISE_IGNORED_CONFIG_PATHS MISE_TRUSTED_CONFIG_PATHS
+# Also drop every project-scoped [env] key of this repo's root mise.toml (doctor check ship-env-no-leak): they tune dotfiles-v2
+# only (UV_PYTHON is its python and would fail a caller whose requires-python differs; the xdist count is its lane budget).
+# dotfiles-v2's own gates lose nothing: its hooks and gates run under `mise x`/`mise run` in this repo, which re-inject them.
+unset UV_PYTHON PYTEST_XDIST_AUTO_NUM_WORKERS
 DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}
