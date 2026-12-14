@@ -171,8 +171,19 @@ curl() {{
 api() {{ printf '%s\\n' '{{"runner":{{"id":321}},"encoded_jit_config":"opaque"}}'; }}
 wait_for_runner() {{
   if [[ {1 if stop else 0} == 1 ]]; then
-    command sleep 30 &
-    BG_PID=$!; record waiting
+    # The background waiter must have exec'd before the test may send SIGTERM. A forked child that has not yet exec'd
+    # still runs this shell's traps: killed by the cleanup's kill "$BG_PID" in that window, it ran the EXIT cleanup
+    # itself with STOPPING=0, a second round of DELETE and docker rm (the "20 == 19" flake under CPU contention).
+    # The freshly exec'd bash (default traps, nothing inherited) writes the marker, so "waiting" is recorded only once
+    # the child can no longer run this shell's traps.
+    READY={json.dumps(str(tmp_path / "waiter-ready"))}
+    rm -f "$READY"
+    "$BASH" -c ': > "$1"; exec sleep 30' _ "$READY" &
+    BG_PID=$!
+    i=0
+    while [[ ! -e "$READY" ]] && (( i++ < 2000 )); do command sleep 0.01; done
+    [[ -e "$READY" ]] || die "the waiter never started"
+    record waiting
     wait "$BG_PID"
   else
     record waiting; die "round failed without a stop request"
