@@ -177,7 +177,7 @@ hosts. Bound those with each provider's project budget or spend limit.
   extension, reads only the visible page text and closes the tab. It reads no cookie, local storage or
   bearer token and never calls `api.openai.com`. `--json` prints `{ok: true, total_usd, next_expiry_usd,
   next_expiry_at, read_at}` (`next_expiry_at` is a `YYYY-MM-DD` date; the two expiry fields are `null` only
-  for a zero balance) or `{ok: false, error}` with exit status 1. It fails closed on a sign-in page, a layout
+  for a zero or negative balance) or `{ok: false, error}` with exit status 1. It fails closed on a sign-in page, a layout
   that does not match, or more than one candidate number, and reads nothing when Chrome is not running.
   The Mac host is the only place it runs: a guest without the browse CLI exits 1 with
   `{ok: false, error: "the browse CLI is not installed ..."}`. The usage-limits panel's cache helper (in the panels repo) is to call

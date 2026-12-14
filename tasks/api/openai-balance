@@ -44,9 +44,10 @@ tab="${new_tab}"
 # Runs in the page: wait up to 25 s for the single-page app to draw the balance, then return only the URL and the
 # visible text. The parser decides; a page that never draws the balance fails closed there.
 read -r -d '' expr <<'JS' || true
+const onPage = () => location.origin === "https://platform.openai.com" && location.pathname.replace(/\/$/, "") === "/settings/organization/billing/overview";
 const ready = () => /API credit balance\s*\n\s*-?\$[0-9]/.test(document.body.innerText);
-for (let i = 0; i < 50 && !ready(); i++) await new Promise(r => setTimeout(r, 500));
-return { url: location.href, text: document.body.innerText };
+for (let i = 0; i < 50 && onPage() && !ready(); i++) await new Promise(r => setTimeout(r, 500));
+return { url: location.href, text: onPage() ? document.body.innerText : "" };
 JS
 
 # The app can still be redirecting when the tab reports loaded, which detaches browse mid-command; retry once.
