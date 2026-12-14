@@ -936,7 +936,9 @@ def do_run(
         )
         entry.setdefault("runs", {})[tier] = record
         if tier == "full":  # the full tier includes the cheap one
-            entry["runs"].setdefault("items", record)
+            entry["runs"]["items"] = (
+                record  # the newest full run supersedes an older, possibly red, items run
+            )
         book[head] = entry
         write_entries(path, "receipts", book)
     return record

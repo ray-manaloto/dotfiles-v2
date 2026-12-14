@@ -600,3 +600,18 @@ def test_the_gate_as_a_whole_has_a_deadline_named_in_the_failure(changed, tmp_pa
 
 def test_the_gate_never_shells_out_to_gh_repo_view():
     assert '"repo", "view"' not in lp.HERE.read_text()
+
+
+def test_a_newer_full_run_supersedes_an_older_red_items_run(changed, monkeypatch):
+    import types
+
+    root, base, head = changed
+    args = types.SimpleNamespace(envs="", serial=False, no_receipt=False)
+    red = {"verdict": "BLOCK", "environments": {}}
+    green = {"verdict": "PASS", "environments": {}}
+    monkeypatch.setattr(lp, "run_proof", lambda *a, **k: red)
+    lp.do_run(root, head, base, "items", args)
+    monkeypatch.setattr(lp, "run_proof", lambda *a, **k: green)
+    lp.do_run(root, head, base, "full", args)
+    book = lp.load_entries(lp.common_dir(root) / lp.RECEIPT_FILENAME, "receipts")
+    assert book[head]["runs"]["items"]["verdict"] == "PASS"
