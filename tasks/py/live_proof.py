@@ -488,8 +488,8 @@ def parse_output(
                 got = {r["name"]: str(r.get("status")) for r in rows}
                 if got:  # an empty or unparsable result is "no doctor result", never "no failures"
                     doctor[ref] = got
-            except (ValueError, KeyError, OSError, TypeError):
-                pass
+            except (ValueError, KeyError, OSError, TypeError, EOFError):
+                pass  # a truncated payload is "no doctor result", never a crash
             continue
         if line.startswith("LP|"):
             lines += 1

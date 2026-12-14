@@ -769,7 +769,12 @@ def run(
             out, err = proc.communicate(stdin, timeout=timeout)
         except subprocess.TimeoutExpired as first:
             _kill_group(proc)
-            partial = first.stdout if isinstance(first.stdout, str) else ""
+            raw = first.stdout
+            partial = (
+                raw.decode("utf-8", "replace")
+                if isinstance(raw, bytes)
+                else (raw or "")
+            )
             with contextlib.suppress(subprocess.TimeoutExpired):
                 partial = proc.communicate(timeout=5)[0] or partial
             # keep_output: the rows printed before the timeout are evidence (a failure already seen stays a failure)

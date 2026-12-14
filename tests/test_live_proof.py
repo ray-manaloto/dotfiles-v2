@@ -513,3 +513,15 @@ def test_truncated_rows_and_summary_only_entries_do_not_crash():
         },
     }
     assert "check:a=NEW-FAILURE" in lp.render(record)
+
+
+def test_a_truncated_doctor_payload_is_no_result_not_a_crash():
+    import base64
+    import gzip
+
+    blob = base64.b64encode(
+        gzip.compress(b'{"checks": [{"name": "a", "status": "pass"}]}')[:12]
+    ).decode()
+    plan = {"checks": [], "tasks": {}, "check_scopes": {}}
+    _, problem = lp.parse_output(f"LPJ|head|{blob}\n", "pc", plan, True)
+    assert problem
