@@ -95,15 +95,38 @@ timeout = "120s"
 hint = "Inspect a named plugin with `agy plugin validate ~/.gemini/config/plugins/<name> --strict --json`; reinstall it with `agy plugin install` if files are broken. Details: `mise run doctor:explain agy-plugin-validate`."
 
 [doctor.checks.agy-statusline-cpu-budget]
-description = "agy-statusline renders within its 25 ms CPU budget and a 250 ms wall bound that catches blocking (one call must meet both, in any of up to 8 windows of 15 calls 10 s apart and a 75 s deadline so transient sibling-guest load cannot fail it); SKIP while gate:slot reports the host busy or jq is absent"
+description = "agy-statusline renders within its 25 ms CPU budget and a 250 ms wall bound that catches blocking (one call must meet both, in any of up to 8 windows of 15 calls 10 s apart and a 75 s deadline so transient sibling-guest load cannot fail it); SKIP while the gate:slot --status --json verdict holds, load reaches 1.0 per core or Linux cpu pressure reaches 15% (limits declared in the check), or jq is absent"
 timeout = "120s"
 run = '''
 set -eu
-status=$(mise run gate:slot --status 2>&1 || true)
-case $status in
-*"admission: open"* | "") ;;
-*"admission:"*) echo "SKIP agy-statusline-cpu-budget: host busy (gate:slot admission closed)"; exit 0 ;;
-esac
+# Busy-host skip: the gate:slot --status --json verdict (admit/hold from the fleet registry thresholds), plus this check's
+# own declared limits, because the registry admits at 1.7 load/core and 23% CPU pressure while the 25 ms budget
+# is already missed in every window (measured 2026-12-14, #947). A missing or unparsable probe measures anyway.
+busy=$(mise run gate:slot --status --json 2>&1 </dev/null | python3 -I -B -c '
+import json, os, sys
+BUSY_LOAD_PER_CORE = 1.0  # skip at or above this load average per core
+BUSY_CPU_PSI = 15.0  # skip at or above this Linux cpu pressure some avg10, percent
+v = None
+for line in sys.stdin.read().splitlines():
+    if "{" in line:  # mise may prefix the line with the task name
+        try:
+            v = json.loads(line[line.index("{"):])
+        except ValueError:
+            pass
+if not isinstance(v, dict):
+    sys.exit(0)
+sig = v.get("signals") or {}
+why = None
+if v.get("admit") is False and v.get("hold") != "load average unavailable":  # an unreadable load alone is no proof of contention
+    why = "gate:slot verdict hold: " + str(v.get("hold"))
+elif isinstance(sig.get("load"), (int, float)) and sig["load"] / (os.cpu_count() or 1) >= BUSY_LOAD_PER_CORE:
+    why = "load %.1f is %.2f/core >= %.2f/core" % (sig["load"], sig["load"] / (os.cpu_count() or 1), BUSY_LOAD_PER_CORE)
+elif isinstance(sig.get("psi_cpu"), (int, float)) and sig["psi_cpu"] >= BUSY_CPU_PSI:
+    why = "cpu pressure %.1f%% >= %.1f%%" % (sig["psi_cpu"], BUSY_CPU_PSI)
+if why:
+    print("SKIP agy-statusline-cpu-budget: host too busy to measure a 25 ms budget (" + why + ")")
+' || true)
+[ -z "$busy" ] || { echo "$busy"; exit 0; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # The renderer runs with a scratch HOME, so hand it a real jq binary, not a mise shim.
