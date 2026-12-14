@@ -5,7 +5,7 @@ for the Mac, the pc host and the VM. `verdict()` reads them and answers one ques
 
     pass          no failed target is outstanding: the newest completed main syncs are ok, partial or synced-unverified
     red           a target failed and no newer run has it ok or held: refuse (a lead flag naming the run overrides)
-    red-running   it failed and a sync is running now: wait for that run, then retry (refuse, but says wait)
+    running       a sync of main is running now, whatever the last receipt says: refuse until it finishes (no flag overrides it)
     not-proven    no receipt for main exists on this host: printed, never silent (sync:all never ran where this runs)
     unreadable    a receipt exists but cannot be read: refuse (a check that cannot run must not read as green)
 
@@ -162,6 +162,15 @@ def verdict(state: Path | None = None, running: bool | None = None) -> dict:
             "kind": "not-proven",
             "detail": f"no lock-step state at {state} (sync:all never ran there): main's post-merge sync is not proven",
         }
+    running = lockstep_sync.runner_active() if running is None else running
+    if running:  # `runner_active` is the lock the sync holds, the same liveness `sync:all --status` shows
+        meta = _read(state / "runner.json") or {}
+        sha = str(meta.get("sha") or "unknown")
+        return {
+            "kind": "running",
+            "sha": sha,
+            "detail": f"a lock-step sync of main is running (sha {sha[:12]}): refusing to merge until it finishes; re-run pr:finish then (`mise run sync:all --status`)",
+        }
     receipts, problem = _main_receipts(state)
     if problem:
         return {
@@ -189,7 +198,6 @@ def verdict(state: Path | None = None, running: bool | None = None) -> dict:
             "run_id": run_id,
             "detail": f"newest main sync {run_id} is {newest['status']}, no failed target outstanding",
         }
-    running = lockstep_sync.runner_active() if running is None else running
     run_id, sha = str(red.get("run_id", "?")), str(red.get("sha", ""))
     where = (
         f"targets {', '.join(bad)}"
@@ -198,7 +206,7 @@ def verdict(state: Path | None = None, running: bool | None = None) -> dict:
     )
     real = [n for n in bad if n != DISPATCHER]
     return {
-        "kind": "red-running" if running else "red",
+        "kind": "red",
         "run_id": run_id,
         "sha": sha,
         "receipt": red,
@@ -210,11 +218,6 @@ def verdict(state: Path | None = None, running: bool | None = None) -> dict:
 
 def refusal(v: dict) -> str:
     """The text pr:finish refuses with: the run, the red targets, the re-run command, the revert path, the flag."""
-    if v["kind"] == "red-running":
-        return (
-            f"{v['detail']}; a sync is running now, wait for it to finish "
-            "(`mise run sync:all --status`) and re-run pr:finish"
-        )
     if v["kind"] != "red":
         return v["detail"]
     return (
@@ -238,7 +241,7 @@ def gate(
         return True, f"lock-step sync: {v['detail']}"
     if v["kind"] == "not-proven":
         return True, f"lock-step sync: NOT PROVEN: {v['detail']}"
-    if v["kind"] in {"red", "red-running"} and run:
+    if v["kind"] == "red" and run:  # a running sync has no override
         if run != v["run_id"]:
             return False, f"--red-sync-run {run} is not the red run: {refusal(v)}"
         if len(reason.strip()) < MIN_REASON:
@@ -343,7 +346,13 @@ def notify_red(
         ]
     )
     notice = marker.with_suffix(".md")
-    notice.write_text(text + "\n", encoding="utf-8")
+    try:
+        notice.write_text(text + "\n", encoding="utf-8")
+    except OSError as exc:
+        marker.unlink(
+            missing_ok=True
+        )  # nothing was sent: the next sync:red retries the page
+        return f"not sent: {type(exc).__name__}"
     outcome = send(str(notice))
     if outcome != "sent":
         marker.unlink(
@@ -357,13 +366,13 @@ def notify_red(
 
 
 def main(argv: list[str]) -> int:
-    """Doctor/CLI form. A red run FAILS unless a sync is running now: the doctors inside a sync run this check,
+    """Doctor/CLI form. A red run FAILS, a running sync only warns: the doctors inside a sync run this check,
     and failing them would make the very sync that clears the red fail itself (same rule as `lockstep-sync`)."""
     if os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo" or os.environ.get("CI"):
         sys.stdout.write("sync-red: skipped (repo scope or CI)\n")
         return 0
     v = verdict()
-    if v["kind"] in {"red", "red-running"}:
+    if v["kind"] == "red":
         outcome = notify_red(
             v["receipt"], state_dir()
         )  # retries a notice that did not get through
@@ -372,7 +381,7 @@ def main(argv: list[str]) -> int:
     if v["kind"] in {"red", "unreadable"}:
         sys.stderr.write(f"sync-red: FAIL {refusal(v)}\n")
         return 1
-    if v["kind"] == "red-running":
+    if v["kind"] == "running":
         sys.stdout.write(f"sync-red: WARN {refusal(v)}\n")
         return 0
     if "--quiet" not in argv:

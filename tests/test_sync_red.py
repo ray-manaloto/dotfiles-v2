@@ -119,10 +119,17 @@ def test_skipped_run_does_not_hide_an_earlier_red(tmp_path):
     assert sr.verdict(state, False)["run_id"] == "r1"
 
 
-def test_red_while_a_sync_runs_says_wait(tmp_path):
-    state = seed(tmp_path, receipt("r1", "failed", 1, pc="failed"))
-    v = sr.verdict(state, True)
-    assert v["kind"] == "red-running" and "wait" in sr.refusal(v)
+def test_a_running_sync_refuses_whatever_the_last_receipt_says_and_no_flag_overrides(
+    tmp_path,
+):
+    for last in (
+        receipt("r1", "ok", 1, mac="ok"),
+        receipt("r1", "failed", 1, pc="failed"),
+    ):
+        state = seed(tmp_path / last["status"], last)
+        (state / "runner.json").write_text(json.dumps({"pid": 1, "sha": "c" * 40}))
+        ok, line = sr.gate("r1", REASON, state, True)
+        assert not ok and "running" in line and "c" * 12 in line
 
 
 def test_non_main_receipts_are_ignored(tmp_path):
@@ -214,3 +221,14 @@ def test_an_explicit_target_list_does_not_prove_discovery(tmp_path):
     crashed = {**receipt("r1", "failed", 1), "error": "discovery failed"}
     explicit = {**receipt("r2", "ok", 2, **base), "explicit_targets": True}
     assert kind(seed(tmp_path, crashed, explicit)) == "red"
+
+
+def test_a_failed_notice_write_releases_the_marker(tmp_path):
+    state = seed(tmp_path)
+    (state / "notified" / "r1.md").mkdir(
+        parents=True
+    )  # the notice file cannot be written
+    out = sr.notify_red(
+        receipt("r1", "failed", 1, pc="failed"), state, lambda p: "sent"
+    )
+    assert out.startswith("not sent") and not (state / "notified" / "r1.json").exists()

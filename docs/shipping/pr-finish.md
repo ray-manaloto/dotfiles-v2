@@ -119,10 +119,10 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    still reviews `AGENTS.md`, `SKILL.md` and `CLAUDE.md`), fork and private cases skip cleanly.
    **Red main sync (#939).** Before the bot and review gates, a PR into `main` is refused while the newest completed lock-step receipt for `main` is `failed`
    on a target that is not held (`tasks/py/sync_red.py`; `mise run sync:red` prints the same verdict). `skipped` receipts are looked through; `ok`, `partial`,
-   `synced-unverified` and a failure only on held targets pass; a sync that is running now makes the refusal say wait (re-run `pr:finish` afterwards).
+   `synced-unverified` and a failure only on held targets pass; a lock-step sync running for `main` refuses the merge whatever the last receipt says (the refusal names its sha; re-run `pr:finish` when it finishes), and no flag overrides that.
    No receipt for `main` where pr:finish runs (sync:all never ran there) prints `NOT PROVEN` and continues; a receipt that cannot be read refuses. The refusal names the run, the
    red targets, `mise run sync:all --targets <failed list>` (a pass at the same sha clears the block; nothing classifies transient against regression) and the revert
-   path: `mise run worktree:new revert-<slug>`, `git revert -m 1 <merge sha>` there, then ship it like any change. The lead merges the fix or the revert with
+   path: `mise run worktree:new revert-<slug>`, `git revert -m 1 <merge sha>` there, then ship it like any change. The override is for the lead, only to merge the fix or the revert of the named red run; the lead merges it with
    `--red-sync-run <run id> --red-sync-reason "<20+ chars>"`; the run id must be the current red run and the reason is printed as `RED-SYNC OVERRIDE`. There is no
    environment override (`dotfiles-sanctioned` drops `XDG_STATE_HOME`, which locates the receipts). `--dry-run` warns instead of refusing. The gate applies to `ray-manaloto/dotfiles-v2` PRs into `main`, runs once early and again right before the merge request (with the merge queue the PR may land minutes later, so a sync that turns red after the request is caught at the next pr:finish, like every other gate here), and an override is also written into the learn review notes. A failed `proj-*` guest stays red until that guest has its own ok run (an explicit target list never checked it); re-run it or use the lead flag.
    Before any merge or ledger write it refuses when the PR has no usable commit timestamp (`pr:land`'s review window cannot be computed; `--dry-run` warns).
