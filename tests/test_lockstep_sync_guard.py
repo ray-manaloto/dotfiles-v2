@@ -32,6 +32,8 @@ def _load_lockstep() -> types.ModuleType:
 def _lead_host_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Run as the lead host unless a test asks for a guest, even when the gate itself runs in a guest container."""
     monkeypatch.delenv("container", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
 
 
