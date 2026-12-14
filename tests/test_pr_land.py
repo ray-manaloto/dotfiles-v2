@@ -156,6 +156,9 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
         usage_pr="1",
     )
     env.pop("usage_skip_learn_check", None)
+    env.pop(
+        "container", None
+    )  # a guest never triggers the lock-step sync (#940); the gate may run in one
     # #131: the caller's shell may export a stale checkout venv; the post-land doctor must not see it.
     env["VIRTUAL_ENV"] = str(tmp_path / "caller" / ".venv")
 
@@ -609,6 +612,7 @@ def test_pr_land_syncs_stale_venv(tmp_path, changed, stamp, sync_fails, expect):
         usage_pr="1",
     )
     env.pop("usage_skip_learn_check", None)
+    env.pop("container", None)  # see the first land test (#940)
 
     def git(*args):
         return subprocess.check_output(
