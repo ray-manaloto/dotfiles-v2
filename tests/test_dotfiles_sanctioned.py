@@ -155,6 +155,7 @@ def test_environment_drops_caller_controlled_redirections(
     }
     for key, value in poison.items():
         monkeypatch.setenv(key, value)
+    monkeypatch.setattr(ds, "GUEST_MISE_DATA", str(tmp_path / "absent"))
     export = tmp_path / "export"
     env = ds.build_env(
         export, "/usr/local/bin/mise", tmp_path / "wt", tmp_path / "home"
@@ -163,10 +164,9 @@ def test_environment_drops_caller_controlled_redirections(
                     "DOTFILES_SHIPKIT_BIN", "DOTFILES_PR_SHIP_REAL_GIT", "MISE_PROJECT_ROOT"):  # fmt: skip
         assert dropped not in env
     assert env["HOME"] == str(tmp_path / "home")
-    assert env["PATH"].split(":")[0] == "/usr/local/bin"
-    assert (
-        str(export) not in env["PATH"]
-    )  # no shim directory: nothing on PATH rewrites git or mise (LR6)
+    shims = str(tmp_path / "home/.local/share/mise/shims")
+    assert env["PATH"].split(":")[:2] == [shims, "/usr/local/bin"]
+    assert str(export) not in env["PATH"]  # no git or mise forwarding wrappers (LR6)
     assert "DOTFILES_REAL_MISE" not in env
     assert "/evil" not in env["PATH"]
     assert env["DOTFILES_TRUSTED_ROOT"] == str(export)
