@@ -335,20 +335,25 @@ def notify_red(
 def main(argv: list[str]) -> int:
     """Doctor/CLI form. A red run FAILS, a running sync only warns: the doctors inside a sync run this check,
     and failing them would make the very sync that clears the red fail itself (same rule as `lockstep-sync`)."""
-    if os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo" or os.environ.get("CI"):
+    doctor = "--doctor" in argv
+    if doctor and (
+        os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo" or os.environ.get("CI")
+    ):
         sys.stdout.write("sync-red: skipped (repo scope or CI)\n")
         return 0
-    if lockstep_sync.guest_signal():
+    if doctor and lockstep_sync.guest_signal():
         sys.stdout.write(
             f"sync-red: not applicable (guest: {lockstep_sync.GUEST_OWNER_LINE})\n"
         )
         return 0
     v = verdict()
-    if "--doctor" in argv and v["kind"] == "not-proven":
+    if doctor and v["kind"] == "not-proven":
         # ready:table probes hosts that have never published a sync. Only the
         # doctor can skip them. sync:red and pr:finish still require proof.
         state = lockstep_sync.state_dir(False)
-        if not (state / "last.json").exists() and not (state / "receipts").exists():
+        if not (state / "last.json").exists() and not any(
+            (state / "receipts").glob("*.json")
+        ):
             sys.stdout.write("sync-red: not applicable (no local sync history)\n")
             return 0
     if v["kind"] == "red":
