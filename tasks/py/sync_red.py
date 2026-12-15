@@ -344,6 +344,13 @@ def main(argv: list[str]) -> int:
         )
         return 0
     v = verdict()
+    if "--doctor" in argv and v["kind"] == "not-proven":
+        # ready:table probes hosts that have never published a sync. Only the
+        # doctor can skip them. sync:red and pr:finish still require proof.
+        state = lockstep_sync.state_dir(False)
+        if not (state / "last.json").exists() and not (state / "receipts").exists():
+            sys.stdout.write("sync-red: not applicable (no local sync history)\n")
+            return 0
     if v["kind"] == "red":
         outcome = notify_red(
             v["receipt"], lockstep_sync.state_dir(False)

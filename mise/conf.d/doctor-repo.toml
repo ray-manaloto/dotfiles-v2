@@ -21,10 +21,10 @@ run = "python3 -I -B tasks/py/lockstep_sync.py doctor"
 timeout = "60s"
 hint = "Run `mise run sync:all` (or wait for the background sync after the next `pr:land`); a held pc is cleared with `mise run sync:hold --off`. Details: `mise run doctor:explain lockstep-sync`."
 
-# Guest doctors run inside the sync and have no lead-host receipts. A running sync warns here and blocks pr:finish.
+# A running sync warns here and blocks pr:finish. Only the doctor skips hosts without local sync history.
 [doctor.checks.sync-red]
-description = "The newest full lock-step sync proves the current origin/main head on every required target (skipped in CI, repo scope and guests)"
-run = "mise run -q sync:red"
+description = "The newest full lock-step sync proves the current origin/main head on every required target (skipped in CI, repo scope, guests and hosts without local sync history)"
+run = "python3 -I -B tasks/py/sync_red.py --doctor"
 timeout = "60s"
 hint = "Wait for any running sync. Run `mise run sync:all` from the up-to-date main checkout to prove the head. A targeted retry cannot clear a failure. See `mise run doctor:explain sync-red`."
 
