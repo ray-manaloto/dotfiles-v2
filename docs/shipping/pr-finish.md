@@ -178,7 +178,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    commit is on `main` and whose branch has no newer unmerged commits; a name alone, a shared slug (archived plans count) or an unverifiable merge is `unknown`, and a blocked or deferred phase is `carried-forward`. `--apply` (main checkout, branch `main`) runs
    `plan_close.py` and `set-active-plan.sh --archive <id> --yes` for `merged-open` plans, and only the archive for a `closed-unarchived` plan (closed, a `Landed: PR #N merged <sha>` line in `progress.md`, verified merged PR), so a failed archive is retried by the next run; it skips a plan whose worktree still exists.
    The warn-only doctor check `landed-plan-open-phases` prints a WARN for each `merged-open` or `closed-unarchived` plan and skips when `gh` is offline.
-   Last, `pr:land` triggers the background lock-step sync of the new `main` to every target (see [Lock-step sync](lockstep-sync.md#lock-step-sync)); it never blocks the land.
+   Before the blocking doctor, `pr:land` triggers the background lock-step sync of the new `main` to every target (see [Lock-step sync](lockstep-sync.md#lock-step-sync)); it never blocks the land.
 
 ## Finishing a PR shipped from a guest
 

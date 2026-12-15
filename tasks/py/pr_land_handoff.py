@@ -290,6 +290,13 @@ def finish(record, binary, log, path):
         )
         record["sync_triggered"] = True
         write_json(path, record)
+    doctor = subprocess.run(
+        ["bash", main / "tasks/pr/land-after", main, "--doctor-only"],
+        cwd=main,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
     subprocess.run(
         ["bash", main / "tasks/pr/land-dotfiles", "--check", main],
         cwd=main,
@@ -301,6 +308,7 @@ def finish(record, binary, log, path):
         f"Verified merge {record['merge']} on main at {git(main, 'rev-parse', 'HEAD')}",
         file=log,
     )
+    doctor.check_returncode()
 
 
 def work(path, binary, report):

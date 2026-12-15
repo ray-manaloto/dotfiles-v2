@@ -26,6 +26,7 @@ fi
 if [[ -n ${usage_resume:-} ]]; then
 	exec python3 -I -B "${script_dir}/../py/pr_land_handoff.py" resume "${usage_resume}" "${shipkit_bin}"
 fi
+: "${PLAN_ID:?pr:land requires the worktree PLAN_ID}"
 args=()
 if [[ ${usage_force_live_tabs:-false} == true || ${usage_force_live_tabs:-} == 1 ]]; then
 	args+=(--force-live-tabs)

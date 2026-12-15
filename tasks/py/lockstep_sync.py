@@ -482,17 +482,15 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
             [*mise, "env:doctor", "--target", plan["doctor"]],
         )
     if name == "mac":
-        plan["sync"].append(
-            (
-                "staging prune",
-                [
-                    "env",
-                    "usage_staging_only=true",
-                    "usage_apply=true",
-                    "bash",
-                    str(root / "unix/home/.config/mise/tasks/host/prune"),
-                ],
-            )
+        plan["prune"] = (
+            "staging prune",
+            [
+                "env",
+                "usage_staging_only=true",
+                "usage_apply=true",
+                "bash",
+                str(root / "unix/home/.config/mise/tasks/host/prune"),
+            ],
         )
         plan["project"] = [
             "env",
@@ -528,7 +526,8 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
         command = [
             "bash",
             "-lc",
-            'cd "$HOME/dev/dotfiles-v2" && MISE_ENV=linux,pc MISE_YES=1 mise doctor project',
+            'co=$(git -C "$HOME/.config/mise" rev-parse --show-toplevel) && '
+            'cd "$co" && MISE_ENV=linux,pc MISE_YES=1 mise doctor project',
         ]
         plan["project"] = [*transport, shlex.join(command)] if transport else command
     return plan
@@ -985,12 +984,12 @@ def cmd_target(args: argparse.Namespace) -> int:
             if rc != 0:
                 break
         if rc == 0:
-            # Preserve drift retries only when the project doctor passed.
+            prune_rc = step(*plan["prune"]) if "prune" in plan else 0
             project_rc = (
                 step("mise doctor project", plan["project"]) if "project" in plan else 0
             )
             env_rc = step(*plan["doctor"])
-            rc = project_rc or env_rc
+            rc = prune_rc or project_rc or env_rc
         rc = rc or cleanup_rc
 
     result = {
@@ -1128,7 +1127,11 @@ def drift_only(res: dict) -> bool:
     """True when the target's only failure rows are the doctor's `drift: checkout is ...` row."""
     if res.get("status") != "failed" or not res.get("steps"):
         return False
-    if any(s.get("rc") for s in res["steps"][:-1]):
+    # A recovered EX_NEEDS_UP is not an outstanding failure.
+    if any(
+        s.get("rc") and s.get("name") in {"staging prune", "mise doctor project"}
+        for s in res["steps"][:-1]
+    ):
         return False
     if res["steps"][-1].get("name") != "env:doctor" or res["steps"][-1].get("rc") == 0:
         return False

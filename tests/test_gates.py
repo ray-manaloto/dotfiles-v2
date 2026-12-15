@@ -814,6 +814,15 @@ def test_host_mise_parity_reads_tool_pins_from_folder_fragment(
 
     assert any("missing global tool uv@0.9.22" in error for error in errors), errors
 
+    # Only an active profile's explicit exclusion exempts a missing pin.
+    (mise_dir / "config.pc.toml").write_text('[settings]\ndisable_tools = ["uv"]\n')
+    monkeypatch.setenv("MISE_ENV", "linux,pc")
+    errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+    assert not errors
+    monkeypatch.setenv("MISE_ENV", "linux,container")
+    errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+    assert any("missing global tool uv@0.9.22" in error for error in errors)
+
 
 def test_live_host_gates_ci_skip_and_mise_audit_fixable(monkeypatch) -> None:
     doc_mod = _load_task_module("doctor_checks")

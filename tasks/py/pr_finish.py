@@ -1906,7 +1906,15 @@ def finish(args) -> int:
     if args.base != "main":
         say(f"Stack parent {args.base}; pr:land deferred until the stack reaches main.")
         return 0
-    step(mise_run("pr:land", "--pr", str(args.pr)), cwd=root, label="pr:land")
+    land_error = None
+    try:
+        step(mise_run("pr:land", "--pr", str(args.pr)), cwd=root, label="pr:land")
+    except Fail as exc:
+        if not guest:
+            raise
+        # Only proceed if the independent checks below confirm the guest already landed.
+        sys.stderr.write(f"{exc}\n")
+        land_error = exc
 
     if guest:
         msha = ""
@@ -1930,7 +1938,12 @@ def finish(args) -> int:
                     f"pr:land ran in guest {args.guest} but {branch} remains or {msha} is not on its main; "
                     "re-run pr:finish after fixing the guest"
                 )
-        return finish_main_checkout(args, main_root, msha)
+        result = finish_main_checkout(args, main_root, msha)
+        if land_error:
+            raise Fail(
+                "guest land reported failure after the merge; see full output above"
+            )
+        return result
 
     # The worktree is gone after a real land; read everything from the main checkout.
     if args.dry_run:

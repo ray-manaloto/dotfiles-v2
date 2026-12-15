@@ -1,7 +1,7 @@
 # Lock-step sync
 
 Decision D20: every merged change reaches every target (the Mac host, `pc`, the `mac` and `pc` containers and the `vm`) and
-is verified, with no manual step. `pr:land` triggers it as its last step (`tasks/py/lockstep_sync.py trigger`); it never
+is verified, with no manual step. `pr:land` triggers it before its live project doctor (`tasks/py/lockstep_sync.py trigger`); it never
 blocks and never fails the land. `mise run sync:all` runs the same sync by hand and is idempotent.
 The lead host is the only owner (#940): inside a guest (`container=docker` or the VM's `vm-env.sh`, the markers the doctor
 checks use) `trigger` prints one line saying so and marks nothing, starts no runner and prints no sync warnings, `sync:all`
