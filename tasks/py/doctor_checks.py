@@ -5750,14 +5750,22 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
         ):
             return ["review requires read-only sandbox and never approval"], ""
         for path in profiles.rglob("*"):
-            if path.is_dir() or path.relative_to(profiles).as_posix() in {
-                "review.config.toml",
-                "egm-deep.config.toml.tera",
-            }:
+            if (
+                not path.is_file()
+                or not path.name.endswith((".toml", ".toml.tera"))
+                or path.relative_to(profiles).as_posix()
+                in {
+                    "review.config.toml",
+                    "egm-deep.config.toml.tera",
+                }
+            ):
                 continue
-            overrides = {"approval_policy", "sandbox_mode"} & tomllib.loads(
-                render(path.read_text())
-            ).keys()
+            try:
+                overrides = {"approval_policy", "sandbox_mode"} & tomllib.loads(
+                    render(path.read_text())
+                ).keys()
+            except (OSError, ValueError):
+                return [f"cannot read Codex profile {path.relative_to(profiles)}"], ""
             if overrides:
                 return [f"{path.name} must inherit {', '.join(sorted(overrides))}"], ""
         profile = tomllib.loads(render((assets / "profiles/egm-deep.config.toml.tera").read_text()))  # fmt: skip
@@ -5851,7 +5859,14 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             config.write_text(base, encoding="utf-8")
             run_check("merged config", startup)
             shutil.copytree(assets / "egm-deep", isolated_home / "egm-deep")
-            for name in ("astra", "egm-deep", "luna", "review", "sol"):
+            for name in (
+                "astra",
+                "astra-persistent",
+                "egm-deep",
+                "luna",
+                "review",
+                "sol",
+            ):
                 profile = next((assets / "profiles").glob(f"{name}.config.toml*"), assets / "profiles" / name)  # fmt: skip
                 config.write_text(render(profile.read_text()), encoding="utf-8")
                 run_check(profile.name, startup)
@@ -5873,7 +5888,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             errors.append(str(exc))
     return (
         errors,
-        "native CLI accepted the merged config, five profiles and execpolicy rules",
+        "native CLI accepted the merged config, six profiles and execpolicy rules",
     )
 
 
@@ -9567,9 +9582,6 @@ AGY_PLUGIN_LIST_TIMEOUT_S = 60
 HARNESS_VALIDATE_TIMEOUT_S = 20
 # Codex doctor categories that are advisory by policy: network/desktop/title/updates/system/git
 # warnings cover offline guests, terminal cosmetics and update nags. Everything else blocks.
-CODEX_DOCTOR_ADVISORY_CATEGORIES = frozenset(
-    {"network", "desktop", "title", "updates", "system", "git"}
-)
 # Non-ok Codex checks that are WARN, not failures, with the reason they cannot block.
 # mcp.config reports optional env vars of the policy-approved node_repl server, which exist only
 # inside a running Codex session, so a plain-shell `codex doctor` always sees them unset.
@@ -9648,11 +9660,10 @@ def _harness_json(
 def _codex_doctor_tolerated(check: Mapping[str, Any]) -> str:
     """Reason a non-ok Codex check is advisory, or "" when it blocks."""
     name = str(check.get("id") or "")
-    category = str(check.get("category") or "")
+    if name == "terminal.title" and check.get("status") == "warning":
+        return "advisory category title"
     if name in CODEX_DOCTOR_ADVISORY_CHECKS:
         return CODEX_DOCTOR_ADVISORY_CHECKS[name]
-    if category in CODEX_DOCTOR_ADVISORY_CATEGORIES:
-        return f"advisory category {category}"
     details = check.get("details")
     if (
         name == "state.rollout_db_parity"
@@ -9729,7 +9740,9 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
             saw_error = True
         reason = _codex_doctor_tolerated(check)
         if reason:
-            warnings.append(f"WARN  {line} ({reason})")
+            warnings.append(
+                f"WARN  {line} ({reason}, https://github.com/ray-manaloto/dotfiles-v2/issues/971)"
+            )
         else:
             errors.append(line)
     if overall == "error" and not saw_error:
@@ -9760,7 +9773,7 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
             )
         elif not isinstance(details, dict) or details.get(field) != expected:
             errors.append(
-                f"codex-doctor: sandbox.helpers {field} missing or differs from managed {key}"
+                f"codex-doctor: sandbox.helpers {field} missing or differs from managed {key} (Codex {_harness_show(payload.get('codexVersion', 'unknown'), 40)})"
             )
     if errors:
         return errors, warnings, ""
@@ -9793,11 +9806,30 @@ def check_codex_doctor(
         [binary, "doctor", "--json"], runner, CODEX_DOCTOR_TIMEOUT_S
     )
     if kind == "timeout":
-        # A stalled network probe is unverified, never a blocking finding (G13-style WARN).
-        return [], [], f"SKIP: codex doctor {failure}"
+        return [f"codex-doctor: {failure}"], [], ""
     if kind:
         return [f"codex-doctor: codex doctor {failure}"], [], ""
-    return codex_doctor_verdict(payload)
+    errors, warnings, note = codex_doctor_verdict(payload)
+    python = _codex_trust_python(repo_root)
+    if not python:
+        return [*errors, "codex-startup: missing project Python"], warnings, ""
+    try:
+        probe = runner(
+            [
+                str(python),
+                "-I",
+                "-B",
+                str(repo_root / "unix/home/.config/mise/lib/codex_trust/rpc.py"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=110,
+        )
+        if probe.returncode:
+            errors.extend(probe.stdout.splitlines() or ["codex-startup: probe failed"])
+    except (OSError, subprocess.SubprocessError):
+        errors.append("codex-startup: failed or timed out")
+    return errors, warnings, "" if errors else note + "; startup clean"
 
 
 def agy_plugin_findings(plugin: str, payload: Any) -> tuple[list[str], list[str], str]:
