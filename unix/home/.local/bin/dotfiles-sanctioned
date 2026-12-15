@@ -15,11 +15,11 @@ the main checkout, never a worktree) and this launcher:
 3. verifies on every run that the export is byte-for-byte that commit (file set, executable bits, blob ids,
    symlink targets) and refuses when anything is added, removed or edited;
    Bypassing this launcher runs gates from the worker's own tree, which D67 forbids.
-4. execs `mise -C <export> run <task>` with a rebuilt environment: a fixed PATH with no shim, the caller's
-   worktree config hidden from every `mise` the task starts (MISE_IGNORED_CONFIG_PATHS), and the caller's
-   PYTHONPATH, BASH_ENV, GIT_*, MISE_* (except MISE_YES), DOTFILES_* internals and MISE_PROJECT_ROOT dropped.
+4. execs `mise -C <export> run <task>` with a fixed PATH (guest lease wrappers, then mise tool shims,
+   then local and system bins). MISE_IGNORED_CONFIG_PATHS hides the caller's worktree config from mise.
+   The launcher drops the caller's PYTHONPATH, BASH_ENV, GIT_*, MISE_* (except MISE_YES) and DOTFILES_* internals.
    Every nested `mise run` in the code the export runs names its root explicitly (`mise -C <root> run`, hk step
-   sanctioned-pinned-mise), so it resolves from the export by construction; no PATH shim rewrites it.
+   sanctioned-pinned-mise), so it resolves from the export without a forwarding wrapper.
 
 The caller's worktree is passed only as data: the task's working directory (`[task_config] dir` reads
 DOTFILES_CALLER_DIR), where `git`, the receipts and the plan files are read.
@@ -438,14 +438,16 @@ def build_env(export: Path, real_mise: str, caller: Path, home: Path) -> dict[st
         guest_gh = Path(home, ".config/agent-secrets/bin/gh")
         if guest_gh.is_file() and os.access(guest_gh, os.X_OK):
             env["DOTFILES_GUEST_GH"] = str(guest_gh)
-    path.extend([str(Path(real_mise).parent), f"{home}/.local/bin"])
-    path.extend(d for d in GUEST_SYSTEM_PATH if Path(d).is_dir())
-    path.extend(SYSTEM_PATH)
+    # Dispatch uses real_mise by absolute path. Its directory can also contain tools
+    # that shadow managed versions, so put the fixed shim directory ahead of it.
     path.append(
         f"{GUEST_MISE_DATA}/shims"
         if has_guest_mise
         else f"{home}/.local/share/mise/shims"
     )
+    path.extend([str(Path(real_mise).parent), f"{home}/.local/bin"])
+    path.extend(d for d in GUEST_SYSTEM_PATH if Path(d).is_dir())
+    path.extend(SYSTEM_PATH)
     if has_guest_mise:
         # A dotfiles guest installs its tools under a fixed root-owned directory; select it by its layout, never from
         # the caller's MISE_DATA_DIR.

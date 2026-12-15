@@ -242,9 +242,11 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
 
 - **Launcher layout derivation:** `unix/home/.local/bin/dotfiles-sanctioned` inspects fixed lease
   mounts (`/run/agent-secrets` for containers, `/Volumes/My Shared Files/agent-secrets` for the VM)
-  and `/opt/mise/installs` to prepend `~/.config/agent-secrets/bin` and `/usr/lib/llvm-23/bin`
-  (when present), append `/opt/mise/shims` after system `PATH`, and set `MISE_DATA_DIR`, `MISE_CACHE_DIR`,
-  `MISE_ENV`, and `container` without trusting caller-supplied environment variables.
+  and `/opt/mise/installs` to set `MISE_DATA_DIR`, `MISE_CACHE_DIR`, `MISE_ENV`, and `container`
+  without trusting caller-supplied values. The guest lease wrappers in `~/.config/agent-secrets/bin`
+  come first when mounted. Next come the mise shims (`/opt/mise/shims` with guest installs, otherwise
+  `~/.local/share/mise/shims`), the standalone mise directory, `~/.local/bin`, `/usr/lib/llvm-23/bin`
+  when present, and the system directories.
 - **Tool backends:** `unix/home/.config/mise/config.toml` and `config.container.toml` include
   `"pipx"` in `enable_backends` so `pipx:cpplint` and similar project linters resolve cleanly.
 - **Ship identity and project shims:** `tasks/pr/ship` forwards `--author-email` (defaulting under

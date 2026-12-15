@@ -256,8 +256,10 @@ How it works:
   `MISE_YES`, no `DOTFILES_*` overrides) and `MISE_IGNORED_CONFIG_PATHS=<caller worktree>`, so no mise the task starts loads the
   worktree's `mise.toml`. Nested `mise run` calls in the code the export runs (for example `pr:finish` calling `pr:land`,
   and the `--slot` payload `<mise> -C <export> run pr:ship`) name the trusted root in their own argv, so they resolve from
-  the export by construction; the hk step `sanctioned-pinned-mise` fails on an unpinned one. No shim sits on `PATH`: `git`
-  and `mise` inside the task are the real binaries.
+  the export by construction. The hk step `sanctioned-pinned-mise` fails on an unpinned one. The launcher invokes
+  standalone `mise` by absolute path and uses no custom `git` or `mise` forwarding wrappers. Its fixed `PATH` puts
+  guest lease wrappers first, then mise tool shims ahead of local and system tools. Land and lock-step sync inherit
+  that order. The live `mise-doctor-clean` check covers both the current shell and the launcher's environment.
 - Trusted lookups inside `tasks/pr/ship` (`shipkit`, receipts, and any mise-shim `gh` for draft promotion) run while the
   caller config is hidden (`MISE_IGNORED_CONFIG_PATHS=<caller>` and `MISE_TRUSTED_CONFIG_PATHS=<export>`). Immediately
   before `exec "${shipkit_bin}" pr ship`, `tasks/pr/ship` drops both variables so shipkit's local gates (`hk check --all`)

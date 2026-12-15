@@ -30,10 +30,31 @@ timeout = "310s"
 hint = "Relock in an empty HOME whose .config/mise links to unix/home/.config/mise (MISE_CONFIG_DIR alone skips the env locks): `mise lock --global`, then `MISE_ENV=<env> mise lock --global` for each env in `python3 -I -B tasks/py/doctor_checks.py mise-lock-envs`; commit the result and never hand-edit a lock. Details: `mise run doctor:explain mise-lock-fresh`."
 
 [doctor.checks.mise-doctor-clean]
-description = "Global mise doctor --json reports 0 errors and 0 warnings"
-timeout = "60s"
-run = "python3 -I -B tasks/py/doctor_checks.py mise-doctor-clean"
-hint = "Inspect `mise -C ~ doctor --json` and eliminate any errors or PATH-ordering warnings. Details: `mise run doctor:explain mise-doctor-clean`."
+description = "Global mise doctor is clean in the current shell and the sanctioned launcher environment"
+timeout = "90s"
+run = '''
+python3 -I -B tasks/py/doctor_checks.py mise-doctor-clean || exit $?
+if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-}" = repo ]; then
+  exit 0
+fi
+echo "mise-doctor-clean: checking dotfiles-sanctioned build_env"
+python3 -I -B - <<'PY'
+import os
+import runpy
+import sys
+from pathlib import Path
+
+# Exercise this checkout's launcher without fetching an export or dispatching a task.
+launcher = runpy.run_path("unix/home/.local/bin/dotfiles-sanctioned")
+home = launcher["home_dir"]()
+mise = launcher["_first_executable"](launcher["MISE_CANDIDATES"], home, "standalone mise")
+export = launcher["state_dir"](home) / "exports" / "doctor-probe"
+env = launcher["build_env"](export, mise, Path.cwd(), home)
+check = [sys.executable, "-I", "-B", "tasks/py/doctor_checks.py", "mise-doctor-clean"]
+os.execve(sys.executable, check, env)
+PY
+'''
+hint = "Run `mise run doctor:explain mise-doctor-clean`. Check shell PATH for the first pass and dotfiles-sanctioned build_env for the second."
 
 [doctor.checks.mise-prune-health]
 description = "mise prune is unblocked (no stale uv receipts) and the prunable backlog stays bounded; live host only"
