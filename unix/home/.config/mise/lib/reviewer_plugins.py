@@ -84,8 +84,17 @@ def repo_key(source: str) -> str:
     return s
 
 
-def codex_marketplace_refs(home: Path) -> dict[str, tuple[str, str]] | None:
-    """Live (raw source, ref) per Codex marketplace (ref "" when unpinned); None when config.toml
+SPARSE_PATHS = {"repowise": (".agents/plugins", "plugins/codex")}
+
+
+def _sparse_args(paths: tuple[str, ...]) -> list[str]:
+    return [part for path in paths for part in ("--sparse", path)]
+
+
+def codex_marketplace_refs(
+    home: Path,
+) -> dict[str, tuple[str, str, tuple[str, ...]]] | None:
+    """Live (raw source, ref, sparse paths) per Codex marketplace; None when config.toml
     is unreadable. Compare with `repo_key(source)` so a fork at the same commit still counts as
     drift; keep the raw source so a rollback restores the exact transport (https or ssh).
 
@@ -100,11 +109,21 @@ def codex_marketplace_refs(home: Path) -> dict[str, tuple[str, str]] | None:
     mps = live.get("marketplaces")
     if not isinstance(mps, dict):
         return {}
-    return {
-        str(name): (str(spec.get("source") or ""), str(spec.get("ref") or ""))
-        for name, spec in mps.items()
-        if isinstance(spec, dict)
-    }
+    registrations = {}
+    for name, spec in mps.items():
+        if not isinstance(spec, dict):
+            continue
+        paths = spec.get("sparse_paths", [])
+        if not isinstance(paths, list) or not all(
+            isinstance(p, str) and p for p in paths
+        ):
+            return None
+        registrations[name] = (
+            str(spec.get("source") or ""),
+            str(spec.get("ref") or ""),
+            tuple(paths),
+        )
+    return registrations
 
 
 GUARD_LINE = "Disables the auto-approved Bash rewrite (dotfiles-v2 repowise guard)."
@@ -711,6 +730,33 @@ def _sync_claude(spec: dict, host: dict, claude: str, state: Any) -> list[str]:
     return log
 
 
+def _ensure_snapshot(codex: str, home: Path, name: str, source: str) -> str | None:
+    base, pin = split_ref(source)
+    root = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    path = root / ".tmp" / "marketplaces" / name / ".codex-marketplace-install.json"
+
+    def current() -> bool:
+        try:
+            snapshot = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            return False
+        return (
+            isinstance(snapshot, dict)
+            and isinstance(snapshot.get("source"), str)
+            and repo_key(snapshot["source"]) == repo_key(base)
+            and snapshot.get("revision") == snapshot.get("ref_name") == pin
+            and snapshot.get("sparse_paths") == list(SPARSE_PATHS[name])
+            and snapshot.get("source_type") == "git"
+        )
+
+    if current():
+        return None
+    rc, out = _run([codex, "plugin", "marketplace", "upgrade", name])
+    if rc == 0 and not current():
+        return f"{FAIL}codex marketplace {name}: missing or stale install snapshot"
+    return _result(f"codex marketplace upgrade {name}", rc, out)
+
+
 def _sync_codex(
     spec: dict, host: dict, codex: str, state: Any, home: Path | None = None
 ) -> list[str]:
@@ -727,7 +773,8 @@ def _sync_codex(
                 f"{FAIL}codex marketplace {name}: cannot read codex config.toml ref"
             )
             continue
-        old_src, old = (refs or {}).get(name, ("", ""))
+        old_src, old, previous = (refs or {}).get(name, ("", "", ()))
+        sparse = SPARSE_PATHS.get(name, previous)
         if name in mps and not old_src:
             # Codex lists it but config.toml has no usable source: never remove what we could
             # not restore; report the mismatch instead.
@@ -735,7 +782,16 @@ def _sync_codex(
                 f"{FAIL}codex marketplace {name}: no source in codex config.toml; left untouched"
             )
             continue
-        if name in mps and repo_key(old_src) == repo_key(base) and old == want:
+        if (
+            name in mps
+            and repo_key(old_src) == repo_key(base)
+            and old == want
+            and previous == sparse
+        ):
+            if name in SPARSE_PATHS and (
+                result := _ensure_snapshot(codex, home or Path.home(), name, src)
+            ):
+                log.append(result)
             continue
         if name in mps:
             # Codex refuses to re-add a marketplace at another ref; `marketplace remove` keeps the
@@ -751,16 +807,23 @@ def _sync_codex(
             if rc != 0:
                 continue
         rc, out = _run(
-            [codex, "plugin", "marketplace", "add", src],
+            [codex, "plugin", "marketplace", "add", src, *_sparse_args(sparse)],
             timeout=MARKETPLACE_ADD_TIMEOUT_S,
         )
         log.append(_result(f"codex marketplace add {src}", rc, out))
+        if (
+            rc == 0
+            and name in SPARSE_PATHS
+            and (result := _ensure_snapshot(codex, home or Path.home(), name, src))
+        ):
+            log.append(result)
         if rc != 0 and name in mps:
             # Roll back to the exact previous registration (raw source, so a fork stays a fork
             # and ssh stays ssh) so installed plugins keep a marketplace.
             argv = [codex, "plugin", "marketplace", "add", old_src]
             if old:
                 argv += ["--ref", old]
+            argv += _sparse_args(previous)
             prev = f"{old_src} --ref {old}" if old else old_src
             rc2, out2 = _run(argv, timeout=MARKETPLACE_ADD_TIMEOUT_S)
             log.append(
@@ -972,7 +1035,11 @@ def check(
                 )
                 refs = {}
             for m, want in pinned.items():
-                have_src, have_ref = refs.get(m, ("", ""))
+                have_src, have_ref, paths = refs.get(m, ("", "", ()))
+                if m in SPARSE_PATHS and paths != SPARSE_PATHS[m]:
+                    errors.append(
+                        f"codex marketplace {m} sparse paths differ from managed paths"
+                    )
                 have_repo = repo_key(have_src)
                 want_repo = split_ref(src_of[m])[0]
                 if have_ref != want or have_repo != repo_key(want_repo):
