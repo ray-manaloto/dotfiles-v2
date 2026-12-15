@@ -32,7 +32,10 @@ if [[ ${container:-} == docker && ${MISE_DATA_DIR:-} == /opt/mise ]]; then
 	if [[ ! ${fallback} -ef /opt/mise ]]; then
 		mkdir -p "${HOME}/.local/share"
 		if [[ -d ${fallback} && ! -L ${fallback} ]]; then
-			rmdir "${fallback}"
+			rmdir "${fallback}" || {
+				echo "bootstrap:codex: preserve and relocate the stray mise data before retrying" >&2
+				exit 1
+			}
 		fi
 		ln -sT /opt/mise "${fallback}"
 	fi

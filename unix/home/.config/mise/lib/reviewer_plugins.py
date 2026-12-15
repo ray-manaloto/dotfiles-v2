@@ -85,6 +85,7 @@ def repo_key(source: str) -> str:
 
 
 SPARSE_PATHS = {
+    "context7-marketplace": (".agents/plugins", "plugins/codex/context7"),
     "repowise": (".agents/plugins", "plugins/codex"),
     # The catalog installs the plugin separately from its Git URL.
     "last30days-skill": (".agents/plugins",),
@@ -860,11 +861,13 @@ def _sync_codex(
     installed, mps, blocked = state
     log: list[str] = []
     refs = codex_marketplace_refs(home or Path.home())
+    failed = set()
     for name, src in _marketplaces(spec, host).items():
         base, want = split_ref(src)
         if name in mps and not want:
             continue
         if name in mps and refs is None:
+            failed.add(name)
             # Never re-point (remove + re-clone) on a config it could not read: fail closed.
             log.append(
                 f"{FAIL}codex marketplace {name}: cannot read codex config.toml ref"
@@ -873,6 +876,7 @@ def _sync_codex(
         old_src, old, previous = (refs or {}).get(name, ("", "", ()))
         sparse = SPARSE_PATHS.get(name, ())
         if name in mps and not old_src:
+            failed.add(name)
             # Codex lists it but config.toml has no usable source: never remove what we could
             # not restore; report the mismatch instead.
             log.append(
@@ -891,6 +895,8 @@ def _sync_codex(
                 and (result := _ensure_snapshot(codex, home or Path.home(), name, src))
             ):
                 log.append(result)
+                if result.startswith(FAIL):
+                    failed.add(name)
             continue
         if name in mps:
             # Codex refuses to re-add a marketplace at another ref; `marketplace remove` keeps the
@@ -904,12 +910,15 @@ def _sync_codex(
                 )
             )
             if rc != 0:
+                failed.add(name)
                 continue
         rc, out = _run(
             [codex, "plugin", "marketplace", "add", src, *_sparse_args(sparse)],
             timeout=MARKETPLACE_ADD_TIMEOUT_S,
         )
         log.append(_result(f"codex marketplace add {src}", rc, out))
+        if rc:
+            failed.add(name)
         if (
             rc == 0
             and name in spec.get("marketplaces", {})
@@ -917,6 +926,8 @@ def _sync_codex(
             and (result := _ensure_snapshot(codex, home or Path.home(), name, src))
         ):
             log.append(result)
+            if result.startswith(FAIL):
+                failed.add(name)
         if rc != 0 and name in mps:
             # Roll back to the exact previous registration (raw source, so a fork stays a fork
             # and ssh stays ssh) so installed plugins keep a marketplace.
@@ -935,9 +946,10 @@ def _sync_codex(
                 )
             )
     unverified: dict[str, list[str]] = {}
-    if any(line.startswith(FAIL) for line in log):
-        return log
     for pid in spec.get("plugins", []):
+        if pid.partition("@")[2] in failed:
+            log.append(f"SKIP: codex {pid} marketplace failed")
+            continue
         source = spec.get("marketplaces", {}).get(pid.partition("@")[2], "")
         pinned = bool(split_ref(source)[1])
         if _applies(spec, pid, host) and (
@@ -1109,10 +1121,12 @@ def check(
     bins = _harness_bins(manifest, home)
     # Only converge may call plugin/list: it changes installed code.
     states = _read_states({k: v for k, v in bins.items() if k != "codex"})
+    config_plugins = None
     if "codex" in bins and "codex" not in states:
         root = Path(os.environ.get("CODEX_HOME") or home / ".codex")
         try:
             cfg = tomllib.loads((root / "config.toml").read_text())
+            config_plugins = cfg.get("plugins", {})
             installed = {
                 f"{p.parent.name}@{p.parent.parent.name}"
                 for p in (root / "plugins/cache").glob("*/*/*")
@@ -1187,9 +1201,15 @@ def check(
                     home, pid, src_of[name_mp]
                 ):
                     errors.append(f"codex plugin {pid} installed tree differs from pin")
-            # sync reports a remote install that needs a ChatGPT sign-in as a SKIP, so check must
-            # not call the same plugin missing while that sign-in is the only thing absent.
-            # codex_state already recorded which remote catalogs are blocked: no per-plugin re-query.
+            # Remote account enablement cannot be inferred from a cached bundle.
+            for pid in missing.copy():
+                if (
+                    pid.partition("@")[2] in CODEX_REMOTE_MARKETPLACES
+                    and config_plugins is not None
+                    and pid not in config_plugins
+                ):
+                    errors.append(f"{DEGRADED}codex account state unverified: {pid}")
+                    missing.remove(pid)
             blocked = rest[0] if rest else {}
             unverified = [
                 p for p in missing if blocked.get(p.rpartition("@")[2]) == UNREACHABLE
