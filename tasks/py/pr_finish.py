@@ -1409,6 +1409,7 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
         "MISE_ENV",
         "MISE_DATA_DIR",
         "MISE_CACHE_DIR",
+        "CLAUDE_CONFIG_DIR",
         "NODE_EXTRA_CA_CERTS",
         "SSL_CERT_FILE",
         "container",
