@@ -95,6 +95,37 @@ include_only = [
 ]
 
 # Use the canonical research skills and CLIs for these integrations.
+# Match the lead host's disabled remote integrations, including default installs.
+[plugins."app-691eab1e001081919e57189f8b2f03bc@openai-curated-remote"]
+enabled = false
+
+[plugins."app-6943126354348191867f3efffccf94f1@openai-curated-remote"]
+enabled = false
+
+[plugins."app-696609ce0304819185fafa6a660e0f1e@openai-curated-remote"]
+enabled = false
+
+[plugins."build-ios-apps@openai-curated-remote"]
+enabled = false
+
+[plugins."build-macos-apps@openai-curated-remote"]
+enabled = false
+
+[plugins."build-mcp-apps@openai-curated-remote"]
+enabled = false
+
+[plugins."gmail@openai-curated-remote"]
+enabled = false
+
+[plugins."google-calendar@openai-curated-remote"]
+enabled = false
+
+[plugins."google-contacts@openai-curated-remote"]
+enabled = false
+
+[plugins."google-drive@openai-curated-remote"]
+enabled = false
+
 [plugins."context7@context7-marketplace"]
 enabled = false
 
