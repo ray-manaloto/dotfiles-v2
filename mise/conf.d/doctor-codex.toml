@@ -80,11 +80,29 @@ run = "python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest"
 timeout = "30s"
 hint = "Stop it with `codex app-server daemon stop` and `kill` the pids the warning lists (never `pkill`: guests share the host PID namespace), then start Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
 
+[doctor.checks.codex-startup]
+description = "Native Codex startup, marketplace snapshots, MCP tools and instruction budget"
+depends = "py-deps-fresh"
+timeout = "180s"
+run = '''
+set -eu
+if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-}" = repo ]; then
+  echo "SKIP: live Codex startup outside repo scope"
+  exit 0
+fi
+py=.venv/bin/python
+if [ ! -x "$py" ]; then
+  py="$(git rev-parse --path-format=absolute --git-common-dir)/../.venv/bin/python"
+fi
+exec "$py" -I -B unix/home/.config/mise/lib/codex_trust/rpc.py
+'''
+hint = "Converge reviewer plugins before trust repair, then inspect the named startup finding."
+
 [doctor.checks.codex-doctor]
 description = "`codex doctor --json` matches managed approval and filesystem settings and has no blocking findings or unexcused state-parity mismatch. SKIP when codex is absent"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-doctor"
-timeout = "240s"
-hint = "Fix the named Codex check, or record an advisory category in tasks/py/doctor_checks.py. Inspect with `codex doctor --summary`. Details: `mise run doctor:explain codex-doctor`."
+timeout = "120s"
+hint = "Inspect with `codex doctor --summary`. Fix the named check or document a specific issue-linked exception."
 
 [doctor.checks.codex-catalog-warmer]
 description = "The Codex catalog warmer LaunchAgent (dev.mise.codex-catalog-warmer) is declared in config.macos.toml for the Mac host and Tart VM: runs `mise run codex:catalog-warm` every 5-20 minutes, no login shell, no credentials, logs under ~/.local/state/dotfiles-v2/codex-catalog-warm"

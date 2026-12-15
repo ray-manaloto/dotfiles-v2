@@ -48,6 +48,10 @@
   },
   "codex": {
     "marketplaces": {
+      "apify-plugins": "apify/apify-codex-plugin@fe70fd31a1772ff7abfbd4ae424f544d7c05e8e0",
+      "context7-marketplace": "upstash/context7@9ff8295b8bb4a2be626396ad502943d98c291dad",
+      "exa": "exa-labs/exa-mcp-server@bbe98d3bafe9f6ed08e76d549e6947c34775296b",
+      "i-have-adhd": "ayghri/i-have-adhd@658a9d0ff51e087300d864d8fa3569426337f997",
       "egm": "google/elephant-goldfish-model@2718d152bacfe5ca7ae0f271b5585017f7709d09",
       "gemini-skills": "google-gemini/gemini-skills@e9035ea4a51f2711b0e8c78570338f49668f666e",
       "graphify": "Graphify-Labs/graphify-codex-plugin@cd84f7d14e9dbcfd2481d69f94c350ffe82a3d85",

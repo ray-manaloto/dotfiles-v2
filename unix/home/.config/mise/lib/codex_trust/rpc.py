@@ -187,11 +187,13 @@ class CodexAppServerClient:
                     + (f" ({err_tail})" if err_tail else "")
                 ) from exc
 
+        startup_deadline = time.monotonic() + self.timeout
+
         def read_id(
             expected_id: int, pending: set[str] | None = None
         ) -> dict[str, Any]:
             nonlocal stdout_eof
-            deadline = time.monotonic() + self.timeout
+            deadline = startup_deadline if startup else time.monotonic() + self.timeout
             while True:
                 while True:
                     nl = stdout_buf.find(b"\n")
