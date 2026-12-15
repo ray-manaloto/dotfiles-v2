@@ -107,7 +107,7 @@ def test_codex_doctor_overall_error_with_ok_checks_fails() -> None:
     assert errors == ["codex-doctor: overallStatus is error but no check reports one"]
 
 
-def test_codex_doctor_tolerated_error_explains_overall_error() -> None:
+def test_codex_doctor_unlisted_network_error_blocks() -> None:
     errors, warnings, _ = _doctor().codex_doctor_verdict(
         _codex(
             _codex_check(
@@ -116,8 +116,8 @@ def test_codex_doctor_tolerated_error_explains_overall_error() -> None:
             overall="error",
         )
     )
-    assert errors == []
-    assert len(warnings) == 1 and "advisory category network" in warnings[0]
+    assert warnings == []
+    assert len(errors) == 1 and "network.status" in errors[0]
 
 
 def test_codex_doctor_blocking_category_fails() -> None:
