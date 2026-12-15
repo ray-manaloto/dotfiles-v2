@@ -336,12 +336,12 @@ def test_doctor_verdict_no_longer_swallows_legacy_or_orphan_codes() -> None:
     assert len(errors) == 2
 
 
-def test_doctor_verdict_warns_with_restart_list_for_stale_sessions() -> None:
+def test_doctor_verdict_fails_with_restart_list_for_stale_sessions() -> None:
     doc = _doctor_module()
     data = {"findings": [], "errors": [], "stale_sessions": [{"pid": 41}, {"pid": 42}]}
     errors, warnings = doc.codex_hook_trust_verdict(0, data)
-    assert errors == []
-    assert any("restart these Codex sessions: 41 42" in w for w in warnings)
+    assert warnings == []
+    assert any("restart these Codex sessions: 41 42" in e for e in errors)
 
 
 def test_repair_records_trust_change_and_lists_restart_pids(

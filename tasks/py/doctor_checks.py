@@ -5938,13 +5938,13 @@ def codex_hook_trust_verdict(
         if f.get("advisory")
     ]
     stale = [x for x in data.get("stale_sessions") or [] if isinstance(x, dict)]
+    errors: list[str] = []
     if stale:
         pids = " ".join(str(x.get("pid")) for x in stale)
-        warnings.append(
-            f"WARNING codex-hook-trust stale-sessions: restart these Codex sessions: {pids} "
+        errors.append(
+            f"codex-hook-trust stale-sessions: restart these Codex sessions: {pids} "
             "(started before the last trust change; they still hold the old trust)"
         )
-    errors: list[str] = []
     for err in data.get("errors") or []:
         if isinstance(err, dict):
             errors.append(
