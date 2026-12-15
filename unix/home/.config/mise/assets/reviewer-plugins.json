@@ -120,8 +120,8 @@
         "sha256": "fe4811336ccaa92eb980c2a536a1274ec97ac2036c4168f1461c64f4f75407c6"
       },
       "google-cloud-developer": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/google-cloud-developer/google-cloud-developer.zip?v=9b2581c9f822",
-        "sha256": "9b2581c9f822c6966269f092f1ee59c7f59ae53742d7396996d2de7afd6b001d"
+        "archive": "https://www.gstatic.com/antigravity/plugins/google-cloud-developer/google-cloud-developer.zip?v=a7cfb34b7e4a",
+        "sha256": "a7cfb34b7e4ac1f6e838de43c9a610d4231a5ab0250e68ddce42ce1f64e90e79"
       },
       "graphify": "https://github.com/Graphify-Labs/graphify-antigravity",
       "gsheets": {
