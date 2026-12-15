@@ -9468,7 +9468,8 @@ def check_plugin_load_health(
         return errors, [], _skip_reason("live plugin load state not probed")
     probes = {
         "claude": ["claude", "plugin", "list", "--json"],
-        "codex": ["codex", "plugin", "list", "--json"],
+        # A plugin list refreshes installed hooks. Read marketplace diagnostics only.
+        "codex": ["codex", "plugin", "marketplace", "list", "--json"],
         "agy": ["agy", "plugin", "list", "--json"],
     }
     resolve = which or _plugin_harness_bin(repo_root)
@@ -9493,6 +9494,8 @@ def check_plugin_load_health(
             else:
                 errors.append(f"plugin-load-health: {harness}: {failure}")
             continue
+        if harness == "codex" and isinstance(data, dict) and "marketplaces" in data:
+            data["installed"] = data["marketplaces"]
         installed, findings, shape = _plugin_findings(harness, data)
         if shape:
             errors.append(f"plugin-load-health: {harness}: {shape}")
@@ -9546,6 +9549,8 @@ def check_plugin_load_health(
             "plugin-load-health: WARN claude not on PATH; the harness with load-note data was not probed"
         )
     note = f"; skipped (not on PATH): {', '.join(skipped)}" if skipped else ""
+    if "codex" in probed:
+        note += "; Codex marketplace diagnostics only, installed trees checked by reviewer-plugins"
     if "claude" in probed:
         # `claude plugin list --json` omits orphaned-marketplace diagnostics; say so explicitly.
         note += "; claude diagnostics without a listing row (orphaned marketplaces) are not covered"

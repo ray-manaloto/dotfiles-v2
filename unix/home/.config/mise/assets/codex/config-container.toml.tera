@@ -8,8 +8,10 @@ enabled = false
 [plugins."codex@repowise".mcp_servers.repowise]
 enabled = false
 
+# {% if arch() == 'x64' %}
 [mcp_servers.repowise]
 command = "repowise"
 args = ["mcp"]
 env = { MISE_DATA_DIR = "/opt/mise" }
-enabled = {% if arch() == 'x64' %}true{% else %}false{% endif %}
+enabled = true
+# {% endif %}
