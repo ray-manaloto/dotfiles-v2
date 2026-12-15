@@ -58,7 +58,9 @@ on every target (D153). Unprofiled commands can write without a prompt or filesy
 Only `review` and `egm-deep` override these defaults with read-only access and no approvals.
 `codex-managed-config` checks the profiles. After applying the merge, `codex-doctor` compares
 the effective approval and filesystem settings in `sandbox.helpers` with the common fragment.
-`codex-unmanaged-keys` reports undeclared top-level setting names. Remove each temporary
+`codex-unmanaged-keys` reports undeclared top-level scalar and array names, excluding tables.
+It audits the file mise manages even when a command uses a temporary `CODEX_HOME`.
+Run it after applying the merge, since a missing file fails the check. Remove each temporary
 exception when its disposition is settled in [#970](https://github.com/ray-manaloto/dotfiles-v2/issues/970).
 
 Codex auto-compaction stays at its documented default: no `model_auto_compact_token_limit` is

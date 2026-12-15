@@ -6,7 +6,7 @@ run = "python3 -I -B tasks/py/doctor_checks.py codex-managed-config"
 timeout = "65s"
 
 [doctor.checks.codex-unmanaged-keys]
-description = "Every top-level Codex setting is managed or tracked by #970"
+description = "Top-level Codex scalar and array keys in the managed home file are declared or tracked by #970"
 timeout = "30s"
 run = '''
 if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-}" = repo ]; then
