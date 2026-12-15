@@ -735,6 +735,69 @@ def _sync_claude(spec: dict, host: dict, claude: str, state: Any) -> list[str]:
     return log
 
 
+def _pinned_entry(mp: Path, sha: str, plugin: str) -> dict:
+    """Read the source and installation policy from the committed catalog."""
+    catalog = next(
+        p
+        for p in (
+            ".agents/plugins/marketplace.json",
+            ".agents/plugins/api_marketplace.json",
+            ".claude-plugin/marketplace.json",
+            ".cursor-plugin/marketplace.json",
+        )
+        if (mp / p).is_file()
+    )
+    data = subprocess.check_output(
+        ["git", "--no-replace-objects", "-C", str(mp), "show", f"{sha}:{catalog}"],
+        stderr=subprocess.DEVNULL,
+        timeout=15,
+    )
+    return next(e for e in json.loads(data)["plugins"] if e["name"] == plugin)
+
+
+def _add_codex_plugin(codex: str, home: Path, pid: str, source: str) -> tuple[int, str]:
+    """A Git URL in the catalog does not inherit the marketplace's revision."""
+    base, sha = split_ref(source)
+    if not sha:
+        return _run([codex, "plugin", "add", pid])
+    plugin, _, name = pid.partition("@")
+    root = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    try:
+        entry = _pinned_entry(root / ".tmp/marketplaces" / name, sha, plugin)
+        src = entry["source"]
+        if not isinstance(src, dict) or src.get("source") != "url":
+            return _run([codex, "plugin", "add", pid])
+        url = src.get("url")
+        if not isinstance(url, str) or repo_key(url) != repo_key(base):
+            return 1, "plugin URL has no matching marketplace pin"
+        # Supply Codex's native sha selector for this invocation only. Never edit
+        # the tracked checkout, registered marketplace or installed cache ourselves.
+        src.pop("ref", None)
+        src["sha"] = sha
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = Path(tmp) / ".agents/plugins/marketplace.json"
+            catalog.parent.mkdir(parents=True)
+            catalog.write_text(json.dumps({"name": name, "plugins": [entry]}))
+            key = f"marketplaces.{name}"
+            local = [
+                "-c",
+                f'{key}.source_type="local"',
+                "-c",
+                f"{key}.source={json.dumps(tmp)}",
+            ]
+            rc, _ = _run([codex, *local, "plugin", "add", pid])
+            return rc, "pinned URL install failed" if rc else ""
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        StopIteration,
+        subprocess.SubprocessError,
+    ):
+        return 1, "cannot stage pinned plugin catalog"
+
+
 def pinned_tree_matches(home: Path, pid: str, source: str) -> bool:
     """Compare the single installed bundle to Git objects, including sparse checkouts."""
     plugin, _, name = pid.partition("@")
@@ -754,18 +817,7 @@ def pinned_tree_matches(home: Path, pid: str, source: str) -> bool:
     try:
         if git("rev-parse", "HEAD").decode().strip() != sha:
             return False
-        catalog = next(
-            p
-            for p in (
-                ".agents/plugins/marketplace.json",
-                ".agents/plugins/api_marketplace.json",
-                ".claude-plugin/marketplace.json",
-                ".cursor-plugin/marketplace.json",
-            )
-            if (mp / p).is_file()
-        )
-        entries = json.loads(git("show", f"{sha}:{catalog}"))["plugins"]
-        src = next(e["source"] for e in entries if e["name"] == plugin)
+        src = _pinned_entry(mp, sha, plugin)["source"]
         if isinstance(src, dict):
             if src.get("source") == "url" and repo_key(src["url"]) == repo_key(base):
                 src = "."
@@ -961,7 +1013,7 @@ def _sync_codex(
                 # `plugin add` would re-download the same catalog and time out the same way.
                 unverified.setdefault(mp, []).append(pid)
                 continue
-            rc, out = _run([codex, "plugin", "add", pid])
+            rc, out = _add_codex_plugin(codex, home or Path.home(), pid, source)
             if (
                 rc != 0
                 and pid.rpartition("@")[2] in CODEX_REMOTE_MARKETPLACES
