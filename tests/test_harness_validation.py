@@ -46,10 +46,14 @@ def _codex_check(
 
 
 def _codex(*checks: dict[str, Any], overall: str = "ok") -> dict[str, Any]:
+    helpers = _codex_check(
+        "sandbox.helpers",
+        details={"approval policy": "Never", "filesystem sandbox": "unrestricted"},
+    )
     return {
         "schemaVersion": 1,
         "overallStatus": overall,
-        "checks": {check["id"]: check for check in checks},
+        "checks": {check["id"]: check for check in (helpers, *checks)},
     }
 
 
@@ -62,7 +66,23 @@ def test_codex_doctor_clean_payload_passes() -> None:
     )
     assert errors == []
     assert warnings == []
-    assert "1 checks, no blocking findings" in message
+    assert "2 checks, no blocking findings" in message
+
+    payload = _codex(_codex_check("app_server.status"))
+    helper = payload["checks"].pop("sandbox.helpers")
+    verdict = _doctor().codex_doctor_verdict
+    assert len(verdict(payload)[0]) == 2
+    payload["checks"]["sandbox.helpers"] = helper
+    for details in (
+        None,
+        {},
+        {"approval policy": None, "filesystem sandbox": "restricted"},
+        {"approval policy": "OnRequest", "filesystem sandbox": None},
+    ):
+        helper["details"] = details
+        errors, _, _ = verdict(payload)
+        assert len(errors) == 2
+        assert "approval policy" in errors[0] and "filesystem sandbox" in errors[1]
 
 
 def test_codex_doctor_advisory_category_warns() -> None:

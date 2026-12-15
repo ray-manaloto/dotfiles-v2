@@ -53,6 +53,14 @@ The drift check governs Claude first; G32-4 adds these files to `assets/harness-
 | Hermes | `~/.hermes/config.yaml`, `~/.hermes/SOUL.md` | `assets/hermes/mcp-browse.yaml`, the `SOUL.md` block in `config.toml` |
 | zcode | `~/.zcode/AGENTS.md` | `assets/agents/zcode-AGENTS.md.tera` |
 
+The Codex common merge sets `approval_policy = "never"` and `sandbox_mode = "danger-full-access"`
+on every target (D153). Unprofiled commands can write without a prompt or filesystem sandbox.
+Only `review` and `egm-deep` override these defaults with read-only access and no approvals.
+`codex-managed-config` checks the profiles. After applying the merge, `codex-doctor` compares
+the effective approval and filesystem settings in `sandbox.helpers` with the common fragment.
+`codex-unmanaged-keys` reports undeclared top-level setting names. Remove each temporary
+exception when its disposition is settled in [#970](https://github.com/ray-manaloto/dotfiles-v2/issues/970).
+
 Codex auto-compaction stays at its documented default: no `model_auto_compact_token_limit` is
 managed (<https://developers.openai.com/codex/config-reference>: "unset uses model defaults").
 
