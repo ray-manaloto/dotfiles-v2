@@ -1220,7 +1220,7 @@ def test_managed_plugins_only_catches_subprocess_timeout_on_checkout(
     assert err.value.code == "ERR_GIT_FAILED"
 
 
-def test_user_hook_state_row_without_a_hook_warns_on_check_and_is_pruned_by_repair(
+def test_user_hook_state_row_without_a_hook_is_reported_and_never_deleted(
     tmp_path: Path,
 ) -> None:
     config = tmp_path / "config.toml"
@@ -1250,17 +1250,9 @@ def test_user_hook_state_row_without_a_hook_warns_on_check_and_is_pruned_by_repa
     assert check.rc == 0
 
     repair = repair_hook_trust(cwd=tmp_path, codex_home=tmp_path, client=client)
-    assert repair.pruned_orphans == [stale]
+    assert not repair.pruned_orphans and not repair.orphaned_keys
     text = config.read_text(encoding="utf-8")
-    assert stale not in text and other in text  # another file's rows are never touched
-
-    # No live user hook at all (feature off, empty parse): warn, never prune.
-    config.write_text(f'[hooks.state."{stale}"]\ntrusted_hash = "sha256:old"\n')
-    empty = _FakeRpcClient(config_path=config, hooks_rows=[])
-    assert not repair_hook_trust(
-        cwd=tmp_path, codex_home=tmp_path, client=empty
-    ).pruned_orphans
-    assert stale in config.read_text(encoding="utf-8")
+    assert stale in text and other in text  # no state row is ever deleted
 
 
 def test_declared_hook_missing_from_the_user_hooks_file_fails_the_check(

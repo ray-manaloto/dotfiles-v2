@@ -1085,20 +1085,15 @@ def _run_hook_trust(
                 )
             )
 
-    # User-hook state rows whose hook no longer exists in this home's hooks.json: warned about by --check, pruned by --repair.
+    # User-hook state rows whose hook no longer exists in this home's hooks.json: reported by --check, never deleted.
     user_prefix = f"{resolved_home / 'hooks.json'}:"
     for skey in sorted(state_tbl):
         if skey.startswith(user_prefix) and skey not in seen_keys:
-            # With no live user hook at all (feature off, empty parse) every row would look stale: warn, never prune.
-            if any(
-                isinstance(r, dict) and r.get("source") == "user" for r in live_hooks
-            ):
-                orphaned_keys.append(skey)
             findings.append(
                 CodexHookFinding(
                     key=skey,
                     status=CodexHookStatus.ORPHANED,
-                    issue="stale user-hook [hooks.state] entry: no hook at this position in hooks.json (--repair prunes it)",
+                    issue="stale user-hook [hooks.state] entry: stale and harmless: no hook at this position in hooks.json; remove it from config.toml by hand if you want it gone",
                     advisory=True,
                 )
             )
