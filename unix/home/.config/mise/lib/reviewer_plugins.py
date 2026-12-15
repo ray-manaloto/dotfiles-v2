@@ -84,7 +84,11 @@ def repo_key(source: str) -> str:
     return s
 
 
-SPARSE_PATHS = {"repowise": (".agents/plugins", "plugins/codex")}
+SPARSE_PATHS = {
+    "repowise": (".agents/plugins", "plugins/codex"),
+    # The catalog installs the plugin separately from its Git URL.
+    "last30days-skill": (".agents/plugins",),
+}
 
 
 def _sparse_args(paths: tuple[str, ...]) -> list[str]:
@@ -730,7 +734,98 @@ def _sync_claude(spec: dict, host: dict, claude: str, state: Any) -> list[str]:
     return log
 
 
-def _ensure_snapshot(codex: str, home: Path, name: str, source: str) -> str | None:
+def pinned_tree_matches(home: Path, pid: str, source: str) -> bool:
+    """Compare the single installed bundle to Git objects, including sparse checkouts."""
+    plugin, _, name = pid.partition("@")
+    root = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    mp = root / ".tmp" / "marketplaces" / name
+    base, sha = split_ref(source)
+    if not sha or not (mp / ".git").is_dir():
+        return False
+
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(
+            ["git", "--no-replace-objects", "-C", str(mp), *args],
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        )
+
+    try:
+        if git("rev-parse", "HEAD").decode().strip() != sha:
+            return False
+        catalog = next(
+            p
+            for p in (
+                ".agents/plugins/marketplace.json",
+                ".agents/plugins/api_marketplace.json",
+                ".claude-plugin/marketplace.json",
+                ".cursor-plugin/marketplace.json",
+            )
+            if (mp / p).is_file()
+        )
+        entries = json.loads(git("show", f"{sha}:{catalog}"))["plugins"]
+        src = next(e["source"] for e in entries if e["name"] == plugin)
+        if isinstance(src, dict):
+            if src.get("source") == "url" and repo_key(src["url"]) == repo_key(base):
+                src = "."
+            else:
+                src = src["path"]
+        path = Path(src)
+        if path.is_absolute() or ".." in path.parts:
+            return False
+        tree = sha if path == Path(".") else f"{sha}:{path}"
+        expected = {}
+        for record in git("ls-tree", "-rz", tree).split(b"\0"):
+            if record:
+                meta, rel = record.split(b"\t", 1)
+                mode, kind, oid = meta.split()
+                if kind == b"blob" and mode != b"120000":
+                    expected[os.fsdecode(rel)] = oid.decode()
+        cache = root / "plugins/cache" / name / plugin
+        (bundle,) = [
+            p for p in cache.iterdir() if p.is_dir() and not p.name.startswith(".")
+        ]
+        if bundle.is_symlink() or not expected:
+            return False
+        for file in bundle.rglob("*"):
+            if file.relative_to(bundle).parts[0] == ".git":
+                continue
+            if file.is_symlink():
+                return False
+            if (
+                file.is_dir()
+                or "__pycache__" in file.parts
+                or file == bundle / ".codex-marketplace-install.json"
+            ):
+                continue
+            data = file.read_bytes()
+            rel = file.relative_to(bundle)
+            if b"\r\n" in data and git(
+                "check-attr", "--source=" + sha, "eol", "--", str(path / rel)
+            ).endswith(b": crlf\n"):
+                if data != (mp / path / rel).read_bytes():
+                    return False
+                data = data.replace(b"\r\n", b"\n")
+            oid = hashlib.sha1(
+                f"blob {len(data)}\0".encode() + data, usedforsecurity=False
+            ).hexdigest()
+            if expected.pop(str(rel), None) != oid:
+                return False
+        return not expected
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        StopIteration,
+        subprocess.SubprocessError,
+    ):
+        return False
+
+
+def _ensure_snapshot(
+    codex: str | None, home: Path, name: str, source: str
+) -> str | None:
     base, pin = split_ref(source)
     root = Path(os.environ.get("CODEX_HOME") or home / ".codex")
     path = root / ".tmp" / "marketplaces" / name / ".codex-marketplace-install.json"
@@ -745,12 +840,14 @@ def _ensure_snapshot(codex: str, home: Path, name: str, source: str) -> str | No
             and isinstance(snapshot.get("source"), str)
             and repo_key(snapshot["source"]) == repo_key(base)
             and snapshot.get("revision") == snapshot.get("ref_name") == pin
-            and snapshot.get("sparse_paths") == list(SPARSE_PATHS[name])
+            and snapshot.get("sparse_paths") == list(SPARSE_PATHS.get(name, ()))
             and snapshot.get("source_type") == "git"
         )
 
     if current():
         return None
+    if not codex:
+        return f"codex marketplace {name}: missing or stale install snapshot"
     rc, out = _run([codex, "plugin", "marketplace", "upgrade", name])
     if rc == 0 and not current():
         return f"{FAIL}codex marketplace {name}: missing or stale install snapshot"
@@ -774,7 +871,7 @@ def _sync_codex(
             )
             continue
         old_src, old, previous = (refs or {}).get(name, ("", "", ()))
-        sparse = SPARSE_PATHS.get(name, previous)
+        sparse = SPARSE_PATHS.get(name, ())
         if name in mps and not old_src:
             # Codex lists it but config.toml has no usable source: never remove what we could
             # not restore; report the mismatch instead.
@@ -788,8 +885,10 @@ def _sync_codex(
             and old == want
             and previous == sparse
         ):
-            if name in SPARSE_PATHS and (
-                result := _ensure_snapshot(codex, home or Path.home(), name, src)
+            if (
+                name in spec.get("marketplaces", {})
+                and want
+                and (result := _ensure_snapshot(codex, home or Path.home(), name, src))
             ):
                 log.append(result)
             continue
@@ -813,7 +912,8 @@ def _sync_codex(
         log.append(_result(f"codex marketplace add {src}", rc, out))
         if (
             rc == 0
-            and name in SPARSE_PATHS
+            and name in spec.get("marketplaces", {})
+            and want
             and (result := _ensure_snapshot(codex, home or Path.home(), name, src))
         ):
             log.append(result)
@@ -835,8 +935,15 @@ def _sync_codex(
                 )
             )
     unverified: dict[str, list[str]] = {}
+    if any(line.startswith(FAIL) for line in log):
+        return log
     for pid in spec.get("plugins", []):
-        if pid not in installed and _applies(spec, pid, host):
+        source = spec.get("marketplaces", {}).get(pid.partition("@")[2], "")
+        pinned = bool(split_ref(source)[1])
+        if _applies(spec, pid, host) and (
+            pid not in installed
+            or (pinned and not pinned_tree_matches(home or Path.home(), pid, source))
+        ):
             mp = pid.rpartition("@")[2]
             if blocked.get(mp) == UNREACHABLE:
                 # `plugin add` would re-download the same catalog and time out the same way.
@@ -855,6 +962,12 @@ def _sync_codex(
                 )
                 continue
             log.append(_result(f"codex plugin add {pid}", rc, out))
+            if (
+                rc == 0
+                and pinned
+                and not pinned_tree_matches(home or Path.home(), pid, source)
+            ):
+                log.append(f"{FAIL}codex {pid} installed tree differs from pin")
     log += [
         f"SKIP: {_unreachable_note(mp)}; not installed or verified: {', '.join(pids)}"
         for mp, pids in unverified.items()
@@ -994,7 +1107,25 @@ def check(
         return errors
     host = _platform(home)
     bins = _harness_bins(manifest, home)
-    states = _read_states(bins)
+    # Only converge may call plugin/list: it changes installed code.
+    states = _read_states({k: v for k, v in bins.items() if k != "codex"})
+    if "codex" in bins and "codex" not in states:
+        root = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+        try:
+            cfg = tomllib.loads((root / "config.toml").read_text())
+            installed = {
+                f"{p.parent.name}@{p.parent.parent.name}"
+                for p in (root / "plugins/cache").glob("*/*/*")
+                if p.is_dir()
+            }
+            active = {
+                p
+                for p, row in cfg.get("plugins", {}).items()
+                if row.get("enabled") is True
+            }
+            states["codex"] = (active & installed, set(cfg.get("marketplaces", {})), {})
+        except (OSError, ValueError, AttributeError, TypeError):
+            states["codex"] = StateError("cannot read Codex plugin inventory")
     for name in ("claude", "codex", "agy"):
         if name not in states:
             continue
@@ -1035,6 +1166,8 @@ def check(
                 )
                 refs = {}
             for m, want in pinned.items():
+                if issue := _ensure_snapshot(None, home, m, src_of[m]):
+                    errors.append(issue)
                 have_src, have_ref, paths = refs.get(m, ("", "", ()))
                 if m in SPARSE_PATHS and paths != SPARSE_PATHS[m]:
                     errors.append(
@@ -1048,6 +1181,12 @@ def check(
                         f"want {want_repo}@{want} "
                         "(run `mise run bootstrap:reviewer-plugins`)"
                     )
+            for pid in spec.get("plugins", []):
+                name_mp = pid.partition("@")[2]
+                if name_mp in pinned and not pinned_tree_matches(
+                    home, pid, src_of[name_mp]
+                ):
+                    errors.append(f"codex plugin {pid} installed tree differs from pin")
             # sync reports a remote install that needs a ChatGPT sign-in as a SKIP, so check must
             # not call the same plugin missing while that sign-in is the only thing absent.
             # codex_state already recorded which remote catalogs are blocked: no per-plugin re-query.

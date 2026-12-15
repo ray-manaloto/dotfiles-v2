@@ -1107,10 +1107,12 @@ def test_managed_plugins_only_mixed_verified_and_tampered_keeps_error(
     assert other_key not in cfg["hooks"]["state"]
 
 
-def test_managed_plugins_only_skips_checkout_when_already_trusted(
+@pytest.mark.parametrize("tampered", [False, True])
+def test_managed_plugins_only_verifies_even_when_already_trusted(
     tmp_path: Path,
+    tampered: bool,
 ) -> None:
-    case = _setup_pinned_plugin_case(tmp_path)
+    case = _setup_pinned_plugin_case(tmp_path, tamper_cache=tampered)
     case["row"]["trustStatus"] = "trusted"
     case["cfg_path"].write_text(
         case["cfg_path"].read_text(encoding="utf-8")
@@ -1127,8 +1129,9 @@ def test_managed_plugins_only_skips_checkout_when_already_trusted(
         manifest_path=case["manifest"],
         stage_checkout_fn=case["stage_fn"],
     )
-    assert resp.rc == 0
-    assert case["stage_calls"] == []
+    assert resp.rc == int(tampered)
+    assert len(case["stage_calls"]) == 1
+    assert not resp.applied
 
 
 def test_cli_managed_plugins_only_requires_repair_and_prints_repaired_keys(
