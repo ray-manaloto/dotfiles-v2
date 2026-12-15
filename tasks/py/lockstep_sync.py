@@ -201,6 +201,18 @@ def on_pc_host() -> bool:
     return "pc" in os.environ.get("MISE_ENV", "").split(",")
 
 
+def pc_without_history() -> bool:
+    """A doctor probe can create an empty state directory without publishing a sync."""
+    state = state_dir(False)
+    return (
+        on_pc_host()
+        and not any(
+            (state / name).exists() for name in ("last.json", "last-success.json")
+        )
+        and not any((state / "receipts").glob("*.json"))
+    )
+
+
 def pc_docker() -> list[str]:
     """argv prefix for the docker engine on pc: the local engine on pc, the ssh engine elsewhere."""
     # --host wins over DOCKER_HOST and DOCKER_CONTEXT, so on pc the probe cannot reach another daemon.
@@ -497,6 +509,8 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
             "-u",
             "PLAN_ID",
             "-u",
+            "SHIPKIT_PLAN_ID",
+            "-u",
             "VIRTUAL_ENV",
             "-u",
             "DOTFILES_DOCTOR_SCOPE",
@@ -504,6 +518,7 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
             "MISE_PROJECT_ROOT",
             "-u",
             "MISE_CONFIG_ROOT",
+            "MISE_YES=1",
             "mise",
             "-C",
             str(main_root),
@@ -2275,7 +2290,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo" or os.environ.get("CI"):
         sys.stdout.write("lockstep-sync: skipped (repo scope or CI)\n")
         return 0
-    if on_pc_host():
+    if pc_without_history():
         sys.stdout.write(
             "lockstep-sync: not applicable (pc host has no lead sync history)\n"
         )

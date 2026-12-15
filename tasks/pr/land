@@ -26,7 +26,16 @@ fi
 if [[ -n ${usage_resume:-} ]]; then
 	exec python3 -I -B "${script_dir}/../py/pr_land_handoff.py" resume "${usage_resume}" "${shipkit_bin}"
 fi
-: "${PLAN_ID:?pr:land requires the worktree PLAN_ID}"
+pin="$(python3 -I -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import pr_finish
+try:
+    sys.stdout.write(pr_finish.resolve_plan_id("."))
+except pr_finish.Fail as exc:
+    sys.exit(str(exc))
+' "${script_dir}/../py" </dev/null)"
+export PLAN_ID="${pin}" SHIPKIT_PLAN_ID="${pin}"
 args=()
 if [[ ${usage_force_live_tabs:-false} == true || ${usage_force_live_tabs:-} == 1 ]]; then
 	args+=(--force-live-tabs)
@@ -48,7 +57,7 @@ fi
 "${shipkit_bin}" pr land ${args[@]+"${args[@]}"}
 cd "${main_root}"
 clean_env=()
-for key in HOME USER LOGNAME PATH TMPDIR LANG LC_ALL XDG_CONFIG_HOME XDG_STATE_HOME XDG_RUNTIME_DIR XDG_DATA_HOME SSH_AUTH_SOCK MISE_ENV container DOTFILES_LOCKSTEP_HOLD; do
+for key in HOME USER LOGNAME PATH TMPDIR LANG LC_ALL XDG_CONFIG_HOME XDG_STATE_HOME XDG_RUNTIME_DIR XDG_DATA_HOME SSH_AUTH_SOCK MISE_ENV MISE_DATA_DIR MISE_CACHE_DIR NODE_EXTRA_CA_CERTS SSL_CERT_FILE container DOTFILES_LOCKSTEP_HOLD; do
 	[[ -z ${!key:-} ]] || clean_env+=("${key}=${!key}")
 done
 exec env -i "${clean_env[@]}" bash "${main_root}/tasks/pr/land-after" "${main_root}"

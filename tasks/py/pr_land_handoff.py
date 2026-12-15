@@ -22,6 +22,9 @@ def landing_environment():
     keys = (
         "container",
         "MISE_ENV",
+        "MISE_DATA_DIR",
+        "MISE_CACHE_DIR",
+        "NODE_EXTRA_CA_CERTS",
         "HOME",
         "USER",
         "LOGNAME",

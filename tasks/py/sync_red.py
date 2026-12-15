@@ -341,7 +341,7 @@ def main(argv: list[str]) -> int:
     ):
         sys.stdout.write("sync-red: skipped (repo scope or CI)\n")
         return 0
-    if doctor and lockstep_sync.on_pc_host():
+    if doctor and lockstep_sync.pc_without_history():
         sys.stdout.write(
             "sync-red: not applicable (pc host has no lead sync history)\n"
         )

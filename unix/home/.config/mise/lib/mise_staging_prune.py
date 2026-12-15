@@ -476,7 +476,12 @@ def prune_staging(installs_dir: Path, home: Path, apply: bool) -> int:
     else:
         for staging_dir in orphaned_staging_dirs:
             if apply:
-                shutil.rmtree(staging_dir)
+                try:
+                    shutil.rmtree(staging_dir)
+                except FileNotFoundError:
+                    if staging_dir.exists():
+                        raise
+                    continue
                 sys.stdout.write(f"REMOVED orphaned staging dir: {staging_dir}\n")
             else:
                 sys.stdout.write(f"WOULD REMOVE orphaned staging dir: {staging_dir}\n")

@@ -650,6 +650,10 @@ def test_pr_land_syncs_stale_venv(tmp_path, changed, stamp, sync_fails, expect):
         "origin/main",
     )
 
+    with (main / ".git/info/exclude").open("a") as exclude:
+        exclude.write("\nmise.local.toml\n")
+    (feature / "mise.local.toml").write_text('[env]\nPLAN_ID = "deps-uv-test"\n')
+
     reviews = tmp_path / "state" / "agy-learn" / "reviews.jsonl"
     reviews.parent.mkdir(parents=True)
     reviews.write_text(

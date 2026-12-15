@@ -554,8 +554,8 @@ def resolve_plan_id(root: str) -> str:
     ):
         raise Fail("mise.local.toml must pin a valid PLAN_ID")
     if os.environ.get("PLAN_ID") not in (None, "", pinned):
-        say(
-            f"PLAN_ID {pinned} from the worktree's mise.local.toml (ignoring inherited value)"
+        sys.stderr.write(
+            f"PLAN_ID {pinned} from the worktree's mise.local.toml (ignoring inherited value)\n"
         )
     return pinned
 
@@ -1407,6 +1407,10 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
         "XDG_DATA_HOME",
         "SSH_AUTH_SOCK",
         "MISE_ENV",
+        "MISE_DATA_DIR",
+        "MISE_CACHE_DIR",
+        "NODE_EXTRA_CA_CERTS",
+        "SSL_CERT_FILE",
         "container",
         "DOTFILES_LOCKSTEP_HOLD",
     )
@@ -1420,6 +1424,18 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
         echo_stderr=True,
     )
     refresh_uv(args, main_root, clean)
+    if not args.dry_run:
+        try:
+            run(
+                ["mise", "-C", main_root, "deps", "bun"],
+                cwd=main_root,
+                env=clean,
+                timeout=300,
+            )
+        except (OSError, Fail) as exc:
+            say(
+                f"WARNING: could not refresh main's workflow doctor dependencies ({exc})"
+            )
     land_output = run_step(
         args,
         ["bash", f"{main_root}/tasks/pr/land-after", main_root],

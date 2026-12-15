@@ -898,7 +898,7 @@ def test_plan_id_comes_from_mise_local_toml_before_the_environment(tmp_path):
     (f.wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "PID"\n')
     r = finish(f, *NO_NEW, env=env_for(f, PLAN_ID="WRONG"))
     assert r.returncode == 0, r.stderr
-    assert "--plan-id PID" in f.log() and "ignoring inherited value" in r.stdout
+    assert "--plan-id PID" in f.log() and "ignoring inherited value" in r.stderr
     assert "land pin=PID hook=PID" in f.log()
 
 
