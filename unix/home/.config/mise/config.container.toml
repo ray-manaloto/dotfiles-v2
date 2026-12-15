@@ -264,15 +264,6 @@ owner = "dev"
 group = "dev"
 mode = "0755"
 
-# mise's fallback data dir. Containers keep every tool in /opt/mise (MISE_DATA_DIR), but a process
-# started with a stripped env (Codex launches plugin MCP servers with only HOME/PATH/USER/LANG...)
-# falls back here, sees no tools, and auto-installs a second toolset. Read-only and empty, such a
-# run fails loudly instead. The mise-fallback-dir doctor check keeps it that way.
-[bootstrap.directories."/home/dev/.local/share/mise"]
-owner = "dev"
-group = "dev"
-mode = "0555"
-
 [bootstrap.directories."/home/dev/.local/share/opencode"]
 owner = "dev"
 group = "dev"
@@ -394,7 +385,7 @@ emulate sh -c '. /etc/profile.d/dotfiles-v2-env.sh && . /etc/profile.d/agent-sec
 # export it from the same mise var (conf.d/roots.toml, overridden above) in login and interactive shells.
 "~/.bashrc/dotfiles-v2-worktree-root" = { line = 'command -v mise >/dev/null 2>&1 && eval "$(mise -C "$HOME" env --shell bash 2>/dev/null | grep "^export SHIPKIT_WORKTREE_ROOT=")"', position = "append" }
 "~/.profile/dotfiles-v2-worktree-root" = { line = 'command -v mise >/dev/null 2>&1 && eval "$(mise -C "$HOME" env --shell bash 2>/dev/null | grep "^export SHIPKIT_WORKTREE_ROOT=")"', position = "append" }
-"~/.codex/config.toml/container" = { source = "assets/codex/config-container.toml", merge = true, permissions = "0600" }
+"~/.codex/config.toml/container" = { source = "assets/codex/config-container.toml.tera", merge = true, template = "tera", permissions = "0600" }
 # The image sets CLAUDE_CONFIG_DIR=/home/dev/.claude (docker/ubuntu/Dockerfile), so guest Claude reads
 # ~/.claude/.claude.json and ignores ~/.claude.json: render the same MCP fragments there.
 "~/.claude/.claude.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
