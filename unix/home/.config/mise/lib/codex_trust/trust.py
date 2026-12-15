@@ -1011,7 +1011,14 @@ def _run_hook_trust(
                 if baseline and baseline != expected_bundle:
                     legacy_paths_to_clean.append((leg, plugin_id))
 
-        if needs_repair and current_hash:
+        # Trust describes installed bytes, not whether they match today's pin.
+        verify_existing = (
+            repair
+            and managed_plugins_only
+            and not needs_repair
+            and (managed_spec is None or plugin_id in managed_spec[0])
+        )
+        if (needs_repair and current_hash) or verify_existing:
             approved_for_repair = repair
             if repair and managed_plugins_only:
                 cache_key = (plugin_id, plugin_root)
@@ -1029,12 +1036,20 @@ def _run_hook_trust(
                     approved_for_repair = False
                     if plugin_id:
                         unapproved_plugins.add(plugin_id)
+                    if verify_existing:
+                        errors.append(
+                            CodexTrustErrorEntry(
+                                code=CodexTrustErrorCode.ERR_UNTRUSTED_OR_MODIFIED,
+                                message=f"{plugin_id} failed managed pin verification: {reason}",
+                            )
+                        )
+                        continue
                     findings[-1] = findings[-1].model_copy(
                         update={
                             "issue": f"{findings[-1].issue} (left for explicit review: {reason})"
                         }
                     )
-            if approved_for_repair:
+            if approved_for_repair and needs_repair:
                 upserts[key] = (_decl_hash_from_current(current_hash), expected_bundle)
 
     # Detect orphaned plugin keys in [hooks.state.*] absent from live hooks/list

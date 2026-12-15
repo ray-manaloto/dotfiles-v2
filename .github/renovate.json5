@@ -187,14 +187,14 @@
     },
     {
       customType: "regex",
-      description: "Updates commit-pinned hook-bearing Codex marketplaces (owner/repo@<sha>) in reviewer-plugins.json; a bump re-prompts Codex hook approval once, as a reviewed diff",
+      description: "Update Codex marketplaces whose default branch is main",
       managerFilePatterns: [
         "/^unix\\/home\\/\\.config\\/mise\\/assets\\/reviewer-plugins\\.json$/",
       ],
       datasourceTemplate: "git-refs",
       packageNameTemplate: "https://github.com/{{{depName}}}",
       matchStrings: [
-        '"(?<depName>microsoft/TokenEconomizer|repowise-dev/repowise)@(?<currentDigest>[a-f0-9]{40})"',
+        '"(?<depName>google/elephant-goldfish-model|google-gemini/gemini-skills|Graphify-Labs/graphify-codex-plugin|greptileai/skills|jordan-gibbs/hyperresearch|mvanhorn/last30days-skill|mattpocock/skills|ray-manaloto/skills|repowise-dev/repowise|microsoft/SkillOpt|microsoft/TokenEconomizer)@(?<currentDigest>[a-f0-9]{40})"',
       ],
       currentValueTemplate: "main",
     },

@@ -565,6 +565,9 @@ def test_check_reports_a_timed_out_remote_catalog_as_degraded_not_drift(
         _timeout_subprocess(lib, calls, timeout_on="openai-curated-remote"),
     )
     _codex_only(lib, monkeypatch, ["p@local-mp", REMOTE_PID])
+    # Replay the degraded sync result without a mutating plugin listing during check.
+    state = lib.codex_state("codex")
+    monkeypatch.setattr(lib, "_read_states", lambda bins: {"codex": state})
     assert lib.main(["check", "--plugins-only"]) == 0
     out = capsys.readouterr().out.strip().splitlines()
     assert len(out) == 1 and lib.is_advisory(out[0]), out
@@ -582,6 +585,8 @@ def test_check_still_fails_local_drift_next_to_a_degraded_remote(
         _timeout_subprocess(lib, calls, timeout_on="openai-curated-remote"),
     )
     _codex_only(lib, monkeypatch, ["q@local-mp", REMOTE_PID])
+    state = lib.codex_state("codex")
+    monkeypatch.setattr(lib, "_read_states", lambda bins: {"codex": state})
     assert lib.main(["check", "--plugins-only"]) == 1
     out = capsys.readouterr().out
     assert "codex plugin missing/disabled: q@local-mp" in out
