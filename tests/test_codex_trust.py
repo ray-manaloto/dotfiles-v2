@@ -327,10 +327,8 @@ def test_check_fails_on_declared_user_hook_drift_and_repair_trusts_it(
         "trustStatus": status.value,
         "currentHash": "sha256:new",
     }
-    client = _FakeRpcClient(
-        config_path=config,
-        hooks_rows=[row, {**row, "key": "disabled", "enabled": False}],
-    )
+    disabled = {**row, "key": "disabled", "enabled": False}
+    client = _FakeRpcClient(config_path=config, hooks_rows=[row, disabled])
 
     result = inspect_hook_trust(cwd=tmp_path, codex_home=tmp_path, client=client)
     assert result.rc == 1
@@ -343,6 +341,9 @@ def test_check_fails_on_declared_user_hook_drift_and_repair_trusts_it(
     assert "sha256:new" in json.dumps(client.batch_calls)
 
     row["trustStatus"] = "trusted"
+    disabled["trustStatus"] = "trusted"
+    assert inspect_hook_trust(cwd=tmp_path, codex_home=tmp_path, client=client).rc == 1
+    disabled["enabled"] = True
     assert inspect_hook_trust(cwd=tmp_path, codex_home=tmp_path, client=client).rc == 0
 
 

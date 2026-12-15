@@ -924,6 +924,15 @@ def _run_hook_trust(
         trust_status = str(row.get("trustStatus") or "untrusted").lower()
         current_hash = str(row.get("currentHash") or "")
         if source != "plugin":
+            if row.get("enabled") is not True and _is_repo_managed_user_hook(
+                row, resolved_home, source_path
+            ):
+                errors.append(
+                    CodexTrustErrorEntry(
+                        code=CodexTrustErrorCode.ERR_UNTRUSTED_OR_MODIFIED,
+                        message=f"Declared {row.get('eventName')} hook is disabled. Review it in Codex /hooks.",
+                    )
+                )
             if (
                 repair
                 and row.get("enabled")
