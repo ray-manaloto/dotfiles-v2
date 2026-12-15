@@ -21,18 +21,23 @@ started earlier fail their hooks until restarted.
 - A legacy `.hook-trust` baseline that differs from the bundle blocks only while
   a sibling hook of the same plugin still lacks `trusted_content_hash`. Once every
   sibling is migrated it is benign.
-- Orphaned `[hooks.state]` entries are advisory findings (WARN, no error).
-- `--repair` re-trusts plugin hooks, prunes orphans and prunes benign legacy
-  baselines, then prints the restart list. Run it on the live host only. <!-- env-policy: ok hook trust state lives where the live Codex runs -->
-  A machine with no human at `/hooks` (a mechanism, not a policy split), so
-  container bootstrap (`container:up`, `container:sync`) runs `--repair --trust-managed-user-hooks`, which also records
-  trust for the repo-declared user hooks in `hooks.json` (dcg, heredoc hint, learn) and nothing else.
+- Orphaned plugin `[hooks.state]` entries are advisory findings (WARN, no error); `--repair` prunes them.
+- A user hook is repo-declared only when it comes from the user `hooks.json` and its event, matcher, command, timeout and
+  async flag all equal a hook declared in `assets/codex/dcg-hooks.json` or `learn-hooks.json` (dcg, heredoc hint,
+  planning guard, learn). `--repair` trusts exactly those, once, on every environment, after the hooks file is rendered.
+  A declared hook that is missing from `hooks.json` or changed there fails the check; `mise dot apply` re-renders
+  `hooks.json`, then run `--repair`. Any other user hook, and every project hooks file, stays unapproved for review in
+  Codex `/hooks` and is only a warning.
+- Stale user-hook `[hooks.state]` rows (no hook at that position any more) are reported as a WARN and never deleted:
+  they are harmless and can be removed from `config.toml` by hand.
+- `--repair` also re-trusts plugin hooks and prunes benign legacy baselines, then prints the restart list.
 - Every sync path runs `--repair --managed-plugins-only` right after `host:trust`, on every target (container:up/sync, pc:sync,
   vm:up/sync, pr:land): only declared Codex plugins whose installed cache tree matches their pinned commit in
   `reviewer-plugins.json` are approved automatically (D37, D103), with repaired keys printed rather than hidden;
-  other modified, unpinned, or untrusted hooks stay unapproved for explicit review. User hooks still need Codex's
-  `/hooks` review on host/VM. The step is warn-only there; the `codex-hook-trust` and `guest-harness-trust` checks
-  are the gates.
+  other modified, unpinned, or untrusted hooks stay unapproved for explicit review. The Mac lock-step sync repeats the
+  repair after it renders `hooks.json` and then fails the target on `--check`. The other repair steps are warn-only; the
+  `codex-hook-trust` and `guest-harness-trust` checks are the gates, and `codex-hook-trust` fails when a declared hook
+  has no trusted row or is modified.
 
 ## Probe and restart-list guarantees
 

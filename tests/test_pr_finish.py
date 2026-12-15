@@ -1360,3 +1360,37 @@ def test_pending_bot_comments_count_a_reply_by_a_human_or_our_agent_app_only() -
     assert ids(early_app_reply) == [1]  # posted before the comment it answers
     assert ids(other_thread) == [1]  # a different thread
     assert ids(human_reply) == []
+
+
+def seed_red_sync(f: Fx) -> None:
+    receipts = f.state / "dotfiles-v2" / "lockstep"
+    receipts.mkdir(parents=True)
+    red = {
+        "run_id": "r1",
+        "sha": "a" * 40,
+        "ref": "main",
+        "status": "failed",
+        "finished_unix_ns": 1,
+        "targets": {"pc": {"status": "failed", "rc": 1}},
+    }
+    (receipts / "last.json").write_text(json.dumps(red))
+
+
+def test_red_main_sync_refuses_the_merge_and_the_lead_flag_passes(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("repo.json", {"nameWithOwner": pf.SYNC_REPO, "isPrivate": False})
+    seed_red_sync(f)
+    refused = finish(f, *NO_NEW)
+    assert refused.returncode == 1 and not merged(f)
+    assert "run r1" in refused.stderr and "mise run sync:all`" in refused.stderr
+    dry = finish(f, *NO_NEW, "--dry-run")
+    assert dry.returncode == 0 and "WARNING (a real run would refuse)" in dry.stdout
+    flags = (
+        "--red-sync-run",
+        "r1",
+        "--red-sync-reason",
+        "this merge is the fix for the red run",
+    )
+    passed = finish(f, *NO_NEW, *flags)
+    assert passed.returncode == 0, passed.stderr
+    assert "RED-SYNC OVERRIDE" in passed.stdout and merged(f)

@@ -1157,7 +1157,8 @@ def test_sigterm_reaches_the_gate_and_lane_frees_only_after_the_family_drains(
         "    time.sleep(0.5)\n"
         "    sys.exit(143)\n"
         "signal.signal(signal.SIGTERM, drain)\n"
-        f"open({str(ready)!r}, 'w').write('1')\n"
+        f"with open({str(ready)!r}, 'w') as f:\n"
+        "    f.write('1')\n"
         "time.sleep(60)\n"
     )
     holder = spawn(slots, 45, "--", sys.executable, "-c", family)

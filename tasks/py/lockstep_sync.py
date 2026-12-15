@@ -113,6 +113,32 @@ def ns_stamp(ns: int | None = None) -> str:
     return f"{dt:%Y%m%dT%H%M%S}.{rem:09d}{dt:%z}"
 
 
+GUEST_OWNER_LINE = (
+    "the lead host owns the lock-step sync; nothing is marked or started inside a guest"
+)
+
+
+def guest_signal(
+    environ: dict[str, str] | None = None, home: Path | None = None
+) -> str:
+    """Why this machine is a dotfiles-v2 guest, or "" on the lead host. The doctor's `_is_guest` signals minus
+    `/.dockerenv`: `container=docker` (set on every guest container by the launchers, D46) or the VM's `vm-env.sh`
+    marker. `/.dockerenv` is left out so a gate run inside a guest can still exercise the lead-host path. The lead host owns the lock-step sync; a guest never marks it dirty or runs a runner."""
+    env = os.environ if environ is None else environ
+    if env.get("container") == "docker":
+        return "container=docker"
+    home = Path.home() if home is None else home
+    if (home / ".config" / "dotfiles-v2" / "vm-env.sh").is_file():
+        return "vm-env.sh"
+    return ""
+
+
+def refuse_in_guest(what: str) -> None:
+    signal_name = guest_signal()
+    if signal_name:
+        die(f"refusing to {what} in a guest ({signal_name}): {GUEST_OWNER_LINE}", 2)
+
+
 def state_dir(create: bool = True) -> Path:
     """The state directory. Read-only callers pass create=False: the doctor treats a missing directory as
     "sync:all never ran here", so a status or doctor read must not be what creates it."""
@@ -361,6 +387,18 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                         "--apply",
                         "--strict",
                         str(main_root),
+                    ],
+                ),
+                # Trust is recorded only after the apply above renders hooks.json (land-after repairs before it).
+                (
+                    "codex-hook-trust",
+                    [
+                        "bash",
+                        "-c",
+                        'mise -C "$HOME" run -q codex:hook-trust --repair --managed-plugins-only </dev/null'
+                        " || echo 'WARN codex:hook-trust --repair failed' >&2;"
+                        # The verdict is the read-only check: it fails the Mac target on an untrusted declared hook.
+                        ' mise -C "$HOME" run -q codex:hook-trust --check </dev/null',
                     ],
                 ),
             ],
@@ -994,6 +1032,12 @@ def publish_receipt(receipt: dict) -> None:
     runs = sorted(p for p in (state / "runs").glob("*") if p.is_dir())
     for old in runs[:-KEEP_RUNS]:
         shutil.rmtree(old, ignore_errors=True)
+    with contextlib.suppress(Exception):  # a failed notice must never fail the run
+        import sync_red
+
+        outcome = sync_red.notify_red(receipt, state)
+        if outcome not in {"not red", "already notified"}:
+            sys.stderr.write(f"sync:all: red sync notice for the lead: {outcome}\n")
 
 
 def print_summary(receipt: dict, run_dir: Path | None) -> None:
@@ -1445,6 +1489,7 @@ def refresh_ready_receipts(
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    refuse_in_guest("run the lock-step sync")
     root = Path(args.root)
     ref = args.ref
     explicit = bool(args.targets)
@@ -1666,6 +1711,10 @@ def _cmd_run_locked(
         ci_gate=args.ci_gate,
         synced_sha=synced_sha,
     )
+    if explicit:
+        receipt["explicit_targets"] = (
+            True  # discovery of project guests did not run (sync_red clears a discovery error only by a default run)
+        )
     publish_receipt(receipt)
     print_summary(receipt, run_dir)
     # Publish the completed sync before advisory receipt refreshes so SIGTERM during a long smoke cannot lose it.
@@ -1812,6 +1861,10 @@ def _spawn_runner_with_fd(
 
 
 def cmd_trigger(args: argparse.Namespace) -> int:
+    if guest_signal():
+        # Before any state is written: no dirty marker, no runner.lock, no sync warnings.
+        sys.stdout.write(f"sync:all: {GUEST_OWNER_LINE}\n")
+        return 0
     state = state_dir()
     tmp = state / f".dirty.{os.getpid()}"
     tmp.write_text(
@@ -1977,6 +2030,7 @@ def recover_claim() -> None:
 
 
 def cmd_runner(args: argparse.Namespace) -> int:
+    refuse_in_guest("start a lock-step runner")
     fd = args.lock_fd
     root = Path(args.root)
     recover_claim()
@@ -2151,6 +2205,8 @@ def warn_lines(root: Path, lag: list[str] | None = None) -> list[str]:
 
 
 def warn_last(root: Path, stream) -> None:
+    if guest_signal():
+        return
     for line in warn_lines(root):
         stream.write(f"sync:all: WARNING {line}\n")
 
@@ -2158,6 +2214,9 @@ def warn_last(root: Path, stream) -> None:
 def cmd_doctor(args: argparse.Namespace) -> int:
     if os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo" or os.environ.get("CI"):
         sys.stdout.write("lockstep-sync: skipped (repo scope or CI)\n")
+        return 0
+    if guest_signal():
+        sys.stdout.write(f"lockstep-sync: not applicable (guest: {GUEST_OWNER_LINE})\n")
         return 0
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
     if not (Path(base) / "dotfiles-v2" / "lockstep").is_dir():

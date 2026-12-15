@@ -159,6 +159,25 @@ def gh_pages(endpoint: str) -> list:
     return items
 
 
+SYNC_REPO = "ray-manaloto/dotfiles-v2"  # the repository whose merges the lock-step receipts prove
+
+
+def red_sync_gate(args, repo: dict) -> str:
+    """Refuse to merge while main's last lock-step sync is red (#939; decision logic in sync_red.py).
+
+    Returns the override line (empty when no override was used) for the durable review notes."""
+    if args.base != "main" or repo.get("name") != SYNC_REPO:
+        return ""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import sync_red
+
+    allowed, line = sync_red.gate(args.red_sync_run, args.red_sync_reason)
+    if not allowed:
+        raise Fail(line)
+    say(line)
+    return line if line.startswith("RED-SYNC OVERRIDE") else ""
+
+
 def soft_fail(args, msg: str) -> None:
     """Refuse in a real run; in --dry-run print what a real run would refuse and carry on."""
     if not args.dry_run:
@@ -1440,6 +1459,8 @@ def main(argv: list) -> int:
     ap.add_argument("--allow-openai-findings", action="store_true")
     ap.add_argument("--skip-openai-review", action="store_true")
     ap.add_argument("--openai-review-reason", default="")
+    ap.add_argument("--red-sync-run", default="")
+    ap.add_argument("--red-sync-reason", default="")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument(
         "--guest",
@@ -1482,6 +1503,8 @@ def validate_args(args) -> list:
         )
     if reason.startswith("-"):
         raise Fail("--openai-review-reason must not start with '-'")
+    if bool(args.red_sync_run) != bool(args.red_sync_reason.strip()):
+        raise Fail("--red-sync-run and --red-sync-reason go together")
     return proposals
 
 
@@ -1671,6 +1694,7 @@ def finish(args) -> int:
         say("WARNING (a real run would refuse): " + msg)
     merged, view = check_pr(args, view, repo["name"])
     openai_note = ""
+    override_note = ""
     if first_commit_ns(view) is None:
         msg = (
             f"PR #{args.pr} has no usable commit timestamp, so pr:land's review window "
@@ -1680,6 +1704,10 @@ def finish(args) -> int:
             raise Fail(msg)
         say("WARNING (a real run would refuse): " + msg)
     if not merged:
+        try:
+            override_note = red_sync_gate(args, repo)
+        except Fail as exc:
+            soft_fail(args, str(exc))
         try:
             if guest:
                 if receipt is None or receipt:
@@ -1757,6 +1785,10 @@ def finish(args) -> int:
                     raise Fail(
                         "the guest worktree changed while the gates ran; nothing was merged, re-run pr:finish"
                     )
+            try:  # the bot and review gates took minutes: read the receipts again right before the merge request
+                override_note = red_sync_gate(args, repo) or override_note
+            except Fail as exc:
+                soft_fail(args, str(exc))
             try:
                 step(
                     merge_argv(args.pr, repo["name"], args.sha, queue["enabled"]),
@@ -1805,7 +1837,9 @@ def finish(args) -> int:
         outcome = "proposed" if proposals else "no_new_proposals"
         tail = ": " + args.reason.strip() if args.reason else ""
         step_text = f"pr:finish #{args.pr} ({args.sha[:7]}){tail}"
-        notes = " ".join(p for p in (args.reason.strip(), openai_note) if p)
+        notes = " ".join(
+            p for p in (args.reason.strip(), openai_note, override_note) if p
+        )
         step(
             review_argv(
                 plan_key,

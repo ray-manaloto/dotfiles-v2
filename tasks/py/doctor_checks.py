@@ -2223,7 +2223,7 @@ def _run_instructions(body: str) -> list[str]:
 
 # Renovate-managed values are masked before hashing, so a routine bump does not trip
 # apt-mirror-pin's review gate: a mise CalVer (`version: YYYY.N.N` in a jdx/mise-action step)
-# and an action's commit SHA with its version comment (D153). Every other byte stays pinned.
+# and an action's commit SHA with its version comment (D154). Every other byte stays pinned.
 # Renovate cannot recompute this digest (it is no datasource value, and the Mend-hosted app
 # runs no postUpgradeTasks).
 _DIGEST_MASKS = (
@@ -2232,7 +2232,7 @@ _DIGEST_MASKS = (
         re.compile(r"^(\s+version:\s*)[0-9]{4}\.[0-9]+\.[0-9]+$"),
         r"\1<mise-calver>",
     ),
-    # A Renovate action bump (D153): the commit SHA and its version comment change, while the action
+    # A Renovate action bump (D154): the commit SHA and its version comment change, while the action
     # itself stays pinned, so swapping in another action or a branch/tag ref still trips the pin.
     (
         re.compile(
@@ -5767,6 +5767,24 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
                 return [f"egm-deep: restore the managed copy of {target}"], ""
         astra = json.loads((mise_dir / "data/models.json").read_text())["codex"]["astra"]  # fmt: skip
         render = lambda t: t.replace("{{ vars.codex_astra_model }}", astra["model"]).replace("{{ vars.codex_astra_effort }}", astra["effort"])  # fmt: skip  # noqa: E731
+        profiles = assets / "profiles"
+        review = tomllib.loads((profiles / "review.config.toml").read_text())
+        if (
+            review.get("sandbox_mode") != "read-only"
+            or review.get("approval_policy") != "never"
+        ):
+            return ["review requires read-only sandbox and never approval"], ""
+        for path in profiles.rglob("*"):
+            if path.is_dir() or path.relative_to(profiles).as_posix() in {
+                "review.config.toml",
+                "egm-deep.config.toml.tera",
+            }:
+                continue
+            overrides = {"approval_policy", "sandbox_mode"} & tomllib.loads(
+                render(path.read_text())
+            ).keys()
+            if overrides:
+                return [f"{path.name} must inherit {', '.join(sorted(overrides))}"], ""
         profile = tomllib.loads(render((assets / "profiles/egm-deep.config.toml.tera").read_text()))  # fmt: skip
         agents = profile["agents"]
         if not isinstance(agents, dict):
@@ -5977,6 +5995,11 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
         return [], "live Codex hook trust not verified: no config.toml"
     if not shutil.which("codex"):
         return [], "live Codex hook trust not verified: Codex not installed"
+    if not (codex_home / "hooks.json").is_file():
+        return [
+            "codex-hook-trust: the declared user hooks are not rendered (no hooks.json in the Codex home). "
+            "Fix: run `mise dot apply`, then `mise run codex:hook-trust --repair`"
+        ], ""
     venv_py = _codex_trust_python(repo_root)
     if venv_py is None:
         return [
@@ -6051,7 +6074,7 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
             errors.append(
                 "fix: first confirm the changed plugin bundle matches the pinned, reviewed version "
                 "(`mise run codex:plugin-update <plugin>` shows the hook-surface diff; --repair accepts the installed hash as-is), "
-                "then run `mise run codex:hook-trust --repair` (plugin hooks only; review changed user hooks in Codex /hooks) "
+                "then run `mise run codex:hook-trust --repair` (plugin hooks and the repo-declared user hooks; review any other user hook in Codex /hooks) "
                 "and restart the Codex sessions it lists (docs/codex-hook-trust.md)"
             )
         else:
@@ -9734,6 +9757,31 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
         # never report a self-contradicting doctor payload as clean. A tolerated
         # error check explains it (WARN), so it is not re-failed here.
         errors.append("codex-doctor: overallStatus is error but no check reports one")
+    # Resolve from the checker even when the canary runs in a fixture-only tree.
+    common = (
+        Path(__file__).resolve().parents[2]
+        / "unix/home/.config/mise/assets/codex/config-common.toml"
+    )
+    try:
+        managed = tomllib.loads(common.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [*errors, "codex-doctor: cannot load config-common.toml"], warnings, ""
+    helper = checks.get("sandbox.helpers")
+    details = helper.get("details") if isinstance(helper, dict) else None
+    for key, field, labels in (
+        ("approval_policy", "approval policy", {"never": "Never"}),
+        ("sandbox_mode", "filesystem sandbox", {"danger-full-access": "unrestricted"}),
+    ):
+        declared = managed.get(key)
+        expected = labels.get(declared) if isinstance(declared, str) else None
+        if expected is None:
+            errors.append(
+                f"codex-doctor: missing or unsupported {key} in config-common.toml"
+            )
+        elif not isinstance(details, dict) or details.get(field) != expected:
+            errors.append(
+                f"codex-doctor: sandbox.helpers {field} missing or differs from managed {key}"
+            )
     if errors:
         return errors, warnings, ""
     tolerated = f"; {len(warnings)} tolerated" if warnings else ""

@@ -133,7 +133,7 @@ Source: owner interactive `ask_question` responses of 2026-12-07 to `lead-agy` (
 
 Source: owner messages of 2026-12-13, relayed by the lead. The owner then selected the option labelled "One shared probe, thresholds in the fleet registry"; only that label is the owner's selection. The option text (D26, D109 and the 5-tab rule retired; a held task stays queued rather than refused) was written by the lead. This supersedes the "Plan file + WIP cap 3" selection of 2026-12-06 (D109) as an operating rule: admission is resource-based, `mise run gate:slot --status`.
 
-## 2026-12-07 (D153)
+## 2026-12-07 (D154)
 
 > Also action SHAs
 

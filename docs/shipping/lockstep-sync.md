@@ -3,6 +3,9 @@
 Decision D20: every merged change reaches every target (the Mac host, `pc`, the `mac` and `pc` containers and the `vm`) and
 is verified, with no manual step. `pr:land` triggers it as its last step (`tasks/py/lockstep_sync.py trigger`); it never
 blocks and never fails the land. `mise run sync:all` runs the same sync by hand and is idempotent.
+The lead host is the only owner (#940): inside a guest (`container=docker` or the VM's `vm-env.sh`, the markers the doctor
+checks use) `trigger` prints one line saying so and marks nothing, starts no runner and prints no sync warnings, `sync:all`
+and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not applicable.
 
 - **What it runs:** per target, concurrently with a buffered log each: `mac` runs `host:trust`, `reviewer_plugins.py sync`, then
   `land-dotfiles --apply --strict` (applies declared dotfiles from the main checkout and fails while any is missing or drifted, or
@@ -72,6 +75,14 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   docker on the `pc` host) holds those targets while the rest proceeds; the run is still `ok` (so `last-success` advances and the age/behind
   warnings stop), the receipt lists `held`, and `HELD` is reported. A run where every target is held is `partial`.
   `--off` clears it. A bare `touch <state>/hold` or `DOTFILES_LOCKSTEP_HOLD=1` does the same.
+- **Merge proof (#939, #963).** `mise run sync:red` checks the latest full sync of `main` against the live remote head.
+  Only `ok` with every fixed target and every discovered project guest `ok` or explicitly `held` passes. The verdict lists holds.
+  A failure pages the lead once per run (marker `notified/<run_id>.json` in the state directory). Recovering from red
+  always costs a full sync. A successful `--targets` run skips project discovery and cannot clear a failure, even if it lists all five fixed targets.
+  A newer `partial` or `synced-unverified` run blocks even with explicit targets. Run `mise run sync:all` from the up-to-date main checkout.
+  The `sync-red` doctor check skips guests and hosts without local sync history. It warns while a runner is live.
+  After main advances, the post-land doctor can flag stale proof before the next sync starts.
+  See [the merge gate](pr-finish.md#pr-finish) for the override and revert path.
 - **Doctor:** the `lockstep-sync` check FAILS when the last all-target sync is more than
   `DOTFILES_LOCKSTEP_MAX_MERGES` (3) merges or `DOTFILES_LOCKSTEP_MAX_HOURS` (24) hours behind `origin/main` (it only warns while
   a runner is live, because the doctors that run inside a sync would otherwise fail the sync that clears the lag). It warns when a target
