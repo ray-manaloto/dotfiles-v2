@@ -389,6 +389,18 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                         str(main_root),
                     ],
                 ),
+                # Trust is recorded only after the apply above renders hooks.json (land-after repairs before it).
+                (
+                    "codex-hook-trust",
+                    [
+                        "bash",
+                        "-c",
+                        'mise -C "$HOME" run -q codex:hook-trust --repair --managed-plugins-only </dev/null'
+                        " || echo 'WARN codex:hook-trust --repair failed' >&2;"
+                        # The verdict is the read-only check: it fails the Mac target on an untrusted declared hook.
+                        ' mise -C "$HOME" run -q codex:hook-trust --check </dev/null',
+                    ],
+                ),
             ],
             "doctor": "mac-host",
         },

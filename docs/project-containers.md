@@ -286,8 +286,8 @@ both, and `theme` is not needed (first runs captured in a scratch copy of a gues
 
 The image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`, so guest Claude reads `~/.claude/.claude.json` and ignores
 `~/.claude.json`. The container config renders the onboarding flag and the MCP servers into that file.
-Every sync path (`container:up`, `container:sync`, `pc:sync`, `vm:up`, `vm:sync` and `pr:land` on the Mac host) runs `host:trust` and then `codex:hook-trust --repair --managed-plugins-only` (D37, D103; container bootstrap also passes `--trust-managed-user-hooks`), which verifies and trusts the same
-managed Codex plugin hooks the host trusts while leaving other modified or untrusted hooks for explicit review. User hooks still need Codex's `/hooks` review on non-container targets.
+Every sync path (`container:up`, `container:sync`, `pc:sync`, `vm:up`, `vm:sync` and `pr:land` on the Mac host) runs `host:trust` and then `codex:hook-trust --repair --managed-plugins-only` (D37, D103), which verifies and trusts the same
+managed Codex plugin hooks and the repo-declared user hooks in `hooks.json`, while leaving other modified or untrusted hooks for explicit review.
 
 The `guest-harness-trust` deep doctor check (`mise -C mise/doctor doctor project`, macOS host) fails for any
 registered `proj-*` guest that lacks the onboarding flag or `/project` trust in `$CLAUDE_CONFIG_DIR/.claude.json`,

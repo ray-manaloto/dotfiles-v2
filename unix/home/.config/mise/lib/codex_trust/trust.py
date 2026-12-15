@@ -457,22 +457,20 @@ def repair_hook_trust(
     codex_home: Path | None = None,
     client: Any = None,
     ps_runner: PsRunner | None = None,
-    trust_managed_user_hooks: bool = False,
     managed_plugins_only: bool = False,
     manifest_path: Path | None = None,
     stage_checkout_fn: Callable[[str, str, Path, str], tuple[Path, str]] | None = None,
 ) -> CodexTrustResponse:
     """Repair modified/untrusted/unmigrated plugin hook states and prune orphaned entries.
 
-    `trust_managed_user_hooks` also records trust for the repo-managed user hooks (dcg, heredoc hint, learn)
-    in `hooks.json`. Guest bootstrap sets it: no human is there to approve them in Codex /hooks, and the
-    commands are exactly the dotfiles-declared ones. The host repair leaves user hooks to /hooks.
+    Every repair also records trust for the repo-managed user hooks in `hooks.json`: exactly the commands the
+    dotfiles declare (dcg, heredoc hint, planning guard, learn), on every environment. Any other user hook is left
+    for review in Codex /hooks.
     `managed_plugins_only` limits automatic plugin repairs to plugins declared in `reviewer-plugins.json`
     whose installed cache tree matches the marketplace's pinned 40-char commit byte-for-byte.
     """
     return _run_hook_trust(
         repair=True,
-        trust_managed_user_hooks=trust_managed_user_hooks,
         managed_plugins_only=managed_plugins_only,
         manifest_path=manifest_path,
         stage_checkout_fn=stage_checkout_fn,
@@ -574,7 +572,7 @@ def _record_change(reason: str, home: Path | None) -> CodexTrustErrorEntry | Non
 def _is_repo_managed_user_hook(
     row: dict[str, Any], codex_home: Path, source_path: str
 ) -> bool:
-    """Recognize the dcg, heredoc-hint, and learn commands merged into the shared hooks.json."""
+    """True for a hook in the user hooks.json whose command is exactly one the repo declares (dcg, heredoc hint, planning guard, learn)."""
     if row.get("source") != "user":
         return False
     # Compare resolved paths so a symlinked CODEX_HOME (or /var vs /private/var) still matches.
@@ -586,43 +584,47 @@ def _is_repo_managed_user_hook(
         return False
     if not same:
         return False
-    command = str(row.get("command") or "")
-    event = row.get("eventName")
-    if event == "preToolUse":
-        return ("/shims/dcg" in command and "--agent codex" in command) or (
-            "heredoc-script-hint.py" in command and "--harness codex" in command
-        )
-    if event == "postToolUse":
-        return (
-            "heredoc-script-hint.py" in command
-            and "--harness codex" in command
-            and "--event post-tool-use" in command
-        )
-    if event in {"sessionStart", "stop"}:
-        learn_event = "session-start" if event == "sessionStart" else "stop"
-        return (
-            "portable-learn-hook.py" in command
-            and f"--harness codex --event {learn_event}" in command
-        )
-    return False
+    return _hook_identity(row) in _declared_user_hooks()
 
 
-def _declared_user_hook_commands() -> frozenset[str]:
-    """Every hook command the repo declares for the shared hooks.json (dcg, heredoc hint, learn)."""
+def _hook_identity(row: dict[str, Any]) -> tuple[str, str | None, str, object, bool]:
+    """The (eventName, matcher, command, timeout, async) that names one declared command hook."""
+    matcher = row.get("matcher")
+    return (
+        str(row.get("eventName") or ""),
+        matcher if isinstance(matcher, str) else None,
+        str(row.get("command") or "") if row.get("handlerType") == "command" else "",
+        row.get("timeoutSec"),
+        bool(row.get("async")),
+    )
+
+
+def _declared_user_hooks() -> frozenset[tuple[str, str | None, str, object, bool]]:
+    """Every (Codex eventName, matcher, command) the repo declares for the shared hooks.json (dcg, heredoc hint, planning guard, learn)."""
     assets = Path(__file__).resolve().parents[2] / "assets" / "codex"
-    commands: set[str] = set()
+    declared_hooks: set[tuple[str, str | None, str, object, bool]] = set()
     for name in ("dcg-hooks.json", "learn-hooks.json"):
         try:
             declared = orjson.loads((assets / name).read_bytes())
         except (OSError, ValueError):
             continue
         groups = declared.get("hooks") if isinstance(declared, dict) else None
-        for entries in (groups or {}).values():
+        for event, entries in (groups or {}).items():
+            event_name = event[:1].lower() + event[1:]  # PreToolUse -> preToolUse
             for entry in entries if isinstance(entries, list) else []:
+                matcher = entry.get("matcher") if isinstance(entry, dict) else None
                 for hook in entry.get("hooks", []) if isinstance(entry, dict) else []:
                     if isinstance(hook, dict) and isinstance(hook.get("command"), str):
-                        commands.add(hook["command"])
-    return frozenset(commands)
+                        declared_hooks.add(
+                            (
+                                event_name,
+                                matcher if isinstance(matcher, str) else None,
+                                hook["command"],
+                                hook.get("timeout", 600),  # Codex default
+                                bool(hook.get("async", False)),
+                            )
+                        )
+    return frozenset(declared_hooks)
 
 
 def _load_managed_codex_spec(
@@ -801,7 +803,6 @@ def _run_hook_trust(
     codex_home: Path | None,
     client: Any,
     ps_runner: PsRunner | None = None,
-    trust_managed_user_hooks: bool = False,
     managed_plugins_only: bool = False,
     manifest_path: Path | None = None,
     stage_checkout_fn: Callable[[str, str, Path, str], tuple[Path, str]] | None = None,
@@ -925,13 +926,10 @@ def _run_hook_trust(
         if source != "plugin":
             if (
                 repair
-                and trust_managed_user_hooks
                 and row.get("enabled")
                 and current_hash
                 and trust_status in {"modified", "untrusted"}
                 and _is_repo_managed_user_hook(row, resolved_home, source_path)
-                # The recognizer above is a substring heuristic: only an exact declared command is approved.
-                and str(row.get("command") or "") in _declared_user_hook_commands()
             ):
                 # Codex records a user hook's trust as its own current hash (no content hash).
                 upserts[key] = (current_hash, None)
@@ -1063,6 +1061,42 @@ def _run_hook_trust(
                 ),
             )
         )
+
+    # A declared hook that hooks/list does not show at all (hooks.json unrendered or stale) can never be trusted:
+    # it is as blocking as an untrusted one. Only judged once the user hooks file exists.
+    if (resolved_home / "hooks.json").is_file():
+        live_declared = {
+            _hook_identity(row)
+            for row in live_hooks
+            if isinstance(row, dict)
+            and _is_repo_managed_user_hook(
+                row, resolved_home, str(row.get("sourcePath") or "")
+            )
+        }
+        for event_name, matcher, command, _timeout, _async in sorted(
+            _declared_user_hooks() - live_declared, key=repr
+        ):
+            findings.append(
+                CodexHookFinding(
+                    key=f"missing:{event_name}:{matcher or '-'}:{command[:40]}",
+                    event_name=event_name,
+                    status=CodexHookStatus.UNTRUSTED,
+                    issue="declared hook is absent or changed in hooks.json: run `mise dot apply`, then repair",
+                )
+            )
+
+    # User-hook state rows whose hook no longer exists in this home's hooks.json: reported by --check, never deleted.
+    user_prefix = f"{resolved_home / 'hooks.json'}:"
+    for skey in sorted(state_tbl):
+        if skey.startswith(user_prefix) and skey not in seen_keys:
+            findings.append(
+                CodexHookFinding(
+                    key=skey,
+                    status=CodexHookStatus.ORPHANED,
+                    issue="stale user-hook [hooks.state] entry: stale and harmless: no hook at this position in hooks.json; remove it from config.toml by hand if you want it gone",
+                    advisory=True,
+                )
+            )
 
     legacy_by_path: dict[Path, set[str]] = {}
     for leg_path, pid in legacy_paths_to_clean:

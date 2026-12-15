@@ -5952,6 +5952,11 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
         return [], "live Codex hook trust not verified: no config.toml"
     if not shutil.which("codex"):
         return [], "live Codex hook trust not verified: Codex not installed"
+    if not (codex_home / "hooks.json").is_file():
+        return [
+            "codex-hook-trust: the declared user hooks are not rendered (no hooks.json in the Codex home). "
+            "Fix: run `mise dot apply`, then `mise run codex:hook-trust --repair`"
+        ], ""
     venv_py = _codex_trust_python(repo_root)
     if venv_py is None:
         return [
@@ -6026,7 +6031,7 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
             errors.append(
                 "fix: first confirm the changed plugin bundle matches the pinned, reviewed version "
                 "(`mise run codex:plugin-update <plugin>` shows the hook-surface diff; --repair accepts the installed hash as-is), "
-                "then run `mise run codex:hook-trust --repair` (plugin hooks only; review changed user hooks in Codex /hooks) "
+                "then run `mise run codex:hook-trust --repair` (plugin hooks and the repo-declared user hooks; review any other user hook in Codex /hooks) "
                 "and restart the Codex sessions it lists (docs/codex-hook-trust.md)"
             )
         else:
