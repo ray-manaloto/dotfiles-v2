@@ -32,6 +32,66 @@ def _isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
 
 
+@pytest.mark.parametrize("plugin_first", [True, False])
+@pytest.mark.parametrize(
+    ("catalog", "healthy"),
+    [
+        ([{"name": "plugin", "tools": {"two": {}}}], True),
+        ([], False),
+        ([{"name": "plugin", "tools": {}}], False),
+        ([{"name": "plugin", "tools": {"two": {}}, "toolsError": "failed"}], False),
+    ],
+)
+def test_startup_checks_tools_from_the_thread_when_inventory_omits_a_plugin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    plugin_first: bool,
+    catalog: list[dict[str, Any]],
+    healthy: bool,
+) -> None:
+    from codex_trust import rpc
+
+    (tmp_path / "config.toml").write_text("[mcp_servers.local]\n")
+    server = tmp_path / "codex"
+    order = ["plugin", "local"] if plugin_first else ["local", "plugin"]
+    server.write_text(
+        """#!/usr/bin/env python3
+import json, sys
+
+def read(method):
+    req = json.loads(sys.stdin.readline())
+    assert req["method"] == method
+    return req
+
+def emit(message):
+    print(json.dumps(message), flush=True)
+
+def reply(req, **result):
+    emit({"id": req["id"], "result": result})
+
+def event(name, status):
+    emit({"method": "mcpServer/startupStatus/updated",
+          "params": {"name": name, "status": status}})
+
+reply(read("initialize"), userAgent="codex-cli 0.177.4")
+read("initialized")
+reply(read("thread/start"), thread={"id": "test-thread"}, instructionSources=[])
+reply(read("mcpServerStatus/list"), data=[{"name": "local", "tools": {"one": {}}}])
+event("plugin", "starting")
+for name in READY_ORDER:
+    event(name, "ready")
+req = read("mcpServerStatus/list")
+assert req["params"]["threadId"] == "test-thread"
+assert req["params"]["serverName"] == "plugin"
+reply(req, data=CATALOG)
+""".replace("READY_ORDER", repr(order)).replace("CATALOG", repr(catalog))
+    )
+    server.chmod(0o755)
+    monkeypatch.setattr(rpc, "resolve_codex_binary", lambda: str(server))
+    expected = [] if healthy else ["plugin: MCP not ready or no tools"]
+    assert rpc.startup(tmp_path, tmp_path) == expected
+
+
 def _write_fake_plugin(
     root: Path,
     *,

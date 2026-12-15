@@ -7,7 +7,7 @@ doctor, `hk` and the git hooks all run the same code as the mise tasks.
 | --- | --- | --- |
 | Trust hash drift (modified, untrusted, unmigrated hooks) | doctor `codex-hook-trust` | `mise run codex:hook-trust --check` |
 | A hook no longer runs (missing binary, exit 1, non-JSON, timeout) | explicit live probe | `mise run codex:hook-probe --live` |
-| A running session still holds the old trust | WARN in `codex-hook-trust` | `mise run codex:hook-trust --stale-sessions` |
+| A running session still holds the old trust | FAIL in `codex-hook-trust` | `mise run codex:hook-trust --stale-sessions` |
 
 ## Trust model
 
@@ -15,9 +15,9 @@ Codex hashes the plugin bundle on every hook run and compares it with the trust
 it loaded when the process started. After a pin bump or `--repair`, sessions that
 started earlier fail their hooks until restarted.
 
-- `codex:hook-trust --check` is read-only. Its exit code is the verdict, and the
-  doctor reports exactly that verdict (no code filtering, so the two cannot
-  disagree). A non-zero exit with no listed error becomes its own error.
+- `codex:hook-trust --check` is read-only. Doctor fails on a non-zero exit and
+  also checks `stale_sessions`, which can be populated even when the current
+  registry matches and `findings` is empty.
 - A legacy `.hook-trust` baseline that differs from the bundle blocks only while
   a sibling hook of the same plugin still lacks `trusted_content_hash`. Once every
   sibling is migrated it is benign.
@@ -57,7 +57,10 @@ started earlier fail their hooks until restarted.
 - The restart cutoff is stored per Codex home, only moves forward, is recorded before optional
   post-processing, and is not advanced by an identical `plugin-update` reapply. A failed `ps`
   or an unreadable marker is an error, not an empty list. Stale sessions list only the
-  current user's Codex processes (home provenance is not visible to `ps`), with no argv.
+  current user's Codex processes, with no argv. On Linux the scan checks the
+  mount namespace because guests share host PIDs (D46). It excludes other
+  namespaces and exited processes. An unreadable namespace for a running
+  candidate fails the scan.
 
 ## Live probe
 
@@ -87,8 +90,8 @@ A harness whose home or binary is absent is skipped. Probes run with
 `~/.local/state`; `<digest>` is the first 12 hex characters of the SHA-256 of the
 resolved Codex home path). `codex:hook-trust --stale-sessions` (read-only) compares it
 with `ps` start times of running Codex TUI, `exec` and `app-server` processes and
-prints `restart these Codex sessions: <pids>`. The doctor shows the same list as
-a WARN. On the Mac host, a successful repair that changed trust, an applied plugin
+prints `restart these Codex sessions: <pids>`. Doctor fails until the listed
+sessions restart or exit. On the Mac host, a successful repair that changed trust, an applied plugin
 update, and a reviewer-plugin sync that changed a Codex plugin or marketplace run `mise run codex:restart-stale`. CI and guest runs use dry-run
 behavior. To preview the decisions on the host, run
 `mise run codex:restart-stale --dry-run --json`.

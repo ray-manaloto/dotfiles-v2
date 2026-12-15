@@ -156,7 +156,7 @@ class CodexAppServerClient:
         stdout_buf = bytearray()
         stderr_tail = bytearray()
         stdout_eof = False
-        results: list[dict[str, Any]] = []
+        startup_status: dict[str, str] = {}
 
         def _append_stderr(chunk: bytes) -> None:
             if not chunk:
@@ -189,9 +189,8 @@ class CodexAppServerClient:
 
         startup_deadline = time.monotonic() + self.timeout
 
-        def read_id(
-            expected_id: int, pending: set[str] | None = None
-        ) -> dict[str, Any]:
+        def read_id(expected_id: int | None) -> dict[str, Any]:
+            """Wait for one response, or for terminal startup events when the ID is None."""
             nonlocal stdout_eof
             deadline = startup_deadline if startup else time.monotonic() + self.timeout
             while True:
@@ -207,16 +206,19 @@ class CodexAppServerClient:
                         continue
                     if startup and isinstance(msg, dict) and "method" in msg:
                         self.notifications.append(msg)
-                        if (
-                            pending is not None
-                            and msg["method"] == "mcpServer/startupStatus/updated"
-                        ):
+                        if msg["method"] == "mcpServer/startupStatus/updated":
                             params = msg["params"]
-                            if params["status"] != "starting":
-                                pending.discard(params["name"])
-                            if not pending:
+                            startup_status[params["name"]] = params["status"]
+                            if (
+                                expected_id is None
+                                and "starting" not in startup_status.values()
+                            ):
                                 return {}
-                    if not isinstance(msg, dict) or msg.get("id") != expected_id:
+                    if (
+                        expected_id is None
+                        or not isinstance(msg, dict)
+                        or msg.get("id") != expected_id
+                    ):
                         continue
                     if "error" in msg and msg["error"] is not None:
                         raise CodexRpcError(f"codex app-server error: {msg['error']}")
@@ -313,7 +315,9 @@ class CodexAppServerClient:
             send({"jsonrpc": "2.0", "method": "initialized"})
 
             next_id = 2
-            for method, params in requests:
+
+            def request(method: str, params: dict[str, Any]) -> dict[str, Any]:
+                nonlocal next_id
                 send(
                     {
                         "jsonrpc": "2.0",
@@ -322,19 +326,42 @@ class CodexAppServerClient:
                         "params": params,
                     }
                 )
-                results.append(read_id(next_id))
+                result = read_id(next_id)
                 next_id += 1
+                return result
+
+            results = [request(method, params) for method, params in requests]
             if startup:
-                pending = {row["name"] for row in results[-1]["data"]} - disabled
-                for event in self.notifications:
-                    if event["method"] == "mcpServer/startupStatus/updated":
-                        row = event["params"]
-                        if row["status"] == "starting":
-                            pending.add(row["name"])
-                        else:
-                            pending.discard(row["name"])
-                if pending:
-                    read_id(-1, pending)
+                inventory = results[-1]["data"]
+                listed = {row["name"] for row in inventory}
+                for name in listed - disabled:
+                    startup_status.setdefault(name, "starting")
+                # General discovery can omit account plugins. Reuse the running
+                # thread's connection to verify the tools of each omitted server.
+                while True:
+                    if "starting" in startup_status.values():
+                        read_id(None)
+                    missing = {
+                        n for n, status in startup_status.items() if status == "ready"
+                    } - listed
+                    if not missing:
+                        break
+                    name = min(missing)
+                    page = request(
+                        "mcpServerStatus/list",
+                        {
+                            "threadId": results[0]["thread"]["id"],
+                            "serverName": name,
+                            "detail": "toolsAndAuthOnly",
+                        },
+                    )
+                    rows = page["data"]
+                    if page.get("nextCursor") or (
+                        rows and [row["name"] for row in rows] != [name]
+                    ):
+                        raise CodexRpcError("incomplete thread MCP inventory")
+                    inventory.extend(rows)
+                    listed.add(name)
             return results
         finally:
             with contextlib.suppress(OSError):

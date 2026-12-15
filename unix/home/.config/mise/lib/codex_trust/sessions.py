@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -30,6 +31,7 @@ from dotfiles_py.logging import get_logger
 _LOG = get_logger(__name__)
 
 PsRunner = Callable[[], str]
+_PROC = Path("/proc") if sys.platform == "linux" else None
 
 
 class SessionScanError(RuntimeError):
@@ -235,6 +237,23 @@ def parse_ps(
     return rows
 
 
+def _local_session(pid: int) -> bool:
+    """D46 guests share host PIDs. Only advise restarts in our mount namespace."""
+    if _PROC is None:
+        return True
+    process = _PROC / str(pid)
+    try:
+        mine = os.readlink(_PROC / "self/ns/mnt")
+        try:
+            return os.readlink(process / "ns/mnt") == mine
+        except FileNotFoundError:
+            if not process.exists():
+                return False  # Exited after the ps snapshot.
+            raise
+    except OSError as exc:
+        raise SessionScanError(f"cannot verify mount namespace for pid {pid}") from exc
+
+
 def find_stale_sessions(
     changed_ns: int | None,
     *,
@@ -245,8 +264,8 @@ def find_stale_sessions(
 
     Returns an empty list when no trust change is recorded; raises `SessionScanError`
     when `ps` fails, so an incomplete scan is never reported as "no stale sessions".
-    Process home provenance is not visible to `ps`, so every own-user Codex process
-    that predates the change is listed.
+    Within this mount namespace, list every own-user Codex process that predates
+    the change. Process home provenance is not visible to `ps`.
     """
     if changed_ns is None:
         return []
@@ -262,7 +281,7 @@ def find_stale_sessions(
     for pid, started_ns, kind, _command in parse_ps(
         output, own_pid=own_pid or os.getpid()
     ):
-        if started_ns + 1_000_000_000 <= changed_ns:
+        if started_ns + 1_000_000_000 <= changed_ns and _local_session(pid):
             stale.append(
                 CodexStaleSession(
                     pid=pid,
