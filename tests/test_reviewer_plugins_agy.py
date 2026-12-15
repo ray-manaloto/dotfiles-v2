@@ -285,26 +285,46 @@ def test_codex_state_keeps_auth_failure_on_a_local_marketplace_fatal(
 
 
 def _sync_codex_with_add_result(
-    monkeypatch, pid: str, rc: int, out: str
+    monkeypatch, pid: str, rc: int, out: str, login=(0, b"Logged in using ChatGPT")
 ) -> tuple[Any, list[str]]:
     lib = _lib()
+
+    def status(argv, **kwargs):
+        assert argv[1:] == ["login", "status"]
+        assert kwargs["stderr"] == lib.subprocess.PIPE
+        return lib.subprocess.CompletedProcess(argv, login[0], None, login[1])
+
+    monkeypatch.setattr(lib.subprocess, "run", status)
     monkeypatch.setattr(lib, "_run", lambda argv: (rc, out))
     monkeypatch.setattr(lib, "_marketplaces", lambda spec, host: {})
     monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
     return lib, lib._sync_codex({"plugins": [pid]}, {}, "codex", (set(), set(), {}))
 
 
-def test_sync_codex_skips_remote_install_needing_a_chatgpt_sign_in(
+@pytest.mark.parametrize(
+    "login", [(1, b"Not logged in"), (0, b"API key configured - [redacted]")]
+)
+def test_codex_sync_and_check_agree_when_chatgpt_sign_in_is_needed(
     monkeypatch,
+    tmp_path,
+    login,
 ) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text("")
     lib, log = _sync_codex_with_add_result(
         monkeypatch,
         "coderabbit@openai-curated-remote",
         1,
         "Error: chatgpt authentication required for remote plugin catalog",
+        login,
     )
     assert not lib.sync_failed(log), log
     assert any(ln.startswith("SKIP:") for ln in log), log
+    assert "[redacted]" not in str(log)
+    monkeypatch.setattr(lib, "_harness_bins", lambda *_: {"codex": "codex"})
+    errs = lib.check({"codex": {"plugins": [REMOTE_PID]}}, tmp_path, plugins_only=True)
+    assert errs and all(lib.is_advisory(e) for e in errs)
+    assert "[redacted]" not in str(errs)
 
 
 @pytest.mark.parametrize(

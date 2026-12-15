@@ -907,6 +907,27 @@ def _ensure_snapshot(
     return _result(f"codex marketplace upgrade {name}", rc, out)
 
 
+def _needs_chatgpt_login(codex: str) -> bool:
+    """Only a known signed-out or API-key status excuses a missing remote plugin."""
+    try:
+        # Status is on stderr, including a masked key hint. Never log or return it.
+        status = subprocess.run(
+            [codex, "login", "status"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    lines = status.stderr.splitlines()
+    return (status.returncode == 1 and b"Not logged in" in lines) or (
+        status.returncode == 0
+        and any(line.startswith(b"API key configured - ") for line in lines)
+    )
+
+
 def _sync_codex(
     spec: dict, host: dict, codex: str, state: Any, home: Path | None = None
 ) -> list[str]:
@@ -1013,18 +1034,12 @@ def _sync_codex(
                 # `plugin add` would re-download the same catalog and time out the same way.
                 unverified.setdefault(mp, []).append(pid)
                 continue
-            rc, out = _add_codex_plugin(codex, home or Path.home(), pid, source)
-            if (
-                rc != 0
-                and pid.rpartition("@")[2] in CODEX_REMOTE_MARKETPLACES
-                and "authentication required" in out
-            ):
-                # Remote catalog installs need a ChatGPT sign-in an unauthenticated host (CI image
-                # build, fresh container) cannot have: report it, but it is not a sync failure.
+            if mp in CODEX_REMOTE_MARKETPLACES and _needs_chatgpt_login(codex):
                 log.append(
                     f"SKIP: codex plugin add {pid}: needs a ChatGPT sign-in (codex login)"
                 )
                 continue
+            rc, out = _add_codex_plugin(codex, home or Path.home(), pid, source)
             log.append(_result(f"codex plugin add {pid}", rc, out))
             if (
                 rc == 0
@@ -1261,10 +1276,9 @@ def check(
                 if (
                     pid.partition("@")[2] in CODEX_REMOTE_MARKETPLACES
                     and config_plugins is not None
-                    and pid not in config_plugins
                     and (
-                        pid in installed
-                        or _run([bins["codex"], "login", "status"])[0] == 1
+                        (pid not in config_plugins and pid in installed)
+                        or _needs_chatgpt_login(bins["codex"])
                     )
                 ):
                     errors.append(f"{DEGRADED}codex account state unverified: {pid}")
