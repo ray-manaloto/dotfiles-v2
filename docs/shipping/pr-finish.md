@@ -144,9 +144,9 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    and prints the merge sha and the main checkout's branch and head. The repository comes from `gh repo view` (or `--repo`). `--dry-run` runs the read-only checks, prints the OpenAI verdict, turns a learn-input, bot-comment or OpenAI refusal into a warning and carries on past it, so one dry run can surface all three kinds of blocker together instead of one at a time (some other refusals — a head-sha mismatch, failing required checks, not `MERGEABLE`, stack membership — still stop a dry run, and within the learn inputs the first problem found is the one reported), and prints the rest.
    A re-run after a late failure skips the merge and the gates, and does not record the review twice.
 
-7. **Learn**: run the `post-task-learn` skill for the worktree and record its review
-   (`mise run learn:record-review --worktree-slug <slug> --plan-id <PLAN_ID> ...`, `no_new_proposals` with provenance when
-   nothing survives). The retro is this step: corrections, failed attempts and bot findings become ledger proposals.
+7. **Learn**. The task agent records the worktree review with `post-task-learn` as its last step
+   before reporting READY, using `no_new_proposals` with provenance when nothing survives.
+   The lead reuses that review and adds proposals only for events after READY.
 
 8. **Land** (no owner prompt): `mise run pr:land` from the merged worktree. It refuses unless the PR is MERGED at the
    worktree's exact head, the tree is clean and the learn review from step 7 is recorded; then it fast-forwards the main
