@@ -256,7 +256,8 @@ class Guest:
             raise GuestError(
                 "the guest worktree has no mise.local.toml, so no PLAN_ID is pinned"
             )
-        return {"dirty": got["status"].strip(), "plan_id": local_plan_id(got["local"])}
+        self.plan_id = local_plan_id(got["local"])
+        return {"dirty": got["status"].strip(), "plan_id": self.plan_id}
 
     def facts(self, sha: str, plan_id: str, with_receipt: bool) -> dict:
         """The plan bytes, tooling, ledger writability and (before the merge) the merge-receipt verdict."""
@@ -348,6 +349,11 @@ class Guest:
         pins them on the Mac; its output on success, GuestError otherwise."""
         if not self.path:
             raise GuestError("no verified guest worktree to run a task in")
+        pin = (
+            f"PLAN_ID={self.plan_id} SHIPKIT_PLAN_ID={self.plan_id} "
+            if args[0] == "pr:land"
+            else ""
+        )
         got = self.sh(
             f'wt={shlex.quote(self.path)}\nproj="$PWD"\nsec task\n'
             # The guest agent may still be working: a task runs only on the worktree exactly as it was verified.
@@ -359,13 +365,14 @@ class Guest:
             # Only `pr:land` works on the worktree; the learn tasks take explicit paths and run from the guest's main
             # checkout, so a PR's own Python or tool pins never reach them.
             f"  dir={'$wt' if in_worktree else '$proj'}\n"
-            f'  out="$(cd "$dir" && DOTFILES_CALLER_DIR="$dir" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" mise -C "$proj" run {shlex.join(args)} </dev/null 2>&1)"; rc=$?\nfi\n'
+            f'  out="$(cd "$dir" && {pin}DOTFILES_CALLER_DIR="$dir" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" mise -C "$proj" run {shlex.join(args)} </dev/null 2>&1)"; rc=$?\nfi\n'
             'echo "$rc"\nprintf \'%s\\n\' "$out"\n',
             timeout=TASK_TIMEOUT_S,
         )
         rc, _, out = got["task"].partition("\n")
         if rc.strip() != "0":
+            detail = out.strip() if args[0] == "pr:land" else out.strip()[-600:]
             raise GuestError(
-                f"`mise run {' '.join(args[:3])}` exited {rc.strip()} in {self.name}: {out.strip()[-600:]}"
+                f"`mise run {' '.join(args[:3])}` exited {rc.strip()} in {self.name}: {detail}"
             )
         return out

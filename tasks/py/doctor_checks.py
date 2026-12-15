@@ -765,8 +765,21 @@ def check_host_option_a(
         except (OSError, subprocess.SubprocessError, json.JSONDecodeError):  # fmt: skip
             worktree_ls_data = {}
 
+    disabled = []
+    if "pc" in os.environ.get("MISE_ENV", "").split(","):
+        try:
+            disabled = tomllib.loads((mise_dir / "config.pc.toml").read_text())[
+                "settings"
+            ]["disable_tools"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            errors.append(f"host-mise-parity: cannot read pc disabled tools: {exc}")
     if isinstance(ls_data, dict):
         for tool_name, spec in cfg.get("tools", {}).items():
+            if tool_name in disabled:
+                sys.stdout.write(
+                    f"host-option-a: {tool_name} not applicable (disabled by config.pc.toml)\n"
+                )
+                continue
             allowed_os = _tool_os_list(spec)
             if allowed_os and cur_os not in allowed_os:
                 continue

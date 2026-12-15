@@ -8,6 +8,7 @@ import os
 import plistlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Collection, Iterator
@@ -460,3 +461,24 @@ def find_orphaned_mise_staging_dirs(
     if kept is not None:
         kept.update(reasons)
     return orphans, []
+
+
+def prune_staging(installs_dir: Path, home: Path, apply: bool) -> int:
+    kept_staging = {}
+    orphaned_staging_dirs, staging_errs = find_orphaned_mise_staging_dirs(
+        installs_dir, home, kept=kept_staging
+    )
+    for staging, reference in kept_staging.items():
+        sys.stdout.write(f"KEEP  staging dir: {staging} (referenced by {reference})\n")
+    if staging_errs:
+        for staging_err in staging_errs:
+            sys.stdout.write(f"SKIP  staging-dir prune: {staging_err}\n")
+    else:
+        for staging_dir in orphaned_staging_dirs:
+            if apply:
+                shutil.rmtree(staging_dir)
+                sys.stdout.write(f"REMOVED orphaned staging dir: {staging_dir}\n")
+            else:
+                sys.stdout.write(f"WOULD REMOVE orphaned staging dir: {staging_dir}\n")
+
+    return int(bool(staging_errs))

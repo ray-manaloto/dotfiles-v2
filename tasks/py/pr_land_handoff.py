@@ -256,6 +256,9 @@ def finish(record, binary, log, path):
         subprocess.run(
             [binary, "pr", "land", *record["args"]],
             cwd=root,
+            env=dict(
+                os.environ, PLAN_ID=record["plan"], SHIPKIT_PLAN_ID=record["plan"]
+            ),
             stdout=log,
             stderr=subprocess.STDOUT,
             check=True,
@@ -407,6 +410,7 @@ def main(mode, target, binary, *args):
     payload = "\n".join([*command, *(f"{k}={v}" for k, v in os.environ.items())])
     check_handoff_data(payload)
     with path.with_suffix(".log").open("a", buffering=1) as log:
+        offset = log.tell()
         try:
             result = subprocess.run(
                 command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
@@ -418,6 +422,16 @@ def main(mode, target, binary, *args):
         # Herdr can check in while an outliving worker is still finishing.
         with claim(path, wait=True):
             current = json.loads(path.read_text())
+            # Relay this attempt's doctor output when the caller survived the handoff.
+            with path.with_suffix(".log").open(errors="replace") as trace:
+                trace.seek(offset)
+                for line in trace:
+                    if line.startswith("pr:land: live doctor") or line.startswith(
+                        "pr:land: ERROR:"
+                    ):
+                        sys.stdout.write(line)
+                        sys.stdout.write(trace.read())
+                        break
             if current["status"] in {"prepared", "running"}:
                 current.update(
                     status="failed", error=message, notification_error="pending"

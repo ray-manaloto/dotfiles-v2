@@ -219,6 +219,9 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
     merged = git("-C", str(origin), "rev-parse", "HEAD")
     git("clone", "-q", str(origin), str(main))
     git("-C", str(main), "worktree", "add", "-q", "-b", "wt/fixture", str(feature))
+    with (main / ".git/info/exclude").open("a") as exclude:
+        exclude.write("\nmise.local.toml\n")
+    (feature / "mise.local.toml").write_text('[env]\nPLAN_ID = "fix-land-test"\n')
     if ahead:
         for message in ("First local commit", "Second local commit"):
             git("-C", str(main), "commit", "-q", "--allow-empty", "-m", message)
@@ -263,6 +266,9 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
     )
     mise.chmod(0o755)
 
+    # A detached fixture sync must never contact the real pc host.
+    (bin_dir / "ssh").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "ssh").chmod(0o755)
     hc_log = tmp_path / "hc.log"
     tabs = [
         {
@@ -525,7 +531,7 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         assert result.returncode == 1, result.stdout + result.stderr
         assert not feature.exists()  # the land itself already happened
     else:
-        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.returncode == int(doctor_fails), result.stdout + result.stderr
         assert (
             "pr:land: removed worktree fixture and branch wt/fixture" in result.stdout
         )
@@ -554,9 +560,8 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
             and "`tasks/env/quota`" in result.stderr
         ), result.stderr
         if doctor_fails:
-            # The land already happened: the doctor failure warns loudly but keeps exit 0.
-            assert "WARNING: live 'mise doctor project' on main failed" in result.stderr
-            assert "FAIL fake-check: boom" in result.stderr
+            assert "ERROR: live doctor on main failed" in result.stderr
+            assert "FAIL fake-check: boom" in result.stdout
         if case == "plan-close":
             kept = main / ".planning" / env["PLAN_ID"]
             landing = f"- Landed: PR #1 merged {merged} (plan closed by pr:land)"
@@ -753,6 +758,7 @@ def _run_land_post_dotfiles(
         MISE_CONFIG_DIR=str(home / "mise-cfg"),
         MISE_STATE_DIR=str(home / "mise-state"),
         SHIPKIT_MAIN_ROOT=str(main),
+        SHIPKIT_PLAN_ID="fixture",
     )
     subprocess.run(["git", "init", "-q", "-b", branch, str(main)], check=True, env=env)
     (main / "tasks/pr").mkdir(parents=True)

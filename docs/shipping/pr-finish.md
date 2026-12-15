@@ -153,8 +153,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    checkout, checks the merge commit is on `main`, runs `mise deps uv` there when `mise deps uv --explain` reports the
    `.venv` stale after a `uv.lock` or `pyproject.toml` change (bounded, warn-only, so `py-deps-fresh` passes on the next
    hk run), runs bounded warn-only `mise deps bun` there for the `research-workflows` doctor check, removes the worktree and its `wt/*` branch with `worktree:rm`, runs `learn:heal --check`, and runs the full live
-   `mise doctor project` (host scope) on the merged `main`, printing its summary; a failure there only warns, because the land
-   already happened. It also prints the warn-only `roadmap-drift` lines (a `ROADMAP.md` "Remaining:" entry naming a path now
+   `mise doctor project` (host scope) on the merged `main`, printing the full output. Failure returns nonzero from land and finish.
+   The merge has already happened and recovery sync still starts. It also prints the warn-only `roadmap-drift` lines (a `ROADMAP.md` "Remaining:" entry naming a path now
    on `main`); fix those on `main`. After the roadmap check, it re-applies rendered dotfiles through `tasks/pr/land-dotfiles --apply`: when
    `mise -C ~ dot status --json` reports an entry `differs` or `missing` after the fast-forward (for example
    `~/.codex/AGENTS.md` after a change to `unix/home/.agents/AGENTS.md`), it runs `mise -C ~ dot apply`, re-checks and prints
@@ -214,7 +214,7 @@ launcher pins them on the Mac, so a PR cannot change the steps that finish it. `
 `pr:land --pr N` then runs the same way (worktree and `wt/*` branch removed, guest main fast-forwarded, its post-land hooks). The Mac confirms the branch is
 gone and the merge commit is on the guest's `main`, fetches `origin/main`, requires the merge commit on it, fast-forwards its main checkout to that tip
 (`merge --ff-only`, never a reset; commits only on the Mac's main stop it) and runs `tasks/pr/land-dotfiles --apply` then `tasks/pr/land-after` (host trust,
-lock-step sync trigger, dotfiles check). The Mac's `.venv`, doctor and roadmap post-land steps are not run; lock-step sync covers the targets.
+lock-step sync trigger, dotfiles check). The Mac's `.venv` and roadmap post-land steps are not run; lock-step sync covers the targets.
 Project guests (`proj-<repo>`) ship other repositories and are not finished here.
 `--dry-run` performs every read above (the guest login shell starts as it does for any `vm:shell` or `container:shell`; the scripts themselves write nothing) and prints each write as `would run in guest <name>`.
 

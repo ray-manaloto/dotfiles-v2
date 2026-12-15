@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Prune stale mise tools, shims, plugins, wrappers, retired pitchfork daemons, dead symlinks, and unmanaged host leftovers"
 #USAGE flag "--apply" help="Execute host prune and cleanup (default: dry-run preview)"
+#USAGE flag "--staging-only" help="Only check or remove unreferenced mise staging directories"
 #USAGE flag "--allow-prune-skip" help="Exit 0 when the native mise prune probe fails (provisioning paths); the default fails closed"
 set -euo pipefail
 
@@ -22,6 +23,16 @@ fi
 
 if [[ -L "${home_dir}/.agents/skills/antigravity-session-history" || -e "${home_dir}/.agents/skills/antigravity-session-history" ]]; then
 	echo "KEEP  ~/.agents/skills/antigravity-session-history (explicitly preserved)"
+fi
+
+if [[ ${usage_staging_only:-false} == true ]]; then
+	exec python3 -I -B - "${apply}" "${home_dir}" "${installs_dir}" "${lib_dir}" <<'PYTHON'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[4])
+from mise_staging_prune import prune_staging
+sys.exit(prune_staging(Path(sys.argv[3]), Path(sys.argv[2]), sys.argv[1] == "true"))
+PYTHON
 fi
 
 # 0. Untrack tracked-configs symlinks pointing under miserc.toml ignored_config_paths
@@ -117,7 +128,7 @@ if lib_dir not in sys.path:
 from mise_staging_prune import (
     _collect_launchagent_refs,
     _collect_ps_cmdlines,
-    find_orphaned_mise_staging_dirs,
+    prune_staging,
     install_reference_reasons,
 )
 
@@ -386,20 +397,7 @@ if apply and uninstalled_mismatch:
 
 # 3c. Inactive orphaned <tool>-<8-char> mise staging/install dirs
 print(f"Process cwd/executable scan covers UID {os.getuid()}. Other UIDs are out of scope.")
-kept_staging = {}
-orphaned_staging_dirs, staging_errs = find_orphaned_mise_staging_dirs(installs_dir, home, kept=kept_staging)
-for staging, reference in kept_staging.items():
-    print(f"KEEP  staging dir: {staging} (referenced by {reference})")
-if staging_errs:
-    for staging_err in staging_errs:
-        print(f"SKIP  staging-dir prune: {staging_err}")
-else:
-    for staging_dir in orphaned_staging_dirs:
-        if apply:
-            shutil.rmtree(staging_dir)
-            print(f"REMOVED orphaned staging dir: {staging_dir}")
-        else:
-            print(f"WOULD REMOVE orphaned staging dir: {staging_dir}")
+prune_staging(installs_dir, home, apply)
 
 # 3d. Disabled backend data directories (`conda-packages`, `dotnet-root`) when disabled and unreferenced
 def _load_enabled_backends() -> set[str] | None:

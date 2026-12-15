@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-#MISE description="Post-land hooks invoked by shipkit pr land: sync main .venv, warn-only live doctor, roadmap drift, dotfile re-apply, and learn ledger health"
+#MISE description="Post-land hooks invoked by shipkit pr land: sync main .venv, roadmap drift, dotfile re-apply, and learn ledger health"
 set -euo pipefail
 
 main_root="${SHIPKIT_MAIN_ROOT:-$(git rev-parse --show-toplevel)}"
 
 # 2. Close the landed plan's phases now: shipkit copies the plan into main only after this hook.
+plan_id="${SHIPKIT_PLAN_ID:-${PLAN_ID:-}}"
+: "${plan_id:?pr:land requires the worktree PLAN_ID}"
 python3 -I -B "${main_root}/tasks/py/plan_close.py" --main-root "${main_root}" --plan-id "${SHIPKIT_PLAN_ID:-${PLAN_ID:-}}" --pr "${SHIPKIT_PR_NUMBER:-}" --merge-sha "${SHIPKIT_MERGE_COMMIT:-}" </dev/null || echo "pr:land: WARNING: could not close the plan's phases (plan_close.py); run it by hand" >&2
 
 # 3a. Resync main's .venv when uv.lock or pyproject.toml changed since its last sync (bounded, warn-only).
@@ -76,25 +78,7 @@ if ((bun_rc != 0)); then
 	echo "pr:land: WARNING: 'mise deps bun' failed (rc ${bun_rc}): ${bun_out}; run it in main before the workflow doctor" >&2
 fi
 
-# 3b. Full live doctor on the merged main (host scope, not repo scope); failures WARN only.
-doctor_out="$(cd "${main_root}" && env -u DOTFILES_DOCTOR_SCOPE -u VIRTUAL_ENV MISE_YES=1 python3 -I -B -c '
-import subprocess, sys
-try:
-    p = subprocess.run(["mise", "doctor", "project"], capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
-except (OSError, subprocess.TimeoutExpired) as exc:
-    print("doctor did not complete: %s" % exc)
-    sys.exit(124)
-lines = (p.stdout + p.stderr).splitlines()
-print("\n".join(l for l in lines if l.startswith("FAIL")))
-print(lines[-1] if lines else "no output")
-sys.exit(p.returncode)
-' </dev/null 2>&1)" && doctor_rc=0 || doctor_rc=$?
-if ((doctor_rc == 0)); then
-	echo "pr:land: live doctor on main: ${doctor_out##*$'\n'}"
-else
-	echo "pr:land: WARNING: live 'mise doctor project' on main failed (rc ${doctor_rc}); the land already happened, fix forward:" >&2
-	printf '%s\n' "${doctor_out}" | sed 's/^/pr:land:   /' >&2
-fi
+# The blocking doctor runs in land-after because shipkit only warns on hook failure.
 
 # 3c. Warn-only roadmap drift on merged main.
 drift_out="$(cd "${main_root}" && python3 -I -B tasks/py/doctor_checks.py roadmap-drift </dev/null 2>&1)" || true

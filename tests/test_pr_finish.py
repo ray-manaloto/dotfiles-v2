@@ -104,6 +104,7 @@ def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
     git(main, "add", ".gitignore")
     git(main, "commit", "-q", "-m", "i")
     git(main, "worktree", "add", "-q", "-b", "wt/fixture", str(wt))
+    (wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "PID"\n')
     (wt / ".planning/PID").mkdir(parents=True)
     plan = "## Errors Encountered\n| Error | Resolution |\n|---|---|\n"
     (wt / ".planning/PID/task_plan.md").write_text(
@@ -195,6 +196,7 @@ esac
     (bindir / "mise").write_text(
         f"""#!/bin/sh
 echo "mise $*" >> '{calls}'
+case "$*" in *pr:land*) echo "land pin=$PLAN_ID hook=$SHIPKIT_PLAN_ID" >> '{calls}' ;; esac
 case "$*" in *learn:propose*) echo '{{"proposal_id": "prop-fixture1"}}' ;; esac
 case "$*" in *learn:record-review*)
   if [ ! -e '{fx}/norecord' ]; then
@@ -431,7 +433,8 @@ def test_parse_ack_ids_splits_commas_and_rejects_text():
 
 def test_resolve_plan_id_prefers_mise_local_toml(tmp_path, monkeypatch):
     monkeypatch.setenv("PLAN_ID", "inherited")
-    assert pf.resolve_plan_id(str(tmp_path)) == "inherited"
+    with pytest.raises(pf.Fail, match="PLAN_ID"):
+        pf.resolve_plan_id(str(tmp_path))
     (tmp_path / "mise.local.toml").write_text('[env]\nPLAN_ID = "pinned"\n')
     assert pf.resolve_plan_id(str(tmp_path)) == "pinned"
     monkeypatch.delenv("PLAN_ID")
@@ -895,7 +898,8 @@ def test_plan_id_comes_from_mise_local_toml_before_the_environment(tmp_path):
     (f.wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "PID"\n')
     r = finish(f, *NO_NEW, env=env_for(f, PLAN_ID="WRONG"))
     assert r.returncode == 0, r.stderr
-    assert "--plan-id PID" in f.log() and "ignoring inherited WRONG" in r.stdout
+    assert "--plan-id PID" in f.log() and "ignoring inherited value" in r.stdout
+    assert "land pin=PID hook=PID" in f.log()
 
 
 def test_record_review_gets_absolute_plan_path_and_repo_root(tmp_path):

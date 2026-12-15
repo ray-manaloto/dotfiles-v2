@@ -7,6 +7,22 @@ main_root="$1"
 (cd "${HOME}" && mise -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null) ||
 	echo "pr:land: WARNING: codex:hook-trust --repair --managed-plugins-only failed; run 'mise run codex:hook-trust --check'" >&2
 
+# Run outside shipkit's warning-only hook. Still trigger recovery on a red host.
+doctor_rc=0
+(
+	cd "${main_root}" || exit 1
+	unset PLAN_ID SHIPKIT_PLAN_ID VIRTUAL_ENV DOTFILES_DOCTOR_SCOPE MISE_PROJECT_ROOT MISE_CONFIG_ROOT
+	export MISE_YES=1
+	if [[ $(uname -s) == Darwin && ! -f ${HOME}/.config/dotfiles-v2/vm-env.sh ]]; then
+		mise run host:prune --staging-only --apply </dev/null || exit 1
+	fi
+	echo "pr:land: live doctor on main"
+	timeout 600 mise doctor project </dev/null
+) || doctor_rc=$?
+if ((doctor_rc)); then
+	echo "pr:land: ERROR: live doctor on main failed (rc ${doctor_rc}); merge already landed" >&2
+fi
+
 # D20: sync every target lock-step to the merged main. Detached, coalesced (one more run at most while one is going) and
 # serialised under the gate slot; it never blocks or fails the land. Receipt and status: `mise run sync:all --status`.
 lockstep="${main_root}/tasks/py/lockstep_sync.py"
@@ -22,5 +38,7 @@ else
 fi
 
 # shipkit downgrades a failing land-post to a warning, so verify dotfile drift here (read-only) and fail the land.
-[[ ${2:-} != --sync-only ]] || exit 0
-bash "${main_root}/tasks/pr/land-dotfiles" --check "${main_root}"
+if [[ ${2:-} != --sync-only ]]; then
+	bash "${main_root}/tasks/pr/land-dotfiles" --check "${main_root}"
+fi
+exit "${doctor_rc}"
