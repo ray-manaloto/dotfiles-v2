@@ -6566,6 +6566,12 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
     agents_skills = home / ".agents" / "skills"
     gemini_skills = home / ".gemini" / "config" / "skills"
     claude_skills = home / ".claude" / "skills"
+    reserved = {"review", "code-review"}
+    for name in sorted(reserved):
+        if (claude_skills / name / "SKILL.md").is_file():
+            errors.append(
+                f"skills-6harness-parity: personal skill shadows Claude /{name}"
+            )
     for legacy in _gemini_legacy_skills().legacy_entries(gemini_skills, agents_skills):
         errors.append(
             f"skills-6harness-parity: legacy {legacy} still present; agy reads {agents_skills} natively (run `mise run host:sync-gemini`)"
@@ -6591,6 +6597,8 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
             if not (skill_entry / "SKILL.md").is_file():
                 continue
             claude_target = claude_skills / skill_entry.name
+            if skill_entry.name in reserved:
+                continue
             if claude_target.is_symlink():
                 if claude_target.resolve(strict=False) != skill_entry.resolve(
                     strict=False
