@@ -14,25 +14,16 @@ import pr_finish
 from lockstep_sync import write_json
 from pr_ship_receipts import load_receipts
 
+# The handoff also needs GitHub. Herdr assigns the worker its own terminal identity.
+WORKER_ENV_KEYS = (*pr_finish.LAND_ENV_KEYS, "GH_HOST")
+
 
 def landing_environment():
     host = os.environ.get("GH_HOST")
     if host and not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]+", host):
         raise ValueError("GH_HOST must contain only a hostname and optional port")
     keys = (
-        "container",
-        "MISE_ENV",
-        "HOME",
-        "USER",
-        "LOGNAME",
-        "PATH",
-        "TMPDIR",
-        "LANG",
-        "LC_ALL",
-        "XDG_RUNTIME_DIR",
-        "XDG_CONFIG_HOME",
-        "XDG_STATE_HOME",
-        "XDG_DATA_HOME",
+        *WORKER_ENV_KEYS,
         "HC_SESSION",
         "HC_SOCKET",
         "HC_TERMINAL_ID",
@@ -40,11 +31,6 @@ def landing_environment():
         "SHIPKIT_LAND_PARENT",
         "SHIPKIT_LAND_WORKTREE",
         "PLAN_ID",
-        "DOTFILES_LOCKSTEP_HOLD",
-        "GH_HOST",
-        "SSH_AUTH_SOCK",
-        "SSL_CERT_FILE",
-        "NODE_EXTRA_CA_CERTS",
     )
     return {key: os.environ[key] for key in keys if key in os.environ}
 
@@ -256,6 +242,9 @@ def finish(record, binary, log, path):
         subprocess.run(
             [binary, "pr", "land", *record["args"]],
             cwd=root,
+            env=dict(
+                os.environ, PLAN_ID=record["plan"], SHIPKIT_PLAN_ID=record["plan"]
+            ),
             stdout=log,
             stderr=subprocess.STDOUT,
             check=True,
@@ -287,6 +276,13 @@ def finish(record, binary, log, path):
         )
         record["sync_triggered"] = True
         write_json(path, record)
+    doctor = subprocess.run(
+        ["bash", main / "tasks/pr/land-after", main, "--doctor-only"],
+        cwd=main,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
     subprocess.run(
         ["bash", main / "tasks/pr/land-dotfiles", "--check", main],
         cwd=main,
@@ -298,6 +294,7 @@ def finish(record, binary, log, path):
         f"Verified merge {record['merge']} on main at {git(main, 'rev-parse', 'HEAD')}",
         file=log,
     )
+    doctor.check_returncode()
 
 
 def work(path, binary, report):
@@ -361,6 +358,8 @@ def main(mode, target, binary, *args):
         return work(journal(target), binary, True)
     if mode != "start":
         raise ValueError("unknown landing mode")
+    if not environment.get("PATH"):
+        raise ValueError("the Herdr land worker requires PATH")
     parent = os.environ.get("HC_TERMINAL_ID") or os.environ["HERDR_TERMINAL"]
     path = prepare(target, args)
     record = json.loads(path.read_text())
@@ -371,17 +370,8 @@ def main(mode, target, binary, *args):
         f"SHIPKIT_LAND_PARENT={parent}",
         f"SHIPKIT_LAND_WORKTREE={record['root']}",
         f"PLAN_ID={record['plan']}",
-        f"PATH={os.environ['PATH']}",
+        *(f"{key}={environment[key]}" for key in WORKER_ENV_KEYS if key in environment),
     ]
-    for key in (
-        "XDG_STATE_HOME",
-        "XDG_CONFIG_HOME",
-        "GH_HOST",
-        "SSH_AUTH_SOCK",
-        "DOTFILES_LOCKSTEP_HOLD",
-    ):
-        if os.environ.get(key):
-            env.append(f"{key}={os.environ[key]}")
     command = [
         "hc",
         "run",
@@ -407,6 +397,7 @@ def main(mode, target, binary, *args):
     payload = "\n".join([*command, *(f"{k}={v}" for k, v in os.environ.items())])
     check_handoff_data(payload)
     with path.with_suffix(".log").open("a", buffering=1) as log:
+        offset = log.tell()
         try:
             result = subprocess.run(
                 command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
@@ -418,6 +409,16 @@ def main(mode, target, binary, *args):
         # Herdr can check in while an outliving worker is still finishing.
         with claim(path, wait=True):
             current = json.loads(path.read_text())
+            # Relay this attempt's doctor output when the caller survived the handoff.
+            with path.with_suffix(".log").open(errors="replace") as trace:
+                trace.seek(offset)
+                for line in trace:
+                    if line.startswith("pr:land: live doctor") or line.startswith(
+                        "pr:land: ERROR:"
+                    ):
+                        sys.stdout.write(line)
+                        sys.stdout.write(trace.read())
+                        break
             if current["status"] in {"prepared", "running"}:
                 current.update(
                     status="failed", error=message, notification_error="pending"

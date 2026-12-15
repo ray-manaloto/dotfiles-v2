@@ -51,6 +51,29 @@ OWNER_EMAIL = "1428022+sortakool@users.noreply.github.com"
 # running this code. Every nested task resolves from here (hk step sanctioned-pinned-mise).
 TRUSTED_ROOT = Path(__file__).resolve().parents[2]
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
+# Direct pr:land, the Herdr worker and guest recovery run the same live doctor.
+LAND_ENV_KEYS = (
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "PATH",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+    "XDG_DATA_HOME",
+    "SSH_AUTH_SOCK",
+    "MISE_ENV",
+    "MISE_DATA_DIR",
+    "MISE_CACHE_DIR",
+    "CLAUDE_CONFIG_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "container",
+    "DOTFILES_LOCKSTEP_HOLD",
+)
 PROPOSAL_KEYS = (
     "dedup_key",
     "title",
@@ -121,6 +144,12 @@ def run(
         raise Fail(f"`{' '.join(argv[:4])}` timed out after {timeout}s") from None
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()[:600]
+        if argv[:5] == mise_run("pr:land") or (
+            len(argv) > 1
+            and argv[0] == "bash"
+            and argv[1].endswith("/tasks/pr/land-after")
+        ):
+            detail = (proc.stdout + proc.stderr).strip()
         raise Fail(f"`{' '.join(argv[:4])}` exited {proc.returncode}: {detail}")
     if echo_stderr and proc.stderr.strip():
         sys.stderr.write(proc.stderr)
@@ -535,28 +564,23 @@ def detect_repo(args) -> dict:
 
 
 def resolve_plan_id(root: str) -> str:
-    """PLAN_ID from the worktree's mise.local.toml first, then the inherited environment."""
+    """Only the worktree pin identifies the plan to close."""
     local = Path(root) / "mise.local.toml"
-    if local.is_file():
-        try:
-            data = tomllib.loads(local.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise Fail(f"cannot parse {local.name}: {exc}") from None
-        pinned = (data.get("env") or {}).get("PLAN_ID")
-        if isinstance(pinned, str) and pinned.strip():
-            inherited = os.environ.get("PLAN_ID", "")
-            if inherited and inherited != pinned:
-                say(
-                    f"PLAN_ID {pinned} from the worktree's mise.local.toml "
-                    f"(ignoring inherited {inherited})"
-                )
-            return pinned.strip()
-    plan_id = os.environ.get("PLAN_ID", "").strip()
-    if not plan_id:
-        raise Fail(
-            "PLAN_ID is not set; run from the task worktree (mise.local.toml pins it)"
+    try:
+        data = tomllib.loads(local.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise Fail(f"cannot read PLAN_ID from {local.name}: {exc}") from None
+    env = data.get("env")
+    pinned = env.get("PLAN_ID") if isinstance(env, dict) else None
+    if not isinstance(pinned, str) or not re.fullmatch(
+        r"[A-Za-z0-9_][A-Za-z0-9._-]*", pinned
+    ):
+        raise Fail("mise.local.toml must pin a valid PLAN_ID")
+    if os.environ.get("PLAN_ID") not in (None, "", pinned):
+        sys.stderr.write(
+            f"PLAN_ID {pinned} from the worktree's mise.local.toml (ignoring inherited value)\n"
         )
-    return plan_id
+    return pinned
 
 
 def local_preflight(args, root: str) -> None:
@@ -1254,7 +1278,8 @@ def guest_step(args, guest, argv: list, label: str) -> str:
         return ""
     say(f"running in guest {guest.name}: {label}")
     out = guest_call(guest.run_task, task, in_worktree=task[0] == "pr:land")
-    for line in out.strip().splitlines()[-12:]:
+    lines = out.strip().splitlines()
+    for line in lines if task[0] == "pr:land" else lines[-12:]:
         say(f"  [{guest.name}] {line}")
     return out
 
@@ -1391,24 +1416,7 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
                 f"the main checkout is at {head}, not the fetched origin/main {tip} "
                 "(unpublished commits on main?); not running the post-land steps"
             )
-    keep = (
-        "HOME",
-        "USER",
-        "LOGNAME",
-        "PATH",
-        "TMPDIR",
-        "LANG",
-        "LC_ALL",
-        "XDG_CONFIG_HOME",
-        "XDG_STATE_HOME",
-        "XDG_RUNTIME_DIR",
-        "XDG_DATA_HOME",
-        "SSH_AUTH_SOCK",
-        "MISE_ENV",
-        "container",
-        "DOTFILES_LOCKSTEP_HOLD",
-    )
-    clean = {k: os.environ[k] for k in keep if os.environ.get(k)}
+    clean = {k: os.environ[k] for k in LAND_ENV_KEYS if os.environ.get(k)}
     clean["MISE_YES"] = "1"
     run_step(
         args,
@@ -1418,13 +1426,26 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
         echo_stderr=True,
     )
     refresh_uv(args, main_root, clean)
-    run_step(
+    if not args.dry_run:
+        try:
+            run(
+                ["mise", "-C", main_root, "deps", "bun"],
+                cwd=main_root,
+                env=clean,
+                timeout=300,
+            )
+        except (OSError, Fail) as exc:
+            say(
+                f"WARNING: could not refresh main's workflow doctor dependencies ({exc})"
+            )
+    land_output = run_step(
         args,
         ["bash", f"{main_root}/tasks/pr/land-after", main_root],
         label="land-after (host trust, lock-step sync, dotfiles check)",
         env=clean,
         echo_stderr=True,
     )
+    sys.stdout.write(land_output)
     if args.dry_run:
         say(
             f"would print the merge sha and `git -C {main_root}` branch/head after land"
@@ -1747,6 +1768,13 @@ def finish(args) -> int:
     def step(argv: list, cwd: str | None = None, label: str = "") -> str:
         if guest and argv[:2] == ["mise", "-C"]:
             return guest_step(args, guest, argv, label or " ".join(argv[4:7]))
+        if label == "pr:land":
+            env = dict(
+                os.environ, MISE_YES="1", PLAN_ID=plan_id, SHIPKIT_PLAN_ID=plan_id
+            )
+            out = run_step(args, argv, cwd=cwd, label=label, env=env, echo_stderr=True)
+            sys.stdout.write(out)
+            return out
         return run_step(args, argv, cwd=cwd, label=label)
 
     if not merged:
@@ -1896,7 +1924,15 @@ def finish(args) -> int:
     if args.base != "main":
         say(f"Stack parent {args.base}; pr:land deferred until the stack reaches main.")
         return 0
-    step(mise_run("pr:land", "--pr", str(args.pr)), cwd=root, label="pr:land")
+    land_error = None
+    try:
+        step(mise_run("pr:land", "--pr", str(args.pr)), cwd=root, label="pr:land")
+    except Fail as exc:
+        if not guest:
+            raise
+        # Only proceed if the independent checks below confirm the guest already landed.
+        sys.stderr.write(f"{exc}\n")
+        land_error = exc
 
     if guest:
         msha = ""
@@ -1920,7 +1956,12 @@ def finish(args) -> int:
                     f"pr:land ran in guest {args.guest} but {branch} remains or {msha} is not on its main; "
                     "re-run pr:finish after fixing the guest"
                 )
-        return finish_main_checkout(args, main_root, msha)
+        result = finish_main_checkout(args, main_root, msha)
+        if land_error:
+            raise Fail(
+                "guest land reported failure after the merge; see full output above"
+            )
+        return result
 
     # The worktree is gone after a real land; read everything from the main checkout.
     if args.dry_run:

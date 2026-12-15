@@ -162,6 +162,9 @@ class Env:
         )
         (self.root / "docker/ubuntu").mkdir(parents=True)
         # The mac leaf runs the real land-dotfiles helper against a scratch HOME linked into this fake main.
+        prune = self.root / "unix/home/.config/mise/tasks/host/prune"
+        prune.parent.mkdir(parents=True)
+        prune.write_text("exit 0\n")
         helper = self.root / "tasks/pr/land-dotfiles"
         helper.parent.mkdir(parents=True)
         helper.write_bytes((REPO / "tasks/pr/land-dotfiles").read_bytes())

@@ -201,6 +201,18 @@ def on_pc_host() -> bool:
     return "pc" in os.environ.get("MISE_ENV", "").split(",")
 
 
+def pc_without_history() -> bool:
+    """A doctor probe can create an empty state directory without publishing a sync."""
+    state = state_dir(False)
+    return (
+        on_pc_host()
+        and not any(
+            (state / name).exists() for name in ("last.json", "last-success.json")
+        )
+        and not any((state / "receipts").glob("*.json"))
+    )
+
+
 def pc_docker() -> list[str]:
     """argv prefix for the docker engine on pc: the local engine on pc, the ssh engine elsewhere."""
     # --host wins over DOCKER_HOST and DOCKER_CONTEXT, so on pc the probe cannot reach another daemon.
@@ -481,6 +493,58 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
             "env:doctor",
             [*mise, "env:doctor", "--target", plan["doctor"]],
         )
+    if name == "mac":
+        plan["prune"] = (
+            "staging prune",
+            [
+                "env",
+                "usage_staging_only=true",
+                "usage_apply=true",
+                "bash",
+                str(root / "unix/home/.config/mise/tasks/host/prune"),
+            ],
+        )
+        plan["project"] = [
+            "env",
+            "-u",
+            "PLAN_ID",
+            "-u",
+            "SHIPKIT_PLAN_ID",
+            "-u",
+            "VIRTUAL_ENV",
+            "-u",
+            "DOTFILES_DOCTOR_SCOPE",
+            "-u",
+            "MISE_PROJECT_ROOT",
+            "-u",
+            "MISE_CONFIG_ROOT",
+            "MISE_YES=1",
+            "mise",
+            "-C",
+            str(main_root),
+            "doctor",
+            "project",
+        ]
+    elif name == "pc":
+        transport = (
+            []
+            if on_pc_host()
+            else [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "pc",
+            ]
+        )
+        command = [
+            "bash",
+            "-lc",
+            'co=$(git -C "$HOME/.config/mise" rev-parse --show-toplevel) && '
+            'cd "$co" && MISE_ENV=linux,pc MISE_YES=1 mise doctor project',
+        ]
+        plan["project"] = [*transport, shlex.join(command)] if transport else command
     return plan
 
 
@@ -935,7 +999,12 @@ def cmd_target(args: argparse.Namespace) -> int:
             if rc != 0:
                 break
         if rc == 0:
-            rc = step(*plan["doctor"])
+            prune_rc = step(*plan["prune"]) if "prune" in plan else 0
+            project_rc = (
+                step("mise doctor project", plan["project"]) if "project" in plan else 0
+            )
+            env_rc = step(*plan["doctor"])
+            rc = prune_rc or project_rc or env_rc
         rc = rc or cleanup_rc
 
     result = {
@@ -1072,6 +1141,12 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
 def drift_only(res: dict) -> bool:
     """True when the target's only failure rows are the doctor's `drift: checkout is ...` row."""
     if res.get("status") != "failed" or not res.get("steps"):
+        return False
+    # A recovered EX_NEEDS_UP is not an outstanding failure.
+    if any(
+        s.get("rc") and s.get("name") in {"staging prune", "mise doctor project"}
+        for s in res["steps"][:-1]
+    ):
         return False
     if res["steps"][-1].get("name") != "env:doctor" or res["steps"][-1].get("rc") == 0:
         return False
@@ -2214,6 +2289,11 @@ def warn_last(root: Path, stream) -> None:
 def cmd_doctor(args: argparse.Namespace) -> int:
     if os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo" or os.environ.get("CI"):
         sys.stdout.write("lockstep-sync: skipped (repo scope or CI)\n")
+        return 0
+    if pc_without_history():
+        sys.stdout.write(
+            "lockstep-sync: not applicable (pc host has no lead sync history)\n"
+        )
         return 0
     if guest_signal():
         sys.stdout.write(f"lockstep-sync: not applicable (guest: {GUEST_OWNER_LINE})\n")

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from tasks_py_loader import load_module
-from test_pr_finish import NO_NEW, env_for, git, make_fx
+from test_pr_finish import NO_NEW, env_for, git, make_fx, pf
 
 gm = load_module("pr_finish_guest")
 
@@ -48,7 +48,7 @@ def test_sections_ignore_noise_and_require_the_end_marker():
             gm.parse_sections(bad, "n")
 
 
-def test_worktree_porcelain_and_plan_id():
+def test_worktree_porcelain_and_plan_id(tmp_path):
     text = (
         "worktree /a\nHEAD 1\nbranch refs/heads/main\n\nworktree /b\nHEAD 2\ndetached\n"
     )
@@ -56,8 +56,24 @@ def test_worktree_porcelain_and_plan_id():
         "refs/heads/main",
         None,
     ]
-    assert gm.local_plan_id('[env]\nPLAN_ID = "2026-x"\n') == "2026-x"
-    for bad in ("", "[env]\n", '[env]\nPLAN_ID = "../x"\n', "not toml ["):
+    local = tmp_path / "mise.local.toml"
+    for pin in ("2026-x", "_plan.1"):
+        text = f'[env]\nPLAN_ID = "{pin}"\n'
+        local.write_text(text)
+        assert gm.local_plan_id(text) == pf.resolve_plan_id(str(tmp_path)) == pin
+    for bad in (
+        "",
+        "[env]\n",
+        '[env]\nPLAN_ID = "../x"\n',
+        '[env]\nPLAN_ID = " 2026-x"\n',
+        '[env]\nPLAN_ID = "2026-x "\n',
+        '[env]\nPLAN_ID = "2026-x\\n"\n',
+        'env = "2026-x"\n',
+        "not toml [",
+    ):
+        local.write_text(bad)
+        with pytest.raises(pf.Fail):
+            pf.resolve_plan_id(str(tmp_path))
         with pytest.raises(gm.GuestError):
             gm.local_plan_id(bad)
 

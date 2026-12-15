@@ -219,6 +219,9 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
     merged = git("-C", str(origin), "rev-parse", "HEAD")
     git("clone", "-q", str(origin), str(main))
     git("-C", str(main), "worktree", "add", "-q", "-b", "wt/fixture", str(feature))
+    with (main / ".git/info/exclude").open("a") as exclude:
+        exclude.write("\nmise.local.toml\n")
+    (feature / "mise.local.toml").write_text('[env]\nPLAN_ID = "fix-land-test"\n')
     if ahead:
         for message in ("First local commit", "Second local commit"):
             git("-C", str(main), "commit", "-q", "--allow-empty", "-m", message)
@@ -247,11 +250,17 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
     env["HOME"] = str(home)
     mise = bin_dir / "mise"
     doctor_rc = 1 if doctor_fails else 0
+    # The Herdr server can lack the caller's managed trust directory.
+    worker_trust = tmp_path / "worker trust"
+    if case == "self-land":
+        env["CLAUDE_CONFIG_DIR"] = str(worker_trust)
     mise.write_text(
         # Simulate the active session resolver independently of the launch argv.
         '#!/bin/sh\ncase "$*" in *"roll:session t2") echo fixture-session; exit 0;; esac\n'
         'if [ "$1 $2" = "doctor project" ] && [ -n "$VIRTUAL_ENV" ]; then\n'
         '  echo "FAIL venv-leak: $VIRTUAL_ENV"; echo "1 failed"; exit 1\nfi\n'
+        f'if [ "$1 $2" = "doctor project" ] && [ "{case}" = self-land ]; then\n'
+        f'  test "$CLAUDE_CONFIG_DIR" = "{worker_trust}" || exit 18\nfi\n'
         'if [ "$1 $2" = "doctor project" ]; then\n'
         f'  echo "FAIL fake-check: boom"; echo "1 failed"; exit {doctor_rc}\nfi\n'
         'case "$*" in *"dot status --json"*)\n'
@@ -263,6 +272,9 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
     )
     mise.chmod(0o755)
 
+    # A detached fixture sync must never contact the real pc host.
+    (bin_dir / "ssh").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "ssh").chmod(0o755)
     hc_log = tmp_path / "hc.log"
     tabs = [
         {
@@ -332,7 +344,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
         'if [ "$1" = run ]; then\n'
         f"  [ '{case}' = self-launch-fails ] && exit 4\n"
         '  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do if [ "$1" = --cwd ]; then cd "$2" || exit 1; fi; shift; done\n'
-        '  shift; export HC_TERMINAL_ID=finisher; exec "$@"\nfi\n'
+        '  shift; unset CLAUDE_CONFIG_DIR; export HC_TERMINAL_ID=finisher; exec "$@"\nfi\n'
         "if [ \"$1 $2\" = 'get finisher' ]; then printf '%s\\n' "
         '\'{"address":"finisher","parent":"t2","die_with_parent":false}\'; exit 0; fi\n'
         f"if [ \"$1 $2\" = 'get lead' ]; then printf '%s\\n' '{json.dumps(lead_detail)}'; exit 0; fi\n"
@@ -525,7 +537,7 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         assert result.returncode == 1, result.stdout + result.stderr
         assert not feature.exists()  # the land itself already happened
     else:
-        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.returncode == int(doctor_fails), result.stdout + result.stderr
         assert (
             "pr:land: removed worktree fixture and branch wt/fixture" in result.stdout
         )
@@ -554,9 +566,8 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
             and "`tasks/env/quota`" in result.stderr
         ), result.stderr
         if doctor_fails:
-            # The land already happened: the doctor failure warns loudly but keeps exit 0.
-            assert "WARNING: live 'mise doctor project' on main failed" in result.stderr
-            assert "FAIL fake-check: boom" in result.stderr
+            assert "ERROR: live doctor on main failed" in result.stderr
+            assert "FAIL fake-check: boom" in result.stdout
         if case == "plan-close":
             kept = main / ".planning" / env["PLAN_ID"]
             landing = f"- Landed: PR #1 merged {merged} (plan closed by pr:land)"
@@ -644,6 +655,10 @@ def test_pr_land_syncs_stale_venv(tmp_path, changed, stamp, sync_fails, expect):
         str(feature),
         "origin/main",
     )
+
+    with (main / ".git/info/exclude").open("a") as exclude:
+        exclude.write("\nmise.local.toml\n")
+    (feature / "mise.local.toml").write_text('[env]\nPLAN_ID = "deps-uv-test"\n')
 
     reviews = tmp_path / "state" / "agy-learn" / "reviews.jsonl"
     reviews.parent.mkdir(parents=True)
@@ -753,6 +768,7 @@ def _run_land_post_dotfiles(
         MISE_CONFIG_DIR=str(home / "mise-cfg"),
         MISE_STATE_DIR=str(home / "mise-state"),
         SHIPKIT_MAIN_ROOT=str(main),
+        SHIPKIT_PLAN_ID="fixture",
     )
     subprocess.run(["git", "init", "-q", "-b", branch, str(main)], check=True, env=env)
     (main / "tasks/pr").mkdir(parents=True)
