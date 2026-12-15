@@ -250,11 +250,17 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
     env["HOME"] = str(home)
     mise = bin_dir / "mise"
     doctor_rc = 1 if doctor_fails else 0
+    # The Herdr server can lack the caller's managed trust directory.
+    worker_trust = tmp_path / "worker trust"
+    if case == "self-land":
+        env["CLAUDE_CONFIG_DIR"] = str(worker_trust)
     mise.write_text(
         # Simulate the active session resolver independently of the launch argv.
         '#!/bin/sh\ncase "$*" in *"roll:session t2") echo fixture-session; exit 0;; esac\n'
         'if [ "$1 $2" = "doctor project" ] && [ -n "$VIRTUAL_ENV" ]; then\n'
         '  echo "FAIL venv-leak: $VIRTUAL_ENV"; echo "1 failed"; exit 1\nfi\n'
+        f'if [ "$1 $2" = "doctor project" ] && [ "{case}" = self-land ]; then\n'
+        f'  test "$CLAUDE_CONFIG_DIR" = "{worker_trust}" || exit 18\nfi\n'
         'if [ "$1 $2" = "doctor project" ]; then\n'
         f'  echo "FAIL fake-check: boom"; echo "1 failed"; exit {doctor_rc}\nfi\n'
         'case "$*" in *"dot status --json"*)\n'
@@ -338,7 +344,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
         'if [ "$1" = run ]; then\n'
         f"  [ '{case}' = self-launch-fails ] && exit 4\n"
         '  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do if [ "$1" = --cwd ]; then cd "$2" || exit 1; fi; shift; done\n'
-        '  shift; export HC_TERMINAL_ID=finisher; exec "$@"\nfi\n'
+        '  shift; unset CLAUDE_CONFIG_DIR; export HC_TERMINAL_ID=finisher; exec "$@"\nfi\n'
         "if [ \"$1 $2\" = 'get finisher' ]; then printf '%s\\n' "
         '\'{"address":"finisher","parent":"t2","die_with_parent":false}\'; exit 0; fi\n'
         f"if [ \"$1 $2\" = 'get lead' ]; then printf '%s\\n' '{json.dumps(lead_detail)}'; exit 0; fi\n"

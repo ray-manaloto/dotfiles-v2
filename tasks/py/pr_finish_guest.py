@@ -30,7 +30,7 @@ import tomllib
 from pathlib import Path
 
 GUEST_NAMES = ("vm", "ctr-pc", "ctr-mac")
-PLAN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+PLAN_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 # Tasks the guest always runs after the merge; their absence is found before the merge, never after it.
 # (learn:propose and learn:mark are added by pr:finish only when the run uses them.)
 REQUIRED_TASKS = ("pr:land", "learn:record-review")
@@ -128,12 +128,13 @@ def local_plan_id(local_toml: str) -> str:
         raise GuestError(
             f"cannot parse the guest worktree's mise.local.toml: {exc}"
         ) from None
-    pinned = (data.get("env") or {}).get("PLAN_ID")
-    if not isinstance(pinned, str) or not PLAN_ID.match(pinned.strip()):
+    env = data.get("env")
+    pinned = env.get("PLAN_ID") if isinstance(env, dict) else None
+    if not isinstance(pinned, str) or not PLAN_ID.fullmatch(pinned):
         raise GuestError(
             "the guest worktree's mise.local.toml does not pin a valid PLAN_ID"
         )
-    return pinned.strip()
+    return pinned
 
 
 class Guest:

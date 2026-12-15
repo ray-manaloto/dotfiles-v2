@@ -14,29 +14,16 @@ import pr_finish
 from lockstep_sync import write_json
 from pr_ship_receipts import load_receipts
 
+# The handoff also needs GitHub. Herdr assigns the worker its own terminal identity.
+WORKER_ENV_KEYS = (*pr_finish.LAND_ENV_KEYS, "GH_HOST")
+
 
 def landing_environment():
     host = os.environ.get("GH_HOST")
     if host and not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]+", host):
         raise ValueError("GH_HOST must contain only a hostname and optional port")
     keys = (
-        "container",
-        "MISE_ENV",
-        "MISE_DATA_DIR",
-        "MISE_CACHE_DIR",
-        "CLAUDE_CONFIG_DIR",
-        "NODE_EXTRA_CA_CERTS",
-        "HOME",
-        "USER",
-        "LOGNAME",
-        "PATH",
-        "TMPDIR",
-        "LANG",
-        "LC_ALL",
-        "XDG_RUNTIME_DIR",
-        "XDG_CONFIG_HOME",
-        "XDG_STATE_HOME",
-        "XDG_DATA_HOME",
+        *WORKER_ENV_KEYS,
         "HC_SESSION",
         "HC_SOCKET",
         "HC_TERMINAL_ID",
@@ -44,11 +31,6 @@ def landing_environment():
         "SHIPKIT_LAND_PARENT",
         "SHIPKIT_LAND_WORKTREE",
         "PLAN_ID",
-        "DOTFILES_LOCKSTEP_HOLD",
-        "GH_HOST",
-        "SSH_AUTH_SOCK",
-        "SSL_CERT_FILE",
-        "NODE_EXTRA_CA_CERTS",
     )
     return {key: os.environ[key] for key in keys if key in os.environ}
 
@@ -376,6 +358,8 @@ def main(mode, target, binary, *args):
         return work(journal(target), binary, True)
     if mode != "start":
         raise ValueError("unknown landing mode")
+    if not environment.get("PATH"):
+        raise ValueError("the Herdr land worker requires PATH")
     parent = os.environ.get("HC_TERMINAL_ID") or os.environ["HERDR_TERMINAL"]
     path = prepare(target, args)
     record = json.loads(path.read_text())
@@ -386,17 +370,8 @@ def main(mode, target, binary, *args):
         f"SHIPKIT_LAND_PARENT={parent}",
         f"SHIPKIT_LAND_WORKTREE={record['root']}",
         f"PLAN_ID={record['plan']}",
-        f"PATH={os.environ['PATH']}",
+        *(f"{key}={environment[key]}" for key in WORKER_ENV_KEYS if key in environment),
     ]
-    for key in (
-        "XDG_STATE_HOME",
-        "XDG_CONFIG_HOME",
-        "GH_HOST",
-        "SSH_AUTH_SOCK",
-        "DOTFILES_LOCKSTEP_HOLD",
-    ):
-        if os.environ.get(key):
-            env.append(f"{key}={os.environ[key]}")
     command = [
         "hc",
         "run",

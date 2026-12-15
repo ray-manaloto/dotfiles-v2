@@ -51,6 +51,29 @@ OWNER_EMAIL = "1428022+sortakool@users.noreply.github.com"
 # running this code. Every nested task resolves from here (hk step sanctioned-pinned-mise).
 TRUSTED_ROOT = Path(__file__).resolve().parents[2]
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
+# Direct pr:land, the Herdr worker and guest recovery run the same live doctor.
+LAND_ENV_KEYS = (
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "PATH",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+    "XDG_DATA_HOME",
+    "SSH_AUTH_SOCK",
+    "MISE_ENV",
+    "MISE_DATA_DIR",
+    "MISE_CACHE_DIR",
+    "CLAUDE_CONFIG_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "container",
+    "DOTFILES_LOCKSTEP_HOLD",
+)
 PROPOSAL_KEYS = (
     "dedup_key",
     "title",
@@ -1393,29 +1416,7 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
                 f"the main checkout is at {head}, not the fetched origin/main {tip} "
                 "(unpublished commits on main?); not running the post-land steps"
             )
-    keep = (
-        "HOME",
-        "USER",
-        "LOGNAME",
-        "PATH",
-        "TMPDIR",
-        "LANG",
-        "LC_ALL",
-        "XDG_CONFIG_HOME",
-        "XDG_STATE_HOME",
-        "XDG_RUNTIME_DIR",
-        "XDG_DATA_HOME",
-        "SSH_AUTH_SOCK",
-        "MISE_ENV",
-        "MISE_DATA_DIR",
-        "MISE_CACHE_DIR",
-        "CLAUDE_CONFIG_DIR",
-        "NODE_EXTRA_CA_CERTS",
-        "SSL_CERT_FILE",
-        "container",
-        "DOTFILES_LOCKSTEP_HOLD",
-    )
-    clean = {k: os.environ[k] for k in keep if os.environ.get(k)}
+    clean = {k: os.environ[k] for k in LAND_ENV_KEYS if os.environ.get(k)}
     clean["MISE_YES"] = "1"
     run_step(
         args,
