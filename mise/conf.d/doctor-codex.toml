@@ -87,7 +87,7 @@ timeout = "180s"
 run = '''
 set -eu
 if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-}" = repo ]; then
-  echo "SKIP: live Codex startup outside repo scope"
+  echo "SKIP: live Codex startup requires full doctor scope"
   exit 0
 fi
 py=.venv/bin/python

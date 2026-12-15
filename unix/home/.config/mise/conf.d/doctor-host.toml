@@ -20,7 +20,14 @@ timeout = "60s"
 [doctor.checks.mise-fallback-dir]
 description = "Stripped container environments resolve the managed mise toolset"
 os = "linux"
-run = '[ "${container:-}" != "docker" ] || [ "${MISE_DATA_DIR:-}" != "/opt/mise" ] || { d="$HOME/.local/share/mise"; [ -L "$d" ] && [ "$d" -ef /opt/mise ]; }'
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ]; then
+  echo "SKIP: live container tool directory outside repo scope"
+elif [ "${container:-}" = docker ] && [ "${MISE_DATA_DIR:-}" = /opt/mise ]; then
+  d="$HOME/.local/share/mise"
+  [ -L "$d" ] && [ "$d" -ef /opt/mise ]
+fi
+'''
 hint = "Run bootstrap:codex to link the empty fallback directory to /opt/mise. Inspect conflicting files before moving them aside."
 
 # Guests only (a mounted agent-secrets folder): the leak-gate patterns agents:secrets-write delivers are linked where

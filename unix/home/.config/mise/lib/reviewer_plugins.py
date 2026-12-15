@@ -1122,6 +1122,7 @@ def check(
     # Only converge may call plugin/list: it changes installed code.
     states = _read_states({k: v for k, v in bins.items() if k != "codex"})
     config_plugins = None
+    installed: set[str] = set()
     if "codex" in bins and "codex" not in states:
         root = Path(os.environ.get("CODEX_HOME") or home / ".codex")
         try:
@@ -1197,6 +1198,8 @@ def check(
                     )
             for pid in spec.get("plugins", []):
                 name_mp = pid.partition("@")[2]
+                if pid in missing or not _applies(spec, pid, host):
+                    continue
                 if name_mp in pinned and not pinned_tree_matches(
                     home, pid, src_of[name_mp]
                 ):
@@ -1207,6 +1210,10 @@ def check(
                     pid.partition("@")[2] in CODEX_REMOTE_MARKETPLACES
                     and config_plugins is not None
                     and pid not in config_plugins
+                    and (
+                        pid in installed
+                        or _run([bins["codex"], "login", "status"])[0] == 1
+                    )
                 ):
                     errors.append(f"{DEGRADED}codex account state unverified: {pid}")
                     missing.remove(pid)
