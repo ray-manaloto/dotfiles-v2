@@ -375,6 +375,8 @@ def startup(home: Path, cwd: Path) -> list[str]:
     """Probe a native session without starting a turn or requesting plugin/list."""
     cfg = tomllib.loads((home / "config.toml").read_text())
     errors = []
+    if any(p.is_dir() for p in (home / "plugins/cache").glob("*/plugin-install-*")):
+        errors.append("plugin installation staging directory remains")
     for name, source in cfg.get("marketplaces", {}).items():
         if source.get("source_type") != "git":
             continue
@@ -401,9 +403,17 @@ def startup(home: Path, cwd: Path) -> list[str]:
     if errors:
         return errors
     client = CodexAppServerClient(codex_home=home, timeout=45)
-    disabled = frozenset(
-        n for n, v in cfg.get("mcp_servers", {}).items() if v.get("enabled") is False
-    )
+    if any(
+        part in Path(client.codex_bin).parts for part in ("shims", "command-wrappers")
+    ):
+        return ["native Codex unavailable outside shims"]
+    settings = {
+        name: row
+        for plugin in cfg.get("plugins", {}).values()
+        for name, row in plugin.get("mcp_servers", {}).items()
+    }
+    settings.update(cfg.get("mcp_servers", {}))
+    disabled = frozenset(n for n, v in settings.items() if v.get("enabled") is False)
     thread, servers = client._call_sequence(
         [
             ("thread/start", {"ephemeral": True, "cwd": str(cwd)}),

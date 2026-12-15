@@ -12,6 +12,10 @@ for cmd in 'git status' 'git reset --hard' 'rm -rf /tmp/example' 'rm -rf ./build
   }
   codex=$(verdict codex)
   claude=$(verdict claude-code)
+  case "$cmd" in
+    'git status') [ "$codex" = allow ] || exit 1 ;;
+    'git reset --hard') [ "$codex" = deny ] || exit 1 ;;
+  esac
   [ "$codex" = "$claude" ] || { echo "dcg mismatch for $cmd" >&2; exit 1; }
 done
 '''
