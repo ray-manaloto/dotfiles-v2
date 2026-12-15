@@ -1,5 +1,21 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 
+[doctor.checks.guard-agent-parity]
+description = "Replay safe and blocked command forms through both declared dcg agents"
+run = '''
+set -eu
+for cmd in 'git status' 'git reset --hard' 'rm -rf /tmp/example' 'rm -rf ./build' 'python3 -c "import subprocess"'; do
+  verdict() {
+    result=$(printf '%s\n' "$cmd" | dcg --agent "$1" test --stdin --format json) || [ "$?" = 1 ] || return 1
+    printf '%s\n' "$result" | jq -er '.decision | select(. == "allow" or . == "deny" or . == "warn")'
+  }
+  codex=$(verdict codex)
+  claude=$(verdict claude-code)
+  [ "$codex" = "$claude" ] || { echo "dcg mismatch for $cmd" >&2; exit 1; }
+done
+'''
+hint = "Compare the agent policies with dcg test --stdin --explain."
+
 [doctor.checks.agy-skill-cutoff]
 description = "Antigravity 24 KB skill cutoff hook and universal rule are valid and replace hardcoded last30days rule"
 timeout = "60s"
