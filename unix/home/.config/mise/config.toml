@@ -407,6 +407,7 @@ exclude = ["*"]
 "~/.codex/agents/egm-style.toml" = { source = "assets/codex/agents/egm-style.toml", mode = "copy", permissions = "0600" }
 "~/.codex/agents/egm-zoom-out.toml" = { source = "assets/codex/agents/egm-zoom-out.toml", mode = "copy", permissions = "0600" }
 "~/.codex/astra.config.toml" = { source = "assets/codex/profiles/astra.config.toml.tera", mode = "template", permissions = "0600" }
+"~/.codex/astra-persistent.config.toml" = { source = "assets/codex/profiles/astra-persistent.config.toml.tera", mode = "template", permissions = "0600" }
 "~/.codex/config.toml/common" = { source = "assets/codex/config-common.toml", merge = true, permissions = "0600" }
 "~/.codex/egm-deep" = { source = "assets/codex/egm-deep", mode = "copy" }
 "~/.codex/egm-deep.config.toml" = { source = "assets/codex/profiles/egm-deep.config.toml.tera", mode = "template", permissions = "0600" }
