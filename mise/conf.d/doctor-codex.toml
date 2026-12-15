@@ -5,6 +5,55 @@ description = "Host validation of managed config, profiles, and execpolicy rules
 run = "python3 -I -B tasks/py/doctor_checks.py codex-managed-config"
 timeout = "65s"
 
+[doctor.checks.codex-unmanaged-keys]
+description = "Top-level Codex scalar and array keys in the managed home file are declared or tracked by #970"
+timeout = "30s"
+run = '''
+if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-}" = repo ]; then
+  echo "SKIP: live Codex keys outside repo scope"
+  exit 0
+fi
+python3 -I -B - <<'PY'
+import sys
+import tomllib
+from pathlib import Path
+
+exceptions = {
+    "developer_instructions",  # https://github.com/ray-manaloto/dotfiles-v2/issues/970
+    "notify",  # https://github.com/ray-manaloto/dotfiles-v2/issues/970
+    "approvals_reviewer",  # https://github.com/ray-manaloto/dotfiles-v2/issues/970
+    "suppress_unstable_features_warning",  # https://github.com/ray-manaloto/dotfiles-v2/issues/970
+    "service_tier",  # https://github.com/ray-manaloto/dotfiles-v2/issues/970
+}
+
+def names(path):
+    # Project only names of non-table settings, including arrays such as notify.
+    with path.open("rb") as stream:
+        return {k for k, node in tomllib.load(stream).items() if not isinstance(node, dict)}
+
+mise = Path("unix/home/.config/mise")
+sys.path.insert(0, str(mise / "lib"))
+from mise_config_files import global_config_paths
+
+try:
+    managed = set()
+    for path in global_config_paths(mise, environments=True):
+        with path.open("rb") as stream:
+            entries = tomllib.load(stream).get("dotfiles", {})
+        for target, entry in entries.items():
+            if target.startswith("~/.codex/config.toml/") and entry.get("merge"):
+                managed.update(names(mise / entry["source"]))
+    if not managed:
+        sys.exit("Missing managed Codex settings")
+    unknown = names(Path.home() / ".codex/config.toml") - managed - exceptions
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    sys.exit("Cannot read Codex configuration key names")
+if unknown:
+    sys.exit("Unmanaged Codex keys: " + ", ".join(map(ascii, sorted(unknown))))
+PY
+'''
+hint = "Declare the named settings in the managed Codex fragments. Retire exceptions as #970 resolves them."
+
 [doctor.checks.codex-hook-trust]
 description = "Audit live Codex hook trust, including project hooks visible from the current directory"
 timeout = "60s"
@@ -25,7 +74,7 @@ timeout = "30s"
 hint = "Stop it with `codex app-server daemon stop` and `kill` the pids the warning lists (never `pkill`: guests share the host PID namespace), then start Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
 
 [doctor.checks.codex-doctor]
-description = "`codex doctor --json` has no blocking non-ok check (network/desktop/title/updates/system/git categories and recorded advisories print WARN) and no unexcused state-parity mismatch; SKIP when codex is absent"
+description = "`codex doctor --json` matches managed approval and filesystem settings and has no blocking findings or unexcused state-parity mismatch. SKIP when codex is absent"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-doctor"
 timeout = "120s"
 hint = "Fix the named Codex check, or record an advisory category in tasks/py/doctor_checks.py. Inspect with `codex doctor --summary`. Details: `mise run doctor:explain codex-doctor`."

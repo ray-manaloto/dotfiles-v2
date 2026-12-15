@@ -5742,6 +5742,24 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
                 return [f"egm-deep: restore the managed copy of {target}"], ""
         astra = json.loads((mise_dir / "data/models.json").read_text())["codex"]["astra"]  # fmt: skip
         render = lambda t: t.replace("{{ vars.codex_astra_model }}", astra["model"]).replace("{{ vars.codex_astra_effort }}", astra["effort"])  # fmt: skip  # noqa: E731
+        profiles = assets / "profiles"
+        review = tomllib.loads((profiles / "review.config.toml").read_text())
+        if (
+            review.get("sandbox_mode") != "read-only"
+            or review.get("approval_policy") != "never"
+        ):
+            return ["review requires read-only sandbox and never approval"], ""
+        for path in profiles.rglob("*"):
+            if path.is_dir() or path.relative_to(profiles).as_posix() in {
+                "review.config.toml",
+                "egm-deep.config.toml.tera",
+            }:
+                continue
+            overrides = {"approval_policy", "sandbox_mode"} & tomllib.loads(
+                render(path.read_text())
+            ).keys()
+            if overrides:
+                return [f"{path.name} must inherit {', '.join(sorted(overrides))}"], ""
         profile = tomllib.loads(render((assets / "profiles/egm-deep.config.toml.tera").read_text()))  # fmt: skip
         agents = profile["agents"]
         if not isinstance(agents, dict):
@@ -9714,6 +9732,31 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
         # never report a self-contradicting doctor payload as clean. A tolerated
         # error check explains it (WARN), so it is not re-failed here.
         errors.append("codex-doctor: overallStatus is error but no check reports one")
+    # Resolve from the checker even when the canary runs in a fixture-only tree.
+    common = (
+        Path(__file__).resolve().parents[2]
+        / "unix/home/.config/mise/assets/codex/config-common.toml"
+    )
+    try:
+        managed = tomllib.loads(common.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [*errors, "codex-doctor: cannot load config-common.toml"], warnings, ""
+    helper = checks.get("sandbox.helpers")
+    details = helper.get("details") if isinstance(helper, dict) else None
+    for key, field, labels in (
+        ("approval_policy", "approval policy", {"never": "Never"}),
+        ("sandbox_mode", "filesystem sandbox", {"danger-full-access": "unrestricted"}),
+    ):
+        declared = managed.get(key)
+        expected = labels.get(declared) if isinstance(declared, str) else None
+        if expected is None:
+            errors.append(
+                f"codex-doctor: missing or unsupported {key} in config-common.toml"
+            )
+        elif not isinstance(details, dict) or details.get(field) != expected:
+            errors.append(
+                f"codex-doctor: sandbox.helpers {field} missing or differs from managed {key}"
+            )
     if errors:
         return errors, warnings, ""
     tolerated = f"; {len(warnings)} tolerated" if warnings else ""
