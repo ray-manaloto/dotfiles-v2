@@ -1,6 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 
 [doctor.checks.guard-agent-parity]
+timeout = "30s"
 description = "Replay safe and blocked command forms through both declared dcg agents"
 run = '''
 set -eu

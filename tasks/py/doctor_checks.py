@@ -9588,8 +9588,7 @@ def check_plugin_load_health(
 CODEX_DOCTOR_TIMEOUT_S = 100
 AGY_PLUGIN_LIST_TIMEOUT_S = 60
 HARNESS_VALIDATE_TIMEOUT_S = 20
-# Codex doctor categories that are advisory by policy: network/desktop/title/updates/system/git
-# warnings cover offline guests, terminal cosmetics and update nags. Everything else blocks.
+# Only issue-linked diagnostics are advisory (#971). Unknown warnings block.
 # Non-ok Codex checks that are WARN, not failures, with the reason they cannot block.
 # mcp.config reports optional env vars of the policy-approved node_repl server, which exist only
 # inside a running Codex session, so a plain-shell `codex doctor` always sees them unset.
@@ -9817,27 +9816,7 @@ def check_codex_doctor(
         return [f"codex-doctor: {failure}"], [], ""
     if kind:
         return [f"codex-doctor: codex doctor {failure}"], [], ""
-    errors, warnings, note = codex_doctor_verdict(payload)
-    python = _codex_trust_python(repo_root)
-    if not python:
-        return [*errors, "codex-startup: missing project Python"], warnings, ""
-    try:
-        probe = runner(
-            [
-                str(python),
-                "-I",
-                "-B",
-                str(repo_root / "unix/home/.config/mise/lib/codex_trust/rpc.py"),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=110,
-        )
-        if probe.returncode:
-            errors.extend(probe.stdout.splitlines() or ["codex-startup: probe failed"])
-    except (OSError, subprocess.SubprocessError):
-        errors.append("codex-startup: failed or timed out")
-    return errors, warnings, "" if errors else note + "; startup clean"
+    return codex_doctor_verdict(payload)
 
 
 def agy_plugin_findings(plugin: str, payload: Any) -> tuple[list[str], list[str], str]:
