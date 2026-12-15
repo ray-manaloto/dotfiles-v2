@@ -21,13 +21,12 @@ run = "python3 -I -B tasks/py/lockstep_sync.py doctor"
 timeout = "60s"
 hint = "Run `mise run sync:all` (or wait for the background sync after the next `pr:land`); a held pc is cleared with `mise run sync:hold --off`. Details: `mise run doctor:explain lockstep-sync`."
 
-# Red when main's latest completed sync failed on a target that is not held (a running sync only warns, as above). Nothing
-# else reads the receipt: pr:finish refuses to merge on the same verdict (tasks/py/sync_red.py, #939).
+# Guest doctors run inside the sync and have no lead-host receipts. A running sync warns here and blocks pr:finish.
 [doctor.checks.sync-red]
-description = "Main's latest completed lock-step sync did not fail on a target that is not held (the same verdict pr:finish refuses to merge on); skipped in CI and repo scope"
+description = "The newest full lock-step sync proves the current origin/main head on every required target (skipped in CI, repo scope and guests)"
 run = "mise run -q sync:red"
 timeout = "60s"
-hint = "Re-run only the failed targets with `mise run sync:all --targets <list>` (a pass clears it), or fix or revert the merge; the text above names the run and the revert commands. Details: `mise run doctor:explain sync-red`."
+hint = "Wait for any running sync. Run `mise run sync:all` from the up-to-date main checkout to prove the head. A targeted retry cannot clear a failure. See `mise run doctor:explain sync-red`."
 
 # Warn-only until the C++-ready plan ends: reads the snapshot `mise run ready:table` stores and never probes (the row runs
 # inside the doctor that ready:table itself runs). Flip it with doctor_mode "fail" in assets/ready-table-policy.json.

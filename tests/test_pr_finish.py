@@ -1382,7 +1382,7 @@ def test_red_main_sync_refuses_the_merge_and_the_lead_flag_passes(tmp_path):
     seed_red_sync(f)
     refused = finish(f, *NO_NEW)
     assert refused.returncode == 1 and not merged(f)
-    assert "run r1" in refused.stderr and "sync:all --targets pc" in refused.stderr
+    assert "run r1" in refused.stderr and "mise run sync:all`" in refused.stderr
     dry = finish(f, *NO_NEW, "--dry-run")
     assert dry.returncode == 0 and "WARNING (a real run would refuse)" in dry.stdout
     flags = (
