@@ -131,11 +131,12 @@ and dcg's own "Safer alternatives". Seven days of blocks, by rule:
 | `curl \| bash`, `bash <(curl ...)`, `cat <<EOF \| bash`, `xargs sh -c "$CMD"`, `sed -f /dev/stdin`, escaped-quote pipe into `python -c` | `heredoc.posix:pipeline-consumer`, `heredoc.posix:process-substitution`, `heredoc.posix:inline-launcher-unverified`, `core.filesystem:sed-exec-unverified` | Write the body to a file with the Write tool, run `bash <file>`; fetch to a file, then `sed -n 60,100p <file>` (plain `grep \| sed -n` is allowed) |
 | `> f` onto an existing file, a dynamic (`> $X/f`) or not-yet-created-directory path; `git show r:p > p` | `core.filesystem:redirect-truncate-root-home`, `core.filesystem:redirect-truncate-dynamic-path`, `core.git:show-redirect-overwrite-source` | A new literal absolute path with an existing parent (per-round names: `diff_r2.patch`), `>>`, `producer \| dcg create-new <abs path>`, or the Write tool; `mkdir` in an earlier call; `git show r:p > p.from-ref` |
 | `mv "$SRC" ...`, `mv` of a home source out to `/tmp` or elsewhere, `mv /etc/x` or `/opt/x` into the Trash | `core.filesystem:mv-dynamic-path`, `core.filesystem:mv-sensitive-source-root-home` | Literal paths; soft-delete with `mv <literal home path> ~/.Trash/<name>` or `mv f f.deleted-YYYYMMDD` (not for a file directly in `~`); on `pc` use `mise run pc:trash '<path>'` |
-| `rm -rf <path>` | `core.filesystem:rm-rf-general`, `core.filesystem:rm-rf-root-home` | The Trash move above; `rm -rf` is allowed only in a literal `/tmp/<subdir>`; otherwise ask the owner |
+| `rm -rf <path>` | `core.filesystem:rm-rf-general`, `core.filesystem:rm-rf-root-home` | Stop a blocked action and report it to the lead. |
 | `eval "$X"`, `ssh pc eval "$X"`, `ssh pc "$CMD"` (a literal `ssh pc eval ls` passes) | `heredoc.posix:eval-dynamic`, `heredoc.posix:inline-launcher-unverified` | No `eval`: send a literal command (`ssh pc "uname -a"`) or `ssh pc bash -s < <abs script>` |
-| `pkill -f x`, `git branch -d/-D`, `git checkout -- .` | `custom.mise_protect:broad-process-kill`, `core.git:branch-*`, `core.git:checkout-discard` | `kill <pid>` found with `pgrep`; `git branch -vv` then owner approval; for `git checkout -- .` ask the owner (`git stash` can be blocked by hooks) |
+| `pkill -f x`, `git branch -d/-D`, `git checkout -- .` | `custom.mise_protect:broad-process-kill`, `core.git:branch-*`, `core.git:checkout-discard` | Stop a blocked action and report it to the lead. |
 
-- After a block, use the safe form or report it to the lead; rewording the same command is off the table.
+- For a form block, use the safer form dcg names without asking the owner. For an action block,
+  stop that step and report it to the lead for a batched owner decision. Never wrap or retry it.
 - A heredoc-script-hint hook names the redirect, process-substitution and launcher shapes before dcg blocks them.
 - Push only through `pr:ship`.
 - In a throwaway clone, global `hook.*` gitconfig still runs hk; set `HK=0`, `HK_SKIP_STEPS` or `hook.<name>.enabled=false`.
@@ -157,7 +158,8 @@ End the PR body with the footer your lead supplies (Claude Code agents use
 Read every bot line comment `pr:ship` lists and fix the real ones (back through steps 3 to 5). After
 three pushes for one cause, stop and report to the lead.
 
-Done when `pr:ship` prints the READY line. Stop there: the lead or owner runs the merge, learn review and land in one step with
+After `pr:ship` prints READY, use `post-task-learn` to record this plan's review as the last step before
+reporting READY. Stop there. The lead adds proposals only for events after READY and merges and lands with
 `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).
 
 After a land, `pr:land` starts the D20 lock-step sync of `main` to every target in the background (CI-gated, receipt under

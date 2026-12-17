@@ -1,0 +1,17 @@
+#:schema https://raw.githubusercontent.com/openai/codex/rust-v0.172.0/codex-rs/core/config.schema.json
+# No paired browser in containers.
+[mcp_servers.browse]
+enabled = false
+
+# The UV-backed shim needs the literal data directory even with the fallback symlink.
+# Only the standalone server accepts env overrides. There is no Linux arm64 install.
+[plugins."codex@repowise".mcp_servers.repowise]
+enabled = false
+
+# {% if arch() == 'x64' %}
+[mcp_servers.repowise]
+command = "repowise"
+args = ["mcp"]
+env = { MISE_DATA_DIR = "/opt/mise" }
+enabled = true
+# {% endif %}

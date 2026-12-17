@@ -180,13 +180,18 @@ def is_skill_dir(entry: Path) -> bool:
 def mirror_skills_dir(source_dir: Path, target_dir: Path) -> None:
     if target_dir.resolve() == source_dir.resolve():
         return
+    reserved = {"review", "code-review"}
+    for name in reserved:
+        dst = target_dir / name
+        if dst.is_symlink() and os.readlink(dst) == f"../../.agents/skills/{name}":
+            dst.unlink()
     # Prune dangling relative links we own when a global tool skill is removed.
     for dst in sorted(target_dir.iterdir()):
         if dst.is_symlink() and not dst.exists():
             if os.readlink(dst) == f"../../.agents/skills/{dst.name}":
                 dst.unlink()
     for entry in sorted(source_dir.iterdir()):
-        if not is_skill_dir(entry):
+        if entry.name in reserved or not is_skill_dir(entry):
             continue
         dst = target_dir / entry.name
         desired = f"../../.agents/skills/{entry.name}"

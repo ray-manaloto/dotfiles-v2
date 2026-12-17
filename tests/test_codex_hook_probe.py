@@ -36,6 +36,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture(autouse=True)
 def _isolated_trust_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state-isolated"))
+    # Synthetic ps rows must never resolve to real PIDs on the test host.
+    monkeypatch.setattr("codex_trust.sessions._PROC", None)
 
 
 @pytest.fixture(autouse=True)
@@ -227,6 +229,33 @@ def test_find_stale_sessions_only_lists_processes_started_before_the_change() ->
     assert find_stale_sessions(None, ps_runner=lambda: out) == []
 
 
+def test_stale_scan_scopes_shared_pids_to_the_owning_mount_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proc = tmp_path / "proc"
+    monkeypatch.setattr("codex_trust.sessions._PROC", proc)
+    for pid, namespace in (("self", "guest"), ("11", "guest"), ("12", "sibling")):
+        ns = proc / pid / "ns"
+        ns.mkdir(parents=True)
+        (ns / "mnt").symlink_to(f"mnt:[{namespace}]")
+    now = time.time()
+    rows = "\n".join(_ps_line(pid, 1, now - 60, "codex") for pid in (11, 12, 13))
+    record_trust_change("repair", now_ns=int(now * 1e9), codex_home=tmp_path.resolve())
+
+    # 13 exited between ps and the namespace lookup.
+    result = list_stale_sessions(codex_home=tmp_path, ps_runner=lambda: rows)
+    assert result.rc == 0
+    assert [s.pid for s in result.stale_sessions] == [11]
+    (proc / "12" / "ns" / "mnt").unlink()
+    result = list_stale_sessions(codex_home=tmp_path, ps_runner=lambda: rows)
+    assert result.rc == 1
+    assert "mount namespace" in (result.errors[0].message or "")
+    (proc / "self" / "ns" / "mnt").unlink()
+    result = list_stale_sessions(codex_home=tmp_path, ps_runner=lambda: rows)
+    assert result.rc == 1
+    assert "mount namespace" in (result.errors[0].message or "")
+
+
 def test_list_stale_sessions_reads_state_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -336,12 +365,12 @@ def test_doctor_verdict_no_longer_swallows_legacy_or_orphan_codes() -> None:
     assert len(errors) == 2
 
 
-def test_doctor_verdict_warns_with_restart_list_for_stale_sessions() -> None:
+def test_doctor_verdict_fails_with_restart_list_for_stale_sessions() -> None:
     doc = _doctor_module()
     data = {"findings": [], "errors": [], "stale_sessions": [{"pid": 41}, {"pid": 42}]}
     errors, warnings = doc.codex_hook_trust_verdict(0, data)
-    assert errors == []
-    assert any("restart these Codex sessions: 41 42" in w for w in warnings)
+    assert warnings == []
+    assert any("restart these Codex sessions: 41 42" in e for e in errors)
 
 
 def test_repair_records_trust_change_and_lists_restart_pids(

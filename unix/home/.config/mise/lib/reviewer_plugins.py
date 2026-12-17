@@ -84,8 +84,22 @@ def repo_key(source: str) -> str:
     return s
 
 
-def codex_marketplace_refs(home: Path) -> dict[str, tuple[str, str]] | None:
-    """Live (raw source, ref) per Codex marketplace (ref "" when unpinned); None when config.toml
+SPARSE_PATHS = {
+    "context7-marketplace": (".agents/plugins", "plugins/codex/context7"),
+    "repowise": (".agents/plugins", "plugins/codex"),
+    # The catalog installs the plugin separately from its Git URL.
+    "last30days-skill": (".agents/plugins",),
+}
+
+
+def _sparse_args(paths: tuple[str, ...]) -> list[str]:
+    return [part for path in paths for part in ("--sparse", path)]
+
+
+def codex_marketplace_refs(
+    home: Path,
+) -> dict[str, tuple[str, str, tuple[str, ...]]] | None:
+    """Live (raw source, ref, sparse paths) per Codex marketplace; None when config.toml
     is unreadable. Compare with `repo_key(source)` so a fork at the same commit still counts as
     drift; keep the raw source so a rollback restores the exact transport (https or ssh).
 
@@ -100,11 +114,21 @@ def codex_marketplace_refs(home: Path) -> dict[str, tuple[str, str]] | None:
     mps = live.get("marketplaces")
     if not isinstance(mps, dict):
         return {}
-    return {
-        str(name): (str(spec.get("source") or ""), str(spec.get("ref") or ""))
-        for name, spec in mps.items()
-        if isinstance(spec, dict)
-    }
+    registrations = {}
+    for name, spec in mps.items():
+        if not isinstance(spec, dict):
+            continue
+        paths = spec.get("sparse_paths", [])
+        if not isinstance(paths, list) or not all(
+            isinstance(p, str) and p for p in paths
+        ):
+            return None
+        registrations[name] = (
+            str(spec.get("source") or ""),
+            str(spec.get("ref") or ""),
+            tuple(paths),
+        )
+    return registrations
 
 
 GUARD_LINE = "Disables the auto-approved Bash rewrite (dotfiles-v2 repowise guard)."
@@ -711,31 +735,241 @@ def _sync_claude(spec: dict, host: dict, claude: str, state: Any) -> list[str]:
     return log
 
 
+def _pinned_entry(mp: Path, sha: str, plugin: str) -> dict:
+    """Read the source and installation policy from the committed catalog."""
+    catalog = next(
+        p
+        for p in (
+            ".agents/plugins/marketplace.json",
+            ".agents/plugins/api_marketplace.json",
+            ".claude-plugin/marketplace.json",
+            ".cursor-plugin/marketplace.json",
+        )
+        if (mp / p).is_file()
+    )
+    data = subprocess.check_output(
+        ["git", "--no-replace-objects", "-C", str(mp), "show", f"{sha}:{catalog}"],
+        stderr=subprocess.DEVNULL,
+        timeout=15,
+    )
+    return next(e for e in json.loads(data)["plugins"] if e["name"] == plugin)
+
+
+def _add_codex_plugin(codex: str, home: Path, pid: str, source: str) -> tuple[int, str]:
+    """A Git URL in the catalog does not inherit the marketplace's revision."""
+    base, sha = split_ref(source)
+    if not sha:
+        return _run([codex, "plugin", "add", pid])
+    plugin, _, name = pid.partition("@")
+    root = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    try:
+        entry = _pinned_entry(root / ".tmp/marketplaces" / name, sha, plugin)
+        src = entry["source"]
+        if not isinstance(src, dict) or src.get("source") != "url":
+            return _run([codex, "plugin", "add", pid])
+        url = src.get("url")
+        if not isinstance(url, str) or repo_key(url) != repo_key(base):
+            return 1, "plugin URL has no matching marketplace pin"
+        # Supply Codex's native sha selector for this invocation only. Never edit
+        # the tracked checkout, registered marketplace or installed cache ourselves.
+        src.pop("ref", None)
+        src["sha"] = sha
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = Path(tmp) / ".agents/plugins/marketplace.json"
+            catalog.parent.mkdir(parents=True)
+            catalog.write_text(json.dumps({"name": name, "plugins": [entry]}))
+            key = f"marketplaces.{name}"
+            local = [
+                "-c",
+                f'{key}.source_type="local"',
+                "-c",
+                f"{key}.source={json.dumps(tmp)}",
+            ]
+            rc, _ = _run([codex, *local, "plugin", "add", pid])
+            return rc, "pinned URL install failed" if rc else ""
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        StopIteration,
+        subprocess.SubprocessError,
+    ):
+        return 1, "cannot stage pinned plugin catalog"
+
+
+def pinned_tree_matches(home: Path, pid: str, source: str) -> bool:
+    """Compare the single installed bundle to Git objects, including sparse checkouts."""
+    plugin, _, name = pid.partition("@")
+    root = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    mp = root / ".tmp" / "marketplaces" / name
+    base, sha = split_ref(source)
+    if not sha or not (mp / ".git").is_dir():
+        return False
+
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(
+            ["git", "--no-replace-objects", "-C", str(mp), *args],
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        )
+
+    try:
+        if git("rev-parse", "HEAD").decode().strip() != sha:
+            return False
+        src = _pinned_entry(mp, sha, plugin)["source"]
+        if isinstance(src, dict):
+            if src.get("source") == "url" and repo_key(src["url"]) == repo_key(base):
+                src = "."
+            else:
+                src = src["path"]
+        path = Path(src)
+        if path.is_absolute() or ".." in path.parts:
+            return False
+        tree = sha if path == Path(".") else f"{sha}:{path}"
+        expected = {}
+        for record in git("ls-tree", "-rz", tree).split(b"\0"):
+            if record:
+                meta, rel = record.split(b"\t", 1)
+                mode, kind, oid = meta.split()
+                if kind == b"blob" and mode != b"120000":
+                    expected[os.fsdecode(rel)] = oid.decode()
+        cache = root / "plugins/cache" / name / plugin
+        (bundle,) = [
+            p for p in cache.iterdir() if p.is_dir() and not p.name.startswith(".")
+        ]
+        if bundle.is_symlink() or not expected:
+            return False
+        for file in bundle.rglob("*"):
+            if file.relative_to(bundle).parts[0] == ".git":
+                continue
+            if file.is_symlink():
+                return False
+            if (
+                file.is_dir()
+                or "__pycache__" in file.parts
+                or file == bundle / ".codex-marketplace-install.json"
+            ):
+                continue
+            data = file.read_bytes()
+            rel = file.relative_to(bundle)
+            if b"\r\n" in data and git(
+                "check-attr", "--source=" + sha, "eol", "--", str(path / rel)
+            ).endswith(b": crlf\n"):
+                if data != (mp / path / rel).read_bytes():
+                    return False
+                data = data.replace(b"\r\n", b"\n")
+            oid = hashlib.sha1(
+                f"blob {len(data)}\0".encode() + data, usedforsecurity=False
+            ).hexdigest()
+            if expected.pop(str(rel), None) != oid:
+                return False
+        return not expected
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        StopIteration,
+        subprocess.SubprocessError,
+    ):
+        return False
+
+
+def _ensure_snapshot(
+    codex: str | None, home: Path, name: str, source: str
+) -> str | None:
+    base, pin = split_ref(source)
+    root = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    path = root / ".tmp" / "marketplaces" / name / ".codex-marketplace-install.json"
+
+    def current() -> bool:
+        try:
+            snapshot = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            return False
+        return (
+            isinstance(snapshot, dict)
+            and isinstance(snapshot.get("source"), str)
+            and repo_key(snapshot["source"]) == repo_key(base)
+            and snapshot.get("revision") == snapshot.get("ref_name") == pin
+            and snapshot.get("sparse_paths") == list(SPARSE_PATHS.get(name, ()))
+            and snapshot.get("source_type") == "git"
+        )
+
+    if current():
+        return None
+    if not codex:
+        return f"codex marketplace {name}: missing or stale install snapshot"
+    rc, out = _run([codex, "plugin", "marketplace", "upgrade", name])
+    if rc == 0 and not current():
+        return f"{FAIL}codex marketplace {name}: missing or stale install snapshot"
+    return _result(f"codex marketplace upgrade {name}", rc, out)
+
+
+def _needs_chatgpt_login(codex: str) -> bool:
+    """Only a known signed-out or API-key status excuses a missing remote plugin."""
+    try:
+        # Status is on stderr, including a masked key hint. Never log or return it.
+        status = subprocess.run(
+            [codex, "login", "status"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    lines = status.stderr.splitlines()
+    return (status.returncode == 1 and b"Not logged in" in lines) or (
+        status.returncode == 0
+        and any(line.startswith(b"API key configured - ") for line in lines)
+    )
+
+
 def _sync_codex(
     spec: dict, host: dict, codex: str, state: Any, home: Path | None = None
 ) -> list[str]:
     installed, mps, blocked = state
     log: list[str] = []
     refs = codex_marketplace_refs(home or Path.home())
+    failed = set()
     for name, src in _marketplaces(spec, host).items():
         base, want = split_ref(src)
         if name in mps and not want:
             continue
         if name in mps and refs is None:
+            failed.add(name)
             # Never re-point (remove + re-clone) on a config it could not read: fail closed.
             log.append(
                 f"{FAIL}codex marketplace {name}: cannot read codex config.toml ref"
             )
             continue
-        old_src, old = (refs or {}).get(name, ("", ""))
+        old_src, old, previous = (refs or {}).get(name, ("", "", ()))
+        sparse = SPARSE_PATHS.get(name, ())
         if name in mps and not old_src:
+            failed.add(name)
             # Codex lists it but config.toml has no usable source: never remove what we could
             # not restore; report the mismatch instead.
             log.append(
                 f"{FAIL}codex marketplace {name}: no source in codex config.toml; left untouched"
             )
             continue
-        if name in mps and repo_key(old_src) == repo_key(base) and old == want:
+        if (
+            name in mps
+            and repo_key(old_src) == repo_key(base)
+            and old == want
+            and previous == sparse
+        ):
+            if (
+                name in spec.get("marketplaces", {})
+                and want
+                and (result := _ensure_snapshot(codex, home or Path.home(), name, src))
+            ):
+                log.append(result)
+                if result.startswith(FAIL):
+                    failed.add(name)
             continue
         if name in mps:
             # Codex refuses to re-add a marketplace at another ref; `marketplace remove` keeps the
@@ -749,18 +983,31 @@ def _sync_codex(
                 )
             )
             if rc != 0:
+                failed.add(name)
                 continue
         rc, out = _run(
-            [codex, "plugin", "marketplace", "add", src],
+            [codex, "plugin", "marketplace", "add", src, *_sparse_args(sparse)],
             timeout=MARKETPLACE_ADD_TIMEOUT_S,
         )
         log.append(_result(f"codex marketplace add {src}", rc, out))
+        if rc:
+            failed.add(name)
+        if (
+            rc == 0
+            and name in spec.get("marketplaces", {})
+            and want
+            and (result := _ensure_snapshot(codex, home or Path.home(), name, src))
+        ):
+            log.append(result)
+            if result.startswith(FAIL):
+                failed.add(name)
         if rc != 0 and name in mps:
             # Roll back to the exact previous registration (raw source, so a fork stays a fork
             # and ssh stays ssh) so installed plugins keep a marketplace.
             argv = [codex, "plugin", "marketplace", "add", old_src]
             if old:
                 argv += ["--ref", old]
+            argv += _sparse_args(previous)
             prev = f"{old_src} --ref {old}" if old else old_src
             rc2, out2 = _run(argv, timeout=MARKETPLACE_ADD_TIMEOUT_S)
             log.append(
@@ -773,25 +1020,33 @@ def _sync_codex(
             )
     unverified: dict[str, list[str]] = {}
     for pid in spec.get("plugins", []):
-        if pid not in installed and _applies(spec, pid, host):
+        if pid.partition("@")[2] in failed:
+            log.append(f"SKIP: codex {pid} marketplace failed")
+            continue
+        source = spec.get("marketplaces", {}).get(pid.partition("@")[2], "")
+        pinned = bool(split_ref(source)[1])
+        if _applies(spec, pid, host) and (
+            pid not in installed
+            or (pinned and not pinned_tree_matches(home or Path.home(), pid, source))
+        ):
             mp = pid.rpartition("@")[2]
             if blocked.get(mp) == UNREACHABLE:
                 # `plugin add` would re-download the same catalog and time out the same way.
                 unverified.setdefault(mp, []).append(pid)
                 continue
-            rc, out = _run([codex, "plugin", "add", pid])
-            if (
-                rc != 0
-                and pid.rpartition("@")[2] in CODEX_REMOTE_MARKETPLACES
-                and "authentication required" in out
-            ):
-                # Remote catalog installs need a ChatGPT sign-in an unauthenticated host (CI image
-                # build, fresh container) cannot have: report it, but it is not a sync failure.
+            if mp in CODEX_REMOTE_MARKETPLACES and _needs_chatgpt_login(codex):
                 log.append(
                     f"SKIP: codex plugin add {pid}: needs a ChatGPT sign-in (codex login)"
                 )
                 continue
+            rc, out = _add_codex_plugin(codex, home or Path.home(), pid, source)
             log.append(_result(f"codex plugin add {pid}", rc, out))
+            if (
+                rc == 0
+                and pinned
+                and not pinned_tree_matches(home or Path.home(), pid, source)
+            ):
+                log.append(f"{FAIL}codex {pid} installed tree differs from pin")
     log += [
         f"SKIP: {_unreachable_note(mp)}; not installed or verified: {', '.join(pids)}"
         for mp, pids in unverified.items()
@@ -931,7 +1186,28 @@ def check(
         return errors
     host = _platform(home)
     bins = _harness_bins(manifest, home)
-    states = _read_states(bins)
+    # Only converge may call plugin/list: it changes installed code.
+    states = _read_states({k: v for k, v in bins.items() if k != "codex"})
+    config_plugins = None
+    installed: set[str] = set()
+    if "codex" in bins and "codex" not in states:
+        root = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+        try:
+            cfg = tomllib.loads((root / "config.toml").read_text())
+            config_plugins = cfg.get("plugins", {})
+            installed = {
+                f"{p.parent.name}@{p.parent.parent.name}"
+                for p in (root / "plugins/cache").glob("*/*/*")
+                if p.is_dir()
+            }
+            active = {
+                p
+                for p, row in cfg.get("plugins", {}).items()
+                if row.get("enabled") is True
+            }
+            states["codex"] = (active & installed, set(cfg.get("marketplaces", {})), {})
+        except (OSError, ValueError, AttributeError, TypeError):
+            states["codex"] = StateError("cannot read Codex plugin inventory")
     for name in ("claude", "codex", "agy"):
         if name not in states:
             continue
@@ -972,7 +1248,13 @@ def check(
                 )
                 refs = {}
             for m, want in pinned.items():
-                have_src, have_ref = refs.get(m, ("", ""))
+                if issue := _ensure_snapshot(None, home, m, src_of[m]):
+                    errors.append(issue)
+                have_src, have_ref, paths = refs.get(m, ("", "", ()))
+                if m in SPARSE_PATHS and paths != SPARSE_PATHS[m]:
+                    errors.append(
+                        f"codex marketplace {m} sparse paths differ from managed paths"
+                    )
                 have_repo = repo_key(have_src)
                 want_repo = split_ref(src_of[m])[0]
                 if have_ref != want or have_repo != repo_key(want_repo):
@@ -981,9 +1263,26 @@ def check(
                         f"want {want_repo}@{want} "
                         "(run `mise run bootstrap:reviewer-plugins`)"
                     )
-            # sync reports a remote install that needs a ChatGPT sign-in as a SKIP, so check must
-            # not call the same plugin missing while that sign-in is the only thing absent.
-            # codex_state already recorded which remote catalogs are blocked: no per-plugin re-query.
+            for pid in spec.get("plugins", []):
+                name_mp = pid.partition("@")[2]
+                if pid in missing or not _applies(spec, pid, host):
+                    continue
+                if name_mp in pinned and not pinned_tree_matches(
+                    home, pid, src_of[name_mp]
+                ):
+                    errors.append(f"codex plugin {pid} installed tree differs from pin")
+            # Remote account enablement cannot be inferred from a cached bundle.
+            for pid in missing.copy():
+                if (
+                    pid.partition("@")[2] in CODEX_REMOTE_MARKETPLACES
+                    and config_plugins is not None
+                    and (
+                        (pid not in config_plugins and pid in installed)
+                        or _needs_chatgpt_login(bins["codex"])
+                    )
+                ):
+                    errors.append(f"{DEGRADED}codex account state unverified: {pid}")
+                    missing.remove(pid)
             blocked = rest[0] if rest else {}
             unverified = [
                 p for p in missing if blocked.get(p.rpartition("@")[2]) == UNREACHABLE

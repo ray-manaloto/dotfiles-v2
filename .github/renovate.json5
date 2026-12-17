@@ -187,26 +187,28 @@
     },
     {
       customType: "regex",
-      description: "Updates commit-pinned hook-bearing Codex marketplaces (owner/repo@<sha>) in reviewer-plugins.json; a bump re-prompts Codex hook approval once, as a reviewed diff",
+      description: "Update Codex marketplaces whose default branch is main",
       managerFilePatterns: [
         "/^unix\\/home\\/\\.config\\/mise\\/assets\\/reviewer-plugins\\.json$/",
       ],
       datasourceTemplate: "git-refs",
       packageNameTemplate: "https://github.com/{{{depName}}}",
       matchStrings: [
-        '"(?<depName>microsoft/TokenEconomizer|repowise-dev/repowise)@(?<currentDigest>[a-f0-9]{40})"',
+        '"(?<depName>apify/apify-codex-plugin|exa-labs/exa-mcp-server|ayghri/i-have-adhd|google/elephant-goldfish-model|google-gemini/gemini-skills|Graphify-Labs/graphify-codex-plugin|greptileai/skills|jordan-gibbs/hyperresearch|mvanhorn/last30days-skill|mattpocock/skills|ray-manaloto/skills|repowise-dev/repowise|microsoft/SkillOpt|microsoft/TokenEconomizer)@(?<currentDigest>[a-f0-9]{40})"',
       ],
       currentValueTemplate: "main",
     },
     {
       customType: "regex",
-      description: "Updates the commit-pinned planning-with-files Codex marketplace (default branch master)",
+      description: "Updates Codex marketplaces (default branch master)",
       managerFilePatterns: [
         "/^unix\\/home\\/\\.config\\/mise\\/assets\\/reviewer-plugins\\.json$/",
       ],
       datasourceTemplate: "git-refs",
       packageNameTemplate: "https://github.com/{{{depName}}}",
-      matchStrings: ['"(?<depName>OthmanAdi/planning-with-files)@(?<currentDigest>[a-f0-9]{40})"'],
+      matchStrings: [
+        '"(?<depName>upstash/context7|OthmanAdi/planning-with-files)@(?<currentDigest>[a-f0-9]{40})"',
+      ],
       currentValueTemplate: "master",
     },
     {

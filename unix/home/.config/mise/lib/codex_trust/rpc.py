@@ -8,7 +8,9 @@ import re
 import selectors
 import shutil
 import subprocess
+import sys
 import time
+import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -106,11 +108,24 @@ class CodexAppServerClient:
         self.timeout = timeout
         self.user_agent: str | None = None
         self.version: str | None = None
+        self.notifications: list[dict[str, Any]] = []
 
     def _call_sequence(
-        self, requests: Sequence[tuple[str, dict[str, Any]]]
+        self,
+        requests: Sequence[tuple[str, dict[str, Any]]],
+        *,
+        disabled: frozenset[str] = frozenset(),
     ) -> list[dict[str, Any]]:
         env = clean_codex_env(self.codex_home)
+        startup = any(method == "thread/start" for method, _ in requests)
+        self.notifications.clear()
+        if startup:
+            # Rebuild the login PATH without tool directories injected by mise exec.
+            env["PATH"] = os.pathsep.join(
+                d
+                for d in os.get_exec_path(env)
+                if "/installs/" not in d and "/command-wrappers/" not in d
+            )
         try:
             proc = subprocess.Popen(
                 [self.codex_bin, "app-server", "--stdio"],
@@ -141,7 +156,7 @@ class CodexAppServerClient:
         stdout_buf = bytearray()
         stderr_tail = bytearray()
         stdout_eof = False
-        results: list[dict[str, Any]] = []
+        startup_status: dict[str, str] = {}
 
         def _append_stderr(chunk: bytes) -> None:
             if not chunk:
@@ -172,9 +187,12 @@ class CodexAppServerClient:
                     + (f" ({err_tail})" if err_tail else "")
                 ) from exc
 
-        def read_id(expected_id: int) -> dict[str, Any]:
+        startup_deadline = time.monotonic() + self.timeout
+
+        def read_id(expected_id: int | None) -> dict[str, Any]:
+            """Wait for one response, or for terminal startup events when the ID is None."""
             nonlocal stdout_eof
-            deadline = time.monotonic() + self.timeout
+            deadline = startup_deadline if startup else time.monotonic() + self.timeout
             while True:
                 while True:
                     nl = stdout_buf.find(b"\n")
@@ -186,7 +204,21 @@ class CodexAppServerClient:
                         msg = orjson.loads(raw_line)
                     except ValueError:
                         continue
-                    if not isinstance(msg, dict) or msg.get("id") != expected_id:
+                    if startup and isinstance(msg, dict) and "method" in msg:
+                        self.notifications.append(msg)
+                        if msg["method"] == "mcpServer/startupStatus/updated":
+                            params = msg["params"]
+                            startup_status[params["name"]] = params["status"]
+                            if (
+                                expected_id is None
+                                and "starting" not in startup_status.values()
+                            ):
+                                return {}
+                    if (
+                        expected_id is None
+                        or not isinstance(msg, dict)
+                        or msg.get("id") != expected_id
+                    ):
                         continue
                     if "error" in msg and msg["error"] is not None:
                         raise CodexRpcError(f"codex app-server error: {msg['error']}")
@@ -283,7 +315,9 @@ class CodexAppServerClient:
             send({"jsonrpc": "2.0", "method": "initialized"})
 
             next_id = 2
-            for method, params in requests:
+
+            def request(method: str, params: dict[str, Any]) -> dict[str, Any]:
+                nonlocal next_id
                 send(
                     {
                         "jsonrpc": "2.0",
@@ -292,8 +326,42 @@ class CodexAppServerClient:
                         "params": params,
                     }
                 )
-                results.append(read_id(next_id))
+                result = read_id(next_id)
                 next_id += 1
+                return result
+
+            results = [request(method, params) for method, params in requests]
+            if startup:
+                inventory = results[-1]["data"]
+                listed = {row["name"] for row in inventory}
+                for name in listed - disabled:
+                    startup_status.setdefault(name, "starting")
+                # General discovery can omit account plugins. Reuse the running
+                # thread's connection to verify the tools of each omitted server.
+                while True:
+                    if "starting" in startup_status.values():
+                        read_id(None)
+                    missing = {
+                        n for n, status in startup_status.items() if status == "ready"
+                    } - listed
+                    if not missing:
+                        break
+                    name = min(missing)
+                    page = request(
+                        "mcpServerStatus/list",
+                        {
+                            "threadId": results[0]["thread"]["id"],
+                            "serverName": name,
+                            "detail": "toolsAndAuthOnly",
+                        },
+                    )
+                    rows = page["data"]
+                    if page.get("nextCursor") or (
+                        rows and [row["name"] for row in rows] != [name]
+                    ):
+                        raise CodexRpcError("incomplete thread MCP inventory")
+                    inventory.extend(rows)
+                    listed.add(name)
             return results
         finally:
             with contextlib.suppress(OSError):
@@ -328,3 +396,113 @@ class CodexAppServerClient:
         if file_path is not None:
             params["filePath"] = str(file_path)
         return self._call_sequence([("config/batchWrite", params)])[0]
+
+
+def startup(home: Path, cwd: Path) -> list[str]:
+    """Probe a native session without starting a turn or requesting plugin/list."""
+    cfg = tomllib.loads((home / "config.toml").read_text())
+    errors = []
+    if any(p.is_dir() for p in (home / "plugins/cache").glob("*/plugin-install-*")):
+        errors.append("plugin installation staging directory remains")
+    for name, source in cfg.get("marketplaces", {}).items():
+        if source.get("source_type") != "git":
+            continue
+        # Never trigger a repair clone from a health check.
+        snapshot = home / ".tmp/marketplaces" / name / ".codex-marketplace-install.json"
+        try:
+            installed = orjson.loads(snapshot.read_bytes())
+        except (OSError, ValueError):
+            installed = {}
+        pin = source.get("ref", "")
+        if not re.fullmatch("[0-9a-f]{40}", pin) or any(
+            installed.get(k) != v
+            for k, v in {
+                "source_type": "git",
+                "source": source["source"],
+                "revision": pin,
+                "ref_name": pin,
+                "sparse_paths": source.get("sparse_paths", []),
+            }.items()
+        ):
+            errors.append(
+                f"{name}: missing or stale pinned snapshot, startup clone risk"
+            )
+    if errors:
+        return errors
+    client = CodexAppServerClient(codex_home=home, timeout=45)
+    if any(
+        part in Path(client.codex_bin).parts for part in ("shims", "command-wrappers")
+    ):
+        return ["native Codex unavailable outside shims"]
+    settings = {
+        name: row
+        for plugin in cfg.get("plugins", {}).values()
+        for name, row in plugin.get("mcp_servers", {}).items()
+    }
+    settings.update(cfg.get("mcp_servers", {}))
+    disabled = frozenset(n for n, v in settings.items() if v.get("enabled") is False)
+    thread, servers = client._call_sequence(
+        [
+            ("thread/start", {"ephemeral": True, "cwd": str(cwd)}),
+            ("mcpServerStatus/list", {"limit": 500}),
+        ],
+        disabled=disabled,
+    )
+    if servers.get("nextCursor"):
+        errors.append("incomplete MCP inventory")
+    sources = thread["instructionSources"]
+    total = sum(Path(path).stat().st_size for path in sources)
+    if total > 32768:
+        errors.append(f"instructions use {total} bytes, limit 32768")
+    ready = set()
+    for event in client.notifications:
+        params = event.get("params", {})
+        if event["method"] in {"warning", "configWarning"}:
+            # Never echo arbitrary server output, which can contain credentials.
+            message = str(params.get("message") or params.get("summary"))
+            label = next(
+                (
+                    k
+                    for k in (
+                        "repowise",
+                        "bubblewrap",
+                        "instructions",
+                        "marketplace",
+                        "hook",
+                    )
+                    if k in message.lower()
+                ),
+                "unclassified",
+            )
+            errors.append(f"{event['method']} ({label})")
+        if event["method"] == "mcpServer/startupStatus/updated":
+            if params["status"] == "ready":
+                ready.add(params["name"])
+            elif params["status"] != "starting":
+                errors.append(f"{params['name']}: MCP startup failed")
+    enabled = {
+        n for n, v in cfg.get("mcp_servers", {}).items() if v.get("enabled", True)
+    }
+    healthy = {
+        row["name"]
+        for row in servers["data"]
+        if row.get("tools") and not row.get("toolsError")
+    }
+    for name in (
+        enabled | ready | ({r["name"] for r in servers["data"]} - disabled)
+    ) - (ready & healthy):
+        errors.append(f"{name}: MCP not ready or no tools")
+    return errors
+
+
+if __name__ == "__main__":
+    try:
+        root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        problems = startup(root, Path.cwd())
+        if Path("/project/.git").exists() and Path.cwd() != Path("/project"):
+            problems += startup(root, Path("/project"))
+    except Exception as exc:
+        problems = [f"incomplete startup probe ({type(exc).__name__})"]
+    for problem in problems:
+        sys.stdout.write(f"codex-startup: {problem}\n")
+    raise SystemExit(int(bool(problems)))

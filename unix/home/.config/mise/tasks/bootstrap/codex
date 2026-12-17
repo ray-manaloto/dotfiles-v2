@@ -26,6 +26,21 @@ if [[ ${usage_dry_run:-false} == "true" ]]; then
 	exit 0
 fi
 
+if [[ ${container:-} == docker && ${MISE_DATA_DIR:-} == /opt/mise ]]; then
+	# Codex strips MISE_DATA_DIR for plugin servers. Migrate only the old empty directory.
+	fallback="${HOME}/.local/share/mise"
+	if [[ ! ${fallback} -ef /opt/mise ]]; then
+		mkdir -p "${HOME}/.local/share"
+		if [[ -d ${fallback} && ! -L ${fallback} ]]; then
+			rmdir "${fallback}" || {
+				echo "bootstrap:codex: preserve and relocate the stray mise data before retrying" >&2
+				exit 1
+			}
+		fi
+		ln -sT /opt/mise "${fallback}"
+	fi
+fi
+
 if [[ ${action} != "keep" ]]; then
 	script="$(mktemp)"
 	trap 'rm -f "${script}"' EXIT

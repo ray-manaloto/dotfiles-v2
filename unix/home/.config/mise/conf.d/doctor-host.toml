@@ -18,10 +18,17 @@ hint = "Run `mise run disk:check` for the details. Preview what can go with `mis
 timeout = "60s"
 
 [doctor.checks.mise-fallback-dir]
-description = "In containers, mise's fallback data dir is empty and read-only"
+description = "Stripped container environments resolve the managed mise toolset"
 os = "linux"
-run = '[ "${container:-}" != "docker" ] || [ "${MISE_DATA_DIR:-}" != "/opt/mise" ] || { d="$HOME/.local/share/mise"; [ -d "$d" ] && [ "$(stat -c %a "$d")" = 555 ] && [ -z "$(ls -A "$d")" ] && awk "/^\\[/ { s = (\$0 == \"[plugins.\\\"codex@repowise\\\".mcp_servers.repowise]\") } s && /^enabled *= *false/ { f = 1 } END { exit !f }" "$HOME/.codex/config.toml"; }'
-hint = "Something ran mise without MISE_DATA_DIR (/opt/mise) and started a second toolset in ~/.local/share/mise, or the dir lost its 0555 mode. Rename the whole dir aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`), then rerun `mise bootstrap` for the container; the repowise plugin MCP server must stay disabled (assets/codex/config-container.toml)."
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ]; then
+  echo "SKIP: live container tool directory outside repo scope"
+elif [ "${container:-}" = docker ] && [ "${MISE_DATA_DIR:-}" = /opt/mise ]; then
+  d="$HOME/.local/share/mise"
+  [ -L "$d" ] && [ "$d" -ef /opt/mise ]
+fi
+'''
+hint = "Run bootstrap:codex to link the empty fallback directory to /opt/mise. Inspect conflicting files before moving them aside."
 
 # Guests only (a mounted agent-secrets folder): the leak-gate patterns agents:secrets-write delivers are linked where
 # tools read them. Checks the link target, mode and size; never reads or prints the patterns.

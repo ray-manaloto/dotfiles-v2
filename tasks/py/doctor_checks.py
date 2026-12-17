@@ -5763,14 +5763,22 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
         ):
             return ["review requires read-only sandbox and never approval"], ""
         for path in profiles.rglob("*"):
-            if path.is_dir() or path.relative_to(profiles).as_posix() in {
-                "review.config.toml",
-                "egm-deep.config.toml.tera",
-            }:
+            if (
+                not path.is_file()
+                or not path.name.endswith((".toml", ".toml.tera"))
+                or path.relative_to(profiles).as_posix()
+                in {
+                    "review.config.toml",
+                    "egm-deep.config.toml.tera",
+                }
+            ):
                 continue
-            overrides = {"approval_policy", "sandbox_mode"} & tomllib.loads(
-                render(path.read_text())
-            ).keys()
+            try:
+                overrides = {"approval_policy", "sandbox_mode"} & tomllib.loads(
+                    render(path.read_text())
+                ).keys()
+            except (OSError, ValueError):
+                return [f"cannot read Codex profile {path.relative_to(profiles)}"], ""
             if overrides:
                 return [f"{path.name} must inherit {', '.join(sorted(overrides))}"], ""
         profile = tomllib.loads(render((assets / "profiles/egm-deep.config.toml.tera").read_text()))  # fmt: skip
@@ -5864,7 +5872,14 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             config.write_text(base, encoding="utf-8")
             run_check("merged config", startup)
             shutil.copytree(assets / "egm-deep", isolated_home / "egm-deep")
-            for name in ("astra", "egm-deep", "luna", "review", "sol"):
+            for name in (
+                "astra",
+                "astra-persistent",
+                "egm-deep",
+                "luna",
+                "review",
+                "sol",
+            ):
                 profile = next((assets / "profiles").glob(f"{name}.config.toml*"), assets / "profiles" / name)  # fmt: skip
                 config.write_text(render(profile.read_text()), encoding="utf-8")
                 run_check(profile.name, startup)
@@ -5886,7 +5901,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             errors.append(str(exc))
     return (
         errors,
-        "native CLI accepted the merged config, five profiles and execpolicy rules",
+        "native CLI accepted the merged config, six profiles and execpolicy rules",
     )
 
 
@@ -5936,13 +5951,13 @@ def codex_hook_trust_verdict(
         if f.get("advisory")
     ]
     stale = [x for x in data.get("stale_sessions") or [] if isinstance(x, dict)]
+    errors: list[str] = []
     if stale:
         pids = " ".join(str(x.get("pid")) for x in stale)
-        warnings.append(
-            f"WARNING codex-hook-trust stale-sessions: restart these Codex sessions: {pids} "
+        errors.append(
+            f"codex-hook-trust stale-sessions: restart these Codex sessions: {pids} "
             "(started before the last trust change; they still hold the old trust)"
         )
-    errors: list[str] = []
     for err in data.get("errors") or []:
         if isinstance(err, dict):
             errors.append(
@@ -6564,6 +6579,12 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
     agents_skills = home / ".agents" / "skills"
     gemini_skills = home / ".gemini" / "config" / "skills"
     claude_skills = home / ".claude" / "skills"
+    reserved = {"review", "code-review"}
+    for name in sorted(reserved):
+        if (claude_skills / name / "SKILL.md").is_file():
+            errors.append(
+                f"skills-6harness-parity: personal skill shadows Claude /{name}"
+            )
     for legacy in _gemini_legacy_skills().legacy_entries(gemini_skills, agents_skills):
         errors.append(
             f"skills-6harness-parity: legacy {legacy} still present; agy reads {agents_skills} natively (run `mise run host:sync-gemini`)"
@@ -6589,6 +6610,8 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
             if not (skill_entry / "SKILL.md").is_file():
                 continue
             claude_target = claude_skills / skill_entry.name
+            if skill_entry.name in reserved:
+                continue
             if claude_target.is_symlink():
                 if claude_target.resolve(strict=False) != skill_entry.resolve(
                     strict=False
@@ -9481,7 +9504,8 @@ def check_plugin_load_health(
         return errors, [], _skip_reason("live plugin load state not probed")
     probes = {
         "claude": ["claude", "plugin", "list", "--json"],
-        "codex": ["codex", "plugin", "list", "--json"],
+        # A plugin list refreshes installed hooks. Read marketplace diagnostics only.
+        "codex": ["codex", "plugin", "marketplace", "list", "--json"],
         "agy": ["agy", "plugin", "list", "--json"],
     }
     resolve = which or _plugin_harness_bin(repo_root)
@@ -9506,6 +9530,8 @@ def check_plugin_load_health(
             else:
                 errors.append(f"plugin-load-health: {harness}: {failure}")
             continue
+        if harness == "codex" and isinstance(data, dict) and "marketplaces" in data:
+            data["installed"] = data["marketplaces"]
         installed, findings, shape = _plugin_findings(harness, data)
         if shape:
             errors.append(f"plugin-load-health: {harness}: {shape}")
@@ -9559,6 +9585,8 @@ def check_plugin_load_health(
             "plugin-load-health: WARN claude not on PATH; the harness with load-note data was not probed"
         )
     note = f"; skipped (not on PATH): {', '.join(skipped)}" if skipped else ""
+    if "codex" in probed:
+        note += "; Codex marketplace diagnostics only, installed trees checked by reviewer-plugins"
     if "claude" in probed:
         # `claude plugin list --json` omits orphaned-marketplace diagnostics; say so explicitly.
         note += "; claude diagnostics without a listing row (orphaned marketplaces) are not covered"
@@ -9573,11 +9601,7 @@ def check_plugin_load_health(
 CODEX_DOCTOR_TIMEOUT_S = 100
 AGY_PLUGIN_LIST_TIMEOUT_S = 60
 HARNESS_VALIDATE_TIMEOUT_S = 20
-# Codex doctor categories that are advisory by policy: network/desktop/title/updates/system/git
-# warnings cover offline guests, terminal cosmetics and update nags. Everything else blocks.
-CODEX_DOCTOR_ADVISORY_CATEGORIES = frozenset(
-    {"network", "desktop", "title", "updates", "system", "git"}
-)
+# Only issue-linked diagnostics are advisory (#971). Unknown warnings block.
 # Non-ok Codex checks that are WARN, not failures, with the reason they cannot block.
 # mcp.config reports optional env vars of the policy-approved node_repl server, which exist only
 # inside a running Codex session, so a plain-shell `codex doctor` always sees them unset.
@@ -9656,11 +9680,10 @@ def _harness_json(
 def _codex_doctor_tolerated(check: Mapping[str, Any]) -> str:
     """Reason a non-ok Codex check is advisory, or "" when it blocks."""
     name = str(check.get("id") or "")
-    category = str(check.get("category") or "")
+    if name == "terminal.title" and check.get("status") == "warning":
+        return "advisory category title"
     if name in CODEX_DOCTOR_ADVISORY_CHECKS:
         return CODEX_DOCTOR_ADVISORY_CHECKS[name]
-    if category in CODEX_DOCTOR_ADVISORY_CATEGORIES:
-        return f"advisory category {category}"
     details = check.get("details")
     if (
         name == "state.rollout_db_parity"
@@ -9737,7 +9760,9 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
             saw_error = True
         reason = _codex_doctor_tolerated(check)
         if reason:
-            warnings.append(f"WARN  {line} ({reason})")
+            warnings.append(
+                f"WARN  {line} ({reason}, https://github.com/ray-manaloto/dotfiles-v2/issues/971)"
+            )
         else:
             errors.append(line)
     if overall == "error" and not saw_error:
@@ -9768,7 +9793,7 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
             )
         elif not isinstance(details, dict) or details.get(field) != expected:
             errors.append(
-                f"codex-doctor: sandbox.helpers {field} missing or differs from managed {key}"
+                f"codex-doctor: sandbox.helpers {field} missing or differs from managed {key} (Codex {_harness_show(payload.get('codexVersion', 'unknown'), 40)})"
             )
     if errors:
         return errors, warnings, ""
@@ -9801,8 +9826,7 @@ def check_codex_doctor(
         [binary, "doctor", "--json"], runner, CODEX_DOCTOR_TIMEOUT_S
     )
     if kind == "timeout":
-        # A stalled network probe is unverified, never a blocking finding (G13-style WARN).
-        return [], [], f"SKIP: codex doctor {failure}"
+        return [f"codex-doctor: {failure}"], [], ""
     if kind:
         return [f"codex-doctor: codex doctor {failure}"], [], ""
     return codex_doctor_verdict(payload)

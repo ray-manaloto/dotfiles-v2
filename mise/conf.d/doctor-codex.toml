@@ -28,8 +28,12 @@ exceptions = {
 
 def names(path):
     # Project only names of non-table settings, including arrays such as notify.
-    with path.open("rb") as stream:
-        return {k for k, node in tomllib.load(stream).items() if not isinstance(node, dict)}
+    try:
+        with path.open("rb") as stream:
+            return {k for k, node in tomllib.load(stream).items() if not isinstance(node, dict)
+                    and not (isinstance(node, list) and node and all(isinstance(x, dict) for x in node))}
+    except (OSError, ValueError):
+        sys.exit(f"Cannot read Codex configuration key names from {path.name}")
 
 mise = Path("unix/home/.config/mise")
 sys.path.insert(0, str(mise / "lib"))
@@ -37,6 +41,7 @@ from mise_config_files import global_config_paths
 
 try:
     managed = set()
+    path = mise / "config.toml"
     for path in global_config_paths(mise, environments=True):
         with path.open("rb") as stream:
             entries = tomllib.load(stream).get("dotfiles", {})
@@ -45,9 +50,11 @@ try:
                 managed.update(names(mise / entry["source"]))
     if not managed:
         sys.exit("Missing managed Codex settings")
+    if overlap := managed & exceptions:
+        sys.exit("Retire managed Codex exceptions: " + ", ".join(sorted(overlap)))
     unknown = names(Path.home() / ".codex/config.toml") - managed - exceptions
 except (OSError, ValueError, KeyError, TypeError, AttributeError):
-    sys.exit("Cannot read Codex configuration key names")
+    sys.exit(f"Cannot read Codex configuration key names from {path.name}")
 if unknown:
     sys.exit("Unmanaged Codex keys: " + ", ".join(map(ascii, sorted(unknown))))
 PY
@@ -59,7 +66,7 @@ description = "Audit live Codex hook trust, including project hooks visible from
 timeout = "60s"
 depends = "py-deps-fresh"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-hook-trust"
-hint = "Inspect trust drift with `mise run codex:hook-trust --check --json`; the verdict is that command's exit code. Fix with `mise run codex:hook-trust --repair`, then restart the Codex sessions listed by `mise run codex:hook-trust --stale-sessions`. Review any user hook the repo does not declare in Codex /hooks. Docs: docs/codex-hook-trust.md."
+hint = "Inspect findings, errors and stale_sessions with `mise run codex:hook-trust --check --json`. Stale sessions fail doctor even when that command exits 0. For trust drift run `mise run codex:hook-trust --repair`. Restart the sessions listed by `mise run codex:hook-trust --stale-sessions`. Review undeclared user hooks in Codex /hooks. See docs/codex-hook-trust.md."
 
 [doctor.checks.codex-marketplaces]
 description = "Codex uses only allowlisted Codex-native plugin marketplaces and the ChatGPT desktop Claude importer stays off"
@@ -73,11 +80,29 @@ run = "python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest"
 timeout = "30s"
 hint = "Stop it with `codex app-server daemon stop` and `kill` the pids the warning lists (never `pkill`: guests share the host PID namespace), then start Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
 
+[doctor.checks.codex-startup]
+description = "Native Codex startup, marketplace snapshots, MCP tools and instruction budget"
+depends = "py-deps-fresh"
+timeout = "180s"
+run = '''
+set -eu
+if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-}" = repo ]; then
+  echo "SKIP: live Codex startup requires full doctor scope"
+  exit 0
+fi
+py=.venv/bin/python
+if [ ! -x "$py" ]; then
+  py="$(git rev-parse --path-format=absolute --git-common-dir)/../.venv/bin/python"
+fi
+exec "$py" -I -B unix/home/.config/mise/lib/codex_trust/rpc.py
+'''
+hint = "Converge reviewer plugins before trust repair, then inspect the named startup finding."
+
 [doctor.checks.codex-doctor]
 description = "`codex doctor --json` matches managed approval and filesystem settings and has no blocking findings or unexcused state-parity mismatch. SKIP when codex is absent"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-doctor"
 timeout = "120s"
-hint = "Fix the named Codex check, or record an advisory category in tasks/py/doctor_checks.py. Inspect with `codex doctor --summary`. Details: `mise run doctor:explain codex-doctor`."
+hint = "Inspect with `codex doctor --summary`. Fix the named check or document a specific issue-linked exception."
 
 [doctor.checks.codex-catalog-warmer]
 description = "The Codex catalog warmer LaunchAgent (dev.mise.codex-catalog-warmer) is declared in config.macos.toml for the Mac host and Tart VM: runs `mise run codex:catalog-warm` every 5-20 minutes, no login shell, no credentials, logs under ~/.local/state/dotfiles-v2/codex-catalog-warm"

@@ -49,9 +49,9 @@ hosts, Linux containers, and macOS VMs.
   shells where tokens or credentials are loaded. Build fake secrets in test
   fixtures from concatenated pieces (`"not" + "-a-real-one"`, split token
   prefixes) so `betterleaks` passes without an allowlist entry.
-- **dcg blocks:** On a block, switch to the safer form (a literal absolute
-  redirect path, or a multi-line probe script written to a file with the editor's
-  write tool) or ask the owner to approve; never reword the same command.
+- **dcg blocks:** For a blocked form, use the safer form the guard names (a literal
+  path or a script file) without asking the owner. For a blocked action, never
+  wrap or retry it. Stop that step and report it to the lead, who batches owner decisions.
 - **Tooling scope and ecosystem:** Keep developer tools user-global under
   `~/.config/mise/config.toml` unless a tool is strictly project-specific.
   Keep claude.ai connectors off (`disableClaudeAiConnectors`) unless a

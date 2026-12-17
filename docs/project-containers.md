@@ -501,7 +501,7 @@ one owner and one check.
 | Class | Diverges when | Reviewed mechanism (owner) |
 |---|---|---|
 | Permissions | a Claude, Codex or agy permission or sandbox setting differs by environment | none |
-| Plugins | the loaded plugin set or `CLAUDE_CODE_PLUGIN_DIRS` differs | codex repowise MCP off where the plugin env lacks `MISE_DATA_DIR` (`assets/codex/config-container.toml`) |
+| Plugins | the loaded plugin set or `CLAUDE_CODE_PLUGIN_DIRS` differs | Codex uses standalone Repowise MCP with the image data directory on Linux x64. Linux arm64 lacks the CLI. Browse needs a paired browser. |
 | Hooks | a hook (for example dcg `PreSkillShellCommand`) runs in one environment only | none |
 | MCP | the MCP server set differs | none |
 | Ship route | an environment lacks `pr:ship` or the READY stop, or has its own merge rule | none |

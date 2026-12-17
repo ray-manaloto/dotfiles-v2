@@ -32,6 +32,66 @@ def _isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
 
 
+@pytest.mark.parametrize("plugin_first", [True, False])
+@pytest.mark.parametrize(
+    ("catalog", "healthy"),
+    [
+        ([{"name": "plugin", "tools": {"two": {}}}], True),
+        ([], False),
+        ([{"name": "plugin", "tools": {}}], False),
+        ([{"name": "plugin", "tools": {"two": {}}, "toolsError": "failed"}], False),
+    ],
+)
+def test_startup_checks_tools_from_the_thread_when_inventory_omits_a_plugin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    plugin_first: bool,
+    catalog: list[dict[str, Any]],
+    healthy: bool,
+) -> None:
+    from codex_trust import rpc
+
+    (tmp_path / "config.toml").write_text("[mcp_servers.local]\n")
+    server = tmp_path / "codex"
+    order = ["plugin", "local"] if plugin_first else ["local", "plugin"]
+    server.write_text(
+        """#!/usr/bin/env python3
+import json, sys
+
+def read(method):
+    req = json.loads(sys.stdin.readline())
+    assert req["method"] == method
+    return req
+
+def emit(message):
+    print(json.dumps(message), flush=True)
+
+def reply(req, **result):
+    emit({"id": req["id"], "result": result})
+
+def event(name, status):
+    emit({"method": "mcpServer/startupStatus/updated",
+          "params": {"name": name, "status": status}})
+
+reply(read("initialize"), userAgent="codex-cli 0.177.4")
+read("initialized")
+reply(read("thread/start"), thread={"id": "test-thread"}, instructionSources=[])
+reply(read("mcpServerStatus/list"), data=[{"name": "local", "tools": {"one": {}}}])
+event("plugin", "starting")
+for name in READY_ORDER:
+    event(name, "ready")
+req = read("mcpServerStatus/list")
+assert req["params"]["threadId"] == "test-thread"
+assert req["params"]["serverName"] == "plugin"
+reply(req, data=CATALOG)
+""".replace("READY_ORDER", repr(order)).replace("CATALOG", repr(catalog))
+    )
+    server.chmod(0o755)
+    monkeypatch.setattr(rpc, "resolve_codex_binary", lambda: str(server))
+    expected = [] if healthy else ["plugin: MCP not ready or no tools"]
+    assert rpc.startup(tmp_path, tmp_path) == expected
+
+
 def _write_fake_plugin(
     root: Path,
     *,
@@ -327,10 +387,8 @@ def test_check_fails_on_declared_user_hook_drift_and_repair_trusts_it(
         "trustStatus": status.value,
         "currentHash": "sha256:new",
     }
-    client = _FakeRpcClient(
-        config_path=config,
-        hooks_rows=[row, {**row, "key": "disabled", "enabled": False}],
-    )
+    disabled = {**row, "key": "disabled", "enabled": False}
+    client = _FakeRpcClient(config_path=config, hooks_rows=[row, disabled])
 
     result = inspect_hook_trust(cwd=tmp_path, codex_home=tmp_path, client=client)
     assert result.rc == 1
@@ -343,6 +401,9 @@ def test_check_fails_on_declared_user_hook_drift_and_repair_trusts_it(
     assert "sha256:new" in json.dumps(client.batch_calls)
 
     row["trustStatus"] = "trusted"
+    disabled["trustStatus"] = "trusted"
+    assert inspect_hook_trust(cwd=tmp_path, codex_home=tmp_path, client=client).rc == 1
+    disabled["enabled"] = True
     assert inspect_hook_trust(cwd=tmp_path, codex_home=tmp_path, client=client).rc == 0
 
 
@@ -1107,10 +1168,12 @@ def test_managed_plugins_only_mixed_verified_and_tampered_keeps_error(
     assert other_key not in cfg["hooks"]["state"]
 
 
-def test_managed_plugins_only_skips_checkout_when_already_trusted(
+@pytest.mark.parametrize("tampered", [False, True])
+def test_managed_plugins_only_verifies_even_when_already_trusted(
     tmp_path: Path,
+    tampered: bool,
 ) -> None:
-    case = _setup_pinned_plugin_case(tmp_path)
+    case = _setup_pinned_plugin_case(tmp_path, tamper_cache=tampered)
     case["row"]["trustStatus"] = "trusted"
     case["cfg_path"].write_text(
         case["cfg_path"].read_text(encoding="utf-8")
@@ -1127,8 +1190,9 @@ def test_managed_plugins_only_skips_checkout_when_already_trusted(
         manifest_path=case["manifest"],
         stage_checkout_fn=case["stage_fn"],
     )
-    assert resp.rc == 0
-    assert case["stage_calls"] == []
+    assert resp.rc == int(tampered)
+    assert len(case["stage_calls"]) == 1
+    assert not resp.applied
 
 
 def test_cli_managed_plugins_only_requires_repair_and_prints_repaired_keys(
