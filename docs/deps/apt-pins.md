@@ -172,6 +172,8 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
     It also pins the whole `publish` job of apt-mirror.yml and ci.yml's mirror resolve step by a
     normalized sha256, so a change to either needs a review of the privacy checks and the
     fork-only fallback, then a new digest in `tasks/py/doctor_checks.py` (the error prints it).
+    Two bumps do not change the digest (D154): the SHA and version comment of a pinned action, and
+    the mise version under `jdx/mise-action`. The action name stays in the digest.
     The pc-cuda-only `offload-runtimes` stage inherits llvm-tarball's pinned snapshot source but
     does not use the mirror yet (G26b).
 - **Snapshot outages fail early and clearly**: snapshot.ubuntu.com sometimes answers

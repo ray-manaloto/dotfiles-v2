@@ -83,6 +83,7 @@ jobs:
       # The relock job runs the workflow file of the pushed branch, so a branch that edits it (a Renovate bump of an action
       # pin, or a writer) could emit any lock content. Publish only when the branch carries the default branch's copy of
       # that file, so the unmodified relock procedure ran (the renovate[bot] actor id above is the authentication).
+      # One difference is allowed: the calendar version of the mise the job installs, which a Renovate mise bump edits.
       - name: Require the default-branch relock workflow
         id: trusted
         if: ${{ steps.patch.outputs.present == 'true' }}
