@@ -1439,10 +1439,10 @@ python = "3.13"
 with = '["six==1.17.0"]'
 
 [[tools."pypi:modal"]]
-version = "1.7.0"
+version = "1.7.1"
 backend = "pypi:modal"
-specifiers = ["1.7.0"]
-uv = { path = "locks/pypi-modal/1.7.0~d0a881d0", digest = "sha256:0a3a543608a9d4a5acc4eff201097e20ce5a38c458f4a0bfa7079587d034f451" }
+specifiers = ["1.7.1"]
+uv = { path = "locks/pypi-modal/1.7.1~d0a881d0", digest = "sha256:5a1cc775ab89bcff2f5450700222bab86fdde98c4add6001b62c313f9073ac31" }
 
 [tools."pypi:modal".options]
 python = "3.13"
