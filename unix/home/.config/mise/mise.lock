@@ -1175,17 +1175,26 @@ aube = { path = "locks/npm-opencode-browse/0.4.0", digest = "sha256:4232639c4a5d
 backend = "npm:@opencode/browse"
 specifiers = ["0.4.0"]
 
+[tools."npm:@opencode/browse".provenance]
+repository = "github.com/anomalyco/browse"
+
 [[tools."npm:@vercel/board"]]
 version = "0.79.0"
 aube = { path = "locks/npm-vercel-board/0.79.0", digest = "sha256:b381ba1b6bf4e5e38d78b1d3c1f8e480b7f4f83d034b29bc3e638d48aac954a4" }
 backend = "npm:@vercel/board"
 specifiers = ["0.79.0"]
 
+[tools."npm:@vercel/board".provenance]
+repository = "github.com/vercel/board"
+
 [[tools."npm:apify-cli"]]
 version = "1.15.0"
 aube = { path = "locks/npm-apify-cli/1.15.0", digest = "sha256:bbc2261d371853e8486ba636acb83b4c6ecff50dbf8ff432e2f090ec89c921a1" }
 backend = "npm:apify-cli"
 specifiers = ["1.15.0"]
+
+[tools."npm:apify-cli".provenance]
+repository = "github.com/apify/apify-cli"
 
 [[tools."npm:ctx7"]]
 version = "0.13.3"
@@ -1198,6 +1207,9 @@ version = "1.30.0"
 aube = { path = "locks/npm-firecrawl-cli/1.30.0", digest = "sha256:37013e4593ee6fcc2ccd343decc5c3e2711ceb1d5794d4bedbf14a015753fabc" }
 backend = "npm:firecrawl-cli"
 specifiers = ["1.30.0"]
+
+[tools."npm:firecrawl-cli".provenance]
+repository = "github.com/firecrawl/cli"
 
 [[tools."npm:openwiki"]]
 version = "0.9.0"
@@ -1220,11 +1232,17 @@ specifiers = ["45.31.0"]
 [tools."npm:renovate".options]
 trust_policy_excludes = '["@yarnpkg/libzip@3.2.2"]'
 
+[tools."npm:renovate".provenance]
+repository = "github.com/renovatebot/renovate"
+
 [[tools."npm:skills"]]
 version = "1.10.1"
 aube = { path = "locks/npm-skills/1.10.1", digest = "sha256:ba1c271c03579543a79a5f4fe306496018ea6b198ac9827d11584331f124c272" }
 backend = "npm:skills"
 specifiers = ["1.10.1"]
+
+[tools."npm:skills".provenance]
+repository = "github.com/vercel-labs/skills"
 
 [[tools."npm:typescript"]]
 version = "7.0.2"
@@ -1237,6 +1255,9 @@ version = "4.1.2-52"
 aube = { path = "locks/npm-zcode-app-cli/4.1.2-52", digest = "sha256:2b4db0d4fffa0d536ca4da33649308074f23cb4ea1c06465068721d60cf51999" }
 backend = "npm:zcode-app-cli"
 specifiers = ["4.1.2-52"]
+
+[tools."npm:zcode-app-cli".provenance]
+repository = "github.com/kingsword09/zcode-cli"
 
 [[tools.osv-scanner]]
 version = "2.7.1"
@@ -1266,6 +1287,9 @@ version = "0.82.0"
 aube = { path = "locks/oxfmt/0.82.0", digest = "sha256:e6bc909c647bae25cc737d11c27fdde46a28f36a1d1cfa1739a65a851677efcf" }
 backend = "npm:oxfmt"
 specifiers = ["0.82.0"]
+
+[tools.oxfmt.provenance]
+repository = "github.com/oxc-project/oxc"
 
 [[tools.oxlint]]
 version = "1.97.0"
