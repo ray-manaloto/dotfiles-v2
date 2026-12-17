@@ -355,8 +355,9 @@ check_container() {
 	fi
 
 	mise_ver="$("${dcmd[@]}" exec "${name}" mise --version | awk '{print $1}')"
-	if ! version_ge "${mise_ver}" "2026.12.6"; then
-		fail_row "${label}" "mise=${mise_ver} (< 2026.12.6)"
+	local mise_floor="2026.12.6"
+	if ! version_ge "${mise_ver}" "${mise_floor}"; then
+		fail_row "${label}" "mise=${mise_ver} (< ${mise_floor})"
 		return
 	fi
 
