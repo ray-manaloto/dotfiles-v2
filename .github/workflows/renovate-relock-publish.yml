@@ -3,8 +3,9 @@
 # A workflow_run workflow always loads from the default branch, so this file and the renovate-relock environment's App
 # key cannot be reached by pushing a renovate/* branch with an edited workflow. The triggering run's actor id is
 # GitHub-supplied and unforgeable and is the authenticated gate; the patch is published only when the branch's relock
-# workflow equals the default branch's copy, and then only through the path allowlist below. The environment
-# renovate-relock must restrict deployment branches to the default branch (not renovate/**): this job runs on it.
+# workflow equals the default branch's copy (the mise version value of a Renovate bump aside), and then only through the
+# path allowlist below. The environment renovate-relock must restrict deployment branches to the default branch (not
+# renovate/**): this job runs on it.
 #
 # Push token: the GitHub App in the environment (variable RENOVATE_RELOCK_APP_CLIENT_ID and secret
 # RENOVATE_RELOCK_APP_PRIVATE_KEY, contents: write only) so the push starts the pull_request checks. Without the App
@@ -93,7 +94,20 @@ jobs:
           wf=.github/workflows/renovate-relock.yml
           gh api --method GET -H 'Accept: application/vnd.github.raw+json' -f ref="${DEFAULT_BRANCH}" \
             "repos/${GITHUB_REPOSITORY}/contents/${wf}" > "${RUNNER_TEMP}/default-relock.yml"
-          if cmp -s "${RUNNER_TEMP}/default-relock.yml" "${wf}"; then
+          # Mask only the calendar version a Renovate mise bump edits (the `version:` input of the jdx/mise-action step); every
+          # other byte, including the action pin and a non-calendar version, still has to match. A literal mask token in a
+          # file is escaped so it cannot stand in for a masked value.
+          mask() {
+            awk '
+              index($0, "<mise-calver>") { print "\\" $0; s = 0; next }
+              s == 2 && $0 ~ /^          version: [0-9][0-9][0-9][0-9]\.[0-9]+\.[0-9]+$/ { print "          version: <mise-calver>"; s = 0; next }
+              s == 1 && $0 == "        with:" { s = 2; print; next }
+              { s = ($0 ~ /^        uses: jdx\/mise-action@/) ? 1 : 0; print }
+            ' "$1"
+          }
+          mask "${RUNNER_TEMP}/default-relock.yml" > "${RUNNER_TEMP}/default-relock.masked"
+          mask "${wf}" > "${RUNNER_TEMP}/branch-relock.masked"
+          if cmp -s "${RUNNER_TEMP}/default-relock.masked" "${RUNNER_TEMP}/branch-relock.masked"; then
             echo 'same=true' >> "${GITHUB_OUTPUT}"
           else
             echo "::warning::${wf} on ${BRANCH} differs from ${DEFAULT_BRANCH}; not publishing."

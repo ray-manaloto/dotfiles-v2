@@ -6359,6 +6359,71 @@ def test_relock_covers_every_committed_env_lock() -> None:
         assert not allow.search(bad), bad
 
 
+def test_relock_publish_guard_masks_only_the_mise_version(tmp_path: Path) -> None:
+    """The publish guard runs the real step against fixtures: a mise bump passes, any other edit blocks."""
+    root = Path(__file__).resolve().parents[1]
+    publish = (root / ".github/workflows/renovate-relock-publish.yml").read_text(
+        encoding="utf-8"
+    )
+    step = publish.split("id: trusted\n", 1)[1].split("\n      - name:", 1)[0]
+    body = step.split("        run: |\n", 1)[1]
+    script = "\n".join(ln[10:] for ln in body.splitlines())
+    relock = (root / ".github/workflows/renovate-relock.yml").read_text(
+        encoding="utf-8"
+    )
+    pin = re.search(r"^          version: [0-9]{4}\.[0-9]+\.[0-9]+$", relock, re.M)
+    assert pin is not None
+    sha = re.search(r"uses: jdx/mise-action@([0-9a-f]{40})", relock)
+    assert sha is not None
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text('#!/bin/sh\ncat "$FAKE_DEFAULT"\n', encoding="utf-8")
+    (bin_dir / "gh").chmod(0o755)
+
+    def same(branch_text: str) -> bool:
+        work = tmp_path / f"w{abs(hash(branch_text))}"
+        wf = work / ".github/workflows"
+        wf.mkdir(parents=True)
+        (work / "default.yml").write_text(relock, encoding="utf-8")
+        (wf / "renovate-relock.yml").write_text(branch_text, encoding="utf-8")
+        out = work / "out"
+        env = {
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "FAKE_DEFAULT": str(work / "default.yml"),
+            "RUNNER_TEMP": str(work),
+            "GITHUB_OUTPUT": str(out),
+            "GITHUB_STEP_SUMMARY": str(work / "summary"),
+            "GITHUB_REPOSITORY": "o/r",
+            "DEFAULT_BRANCH": "main",
+            "BRANCH": "renovate/mise",
+        }
+        proc = subprocess.run(
+            ["bash", "-c", script],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return "same=true" in out.read_text(encoding="utf-8")
+
+    assert same(relock)
+    assert same(relock.replace(pin.group(0), "          version: 2099.1.1"))
+    for bad in (
+        relock.replace(pin.group(0), "          version: latest"),
+        relock.replace(sha.group(1), "f" * 40),
+        relock.replace("jdx/mise-action@", "evil/mise-action@"),
+        relock.replace(pin.group(0), "          version: <mise-calver>"),
+        relock.replace("runs-on:", "# x\n    runs-on:", 1),
+        relock + "# trailing change\n",
+    ):
+        assert not same(bad)
+
+
 def _shipkit_resolution_env(tmp_path, override: str | None) -> dict[str, str]:
     """Env for tasks/herdr/tidy: a stale shipkit first on PATH and a fake `mise which` naming another."""
     stale, pinned, fake_mise = (tmp_path / n for n in ("stale", "pinned", "mise-bin"))
