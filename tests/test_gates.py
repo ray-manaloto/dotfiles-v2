@@ -6720,6 +6720,19 @@ _APT_MIRROR_FILES = (
 )
 
 
+def test_mirror_digest_masks_only_action_and_mise_pins() -> None:
+    digest = _load_task_module("doctor_checks")._normalized_digest
+    step = f"        uses: jdx/mise-action@{'a' * 40} # v1\n        with:\n          version: 2026.1.1"
+    bumped = step.replace("a" * 40, "b" * 40).replace("# v1", "# v2")
+    assert digest(step) == digest(bumped.replace("2026.1.1", "2026.2.1"))
+    for ref in ("main", "v1", "<sha>"):
+        assert digest(step) != digest(step.replace("a" * 40 + " # v1", ref))
+    other = step.replace("jdx/", "other/")
+    assert digest(step) != digest(other)
+    assert digest(other) != digest(other.replace("2026.1.1", "2026.2.1"))
+    assert digest(step) != digest(step.replace("2026.1.1", "latest"))
+
+
 def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
     """G26/D87: the mirror pin follows APT::Snapshot, every apt RUN uses it, publish checks privacy."""
     doc_mod = _load_task_module("doctor_checks")
