@@ -2,6 +2,7 @@
 /.agents/
 /.claude/*
 !/.claude/workflows/
+!/.claude/code-review/
 .planning/
 __pycache__/
 *.local.*
