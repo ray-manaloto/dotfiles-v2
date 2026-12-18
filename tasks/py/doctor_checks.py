@@ -7451,7 +7451,7 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
                 )
     ship = (repo_root / "tasks" / "pr" / "ship").read_text(encoding="utf-8")
     if not re.search(
-        r'^DOTFILES_PR_SHIP=1 sh -c .* "\$\{shipkit_bin\}" pr ship\b',
+        r'^DOTFILES_PR_SHIP=1 sh -c .*DOTFILES_DRAFT_PARENT=\$\$.*exec "\$@".* sh "\$\{adapter_pinned:-0\}" "\$\{shipkit_bin\}" pr ship\b',
         ship,
         re.MULTILINE,
     ):

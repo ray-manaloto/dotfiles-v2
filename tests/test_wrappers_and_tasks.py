@@ -1188,6 +1188,25 @@ def test_pre_push_doctor_hook_prints_only_failures_on_stderr(tmp_path: Path) -> 
         "  the cause",
         "  hint: do this",
     ]
+    # When jq fails the hook says so and keeps only the report lines that mention a failure, with the original exit code.
+    report["checks"] += [
+        {"name": f"p{i}", "description": "d", "status": "pass", "message": None}
+        for i in range(300)
+    ]
+    (tmp_path / "report.json").write_text(
+        json.dumps(report, indent=1), encoding="utf-8"
+    )
+    fake.write_text(
+        '#!/bin/sh\n[ "$1" = x ] && exit 1\ncat "$FAKE_REPORT"\nexit 1\n',
+        encoding="utf-8",
+    )
+    fallback = subprocess.run(
+        ["sh", "-c", cmd], env=env, capture_output=True, text=True, check=False
+    )
+    lines = fallback.stderr.splitlines()
+    assert fallback.returncode == 1 and fallback.stdout == ""
+    assert "could not be extracted" in lines[0] and "mise doctor project" in lines[0]
+    assert len(lines) <= 11 and '"status": "fail"' in fallback.stderr
 
 
 def test_host_check_helper_rejects_missing_command() -> None:

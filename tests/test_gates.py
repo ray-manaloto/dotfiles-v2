@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -5692,6 +5693,48 @@ def test_pr_ship_prints_failed_hook_steps_when_shipkit_refuses(tmp_path) -> None
     assert "FAIL the cause" in new.stderr and "second line" in new.stderr
     assert "no leaks" not in new.stderr and "clean" not in new.stderr
     assert "FAIL mise-lock-fresh: stale" in new.stderr
+
+
+def test_pr_ship_child_has_default_sigint_and_group_int_ends_it(tmp_path) -> None:
+    """A background child of non-interactive bash ignores SIGINT; shipkit must still get the default (#1004)."""
+    cmd, env = _pr_ship_sandbox(tmp_path, "")
+    fake = tmp_path / "bin-int" / "shipkit"
+    fake.parent.mkdir()
+    fake.write_text(
+        f"""#!{sys.executable}
+import signal, subprocess, sys
+if sys.argv[1:] == ["pr", "ship", "--help"]:
+    print("--allow-docs-only-skips")
+    raise SystemExit(0)
+state = "ignored" if signal.getsignal(signal.SIGINT) == signal.SIG_IGN else "default"
+kid = subprocess.Popen(["sleep", "60"])
+open({str(tmp_path / "state")!r}, "w").write(f"{{state}} {{kid.pid}}")
+kid.wait()
+""",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    env["DOTFILES_SHIPKIT_BIN"] = str(fake)
+    proc = subprocess.Popen(
+        cmd, cwd=env["_WORK"], env=env, start_new_session=True,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )  # fmt: skip
+    state_file = tmp_path / "state"
+    for _ in range(100):
+        if state_file.exists() and state_file.read_text(encoding="utf-8").count(" "):
+            break
+        time.sleep(0.1)
+    state, kid = state_file.read_text(encoding="utf-8").split()
+    os.killpg(proc.pid, signal.SIGINT)  # what Ctrl-C does
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        raise
+    assert state == "default"
+    assert proc.returncode != 0
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(kid), 0)
 
 
 def test_pr_ship_keeps_cached_gates_skip_explicit(tmp_path) -> None:
