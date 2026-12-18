@@ -141,3 +141,9 @@ description = "Every project-scoped [env] key of the root mise.toml is unset in 
 timeout = "30s"
 run = '''python3 -I -B -c 'import re,sys,tomllib;k=[x for x in tomllib.load(open("mise.toml","rb")).get("env",{}) if not x.startswith("_")];s=open("tasks/pr/ship").read();m=[x for x in k if not re.search("^unset (.* )?"+re.escape(x)+"( |$)",s,re.M)];sys.exit(print("mise.toml [env] keys not unset in tasks/pr/ship:",m or "no keys found") or 1) if m or not k else 0''''
 hint = "Add the key to the `unset UV_PYTHON ...` line in tasks/pr/ship (a project-scoped key must not reach the caller repo's gates), or move a key that every repo needs to the global mise config. Issue #909."
+
+[doctor.checks.renovate-mise-no-automerge]
+description = "Renovate never merges the mise group by itself: a packageRules entry in .github/renovate.json5 names jdx/mise, jdxcode/mise and ghcr.io/jdx/mise with automerge: false (a mise bump raises min_version on every host; it needs a live proof per environment first, #858)"
+run = '''python3 -I -B -c 'import re,sys;s=open(".github/renovate.json5").read();ok=[r for r in re.findall(r"matchPackageNames:\s*\[([^\]]*)\][^{}]*?automerge:\s*false",s) if all(n in r for n in ("\"jdx/mise\"","\"jdxcode/mise\"","\"ghcr.io/jdx/mise\""))];sys.exit(0 if ok else print("renovate.json5: no automerge:false rule covering jdx/mise, jdxcode/mise and ghcr.io/jdx/mise") or 1)' '''
+timeout = "30s"
+hint = "Keep the `mise` automerge:false packageRule in .github/renovate.json5 (docs/deps/renovate.md, mise bumps)."
