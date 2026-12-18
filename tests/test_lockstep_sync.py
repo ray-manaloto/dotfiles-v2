@@ -2380,3 +2380,33 @@ def test_refresh_ready_receipts_uses_main_checkout_for_mac_when_started_from_wor
         Path(launched[0][launched[0].index("--root") + 1]).resolve()
         == bare_wt.resolve()
     )
+
+
+@pytest.mark.parametrize(
+    ("wanted", "held", "calls"),
+    [
+        (["mac", "pc"], {}, [True]),  # the mac target runs: the binary may move
+        (["pc", "vm"], {}, [False]),  # no mac target: check only
+        (["mac", "pc"], {"mac": "held"}, [False]),  # held mac: never update, still stop
+        (["mac"], {"mac": "held"}, []),  # nothing will run: no check
+        (["proj-x"], {"pc": "held"}, []),  # a proj target is held with pc
+    ],
+)
+def test_the_floor_is_checked_when_any_target_runs_and_updated_only_with_the_mac(
+    monkeypatch, tmp_path, wanted, held, calls
+):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_floor", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    seen = []
+    monkeypatch.setattr(
+        ls,
+        "run_floor_repair",
+        lambda _repo, update=True: seen.append(update) or (1, "x"),
+    )
+    err = ls.repair_floor_before_targets(wanted, held, tmp_path)
+    assert seen == calls
+    assert bool(err) == bool(calls)
