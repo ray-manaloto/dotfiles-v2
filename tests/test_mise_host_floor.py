@@ -297,3 +297,12 @@ def test_mac_lockstep_target_runs_the_floor_guard_before_anything_renders_the_ne
     assert names.index("mise-floor") < names.index("dotfiles")
     cmd = steps[0][1]
     assert cmd[cmd.index("--ref") + 1] == "a" * 40
+
+
+def test_ensure_stops_on_a_min_version_form_it_cannot_read(host):
+    (host["clone"] / "mise.toml").write_text('min_version = { hard = "2026.12.11" }\n')
+    _git(host["clone"], "commit", "-q", "-am", "table form", env=host["env"])
+    done = _ensure(host, ref="HEAD")
+    assert done.returncode == 1
+    assert "cannot parse the min_version" in done.stderr
+    assert not (host["fake"] / "calls").exists()

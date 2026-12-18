@@ -51,6 +51,9 @@ def floors_from_texts(texts):
         match = deps_bulk_floor._FLOOR.search(text)
         if match is not None:
             found[rel] = match.group(1)
+        elif re.search(r"^\s*min_version\b", text, re.M):
+            # A form the plain-string regex cannot read (table or single quotes) must not read as "no floor".
+            raise RuntimeError(f"cannot parse the min_version in {rel}")
     return found
 
 
@@ -132,7 +135,17 @@ def _fetch(repo, ref):
     branch = ref.removeprefix("origin/")
     try:
         result = _run(
-            ["git", "-C", str(repo), "fetch", "--quiet", "origin", branch], "/", 120
+            [
+                "git",
+                "-C",
+                str(repo),
+                "fetch",
+                "--quiet",
+                "origin",
+                f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
+            ],
+            "/",
+            120,
         )
     except (OSError, subprocess.SubprocessError):
         return False
