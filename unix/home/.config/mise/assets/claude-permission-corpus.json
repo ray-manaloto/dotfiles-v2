@@ -348,6 +348,46 @@
       "verdict": "ask"
     },
     {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"--name\",\"kb-lead\",\"first prompt\"]'",
+      "verdict": "allow"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"--name\",\"kb-lead\"]'",
+      "verdict": "allow"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\"]'",
+      "verdict": "allow"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"--host\",\"other\"]'",
+      "verdict": "ask"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"--target\",\"mac\"]'",
+      "verdict": "ask"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"--target=mac\"]'",
+      "verdict": "ask"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"--dry-run\"]'",
+      "verdict": "ask"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"--project\",\"ray-manaloto/y\"]'",
+      "verdict": "ask"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"-p\",\"ray-manaloto/y\"]'",
+      "verdict": "ask"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"--name\",\"a\",\"--name\",\"b\"]'",
+      "verdict": "ask"
+    },
+    {
       "command": "~/.local/bin/dotfiles-sanctioned agents:launch fix-flake",
       "verdict": "allow"
     },
