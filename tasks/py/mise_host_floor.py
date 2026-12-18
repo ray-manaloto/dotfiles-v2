@@ -4,9 +4,9 @@ A merged `min_version` bump makes every mise call fail on a host whose binary is
 command guard then fails closed, so nothing can repair it. `ensure` runs BEFORE the step that makes a new
 floor live (the fast-forward in pr:land, the dotfiles apply in the Mac lock-step target): it reads the
 incoming floor from a git ref, moves the binary forward while the old config still lets mise run, and
-stops with the exact command for a human when it cannot. `check` is the live doctor row: the running
-binary must equal the pin. When the binary is below the floor, `mise doctor project` cannot run at all,
-so `check` is a drift detector, never the protection; `ensure` is the protection.
+stops with the exact command for a human when it cannot. The `mise-host-floor` doctor row (a shell line in
+mise/conf.d/doctor-mise.toml) reports drift; a binary below the floor cannot run `mise doctor project` at
+all, so `ensure` is the protection.
 """
 
 # ruff: noqa: T201 -- this bootstrap helper writes its diagnostics to the terminal.
@@ -250,55 +250,6 @@ def ensure(repo, ref, fetch=False):
     return 0
 
 
-def check(repo):
-    """Doctor row: the running binary equals the checkout's pin. Skips on CI and in repo scope."""
-    off_host = os.environ.get("CI") or os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo"
-    if off_host and not os.environ.get(
-        "DOTFILES_DOCTOR_CANARY"
-    ):  # the canary runner must see the real verdict
-        print(
-            f"SKIP: {_PREFIX} is a live-host check (CI or DOTFILES_DOCTOR_SCOPE=repo)"
-        )
-        return 0
-    try:
-        floors = floors_from_texts(texts_from_dir(repo))
-    except RuntimeError as exc:
-        print(f"{_PREFIX}: {exc}", file=sys.stderr)
-        return 1
-    if set(floors) != set(FLOOR_FILES) or len(set(floors.values())) != 1:
-        print(
-            f"{_PREFIX}: min_version is missing or differs between {', '.join(FLOOR_FILES)}: {floors}",
-            file=sys.stderr,
-        )
-        return 1
-    pin = next(iter(floors.values()))
-    selected = shutil.which("mise")
-    if selected is None:
-        print(f"{_PREFIX}: mise is not on PATH", file=sys.stderr)
-        return 1
-    try:
-        running = running_version(selected)
-    except RuntimeError as exc:
-        print(f"{_PREFIX}: {exc}", file=sys.stderr)
-        return 1
-    if running == pin:
-        print(f"{_PREFIX}: mise {running} equals the pin")
-        return 0
-    if _older(running, pin):
-        print(
-            f"{_PREFIX}: mise {running} is below the pin {pin}; every mise call is refused until it moves forward. "
-            f"Run: {selected} self-update {pin} --yes",
-            file=sys.stderr,
-        )
-    else:
-        print(
-            f"{_PREFIX}: mise {running} is ahead of the pin {pin}; never downgrade the binary, "
-            "move the pin forward in every pin site (a Renovate or deps:bulk PR)",
-            file=sys.stderr,
-        )
-    return 1
-
-
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -308,12 +259,8 @@ def main(argv):
     one.add_argument("--repo", required=True)
     one.add_argument("--ref", required=True)
     one.add_argument("--fetch", action="store_true")
-    two = sub.add_parser("check", help="doctor row: running binary equals the pin")
-    two.add_argument("--repo", default=".")
     args = parser.parse_args(argv)
-    if args.cmd == "ensure":
-        return ensure(os.path.abspath(args.repo), args.ref, args.fetch)
-    return check(os.path.abspath(args.repo))
+    return ensure(os.path.abspath(args.repo), args.ref, args.fetch)
 
 
 if __name__ == "__main__":
