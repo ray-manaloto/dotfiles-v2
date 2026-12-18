@@ -19,7 +19,7 @@ floor_guard() {
 	python3 -I -B "${script_dir}/../py/mise_host_floor.py" ensure --repo "$(git rev-parse --path-format=absolute --git-common-dir)/.." --ref "${ref}" ${fetch[@]+"${fetch[@]}"} </dev/null ||
 		{
 			if [[ -n ${usage_resume:-} ]]; then
-				printf '%s\n' 'pr:land: stopped; the host mise binary is below the landed min_version. Run the command printed above in a terminal, then resume.' >&2
+				printf '%s\n' 'pr:land: stopped; the host mise binary could not be confirmed against the landed min_version (see above). If a command is printed above, run it in a terminal; fix the cause shown otherwise; then resume.' >&2
 			else
 				printf '%s\n' 'pr:land: stopped before the fast-forward; the main checkout and the host config are unchanged.' >&2
 			fi
