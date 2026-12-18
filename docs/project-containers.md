@@ -156,14 +156,16 @@ identity (a symlink into its `/workspace`) when
 both need `container:up --project ray-manaloto/<repo>` to recreate the guest (volumes stay). Check every project
 guest with `mise run doctor:guest-identity-env`.
 
-A mise bump needs no recreate and ends no session: when the guest's `mise` is older than the version this checkout pins
+A mise bump alone does not need a recreate or end a session: when the guest's `mise` is older than the version this checkout pins
 (`min_version`, which `mise-version-parity` keeps equal to the Dockerfile `FROM ghcr.io/jdx/mise` tag), `container:sync`
 runs `sudo -n mise self-update <pin> --yes --no-plugins` inside the guest (the guest has passwordless sudo and a root-owned
 `/usr/local/bin/mise`), re-reads `mise --version`, and continues only when it equals the pin. A running task keeps its old
 binary (the swap is a rename). A guest newer than the pin is never touched. If the update fails the sync exits 5 with
 mise's output and the usual `container:up` rebuild hint. This covers the dotfiles guests and `--project` guests; the pc
-host and the VM still install the pin through `tasks/pc/up` and `tasks/vm/up`. The `mise-host-floor` doctor row compares
-every environment's `mise --version` with the pin.
+host and the VM still install the pin through `tasks/pc/up` and `tasks/vm/up`. Lock-step still runs `container:up` for
+`ctr-pc` and `ctr-mac` when the Dockerfile `FROM` line changes (a changed image); when live sessions defer that recreate, the
+in-place sync is what brings the guest's mise forward. The `guest-mise-not-below-pin` doctor row reports any
+running guest below the pin.
 
 ## Recording with rr on pc
 

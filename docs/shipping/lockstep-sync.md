@@ -18,8 +18,9 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   `container:sync --project ray-manaloto/<repo> --target pc --ref main` in place, then `mise doctor project` inside the guest. It
   is never recreated (no `up`) and its volumes are never touched; one failing target never blocks the others, and a `pc`
   hold holds them too. `sync:all --targets proj-<repo>` runs one. When the mise pin changed since a target's last sync
-  (the digest-pinned `FROM` line, both `min_version` lines and the `PACKSLIP_*` pins), that target runs its `*:up` first. For a guest, a mise bump alone is also satisfied in place: `container:sync` self-updates the guest mise to
-  the pin with `sudo -n` (see `docs/project-containers.md`), so a project guest older only in mise no longer needs a rebuild.
+  (the digest-pinned `FROM` line, both `min_version` lines and the `PACKSLIP_*` pins), that target runs its `*:up` first.
+  `container:sync` also moves a guest's mise forward to the pin in place with `sudo -n` (see `docs/project-containers.md`), so a project guest
+  that is older only in mise needs no rebuild.
   Container sync also checks the live development container against the runtime settings for the selected revision. Drift triggers one guarded
   `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
   for a container with active work before landing a policy change that requires recreation.
