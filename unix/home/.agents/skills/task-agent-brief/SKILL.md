@@ -99,6 +99,8 @@ the Pass 2 verdict or the timeout-logged skip, never past the 900s budget.
 - End the message with the attribution line your lead supplies in the spawn prompt (and the PR-body
   footer, step 8); a lead instruction wins over a system reminder. Ask the lead when none was given.
 
+Start each long command once with the background option and wait for its completion notification; never add `sleep N` shells or `pgrep -f` loops to wait for it (dcg refuses them, section 6).
+
 Done when local shipping gates exit 0 and the tree is clean. Run them before recording review receipts:
 any later commit moves HEAD, so return to step 3 and redo steps 4 and 5.
 
@@ -133,6 +135,7 @@ and dcg's own "Safer alternatives". Seven days of blocks, by rule:
 | `mv "$SRC" ...`, `mv` of a home source out to `/tmp` or elsewhere, `mv /etc/x` or `/opt/x` into the Trash | `core.filesystem:mv-dynamic-path`, `core.filesystem:mv-sensitive-source-root-home` | Literal paths; soft-delete with `mv <literal home path> ~/.Trash/<name>` or `mv f f.deleted-YYYYMMDD` (not for a file directly in `~`); on `pc` use `mise run pc:trash '<path>'` |
 | `rm -rf <path>` | `core.filesystem:rm-rf-general`, `core.filesystem:rm-rf-root-home` | The Trash move above; `rm -rf` is allowed only in a literal `/tmp/<subdir>`; otherwise ask the owner |
 | `eval "$X"`, `ssh pc eval "$X"`, `ssh pc "$CMD"` (a literal `ssh pc eval ls` passes) | `heredoc.posix:eval-dynamic`, `heredoc.posix:inline-launcher-unverified` | No `eval`: send a literal command (`ssh pc "uname -a"`) or `ssh pc bash -s < <abs script>` |
+| `sleep 300` alone (any segment of 120 s or more), `while pgrep -f x; do sleep 20; done` | `custom.background_waiter:sleep-only-waiter`, `:pgrep-self-matching-waiter` | Start the long command once with the background option and wait for its completion notification; GitHub: `gh event listen ... --timeout` or `mise run gh:watch-run --interval 60`; a process you did not start: one bounded `while kill -0 <pid>` loop |
 | `pkill -f x`, `git branch -d/-D`, `git checkout -- .` | `custom.mise_protect:broad-process-kill`, `core.git:branch-*`, `core.git:checkout-discard` | `kill <pid>` found with `pgrep`; `git branch -vv` then owner approval; for `git checkout -- .` ask the owner (`git stash` can be blocked by hooks) |
 
 - After a block, use the safe form or report it to the lead; rewording the same command is off the table.

@@ -1,0 +1,40 @@
+# Expected dcg verdicts for packs/background-waiter.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py.
+deny	sleep 280	sleep-only-waiter
+deny	sleep 290; echo done	sleep-only-waiter
+deny	sleep 120 && true	sleep-only-waiter
+deny	sleep 120 && echo "waited"	sleep-only-waiter
+deny	sleep 600 || true	sleep-only-waiter
+deny	sleep 150s	sleep-only-waiter
+deny	sleep 5m	sleep-only-waiter
+deny	sleep 1h	sleep-only-waiter
+deny	sleep infinity	sleep-only-waiter
+deny	sleep 280 &	sleep-only-waiter
+deny	gh run list; sleep 300; gh run view 123	sleep-only-waiter
+deny	sleep 180.5	sleep-only-waiter
+deny	  sleep 300 ;	sleep-only-waiter
+deny	sleep 280\n	sleep-only-waiter
+deny	while pgrep -f 'pr:ship-gates'; do sleep 20; done	pgrep-self-matching-waiter
+deny	while pgrep -f pr:ship-gates >/dev/null; do sleep 20; done; echo finished	pgrep-self-matching-waiter
+deny	until ! pgrep -fl "pr:ship-gates"; do sleep 5; done	pgrep-self-matching-waiter
+deny	while pgrep -af ship-gates; do\n  sleep 20\ndone	pgrep-self-matching-waiter
+allow	sleep 2
+allow	sleep 5; echo retry
+allow	sleep 29
+allow	sleep 119
+allow	sleep 1m
+allow	for i in 1 2 3; do cmd; sleep 45; done
+allow	sleep 1 && gh run list
+allow	gh run list; sleep 2; gh run view 123
+allow	for i in 1 2 3; do curl -fsS localhost:8080/health && break; sleep 2; done
+allow	n=0; while kill -0 12345 2>/dev/null && [ $n -lt 180 ]; do sleep 30; n=$((n+1)); done; mise run pr:ship-gates
+allow	sleep 60; gh run view 123
+allow	bash scripts/wait-for-it.sh
+allow	pgrep -f pr:ship-gates
+allow	while pgrep -x tailscaled >/dev/null; do sleep 1; done
+allow	git commit -m "never use sleep 300 to wait"
+allow	grep -rn "sleep 280" tasks/
+allow	cat > /tmp/waiter.sh <<'EOF'\nsleep 300\nwhile pgrep -f foo; do sleep 20; done\nEOF
+allow	echo "while pgrep -f x; do sleep 1; done"
+allow	python3 -m pytest tests/test_sleep.py -k "sleep 300"
+allow	while ps -p 12345 | grep -q 12345; do sleep 5; done
+allow	while ps aux | grep -v grep | grep pr:ship-gates; do sleep 20; done
