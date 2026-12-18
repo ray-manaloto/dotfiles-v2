@@ -22,7 +22,7 @@ enabled = true
 
 # Scratch under ~/dev/tmp may be deleted and written. Only these nine rules take
 # exempt_target_globs; "~" works here, "$HOME" does not. "**" matches nested
-# paths, not the directory itself, and any ".." path stays denied. dcg matches
+# paths, not the directory itself, and an rm path with ".." stays denied (a redirect through ".." is an upstream gap). dcg matches
 # path text and cannot see a symlink inside scratch (known limit, #1004).
 
 [rules."core.filesystem:redirect-truncate-root-home"]
