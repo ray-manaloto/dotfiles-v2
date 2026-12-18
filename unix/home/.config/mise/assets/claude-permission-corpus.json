@@ -216,6 +216,58 @@
       "reason": "No rule allows herdr tab.new directly (owner decision 2026-12-06: sanctioned form, drop the tab.new allow); agent tabs open through dotfiles-sanctioned agents:launch."
     },
     {
+      "command": "~/.local/bin/dotfiles-sanctioned container:project-up knowledge-base-v2",
+      "verdict": "allow"
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned container:project-up knowledge-base-v2 --dry-run",
+      "verdict": "allow"
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned container:project-lead-tab knowledge-base-v2 --name kb-lead --space 1",
+      "verdict": "allow"
+    },
+    {
+      "command": "mise run container:project-up knowledge-base-v2",
+      "verdict": "free"
+    },
+    {
+      "command": "mise run container:project-lead-tab knowledge-base-v2",
+      "verdict": "free"
+    },
+    {
+      "command": "MISE_YES=1 mise run container:up --host pc --project ray-manaloto/knowledge-base-v2 --ref main",
+      "verdict": "free"
+    },
+    {
+      "command": "mise run container:up --host pc --project ray-manaloto/knowledge-base-v2 --ref main",
+      "verdict": "free"
+    },
+    {
+      "command": "mise run container:up --target all",
+      "verdict": "free"
+    },
+    {
+      "command": "mise run container:up --target mac",
+      "verdict": "free"
+    },
+    {
+      "command": "mise run container:up --host pc --ref main",
+      "verdict": "free"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/knowledge-base-v2\",\"--name\",\"kb-lead\"]'",
+      "verdict": "free"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"claude\"]'",
+      "verdict": "free"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"bash\",\"-c\",\"id\"]'",
+      "verdict": "free"
+    },
+    {
       "command": "~/.local/bin/dotfiles-sanctioned agents:launch fix-flake",
       "verdict": "allow"
     },
