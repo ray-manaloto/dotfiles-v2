@@ -129,13 +129,31 @@ bootstrap_phase2() {
 		    exit 1
 		  fi
 		  if [ -n "${need}" ] && [ "$(printf "%s\n%s\n" "${need}" "${have}" | sort -V | head -n 1)" != "${need}" ]; then
+		    # Optional 4th argument "self-update": move the guest mise forward to the pin in place (never a downgrade:
+		    # this branch only runs when the guest is older). The version must be explicit: a bare self-update skips
+		    # releases younger than 24 h. /usr/local/bin is root-owned, so this needs the guest NOPASSWD sudo (D46).
+		    if [ "${4:-}" = "self-update" ]; then
+		      local bin new
+		      bin="$(command -v "$1")" || bin="$1"
+		      echo "container:sync: guest mise ${have} < ${need}: updating in place with sudo mise self-update ${need}" >&2
+		      if sudo -n env MISE_YES=1 "${bin}" self-update "${need}" --yes --no-plugins </dev/null >&2; then
+		        new="$("$1" --version | awk "{print \$1}")"
+		        if [ "${new}" = "${need}" ]; then
+		          echo "container:sync: guest mise now ${new}" >&2
+		          return 0
+		        fi
+		        echo "container:sync: self-update left guest mise at ${new}, expected ${need}" >&2
+		      else
+		        echo "container:sync: guest mise self-update to ${need} failed (output above)" >&2
+		      fi
+		    fi
 		    echo "guest mise ${have} < ${need}${3:+: run mise run $3 first}" >&2
 		    exit 5
 		  fi
 		}
 		# mise-floor-guard:end
 		if [[ "$5" == true ]]; then
-			mise_floor_guard mise /dev/stdin ""
+			mise_floor_guard mise /dev/stdin "" self-update
 			exit
 		fi
 		# Record this run token, shell pid and process group for container:sync, which keeps the project lock unless
@@ -148,7 +166,7 @@ bootstrap_phase2() {
 			/bin/sh /workspace/tasks/lib/link-private-patterns.sh /run/agent-secrets ||
 				echo "container:sync: WARN could not link ~/.config/agents/private-patterns.txt (doctor agent-private-patterns)" >&2
 		fi
-		mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4"
+		mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4" self-update
 		bootstrap_rc=0
 		MISE_LOCKED=1 /bin/bash -c "$3" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
 			--from "$1" \
