@@ -218,6 +218,12 @@ trap 'rm -f "${ship_marker}"' EXIT
 # Run shipkit as a child so the report can follow a refusal. The git and gh adapters accept a call only from shipkit's own pid, so the
 # child shell sets its own pid for both (`exec` keeps it), and for the git adapter only when this ship installed it, never from an outer ship's.
 ship_rc=0
-DOTFILES_PR_SHIP=1 sh -c 'DOTFILES_DRAFT_PARENT=$$; export DOTFILES_DRAFT_PARENT; if [ "$1" = 1 ]; then DOTFILES_PR_SHIPKIT_PID=$$; export DOTFILES_PR_SHIPKIT_PID; fi; shift; exec "$@"' sh "${adapter_pinned:-0}" "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"} || ship_rc=$?
+# Forward TERM, HUP and INT to shipkit: a plain `wait` would leave it running after this script is killed.
+trap 'kill -TERM "${ship_pid:-0}" 2>/dev/null' TERM HUP INT
+DOTFILES_PR_SHIP=1 sh -c 'DOTFILES_DRAFT_PARENT=$$; export DOTFILES_DRAFT_PARENT; if [ "$1" = 1 ]; then DOTFILES_PR_SHIPKIT_PID=$$; export DOTFILES_PR_SHIPKIT_PID; fi; shift; exec "$@"' sh "${adapter_pinned:-0}" "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"} <&0 &
+ship_pid=$!
+wait "${ship_pid}" || ship_rc=$?
+# A forwarded signal interrupts the first wait while shipkit is still exiting: wait again for its real status.
+while kill -0 "${ship_pid}" 2>/dev/null; do wait "${ship_pid}" || ship_rc=$?; done
 [[ ${ship_rc} -eq 0 ]] || report_failed_hooks
 exit "${ship_rc}"
