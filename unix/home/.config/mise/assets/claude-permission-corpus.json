@@ -216,6 +216,90 @@
       "reason": "No rule allows herdr tab.new directly (owner decision 2026-12-06: sanctioned form, drop the tab.new allow); agent tabs open through dotfiles-sanctioned agents:launch."
     },
     {
+      "command": "mise run container:up --host pc --project ray-manaloto/knowledge-base-v2 --ref main",
+      "verdict": "allow"
+    },
+    {
+      "command": "MISE_YES=1 mise run container:up --host pc --project ray-manaloto/knowledge-base-v2 --ref main",
+      "verdict": "allow"
+    },
+    {
+      "command": "mise run container:up --host pc --project ray-manaloto/dotfiles-v2 --ref main",
+      "verdict": "ask"
+    },
+    {
+      "command": "mise run container:up --host pc --ref main",
+      "verdict": "free"
+    },
+    {
+      "command": "mise run container:up --target all",
+      "verdict": "ask"
+    },
+    {
+      "command": "mise run container:up --host pc --target mac --project ray-manaloto/x --ref main",
+      "verdict": "ask"
+    },
+    {
+      "command": "mise run container:up --host pc --project ray-manaloto/x --ref main --allow-active-sessions",
+      "verdict": "ask"
+    },
+    {
+      "command": "mise run container:up --host pc --project ray-manaloto/x --target all --ref main",
+      "verdict": "ask"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/knowledge-base-v2\",\"--name\",\"kb-lead\",\"go\"]'",
+      "verdict": "allow"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/knowledge-base-v2\",\"--name\",\"kb-lead\",\"go\"]'",
+      "verdict": "allow"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"claude\"]'",
+      "verdict": "free"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"bash\",\"-c\",\"id\"]'",
+      "verdict": "free"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"dotfiles-v2\"]'",
+      "verdict": "free"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"bash\",\"-c\",\"id\"]' --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/knowledge-base-v2\",\"--name\",\"kb-lead\",\"go\"]'",
+      "verdict": "ask"
+    },
+    {
+      "command": "mise run pc:apply-system",
+      "verdict": "allow"
+    },
+    {
+      "command": "mise run pc:apply-system --apply",
+      "verdict": "allow"
+    },
+    {
+      "command": "MISE_YES=1 mise run pc:apply-system --apply",
+      "verdict": "allow"
+    },
+    {
+      "command": "mise run pc:apply-system --dry-run",
+      "verdict": "allow"
+    },
+    {
+      "command": "mise run pc:apply-system --apply --allow-runner-change",
+      "verdict": "ask"
+    },
+    {
+      "command": "mise run pc:apply-system --host other --apply",
+      "verdict": "ask"
+    },
+    {
+      "command": "mise self-update 2026.12.3 --yes",
+      "verdict": "free"
+    },
+    {
       "command": "~/.local/bin/dotfiles-sanctioned agents:launch fix-flake",
       "verdict": "allow"
     },

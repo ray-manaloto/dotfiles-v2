@@ -352,11 +352,15 @@ mise run container:rc --project ray-manaloto/<repo> [--name <tab>] ['first promp
 
 starts the guest's Claude as `claude --name <tab> --remote-control <tab>` (default name `<repo>-claude`) in a TTY. It
 registers with Remote Control: the owner's Claude app lists it, and other Claude sessions reach it with `SendMessage`
-by that name. Open a watched agent as a Herdr tab running this task:
+by that name. Open a watched agent as a Herdr tab running this task (the managed settings allow exactly this `--argv` shape, owner ruling 2026-12-18, so write the JSON compact, without spaces after the commas):
 
 ```sh
-herdr-app do tab.new --space <id> --name <tab> --folder <worktree> --argv '["mise", "run", "container:rc", "--project", "ray-manaloto/<repo>", "--name", "<tab>"]'
+herdr-app do tab.new --space <id> --name <tab> --folder <worktree> --argv '["mise","run","container:rc","--project","ray-manaloto/<repo>","--name","<tab>"]'
 ```
+
+The lead may rebuild a project guest without asking: `mise run container:up --host pc --project ray-manaloto/<repo> --ref main`
+(optionally with `MISE_YES=1`) is allowed by the managed settings; the default dotfiles-v2 guest, `--target`, `--allow-active-sessions`,
+`--allow-drift` and the other flags ask.
 
 Hand-rolled `docker exec ... claude` or `ssh ... claude` launches skip `--remote-control`, cannot be reached, and are
 unsupported. `mise run doctor:guest-agent-rc` (the `guest-agent-rc` doctor row) lists each guest's live agents and
