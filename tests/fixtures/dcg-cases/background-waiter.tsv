@@ -57,3 +57,11 @@ allow	sleep 1.9m
 allow	sleep 119.9
 deny	sleep 120	sleep-only-waiter
 deny	sleep 2m	sleep-only-waiter
+deny	sleep 0300	sleep-only-waiter
+deny	sleep 02m	sleep-only-waiter
+deny	sleep 01h	sleep-only-waiter
+deny	sleep 0.0334h	sleep-only-waiter
+allow	sleep 0.033h
+deny	sleep 0.0014d	sleep-only-waiter
+allow	sleep 0.0013d
+allow	sleep 0
