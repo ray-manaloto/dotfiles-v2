@@ -1654,6 +1654,25 @@ def _cmd_run_locked(
         found, discovery_error = discover_proj()
         wanted += found
     wanted = list(dict.fromkeys(wanted))
+    if "mac" in wanted:
+        common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        # The other targets run `mise -C ... run` on this host in parallel with the mac target, so repair a too-old
+        # binary first (the mac target's own mise-floor step still enforces it and fails the target when it cannot).
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(HERE.parent / "mise_host_floor.py"),
+                "ensure",
+                "--repo",
+                str(Path(common).parent if common else root),
+                "--ref",
+                "HEAD",
+            ],
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
 
     def hold_reason(name: str) -> str | None:
         return held.get(name) or (held.get("pc") if is_proj(name) else None)

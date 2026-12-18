@@ -13,7 +13,10 @@ script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 # It runs after the cheap prerequisites (shipkit resolved, PLAN_ID read) so a land that fails them never moves the binary.
 # shipkit fetches and fast-forwards on its own, so land-after repeats the check against the landed HEAD as a repair.
 floor_guard() {
-	python3 -I -B "${script_dir}/../py/mise_host_floor.py" ensure --repo "$(git rev-parse --path-format=absolute --git-common-dir)/.." --ref origin/main --fetch </dev/null ||
+	# A resume completes a land whose fast-forward already happened: check the main checkout's own HEAD, not a newer tip.
+	local ref=origin/main fetch=(--fetch)
+	if [[ -n ${usage_resume:-} ]]; then ref=HEAD fetch=(); fi
+	python3 -I -B "${script_dir}/../py/mise_host_floor.py" ensure --repo "$(git rev-parse --path-format=absolute --git-common-dir)/.." --ref "${ref}" ${fetch[@]+"${fetch[@]}"} </dev/null ||
 		{
 			printf '%s\n' 'pr:land: stopped before the fast-forward; the main checkout and the host config are unchanged.' >&2
 			exit 1
