@@ -198,6 +198,8 @@
       "Bash(*container:up*--host*--host*)",
       "Bash(*container:up*--host=*)",
       "Bash(herdr-app do tab.new*--space*--space*)",
+      "Bash(*container:up*--project*--project*)",
+      "Bash(*container:up*--ref*--ref*)",
       "Bash(*container:up*--cuda*)",
       "Bash(*container:up*--no-cuda*)",
       "Bash(*container:up*ray-manaloto/dotfiles-v2*)",
