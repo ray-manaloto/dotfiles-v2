@@ -385,6 +385,22 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
         "mac": {
             "up": None,
             "sync": [
+                # First: the dotfiles apply below renders the new min_version. Move this host's mise binary to it
+                # before that, while the old config still lets mise run, or stop with the command for a human.
+                (
+                    "mise-floor",
+                    [
+                        sys.executable,
+                        "-I",
+                        "-B",
+                        str(HERE.parent / "mise_host_floor.py"),
+                        "ensure",
+                        "--repo",
+                        str(main_root),
+                        "--ref",
+                        sha or f"origin/{ref}",
+                    ],
+                ),
                 ("host:trust", ["mise", "-C", str(Path.home()), "run", "host:trust"]),
                 (
                     "reviewer-plugins",

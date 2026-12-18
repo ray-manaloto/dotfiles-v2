@@ -152,6 +152,13 @@ that require owner review.
   deprecation warning that turns `mise-doctor-clean` red; required CI sees neither (#858 merged itself
   that way). The lead merges it after a live proof on every environment that runs it. The
   `renovate-mise-no-automerge` doctor check fails if the rule goes missing.
+  Landing such a bump no longer locks the host out: `pr:land` and the Mac lock-step target first run
+  `tasks/py/mise_host_floor.py ensure`, which reads the incoming `min_version` from `origin/main` and, when the
+  host binary is older, runs `mise self-update <version> --yes` on the standalone install before the
+  fast-forward and the dotfiles apply. If the binary cannot be moved (not a standalone install, update fails)
+  it stops before changing anything and prints the one-line command for a human. The `mise-host-floor` doctor
+  check reports a live host whose binary differs from the pin; it cannot protect a host below the floor,
+  because that host cannot run the doctor at all.
 - `ollama` gets its own PR and never automerges: it is pinned in `config.pc.toml`
   and `mise.pc.lock`. The pc Hub installer and service constants moved to
   `ray-manaloto/pc-hub`, so dotfiles no longer carries the other two pins.

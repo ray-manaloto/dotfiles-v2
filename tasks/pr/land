@@ -7,6 +7,15 @@
 set -euo pipefail
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 
+# Before anything makes a new min_version live (the fast-forward of main, then the dotfiles apply), move this host's mise
+# binary to the incoming floor while the old config still lets mise run, or stop and print the one-line command (#1004 B3).
+# A host whose binary is below the floor refuses every mise call and the agent guard then fails closed.
+python3 -I -B "${script_dir}/../py/mise_host_floor.py" ensure --repo "$(git rev-parse --git-common-dir)/.." --ref origin/main --fetch </dev/null ||
+	{
+		printf '%s\n' 'pr:land: stopped before the fast-forward; the main checkout and the host config are unchanged.' >&2
+		exit 1
+	}
+
 # Resolve through mise, never the bare PATH: a long-lived session inherits a stale PATH that can put an older shipkit first.
 # DOTFILES_SHIPKIT_BIN is an explicit override (tests only).
 shipkit_bin="${DOTFILES_SHIPKIT_BIN:-}"

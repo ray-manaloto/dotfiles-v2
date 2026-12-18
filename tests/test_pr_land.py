@@ -185,7 +185,13 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
     _copy_shipkit_hooks(origin)
     (origin / "tasks/py").mkdir(parents=True, exist_ok=True)
     (origin / "tasks/pr/land").write_bytes(LAND.read_bytes())
-    for helper in ("pr_land_handoff.py", "pr_finish.py", "pr_ship_receipts.py"):
+    for helper in (
+        "pr_land_handoff.py",
+        "pr_finish.py",
+        "pr_ship_receipts.py",
+        "mise_host_floor.py",
+        "deps_bulk_floor.py",
+    ):
         (origin / "tasks/py" / helper).write_bytes(
             (LAND.parents[1] / "py" / helper).read_bytes()
         )

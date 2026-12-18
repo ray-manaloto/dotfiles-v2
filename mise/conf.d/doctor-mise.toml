@@ -94,6 +94,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mise-version-parity"
 hint = "Keep mise version pins synchronized across Dockerfile, tasks/vm/up, tasks/pc/up (incl. PACKSLIP_MISE_PIN), tasks/env/doctor, .github/workflows jdx/mise-action version:, mise.toml, config.toml, and AGENTS.md. Details: `mise run doctor:explain mise-version-parity`."
 
+[doctor.checks.mise-host-floor]
+description = "The mise binary running on this host equals the pin (min_version); live host only, skipped in CI and repo scope. A binary below the floor cannot even start this doctor, so the pr:land and lock-step `ensure` step is the protection and this row is the drift report"
+timeout = "60s"
+run = "python3 -I -B tasks/py/mise_host_floor.py check --repo ."
+hint = "Below the pin: run the printed `mise self-update <pin> --yes` from a human terminal. Ahead of the pin: never downgrade; move the pin forward in every pin site. Details: `mise run doctor:explain mise-host-floor`."
+
 [doctor.checks.packslip-mise-pin]
 description = "PACKSLIP_MISE_PIN in tasks/vm/up and tasks/pc/up is the signer of the pinned mise release (verified with the pinned packslip; warns and skips when offline locally, fails when skipped in CI)"
 run = "python3 -I -B tasks/py/doctor_checks.py packslip-mise-pin"
