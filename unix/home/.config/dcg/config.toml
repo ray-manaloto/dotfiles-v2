@@ -5,6 +5,8 @@
 color = "auto"
 self_heal_hook = false
 check_updates = false
+# A command dcg cannot verify (timeout, oversize) is denied, not asked.
+unverified_decision = "deny"
 
 [packs]
 enabled = [
@@ -16,4 +18,48 @@ enabled = [
 custom_paths = ["~/.config/dcg/packs/*.yaml"]
 
 [heredoc]
+enabled = true
+
+# Scratch under ~/dev/tmp may be deleted and written. Only these nine rules take
+# exempt_target_globs; "~" works here, "$HOME" does not. "**" matches nested
+# paths, not the directory itself, and any ".." path stays denied. dcg matches
+# path text and cannot see a symlink inside scratch (known limit, #1004).
+
+[rules."core.filesystem:redirect-truncate-root-home"]
+exempt_target_globs = ["~/dev/tmp/**"]
+
+[rules."core.filesystem:rm-rf-general"]
+exempt_target_globs = ["~/dev/tmp/**"]
+
+[rules."core.filesystem:rm-rf-root-home"]
+exempt_target_globs = ["~/dev/tmp/**"]
+
+[rules."core.filesystem:rm-r-f-separate"]
+exempt_target_globs = ["~/dev/tmp/**"]
+
+[rules."core.filesystem:rm-r-f-separate-root-home"]
+exempt_target_globs = ["~/dev/tmp/**"]
+
+[rules."core.filesystem:rm-recursive-force"]
+exempt_target_globs = ["~/dev/tmp/**"]
+
+[rules."core.filesystem:rm-recursive-force-root-home"]
+exempt_target_globs = ["~/dev/tmp/**"]
+
+[rules."core.filesystem:rm-recursive-general"]
+exempt_target_globs = ["~/dev/tmp/**"]
+
+[rules."core.filesystem:rm-recursive-root-home"]
+exempt_target_globs = ["~/dev/tmp/**"]
+
+# These two heredoc "cannot verify what runs" rules warn; inline-launcher-unverified
+# stays a deny because it is what stops sh -c "$(curl ...)".
+[policy.rules]
+"heredoc.shell:launcher-unverified" = "warn"
+"heredoc.posix:substitution-unverified" = "warn"
+
+[output]
+denial_trailer = "Use the safer form named above (a literal absolute path, or a script file written with the Write tool). Do not reword the command."
+
+[history]
 enabled = true
