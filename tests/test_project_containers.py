@@ -185,6 +185,7 @@ def _with_ssh_log(env: dict[str, str], tmp_path: Path) -> Path:
         """#!/bin/sh
 printf '%s\\n' "$*" >>"$SSH_LOG"
 case "$*" in
+  *project-locks*) echo LOCKED; cat >/dev/null ;;
   *agents:register*) printf '%s' "$KEYS" ;;
   *'printf "%s" "$HOME"'*) printf '/tmp/pc-home' ;;
   *'--get dotfiles-v2.project'*) printf '%s\\n' "${CHECKOUT_OWNER:-<new>}" ;;
@@ -311,7 +312,6 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     ssh_calls = ssh_log.read_text(encoding="utf-8")
     assert f"agents:register '{name}' 'ray-manaloto/cpp-core'" in ssh_calls
     assert "dotfiles-v2.project" not in ssh_calls
-    assert "ln -sT -- " in ssh_calls
     lock = ".local/state/dotfiles-v2/project-locks/fixture-daemon/proj-cpp-core"
     assert f"'{lock}'" in ssh_calls
     assert "dotfiles-v2/.git" not in ssh_calls
@@ -418,7 +418,7 @@ def test_container_down_refuses_without_yes_and_never_targets_dotfiles_v2(
     )
     _write_executable(
         tmp_path / "ssh",
-        '#!/bin/sh\ncase "$*" in *project-locks*) exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
+        '#!/bin/sh\ncase "$*" in *project-locks*) echo LOCKED; cat >/dev/null; exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
     )
     no_yes = subprocess.run(
         ["/bin/bash", str(CONTAINER_DOWN)],
@@ -461,7 +461,7 @@ esac
         )
         _write_executable(
             tmp_path / "ssh",
-            '#!/bin/sh\ncase "$*" in *project-locks*) exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
+            '#!/bin/sh\ncase "$*" in *project-locks*) echo LOCKED; cat >/dev/null; exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
         )
         res = subprocess.run(
             ["/bin/bash", str(CONTAINER_DOWN)],
@@ -1173,7 +1173,7 @@ def test_container_down_aborts_when_docker_cannot_answer(tmp_path: Path) -> None
     )
     _write_executable(
         tmp_path / "ssh",
-        '#!/bin/sh\ncase "$*" in *project-locks*) exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
+        '#!/bin/sh\ncase "$*" in *project-locks*) echo LOCKED; cat >/dev/null; exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
     )
     res = subprocess.run(
         ["/bin/bash", str(CONTAINER_DOWN)],
@@ -1374,7 +1374,10 @@ def test_container_down_keeps_a_registration_for_another_repository(
         tmp_path / "ssh",
         f"""#!/bin/sh
 printf '%s\\n' "$*" >>"{ssh_log}"
-case "$*" in *agent-secrets/proj-r/repo*) printf 'ray-manaloto/other\\n' ;; esac
+case "$*" in
+*project-locks*) echo LOCKED; cat >/dev/null ;;
+*agent-secrets/proj-r/repo*) printf 'ray-manaloto/other\\n' ;;
+esac
 """,
     )
     res = subprocess.run(

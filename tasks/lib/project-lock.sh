@@ -1,9 +1,84 @@
 # shellcheck shell=bash
 # The same daemon may be reached through multiple SSH aliases. Acquire and
-# release its project lock on the Docker host. The owner token survives SSH
-# disconnects and identifies a stale lock without allowing another run to clear it.
+# release its project lock on the Docker host.
+#
+# The lock is a kernel flock on the Docker host, held by one long-lived ssh session for the life of the
+# holder (the same idea as the gate slots in tasks/py/gate_slot.py). The kernel drops it the moment the
+# session ends, whether the holder released it, was killed, or lost its connection, so a dead holder can
+# never block the next run and a live holder is never robbed (nothing is stolen by age or by guess).
+#
+# Retaining the lock on purpose (container:sync could not prove the guest is idle) leaves a marker symlink
+# next to the lock file, written over the same session; acquire refuses while the marker exists and names
+# its owner. Clear it with `ssh <host> unlink <marker>` after verifying the helper, workspace and guest.
+project_lock_root="${DOTFILES_PROJECT_LOCK_ROOT:-.local/state/dotfiles-v2/project-locks}"
+
+# Remote side, run by `sh -c` with $1 lock dir, $2 lock file, $3 marker path, $4 owner token, $5 holder description.
+# Replies on stdout: BUSY|RETAINED <details>, or LOCKED, then RETAINED_OK / RETAIN_FAIL for each `retain` line.
+# Reaching EOF on stdin (holder released, died, or disconnected) ends the shell and the kernel frees the flock.
+read -r -d '' _project_lock_remote <<'EOS' || true
+umask 077
+mkdir -p "$1" || exit 2
+exec 9<>"$2" || exit 2
+if ! flock -n 9; then printf 'BUSY %s\n' "$(cat "$2")"; exit 3; fi
+if [ -L "$3" ]; then printf 'RETAINED %s\n' "$(readlink "$3")"; exit 4; fi
+: >"$2"
+printf '%s since %s %s\n' "$4" "$(date '+%Y-%m-%d %H:%M:%S %z')" "$5" >&9
+echo LOCKED
+while read -r cmd; do
+	if [ "$cmd" = retain ]; then
+		if ln -sT -- "$4" "$3"; then echo RETAINED_OK; else echo RETAIN_FAIL; fi
+	fi
+done
+EOS
+
+# Print the first line of $project_lock_out that starts with one of the words in $1, waiting up to ~30 s.
+_project_lock_wait_reply() {
+	local tries=0 line word
+	while ((tries < 150)); do
+		while IFS= read -r line; do
+			for word in $1; do
+				[[ ${line} == "${word}"* ]] && {
+					printf '%s\n' "${line}"
+					return 0
+				}
+			done
+		done <"${project_lock_out}"
+		kill -0 "${project_lock_ssh_pid}" 2>/dev/null || return 1
+		sleep 0.2
+		tries=$((tries + 1))
+	done
+	return 1
+}
+
+# stdin of the lock session: it stays open while the holder process lives, so the kernel frees the flock the moment
+# the holder dies by any means (a watcher, not an inherited descriptor, so a surviving child cannot pin the lock).
+# `retain` and `stop` are requests from this process through files in $2.
+_project_lock_watch() {
+	while kill -0 "$1" 2>/dev/null && [[ -d $2 && ! -e $2/stop ]]; do
+		if [[ -e $2/retain ]]; then
+			echo retain
+			rm -f "$2/retain"
+		fi
+		sleep 0.2
+	done
+}
+
+# End the session (the remote shell exits and the kernel frees the flock), clean up.
+_project_lock_close() {
+	local tries=0
+	: >"${project_lock_dir}/stop"
+	while kill -0 "${project_lock_ssh_pid}" 2>/dev/null && ((tries < 100)); do
+		sleep 0.2
+		tries=$((tries + 1))
+	done
+	kill "${project_lock_ssh_pid}" 2>/dev/null || true
+	wait "${project_lock_ssh_pid}" 2>/dev/null || true
+	rm -rf "${project_lock_dir:?}"
+	project_lock_ssh_pid=""
+}
+
 take_project_lock() {
-	local daemon
+	local daemon reply b64 lock_file
 	: "${host:?}" "${name:?}"
 	# pc-docker.sh supplies the same command array used by the lock's caller.
 	# shellcheck disable=SC2154
@@ -11,21 +86,58 @@ take_project_lock() {
 		echo "could not inspect daemon; nothing changed" >&2; return 1
 	}
 	[[ ${daemon} =~ ^[a-zA-Z0-9:-]+$ ]] || return 1
-	project_lock_path=".local/state/dotfiles-v2/project-locks/${daemon}/${name}"
+	project_lock_path="${project_lock_root}/${daemon}/${name}"
+	lock_file="${project_lock_path}.flock"
 	project_lock_owner="$(uuidgen)" || return 1
-	# On pc, ln -T publishes the holder identity in one exclusive operation,
-	# including when an older invocation already holds a directory at this path.
-	ssh -o BatchMode=yes "${host}" "umask 077; mkdir -p '${project_lock_path%/*}' && ln -sT -- '${project_lock_owner}' '${project_lock_path}'" </dev/null || {
-		echo "could not acquire ${project_lock_path} on ${host}; inspect its holder:" >&2
-		# A holder that retained the lock on purpose printed why in its own run log; name its owner token and age.
-		ssh -o BatchMode=yes "${host}" "test -L '${project_lock_path}' && printf 'held by owner %s since %s\n' \"\$(readlink '${project_lock_path}')\" \"\$(stat -c %y '${project_lock_path}')\"" </dev/null >&2 || true
-		return 1
-	}
+	project_lock_dir="$(mktemp -d)" || return 1
+	project_lock_out="${project_lock_dir}/out"
+	: >"${project_lock_out}"
+	b64="$(printf '%s' "${_project_lock_remote}" | base64 | tr -d '\n')"
+	ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "${host}" \
+		"sh -c \"\$(printf %s '${b64}' | base64 -d)\" sh '${project_lock_path%/*}' '${lock_file}' '${project_lock_path}' '${project_lock_owner}' 'pid $$ on $(hostname -s)'" \
+		< <(_project_lock_watch "$$" "${project_lock_dir}") >"${project_lock_out}" 2>>"${project_lock_dir}/err" &
+	project_lock_ssh_pid=$!
+	reply="$(_project_lock_wait_reply 'LOCKED BUSY RETAINED')" || reply=""
+	case "${reply}" in
+	LOCKED) return 0 ;;
+	BUSY*)
+		echo "could not acquire ${project_lock_path} on ${host}: a live run holds it (${reply#BUSY }); see it with ps on the holder's machine, or wait for it to finish" >&2
+		;;
+	RETAINED*)
+		echo "could not acquire ${project_lock_path} on ${host}: a run retained it on purpose (owner ${reply#RETAINED }); verify the helper, workspace and guest state, then clear it with: ssh ${host} unlink ${project_lock_path}" >&2
+		;;
+	*)
+		echo "could not acquire ${project_lock_path} on ${host}:" >&2
+		cat "${project_lock_dir}/err" >&2 2>/dev/null || true
+		;;
+	esac
+	_project_lock_close
+	return 1
 }
 
 release_project_lock() {
-	ssh -o BatchMode=yes "${host}" "test \"\$(readlink '${project_lock_path}')\" = '${project_lock_owner}' && unlink '${project_lock_path}'" </dev/null || {
-		echo "could not release ${project_lock_path} (owner ${project_lock_owner})" >&2
-		return 1
+	[[ -n ${project_lock_ssh_pid:-} ]] || return 0
+	local rc=0
+	# A session that already ended means the kernel freed the lock while this run was still working.
+	kill -0 "${project_lock_ssh_pid}" 2>/dev/null || {
+		echo "project lock session for ${project_lock_path} on ${host} ended before release (owner ${project_lock_owner}); the lock was not held for the whole run" >&2
+		rc=1
 	}
+	_project_lock_close
+	return "${rc}"
+}
+
+# Keep the lock after this process exits: record a marker on the host over the live session, then close it.
+# The next acquire refuses until the marker is unlinked by hand.
+retain_project_lock() {
+	[[ -n ${project_lock_ssh_pid:-} ]] || return 1
+	local ok=1
+	if kill -0 "${project_lock_ssh_pid}" 2>/dev/null; then
+		: >"${project_lock_dir}/retain" && _project_lock_wait_reply 'RETAINED_OK RETAIN_FAIL' | grep -q '^RETAINED_OK' && ok=0
+	fi
+	_project_lock_close
+	if [[ ${ok} -ne 0 ]]; then
+		echo "could not record the retained marker ${project_lock_path} on ${host}; the lock is now free: verify helper, workspace and guest state before the next run" >&2
+	fi
+	return "${ok}"
 }

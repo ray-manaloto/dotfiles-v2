@@ -17,11 +17,21 @@ if [[ $(printf "%s" "${repo}" | tr "[:upper:]" "[:lower:]") == dotfiles-v2 ]]; t
 	exit 2
 fi
 root="${DOTFILES_TRUSTED_ROOT:?container:project-up runs only through dotfiles-sanctioned}"
+caller="${DOTFILES_CALLER_DIR:?}"
+# container:up builds from, and drift-checks, the git checkout it runs in. The pinned export is not a git checkout and the
+# caller may stand in any worktree, so build from a fresh clone of main: its HEAD is origin/main by construction and no
+# caller state (branch, sha, dirty files) can change the image or trip the drift check. A direct `mise run container:up`
+# keeps the full check.
 command=(mise -C "${root}" run container:up --host pc --project "ray-manaloto/${repo}" --ref main)
 if [[ ${usage_dry_run:-false} == "true" ]]; then
-	printf 'container:project-up: would run:'
+	printf 'container:project-up: would clone origin/main of the caller checkout and run there:'
 	printf ' %q' "${command[@]}"
 	printf '\n'
 	exit 0
 fi
-exec "${command[@]}"
+origin="$(git -C "${caller}" remote get-url origin)"
+build="$(mktemp -d "${TMPDIR:-/tmp}/project-up.XXXXXX")"
+trap 'rm -rf "${build:?}"' EXIT
+git clone -q --depth 1 --branch main --no-tags "${origin}" "${build}/dotfiles-v2" </dev/null
+# The task cwd is DOTFILES_CALLER_DIR (root mise.toml task_config.dir), so point it at the clone for the nested run.
+DOTFILES_CALLER_DIR="${build}/dotfiles-v2" "${command[@]}"
