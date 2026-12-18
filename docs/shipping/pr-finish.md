@@ -170,6 +170,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `--force-live-tabs` records resume IDs before stopping the named tabs. Self-land hands off to an independent terminal
    in the main checkout before closing the caller. Its result and log live under `~/.local/state/dotfiles-v2/land/`.
    Use `mise run pr:land --resume <pr>` from main to finish an interrupted handoff. Verify the
+   If the host mise binary is below the landed `min_version`, mise refuses `mise run pr:land --resume` before the task starts, so
+   the guard inside it cannot repair that state: run the `mise self-update <version> --yes` command that `land-after` printed, in a terminal, then resume.
    change is live afterwards. For tabs left by worktrees landed some other way, `mise run herdr:tidy` lists finished agent
    tabs whose folder is gone, and `--apply` closes them (`--keep a,b` protects named tabs).
    Plans that landed before `plan_close.py` existed stay open: `mise run pwf:landed-audit` (read-only, one `gh pr list`) buckets every

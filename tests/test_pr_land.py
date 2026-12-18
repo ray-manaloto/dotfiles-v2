@@ -108,6 +108,12 @@ def _copy_shipkit_hooks(dest_repo: Path) -> None:
     (dest_repo / "tasks/pr/land-after").write_bytes(
         (LAND.parent / "land-after").read_bytes()
     )
+    # land-after runs the mise floor guard first and stops when it is missing or fails (#1004 B3).
+    (dest_repo / "tasks/py").mkdir(parents=True, exist_ok=True)
+    for name in ("mise_host_floor.py", "deps_bulk_floor.py"):
+        (dest_repo / "tasks/py" / name).write_bytes(
+            (LAND.parents[1] / "py" / name).read_bytes()
+        )
 
 
 @pytest.mark.parametrize(

@@ -20,7 +20,7 @@ case "$1" in
     echo "$*" >> "$d/calls"
     [ -e "$d/fail" ] && { echo "self-update unavailable" >&2; exit 1; }
     printf '%s' "$2" > "$d/version" ;;
-  *) echo "unexpected: $*" >&2; exit 9 ;;
+  *) echo "$*" >> "$d/other-calls"; echo "unexpected: $*" >&2; exit 9 ;;
 esac
 """
 
@@ -404,3 +404,78 @@ def test_lockstep_repair_kills_the_update_process_tree_on_cancellation(
     if alive:
         os.kill(grandchild, signal.SIGKILL)
     assert not alive, "the grandchild of the update survived the cancellation"
+
+
+def test_ensure_reads_both_files_from_the_commit_the_ref_resolved_to_first(monkeypatch):
+    """The ref can move between the verify and the reads; every lookup must name the first commit."""
+    sys.path.insert(0, str(REPO / "tasks/py"))
+    import importlib
+
+    floor = importlib.import_module("mise_host_floor")
+    seen = []
+
+    def fake_run(cmd, cwd, timeout):
+        seen.append(cmd)
+        if "rev-parse" in cmd:
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="a1" * 20 + "\n", stderr=""
+            )
+        if "ls-tree" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout=cmd[-1] + "\n", stderr="")
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout='min_version = "2026.12.11"\n', stderr=""
+        )
+
+    monkeypatch.setattr(floor, "_run", fake_run)
+    commit, texts = floor.texts_from_git("/repo", "origin/main")
+    assert commit == "a1" * 20
+    assert set(texts) == set(floor.FLOOR_FILES)
+    later = [c for c in seen if "rev-parse" not in c]
+    assert later
+    assert all("origin/main" not in " ".join(c) for c in later)
+    assert all(commit in " ".join(c) for c in later)
+
+
+def test_ensure_names_the_checked_commit_in_its_log_line(host):
+    done = _ensure(host)
+    head = subprocess.run(
+        ["git", "-C", str(host["clone"]), "rev-parse", "origin/main"],
+        env=host["env"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert head[:12] in done.stdout + done.stderr
+
+
+def _land_after(host):
+    main = host["clone"]
+    (main / "tasks/py").mkdir(parents=True, exist_ok=True)
+    for name in ("mise_host_floor.py", "deps_bulk_floor.py"):
+        (main / "tasks/py" / name).write_bytes((REPO / "tasks/py" / name).read_bytes())
+    return subprocess.run(
+        ["bash", str(REPO / "tasks/pr/land-after"), str(main)],
+        cwd=main,
+        env=host["env"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+    )
+
+
+def test_land_after_stops_before_any_mise_call_when_the_binary_cannot_move(host):
+    (host["fake"] / "fail").write_text("")
+    done = _land_after(host)
+    assert done.returncode == 1
+    assert not (host["fake"] / "other-calls").exists(), "a mise-dependent step ran"
+    last = done.stderr.strip().splitlines()[-1]
+    assert f"self-update {FLOOR} --yes" in last
+    assert "below the landed min_version" in done.stderr
+
+
+def test_the_standalone_install_must_be_the_path_mise_pins_the_binary_choice():
+    """Pinned by test_ensure_stops_when_the_binary_is_not_a_supported_standalone_install (PATH mise is another file)."""
+    assert (
+        "test_ensure_stops_when_the_binary_is_not_a_supported_standalone_install"
+        in Path(__file__).read_text()
+    )

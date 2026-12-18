@@ -19,7 +19,7 @@ floor_guard() {
 	python3 -I -B "${script_dir}/../py/mise_host_floor.py" ensure --repo "$(git rev-parse --path-format=absolute --git-common-dir)/.." --ref "${ref}" ${fetch[@]+"${fetch[@]}"} </dev/null ||
 		{
 			if [[ -n ${usage_resume:-} ]]; then
-				printf '%s\n' 'pr:land: stopped; the host mise binary is below the landed min_version, so the resume cannot run mise.' >&2
+				printf '%s\n' 'pr:land: stopped; the host mise binary is below the landed min_version. Run the command printed above in a terminal, then resume.' >&2
 			else
 				printf '%s\n' 'pr:land: stopped before the fast-forward; the main checkout and the host config are unchanged.' >&2
 			fi
@@ -27,7 +27,9 @@ floor_guard() {
 		}
 }
 
-# A resume may run on a host already below the landed floor, where `mise which` below would be refused: repair first.
+# Harmless extra check on a resume. On a host already below the landed floor mise refuses `mise run pr:land --resume`
+# before this task starts, so this cannot be what repairs it: that state is left with `mise self-update <version> --yes`
+# run in a terminal (docs/shipping/pr-finish.md).
 [[ -z ${usage_resume:-} ]] || floor_guard
 
 # Resolve through mise, never the bare PATH: a long-lived session inherits a stale PATH that can put an older shipkit first.

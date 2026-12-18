@@ -4,8 +4,16 @@ main_root="$1"
 if [[ ${2:-} != --doctor-only ]]; then
 	# shipkit fast-forwarded main on its own fetch: if that tip carries a higher min_version than pr:land checked, move the
 	# binary now, before the first mise call below (#1004 B3). `mise --version` still answers on a refused host.
-	python3 -I -B "${main_root}/tasks/py/mise_host_floor.py" ensure --repo "${main_root}" --ref HEAD </dev/null ||
-		echo "pr:land: WARNING: the host mise binary is below the landed min_version; run the command printed above" >&2
+	if ! floor_out="$(python3 -I -B "${main_root}/tasks/py/mise_host_floor.py" ensure --repo "${main_root}" --ref HEAD </dev/null 2>&1)"; then
+		# Everything below runs mise and would fail on the version error, burying the cause: stop here, non-zero, so the
+		# land reports failure (a handoff land is resumed with `pr:land --resume` after the fix).
+		printf '%s\n' "${floor_out}" >&2
+		human_cmd="$(printf '%s\n' "${floor_out}" | sed -n 's/.*runs: //p' | tail -n 1)"
+		printf '%s\n' "pr:land: ERROR: the host mise binary is below the landed min_version; the post-land steps need mise and did not run." >&2
+		printf '%s\n' "pr:land: run in a terminal, then resume: ${human_cmd:-mise self-update <version> --yes}" >&2
+		exit 1
+	fi
+	printf '%s\n' "${floor_out}"
 	(cd "${HOME}" && mise -C "${HOME}" run -q host:trust </dev/null) ||
 		echo "pr:land: WARNING: host:trust failed; run 'mise run host:trust'" >&2
 	# Trust managed pinned Codex plugin hooks and the repo-declared user hooks (D37, D103); leave every other modified/untrusted hook for explicit review.

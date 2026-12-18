@@ -58,7 +58,7 @@ def floors_from_texts(texts):
 
 
 def texts_from_git(repo, ref):
-    """Read the floor files present at `ref`; an unknown ref or an unreadable file is an error (fail closed)."""
+    """Return (commit, texts): the floor files present at the commit `ref` resolves to; an unknown ref or an unreadable file is an error (fail closed)."""
     try:
         verify = _run(
             [
@@ -75,26 +75,30 @@ def texts_from_git(repo, ref):
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(f"cannot run git: {exc}") from exc
-    if verify.returncode != 0:
+    commit = verify.stdout.strip()
+    if verify.returncode != 0 or not commit:
         raise RuntimeError(f"cannot resolve {ref} in {repo}")
+    # Every later lookup names this commit, never the mutable ref, so a ref that moves mid-read cannot mix two trees.
     texts = {}
     for rel in FLOOR_FILES:
         try:
             listed = _run(
-                ["git", "-C", str(repo), "ls-tree", "--name-only", ref, "--", rel],
+                ["git", "-C", str(repo), "ls-tree", "--name-only", commit, "--", rel],
                 "/",
                 30,
             )
             shown = None
             if listed.returncode == 0 and listed.stdout.strip():
-                shown = _run(["git", "-C", str(repo), "show", f"{ref}:{rel}"], "/", 30)
+                shown = _run(
+                    ["git", "-C", str(repo), "show", f"{commit}:{rel}"], "/", 30
+                )
         except (OSError, subprocess.SubprocessError) as exc:
             raise RuntimeError(f"cannot run git: {exc}") from exc
         if listed.returncode != 0 or (shown is not None and shown.returncode != 0):
-            raise RuntimeError(f"cannot read {rel} at {ref}")
+            raise RuntimeError(f"cannot read {rel} at {commit}")
         if shown is not None:  # a file absent at the ref declares no floor
             texts[rel] = shown.stdout
-    return texts
+    return commit, texts
 
 
 def texts_from_dir(root):
@@ -167,12 +171,14 @@ def ensure(repo, ref, fetch=False):
         )
         return 1
     try:
-        floors = floors_from_texts(texts_from_git(repo, ref))
+        commit, texts = texts_from_git(repo, ref)
+        floors = floors_from_texts(texts)
     except RuntimeError as exc:
         print(f"{_PREFIX}: STOP: {exc}; nothing was changed", file=sys.stderr)
         return 1
+    at = f"{ref} ({commit[:12]})"
     if not floors:
-        print(f"{_PREFIX}: {ref} declares no min_version; nothing to do")
+        print(f"{_PREFIX}: {at} declares no min_version; nothing to do")
         return 0
     required = max(floors.values(), key=deps_bulk_floor._version)
     selected = shutil.which("mise")
@@ -188,11 +194,11 @@ def ensure(repo, ref, fetch=False):
         print(f"{_PREFIX}: STOP: {exc}; nothing was changed", file=sys.stderr)
         return 1
     if not _older(running, required):
-        print(f"{_PREFIX}: mise {running} meets min_version {required} at {ref}")
+        print(f"{_PREFIX}: mise {running} meets min_version {required} at {at}")
         return 0
     command = f"{selected} self-update {required} --yes"
     print(
-        f"{_PREFIX}: mise {running} is below the incoming min_version {required} at {ref}; "
+        f"{_PREFIX}: mise {running} is below the incoming min_version {required} at {at}; "
         "moving the binary forward first",
         file=sys.stderr,
     )
@@ -240,7 +246,7 @@ def ensure(repo, ref, fetch=False):
             file=sys.stderr,
         )
         return 1
-    print(f"{_PREFIX}: moved mise {running} -> {now} (min_version {required})")
+    print(f"{_PREFIX}: moved mise {running} -> {now} (min_version {required} at {at})")
     return 0
 
 
