@@ -5651,6 +5651,49 @@ def test_pr_ship_refuses_shipkit_without_docs_only_skips(tmp_path) -> None:
     assert not (tmp_path / "argv.txt").exists()
 
 
+def test_pr_ship_prints_failed_hook_steps_when_shipkit_refuses(tmp_path) -> None:
+    """A refused push names the failed hk steps and doctor checks of this run, not stale ones (#1004 B1)."""
+    cmd, env = _pr_ship_sandbox(tmp_path, "")
+    fake_bin = _fake_shipkit(tmp_path, with_docs_only_skips=True)
+    (fake_bin / "shipkit").write_text(
+        '#!/bin/sh\n[ "$*" = "pr ship --help" ] && { echo --allow-docs-only-skips; exit 0; }\nexit 1\n',
+        encoding="utf-8",
+    )
+    env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
+    work = env["_WORK"]
+    gd = Path(
+        subprocess.check_output(
+            ["git", "rev-parse", "--absolute-git-dir"], cwd=work, text=True
+        ).strip()
+    )
+    (gd / "hk").mkdir(exist_ok=True)
+    log = gd / "hk" / "output.log"
+    log.write_text(
+        "betterleaks stderr (passed):\nno leaks\n\n"
+        "verification-budget stderr (failed):\nFAIL the cause\n\nsecond line\n\n"
+        "typos stderr (passed):\nclean\n",
+        encoding="utf-8",
+    )
+    doctor = gd / "hk" / "doctor-failures.log"
+    doctor.write_text("FAIL mise-lock-fresh: stale\n", encoding="utf-8")
+    run = lambda: subprocess.run(  # noqa: E731
+        cmd, cwd=work, env=env, capture_output=True, text=True, timeout=120, check=False
+    )
+    # Logs left by an earlier push are older than this run's marker and stay unprinted.
+    for f in (log, doctor):
+        os.utime(f, (1, 1))
+    old = run()
+    assert old.returncode == 1
+    assert "FAIL the cause" not in old.stderr and "mise-lock-fresh" not in old.stderr
+    for f in (log, doctor):
+        os.utime(f, (4_000_000_000, 4_000_000_000))
+    new = run()
+    assert new.returncode == 1
+    assert "FAIL the cause" in new.stderr and "second line" in new.stderr
+    assert "no leaks" not in new.stderr and "clean" not in new.stderr
+    assert "FAIL mise-lock-fresh: stale" in new.stderr
+
+
 def test_pr_ship_keeps_cached_gates_skip_explicit(tmp_path) -> None:
     """A matching receipt is checked inside shipkit's head-bound gate hook, unless explicitly skipped."""
     for name, explicit_skip in (("automatic", False), ("explicit", True)):

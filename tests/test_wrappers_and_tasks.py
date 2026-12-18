@@ -1080,7 +1080,7 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
         text=True,
     ).strip()
     assert pre_commit_cmd.endswith("hk run pre-commit --from-hook --staged")
-    assert pre_push_cmd.endswith("doctor project'")
+    assert "doctor project -J" in pre_push_cmd and pre_push_cmd.endswith('exit "$rc"\'')
 
 
 # Pure live-host checks implemented as mise tasks: wrapped by tasks/py/host_check.sh.
@@ -1130,7 +1130,64 @@ def test_host_doctor_checks_skip_in_repo_scope_and_pre_push_sets_it() -> None:
         check=True,
     ).stdout
     assert "DOTFILES_DOCTOR_SCOPE=repo sh -c" in pre_push
-    assert pre_push.rstrip().endswith("doctor project'")
+    assert "doctor project -J" in pre_push
+
+
+def test_pre_push_doctor_hook_prints_only_failures_on_stderr(tmp_path: Path) -> None:
+    """A failed push shows the failed checks last, on stderr, and nothing on stdout (#1004 B1)."""
+    block = global_config(REPO_ROOT / "unix/home/.config/mise")["dotfiles"][
+        "~/.gitconfig/gh-doctor"
+    ]["block"]
+    gitconfig = tmp_path / "gitconfig"
+    gitconfig.write_text(block, encoding="utf-8")
+    report = {
+        "errors": [],
+        "checks": [
+            {"name": "good-one", "description": "d", "status": "pass", "message": None},
+            {
+                "name": "bad-one",
+                "description": "what it checks",
+                "status": "fail",
+                "message": "the cause",
+                "hint": "do this",
+            },
+        ],
+    }
+    (tmp_path / "report.json").write_text(json.dumps(report), encoding="utf-8")
+    fake = tmp_path / "bin" / "mise"
+    fake.parent.mkdir()
+    # `mise doctor project -J` prints the report and exits 1; `mise x jq -- jq ...` runs the real jq.
+    fake.write_text(
+        '#!/bin/sh\n[ "$1" = x ] && { shift 4; exec jq "$@"; }\ncat "$FAKE_REPORT"\nexit 1\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    cmd = subprocess.check_output(
+        [
+            "git",
+            "config",
+            "--file",
+            str(gitconfig),
+            "--get",
+            "hook.gh-doctor-pre-push.command",
+        ],
+        text=True,
+    ).strip()
+    env = {
+        "PATH": f"{fake.parent}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "FAKE_REPORT": str(tmp_path / "report.json"),
+    }
+    proc = subprocess.run(
+        ["sh", "-c", cmd], env=env, capture_output=True, text=True, check=False
+    )
+    assert proc.returncode == 1
+    assert proc.stdout == ""
+    assert proc.stderr.splitlines() == [
+        "FAIL bad-one: what it checks",
+        "  the cause",
+        "  hint: do this",
+    ]
 
 
 def test_host_check_helper_rejects_missing_command() -> None:

@@ -160,6 +160,7 @@ if [[ ${DOTFILES_GATE_SHIP_HELD:-} == 1 && ${DOTFILES_GATE_HELD:-} =~ ^(s1|s2|s3
 		export DOTFILES_PR_SHIPKIT_PID DOTFILES_PR_SHIP_REPO DOTFILES_PR_SHIP_BRANCH
 		export DOTFILES_PR_SHIP_REAL_GIT DOTFILES_PR_SHIP_ADAPTER_DIR
 		export DOTFILES_PR_SHIP_ORIGINAL_PATH PATH
+		adapter_pinned=1
 	fi
 fi
 
@@ -196,4 +197,27 @@ unset MISE_IGNORED_CONFIG_PATHS MISE_TRUSTED_CONFIG_PATHS
 unset UV_PYTHON PYTEST_XDIST_AUTO_NUM_WORKERS
 # The push gate requires the review receipt only when this ship ran the step above (an older ship from main cannot write one).
 export DOTFILES_PREPUSH_REVIEW=1
-DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}
+
+# shipkit shows only the head of a failed pre-push hook's stderr, which hid the cause of three refused pushes (#1003, #1004). When it
+# exits non-zero, print the failed hk steps (hk's own <git dir>/hk/output.log) and the failed doctor checks the pre-push doctor hook
+# recorded, only files not older than this run's marker, since older ones belong to an earlier push.
+report_failed_hooks() {
+	local gd out
+	gd="$(git rev-parse --absolute-git-dir 2>/dev/null)" || return 0
+	if [[ -e ${gd}/hk/doctor-failures.log && ! ${ship_marker} -nt ${gd}/hk/doctor-failures.log ]]; then
+		printf '%s\n' 'pr:ship: failed doctor checks (pre-push):' >&2
+		tail -n 80 "${gd}/hk/doctor-failures.log" >&2
+	fi
+	if [[ -e ${gd}/hk/output.log && ! ${ship_marker} -nt ${gd}/hk/output.log ]]; then
+		out="$(awk '/^[^ ]+ (stderr|stdout) \((passed|failed)\):$/ { show = ($0 ~ /\(failed\):$/) } show' "${gd}/hk/output.log" | tail -n 80)"
+		[[ -z ${out} ]] || printf '%s\n%s\n' 'pr:ship: failed hk steps (pre-push), from hk/output.log:' "${out}" >&2
+	fi
+}
+ship_marker="$(mktemp)"
+trap 'rm -f "${ship_marker}"' EXIT
+# Run shipkit as a child so the report can follow a refusal. The git and gh adapters accept a call only from shipkit's own pid, so the
+# child shell sets its own pid for both (`exec` keeps it), and for the git adapter only when this ship installed it, never from an outer ship's.
+ship_rc=0
+DOTFILES_PR_SHIP=1 sh -c 'DOTFILES_DRAFT_PARENT=$$; export DOTFILES_DRAFT_PARENT; if [ "$1" = 1 ]; then DOTFILES_PR_SHIPKIT_PID=$$; export DOTFILES_PR_SHIPKIT_PID; fi; shift; exec "$@"' sh "${adapter_pinned:-0}" "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"} || ship_rc=$?
+[[ ${ship_rc} -eq 0 ]] || report_failed_hooks
+exit "${ship_rc}"
