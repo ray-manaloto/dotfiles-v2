@@ -1342,23 +1342,33 @@ def _stop_leaf_groups(procs: list[subprocess.Popen]) -> None:
 
 
 def repair_floor_before_targets(wanted: list[str], held: dict, root: Path) -> str:
-    """Repair a too-old host mise binary once before the targets start; returns an error text, "" when fine or skipped.
+    """Check the host mise binary once before the targets start; returns an error text, "" when fine or skipped.
 
-    The other targets run `mise -C ... run` on this host in parallel with the mac target, so a binary that cannot be
-    repaired would fail all of them with the same version error: the caller stops the run instead. A held or absent Mac
-    target is never touched, so a hold also holds the binary update."""
-    if "mac" not in wanted or "mac" in held:
+    Every target (mac, pc, vm, ctr-*, proj-*) runs `mise -C ... run` on this host, in parallel with the mac target, so a
+    binary below the floor would fail all of them with the same version error: the caller stops the run instead. The
+    binary is moved only when the mac target runs (a hold also holds the binary update); otherwise a too-old binary
+    stops the run with the command for a person."""
+    runnable = [
+        name
+        for name in wanted
+        if not (held.get(name) or (held.get("pc") if is_proj(name) else None))
+    ]
+    if not runnable:
         return ""
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    rc, text = run_floor_repair(Path(common).parent if common else root)
+    rc, text = run_floor_repair(
+        Path(common).parent if common else root, update="mac" in runnable
+    )
     if rc == 0:
         return ""
-    return f"host mise is below the checkout's min_version and could not be moved (rc={rc}): {text}"[
+    return f"host mise does not meet the checkout's min_version and was not moved (rc={rc}): {text}"[
         :900
     ]
 
 
-def run_floor_repair(repo: Path, script: Path | None = None) -> tuple[int, str]:
+def run_floor_repair(
+    repo: Path, script: Path | None = None, update: bool = True
+) -> tuple[int, str]:
     """Run `mise_host_floor.py ensure` for the main checkout HEAD in its own process group; (rc, stderr tail).
 
     Its own group, so a cancellation (SIGTERM raises SystemExit here) kills the self-update and anything it started
@@ -1376,6 +1386,7 @@ def run_floor_repair(repo: Path, script: Path | None = None) -> tuple[int, str]:
                 str(repo),
                 "--ref",
                 "HEAD",
+                *([] if update else ["--no-update"]),
             ],
             stdin=subprocess.DEVNULL,
             stderr=err,

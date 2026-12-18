@@ -161,8 +161,8 @@ def _replaceable(executable):
     return os.access(os.path.dirname(os.path.realpath(executable)), os.W_OK)
 
 
-def ensure(repo, ref, fetch=False):
-    """Return 0 when the binary meets the floor at `ref` (after moving it forward if needed), else 1."""
+def ensure(repo, ref, fetch=False, update=True):
+    """Return 0 when the binary meets the floor at `ref` (after moving it forward if needed), else 1. `update=False` never moves it."""
     if fetch and not _fetch(repo, ref):
         # A stale origin/main could miss the new floor, and the land needs the network anyway.
         print(
@@ -197,6 +197,13 @@ def ensure(repo, ref, fetch=False):
         print(f"{_PREFIX}: mise {running} meets min_version {required} at {at}")
         return 0
     command = f"{selected} self-update {required} --yes"
+    if not update:
+        print(
+            f"{_PREFIX}: STOP: mise {running} is below the incoming min_version {required} at {at} and this run does "
+            f"not update the binary. Nothing was changed. A human runs: {command}",
+            file=sys.stderr,
+        )
+        return 1
     print(
         f"{_PREFIX}: mise {running} is below the incoming min_version {required} at {at}; "
         "moving the binary forward first",
@@ -259,8 +266,11 @@ def main(argv):
     one.add_argument("--repo", required=True)
     one.add_argument("--ref", required=True)
     one.add_argument("--fetch", action="store_true")
+    one.add_argument(
+        "--no-update", action="store_true", help="report only; never self-update"
+    )
     args = parser.parse_args(argv)
-    return ensure(os.path.abspath(args.repo), args.ref, args.fetch)
+    return ensure(os.path.abspath(args.repo), args.ref, args.fetch, not args.no_update)
 
 
 if __name__ == "__main__":
