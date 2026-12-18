@@ -4521,6 +4521,7 @@ def test_managed_claude_settings_turn_off_connector_plugins() -> None:
     assert data["enabledPlugins"] == {
         "finance@synced": False,
         "productivity@synced": False,
+        "skill-creator@synced": False,
     }
 
 
