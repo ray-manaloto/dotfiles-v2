@@ -144,11 +144,11 @@ that require owner review.
   never automerge. `lockFileMaintenance` age is `null` in the preset.
 - `github:kenn-io/agentsview` is held on the dashboard: the pc hub's AgentsView daemon
   runs the long embedding build, so a new release waits for the owner's go-ahead.
-- The `mise` group (every pin site of mise: `min_version` in `mise.toml` and the user-global config, the
+- The `mise` group (the pin sites of mise, including `min_version` in `mise.toml` and the user-global config, the
   `jdx/mise-action` version, `MISE_VER`, the `ghcr.io/jdx/mise` image) never automerges: a local `packageRules`
   entry sets `automerge: false` for `jdx/mise`, `jdxcode/mise` and `ghcr.io/jdx/mise`, which applies after the
   shared preset's group. A bump raises the mise floor on every host, so a host with an older binary refuses every
-  mise call (which also fails the dcg guard closed) until mise is updated by hand, and a release can add a
+  mise call until mise is updated by hand, and a release can add a
   deprecation warning that turns `mise-doctor-clean` red; required CI sees neither (#858 merged itself
   that way). The lead merges it after a live proof on every environment that runs it. The
   `renovate-mise-no-automerge` doctor check fails if the rule goes missing.
