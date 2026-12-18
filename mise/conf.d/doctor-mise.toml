@@ -131,8 +131,8 @@ run = '''
 command -v dcg >/dev/null || { echo "dcg-policy-verdicts: dcg is not on PATH" >&2; exit 1; }
 top=$(git rev-parse --show-toplevel) || exit 1
 cfg="$top/unix/home/.config/dcg/config.toml"; rc=0
-v() { out=$(printf '%s' "$2" | DCG_CONFIG="$cfg" dcg test --stdin --dialect posix --format json 2>&1)
-  printf '%s\n' "$out" | grep -q "\"decision\": \"$1\"" && { [ -z "$3" ] || printf '%s\n' "$out" | grep -q "\"rule_id\": \"$3\""; } || { echo "dcg-policy-verdicts: want $1 $3 for: $2" >&2; rc=1; }; }
+v() { rule=${3:-}; out=$(printf '%s' "$2" | DCG_CONFIG="$cfg" dcg test --stdin --dialect posix --format json 2>&1) || true
+  printf '%s\n' "$out" | grep -q "\"decision\": \"$1\"" && { [ -z "$rule" ] || printf '%s\n' "$out" | grep -q "\"rule_id\": \"$rule\""; } || { echo "dcg-policy-verdicts: want $1 $rule for: $2" >&2; rc=1; }; }
 v allow 'rm -rf ~/dev/tmp/dcg-doctor/build' # dev-root: ok
 v deny 'rm -rf ~/dev/tmp' core.filesystem:rm-rf-general # dev-root: ok
 v deny 'rm -rf ~/dev/tmp/x/../../.ssh' core.filesystem:rm-rf-root-home # dev-root: ok
