@@ -2160,10 +2160,10 @@ _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PA
 # workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
 # of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
 _APT_MIRROR_WORKFLOW_SHA256 = (
-    "277493d7b112f472d9d56cef2177bba79063e9b40c4ee083512801012b6ee57c"
+    "0c1b5dc1813a8a864df9164f9cfbf2d8b69426506258fa230e03ac2ee205b1e1"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
-    "0250ab3fa4983acbfd266299fc10d8a99b2ee15c34a25a20fbb00ca4fb2a022e"
+    "a4beef33201145d58f79795434f3d749cbb762d162003e27e1dc4ea9d98a2b83"
 )
 
 
@@ -2234,13 +2234,35 @@ def _run_instructions(body: str) -> list[str]:
     return runs
 
 
+# Renovate-managed values are masked before hashing, so a routine bump does not trip
+# apt-mirror-pin's review gate: a mise CalVer (`version: YYYY.N.N` in a jdx/mise-action step)
+# and an action's commit SHA with its version comment (D154). Every other byte stays pinned.
+# Renovate cannot recompute this digest (it is no datasource value, and the Mend-hosted app
+# runs no postUpgradeTasks).
+# Match the reviewed step layout only. Nested run text and unrelated inputs stay pinned.
+_ACTION_PIN = re.compile(
+    r"^(        uses: [A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@)[0-9a-f]{40}(?: # v[0-9]+(?:\.[0-9]+)*)?$"
+)
+
+
 def _normalized_digest(text: str) -> str:
-    """sha256 of *text* without comment-only lines, blank lines and trailing whitespace."""
-    lines = [
-        ln.rstrip()
-        for ln in text.splitlines()
-        if ln.strip() and not ln.lstrip().startswith("#")
-    ]
+    """sha256 of *text* without comment/blank lines, trailing space and Renovate pins."""
+    lines = []
+    for ln in text.splitlines():
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            continue
+        ln = ln.rstrip()
+        # Literal mask tokens in the source must never impersonate a valid pin.
+        if "<sha>" in ln or "<mise-calver>" in ln:
+            ln = "\\" + ln
+        if lines[-2:] == ["        uses: jdx/mise-action@<sha>", "        with:"]:
+            ln = re.sub(
+                r"^(          version: )[0-9]{4}\.[0-9]+\.[0-9]+$",
+                r"\1<mise-calver>",
+                ln,
+            )
+        ln = _ACTION_PIN.sub(r"\1<sha>", ln)
+        lines.append(ln)
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 

@@ -44,7 +44,9 @@ Mend-hosted Renovate cannot run `postUpgradeTasks`, and its `mise lock` runs wit
   re-validates from the default branch (it also runs only for the run of
   `.github/workflows/renovate-relock.yml` and publishes only when the branch's copy equals the
   default branch's, so a branch that bumps an action pin there is skipped, with a warning, until
-  Renovate rebases it; the `renovate[bot]` actor id is what authenticates the push). The App
+  Renovate rebases it. The one exception is the calendar `version:` value of the `jdx/mise-action`
+  step: both copies are compared with only that value masked, so a mise bump still relocks (a
+  non-calendar value, another action or any other edit still blocks); the `renovate[bot]` actor id is what authenticates the push). The App
   key is reachable only through the default branch's publish workflow and the environment's
   branch rule.
 - A backend that emits a lock sidecar other than the four sidecar names listed in the publish-workflow bullet makes the publish step fail
