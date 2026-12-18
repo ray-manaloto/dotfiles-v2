@@ -300,6 +300,22 @@
       "verdict": "free"
     },
     {
+      "command": "mise run container:up --host pc --project ray-manaloto/x --ref main --host -oProxyCommand=id --ref main",
+      "verdict": "ask"
+    },
+    {
+      "command": "mise run container:up --host=evil --project ray-manaloto/x --ref main",
+      "verdict": "ask"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"--name\",\"n\",\"go\"]' --env X=1",
+      "verdict": "free"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --space 2 --name n --folder /x --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"--name\",\"n\",\"go\"]'",
+      "verdict": "ask"
+    },
+    {
       "command": "~/.local/bin/dotfiles-sanctioned agents:launch fix-flake",
       "verdict": "allow"
     },
