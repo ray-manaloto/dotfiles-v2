@@ -95,10 +95,10 @@ run = "python3 -I -B tasks/py/doctor_checks.py mise-version-parity"
 hint = "Keep mise version pins synchronized across Dockerfile, tasks/vm/up, tasks/pc/up (incl. PACKSLIP_MISE_PIN), tasks/env/doctor, .github/workflows jdx/mise-action version:, mise.toml, config.toml, and AGENTS.md. Details: `mise run doctor:explain mise-version-parity`."
 
 [doctor.checks.mise-host-floor]
-description = "The mise binary running on this host equals the pin (min_version); live host only, skipped in repo scope. A binary below the floor cannot even start this doctor, so the pr:land and lock-step `ensure` step is the protection and this row is the drift report"
+description = "The mise binary running on this host is at or above the floor (min_version); live host only, skipped in repo scope. A binary below the floor cannot even start this doctor, so the pr:land and lock-step `ensure` step is the protection and this row is the drift report"
 timeout = "60s"
-run = '''sh tasks/py/host_check.sh sh -c 'pin=$(sed -n "s/^min_version = \"\(.*\)\"/\1/p" mise.toml); have=$(mise --version | cut -d" " -f1); test -n "$pin" && test "$have" = "$pin" || { echo "mise-host-floor: mise $have, pin $pin. Below: run mise self-update $pin --yes. Ahead: never downgrade, move the pin forward in every pin site." >&2; exit 1; }' '''
-hint = "Below the pin: run the printed `mise self-update <pin> --yes` from a human terminal. Ahead of the pin: never downgrade; move the pin forward in every pin site. Details: `mise run doctor:explain mise-host-floor`."
+run = '''sh tasks/py/host_check.sh sh -c 'pin=$(sed -n "s/^min_version = \"\(.*\)\"/\1/p" mise.toml); have=$(mise --version | cut -d" " -f1); test -n "$pin" && test "$(printf "%s\n%s\n" "$pin" "$have" | sort -V | head -n 1)" = "$pin" || { echo "mise-host-floor: mise $have, floor $pin. Below: run mise self-update $pin --yes. Ahead of the floor is fine; never downgrade." >&2; exit 1; }' '''
+hint = "Below the pin: run the printed `mise self-update <pin> --yes` from a human terminal. Ahead of the floor is fine: the floor rises in its own PR once every environment runs the binary. Details: `mise run doctor:explain mise-host-floor`."
 
 [doctor.checks.packslip-mise-pin]
 description = "PACKSLIP_MISE_PIN in tasks/vm/up and tasks/pc/up is the signer of the pinned mise release (verified with the pinned packslip; warns and skips when offline locally, fails when skipped in CI)"
