@@ -33,6 +33,7 @@ re-add a rule the preset covers; change the preset instead.
    status check on the branch is green (`ignoreTests` is unset, so a red or
    pending check blocks it). `lockFileMaintenance` runs weekly (`before 6am on monday`, Chicago time) and
    follows the same merge path.
+   The `mise` group (below) is the exception: Renovate opens and updates it but never merges it.
 4. **Target sync.** Merging updates the repo only. Rolling the new pins onto the
    Day-1 targets (`pc`, `mac`, `vm`) is `env:converge` (planned, not shipped: no such task exists yet); until it lands,
    `container:up` / `container:sync` and `vm:up` / `vm:sync` apply them.
@@ -143,6 +144,14 @@ that require owner review.
   never automerge. `lockFileMaintenance` age is `null` in the preset.
 - `github:kenn-io/agentsview` is held on the dashboard: the pc hub's AgentsView daemon
   runs the long embedding build, so a new release waits for the owner's go-ahead.
+- The `mise` group (the pin sites of mise, including `min_version` in `mise.toml` and the user-global config, the
+  `jdx/mise-action` version, `MISE_VER`, the `ghcr.io/jdx/mise` image) never automerges: a local `packageRules`
+  entry sets `automerge: false` for `jdx/mise`, `jdxcode/mise` and `ghcr.io/jdx/mise`, which applies after the
+  shared preset's group. A bump raises the mise floor on every host, so a host with an older binary refuses every
+  mise call until mise is updated by hand, and a release can add a
+  deprecation warning that turns `mise-doctor-clean` red; required CI sees neither (#858 merged itself
+  that way). The lead merges it after a live proof on every environment that runs it. The
+  `renovate-mise-no-automerge` doctor check fails if the rule goes missing.
 - `ollama` gets its own PR and never automerges: it is pinned in `config.pc.toml`
   and `mise.pc.lock`. The pc Hub installer and service constants moved to
   `ray-manaloto/pc-hub`, so dotfiles no longer carries the other two pins.

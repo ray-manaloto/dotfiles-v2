@@ -274,6 +274,11 @@
       automerge: false,
     },
     {
+      description: "The mise group (every pin site the shared preset's `mise` group collects: min_version floors, jdx/mise-action version, MISE_VER, the ghcr.io/jdx/mise image) is never automerged. A bump raises the mise floor on every host: a host with an older binary refuses every mise call until mise is updated by hand, and a release can add a deprecation warning that turns the mise-doctor-clean check red; required CI runs neither (#858 merged itself that way). A human-directed merge follows a live proof on every environment. Renovate still opens and updates the PR. Local rules apply after the preset, so this wins over the preset's group.",
+      matchPackageNames: ["jdx/mise", "jdxcode/mise", "ghcr.io/jdx/mise"],
+      automerge: false,
+    },
+    {
       description: "Keep held deps out of the all-non-major group: Renovate gates a group on dashboard approval if any member needs it and automerges only if every member may, so one held dep would block every daily update. tailscale and Ubuntu minors are held below; the policy repos are held by the shared preset (hk and hk-config keep the preset's own groups).",
       matchPackageNames: [
         "ubuntu",
