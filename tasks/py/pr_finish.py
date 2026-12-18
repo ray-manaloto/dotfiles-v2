@@ -1388,6 +1388,7 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
         ],
         label="fetch origin main",
     )
+    tip = "refs/remotes/origin/main"
     if not args.dry_run:
         tip = run([*git, "rev-parse", "refs/remotes/origin/main"]).strip()
         held = subprocess.run(
@@ -1404,9 +1405,27 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
             raise Fail(
                 f"the main checkout changed during the finish (on {now}, or dirty); fast-forward it by hand"
             )
+    # The fast-forward makes the new min_version live (~/.config/mise resolves into this checkout): move this host's mise
+    # binary to it first, or stop before anything changes (#1004 B3).
     run_step(
         args,
-        [*git, "merge", "--ff-only", "refs/remotes/origin/main"],
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(Path(__file__).resolve().parent / "mise_host_floor.py"),
+            "ensure",
+            "--repo",
+            main_root,
+            "--ref",
+            tip,
+        ],
+        label="mise host floor (binary meets the incoming min_version)",
+        echo_stderr=True,
+    )
+    run_step(
+        args,
+        [*git, "merge", "--ff-only", tip],
         label="fast-forward the main checkout",
     )
     if not args.dry_run:
