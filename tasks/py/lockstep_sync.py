@@ -385,8 +385,9 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
         "mac": {
             "up": None,
             "sync": [
-                # First: the dotfiles apply below renders the new min_version. Move this host's mise binary to it
-                # before that, while the old config still lets mise run, or stop with the command for a human.
+                # First: ~/.config/mise resolves into the main checkout, so a fast-forward outside pr:land and pr:finish
+                # can already have made the new min_version live. `mise --version` still answers on a refused host, so
+                # this moves the binary forward (or stops with the command for a human) before any `mise run` below.
                 (
                     "mise-floor",
                     [

@@ -141,6 +141,57 @@ def test_ensure_stops_when_the_binary_is_not_a_supported_standalone_install(host
     assert f"self-update {FLOOR} --yes" in done.stderr
 
 
+def test_ensure_stops_when_the_fetch_fails(host):
+    _git(
+        host["clone"],
+        "remote",
+        "set-url",
+        "origin",
+        "/nonexistent/origin.git",
+        env=host["env"],
+    )
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(SCRIPT),
+            "ensure",
+            "--repo",
+            str(host["clone"]),
+            "--ref",
+            "origin/main",
+            "--fetch",
+        ],
+        env=host["env"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+    )
+    assert done.returncode == 1
+    assert "could not fetch" in done.stderr
+    assert not (host["fake"] / "calls").exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can always write")
+def test_ensure_does_not_try_to_update_a_system_install(host):
+    real = host["home"] / "system/bin"
+    real.mkdir(parents=True)
+    (real / "mise").write_bytes(host["mise"].read_bytes())
+    (real / "mise").chmod(0o755)
+    host["mise"].unlink()
+    host["mise"].symlink_to(real / "mise")
+    real.chmod(0o555)
+    try:
+        done = _ensure(host)
+    finally:
+        real.chmod(0o755)
+    assert done.returncode == 1
+    assert "not writable" in done.stderr
+    assert "pc:up" in done.stderr
+    assert not (host["fake"] / "calls").exists()
+
+
 def test_ensure_fails_closed_on_an_unreadable_ref_or_version(host):
     assert _ensure(host, ref="origin/nope").returncode == 1
     (host["fake"] / "version").write_text("not-a-version")

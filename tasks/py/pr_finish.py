@@ -1404,6 +1404,24 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
             raise Fail(
                 f"the main checkout changed during the finish (on {now}, or dirty); fast-forward it by hand"
             )
+    # The fast-forward makes the new min_version live (~/.config/mise resolves into this checkout): move this host's mise
+    # binary to it first, or stop before anything changes (#1004 B3).
+    run_step(
+        args,
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(Path(__file__).resolve().parent / "mise_host_floor.py"),
+            "ensure",
+            "--repo",
+            main_root,
+            "--ref",
+            "refs/remotes/origin/main",
+        ],
+        label="mise host floor (binary meets the incoming min_version)",
+        echo_stderr=True,
+    )
     run_step(
         args,
         [*git, "merge", "--ff-only", "refs/remotes/origin/main"],

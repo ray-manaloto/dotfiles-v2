@@ -126,27 +126,33 @@ def _older(running, required):
 
 
 def _fetch(repo, ref):
-    """Best effort: refresh origin/<branch> so the incoming floor is read from the merged tip."""
+    """Refresh origin/<branch> so the incoming floor is read from the merged tip; False when it fails."""
     if not ref.startswith("origin/"):
-        return
+        return True
     branch = ref.removeprefix("origin/")
     try:
         result = _run(
             ["git", "-C", str(repo), "fetch", "--quiet", "origin", branch], "/", 120
         )
     except (OSError, subprocess.SubprocessError):
-        result = None
-    if result is None or result.returncode != 0:
-        print(
-            f"{_PREFIX}: WARNING: could not fetch {ref}; using the local copy",
-            file=sys.stderr,
-        )
+        return False
+    return result.returncode == 0
+
+
+def _replaceable(executable):
+    """self-update swaps the binary in place, so the user needs write access to its real directory."""
+    return os.access(os.path.dirname(os.path.realpath(executable)), os.W_OK)
 
 
 def ensure(repo, ref, fetch=False):
     """Return 0 when the binary meets the floor at `ref` (after moving it forward if needed), else 1."""
-    if fetch:
-        _fetch(repo, ref)
+    if fetch and not _fetch(repo, ref):
+        # A stale origin/main could miss the new floor, and the land needs the network anyway.
+        print(
+            f"{_PREFIX}: STOP: could not fetch {ref}; nothing was changed",
+            file=sys.stderr,
+        )
+        return 1
     try:
         floors = floors_from_texts(texts_from_git(repo, ref))
     except RuntimeError as exc:
@@ -186,6 +192,14 @@ def ensure(repo, ref, fetch=False):
         )
         return 1
     command = f"{executable} self-update {required} --yes"
+    if not _replaceable(executable):
+        print(
+            f"{_PREFIX}: STOP: {executable} is not writable by this user (a system install). Nothing was changed. "
+            f"Reinstall the pinned version through this environment's bootstrap (pc:up, vm:up or container:up), "
+            f"or a user with write access runs: {command}",
+            file=sys.stderr,
+        )
+        return 1
     try:
         update = _run([str(executable), "self-update", required, "--yes"], "/", 600)
     except (OSError, subprocess.SubprocessError) as exc:

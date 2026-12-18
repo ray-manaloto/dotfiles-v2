@@ -1398,3 +1398,25 @@ def test_red_main_sync_refuses_the_merge_and_the_lead_flag_passes(tmp_path):
     passed = finish(f, *NO_NEW, *flags)
     assert passed.returncode == 0, passed.stderr
     assert "RED-SYNC OVERRIDE" in passed.stdout and merged(f)
+
+
+def test_finish_main_checkout_moves_the_mise_binary_before_the_fast_forward(
+    tmp_path, capsys
+):
+    """#1004 B3: the fast-forward makes the new min_version live, so the floor guard runs first."""
+    import importlib.util
+    import types
+
+    path = Path(__file__).resolve().parents[1] / "tasks/py/pr_finish.py"
+    spec = importlib.util.spec_from_file_location("pr_finish_floor", path)
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    mod.finish_main_checkout(
+        types.SimpleNamespace(dry_run=True), str(tmp_path), "a" * 40
+    )
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert 0 <= text.index("mise_host_floor.py") < text.index("--ff-only")
