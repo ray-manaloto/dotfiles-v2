@@ -18,7 +18,7 @@ jq -e '
   and ([.permissions.allow[] | select(test("tab\\.new"))] | length == 1 and (.[0] | test("^Bash\\(herdr-app do tab\\.new --space \\* --argv .*container:rc.*ray-manaloto/\\*\\]")))
   and (["Edit(~/.local/share/dotfiles-v2/trusted/**)","Edit(~/.local/bin/dotfiles-sanctioned)"] - .permissions.deny | length == 0)
   and (.autoMode.allow | any(startswith("Standing in-place pc resync:")))
-  and (["Bash(*container:sync*--target all*)","Bash(*container:sync*--target mac*)","Bash(*container:sync*--target=*)","Bash(*container:sync*--host*)","Bash(*container:sync*--ref*)","Bash(*container:sync* ::: *)","Bash(*container:sync*container:up*)","Bash(*container:up*--target*)","Bash(*container:up*--host*--host*)","Bash(*container:up*--project*--project*)","Bash(*container:up*ray-manaloto/dotfiles-v2*)","Bash(*pc:apply-system*--host*)","Bash(herdr-app do tab.new*--argv*--argv*)"]
+  and (["Bash(*container:sync*--target all*)","Bash(*container:sync*--target mac*)","Bash(*container:sync*--target=*)","Bash(*container:sync*--host*)","Bash(*container:sync*--ref*)","Bash(*container:sync* ::: *)","Bash(*container:sync*container:up*)","Bash(*container:up*--target*)","Bash(*container:up*--host*--host*)","Bash(*container:up*--project*--project*)","Bash(*container:up*ray-manaloto/dotfiles-v2*)","Bash(*pc:apply-system*--host*)","Bash(herdr-app do tab.new*--argv*--argv*)","Bash(herdr-app do tab.new*--space*--space*)","Bash(herdr-app do tab.new*--mod*)","Bash(herdr-app do tab.new*--props*)","Bash(herdr-app do tab.new*--task*)"]
     - .permissions.ask | length == 0)' "$settings" >/dev/null
 # The task must keep rejecting a repeated flag so a trailing --target cannot override pc (static check, never runs a sync).
 grep -q 'given more than once' tasks/container/sync
