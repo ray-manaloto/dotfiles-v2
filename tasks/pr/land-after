@@ -4,24 +4,25 @@ main_root="$1"
 if [[ ${2:-} != --doctor-only ]]; then
 	# shipkit fast-forwarded main on its own fetch: if that tip carries a higher min_version than pr:land checked, move the
 	# binary now, before the first mise call below (#1004 B3). `mise --version` still answers on a refused host.
+	floor_failed=0
 	if ! floor_out="$(python3 -I -B "${main_root}/tasks/py/mise_host_floor.py" ensure --repo "${main_root}" --ref HEAD </dev/null 2>&1)"; then
-		# Everything below runs mise and would fail on the version error, burying the cause: stop here, non-zero, so the
-		# land reports failure (a handoff land is resumed with `pr:land --resume` after the fix).
+		# The mise steps below would fail on the version error and bury the cause, so they are skipped. The lock-step
+		# trigger is plain python and still runs; the land then ends non-zero with the command as its last line.
+		floor_failed=1
 		printf '%s\n' "${floor_out}" >&2
-		human_cmd="$(printf '%s\n' "${floor_out}" | sed -n 's/.*runs: //p' | tail -n 1)"
-		printf '%s\n' "pr:land: ERROR: the host mise binary is below the landed min_version; the post-land steps need mise and did not run." >&2
-		printf '%s\n' "pr:land: run in a terminal, then resume: ${human_cmd:-mise self-update <version> --yes}" >&2
-		exit 1
+	else
+		printf '%s\n' "${floor_out}"
 	fi
-	printf '%s\n' "${floor_out}"
-	(cd "${HOME}" && mise -C "${HOME}" run -q host:trust </dev/null) ||
-		echo "pr:land: WARNING: host:trust failed; run 'mise run host:trust'" >&2
-	# Trust managed pinned Codex plugin hooks and the repo-declared user hooks (D37, D103); leave every other modified/untrusted hook for explicit review.
-	(cd "${HOME}" && mise -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null) ||
-		echo "pr:land: WARNING: codex:hook-trust --repair --managed-plugins-only failed; run 'mise run codex:hook-trust --check'" >&2
+	if ((floor_failed == 0)); then
+		(cd "${HOME}" && mise -C "${HOME}" run -q host:trust </dev/null) ||
+			echo "pr:land: WARNING: host:trust failed; run 'mise run host:trust'" >&2
+		# Trust managed pinned Codex plugin hooks and the repo-declared user hooks (D37, D103); leave every other modified/untrusted hook for explicit review.
+		(cd "${HOME}" && mise -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null) ||
+			echo "pr:land: WARNING: codex:hook-trust --repair --managed-plugins-only failed; run 'mise run codex:hook-trust --check'" >&2
 
-	if [[ $(uname -s) == Darwin && ! -f ${HOME}/.config/dotfiles-v2/vm-env.sh ]]; then
-		mise -C "${main_root}" run host:prune --staging-only --apply </dev/null || echo "pr:land: WARNING: staging prune failed; checking live state" >&2
+		if [[ $(uname -s) == Darwin && ! -f ${HOME}/.config/dotfiles-v2/vm-env.sh ]]; then
+			mise -C "${main_root}" run host:prune --staging-only --apply </dev/null || echo "pr:land: WARNING: staging prune failed; checking live state" >&2
+		fi
 	fi
 
 	# D20: sync every target lock-step to the merged main. Detached, coalesced (one more run at most while one is going) and
@@ -38,6 +39,20 @@ if [[ ${2:-} != --doctor-only ]]; then
 		[[ ${2:-} != --sync-only ]] || exit 1
 	fi
 
+	if ((floor_failed)); then
+		human_cmd="$(printf '%s\n' "${floor_out}" | sed -n 's/.*runs: //p' | tail -n 1)"
+		if [[ ${floor_out} == *'below the incoming min_version'* ]]; then
+			printf '%s\n' "pr:land: ERROR: the host mise binary is below the landed min_version; the mise steps of the land did not run." >&2
+		else
+			printf '%s\n' "pr:land: ERROR: could not verify the host mise binary against the landed min_version (see above); the mise steps of the land did not run." >&2
+		fi
+		if [[ -n ${human_cmd} ]]; then
+			printf '%s\n' "pr:land: run in a terminal, then resume (handoff lands) or run 'mise run sync:all': ${human_cmd}" >&2
+		else
+			printf '%s\n' "pr:land: fix the cause shown above, then run 'mise run sync:all'" >&2
+		fi
+		exit 1
+	fi
 fi
 [[ ${2:-} != --sync-only ]] || exit 0
 

@@ -470,12 +470,6 @@ def test_land_after_stops_before_any_mise_call_when_the_binary_cannot_move(host)
     assert not (host["fake"] / "other-calls").exists(), "a mise-dependent step ran"
     last = done.stderr.strip().splitlines()[-1]
     assert f"self-update {FLOOR} --yes" in last
+    # the lock-step trigger is plain python and is still attempted (missing in this fixture, so it warns)
+    assert "lockstep_sync.py" in done.stderr
     assert "below the landed min_version" in done.stderr
-
-
-def test_the_standalone_install_must_be_the_path_mise_pins_the_binary_choice():
-    """Pinned by test_ensure_stops_when_the_binary_is_not_a_supported_standalone_install (PATH mise is another file)."""
-    assert (
-        "test_ensure_stops_when_the_binary_is_not_a_supported_standalone_install"
-        in Path(__file__).read_text()
-    )
