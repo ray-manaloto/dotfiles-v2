@@ -272,30 +272,6 @@
       "verdict": "ask"
     },
     {
-      "command": "mise run pc:apply-system",
-      "verdict": "allow"
-    },
-    {
-      "command": "mise run pc:apply-system --apply",
-      "verdict": "allow"
-    },
-    {
-      "command": "MISE_YES=1 mise run pc:apply-system --apply",
-      "verdict": "allow"
-    },
-    {
-      "command": "mise run pc:apply-system --dry-run",
-      "verdict": "allow"
-    },
-    {
-      "command": "mise run pc:apply-system --apply --allow-runner-change",
-      "verdict": "ask"
-    },
-    {
-      "command": "mise run pc:apply-system --host other --apply",
-      "verdict": "ask"
-    },
-    {
       "command": "mise self-update 2026.12.3 --yes",
       "verdict": "free"
     },
