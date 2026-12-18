@@ -307,8 +307,8 @@ case "$*" in
     "-C $HOME/dev/dotfiles-v2 status --porcelain --untracked-files=normal") ;;
     "-C $HOME/dev/dotfiles-v2 symbolic-ref --short -q HEAD") echo main ;;
     "-C $HOME/dev/dotfiles-v2 merge-base --is-ancestor HEAD origin/main") ;;
-    "-C $HOME/dev/dotfiles-v2 rev-parse HEAD") echo oldsha ;;
-    "-c core.hooksPath=/dev/null -C $HOME/dev/dotfiles-v2 merge --ff-only --no-overwrite-ignore origin/main") test "${HK:-}" = 0 ;;
+    "-C $HOME/dev/dotfiles-v2 rev-parse HEAD") if [ -e "$HOME/merged" ]; then echo newsha; else echo oldsha; fi ;;
+    "-c core.hooksPath=/dev/null -C $HOME/dev/dotfiles-v2 merge --ff-only --no-overwrite-ignore origin/main") test "${HK:-}" = 0 && touch "$HOME/merged" ;;
     *) echo "unexpected git $*" >&2; exit 99 ;;
 esac
 """,

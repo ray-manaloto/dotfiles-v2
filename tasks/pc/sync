@@ -139,7 +139,7 @@ fi
 	echo "pc:sync: WARN codex:hook-trust --repair --managed-plugins-only failed; the codex-hook-trust check will report it" >&2
 /usr/local/bin/mise -C "$checkout" deps </dev/null
 # The merge ran with HK=0; run the post-merge hk steps now that the dotfiles are applied (a failure warns, as it did from the hook).
-if [[ -n ${old_head:-} ]]; then
+if [[ -n ${old_head:-} && $old_head != "$(git -C "$checkout" rev-parse HEAD </dev/null)" ]]; then
 	(cd "$checkout" && /usr/local/bin/mise x hk -- hk run post-merge --from-hook --from-ref "$old_head" --to-ref HEAD </dev/null) ||
 		echo "pc:sync: WARN the post-merge hk steps failed after the apply; run mise x hk -- hk run post-merge in $checkout" >&2
 fi

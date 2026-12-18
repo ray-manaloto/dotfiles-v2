@@ -33,7 +33,7 @@ EOS
 
 # Print the first line of $project_lock_out that starts with one of the words in $1, waiting up to ~30 s.
 _project_lock_wait_reply() {
-	local tries=0 line word
+	local tries=0 line word dead=false
 	while ((tries < 150)); do
 		while IFS= read -r line; do
 			for word in $1; do
@@ -43,7 +43,12 @@ _project_lock_wait_reply() {
 				}
 			done
 		done <"${project_lock_out}"
-		kill -0 "${project_lock_ssh_pid}" 2>/dev/null || return 1
+		# The session may write its reply and exit between the read and this check: read once more before giving up.
+		[[ ${dead} == false ]] || return 1
+		kill -0 "${project_lock_ssh_pid}" 2>/dev/null || {
+			dead=true
+			continue
+		}
 		sleep 0.2
 		tries=$((tries + 1))
 	done
@@ -67,6 +72,11 @@ _project_lock_watch() {
 _project_lock_close() {
 	local tries=0
 	: >"${project_lock_dir}/stop"
+	if [[ -n ${project_lock_monitor_pid:-} ]]; then
+		kill "${project_lock_monitor_pid}" 2>/dev/null || true
+		wait "${project_lock_monitor_pid}" 2>/dev/null || true
+	fi
+	project_lock_monitor_pid=""
 	while kill -0 "${project_lock_ssh_pid}" 2>/dev/null && ((tries < 100)); do
 		sleep 0.2
 		tries=$((tries + 1))
@@ -99,12 +109,24 @@ take_project_lock() {
 	project_lock_ssh_pid=$!
 	reply="$(_project_lock_wait_reply 'LOCKED BUSY RETAINED')" || reply=""
 	case "${reply}" in
-	LOCKED) return 0 ;;
+	LOCKED)
+		# If the session dies while this run lives (network loss, sshd reset), the kernel has freed the lock under a live
+		# holder: stop this run rather than let a second one overlap it. Release and retain stop the monitor first.
+		(
+			while kill -0 "$$" 2>/dev/null && kill -0 "${project_lock_ssh_pid}" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop ]]; do sleep 1; done
+			if kill -0 "$$" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop ]]; then
+				echo "project lock session for ${project_lock_path} on ${host} was lost; stopping this run so it cannot overlap another" >&2
+				kill -TERM "$$" 2>/dev/null
+			fi
+		) &
+		project_lock_monitor_pid=$!
+		return 0
+		;;
 	BUSY*)
 		echo "could not acquire ${project_lock_path} on ${host}: a live run holds it (${reply#BUSY }); see it with ps on the holder's machine, or wait for it to finish" >&2
 		;;
 	RETAINED*)
-		echo "could not acquire ${project_lock_path} on ${host}: a run retained it on purpose (owner ${reply#RETAINED }); verify the helper, workspace and guest state, then clear it with: ssh ${host} unlink ${project_lock_path}" >&2
+		echo "could not acquire ${project_lock_path} on ${host}: a run retained it on purpose, or an older run leaked it (owner ${reply#RETAINED }); verify the helper, workspace and guest state, then clear it with: ssh ${host} unlink ${project_lock_path}" >&2
 		;;
 	*)
 		echo "could not acquire ${project_lock_path} on ${host}:" >&2

@@ -67,8 +67,8 @@ TASKS = frozenset(
 )
 # Tasks whose arguments the launcher validates itself, before anything runs (docs/project-containers.md).
 REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
-TAB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-SPACE_ID = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+TAB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+SPACE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 PROJECT_TASKS = frozenset({"container:project-up", "container:project-lead-tab"})
 SLOT_TASKS = frozenset({"pr:ship", "pr:finish"})
 EX_REFUSED = 2
