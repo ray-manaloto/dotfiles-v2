@@ -460,6 +460,8 @@ SANCTIONED_SAMPLES = (
     "~/.local/bin/dotfiles-sanctioned gh:reply --issue 5 --body-file /tmp/reply.md",
     "~/.local/bin/dotfiles-sanctioned agents:launch fix-flake",
     "~/.local/bin/dotfiles-sanctioned pr:reship /w",
+    "~/.local/bin/dotfiles-sanctioned container:project-up knowledge-base-v2",
+    "~/.local/bin/dotfiles-sanctioned container:project-lead-tab knowledge-base-v2 --name kb-lead --space 1",
 )
 
 # Retired prompt-free forms: a live allow that still admits one resolves sanctioned tasks from the caller worktree.
@@ -473,6 +475,8 @@ RETIRED_SAMPLES = (
     "mise run gate:slot -- mise run pr:ship --title t",
     "mise run agents:launch fix-flake",
     "mise run pr:reship /w",
+    "mise run container:project-up knowledge-base-v2",
+    "mise run container:project-lead-tab knowledge-base-v2",
 )
 
 

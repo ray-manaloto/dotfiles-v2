@@ -10,10 +10,10 @@ command and no owner step:
 ```
 
 The managed Claude settings allow exactly that form (`Bash(~/.local/bin/dotfiles-sanctioned agents:launch *)`, owner
-decision 2026-12-06 "Sanctioned form + drop tab.new allow"). `herdr-app do tab.new` has no general allow rule, so a
-hand-built launch goes through the auto-mode classifier like any other unlisted command. The one exception (owner
-ruling 2026-12-18) is a project lead's tab whose `--argv` starts
-`["mise","run","container:rc","--project","ray-manaloto/` (see `docs/project-containers.md`); a second `--argv` asks.
+decision 2026-12-06 "Sanctioned form + drop tab.new allow"). `herdr-app do tab.new` itself has no allow rule, so a
+hand-built launch goes through the auto-mode classifier like any other unlisted command. The one other tab the launcher opens
+is a project lead's: `~/.local/bin/dotfiles-sanctioned container:project-lead-tab <repo> [--name N] [--space ID]`
+(docs/project-containers.md); the launcher validates those arguments itself and the tab runs the pinned `container:rc`.
 
 ## Queueing a stream: a merged PR
 
@@ -201,7 +201,7 @@ CI and repo scope skip it.
 - The `DOTFILES_TRUSTED_ROOT` check stops accidental direct runs; it is not the boundary. Running the module by
   hand with a forged variable is not covered by any allow rule, so it goes through the classifier like any other
   unlisted command. The boundary is the permission layer: only the sanctioned form runs prompt-free.
-- Another tab started by hand, for example `claude --bg` or a `herdr-app do tab.new` outside the project-lead `container:rc` form, is
+- Another tab started by hand, for example `claude --bg` or `herdr-app do tab.new` approved by the classifier, is
   not checked by the launcher; the doctor row reports it afterwards.
 - The plain `mise run agents:launch` form (never use it; sanctioned-legacy-ok) runs the copy of the task in the
   caller's own checkout (`[task_config]` includes `unix/home/.config/mise/tasks`), so it is never allowed; only the sanctioned form, which runs the pinned
