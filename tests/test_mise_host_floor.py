@@ -374,7 +374,10 @@ def test_lockstep_repair_kills_the_update_process_tree_on_cancellation(
         if state["first"]:
             state["first"] = False
             deadline = time.monotonic() + 10
-            while not pidfile.exists() and time.monotonic() < deadline:
+            while (
+                not (pidfile.exists() and pidfile.read_text().strip())
+                and time.monotonic() < deadline
+            ):
                 time.sleep(0.05)
             raise SystemExit(143)  # what the runner's SIGTERM handler raises
         return real_wait(self, timeout)

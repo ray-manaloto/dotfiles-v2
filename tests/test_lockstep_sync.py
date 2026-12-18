@@ -2403,7 +2403,8 @@ def test_a_host_mise_below_the_floor_that_cannot_move_stops_the_run_before_any_t
     receipt = lk.last()
     assert "could not be moved" in receipt["error"]
     assert "2999.1.1" in receipt["error"]
-    assert receipt["targets"] == {} or not receipt.get("targets")
+    assert receipt["status"] == "failed"
+    assert not receipt["targets"]
 
 
 def test_a_host_mise_at_the_floor_lets_the_targets_run(lk: Env) -> None:

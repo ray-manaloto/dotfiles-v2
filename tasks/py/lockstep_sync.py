@@ -1381,14 +1381,17 @@ def run_floor_repair(repo: Path, script: Path | None = None) -> tuple[int, str]:
             stderr=err,
             start_new_session=True,
         )
+        text = ""
         try:
             rc = proc.wait()
         finally:
             _stop_leaf_groups([proc])
-        err.seek(0)
-        text = err.read().strip()
-    if text:
-        sys.stderr.write(text + "\n")
+            err.seek(0)
+            text = err.read().strip()
+            if (
+                text
+            ):  # also on cancellation, so a killed repair still says what it was doing
+                sys.stderr.write(text + "\n")
     return rc, text[-600:]
 
 
