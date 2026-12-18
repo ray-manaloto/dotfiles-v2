@@ -161,7 +161,9 @@ A mise bump alone does not need a recreate or end a session: when the guest's `m
 runs `sudo -n mise self-update <pin> --yes --no-plugins` inside the guest (the guest has passwordless sudo and a root-owned
 `/usr/local/bin/mise`), re-reads `mise --version`, and continues only when it equals the pin. A running task keeps its old
 binary (the swap is a rename). A guest newer than the pin is never touched. If the update fails the sync exits 5 with
-mise's output and the usual `container:up` rebuild hint. This covers the dotfiles guests and `--project` guests; the pc
+mise's output and the usual `container:up` rebuild hint. `mise self-update` verifies the release signature before it replaces the binary. The update runs in the preflight, before the
+workspace moves, and the sync rollback does not restore the mise binary: a later failure leaves the newer mise in place, which is
+the intended forward-only state. This covers the dotfiles guests and `--project` guests; the pc
 host and the VM still install the pin through `tasks/pc/up` and `tasks/vm/up`. Lock-step still runs `container:up` for
 `ctr-pc` and `ctr-mac` when the Dockerfile `FROM` line changes (a changed image); when live sessions defer that recreate, the
 in-place sync is what brings the guest's mise forward. The `guest-mise-not-below-pin` doctor row reports any

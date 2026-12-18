@@ -20,7 +20,7 @@ SCRIPTS = [
 CALLS = {
     "tasks/pc/sync": 'mise_floor_guard /usr/local/bin/mise "$checkout/unix/home/.config/mise/config.toml" pc:up',
     "tasks/vm/sync": 'mise_floor_guard /usr/local/bin/mise "${co}/unix/home/.config/mise/config.toml" vm:up',
-    "tasks/container/sync": 'mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4"',
+    "tasks/container/sync": 'mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4" self-update',
 }
 # The first guest mise use that the guard must precede.
 FIRST_MISE = {
@@ -127,7 +127,7 @@ def _self_update_run(
     fake.chmod(0o755)
     sudo = tmp_path / "sudo"
     sudo.write_text(
-        f"#!/bin/sh\ntouch {tmp_path}/sudo-called\n"
+        f'#!/bin/sh\ntouch {tmp_path}/sudo-called\necho "$*" > {tmp_path}/sudo-args\n'
         + (f'printf %s "{after}" > {tmp_path}/ver\n' if after else "exit 1\n")
     )
     sudo.chmod(0o755)
@@ -149,6 +149,10 @@ def test_self_update_moves_older_guest_to_pin(tmp_path: Path) -> None:
     res = _self_update_run(tmp_path, "2026.12.6", "2026.12.11", "2026.12.11")
     assert (res.returncode, res.stdout.strip()) == (0, "passed")
     assert (tmp_path / "sudo-called").exists()
+    assert (
+        "self-update 2026.12.11 --yes --no-plugins"
+        in (tmp_path / "sudo-args").read_text()
+    )
 
 
 @pytest.mark.parametrize("after", [None, "2026.12.6", "2026.12.9"])
