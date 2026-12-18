@@ -38,3 +38,10 @@ allow	echo "while pgrep -f x; do sleep 1; done"
 allow	python3 -m pytest tests/test_sleep.py -k "sleep 300"
 allow	while ps -p 12345 | grep -q 12345; do sleep 5; done
 allow	while ps aux | grep -v grep | grep pr:ship-gates; do sleep 20; done
+allow	sleep 0h
+allow	sleep 0.001h
+allow	sleep 00m
+allow	sleep 0000
+deny	sleep 0.5h	sleep-only-waiter
+deny	sleep 12m	sleep-only-waiter
+deny	sleep 1000	sleep-only-waiter
