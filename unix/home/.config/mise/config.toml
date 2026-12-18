@@ -20,6 +20,7 @@ firebase = "npm:firebase-tools"
 "aqua:owenlamont/ryl" = "0.30.0"
 age = "1.4.0"
 agent-browser = "0.45.0"
+arbitre = { version = "3.0.0", minimum_release_age = "0s" }
 aube = { version = "2.11.3", workflow = [
   "release-plz.yml@refs/heads/main",
   "release.yml@refs/heads/main",
@@ -79,7 +80,6 @@ github-cli = "2.107.0"
 hadolint = "2.16.1"
 hk = { version = "2.16.0", workflow = "release.yml", minimum_release_age = "0s" }
 hyperfine = "2.0.0"
-jactionlint = { version = "2.7.1", minimum_release_age = "0s" }
 jouet = { version = "0.0.6", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 jq = "1.8.2"
 kingfisher = "2.22.0"
