@@ -25,7 +25,7 @@ destructive_patterns:
       A shell that only sleeps is a second waiter next to the real command, and each one is another
       background task to track. Start the long command once with the harness's background option and
       wait for its completion notification. For GitHub use `gh event listen ... --timeout` or
-      `mise run gh:watch-run --interval 60`. To wait on a process the harness did not start, run one
+      `mise run gh:watch-run --run-id <run-id> --interval 60`. To wait on a process the harness did not start, run one
       bounded loop on a literal pid: `n=0; while kill -0 <pid> 2>/dev/null && [ $n -lt 180 ]; do sleep 30; n=$((n+1)); done`.
   - name: pgrep-self-matching-waiter
     pattern: (?s)\b(?:while|until)\b[^\n;]*\bpgrep\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*f[A-Za-z]*\b.*\bsleep\b
@@ -35,6 +35,6 @@ destructive_patterns:
       `pgrep -f` matches full command lines, including the waiter shell's own, so the loop can never
       see the pattern disappear and never exits; several such loops match each other. Start the long
       command once with the harness's background option and wait for its completion notification, or
-      for GitHub use `gh event listen ... --timeout` / `mise run gh:watch-run --interval 60`. To wait on
+      for GitHub use `gh event listen ... --timeout` / `mise run gh:watch-run --run-id <run-id> --interval 60`. To wait on
       a process the harness did not start, loop on its literal pid:
       `n=0; while kill -0 <pid> 2>/dev/null && [ $n -lt 180 ]; do sleep 30; n=$((n+1)); done`.
