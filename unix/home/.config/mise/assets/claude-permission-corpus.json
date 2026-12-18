@@ -324,6 +324,14 @@
       "verdict": "ask"
     },
     {
+      "command": "mise run container:up --host pc --project ray-manaloto/x $(id) --ref main",
+      "verdict": "ask"
+    },
+    {
+      "command": "mise run container:up --host pc --project ray-manaloto/x --ref main && mise run foo --ref main",
+      "verdict": "free"
+    },
+    {
       "command": "~/.local/bin/dotfiles-sanctioned agents:launch fix-flake",
       "verdict": "allow"
     },
