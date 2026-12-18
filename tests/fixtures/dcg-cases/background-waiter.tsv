@@ -45,3 +45,15 @@ allow	sleep 0000
 deny	sleep 0.5h	sleep-only-waiter
 deny	sleep 12m	sleep-only-waiter
 deny	sleep 1000	sleep-only-waiter
+allow	sleep 0.03h
+deny	sleep 0.04h	sleep-only-waiter
+deny	sleep 1d	sleep-only-waiter
+allow	sleep 0.001d
+deny	sleep 0.02d	sleep-only-waiter
+allow	sleep 0.01h
+allow	sleep 01m
+allow	sleep 0001
+allow	sleep 1.9m
+allow	sleep 119.9
+deny	sleep 120	sleep-only-waiter
+deny	sleep 2m	sleep-only-waiter

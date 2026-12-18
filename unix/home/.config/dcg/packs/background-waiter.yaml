@@ -10,7 +10,9 @@ description: Refuses agent "waiter" shells (a bare long sleep, or a pgrep -f pol
 # foreground timeout is 120 s, so a sleep at or above it cannot finish in the foreground and is a waiter
 # by construction, while retry sleeps (a few seconds) and a bounded `kill -0 <pid>` loop (30 s steps)
 # stay allowed. Sleep inside a script file or text passed as data never reaches the rule.
-# Best effort, not a seal: a backoff sleep of 120 s or more is refused too (use a script file), and
+# Known limits (owner ruling, keep them): a sleep of 120 s or more inside real work is refused too, and so is a
+# bounded `pgrep -f` loop. The way out is a long back-off inside a script file, or one bounded
+# `while kill -0 <pid>` loop. Best effort, not a seal:
 # wrapped forms (`ssh pc sleep 300`, `sleep $((60*10))`, `pgrep --full`) are not matched. The `ps | grep`
 # waiter is left out on purpose: its self-filtered forms (`grep -v grep`, `[x]`) terminate and are legitimate. Cases: tests/fixtures/dcg-cases/background-waiter.tsv.
 keywords:
@@ -18,7 +20,7 @@ keywords:
 
 destructive_patterns:
   - name: sleep-only-waiter
-    pattern: (?i)^\s*sleep\s+(?:(?:1[2-9][0-9]|[2-9][0-9]{2}|[1-9][0-9]{3,})(?:\.[0-9]+)?s?|(?:[2-9]|[1-9][0-9]+)(?:\.[0-9]+)?m|(?:[1-9][0-9]*(?:\.[0-9]+)?|0?\.(?:0[4-9]|[1-9])[0-9]*)[hd]|infinity)\s*[;&]*\s*$
+    pattern: (?i)^\s*sleep\s+(?:(?:1[2-9][0-9]|[2-9][0-9]{2}|[1-9][0-9]{3,})(?:\.[0-9]+)?s?|(?:[2-9]|[1-9][0-9]+)(?:\.[0-9]+)?m|(?:[1-9][0-9]*(?:\.[0-9]+)?|0?\.(?:03[4-9]|0[4-9]|[1-9])[0-9]*)h|(?:[1-9][0-9]*(?:\.[0-9]+)?|0?\.(?:001[4-9]|00[2-9]|0[1-9]|[1-9])[0-9]*)d|infinity)\s*[;&]*\s*$
     severity: high
     description: Blocking a shell segment that is only a `sleep` of 120 seconds or more.
     explanation: >-
