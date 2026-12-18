@@ -325,19 +325,31 @@ def _lockstep():
 def test_lockstep_repair_respects_a_hold_on_the_mac_target(monkeypatch, tmp_path):
     ls = _lockstep()
     calls = []
-    monkeypatch.setattr(
-        ls, "run_floor_repair", lambda repo, script=None: calls.append(repo)
-    )
+
+    def fake(repo, script=None):
+        calls.append(repo)
+        return 0, ""
+
+    monkeypatch.setattr(ls, "run_floor_repair", fake)
     assert (
-        ls.repair_floor_before_targets(["mac", "pc"], {"mac": "held"}, tmp_path)
-        is False
+        ls.repair_floor_before_targets(["mac", "pc"], {"mac": "held"}, tmp_path) == ""
     )
-    assert ls.repair_floor_before_targets(["pc", "vm"], {}, tmp_path) is False
+    assert ls.repair_floor_before_targets(["pc", "vm"], {}, tmp_path) == ""
     assert calls == []
-    assert (
-        ls.repair_floor_before_targets(["mac", "pc"], {"pc": "held"}, tmp_path) is True
-    )
+    assert ls.repair_floor_before_targets(["mac", "pc"], {"pc": "held"}, tmp_path) == ""
     assert len(calls) == 1
+
+
+def test_lockstep_repair_failure_is_reported_with_the_cause(monkeypatch, tmp_path):
+    ls = _lockstep()
+    monkeypatch.setattr(
+        ls,
+        "run_floor_repair",
+        lambda repo, script=None: (1, "A human runs: mise self-update 9.9.9 --yes"),
+    )
+    error = ls.repair_floor_before_targets(["mac"], {}, tmp_path)
+    assert "could not be moved" in error
+    assert "A human runs: mise self-update 9.9.9 --yes" in error
 
 
 def test_lockstep_repair_kills_the_update_process_tree_on_cancellation(
@@ -350,8 +362,8 @@ def test_lockstep_repair_kills_the_update_process_tree_on_cancellation(
     pidfile = tmp_path / "grandchild.pid"
     script = tmp_path / "fake_floor.py"
     script.write_text(
-        "import subprocess, sys, time\n"
-        f"p = subprocess.Popen(['sleep', '60'])\n"
+        "import subprocess, time\n"
+        "p = subprocess.Popen(['sleep', '60'])\n"
         f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
         "time.sleep(60)\n"
     )
@@ -371,14 +383,21 @@ def test_lockstep_repair_kills_the_update_process_tree_on_cancellation(
     with pytest.raises(SystemExit):
         ls.run_floor_repair(tmp_path, script=script)
     grandchild = int(pidfile.read_text())
+
+    def running(pid):
+        # A zombie still answers signal 0; ps reports it as Z, which is dead for this purpose.
+        out = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        return bool(out) and not out.startswith("Z")
+
     deadline = time.monotonic() + 5
-    alive = True
-    while alive and time.monotonic() < deadline:
-        try:
-            os.kill(grandchild, 0)
-            time.sleep(0.05)
-        except ProcessLookupError:
-            alive = False
+    while running(grandchild) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    alive = running(grandchild)
     if alive:
         os.kill(grandchild, signal.SIGKILL)
     assert not alive, "the grandchild of the update survived the cancellation"

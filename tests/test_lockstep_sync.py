@@ -29,6 +29,7 @@ LOCKSTEP = REPO / "tasks/py/lockstep_sync.py"
 
 FAKE_MISE = """#!/bin/bash
 # fake mise: `-C DIR run TASK ARGS...` or `-C DIR dot status`; records every call.
+if [ "$1" = --version ]; then echo "${FAKE_MISE_VERSION:-2026.12.11} fake-os (2026-12-17)"; exit 0; fi
 echo "$*" >> "$FAKE_DIR/calls"
 if [ "$3" = dot ]; then
   if [ "$4" = apply ]; then
@@ -2380,3 +2381,33 @@ def test_refresh_ready_receipts_uses_main_checkout_for_mac_when_started_from_wor
         Path(launched[0][launched[0].index("--root") + 1]).resolve()
         == bare_wt.resolve()
     )
+
+
+def _commit_floor(lk: Env, version: str) -> str:
+    (lk.root / "mise.toml").write_text(f'min_version = "{version}"\n', encoding="utf-8")
+    git(lk.root, "add", "mise.toml")
+    git(lk.root, "commit", "-q", "-m", f"floor {version}")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return git(lk.root, "rev-parse", "HEAD")
+
+
+def test_a_host_mise_below_the_floor_that_cannot_move_stops_the_run_before_any_target(
+    lk: Env,
+) -> None:
+    sha = _commit_floor(
+        lk, "2999.1.1"
+    )  # the fake mise is not a supported standalone install, so no update
+    proc = lk.run("run", "--sha", sha, FAKE_MISE_VERSION="2026.12.11")
+    assert proc.returncode != 0
+    assert not list(lk.fake.glob("started-*")), "a target was spawned"
+    receipt = lk.last()
+    assert "could not be moved" in receipt["error"]
+    assert "2999.1.1" in receipt["error"]
+    assert receipt["targets"] == {} or not receipt.get("targets")
+
+
+def test_a_host_mise_at_the_floor_lets_the_targets_run(lk: Env) -> None:
+    sha = _commit_floor(lk, "2026.12.11")
+    proc = lk.run("run", "--sha", sha, FAKE_MISE_VERSION="2026.12.11")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert list(lk.fake.glob("started-*"))

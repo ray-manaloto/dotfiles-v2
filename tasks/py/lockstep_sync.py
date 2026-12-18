@@ -55,6 +55,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import UTC, datetime
@@ -1340,43 +1341,55 @@ def _stop_leaf_groups(procs: list[subprocess.Popen]) -> None:
         signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
 
-def repair_floor_before_targets(wanted: list[str], held: dict, root: Path) -> bool:
-    """Repair a too-old host mise binary once before the targets start; True when the repair ran.
+def repair_floor_before_targets(wanted: list[str], held: dict, root: Path) -> str:
+    """Repair a too-old host mise binary once before the targets start; returns an error text, "" when fine or skipped.
 
-    The other targets run `mise -C ... run` on this host in parallel with the mac target, so the binary has to be
-    right first (the mac target's own mise-floor step still enforces it and fails that target when it cannot). A held
-    Mac target is never touched, so a hold also holds the binary update."""
+    The other targets run `mise -C ... run` on this host in parallel with the mac target, so a binary that cannot be
+    repaired would fail all of them with the same version error: the caller stops the run instead. A held or absent Mac
+    target is never touched, so a hold also holds the binary update."""
     if "mac" not in wanted or "mac" in held:
-        return False
+        return ""
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    run_floor_repair(Path(common).parent if common else root)
-    return True
+    rc, text = run_floor_repair(Path(common).parent if common else root)
+    if rc == 0:
+        return ""
+    return f"host mise is below the checkout's min_version and could not be moved (rc={rc}): {text}"[
+        :900
+    ]
 
 
-def run_floor_repair(repo: Path, script: Path | None = None) -> int:
-    """Run `mise_host_floor.py ensure` for the main checkout HEAD in its own process group.
+def run_floor_repair(repo: Path, script: Path | None = None) -> tuple[int, str]:
+    """Run `mise_host_floor.py ensure` for the main checkout HEAD in its own process group; (rc, stderr tail).
 
     Its own group, so a cancellation (SIGTERM raises SystemExit here) kills the self-update and anything it started
-    instead of leaving them running after the runner lock is released."""
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-I",
-            "-B",
-            str(script or HERE.parent / "mise_host_floor.py"),
-            "ensure",
-            "--repo",
-            str(repo),
-            "--ref",
-            "HEAD",
-        ],
-        stdin=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    try:
-        return proc.wait()
-    finally:
-        _stop_leaf_groups([proc])
+    instead of leaving them running after the runner lock is released. stderr goes to a file so a grandchild that
+    holds the descriptor can never block the read."""
+    with tempfile.TemporaryFile("w+") as err:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(script or HERE.parent / "mise_host_floor.py"),
+                "ensure",
+                "--repo",
+                str(repo),
+                "--ref",
+                "HEAD",
+            ],
+            stdin=subprocess.DEVNULL,
+            stderr=err,
+            start_new_session=True,
+        )
+        try:
+            rc = proc.wait()
+        finally:
+            _stop_leaf_groups([proc])
+        err.seek(0)
+        text = err.read().strip()
+    if text:
+        sys.stderr.write(text + "\n")
+    return rc, text[-600:]
 
 
 def _require_ci_flag(val: str | None = None) -> str:
@@ -1693,7 +1706,22 @@ def _cmd_run_locked(
         found, discovery_error = discover_proj()
         wanted += found
     wanted = list(dict.fromkeys(wanted))
-    repair_floor_before_targets(wanted, held, root)
+    repair_error = repair_floor_before_targets(wanted, held, root)
+    if repair_error:
+        # Every target runs mise on this host and would fail on the same version error: stop before spawning any.
+        receipt = make_receipt(
+            run_id,
+            sha,
+            ref,
+            args.trigger,
+            started,
+            {},
+            args.gate,
+            error=repair_error,
+            ci_gate=args.ci_gate,
+        )
+        publish_receipt(receipt)
+        die(receipt["error"])
 
     def hold_reason(name: str) -> str | None:
         return held.get(name) or (held.get("pc") if is_proj(name) else None)

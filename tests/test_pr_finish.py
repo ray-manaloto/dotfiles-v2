@@ -1401,9 +1401,9 @@ def test_red_main_sync_refuses_the_merge_and_the_lead_flag_passes(tmp_path):
 
 
 def test_finish_main_checkout_moves_the_mise_binary_before_the_fast_forward(
-    tmp_path, capsys
+    tmp_path, monkeypatch
 ):
-    """#1004 B3: the fast-forward makes the new min_version live, so the floor guard runs first."""
+    """#1004 B3: the fast-forward makes the new min_version live, so the floor guard runs first, on the sha it merges."""
     import importlib.util
     import types
 
@@ -1414,9 +1414,31 @@ def test_finish_main_checkout_moves_the_mise_binary_before_the_fast_forward(
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
-    mod.finish_main_checkout(
-        types.SimpleNamespace(dry_run=True), str(tmp_path), "a" * 40
+    tip = "b" * 40
+    steps: list[list] = []
+
+    def fake_run(argv, **_kwargs):
+        if "--abbrev-ref" in argv:
+            return "main\n"
+        if "--porcelain" in argv:
+            return ""
+        return tip + "\n"
+
+    monkeypatch.setattr(mod, "run", fake_run)
+    monkeypatch.setattr(
+        mod, "run_step", lambda _args, argv, **_kw: steps.append(argv) or ""
     )
-    out = capsys.readouterr()
-    text = out.out + out.err
-    assert 0 <= text.index("mise_host_floor.py") < text.index("--ff-only")
+    monkeypatch.setattr(mod, "refresh_uv", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        mod.subprocess, "run", lambda *_a, **_k: types.SimpleNamespace(returncode=0)
+    )
+    mod.finish_main_checkout(
+        types.SimpleNamespace(dry_run=False), str(tmp_path), "a" * 40
+    )
+    floor = next(
+        i for i, a in enumerate(steps) if any("mise_host_floor.py" in x for x in a)
+    )
+    merge = next(i for i, a in enumerate(steps) if "--ff-only" in a)
+    assert floor < merge
+    assert steps[floor][steps[floor].index("--ref") + 1] == tip
+    assert steps[merge][-1] == tip
