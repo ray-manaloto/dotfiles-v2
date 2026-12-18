@@ -68,7 +68,7 @@ timeout = "30s"
 run = '''
 set -eu
 review=$(grep -n 'py/prepush_review.py' tasks/pr/ship | head -n 1 | cut -d: -f1)
-exec_line=$(grep -n '^DOTFILES_PR_SHIP=1 exec ' tasks/pr/ship | head -n 1 | cut -d: -f1)
+exec_line=$(grep -n '^DOTFILES_PR_SHIP=1 sh -c .*DOTFILES_DRAFT_PARENT=\$\$.*exec "\$@".* sh "\${adapter_pinned:-0}" "\${shipkit_bin}" pr ship' tasks/pr/ship | head -n 1 | cut -d: -f1)
 test -n "$review"
 test -n "$exec_line"
 test "$review" -lt "$exec_line"

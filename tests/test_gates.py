@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -5649,6 +5650,108 @@ def test_pr_ship_refuses_shipkit_without_docs_only_skips(tmp_path) -> None:
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "shipkit >= 0.1.3" in proc.stderr
     assert not (tmp_path / "argv.txt").exists()
+
+
+def test_pr_ship_prints_failed_hook_steps_when_shipkit_refuses(tmp_path) -> None:
+    """A refused push names the failed hk steps and doctor checks of this run, not stale ones (#1004 B1)."""
+    cmd, env = _pr_ship_sandbox(tmp_path, "")
+    fake_bin = _fake_shipkit(tmp_path, with_docs_only_skips=True)
+    (fake_bin / "shipkit").write_text(
+        '#!/bin/sh\n[ "$*" = "pr ship --help" ] && { echo --allow-docs-only-skips; exit 0; }\nexit 1\n',
+        encoding="utf-8",
+    )
+    env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
+    work = env["_WORK"]
+    gd = Path(
+        subprocess.check_output(
+            ["git", "rev-parse", "--absolute-git-dir"], cwd=work, text=True
+        ).strip()
+    )
+    (gd / "hk").mkdir(exist_ok=True)
+    log = gd / "hk" / "output.log"
+    log.write_text(
+        "betterleaks stderr (passed):\nno leaks\n\n"
+        "verification-budget stderr (failed):\nFAIL the cause\n\nsecond line\n\n"
+        "typos stderr (passed):\nclean\n\n"
+        "pytest stderr (failed):\n" + "".join(f"noise {i}\n" for i in range(200)),
+        encoding="utf-8",
+    )
+    doctor = gd / "hk" / "doctor-failures.log"
+    doctor.write_text("FAIL mise-lock-fresh: stale\n", encoding="utf-8")
+    run = lambda: subprocess.run(  # noqa: E731
+        cmd, cwd=work, env=env, capture_output=True, text=True, timeout=120, check=False
+    )
+    # Logs left by an earlier push are older than this run's marker and stay unprinted.
+    for f in (log, doctor):
+        os.utime(f, (1, 1))
+    old = run()
+    assert old.returncode == 1
+    assert "FAIL the cause" not in old.stderr and "mise-lock-fresh" not in old.stderr
+    for f in (log, doctor):
+        os.utime(f, (4_000_000_000, 4_000_000_000))
+    new = run()
+    assert new.returncode == 1
+    # The 200-line body of the last failed step pushes the first step's header out of the 80-line tail,
+    # so the failed step names are listed first, whole.
+    assert "names first:\nverification-budget\npytest\n" in new.stderr
+    assert "noise 199" in new.stderr and "FAIL the cause" not in new.stderr
+    assert "no leaks" not in new.stderr and "clean" not in new.stderr
+    assert (
+        "names first:\nFAIL mise-lock-fresh\nFAIL mise-lock-fresh: stale" in new.stderr
+    )
+
+
+def test_pr_ship_child_has_default_sigint_and_group_int_ends_it(tmp_path) -> None:
+    """A background child of non-interactive bash ignores SIGINT; shipkit must still get the default (#1004)."""
+    cmd, env = _pr_ship_sandbox(tmp_path, "")
+    fake = tmp_path / "bin-int" / "shipkit"
+    fake.parent.mkdir()
+    fake.write_text(
+        f"""#!{sys.executable}
+import signal, subprocess, sys
+if sys.argv[1:] == ["pr", "ship", "--help"]:
+    print("--allow-docs-only-skips")
+    raise SystemExit(0)
+state = "ignored" if signal.getsignal(signal.SIGINT) == signal.SIG_IGN else "default"
+kid = subprocess.Popen(["sleep", "60"])
+open({str(tmp_path / "state")!r}, "w").write(f"{{state}} {{kid.pid}}")
+kid.wait()
+""",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    env["DOTFILES_SHIPKIT_BIN"] = str(fake)
+    proc = subprocess.Popen(
+        cmd, cwd=env["_WORK"], env=env, start_new_session=True,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )  # fmt: skip
+    state_file = tmp_path / "state"
+    for _ in range(100):
+        if state_file.exists() and state_file.read_text(encoding="utf-8").count(" "):
+            break
+        time.sleep(0.1)
+    state, kid = state_file.read_text(encoding="utf-8").split()
+    os.killpg(proc.pid, signal.SIGINT)  # what Ctrl-C does
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        raise
+    assert state == "default"
+    assert proc.returncode != 0
+    # An unreaped zombie still answers kill(pid, 0): poll `ps` for a bounded time and count state Z as gone.
+    deadline = time.monotonic() + 10
+    while True:
+        stat = subprocess.run(
+            ["ps", "-o", "stat=", "-p", kid],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        if not stat or stat.startswith("Z"):
+            break
+        assert time.monotonic() < deadline, f"sleep child {kid} still alive ({stat})"
+        time.sleep(0.1)
 
 
 def test_pr_ship_keeps_cached_gates_skip_explicit(tmp_path) -> None:
