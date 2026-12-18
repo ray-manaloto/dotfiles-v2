@@ -235,7 +235,9 @@ def ensure(repo, ref, fetch=False, update=True):
         )
         return 1
     if update.returncode != 0:
-        tail = (update.stderr or update.stdout).strip()[-300:]
+        tail = "\n".join((update.stderr or update.stdout).strip().splitlines()[-4:])[
+            -400:
+        ]
         print(
             f"{_PREFIX}: STOP: self-update failed (rc {update.returncode}): {tail}\n"
             f"Nothing else was changed. A human runs: {command}",
