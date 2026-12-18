@@ -10,11 +10,15 @@ script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 # Before anything makes a new min_version live (the fast-forward of main, then the dotfiles apply), move this host's mise
 # binary to the incoming floor while the old config still lets mise run, or stop and print the one-line command (#1004 B3).
 # A host whose binary is below the floor refuses every mise call and the agent guard then fails closed.
-python3 -I -B "${script_dir}/../py/mise_host_floor.py" ensure --repo "$(git rev-parse --git-common-dir)/.." --ref origin/main --fetch </dev/null ||
-	{
-		printf '%s\n' 'pr:land: stopped before the fast-forward; the main checkout and the host config are unchanged.' >&2
-		exit 1
-	}
+# It runs after the cheap prerequisites (shipkit resolved, PLAN_ID read) so a land that fails them never moves the binary.
+# shipkit fetches and fast-forwards on its own, so land-after repeats the check against the landed HEAD as a repair.
+floor_guard() {
+	python3 -I -B "${script_dir}/../py/mise_host_floor.py" ensure --repo "$(git rev-parse --path-format=absolute --git-common-dir)/.." --ref origin/main --fetch </dev/null ||
+		{
+			printf '%s\n' 'pr:land: stopped before the fast-forward; the main checkout and the host config are unchanged.' >&2
+			exit 1
+		}
+}
 
 # Resolve through mise, never the bare PATH: a long-lived session inherits a stale PATH that can put an older shipkit first.
 # DOTFILES_SHIPKIT_BIN is an explicit override (tests only).
@@ -33,6 +37,7 @@ fi
 }
 
 if [[ -n ${usage_resume:-} ]]; then
+	floor_guard
 	exec python3 -I -B "${script_dir}/../py/pr_land_handoff.py" resume "${usage_resume}" "${shipkit_bin}"
 fi
 # Read the validated slug and key names before shipkit removes the worktree.
@@ -48,6 +53,7 @@ except pr_finish.Fail as exc:
 ' "${script_dir}/../py" </dev/null)"
 read -r -a land_fields <<<"${land_context}"
 export PLAN_ID="${land_fields[0]}" SHIPKIT_PLAN_ID="${land_fields[0]}"
+floor_guard
 args=()
 if [[ ${usage_force_live_tabs:-false} == true || ${usage_force_live_tabs:-} == 1 ]]; then
 	args+=(--force-live-tabs)

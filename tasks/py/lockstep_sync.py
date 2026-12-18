@@ -399,7 +399,7 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                         "--repo",
                         str(main_root),
                         "--ref",
-                        sha or f"origin/{ref}",
+                        "HEAD",  # what the dotfiles apply below renders from
                     ],
                 ),
                 ("host:trust", ["mise", "-C", str(Path.home()), "run", "host:trust"]),

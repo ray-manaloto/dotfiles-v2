@@ -1388,6 +1388,7 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
         ],
         label="fetch origin main",
     )
+    tip = "refs/remotes/origin/main"
     if not args.dry_run:
         tip = run([*git, "rev-parse", "refs/remotes/origin/main"]).strip()
         held = subprocess.run(
@@ -1417,14 +1418,14 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
             "--repo",
             main_root,
             "--ref",
-            "refs/remotes/origin/main",
+            tip,
         ],
         label="mise host floor (binary meets the incoming min_version)",
         echo_stderr=True,
     )
     run_step(
         args,
-        [*git, "merge", "--ff-only", "refs/remotes/origin/main"],
+        [*git, "merge", "--ff-only", tip],
         label="fast-forward the main checkout",
     )
     if not args.dry_run:
