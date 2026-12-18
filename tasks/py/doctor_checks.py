@@ -7451,7 +7451,9 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
                 )
     ship = (repo_root / "tasks" / "pr" / "ship").read_text(encoding="utf-8")
     if not re.search(
-        r'^DOTFILES_PR_SHIP=1 exec "\$\{shipkit_bin\}" pr ship\b', ship, re.MULTILINE
+        r'^DOTFILES_PR_SHIP=1 sh -c .* "\$\{shipkit_bin\}" pr ship\b',
+        ship,
+        re.MULTILINE,
     ):
         errors.append(
             "ship-protocol: tasks/pr/ship does not mark its own shipkit pr ship push"
