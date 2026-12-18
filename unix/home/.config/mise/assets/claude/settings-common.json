@@ -129,7 +129,8 @@
   "disableClaudeAiConnectors": true,
   "enabledPlugins": {
     "finance@synced": false,
-    "productivity@synced": false
+    "productivity@synced": false,
+    "skill-creator@synced": false
   },
   "permissions": {
     "allow": [
