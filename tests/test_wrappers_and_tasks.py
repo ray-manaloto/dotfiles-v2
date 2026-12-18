@@ -1145,6 +1145,19 @@ def test_pre_push_doctor_hook_prints_only_failures_on_stderr(tmp_path: Path) -> 
         "checks": [
             {"name": "good-one", "description": "d", "status": "pass", "message": None},
             {
+                "name": "skip-one",
+                "description": "d",
+                "status": "skipped",
+                "message": "n/a",
+            },
+            {
+                "name": "slow-one",
+                "description": "times out",
+                "status": "error",
+                "message": "timed out after 1s",
+                "hint": "raise the timeout",
+            },
+            {
                 "name": "bad-one",
                 "description": "what it checks",
                 "status": "fail",
@@ -1173,21 +1186,38 @@ def test_pre_push_doctor_hook_prints_only_failures_on_stderr(tmp_path: Path) -> 
         ],
         text=True,
     ).strip()
+    # Own repo, HOME and git config: the hook writes into the git dir of its working directory.
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
     env = {
         "PATH": f"{fake.parent}:{os.environ['PATH']}",
         "HOME": str(tmp_path),
+        "GIT_CONFIG_GLOBAL": str(tmp_path / "empty-gitconfig"),
+        "GIT_CONFIG_NOSYSTEM": "1",
         "FAKE_REPORT": str(tmp_path / "report.json"),
     }
     proc = subprocess.run(
-        ["sh", "-c", cmd], env=env, capture_output=True, text=True, check=False
+        ["sh", "-c", cmd],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert proc.returncode == 1
     assert proc.stdout == ""
-    assert proc.stderr.splitlines() == [
+    # Every status except pass, skipped and warn is listed, under its own word.
+    expected = [
+        "ERROR slow-one: times out",
+        "  timed out after 1s",
+        "  hint: raise the timeout",
         "FAIL bad-one: what it checks",
         "  the cause",
         "  hint: do this",
     ]
+    assert proc.stderr.splitlines() == expected
+    saved = repo / ".git" / "hk" / "doctor-failures.log"
+    assert saved.read_text(encoding="utf-8").splitlines() == expected
     # When jq fails the hook says so and keeps only the report lines that mention a failure, with the original exit code.
     report["checks"] += [
         {"name": f"p{i}", "description": "d", "status": "pass", "message": None}
@@ -1201,7 +1231,12 @@ def test_pre_push_doctor_hook_prints_only_failures_on_stderr(tmp_path: Path) -> 
         encoding="utf-8",
     )
     fallback = subprocess.run(
-        ["sh", "-c", cmd], env=env, capture_output=True, text=True, check=False
+        ["sh", "-c", cmd],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     lines = fallback.stderr.splitlines()
     assert fallback.returncode == 1 and fallback.stdout == ""

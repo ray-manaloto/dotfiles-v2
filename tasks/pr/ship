@@ -202,15 +202,17 @@ export DOTFILES_PREPUSH_REVIEW=1
 # exits non-zero, print the failed hk steps (hk's own <git dir>/hk/output.log) and the failed doctor checks the pre-push doctor hook
 # recorded, only files not older than this run's marker, since older ones belong to an earlier push.
 report_failed_hooks() {
-	local gd out
+	local gd names out
 	gd="$(git rev-parse --absolute-git-dir 2>/dev/null)" || return 0
 	if [[ -e ${gd}/hk/doctor-failures.log && ! ${ship_marker} -nt ${gd}/hk/doctor-failures.log ]]; then
-		printf '%s\n' 'pr:ship: failed doctor checks (pre-push):' >&2
+		printf '%s\n' 'pr:ship: failed doctor checks (pre-push), names first:' >&2
+		grep -E '^[A-Z]+ [^ :]+:' "${gd}/hk/doctor-failures.log" | cut -d: -f1 >&2 || true
 		tail -n 80 "${gd}/hk/doctor-failures.log" >&2
 	fi
 	if [[ -e ${gd}/hk/output.log && ! ${ship_marker} -nt ${gd}/hk/output.log ]]; then
+		names="$(awk '/^[^ ]+ (stderr|stdout) \(failed\):$/ && !seen[$1]++ { print $1 }' "${gd}/hk/output.log")"
 		out="$(awk '/^[^ ]+ (stderr|stdout) \((passed|failed)\):$/ { show = ($0 ~ /\(failed\):$/) } show' "${gd}/hk/output.log" | tail -n 80)"
-		[[ -z ${out} ]] || printf '%s\n%s\n' 'pr:ship: failed hk steps (pre-push), from hk/output.log:' "${out}" >&2
+		[[ -z ${names} ]] || printf '%s\n%s\n%s\n' 'pr:ship: failed hk steps (pre-push), names first:' "${names}" "${out}" >&2
 	fi
 }
 ship_marker="$(mktemp)"

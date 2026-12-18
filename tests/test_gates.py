@@ -5672,7 +5672,8 @@ def test_pr_ship_prints_failed_hook_steps_when_shipkit_refuses(tmp_path) -> None
     log.write_text(
         "betterleaks stderr (passed):\nno leaks\n\n"
         "verification-budget stderr (failed):\nFAIL the cause\n\nsecond line\n\n"
-        "typos stderr (passed):\nclean\n",
+        "typos stderr (passed):\nclean\n\n"
+        "pytest stderr (failed):\n" + "".join(f"noise {i}\n" for i in range(200)),
         encoding="utf-8",
     )
     doctor = gd / "hk" / "doctor-failures.log"
@@ -5690,9 +5691,14 @@ def test_pr_ship_prints_failed_hook_steps_when_shipkit_refuses(tmp_path) -> None
         os.utime(f, (4_000_000_000, 4_000_000_000))
     new = run()
     assert new.returncode == 1
-    assert "FAIL the cause" in new.stderr and "second line" in new.stderr
+    # The 200-line body of the last failed step pushes the first step's header out of the 80-line tail,
+    # so the failed step names are listed first, whole.
+    assert "names first:\nverification-budget\npytest\n" in new.stderr
+    assert "noise 199" in new.stderr and "FAIL the cause" not in new.stderr
     assert "no leaks" not in new.stderr and "clean" not in new.stderr
-    assert "FAIL mise-lock-fresh: stale" in new.stderr
+    assert (
+        "names first:\nFAIL mise-lock-fresh\nFAIL mise-lock-fresh: stale" in new.stderr
+    )
 
 
 def test_pr_ship_child_has_default_sigint_and_group_int_ends_it(tmp_path) -> None:
@@ -5733,8 +5739,19 @@ kid.wait()
         raise
     assert state == "default"
     assert proc.returncode != 0
-    with pytest.raises(ProcessLookupError):
-        os.kill(int(kid), 0)
+    # An unreaped zombie still answers kill(pid, 0): poll `ps` for a bounded time and count state Z as gone.
+    deadline = time.monotonic() + 10
+    while True:
+        stat = subprocess.run(
+            ["ps", "-o", "stat=", "-p", kid],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        if not stat or stat.startswith("Z"):
+            break
+        assert time.monotonic() < deadline, f"sleep child {kid} still alive ({stat})"
+        time.sleep(0.1)
 
 
 def test_pr_ship_keeps_cached_gates_skip_explicit(tmp_path) -> None:
