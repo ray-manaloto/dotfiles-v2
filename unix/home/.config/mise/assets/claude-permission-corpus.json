@@ -349,7 +349,27 @@
     },
     {
       "command": "herdr-app do tab.new '{\"space\":1,\"argv\":[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\"]}'",
-      "verdict": "free"
+      "verdict": "ask"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --ta''sk go --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"--name\",\"n\",\"go\"]'",
+      "verdict": "ask"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --pr\"\"ops {} --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"--name\",\"n\",\"go\"]'",
+      "verdict": "ask"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --m\\od m --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"--name\",\"n\",\"go\"]'",
+      "verdict": "ask"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --${X}task go --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"--name\",\"n\",\"go\"]'",
+      "verdict": "ask"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --{task,x} go --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/x\",\"--name\",\"n\",\"go\"]'",
+      "verdict": "ask"
     },
     {
       "command": "~/.local/bin/dotfiles-sanctioned agents:launch fix-flake",
