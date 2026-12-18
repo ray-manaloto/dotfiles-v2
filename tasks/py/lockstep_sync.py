@@ -1340,6 +1340,45 @@ def _stop_leaf_groups(procs: list[subprocess.Popen]) -> None:
         signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
 
+def repair_floor_before_targets(wanted: list[str], held: dict, root: Path) -> bool:
+    """Repair a too-old host mise binary once before the targets start; True when the repair ran.
+
+    The other targets run `mise -C ... run` on this host in parallel with the mac target, so the binary has to be
+    right first (the mac target's own mise-floor step still enforces it and fails that target when it cannot). A held
+    Mac target is never touched, so a hold also holds the binary update."""
+    if "mac" not in wanted or "mac" in held:
+        return False
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    run_floor_repair(Path(common).parent if common else root)
+    return True
+
+
+def run_floor_repair(repo: Path, script: Path | None = None) -> int:
+    """Run `mise_host_floor.py ensure` for the main checkout HEAD in its own process group.
+
+    Its own group, so a cancellation (SIGTERM raises SystemExit here) kills the self-update and anything it started
+    instead of leaving them running after the runner lock is released."""
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(script or HERE.parent / "mise_host_floor.py"),
+            "ensure",
+            "--repo",
+            str(repo),
+            "--ref",
+            "HEAD",
+        ],
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        return proc.wait()
+    finally:
+        _stop_leaf_groups([proc])
+
+
 def _require_ci_flag(val: str | None = None) -> str:
     raw = (
         val if val is not None else os.environ.get("DOTFILES_LOCKSTEP_REQUIRE_CI", "1")
@@ -1654,25 +1693,7 @@ def _cmd_run_locked(
         found, discovery_error = discover_proj()
         wanted += found
     wanted = list(dict.fromkeys(wanted))
-    if "mac" in wanted:
-        common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-        # The other targets run `mise -C ... run` on this host in parallel with the mac target, so repair a too-old
-        # binary first (the mac target's own mise-floor step still enforces it and fails the target when it cannot).
-        subprocess.run(
-            [
-                sys.executable,
-                "-I",
-                "-B",
-                str(HERE.parent / "mise_host_floor.py"),
-                "ensure",
-                "--repo",
-                str(Path(common).parent if common else root),
-                "--ref",
-                "HEAD",
-            ],
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
+    repair_floor_before_targets(wanted, held, root)
 
     def hold_reason(name: str) -> str | None:
         return held.get(name) or (held.get("pc") if is_proj(name) else None)

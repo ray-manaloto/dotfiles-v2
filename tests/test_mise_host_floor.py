@@ -306,3 +306,79 @@ def test_ensure_stops_on_a_min_version_form_it_cannot_read(host):
     assert done.returncode == 1
     assert "cannot parse the min_version" in done.stderr
     assert not (host["fake"] / "calls").exists()
+
+
+def _lockstep():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "lockstep_sync_repair", REPO / "tasks/py/lockstep_sync.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_lockstep_repair_respects_a_hold_on_the_mac_target(monkeypatch, tmp_path):
+    ls = _lockstep()
+    calls = []
+    monkeypatch.setattr(
+        ls, "run_floor_repair", lambda repo, script=None: calls.append(repo)
+    )
+    assert (
+        ls.repair_floor_before_targets(["mac", "pc"], {"mac": "held"}, tmp_path)
+        is False
+    )
+    assert ls.repair_floor_before_targets(["pc", "vm"], {}, tmp_path) is False
+    assert calls == []
+    assert (
+        ls.repair_floor_before_targets(["mac", "pc"], {"pc": "held"}, tmp_path) is True
+    )
+    assert len(calls) == 1
+
+
+def test_lockstep_repair_kills_the_update_process_tree_on_cancellation(
+    monkeypatch, tmp_path
+):
+    import signal
+    import time
+
+    ls = _lockstep()
+    pidfile = tmp_path / "grandchild.pid"
+    script = tmp_path / "fake_floor.py"
+    script.write_text(
+        "import subprocess, sys, time\n"
+        f"p = subprocess.Popen(['sleep', '60'])\n"
+        f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
+        "time.sleep(60)\n"
+    )
+    real_wait = ls.subprocess.Popen.wait
+    state = {"first": True}
+
+    def cancelling_wait(self, timeout=None):
+        if state["first"]:
+            state["first"] = False
+            deadline = time.monotonic() + 10
+            while not pidfile.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            raise SystemExit(143)  # what the runner's SIGTERM handler raises
+        return real_wait(self, timeout)
+
+    monkeypatch.setattr(ls.subprocess.Popen, "wait", cancelling_wait)
+    with pytest.raises(SystemExit):
+        ls.run_floor_repair(tmp_path, script=script)
+    grandchild = int(pidfile.read_text())
+    deadline = time.monotonic() + 5
+    alive = True
+    while alive and time.monotonic() < deadline:
+        try:
+            os.kill(grandchild, 0)
+            time.sleep(0.05)
+        except ProcessLookupError:
+            alive = False
+    if alive:
+        os.kill(grandchild, signal.SIGKILL)
+    assert not alive, "the grandchild of the update survived the cancellation"
