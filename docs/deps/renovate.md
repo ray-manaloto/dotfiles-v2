@@ -159,7 +159,9 @@ that require owner review.
   still lets mise run). If the binary cannot be moved (a system install the user cannot write, a failed update,
   a failed fetch) it stops before the fast-forward and prints the command for a human. The Mac lock-step target
   runs the same step first as a repair for a fast-forward done by hand (`mise --version` still answers on a
-  refused host). pc, the VM and containers install the pinned version through `pc:up`, `vm:up` and
+  refused host). Before any target starts, the lock-step runner also checks the floor, because every target runs
+  the local mise: it moves the binary only when the Mac target runs; with the Mac held or not selected it stops
+  with the command for a person instead of starting targets that cannot run. pc, the VM and containers install the pinned version through `pc:up`, `vm:up` and
   `container:up`, which the lock-step sync runs when the pin changes. The `mise-host-floor` doctor check reports
   a live host whose binary differs from the pin; it cannot protect a host below the floor, because mise
   refuses `mise doctor project` there.

@@ -117,6 +117,7 @@ def test_spawn_defers_sigterm_until_child_is_tracked(
     monkeypatch.setattr(mod, "discover_proj", lambda: ([], ""))
     monkeypatch.setattr(mod, "pin_fingerprint", lambda *_a: "pin1")
     monkeypatch.setattr(mod, "read_json", lambda *_a: {})
+    monkeypatch.setattr(mod, "repair_floor_before_targets", lambda *_a: "")
 
     fake_proc = types.SimpleNamespace(
         pid=424242,

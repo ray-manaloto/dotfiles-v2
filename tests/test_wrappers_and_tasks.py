@@ -1090,6 +1090,7 @@ WRAPPED_HOST_DOCTOR_CHECKS = (
     "disk-pressure",
     "fleet-drift",
     "drive-quota",
+    "mise-host-floor",
 )
 # Python checks that mix committed-file assertions with live-host probes: they skip
 # only the live-host part in repo scope (doctor_checks._live_host_skipped).

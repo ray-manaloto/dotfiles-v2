@@ -1398,13 +1398,6 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
         )
         if held.returncode != 0:
             raise Fail(f"merge commit {msha} is not on the fetched origin/main {tip}")
-    if not args.dry_run:
-        # The preflight ran before the gates: the checkout must still be main and clean right before it moves.
-        now = run([*git, "rev-parse", "--abbrev-ref", "HEAD"]).strip()
-        if now != "main" or run([*git, "status", "--porcelain"]).strip():
-            raise Fail(
-                f"the main checkout changed during the finish (on {now}, or dirty); fast-forward it by hand"
-            )
     # The fast-forward makes the new min_version live (~/.config/mise resolves into this checkout): move this host's mise
     # binary to it first, or stop before anything changes (#1004 B3).
     run_step(
@@ -1423,6 +1416,14 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
         label="mise host floor (binary meets the incoming min_version)",
         echo_stderr=True,
     )
+    if not args.dry_run:
+        # The preflight ran before the gates and the floor step can take minutes: the checkout must still be main and clean
+        # immediately before it moves.
+        now = run([*git, "rev-parse", "--abbrev-ref", "HEAD"]).strip()
+        if now != "main" or run([*git, "status", "--porcelain"]).strip():
+            raise Fail(
+                f"the main checkout changed during the finish (on {now}, or dirty); fast-forward it by hand"
+            )
     run_step(
         args,
         [*git, "merge", "--ff-only", tip],

@@ -29,7 +29,6 @@ LOCKSTEP = REPO / "tasks/py/lockstep_sync.py"
 
 FAKE_MISE = """#!/bin/bash
 # fake mise: `-C DIR run TASK ARGS...` or `-C DIR dot status`; records every call.
-if [ "$1" = --version ]; then echo "${FAKE_MISE_VERSION:-2026.12.11} fake-os (2026-12-17)"; exit 0; fi
 echo "$*" >> "$FAKE_DIR/calls"
 if [ "$3" = dot ]; then
   if [ "$4" = apply ]; then
@@ -2383,32 +2382,31 @@ def test_refresh_ready_receipts_uses_main_checkout_for_mac_when_started_from_wor
     )
 
 
-def _commit_floor(lk: Env, version: str) -> str:
-    (lk.root / "mise.toml").write_text(f'min_version = "{version}"\n', encoding="utf-8")
-    git(lk.root, "add", "mise.toml")
-    git(lk.root, "commit", "-q", "-m", f"floor {version}")
-    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
-    return git(lk.root, "rev-parse", "HEAD")
+@pytest.mark.parametrize(
+    ("wanted", "held", "calls"),
+    [
+        (["mac", "pc"], {}, [True]),  # the mac target runs: the binary may move
+        (["pc", "vm"], {}, [False]),  # no mac target: check only
+        (["mac", "pc"], {"mac": "held"}, [False]),  # held mac: never update, still stop
+        (["mac"], {"mac": "held"}, []),  # nothing will run: no check
+        (["proj-x"], {"pc": "held"}, []),  # a proj target is held with pc
+    ],
+)
+def test_the_floor_is_checked_when_any_target_runs_and_updated_only_with_the_mac(
+    monkeypatch, tmp_path, wanted, held, calls
+):
+    import importlib.util
 
-
-def test_a_host_mise_below_the_floor_that_cannot_move_stops_the_run_before_any_target(
-    lk: Env,
-) -> None:
-    sha = _commit_floor(
-        lk, "2999.1.1"
-    )  # the fake mise is not a supported standalone install, so no update
-    proc = lk.run("run", "--sha", sha, FAKE_MISE_VERSION="2026.12.11")
-    assert proc.returncode != 0
-    assert not list(lk.fake.glob("started-*")), "a target was spawned"
-    receipt = lk.last()
-    assert "could not be moved" in receipt["error"]
-    assert "2999.1.1" in receipt["error"]
-    assert receipt["status"] == "failed"
-    assert not receipt["targets"]
-
-
-def test_a_host_mise_at_the_floor_lets_the_targets_run(lk: Env) -> None:
-    sha = _commit_floor(lk, "2026.12.11")
-    proc = lk.run("run", "--sha", sha, FAKE_MISE_VERSION="2026.12.11")
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert list(lk.fake.glob("started-*"))
+    spec = importlib.util.spec_from_file_location("lockstep_sync_floor", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    seen = []
+    monkeypatch.setattr(
+        ls,
+        "run_floor_repair",
+        lambda _repo, update=True: seen.append(update) or (1, "x"),
+    )
+    err = ls.repair_floor_before_targets(wanted, held, tmp_path)
+    assert seen == calls
+    assert bool(err) == bool(calls)
