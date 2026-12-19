@@ -595,13 +595,17 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
 7. `--unattended` applies the declared firewall content (D157): `/etc/ufw/before.rules`,
    `/etc/ufw/after.rules`, `/etc/gha-runner/fence.rules`, `/etc/gha-runner/fence6.rules`,
    `/etc/systemd/system/gha-fence.service`, and the `ufw` and `gha-fence.service` services. Each prints an
-   `FWAPPLY` line. The manual task does neither of the two steps below; it still never restarts `gha-fence`.
+   `FWAPPLY` line. A manual run without the flag does neither of the two steps below for a change of its own: it writes the
+   files unchecked and restarts neither unit, as before.
    - **Check before anything changes.** With `--apply`, before a slot is stopped or a file is written, the
      task parses all four declared rule files (`CHECK` lines) with `sudo -n iptables-restore --test --noflush`
      (`ip6tables-restore` for `fence6.rules`). The tool builds the ruleset and commits nothing. One rejected
      file ends the run with exit 6 and `firewall check failed`; nothing is applied. The check catches what
      the tool cannot parse (an unknown option, a bad port or address). It does not catch a rule that names a
-     chain missing at load time, and it cannot tell a valid rule that blocks Tailscale or SSH.
+     chain missing at load time, and it cannot tell a valid rule that blocks Tailscale or SSH. Measured on
+     pc on 2026-12-19 (iptables 1.8.13, nf_tables): the four declared files parse with exit 0 under
+     `sudo -n`, a copy with an unknown option or a bad port is rejected with exit 2, a copy with a rule for
+     a chain that does not exist passes, and the loaded ruleset is the same before and after.
    - **Restart after the files stage.** A changed rule file or fence unit file queues `ufw.service` or
      `gha-fence.service` in the same restart queue as the other units: restarted only when it was active
      before, while the slots are still drained, and kept queued until a restart succeeds. A later `--apply`
@@ -665,6 +669,8 @@ non-mutating and run before any slot is touched.
   (item 7 of [Applying system files](#applying-system-files) says what the check covers and what a failed
   restart leaves). The report names the restarted units and says that firewall content was among the
   changes. A rejected rule file or a failed restart is a failed run: one notice, then the 20-hour backoff.
+  That run stops there: no slot or container is stopped and no `omarchy update` or reboot follows, because
+  a boot would start ufw from the same file.
   Residual risk: a rule file that parses and still blocks the tailnet takes pc off the network with nobody
   watching, and the notice may not get out; the run does not test reachability.
 - **Other firewall content is held.** A `firewall` resource or a firewall file or unit outside that list

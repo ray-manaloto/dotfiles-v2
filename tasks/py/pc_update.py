@@ -1471,6 +1471,19 @@ def _run_mutating(
             state_path,
             True,
         )
+    if not done["ok"] and done["system"].get("firewall"):
+        # A failed apply that carried firewall content (a rule file the check rejected, a failed restart of
+        # ufw or the fence): ufw may be half loaded. An OS update could end in a reboot, and the boot would
+        # start ufw from the same file with nobody watching, so nothing else runs.
+        return finish(
+            report,
+            "failed",
+            "pc update stopped: a system-file apply with firewall content failed; no slot or container was"
+            " stopped and no OS update or reboot was run. Check `systemctl status ufw gha-fence` on pc and"
+            " `mise run pc:doctor`",
+            state_path,
+            True,
+        )
     if done["system"].get("rc") == 75 and not done["rebuilt"]:
         # Another pc:sync or pc:apply-system (or a gha-slot config edit) holds its lock right now: stopping
         # slots and containers and updating the OS under it is not safe. Nothing was touched; try the next

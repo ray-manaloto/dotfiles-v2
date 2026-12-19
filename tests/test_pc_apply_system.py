@@ -1236,6 +1236,41 @@ def test_a_queued_firewall_restart_is_retried_with_the_checks_and_the_drain(
     assert queue.read_text().strip() == ""
 
 
+def test_a_queued_fence_restart_is_retried_the_same_way_and_says_firewall(
+    tmp_path: Path, host: Path
+) -> None:
+    fence = {"resources": [res("file", "/etc/gha-runner/fence.rules", "update")]}
+    result, _ = run_apply(
+        tmp_path,
+        allow="true",
+        unattended="true",
+        plans=(fence, CLEAN_PLAN),
+        active="gha-fence.service",
+        fail_restart=True,
+    )
+    assert result.returncode == 9, result.stdout + result.stderr
+    # The preview of the next run already says that firewall content is in play. (Each later run starts
+    # the stub's plan counter again, so it reads its own clean plan.)
+    (tmp_path / "n").unlink()
+    preview, _ = run_apply(
+        tmp_path, mode="preview", allow="true", unattended="true", plans=(CLEAN_PLAN,)
+    )
+    assert "FWAPPLY queue:firewall-restart" in preview.stdout
+    (tmp_path / "n").unlink()
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        unattended="true",
+        plans=(CLEAN_PLAN,),
+        active="gha-fence.service",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "FWAPPLY queue:firewall-restart" in result.stdout
+    assert [c for c in calls[:4] if "--test --noflush" in c] == calls[:4]
+    assert "systemctl reload-or-restart -- gha-fence.service" in calls
+    assert [c for c in calls if c.startswith("systemctl stop gha-slot@")]
+
+
 def test_a_queued_firewall_restart_waits_while_a_slot_is_busy(
     tmp_path: Path, host: Path
 ) -> None:

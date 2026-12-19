@@ -1062,6 +1062,32 @@ def test_an_applied_firewall_change_is_named_in_the_report_with_its_restarts():
     assert "restart of ufw.service failed" in broken["detail"]
 
 
+def test_a_failed_apply_with_firewall_content_stops_before_the_os_update_and_reboot(
+    monkeypatch, tmp_path
+):
+    """ufw may be half loaded: an update that ends in a reboot would start it from the same file."""
+    host = _Host()
+    _patch_run(monkeypatch, tmp_path, host)
+    failed = {
+        **_system("failed", ["update file:/etc/ufw/after.rules"], detail="rc=9"),
+        "rc": 9,
+        "firewall": True,
+    }
+    monkeypatch.setattr(pu, "apply_system", _Drift(CHANGED, failed))
+    touched = []
+    monkeypatch.setattr(
+        pu, "drain", lambda report, cap, stop: touched.append("drain") or True
+    )
+    monkeypatch.setattr(
+        pu, "run_update", lambda report: touched.append("update") or True
+    )
+    assert pu.cmd_run(_run_args()) == pu.EXIT_FAILED
+    assert touched == [] and _calls(host, "docker", "stop") == []
+    # The only command that names a reboot is the notice that says none was run.
+    assert not [c for c in host.calls if "reboot" in c and "hw-notify" not in str(c)]
+    assert "firewall content failed" in _notices(host)[0]
+
+
 def test_run_system_reports_the_restarted_firewall_unit(monkeypatch):
     applied = {
         **_system("applied", ["update file:/etc/ufw/after.rules"]),

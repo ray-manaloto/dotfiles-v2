@@ -295,6 +295,14 @@ fi
 if [[ -n $(pending) ]]; then
 	echo "pending restarts from an earlier run: $(pending | tr '\n' ' ')"
 fi
+# A firewall restart still queued from an earlier unattended run (it failed, or the run was cut after the
+# files stage) is retried by this run on a plan that may be clean. The FWAPPLY line tells the caller that
+# firewall content is in play although the plan no longer says so.
+fw_queued=0
+if grep -qxE 'ufw\.service|gha-fence\.service' "$pending_file" 2>/dev/null; then
+	fw_queued=1
+	echo "FWAPPLY queue:firewall-restart (retry of a restart queued by an earlier run)"
+fi
 if [[ $mode != apply ]]; then
 	echo "pc:apply-system: preview only; rerun with --apply to apply the changes above"
 	exit 0
@@ -303,11 +311,8 @@ fi
 # --test mode (it builds the ruleset and commits nothing) before a slot is stopped or a file is written.
 # This catches what the tool cannot parse (a bad option, port or address); it does not catch a rule that
 # names a chain missing at load time, nor a valid rule that blocks the wrong traffic.
-# A firewall restart still queued from an earlier unattended run (it failed, or the run was cut after the
-# files stage) is retried by this run on a plan that may be clean: it gets the same checks and the same
-# drain as the change itself, and is never retried without the runner flag.
-fw_queued=0
-if grep -qxE 'ufw\.service|gha-fence\.service' "$pending_file" 2>/dev/null; then fw_queued=1; fi
+# A queued firewall restart (fw_queued above) gets the same checks and the same drain as the change
+# itself, and is never retried without the runner flag.
 if ((fw_queued)) && [[ $allow != true ]]; then
 	echo "pc:apply-system: a firewall restart is queued from an earlier unattended run; rerun with --allow-runner-change (the idle slots are stopped for it)" >&2
 	exit 6
