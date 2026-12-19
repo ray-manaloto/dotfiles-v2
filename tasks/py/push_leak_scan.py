@@ -22,7 +22,8 @@ import sys
 # too (the default skips them), so a secret added only while resolving a merge is still caught.
 BETTERLEAKS = ["betterleaks", "git", "--redact", "--no-banner", "--include=merges"]
 # betterleaks 1 (a host that has not yet synced to the pinned 2.x, or a stale PATH): its CLI has `--verbose`
-# for printing and `--log-opts` for the revision set, and no commit-list flag.
+# for printing and `--log-opts` for the revision set, and no commit-list flag. This flow is exactly what ran before
+# the bump, so it still does not scan merge patches; only the 2.x flow above does. Delete it once every host is on 2.x.
 BETTERLEAKS_V1 = ["betterleaks", "git", "--redact", "--verbose", "--no-banner"]
 MAX_LOG_OPTS_BYTES = 120 * 1024  # Leave room below Linux's 128 KiB per-argument limit.
 
