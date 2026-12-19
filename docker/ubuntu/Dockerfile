@@ -56,7 +56,10 @@ RUN --mount=type=bind,from=apt-mirror,target=/mirror \
 
 # `mise install --locked` downloads the asset mise.lock names for this platform and checks its sha256. The
 # provenance marker records the installed version, asset and sha256 (from the lock) for cpp-cert check A7.
-RUN case "${TARGETARCH}" in \
+# mise keeps the downloaded release in its cache, a BuildKit cache mount shared with offload-runtimes, so the
+# layer holds only the trimmed tree.
+RUN --mount=type=cache,id=mise-llvm-cache-${TARGETARCH},target=/opt/llvm/cache,sharing=locked \
+    case "${TARGETARCH}" in \
         amd64) platform=linux-x64 ;; \
         arm64) platform=linux-arm64 ;; \
         *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
@@ -296,7 +299,8 @@ RUN --mount=type=cache,id=apt-cache-llvm-${TARGETARCH},target=/var/cache/apt,sha
         cmake ninja-build g++ libc6-dev python3 xz-utils zlib1g-dev libzstd-dev libxml2-dev \
     && rm -rf /var/lib/apt/lists/*
 # hadolint ignore=SC2086
-RUN mise install --locked llvm llvm-src \
+RUN --mount=type=cache,id=mise-llvm-cache-${TARGETARCH},target=/opt/llvm/cache,sharing=locked \
+    mise install --locked llvm llvm-src \
     && [ "$(basename "$(mise where llvm-src)")" = "$(basename "$(mise where llvm)")" ] \
     && mv "$(mise where llvm)" /usr/lib/llvm-23 \
     && mv "$(mise where llvm-src)" /src \

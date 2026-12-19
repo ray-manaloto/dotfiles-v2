@@ -34,6 +34,7 @@ jobs:
       issues: write # opens, edits and closes the one tracking issue
       pull-requests: read # lists the mise pull requests
       checks: read # reads their check results
+      statuses: read # and their commit-status contexts
     steps:
       - name: Report failed checks on mise pull requests
         env:
@@ -50,7 +51,7 @@ jobs:
                   | select(.f | length > 0)
                   | "- #\(.n) `\(.b)`\n" + (.f | map("  - " + .) | join("\n"))' > failed.md
           gh run list --workflow mise-upgrade.yml --branch main --status completed --limit 1 --json conclusion,url \
-            --jq '.[] | select(.conclusion != "success" and .conclusion != "skipped")
+            --jq '.[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "cancelled")
                   | "- the latest mise-upgrade run ended \(.conclusion): one or more groups opened no pull request (\(.url))"' >> failed.md
           issue="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
           if [[ -s failed.md ]]; then

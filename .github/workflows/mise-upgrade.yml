@@ -27,10 +27,15 @@ on:
 
 permissions: {}
 
-# Runs queue behind each other and never cancel; a rebase dispatch has its own queue, so it never displaces a
-# pending scheduled run (jdx: one queue per rebase request).
+# A running run is never cancelled, but GitHub keeps only one pending run per group and drops an older pending one.
+# So the hourly runs share one queue (a dropped hourly run is covered by the next), and the monthly run, group
+# dispatches and each rebase dispatch get their own queue, which an hourly run never displaces.
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.rebase || 'schedule' }}
+  group: >-
+    ${{ github.workflow }}-${{ inputs.rebase && format('rebase-{0}', inputs.rebase)
+    || (github.event.schedule == '0 7 1 * *' && 'monthly')
+    || (github.event_name == 'workflow_dispatch' && 'dispatch')
+    || 'hourly' }}
   cancel-in-progress: false
 
 defaults:
@@ -172,7 +177,7 @@ jobs:
             while IFS=$'\t' read -r number body; do
               if printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py rebase-ticked; then
                 echo "rebase box ticked on #${number}"
-                mise upgrade --pr --pr-rebase "${number}" || rc=1
+                mise upgrade --pr --pr-rebase "${number}" </dev/null || rc=1
               fi
             done < "${RUNNER_TEMP}/prs.tsv"
           fi
@@ -203,12 +208,16 @@ jobs:
                   | select(.author.login == env.APP_LOGIN)
                   | [.number, .headRefName, (.autoMergeRequest != null), (.body | @base64)] | @tsv' |
           while IFS=$'\t' read -r number branch armed body; do
-            gh pr diff "${number}" > "${RUNNER_TEMP}/pr.diff"
-            verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge "${branch}" "${RUNNER_TEMP}/pr.diff")"
+            # No diff (over GitHub's size limit, or an API error) means no uv.lock evidence: hold.
+            if gh pr diff "${number}" > "${RUNNER_TEMP}/pr.diff" </dev/null; then
+              verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge "${branch}" "${RUNNER_TEMP}/pr.diff")"
+            else
+              verdict="hold: cannot read the pull request diff"
+            fi
             echo "#${number} ${branch} (armed=${armed}): ${verdict}"
             if [[ "${verdict}" == arm && "${armed}" == false ]]; then
-              gh pr merge --auto --squash "${number}"
+              gh pr merge --auto --squash "${number}" </dev/null
             elif [[ "${verdict}" != arm && "${armed}" == true ]]; then
-              gh pr merge --disable-auto "${number}"
+              gh pr merge --disable-auto "${number}" </dev/null
             fi
           done
