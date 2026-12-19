@@ -30,9 +30,13 @@
 	helper =
 # Each GitHub host clears the list and asks gh, as risu729/dotfiles does
 # (ref: https://github.com/cli/cli/issues/3796#issuecomment-1065150465).
+# The helper is named by path, never a bare `gh`: git runs it under whatever PATH its caller has, and
+# inside a mise task that PATH starts with mise's command-wrappers, where a guest's `gh` is a mise
+# symlink that dies without MISE_DATA_DIR (shipkit pr land drops it; refs #1004). The managed script
+# reads the guest lease, and on a host with no lease it hands over to the real gh.
 [credential "https://github.com"]
 	helper =
-	helper = !gh auth git-credential
+	helper = !\"$HOME/.config/agent-secrets/bin/gh\" auth git-credential
 [credential "https://gist.github.com"]
 	helper =
-	helper = !gh auth git-credential
+	helper = !\"$HOME/.config/agent-secrets/bin/gh\" auth git-credential

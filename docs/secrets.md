@@ -53,7 +53,8 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   long-running agent. The guest `gh` is a wrapper, `~/.config/agent-secrets/bin/gh`, put first on `PATH`
   (the image `PATH`, `/etc/profile.d/dotfiles-v2-env.sh`, and `env.sh` in the VM). It reads the file at
   each call and hands the token to the real gh in its environment only, never in argv. git reaches it
-  through the managed `credential.https://github.com.helper = !gh auth git-credential`. A configured
+  through the managed `credential.https://github.com.helper = !"$HOME/.config/agent-secrets/bin/gh" auth git-credential`
+  (by path, never a bare `gh`, which a mise task resolves to mise's own command-wrapper first). A configured
   guest requires its lease. To intentionally use a different token for one invocation, set both
   `DOTFILES_GH_TOKEN_OVERRIDE=1` and `GH_TOKEN` for that command. The guest Claude launcher requires
   the current mounted Claude login. Other commands can run while that login is unavailable.

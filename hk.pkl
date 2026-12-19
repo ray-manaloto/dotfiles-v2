@@ -815,6 +815,37 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check =
       #"c="$(git rev-parse --git-common-dir)/config"; test -z "$(git config --file "$c" --get-all core.worktree)" || { echo 'core.worktree is set in shared .git/config' >&2; exit 1; }; test "$(git config --file "$c" --type=bool --get core.bare || echo false)" = false || { echo 'core.bare=true in shared .git/config breaks the main checkout; run: git --git-dir=<main>/.git config core.bare false' >&2; exit 1; }"#
   }
+  // Land-route guards (refs #1004: on 2026-12-19 a guest land was refused while its doctor check passed). Inside a
+  // mise task PATH starts with mise's command-wrappers, and shipkit's hooks and git's credential helper run without
+  // MISE_DATA_DIR, so a name that mise wraps cannot start there. Each rg exits 1 when clean; any other status fails.
+  // 1. The managed git config names every credential helper by path (`!\"$HOME/...` or `!/...`), never by a bare name.
+  ["credential-helper-path"] = new Step {
+    glob = List("unix/home/.config/git/config")
+    check =
+      #"rc=0; rg -n -P '^\s*helper\s*=\s*(?!!\\"\$HOME/|!/)\S' unix/home/.config/git/config || rc=$?; [ "$rc" -ne 1 ] || exit 0; echo 'credential-helper-path: name the helper by path (!\"$HOME/...\" or !/...): git resolves a bare name on its caller PATH, where a mise task puts command-wrappers first' >&2; exit 1"#
+  }
+  // 2. No `[wrappers.<name>]` name is called bare by a credential helper or by a hook shipkit runs (.shipkit.toml).
+  ["wrapper-name-callers"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/config*.toml",
+        "unix/home/.config/git/config",
+        ".shipkit.toml",
+        "tasks/**",
+      )
+    check =
+      #"names="$(rg -o -N -I '^\[wrappers\.([A-Za-z0-9_-]+)\]' -r '$1' unix/home/.config/mise/config*.toml | sort -u | paste -sd'|' -)"; hooks="$(rg -o -N '^\w+\s*=\s*"(tasks/[^"]+)"' -r '$1' .shipkit.toml)"; [ -n "$names" ] && [ -n "$hooks" ] || { echo 'wrapper-name-callers: found no [wrappers.*] names or no .shipkit.toml hooks; nothing was checked' >&2; exit 1; }; rc=0; rg -n -P "^(?!\s*#).*(?<![\w/.\"\$-])($names)(?![\w/.:=-])" unix/home/.config/git/config $hooks || rc=$?; [ "$rc" -ne 1 ] || exit 0; echo "wrapper-name-callers: a mise [wrappers.*] name ($names) is called by bare name above (or a file is missing); call it by path, e.g. \"\$HOME/.config/agent-secrets/bin/<name>\"" >&2; exit 1"#
+  }
+  // 3. A tasks/doctor task whose `#MISE description` claims a ship or land route runs it under mise activation
+  // (`mise -C "$dir" exec|run`), not on a login shell's PATH. Not checkable here: that the activated command and
+  // its environment equal shipkit's (the allowlist lives in shipkit; shipkit issue 23 asks for --print-helper-env).
+  ["route-check-activation"] = new Step {
+    glob = List("tasks/doctor/**", "unix/home/.config/mise/config.toml")
+    // guest-ship-route is pinned to its exact LAND_ROUTE invocation and to the shipkit version its allowlist was
+    // copied from, so a shipkit bump forces a re-read of that list; the description match for other tasks is best-effort.
+    check =
+      #"rc=0; f=tasks/doctor/guest-ship-route; rg -q -F 'mise -C "$repo_dir" exec -- sh -c "$LAND_ROUTE"' "$f" || { echo "route-check-activation: $f no longer runs LAND_ROUTE through mise exec from the project checkout" >&2; rc=1; }; v="$(rg -o -N '"github:ray-manaloto/shipkit" = \{ version = "([^"]+)"' -r '$1' unix/home/.config/mise/config.toml || true)"; [ -n "$v" ] && rg -q -F "is shipkit $v's landing" "$f" || { echo "route-check-activation: $f copies the landing allowlist of a shipkit other than the pinned ${v:-<unreadable>}; re-read shipkit src/lib/process.cpp build_env, update the list and the version in its comment" >&2; rc=1; }; for g in $(rg -l -i -P '^# ?MISE description=.*\b(ship|land)(s|ing)?\b' tasks/doctor); do rg -q -P 'mise -C "\$\{?[A-Za-z_]+\}?" (exec|run) ' "$g" || { echo "route-check-activation: $g claims a ship or land route but never runs it through mise exec or mise run" >&2; rc=1; }; done; exit $rc"#
+  }
 }
 
 local const pytestStep: Step = new Step {
@@ -1054,6 +1085,9 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["pep758"] = fastSteps["pep758"]
   ["pwf-worktree-plan"] = fastSteps["pwf-worktree-plan"]
   ["openai-review-tests"] = fastSteps["openai-review-tests"]
+  ["credential-helper-path"] = fastSteps["credential-helper-path"]
+  ["wrapper-name-callers"] = fastSteps["wrapper-name-callers"]
+  ["route-check-activation"] = fastSteps["route-check-activation"]
 }
 
 // Leaf keys: `name` for a Step, `group/sub-step` for each member of a Group.
