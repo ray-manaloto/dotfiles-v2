@@ -118,7 +118,9 @@ if [[ $unattended == true ]]; then
 		echo "pc:apply-system: cannot open the runner config directory to lock it; nothing applied" >&2
 		exit 6
 	fi
-	sudo -n jq -c '.slots | keys' "$runner_config" </dev/null >"$live_slots" 2>/dev/null || : >"$live_slots"
+	# A `slots` that is not a table (an array has keys, too) fails here and is held like an unreadable file.
+	sudo -n jq -c '.slots | if type == "object" then keys else error("no slot table") end' \
+		"$runner_config" </dev/null >"$live_slots" 2>/dev/null || : >"$live_slots"
 	classify_flags+=(--unattended "--live-slots=$live_slots" "--declared-runner=$target/assets/pc/runner.json")
 fi
 

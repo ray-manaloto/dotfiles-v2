@@ -323,7 +323,7 @@ def run_apply(
         f'[ "$2" = 8 ] && {{ echo config-lock >> "{calls}.locks"; exit {config_lock_rc}; }}; exit {flock_rc}',
     )
     stub(bindir, "sudo", 'shift; exec "$@"')
-    # The slot names of the runner config on pc (`sudo -n jq -c '.slots | keys' ...`).
+    # The slot names of the runner config on pc (`sudo -n jq -c '.slots | ... keys ...' ...`).
     stub(bindir, "jq", f"echo '{live_slots}'" if live_slots else "exit 2")
     # The first `plan -J` returns plan0, later ones the next fixture (the last repeats).
     stub(

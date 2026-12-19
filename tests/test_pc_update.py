@@ -1111,8 +1111,32 @@ def test_a_run_by_hand_under_a_held_lock_exits_with_the_lock_code(
     _patch_run(monkeypatch, tmp_path, host)
     locked = {**_system("deferred", detail=pu.APPLY_DEFER_EXITS[75]), "rc": 75}
     monkeypatch.setattr(pu, "apply_system", _Drift(locked))
-    assert pu.cmd_run(_run_args()) == pu.EXIT_LOCKED
+    for _ in range(pu.STUCK_TICKS + 1):
+        assert pu.cmd_run(_run_args()) == pu.EXIT_LOCKED
     assert _calls(host, "docker", "stop") == []
+    # A run by hand is not a window slot: it neither counts towards the lock streak nor sends its notice.
+    assert _notices(host) == [] and not (tmp_path / "system-stuck.json").exists()
+
+
+def test_an_apply_that_left_a_slot_stopped_stops_the_run_before_the_os_update(
+    monkeypatch, tmp_path
+):
+    host = _Host()
+    _patch_run(monkeypatch, tmp_path, host)
+    left = _system("failed", ["update file:/etc/x"], detail="pc:apply-system rc=7")
+    monkeypatch.setattr(
+        pu, "apply_system", _Drift(CHANGED, {**left, "rc": 7, "unrestored": True})
+    )
+    touched = []
+    monkeypatch.setattr(
+        pu, "drain", lambda report, cap, stop: touched.append("drain") or True
+    )
+    monkeypatch.setattr(
+        pu, "run_update", lambda report: touched.append("update") or True
+    )
+    assert pu.cmd_run(_run_args()) == pu.EXIT_FAILED
+    assert touched == [] and _calls(host, "docker", "stop") == []
+    assert "left a runner slot stopped or restarted" in _notices(host)[0]
 
 
 def test_a_scheduled_dry_run_sends_no_notice_and_writes_no_state(monkeypatch, tmp_path):

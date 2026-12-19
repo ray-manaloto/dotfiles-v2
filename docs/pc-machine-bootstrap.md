@@ -526,7 +526,7 @@ Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
 [pc updates](#pc-updates)): it runs `pc:apply-system --apply --allow-runner-change --unattended`, so a
 merged change to pc's system files reaches the host the next night without a manual step. Until then, and for
 the content the nightly run holds (firewall content, a slot not declared running, a slot table with an
-undeclared live slot), `mise run pc:doctor` reports the drift as
+undeclared live slot, a user systemd unit), `mise run pc:doctor` reports the drift as
 `pc resources differ` with the command to run.
 
 After syncing the merged D46 change, the owner can install and load the pc development
@@ -583,6 +583,10 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
      one of these units and the units stage has no name filter, so applying them from inside the run could
      stop the run half way. Apply them by hand with `pc:apply-system --apply --allow-runner-change`.
 
+   The by-hand apply runs without `--unattended`, so it does not hold a slot change: when a `HELD` line is
+   printed with a `FIREWALL` or `SELF` line, finish the slot procedure first (the task prints the by-hand
+   command only when no slot is held).
+
    Bootstrap applies by part and has no per-file filter, so one held resource holds the other changes of that
    night too. Without the flag the task behaves as before.
 
@@ -607,8 +611,9 @@ This replaces the earlier rule that upgrading pc needs owner approval each time.
 | doctor `pc-updates-current` | Red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours. Skipped in repo scope and when pc is unreachable. |
 
 The schedules are mise-declared systemd user timers <!-- env-policy: ok the supervisor that runs pitchfork cron exists only on the Mac host and VM, a mechanism --> like `host-reclaim` and `harness-upgrade`. The nightly
-window applies a change to them; `mise run pc:apply-system --apply` (add `--allow-runner-change` for runner
-content) applies one at once.
+window does not apply a change to them: it holds it (the `SELF` line under
+[Applying system files](#applying-system-files)) and tells the owner; `mise run pc:apply-system --apply`
+(add `--allow-runner-change` for runner content) applies one.
 
 ### System files and the runner image in the window (D156)
 
@@ -629,12 +634,17 @@ non-mutating and run before any slot is touched.
 - **Firewall content is held.** No owner ruling sanctions an unattended firewall change, so `--unattended`
   makes the task refuse the night's apply, including the non-firewall changes of that night. The owner gets
   one notice per distinct set of held resources saying so, and `pc:doctor` stays red until
-  `mise run pc:apply-system --apply --allow-runner-change` is run by hand.
+  `mise run pc:apply-system --apply --allow-runner-change` is run by hand (after the slot procedure, when a
+  slot change is held the same night).
 - **Two runner slot changes are held the same way.** A `gha-slot@*` service not declared `running` (the
   task would start the slot again after its drain, and the next slot would apply again), and a runner config
   on pc with a slot the declaration lacks (a temporary qualification candidate, which the declared file would
   overwrite). Both stay the operator's documented procedures.
-- **User systemd units are held, too** (the `SELF` line above), with the by-hand apply as the remedy.
+- **User systemd units are held, too** (the `SELF` line above), with the by-hand apply as the remedy, under
+  the same condition.
+- **An apply that leaves a slot stopped ends the run.** Exit 7 from the task (a drained slot did not start
+  again, or a slot restarted under it) is a failed run that stops no further slot or container and runs no
+  `omarchy update`.
 - **A held sync lock defers the whole run.** When `pc:apply-system` answers 75 (another `pc:sync` or
   `pc:apply-system`, or a `gha-slot` config edit, holds its lock), the run stops no slot or container and runs
   no `omarchy update` under it; the next slot tries again.

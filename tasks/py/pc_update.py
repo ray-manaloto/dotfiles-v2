@@ -952,6 +952,9 @@ def apply_system(checkout: str, apply: bool) -> dict:
     # 125: the apply outlived its timeout and the wait after it. Its slots may still be stopped and a
     # bootstrap stage may still be writing, so the run must not go on to stop or update anything.
     result["unsettled"] = rc == 125
+    # 7: the task could not start a slot it had drained, or a slot restarted under it. The slots are not in
+    # the state this run expects, so it must not stop more of them or update the OS on top.
+    result["unrestored"] = rc == 7
     return result
 
 
@@ -1031,7 +1034,7 @@ def build_image(report: dict, image: dict) -> bool:
             "runner-image",
             "image-build-failed",
             f"build of {image['image']} finished but {unproven}; the tag may have moved,"
-            " nothing is recorded and the next slot builds again",
+            " nothing is recorded, so the next run after the failure backoff builds again",
         )
         return False
     write_json(
@@ -1113,6 +1116,7 @@ def run_system(report: dict, system: dict, checkout: str) -> dict:
             raise SystemExit(128 + system["signals"][0])
     done["system"] = system
     done["unsettled"] = bool(system.get("unsettled"))
+    done["unrestored"] = bool(system.get("unrestored"))
     status, changes = system["status"], system["changes"]
     if status == "applied":
         done["applied"] = True
@@ -1176,7 +1180,9 @@ def notify_stuck(report: dict, key: str, text: str, after: int) -> None:
     write_json(path, {"key": key, "count": count, "notified": notified})
 
 
-def quiet_exit(report: dict, system: dict, image: dict | None = None) -> int:
+def quiet_exit(
+    report: dict, system: dict, image: dict | None = None, count: bool = True
+) -> int:
     """A scheduled tick that changed nothing: print the report, write no last-report (so no failure backoff
     that would also block a real update) and send no routine notice. A blocker that persists is told once."""
     status = system["status"]
@@ -1207,9 +1213,10 @@ def quiet_exit(report: dict, system: dict, image: dict | None = None) -> int:
         report["outcome"] = "deferred"
         ret(report, "deferred", detail)
     elif status == "deferred":
-        if system.get("rc") == 75:
+        if system.get("rc") == 75 and count:
             # A lock is held for seconds or minutes. One that stays across slots (a hung sync, a leaked
-            # descriptor) would hold system files and OS updates back for ever without a word.
+            # descriptor) would hold system files and OS updates back for ever without a word. A run by
+            # hand (count False) is not a window slot and leaves the streak alone.
             notify_stuck(
                 report,
                 "locked:75",
@@ -1424,11 +1431,20 @@ def _run_mutating(
             state_path,
             True,
         )
+    if done.get("unrestored"):
+        return finish(
+            report,
+            "failed",
+            "pc update stopped: the system-file apply left a runner slot stopped or restarted (exit 7);"
+            " nothing else was run. Check the gha-slot units and `mise run pc:doctor`",
+            state_path,
+            True,
+        )
     if done["system"].get("rc") == 75 and not done["rebuilt"]:
         # Another pc:sync or pc:apply-system (or a gha-slot config edit) holds its lock right now: stopping
         # slots and containers and updating the OS under it is not safe. Nothing was touched; try the next
         # slot. A run by hand says so with the lock exit code instead of 0.
-        quiet_exit(report, done["system"])
+        quiet_exit(report, done["system"], count=args.scheduled)
         return EXIT_OK if args.scheduled else EXIT_LOCKED
     if not os_work and done["ok"] and not done["applied"] and not done["rebuilt"]:
         # Held, deferred, or the drift went away since the preview: nothing changed.
