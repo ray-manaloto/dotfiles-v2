@@ -23,9 +23,12 @@ def touch(name): (root / name).touch()
 def has(name): return (root / name).exists()
 def write(value): print(json.dumps(value))
 if cmd == "mise":
-    if case == "repair-fails" and "--repair" in args: sys.exit(1)
+    if case.startswith("repair-") and "--repair" in args:
+        code = "ERR_UNTRUSTED_OR_MODIFIED" if case == "repair-left-findings" else "ERR_RESTART_FAILED"
+        write({"errors": [{"code": code}]})
+        sys.exit(1)
     if case == "check-fails" and "--check" in args: sys.exit(1)
-    write({"codex_home": str(root), "stale_sessions": [{"pid": 100, "kind": "tui"}]})
+    write({"codex_home": str(root), "stale_sessions": [] if case == "no-stale" else [{"pid": 100, "kind": "tui"}]})
 elif cmd == "lsof":
     if case != "no-id":
         folder = root / ("other-home" if case == "wrong-home" else "") / "sessions"
@@ -122,12 +125,19 @@ def _fixture(case, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     ("case", "rc"),
-    [("idle", 0), ("repair-fails", 0), ("no-lead", 0), ("check-fails", 1)],
+    [
+        ("idle", 0),
+        ("no-lead", 0),
+        ("no-stale", 0),
+        ("repair-left-findings", 0),
+        ("repair-fails", 1),
+        ("check-fails", 1),
+    ],
 )
 def test_plugin_changed_repairs_before_the_check(
     case, rc, tmp_path, monkeypatch, capsys
 ):
-    """A plugin bump runs the managed repair first; the check stays the verdict and a missing lead tab is no failure."""
+    """A plugin bump runs the managed repair before the check; a failed repair or check fails the task."""
     _fixture(case, tmp_path, monkeypatch)
     recorded = []
     monkeypatch.setattr(
@@ -145,13 +155,15 @@ def test_plugin_changed_repairs_before_the_check(
         if call[0] == "mise"
     ]
     assert mise == [
-        ["--repair", "--managed-plugins-only"],
+        ["--repair", "--managed-plugins-only", "--json"],
         ["--stale-sessions", "--json"],
-        ["--check", "--json"],
+        *([] if case == "no-stale" else [["--check", "--json"]]),
     ]
     assert len(recorded) == 1
-    assert (tmp_path / "closed").exists() == (rc == 0)
-    if rc:
-        assert not out and "blocking findings" in err and "Traceback" not in err
-    else:
-        assert json.loads(out)[0]["status"] == "restarted"
+    restarted = case not in {"check-fails", "no-stale"}
+    assert (tmp_path / "closed").exists() == restarted
+    assert [tab["status"] for tab in json.loads(out)] == ["restarted"] * restarted
+    assert ("blocking findings" in err) == (case == "check-fails")
+    assert ("--managed-plugins-only` failed: ERR_RESTART_FAILED" in err) == (
+        case == "repair-fails"
+    )

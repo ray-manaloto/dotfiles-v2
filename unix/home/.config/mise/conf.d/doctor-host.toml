@@ -32,13 +32,27 @@ run = '''
 if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ]; then echo "SKIP: host check (DOTFILES_DOCTOR_SCOPE=repo)"; exit 0; fi
 s="$HOME/.agents/skills"; [ -f "$s/.mise-skills.json" ] || { echo "SKIP: no mise skills manifest"; exit 0; }
 d=$(cd "${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}" 2>/dev/null && pwd -P) || { echo "mise-skill-links: the mise data dir is missing" >&2; exit 1; }
-rows=$(jq -r '.links | to_entries[] | [.key, .value] | @tsv' "$s/.mise-skills.json") || { echo "mise-skill-links: cannot read $s/.mise-skills.json" >&2; exit 1; }
+rows=$(jq -r 'if (.links | type) == "object" and (.links | length) > 0 and all(.links[]; type == "string") then .links | to_entries[] | [.key, .value] | @tsv else error("links is not a non-empty object of strings") end' "$s/.mise-skills.json") || { echo "mise-skill-links: cannot read $s/.mise-skills.json" >&2; exit 1; }
 bad=$(printf '%s\n' "$rows" | while IFS="$(printf '\t')" read -r n v; do [ -n "$n" ] || continue
   for p in "$s/$n" "$v"; do t=$(cd "$p" 2>/dev/null && pwd -P) || t=; case "$t" in ("$d"/*) ;; (*) echo "$n: $p resolves to ${t:-nothing}, not inside $d" ;; esac; done; done)
 [ -z "$bad" ] || { printf 'mise-skill-links:\n%s\n' "$bad" >&2; exit 1; }
 '''
 hint = "Remove each named link (`rm ~/.agents/skills/<name>`), make sure the tool is installed (`mise install --force <tool>@<version>` when its install dir has no binary), then run `mise run bootstrap:skills`: mise relinks only a missing link. Details: `mise run doctor:explain mise-skill-links`."
 timeout = "15s"
+
+# An interrupted install can leave a version dir that holds only mise's `.mise-packslip` resources and no tool
+# (aube, pitchfork and gcloud on 2026-12-19). mise still lists it as installed, and the shim then fails every caller.
+[doctor.checks.mise-installs-not-empty]
+description = "Every installed, globally selected mise tool version has files beyond mise's own .mise-packslip folder"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ]; then echo "SKIP: host check (DOTFILES_DOCTOR_SCOPE=repo)"; exit 0; fi
+dirs=$(mise -C ~ ls --current --installed --json | jq -r '.[][] | .install_path') || { echo "mise-installs-not-empty: cannot list installed tools" >&2; exit 1; }
+[ -n "$dirs" ] || { echo "mise-installs-not-empty: mise lists no installed tool" >&2; exit 1; }
+bad=$(printf '%s\n' "$dirs" | while IFS= read -r d; do [ -n "$(ls -A "$d" 2>/dev/null | grep -v '^\.mise-packslip$')" ] || echo "$d"; done)
+[ -z "$bad" ] || { printf 'mise-installs-not-empty: no tool files in:\n%s\n' "$bad" >&2; exit 1; }
+'''
+hint = "Reinstall each named version: `mise install --force <tool>@<version>`. Details: `mise run doctor:explain mise-installs-not-empty`."
+timeout = "30s"
 
 # Guests only (a mounted agent-secrets folder): the leak-gate patterns agents:secrets-write delivers are linked where
 # tools read them. Checks the link target, mode and size; never reads or prints the patterns.

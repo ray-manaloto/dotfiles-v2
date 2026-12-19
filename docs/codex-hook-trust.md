@@ -91,8 +91,8 @@ prints `restart these Codex sessions: <pids>`. The doctor shows the same list as
 a WARN. On the Mac host, a successful repair that changed trust, an applied plugin
 update, and a reviewer-plugin sync that changed a Codex plugin or marketplace run `mise run codex:restart-stale`. The
 plugin sync passes `--plugin-changed`, which first runs `codex:hook-trust --repair --managed-plugins-only`: a bumped pin
-changes the plugin's hook hashes, and the task restarts no tab while `--check` still reports a blocking finding (it
-exits 1 and names the review commands). CI and guest runs use dry-run
+changes the plugin's hook hashes. It restarts no tab while `--check` reports a blocking finding
+(it exits 1 and names the review commands); a failed repair also makes the task exit 1. CI and guest runs use dry-run
 behavior. To preview the decisions on the host, run
 `mise run codex:restart-stale --dry-run --json`.
 
