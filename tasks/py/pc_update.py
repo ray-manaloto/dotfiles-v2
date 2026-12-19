@@ -842,6 +842,8 @@ def end_group(proc: subprocess.Popen) -> bool:
         return False
     # A member that has exited still counts as alive until its new parent (init, once the step's shell is
     # gone) has reaped it, and one that closed its pipes may still work: ask until the group is empty.
+    # Pipes that closed at the very end of the settle time still leave init its time to reap.
+    deadline = max(deadline, time.monotonic() + REAP_SECONDS)
     while group_alive(proc.pid):
         if time.monotonic() >= deadline:
             return False
