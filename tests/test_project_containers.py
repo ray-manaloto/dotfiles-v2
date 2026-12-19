@@ -1901,6 +1901,12 @@ def test_project_lock_ends_with_its_holder_and_never_robs_a_live_one(
     assert "trapped" in lost.stdout and "finished" not in lost.stdout, lost.stderr
     assert "was lost" in lost.stderr
     kept = run("retain")
+    for _ in range(
+        20
+    ):  # the lost session's remote shell frees the flock a moment after the holder ends
+        if "retained" in kept.stdout:
+            break
+        kept = run("retain")
     assert "retained" in kept.stdout, kept.stderr
     again = run("try")
     assert again.returncode != 0 and "retained it on purpose" in again.stderr

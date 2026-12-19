@@ -128,13 +128,13 @@ take_project_lock() {
 			while _project_lock_alive "$$" && kill -0 "${project_lock_ssh_pid}" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; do sleep 1; done
 			if _project_lock_alive "$$" && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; then
 				echo "project lock session for ${project_lock_path} on ${host} was lost; stopping this run so it cannot overlap another" >&2
-				# A foreground child (docker exec, ssh) would delay the holder's TERM handler until it returns: stop the holder's
-				# other children first (never this monitor, itself a child), then the holder.
+				# TERM the holder first so its trap is pending, then stop its other children (never this monitor, itself a child):
+				# a foreground child (docker exec, ssh) would otherwise delay the trap until it returns.
 				me="$(sh -c 'echo $PPID')"
+				kill -TERM "$$" 2>/dev/null
 				for child in $(pgrep -P "$$"); do
 					[[ ${child} == "${me}" ]] || kill -TERM "${child}" 2>/dev/null
 				done
-				kill -TERM "$$" 2>/dev/null
 			fi
 		) &
 		project_lock_monitor_pid=$!
