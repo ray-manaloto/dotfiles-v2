@@ -117,7 +117,10 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
 ### Maintenance umbrella
 
 `maintenance:daily` runs `host:prune --apply` and `maintenance:agentsview-retention --apply`
-(90-day agentsview retention, then `db compact`) on the fleet host. It also runs the read-only
+(90-day agentsview retention, then `db compact`) on the fleet host. Where a running agentsview daemon owns the
+archive (the hub on `pc`), `session prune` cannot open it and agentsview has no prune through the daemon: the leaf
+prints `BLOCKED` and `DEFERRED until <date>`, prunes and compacts nothing, and fails once that date has passed
+(refs #1004; the deliberate run is `agentsview:maintenance --apply`, which stops and restarts the daemon). It also runs the read-only
 `gh:login-check` (owner `gh` login scopes and email probe, `docs/secrets.md`), so a narrowed or expired login fails the
 day's run. The Mac/VM pitchfork cron and the pc systemd timer both fire **hourly**, and the task gates on the local hour in
 `DOTFILES_MAINTENANCE_HOUR` (`config.toml` `[env]`, default `4` = 04:00 local), because a cron

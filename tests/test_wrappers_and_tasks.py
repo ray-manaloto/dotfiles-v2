@@ -1367,6 +1367,85 @@ def test_agentsview_retention_dry_run_wins_over_apply(tmp_path: Path) -> None:
     assert not any("--yes" in line for line in runs)
 
 
+def _run_retention_with_owner_daemon(
+    tmp_path: Path, today: str, **flags: str
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run the retention task against a stub agentsview whose daemon owns the archive."""
+    bin_stub = tmp_path / "bin"
+    bin_stub.mkdir()
+    log = tmp_path / "agentsview.log"
+    av = _make_stub(
+        bin_stub,
+        "agentsview",
+        f'printf "%s\\n" "$*" >> "{log}"\n'
+        'case "$*" in\n'
+        '"daemon status") printf "agentsview running\\n  pid:     4242\\n" ;;\n'
+        '"session list"*) echo \'{"total": 7}\' ;;\n'
+        '"session prune"*) echo "fatal: refusing to write directly" >&2; exit 1 ;;\n'
+        "esac\n",
+    )
+    _make_stub(bin_stub, "mise", f'echo "{av}"')
+    # Pin "today" so the deferral date in the task never makes these cases rot.
+    _make_stub(
+        bin_stub,
+        "date",
+        f'if [[ "$*" == "+%Y-%m-%d" ]]; then echo "{today}"; else exec /bin/date "$@"; fi',
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    proc = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "maintenance" / "agentsview-retention")],
+        env={"HOME": str(home), "PATH": f"{bin_stub}:/usr/bin:/bin", **flags},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc, log.read_text(encoding="utf-8").splitlines()
+
+
+def test_agentsview_retention_defers_while_a_daemon_owns_the_archive(
+    tmp_path: Path,
+) -> None:
+    """An applying run never writes past the owning daemon; inside the deferral it says so and passes."""
+    proc, calls = _run_retention_with_owner_daemon(
+        tmp_path, "2000-01-01", usage_apply="true"
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "BLOCKED: agentsview-retention" in proc.stdout
+    assert "pid 4242" in proc.stdout
+    assert "DEFERRED until" in proc.stdout
+    assert not any(c.startswith(("session prune", "db compact")) for c in calls), calls
+
+
+def test_agentsview_retention_fails_once_the_deferral_has_ended(
+    tmp_path: Path,
+) -> None:
+    """After the declared date the blocked prune is a failure again, still without a write."""
+    proc, calls = _run_retention_with_owner_daemon(
+        tmp_path, "9999-12-31", usage_apply="true"
+    )
+    assert proc.returncode == 1
+    assert "BLOCKED: agentsview-retention" in proc.stdout
+    assert "DEFERRED" not in proc.stdout
+    assert "deferral for a daemon-owned archive ended" in proc.stderr
+    assert not any(c.startswith(("session prune", "db compact")) for c in calls), calls
+
+
+def test_agentsview_retention_preview_reads_through_the_owning_daemon(
+    tmp_path: Path,
+) -> None:
+    """A preview never calls prune (it is refused too); it reports the daemon-side estimates."""
+    proc, calls = _run_retention_with_owner_daemon(
+        tmp_path, "9999-12-31", usage_dry_run="true", usage_apply="true"
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "BLOCKED: agentsview-retention" in proc.stdout
+    assert "estimate:" in proc.stdout
+    assert "db compact --dry-run" in calls
+    assert not any(c.startswith("session prune") for c in calls), calls
+    assert not any("--yes" in c for c in calls), calls
+
+
 def test_host_reclaim_all_rejects_enforce_cap_without_scheduled(
     tmp_path: Path,
 ) -> None:
