@@ -163,3 +163,139 @@ issues = "write"
 actions = "read"
 checks = "read"
 statuses = "read"
+
+[leases.gh-hk-config]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["hk-config"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-hk-config.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"
+issues = "write"
+actions = "read"
+checks = "read"
+statuses = "read"
+
+[leases.gh-herdr-mods]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["herdr-mods"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-herdr-mods.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"
+issues = "write"
+actions = "read"
+checks = "read"
+statuses = "read"
+
+[leases.gh-opencode-utils]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["opencode-utils"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-opencode-utils.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"
+issues = "write"
+actions = "read"
+checks = "read"
+statuses = "read"
+
+[leases.gh-pc-hub]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["pc-hub"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-pc-hub.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"
+issues = "write"
+actions = "read"
+checks = "read"
+statuses = "read"
+
+[leases.gh-renovate-config]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["renovate-config"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-renovate-config.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"
+issues = "write"
+actions = "read"
+checks = "read"
+statuses = "read"
+
+[leases.gh-toolchains]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["toolchains"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-toolchains.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"
+issues = "write"
+actions = "read"
+checks = "read"
+statuses = "read"
+
+[leases.gh-runner-proof-private]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["runner-proof-private"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-runner-proof-private.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"
+issues = "write"
+actions = "read"
+checks = "read"
+statuses = "read"
+
+[leases.gh-runner-proof-scratch]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["runner-proof-scratch"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-runner-proof-scratch.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"
+issues = "write"
+actions = "read"
+checks = "read"
+statuses = "read"
