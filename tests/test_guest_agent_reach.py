@@ -922,7 +922,7 @@ def test_vm_rc_uses_tty_only_for_final_launch(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     calls = log.read_text(encoding="utf-8").splitlines()
     assert len(calls) == 3, calls
-    assert "--tty" not in calls[0] and "command -v jq" in calls[0]
+    assert "--tty" not in calls[0] and "(cd / && jq -n 1 >/dev/null)" in calls[0]
     assert "--tty" not in calls[1] and "auth status" in calls[1]
     assert "vm:shell --tty" in calls[2]
     assert "exec env -u CLAUDE_CODE_OAUTH_TOKEN" in calls[2]
