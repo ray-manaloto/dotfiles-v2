@@ -224,12 +224,19 @@ else echo "land=fail:$land_bad"; fi
 # probe passed while the real land was refused on 2026-12-19). GIT_CONFIG_OVERLAY (--git-config) stands in for an
 # unmerged ~/.config/git/config through GIT_CONFIG_GLOBAL, a name shipkit keeps.
 land_cfg=""
-if test -n "${GIT_CONFIG_OVERLAY:-}" && land_cfg=$(mktemp /tmp/guest-ship-route.XXXXXX); then printf '%s\n' "$GIT_CONFIG_OVERLAY" >"$land_cfg"; fi
-land_out="$(cd "$repo_dir" && env LAND_REPO="$repo" ${land_cfg:+"GIT_CONFIG_GLOBAL=$land_cfg"} MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 mise -C "$repo_dir" exec -- sh -c "$LAND_ROUTE" 2>/dev/null)" || true
+land_none=fail:no-verdict
+if test -n "${GIT_CONFIG_OVERLAY:-}"; then
+    # A requested overlay that cannot be written fails every land fact: the guest's own config is never judged in its place.
+    land_cfg=$(mktemp /tmp/guest-ship-route.XXXXXX) && printf '%s\n' "$GIT_CONFIG_OVERLAY" >"$land_cfg" || land_none=fail:overlay-unwritable
+fi
+land_out=""
+if test "$land_none" = fail:no-verdict; then
+    land_out="$(cd "$repo_dir" && env LAND_REPO="$repo" ${land_cfg:+"GIT_CONFIG_GLOBAL=$land_cfg"} MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 mise -C "$repo_dir" exec -- sh -c "$LAND_ROUTE" 2>/dev/null)" || true
+fi
 test -z "$land_cfg" || rm -f "$land_cfg"
 for key in land_fetch git_credential land_names; do
     val=$(printf '%s\n' "$land_out" | sed -n "s/^$key=//p" | head -n 1)
-    echo "$key=${val:-fail:no-verdict}"
+    echo "$key=${val:-$land_none}"
 done
 
 if test -n "$want_lease" && sc_verdict=$(python3 -I -c "$LEASE_SIDECAR_CHECK" "$want_lease" 2>/dev/null); then echo "lease_sidecar=$sc_verdict"; else echo lease_sidecar=fail:unreadable; fi
@@ -407,6 +414,9 @@ def main() -> int:
             globals()["GIT_CONFIG_OVERLAY"] = Path(overlay).read_text(encoding="utf-8")
         except OSError as error:
             sys.stdout.write(f"cannot read --git-config: {type(error).__name__}\n")
+            return 1
+        if not GIT_CONFIG_OVERLAY.strip():
+            sys.stdout.write("--git-config file is empty; nothing to prove\n")
             return 1
         sys.stdout.write(
             f"git config overlay: {Path(overlay).name} (not the guests' own ~/.config/git/config)\n"

@@ -840,9 +840,11 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   // (`mise -C "$dir" exec|run`), not on a login shell's PATH. Not checkable here: that the activated command and
   // its environment equal shipkit's (the allowlist lives in shipkit; shipkit issue 23 asks for --print-helper-env).
   ["route-check-activation"] = new Step {
-    glob = List("tasks/doctor/**")
+    glob = List("tasks/doctor/**", "unix/home/.config/mise/config.toml")
+    // guest-ship-route is pinned to its exact LAND_ROUTE invocation and to the shipkit version its allowlist was
+    // copied from, so a shipkit bump forces a re-read of that list; the description match for other tasks is best-effort.
     check =
-      #"rc=0; for f in tasks/doctor/guest-ship-route $(rg -l -i -P '^# ?MISE description=.*\b(ship|land)(s|ing)?\b' tasks/doctor); do rg -q -P 'mise -C "\$\{?[A-Za-z_]+\}?" (exec|run) ' "$f" || { echo "route-check-activation: $f claims a ship or land route but never runs it through mise exec or mise run" >&2; rc=1; }; done; exit $rc"#
+      #"rc=0; f=tasks/doctor/guest-ship-route; rg -q -F 'mise -C "$repo_dir" exec -- sh -c "$LAND_ROUTE"' "$f" || { echo "route-check-activation: $f no longer runs LAND_ROUTE through mise exec from the project checkout" >&2; rc=1; }; v="$(rg -o -N '"github:ray-manaloto/shipkit" = \{ version = "([^"]+)"' -r '$1' unix/home/.config/mise/config.toml || true)"; [ -n "$v" ] && rg -q -F "is shipkit $v's landing" "$f" || { echo "route-check-activation: $f copies the landing allowlist of a shipkit other than the pinned ${v:-<unreadable>}; re-read shipkit src/lib/process.cpp build_env, update the list and the version in its comment" >&2; rc=1; }; for g in $(rg -l -i -P '^# ?MISE description=.*\b(ship|land)(s|ing)?\b' tasks/doctor); do rg -q -P 'mise -C "\$\{?[A-Za-z_]+\}?" (exec|run) ' "$g" || { echo "route-check-activation: $g claims a ship or land route but never runs it through mise exec or mise run" >&2; rc=1; }; done; exit $rc"#
   }
 }
 
