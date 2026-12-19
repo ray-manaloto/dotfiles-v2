@@ -37,6 +37,149 @@ auto = false
 dir = "tasks/doctor/.deps"
 run = "bun install --frozen-lockfile --ignore-scripts"
 
+[deps.bootstrap-pins.upgrade]
+files = [
+  "mise.toml",
+  "unix/home/.config/mise/config.toml",
+  "tasks/env/doctor",
+  "tasks/vm/up",
+  "tasks/pc/up",
+  "docker/ubuntu/Dockerfile",
+  "docker/apt-mirror/Dockerfile",
+  "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
+  ".github/workflows/apt-bump.yml",
+  ".github/workflows/apt-mirror.yml",
+  ".github/workflows/ci.yml",
+  ".github/workflows/health.yml",
+  ".github/workflows/mise-upgrade.yml",
+  ".github/workflows/openai-pr-autofix.yml",
+  ".github/workflows/webclaw-browser-release.yml",
+]
+run = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" bootstrap-pins run'
+
+[deps.pyproject.upgrade]
+files = ["pyproject.toml", "uv.lock"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" pyproject plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" pyproject apply'
+
+[deps.llvm.upgrade]
+files = ["docker/ubuntu/Dockerfile"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" llvm plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" llvm apply'
+
+[deps.gha-runner.upgrade]
+files = ["unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" gha-runner plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" gha-runner apply'
+
+[deps.images.upgrade]
+files = [
+  "unix/home/.config/mise/assets/pc/scrutiny.service",
+  "docker/mac-agent/compose.yaml",
+]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" images plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" images apply'
+
+[deps.codex-marketplaces.upgrade]
+files = ["unix/home/.config/mise/assets/reviewer-plugins.json"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" codex-marketplaces plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" codex-marketplaces apply'
+
+[deps.hk-config.upgrade]
+files = ["hk.pkl"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" hk-config plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" hk-config apply'
+
+# Dependency updates: `mise upgrade --pr` opens one pull request per group below, from the mise-upgrade
+# workflow (.github/workflows/mise-upgrade.yml, docs/deps/upgrade-prs.md). The first group that matches a
+# package takes it, and the first tool group in a directory also takes the skill updates, so `tools` comes first
+# and leaves the held tools to the groups after it. Preview: `mise upgrade --pr --dry-run --json`.
+# Which groups run on a schedule and which get auto-merge is declared in the workflow and checked by the
+# `upgrade-prs-groups` doctor check.
+[upgrade_prs]
+minimum_release_age = "1h"
+
+# Every tool in unix/home/.config/mise (base and MISE_ENV configs, their lockfiles and the locks/ sidecars),
+# except the held tools below and the http: tools, which have no version list and are bumped by hand.
+[upgrade_prs.groups.tools]
+dir = "unix/home"
+tools = ["*"]
+exclude_tools = [
+  "hk",
+  "agentsview",
+  "github:kenn-io/agentsview",
+  "ollama",
+  "http:*",
+  "tailscale",
+  "webclaw",
+  "chrome-headless-shell",
+]
+bump = true
+
+# ollama is pinned only in config.pc.toml; CI never installs it, so the pc proves it (not auto-merged).
+[upgrade_prs.groups.ollama]
+dir = "unix/home"
+tools = ["ollama"]
+bump = true
+
+# Held: never scheduled; dispatch the workflow with the group name to open one.
+# hk: a new hk breaks knowledge-base-v2's hk-pin-match check until it follows in lockstep.
+[upgrade_prs.groups.held-hk]
+dir = "unix/home"
+tools = ["hk"]
+bump = true
+
+# agentsview: the pc hub's daemon runs a long embedding build after each release.
+[upgrade_prs.groups.held-agentsview]
+dir = "unix/home"
+tools = ["agentsview", "github:kenn-io/agentsview"]
+bump = true
+
+# hk-config moves the hk.pkl preset imports to the newest main commit (owner repo, no age wait).
+[upgrade_prs.groups.held-hk-config]
+hk-config = ["*"]
+minimum_release_age = "0s"
+
+# The mise release and packslip at every pin site (floors, provisioning, images, mise-action). Never auto-merged:
+# a new floor makes an older host refuse every mise call (#858).
+[upgrade_prs.groups.mise]
+bootstrap-pins = ["*"]
+minimum_release_age = "0s"
+
+[upgrade_prs.groups.python]
+pyproject = ["*"]
+
+[upgrade_prs.groups.npm]
+dir = "tasks/doctor/.deps"
+npm = ["*"]
+bump = true
+
+[upgrade_prs.groups.actions]
+github-actions = ["*"]
+bump = true
+# A new major opens its own pull request (mise/upgrade-actions-breaking), which is never auto-merged.
+breaking = "separate"
+
+[upgrade_prs.groups.docker]
+docker = ["*"]
+exclude_paths = ["tests"]
+# Tag and digest move together with the mise release in the mise group.
+exclude_packages = ["ghcr.io/jdx/mise"]
+
+# 23.x only; the per-arch tarball and source sha256 ARGs move with LLVM_VER.
+[upgrade_prs.groups.llvm]
+llvm = ["*"]
+
+[upgrade_prs.groups.gha-runner]
+gha-runner = ["*"]
+
+[upgrade_prs.groups.images]
+images = ["*"]
+
+# Monthly (the workflow's monthly cron): every bump re-prompts Codex hook approval.
+[upgrade_prs.groups.codex-marketplaces]
+codex-marketplaces = ["*"]
+
 [task_config]
 includes = ["tasks", "unix/home/.config/mise/tasks"]
 # dotfiles-sanctioned runs tasks from a pinned copy of origin/main; the caller worktree is the task cwd (data).

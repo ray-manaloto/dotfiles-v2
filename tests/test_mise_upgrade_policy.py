@@ -1,0 +1,88 @@
+"""The mise-upgrade workflow's schedule and auto-merge decisions (tasks/py/mise_upgrade_policy.py)."""
+
+from __future__ import annotations
+
+import pytest
+from tasks_py_loader import TASKS_PY_DIR, load_module
+
+policy = load_module("mise_upgrade_policy")
+REPO = TASKS_PY_DIR.parent.parent
+
+TOOLS_BODY = """Upgrades tools.
+
+| Tool | From | To | Release notes |
+| --- | --- | --- | --- |
+| ruff | 0.17.8 | 0.17.9 |  |
+| fd | 10.2.0 | 10.3.0 | [10.3.0](https://example.com) |
+
+| Dependency | From | To | File |
+"""
+
+
+def test_schedules_split_the_groups_and_dispatch_reaches_held_ones():
+    assert "held-hk" not in policy.schedule_groups("daily")
+    assert policy.schedule_groups("monthly") == ["codex-marketplaces"]
+    assert policy.schedule_groups("dispatch", "held-*") == [
+        "held-hk",
+        "held-agentsview",
+        "held-hk-config",
+    ]
+    with pytest.raises(ValueError, match="matches no group"):
+        policy.schedule_groups("dispatch", "nope")
+
+
+@pytest.mark.parametrize(
+    ("branch", "body", "verdict"),
+    [
+        ("mise/upgrade-tools", TOOLS_BODY, "arm"),
+        ("mise/upgrade-docker", "", "arm"),
+        ("mise/upgrade-mise", "", "hold: a new mise floor"),
+        ("mise/upgrade-held-hk", "", "hold: knowledge-base-v2"),
+        (
+            "mise/upgrade-actions--github-actions/actions-checkout",
+            "",
+            "hold: github-actions/actions-checkout is a breaking",
+        ),
+        ("mise/upgrade-unknown", "", "hold: unknown is not a known group"),
+        ("renovate/x", "", "hold: renovate/x is not a mise upgrade branch"),
+        (
+            "mise/upgrade-tools",
+            TOOLS_BODY.replace("| 0.17.9 |", "| 0.18.0 |"),
+            "hold: major tool update ruff",
+        ),
+        (
+            "mise/upgrade-tools",
+            TOOLS_BODY.replace("| 10.3.0 |", "| 11.0.0 |"),
+            "hold: major tool update fd 10.2.0 -> 11.0.0",
+        ),
+    ],
+)
+def test_automerge_verdicts(branch, body, verdict):
+    assert policy.automerge(branch, body).startswith(verdict)
+
+
+def test_a_new_tool_is_not_a_major_update():
+    body = TOOLS_BODY.replace("| ruff | 0.17.8 |", "| ruff | - |")
+    assert policy.tool_majors(body) == []
+
+
+def test_check_is_green_on_the_repo_and_names_each_drift(tmp_path, monkeypatch):
+    assert (
+        policy.check(REPO / "mise.toml", REPO / ".github/workflows/mise-upgrade.yml")
+        == []
+    )
+    toml = tmp_path / "mise.toml"
+    toml.write_text('[upgrade_prs.groups.extra]\ntools = ["x"]\n')
+    workflow = tmp_path / "w.yml"
+    workflow.write_text("run: mise upgrade --pr\n")
+    monkeypatch.setattr(policy, "HELD", [*policy.HELD, "held-hk"])
+    monkeypatch.setattr(
+        policy,
+        "NO_AUTOMERGE",
+        {k: v for k, v in policy.NO_AUTOMERGE.items() if k != "mise"},
+    )
+    problems = policy.check(toml, workflow)
+    assert "extra: in mise.toml but in no schedule list" in problems
+    assert "held-hk: listed 2 times" in problems
+    assert any(p.startswith("mise: auto-merged") for p in problems)
+    assert any("does not call mise_upgrade_policy.py automerge" in p for p in problems)

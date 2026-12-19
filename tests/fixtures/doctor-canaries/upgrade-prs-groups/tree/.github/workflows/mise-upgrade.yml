@@ -1,0 +1,6 @@
+on: workflow_dispatch
+jobs:
+  x:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: python3 tasks/py/mise_upgrade_policy.py groups daily && python3 tasks/py/mise_upgrade_policy.py automerge x

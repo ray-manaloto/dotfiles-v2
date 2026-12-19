@@ -1,0 +1,151 @@
+# Dependency updates: `mise upgrade --pr` opens one pull request per [upgrade_prs] group in the root mise.toml
+# (docs/deps/upgrade-prs.md). Generated with `mise generate github-action --upgrade-pr --daily-group '*'` on mise
+# 2026.12.14, then changed only where docs/deps/upgrade-prs.md "Workflow" gives the reason: a keyless GitHub App
+# token (CI runs on the pull requests it opens), no `pull_request: edited` trigger (the rebase box; dispatch
+# instead), schedules and auto-merge read from tasks/py/mise_upgrade_policy.py, MISE_ENV and MISE_NO_HOOKS on the
+# run step, the fleet's runner and mise pins, and a job that reports failed checks on the open pull requests.
+name: mise-upgrade
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+    - cron: '0 7 1 * *'
+  workflow_dispatch:
+    inputs:
+      group:
+        description: 'Glob of the groups to run, held groups included (empty: every daily and monthly group)'
+        required: false
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  upgrade:
+    name: Open mise upgrade pull requests
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    # TODO(mise-upgrade App): the environment and the job below must match the App's workload-federation policy
+    # (repository, this workflow file, branch main, events schedule and workflow_dispatch, environment claim).
+    # Replace this block with the exact snippet from the App setup report before the first run.
+    environment: mise-upgrade
+    permissions:
+      contents: read
+      id-token: write # the keyless App token exchange presents this job's OIDC token
+    env:
+      MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+    steps:
+      # TODO(mise-upgrade App): keyless token exchange. `client-id` without `private-key` makes
+      # create-github-app-token exchange this job's OIDC token for an installation token.
+      - name: App token
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.MISE_UPGRADE_APP_CLIENT_ID }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up mise
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.12
+          cache: false
+          install: false
+
+      # The providers need uv (python group) and arbitre (actions group); every tool group installs what it bumps.
+      - name: Install provider tools
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise trust --all
+          MISE_YES=1 MISE_LOCKED=1 mise -C unix/home/.config/mise install --locked uv arbitre
+
+      - name: Open or update the upgrade pull requests
+        env:
+          MISE_EXPERIMENTAL: 1
+          # Install and lock every environment's tools: the base config plus the pc and container overlays.
+          MISE_ENV: pc,container
+          # No enter or postinstall hooks run with the token present.
+          MISE_NO_HOOKS: 1
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          # Read-only lookups for the custom providers (mise strips GITHUB_TOKEN from them).
+          DEPS_UPGRADE_READ_TOKEN: ${{ github.token }}
+          SCHEDULE: ${{ github.event.schedule }}
+          GROUP: ${{ inputs.group }}
+        run: |
+          case "${GITHUB_EVENT_NAME}:${SCHEDULE}" in
+            "schedule:0 7 1 * *") mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups monthly) ;;
+            schedule:*) mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups daily) ;;
+            *) mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups dispatch "${GROUP}") ;;
+          esac
+          [[ "${#groups[@]}" -gt 0 ]]
+          exec mise upgrade --pr "${groups[@]}"
+
+      # GitHub auto-merge: the pull request merges through the merge queue once the required checks pass. No
+      # strategy flag: the queue sets it (merge commits). The policy holds the groups and major updates a person
+      # merges.
+      - name: Arm auto-merge
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          gh pr list --state open --limit 100 --json number,headRefName,body,autoMergeRequest \
+            --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.autoMergeRequest == null)
+                  | [.number, .headRefName, (.body | @base64)] | @tsv' |
+          while IFS=$'\t' read -r number branch body; do
+            verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge "${branch}")"
+            echo "#${number} ${branch}: ${verdict}"
+            if [[ "${verdict}" == arm ]]; then
+              gh pr merge --auto "${number}"
+            fi
+          done
+
+  # A mise pull request whose required checks failed is reported in one tracking issue, which the dotfiles-v2
+  # shepherd picks up; the fix lands on main and the next run rebuilds the branch from it (docs/deps/upgrade-prs.md).
+  report-failures:
+    name: Report failed checks
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    needs: upgrade
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # opens, edits and closes the one tracking issue
+      pull-requests: read # lists the mise pull requests
+      checks: read # reads their check results
+    steps:
+      - name: Report failed checks on mise pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: 'mise upgrade: failed checks'
+        run: |
+          # shellcheck disable=SC2016 # jq string interpolation and Markdown backticks, not shell
+          gh pr list --state open --limit 100 --json number,headRefName,url,statusCheckRollup \
+            --jq '.[] | select(.headRefName | startswith("mise/upgrade-"))
+                  | {n: .number, b: .headRefName, u: .url,
+                    f: [.statusCheckRollup[]? | select((.conclusion // .state) == "FAILURE" or (.conclusion // .state) == "ERROR")
+                        | "\(.name // .context) \(.detailsUrl // .targetUrl)"]}
+                  | select(.f | length > 0)
+                  | "- #\(.n) `\(.b)`\n" + (.f | map("  - " + .) | join("\n"))' > failed.md
+          issue="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
+          if [[ -s failed.md ]]; then
+            { echo "Open mise upgrade pull requests with failed checks (run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}):"; echo; cat failed.md; } > body.md
+            if [[ -n "${issue}" ]]; then gh issue edit "${issue}" --body-file body.md; else gh issue create --title "${TITLE}" --body-file body.md; fi
+          elif [[ -n "${issue}" ]]; then
+            gh issue close "${issue}" --comment "No open mise upgrade pull request has a failed check."
+          fi

@@ -142,8 +142,8 @@ timeout = "30s"
 run = '''python3 -I -B -c 'import re,sys,tomllib;k=[x for x in tomllib.load(open("mise.toml","rb")).get("env",{}) if not x.startswith("_")];s=open("tasks/pr/ship").read();m=[x for x in k if not re.search("^unset (.* )?"+re.escape(x)+"( |$)",s,re.M)];sys.exit(print("mise.toml [env] keys not unset in tasks/pr/ship:",m or "no keys found") or 1) if m or not k else 0''''
 hint = "Add the key to the `unset UV_PYTHON ...` line in tasks/pr/ship (a project-scoped key must not reach the caller repo's gates), or move a key that every repo needs to the global mise config. Issue #909."
 
-[doctor.checks.renovate-mise-no-automerge]
-description = "Renovate never merges the mise group by itself: a packageRules entry in .github/renovate.json5 names jdx/mise, jdxcode/mise and ghcr.io/jdx/mise with automerge: false (a mise bump raises min_version on every host; it needs a live proof per environment first, #858)"
-run = '''python3 -I -B -c 'import re,sys;s=re.sub(r"(?m)^\s*//.*$","",re.sub(r"/\*.*?\*/","",open(".github/renovate.json5").read(),flags=re.S));ok=[b for b in re.findall(r"\{[^{}]*\}",s) if len(re.findall(r"(?m)^\s*automerge:",b))==1 and re.search(r"(?m)^\s*automerge:\s*false\s*,?\s*(//.*)?$",b) and all(n in b for n in ("\"jdx/mise\"","\"jdxcode/mise\"","\"ghcr.io/jdx/mise\"")) and "\"!" not in b and not re.search(r"(?m)^\s*(match(?!PackageNames\b)|exclude|enabled)\w*\s*:",b)];sys.exit(0 if ok else print("renovate.json5: no un-narrowed automerge:false rule for jdx/mise, jdxcode/mise and ghcr.io/jdx/mise") or 1)' '''
+[doctor.checks.upgrade-prs-groups]
+description = "Every [upgrade_prs] group in mise.toml has exactly one schedule in tasks/py/mise_upgrade_policy.py (daily, monthly or held), held groups and the mise group are never auto-merged (a mise bump raises min_version on every host and needs a live proof per environment first, #858), and the mise-upgrade workflow reads that policy"
+run = "python3 -I -B tasks/py/mise_upgrade_policy.py check mise.toml .github/workflows/mise-upgrade.yml"
 timeout = "30s"
-hint = "Keep the `mise` automerge:false packageRule in .github/renovate.json5 (docs/deps/renovate.md, mise bumps)."
+hint = "Add the group to DAILY, MONTHLY or HELD in tasks/py/mise_upgrade_policy.py (once), keep `mise` and every held group in NO_AUTOMERGE, and keep .github/workflows/mise-upgrade.yml calling the policy. Details: docs/deps/upgrade-prs.md."

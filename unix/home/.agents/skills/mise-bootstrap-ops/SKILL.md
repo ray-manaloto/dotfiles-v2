@@ -265,7 +265,7 @@ metadata:
 - Use `conf.d/<topic>/mise.toml` folder fragments (not single-file
   `conf.d/*.toml`) for additive `[task_config].includes`. Flat
   `conf.d/doctor-<topic>.toml` files carry only `[doctor.checks.*]` tables (global
-  and project dirs both load them; probed on mise 2026.12.12).
+  and project dirs both load them; probed when this rule was written).
 - Use only pinned standalone `mise` (`/usr/local/bin/mise` on VM/containers via
   digest-pinned `ghcr.io/jdx/mise` or `packslip install`, `~/.local/bin/mise`
   on host) instead of Homebrew `mise`; uninstall any base-image Homebrew `mise`
