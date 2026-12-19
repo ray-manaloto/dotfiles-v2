@@ -968,6 +968,12 @@ def test_shown_origin_drops_credentials() -> None:
         == "https://github.com/a/b.git"
     )
     assert pw.shown_origin(None) == "none"
+    secret = "p" + "@ss/wd"
+    assert (
+        pw.shown_origin(f"https://u:{secret}@github.com/a/b.git")
+        == "https://github.com/a/b.git"
+    )
+    assert pw.shown_origin("git@github.com:a/b.git") == "github.com:a/b.git"
 
 
 def test_staging_dir_with_a_recent_nested_write_is_still_in_flight(

@@ -13,6 +13,7 @@ host-hygiene reports the probe failure instead of calling the config third-party
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import tomllib
@@ -30,6 +31,10 @@ def _git(config: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     try:
         return subprocess.run(
             ["git", "-C", str(config.parent), *args],
+            env={
+                **os.environ,
+                "LC_ALL": "C",
+            },  # the classification reads git's English messages
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
@@ -76,9 +81,11 @@ def shown_origin(url: str | None) -> str:
     """The origin URL without any credentials it embeds (userinfo dropped), for messages."""
     if not url:
         return "none"
-    if "://" in url:
-        return re.sub(r"^([^:/]+://)[^/@]*@", r"\1", url)
-    return url.split("@", 1)[-1]  # scp form: user@host:path
+    if "@" not in url:
+        return url
+    # Cut at the LAST '@': a password may itself hold '@' or '/'. Over-redacting a path '@' is the safe side.
+    scheme, sep, _ = url.partition("://")
+    return (scheme + sep if sep else "") + url.rsplit("@", 1)[-1]
 
 
 def config_wrappers(config: Path) -> set[str]:
