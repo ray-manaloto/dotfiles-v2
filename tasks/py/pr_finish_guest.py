@@ -12,8 +12,10 @@ worktree. Each script is bracketed by nonce-marked sections, so login-shell nois
 worktree is the one entry of `git worktree list --porcelain` whose branch is the PR's head branch, in a checkout whose
 origin is the repository, at exactly the READY sha.
 
-Guest names are the lock-step target names (GLOSSARY.md) of the dotfiles-v2 guests: `vm`, `ctr-pc`, `ctr-mac`.
-Project guests (`proj-<repo>`) ship other repositories and are not finished here.
+Guest names are the lock-step target names (GLOSSARY.md) of the dotfiles-v2 guests: `vm`, `ctr-pc`, `ctr-mac`, plus the
+project guest `proj-<repo>` of `ray-manaloto/<repo>` on pc (`container:up --project`), which ships that other repository.
+A project guest is entered through the same `container:shell` task a human uses, which itself refuses a /project whose
+origin is not that repository; `Guest` then refuses a `--repo` that is not the one the name designates.
 
 Stdlib only; imported by pr_finish.py (which owns the refusal type, so this module raises GuestError).
 """
@@ -30,6 +32,8 @@ import tomllib
 from pathlib import Path
 
 GUEST_NAMES = ("vm", "ctr-pc", "ctr-mac")
+PROJECT_GUEST = re.compile(r"proj-([a-z0-9][a-z0-9-]*)")
+PROJECT_OWNER = "ray-manaloto"
 PLAN_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 # Tasks the guest always runs after the merge; their absence is found before the merge, never after it.
 # (learn:propose and learn:mark are added by pr:finish only when the run uses them.)
@@ -41,6 +45,14 @@ RECEIPTS_SCRIPT = Path(__file__).with_name("pr_ship_receipts.py")
 
 class GuestError(Exception):
     """A guest read or task failed; pr:finish turns it into a refusal."""
+
+
+def project_repo(name: str) -> str:
+    """`ray-manaloto/<repo>` for a project guest name `proj-<repo>`, else ''. dotfiles-v2 itself is `ctr-pc`, never a project."""
+    m = PROJECT_GUEST.fullmatch(name)
+    if not m or m.group(1) == "dotfiles-v2":
+        return ""
+    return f"{PROJECT_OWNER}/{m.group(1)}"
 
 
 def transport_args(name: str) -> list:
@@ -67,7 +79,19 @@ def transport_args(name: str) -> list:
             "dotfiles-v2",
             "bash -s",
         ]
-    raise GuestError(f"unknown guest {name!r} (expected vm, ctr-pc or ctr-mac)")
+    if project_repo(name):
+        return [
+            "-q",
+            "container:shell",
+            "--target",
+            "pc",
+            "-p",
+            project_repo(name),
+            "bash -s",
+        ]
+    raise GuestError(
+        f"unknown guest {name!r} (expected vm, ctr-pc, ctr-mac or proj-<repo>)"
+    )
 
 
 def repo_from_url(url: str) -> str:
@@ -145,6 +169,10 @@ class Guest:
         self.name = name
         self.trusted_root = trusted_root
         self.repo = repo.lower()
+        if project_repo(name) and project_repo(name) != self.repo:
+            raise GuestError(
+                f"guest {name} is the project guest of {project_repo(name)}, not {self.repo}"
+            )
         self.runner = runner
         self.path = ""  # the verified worktree's guest path, once its state is read
         self.sha = ""  # the READY sha it was verified at
@@ -267,6 +295,7 @@ class Guest:
             self._verify_head(sha)
             + f'sec plan\nif [ -f {plan} ]; then out="$(base64 < {plan})" && printf "%s\\n" "$out" || echo UNREADABLE; else echo MISSING; fi\n'
             + 'proj="$PWD"\nsec tasks\n(cd "$proj" && mise tasks ls --no-header </dev/null 2>&1)\n'
+            + 'sec wtland\n(cd "$wt" && MISE_TRUSTED_CONFIG_PATHS="$proj:$wt" mise tasks ls --no-header </dev/null 2>/dev/null | grep -q "^pr:land ") && echo yes || echo no\n'
             + 'sec shipkit\n(cd "$proj" && mise which shipkit </dev/null >/dev/null 2>&1) && echo found || echo missing\n'
             + 'sec mainbranch\ngit -C "$proj" rev-parse --abbrev-ref HEAD </dev/null 2>&1\n'
             + 'sec maindirty\nGIT_OPTIONAL_LOCKS=0 git -C "$proj" status --porcelain --untracked-files=no </dev/null 2>&1\n'
@@ -290,6 +319,7 @@ class Guest:
         out: dict = {
             "plan": None,
             "tasks": {ln.split()[0] for ln in got["tasks"].splitlines() if ln.split()},
+            "wt_land": got["wtland"].strip() == "yes",
             "shipkit": got["shipkit"].strip() == "found",
             "main_branch": got["mainbranch"].strip(),
             "main_dirty": got["maindirty"].strip(),
@@ -355,6 +385,13 @@ class Guest:
             if args[0] == "pr:land"
             else ""
         )
+        if project_repo(self.name) and args[0] == "pr:land":
+            # A project's task has no caller-directory setting, and `mise -C` would run it in the main checkout, where
+            # `shipkit pr land` has no worktree to land. Run it as the project's own agents do, from the worktree with its
+            # own task definitions: the owner has just merged exactly this reviewed sha.
+            launch = f'{pin}MISE_TRUSTED_CONFIG_PATHS="$proj:$wt" mise run {shlex.join(args)} </dev/null 2>&1'
+        else:
+            launch = f'{pin}DOTFILES_CALLER_DIR="$dir" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" mise -C "$proj" run {shlex.join(args)} </dev/null 2>&1'
         got = self.sh(
             f'wt={shlex.quote(self.path)}\nproj="$PWD"\nsec task\n'
             # The guest agent may still be working: a task runs only on the worktree exactly as it was verified.
@@ -366,7 +403,7 @@ class Guest:
             # Only `pr:land` works on the worktree; the learn tasks take explicit paths and run from the guest's main
             # checkout, so a PR's own Python or tool pins never reach them.
             f"  dir={'$wt' if in_worktree else '$proj'}\n"
-            f'  out="$(cd "$dir" && {pin}DOTFILES_CALLER_DIR="$dir" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" mise -C "$proj" run {shlex.join(args)} </dev/null 2>&1)"; rc=$?\nfi\n'
+            f'  out="$(cd "$dir" && {launch})"; rc=$?\nfi\n'
             'echo "$rc"\nprintf \'%s\\n\' "$out"\n',
             timeout=TASK_TIMEOUT_S,
         )

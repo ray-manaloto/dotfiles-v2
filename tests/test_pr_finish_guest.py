@@ -87,7 +87,26 @@ def test_transport_names_follow_the_lockstep_targets():
         "mac",
         "-p",
     ]
-    for bad in ("pc", "mac", "proj-agent-pipelines", "vm; x", ""):
+    # a project guest is entered through the project container of exactly the repository its name designates
+    assert gm.transport_args("proj-knowledge-base-v2")[2:] == [
+        "--target",
+        "pc",
+        "-p",
+        "ray-manaloto/knowledge-base-v2",
+        "bash -s",
+    ]
+    with pytest.raises(gm.GuestError, match="project guest of ray-manaloto/skills"):
+        gm.Guest("proj-skills", Path("/x"), "ray-manaloto/shipkit")
+    for bad in (
+        "pc",
+        "mac",
+        "proj-dotfiles-v2",
+        "proj-",
+        "proj-X",
+        "proj-a;b",
+        "vm; x",
+        "",
+    ):
         with pytest.raises(gm.GuestError):
             gm.transport_args(bad)
 
@@ -377,3 +396,47 @@ def test_a_worktree_switched_to_another_branch_after_the_merge_is_not_landed(tmp
     r = guest_finish(f, mac, *NO_NEW)
     assert r.returncode == 1 and "changed since it was verified" in r.stderr
     assert "run pr:land" not in f.log()
+
+
+def test_no_required_checks_fallback_is_for_project_guests_only(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def fake_gh_json(argv):
+        calls.append(argv)
+        if "--required" in argv:
+            raise pf.Fail("`gh pr checks 1` exited 1: no required checks reported")
+        return [{"name": "hk", "bucket": "pass", "state": "SUCCESS"}]
+
+    monkeypatch.setattr(pf, "gh_json", fake_gh_json)
+    monkeypatch.setattr(pf, "run", lambda argv: '[ship]\nrequired_checks = ["hk"]\n')
+    view = {"headRefOid": "a" * 40, "state": "OPEN", "mergeable": "MERGEABLE"}
+    base = dict(pr=1, sha="a" * 40, base="main", dry_run=True)
+    merged, _ = pf.check_pr(SimpleNamespace(**base, guest="proj-skills"), view, "o/r")
+    assert merged is False and "--required" not in calls[-1]
+    monkeypatch.setattr(pf, "run", lambda argv: '[ship]\nrequired_checks = ["other"]\n')
+    with pytest.raises(pf.Fail, match="missing required checks: other"):
+        pf.check_pr(SimpleNamespace(**base, guest="proj-skills"), view, "o/r")
+    for guest in ("ctr-pc", ""):
+        with pytest.raises(pf.Fail, match="no required checks reported"):
+            pf.check_pr(SimpleNamespace(**base, guest=guest), view, "o/r")
+
+
+def test_project_land_runs_from_the_worktree_not_the_main_checkout():
+    seen = []
+
+    def runner(argv, input, **kw):
+        seen.append(input)
+        nonce = input.split("NONCE=")[1].split()[0]
+        out = f"@@{nonce}@@ task\n0\nlanded\n@@{nonce}@@ end\n"
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    for name, repo, in_proj in (
+        ("proj-skills", "ray-manaloto/skills", False),
+        ("ctr-pc", "ray-manaloto/dotfiles-v2", True),
+    ):
+        guest = gm.Guest(name, Path("/x"), repo, runner=runner)
+        guest.path, guest.sha, guest.branch, guest.plan_id = "/w", "a" * 40, "wt/b", "P"
+        guest.run_task(["pr:land", "--pr", "7"])
+        assert ('mise -C "$proj" run pr:land' in seen[-1]) is in_proj

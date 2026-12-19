@@ -188,7 +188,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 
 ## Finishing a PR shipped from a guest
 
-A task agent in a guest (the lock-step target names `vm`, `ctr-pc`, or `ctr-mac`) ships to READY there, so its plan, Stage 1/2 and review
+A task agent in a guest (the lock-step target names `vm`, `ctr-pc`, or `ctr-mac`, or a project guest `proj-<repo>` below) ships to READY there, so its plan, Stage 1/2 and review
 receipts, learn ledger and branch live in the guest's worktree and git dir. A guest never holds the merge credential, so the lead finishes from the Mac <!-- env-policy: ok the guest transport is a mechanism, not a rule -->
 with the same command plus the guest's name:
 
@@ -221,7 +221,20 @@ launcher pins them on the Mac, so a PR cannot change the steps that finish it. `
 gone and the merge commit is on the guest's `main`, fetches `origin/main`, requires the merge commit on it, fast-forwards its main checkout to that tip
 (`merge --ff-only`, never a reset; commits only on the Mac's main stop it) and runs `tasks/pr/land-dotfiles --apply` then `tasks/pr/land-after` (host trust,
 lock-step sync trigger, dotfiles check). The Mac's `.venv` and roadmap post-land steps are not run; lock-step sync covers the targets.
-Project guests (`proj-<repo>`) ship other repositories and are not finished here.
+
+**Project guests (`--guest proj-<repo>`).** A task agent in a project container on pc (`container:up --project ray-manaloto/<repo>`) ships a PR of that
+repository; the same command finishes it, from any directory (the name designates `ray-manaloto/<repo>`, a `--repo` that differs is refused, and
+`container:shell` refuses a `/project` whose origin is another repository). The merge stays on the Mac under the owner identity. Decisions, each for a
+dotfiles-v2-only assumption:
+
+| dotfiles-v2 step | Project guest |
+|---|---|
+| Mac main checkout (preflight, fast-forward, `land-dotfiles`, `land-after`, lock-step sync) | not run: the project's own `pr:land` in the container fast-forwards its main and runs its hooks; the Mac checkout of that repository is never touched |
+| Stage 1/2 merge receipt | not required: those receipts are the dotfiles-v2 protocol; the project's own `pr:ship` gates apply |
+| Required checks | the repository's required checks; when it reports none (a free-plan private repository cannot hold rulesets), the checks its `.shipkit.toml [ship] required_checks` names must each exist and pass; none declared refuses |
+| OpenAI review gate | applied only when the repository has `.github/workflows/openai-pr-review.yml`; otherwise recorded as skipped in the review notes |
+| `pr:land` and `learn:*` tasks | must exist in the project guest (found before the merge; `pr:land` also in the verified worktree, where a project guest runs it); a project without a `pr:land` mise task is refused before anything merges |
+| Red lock-step sync gate | dotfiles-v2 merges only, as before |
 `--dry-run` performs every read above (the guest login shell starts as it does for any `vm:shell` or `container:shell`; the scripts themselves write nothing) and prints each write as `would run in guest <name>`.
 
 **Resume:** a re-run after a late failure skips the merge when the PR is MERGED at `--sha`. When the guest has no worktree on the branch, the run goes on only <!-- env-policy: ok the guest transport is a mechanism, not a rule -->
