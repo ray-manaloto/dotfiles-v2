@@ -2874,3 +2874,35 @@ def test_at_most_two_guest_doctors_run_at_once(lk: Env) -> None:
     ]
     assert len(counts) == 4 and max(counts) <= 2, counts
     assert "waiting for a guest doctor slot" in proc.stdout
+
+
+def test_a_timed_out_rerun_kills_its_whole_process_group(tmp_path: Path) -> None:
+    """A hung `doctor:explain` re-run is killed with every child it started, not only the direct child."""
+    import importlib.util
+    import io
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_rerun", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    pidfile = tmp_path / "child.pid"
+    log = io.StringIO()
+    t0 = time.monotonic()
+    rc = ls.rerun_check(
+        ["bash", "-c", f"sleep 60 & echo $! > {pidfile}; wait"],
+        log,
+        tmp_path,
+        timeout=1,
+    )
+    assert rc == 124 and time.monotonic() - t0 < 20
+    assert "rerun| timed out after 1s" in log.getvalue()
+    child = int(pidfile.read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("the re-run's background child survived the timeout")

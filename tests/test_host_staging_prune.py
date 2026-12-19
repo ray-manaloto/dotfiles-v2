@@ -1021,6 +1021,19 @@ def test_wrapper_ownership_of_a_refused_checkout_is_unknown_not_third_party(
         check=True,
     )
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    # CI runners trust every directory (`safe.directory=*` in their global config); refuse as a real host would.
+    (tmp_path / "empty.gitconfig").write_text("")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "empty.gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    probe = subprocess.run(
+        ["git", "-C", str(tmp_path), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+    )
+    if probe.returncode == 0:
+        pytest.skip(
+            "this git does not refuse a foreign-owned checkout here; the stderr path is covered by the mock test"
+        )
     assert pw.ownership(tmp_path / "mise.toml") == "unknown"
 
 

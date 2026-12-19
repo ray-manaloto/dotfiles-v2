@@ -763,23 +763,31 @@ def rerun_check(
     log.write(f"rerun| $ {shlex.join(argv)}\n")
     log.flush()
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             argv,
             cwd=cwd,
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
-            timeout=timeout,
             start_new_session=True,
-            check=False,
         )
-    except subprocess.TimeoutExpired:
-        log.write(f"rerun| timed out after {timeout:.0f}s\n")
-        return 124
     except OSError as exc:
         log.write(f"rerun| cannot start: {exc}\n")
         return 127
-    for line in (proc.stdout + proc.stderr).splitlines():
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except (
+        BaseException
+    ) as exc:  # a timeout, or the leaf being stopped: take the whole group down
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        if not isinstance(exc, subprocess.TimeoutExpired):
+            raise
+        log.write(f"rerun| timed out after {timeout:.0f}s\n")
+        return 124
+    for line in out.splitlines():
         log.write(f"rerun| {line}\n")
     note = (
         " (passed on the re-run: flaky, for example under load)"
