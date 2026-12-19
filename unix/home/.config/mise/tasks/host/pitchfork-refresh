@@ -25,6 +25,7 @@ stop_wait="${DOTFILES_PITCHFORK_STOP_WAIT_S:-180}"
 export PITCHFORK_LOG=info # the version warning is a WARN line; a quieter inherited level would hide it
 mismatch_re='differs from supervisor version|Supervisor is running an older version'
 
+leave=""   # daemons that were stopping on request; stopped again if the new supervisor boot-starts them
 keep=""    # long-running daemons this run stopped; restarted on success and on any failure
 stopped=0  # set once the first daemon is stopped
 oldpids="" # pids of the daemons this run stopped
@@ -124,16 +125,20 @@ running_list() { pitchfork list --json 2>/dev/null | jq -r '.[] | select(.status
 # unreadable or unknown status keeps waiting: only a listed terminal state, or the recorded pid being gone, ends it.
 stop_one() {
 	local id="$1" pid="$2" json cron oneshot st0 st waited=0
+	# Unreadable metadata fails before this daemon stops: guessing "long-running" would restart a one-shot or a
+	# requested stop, guessing anything else would leave a service down.
 	json="$(pitchfork status --json "${id}" 2>/dev/null)" || json=""
+	st0="$(printf '%s' "${json}" | jq -r '.status // empty' 2>/dev/null)" || st0=""
+	[ -n "${st0}" ] || fail "cannot read \"pitchfork status --json ${id}\"; nothing more was stopped"
 	cron="$(printf '%s' "${json}" | jq -r '.cron_schedule // empty' 2>/dev/null)" || cron=""
 	oneshot="$(printf '%s' "${json}" | jq -r '.oneshot // false' 2>/dev/null)" || oneshot=false
-	st0="$(printf '%s' "${json}" | jq -r '.status // empty' 2>/dev/null)" || st0=""
 	if [ -n "${cron}" ]; then
 		echo "pitchfork-refresh:   ${id} (pid ${pid}): cron run in flight, stopped; it runs again at its next schedule"
 	elif [ "${oneshot}" = true ]; then
 		echo "pitchfork-refresh:   ${id} (pid ${pid}): one-shot run in flight, stopped; not started again (rerun it with \"pitchfork start ${id}\")"
 	elif [ "${st0}" = stopping ]; then
 		echo "pitchfork-refresh:   ${id} (pid ${pid}): already stopping on request; left stopped"
+		case " ${leave} " in *" ${id} "*) ;; *) leave="${leave} ${id}" ;; esac
 	else
 		echo "pitchfork-refresh:   ${id} (pid ${pid}): long-running, started again afterwards"
 		case " ${keep} " in *" ${id} "*) ;; *) keep="${keep} ${id}" ;; esac
@@ -216,6 +221,13 @@ while :; do
 done
 echo "pitchfork-refresh: the supervisor answers on pitchfork ${have}"
 
+for id in ${leave}; do
+	# `run --boot` starts every boot_start daemon, including one that was stopping on request: stop it again.
+	case "$(daemon_status "${id}")" in
+	running | waiting) pitchfork stop "${id}" >/dev/null 2>&1 || true ;;
+	esac
+	echo "pitchfork-refresh:   ${id}: left stopped as requested ($(daemon_status "${id}"))"
+done
 missing=""
 for id in ${keep}; do
 	# Under launchd, `run --boot` starts boot_start daemons itself; give it the settle time before starting one here.

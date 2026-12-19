@@ -1304,6 +1304,29 @@ def test_a_non_finite_step_timeout_falls_back_to_the_default(
     assert seen and seen[0] == float(mod.STEP_TIMEOUT_S)
 
 
+@pytest.mark.parametrize(
+    "ignores_term", [False, True], ids=["cleans-up", "ignores-term"]
+)
+def test_a_stopped_step_gets_sigterm_before_sigkill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ignores_term: bool
+) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_under_test", LOCKSTEP)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    marker = tmp_path / "cleaned-up"
+    handler = "" if ignores_term else f"touch {marker}; exit 143"
+    script = f"trap '{handler}' TERM; echo ready; while :; do sleep 0.1; done"
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_STEP_TIMEOUT", "1")
+    monkeypatch.setattr(mod, "STEP_STOP_GRACE_S", 1)
+    with (tmp_path / "log").open("w") as log:
+        assert mod.run_step(["bash", "-c", script], log, tmp_path) == 124
+    # A step that traps TERM runs its cleanup; one that ignores it is still killed after the grace period.
+    assert marker.exists() is not ignores_term
+
+
 def _load_lockstep():
     import importlib.util
 

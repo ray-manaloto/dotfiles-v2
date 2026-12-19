@@ -584,8 +584,17 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
     return plan
 
 
+# A stopped step gets this long after SIGTERM to clean up before SIGKILL. The pitchfork refresh needs a few seconds
+# to start the daemons it stopped again.
+STEP_STOP_GRACE_S = 30
+
+
 def run_step(argv: list[str], log, cwd: Path) -> int:
-    """Run one step in its own process group; a timeout or SIGTERM kills the whole group."""
+    """Run one step in its own process group; a timeout or SIGTERM stops the whole group.
+
+    The group gets SIGTERM first and SIGKILL only after STEP_STOP_GRACE_S, so a step can run its own cleanup (the
+    pitchfork refresh starts the daemons it stopped again from its EXIT trap).
+    """
     log.write(f"$ {shlex.join(argv)}\n")
     log.flush()
     try:
@@ -612,6 +621,10 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
         return 127
 
     def kill(*_: object) -> None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGTERM)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=STEP_STOP_GRACE_S)
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
 
