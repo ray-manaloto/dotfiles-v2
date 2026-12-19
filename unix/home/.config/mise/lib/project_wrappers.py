@@ -16,7 +16,6 @@ from __future__ import annotations
 import re
 import subprocess
 import tomllib
-import urllib.parse
 from pathlib import Path
 
 PROJECT_OWNER = "ray-manaloto"
@@ -27,11 +26,10 @@ _OWNED_ORIGIN = re.compile(
 OWNED, NOT_OWNED, UNKNOWN = "owned", "not-owned", "unknown"
 
 
-def config_origin(config: Path) -> tuple[str, str | None]:
-    """(state, origin URL) for the checkout holding *config*; state is OWNED, NOT_OWNED or UNKNOWN."""
+def _git(config: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(config.parent), "config", "--get", "remote.origin.url"],
+        return subprocess.run(
+            ["git", "-C", str(config.parent), *args],
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
@@ -39,17 +37,35 @@ def config_origin(config: Path) -> tuple[str, str | None]:
             check=False,
         )
     except (OSError, subprocess.SubprocessError):  # fmt: skip
+        return None
+
+
+def config_origin(config: Path) -> tuple[str, str | None]:
+    """(state, origin URL) for the checkout holding *config*; state is OWNED, NOT_OWNED or UNKNOWN.
+
+    `git config` treats a checkout git refuses (safe.directory) as no repository and exits 1, so the repository is
+    confirmed first: only a confirmed repository without an origin, or a tree git reports as no repository, is
+    NOT_OWNED.
+    """
+    top = _git(config, "rev-parse", "--show-toplevel")
+    if top is None:
+        return UNKNOWN, None
+    if top.returncode != 0:
+        refused = "dubious ownership" in top.stderr or "safe.directory" in top.stderr
+        if "not a git repository" in top.stderr and not refused:
+            return NOT_OWNED, None  # an extracted tree, e.g. a trusted export
+        return UNKNOWN, None
+    proc = _git(config, "config", "--get", "remote.origin.url")
+    if proc is None:
         return UNKNOWN, None
     url = proc.stdout.strip()
     if proc.returncode == 0 and url:
         return (OWNED if _OWNED_ORIGIN.fullmatch(url) else NOT_OWNED), url
-    if proc.returncode == 1:  # a checkout with no origin remote
-        return NOT_OWNED, None
     if (
-        "not a git repository" in proc.stderr
-    ):  # an extracted tree, e.g. a trusted export
+        proc.returncode == 1 and not proc.stderr.strip()
+    ):  # a confirmed checkout with no origin remote
         return NOT_OWNED, None
-    return UNKNOWN, None  # safe.directory refusal, corrupt config, ...
+    return UNKNOWN, None
 
 
 def ownership(config: Path) -> str:
@@ -60,11 +76,9 @@ def shown_origin(url: str | None) -> str:
     """The origin URL without any credentials it embeds (userinfo dropped), for messages."""
     if not url:
         return "none"
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme and parts.hostname:
-        host = parts.hostname + (f":{parts.port}" if parts.port else "")
-        return urllib.parse.urlunsplit((parts.scheme, host, parts.path, "", ""))
-    return url.split("@", 1)[-1] if "://" not in url else url
+    if "://" in url:
+        return re.sub(r"^([^:/]+://)[^/@]*@", r"\1", url)
+    return url.split("@", 1)[-1]  # scp form: user@host:path
 
 
 def config_wrappers(config: Path) -> set[str]:

@@ -992,3 +992,44 @@ def test_staging_dir_with_a_recent_nested_write_is_still_in_flight(
         tmp_path / "installs", tmp_path, kept=kept
     )
     assert orphans == [] and cand in kept
+
+
+def test_wrapper_ownership_of_a_refused_checkout_is_unknown_not_third_party(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """git reads a safe.directory-refused checkout as no repository; that must never read as `not-owned`."""
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import project_wrappers as pw
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(tmp_path),
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/ray-manaloto/x.git",
+        ],
+        check=True,
+    )
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    assert pw.ownership(tmp_path / "mise.toml") == "unknown"
+
+
+def test_staging_age_skips_an_unreadable_entry(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune as staging
+
+    cand = tmp_path / "node-abcdefgh"
+    (cand / "locked").mkdir(parents=True)
+    (cand / "gone").write_text("x")
+    (cand / "locked").chmod(0)
+    try:
+        (
+            cand / "gone"
+        ).unlink()  # removed before the walk reaches it; the walk still returns
+        assert staging._newest_mtime(cand) >= cand.stat().st_mtime
+    finally:
+        (cand / "locked").chmod(0o700)

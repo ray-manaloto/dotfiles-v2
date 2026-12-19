@@ -1228,6 +1228,13 @@ def cmd_target(args: argparse.Namespace) -> int:
                             code = run_step(argv, log, root, stdout=out)
                 except TimeoutError as exc:
                     log.write(f"sync:all: {label}: {exc}\n")
+                    steps.append(
+                        {
+                            "name": label,
+                            "rc": 124,
+                            "seconds": round(time.monotonic() - t0, 3),
+                        }
+                    )
                     health_failed.append(f"{label} ({exc})")
                     return
                 steps.append(

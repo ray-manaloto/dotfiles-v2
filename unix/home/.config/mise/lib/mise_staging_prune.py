@@ -395,15 +395,22 @@ STAGING_MIN_AGE_S = 15 * 60
 
 def _newest_mtime(path: Path, depth: int = 2) -> float:
     """Newest mtime of *path* and its entries down to *depth* levels (an install writes below the top level)."""
-    newest = os.lstat(path).st_mtime
+    newest = os.lstat(path).st_mtime  # only the candidate itself may raise
     if depth <= 0:
         return newest
-    with os.scandir(path) as it:
+    try:
+        it = os.scandir(path)
+    except OSError:  # unreadable: its own mtime decides
+        return newest
+    with it:
         for child in it:
-            if child.is_dir(follow_symlinks=False):
-                newest = max(newest, _newest_mtime(Path(child.path), depth - 1))
-            else:
-                newest = max(newest, child.stat(follow_symlinks=False).st_mtime)
+            try:
+                if child.is_dir(follow_symlinks=False):
+                    newest = max(newest, _newest_mtime(Path(child.path), depth - 1))
+                else:
+                    newest = max(newest, child.stat(follow_symlinks=False).st_mtime)
+            except OSError:  # removed or renamed mid-install, or unreadable: skip it
+                continue
     return newest
 
 
