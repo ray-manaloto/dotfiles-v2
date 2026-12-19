@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+#MISE description="Rebuild a ray-manaloto project guest on pc from main (run it as `~/.local/bin/dotfiles-sanctioned container:project-up <repo>`; the launcher refuses any other argument)"
+#USAGE arg "<repo>" help="Repository name under ray-manaloto (letters, digits, '-'); not dotfiles-v2"
+#USAGE flag "--dry-run" help="Validate and print the container:up command without running it"
+# The sanctioned form of `mise run container:up --host pc --project ray-manaloto/<repo> --ref main`: a permission rule for that
+# `mise run` form would run the caller's own (editable) copy of container:up. The launcher runs this task from its pinned
+# export of main and validates the arguments itself; this task validates them again and runs the pinned container:up.
+set -euo pipefail
+
+repo="${usage_repo:?}"
+if [[ ! ${repo} =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then
+	echo "container:project-up: <repo> must be letters, digits and '-' only, got '${repo}'" >&2
+	exit 2
+fi
+if [[ $(printf "%s" "${repo}" | tr "[:upper:]" "[:lower:]") == dotfiles-v2 ]]; then
+	echo "container:project-up: dotfiles-v2 is not a project guest; its container is rebuilt by the owner" >&2
+	exit 2
+fi
+root="${DOTFILES_TRUSTED_ROOT:?container:project-up runs only through dotfiles-sanctioned}"
+command=(mise -C "${root}" run container:up --host pc --project "ray-manaloto/${repo}" --ref main)
+if [[ ${usage_dry_run:-false} == "true" ]]; then
+	printf 'container:project-up: would run:'
+	printf ' %q' "${command[@]}"
+	printf '\n'
+	exit 0
+fi
+exec "${command[@]}"

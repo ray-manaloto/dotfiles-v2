@@ -41,9 +41,11 @@ def _extract_command(payload: dict[str, Any]) -> str | None:
     return None
 
 
-# With dcg missing or broken, only a plain `mise install` / `mise doctor ...` may run, so the
+# With dcg missing or broken, only a plain `mise install` / `mise doctor ...` or `mise self-update <version> --yes` may run, so the
 # guard can be restored from the session (same allowance as the Claude and Codex hooks).
-_RECOVERY = re.compile(r"mise (install|doctor)( [A-Za-z0-9._@:=/+-]+)*")
+_RECOVERY = re.compile(
+    r"mise (install|doctor)( [A-Za-z0-9._@:=/+-]+)*|mise self-update [0-9]+(\.[0-9]+)+ --yes"
+)
 
 
 def _recovery_or_deny(cmd: str, reason: str) -> int:

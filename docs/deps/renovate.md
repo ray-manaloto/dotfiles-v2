@@ -163,7 +163,7 @@ that require owner review.
   the local mise: it moves the binary only when the Mac target runs; with the Mac held or not selected it stops
   with the command for a person instead of starting targets that cannot run. pc, the VM and containers install the pinned version through `pc:up`, `vm:up` and
   `container:up`, which the lock-step sync runs when the pin changes. The `mise-host-floor` doctor check reports
-  a live host whose binary differs from the pin; it cannot protect a host below the floor, because mise
+  a live host whose binary is below the floor; it cannot protect a host below the floor, because mise
   refuses `mise doctor project` there.
 - `ollama` gets its own PR and never automerges: it is pinned in `config.pc.toml`
   and `mise.pc.lock`. The pc Hub installer and service constants moved to
