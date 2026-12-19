@@ -94,11 +94,13 @@ def test_never_breaks_the_prompt(tmp_path: Path) -> None:
     assert _run(tmp_path / "missing-home", {"prompt": "x /mp-skills:retro"}) == {}
 
 
-def test_fragment_keeps_the_jouet_hook() -> None:
+def test_fragment_carries_the_hint_and_no_jouet_hook() -> None:
     # mise's JSON merge replaces arrays, so the fragment must carry every UserPromptSubmit entry.
     entries = json.loads(FRAGMENT.read_text(encoding="utf-8"))["hooks"][
         "UserPromptSubmit"
     ]
     commands = [h["command"] for e in entries for h in e["hooks"]]
-    assert any("jouet hook claude user-prompt-submit" in c for c in commands)
+    assert not any(
+        "jouet" in c for c in commands
+    )  # jouet is retired (owner, 2026-12-19)
     assert any("user-only-skill-hint.py" in c for c in commands)

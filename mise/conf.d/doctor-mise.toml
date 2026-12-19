@@ -69,12 +69,6 @@ depends = "py-deps-fresh"
 run = "uv lock --check --offline && uv pip check && uv sync --locked --offline --dry-run"
 hint = "Run `mise deps uv` and `uv lock` to reconcile pyproject.toml, uv.lock, and .venv. Details: `mise run doctor:explain uv-env-integrity`."
 
-[doctor.checks.jouet-rules]
-description = "All jouet rules and committed repository rules pass their fires/quiet examples"
-timeout = "60s"
-run = "python3 -I -B tasks/py/doctor_checks.py jouet-rules"
-hint = "Run `jouet rule test --all` and fix failing rule patterns or examples. Details: `mise run doctor:explain jouet-rules`."
-
 [doctor.checks.usage-lint]
 description = "All #USAGE task specifications pass `usage lint -W -q`"
 run = "python3 -I -B tasks/py/doctor_checks.py usage-lint"

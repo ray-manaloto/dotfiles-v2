@@ -1562,55 +1562,6 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
-def check_jouet_rules(repo_root: Path) -> list[str]:
-    """Run `jouet rule test` on committed repo rules and `--all`."""
-    errors: list[str] = []
-    rules_dir = repo_root / "unix" / "home" / ".config" / "jouet" / "rules"
-    if rules_dir.is_dir():
-        for rule_file in sorted(
-            p
-            for p in rules_dir.rglob("*")
-            if p.suffix in {".toml", ".luau"} and p.is_file()
-        ):
-            try:
-                proc = subprocess.run(
-                    ["jouet", "rule", "test", str(rule_file)],
-                    capture_output=True,
-                    text=True,
-                    stdin=subprocess.DEVNULL,
-                    timeout=15,
-                    check=False,
-                )
-            except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
-                errors.append(
-                    f"jouet-rules: {rule_file.relative_to(repo_root)} failed: {exc}"
-                )
-                continue
-            if proc.returncode != 0:
-                errors.append(
-                    f"jouet-rules: {rule_file.relative_to(repo_root)} failed: "
-                    f"{proc.stderr.strip() or proc.stdout.strip()}"
-                )
-    try:
-        all_proc = subprocess.run(
-            ["jouet", "rule", "test", "--all"],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=30,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
-        errors.append(f"jouet-rules: `jouet rule test --all` failed: {exc}")
-    else:
-        if all_proc.returncode != 0:
-            errors.append(
-                f"jouet-rules: `jouet rule test --all` failed: "
-                f"{all_proc.stderr.strip() or all_proc.stdout.strip()}"
-            )
-    return errors
-
-
 def check_mise_prune_health(repo_root: Path) -> tuple[list[str], list[str], str]:
     """Live-host only: stale uv receipts that block `mise prune`, and the prunable backlog."""
     canary, recorded = _canary_facts(repo_root, "mise-prune-health.json")
@@ -12288,7 +12239,6 @@ def main(argv: list[str] | None = None) -> int:
     p_base.add_argument("--check", action="store_true")
     sub.add_parser("python-ca-bundle")
     sub.add_parser("mise-outdated-coverage")
-    sub.add_parser("jouet-rules")
     sub.add_parser("usage-lint")
     sub.add_parser("mise-prune-health")
     sub.add_parser("pitchfork-config")
@@ -12379,10 +12329,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "host-hygiene":
         errs, msg = check_host_hygiene(repo_root)
         return _report("host-hygiene", errs, msg)
-    if args.cmd == "jouet-rules":
-        return _report(
-            "jouet-rules", check_jouet_rules(repo_root), "all jouet rules passed"
-        )
     if args.cmd == "usage-lint":
         return _report(
             "usage-lint", check_usage_lint(repo_root), "all #USAGE tasks valid"

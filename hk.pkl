@@ -295,14 +295,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check =
       #"rc=0; for f in {{ files }}; do if [ -f "$f" ] && grep -q '^#USAGE ' "$f"; then usage lint -W -q "$f" || rc=1; fi; done; exit $rc"#
   }
-  ["jouet-rules"] = new Step {
-    glob =
-      List(
-        "unix/home/.config/jouet/rules/**/*.toml",
-        "unix/home/.config/jouet/rules/**/*.luau",
-      )
-    check = "python3 -I -B tasks/py/doctor_checks.py jouet-rules"
-  }
   ["pc-runner-config"] = new Step {
     glob =
       List(
@@ -1041,7 +1033,6 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["hk"] = fastSteps["hk"]
   ["no-project-tools"] = fastSteps["no-project-tools"]
   ["usage-lint"] = fastSteps["usage-lint"]
-  ["jouet-rules"] = fastSteps["jouet-rules"]
   ["pitchfork-config"] = fastSteps["pitchfork-config"]
   ["pc-runner-config"] = fastSteps["pc-runner-config"]
   ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]

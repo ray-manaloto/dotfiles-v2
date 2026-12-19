@@ -801,7 +801,8 @@ def bot_comment_gate(args, issue_comments: list, review_comments: list) -> None:
             args,
             f"{len(open_ones)} bot comment(s) not addressed: {listing}. Fix or reply to "
             "them (reply with `~/.local/bin/dotfiles-sanctioned gh:reply --pr N --comment-id ID --body-file F` "
-            "or `--issue N --body-file F`; see docs/shipping/pr-finish.md), then re-run with "
+            "or `--issue N --body-file F`, adding `--repo ray-manaloto/<name>` outside that repository's checkout; "
+            "see docs/shipping/pr-finish.md), then re-run with "
             "--ack-comments <id,...> for each one you triaged",
         )
     elif pending:

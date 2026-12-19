@@ -606,7 +606,7 @@
     },
     {
       "id": "gap-hook-hardening",
-      "feature": "Cross-harness hook hardening (jouet PreToolUse, py39-compat, repeat-mcp-error-guard)",
+      "feature": "Cross-harness hook hardening (py39-compat, repeat-mcp-error-guard)",
       "source": {
         "repo": "dotfiles-v2",
         "path": "agy-workflow-gap slug cross-harness-hook-hardening",

@@ -110,7 +110,7 @@ of commands such as `printf`, `echo`, `git grep` and `git commit -m` as data, so
 alone is not caught (it does nothing unless the script then runs). Other spellings, such as a
 command substitution holding the directory or an interpreter other than a shell, are not covered.
 The rules are deliberately broad: a bare `./set` or `bash set` is blocked in any project, and so is
-any command line (`sed`, `awk`, `jouet commit --message`, ...) that contains the word `usage_owner`;
+any command line (`sed`, `awk`, `git commit -m`, ...) that contains the word `usage_owner`;
 write that word into commit text through a file. Any `secret:` task or task glob with `--owner`
 (`mise run 'secret:*' --owner`, `secret:s?t`, `secret:delete`) is blocked. Splitting the word itself
 with quotes or backslashes (`usage_own""er`) and shell options that take a value

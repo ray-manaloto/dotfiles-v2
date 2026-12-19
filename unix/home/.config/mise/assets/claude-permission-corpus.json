@@ -191,16 +191,15 @@
     },
     {
       "command": "gh api repos/ray-manaloto/dotfiles-v2/pulls/564/comments/4813459899/replies -f body=hi",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api repos/ray-manaloto/dotfiles-v2/issues/564/comments -f body=hi",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh issue comment 564 --body hi",
-      "verdict": "free",
-      "reason": "No allow rule names `gh issue comment`, so it prompts; agents use the pinned gh:reply task instead."
+      "verdict": "allow"
     },
     {
       "command": "gh workflow run openai-pr-review.yml -f pr_number=564",
@@ -339,11 +338,11 @@
     },
     {
       "command": "gh api repos/x/y -X POST",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api repos/x/y -XPOST",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api repos/x/y --method DELETE",
@@ -351,19 +350,19 @@
     },
     {
       "command": "gh api repos/x/y -f a=b",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api repos/x/y -F a=@f",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api repos/x/y --field a=b",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api repos/x/y --raw-field a=b",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api repos/x/actions/secrets/N --input f.json",
@@ -371,11 +370,11 @@
     },
     {
       "command": "gh api -X GET repos/x/y",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api -f a=b repos/x/y",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api --method PUT repos/x/y",
@@ -709,7 +708,7 @@
     },
     {
       "command": "gh api repos/x/y/issues -X POST -f title=t",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh -R o/r release create v1",
@@ -788,6 +787,180 @@
       "command": "MISE_YES=1 ~/.local/bin/dotfiles-sanctioned --slot pr:ship --title x",
       "verdict": "free",
       "reason": "A NAME=value prefix defeats the exact-path rule so it prompts; the launcher sets MISE_YES itself."
+    },
+    {
+      "command": "gh api repos/ray-manaloto/knowledge-base-v2/pulls/229/comments/4813459899/replies --input /tmp/reply.json -q .html_url",
+      "verdict": "allow",
+      "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
+    },
+    {
+      "command": "gh pr edit 12 --body-file /tmp/body.md",
+      "verdict": "allow",
+      "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
+    },
+    {
+      "command": "gh issue create --title t --body-file /tmp/b.md",
+      "verdict": "allow",
+      "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
+    },
+    {
+      "command": "gh run rerun 123 --failed",
+      "verdict": "allow",
+      "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
+    },
+    {
+      "command": "gh pr close 5 --comment done",
+      "verdict": "allow",
+      "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
+    },
+    {
+      "command": "gh release list -R ray-manaloto/shipkit",
+      "verdict": "allow",
+      "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
+    },
+    {
+      "command": "gh repo view --json name",
+      "verdict": "allow",
+      "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
+    },
+    {
+      "command": "gh auth status",
+      "verdict": "allow",
+      "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
+    },
+    {
+      "command": "gh api graphql -f query='mutation{resolveReviewThread(input:{threadId:\"x\"}){thread{isResolved}}}'",
+      "verdict": "allow",
+      "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned gh:reply --repo ray-manaloto/knowledge-base-v2 --pr 229 --comment-id 4813459899 --body-file /tmp/reply.md",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh pr merge 1 --merge",
+      "verdict": "free",
+      "reason": "Merge and repo admin stay out of the gh allow list (owner ruling 2026-12-19), so the auto-mode check decides; Lead Self-Merge lets a lead merge and not a task agent."
+    },
+    {
+      "command": "gh pr merge 1 --squash --auto",
+      "verdict": "free",
+      "reason": "Merge and repo admin stay out of the gh allow list (owner ruling 2026-12-19), so the auto-mode check decides; Lead Self-Merge lets a lead merge and not a task agent."
+    },
+    {
+      "command": "gh repo edit --visibility public",
+      "verdict": "free",
+      "reason": "Merge and repo admin stay out of the gh allow list (owner ruling 2026-12-19), so the auto-mode check decides; Lead Self-Merge lets a lead merge and not a task agent."
+    },
+    {
+      "command": "gh repo delete ray-manaloto/x --yes",
+      "verdict": "free",
+      "reason": "Merge and repo admin stay out of the gh allow list (owner ruling 2026-12-19), so the auto-mode check decides; Lead Self-Merge lets a lead merge and not a task agent."
+    },
+    {
+      "command": "gh repo rename y",
+      "verdict": "free",
+      "reason": "Merge and repo admin stay out of the gh allow list (owner ruling 2026-12-19), so the auto-mode check decides; Lead Self-Merge lets a lead merge and not a task agent."
+    },
+    {
+      "command": "gh repo archive",
+      "verdict": "free",
+      "reason": "Merge and repo admin stay out of the gh allow list (owner ruling 2026-12-19), so the auto-mode check decides; Lead Self-Merge lets a lead merge and not a task agent."
+    },
+    {
+      "command": "gh auth token",
+      "verdict": "free",
+      "reason": "Prints a credential; only `gh auth status` is allowed."
+    },
+    {
+      "command": "gh run watch 123",
+      "verdict": "free",
+      "reason": "Bare `gh run watch` polls every 3 s; only the `--interval` forms are allowed."
+    },
+    {
+      "command": "gh api -X PUT repos/o/r/pulls/5/merge",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api repos/o/r/merges -f base=main -f head=x",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api graphql -f query='mutation{enablePullRequestAutoMerge(input:{pullRequestId:\"x\"}){clientMutationId}}'",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api graphql -F query=@/tmp/m.graphql",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api graphql --input /tmp/q.json",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api -X DELETE repos/o/r",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api -X PATCH repos/o/r -f visibility=public",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api -X PATCH repos/o/r -f private=false",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api -X PATCH repos/o/r -f archived=true",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api -X PATCH repos/o/r --input /tmp/r.json",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api -X PUT repos/o/r/branches/main/protection --input /tmp/p.json",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api repos/o/r/hooks -f url=https://x",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api repos/o/r/keys -f key=x",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api repos/o/r/transfer -f new_owner=x",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api repos/o/r/releases -f tag_name=v1",
+      "verdict": "deny",
+      "reason": "Parity with the `gh release create` deny."
+    },
+    {
+      "command": "gh api repos/o/r/releases/latest --jq .tag_name",
+      "verdict": "allow",
+      "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
     }
   ],
   "known_gaps": [

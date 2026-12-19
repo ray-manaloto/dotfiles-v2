@@ -1,16 +1,19 @@
 """Sanctioned replies for agents: `gh:reply`.
 
-Raw `gh api ... -f` and `gh issue comment` prompt the owner, which stalled the merge queue whenever a bot review
-thread needed an answer. This task is the task-scoped allow (the D95 pattern, like `gh:dispatch`): it posts exactly
-one comment, to exactly one of two endpoints, in the pinned repository, with a body read from a size-capped file:
+A raw `gh api` write is not how agents answer a review thread: this task is the task-scoped path (the D95 pattern,
+like `gh:dispatch`) that every harness and guest already reaches through `dotfiles-sanctioned`. It posts exactly
+one comment, to exactly one of two endpoints, in one `ray-manaloto` repository, with a body read from a size-capped
+file:
 
 * `--pr N --comment-id ID --body-file F` replies to a review-thread comment
   (`POST repos/<repo>/pulls/N/comments/ID/replies`);
 * `--issue N --body-file F` adds an issue or pull request comment (`POST repos/<repo>/issues/N/comments`).
 
-gh is the mise-resolved absolute binary (the resolver ref_publish.py uses) with a sanitised environment, the API
-call names `--hostname github.com`, and the body travels as JSON on stdin so no argument is ever built from it.
-Anything else exits 2. Run it through `~/.local/bin/dotfiles-sanctioned gh:reply`.
+The repository is `--repo ray-manaloto/<name>`, or else the caller checkout's `origin`; any other owner is refused.
+gh is the mise-resolved absolute binary (the resolver ref_publish.py uses; the App-lease shim in a guest) with a
+sanitised environment, the API call names `--hostname github.com`, and the body travels as JSON on stdin so no
+argument is ever built from it. `--dry-run` resolves everything and posts nothing. Anything else exits 2. Run it through `~/.local/bin/dotfiles-sanctioned gh:reply`.
+The end state is `shipkit pr reply` (ray-manaloto/shipkit), so project repos stop depending on dotfiles-v2 for it.
 """
 
 from __future__ import annotations
@@ -27,7 +30,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-PINNED_REPOSITORY = "ray-manaloto/dotfiles-v2"
+OWNER = "ray-manaloto"
+REPOSITORY = re.compile(r"ray-manaloto/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}")
 NUMBER = re.compile(r"[1-9][0-9]{0,9}")
 GITHUB_HOST = "github.com"
 API_VERSION = "2026-03-10"
@@ -56,8 +60,38 @@ def _number(value: str | None, what: str) -> str:
     return value
 
 
+def repository(explicit: str | None, *, run=subprocess.run) -> str:
+    """`--repo` when given, else the caller checkout's origin; either way a `ray-manaloto/<name>` or Refused."""
+    if explicit is not None:
+        if not REPOSITORY.fullmatch(explicit):
+            raise Refused(f"--repo must be {OWNER}/<name>, got {explicit!r}")
+        return explicit
+    caller = os.environ.get("DOTFILES_CALLER_DIR", "")
+    if not caller or not os.path.isdir(caller):
+        raise Refused("no --repo and no caller checkout to read origin from")
+    rp = _load_ref_publish()
+    try:
+        env = rp._sanitized_env()
+    except rp.Refused as exc:
+        raise Refused(str(exc)) from exc
+    proc = run(
+        ["git", "-C", caller, "remote", "get-url", "origin"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**env, "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"},
+    )
+    url = proc.stdout.strip() if proc.returncode == 0 else ""
+    match = rp.REMOTE_URL.fullmatch(url)
+    if not match or not REPOSITORY.fullmatch(match.group(1)):
+        raise Refused(
+            f"the caller checkout's origin is not a github.com/{OWNER} repository; pass --repo {OWNER}/<name>"
+        )
+    return match.group(1)
+
+
 def endpoint(
-    pr: str | None, comment_id: str | None, issue: str | None
+    pr: str | None, comment_id: str | None, issue: str | None, repo: str
 ) -> tuple[str, str]:
     """Return (description, API path) for the one allowed form, or raise Refused."""
     if (pr is None) == (issue is None):
@@ -66,14 +100,14 @@ def endpoint(
         number, cid = _number(pr, "--pr"), _number(comment_id, "--comment-id")
         return (
             f"reply to review comment {cid} on PR {number}",
-            f"repos/{PINNED_REPOSITORY}/pulls/{number}/comments/{cid}/replies",
+            f"repos/{repo}/pulls/{number}/comments/{cid}/replies",
         )
     if comment_id is not None:
         raise Refused("--comment-id applies only with --pr")
     number = _number(issue, "--issue")
     return (
         f"comment on #{number}",
-        f"repos/{PINNED_REPOSITORY}/issues/{number}/comments",
+        f"repos/{repo}/issues/{number}/comments",
     )
 
 
@@ -162,10 +196,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--pr")
     parser.add_argument("--comment-id")
     parser.add_argument("--issue")
+    parser.add_argument("--repo")
     parser.add_argument("--body-file", required=True)
+    parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)  # argparse errors exit 2
     try:
-        what, api_path = endpoint(args.pr, args.comment_id, args.issue)
+        repo = repository(args.repo)
+        what, api_path = endpoint(args.pr, args.comment_id, args.issue, repo)
         body = read_body(args.body_file)
     except Refused as exc:
         sys.stderr.write(f"gh:reply: refused: {exc}\n")
@@ -177,6 +214,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     except rp.Refused as exc:
         sys.stderr.write(f"gh:reply: refused: {exc}\n")
         return REFUSED
+    if args.dry_run:
+        sys.stdout.write(
+            f"dry-run: would {what} in {repo}: POST {api_path} ({len(body.encode())} bytes) with {gh}\n"
+        )
+        return 0
     proc = post(api_path, body, gh=gh, env=env)
     if proc.returncode != 0:
         sys.stderr.write(
@@ -186,9 +228,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     url = ""
     with contextlib.suppress(ValueError, AttributeError):
         url = str(json.loads(proc.stdout or "{}").get("html_url") or "")
-    sys.stdout.write(
-        f"posted: {what} in {PINNED_REPOSITORY}" + (f": {url}" if url else "") + "\n"
-    )
+    sys.stdout.write(f"posted: {what} in {repo}" + (f": {url}" if url else "") + "\n")
     return 0
 
 
