@@ -156,6 +156,20 @@ identity (a symlink into its `/workspace`) when
 both need `container:up --project ray-manaloto/<repo>` to recreate the guest (volumes stay). Check every project
 guest with `mise run doctor:guest-identity-env`.
 
+A mise bump alone does not need a recreate or end a session: when the guest's `mise` is older than the `min_version` floor of the
+checkout being synced (the Dockerfile `FROM ghcr.io/jdx/mise` tag, the installed version, may be newer than the floor; the sync
+brings the guest to the floor, not to the tag), `container:sync`
+runs `sudo -n mise self-update <floor> --yes --no-plugins` inside the guest (the guest has passwordless sudo and a root-owned
+`/usr/local/bin/mise`), re-reads `mise --version`, and continues only when it equals the floor. A running task keeps its old
+binary (the swap is a rename). A guest at or above the floor is never touched. If the update fails the sync exits 5 with
+mise's output and the usual `container:up` rebuild hint. `mise self-update` verifies the release signature before it replaces the binary. For a `--project` guest the update runs in the preflight, before the
+workspace moves; the default pc and Mac guests run it after `checkout_workspace`, so a failed update there leaves the checkout already moved. The sync rollback does not restore the mise binary: a later failure leaves the newer mise in place, which is
+the intended forward-only state. This covers the dotfiles guests and `--project` guests; the pc
+host and the VM still install the pin through `tasks/pc/up` and `tasks/vm/up`. Lock-step still runs `container:up` for
+`ctr-pc` and `ctr-mac` when the Dockerfile `FROM` line changes (a changed image); when live sessions defer that recreate, the
+in-place sync is what brings the guest's mise forward. The `guest-mise-not-below-pin` doctor row reports any
+running guest below the pin.
+
 ## Recording with rr on pc
 
 On the Ryzen 9 5900X workstation, rr requires a CPU setting on every core. The
