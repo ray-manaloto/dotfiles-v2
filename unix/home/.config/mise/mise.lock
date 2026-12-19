@@ -1116,6 +1116,29 @@ checksum_source = "mise-versions"
 url = "https://github.com/lycheeverse/lychee/releases/download/lychee-v0.24.2/lychee-aarch64-apple-darwin.tar.gz"
 url_api = "https://api.github.com/repos/lycheeverse/lychee/releases/assets/409957951"
 
+[[tools.mbx]]
+version = "2.4.0"
+backend = "packslip:github.com/jdx/mr-boxington"
+specifiers = ["2.4.0"]
+
+[tools.mbx."platforms.linux-arm64"]
+checksum = "sha256:401330424f59896e3cd7befb63e10c01dda131eac70c9aea172be446da05a5a3"
+url = "https://github.com/jdx/mr-boxington/releases/download/v2.4.0/mbx-aarch64-unknown-linux-gnu.tar.gz"
+signer = "sigstore-oidc:https://github.com/jdx/mr-boxington/.github/workflows/release.yml"
+repository_ids = { repository = "1340721957" }
+
+[tools.mbx."platforms.linux-x64"]
+checksum = "sha256:82b84e9aff361d21a7285358d9bc311b8967705e335102de8b003b6d68fdef72"
+url = "https://github.com/jdx/mr-boxington/releases/download/v2.4.0/mbx-x86_64-unknown-linux-gnu.tar.gz"
+signer = "sigstore-oidc:https://github.com/jdx/mr-boxington/.github/workflows/release.yml"
+repository_ids = { repository = "1340721957" }
+
+[tools.mbx."platforms.macos-arm64"]
+checksum = "sha256:0e666dbad163e381c0be7e39170ed3bd8f132f284dfb064bcb0a68ecb6b975c8"
+url = "https://github.com/jdx/mr-boxington/releases/download/v2.4.0/mbx-aarch64-apple-darwin.tar.gz"
+signer = "sigstore-oidc:https://github.com/jdx/mr-boxington/.github/workflows/release.yml"
+repository_ids = { repository = "1340721957" }
+
 [[tools.mold]]
 version = "3.0.0"
 backend = "aqua:rui314/mold"
@@ -1317,6 +1340,26 @@ checksum = "sha256:4502b0981bdcb2baf3742da4a360dd27698e203b71efc40356967bbb5e929
 checksum_source = "mise-versions"
 url = "https://github.com/oxc-project/oxc/releases/download/oxlint_v1.98.0/oxlint-aarch64-apple-darwin.tar.gz"
 url_api = "https://api.github.com/repos/oxc-project/oxc/releases/assets/879562565"
+
+[[tools.packslip]]
+version = "1.12.1"
+backend = "packslip:packslip.dev"
+specifiers = ["1.12.1"]
+
+[tools.packslip."platforms.linux-arm64"]
+checksum = "sha256:75587b11ee7e7e87b75301aeae1f844362ab5f635ef19c59b5cd3c601258bfa8"
+url = "https://packslip.dev/v1.12.1/packslip-v1.12.1-linux-arm64.tar.xz"
+signer = "sigstore-oidc:https://github.com/jdx/packslip/.github/workflows/release.yml"
+
+[tools.packslip."platforms.linux-x64"]
+checksum = "sha256:bb65576da9aa5915cd465cefe7d8ef84416569377af82c0f5b1e92570699d903"
+url = "https://packslip.dev/v1.12.1/packslip-v1.12.1-linux-x64.tar.xz"
+signer = "sigstore-oidc:https://github.com/jdx/packslip/.github/workflows/release.yml"
+
+[tools.packslip."platforms.macos-arm64"]
+checksum = "sha256:a7613a76096a8a30538329494c71dac8fd290e476788b76986573c287769fa24"
+url = "https://packslip.dev/v1.12.1/packslip-v1.12.1-darwin-arm64.tar.xz"
+signer = "sigstore-oidc:https://github.com/jdx/packslip/.github/workflows/release.yml"
 
 [[tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996"]]
 version = "21.20261103.0"

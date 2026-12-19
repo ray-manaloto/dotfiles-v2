@@ -85,6 +85,8 @@ jouet = { version = "0.0.6", workflow = "release.yml@refs/heads/main", minimum_r
 jq = "1.8.2"
 kingfisher = "2.23.0"
 lychee = "0.24.2"
+# mbx and packslip are declared for their skills (mise skills sync installs every jdx tool's skills/).
+mbx = { version = "2.4.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 mold = { version = "3.0.0", os = ["linux"] }
 ninja = "1.13.2"
 node = "26.15.1"
@@ -105,6 +107,7 @@ node = "26.15.1"
 osv-scanner = "2.8.0"
 oxfmt = "0.83.0"
 oxlint = "1.98.0"
+packslip = { version = "1.12.1", minimum_release_age = "0s" }
 # Pin Linux builds in config.container.toml, where the image provides the required libxml2.so.16.
 "packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "21.20261103.0", workflow = "publish.yml@refs/heads/main", os = [
   "macos/arm64",
