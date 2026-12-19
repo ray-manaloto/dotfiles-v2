@@ -862,7 +862,17 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
     if args.guest and guest_module().project_repo(args.guest):
         # The review workflow is dotfiles-v2's; a project repository may not have it (a failed lookup refuses).
         listed = gh_json(
-            ["workflow", "list", "-R", repo["name"], "--all", "--json", "path"]
+            [
+                "workflow",
+                "list",
+                "-R",
+                repo["name"],
+                "--all",
+                "--limit",
+                "1000",
+                "--json",
+                "path",
+            ]
         )
         if f".github/workflows/{OPENAI_WORKFLOW}" not in {
             w.get("path") for w in listed
