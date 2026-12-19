@@ -153,6 +153,8 @@ pyproject = ["*"]
 dir = "tasks/doctor/.deps"
 npm = ["*"]
 bump = true
+# A new major opens its own pull request (mise/upgrade-npm--npm/<package>), which is never auto-merged.
+breaking = "separate"
 
 [upgrade_prs.groups.actions]
 github-actions = ["*"]

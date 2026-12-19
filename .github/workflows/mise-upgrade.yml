@@ -41,7 +41,6 @@ jobs:
       contents: read
       id-token: write # the keyless App token exchange presents this job's OIDC token
     env:
-      MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
     steps:
       # TODO(mise-upgrade App): keyless token exchange. `client-id` without `private-key` makes
@@ -66,16 +65,22 @@ jobs:
           cache: false
           install: false
 
-      # The providers need uv (python group) and arbitre (actions group); every tool group installs what it bumps.
-      - name: Install provider tools
+      # Every locked tool of the base config: a bumped npm: or pypi: tool installs only after its aube, node and
+      # python versions are installed, and the python and actions groups run uv and arbitre from PATH.
+      - name: Install locked tools
         env:
+          MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
           MISE_GITHUB_TOKEN: ${{ github.token }}
         run: |
           mise trust --all
-          MISE_YES=1 MISE_LOCKED=1 mise -C unix/home/.config/mise install --locked uv arbitre
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
+          for tool in uv arbitre; do dirname "$(mise -C unix/home/.config/mise which "${tool}")" >> "${GITHUB_PATH}"; done
 
       - name: Open or update the upgrade pull requests
         env:
+          # No global config: the tools group reads unix/home/.config/mise as its own project config (a config
+          # that is also the global one gives the group no tools).
+          MISE_CONFIG_DIR: ${{ runner.temp }}/no-global-config
           MISE_EXPERIMENTAL: 1
           # Install and lock every environment's tools: the base config plus the pc and container overlays.
           MISE_ENV: pc,container
