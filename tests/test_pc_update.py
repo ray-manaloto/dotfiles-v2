@@ -672,7 +672,9 @@ PREVIEW_TAIL = (
         # the flag, and every other exit are failures, never a clean host.
         (0, "", "failed"),
         (0, "pc:apply-system dry-run (pc, preview): nothing to apply\n", "failed"),
-        (2, "error: unexpected argument '--hold-firewall'\n", "failed"),
+        (2, "error: unexpected argument '--unattended'\n", "failed"),
+        (124, "timed out after 1800s: mise -C /x\n", "failed"),
+        (125, "timed out after 1800s: mise -C /x; it has not ended\n", "failed"),
         (4, "pc:apply-system: pc is offline\n", "failed"),
         (
             7,
@@ -692,13 +694,82 @@ def test_apply_system_answer_lists_changes_and_held_resources_once():
     result = pu.read_apply_result(
         6,
         "CHANGE update file:/etc/ufw/after.rules\nCHANGE update file:/etc/x\n"
-        "FIREWALL file:/etc/ufw/after.rules (update)\nCHANGE update file:/etc/x\n",
+        "FIREWALL file:/etc/ufw/after.rules (update)\nCHANGE update file:/etc/x\n"
+        "HELD service:gha-slot@toolchains (the slot is not declared running)\nHELD \n",
     )
     assert result["changes"] == [
         "update file:/etc/ufw/after.rules",
         "update file:/etc/x",
     ]
-    assert result["held"] == ["file:/etc/ufw/after.rules"]
+    assert result["status"] == "held"
+    # A held slot never gets the by-hand apply as its remedy: run as is, it restarts or removes the slot.
+    assert "do not run pc:apply-system --apply before" in result["remedy"]
+    firewall_only = pu.read_apply_result(6, "FIREWALL service:ufw (update)\n")
+    assert "pc:apply-system --apply --allow-runner-change`" in firewall_only["remedy"]
+    assert result["held"] == [
+        "file:/etc/ufw/after.rules",
+        "service:gha-slot@toolchains",
+    ]
+
+
+def test_a_timed_out_step_is_ended_by_group_and_waited_for(monkeypatch, tmp_path):
+    """The child of the timed-out step outlives its parent shell: the helper waits for it, too."""
+    marker = tmp_path / "child-ended"
+    script = f"(trap 'sleep 0.3; touch {marker}; exit 0' TERM; sleep 30 & wait) & wait"
+    monkeypatch.setattr(pu, "SETTLE_SECONDS", 10)
+    rc, out = pu.sh_settled(["bash", "-c", script], timeout=0.5)
+    assert (rc, marker.exists()) == (124, True), out
+
+
+def test_a_timed_out_step_that_does_not_end_is_reported_as_still_running(
+    monkeypatch,
+):
+    monkeypatch.setattr(pu, "SETTLE_SECONDS", 0.5)
+    script = "trap '' TERM; sleep 5 & wait"
+    rc, out = pu.sh_settled(["bash", "-c", script], timeout=0.3)
+    assert rc == 125 and "has not ended" in out
+
+
+def test_an_interrupt_while_waiting_ends_the_detached_step_before_it_propagates(
+    monkeypatch, tmp_path
+):
+    marker = tmp_path / "ended"
+    script = f"trap 'touch {marker}; exit 0' TERM; sleep 30 & wait"
+    monkeypatch.setattr(pu, "SETTLE_SECONDS", 10)
+    real = pu.subprocess.Popen.communicate
+    state = {"first": True}
+
+    def interrupted(self, *args, **kwargs):
+        if state.pop("first", False):
+            pu.time.sleep(0.3)  # let bash install its trap
+            raise KeyboardInterrupt
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(pu.subprocess.Popen, "communicate", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        pu.sh_settled(["bash", "-c", script], timeout=30)
+    assert marker.exists()
+
+
+def test_an_apply_that_has_not_ended_stops_the_run_before_anything_else(
+    monkeypatch, tmp_path
+):
+    host = _Host()
+    _patch_run(monkeypatch, tmp_path, host)
+    stuck = {**_system("failed", ["update file:/etc/x"], detail="rc=125 timed out")}
+    stuck["unsettled"] = True
+    monkeypatch.setattr(pu, "apply_system", _Drift(CHANGED, stuck))
+    touched = []
+    monkeypatch.setattr(
+        pu, "drain", lambda report, cap, stop: touched.append("drain") or True
+    )
+    monkeypatch.setattr(
+        pu, "run_update", lambda report: touched.append("update") or True
+    )
+    assert pu.cmd_run(_run_args()) == pu.EXIT_FAILED
+    assert touched == []
+    assert not [c for c in host.calls if c[:2] == ["docker", "stop"]]
+    assert "has not ended; nothing else was run" in _notices(host)[0]
 
 
 class _Drift:

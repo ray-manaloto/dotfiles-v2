@@ -27,6 +27,7 @@ The update itself is always `omarchy update -y`; this module never calls pacman 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -60,6 +61,9 @@ STALE_RUN_SECONDS = 4 * 3600
 RUNNER_CONFIG = "/etc/gha-runner/runner.json"
 GHA_SLOT = "/usr/local/sbin/gha-slot"
 APPLY_TIMEOUT_SECONDS = 30 * 60
+SETTLE_SECONDS = (
+    10 * 60
+)  # after SIGTERM: the task's exit trap starts each drained slot (90 s cap each)
 BUILD_TIMEOUT_SECONDS = 45 * 60
 # pc:apply-system exits that mean "not now", not "broken": the next window slot tries again, with no backoff.
 APPLY_DEFER_EXITS = {
@@ -772,7 +776,64 @@ def restore(report: dict) -> bool:
     return restored
 
 
-def sh_to_completion(argv, timeout, env=None, pass_fds=()):
+def group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # a member runs as root (sudo): it exists
+    return True
+
+
+def sh_settled(argv, timeout, env=None, pass_fds=()):
+    """sh() for a step whose every child must be gone before the run goes on (pc:apply-system stops slots
+    and runs bootstrap stages below a task runner). The step gets its own process group. At the timeout
+    the group gets SIGTERM, which lets the task's exit trap start the drained slots again, and is waited
+    for; it is never SIGKILLed, because that would skip the trap.
+    Returns sh()'s pair, with 124 for "timed out and ended" and 125 for "timed out and part still runs"."""
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            pass_fds=pass_fds,
+            start_new_session=True,
+        )
+    except FileNotFoundError as exc:
+        return 127, str(exc)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return proc.returncode, out + (err if proc.returncode else "")
+    except subprocess.TimeoutExpired:
+        pass
+    except BaseException:
+        # Ctrl-C on a manual run, or any error while waiting: the step is in its own session, so it would
+        # run on, detached, with slots stopped and the update lock released. End it before leaving.
+        end_group(proc)
+        raise
+    message = f"timed out after {timeout}s: {' '.join(argv[:3])}"
+    if not end_group(proc):
+        return 125, message + "; it has not ended"
+    return 124, message
+
+
+def end_group(proc: subprocess.Popen) -> bool:
+    """SIGTERM the step's process group and wait for all of it; True when nothing of it is left."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    try:
+        # The pipes stay open while any descendant lives, so this waits for the whole group.
+        proc.communicate(timeout=SETTLE_SECONDS)
+    except subprocess.TimeoutExpired:
+        return False
+    return not group_alive(proc.pid)
+
+
+def sh_to_completion(argv, timeout, env=None, pass_fds=(), run=None):
     """sh() for a step that must not be cut half way (a pacman transaction, a system-file apply, an image
     build): a termination signal is noted, the child finishes, and the caller raises once it has exited.
     Returns (returncode, output, signals noted)."""
@@ -782,7 +843,7 @@ def sh_to_completion(argv, timeout, env=None, pass_fds=()):
         for sig in (signal.SIGTERM, signal.SIGHUP)
     }
     try:
-        rc, out = sh(argv, timeout=timeout, env=env, pass_fds=pass_fds)
+        rc, out = (run or sh)(argv, timeout=timeout, env=env, pass_fds=pass_fds)
     finally:
         for sig, handler in old.items():
             signal.signal(sig, handler)
@@ -803,7 +864,11 @@ def read_apply_result(rc: int, out: str) -> dict:
         dict.fromkeys(line[len("CHANGE ") :] for line in lines if line[:7] == "CHANGE ")
     )
     held = list(
-        dict.fromkeys(line.split()[1] for line in lines if line[:9] == "FIREWALL ")
+        dict.fromkeys(
+            line.split()[1]
+            for line in lines
+            if line.startswith(("FIREWALL ", "HELD ")) and len(line.split()) > 1
+        )
     )
     result = {
         "status": "failed",
@@ -823,8 +888,16 @@ def read_apply_result(rc: int, out: str) -> dict:
     elif rc == 6 and held:
         result["status"] = "held"
         result["detail"] = (
-            f"firewall content would change ({', '.join(held)}); the whole system-file"
-            " apply is held for the owner"
+            f"firewall content or a runner slot would change ({', '.join(held)}); the whole"
+            " system-file apply is held for the owner"
+        )
+        # A held slot gets no by-hand command: run as is, the manual apply restarts a slot declared stopped
+        # and removes a qualification candidate.
+        result["remedy"] = (
+            "the runner slot procedure in docs/pc-machine-bootstrap.md is followed (stop the slot, or finish"
+            " or remove the qualification candidate); do not run pc:apply-system --apply before that"
+            if any(line.startswith("HELD ") for line in lines)
+            else "it is applied by hand with `mise run pc:apply-system --apply --allow-runner-change`"
         )
     elif rc in APPLY_DEFER_EXITS:
         result["status"] = "deferred"
@@ -840,7 +913,7 @@ def apply_system(checkout: str, apply: bool) -> dict:
     is allowed because the task itself refuses while a slot is busy and stops the slots for the apply;
     firewall content is held (no owner ruling sanctions an unattended firewall change)."""
     argv = ["mise", "-C", checkout, "run", "pc:apply-system"]
-    argv += ["--allow-runner-change", "--hold-firewall"]
+    argv += ["--allow-runner-change", "--unattended"]
     # On the host this helper inherits pc:update's own parsed flags (usage_dry_run and friends); the nested
     # task must read only the flags passed here.
     env = {k: v for k, v in os.environ.items() if not k.startswith("usage_")}
@@ -848,10 +921,13 @@ def apply_system(checkout: str, apply: bool) -> dict:
     if not apply:
         return read_apply_result(*sh(argv, timeout=APPLY_TIMEOUT_SECONDS, env=env))
     rc, out, pending = sh_to_completion(
-        [*argv, "--apply"], APPLY_TIMEOUT_SECONDS, env=env
+        [*argv, "--apply"], APPLY_TIMEOUT_SECONDS, env=env, run=sh_settled
     )
     result = read_apply_result(rc, out)
     result["signals"] = pending
+    # 125: the apply outlived its timeout and the wait after it. Its slots may still be stopped and a
+    # bootstrap stage may still be writing, so the run must not go on to stop or update anything.
+    result["unsettled"] = rc == 125
     return result
 
 
@@ -987,6 +1063,7 @@ def run_system(report: dict, system: dict, checkout: str) -> dict:
             step(report, "system-files", "ok", f"interrupted: {system['status']}")
             raise SystemExit(128 + system["signals"][0])
     done["system"] = system
+    done["unsettled"] = bool(system.get("unsettled"))
     status, changes = system["status"], system["changes"]
     if status == "applied":
         done["applied"] = True
@@ -1060,8 +1137,8 @@ def quiet_exit(report: dict, system: dict, image: dict | None = None) -> int:
         notify_stuck(
             report,
             "held:" + ",".join(sorted(system["held"])),
-            f"pc update: {system['detail'][:260]}; no declared system file is applied"
-            f" until it is applied by hand with {by_hand}",
+            f"pc update: {system['detail'][:260]}; no declared system file is applied until "
+            + system.get("remedy", f"it is applied by hand with {by_hand}"),
             1,
         )
         report["outcome"] = "deferred"
@@ -1272,6 +1349,16 @@ def _run_mutating(
     # System files and the image come first, while Docker is known good and before anything is stopped:
     # declared slot services are `running`, so a slot this run had stopped would itself read as drift.
     done = run_system(report, system, args.checkout or checkout_dir())
+    if done.get("unsettled"):
+        # The apply is still running: stopping slots or containers or updating under it is not safe.
+        return finish(
+            report,
+            "failed",
+            "pc update stopped: the system-file apply timed out and has not ended; nothing else was run."
+            " Check the gha-slot units and `mise run pc:doctor`",
+            state_path,
+            True,
+        )
     if not os_work and done["ok"] and not done["applied"] and not done["rebuilt"]:
         # Held, deferred, or the drift went away since the preview: nothing changed.
         return quiet_exit(report, done["system"])

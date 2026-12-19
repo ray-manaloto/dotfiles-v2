@@ -240,6 +240,8 @@ def host(tmp_path: Path) -> Path:
     cfg = seed / "unix/home/.config/mise"
     cfg.mkdir(parents=True)
     (cfg / "config.pc.toml").write_text("")
+    (cfg / "assets/pc").mkdir(parents=True)
+    (cfg / "assets/pc/runner.json").write_text('{"slots": {"glaze": {}}}\n')
     git(seed, "add", ".")
     git(seed, "commit", "-q", "-m", "one")
     bare = tmp_path / "origin.git"
@@ -289,7 +291,8 @@ def run_apply(
     first_enable: bool = False,
     unexpected_slot_start: bool = False,
     move_restarted_slots: bool = False,
-    hold: str = "false",
+    unattended: str = "false",
+    live_slots: str = '["glaze"]',
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
@@ -313,6 +316,8 @@ def run_apply(
     (tmp_path / "stamp").write_text("100")
     stub(bindir, "flock", f"exit {flock_rc}")
     stub(bindir, "sudo", 'shift; exec "$@"')
+    # The slot names of the runner config on pc (`sudo -n jq -c '.slots | keys' ...`).
+    stub(bindir, "jq", f"echo '{live_slots}'" if live_slots else "exit 2")
     # The first `plan -J` returns plan0, later ones the next fixture (the last repeats).
     stub(
         bindir,
@@ -351,7 +356,7 @@ esac""",
     )
     b64 = base64.b64encode(HELPER.read_bytes()).decode()
     result = subprocess.run(
-        ["bash", "-euo", "pipefail", "-s", "--", mode, allow, b64, hold],
+        ["bash", "-euo", "pipefail", "-s", "--", mode, allow, b64, unattended],
         input=payload(),
         text=True,
         capture_output=True,
@@ -806,7 +811,7 @@ def test_unit_plan(helper, created, service, units, expected):
     assert helper.decide({"resources": resources}, bool(service))[0] == expected
 
 
-# --- --hold-firewall (the unattended nightly pc:update) and the on-host path ----------------------
+# --- --unattended (the nightly pc:update) and the on-host path ------------------------------------
 
 FIREWALL_PLAN = {
     "resources": [
@@ -827,7 +832,7 @@ FIREWALL_PLAN = {
         ("firewall", "allow 22/tcp"),
     ],
 )
-def test_hold_firewall_refuses_firewall_content_even_with_the_runner_flag(
+def test_unattended_refuses_firewall_content_even_with_the_runner_flag(
     helper: ModuleType, kind: str, name: str
 ) -> None:
     plan = {"resources": [res(kind, name, "update")]}
@@ -838,25 +843,132 @@ def test_hold_firewall_refuses_firewall_content_even_with_the_runner_flag(
     assert code == 10 and not [ln for ln in lines if ln.startswith("FIREWALL")]
 
 
-def test_hold_firewall_lets_runner_and_file_content_through(helper: ModuleType) -> None:
+def test_unattended_lets_runner_and_file_content_through(helper: ModuleType) -> None:
     code, lines = helper.decide(RUNNER_PLAN, True, True)
     assert code == 10 and not [ln for ln in lines if ln.startswith("FIREWALL")]
 
 
+def slot_service(desired: str | None) -> dict:
+    resource = res("service", "gha-slot@toolchains", "update")
+    if desired is not None:
+        resource |= {"current": "active; enabled", "desired": desired}
+    return {"resources": [resource]}
+
+
+@pytest.mark.parametrize(
+    ("desired", "held"),
+    [
+        ("running; enabled; unmasked", False),
+        # The task starts every slot it drained again, so a slot declared stopped needs the operator's
+        # explicit stop first (the rollback procedure). A plan that does not say is held, too.
+        ("stopped; disabled; unmasked", True),
+        (None, True),
+    ],
+)
+def test_unattended_holds_a_slot_service_that_is_not_declared_running(
+    helper: ModuleType, desired: str | None, held: bool
+) -> None:
+    plan = slot_service(desired)
+    code, lines = helper.decide(plan, True, True)
+    assert (code == 11) is held
+    assert bool([ln for ln in lines if ln.startswith("HELD service:gha-slot@")]) is held
+    # The manual path is unchanged.
+    code, lines = helper.decide(plan, True)
+    assert code == 10 and not [ln for ln in lines if ln.startswith("HELD")]
+
+
+RUNNER_CONFIG_PLAN = {
+    "resources": [res("file", "/etc/gha-runner/runner.json", "update")]
+}
+
+
+@pytest.mark.parametrize(
+    ("live", "declared", "held"),
+    [
+        ({"glaze"}, {"glaze", "new-declared"}, False),
+        # A candidate added on pc with `gha-slot slot add` is not in the declaration.
+        ({"glaze", "toolchains"}, {"glaze"}, True),
+        (None, {"glaze"}, True),
+        ({"glaze"}, None, True),
+    ],
+)
+def test_unattended_holds_a_runner_config_that_would_lose_a_live_slot(
+    helper: ModuleType, live: set | None, declared: set | None, held: bool
+) -> None:
+    code, lines = helper.decide(RUNNER_CONFIG_PLAN, True, True, live, declared)
+    assert (code == 11) is held
+    assert bool([ln for ln in lines if ln.startswith("HELD file:")]) is held
+    assert helper.decide(RUNNER_CONFIG_PLAN, True)[0] == 10
+
+
+def test_slot_names_reads_a_config_or_a_list_and_nothing_else(
+    helper: ModuleType, tmp_path: Path
+) -> None:
+    path = tmp_path / "slots.json"
+    path.write_text('{"slots": {"a": {}, "b": {}}}')
+    assert helper.slot_names(str(path)) == {"a", "b"}
+    path.write_text('["a"]')
+    assert helper.slot_names(str(path)) == {"a"}
+    for unreadable in ("", "null", '{"slots": 3}', "[1]"):
+        path.write_text(unreadable)
+        assert helper.slot_names(str(path)) is None
+    assert helper.slot_names(None) is None
+
+
+def test_a_live_qualification_slot_holds_the_whole_unattended_apply(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        unattended="true",
+        plans=(RUNNER_CONFIG_PLAN, CLEAN_PLAN),
+        live_slots='["glaze","toolchains"]',
+    )
+    assert result.returncode == 6, result.stdout + result.stderr
+    assert "HELD file:/etc/gha-runner/runner.json (pc has a slot" in result.stdout
+    assert calls == []
+
+
+def test_an_unreadable_live_runner_config_holds_the_unattended_apply(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        unattended="true",
+        plans=(RUNNER_CONFIG_PLAN, CLEAN_PLAN),
+        live_slots="",
+    )
+    assert result.returncode == 6, result.stdout + result.stderr
+    assert "could not be compared" in result.stdout and calls == []
+
+
+def test_a_declared_runner_config_change_applies_unattended(
+    tmp_path: Path, host: Path
+) -> None:
+    result, _ = run_apply(
+        tmp_path,
+        allow="true",
+        unattended="true",
+        plans=(RUNNER_CONFIG_PLAN, CLEAN_PLAN),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "pc:apply-system: applied; plan is clean" in result.stdout
+
+
 def test_a_held_firewall_file_holds_the_whole_apply(tmp_path: Path, host: Path) -> None:
     result, calls = run_apply(
-        tmp_path, allow="true", hold="true", plans=(FIREWALL_PLAN, CLEAN_PLAN)
+        tmp_path, allow="true", unattended="true", plans=(FIREWALL_PLAN, CLEAN_PLAN)
     )
     assert result.returncode == 6, result.stdout + result.stderr
     assert "FIREWALL file:/etc/ufw/after.rules (update)" in result.stdout
     assert calls == []  # no stage ran and no slot was stopped
 
 
-def test_hold_firewall_still_applies_a_runner_change(
-    tmp_path: Path, host: Path
-) -> None:
+def test_unattended_still_applies_a_runner_change(tmp_path: Path, host: Path) -> None:
     result, calls = run_apply(
-        tmp_path, allow="true", hold="true", plans=(RUNNER_PLAN, CLEAN_PLAN)
+        tmp_path, allow="true", unattended="true", plans=(RUNNER_PLAN, CLEAN_PLAN)
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "pc:apply-system: applied; plan is clean" in result.stdout

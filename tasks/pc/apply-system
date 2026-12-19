@@ -5,13 +5,13 @@
 #USAGE flag "--dry-run" help="Describe the task without connecting"
 #USAGE flag "--apply" help="Apply after the preview; without it the task only previews"
 #USAGE flag "--allow-runner-change" help="Permit gha-slot, gha-fence, ufw or firewall content to change (refused while any slot runs a job or is unmatched; active slot units are stopped for the apply and started again, never restarted by the task otherwise)"
-#USAGE flag "--hold-firewall" help="Refuse the whole run (exit 6, FIREWALL lines) when firewall content would change: ufw, the gha-fence, a firewall resource. The unattended nightly pc:update passes it"
+#USAGE flag "--unattended" help="For the nightly pc:update: refuse the whole run (exit 6, FIREWALL or HELD lines) when firewall content would change (ufw, the gha-fence, a firewall resource), when a gha-slot service is not declared running, or when the runner config on pc has a slot that is not declared"
 # pc:sync applies only `dotfiles,tools,task`; pc:up only installs mise and runs pc:sync. This is the one
 # path that applies the `files`, `services` and `firewall` parts, from the checkout pc:sync maintains
 # (same lock, clean tree, on main, HEAD contained in origin/main; the checkout is never advanced here).
 # Exit codes: 3 refused by the clean-tree or monotonic guard, 4 target offline, 5 a runner slot is busy
-# or its state unknown, 6 refused by the classifier (runner content without --allow-runner-change, or an
-# unknown resource), 7 a gha-slot ActiveEnterTimestamp moved, 8 drift remains after apply, 9 a bootstrap stage failed, 75 another
+# or its state unknown, 6 refused by the classifier (runner content without --allow-runner-change, content
+# that --unattended holds for the owner, or an unknown resource), 7 a gha-slot ActiveEnterTimestamp moved, 8 drift remains after apply, 9 a bootstrap stage failed, 75 another
 # pc:sync/pc:apply-system holds the lock. Restarts: mise files do not notify services, so after the apply the
 # task runs `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
 # (smartd, scrutiny, hw-watch and hw-heartbeat timers). Runner units and cooling units are never restarted.
@@ -21,7 +21,7 @@ host="${usage_host:-pc}"
 mode=preview
 [[ ${usage_apply:-false} == true ]] && mode=apply
 allow="${usage_allow_runner_change:-false}"
-hold="${usage_hold_firewall:-false}"
+unattended="${usage_unattended:-false}"
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
 if [[ ${usage_dry_run:-false} == true ]]; then
 	echo "pc:apply-system dry-run ($host, $mode): lock, require a clean checkout on main contained in origin/main, print mise bootstrap plan and dry-run for files,services,firewall,linux-systemd-units, refuse runner/ufw changes unless --allow-runner-change and no slot busy, then (with --apply) mise bootstrap --only files then services,firewall and changed systemd user units (linux,pc) and reload-or-restart only the changed non-runner units; fail if any gha-slot ActiveEnterTimestamp moved"
@@ -46,11 +46,11 @@ on_target() {
 		ssh "${ssh_opts[@]}" -- "$host" "$@"
 	fi
 }
-on_target /bin/bash -euo pipefail -s -- "$mode" "$allow" "$helper_b64" "$hold" <<'REMOTE'
+on_target /bin/bash -euo pipefail -s -- "$mode" "$allow" "$helper_b64" "$unattended" <<'REMOTE'
 mode=${1:?}
 allow=${2:?}
 helper_b64=${3:?}
-hold=${4:-false}
+unattended=${4:-false}
 lock_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2"
 mkdir -p "$lock_dir"
 exec 9>"$lock_dir/pc-sync.lock"
@@ -99,7 +99,14 @@ plan_json="$lock_dir/apply-system.plan.json"
 units_json="$lock_dir/apply-system.units.json"
 classify_flags=()
 [[ $allow == true ]] && classify_flags+=(--allow-runner-change)
-[[ $hold == true ]] && classify_flags+=(--hold-firewall)
+if [[ $unattended == true ]]; then
+	# The classifier holds a runner config whose live copy has a slot the declaration lacks (a qualification
+	# candidate added with `gha-slot slot add`). The live file is root-only: hand over its slot names alone.
+	# An unreadable file leaves the list empty, which the classifier reads as "cannot compare" and holds.
+	live_slots="$lock_dir/apply-system.live-slots.json"
+	sudo -n jq -c '.slots | keys' "${PC_APPLY_RUNNER_CONFIG:-/etc/gha-runner/runner.json}" </dev/null >"$live_slots" 2>/dev/null || : >"$live_slots"
+	classify_flags+=(--unattended "--live-slots=$live_slots" "--declared-runner=$target/assets/pc/runner.json")
+fi
 
 plan() {
 	# `plan -J` prints the report even when a resource is unknown; the classifier refuses what it cannot read.

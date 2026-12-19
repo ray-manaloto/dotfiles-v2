@@ -523,9 +523,10 @@ and desktop alerts and the weekly heartbeat are unavailable.
 `pc:sync` bootstraps only `dotfiles,tools,task`, and `pc:up` installs mise and then runs `pc:sync`.
 Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
 `linux-systemd-units`). The nightly `pc:update --scheduled` window applies them (D156, see
-[pc updates](#pc-updates)): it runs `pc:apply-system --apply --allow-runner-change --hold-firewall`, so a
+[pc updates](#pc-updates)): it runs `pc:apply-system --apply --allow-runner-change --unattended`, so a
 merged change to pc's system files reaches the host the next night without a manual step. Until then, and for
-firewall content (which the nightly run holds), `mise run pc:doctor` reports the drift as
+the content the nightly run holds (firewall content, a slot not declared running, a slot table with an
+undeclared live slot), `mise run pc:doctor` reports the drift as
 `pc resources differ` with the command to run.
 
 After syncing the merged D46 change, the owner can install and load the pc development
@@ -537,9 +538,11 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
 1. It takes the `pc-sync.lock` flock, requires a clean checkout on `main` whose HEAD is contained in
    `origin/main`, requires `~/.config/mise` linked to that checkout, and exits 4 when pc is offline.
    It never advances the checkout; run `pc:sync` first to pick up a merged change.
+
 2. It prints `mise bootstrap plan` classified (`CHANGE`, `RUNNER`, `MANUAL`, `REFUSE`, `RESTART`) plus
    user-unit drift from `mise bootstrap linux systemd-units status --json` and the
    `--only files,services,firewall,linux-systemd-units --dry-run` output. Without `--apply` it stops here.
+
 3. Only an allowlist of resources applies without a flag (smartd, scrutiny, disk-health, the hw-watch
    and hw-heartbeat units, the agents-secrets service and timer, the btrfs scrub timer, the cooling scripts; cooling services need the flag). Every other file, directory,
    service or firewall resource (`gha-slot*`, `gha-fence*`, `/etc/gha-runner/*`, `/etc/ufw/*`,
@@ -552,6 +555,7 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
    does not come back). Residual risk: `gha-slot` has no maintenance hook, so a job accepted between the final idle
    check and the stop completing is cancelled by the stop; it never runs beside the apply. A classifier
    crash or unknown exit code also refuses (exit 6).
+
 4. `--apply` runs `mise bootstrap --only files`, `daemon-reload`, then
    `--only services,firewall`. When a user unit differs, the task then runs `--only linux-systemd-units`.
    This part acts on every declared user unit, so the runner guard checks all their names. Files do not notify services, so the task itself runs
@@ -560,12 +564,22 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
    `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
    queued, the next `--apply` retries them (even on a clean plan) and drops each entry only when its restart
    succeeds. It never restarts `gha-fence` or the cooling units.
+
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
-6. `--hold-firewall` (what the unattended nightly run passes) refuses the whole run with exit 6 and a `FIREWALL` line
-   per resource when firewall content would change: a `firewall` resource, or a file or service whose name carries
-   `ufw`, `fence`, `netguard`, `iptables`, `nftables` or `firewall`. Bootstrap applies by part and has no per-file
-   filter, so a held firewall file holds the other changes of that night too. Without the flag the task behaves as before.
+
+6. `--unattended` (what the nightly run passes) refuses the whole run with exit 6 and one line per held resource:
+   - `FIREWALL` when firewall content would change: a `firewall` resource, or a file or service whose name carries
+     `ufw`, `fence`, `netguard`, `iptables`, `nftables` or `firewall`.
+   - `HELD` for a `gha-slot@*` service whose declared state is not `running`. The task starts every slot it
+     drained again, so stopping a slot stays the operator's procedure (explicit stop first, step 8 of the
+     slot rollback above).
+   - `HELD` for `/etc/gha-runner/runner.json` when the live file names a slot the declared file does not
+     (a qualification candidate added with `gha-slot slot add`, which the apply would remove), or when the
+     two slot tables cannot be compared.
+
+   Bootstrap applies by part and has no per-file filter, so one held resource holds the other changes of that
+   night too. Without the flag the task behaves as before.
 
 On the pc host itself (`MISE_ENV` holds `pc`) the task runs its payload directly instead of over `ssh pc`,
 which does not resolve from pc.
@@ -594,7 +608,7 @@ content) applies one at once.
 ### System files and the runner image in the window (D156)
 
 Every run (`--scheduled`, manual and `--dry-run`) first previews declared system files with
-`pc:apply-system --allow-runner-change --hold-firewall` and reads the runner image record. Both are
+`pc:apply-system --allow-runner-change --unattended` and reads the runner image record. Both are
 non-mutating and run before any slot is touched.
 
 - **System files.** When the preview shows changes, the run applies them with the same task and `--apply`,
@@ -607,10 +621,18 @@ non-mutating and run before any slot is touched.
   with no update pending waits for the next slot, so one network blip does not hold a real update back.
   A blocker that stays for three consecutive slots (exit 3, an unreadable preview, an unreadable image
   state) is told to the owner once (`system-stuck.json` keeps the streak).
-- **Firewall content is held.** No owner ruling sanctions an unattended firewall change, so `--hold-firewall`
+- **Firewall content is held.** No owner ruling sanctions an unattended firewall change, so `--unattended`
   makes the task refuse the night's apply, including the non-firewall changes of that night. The owner gets
   one notice per distinct set of held resources saying so, and `pc:doctor` stays red until
   `mise run pc:apply-system --apply --allow-runner-change` is run by hand.
+- **Two runner slot changes are held the same way.** A `gha-slot@*` service not declared `running` (the
+  task would start the slot again after its drain, and the next slot would apply again), and a runner config
+  on pc with a slot the declaration lacks (a temporary qualification candidate, which the declared file would
+  overwrite). Both stay the operator's documented procedures.
+- **A timed-out apply is waited for.** The apply runs in its own process group. After 30 minutes the group
+  gets SIGTERM (the task's exit trap starts the drained slots again) and the run waits up to 10 more minutes
+  for every child to end. If something still runs, the run stops there with a failure notice: no slot or
+  container is stopped and no `omarchy update` runs under a live apply.
 - **Runner image.** Before this change nothing rebuilt `local/gha-runner` after its Dockerfile changed: the
   only builder is the manual `sudo gha-slot build` (`docker build -t <image> -f /etc/gha-runner/Dockerfile`).
   The run now rebuilds when `~/.local/state/dotfiles-v2/pc-update/runner-image.json` does not name the sha256
