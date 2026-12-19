@@ -4,6 +4,14 @@ set -euo pipefail
 
 main_root="${SHIPKIT_MAIN_ROOT:-$(git rev-parse --show-toplevel)}"
 
+# shipkit runs this hook under its landing allowlist, which drops MISE_DATA_DIR (shipkit issue 23). In a container
+# guest every `mise` call below would then use the read-only ~/.local/share/mise and fail, so restore it first.
+if [[ -z ${MISE_DATA_DIR:-} && -x ${HOME}/.local/bin/shipkit-land-gh ]] &&
+	land_data_dir="$("${HOME}/.local/bin/shipkit-land-gh" --shipkit-land-print-mise-data-dir 2>/dev/null)" &&
+	[[ -n ${land_data_dir} ]]; then
+	export MISE_DATA_DIR="${land_data_dir}" MISE_CACHE_DIR="${MISE_CACHE_DIR:-${land_data_dir}/cache}"
+fi
+
 # 2. Close the landed plan's phases now: shipkit copies the plan into main only after this hook.
 plan_id="${SHIPKIT_PLAN_ID:-${PLAN_ID:-}}"
 plan_rc=0

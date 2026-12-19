@@ -18,7 +18,7 @@ because every lease mints from that one App installation, and `<repo>` may hold 
 | `/workspace` | its own dotfiles-v2 checkout in volume `proj-<repo>-workspace`, cloned and updated only inside containers | `~/dev/containers/dotfiles-v2` on pc |
 | Project checkout | `/project`, volume `proj-<repo>-project`, cloned inside the guest | - |
 | Agent state volumes | `proj-<repo>-{build,board,claude,codex,opencode,zcode,tailscale,agy}` | `dotfiles-v2-*` |
-| Lock | `~/.local/state/dotfiles-v2/project-locks/<daemon-id>/proj-<repo>` on pc during bring-up, explicit project sync and teardown | - |
+| Lock | kernel `flock` on `~/.local/state/dotfiles-v2/project-locks/<daemon-id>/proj-<repo>.flock` on pc, held by one ssh session for the life of the run, during bring-up, explicit project sync and teardown; the kernel frees it when that session ends, which is the moment the holder dies or releases (a holder machine that vanishes without closing its connection holds it until sshd on pc notices) | - |
 | Secrets | `agents:register proj-<repo> ray-manaloto/<repo>` → `/run/agent-secrets` (read-only) | `agents:register dotfiles-v2 ...` |
 | GitHub token | lease `[leases.gh-<repo>]` in `unix/home/.config/fnox/agents.toml` | `gh-dotfiles-v2` |
 | Tailscale SSH name | `proj-<repo>-pc` (tag `tag:dev-env`) | `dotfiles-v2-pc` |
@@ -124,7 +124,14 @@ or `skipped: git refused the fast-forward: <git's message>`, for example when an
 fast-forward prints the before and after sha. A skip never fails the sync.
 If bootstrap fails, the workspace stays on the selected revision. Correct the reported
 error and retry the pinned sync command in the diagnostic to finish applying that revision.
-If sync retains the project lock, check the reported checkout helper and guest on pc.
+If sync retains the project lock (a `proj-<repo>` marker symlink next to the `.flock` file), check the reported checkout helper and guest on pc,
+then clear the marker with the command the next run prints. A lock with no marker never needs clearing: it ends with its holder.
+A `proj-<repo>` symlink can also be the live lock of a copy of the tasks from before the flock lock: confirm no such run is alive before clearing it.
+If the holder machine loses power or network without closing its connection, later runs are refused as busy until sshd on pc sees the dead connection; nothing needs clearing.
+Known limits (owner decision 2026-12-18, refs #1004): the lock frees when the holder's session ends, so in-container
+work started by a hard-killed holder can still be running when the next run acquires; the follow-up is an in-guest work token probed at acquire.
+Copies of the tasks from before this change use the old symlink protocol and do not see this lock (`container:sync --project`,
+`container:down`, `container:up --allow-drift`) until those worktrees merge main.
 After an interrupted bootstrap, use `docker top <guest-id>` on pc to confirm the bootstrap
 and its children have exited. To inspect a paused guest's checkout, mount its existing
 workspace volume read-only in a helper using the same guest image and compare Git's HEAD,
@@ -189,7 +196,8 @@ These are credential-delivery mechanisms; the rules an agent follows are the sam
   wrapper (`~/.config/agent-secrets/bin/gh`, first on `PATH`) that reads the file at each call and
   passes the token to the real gh in its environment, so a long-running agent never holds an expired
   token and the token is never in argv or `docker inspect`. git uses it through the managed
-  `credential.https://github.com.helper = !gh auth git-credential`. The lease owns the gh and git credentials, so `gh auth login` and
+  `credential.https://github.com.helper = !"$HOME/.config/agent-secrets/bin/gh" auth git-credential` (named by path: inside a
+  mise task a bare `gh` resolves to mise's command-wrapper, which cannot start without `MISE_DATA_DIR`). The lease owns the gh and git credentials, so `gh auth login` and
   `gh auth setup-git` would only replace it. The Tart VM's base image ships Git Credential Manager, whose `configure` writes a
   `credential.helper` into `~/.gitconfig` after the managed one and hangs `git push`; `vm:up` and `vm:sync` retire it, and the
   `gh-credential-helper` doctor check (every environment that pushes) fails when git runs any other GitHub helper or a bounded
@@ -273,11 +281,19 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
 - **Landing under minimal helper env:** `unix/home/.local/bin/shipkit-land-gh` restores
   `MISE_DATA_DIR` from `/etc/profile.d/dotfiles-v2-env.sh` or `/opt/mise/installs` when
   `shipkit pr land`'s allowlisted helper environment omits it, and resolves `fnox` via `mise which`.
-  The guest `gh` wrapper (git's `!gh auth git-credential`, which also runs under that minimal env during
+  The guest `gh` wrapper (git's credential helper, which also runs under that minimal env during
   `shipkit pr land`'s `git pull --ff-only`) restores it through
   `shipkit-land-gh --shipkit-land-print-mise-data-dir`, so `mise which` never falls back to the read-only
-  `~/.local/share/mise`; the `guest-ship-route` deep check runs a `git credential fill` under that env in every guest (`git_credential`)
-  (shipkit issue 23: keeping `MISE_DATA_DIR` in shipkit's allowlist would make both workarounds redundant).
+  `~/.local/share/mise`, and `tasks/pr/land-post` restores it the same way before its own `mise` calls.
+  `mise run pr:land` puts `$MISE_DATA_DIR/command-wrappers/bin` first on `PATH` and shipkit keeps that `PATH`, so there a
+  bare `gh` is a mise symlink that fails before the wrapper script runs: the managed git config names the helper by
+  path, and the hk steps `credential-helper-path` and `wrapper-name-callers` keep helpers and shipkit hooks from
+  calling a `[wrappers.*]` name bare. The `guest-ship-route` deep check runs the land's fetch, a
+  `git credential fill` and a name lookup through `mise exec` under shipkit's landing allowlist in every guest
+  (`land_fetch`, `git_credential`, `land_names`); hk `route-check-activation` fails if it stops doing so.
+  `mise run doctor:guest-ship-route --git-config <file>` proves an unmerged git config against the live guests.
+  The Tart VM keeps mise's default data directory, so losing `MISE_DATA_DIR` changes nothing there
+  (shipkit issue 23: keeping `MISE_DATA_DIR` in shipkit's allowlist would make these workarounds redundant).
   `unix/home/.config/fnox/land/guest-{linux,vm}.toml` allow `/graphql` and `/repos/ray-manaloto/<repo>`
   for every GitHub App lease in `unix/home/.config/fnox/agents.toml` (enforced by `config-hygiene`),
   matching `shipkit pr land`'s `repo view` and `api repos/<owner>/<repo>` calls.

@@ -3756,6 +3756,18 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
         errors.append(
             f"{label}: job `image-build-export` must keep the `Image Build (<platform>)` name ci_metrics reads"
         )
+    # The lock-step sync treats exactly the export legs' job names as advisory on main's push run (D155).
+    sync_py = repo_root / "tasks" / "py" / "lockstep_sync.py"
+    sync_text = sync_py.read_text(encoding="utf-8") if sync_py.is_file() else ""
+    pinned = re.search(r"^CI_EXPORT_JOB_NAMES = \((.*)\)$", sync_text, re.M)
+    want_names = sorted(
+        f"Image Build ({p})" for p in re.findall(r"(?m)^ +- platform: (\S+)$", text)
+    )
+    if not pinned or sorted(re.findall(r'"([^"]+)"', pinned.group(1))) != want_names:
+        errors.append(
+            f"{label}: CI_EXPORT_JOB_NAMES in tasks/py/lockstep_sync.py must be exactly {want_names} "
+            "(the image-build-export legs of ci.yml)"
+        )
     scanner = _workflow_job(text, "image-cache-leak-scan") or ""
     for needle in (
         _IMAGE_SCAN_IF,

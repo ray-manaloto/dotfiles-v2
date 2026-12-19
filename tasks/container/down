@@ -39,6 +39,7 @@ source "${root}/tasks/lib/project-lock.sh"
 take_project_lock
 finish_teardown() {
 	local rc=$?
+	project_lock_quiesce
 	release_project_lock || rc=1
 	exit "${rc}"
 }
