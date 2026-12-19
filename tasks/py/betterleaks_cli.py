@@ -10,14 +10,23 @@ A missing binary raises `OSError`, which every caller already treats as a refusa
 
 from __future__ import annotations
 
+import functools
 import re
 import subprocess
 
 
+@functools.cache
 def major(binary: str = "betterleaks") -> int:
-    out = subprocess.run(
-        [binary, "--version"], capture_output=True, text=True, check=False
-    ).stdout
+    try:
+        out = subprocess.run(
+            [binary, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        ).stdout
+    except subprocess.TimeoutExpired as exc:
+        raise OSError(f"{binary} --version timed out") from exc
     match = re.search(r"(\d+)\.\d+\.\d+", out)
     return int(match.group(1)) if match else 2
 

@@ -267,7 +267,7 @@ def betterleaks_findings(
     result = subprocess.run(command, check=False)
     if result.returncode != 0:
         raise ScanError(f"betterleaks exited {result.returncode}")
-    data = json.loads(report.read_text(encoding="utf-8") or ("{}" if v2 else "[]"))
+    data = json.loads(report.read_text(encoding="utf-8") or "null")
     # betterleaks 2 always writes {"schema_version", "findings": [...], "scan"}; 1.x wrote a bare array.
     # Any other shape is a scan that did not report, never "no findings".
     findings = data.get("findings") if v2 and isinstance(data, dict) else data
