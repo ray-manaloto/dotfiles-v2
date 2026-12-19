@@ -40,6 +40,9 @@ def rollout_status(res: dict) -> object:
     rollout = res.get("rollout")
     if res.get("status") == "held" or not isinstance(rollout, dict):
         return res.get("status")
+    # The two are written together; a disagreement (a hand-edited or partial result) is never proof.
+    if rollout.get("status") != res.get("status"):
+        return "failed"
     return rollout.get("status")
 
 

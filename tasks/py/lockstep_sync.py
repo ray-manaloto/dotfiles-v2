@@ -91,6 +91,10 @@ GUEST_DOCTOR_SLOTS = 2
 # A failing health check is re-run once through `doctor:explain` so its real output reaches the leaf log (#946).
 RERUN_TIMEOUT_S = 300
 RERUN_CAP = 8
+# All re-runs of one target share this budget, so health detail never stretches the run that gates merges.
+RERUN_BUDGET_S = 180
+# A guest doctor that waits longer than this for a slot is a health failure, not an endless wait.
+GUEST_DOCTOR_SLOT_WAIT_S = 1800
 VM_NAME = "dotfiles-v2-macos"
 CTR_NAME = "dotfiles-v2"
 STOP_TIMEOUT_S = 10.0
@@ -551,7 +555,9 @@ def target_plan(
                 str(root / "unix/home/.config/mise/tasks/host/prune"),
             ],
         )
-        mac_env = [
+        # The mac commands run on the main checkout; a run launched from a worktree must not leak its project
+        # env into them (mise would resolve the worktree's config).
+        mac_unset = [
             "env",
             "-u",
             "PLAN_ID",
@@ -565,14 +571,12 @@ def target_plan(
             "MISE_PROJECT_ROOT",
             "-u",
             "MISE_CONFIG_ROOT",
-            "MISE_YES=1",
-            "mise",
-            "-C",
-            str(main_root),
         ]
+        mac_env = [*mac_unset, "MISE_YES=1", "mise", "-C", str(main_root)]
         plan["project"] = [*mac_env, "doctor", "project", "--json"]
         plan["explain"] = lambda check: [*mac_env, "run", "-q", "doctor:explain", check]
         plan["verify"] = [
+            *mac_unset,
             sys.executable,
             "-I",
             "-B",
@@ -701,7 +705,7 @@ def guest_doctor_slot(run_dir: Path, log):
     ]
     started = time.monotonic()
     waited = False
-    while True:
+    while time.monotonic() - started < GUEST_DOCTOR_SLOT_WAIT_S:
         for path in slots:
             fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
             try:
@@ -726,6 +730,7 @@ def guest_doctor_slot(run_dir: Path, log):
             log.flush()
             waited = True
         time.sleep(0.5)
+    raise TimeoutError(f"no guest doctor slot after {GUEST_DOCTOR_SLOT_WAIT_S}s")
 
 
 def failed_doctor_checks(report: Path) -> list[str] | None:
@@ -746,7 +751,9 @@ def failed_doctor_checks(report: Path) -> list[str] | None:
     )
 
 
-def rerun_check(argv: list[str], log, cwd: Path) -> int:
+def rerun_check(
+    argv: list[str], log, cwd: Path, timeout: float = RERUN_TIMEOUT_S
+) -> int:
     """Re-run one failing check once and append its real output to the log, every line prefixed `rerun| ` (#946).
 
     The prefix keeps a re-run line from reading as a doctor `FAIL ` row. A pass here never turns health green.
@@ -760,12 +767,12 @@ def rerun_check(argv: list[str], log, cwd: Path) -> int:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=RERUN_TIMEOUT_S,
+            timeout=timeout,
             start_new_session=True,
             check=False,
         )
     except subprocess.TimeoutExpired:
-        log.write(f"rerun| timed out after {RERUN_TIMEOUT_S}s\n")
+        log.write(f"rerun| timed out after {timeout:.0f}s\n")
         return 124
     except OSError as exc:
         log.write(f"rerun| cannot start: {exc}\n")
@@ -1209,41 +1216,65 @@ def cmd_target(args: argparse.Namespace) -> int:
 
             def doctor(label: str, argv: list[str], slot: bool) -> None:
                 report = run_dir / f"{args.name}.doctor.json"
-                with (
-                    guest_doctor_slot(run_dir, log)
-                    if slot
-                    else contextlib.nullcontext()
-                ):
-                    t0 = time.monotonic()
-                    with report.open("w", encoding="utf-8") as out:
-                        code = run_step(argv, log, root, stdout=out)
-                    steps.append(
-                        {
-                            "name": label,
-                            "rc": code,
-                            "seconds": round(time.monotonic() - t0, 3),
-                        }
-                    )
-                    if not code:
-                        log.write(f"sync:all: {label}: no failed checks\n")
-                        return
-                    health_failed.append(label)
-                    names = failed_doctor_checks(report)
-                    if names is None:
-                        log.write(
-                            f"sync:all: {label} exited {code} and left no readable JSON report; no per-check re-run\n"
-                        )
-                        return
-                    failed_checks.extend(names)
+                t0 = time.monotonic()
+                try:
+                    with (
+                        guest_doctor_slot(run_dir, log)
+                        if slot
+                        else contextlib.nullcontext()
+                    ):
+                        t0 = time.monotonic()
+                        with report.open("w", encoding="utf-8") as out:
+                            code = run_step(argv, log, root, stdout=out)
+                except TimeoutError as exc:
+                    log.write(f"sync:all: {label}: {exc}\n")
+                    health_failed.append(f"{label} ({exc})")
+                    return
+                steps.append(
+                    {
+                        "name": label,
+                        "rc": code,
+                        "seconds": round(time.monotonic() - t0, 3),
+                    }
+                )
+                if not code:
+                    log.write(f"sync:all: {label}: no failed checks\n")
+                    return
+                health_failed.append(label)
+                names = failed_doctor_checks(report)
+                if names is None:
                     log.write(
-                        f"sync:all: {label} exited {code}; failed checks: {', '.join(names) or 'none listed'}\n"
+                        f"sync:all: {label} exited {code} and left no readable JSON report; its first lines:\n"
                     )
-                    for check in names[:RERUN_CAP]:
-                        rerun_check(plan["explain"](check), log, root)
-                    if len(names) > RERUN_CAP:
+                    try:
+                        head = report.read_text(
+                            encoding="utf-8", errors="replace"
+                        ).splitlines()[:40]
+                    except OSError:
+                        head = []
+                    for line in head:
+                        log.write(f"rerun| {line}\n")
+                    return
+                failed_checks.extend(names)
+                log.write(
+                    f"sync:all: {label} exited {code}; failed checks: {', '.join(names) or 'none listed'}\n"
+                )
+                # Re-run after the slot is released, under one budget for the target.
+                deadline = time.monotonic() + RERUN_BUDGET_S
+                for i, check in enumerate(names[:RERUN_CAP]):
+                    left = deadline - time.monotonic()
+                    if left < 1:
                         log.write(
-                            f"rerun| {len(names) - RERUN_CAP} more failed checks not re-run (cap {RERUN_CAP})\n"
+                            f"rerun| re-run budget of {RERUN_BUDGET_S}s spent; {len(names) - i} failed checks not re-run\n"
                         )
+                        return
+                    rerun_check(
+                        plan["explain"](check), log, root, min(left, RERUN_TIMEOUT_S)
+                    )
+                if len(names) > RERUN_CAP:
+                    log.write(
+                        f"rerun| {len(names) - RERUN_CAP} more failed checks not re-run (cap {RERUN_CAP})\n"
+                    )
 
             if "prune" in plan and step(*plan["prune"]):
                 health_failed.append(plan["prune"][0])
@@ -1254,7 +1285,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                 doctor(label, argv, slot=True)  # a project guest: at most two at once
             elif step(label, argv):
                 health_failed.append(label)
-        if cleanup_rc:
+        if cleanup_rc and health_ran:
             health_failed.append("image housekeeping")
 
     health_rcs = [s["rc"] for s in steps[first_health_step:] if s["rc"]]
@@ -2129,6 +2160,17 @@ def _cmd_run_locked(
                 procs.update(retry)
                 for name, proc in retry.items():
                     res = collect(name, proc)
+                    if res.get("status") != "ok":
+                        # Drift is health-only: a retry that fails rollout never replaces a rollout that
+                        # passed at the verified sha. Keep the first attempt and name the failed retry.
+                        first = results[name]
+                        first["log"] = str(Path(first["log"]).with_suffix(".first.log"))
+                        first["retried"] = (
+                            f"drift: origin/{ref} moved to {tip[:12]}; the retry failed rollout "
+                            f"({', '.join(res.get('rollout', {}).get('failed_steps') or []) or 'see its log'}, "
+                            f"log {res.get('log')}); kept the first attempt"
+                        )
+                        continue
                     res["retried"] = f"drift: origin/{ref} moved to {tip[:12]}"
                     results[name] = res
     finally:

@@ -59,11 +59,18 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
     green" line) show both verdicts and name the failed steps or doctor checks. A red health verdict does not change READY.
 
   - At most two guest `mise doctor project` runs go at once (flock slots in the run directory), so a sync does not
-    load `pc` with every guest doctor together; their sync steps stay concurrent.
+    load `pc` with every guest doctor together; their sync steps stay concurrent. A doctor that waits 30 minutes
+    for a slot is a health failure (`no guest doctor slot`), never an endless wait.
 
-  - The doctors run with `--json`. Each failed check (up to 8) is re-run once through `doctor:explain` with a 300 s
-    limit, and its full output is appended to the leaf log as `rerun|` lines (#946). A pass on the re-run is logged
-    as flaky and does not turn health green.
+  - The doctors run with `--json`. After the slot is released, each failed check (up to 8, 180 s in all per target)
+    is re-run once through `doctor:explain`, and its full output is appended to the leaf log as `rerun|` lines
+    (#946). A pass on the re-run is logged as flaky and does not turn health green.
+
+  - Drift (origin moved mid-sync) is a health row. Its one retry never replaces a rollout that passed at the verified
+    sha: a retry that fails rollout keeps the first attempt and names the failed retry in `retried`.
+
+  - `rollout-verify` accepts a pushed descendant of `origin/main` only; on a run with `--ref` other than `main` a
+    stayed-put checkout fails it (`sync:red` reads `main` runs only).
 - **Image builds:** on `main`, a container target runs `container:up` (a full image build) only when its image
   inputs changed since the recorded build (`build-ctr-<t>.json`); otherwise the log says `build skipped` and only
   `container:sync` runs. `docker/ubuntu/Dockerfile` phase 1b copies an explicit file list rather than the whole

@@ -88,6 +88,7 @@ if [ -n "$FAKE_HANDSHAKE" ]; then
   [ "$n" -ge "$FAKE_HANDSHAKE" ] || { echo "no siblings started ($key)" >&2; exit 99; }
 fi
 while [ -e "$FAKE_DIR/block" ]; do sleep 0.05; done
+[ -d "$FAKE_DIR/advanced" ] && [ -e "$FAKE_DIR/rc-after-$key" ] && exit "$(cat "$FAKE_DIR/rc-after-$key")"
 if [ -e "$FAKE_DIR/advance" ] && mkdir "$FAKE_DIR/advanced" 2>/dev/null; then
   tip=$(cat "$FAKE_DIR/advance")
   printf 'update HEAD %s\\nupdate refs/remotes/origin/main %s\\n' "$tip" "$tip" |
@@ -1806,6 +1807,26 @@ def test_a_drift_only_failure_is_retried_once_at_the_re_resolved_tip(lk: Env) ->
     syncs = [c for c in lk.calls() if c.endswith("pc:sync") or " pc:sync" in c]
     assert len(syncs) == 2  # exactly one retry
     assert list((lk.state / "dotfiles-v2/lockstep/runs").glob("*/pc.first.log"))
+
+
+def test_a_drift_retry_that_fails_rollout_keeps_the_first_rollout(lk: Env) -> None:
+    """Drift is health-only: a retry that fails rollout never turns a rollout-green target red."""
+    git(lk.root, "commit", "-q", "--allow-empty", "-m", "landed mid-sync")
+    new = git(lk.root, "rev-parse", "HEAD")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+    (lk.fake / "advance").write_text(new)
+    (lk.fake / "drift-pc-host").write_text("")
+    (lk.fake / "rc-after-pc").write_text("3")  # only the retry's pc:sync fails
+    proc = lk.run("run", "--targets", "pc")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    pc = lk.last()["targets"]["pc"]
+    assert pc["status"] == "ok" and pc["rollout"]["status"] == "ok"
+    assert (
+        "the retry failed rollout" in pc["retried"]
+        and "kept the first attempt" in pc["retried"]
+    )
+    assert pc["log"].endswith("pc.first.log")
+    assert sum(" pc:sync" in c for c in lk.calls()) == 2
 
 
 def test_a_real_failure_is_never_retried(lk: Env) -> None:

@@ -287,3 +287,12 @@ def test_only_the_rollout_verdict_gates_a_merge(tmp_path):
     red["targets"]["vm"]["status"] = "failed"
     v = sr.verdict(seed(tmp_path / "b", red), False)
     assert v["kind"] == "red" and v["targets"] == ["vm"]
+
+
+def test_a_rollout_that_disagrees_with_status_is_never_proof(tmp_path):
+    """A hand-edited or partial result whose nested rollout says ok under a failed status fails closed."""
+    r = receipt("r3", "failed", 3, **BASE_OK)
+    r["targets"]["mac"].update(
+        status="failed", rollout={"status": "ok", "rc": 0, "failed_steps": []}
+    )
+    assert sr.failed_targets(r) == ["mac"]
