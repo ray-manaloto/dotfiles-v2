@@ -10,6 +10,13 @@
 # Retaining the lock on purpose (container:sync could not prove the guest is idle) leaves a marker symlink
 # next to the lock file, written over the same session; acquire refuses while the marker exists and names
 # its owner. Clear it with `ssh <host> unlink <marker>` after verifying the helper, workspace and guest.
+#
+# Known limits (owner decision 2026-12-18, refs #1004):
+# 1. The lock frees when the holder's ssh session ends, so in-container work started by a hard-killed holder
+#    can still be running when the next run acquires. Follow-up: an in-guest work token probed at acquire.
+# 2. Copies of the tasks from before this change use the old symlink protocol and do not see this lock
+#    (`container:sync --project`, `container:down`, `container:up --allow-drift`), until those worktrees
+#    merge main.
 project_lock_root="${DOTFILES_PROJECT_LOCK_ROOT:-.local/state/dotfiles-v2/project-locks}"
 
 # Remote side, run by `sh -c` with $1 lock dir, $2 lock file, $3 marker path, $4 owner token, $5 holder description.

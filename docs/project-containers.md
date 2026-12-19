@@ -126,6 +126,10 @@ If bootstrap fails, the workspace stays on the selected revision. Correct the re
 error and retry the pinned sync command in the diagnostic to finish applying that revision.
 If sync retains the project lock (a `proj-<repo>` marker symlink next to the `.flock` file), check the reported checkout helper and guest on pc,
 then clear the marker with the command the next run prints. A lock with no marker never needs clearing: it ends with its holder.
+Known limits (owner decision 2026-12-18, refs #1004): the lock frees when the holder's session ends, so in-container
+work started by a hard-killed holder can still be running when the next run acquires; the follow-up is an in-guest work token probed at acquire.
+Copies of the tasks from before this change use the old symlink protocol and do not see this lock (`container:sync --project`,
+`container:down`, `container:up --allow-drift`) until those worktrees merge main.
 After an interrupted bootstrap, use `docker top <guest-id>` on pc to confirm the bootstrap
 and its children have exited. To inspect a paused guest's checkout, mount its existing
 workspace volume read-only in a helper using the same guest image and compare Git's HEAD,
