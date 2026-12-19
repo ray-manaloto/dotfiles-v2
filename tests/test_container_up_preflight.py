@@ -201,6 +201,7 @@ exit 0
         tools / "ssh",
         """#!/bin/sh
 case "$*" in
+  *project-locks*) echo LOCKED; cat >/dev/null ;;
   *agents:register*) printf '%s' "$KEYS" ;;
   *'printf "%s" "$HOME"'*) printf '/tmp/pc-home' ;;
   *'test -s'*) exit 0 ;;
