@@ -3,7 +3,7 @@
 #USAGE flag "--dry-run" help="Inspect tabs without sending, closing or opening any"
 #USAGE flag "--wait <dur>" default="30s" help="Bound each tab wait (seconds, or s/m/h)"
 #USAGE flag "--json" help="Print typed per-tab results as JSON"
-#USAGE flag "--plugin-changed" help="Record a successful reviewer-plugin change before scanning"
+#USAGE flag "--plugin-changed" help="After a reviewer-plugin change: record it, repair managed plugin hook trust, then check and scan"
 set -euo pipefail
 lib_dir="$(cd "$(dirname "$0")/../../lib" && pwd -P)"
 repo_root="$(cd "${lib_dir}/../../../../.." && pwd -P)"
