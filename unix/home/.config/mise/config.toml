@@ -81,8 +81,6 @@ hadolint = "2.16.1"
 # hk 2.18.0 satisfies every project hk.pkl: knowledge-base-v2 (min_hk_version 2.17.0), cpp-core, shipkit and hk-config validate under it (#1004).
 hk = { version = "2.18.0", workflow = "release.yml", minimum_release_age = "0s" }
 hyperfine = "2.0.0"
-# Kept only until cpp-core's hook moves to arbitre; removed by the follow-up PR (refs #1004).
-jactionlint = { version = "2.7.1", minimum_release_age = "0s" }
 jouet = { version = "0.0.6", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 jq = "1.8.2"
 kingfisher = "2.22.0"
