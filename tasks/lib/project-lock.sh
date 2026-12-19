@@ -93,15 +93,17 @@ _project_lock_close() {
 	project_lock_ssh_pid=""
 }
 
-# Write the retained marker over a fresh ssh, for when the lock session is already gone: a run whose lock was lost must
-# leave the marker so no other run starts while it recovers or before someone verifies the guest. Up to three tries.
+# Write the retained marker over a fresh ssh (bounded: connect and keepalive limits), for when the lock session is already
+# gone: a run whose lock was lost must leave the marker so no other run starts while it recovers or before someone verifies
+# the guest. $1 = number of tries (default 3). Any existing marker counts: another run may have retained it first.
 # shellcheck disable=SC2154 # host is set by the caller
 _project_lock_mark_over_new_ssh() {
-	for _ in 1 2 3; do
-		ssh -o BatchMode=yes -o ConnectTimeout=15 "${host}" \
-			"mkdir -p '${project_lock_path%/*}' && { ln -sT -- '${project_lock_owner}' '${project_lock_path}' || test \"\$(readlink '${project_lock_path}')\" = '${project_lock_owner}'; }" \
+	local tries="${1:-3}" n
+	for ((n = 1; n <= tries; n++)); do
+		ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 "${host}" \
+			"mkdir -p '${project_lock_path%/*}' && { ln -sT -- '${project_lock_owner}' '${project_lock_path}' || test -L '${project_lock_path}'; }" \
 			</dev/null 2>/dev/null && return 0
-		sleep 2
+		((n == tries)) || sleep 2
 	done
 	return 1
 }
@@ -141,7 +143,10 @@ take_project_lock() {
 			while _project_lock_alive "$$" && kill -0 "${project_lock_ssh_pid}" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; do sleep 1; done
 			if _project_lock_alive "$$" && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; then
 				echo "project lock session for ${project_lock_path} on ${host} was lost; stopping this run so it cannot overlap another" >&2
-				_project_lock_mark_over_new_ssh || echo "could not write the retained marker ${project_lock_path} on ${host}; no other run is excluded while this one recovers" >&2
+				_project_lock_mark_over_new_ssh 1 || echo "could not write the retained marker ${project_lock_path} on ${host}; no other run is excluded while this one recovers" >&2
+			fi
+			# The marker ssh took a while: the run may have finished or started its own recovery meanwhile.
+			if _project_lock_alive "$$" && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; then
 				# TERM the holder first so its trap is pending, then stop its other children (never this monitor, itself a child):
 				# a foreground child (docker exec, ssh) would otherwise delay the trap until it returns.
 				me="$(sh -c 'echo $PPID')"
@@ -176,6 +181,8 @@ release_project_lock() {
 	kill -0 "${project_lock_ssh_pid}" 2>/dev/null || {
 		echo "project lock session for ${project_lock_path} on ${host} ended before release (owner ${project_lock_owner}); the lock was not held for the whole run" >&2
 		rc=1
+		# The monitor's marker write may have failed with the network down: try again now.
+		_project_lock_mark_over_new_ssh || echo "could not write the retained marker ${project_lock_path} on ${host}; verify the guest before the next run" >&2
 	}
 	_project_lock_close
 	return "${rc}"

@@ -36,10 +36,12 @@ if [[ ${usage_dry_run:-false} == "true" ]]; then
 fi
 build="$(mktemp -d "${TMPDIR:-/tmp}/project-up.XXXXXX")"
 trap 'rm -rf "${build:?}"' EXIT
+trap 'exit 143' TERM INT HUP # bash skips the EXIT trap on a bare signal
 checkout="${build}/dotfiles-v2"
+export GIT_TERMINAL_PROMPT=0
 git init -q "${checkout}"
 git -C "${checkout}" remote add origin "${repo_url}"
-git -C "${checkout}" fetch -q --depth 1 --no-tags origin "${pinned_sha}" </dev/null
-git -C "${checkout}" checkout -q --detach FETCH_HEAD
+git -C "${checkout}" -c core.hooksPath=/dev/null fetch -q --depth 1 --no-tags origin "${pinned_sha}" </dev/null
+git -C "${checkout}" -c core.hooksPath=/dev/null checkout -q --detach FETCH_HEAD
 # The task cwd is DOTFILES_CALLER_DIR (root mise.toml task_config.dir), so point it at the checkout for the nested run.
 DOTFILES_CALLER_DIR="${checkout}" "${command[@]}"

@@ -1915,3 +1915,37 @@ def test_project_lock_ends_with_its_holder_and_never_robs_a_live_one(
     assert "retained" in kept.stdout, kept.stderr
     again = run("try")
     assert again.returncode != 0 and "retained it on purpose" in again.stderr
+
+
+def test_project_up_pins_to_the_export_commit_and_refuses_other_roots(
+    tmp_path: Path,
+) -> None:
+    """project-up builds from the commit the launcher verified, so the trusted root must be a commit-named export."""
+    sha = "a" * 40
+    pinned = tmp_path / sha
+    pinned.mkdir()
+    task = REPO_ROOT / "tasks/container/project-up"
+
+    def run(root: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(task)],
+            env={
+                **os.environ,
+                "usage_repo": "skills",
+                "DOTFILES_TRUSTED_ROOT": str(root),
+                **dict.fromkeys(extra, "true"),
+            },
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    dry = run(pinned, "usage_dry_run")
+    assert dry.returncode == 0, dry.stderr
+    assert f"would fetch {sha} from" in dry.stdout
+    assert (
+        f"-C {pinned} run container:up --host pc --project ray-manaloto/skills --ref main"
+        in dry.stdout
+    )
+    bad = run(tmp_path, "usage_dry_run")
+    assert bad.returncode == 2 and "not a commit-named trusted export" in bad.stderr
