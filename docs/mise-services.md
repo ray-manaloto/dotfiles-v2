@@ -73,6 +73,24 @@ Two details matter:
 - **`--force`:** the supervisor runs with `--force`, so it replaces any supervisor that a shell
   started earlier. Daemons with `boot_start = true` come back on their own.
 
+## When mise is missing
+
+If the `mise` binary disappears (the 2026-12-19 incident: a user-scope `packslip install` moved it and deleted
+`~/.local/bin/mise`), pitchfork runs each `run` line under plain `sh` without mise. Every line that needs mise starts
+with `command -v mise >/dev/null || . "$HOME/.config/pitchfork/mise-missing.sh" || exit 78`. The helper prints the
+restore for the machine and exits 78, so `pitchfork logs <daemon>` names the cause instead of `sh: mise: command not
+found` every 5 minutes. A zsh login shell also warns once (`.zprofile`). Doctor cannot report this, because doctor runs
+through mise.
+
+| Machine | mise location | Restore |
+|---|---|---|
+| Mac host | `~/.local/bin/mise` (pinned standalone) | No repo task yet; codifying one is option B of the incident follow-up (#1004). Until then the owner reinstalls the pinned standalone mise (`MISE_VER` in `tasks/vm/up`) at `~/.local/bin/mise` by hand. |
+| VM | `/usr/local/bin/mise` (`packslip --system`) | From the Mac host: `mise run vm:up` (pinned `PACKSLIP_VER`, `PACKSLIP_MISE_PIN`, `MISE_VER`). |
+| pc | `/usr/local/bin/mise` (`packslip --system`) | From the Mac host: `mise run pc:up`. pc runs no pitchfork; its systemd units call `/usr/local/bin/mise` directly and fail visibly in `systemctl --user --failed`. |
+| Container | `/usr/local/bin/mise` (image layer) | Rebuild: `mise run container:up`. |
+
+After the restore, `pitchfork logs <daemon>` shows the next tick running normally.
+
 ## Not managed by mise
 
 | Unit or job | Why it stays outside mise |
