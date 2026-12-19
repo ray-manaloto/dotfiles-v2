@@ -58,7 +58,14 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   the triggered `ctr-mac` target takes a lane, and only for `container:up`. Other targets can finish even
   if admission fails. If a Mac image builds but setup fails, lockstep retains its verified build metadata
   and retries setup with the same immutable image while its inputs still match.
-- **Main CI gate:** only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded
+- **Merge-queue CI (D155):** the merge queue tests the exact commit that becomes `main`, so a completed, successful
+  `ci.yml` `merge_group` run whose `head_sha` equals the sha being synced starts the sync without waiting for main's
+  push run (about 13 minutes saved per merge). The push run is read once at that moment and again when the sync writes its
+  verdict: a failed job that both events run (everything except the `Image Build*` and `Image Cache*` jobs) fails the
+  sync as before; an `image-build-export` job (it only publishes the GHCR layer cache) that failed, or a push run not
+  finished, is a `WARNING` in the receipt's `ci_gate` and in `sync:all --status`, never a blocker. A merge_group run that
+  failed, was cancelled, is for another sha, is missing or cannot be read never satisfies the wait: the gate below applies.
+- **Main CI gate:** otherwise only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded
   `success` is synced. Running, queued or missing: wait, coalescing to the newest sha. Cancelled by a newer merge: wait for
   the newer sha. Red or timed out (`DOTFILES_LOCKSTEP_CI_TIMEOUT`): write a `skipped` receipt and a loud warning, no sync.
   `DOTFILES_LOCKSTEP_REQUIRE_CI=0` bypasses the gate and the receipt records `ci_gate: bypassed`. The runner passes the

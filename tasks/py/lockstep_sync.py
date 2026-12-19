@@ -1873,6 +1873,14 @@ def _cmd_run_locked(
             tmp = state_dir() / f".dirty.{os.getpid()}"
             tmp.write_text(_dirty_payload("unverified", root, ref), encoding="utf-8")
             os.replace(tmp, dirty_path())
+    ci_gate, ci_error = args.ci_gate, ""
+    if (
+        args.sha and "merge_group" in ci_gate
+    ):  # the push run was not awaited: read it once more at the verdict
+        blocking, warnings = push_run_report(root, sha, ref)
+        if blocking:
+            ci_error = f"main push CI failed after the merge_group run passed: {'; '.join(blocking)}"
+        ci_gate = " ".join([ci_gate, *warnings])
     receipt = make_receipt(
         run_id,
         sha,
@@ -1881,8 +1889,8 @@ def _cmd_run_locked(
         started,
         ordered,
         args.gate,
-        error=discovery_error,
-        ci_gate=args.ci_gate,
+        error="; ".join(e for e in (discovery_error, ci_error) if e),
+        ci_gate=ci_gate,
         synced_sha=synced_sha,
     )
     if explicit:
@@ -1899,13 +1907,8 @@ def _cmd_run_locked(
 # --- main CI gate ----------------------------------------------------------------------------------------
 
 
-def ci_state(root: Path, sha: str, ref: str = "main") -> tuple[str, str]:
-    """Read-only `gh api` look at main's `ci.yml` push run for exactly `sha`.
-
-    Returns (state, detail): success | red | pending (no run yet, queued or running) | cancelled | unknown
-    (gh failed or answered nonsense). Only `success` lets a sync proceed; every other state fails closed.
-    """
-    query = f"repos/{{owner}}/{{repo}}/actions/workflows/{CI_WORKFLOW}/runs?head_sha={sha}&event=push&branch={ref}&per_page=30"
+def _gh_json(root: Path, query: str) -> dict | None:
+    """One read-only `gh api` GET; None when gh fails or answers nonsense."""
     try:
         proc = subprocess.run(
             ["gh", "api", "-X", "GET", query],
@@ -1916,11 +1919,121 @@ def ci_state(root: Path, sha: str, ref: str = "main") -> tuple[str, str]:
             check=False,
             timeout=120,
         )
-        runs = (
-            json.loads(proc.stdout)["workflow_runs"] if proc.returncode == 0 else None
+        data = json.loads(proc.stdout) if proc.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+# Jobs that exist only to publish the GHCR layer cache or measure the build; D-row "merge-queue CI": advisory.
+CI_ADVISORY_JOB_PREFIXES = ("Image Build", "Image Cache")
+
+
+def merge_group_success(root: Path, sha: str) -> str:
+    """The id of a completed successful `ci.yml` merge_group run whose head_sha is exactly `sha`, else "".
+
+    The merge queue runs CI on the commit that becomes main, so this run proves the same tree. Fails closed:
+    a failed, cancelled, unfinished, other-sha or unreadable run returns "" and the caller waits for the push run."""
+    data = _gh_json(
+        root,
+        f"repos/{{owner}}/{{repo}}/actions/workflows/{CI_WORKFLOW}/runs?head_sha={sha}&event=merge_group&per_page=30",
+    )
+    runs = data.get("workflow_runs") if data else None
+    if not isinstance(runs, list):
+        return ""
+    ok = [
+        r
+        for r in runs
+        if isinstance(r, dict)
+        and r.get("head_sha") == sha
+        and r.get("status") == "completed"
+        and r.get("conclusion") == "success"
+    ]
+    return str(max(int(r.get("id", 0)) for r in ok)) if ok else ""
+
+
+def push_run_report(root: Path, sha: str, ref: str) -> tuple[list[str], list[str]]:
+    """Read main's push run for `sha` once: (blocking jobs, warnings).
+
+    Blocking: a job that both events run (anything but the advisory image-cache jobs) has failed, or the run
+    failed and its jobs cannot be read. Warning: an advisory job failed, or the push run is absent, unfinished
+    or unreadable (the image-build-export job may still be running)."""
+    data = _gh_json(
+        root,
+        f"repos/{{owner}}/{{repo}}/actions/workflows/{CI_WORKFLOW}/runs?head_sha={sha}&event=push&branch={ref}&per_page=30",
+    )
+    runs = [
+        r
+        for r in (data.get("workflow_runs") if data else None) or []
+        if isinstance(r, dict) and r.get("head_sha") == sha
+    ]
+    if not runs:
+        return [], [
+            "WARNING: main push CI run not visible yet; its image cache export is unproven"
+        ]
+    run = max(runs, key=lambda r: int(r.get("id", 0)))
+    jobs_data = _gh_json(
+        root,
+        f"repos/{{owner}}/{{repo}}/actions/runs/{run.get('id')}/jobs?per_page=100",
+    )
+    jobs = jobs_data.get("jobs") if jobs_data else None
+    if not isinstance(jobs, list):
+        if run.get("conclusion") not in (None, "success"):
+            return [
+                f"push run {run.get('id')} {run.get('conclusion')} (jobs unreadable)"
+            ], []
+        return [], [
+            "WARNING: main push CI jobs unreadable; its image cache export is unproven"
+        ]
+    bad = [
+        (str(j.get("name")), str(j.get("conclusion")))
+        for j in jobs
+        if isinstance(j, dict) and j.get("conclusion") in ("failure", "timed_out")
+    ]
+    blocking = [
+        f"{n} {c}" for n, c in bad if not n.startswith(CI_ADVISORY_JOB_PREFIXES)
+    ]
+    if not bad and run.get("conclusion") in ("failure", "timed_out"):
+        blocking.append(
+            f"push run {run.get('id')} {run.get('conclusion')} (no failed job named)"
         )
-    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
-        runs = None
+    warnings = [
+        f"WARNING: main push CI job {n} {c} (image cache export, advisory)"
+        for n, c in bad
+        if n.startswith(CI_ADVISORY_JOB_PREFIXES)
+    ]
+    if not blocking and not warnings and run.get("status") != "completed":
+        warnings.append(
+            f"WARNING: main push CI run {run.get('id')} is {run.get('status')}; its image cache export is not finished"
+        )
+    return blocking, warnings
+
+
+def ci_state(root: Path, sha: str, ref: str = "main") -> tuple[str, str]:
+    """Read-only `gh api` look at `ci.yml` for exactly `sha`.
+
+    A successful merge_group run for the sha satisfies the wait (the merge queue tested this commit), unless the
+    push run already shows a failed job that both events run. Otherwise main's push run decides.
+
+    Returns (state, detail): success | red | pending (no run yet, queued or running) | cancelled | unknown
+    (gh failed or answered nonsense). Only `success` lets a sync proceed; every other state fails closed.
+    """
+    mg = merge_group_success(root, sha)
+    if mg:
+        blocking, warnings = push_run_report(root, sha, ref)
+        if blocking:
+            return (
+                "red",
+                f"merge_group run {mg} passed but main push CI failed: {'; '.join(blocking)}",
+            )
+        for w in warnings:
+            sys.stderr.write(f"sync:all: {w}\n")
+        return "success", f"merge_group ci run {mg}"
+    data = _gh_json(
+        root,
+        f"repos/{{owner}}/{{repo}}/actions/workflows/{CI_WORKFLOW}/runs?head_sha={sha}&event=push&branch={ref}&per_page=30",
+    )
+    runs = data.get("workflow_runs") if data else None
     if runs is None:
         return "unknown", "gh api failed or returned no workflow_runs"
     runs = [r for r in runs if r.get("head_sha") == sha]
@@ -2436,6 +2549,8 @@ def cmd_status(args: argparse.Namespace) -> int:
             sys.stdout.write(f"  {t:8s} {res['status']:7s} rc={res.get('rc')}\n")
         if data.get("held"):
             sys.stdout.write(f"  held: {', '.join(data['held'])}\n")
+        for w in str(data.get("ci_gate", "")).split("WARNING: ")[1:]:
+            sys.stdout.write(f"  WARNING: {w.strip()}\n")
     warn_last(Path(args.root), sys.stdout)
     return 0
 
