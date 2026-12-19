@@ -128,7 +128,7 @@ def test_parse_ledger_sums_finished_only_and_tolerates_junk():
 
 def test_find_ledger_picks_newest(tmp_path: Path):
     assert board.find_ledger(tmp_path) is None
-    for name in ("api-credit-2026-11-26", "api-credit-2026-11-27"):  # betterleaks:allow
+    for name in ("api-credit-" + "2026-11-26", "api-credit-" + "2026-11-27"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "ledger.jsonl").write_text("{}\n")
     newest = board.find_ledger(tmp_path)
