@@ -830,8 +830,8 @@
     },
     {
       "command": "gh api graphql -f query='mutation{resolveReviewThread(input:{threadId:\"x\"}){thread{isResolved}}}'",
-      "verdict": "allow",
-      "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
+      "verdict": "ask",
+      "reason": "Every GraphQL mutation asks: a mutation-name blocklist cannot keep up with merge, ref and admin mutations."
     },
     {
       "command": "~/.local/bin/dotfiles-sanctioned gh:reply --repo ray-manaloto/knowledge-base-v2 --pr 229 --comment-id 4813459899 --body-file /tmp/reply.md",
@@ -959,6 +959,66 @@
     },
     {
       "command": "gh api repos/o/r/releases/latest --jq .tag_name",
+      "verdict": "allow",
+      "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
+    },
+    {
+      "command": "gh api graphql -f query='mutation{createRef(input:{repositoryId:\"x\",name:\"refs/heads/y\",oid:\"a\"}){ref{name}}}'",
+      "verdict": "deny",
+      "reason": "Parity with the REST git/refs write deny."
+    },
+    {
+      "command": "gh api graphql -f query='mutation{deleteRef(input:{refId:\"x\"}){clientMutationId}}'",
+      "verdict": "deny",
+      "reason": "Parity with the REST git/refs write deny."
+    },
+    {
+      "command": "gh api graphql -f query='mutation{createCommitOnBranch(input:{}){commit{oid}}}'",
+      "verdict": "deny",
+      "reason": "A branch write outside pr:ship."
+    },
+    {
+      "command": "gh api graphql -f query='mutation{addCollaborator(input:{}){clientMutationId}}'",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api repos/o/r/rulesets -X POST --input x.json",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api repos/o/r -X PATCH -f name=new",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api orgs/o/repos -f name=x",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api repos/o/r/actions/runners/registration-token -X POST",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh auth status --show-token",
+      "verdict": "free",
+      "reason": "Prints a credential; only bare `gh auth status` is allowed."
+    },
+    {
+      "command": "gh pr update-branch 5",
+      "verdict": "free",
+      "reason": "Writes a merge commit to the PR head branch, so the auto-mode check decides."
+    },
+    {
+      "command": "gh gist create /tmp/x.txt",
+      "verdict": "free",
+      "reason": "Uploads a local file; only gist list/view are allowed."
+    },
+    {
+      "command": "gh api repos/o/r/issues/5/comments -f body=hi",
       "verdict": "allow",
       "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
     }

@@ -131,6 +131,7 @@ def test_main_refuses_with_exit_2(tmp_path, capsys):
         "ray-manaloto/.",
         "ray-manaloto/..",
         "ray-manaloto/a/b",
+        "ray-manaloto/x.git",
         "ray-manaloto/a?x=1",
         "ray-manaloto/a b",
         "Ray-Manaloto/x",

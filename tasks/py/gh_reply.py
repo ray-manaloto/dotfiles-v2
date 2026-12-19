@@ -31,7 +31,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 OWNER = "ray-manaloto"
-REPOSITORY = re.compile(r"ray-manaloto/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}")
+REPOSITORY = re.compile(r"ray-manaloto/(?!\.{1,2}$)(?!.*\.git$)[A-Za-z0-9._-]{1,100}")
 NUMBER = re.compile(r"[1-9][0-9]{0,9}")
 GITHUB_HOST = "github.com"
 API_VERSION = "2026-03-10"
