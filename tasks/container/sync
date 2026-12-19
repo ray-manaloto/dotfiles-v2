@@ -156,6 +156,8 @@ bootstrap_phase2() {
 			# The preflight can now run a self-update: record this run like the main phase so a lost transport keeps the lock.
 			echo "${6:-none} $$ $(ps -o pgid= -p $$ | tr -d " ")" >/tmp/.dotfiles-v2-sync-bootstrap.pid
 			mise_floor_guard mise /dev/stdin "" self-update
+			# The main phase writes its own record; a stale preflight record with the same token must not outlive this run.
+			rm -f /tmp/.dotfiles-v2-sync-bootstrap.pid
 			exit
 		fi
 		# Record this run token, shell pid and process group for container:sync, which keeps the project lock unless
@@ -283,6 +285,7 @@ sync_project() {
 	pause_requested=false
 	bootstrap_pending=false
 	bootstrap_in_flight=false
+	preflight_only=false
 	workspace_before=""
 	fetch_ref=""
 	checkout_helper=""
@@ -345,12 +348,14 @@ sync_project() {
 	# The preflight may self-update the guest mise: keep the lock until its shell is known to have exited.
 	bootstrap_pending=true
 	bootstrap_in_flight=true
+	preflight_only=true
 	project_workspace_git show "${workspace_sha}:unix/home/.config/mise/config.toml" |
 		floor_only=true bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}" || rc=$?
 	if ((rc == 0 || rc == 5)); then
 		# The guest shell ran to its own exit: nothing is left running in the guest.
 		bootstrap_pending=false
 		bootstrap_in_flight=false
+		preflight_only=false
 	fi
 	if ((rc)); then
 		echo "container:sync: candidate ${ref} at ${workspace_sha} failed mise preflight" >&2
@@ -458,8 +463,9 @@ finish_project_sync() {
 			# this run's and neither the pid nor any process of the group is left. A missing or foreign record (an
 			# earlier run, or a docker exec that never started the shell), a live process, or any docker or ssh
 			# error keeps the lock.
-			probe_out="$("${pc_docker[@]}" exec "${guest_id}" /bin/bash -c 'command -v pgrep >/dev/null || exit 4; read -r o p g </tmp/.dotfiles-v2-sync-bootstrap.pid && [[ ${o} == "$1" && ${p} =~ ^[0-9]+$ && ${g} =~ ^[0-9]+$ ]] || exit 3; if [[ -d /proc/${p} ]] || pgrep -g "${g}" >/dev/null; then echo running; else echo idle; fi' bash "${project_lock_owner:-none}" 2>/dev/null)" || probe_out=""
-			if [[ ${probe_out} == idle ]]; then
+			probe_out="$("${pc_docker[@]}" exec "${guest_id}" /bin/bash -c 'command -v pgrep >/dev/null || exit 4; read -r o p g </tmp/.dotfiles-v2-sync-bootstrap.pid && [[ ${o} == "$1" && ${p} =~ ^[0-9]+$ && ${g} =~ ^[0-9]+$ ]] || { echo norecord; exit 0; }; if [[ -d /proc/${p} ]] || pgrep -g "${g}" >/dev/null; then echo running; else echo idle; fi' bash "${project_lock_owner:-none}" 2>/dev/null)" || probe_out=""
+			# A preflight that left no record of this run never reached the updater (the record is written before it), so it is idle.
+			if [[ ${probe_out} == idle || (${probe_out} == norecord && ${preflight_only:-false} == true) ]]; then
 				echo "container:sync: bootstrap failed inside ${guest_id} and its setup shell has exited; releasing the project lock" >&2
 			else
 				can_resume=false
