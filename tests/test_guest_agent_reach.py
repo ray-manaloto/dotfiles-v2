@@ -464,6 +464,99 @@ def test_login_probe_distinguishes_verdict_from_probe_failures(tmp_path: Path) -
         assert short_circuit.returncode == 1, shell
 
 
+def test_login_probe_ignores_the_project_mise_floor(tmp_path: Path) -> None:
+    """Replays proj-hk-config, 2026-12-19: the guest's jq is a mise shim, and the project checkout the guest
+    shell starts in pinned a mise floor above the guest's mise, so the shim exited 1 there and a logged-out
+    guest was reported as unreadable. The payloads carry the field set Claude 2.1.353 prints."""
+    jq_bin = shutil.which("jq")
+    assert jq_bin is not None
+    probe = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            f'source "{REPO_ROOT / "tasks/lib/guest-rc.sh"}" && guest_rc_login_probe',
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PATH": "/usr/bin:/bin"},
+    ).stdout
+    fake_claude = tmp_path / "home/.local/bin/claude"
+    fake_claude.parent.mkdir(parents=True)
+    fake_claude.write_text(
+        '#!/bin/sh\nprintf "%s" "${FAKE_CLAUDE_OUT:-}"\nexit "${FAKE_CLAUDE_RC:-0}"\n',
+        encoding="utf-8",
+    )
+    fake_claude.chmod(0o755)
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "mise.toml").write_text('min_version = "9999.1.1"\n', encoding="utf-8")
+    shim = tmp_path / "shims/jq"
+    shim.parent.mkdir()
+    shim.write_text(
+        "#!/bin/sh\n"
+        'if [ -f mise.toml ] || [ -n "${FAKE_JQ_BROKEN:-}" ]; then\n'
+        '  echo "mise ERROR mise version 9999.1.1 is required" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        f'exec "{jq_bin}" "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    common = {
+        "analyticsDisabled": False,
+        "projectsDirectory": "/home/dev/.claude/projects",
+        "configDirectory": "/home/dev/.claude",
+        "consoleProfileSignInOffered": False,
+        "apiProvider": "firstParty",
+    }
+    logged_out = json.dumps(
+        {**common, "loggedIn": False, "authMethod": "none", "loginExpiresAt": None}
+    )
+    logged_in = json.dumps(
+        {
+            **common,
+            "loggedIn": True,
+            "authMethod": "claude.ai",
+            "loginExpiresAt": "2027-01-01T00:00:00Z",
+            "subscriptionType": "max",
+            "storedClaudeAiLogin": True,
+            "aFieldALaterClaudeAdds": {"nested": [1]},
+        }
+    )
+    env_base = {
+        "HOME": str(tmp_path / "home"),
+        "PATH": f"{shim.parent}{os.pathsep}/usr/bin:/bin",
+    }
+    shells = ["/bin/bash"]
+    if Path("/bin/zsh").is_file():
+        shells.append("/bin/zsh")
+    for shell in shells:
+        for fake_rc, fake_out, broken, want_rc in [
+            ("1", logged_out, "", 42),
+            ("0", logged_in, "", 0),
+            # a jq that cannot run anywhere is a probe failure with its reason shown, never a verdict.
+            ("1", logged_out, "1", 1),
+            ("0", logged_in, "1", 1),
+        ]:
+            done = subprocess.run(
+                [shell, "-c", probe],
+                capture_output=True,
+                text=True,
+                check=False,
+                cwd=project,
+                env={
+                    **env_base,
+                    "FAKE_CLAUDE_RC": fake_rc,
+                    "FAKE_CLAUDE_OUT": fake_out,
+                    "FAKE_JQ_BROKEN": broken,
+                },
+            )
+            assert done.returncode == want_rc, (shell, fake_rc, broken, done.stderr)
+            assert ("mise ERROR" in done.stderr) == bool(broken), (shell, done.stderr)
+            assert done.stdout == "", shell
+
+
 def test_vm_doctor_probe_preserves_argv_boundaries(tmp_path: Path) -> None:
     """Uses KERN_PROCARGS2 on macOS and /proc on Linux: rejects live non-claude and ignores quoted prompt flags."""
     sessions = tmp_path / ".claude/sessions"
