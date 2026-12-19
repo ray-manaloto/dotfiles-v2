@@ -47,6 +47,8 @@ state)
 		val="${!v:-}"
 		[ "${val}" = "${want[${v}]:-}" ] || bad "state: ${v} is '${val}' in this process but '${want[${v}]:-}' in ${env_file}"
 		case "${val}" in "${d}"/*) ;; *) bad "state: ${v}=${val} is outside ${d}" ;; esac
+		# Resolve symlinks too: a link inside the bind that points out of it would write to the writable layer.
+		case "$(readlink -m -- "${val}")" in "$(readlink -m -- "${d}")"/*) ;; *) bad "state: ${v}=${val} resolves outside ${d} ($(readlink -m -- "${val}"))" ;; esac
 		parent="${val%/*}"
 		[ -d "${parent}" ] && [ -w "${parent}" ] || bad "state: ${parent} (for ${v}) is missing or not writable"
 	done

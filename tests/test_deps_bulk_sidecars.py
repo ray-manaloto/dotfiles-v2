@@ -956,6 +956,33 @@ def test_publish_accepts_aube_version_directory_with_hash_suffix(
     ]
 
 
+def test_env_lock_sidecars_live_under_their_lock_directory(tmp_path: Path) -> None:
+    """mise lock puts an env lock's sidecars at locks/mise.<env>/<tool>/<version>."""
+    config = tmp_path / "config"
+    config.mkdir()
+    relative = "locks/mise.container/npm-tool/1.0.0~a6f29761"
+    digest = _sidecar(config, "aube", relative, "name: tool\n")
+    (config / "mise.container.lock").write_text(
+        _entry("npm:tool", "1.0.0", "aube", relative, digest), encoding="utf-8"
+    )
+
+    refs = sidecars._lock_refs(config)
+
+    assert [(r["path"], r["lock"]) for r in refs] == [(relative, "mise.container.lock")]
+
+    # The env directory must name the lock that records it, and mise.lock keeps the flat layout.
+    (config / "mise.container.lock").write_text(
+        _entry("npm:tool", "1.0.0", "aube", "locks/mise.other/npm-tool/1.0.0", digest),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="must name a version directory"):
+        sidecars._lock_refs(config)
+    (config / "mise.container.lock").unlink()
+    _locks(config, _entry("npm:tool", "1.0.0", "aube", relative, digest))
+    with pytest.raises(ValueError, match="must name a version directory"):
+        sidecars._lock_refs(config)
+
+
 @pytest.mark.parametrize("suffix", ["abcdefg", "ABCDEFGH", "abcdefghi"])
 def test_publish_rejects_malformed_version_directory_hash_suffix(
     tmp_path: Path, suffix: str

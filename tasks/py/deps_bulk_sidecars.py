@@ -42,15 +42,22 @@ def _requires_uv_sidecar(entry: dict[str, Any]) -> bool:
     )
 
 
-def _relative_lock_path(raw: Any, version: str, kind: str) -> PurePosixPath:
+def _relative_lock_path(
+    raw: Any, version: str, kind: str, lock_name: str = "mise.lock"
+) -> PurePosixPath:
     if not isinstance(raw, str) or not raw or "\\" in raw:
         raise ValueError(f"invalid {kind}.path in mise lock: {raw!r}")
     path = PurePosixPath(raw)
+    # mise.lock keeps sidecars at locks/<tool>/<version>; an env lock (mise.<env>.lock) at
+    # locks/mise.<env>/<tool>/<version>, the directory named after that lock file.
+    env_dir = lock_name.removesuffix(".lock")
+    expected_parts = 3 if env_dir == "mise" else 4
     if (
         path.is_absolute()
         or any(part in {"", ".", ".."} for part in path.parts)
-        or len(path.parts) != 3
+        or len(path.parts) != expected_parts
         or path.parts[0] != "locks"
+        or (expected_parts == 4 and path.parts[1] != env_dir)
     ):
         raise ValueError(
             f"{kind}.path must name a version directory under locks/: {raw!r}"
@@ -114,7 +121,9 @@ def _lock_refs(config_dir: Path) -> list[dict[str, str]]:
                         raise ValueError(
                             f"{lock_path.name} has invalid {kind} metadata for {tool}"
                         )
-                    rel = _relative_lock_path(info.get("path"), version, kind)
+                    rel = _relative_lock_path(
+                        info.get("path"), version, kind, lock_path.name
+                    )
                     digest = info.get("digest")
                     if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
                         raise ValueError(
@@ -226,7 +235,7 @@ def _verify_sidecar(config_dir: Path, ref: dict[str, str]) -> None:
     expected_directories = {f"{directory_prefix}-{directory_package}"}
     if ref["kind"] == "aube":
         expected_directories.add(directory_package)
-    if PurePosixPath(ref["path"]).parts[1] not in expected_directories:
+    if PurePosixPath(ref["path"]).parts[-2] not in expected_directories:
         raise ValueError(
             f"{ref['kind']} sidecar directory does not match backend {backend}: {ref['path']}"
         )
