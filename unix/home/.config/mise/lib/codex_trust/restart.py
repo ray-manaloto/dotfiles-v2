@@ -282,11 +282,29 @@ def main() -> int:
         record_trust_change(
             "bootstrap:reviewer-plugins", codex_home=default_codex_home().resolve()
         )
+        # A pinned-plugin bump changes the plugin's hook hashes. Approve the declared plugins that match their
+        # pinned commits before the check below, or every bump fails it; anything else stays for review and
+        # still fails. A repair that changed trust restarts the stale tabs itself, so the scan then finds none.
+        try:
+            repair = ["codex:hook-trust", "--repair", "--managed-plugins-only"]
+            _run("mise", "run", "-q", *repair, timeout=900)
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            sys.stderr.write(
+                f"codex:restart-stale: managed hook-trust repair did not finish cleanly ({exc}); the check decides\n"
+            )
     scan = _json("mise", "run", "-q", "codex:hook-trust", "--stale-sessions", "--json")
     stale = {entry["pid"] for entry in scan["stale_sessions"] if entry["kind"] == "tui"}
     rows = _json("hc", "ls", "--json")["terminals"] if stale else []
     if stale and not dry:
-        _run("mise", "run", "-q", "codex:hook-trust", "--check", "--json", timeout=120)
+        try:
+            check = ["codex:hook-trust", "--check", "--json"]
+            _run("mise", "run", "-q", *check, timeout=120)
+        except RuntimeError:
+            sys.stderr.write(
+                "codex:restart-stale: Codex hook trust has blocking findings, so no tab was restarted. "
+                "Review them with `mise run codex:hook-trust --check`, then `mise run codex:hook-trust --repair`\n"
+            )
+            return 1
     results = [
         _tab(row, stale, Path(scan["codex_home"]), dry, options.wait) for row in rows
     ]
@@ -303,7 +321,10 @@ def main() -> int:
     else:
         sys.stdout.write((summary or "No stale Codex tabs") + "\n")
     if summary and not dry:
-        lead = _get("t45n")
+        try:
+            lead = _get("t45n")
+        except RuntimeError:
+            lead = {}  # no lead tab at that address: the restarts above stand, nobody to tell
         if (lead.get("status") or {}).get("app") == "claude-code" and _layout(
             "t45n"
         ) == (

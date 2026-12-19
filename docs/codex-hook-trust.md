@@ -89,7 +89,10 @@ resolved Codex home path). `codex:hook-trust --stale-sessions` (read-only) compa
 with `ps` start times of running Codex TUI, `exec` and `app-server` processes and
 prints `restart these Codex sessions: <pids>`. The doctor shows the same list as
 a WARN. On the Mac host, a successful repair that changed trust, an applied plugin
-update, and a reviewer-plugin sync that changed a Codex plugin or marketplace run `mise run codex:restart-stale`. CI and guest runs use dry-run
+update, and a reviewer-plugin sync that changed a Codex plugin or marketplace run `mise run codex:restart-stale`. The
+plugin sync passes `--plugin-changed`, which first runs `codex:hook-trust --repair --managed-plugins-only`: a bumped pin
+changes the plugin's hook hashes, and the task restarts no tab while `--check` still reports a blocking finding (it
+exits 1 and names the review commands). CI and guest runs use dry-run
 behavior. To preview the decisions on the host, run
 `mise run codex:restart-stale --dry-run --json`.
 

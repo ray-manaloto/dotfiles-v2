@@ -23,6 +23,8 @@ def touch(name): (root / name).touch()
 def has(name): return (root / name).exists()
 def write(value): print(json.dumps(value))
 if cmd == "mise":
+    if case == "repair-fails" and "--repair" in args: sys.exit(1)
+    if case == "check-fails" and "--check" in args: sys.exit(1)
     write({"codex_home": str(root), "stale_sessions": [{"pid": 100, "kind": "tui"}]})
 elif cmd == "lsof":
     if case != "no-id":
@@ -38,6 +40,7 @@ elif args[0] == "ls":
     write({"terminals":[{"address":"t1","agent":"claude" if case == "other" else "codex"}]})
 elif args[0] == "get":
     if args[1] == "t45n":
+        if case == "no-lead": sys.exit(3)
         write({"status":{"app":"claude-code"}, "labels":{"herdr.space":"space","herdr.tab":"lead"}})
     else:
         busy = case.startswith("working") and not has("waited")
@@ -85,17 +88,7 @@ else: raise AssertionError((cmd,args))
     ],
 )
 def test_restart(case, status, tmp_path, monkeypatch, capsys):
-    for cmd in ("mise", "hc", "herdr-app", "lsof"):
-        executable = tmp_path / cmd
-        executable.write_text(f"#!{sys.executable}\n" + FAKE)
-        executable.chmod(0o755)
-    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
-    monkeypatch.setenv("RESTART_CASE", case)
-    monkeypatch.setenv("RESTART_FIXTURE", str(tmp_path))
-    monkeypatch.setenv("RESTART_UUID", SESSION)
-    for key in ("CI", "DOTFILES_DOCTOR_SCOPE", "HC_TERMINAL_ID"):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(restart, "detect_local_host", lambda _: restart.FleetHost.MAC)
+    _fixture(case, tmp_path, monkeypatch)
     wait = "0.5s" if case == "exit-timeout" else "5s"
     monkeypatch.setattr(
         sys,
@@ -111,3 +104,54 @@ def test_restart(case, status, tmp_path, monkeypatch, capsys):
         assert '"/quit"' in (tmp_path / "calls").read_text()
     if case == "dry":
         assert '"send"' not in (tmp_path / "calls").read_text()
+
+
+def _fixture(case, tmp_path, monkeypatch):
+    for cmd in ("mise", "hc", "herdr-app", "lsof"):
+        executable = tmp_path / cmd
+        executable.write_text(f"#!{sys.executable}\n" + FAKE)
+        executable.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("RESTART_CASE", case)
+    monkeypatch.setenv("RESTART_FIXTURE", str(tmp_path))
+    monkeypatch.setenv("RESTART_UUID", SESSION)
+    for key in ("CI", "DOTFILES_DOCTOR_SCOPE", "HC_TERMINAL_ID"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(restart, "detect_local_host", lambda _: restart.FleetHost.MAC)
+
+
+@pytest.mark.parametrize(
+    ("case", "rc"),
+    [("idle", 0), ("repair-fails", 0), ("no-lead", 0), ("check-fails", 1)],
+)
+def test_plugin_changed_repairs_before_the_check(
+    case, rc, tmp_path, monkeypatch, capsys
+):
+    """A plugin bump runs the managed repair first; the check stays the verdict and a missing lead tab is no failure."""
+    _fixture(case, tmp_path, monkeypatch)
+    recorded = []
+    monkeypatch.setattr(
+        restart, "record_trust_change", lambda *a, **k: recorded.append(a)
+    )
+    monkeypatch.setattr(restart, "default_codex_home", lambda: tmp_path)
+    monkeypatch.setattr(
+        sys, "argv", ["restart-stale", "--json", "--wait", "5s", "--plugin-changed"]
+    )
+    assert restart.main() == rc
+    out, err = capsys.readouterr()
+    mise = [
+        call[4:]
+        for call in map(json.loads, (tmp_path / "calls").read_text().splitlines())
+        if call[0] == "mise"
+    ]
+    assert mise == [
+        ["--repair", "--managed-plugins-only"],
+        ["--stale-sessions", "--json"],
+        ["--check", "--json"],
+    ]
+    assert len(recorded) == 1
+    assert (tmp_path / "closed").exists() == (rc == 0)
+    if rc:
+        assert not out and "blocking findings" in err and "Traceback" not in err
+    else:
+        assert json.loads(out)[0]["status"] == "restarted"

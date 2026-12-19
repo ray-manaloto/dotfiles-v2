@@ -23,6 +23,23 @@ os = "linux"
 run = '[ "${container:-}" != "docker" ] || [ "${MISE_DATA_DIR:-}" != "/opt/mise" ] || { d="$HOME/.local/share/mise"; [ -d "$d" ] && [ "$(stat -c %a "$d")" = 555 ] && [ -z "$(ls -A "$d")" ] && awk "/^\\[/ { s = (\$0 == \"[plugins.\\\"codex@repowise\\\".mcp_servers.repowise]\") } s && /^enabled *= *false/ { f = 1 } END { exit !f }" "$HOME/.codex/config.toml"; }'
 hint = "Something ran mise without MISE_DATA_DIR (/opt/mise) and started a second toolset in ~/.local/share/mise, or the dir lost its 0555 mode. Rename the whole dir aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`), then rerun `mise bootstrap` for the container; the repowise plugin MCP server must stay disabled (assets/codex/config-container.toml)."
 
+# `skills.auto_sync` links a tool's skill into ~/.agents/skills after every install, for whichever data dir ran it. A
+# probe with a scratch MISE_DATA_DIR but the real HOME repoints the links into the scratch dir (2026-12-19), and
+# `mise skills sync` then skips them as "not a link mise made". Probes isolate HOME as well; this catches a leak.
+[doctor.checks.mise-skill-links]
+description = "Every skill link mise recorded in ~/.agents/skills/.mise-skills.json exists and resolves inside this mise data dir, as does its manifest entry"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ]; then echo "SKIP: host check (DOTFILES_DOCTOR_SCOPE=repo)"; exit 0; fi
+s="$HOME/.agents/skills"; [ -f "$s/.mise-skills.json" ] || { echo "SKIP: no mise skills manifest"; exit 0; }
+d=$(cd "${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}" 2>/dev/null && pwd -P) || { echo "mise-skill-links: the mise data dir is missing" >&2; exit 1; }
+rows=$(jq -r '.links | to_entries[] | [.key, .value] | @tsv' "$s/.mise-skills.json") || { echo "mise-skill-links: cannot read $s/.mise-skills.json" >&2; exit 1; }
+bad=$(printf '%s\n' "$rows" | while IFS="$(printf '\t')" read -r n v; do [ -n "$n" ] || continue
+  for p in "$s/$n" "$v"; do t=$(cd "$p" 2>/dev/null && pwd -P) || t=; case "$t" in ("$d"/*) ;; (*) echo "$n: $p resolves to ${t:-nothing}, not inside $d" ;; esac; done; done)
+[ -z "$bad" ] || { printf 'mise-skill-links:\n%s\n' "$bad" >&2; exit 1; }
+'''
+hint = "Remove each named link (`rm ~/.agents/skills/<name>`), make sure the tool is installed (`mise install --force <tool>@<version>` when its install dir has no binary), then run `mise run bootstrap:skills`: mise relinks only a missing link. Details: `mise run doctor:explain mise-skill-links`."
+timeout = "15s"
+
 # Guests only (a mounted agent-secrets folder): the leak-gate patterns agents:secrets-write delivers are linked where
 # tools read them. Checks the link target, mode and size; never reads or prints the patterns.
 [doctor.checks.agent-private-patterns]
