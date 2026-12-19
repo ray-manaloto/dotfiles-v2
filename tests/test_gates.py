@@ -539,7 +539,7 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
         )
         for rel in (*callers, ".github/workflows/ci.yml"):
             (root / rel).unlink()
-        installer.unlink()
+        shutil.rmtree(root / "unix")
 
         # pc:doctor must derive the minimum mise from the installer, and the skill prose is a pin site.
         (root / "tasks" / "pc" / "doctor").write_text(
@@ -2440,16 +2440,19 @@ def test_mise_doctor_clean_strips_mise_env_path_entries(monkeypatch) -> None:
         assert calls[-1][0][0] == str(fake_mise)
 
 
-def test_vm_up_normalizes_usr_local_bin_ownership_for_packslip() -> None:
+def test_mise_installer_normalizes_usr_local_bin_ownership_for_packslip() -> None:
     repo_root = Path(__file__).resolve().parents[1]
-    vm_up = (repo_root / "tasks" / "vm" / "up").read_text(encoding="utf-8")
-    install_idx = vm_up.index('"${tmp_dir}/packslip" install github.com/jdx/mise')
+    installer = (repo_root / "unix/home/.config/mise/assets/mise-install.sh").read_text(
+        encoding="utf-8"
+    )
+    install_idx = installer.index('"${tmp_dir}/packslip" install github.com/jdx/mise')
+    # The installer runs as root, so the normalisation needs no sudo of its own.
     for snippet in (
-        "sudo install -d -o root -g wheel -m 0755 /usr/local/bin",
-        "sudo chown root:wheel /usr/local /usr/local/bin",
-        "sudo chmod 0755 /usr/local /usr/local/bin",
+        "install -d -o root -g wheel -m 0755 /usr/local/bin",
+        "chown root:wheel /usr/local /usr/local/bin",
+        "chmod 0755 /usr/local /usr/local/bin",
     ):
-        assert vm_up.index(snippet) < install_idx
+        assert installer.index(snippet) < install_idx
 
 
 def test_doctor_checks_registry_aliases_and_container_lock_and_daemon_health(

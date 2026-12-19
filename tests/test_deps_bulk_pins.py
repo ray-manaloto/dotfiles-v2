@@ -129,7 +129,7 @@ def _repo_with_real_mise_pin_sites(tmp_path, monkeypatch):
         for site in source_sites
         if site["name"] == "mise"
         and site["kind"] == "github-releases"
-        and site["location"] == "tasks/pc/up"
+        and site["location"] == "unix/home/.config/mise/assets/mise-install.sh"
     ]
     docker_sites = [
         site
@@ -213,7 +213,10 @@ def test_real_mise_pin_group_resolves_release_and_registry_independently(
     (row,) = pins.discover(root)
 
     assert row["name"] == "mise"
-    assert row["owned_paths"] == ["docker/ubuntu/Dockerfile", "tasks/pc/up"]
+    assert row["owned_paths"] == [
+        "docker/ubuntu/Dockerfile",
+        "unix/home/.config/mise/assets/mise-install.sh",
+    ]
     assert row["new_pin"] == release_version
     assert registry_images == ["ghcr.io/jdx/mise"]
     assert resolved_images == [f"ghcr.io/jdx/mise:{release_version}"]
@@ -229,7 +232,8 @@ def test_real_mise_pin_group_resolves_release_and_registry_independently(
 
     dockerfile = (root / "docker/ubuntu/Dockerfile").read_text()
     assert f"ghcr.io/jdx/mise:{release_version}@{new_digest}" in dockerfile
-    assert f'MISE_VER="{release_version}"' in (root / "tasks/pc/up").read_text()
+    installer = root / "unix/home/.config/mise/assets/mise-install.sh"
+    assert f'MISE_VER="{release_version}"' in installer.read_text()
 
 
 def test_pin_discovery_ignores_ambient_git_repository_and_index_overrides(
