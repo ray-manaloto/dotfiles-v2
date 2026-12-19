@@ -209,7 +209,7 @@ def test_upgrade_requires_opt_in(opt_in: bool, offline_env: dict[str, str]) -> N
     commands = calls.read_text().splitlines()
     expected = [
         "-o BatchMode=yes -- fixture /bin/bash -c 'IFS= read -r GH_TOKEN || exit 1;"
-        " export GH_TOKEN; exec /bin/bash -euo pipefail -s'",
+        " export GH_TOKEN; exec sudo -n --preserve-env=GH_TOKEN /bin/bash -s'",
         "run pc:sync --host fixture",
     ]
     if opt_in:
@@ -1369,6 +1369,10 @@ def _doctor_tree(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
     for name in ("doctor", "up"):
         shutil.copy(TASKS / name, tree / "pc" / name)
     shutil.copy(ROOT / "tasks/lib/pc-host.sh", tree / "lib/pc-host.sh")
+    # pc:doctor reads its minimum mise from the shared installer, two levels above tasks/pc.
+    installer = tmp_path / "tree/unix/home/.config/mise/assets/mise-install.sh"
+    installer.parent.mkdir(parents=True)
+    shutil.copy(ROOT / "unix/home/.config/mise/assets/mise-install.sh", installer)
     (tree / "py/pc_stack_doctor.py").write_text('print("LOCAL-PAYLOAD-RAN")\n')
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
