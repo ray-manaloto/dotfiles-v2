@@ -644,7 +644,9 @@ def target_plan(
             VM_NAME,
             "/bin/bash",
             "-lc",
-            'export PATH="/usr/local/bin:$PATH" co="$HOME/dev/dotfiles-v2" && cd "$co" && '
+            # The VM guest's fixed checkout, cloned by tasks/vm/up; trust it as tasks/vm/sync does.
+            'export PATH="/usr/local/bin:$PATH" co="$HOME/dev/dotfiles-v2" && '  # dev-root: ok
+            'export MISE_TRUSTED_CONFIG_PATHS="$co:$HOME/.config/mise" && cd "$co" && '
             'python3 -I -B tasks/py/rollout_verify.py --root "$co" --sha '
             + shlex.quote(expect_sha),
         ]
