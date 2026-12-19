@@ -1049,6 +1049,24 @@ def test_shipkit_land_gh_resolves_gh_without_mise_data_dir_in_minimal_helper_env
     assert p3.returncode != 0
 
 
+def test_shipkit_land_gh_prints_mise_data_dir_for_the_gh_wrapper(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The guest gh wrapper (git credential helper) reuses this restore logic: the flag prints only the directory."""
+    ns = runpy.run_path(
+        str(REPO_ROOT / "unix/home/.local/bin/shipkit-land-gh"), run_name="under_test"
+    )
+    main = ns["main"]
+    monkeypatch.setattr(sys, "argv", ["shipkit-land-gh", ns["PRINT_MISE_DATA_DIR"]])
+    monkeypatch.setenv("MISE_DATA_DIR", "/opt/mise")
+    assert main() == 0
+    assert capsys.readouterr().out == "/opt/mise\n"
+    monkeypatch.delenv("MISE_DATA_DIR")
+    monkeypatch.setitem(main.__globals__, "ensure_guest_mise_env", lambda: None)
+    assert main() == 1
+    assert capsys.readouterr().out == ""
+
+
 def test_shipkit_land_gh_resolve_fnox_falls_back_when_mise_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

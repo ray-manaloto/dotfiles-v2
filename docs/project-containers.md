@@ -259,6 +259,11 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
 - **Landing under minimal helper env:** `unix/home/.local/bin/shipkit-land-gh` restores
   `MISE_DATA_DIR` from `/etc/profile.d/dotfiles-v2-env.sh` or `/opt/mise/installs` when
   `shipkit pr land`'s allowlisted helper environment omits it, and resolves `fnox` via `mise which`.
+  The guest `gh` wrapper (git's `!gh auth git-credential`, which also runs under that minimal env during
+  `shipkit pr land`'s `git pull --ff-only`) restores it through
+  `shipkit-land-gh --shipkit-land-print-mise-data-dir`, so `mise which` never falls back to the read-only
+  `~/.local/share/mise`; the `gh-credential-land-env` doctor check runs a `git credential fill` under that env
+  (shipkit issue 23: keeping `MISE_DATA_DIR` in shipkit's allowlist would make both workarounds redundant).
   `unix/home/.config/fnox/land/guest-{linux,vm}.toml` allow `/graphql` and `/repos/ray-manaloto/<repo>`
   for every GitHub App lease in `unix/home/.config/fnox/agents.toml` (enforced by `config-hygiene`),
   matching `shipkit pr land`'s `repo view` and `api repos/<owner>/<repo>` calls.
