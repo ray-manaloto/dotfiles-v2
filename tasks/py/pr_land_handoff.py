@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pr_finish
+from betterleaks_cli import stdin_scan
 from lockstep_sync import write_json
 from pr_ship_receipts import load_receipts
 
@@ -49,13 +50,7 @@ def check_handoff_data(payload):
     if (
         re.search(r"://[^/?#\s]*@", payload)
         or subprocess.run(
-            [
-                "betterleaks",
-                "stdin",
-                "--no-banner",
-                "--redact",
-                "--no-allow-signatures",
-            ],
+            stdin_scan(),
             input=payload,
             text=True,
             stdout=subprocess.DEVNULL,

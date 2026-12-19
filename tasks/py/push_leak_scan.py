@@ -16,6 +16,10 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import betterleaks_cli
 
 # betterleaks 2: findings print by default, and `-v`/`--verbose` would turn on credential validation
 # (requests to provider APIs), so it must never be passed here. `--include=merges` scans merge patches
@@ -224,15 +228,8 @@ def range_log_opts(from_ref: str, to_ref: str) -> list[str]:
 
 
 def betterleaks_major() -> int:
-    """Major version of the betterleaks on PATH; an unreadable answer is 2, the pinned release."""
-    try:
-        out = subprocess.run(
-            ["betterleaks", "--version"], capture_output=True, text=True, check=False
-        ).stdout
-    except OSError:
-        return 2
-    match = re.search(r"(\d+)\.\d+\.\d+", out)
-    return int(match.group(1)) if match else 2
+    """Major version of the betterleaks on PATH (shared with the other scans: betterleaks_cli)."""
+    return betterleaks_cli.major()
 
 
 def scan_with_betterleaks_v1(opts: list[str]) -> int:

@@ -34,6 +34,9 @@ import urllib.request
 from pathlib import Path, PurePosixPath
 from typing import IO, Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import betterleaks_cli
+
 ACCEPT = ", ".join(
     (
         "application/vnd.oci.image.manifest.v1+json",
@@ -249,41 +252,39 @@ def _decompressed(response: Any, media_type: str) -> tuple[Any, Any]:
 def betterleaks_findings(
     binary: str, config: str, root: Path, report: Path
 ) -> list[dict[str, Any]]:
-    result = subprocess.run(
-        [
-            binary,
-            "fs",
-            "--config",
-            config,
-            "--redact",
-            "--no-banner",
-            "--silent",
-            "--log-level",
-            "error",
-            "--output",
-            str(report),
-            "--exit-code",
-            "0",
-            "--",
-            str(root),
-        ],
-        check=False,
-    )
+    v2 = betterleaks_cli.major(binary) >= 2
+    if v2:
+        command = [
+            binary, "fs", "--config", config, "--redact", "--no-banner", "--silent",
+            "--log-level", "error", "--output", str(report), "--exit-code", "0", "--", str(root),
+        ]  # fmt: skip
+    else:
+        command = [
+            binary, "dir", str(root), "--config", config, "--redact", "--no-banner",
+            "--log-level", "error", "--report-format", "json", "--report-path", str(report),
+            "--exit-code", "0",
+        ]  # fmt: skip
+    result = subprocess.run(command, check=False)
     if result.returncode != 0:
         raise ScanError(f"betterleaks exited {result.returncode}")
-    data = json.loads(report.read_text(encoding="utf-8") or "{}")
-    # betterleaks 2 writes {"schema_version", "findings", "scan"}; version 1 wrote a bare array.
-    findings = data.get("findings") if isinstance(data, dict) else data
-    return findings if isinstance(findings, list) else []
+    data = json.loads(report.read_text(encoding="utf-8") or ("{}" if v2 else "[]"))
+    # betterleaks 2 always writes {"schema_version", "findings": [...], "scan"}; 1.x wrote a bare array.
+    # Any other shape is a scan that did not report, never "no findings".
+    findings = data.get("findings") if v2 and isinstance(data, dict) else data
+    if not isinstance(findings, list) or (v2 and not isinstance(data, dict)):
+        raise ScanError("betterleaks wrote a report without a findings list")
+    return findings
 
 
 def finding_rule(item: dict[str, Any]) -> str:
-    return str(item.get("rule_id") or "?")
+    return str(item.get("rule_id") or item.get("RuleID") or "?")
 
 
 def finding_path(item: dict[str, Any]) -> str:
     location = item.get("location")
-    return str(location.get("path", "")) if isinstance(location, dict) else ""
+    if isinstance(location, dict):
+        return str(location.get("path", ""))
+    return str(item.get("File") or "")
 
 
 def scan(args: argparse.Namespace) -> int:
