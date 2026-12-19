@@ -1925,6 +1925,13 @@ def _gh_json(root: Path, query: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _run_id(run: dict) -> int:
+    try:
+        return int(run.get("id", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 # Jobs that exist only to publish the GHCR layer cache or measure the build; D-row "merge-queue CI": advisory.
 CI_ADVISORY_JOB_PREFIXES = ("Image Build", "Image Cache")
 
@@ -1949,7 +1956,7 @@ def merge_group_success(root: Path, sha: str) -> str:
         and r.get("status") == "completed"
         and r.get("conclusion") == "success"
     ]
-    return str(max(int(r.get("id", 0)) for r in ok)) if ok else ""
+    return str(max(_run_id(r) for r in ok)) if ok else ""
 
 
 def push_run_report(root: Path, sha: str, ref: str) -> tuple[list[str], list[str]]:
@@ -1971,7 +1978,7 @@ def push_run_report(root: Path, sha: str, ref: str) -> tuple[list[str], list[str
         return [], [
             "WARNING: main push CI run not visible yet; its image cache export is unproven"
         ]
-    run = max(runs, key=lambda r: int(r.get("id", 0)))
+    run = max(runs, key=_run_id)
     jobs_data = _gh_json(
         root,
         f"repos/{{owner}}/{{repo}}/actions/runs/{run.get('id')}/jobs?per_page=100",
@@ -2039,7 +2046,7 @@ def ci_state(root: Path, sha: str, ref: str = "main") -> tuple[str, str]:
     runs = [r for r in runs if r.get("head_sha") == sha]
     if not runs:
         return "pending", "no ci.yml push run for this sha yet"
-    run = max(runs, key=lambda r: int(r.get("id", 0)))
+    run = max(runs, key=_run_id)
     if run.get("status") != "completed":
         return "pending", f"ci run {run.get('id')} is {run.get('status')}"
     conclusion = run.get("conclusion")

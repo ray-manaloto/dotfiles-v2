@@ -128,10 +128,10 @@ def test_a_running_sync_refuses_without_the_override_whatever_the_last_receipt_s
         receipt("r1", "failed", 1, pc="failed"),
     ):
         state = _running_state(tmp_path / last["status"], last)
-        for flag in ("", "r1"):
+        flags = ("", "r1") if last["status"] == "ok" else ("",)
+        for flag in flags:  # a red verdict plus the override is the new test below
             ok, line = sr.gate(flag, REASON if flag else "", state, True)
-            if last["status"] == "ok" or not flag:
-                assert not ok and "running" in line and "c" * 12 in line
+            assert not ok and "running" in line and "c" * 12 in line
 
 
 def test_the_override_passes_a_running_sync_only_for_the_red_run_it_names(tmp_path):

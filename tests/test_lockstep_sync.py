@@ -894,7 +894,7 @@ def test_the_verdict_rereads_the_push_run_and_fails_on_a_shared_job(lk: Env) -> 
         "--ci-gate",
         "verified: merge_group ci run 9 concluded success",
     )
-    assert proc.returncode != 0 or lk.last()["status"] == "failed"
+    assert proc.returncode != 0
     assert (
         lk.last()["status"] == "failed"
         and "Bootstrap Convergence failure" in lk.last()["error"]
