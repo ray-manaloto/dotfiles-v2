@@ -92,8 +92,19 @@ def profile():
     return f"guest-{kind}"
 
 
+PRINT_MISE_DATA_DIR = "--shipkit-land-print-mise-data-dir"
+
+
 def main():
     ensure_guest_mise_env()
+    if sys.argv[1:] == [PRINT_MISE_DATA_DIR]:
+        # One implementation for the guest gh wrapper (git credential helper), which runs
+        # under the same minimal environment. Prints the restored directory, never a secret.
+        data_dir = os.environ.get("MISE_DATA_DIR")
+        if not data_dir:
+            return 1
+        sys.stdout.write(data_dir + "\n")
+        return 0
     config = Path.home() / ".config/fnox/land" / (profile() + ".toml")
     gh = command("mise", "-C", str(Path.home()), "which", "--tool", "github-cli", "gh")
     fnox = resolve_fnox()
