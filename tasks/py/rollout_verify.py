@@ -24,6 +24,8 @@ TIMEOUT_S = 300
 def _run(argv: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         argv,
+        # A read-only probe of a checkout others are committing to: never take git's optional index.lock.
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,
