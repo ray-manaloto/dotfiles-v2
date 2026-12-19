@@ -89,7 +89,9 @@ def test_a_new_tool_is_not_a_major_update():
 
 def test_check_names_each_drift(tmp_path, monkeypatch):
     toml = tmp_path / "mise.toml"
-    toml.write_text('[upgrade_prs.groups.extra]\ntools = ["x"]\n')
+    toml.write_text(
+        '[deps.orphan.upgrade]\nplan = "p"\n[upgrade_prs.groups.extra]\ntools = ["x"]\n'
+    )
     workflow = tmp_path / "w.yml"
     workflow.write_text("run: mise upgrade --pr\n")
     monkeypatch.setattr(policy, "HELD", [*policy.HELD, "held-hk"])
@@ -101,6 +103,7 @@ def test_check_names_each_drift(tmp_path, monkeypatch):
     problems = policy.check(toml, workflow)
     assert "extra: in mise.toml but in no schedule list" in problems
     assert "held-hk: listed 2 times" in problems
+    assert "deps.orphan: custom provider in no upgrade group" in problems
     assert any(p.startswith("mise: auto-merged") for p in problems)
     assert any("does not call mise_upgrade_policy.py automerge" in p for p in problems)
 

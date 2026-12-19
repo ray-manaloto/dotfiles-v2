@@ -166,8 +166,16 @@ def automerge(branch, body, diff=""):
 
 def check(mise_toml, workflow=None):
     with open(mise_toml, "rb") as handle:
-        declared = list(tomllib.load(handle).get("upgrade_prs", {}).get("groups", {}))
+        config = tomllib.load(handle)
+    groups = config.get("upgrade_prs", {}).get("groups", {})
+    declared = list(groups)
     listed = SCHEDULED + MONTHLY + HELD
+    # A custom provider no group names never runs: its pins would go stale unnoticed.
+    providers = [
+        name
+        for name, dep in config.get("deps", {}).items()
+        if isinstance(dep, dict) and "upgrade" in dep
+    ]
     problems = [
         f"{name}: in mise.toml but in no schedule list"
         for name in declared
@@ -190,6 +198,11 @@ def check(mise_toml, workflow=None):
     ]
     problems += [
         f"{name}: held but auto-merged" for name in HELD if name not in NO_AUTOMERGE
+    ]
+    problems += [
+        f"deps.{name}: custom provider in no upgrade group"
+        for name in providers
+        if not any(isinstance(g, dict) and name in g for g in groups.values())
     ]
     if "mise" not in NO_AUTOMERGE:
         problems.append(

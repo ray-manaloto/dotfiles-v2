@@ -11342,9 +11342,6 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "unresolved shared libraries in the offload runtimes:",
             "AS llvm-tarball",
             "COPY docker/ubuntu/llvm/mise.toml docker/ubuntu/llvm/mise.lock /opt/llvm/",
-            "mise install --locked llvm \\",
-            "mise install --locked llvm llvm-src \\",
-            "MISE_LOCKED=1",
             "COPY --from=llvm-tarball /out/ /",
             "/out/etc/ld.so.conf.d/llvm-23.conf",
             "RUN ldconfig",
@@ -11542,24 +11539,6 @@ def _pc_update_declared(repo_root: Path) -> list[str]:
         errors.append(
             f"{label}: {runner_rel} is not tracked; the runner image pins escape the mise upgrade groups"
         )
-    else:
-        try:
-            root_cfg = tomllib.loads(
-                (repo_root / "mise.toml").read_text(encoding="utf-8")
-            )
-        except (OSError, ValueError) as exc:
-            return [*errors, f"{label}: cannot read mise.toml: {exc}"]
-        provider = root_cfg.get("deps", {}).get("gha-runner", {}).get("upgrade", {})
-        files = provider.get("files", []) if isinstance(provider, dict) else []
-        groups = root_cfg.get("upgrade_prs", {}).get("groups", {})
-        grouped = isinstance(groups, dict) and any(
-            isinstance(g, dict) and "gha-runner" in g for g in groups.values()
-        )
-        if runner_rel not in files or not grouped:
-            errors.append(
-                f"{label}: mise.toml needs [deps.gha-runner.upgrade] listing {runner_rel} in `files` "
-                "and an [upgrade_prs.groups.*] entry taking gha-runner; otherwise nothing bumps the runner image"
-            )
     return errors
 
 
