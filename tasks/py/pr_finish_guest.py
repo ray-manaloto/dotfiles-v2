@@ -383,6 +383,13 @@ class Guest:
             if args[0] == "pr:land"
             else ""
         )
+        if project_repo(self.name) and args[0] == "pr:land":
+            # A project's task has no caller-directory setting, and `mise -C` would run it in the main checkout, where
+            # `shipkit pr land` has no worktree to land. Run it as the project's own agents do, from the worktree with its
+            # own task definitions: the owner has just merged exactly this reviewed sha.
+            launch = f'{pin}MISE_TRUSTED_CONFIG_PATHS="$proj:$wt" mise run {shlex.join(args)} </dev/null 2>&1'
+        else:
+            launch = f'{pin}DOTFILES_CALLER_DIR="$dir" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" mise -C "$proj" run {shlex.join(args)} </dev/null 2>&1'
         got = self.sh(
             f'wt={shlex.quote(self.path)}\nproj="$PWD"\nsec task\n'
             # The guest agent may still be working: a task runs only on the worktree exactly as it was verified.
@@ -394,7 +401,7 @@ class Guest:
             # Only `pr:land` works on the worktree; the learn tasks take explicit paths and run from the guest's main
             # checkout, so a PR's own Python or tool pins never reach them.
             f"  dir={'$wt' if in_worktree else '$proj'}\n"
-            f'  out="$(cd "$dir" && {pin}DOTFILES_CALLER_DIR="$dir" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" mise -C "$proj" run {shlex.join(args)} </dev/null 2>&1)"; rc=$?\nfi\n'
+            f'  out="$(cd "$dir" && {launch})"; rc=$?\nfi\n'
             'echo "$rc"\nprintf \'%s\\n\' "$out"\n',
             timeout=TASK_TIMEOUT_S,
         )

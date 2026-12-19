@@ -417,3 +417,22 @@ def test_no_required_checks_fallback_is_for_project_guests_only(monkeypatch):
     for guest in ("ctr-pc", ""):
         with pytest.raises(pf.Fail, match="no required checks reported"):
             pf.check_pr(SimpleNamespace(**base, guest=guest), view, "o/r")
+
+
+def test_project_land_runs_from_the_worktree_not_the_main_checkout():
+    seen = []
+
+    def runner(argv, input, **kw):
+        seen.append(input)
+        nonce = input.split("NONCE=")[1].split()[0]
+        out = f"@@{nonce}@@ task\n0\nlanded\n@@{nonce}@@ end\n"
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    for name, repo, in_proj in (
+        ("proj-skills", "ray-manaloto/skills", False),
+        ("ctr-pc", "ray-manaloto/dotfiles-v2", True),
+    ):
+        guest = gm.Guest(name, Path("/x"), repo, runner=runner)
+        guest.path, guest.sha, guest.branch, guest.plan_id = "/w", "a" * 40, "wt/b", "P"
+        guest.run_task(["pr:land", "--pr", "7"])
+        assert ('mise -C "$proj" run pr:land' in seen[-1]) is in_proj

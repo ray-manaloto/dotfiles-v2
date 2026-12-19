@@ -947,10 +947,18 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
         return verdict
     # The run list can lag the dispatch response. Concurrent finishers and
     # retries in this checkout must watch the same run through that window.
-    git_dir = Path(
-        run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()
-    )
-    marker = git_dir / f"pr-review-{args.pr}-{args.sha}.run"
+    if args.guest and guest_module().project_repo(args.guest):
+        # No dotfiles-v2 checkout is involved: the marker lives in the state directory, named by repository.
+        git_dir = state_dir() / "review-dispatch"
+        git_dir.mkdir(parents=True, exist_ok=True)
+        marker = git_dir / f"{repo['name'].replace('/', '-')}-{args.pr}-{args.sha}.run"
+    else:
+        git_dir = Path(
+            run(
+                ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
+            ).strip()
+        )
+        marker = git_dir / f"pr-review-{args.pr}-{args.sha}.run"
     with marker.open("a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         handle.seek(0)
