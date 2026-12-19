@@ -712,40 +712,56 @@ def test_apply_system_answer_lists_changes_and_held_resources_once():
     ]
 
 
+def _first_wait_ends_with(monkeypatch, ready, error):
+    """The step's first wait ends with `error` (its timeout, or an interrupt) only once the script has
+    written `ready`, so its trap is installed whatever the machine's load; later waits are the real ones."""
+    real = pu.subprocess.Popen.communicate
+    state = {"first": True}
+
+    def communicate(self, *args, **kwargs):
+        if state.pop("first", False):
+            for _ in range(600):
+                if ready.exists():
+                    break
+                pu.time.sleep(0.05)
+            assert ready.exists(), "the step never started"
+            raise error
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(pu.subprocess.Popen, "communicate", communicate)
+
+
 def test_a_timed_out_step_is_ended_by_group_and_waited_for(monkeypatch, tmp_path):
     """The child of the timed-out step outlives its parent shell: the helper waits for it, too."""
-    marker = tmp_path / "child-ended"
-    script = f"(trap 'sleep 0.3; touch {marker}; exit 0' TERM; sleep 30 & wait) & wait"
-    monkeypatch.setattr(pu, "SETTLE_SECONDS", 10)
-    rc, out = pu.sh_settled(["bash", "-c", script], timeout=0.5)
+    marker, ready = tmp_path / "child-ended", tmp_path / "ready"
+    script = (
+        f"(trap 'sleep 0.3; touch {marker}; exit 0' TERM; touch {ready}; sleep 30 & wait)"
+        " & wait"
+    )
+    monkeypatch.setattr(pu, "SETTLE_SECONDS", 30)
+    _first_wait_ends_with(monkeypatch, ready, pu.subprocess.TimeoutExpired("step", 1))
+    rc, out = pu.sh_settled(["bash", "-c", script], timeout=1)
     assert (rc, marker.exists()) == (124, True), out
 
 
 def test_a_timed_out_step_that_does_not_end_is_reported_as_still_running(
-    monkeypatch,
+    monkeypatch, tmp_path
 ):
+    ready = tmp_path / "ready"
     monkeypatch.setattr(pu, "SETTLE_SECONDS", 0.5)
-    script = "trap '' TERM; sleep 5 & wait"
-    rc, out = pu.sh_settled(["bash", "-c", script], timeout=0.3)
+    script = f"trap '' TERM; touch {ready}; sleep 5 & wait"
+    _first_wait_ends_with(monkeypatch, ready, pu.subprocess.TimeoutExpired("step", 1))
+    rc, out = pu.sh_settled(["bash", "-c", script], timeout=1)
     assert rc == 125 and "has not ended" in out
 
 
 def test_an_interrupt_while_waiting_ends_the_detached_step_before_it_propagates(
     monkeypatch, tmp_path
 ):
-    marker = tmp_path / "ended"
-    script = f"trap 'touch {marker}; exit 0' TERM; sleep 30 & wait"
-    monkeypatch.setattr(pu, "SETTLE_SECONDS", 10)
-    real = pu.subprocess.Popen.communicate
-    state = {"first": True}
-
-    def interrupted(self, *args, **kwargs):
-        if state.pop("first", False):
-            pu.time.sleep(0.3)  # let bash install its trap
-            raise KeyboardInterrupt
-        return real(self, *args, **kwargs)
-
-    monkeypatch.setattr(pu.subprocess.Popen, "communicate", interrupted)
+    marker, ready = tmp_path / "ended", tmp_path / "ready"
+    script = f"trap 'touch {marker}; exit 0' TERM; touch {ready}; sleep 30 & wait"
+    monkeypatch.setattr(pu, "SETTLE_SECONDS", 30)
+    _first_wait_ends_with(monkeypatch, ready, KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
         pu.sh_settled(["bash", "-c", script], timeout=30)
     assert marker.exists()
