@@ -837,6 +837,18 @@ def test_host_hygiene_wrappers_from_live_tracked_configs_are_declared(
     )
     (home / "proj/mise.toml").write_text('[wrappers.cargo]\nrun = "cargo"\n')
     (home / "thirdparty/mise.toml").write_text('[wrappers.gh]\nrun = "fnox"\n')
+    # #140's case: a live clone of someone else's repository is tracked but never owns a wrapper.
+    (home / "other").mkdir()
+    (home / "other/mise.toml").write_text('[wrappers.jq]\nrun = "jq"\n')
+    for repo, url in (
+        ("proj", "https://github.com/ray-manaloto/cpp-core.git"),
+        ("other", "https://github.com/thehumanworks/bootstrap.git"),
+    ):
+        subprocess.run(["git", "init", "-q", str(home / repo)], check=True)
+        subprocess.run(
+            ["git", "-C", str(home / repo), "remote", "add", "origin", url], check=True
+        )
+    (tracked / "d").symlink_to(home / "other/mise.toml")
     (tracked / "a").symlink_to(home / "proj/mise.toml")
     (tracked / "b").symlink_to(home / "thirdparty/mise.toml")
     (tracked / "c").symlink_to(home / "removed/mise.toml")
@@ -856,3 +868,40 @@ def test_host_hygiene_wrappers_from_live_tracked_configs_are_declared(
     detail = doc_mod._orphan_wrapper_detail(other, mise_dir, tmp_path / "state")
     assert "no tracked mise config declares it (1 tracked config link(s)" in detail
     assert "host:prune --apply" in detail
+    jq = tmp_path / "jq"
+    jq.write_text("")
+    detail = doc_mod._orphan_wrapper_detail(jq, mise_dir, tmp_path / "state")
+    assert (
+        "~/other/mise.toml (not an owned project: origin "
+        "https://github.com/thehumanworks/bootstrap.git)" in detail
+    )
+
+
+def test_host_hygiene_probe_timeout_fails_and_says_it_timed_out(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A probe that hits its limit is still a failure, and the message names the timeout, never a finding."""
+    doc_mod = load_module("doctor_checks")
+    home = tmp_path / "home"
+    (home / ".config/mise").mkdir(parents=True)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("MISE_STATE_DIR", str(tmp_path / "state"))
+
+    def fake_check_output(cmd, **kw):
+        if "bin-paths" in cmd:
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        return "[]" if "skills" in cmd else ""
+
+    monkeypatch.setattr(doc_mod.subprocess, "check_output", fake_check_output)
+    monkeypatch.setattr(doc_mod.shutil, "which", lambda _cmd: None)
+    errors, _ = doc_mod.check_host_hygiene(_repo_root())
+    timed_out = [e for e in errors if e.startswith("probe-timed-out:")]
+    assert timed_out == [
+        "probe-timed-out: `mise bin-paths` timed out after "
+        f"{doc_mod.HOST_HYGIENE_PROBE_TIMEOUT_S}s (limit HOST_HYGIENE_PROBE_TIMEOUT_S; host load?); "
+        "the check could not verify this item"
+    ]
+    assert not any(e.startswith("mise-bin-paths-failed") for e in errors)

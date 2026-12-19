@@ -131,6 +131,7 @@ from mise_staging_prune import (
     prune_staging,
     install_reference_reasons,
 )
+from project_wrappers import owned_project_config
 
 mise_dir = home / ".config" / "mise"
 state_dir = Path(os.environ.get("MISE_STATE_DIR", str(home / ".local" / "state" / "mise")))
@@ -272,9 +273,13 @@ def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str]]:
                 continue
             if not target.is_file() or _is_ignored(target, ignored_prefixes):
                 continue
-            # A live tracked config (a project or worktree in use) owns its [wrappers]; only ignored or removed
-            # configs leave orphans (the host-hygiene check applies the same rule).
-            _collect_tools_from_toml(target, used_tools, declared_wrappers)
+            # A live tracked config of an owned project (a lead's project or worktree in use) owns its [wrappers];
+            # third-party, ignored and removed configs leave orphans (host-hygiene applies the same rule, #140).
+            _collect_tools_from_toml(
+                target,
+                used_tools,
+                declared_wrappers if owned_project_config(target) else None,
+            )
     return declared_wrappers, used_tools
 
 
