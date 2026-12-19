@@ -25,7 +25,7 @@ Use the cost-tiered reviewers by default and keep synthesis in the lead session.
 
 ### Claude Code (`2.1.332+`, lead on `opus` / `medium`, no advisor)
 
-The advisor is retired (`docs/harness-config.md`, Choosing a model). When flagship verification is explicitly required on a final review gate, run one extra read-only critic with explicit `model: fable` after `mise run env:quota --harness claude --json` shows headroom in its `Weekly · Fable` window. All 8 critic personas use plugin-pinned `tools: [Read, Grep, Glob]`:
+The advisor is retired (`docs/harness-config.md`, Choosing a model). When flagship verification is explicitly required on a final review gate, run one extra read-only critic with explicit `model: fable` after `mise run env:quota --harness claude --json` shows headroom in its `Weekly · Fable` window (a missing window means no confirmed headroom). All 8 critic personas use plugin-pinned `tools: [Read, Grep, Glob]`:
 
 | Agent Type | Tier | Explicit `model` / `effort` |
 |---|---|---|
