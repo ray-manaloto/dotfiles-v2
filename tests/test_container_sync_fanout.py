@@ -173,7 +173,15 @@ class Rig:
         )
         for dependency in map(
             Path,
-            ("tasks/lib/container-mise-rollback.sh", "tasks/lib/project-workspace.sh"),
+            (
+                "tasks/lib/container-mise-rollback.sh",
+                "tasks/lib/project-workspace.sh",
+                "tasks/lib/guest-state.sh",
+                "docker/ubuntu/guest-state.jq",
+                "docker/ubuntu/guest-state.json",
+                "docker/ubuntu/guest-ports.jq",
+                "docker/ubuntu/guest-ports.json",
+            ),
         ):
             (proj / dependency.parent).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO / dependency, proj / dependency)
