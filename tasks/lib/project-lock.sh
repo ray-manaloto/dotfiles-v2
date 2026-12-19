@@ -150,13 +150,14 @@ take_project_lock() {
 			while _project_lock_alive "$$" && kill -0 "${project_lock_ssh_pid}" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop ]]; do sleep 1; done
 			# The marker is written even during the run's own recovery (exiting): the lock is gone either way.
 			if _project_lock_alive "$$" && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop ]]; then
-				echo "project lock session for ${project_lock_path} on ${host} was lost; stopping this run so it cannot overlap another" >&2
+				echo "project lock session for ${project_lock_path} on ${host} was lost; leaving a retained marker so no other run starts" >&2
 				_project_lock_mark_over_new_ssh 1 || echo "could not write the retained marker ${project_lock_path} on ${host}; no other run is excluded while this one recovers" >&2
 			fi
 			# The marker ssh took a while: the run may have finished or started its own recovery meanwhile.
 			if _project_lock_alive "$$" && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; then
 				# TERM the holder first so its trap is pending, then stop its other children (never this monitor, itself a child):
 				# a foreground child (docker exec, ssh) would otherwise delay the trap until it returns.
+				echo "stopping this run: its lock is gone and it is not yet recovering" >&2
 				me="$(sh -c 'echo $PPID')"
 				kill -TERM "$$" 2>/dev/null
 				for child in $(pgrep -P "$$"); do
