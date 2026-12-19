@@ -1,0 +1,235 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+# Compaction checks (owner rulings 2026-12-19, D149, #810, #711). Shell `run =` state checks: the
+# PR body carries one red and one green run of each.
+
+[doctor.checks.compaction-d149]
+description = "Compaction settings match D149 and the 2026-12-19 rulings: no explicit Claude window, DISABLE_AUTO_COMPACT, DISABLE_COMPACT, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, idleCompaction false or autoCompactEnabled false (managed and live); no Codex model_auto_compact_token_limit (managed and live); compact_prompt keeps every compact-rulings instruction line"
+timeout = "30s"
+run = '''
+python3 -I -B - <<'PY'
+import json
+import os
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+errors = []
+ENV_KEYS = (
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+    "DISABLE_AUTO_COMPACT",
+    "DISABLE_COMPACT",
+)
+BAD_TEXT = [(re.compile(r'"%s"' % k), k) for k in ("autoCompactWindow",) + ENV_KEYS]
+BAD_TEXT += [
+    (re.compile(r'"idleCompaction"\s*:\s*false'), "idleCompaction: false"),
+    (re.compile(r'"autoCompactEnabled"\s*:\s*false'), "autoCompactEnabled: false"),
+]
+LIMIT_RE = re.compile(r"^\s*model_auto_compact_token_limit\s*=", re.M)
+
+mise = Path("unix/home/.config/mise/assets")
+claude_files = sorted(
+    [*(mise / "claude").glob("*.json"), *(mise / "claude").glob("*.json.tera"),
+     *Path("unix/home/.claude").glob("*.json")]
+)
+for path in claude_files:
+    text = path.read_text(encoding="utf-8")
+    for rx, label in BAD_TEXT:
+        if rx.search(text):
+            errors.append(f"{path}: sets {label} (D149: built-in window, no compaction overrides)")
+codex_files = sorted(p for p in (mise / "codex").rglob("*.toml*") if p.is_file())
+for path in codex_files:
+    if LIMIT_RE.search(path.read_text(encoding="utf-8")):
+        errors.append(f"{path}: sets model_auto_compact_token_limit (ruling 2026-12-19: built-in default)")
+
+script = Path("unix/home/.local/share/claude-mods/compact-rulings/hooks/precompact_rulings.py")
+m = re.search(r'INSTRUCTIONS = """\\\n(.*?)"""', script.read_text(encoding="utf-8") if script.is_file() else "", re.S)
+want = [l for l in (m.group(1).splitlines() if m else []) if l.strip()]
+if not want:
+    errors.append(f"{script}: no INSTRUCTIONS block to compare compact_prompt with")
+common = mise / "codex/config-common.toml"
+try:
+    managed_prompt = tomllib.loads(common.read_text(encoding="utf-8")).get("compact_prompt", "")
+except (OSError, tomllib.TOMLDecodeError) as exc:
+    managed_prompt = ""
+    errors.append(f"{common}: unreadable ({exc})")
+missing = [l for l in want if l not in managed_prompt.splitlines()]
+if missing:
+    errors.append(f"{common}: compact_prompt lacks {len(missing)} compact-rulings line(s), first: {missing[0]!r}")
+
+live = not (os.environ.get("CI") or os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo")
+if live:
+    home = Path.home()
+    settings = home / ".claude/settings.json"
+    try:
+        data = json.loads(settings.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        data = None
+        errors.append(f"live {settings}: unreadable ({exc}); run `mise dot apply`")
+    if isinstance(data, dict):
+        env = data.get("env") if isinstance(data.get("env"), dict) else {}
+        for key in ENV_KEYS:
+            if key in env:
+                errors.append(f"live {settings}: env sets {key}")
+        if data.get("autoCompactWindow") is not None:
+            errors.append(f"live {settings}: autoCompactWindow={data['autoCompactWindow']!r}")
+        for model, cfg in (data.get("modelSettings") or {}).items():
+            if isinstance(cfg, dict) and cfg.get("autoCompactWindow") is not None:
+                errors.append(f"live {settings}: modelSettings.{model}.autoCompactWindow={cfg['autoCompactWindow']!r} (`/autocompact auto` clears it)")
+        if data.get("idleCompaction") is False:
+            errors.append(f"live {settings}: idleCompaction is false")
+        if data.get("autoCompactEnabled") is False:
+            errors.append(f"live {settings}: autoCompactEnabled is false")
+    for key in ENV_KEYS:
+        if key in os.environ:
+            errors.append(f"live process environment sets {key}")
+    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    codex_cfg = codex_home / "config.toml"
+    if codex_cfg.is_file():
+        for path in sorted([codex_cfg, *codex_home.glob("*.config.toml")]):
+            try:
+                doc = tomllib.loads(path.read_text(encoding="utf-8"))
+            except (OSError, tomllib.TOMLDecodeError) as exc:
+                errors.append(f"live {path}: unreadable ({exc})")
+                continue
+            if "model_auto_compact_token_limit" in doc:
+                errors.append(f"live {path}: model_auto_compact_token_limit={doc['model_auto_compact_token_limit']!r}")
+            for name, prof in (doc.get("profiles") or {}).items():
+                if isinstance(prof, dict) and "model_auto_compact_token_limit" in prof:
+                    errors.append(f"live {path}: profiles.{name}.model_auto_compact_token_limit set")
+        live_prompt = tomllib.loads(codex_cfg.read_text(encoding="utf-8")).get("compact_prompt", "")
+        if managed_prompt and live_prompt != managed_prompt:
+            errors.append(f"live {codex_cfg}: compact_prompt differs from assets/codex/config-common.toml; run `mise dot apply`")
+if errors:
+    print("\n".join(f"compaction-d149: {e}" for e in errors), file=sys.stderr)
+    sys.exit(1)
+scope = "managed and live" if live else "managed only (live skipped: CI or DOTFILES_DOCTOR_SCOPE=repo)"
+print(f"compaction-d149: OK, {scope}: built-in Claude and Codex thresholds, compact_prompt carries {len(want)} compact-rulings lines")
+PY
+'''
+hint = "Remove the named override (D149; Codex ruling 2026-12-19 'Built-in default + compact_prompt'); keep compact_prompt in assets/codex/config-common.toml in step with INSTRUCTIONS in the compact-rulings mod; then `mise dot apply`. See docs/harness-config.md (Compaction)."
+
+[doctor.checks.compact-rulings-mod]
+description = "The compact-rulings Claude mod is complete, its PreCompact hook prints plain text under 10,000 characters and exits 0, assets/claude/env-common.json.tera loads it on every target, and live CLAUDE_CODE_PLUGIN_DIRS points at a deployed copy"
+timeout = "30s"
+run = '''
+python3 -I -B - <<'PY'
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+errors = []
+rel = "unix/home/.local/share/claude-mods/compact-rulings"
+mod = Path(rel)
+script = mod / "hooks/precompact_rulings.py"
+for part in (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/precompact_rulings.py"):
+    if not (mod / part).is_file():
+        errors.append(f"{rel}/{part} is missing")
+try:
+    hooks = json.loads((mod / "hooks/hooks.json").read_text(encoding="utf-8"))
+    cmds = [h.get("command", "") for g in hooks["hooks"]["PreCompact"] for h in g["hooks"]]
+    if not any("${CLAUDE_PLUGIN_ROOT}/hooks/precompact_rulings.py" in c for c in cmds):
+        errors.append(f"{rel}/hooks/hooks.json: no PreCompact command runs hooks/precompact_rulings.py")
+except (OSError, ValueError, KeyError, TypeError) as exc:
+    errors.append(f"{rel}/hooks/hooks.json: no PreCompact hook ({exc!r})")
+if script.is_file():
+    probe = subprocess.run(
+        [sys.executable, "-I", "-B", str(script)],
+        input=json.dumps({"hook_event_name": "PreCompact", "trigger": "auto", "cwd": os.getcwd()}),
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+    out = probe.stdout
+    if probe.returncode != 0 or not out.startswith("Compaction instructions") or len(out) >= 10000:
+        errors.append(f"{script}: exit {probe.returncode}, {len(out)} chars, starts {out[:40]!r} (want exit 0, plain text under 10,000)")
+env_tera = Path("unix/home/.config/mise/assets/claude/env-common.json.tera")
+tera = env_tera.read_text(encoding="utf-8") if env_tera.is_file() else ""
+dirs_line = next((l for l in tera.splitlines() if '"CLAUDE_CODE_PLUGIN_DIRS"' in l), "")
+if "/claude-mods/compact-rulings" not in dirs_line.split("{% if os()")[0]:
+    errors.append(f"{env_tera}: CLAUDE_CODE_PLUGIN_DIRS does not load compact-rulings on every target")
+live = not (os.environ.get("CI") or os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo")
+if live and not errors:
+    settings = Path.home() / ".claude/settings.json"
+    try:
+        env = json.loads(settings.read_text(encoding="utf-8")).get("env") or {}
+    except (OSError, ValueError, AttributeError) as exc:
+        env = {}
+        errors.append(f"live {settings}: unreadable ({exc}); run `mise dot apply`")
+    entries = [e for e in str(env.get("CLAUDE_CODE_PLUGIN_DIRS", "")).split(":") if e.rstrip("/").endswith("/claude-mods/compact-rulings")]
+    if not entries:
+        errors.append(f"live {settings}: CLAUDE_CODE_PLUGIN_DIRS does not load compact-rulings; run `mise dot apply`")
+    for entry in entries:
+        deployed = Path(entry) / "hooks/precompact_rulings.py"
+        if not deployed.is_file() or deployed.read_bytes() != script.read_bytes():
+            errors.append(f"live {deployed}: missing or differs from {script}; run `mise dot apply`")
+if errors:
+    print("\n".join(f"compact-rulings-mod: {e}" for e in errors), file=sys.stderr)
+    sys.exit(1)
+print("compact-rulings-mod: OK, mod complete, hook prints plain text and exits 0, loaded on every target" + ("" if live else " (live skipped: CI or DOTFILES_DOCTOR_SCOPE=repo)"))
+PY
+'''
+hint = "Restore the mod under unix/home/.local/share/claude-mods/compact-rulings and its CLAUDE_CODE_PLUGIN_DIRS entry (before the macOS-only branch) in assets/claude/env-common.json.tera, then `mise dot apply`. See its README."
+
+# Warn-only (#711, owner ruling 2026-12-19 "Default window + a warning report"): never fails.
+[doctor.checks.subagent-compaction-report]
+description = "Warn-only, always passes: lists Claude subagent transcripts touched in the last 7 days that compacted or whose context passed 400K tokens, so oversized tasks get split (#711)"
+timeout = "60s"
+run = '''
+if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-}" = repo ]; then
+  echo "SKIP: subagent-compaction-report reads live transcripts (CI or DOTFILES_DOCTOR_SCOPE=repo)"
+  exit 0
+fi
+python3 -I -B - <<'PY' || echo "subagent-compaction-report: WARN report failed; it never fails the doctor"
+import json
+import re
+import time
+from pathlib import Path
+
+DAYS, LIMIT, SHOW = 7, 400000, 15
+root = Path.home() / ".claude/projects"
+cutoff = time.time() - DAYS * 86400
+def num(key):
+    return re.compile(rb'"' + key + rb'":(\d+)')
+usage_keys = (num(b"input_tokens"), num(b"cache_read_input_tokens"), num(b"cache_creation_input_tokens"))
+pre_rx = num(b"preTokens")
+hits, scanned, deadline = [], 0, time.time() + 45
+for path in root.glob("*/*/subagents/*.jsonl"):
+    if time.time() > deadline:
+        print("subagent-compaction-report: WARN scan stopped at 45 s; the list is partial")
+        break
+    try:
+        if path.stat().st_mtime < cutoff:
+            continue
+        scanned += 1
+        peak, comps = 0, []
+        with path.open("rb") as f:
+            for line in f:
+                if b'"compactMetadata"' in line:
+                    m = pre_rx.search(line)
+                    comps.append(int(m.group(1)) if m else 0)
+                elif b'"cache_read_input_tokens"' in line and b'"assistant"' in line:
+                    peak = max(peak, sum(int(m.group(1)) for rx in usage_keys for m in [rx.search(line)] if m))
+        if comps or peak > LIMIT:
+            try:
+                meta = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                meta = {}
+            meta = meta if isinstance(meta, dict) else {}
+            hits.append((max(comps + [peak]), path.parts[-4].split("-github-")[-1][:40], path.parts[-3][:8],
+                         str(meta.get("agentType", "?")), str(meta.get("description", ""))[:50], len(comps), peak))
+    except OSError:
+        continue
+hits.sort(reverse=True)
+print(f"subagent-compaction-report: {scanned} subagent transcripts touched in {DAYS} days; {len(hits)} compacted or passed {LIMIT} tokens")
+for size, proj, sess, kind, desc, n, peak in hits[:SHOW]:
+    print(f"  WARN {proj} session {sess} {kind} {desc!r}: compactions={n} peak_context={peak}")
+if len(hits) > SHOW:
+    print(f"  ... {len(hits) - SHOW} more")
+if hits:
+    print("  Split these tasks into smaller briefs (#711); forks inherit the parent's context, so their peak includes it.")
+PY
+exit 0
+'''
+hint = "Informational (#711): split the named tasks into smaller subagent briefs. It never fails the doctor."
