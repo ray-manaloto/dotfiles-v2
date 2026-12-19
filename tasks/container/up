@@ -309,6 +309,7 @@ restart_stopped_guest() {
 
 finish_project() {
 	local rc=$? recovered=true
+	project_lock_quiesce # recovery below must not be interrupted by the lock monitor
 	# A start of the old guest below is refused while it is frozen.
 	release_pause || rc=1
 	if [[ -n ${reused_guest_id} ]]; then
@@ -889,7 +890,9 @@ up_pc() {
 		# against the guest itself. Without a recreate a changed key is refused. Never fails the bring-up.
 		hostkey_args=(--project "${project_repo}" --host "${host}")
 		if [[ ${did_recreate} == true ]]; then hostkey_args+=(--recreated); fi
-		(cd "${root}" && mise run -q container:hostkey "${hostkey_args[@]}") || echo "container:up: WARN known_hosts for ${ts_hostname} not refreshed (see above); ssh may fail host key verification" >&2
+		# Resolve the task from the tree this script runs from (the pinned export under dotfiles-sanctioned, whose launcher
+		# ignores the caller's mise config), never from the build checkout in ${root}.
+		(mise -C "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" run -q container:hostkey "${hostkey_args[@]}") || echo "container:up: WARN known_hosts for ${ts_hostname} not refreshed (see above); ssh may fail host key verification" >&2
 		printf 'Enter: mise run container:shell --project %s   (or: ssh dev@%s, then cd /project)\n' "${project_repo}" "${ts_hostname}"
 	fi
 }

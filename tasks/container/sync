@@ -385,6 +385,7 @@ sync_project() {
 
 finish_project_sync() {
 	local rc=$? can_resume=true state probe_out
+	project_lock_quiesce # recovery below must not be interrupted by the lock monitor
 	if [[ -n ${checkout_helper} ]] && ! "${pc_docker[@]}" rm "${checkout_helper}" >/dev/null; then
 		echo "container:sync: could not remove checkout helper ${checkout_helper} on ${host}" >&2
 		if [[ ${checkout_stopped} != true ]]; then can_resume=false; fi

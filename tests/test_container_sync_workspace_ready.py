@@ -65,6 +65,7 @@ def test_project_sync_releases_lock_only_after_writes_stop(
         }
         restore_workspace() { echo restore >>calls; }
         release_project_lock() { echo release >>calls; }
+        project_lock_quiesce() { :; }
         retain_project_lock() { echo retain >>calls; }
         trap finish_project_sync EXIT
         exit 1

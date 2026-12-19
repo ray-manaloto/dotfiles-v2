@@ -1443,6 +1443,7 @@ def test_project_reuse_keeps_rollback_through_setup(
             guest_run_flags() { guest_flags=(); }
             take_project_lock() { :; }
             release_project_lock() { :; }
+            project_lock_quiesce() { :; }
             require_project_owner() { :; }
             ensure_project_volumes() { :; }
             require_unchanged_container() { :; }
@@ -1513,6 +1514,7 @@ def test_candidate_cleanup_restores_workspace_after_stop(
             docker_stub() { echo "$*" >>calls; [[ $1 != "$FAILED_COMMAND" ]]; }
             restore_workspace() { echo "$workspace_before" >workspace; echo restore >>calls; }
             release_project_lock() { :; }
+            project_lock_quiesce() { :; }
             cleanup_build_metadata() { :; }
             echo updated >workspace
             trap finish_project EXIT

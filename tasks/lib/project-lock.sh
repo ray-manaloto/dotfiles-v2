@@ -87,6 +87,11 @@ _project_lock_close() {
 	project_lock_ssh_pid=""
 }
 
+# Called first thing by a caller's EXIT recovery: the monitor must not signal a run that is already cleaning up.
+project_lock_quiesce() {
+	[[ -z ${project_lock_dir:-} || ! -d ${project_lock_dir} ]] || : >"${project_lock_dir}/exiting"
+}
+
 take_project_lock() {
 	local daemon reply b64 lock_file
 	: "${host:?}" "${name:?}"
@@ -111,10 +116,11 @@ take_project_lock() {
 	case "${reply}" in
 	LOCKED)
 		# If the session dies while this run lives (network loss, sshd reset), the kernel has freed the lock under a live
-		# holder: stop this run rather than let a second one overlap it. Release and retain stop the monitor first.
+		# holder: ask this run to stop (SIGTERM) rather than let a second one overlap it. Best effort: a run blocked in a foreground
+		# child acts on it when that child returns. Release, retain and project_lock_quiesce (the caller's EXIT recovery) silence it.
 		(
-			while kill -0 "$$" 2>/dev/null && kill -0 "${project_lock_ssh_pid}" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop ]]; do sleep 1; done
-			if kill -0 "$$" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop ]]; then
+			while kill -0 "$$" 2>/dev/null && kill -0 "${project_lock_ssh_pid}" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; do sleep 1; done
+			if kill -0 "$$" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; then
 				echo "project lock session for ${project_lock_path} on ${host} was lost; stopping this run so it cannot overlap another" >&2
 				kill -TERM "$$" 2>/dev/null
 			fi
