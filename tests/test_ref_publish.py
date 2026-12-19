@@ -18,16 +18,10 @@ rp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rp)
 
 SHA = "a" * 40
-HOOK = Path("/nonexistent/pre-push")  # replaced per session by the _hook fixture
 
 
 @pytest.fixture(autouse=True)
-def _hook(tmp_path_factory, monkeypatch):
-    global HOOK
-    hook = tmp_path_factory.mktemp("ref-publish-hooks") / "pre-push"
-    hook.write_text("#!/bin/sh\nexit 0\n")
-    hook.chmod(0o755)
-    HOOK = hook
+def _trusted_tools(monkeypatch):
     monkeypatch.setattr(rp, "_resolve_tool", lambda name, **_: f"/trusted/bin/{name}")
 
 
@@ -60,7 +54,12 @@ def _publish_answers(**over):
         "--jq .protected": (1, "", "gh: Not Found (HTTP 404)"),
         "rev-parse HEAD": (0, SHA + "\n", ""),
         "ls-remote": (0, "", ""),
-        "--git-path hooks/pre-push": (0, f"{HOOK}\n", ""),
+        "--get-all remote.origin.url": (
+            0,
+            "local\tgit@github.com:ray-manaloto/dotfiles-v2.git\n",
+            "",
+        ),
+        "hook list": (0, "global\thk-pre-push\n", ""),
         "graphql": (
             0,
             '{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[{"pattern":"main"}]}}}}',
@@ -244,14 +243,17 @@ def test_publish_refuses_multiple_push_urls() -> None:
         rp.publish("/w", "g17-proof", run=FakeRun(answers))
 
 
-def test_publish_refuses_a_missing_or_non_executable_pre_push_hook(tmp_path) -> None:
-    missing = tmp_path / "pre-push"
-    answers = _publish_answers(**{"--git-path hooks/pre-push": (0, f"{missing}\n", "")})
-    with pytest.raises(rp.Refused, match="no executable pre-push"):
-        rp.publish("/w", "g17-proof", run=FakeRun(answers))
-    missing.write_text("#!/bin/sh\n")
-    os.chmod(missing, 0o644)
-    with pytest.raises(rp.Refused, match="no executable pre-push"):
+@pytest.mark.parametrize(
+    "listed",
+    [
+        (1, "", "warning: no hooks found for event 'pre-push'"),
+        (0, "global\tdisabled\thk-pre-push\n", ""),
+        (129, "", "usage: git hook run"),
+    ],
+)
+def test_publish_refuses_without_an_enabled_pre_push_hook(listed) -> None:
+    answers = _publish_answers(**{"hook list": listed})
+    with pytest.raises(rp.Refused, match="no enabled pre-push hook"):
         rp.publish("/w", "g17-proof", run=FakeRun(answers))
 
 
@@ -357,6 +359,9 @@ def test_release_tag_pins_host_and_injects_only_the_lease_token(monkeypatch) -> 
         "local\tcore.sshcommand ssh -o ProxyCommand=x",
         "local\thttp.proxy http://127.0.0.1:1",
         "local\turl.git@evil:.insteadof git@github.com:",
+        "local\thook.hk-pre-push.enabled false",
+        "worktree\thook.evil.event pre-push",
+        "local\tremote.origin.pushurl git@github.com:someone/else.git",
     ],
 )
 def test_publish_refuses_repo_scoped_config_that_redirects_the_push(line: str) -> None:
@@ -785,3 +790,162 @@ def test_tool_env_gives_the_guest_shim_mise_and_the_guest_data_dir(
     ]
     assert env["MISE_DATA_DIR"] == "/opt/mise"
     assert "MISE_DATA_DIR" not in rp._tool_env({}, "/opt/mise/installs/gh/1/bin/gh")
+
+
+def test_publish_dry_run_stops_before_the_push() -> None:
+    run = FakeRun(_publish_answers())
+    assert "dry run" in rp.publish("/w", "g17-proof", run=run, dry_run=True)
+    assert not [c for c in run.calls if "push" in c]
+
+
+def test_publish_refuses_a_configured_origin_url_naming_another_repository() -> None:
+    answers = _publish_answers(
+        **{
+            "--get-all remote.origin.url": (
+                0,
+                "local\thttps://github.com/ray-manaloto/dotfiles-v2.git\n"
+                "local\thttps://github.com/someone/else.git\n",
+                "",
+            )
+        }
+    )
+    with pytest.raises(rp.Refused, match="redirected origin"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+class RealClone:
+    """Runs git for real in a scratch clone with an isolated global config; answers gh and network calls.
+
+    publish() passes its credential env (the account HOME, so the real ~/.gitconfig); the clone's own
+    env replaces it so the test reads only the scratch global config.
+    """
+
+    def __init__(self, top: Path, env: dict[str, str]) -> None:
+        self.top, self.env = top, env
+        self.gh = FakeRun(_publish_answers())
+        self.pushes: list[list[str]] = []
+
+    def __call__(self, cmd, *, env=None, check=True):
+        cmd = list(cmd)
+        if cmd[0] == "gh":
+            return self.gh(cmd, env=env, check=check)
+        if "push" in cmd:
+            self.pushes.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if "ls-remote" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if "fetch" in cmd:  # +refs/heads/main:<private ref> -> the clone's own main
+            dst = cmd[-1].split(":", 1)[1]
+            cmd = ["git", "-C", str(self.top), "update-ref", dst, "refs/heads/main"]
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, env=self.env, stdin=subprocess.DEVNULL
+        )
+        if check and proc.returncode != 0:
+            raise rp.Refused(proc.stderr)
+        return proc
+
+
+@pytest.fixture
+def real_clone(tmp_path: Path) -> RealClone:
+    home = tmp_path / "home"
+    home.mkdir()
+    gitconfig = home / ".gitconfig"
+    # hk installs its hooks as global `hook.<name>` config, so a clone has no hooks/pre-push file.
+    gitconfig.write_text(
+        '[hook "hk-pre-push"]\n\tevent = pre-push\n\tcommand = true\n'
+        "[user]\n\tname = T\n\temail = t@example.invalid\n"
+    )
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "GIT_CONFIG_GLOBAL": str(gitconfig),
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    top = tmp_path / "clone"
+    for cmd in (
+        ["git", "init", "-q", "-b", "main", str(top)],
+        ["git", "-C", str(top), "commit", "-q", "--allow-empty", "-m", "init"],
+        # Every clone sets this key in its local config: the case that refused every clone.
+        [
+            "git",
+            "-C",
+            str(top),
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/ray-manaloto/dotfiles-v2.git",
+        ],
+    ):
+        subprocess.run(cmd, check=True, env=env, capture_output=True)
+    return RealClone(top.resolve(), env)
+
+
+def _git_config(clone: RealClone, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(clone.top), "config", *args],
+        check=True,
+        env=clone.env,
+        capture_output=True,
+    )
+
+
+def test_publish_accepts_a_real_clone_with_a_local_origin_url_and_global_hooks(
+    real_clone: RealClone,
+) -> None:
+    message = rp.publish(str(real_clone.top), "g17-proof", run=real_clone)
+    assert "ray-manaloto/dotfiles-v2 g17-proof" in message
+    assert len(real_clone.pushes) == 1
+
+
+def test_publish_dry_run_on_a_real_clone_pushes_nothing(real_clone: RealClone) -> None:
+    assert "dry run" in rp.publish(
+        str(real_clone.top), "g17-proof", run=real_clone, dry_run=True
+    )
+    assert real_clone.pushes == []
+
+
+def test_publish_refuses_a_real_clone_whose_written_origin_is_rewritten_to_github(
+    real_clone: RealClone,
+) -> None:
+    # A global insteadOf makes `remote get-url` print the github URL; the written value still points elsewhere.
+    _git_config(
+        real_clone,
+        "--file",
+        real_clone.env["GIT_CONFIG_GLOBAL"],
+        "url.https://github.com/ray-manaloto/dotfiles-v2.git.insteadOf",
+        "https://example.invalid/x.git",
+    )
+    _git_config(real_clone, "remote.origin.url", "https://example.invalid/x.git")
+    with pytest.raises(rp.Refused, match=r"remote\.origin\.url"):
+        rp.publish(str(real_clone.top), "g17-proof", run=real_clone)
+    assert real_clone.pushes == []
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "needle"),
+    [
+        ("hook.hk-pre-push.enabled", "false", "hook.hk-pre-push.enabled"),
+        (
+            "remote.origin.pushurl",
+            "https://github.com/someone/else.git",
+            "ray-manaloto",
+        ),
+    ],
+)
+def test_publish_refuses_a_real_clone_with_repo_scoped_overrides(
+    real_clone: RealClone, key: str, value: str, needle: str
+) -> None:
+    _git_config(real_clone, key, value)
+    with pytest.raises(rp.Refused, match=needle):
+        rp.publish(str(real_clone.top), "g17-proof", run=real_clone)
+    assert real_clone.pushes == []
+
+
+def test_publish_refuses_a_real_clone_without_any_pre_push_hook(
+    real_clone: RealClone,
+) -> None:
+    Path(real_clone.env["GIT_CONFIG_GLOBAL"]).write_text(
+        "[user]\n\tname = T\n\temail = t@example.invalid\n"
+    )
+    with pytest.raises(rp.Refused, match="no enabled pre-push hook"):
+        rp.publish(str(real_clone.top), "g17-proof", run=real_clone)
