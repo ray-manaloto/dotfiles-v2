@@ -805,7 +805,13 @@ def read_apply_result(rc: int, out: str) -> dict:
     held = list(
         dict.fromkeys(line.split()[1] for line in lines if line[:9] == "FIREWALL ")
     )
-    result = {"status": "failed", "changes": changes, "held": held, "detail": ""}
+    result = {
+        "status": "failed",
+        "changes": changes,
+        "held": held,
+        "detail": "",
+        "rc": rc,
+    }
     if rc == 0 and "pc:apply-system: nothing to apply" in lines:
         result["status"] = "nothing"
     elif rc == 0 and "pc:apply-system: applied; plan is clean" in lines:
@@ -817,7 +823,8 @@ def read_apply_result(rc: int, out: str) -> dict:
     elif rc == 6 and held:
         result["status"] = "held"
         result["detail"] = (
-            f"firewall content would change ({', '.join(held)}); held for the owner"
+            f"firewall content would change ({', '.join(held)}); the whole system-file"
+            " apply is held for the owner"
         )
     elif rc in APPLY_DEFER_EXITS:
         result["status"] = "deferred"
@@ -1025,35 +1032,61 @@ def system_note(report: dict) -> str:
     return "".join(f"; {part}" for part in parts)
 
 
-def notify_held_once(report: dict, held: list[str]) -> None:
-    """One notice per distinct set of held firewall changes, not one per 30-minute tick."""
-    path = os.path.join(STATE_DIR, "system-held.json")
-    names = sorted(held)
-    if (read_json(path) or {}).get("held") == names:
-        return
-    before = len(report["errors"])
-    notify(
-        report,
-        f"pc update: firewall drift is held for the owner ({', '.join(names)[:200]});"
-        " apply it with `mise run pc:apply-system --apply --allow-runner-change`",
-    )
-    if len(report["errors"]) == before:
-        write_json(path, {"held": names, "notified_at": ts_ns()})
+STUCK_TICKS = 3  # 30-minute window slots: a blip is silent, an hour of the same blocker is told once
 
 
-def quiet_exit(report: dict, system: dict) -> int:
-    """A scheduled tick that changed nothing: print the report, write no last-report, send no routine notice."""
-    held_path = os.path.join(STATE_DIR, "system-held.json")
-    if system["status"] == "held":
-        notify_held_once(report, system["held"])
+def notify_stuck(report: dict, key: str, text: str, after: int) -> None:
+    """One notice for a blocker that stays the same across `after` consecutive scheduled ticks, never one per
+    tick. The streak (system-stuck.json) restarts when the blocker changes and is cleared by a clean tick."""
+    path = os.path.join(STATE_DIR, "system-stuck.json")
+    record = read_json(path)
+    same = isinstance(record, dict) and record.get("key") == key
+    count = (record.get("count", 0) if same else 0) + 1
+    notified = bool(same and record.get("notified"))
+    if not notified and count >= after:
+        before = len(report["errors"])
+        notify(report, text)
+        notified = len(report["errors"]) == before
+    write_json(path, {"key": key, "count": count, "notified": notified})
+
+
+def quiet_exit(report: dict, system: dict, image: dict | None = None) -> int:
+    """A scheduled tick that changed nothing: print the report, write no last-report (so no failure backoff
+    that would also block a real update) and send no routine notice. A blocker that persists is told once."""
+    status = system["status"]
+    by_hand = "`mise run pc:apply-system --apply --allow-runner-change`"
+    unknown_image = image is not None and image["status"] == "unknown"
+    if status == "held":
+        notify_stuck(
+            report,
+            "held:" + ",".join(sorted(system["held"])),
+            f"pc update: {system['detail'][:260]}; no declared system file is applied"
+            f" until it is applied by hand with {by_hand}",
+            1,
+        )
         report["outcome"] = "deferred"
         ret(report, "deferred", system["detail"])
-    elif system["status"] == "deferred":
+    elif status == "failed" or unknown_image or system.get("rc") == 3:
+        # Not readable or not ready (a dirty checkout, a fetch that failed, Docker not answering).
+        from_task = status == "failed" or system.get("rc") == 3
+        detail = system["detail"] if from_task or not image else image["detail"]
+        notify_stuck(
+            report,
+            # Keyed by the kind of blocker, not its text: an error tail can differ from tick to tick.
+            f"blocked:{status}:{system.get('rc')}:{unknown_image}",
+            f"pc update: system files and the runner image are not being applied for"
+            f" {STUCK_TICKS} window slots: {detail[:260]}",
+            STUCK_TICKS,
+        )
+        report["outcome"] = "deferred"
+        ret(report, "deferred", detail)
+    elif status == "deferred":
         report["outcome"] = "deferred"
         ret(report, "deferred", system["detail"])
     else:
-        if os.path.exists(held_path):
-            os.unlink(held_path)
+        stuck_path = os.path.join(STATE_DIR, "system-stuck.json")
+        if os.path.exists(stuck_path):
+            os.unlink(stuck_path)
         report["outcome"] = "ok"
         ret(report, "nothing-relevant")
     report["finished_at"] = ts_ns()
@@ -1408,25 +1441,20 @@ def cmd_run(args) -> int:
     system = apply_system(args.checkout or checkout_dir(), apply=False)
     image = image_state()
     system_work = system["status"] == "changes" or image["status"] == "stale"
-    if args.scheduled and not os_work and not system_work:
+    # An unreadable preview with no update pending is not a run: it waits for the next slot (told once when it
+    # persists) and writes no failed report, whose backoff would also hold a real update back for 20 hours.
+    unreadable = system["status"] == "failed"
+    if args.scheduled and not os_work and (not system_work or unreadable):
         step(report, "scheduled", "skipped", "nothing relevant is pending")
         describe_system(report, system, image)
-        if system["status"] == "failed" or image["status"] == "unknown":
-            # The host's declared state cannot be read: one notice, then the failure backoff.
-            detail = (
-                system["detail"] if system["status"] == "failed" else image["detail"]
-            )
-            report["errors"].append(
-                {"code": "system-check-failed", "detail": detail[:300]}
-            )
-            return finish(
-                report,
-                "failed",
-                "pc update FAILED: system files or the runner image could not be checked",
-                state_path,
-                True,
-            )
-        return quiet_exit(report, system)
+        if args.dry_run:
+            # A dry run only describes: no notice, no streak, no state.
+            ret(report, "dry-run")
+            report["outcome"] = "ok"
+            report["finished_at"] = ts_ns()
+            sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+            return EXIT_OK
+        return quiet_exit(report, system, image)
     if args.scheduled:
         containers = runner_containers() or []
         busy = [

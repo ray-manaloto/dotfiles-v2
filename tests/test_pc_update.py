@@ -853,15 +853,51 @@ def test_a_busy_slot_at_apply_time_defers_without_a_failure_backoff(
     assert pu.recent_failure(pu.time.time()) is False
 
 
-def test_an_unreadable_preview_fails_once_then_backs_off(monkeypatch, tmp_path):
-    drift = _Drift(_system("failed", detail="pc:apply-system rc=2 unexpected argument"))
+@pytest.mark.parametrize(
+    "blocked",
+    [
+        {**_system("failed", detail="pc:apply-system rc=128 fetch failed"), "rc": 128},
+        {**_system("deferred", detail=pu.APPLY_DEFER_EXITS[3]), "rc": 3},
+    ],
+)
+def test_a_blocker_on_an_idle_night_never_backs_off_and_is_told_once_when_it_stays(
+    monkeypatch, tmp_path, blocked
+):
+    drift = _Drift(blocked)
+    host = _quiet_host(monkeypatch, tmp_path, drift, image=_STALE_IMAGE)
+    for tick in range(1, 6):
+        # An error tail that differs from tick to tick is still the same blocker.
+        drift.preview = {**blocked, "detail": f"{blocked['detail']} (try {tick})"}
+        assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+        assert len(_notices(host)) == (0 if tick < pu.STUCK_TICKS else 1)
+    # No failed report: a real update found at the next slot is not held back for 20 hours.
+    assert not (tmp_path / "last-report.json").exists()
+    assert pu.recent_failure(pu.time.time()) is False
+    assert not any(c[2:3] == [pu.GHA_SLOT] for c in host.calls)
+    # A clean tick ends the streak, so the same blocker is told again if it returns.
+    drift.preview = _system()
+    monkeypatch.setattr(pu, "image_state", lambda: dict(_CURRENT_IMAGE))
+    pu.cmd_run(_run_args(scheduled=True))
+    assert not (tmp_path / "system-stuck.json").exists()
+
+
+def test_a_busy_slot_or_a_held_lock_is_never_told(monkeypatch, tmp_path):
+    drift = _Drift({**_system("deferred", detail=pu.APPLY_DEFER_EXITS[75]), "rc": 75})
     host = _quiet_host(monkeypatch, tmp_path, drift)
-    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_FAILED
-    last = json.loads((tmp_path / "last-report.json").read_text())
-    assert last["errors"][-1]["code"] == "system-check-failed"
-    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
-    assert drift.applies == [False]  # the second tick backed off before the preview
-    assert len(_notices(host)) == 1
+    for _ in range(5):
+        assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+    assert _notices(host) == []
+
+
+def test_a_scheduled_dry_run_sends_no_notice_and_writes_no_state(monkeypatch, tmp_path):
+    held = _system("held", held=["file:/etc/ufw/after.rules"], detail="held")
+    for preview in (held, {**_system("failed", detail="rc=1"), "rc": 1}):
+        host = _quiet_host(monkeypatch, tmp_path, _Drift(preview))
+        for _ in range(4):
+            args = _run_args(scheduled=True, dry_run=True)
+            assert pu.cmd_run(args) == pu.EXIT_OK
+        assert _notices(host) == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == []
 
 
 def test_dry_run_reports_the_system_and_image_steps_and_applies_nothing(

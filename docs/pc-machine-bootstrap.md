@@ -602,10 +602,15 @@ non-mutating and run before any slot is touched.
   stops the idle slots for the apply and starts them again. `pc:update` does not drain first, because the
   declared slot services are `running` and a slot it had stopped would itself read as drift. Exit 3, 5 or 75
   from the task (checkout not a clean `main`, busy slot, sync lock held) defers to the next 30-minute slot
-  without a failure backoff; any other unexpected answer is a failed run (one notice, then the 20-hour backoff).
+  without a failure backoff. An answer the helper does not recognise is never read as a clean host: a failed
+  apply is a failed run (one notice, then the 20-hour backoff), while a preview that cannot be read on a night
+  with no update pending waits for the next slot, so one network blip does not hold a real update back.
+  A blocker that stays for three consecutive slots (exit 3, an unreadable preview, an unreadable image
+  state) is told to the owner once (`system-stuck.json` keeps the streak).
 - **Firewall content is held.** No owner ruling sanctions an unattended firewall change, so `--hold-firewall`
-  makes the task refuse the night's apply. The owner gets one notice per distinct set of held resources, and
-  `pc:doctor` stays red until `mise run pc:apply-system --apply --allow-runner-change` is run by hand.
+  makes the task refuse the night's apply, including the non-firewall changes of that night. The owner gets
+  one notice per distinct set of held resources saying so, and `pc:doctor` stays red until
+  `mise run pc:apply-system --apply --allow-runner-change` is run by hand.
 - **Runner image.** Before this change nothing rebuilt `local/gha-runner` after its Dockerfile changed: the
   only builder is the manual `sudo gha-slot build` (`docker build -t <image> -f /etc/gha-runner/Dockerfile`).
   The run now rebuilds when `~/.local/state/dotfiles-v2/pc-update/runner-image.json` does not name the sha256
