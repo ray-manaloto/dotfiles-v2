@@ -178,6 +178,15 @@ if test -z "$land_bad"; then
     else echo land=ok; fi
 else echo "land=fail:$land_bad"; fi
 
+# git's `!gh auth git-credential` runs under shipkit pr land's allowlisted env, which drops MISE_DATA_DIR (shipkit#23):
+# the credential fill must still return a password. Never printed: only whether one line came back.
+set --
+for n in MISE_ENV LOGNAME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME PATH HOME PLAN_ID PWD container; do
+    v="$(printenv "$n")" && set -- "$@" "$n=$v"
+done
+cred_out="$(printf 'protocol=https\nhost=github.com\n\n' | env -i "$@" GIT_TERMINAL_PROMPT=0 timeout -k 3 20 git -C /tmp credential fill 2>/dev/null)" || true
+if test "$(printf '%s\n' "$cred_out" | grep -c '^password=.')" = 1; then echo git_credential=ok; else echo git_credential=fail; fi
+
 if test -n "$want_lease" && sc_verdict=$(python3 -I -c "$LEASE_SIDECAR_CHECK" "$want_lease" 2>/dev/null); then echo "lease_sidecar=$sc_verdict"; else echo lease_sidecar=fail:unreadable; fi
 """
 
@@ -248,6 +257,10 @@ def judge(report: str, agents: dict, reg_repo: str | None = None) -> list[str]:
             "~/.claude/settings.json does not sanction dotfiles-sanctioned / deny raw push ({val})",
         ),
         ("land", "shipkit-land-gh check failed ({val})"),
+        (
+            "git_credential",
+            "`git credential fill` returns no password under shipkit pr land's environment without MISE_DATA_DIR (the gh wrapper must restore it)",
+        ),
         ("lease_sidecar", "mounted lease permissions sidecar invalid ({val})"),
     ):
         val = facts.get(key, "unknown")

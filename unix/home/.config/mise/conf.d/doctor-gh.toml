@@ -65,21 +65,3 @@ echo "ok: helper=$helpers, fill returned (exit $rc)"
 '''
 hint = "Something in ~/.gitconfig (git-credential-manager configure, osxkeychain, `gh auth setup-git`) resets credential.helper after the managed ~/.config/git/config. In the Tart VM, `mise run vm:sync` retires the base image's Git Credential Manager; elsewhere remove the offending ~/.gitconfig [credential] lines. Details: `mise run doctor:explain gh-credential-helper`."
 timeout = "30s"
-
-[doctor.checks.gh-credential-land-env]
-description = "In a container guest, git's GitHub credential helper still returns a password under shipkit pr land's allowlisted environment, which drops MISE_DATA_DIR (the guest gh wrapper restores it; shipkit#23)"
-run = '''
-[ -z "${GITHUB_ACTIONS:-}" ] || { echo "skip: a CI runner never lands through this helper"; exit 0; }
-[ "${container:-}" = "docker" ] || { echo "skip: only container guests run mise from a non-default MISE_DATA_DIR"; exit 0; }
-[ -f /run/agent-secrets/gh-token.env ] || [ -f /run/agent-secrets/gh-token ] || { echo "skip: no GitHub lease mounted (guest-ship-route reports that)"; exit 0; }
-t="$(command -v timeout)" || { echo "no timeout(1) on PATH" >&2; exit 1; }
-set --
-for n in MISE_ENV LOGNAME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME PATH HOME PLAN_ID PWD container; do
-  v="$(printenv "$n")" && set -- "$@" "$n=$v"
-done
-out="$(printf 'protocol=https\nhost=github.com\n\n' | env -i "$@" GIT_TERMINAL_PROMPT=0 "$t" -k 3 20 git -C /tmp credential fill 2>/dev/null)" || true
-[ "$(printf '%s\n' "$out" | grep -c '^password=.')" = 1 ] || { echo "git credential fill returned no password with MISE_DATA_DIR absent (shipkit pr land's helper environment); the guest gh wrapper must restore it" >&2; exit 1; }
-echo "ok: credential helper returned a password under the minimal land environment"
-'''
-hint = "shipkit's land environment omits MISE_DATA_DIR, so the guest gh wrapper's `mise which` falls back to the read-only ~/.local/share/mise. Check ~/.config/agent-secrets/bin/gh still restores it through `shipkit-land-gh --shipkit-land-print-mise-data-dir`. Details: docs/project-containers.md, Landing under minimal helper env."
-timeout = "40s"
