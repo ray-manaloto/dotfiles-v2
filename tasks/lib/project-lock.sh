@@ -120,8 +120,9 @@ _project_lock_mark_over_new_ssh() {
 }
 
 # Called first thing by a caller's EXIT recovery: the monitor must not signal a run that is already cleaning up.
+# Never fails: a scratch directory that cannot be written must not abort the recovery that follows under `set -e`.
 project_lock_quiesce() {
-	[[ -z ${project_lock_dir:-} || ! -d ${project_lock_dir} ]] || : >"${project_lock_dir}/exiting"
+	[[ -z ${project_lock_dir:-} || ! -d ${project_lock_dir} ]] || { : >"${project_lock_dir}/exiting"; } 2>/dev/null || true
 }
 
 take_project_lock() {
@@ -163,11 +164,13 @@ take_project_lock() {
 			# The marker ssh took a while: the run may have finished or started its own recovery meanwhile.
 			if _project_lock_alive "$$" && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; then
 				# TERM the holder first so its trap is pending, then stop its other children (never this monitor, itself a child):
-				# a foreground child (docker exec, ssh) would otherwise delay the trap until it returns.
+				# a foreground child (docker exec, ssh) would otherwise delay the trap until it returns. The children are listed
+				# before the TERM, so a command the holder's recovery starts afterwards is never among them.
 				echo "stopping this run: its lock is gone and it is not yet recovering" >&2
 				me="$(sh -c 'echo $PPID')"
+				children="$(pgrep -P "$$")"
 				kill -TERM "$$" 2>/dev/null
-				for child in $(pgrep -P "$$"); do
+				for child in ${children}; do
 					[[ ${child} == "${me}" ]] || kill -TERM "${child}" 2>/dev/null
 				done
 			fi
@@ -179,7 +182,7 @@ take_project_lock() {
 		echo "could not acquire ${project_lock_path} on ${host}: a live run holds it (${reply#BUSY }); see it with ps on the holder's machine, or wait for it to finish" >&2
 		;;
 	RETAINED*)
-		echo "could not acquire ${project_lock_path} on ${host}: a run retained it on purpose, or an older run leaked it (owner ${reply#RETAINED }); verify the helper, workspace and guest state, then clear it with: ssh ${host} unlink ${project_lock_path}" >&2
+		echo "could not acquire ${project_lock_path} on ${host}: a run retained it on purpose, or an older run leaked it, or a copy of the tasks from before the flock lock still holds it (owner ${reply#RETAINED }); confirm no such run is alive, verify the helper, workspace and guest state, then clear it with: ssh ${host} unlink ${project_lock_path}" >&2
 		;;
 	*)
 		echo "could not acquire ${project_lock_path} on ${host}:" >&2
@@ -212,9 +215,10 @@ retain_project_lock() {
 	if kill -0 "${project_lock_ssh_pid}" 2>/dev/null; then
 		: >"${project_lock_dir}/retain" && _project_lock_wait_reply 'RETAINED_OK RETAIN_FAIL' | grep -q '^RETAINED_OK' && ok=0
 	fi
-	_project_lock_close
 	# The session was already lost (or could not write): the marker still has to exist, so write it over a fresh ssh.
+	# This runs before the close, so a session that is still alive keeps the flock until the marker is there.
 	[[ ${ok} -eq 0 ]] || ! _project_lock_mark_over_new_ssh || ok=0
+	_project_lock_close
 	if [[ ${ok} -ne 0 ]]; then
 		echo "could not record the retained marker ${project_lock_path} on ${host}; the lock is now free: verify helper, workspace and guest state before the next run" >&2
 	fi

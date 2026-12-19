@@ -479,8 +479,12 @@ finish_project_sync() {
 		if [[ -n ${workspace_before} ]]; then
 			echo "container:sync: original HEAD ${workspace_before} (${workspace_branch}), previous refs/heads/${ref}=${workspace_target_before:-absent}; selected ${workspace_sha}" >&2
 		fi
-		retain_project_lock || rc=1
-		echo "container:sync: retained ${project_lock_path} on ${host} (owner ${project_lock_owner}); verify helper, workspace and guest state, then clear it with: ssh ${host} unlink ${project_lock_path}" >&2
+		if retain_project_lock; then
+			echo "container:sync: retained ${project_lock_path} on ${host} (owner ${project_lock_owner}); verify helper, workspace and guest state, then clear it with: ssh ${host} unlink ${project_lock_path}" >&2
+		else
+			rc=1
+			echo "container:sync: ${project_lock_path} on ${host} is NOT retained (owner ${project_lock_owner}): no later run is excluded; verify helper, workspace and guest state before anyone retries" >&2
+		fi
 	fi
 	rm -rf "${policy_copy_dir:?}"
 	exit "${rc}"
