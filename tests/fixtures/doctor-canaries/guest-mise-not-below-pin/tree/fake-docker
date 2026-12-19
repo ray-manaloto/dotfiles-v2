@@ -1,2 +1,2 @@
 #!/bin/sh
-case "$1" in ps) echo "dotfiles-v2 Up 2 hours" ;; exec) echo "2026.12.6 linux-x64" ;; esac
+case "$1" in ps) echo '{"Names":"dotfiles-v2","State":"running","Status":"Up 2 hours"}' ;; exec) echo "2026.12.6 linux-x64" ;; esac

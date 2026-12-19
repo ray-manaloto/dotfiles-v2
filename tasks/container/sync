@@ -153,6 +153,8 @@ bootstrap_phase2() {
 		}
 		# mise-floor-guard:end
 		if [[ "$5" == true ]]; then
+			# The preflight can now run a self-update: record this run like the main phase so a lost transport keeps the lock.
+			echo "${6:-none} $$ $(ps -o pgid= -p $$ | tr -d " ")" >/tmp/.dotfiles-v2-sync-bootstrap.pid
 			mise_floor_guard mise /dev/stdin "" self-update
 			exit
 		fi
@@ -340,8 +342,16 @@ sync_project() {
 	done
 	# Check the candidate config with the live guest's mise before changing its checkout.
 	local rc=0
+	# The preflight may self-update the guest mise: keep the lock until its shell is known to have exited.
+	bootstrap_pending=true
+	bootstrap_in_flight=true
 	project_workspace_git show "${workspace_sha}:unix/home/.config/mise/config.toml" |
 		floor_only=true bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}" || rc=$?
+	if ((rc == 0 || rc == 5)); then
+		# The guest shell ran to its own exit: nothing is left running in the guest.
+		bootstrap_pending=false
+		bootstrap_in_flight=false
+	fi
 	if ((rc)); then
 		echo "container:sync: candidate ${ref} at ${workspace_sha} failed mise preflight" >&2
 		if ((rc == 5)); then
