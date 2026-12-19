@@ -877,7 +877,7 @@ def read_apply_result(rc: int, out: str) -> dict:
             for name in (
                 line.split(" ", 1)[1].split(" (", 1)[0].strip()
                 for line in lines
-                if line.startswith(("FIREWALL ", "HELD "))
+                if line.startswith(("FIREWALL ", "HELD ", "SELF "))
             )
             if name
         )
@@ -902,7 +902,7 @@ def read_apply_result(rc: int, out: str) -> dict:
     elif rc == 6 and held:
         result["status"] = "held"
         result["detail"] = (
-            f"firewall content or a runner slot would change ({', '.join(held)}); the whole"
+            f"firewall content, a runner slot or user systemd units would change ({', '.join(held)}); the whole"
             " system-file apply is held for the owner"
         )
         # A held slot gets no by-hand command: run as is, the manual apply restarts a slot declared stopped
@@ -1274,9 +1274,11 @@ def failed_verification_note(report: dict) -> str:
 
 def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -> int:
     text += system_note(report)
-    if outcome == "ok":
-        # A run that applied or updated cleanly ends a blocker streak, like a clean idle tick does.
-        with contextlib.suppress(FileNotFoundError):
+    system_steps = [s for s in report["steps"] if s["name"] == "system-files"]
+    if outcome == "ok" and system_steps and system_steps[-1]["status"] == "ok":
+        # A run whose system-file step applied or found nothing ends a blocker streak, like a clean idle
+        # tick does. Drift that is still held or deferred keeps its record, so it is not told twice.
+        with contextlib.suppress(OSError):
             os.unlink(os.path.join(STATE_DIR, "system-stuck.json"))
     report["outcome"] = outcome
     report["finished_at"] = ts_ns()
@@ -1402,6 +1404,11 @@ def _run_mutating(
             state_path,
             True,
         )
+    if done["system"].get("rc") == 75 and not done["rebuilt"]:
+        # Another pc:sync or pc:apply-system (or a gha-slot config edit) holds its lock right now: stopping
+        # slots and containers and updating the OS under it is not safe. Nothing was touched; try the next
+        # slot, or run again by hand.
+        return quiet_exit(report, done["system"])
     if not os_work and done["ok"] and not done["applied"] and not done["rebuilt"]:
         # Held, deferred, or the drift went away since the preview: nothing changed.
         return quiet_exit(report, done["system"])

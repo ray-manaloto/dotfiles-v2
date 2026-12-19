@@ -294,6 +294,7 @@ def run_apply(
     unattended: str = "false",
     live_slots: str = '["glaze"]',
     config_lock_rc: int = 0,
+    runner_config: str = "",
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
@@ -374,7 +375,7 @@ esac""",
             "PATH": f"{bindir}:{os.environ['PATH']}",
             "PC_APPLY_PYTHON": python,
             "PC_APPLY_SLOT_RETRY_SLEEP": "0",
-            "PC_APPLY_RUNNER_CONFIG": str(tmp_path / "runner.json"),
+            "PC_APPLY_RUNNER_CONFIG": runner_config or str(tmp_path / "runner.json"),
         },
     )
     return result, calls.read_text().splitlines()
@@ -982,6 +983,32 @@ def test_the_unattended_apply_takes_the_runner_config_lock_and_defers_when_it_is
     assert locks.read_text().count("config-lock") == 2
     run_apply(tmp_path, allow="true", plans=(CLEAN_PLAN,))
     assert locks.read_text().count("config-lock") == 2
+
+
+def test_unattended_never_applies_user_systemd_units_from_inside_the_nightly_unit(
+    helper: ModuleType,
+) -> None:
+    plan = {"resources": [res("linux-systemd-unit", "host-reclaim", "update")]}
+    code, lines = helper.decide(plan, True, True)
+    assert code == 11 and "SELF linux-systemd-unit:host-reclaim (update)" in lines
+    assert [ln for ln in lines if "apply by hand: pc:apply-system --apply" in ln]
+    # The manual path is unchanged: an allowlisted user unit applies.
+    code, lines = helper.decide(plan, True)
+    assert code == 10 and not [ln for ln in lines if ln.startswith("SELF")]
+
+
+def test_a_runner_config_directory_that_cannot_be_locked_refuses_the_unattended_run(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        unattended="true",
+        plans=(RUNNER_PLAN, CLEAN_PLAN),
+        runner_config=str(tmp_path / "missing-dir" / "runner.json"),
+    )
+    assert result.returncode == 6, result.stdout + result.stderr
+    assert "cannot open the runner config directory" in result.stderr and calls == []
 
 
 def test_an_unknown_held_resource_still_gets_its_hold_marker(

@@ -946,6 +946,37 @@ def test_a_dry_run_names_the_slot_drain_the_apply_itself_owns(monkeypatch, tmp_p
         assert ("stops the idle runner slots" in said) is drains
 
 
+def test_a_held_sync_lock_defers_a_pending_os_update_instead_of_running_under_it(
+    monkeypatch, tmp_path
+):
+    host = _Host()
+    _patch_run(monkeypatch, tmp_path, host)  # one relevant OS update is pending
+    locked = {**_system("deferred", detail=pu.APPLY_DEFER_EXITS[75]), "rc": 75}
+    monkeypatch.setattr(pu, "apply_system", _Drift(locked))
+    touched = []
+    monkeypatch.setattr(
+        pu, "drain", lambda report, cap, stop: touched.append("drain") or True
+    )
+    monkeypatch.setattr(
+        pu, "run_update", lambda report: touched.append("update") or True
+    )
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+    assert touched == [] and _calls(host, "docker", "stop") == []
+    # No failed report, so the next 30-minute slot tries again.
+    assert not (tmp_path / "last-report.json").exists()
+
+
+def test_held_user_units_are_reported_with_the_by_hand_apply_as_their_remedy():
+    result = pu.read_apply_result(
+        6,
+        "CHANGE update linux-systemd-unit:host-reclaim\n"
+        "SELF linux-systemd-unit:host-reclaim (update)\n",
+    )
+    assert result["status"] == "held"
+    assert result["held"] == ["linux-systemd-unit:host-reclaim"]
+    assert "pc:apply-system --apply --allow-runner-change`" in result["remedy"]
+
+
 def test_held_names_keep_their_spaces_so_two_firewall_rules_are_two_resources():
     result = pu.read_apply_result(
         6,

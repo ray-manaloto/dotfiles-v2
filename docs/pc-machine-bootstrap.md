@@ -579,6 +579,9 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
      two slot tables cannot be compared. The run holds the lock `gha-slot slot add` takes (a lock on the
      runner config directory) from that comparison until it exits, so a candidate cannot be added in between;
      while `gha-slot` holds it the run exits 75 and the next slot tries again.
+   - `SELF` for any user systemd unit (`linux-systemd-unit`) that would change. The nightly run is itself
+     one of these units and the units stage has no name filter, so applying them from inside the run could
+     stop the run half way. Apply them by hand with `pc:apply-system --apply --allow-runner-change`.
 
    Bootstrap applies by part and has no per-file filter, so one held resource holds the other changes of that
    night too. Without the flag the task behaves as before.
@@ -631,6 +634,10 @@ non-mutating and run before any slot is touched.
   task would start the slot again after its drain, and the next slot would apply again), and a runner config
   on pc with a slot the declaration lacks (a temporary qualification candidate, which the declared file would
   overwrite). Both stay the operator's documented procedures.
+- **User systemd units are held, too** (the `SELF` line above), with the by-hand apply as the remedy.
+- **A held sync lock defers the whole run.** When `pc:apply-system` answers 75 (another `pc:sync` or
+  `pc:apply-system`, or a `gha-slot` config edit, holds its lock), the run stops no slot or container and runs
+  no `omarchy update` under it; the next slot tries again.
 - **A timed-out apply is waited for.** The apply runs in its own process group. After 30 minutes the group
   gets SIGTERM (the task's exit trap starts the drained slots again) and the run waits up to 10 more minutes
   for every child to end. If something still runs, the run stops there with a failure notice: no slot or

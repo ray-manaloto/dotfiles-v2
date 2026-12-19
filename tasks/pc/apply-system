@@ -5,7 +5,7 @@
 #USAGE flag "--dry-run" help="Describe the task without connecting"
 #USAGE flag "--apply" help="Apply after the preview; without it the task only previews"
 #USAGE flag "--allow-runner-change" help="Permit gha-slot, gha-fence, ufw or firewall content to change (refused while any slot runs a job or is unmatched; active slot units are stopped for the apply and started again, never restarted by the task otherwise)"
-#USAGE flag "--unattended" help="For the nightly pc:update: refuse the whole run (exit 6, FIREWALL or HELD lines) when firewall content would change (ufw, the gha-fence, a firewall resource), when a gha-slot service is not declared running, or when the runner config on pc has a slot that is not declared"
+#USAGE flag "--unattended" help="For the nightly pc:update: refuse the whole run (exit 6, FIREWALL, HELD or SELF lines) when a user systemd unit would change, when firewall content would change (ufw, the gha-fence, a firewall resource), when a gha-slot service is not declared running, or when the runner config on pc has a slot that is not declared"
 # pc:sync applies only `dotfiles,tools,task`; pc:up only installs mise and runs pc:sync. This is the one
 # path that applies the `files`, `services` and `firewall` parts, from the checkout pc:sync maintains
 # (same lock, clean tree, on main, HEAD contained in origin/main; the checkout is never advanced here).
@@ -114,6 +114,9 @@ if [[ $unattended == true ]]; then
 			echo "pc:apply-system: gha-slot is editing the runner config; try again" >&2
 			exit 75
 		fi
+	else
+		echo "pc:apply-system: cannot open the runner config directory to lock it; nothing applied" >&2
+		exit 6
 	fi
 	sudo -n jq -c '.slots | keys' "$runner_config" </dev/null >"$live_slots" 2>/dev/null || : >"$live_slots"
 	classify_flags+=(--unattended "--live-slots=$live_slots" "--declared-runner=$target/assets/pc/runner.json")

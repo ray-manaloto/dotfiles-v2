@@ -8,7 +8,7 @@ Streamed to pc over ssh, stdlib only. Reads a plan report and decides what a sys
 * exit 11: refused (runner-affecting change without --allow-runner-change, content that --unattended
   holds for the owner, or a resource whose state is unknown and is not created by the same plan)
 
-Output lines are `CHANGE`, `RUNNER`, `MANUAL`, `FIREWALL`, `HELD`, `REFUSE` and `RESTART <unit>`; the task
+Output lines are `CHANGE`, `RUNNER`, `MANUAL`, `FIREWALL`, `HELD`, `SELF`, `REFUSE` and `RESTART <unit>`; the task
 greps them.
 """
 
@@ -188,7 +188,7 @@ def decide(
     refused = False
     restarts: list[str] = []
     runner = False
-    held_firewall = held_slot = False
+    held_firewall = held_slot = held_units = False
     for r in pending:
         kind, name, action = r["id"]["kind"], r["id"]["name"], r["action"]
         lines.append(f"CHANGE {action} {kind}:{name}")
@@ -201,6 +201,11 @@ def decide(
         if reason:
             held_slot = True
             lines.append(f"HELD {kind}:{name} ({reason})")
+        if unattended and kind == "linux-systemd-unit":
+            # The nightly pc:update is itself one of these user units (pc-update-window), and the units
+            # stage has no name filter: applying it from inside the run could stop the run half way.
+            held_units = True
+            lines.append(f"SELF {kind}:{name} ({action})")
         if action == "unknown" and (
             kind != "service" or unit_file(name, created) not in created
         ):
@@ -231,6 +236,17 @@ def decide(
             "REFUSE firewall content would change; this unattended run holds it for the owner"
             # With a held slot in the same plan the by-hand apply is not the remedy: it would restart or
             # remove that slot.
+            + (
+                ""
+                if held_slot
+                else " (apply by hand: pc:apply-system --apply --allow-runner-change)"
+            )
+        )
+    if held_units:
+        refused = True
+        lines.append(
+            "REFUSE user systemd units would change; the nightly run is one of them and does not apply them"
+            " from inside itself"
             + (
                 ""
                 if held_slot
