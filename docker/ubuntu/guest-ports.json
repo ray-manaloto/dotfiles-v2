@@ -5,5 +5,13 @@
   { "guest": "proj-knowledge-base-v2", "udp": 41703, "proxy": 10553 },
   { "guest": "proj-shipkit", "udp": 41704, "proxy": 10554 },
   { "guest": "proj-cpp-standard", "udp": 41705, "proxy": 10555 },
-  { "guest": "proj-skills", "udp": 41706, "proxy": 10556 }
+  { "guest": "proj-skills", "udp": 41706, "proxy": 10556 },
+  { "guest": "proj-hk-config", "udp": 41707, "proxy": 10557 },
+  { "guest": "proj-herdr-mods", "udp": 41708, "proxy": 10558 },
+  { "guest": "proj-opencode-utils", "udp": 41709, "proxy": 10559 },
+  { "guest": "proj-pc-hub", "udp": 41710, "proxy": 10560 },
+  { "guest": "proj-renovate-config", "udp": 41711, "proxy": 10561 },
+  { "guest": "proj-toolchains", "udp": 41712, "proxy": 10562 },
+  { "guest": "proj-runner-proof-private", "udp": 41713, "proxy": 10563 },
+  { "guest": "proj-runner-proof-scratch", "udp": 41714, "proxy": 10564 }
 ]
