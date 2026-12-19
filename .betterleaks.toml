@@ -1,14 +1,17 @@
 title = "dotfiles-v2 betterleaks config"
+# betterleaks 2 rejects the v1 `[allowlist]` table: a global `prefilter` skips whole paths instead.
+minVersion = "2.0.0"
+
+# Exclude machine-generated lockfiles matching hk.pkl lockfileExcludes
+prefilter = '''
+matchesAny(attributes["path"], [
+  `^\.mise/locks/.*`,
+  `^unix/home/\.config/mise/locks/.*`,
+  `^unix/home/\.config/mise/mise(\.[^/]+)?\.lock$`,
+  `^mise\.lock$`,
+  `^uv\.lock$`,
+])
+'''
 
 [extend]
 useDefault = true
-
-[allowlist]
-description = "Exclude machine-generated lockfiles matching hk.pkl lockfileExcludes"
-paths = [
-  '''^\.mise/locks/.*''',
-  '''^unix/home/\.config/mise/locks/.*''',
-  '''^unix/home/\.config/mise/mise(\.[^/]+)?\.lock$''',
-  '''^mise\.lock$''',
-  '''^uv\.lock$''',
-]

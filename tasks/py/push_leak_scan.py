@@ -16,8 +16,19 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
-BETTERLEAKS = ["betterleaks", "git", "--redact", "--verbose", "--no-banner"]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import betterleaks_cli
+
+# betterleaks 2: findings print by default, and `-v`/`--verbose` would turn on credential validation
+# (requests to provider APIs), so it must never be passed here. `--include=merges` scans merge patches
+# too (the default skips them), so a secret added only while resolving a merge is still caught.
+BETTERLEAKS = ["betterleaks", "git", "--redact", "--no-banner", "--include=merges"]
+# betterleaks 1 (a host that has not yet synced to the pinned 2.x, or a stale PATH): its CLI has `--verbose`
+# for printing and `--log-opts` for the revision set, and no commit-list flag. This flow is exactly what ran before
+# the bump, so it still does not scan merge patches; only the 2.x flow above does. Delete it once every host is on 2.x.
+BETTERLEAKS_V1 = ["betterleaks", "git", "--redact", "--verbose", "--no-banner"]
 MAX_LOG_OPTS_BYTES = 120 * 1024  # Leave room below Linux's 128 KiB per-argument limit.
 
 
@@ -216,15 +227,20 @@ def range_log_opts(from_ref: str, to_ref: str) -> list[str]:
     return [f"{from_ref}..{to_ref}"]
 
 
-def scan_with_betterleaks(opts: list[str]) -> int:
+def betterleaks_major() -> int:
+    """Major version of the betterleaks on PATH (shared with the other scans: betterleaks_cli)."""
+    return betterleaks_cli.major()
+
+
+def scan_with_betterleaks_v1(opts: list[str]) -> int:
     log_opts = " ".join(opts)
     if len(log_opts.encode()) <= MAX_LOG_OPTS_BYTES:
         return subprocess.run(
-            [*BETTERLEAKS, "--log-opts=" + log_opts], env=git_env(), check=False
+            [*BETTERLEAKS_V1, "--log-opts=" + log_opts], env=git_env(), check=False
         ).returncode
 
     # Resolve the same revision set through Git's stdin, then scan bounded batches.
-    # Betterleaks' custom git log command does not forward stdin to Git.
+    # Betterleaks 1's custom git log command does not forward stdin to Git.
     commits = (
         run_git(
             ["rev-list", "--stdin"],
@@ -238,11 +254,37 @@ def scan_with_betterleaks(opts: list[str]) -> int:
     for start in range(0, len(commits), 1000):
         batch = " ".join(commits[start : start + 1000])
         result = subprocess.run(
-            [*BETTERLEAKS, "--log-opts=--no-walk " + batch], env=git_env(), check=False
+            [*BETTERLEAKS_V1, "--log-opts=--no-walk " + batch],
+            env=git_env(),
+            check=False,
         )
         if result.returncode:
             return result.returncode
     return 0
+
+
+def scan_with_betterleaks(opts: list[str]) -> int:
+    if betterleaks_major() < 2:
+        return scan_with_betterleaks_v1(opts)
+    # Resolve the revision set through Git's stdin (no argument size limit), then hand the
+    # exact commit ids to betterleaks 2, which reads Git in process and walks no history of
+    # its own. An empty list selects no commits.
+    commits = (
+        run_git(
+            ["rev-list", "--stdin"],
+            input=("\n".join(opts) + "\n").encode("ascii"),
+            capture_output=True,
+            check=True,
+        )
+        .stdout.decode("ascii")
+        .splitlines()
+    )
+    return subprocess.run(
+        [*BETTERLEAKS, "--commit-list-file=-"],
+        input=("\n".join(commits) + "\n").encode("ascii") if commits else b"",
+        env=git_env(),
+        check=False,
+    ).returncode
 
 
 def main(argv: list[str]) -> int:

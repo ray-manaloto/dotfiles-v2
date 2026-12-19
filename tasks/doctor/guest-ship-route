@@ -113,7 +113,7 @@ LAUNCHER_ENV_CHECK = (
     "print('ok' if not bad else 'fail:' + ','.join(bad))"
 )
 
-# Runs inside `mise exec` in the project checkout (see PROBE). The `for n in` list is shipkit 0.1.8's landing
+# Runs inside `mise exec` in the project checkout (see PROBE). The `for n in` list is shipkit 0.1.9's landing
 # allowlist (src/lib/process.cpp build_env): the only names a child of `pr land` keeps. Every command below gets
 # exactly that environment.
 # land_fetch: the network and credential half of the land's `git pull --ff-only origin <base>`; never moves a checkout.

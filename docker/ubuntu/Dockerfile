@@ -18,9 +18,9 @@ FROM ${APT_MIRROR_IMAGE} AS apt-mirror
 FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd AS llvm-tarball
 
 ARG TARGETARCH
-ARG LLVM_VER=23.1.7
-ARG LLVM_SHA256_AMD64=bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0
-ARG LLVM_SHA256_ARM64=c857d14fc85529a275f37299592886b6e15054200c33694527a07f34fc216260
+ARG LLVM_VER=23.1.8
+ARG LLVM_SHA256_AMD64=d14d3b1a4aa77813d489e79ea27c9dd8f9d560f6be416ece307dffaf8e3a4c0b
+ARG LLVM_SHA256_ARM64=788ba56506544d98bb5a29e59ac1c80055d879faeb5b1c6c74c199a39ad68f38
 
 ENV DEBIAN_FRONTEND=noninteractive
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -267,7 +267,7 @@ RUN export HOME=/tmp/cuda-home MISE_CONFIG_DIR=/tmp MISE_TRUSTED_CONFIG_PATHS=/t
 # only LLVM_SRC_SHA256 (the llvm-project-<ver>.src.tar.xz GitHub release asset digest) needs bumping with LLVM_VER.
 FROM llvm-tarball AS offload-runtimes
 ARG TARGETARCH
-ARG LLVM_SRC_SHA256=dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c
+ARG LLVM_SRC_SHA256=3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN [ "${TARGETARCH}" = amd64 ] || { echo "offload-runtimes: pc-cuda is amd64-only" >&2; exit 1; }
 # hadolint ignore=DL3008

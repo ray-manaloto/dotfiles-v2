@@ -125,7 +125,7 @@ def test_check_cpp26_core_passes_on_repo() -> None:
         ),
         (
             "docker/ubuntu/Dockerfile",
-            "ARG LLVM_SHA256_ARM64=c857d14fc85529a275f37299592886b6e15054200c33694527a07f34fc216260",
+            "ARG LLVM_SHA256_ARM64=788ba56506544d98bb5a29e59ac1c80055d879faeb5b1c6c74c199a39ad68f38",
             "ARG LLVM_SHA256_ARM64=deadbeef",
             "LLVM_SHA256_ARM64 must be a 64-hex sha256",
         ),
