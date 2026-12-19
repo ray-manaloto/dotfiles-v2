@@ -3,6 +3,7 @@
 #USAGE flag "--days <days>" default="90" help="Retention cutoff: sessions ended before today minus this many days"
 #USAGE flag "--dry-run" help="Preview the prune and the compaction (default)"
 #USAGE flag "--apply" help="Run `session prune --yes` and `db compact --yes`"
+#USAGE flag "--daemon-stopped" help="The caller stopped the owning daemon: a daemon that owns the archive again is a failure, never a deferral"
 set -euo pipefail
 
 days="${usage_days:-90}"
@@ -89,6 +90,10 @@ if [[ -n ${owner_pid} ]]; then
 		fi
 		"${agentsview_bin}" db compact --dry-run 2>&1 || echo "  compaction estimate: unavailable"
 		exit 0
+	fi
+	if [[ ${usage_daemon_stopped:-false} == "true" ]]; then
+		echo "maintenance:agentsview-retention: a daemon owns the archive again after the caller stopped it; nothing was pruned" >&2
+		exit 1
 	fi
 	if [[ "$(date +%Y-%m-%d)" < ${daemon_owner_deferral_until} ]]; then
 		echo "DEFERRED until ${daemon_owner_deferral_until} (${daemon_owner_deferral_ref}): retention has not run on this archive"

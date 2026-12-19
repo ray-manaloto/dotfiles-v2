@@ -1431,6 +1431,19 @@ def test_agentsview_retention_fails_once_the_deferral_has_ended(
     assert not any(c.startswith(("session prune", "db compact")) for c in calls), calls
 
 
+def test_agentsview_retention_fails_when_a_stopped_daemon_owns_the_archive_again(
+    tmp_path: Path,
+) -> None:
+    """The deliberate stop-prune-restart run never reports a deferral as success."""
+    proc, calls = _run_retention_with_owner_daemon(
+        tmp_path, "2000-01-01", usage_apply="true", usage_daemon_stopped="true"
+    )
+    assert proc.returncode == 1
+    assert "DEFERRED" not in proc.stdout
+    assert "owns the archive again" in proc.stderr
+    assert not any(c.startswith(("session prune", "db compact")) for c in calls), calls
+
+
 def test_agentsview_retention_preview_reads_through_the_owning_daemon(
     tmp_path: Path,
 ) -> None:
@@ -1440,7 +1453,11 @@ def test_agentsview_retention_preview_reads_through_the_owning_daemon(
     )
     assert proc.returncode == 0, proc.stderr
     assert "BLOCKED: agentsview-retention" in proc.stdout
-    assert "estimate:" in proc.stdout
+    if shutil.which("jq", path="/usr/bin:/bin"):
+        assert "estimate: 7 sessions were last active before" in proc.stdout
+        assert any(c.startswith("session list --date-to ") for c in calls), calls
+    else:
+        assert "estimate: unavailable" in proc.stdout
     assert "db compact --dry-run" in calls
     assert not any(c.startswith("session prune") for c in calls), calls
     assert not any("--yes" in c for c in calls), calls

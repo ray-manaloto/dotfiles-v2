@@ -121,7 +121,7 @@ fi
 # A plain CLI read auto-starts a persistent daemon unless this is set (docs/agentsview-hub.md),
 # which would defeat the stop above and race the restart in the trap.
 if [[ ${apply} == "true" ]]; then
-	AGENTSVIEW_NO_DAEMON=1 mise run maintenance:agentsview-retention --days "${days}" --apply
+	AGENTSVIEW_NO_DAEMON=1 mise run maintenance:agentsview-retention --days "${days}" --apply --daemon-stopped
 else
 	AGENTSVIEW_NO_DAEMON=1 mise run maintenance:agentsview-retention --days "${days}" --dry-run
 fi
