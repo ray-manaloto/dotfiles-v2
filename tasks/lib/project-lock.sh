@@ -168,7 +168,8 @@ take_project_lock() {
 				# before the TERM, so a command the holder's recovery starts afterwards is never among them.
 				echo "stopping this run: its lock is gone and it is not yet recovering" >&2
 				me="$(sh -c 'echo $PPID')"
-				children="$(pgrep -P "$$")"
+				# `|| true`: an empty list must not end the monitor (inherited set -e) before the TERM.
+				children="$(pgrep -P "$$" || true)"
 				kill -TERM "$$" 2>/dev/null
 				for child in ${children}; do
 					[[ ${child} == "${me}" ]] || kill -TERM "${child}" 2>/dev/null
