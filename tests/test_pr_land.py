@@ -756,6 +756,7 @@ def _run_land_post_dotfiles(
     sticky=False,
     status_cmd="",
     apply_rc=0,
+    edits=(),
 ):
     """Run land-post with a fake `mise` shim; HOME and state are scratch, nothing real is applied."""
     main = tmp_path / "main"
@@ -790,7 +791,8 @@ def _run_land_post_dotfiles(
     )
     entries = [{"target": f"~/{n}", "state": s} for n, s in states.items()]
     (tmp_path / "status.json").write_text(
-        json.dumps({"files": entries, "edits": [], "history": {}}), encoding="utf-8"
+        json.dumps({"files": entries, "edits": list(edits), "history": {}}),
+        encoding="utf-8",
     )
     clean = json.dumps(
         {"files": [{"target": "~/x", "state": "applied"}], "edits": [], "history": {}}
@@ -849,6 +851,29 @@ def test_land_post_fails_closed_when_dotfiles_still_differ(tmp_path):
     assert len(applies) == 1
     assert p.returncode == 1
     assert "still differ after dot apply: ~/.hermes/SOUL.md=differs" in p.stderr
+
+
+def test_land_post_names_drifted_edits_by_path_and_kind(tmp_path):
+    # `mise dot status --json` gives edits[] entries `path` and `edit`, not `target`; the message once read "None=differs".
+    p, applies, _ = _run_land_post_dotfiles(
+        tmp_path,
+        states={},
+        edits=[
+            {
+                "path": "~/.claude/settings.json",
+                "edit": "merge:common",
+                "state": "differs",
+            }
+        ],
+        sticky=True,
+    )
+    assert len(applies) == 1
+    assert p.returncode == 1
+    assert (
+        "still differ after dot apply: ~/.claude/settings.json (merge:common)=differs"
+        in p.stderr
+    )
+    assert "None=" not in p.stderr
 
 
 @pytest.mark.parametrize(

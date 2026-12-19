@@ -13,10 +13,10 @@ run = "python3 -I -B tasks/py/doctor_checks.py claude-where-line"
 hint = "Keep each key in one fragment (assets/claude/env-common.json.tera owns the cap and PLUGIN_DIRS, settings-common.json owns statusLine), then `mise dot apply`. Details: `mise run doctor:explain claude-where-line`."
 
 [doctor.checks.claude-model-routing]
-description = "Managed and live Claude settings set the advisor to Fable (advisorModel) and every subagent's default model to Sonnet (env CLAUDE_CODE_SUBAGENT_MODEL)"
+description = "Managed and live Claude settings set the advisor to Fable (advisorModel) and every subagent's default model to Opus (env CLAUDE_CODE_SUBAGENT_MODEL)"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py claude-model-routing"
-hint = "Set advisorModel=fable and env.CLAUDE_CODE_SUBAGENT_MODEL=sonnet in unix/home/.config/mise/assets/claude/settings-common.json, then `mise dot apply`. A subagent definition's own `model:` or the Agent tool's model parameter still wins over the env var. Details: `mise run doctor:explain claude-model-routing`."
+hint = "Set advisorModel=fable and env.CLAUDE_CODE_SUBAGENT_MODEL=opus in unix/home/.config/mise/assets/claude/settings-common.json, then `mise dot apply`. A subagent definition's own `model:` or the Agent tool's model parameter still wins over the env var. Details: `mise run doctor:explain claude-model-routing`."
 
 [doctor.checks.claude-marketplace-validate]
 description = "Every declared Claude marketplace's cached manifest passes `claude plugin validate --strict --json` at its live install location; manifest errors fail (recorded upstream debt prints WARN), warnings/advice print WARN; SKIP when claude is absent"

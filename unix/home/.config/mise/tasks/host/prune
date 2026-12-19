@@ -272,7 +272,9 @@ def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str]]:
                 continue
             if not target.is_file() or _is_ignored(target, ignored_prefixes):
                 continue
-            _collect_tools_from_toml(target, used_tools)
+            # A live tracked config (a project or worktree in use) owns its [wrappers]; only ignored or removed
+            # configs leave orphans (the host-hygiene check applies the same rule).
+            _collect_tools_from_toml(target, used_tools, declared_wrappers)
     return declared_wrappers, used_tools
 
 

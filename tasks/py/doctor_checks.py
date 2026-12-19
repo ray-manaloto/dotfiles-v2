@@ -1137,8 +1137,61 @@ def _collect_host_tools_and_wrappers(
                 continue
             if not target.is_file() or _is_ignored_path(target, ignored_prefixes):
                 continue
-            _collect(target)
+            # A live tracked config (a lead's project or worktree still in use) owns its [wrappers]: the
+            # wrapper is declared state, not residue. Ignored and removed configs never count.
+            _collect(target, collect_wrappers=True)
     return declared_wrappers, used_tools
+
+
+def _orphan_wrapper_detail(wrapper: Path, mise_dir: Path, state_dir: Path) -> str:
+    """Name what created an orphan wrapper (#140): the ignored tracked configs that declare it, or none found."""
+    declarers: list[str] = []
+    gone = 0
+    ignored_prefixes = _load_ignored_prefixes(mise_dir)
+    tracked_dir = state_dir / "tracked-configs"
+    links = sorted(tracked_dir.iterdir()) if tracked_dir.is_dir() else []
+    for link in links:
+        try:
+            target = link.resolve(strict=True)
+        except OSError:
+            gone += 1
+            continue
+        if not target.is_file():
+            continue
+        try:
+            data = tomllib.loads(target.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):  # fmt: skip
+            continue
+        wrappers = data.get("wrappers")
+        if isinstance(wrappers, dict) and wrapper.name in wrappers:
+            why = (
+                "ignored by miserc ignored_config_paths"
+                if _is_ignored_path(target, ignored_prefixes)
+                else "tracked"
+            )
+            home = Path.home()
+            shown = (
+                f"~/{target.relative_to(home)}"
+                if target.is_relative_to(home)
+                else str(target)
+            )
+            declarers.append(f"{shown} ({why})")
+    try:
+        mtime = time.strftime(
+            "%Y-%m-%dT%H:%M:%S%z", time.localtime(wrapper.lstat().st_mtime)
+        )
+    except OSError:
+        mtime = "unknown"
+    source = (
+        f"declared by {', '.join(declarers)}"
+        if declarers
+        else "no tracked mise config declares it"
+        + (f" ({gone} tracked config link(s) point at removed files)" if gone else "")
+    )
+    return (
+        f"created {mtime}; {source}; fix: `mise run host:prune --apply` removes orphan wrappers. "
+        "Read third-party repos instead of running mise in them"
+    )
 
 
 def find_orphaned_mise_staging_dirs(
@@ -1229,6 +1282,12 @@ def _collect_installed_bin_names(installs_dir: Path) -> set[str]:
     return names
 
 
+# Per-probe limit inside host-hygiene. Measured under the sync's staggered load (two guest doctors at once, pc
+# load 19-46): `zsh -ic 'which vb && vb whoami'` took up to 8.9 s, every mise/pitchfork probe up to 1 s. A
+# timeout is still a failure, and its message names the limit it hit.
+HOST_HYGIENE_PROBE_TIMEOUT_S = 30
+
+
 def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
     """Verify clean host shims, wrappers, plugins, pitchfork daemons, vb, local bins, opencode.jsonc, config.local.toml, and skills."""
     if _live_host_skipped():
@@ -1268,7 +1327,7 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
                     capture_output=True,
                     text=True,
                     stdin=subprocess.DEVNULL,
-                    timeout=10,
+                    timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
                     check=False,
                 )
             except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
@@ -1294,7 +1353,7 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
         bin_paths_out = subprocess.check_output(
             ["mise", "-C", str(home), "bin-paths"],
             text=True,
-            timeout=10,
+            timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
         )
         for line in bin_paths_out.splitlines():
             p = line.strip()
@@ -1322,7 +1381,10 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
     if wrappers_dir.is_dir():
         for entry in sorted(wrappers_dir.iterdir()):
             if entry.name != ".DS_Store" and entry.name not in declared_wrappers:
-                errors.append(f"orphaned-command-wrapper: {entry}")
+                errors.append(
+                    f"orphaned-command-wrapper: {entry} "
+                    f"({_orphan_wrapper_detail(entry, host_mise_dir, state_dir)})"
+                )
 
     # 3. Stale unconfigured plugins
     configured_plugin_tokens: set[str] = set()
@@ -1340,7 +1402,7 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
             for line in subprocess.check_output(
                 ["mise", "-C", str(home), "plugins", "ls"],
                 text=True,
-                timeout=10,
+                timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
             ).splitlines()
             if line.strip()
         ]
@@ -1363,7 +1425,7 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
             pf_raw = subprocess.check_output(
                 ["pitchfork", "list", "--json"],
                 text=True,
-                timeout=10,
+                timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
             )
             pf_list = json.loads(pf_raw)
         except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
@@ -1394,7 +1456,7 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
                 capture_output=True,
                 text=True,
                 stdin=subprocess.DEVNULL,
-                timeout=10,
+                timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
                 check=False,
             )
         except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
@@ -1417,7 +1479,7 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
                 managed_bin = subprocess.check_output(
                     ["mise", "-C", str(home), "which", tool_bin],
                     text=True,
-                    timeout=10,
+                    timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
                 ).strip()
             except (OSError, subprocess.SubprocessError):  # fmt: skip
                 managed_bin = ""
@@ -1518,7 +1580,7 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
         skills_raw = subprocess.check_output(
             ["mise", "-C", str(home), "skills", "ls", "--json"],
             text=True,
-            timeout=10,
+            timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
         )
         skills_list = json.loads(skills_raw)
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
@@ -8267,12 +8329,12 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
 
 _CLAUDE_MODEL_ROUTING = (
     ("advisorModel", "fable"),
-    ("env.CLAUDE_CODE_SUBAGENT_MODEL", "sonnet"),
+    ("env.CLAUDE_CODE_SUBAGENT_MODEL", "opus"),
 )
 
 
 def _claude_model_routing_errors(label: str, data: object) -> list[str]:
-    """Owner rule: `/advisor` is Fable and every subagent defaults to Sonnet (native `advisorModel`; no settings key exists for the subagent default, so its env var)."""
+    """Owner rule: `/advisor` is Fable and every subagent defaults to Opus (native `advisorModel`; no settings key exists for the subagent default, so its env var)."""
     if not isinstance(data, dict):
         return [f"claude-model-routing: {label} is not a JSON object"]
     env = data.get("env")
@@ -8290,7 +8352,7 @@ def _claude_model_routing_errors(label: str, data: object) -> list[str]:
 
 
 def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
-    """The managed settings-common.json fragment and the live host set advisor=fable and subagent model=sonnet."""
+    """The managed settings-common.json fragment and the live host set advisor=fable and subagent model=opus."""
     errors: list[str] = []
     fragment = repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
     merged: dict = {}
@@ -8304,7 +8366,7 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
     if errors or _live_host_skipped():
         return errors, (
             _skip_reason(
-                "managed fragments set advisor=fable, subagent=sonnet; live not probed"
+                "managed fragments set advisor=fable, subagent=opus; live not probed"
             )
             if not errors
             else ""
@@ -8321,7 +8383,7 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
         )
     return (
         errors,
-        "managed and live Claude settings set advisorModel=fable and CLAUDE_CODE_SUBAGENT_MODEL=sonnet",
+        "managed and live Claude settings set advisorModel=fable and CLAUDE_CODE_SUBAGENT_MODEL=opus",
     )
 
 
@@ -9627,7 +9689,11 @@ def check_plugin_load_health(
 # --- harness validation: version-dependent loader validators against this host's state ---
 CODEX_DOCTOR_TIMEOUT_S = 100
 AGY_PLUGIN_LIST_TIMEOUT_S = 60
-HARNESS_VALIDATE_TIMEOUT_S = 20
+# Per `claude plugin validate`. Measured under the sync's staggered load (two guest doctors at once, pc load
+# 19-46): claude-plugins-official took up to 29.7 s, every other marketplace under 3 s. A timeout still fails.
+HARNESS_VALIDATE_TIMEOUT_S = 90
+# Per `agy plugin validate`: under 1 s each in the same measurement (13 declared plugins).
+AGY_PLUGIN_VALIDATE_TIMEOUT_S = 30
 # Codex doctor categories that are advisory by policy: network/desktop/title/updates/system/git
 # warnings cover offline guests, terminal cosmetics and update nags. Everything else blocks.
 CODEX_DOCTOR_ADVISORY_CATEGORIES = frozenset(
@@ -9687,6 +9753,7 @@ def _harness_json(
     Returns (payload, failure, kind) with kind "timeout" or "error" when payload is None.
     Raw output is never returned: it can carry credentials or private paths.
     """
+    started = time.monotonic()
     try:
         proc = runner(
             list(argv),
@@ -9697,7 +9764,12 @@ def _harness_json(
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return None, f"timed out after {timeout:g}s (unverified)", "timeout"
+        elapsed = time.monotonic() - started
+        return (
+            None,
+            f"timed out after {elapsed:.1f}s (limit {timeout:g}s; host load?) (unverified)",
+            "timeout",
+        )
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
         return None, f"could not run ({type(exc).__name__})", "error"
     if not (proc.stdout or "").strip():
@@ -10043,7 +10115,7 @@ def check_agy_plugin_validate(
             out, failure, kind = _harness_json(
                 [binary, "plugin", "validate", str(path), "--strict", "--json"],
                 runner,
-                HARNESS_VALIDATE_TIMEOUT_S,
+                AGY_PLUGIN_VALIDATE_TIMEOUT_S,
             )
         if kind:
             errors.append(f"agy-plugin-validate: {name}: validate {failure}")

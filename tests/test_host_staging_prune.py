@@ -14,8 +14,41 @@ import pytest
 from tasks_py_loader import load_module
 
 
+@pytest.fixture(autouse=True)
+def _no_staging_min_age(monkeypatch):
+    """Fixtures create staging dirs just now; the 15 min in-flight guard has its own test below."""
+    monkeypatch.setenv("DOTFILES_STAGING_MIN_AGE_S", "0")
+
+
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[1]
+
+
+def test_staging_dir_younger_than_min_age_is_kept_not_orphaned(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune as staging
+
+    monkeypatch.delenv("DOTFILES_STAGING_MIN_AGE_S")
+    installs = tmp_path / "installs"
+    fresh = installs / "cargo-abcdefgh"
+    old = installs / "ripgrep-abcdefgh"
+    for d in (fresh, old):
+        d.mkdir(parents=True)
+    stale = old.stat().st_mtime - staging.STAGING_MIN_AGE_S - 60
+    os.utime(old, (stale, stale))
+    monkeypatch.setattr(
+        staging, "_collect_mise_ls_install_refs", lambda _home: (set(), None)
+    )
+    monkeypatch.setattr(staging, "install_reference_reasons", lambda _i, _h, _c: {})
+    kept: dict[Path, str] = {}
+    orphans, errors = staging.find_orphaned_mise_staging_dirs(
+        installs, tmp_path, kept=kept
+    )
+    assert errors == []
+    assert orphans == [old]  # real residue still fails
+    assert "minimum age" in kept[fresh]
 
 
 def _write_exec(path: Path, body: str) -> None:
@@ -343,6 +376,7 @@ printf '%s\\n' '/bin/zsh -i' '{fx["proc_dir"]}/agentsview serve'
         "HOME": str(fx["home"]),
         "MISE_DATA_DIR": str(fx["data_dir"]),
         "MISE_STATE_DIR": str(fx["state_dir"]),
+        "DOTFILES_STAGING_MIN_AGE_S": "0",
     }
     prune_script = (
         _repo_root() / "unix" / "home" / ".config" / "mise" / "tasks" / "host" / "prune"
@@ -615,6 +649,7 @@ esac
         "HOME": str(home),
         "MISE_DATA_DIR": str(data),
         "MISE_STATE_DIR": str(home / ".local/state/mise"),
+        "DOTFILES_STAGING_MIN_AGE_S": "0",
     }
     prune_script = (
         _repo_root() / "unix" / "home" / ".config" / "mise" / "tasks" / "host" / "prune"
@@ -783,3 +818,41 @@ def test_harden_bins_and_integrity_skip_only_vcpkg_scratch(
     other_pkg.chmod(0o755)
     errs, _ = doc_mod.check_mise_binary_integrity(repo_root)
     assert any("npm-x" in e for e in errs), errs
+
+
+def test_host_hygiene_wrappers_from_live_tracked_configs_are_declared(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A lead's live project config owns its [wrappers]; an ignored config's wrapper is an orphan named by its config (#140)."""
+    doc_mod = load_module("doctor_checks")
+    home = tmp_path / "home"
+    mise_dir = home / ".config/mise"
+    tracked = tmp_path / "state/tracked-configs"
+    for d in (mise_dir, tracked, home / "proj", home / "thirdparty"):
+        d.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    (mise_dir / "config.toml").write_text('[wrappers.vb]\nrun = "vb"\n')
+    (mise_dir / "miserc.toml").write_text(
+        f'ignored_config_paths = ["{home / "thirdparty"}"]\n'
+    )
+    (home / "proj/mise.toml").write_text('[wrappers.cargo]\nrun = "cargo"\n')
+    (home / "thirdparty/mise.toml").write_text('[wrappers.gh]\nrun = "fnox"\n')
+    (tracked / "a").symlink_to(home / "proj/mise.toml")
+    (tracked / "b").symlink_to(home / "thirdparty/mise.toml")
+    (tracked / "c").symlink_to(home / "removed/mise.toml")
+
+    declared, _ = doc_mod._collect_host_tools_and_wrappers(mise_dir, tmp_path / "state")
+    assert declared == {"vb", "cargo"}
+
+    wrapper = tmp_path / "gh"
+    wrapper.write_text("")
+    detail = doc_mod._orphan_wrapper_detail(wrapper, mise_dir, tmp_path / "state")
+    assert (
+        "declared by ~/thirdparty/mise.toml (ignored by miserc ignored_config_paths)"
+        in detail
+    )
+    other = tmp_path / "jouet"
+    other.write_text("")
+    detail = doc_mod._orphan_wrapper_detail(other, mise_dir, tmp_path / "state")
+    assert "no tracked mise config declares it (1 tracked config link(s)" in detail
+    assert "host:prune --apply" in detail

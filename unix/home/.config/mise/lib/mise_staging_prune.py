@@ -11,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Collection, Iterator
 from functools import cache
 from pathlib import Path
@@ -389,10 +390,29 @@ def _collect_launchagent_refs(home: Path) -> tuple[set[str] | None, str | None]:
     return refs, None
 
 
+STAGING_MIN_AGE_S = 15 * 60
+
+
+def staging_min_age_s() -> float:
+    """Minimum staging-dir age before it can be an orphan: 15 min, or DOTFILES_STAGING_MIN_AGE_S (>= 0)."""
+    raw = os.environ.get("DOTFILES_STAGING_MIN_AGE_S", "")
+    try:
+        value = float(raw) if raw else float(STAGING_MIN_AGE_S)
+    except ValueError:
+        return float(STAGING_MIN_AGE_S)
+    return value if 0 <= value < float("inf") else float(STAGING_MIN_AGE_S)
+
+
 def find_orphaned_mise_staging_dirs(
     installs_dir: Path, home: Path, *, kept: dict[Path, str] | None = None
 ) -> tuple[list[Path], list[str]]:
-    """Return `(orphaned_dirs, probe_errors)` for inactive `<tool>-<8-char>` mise staging dirs."""
+    """Return `(orphaned_dirs, probe_errors)` for inactive `<tool>-<8-char>` mise staging dirs.
+
+    A candidate modified within the minimum age (`staging_min_age_s`) is kept, never orphaned.
+    """
+    now = time.time()
+    min_age = staging_min_age_s()
+    young: dict[Path, str] = {}
     try:
         with os.scandir(installs_dir) as it:
             entries = sorted(it, key=lambda e: e.name)
@@ -423,7 +443,20 @@ def find_orphaned_mise_staging_dirs(
             return [], [
                 f"staging-dir-check-failed: failed to inspect {backend_marker}: {exc}"
             ]
+        try:
+            age = now - entry.stat(follow_symlinks=False).st_mtime
+        except OSError as exc:
+            return [], [f"staging-dir-check-failed: failed to inspect {cand}: {exc}"]
+        if age < min_age:
+            # A `mise install` still running owns a staging dir with no backend marker yet: never call it orphaned.
+            young[cand] = (
+                f"the in-flight install guard: modified {int(age)}s ago, "
+                f"under the {int(min_age)}s minimum age"
+            )
+            continue
         candidates.append(cand)
+    if kept is not None:
+        kept.update(young)
     if not candidates:
         return [], []
 

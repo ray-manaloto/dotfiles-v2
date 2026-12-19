@@ -46,8 +46,12 @@ def skip(why):
         sys.exit(1)
     print("SKIP %s; not checking dotfiles" % why)
     sys.exit(0)
+def label(e):
+    # files[] entries carry "target"; edits[] entries carry "path" plus the edit kind (for example merge:common).
+    where = e.get("target") or e.get("path") or "<unnamed entry>"
+    return "%s (%s)" % (where, e["edit"]) if e.get("edit") else where
 def named(es, states):
-    return sorted("%s=%s" % (e.get("target"), e.get("state")) for e in es if e.get("state") in states)
+    return sorted("%s=%s" % (label(e), e.get("state")) for e in es if e.get("state") in states)
 try:
     head = sh("git", "-C", main_root, "symbolic-ref", "-q", "HEAD").stdout.strip()
     if head != "refs/heads/main":

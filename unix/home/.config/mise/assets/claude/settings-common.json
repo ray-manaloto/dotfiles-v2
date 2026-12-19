@@ -10,7 +10,7 @@
   "crossSessionInbound": "accept",
   "effortLevel": "medium",
   "fallbackModel": ["sonnet"],
-  "model": "sonnet",
+  "model": "opus",
   "modelSettings": {
     "claude-fable-5-2": {
       "effortLevel": "high"
@@ -74,7 +74,7 @@
     "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "3",
     "CLAUDE_CODE_NEW_INIT": "1",
     "CLAUDE_CODE_SUBAGENT_EFFORT": "medium",
-    "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "opus",
     "ENABLE_TOOL_SEARCH": "true"
   },
   "deniedMcpServers": [
