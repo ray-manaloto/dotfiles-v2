@@ -130,6 +130,7 @@ def test_pushed_commits_are_resolved_by_git_and_handed_to_betterleaks_on_stdin(
     assert env.get("GIT_NO_REPLACE_OBJECTS") == "1"
     scan_command, scan_kwargs = calls[1]
     assert scan_command[-1] == "--commit-list-file=-"
+    assert "--include=merges" in scan_command
     assert "--verbose" not in scan_command and "-v" not in scan_command
     assert scan_kwargs["input"] == ("\n".join(commits) + "\n").encode()
     assert len(calls) == 2

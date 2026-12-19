@@ -18,8 +18,9 @@ import subprocess
 import sys
 
 # betterleaks 2: findings print by default, and `-v`/`--verbose` would turn on credential validation
-# (requests to provider APIs), so it must never be passed here.
-BETTERLEAKS = ["betterleaks", "git", "--redact", "--no-banner"]
+# (requests to provider APIs), so it must never be passed here. `--include=merges` scans merge patches
+# too (the default skips them), so a secret added only while resolving a merge is still caught.
+BETTERLEAKS = ["betterleaks", "git", "--redact", "--no-banner", "--include=merges"]
 
 
 def git_env() -> dict[str, str]:
