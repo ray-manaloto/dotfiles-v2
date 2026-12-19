@@ -189,7 +189,8 @@ These are credential-delivery mechanisms; the rules an agent follows are the sam
   wrapper (`~/.config/agent-secrets/bin/gh`, first on `PATH`) that reads the file at each call and
   passes the token to the real gh in its environment, so a long-running agent never holds an expired
   token and the token is never in argv or `docker inspect`. git uses it through the managed
-  `credential.https://github.com.helper = !gh auth git-credential`. The lease owns the gh and git credentials, so `gh auth login` and
+  `credential.https://github.com.helper = !"$HOME/.config/agent-secrets/bin/gh" auth git-credential` (named by path: inside a
+  mise task a bare `gh` resolves to mise's command-wrapper, which cannot start without `MISE_DATA_DIR`). The lease owns the gh and git credentials, so `gh auth login` and
   `gh auth setup-git` would only replace it. The Tart VM's base image ships Git Credential Manager, whose `configure` writes a
   `credential.helper` into `~/.gitconfig` after the managed one and hangs `git push`; `vm:up` and `vm:sync` retire it, and the
   `gh-credential-helper` doctor check (every environment that pushes) fails when git runs any other GitHub helper or a bounded
@@ -273,11 +274,19 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
 - **Landing under minimal helper env:** `unix/home/.local/bin/shipkit-land-gh` restores
   `MISE_DATA_DIR` from `/etc/profile.d/dotfiles-v2-env.sh` or `/opt/mise/installs` when
   `shipkit pr land`'s allowlisted helper environment omits it, and resolves `fnox` via `mise which`.
-  The guest `gh` wrapper (git's `!gh auth git-credential`, which also runs under that minimal env during
+  The guest `gh` wrapper (git's credential helper, which also runs under that minimal env during
   `shipkit pr land`'s `git pull --ff-only`) restores it through
   `shipkit-land-gh --shipkit-land-print-mise-data-dir`, so `mise which` never falls back to the read-only
-  `~/.local/share/mise`; the `guest-ship-route` deep check runs a `git credential fill` under that env in every guest (`git_credential`)
-  (shipkit issue 23: keeping `MISE_DATA_DIR` in shipkit's allowlist would make both workarounds redundant).
+  `~/.local/share/mise`, and `tasks/pr/land-post` restores it the same way before its own `mise` calls.
+  `mise run pr:land` puts `$MISE_DATA_DIR/command-wrappers/bin` first on `PATH` and shipkit keeps that `PATH`, so there a
+  bare `gh` is a mise symlink that fails before the wrapper script runs: the managed git config names the helper by
+  path, and the hk steps `credential-helper-path` and `wrapper-name-callers` keep helpers and shipkit hooks from
+  calling a `[wrappers.*]` name bare. The `guest-ship-route` deep check runs the land's fetch, a
+  `git credential fill` and a name lookup through `mise exec` under shipkit's landing allowlist in every guest
+  (`land_fetch`, `git_credential`, `land_names`); hk `route-check-activation` fails if it stops doing so.
+  `mise run doctor:guest-ship-route --git-config <file>` proves an unmerged git config against the live guests.
+  The Tart VM keeps mise's default data directory, so losing `MISE_DATA_DIR` changes nothing there
+  (shipkit issue 23: keeping `MISE_DATA_DIR` in shipkit's allowlist would make these workarounds redundant).
   `unix/home/.config/fnox/land/guest-{linux,vm}.toml` allow `/graphql` and `/repos/ray-manaloto/<repo>`
   for every GitHub App lease in `unix/home/.config/fnox/agents.toml` (enforced by `config-hygiene`),
   matching `shipkit pr land`'s `repo view` and `api repos/<owner>/<repo>` calls.

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# MISE description="Fail when a registered container guest cannot ship via dotfiles-sanctioned or land via shipkit pr land"
+# USAGE flag "--git-config <file>" help="Prove an unmerged ~/.config/git/config: run each guest's land route with this file as GIT_CONFIG_GLOBAL"
 """Fail when a registered container guest cannot ship via dotfiles-sanctioned or land via shipkit-land-gh (G32-0).
 
 Probes `dotfiles-v2` and `proj-*` guests on pc via `docker exec` as `dev` (names, repos, and verdicts only; never tokens).
@@ -6,6 +8,7 @@ Probes `dotfiles-v2` and `proj-*` guests on pc via `docker exec` as `dev` (names
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import subprocess
@@ -27,6 +30,7 @@ MAX_WORKERS = 16
 SSH_PC = ("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc")
 GUEST_NAME_RE = re.compile(r"^(?:dotfiles-v2|proj-[a-z0-9][a-z0-9-]*)$")
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+GIT_CONFIG_OVERLAY = ""  # text of --git-config; empty means each guest's own git config
 
 INVENTORY = r"""
 set -eu
@@ -109,6 +113,42 @@ LAUNCHER_ENV_CHECK = (
     "print('ok' if not bad else 'fail:' + ','.join(bad))"
 )
 
+# Runs inside `mise exec` in the project checkout (see PROBE). The `for n in` list is shipkit 0.1.8's landing
+# allowlist (src/lib/process.cpp build_env): the only names a child of `pr land` keeps. Every command below gets
+# exactly that environment.
+# land_fetch: the network and credential half of the land's `git pull --ff-only origin <base>`; never moves a checkout.
+# git_credential: the helper answers even for a public origin, where a fetch never asks it. No credential is printed.
+# land_names: a command the land or its hooks resolve by name (git, sh, python3, mise, the gh helper, a bare credential helper) is not a mise
+# command-wrapper, which cannot start without MISE_DATA_DIR.
+LAND_ROUTE = r"""
+set --
+for n in MISE_ENV container HOME USER LOGNAME PATH TMPDIR LANG LC_ALL XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME HC_SESSION HC_SOCKET HC_TERMINAL_ID HERDR_TERMINAL SHIPKIT_LAND_PARENT SHIPKIT_LAND_WORKTREE PLAN_ID GH_HOST GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_SSH SSH_AUTH_SOCK SSL_CERT_FILE NODE_EXTRA_CA_CERTS; do
+    v="$(printenv "$n")" && test -n "$v" && set -- "$@" "$n=$v"
+done
+if env -i "$@" GIT_TERMINAL_PROMPT=0 timeout -k 3 30 git -c core.hooksPath=/dev/null ls-remote --exit-code origin HEAD >/dev/null 2>&1 </dev/null; then
+    echo land_fetch=ok
+else echo land_fetch=fail; fi
+origin_url="$(git remote get-url origin 2>/dev/null)"
+case "$LAND_REPO:$origin_url" in
+invalid-origin:*) cred_in="protocol=https
+host=github.com" ;;
+"$LAND_REPO:https://github.com/$LAND_REPO" | "$LAND_REPO:https://github.com/$LAND_REPO.git") cred_in="url=$origin_url" ;;
+*) cred_in="url=https://github.com/$LAND_REPO.git" ;;
+esac
+cred_n=$(printf '%s\n\n' "$cred_in" | env -i "$@" GIT_TERMINAL_PROMPT=0 timeout -k 3 20 git credential fill 2>/dev/null | grep -c '^password=.')
+if test "$cred_n" = 1; then echo git_credential=ok; else echo git_credential=fail; fi
+names="git sh shipkit-land-gh python3 mise"
+for h in $(env -i "$@" git config --get-all credential.https://github.com.helper 2>/dev/null | sed -n 's/^![[:space:]]*\([^[:space:]]*\).*/\1/p'); do
+    case "$h" in */*) ;; *) names="$names $h" ;; esac
+done
+bad=""
+for c in $names; do
+    r=$(env -i "$@" sh -c 'command -v "$1"' sh "$c" 2>/dev/null) || r=not-found
+    case "$r" in not-found | */command-wrappers/bin/*) bad="${bad:+$bad,}$c" ;; esac
+done
+if test -z "$bad"; then echo land_names=ok; else echo "land_names=fail:$bad"; fi
+"""
+
 PROBE = r"""
 set -u
 guest_name=$1
@@ -178,26 +218,26 @@ if test -z "$land_bad"; then
     else echo land=ok; fi
 else echo "land=fail:$land_bad"; fi
 
-# git's `!gh auth git-credential` runs under shipkit pr land's allowlisted env, which drops MISE_DATA_DIR (shipkit#23):
-# the credential fill must still return a password. It runs from the project checkout, for the origin repository's
-# URL, as the land's own `git pull` does, so repository-local git config and URL-matched helpers apply too.
-# Never printed: only whether one password line came back.
-cred_out="$(
-    cd "$repo_dir" || exit 0
-    set --
-    for n in MISE_ENV LOGNAME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME PATH HOME PLAN_ID PWD container; do
-        v="$(printenv "$n")" && set -- "$@" "$n=$v"
-    done
-    origin_url="$(git remote get-url origin 2>/dev/null)"
-    case "$repo:$origin_url" in
-    invalid-origin:*) cred_in="protocol=https
-host=github.com" ;;
-    "$repo:https://github.com/$repo" | "$repo:https://github.com/$repo.git") cred_in="url=$origin_url" ;;
-    *) cred_in="url=https://github.com/$repo.git" ;;
-    esac
-    printf '%s\n\n' "$cred_in" | env -i "$@" GIT_TERMINAL_PROMPT=0 timeout -k 3 20 git credential fill 2>/dev/null
-)" || true
-if test "$(printf '%s\n' "$cred_out" | grep -c '^password=.')" = 1; then echo git_credential=ok; else echo git_credential=fail; fi
+# The land's real path. `mise run pr:land` activates mise, which puts $MISE_DATA_DIR/command-wrappers/bin first on
+# PATH; shipkit then runs git under its landing allowlist, which keeps that PATH and drops MISE_DATA_DIR. So
+# LAND_ROUTE runs through `mise exec` from the project checkout, never on this login shell's PATH (a login-shell
+# probe passed while the real land was refused on 2026-12-19). GIT_CONFIG_OVERLAY (--git-config) stands in for an
+# unmerged ~/.config/git/config through GIT_CONFIG_GLOBAL, a name shipkit keeps.
+land_cfg=""
+land_none=fail:no-verdict
+if test -n "${GIT_CONFIG_OVERLAY:-}"; then
+    # A requested overlay that cannot be written fails every land fact: the guest's own config is never judged in its place.
+    land_cfg=$(mktemp /tmp/guest-ship-route.XXXXXX) && printf '%s\n' "$GIT_CONFIG_OVERLAY" >"$land_cfg" || land_none=fail:overlay-unwritable
+fi
+land_out=""
+if test "$land_none" = fail:no-verdict; then
+    land_out="$(cd "$repo_dir" && env LAND_REPO="$repo" ${land_cfg:+"GIT_CONFIG_GLOBAL=$land_cfg"} MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 mise -C "$repo_dir" exec -- sh -c "$LAND_ROUTE" 2>/dev/null)" || true
+fi
+test -z "$land_cfg" || rm -f "$land_cfg"
+for key in land_fetch git_credential land_names; do
+    val=$(printf '%s\n' "$land_out" | sed -n "s/^$key=//p" | head -n 1)
+    echo "$key=${val:-$land_none}"
+done
 
 if test -n "$want_lease" && sc_verdict=$(python3 -I -c "$LEASE_SIDECAR_CHECK" "$want_lease" 2>/dev/null); then echo "lease_sidecar=$sc_verdict"; else echo lease_sidecar=fail:unreadable; fi
 """
@@ -270,8 +310,16 @@ def judge(report: str, agents: dict, reg_repo: str | None = None) -> list[str]:
         ),
         ("land", "shipkit-land-gh check failed ({val})"),
         (
+            "land_fetch",
+            "inside a mise task, under shipkit pr land's environment (PATH kept, MISE_DATA_DIR dropped), git cannot reach origin: the land's `git pull --ff-only` would be refused ({val})",
+        ),
+        (
             "git_credential",
-            "`git credential fill` returns no password under shipkit pr land's environment without MISE_DATA_DIR (the gh wrapper must restore it)",
+            "inside a mise task, `git credential fill` returns no password under shipkit pr land's environment without MISE_DATA_DIR ({val})",
+        ),
+        (
+            "land_names",
+            "inside a mise task, a command the land resolves by name is a mise command-wrapper or missing, and cannot start without MISE_DATA_DIR ({val}): name it by path in its caller",
         ),
         ("lease_sidecar", "mounted lease permissions sidecar invalid ({val})"),
     ):
@@ -306,6 +354,8 @@ def inspect_guest(
             "ORIGIN_REPO_CHECK",
             "LEASE_SIDECAR_CHECK",
             "LAUNCHER_ENV_CHECK",
+            "LAND_ROUTE",
+            "GIT_CONFIG_OVERLAY",
         )
     )
     command = [
@@ -359,6 +409,18 @@ def main() -> int:
     except (OSError, tomllib.TOMLDecodeError) as error:
         sys.stdout.write(f"cannot read {AGENTS_TOML.name}: {type(error).__name__}\n")
         return 1
+    if overlay := os.environ.get("usage_git_config"):  # noqa: SIM112 - mise passes a #USAGE flag in lowercase
+        try:
+            globals()["GIT_CONFIG_OVERLAY"] = Path(overlay).read_text(encoding="utf-8")
+        except OSError as error:
+            sys.stdout.write(f"cannot read --git-config: {type(error).__name__}\n")
+            return 1
+        if not GIT_CONFIG_OVERLAY.strip():
+            sys.stdout.write("--git-config file is empty; nothing to prove\n")
+            return 1
+        sys.stdout.write(
+            f"git config overlay: {Path(overlay).name} (not the guests' own ~/.config/git/config)\n"
+        )
     deadline = time.monotonic() + OVERALL_TIMEOUT_S
     try:
         inv_timeout = min(INVENTORY_TIMEOUT_S, max(1.0, deadline - time.monotonic()))
