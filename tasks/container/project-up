@@ -17,21 +17,29 @@ if [[ $(printf "%s" "${repo}" | tr "[:upper:]" "[:lower:]") == dotfiles-v2 ]]; t
 	exit 2
 fi
 root="${DOTFILES_TRUSTED_ROOT:?container:project-up runs only through dotfiles-sanctioned}"
-caller="${DOTFILES_CALLER_DIR:?}"
 # container:up builds from, and drift-checks, the git checkout it runs in. The pinned export is not a git checkout and the
-# caller may stand in any worktree, so build from a fresh clone of main: its HEAD is origin/main by construction and no
-# caller state (branch, sha, dirty files) can change the image or trip the drift check. A direct `mise run container:up`
-# keeps the full check.
+# caller may stand in any worktree, so build from a fresh checkout of the exact commit the launcher verified (the export
+# directory is named by it), fetched from the fixed dotfiles-v2 URL, never from the caller's remote. container:up then
+# compares that commit with origin/main, so a stale pin refuses honestly. A direct `mise run container:up` keeps the full check.
+repo_url="https://github.com/ray-manaloto/dotfiles-v2.git"
+pinned_sha="$(basename "${root}")"
+if [[ ! ${pinned_sha} =~ ^[0-9a-f]{40}$ ]]; then
+	echo "container:project-up: ${root} is not a commit-named trusted export" >&2
+	exit 2
+fi
 command=(mise -C "${root}" run container:up --host pc --project "ray-manaloto/${repo}" --ref main)
 if [[ ${usage_dry_run:-false} == "true" ]]; then
-	printf 'container:project-up: would clone origin/main of the caller checkout and run there:'
+	printf 'container:project-up: would fetch %s from %s and run there:' "${pinned_sha}" "${repo_url}"
 	printf ' %q' "${command[@]}"
 	printf '\n'
 	exit 0
 fi
-origin="$(git -C "${caller}" remote get-url origin)"
 build="$(mktemp -d "${TMPDIR:-/tmp}/project-up.XXXXXX")"
 trap 'rm -rf "${build:?}"' EXIT
-git clone -q --depth 1 --branch main --no-tags "${origin}" "${build}/dotfiles-v2" </dev/null
-# The task cwd is DOTFILES_CALLER_DIR (root mise.toml task_config.dir), so point it at the clone for the nested run.
-DOTFILES_CALLER_DIR="${build}/dotfiles-v2" "${command[@]}"
+checkout="${build}/dotfiles-v2"
+git init -q "${checkout}"
+git -C "${checkout}" remote add origin "${repo_url}"
+git -C "${checkout}" fetch -q --depth 1 --no-tags origin "${pinned_sha}" </dev/null
+git -C "${checkout}" checkout -q --detach FETCH_HEAD
+# The task cwd is DOTFILES_CALLER_DIR (root mise.toml task_config.dir), so point it at the checkout for the nested run.
+DOTFILES_CALLER_DIR="${checkout}" "${command[@]}"

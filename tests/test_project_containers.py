@@ -1900,6 +1900,11 @@ def test_project_lock_ends_with_its_holder_and_never_robs_a_live_one(
     lost = run("lost")
     assert "trapped" in lost.stdout and "finished" not in lost.stdout, lost.stderr
     assert "was lost" in lost.stderr
+    # A lost lock leaves the retained marker, so no other run starts until someone verifies the guest and clears it.
+    marker = tmp_path / "locks/daemon1/proj-x"
+    assert marker.is_symlink()
+    assert "retained it on purpose" in run("try").stderr
+    marker.unlink()
     kept = run("retain")
     for _ in range(
         20

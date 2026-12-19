@@ -93,6 +93,19 @@ _project_lock_close() {
 	project_lock_ssh_pid=""
 }
 
+# Write the retained marker over a fresh ssh, for when the lock session is already gone: a run whose lock was lost must
+# leave the marker so no other run starts while it recovers or before someone verifies the guest. Up to three tries.
+# shellcheck disable=SC2154 # host is set by the caller
+_project_lock_mark_over_new_ssh() {
+	for _ in 1 2 3; do
+		ssh -o BatchMode=yes -o ConnectTimeout=15 "${host}" \
+			"mkdir -p '${project_lock_path%/*}' && { ln -sT -- '${project_lock_owner}' '${project_lock_path}' || test \"\$(readlink '${project_lock_path}')\" = '${project_lock_owner}'; }" \
+			</dev/null 2>/dev/null && return 0
+		sleep 2
+	done
+	return 1
+}
+
 # Called first thing by a caller's EXIT recovery: the monitor must not signal a run that is already cleaning up.
 project_lock_quiesce() {
 	[[ -z ${project_lock_dir:-} || ! -d ${project_lock_dir} ]] || : >"${project_lock_dir}/exiting"
@@ -128,6 +141,7 @@ take_project_lock() {
 			while _project_lock_alive "$$" && kill -0 "${project_lock_ssh_pid}" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; do sleep 1; done
 			if _project_lock_alive "$$" && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; then
 				echo "project lock session for ${project_lock_path} on ${host} was lost; stopping this run so it cannot overlap another" >&2
+				_project_lock_mark_over_new_ssh || echo "could not write the retained marker ${project_lock_path} on ${host}; no other run is excluded while this one recovers" >&2
 				# TERM the holder first so its trap is pending, then stop its other children (never this monitor, itself a child):
 				# a foreground child (docker exec, ssh) would otherwise delay the trap until it returns.
 				me="$(sh -c 'echo $PPID')"
@@ -176,6 +190,8 @@ retain_project_lock() {
 		: >"${project_lock_dir}/retain" && _project_lock_wait_reply 'RETAINED_OK RETAIN_FAIL' | grep -q '^RETAINED_OK' && ok=0
 	fi
 	_project_lock_close
+	# The session was already lost (or could not write): the marker still has to exist, so write it over a fresh ssh.
+	[[ ${ok} -eq 0 ]] || ! _project_lock_mark_over_new_ssh || ok=0
 	if [[ ${ok} -ne 0 ]]; then
 		echo "could not record the retained marker ${project_lock_path} on ${host}; the lock is now free: verify helper, workspace and guest state before the next run" >&2
 	fi
