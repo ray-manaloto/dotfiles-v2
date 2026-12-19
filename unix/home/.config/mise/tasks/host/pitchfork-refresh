@@ -105,7 +105,7 @@ probe() {
 # calls, MISE_TASK_* and usage_* describe this task), keeping the shape a login shell's auto-start gives.
 clean_env() {
 	local n unset_args=""
-	for n in $(env | cut -d= -f1 | grep -E '^(MISE_TASK_[A-Z_]*|__MISE_[A-Z_]*|usage_[a-z_]*|MISE_PROJECT_ROOT|MISE_CONFIG_ROOT|MISE_ORIGINAL_CWD|MISE_LOCKED|MISE_YES)$' || true); do
+	for n in $(env | cut -d= -f1 | grep -E '^(MISE_TASK_[A-Z_]*|__MISE_[A-Z_]*|usage_[A-Za-z0-9_]*|MISE_PROJECT_ROOT|MISE_CONFIG_ROOT|MISE_ORIGINAL_CWD|MISE_LOCKED|MISE_YES)$' || true); do
 		unset_args="${unset_args} -u ${n}"
 	done
 	# shellcheck disable=SC2086 # the names are identifiers; word splitting builds the -u list
@@ -157,6 +157,12 @@ if [ "${check}" = true ]; then
 	echo 'pitchfork-refresh: run "mise -C ~ run host:pitchfork-refresh" (it prints the daemons a restart interrupts)' >&2
 	exit 1
 fi
+# Checked before anything stops: never replace a declared launchd supervisor with a detached one (the 2026-12-11
+# outage), and fail without interrupting a daemon.
+if [ "$(uname -s)" = Darwin ] && [ -e "${HOME}/Library/LaunchAgents/${label}.plist" ] &&
+	! launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then
+	fail "the launchd job ${label} is declared but launchctl cannot see it in gui/$(id -u); load it with \"mise -C ~ bootstrap macos launchd-agents apply --yes\" and rerun"
+fi
 
 # Stop everything that runs, then list again: a cron may fire while a slow daemon stops. Restart the supervisor only
 # once a listing comes back empty, so it has nothing left to stop within launchd's 5 s.
@@ -177,11 +183,6 @@ done
 [ "${stopped}" = 1 ] || echo "pitchfork-refresh: the restart interrupts no running daemon"
 
 managed=launchd
-if [ "$(uname -s)" = Darwin ] && [ -e "${HOME}/Library/LaunchAgents/${label}.plist" ] &&
-	! launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then
-	# Never replace a declared launchd supervisor with a detached one (the 2026-12-11 outage).
-	fail "the launchd job ${label} is declared but launchctl cannot see it in gui/$(id -u); load it with \"mise -C ~ bootstrap macos launchd-agents apply --yes\" and rerun"
-fi
 if [ "$(uname -s)" = Darwin ] && launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then
 	echo "pitchfork-refresh: supervisor ${sup_version} -> ${have} through the launchd job: launchctl kickstart -k gui/$(id -u)/${label}"
 	launchctl kickstart -k "gui/$(id -u)/${label}" || fail "launchctl kickstart -k gui/$(id -u)/${label} failed"

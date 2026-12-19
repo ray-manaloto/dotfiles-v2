@@ -421,9 +421,11 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                 ),
                 # Restart the pitchfork supervisor only when it runs another pitchfork than the installed one (this target
                 # runs no `mise bootstrap`, so the post-tools hook the other targets use never fires here). After the
-                # dotfiles apply (the pitchfork config), before codex-hook-trust, whose verdict must not skip it. It
-                # stops supervised daemons first and kickstarts the launchd job; this runner is in its own session, so
-                # it survives even when a sync-watch cron run started it (measured 2026-12-19, docs/mise-services.md).
+                # dotfiles apply (the pitchfork config), before codex-hook-trust, whose verdict must not skip it (a failed
+                # refresh skips codex-hook-trust instead; the target is red either way, and the refresh is a no-op when
+                # the versions match). It stops supervised daemons first and kickstarts the launchd job; this runner is in
+                # its own session, so it survives even when a sync-watch cron run started it (measured 2026-12-19,
+                # docs/mise-services.md).
                 (
                     "pitchfork-supervisor",
                     [
