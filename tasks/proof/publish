@@ -10,4 +10,5 @@ set -euo pipefail
 root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
 dry_run=()
 if [[ ${usage_dry_run:-false} == true ]]; then dry_run=(--dry-run); fi
-exec python3 -I -B "${root}/tasks/py/ref_publish.py" publish --worktree "${usage_worktree:?}" --branch "${usage_branch:?}" "${dry_run[@]}"
+# `${dry_run[@]+...}` keeps an empty array safe under `set -u` on Bash 3.2 (macOS /bin/bash).
+exec python3 -I -B "${root}/tasks/py/ref_publish.py" publish --worktree "${usage_worktree:?}" --branch "${usage_branch:?}" ${dry_run[@]+"${dry_run[@]}"}

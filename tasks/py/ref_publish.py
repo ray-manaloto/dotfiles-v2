@@ -324,28 +324,41 @@ def _check_origin_urls(run: Runner, top: str, repo: str) -> None:
         scope, _, value = line.partition("\t")
         match = REMOTE_URL.fullmatch(value.strip())
         if not match or match.group(1) != repo:
+            # Name only what the URL points at: a written URL can carry a credential in its userinfo.
+            target = (
+                f"github.com/{match.group(1)}"
+                if match
+                else "a URL outside github.com/ray-manaloto"
+            )
             raise Refused(
-                f"{scope} git config sets remote.origin.url to {value.strip()!r}, not {repo}; "
+                f"{scope} git config sets remote.origin.url to {target}, not {repo}; "
                 "proof:publish refuses a redirected origin"
             )
 
 
+# The managed pre-push hook: the global `[hook "hk-pre-push"]` that dotfiles-v2 declares in the user mise config
+# (it runs `hk run pre-push`, which holds the review-receipt, betterleaks and private-path steps).
+MANAGED_PRE_PUSH_HOOK = "hk-pre-push"
+
+
 def _check_pre_push_hooks(run: Runner, top: str) -> None:
-    """At least one enabled pre-push hook runs: a configured `hook.<name>` (hk installs these globally) or a
-    hooks-directory script. Repo-scoped `hook.*` keys are refused earlier, so none of these comes from the repo."""
+    """The managed pre-push hook is configured and enabled. Repo-scoped `hook.*` keys are refused earlier, so the
+    hook comes from global or system config and the repository cannot disable or replace it."""
     listed = run(
         ["git", "-C", top, "hook", "list", "--show-scope", "pre-push"], check=False
     )
     # Lines read `<scope>\t<name>`, `<scope>\tdisabled\t<name>` or `hook from hookdir`.
-    enabled = [
-        line
-        for line in listed.stdout.splitlines()
-        if line.strip() and "disabled" not in line.split("\t")[:-1]
+    managed = [
+        fields
+        for fields in (line.split("\t") for line in listed.stdout.splitlines())
+        if len(fields) == 2
+        and fields[0] in {"global", "system"}
+        and fields[1] == MANAGED_PRE_PUSH_HOOK
     ]
-    if listed.returncode != 0 or not enabled:
+    if listed.returncode != 0 or not managed:
         raise Refused(
-            "no enabled pre-push hook (`git hook list pre-push` is empty); proof:publish keeps the hooks on "
-            "(run `hk install`)"
+            f"the managed pre-push hook {MANAGED_PRE_PUSH_HOOK!r} is not enabled (`git hook list pre-push`); "
+            "proof:publish pushes only with it on (restore the dotfiles-v2 global git hooks)"
         )
 
 

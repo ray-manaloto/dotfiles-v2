@@ -249,11 +249,16 @@ def test_publish_refuses_multiple_push_urls() -> None:
         (1, "", "warning: no hooks found for event 'pre-push'"),
         (0, "global\tdisabled\thk-pre-push\n", ""),
         (129, "", "usage: git hook run"),
+        # Some other pre-push hook does not stand in for the managed one.
+        (0, "global\tgh-doctor-pre-push\nhook from hookdir\n", ""),
+        (0, "global\tdisabled\thk-pre-push\nglobal\tgh-doctor-pre-push\n", ""),
     ],
 )
-def test_publish_refuses_without_an_enabled_pre_push_hook(listed) -> None:
+def test_publish_refuses_without_the_managed_pre_push_hook(listed) -> None:
     answers = _publish_answers(**{"hook list": listed})
-    with pytest.raises(rp.Refused, match="no enabled pre-push hook"):
+    with pytest.raises(
+        rp.Refused, match="managed pre-push hook 'hk-pre-push' is not enabled"
+    ):
         rp.publish("/w", "g17-proof", run=FakeRun(answers))
 
 
@@ -809,8 +814,38 @@ def test_publish_refuses_a_configured_origin_url_naming_another_repository() -> 
             )
         }
     )
-    with pytest.raises(rp.Refused, match="redirected origin"):
+    with pytest.raises(
+        rp.Refused, match=re.escape("a URL outside github.com/ray-manaloto, not")
+    ):
         rp.publish("/w", "g17-proof", run=FakeRun(answers))
+    answers["--get-all remote.origin.url"] = (
+        0,
+        "local\tgit@github.com:ray-manaloto/else.git\n",
+        "",
+    )
+    with pytest.raises(
+        rp.Refused,
+        match=re.escape("github.com/ray-manaloto/else, not ray-manaloto/dotfiles-v2"),
+    ):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_refusal_never_prints_a_written_origin_url() -> None:
+    secret = "not" + "-a-real-one"
+    answers = _publish_answers(
+        **{
+            "--get-all remote.origin.url": (
+                0,
+                f"local\thttps://agent:{secret}@git.example.invalid/x.git\n",
+                "",
+            )
+        }
+    )
+    with pytest.raises(
+        rp.Refused, match=re.escape("a URL outside github.com")
+    ) as refused:
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+    assert secret not in str(refused.value)
 
 
 class RealClone:
@@ -947,5 +982,20 @@ def test_publish_refuses_a_real_clone_without_any_pre_push_hook(
     Path(real_clone.env["GIT_CONFIG_GLOBAL"]).write_text(
         "[user]\n\tname = T\n\temail = t@example.invalid\n"
     )
-    with pytest.raises(rp.Refused, match="no enabled pre-push hook"):
+    with pytest.raises(rp.Refused, match="managed pre-push hook"):
         rp.publish(str(real_clone.top), "g17-proof", run=real_clone)
+
+
+def test_publish_refuses_a_real_clone_with_only_an_unmanaged_pre_push_hook(
+    real_clone: RealClone,
+) -> None:
+    Path(real_clone.env["GIT_CONFIG_GLOBAL"]).write_text(
+        "[user]\n\tname = T\n\temail = t@example.invalid\n"
+        '[hook "other"]\n\tevent = pre-push\n\tcommand = true\n'
+    )
+    hook = Path(real_clone.top) / ".git/hooks/pre-push"
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    hook.chmod(0o755)
+    with pytest.raises(rp.Refused, match="managed pre-push hook"):
+        rp.publish(str(real_clone.top), "g17-proof", run=real_clone)
+    assert real_clone.pushes == []
