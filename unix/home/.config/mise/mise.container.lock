@@ -19,6 +19,18 @@ url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_arm64.tgz"
 checksum = "sha256:b2ed0c7b6109669d690ceef57e9112a0fc24f45c5cafacdc2ae999a91d1050f1"
 url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_amd64.tgz"
 
+[[tools."npm:@tobilu/qmd"]]
+version = "2.9.0"
+aube = { path = "locks/mise.container/npm-tobilu-qmd/2.9.0~a6f29761", digest = "sha256:62f43f2ec54b85a8a605fa1763939fdad0a44c50dc8fc41c464a7b601ed631cc" }
+backend = "npm:@tobilu/qmd"
+specifiers = ["2.9.0"]
+
+[tools."npm:@tobilu/qmd".options]
+allow_builds = '["better-sqlite3"]'
+
+[tools."npm:@tobilu/qmd".provenance]
+repository = "github.com/tobi/qmd"
+
 [[tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996"]]
 version = "21.20261103.0"
 backend = "packslip:github.com/ray-manaloto/toolchains/clang-p2996"

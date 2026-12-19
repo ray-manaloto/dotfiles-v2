@@ -1464,6 +1464,9 @@ def test_project_reuse_keeps_rollback_through_setup(
                 echo restore >>calls
             }
             ensure_tailscale_container() { :; }
+            ensure_guest_services() { :; }
+            guest_state_render() { echo '{"binds":[],"env":{},"mkdirs":[],"tools":[],"daemons":[]}'; }
+            prepare_guest_state() { :; }
             run_phase2_bootstrap() { :; }
             ensure_project_checkout() { [[ $OUTCOME == success ]]; }
             docker_stub() {

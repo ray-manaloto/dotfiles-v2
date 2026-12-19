@@ -1,7 +1,10 @@
 # Compare every mounted path before reusing or discarding a writable layer.
+# --argjson extras: the guest's host-backed binds from guest-state.jq ([[src, dst, rw]], default []). They hold no
+# writable-layer data, so a guest is accepted with all of them or (before its first recreate with them) none.
 def volume($suffix; $dst): ["volume", ($name + "-" + $suffix), $dst, true];
 def bind($src; $dst; $rw): ["bind", $src, $dst, $rw];
-[
+($ARGS.named.extras // []) as $extras
+| [
   volume("board"; "/home/dev/.config/board"),
   volume("build"; "/build"),
   volume("claude"; "/home/dev/.claude"),
@@ -21,4 +24,6 @@ def bind($src; $dst; $rw): ["bind", $src, $dst, $rw];
                elif .Type == "bind" and $ARGS.named.desktop == true and (.Source | startswith("/host_mnt/"))
                then (.Source | ltrimstr("/host_mnt"))
                else .Source end), .Destination, .RW])
-| sort == ($expected | sort)
+| ([.[] | select(.[0] == "bind" and (.[1:] as $b | any($extras[]; . == $b)))] | length) as $present
+| ($present == 0 or $present == ($extras | length))
+  and (map(select(.[0] != "bind" or (.[1:] as $b | any($extras[]; . == $b) | not))) | sort == ($expected | sort))

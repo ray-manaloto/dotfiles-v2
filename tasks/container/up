@@ -30,6 +30,8 @@ root="$(git rev-parse --show-toplevel)"
 source "${root}/tasks/lib/project-workspace.sh"
 # shellcheck source=tasks/lib/apt-cache.sh
 source "${root}/tasks/lib/apt-cache.sh"
+# shellcheck source=tasks/lib/guest-state.sh
+source "${root}/tasks/lib/guest-state.sh"
 tag="${usage_tag:-}"
 if [[ -z ${tag} ]]; then
 	tag="dotfiles-v2:dev"
@@ -287,6 +289,45 @@ ensure_project_checkout() {
 	check_project_checkout "${dcmd[@]}"
 }
 
+# Per-guest host-backed state (docker/ubuntu/guest-state.json): create the host directories (a home bind must be a real
+# directory, never a symlink) and write the env file the guest's login shells source (/etc/dotfiles-v2-guest/env.sh, a
+# read-only bind). Runs before the guest starts, so a recreate finds them in place.
+prepare_guest_state() {
+	local ssh_host="$1" etc_dir env_file script dir src
+	[[ $(jq '.binds | length' <<<"${guest_state}") -gt 0 ]] || return 0
+	etc_dir="$(jq -r '.binds[] | select(.[1] == "/etc/dotfiles-v2-guest") | .[0]' <<<"${guest_state}")"
+	[[ ${etc_dir} == /* ]] || return 1
+	env_file="$(jq -r '"# Written by container:up from docker/ubuntu/guest-state.json; do not edit.",
+		(.env | to_entries[] | "export \(.key)=\(.value | @sh)")' <<<"${guest_state}")" || return 1
+	script="set -eu; umask 022"
+	while IFS= read -r dir; do
+		script+="; mkdir -p -- $(printf '%q' "${dir}")"
+	done < <(jq -r '.mkdirs[]' <<<"${guest_state}")
+	while IFS= read -r src; do
+		src="$(printf '%q' "${src}")"
+		script+="; if [ -L ${src} ] || [ ! -d ${src} ]; then echo container:up: the guest-state bind ${src} must be a real directory, not a symlink >&2; exit 1; fi"
+	done < <(jq -r '.binds[] | select(.[0] == .[1]) | .[0]' <<<"${guest_state}")
+	script+="; cat >$(printf '%q' "${etc_dir}/env.sh.tmp"); mv -f $(printf '%q' "${etc_dir}/env.sh.tmp") $(printf '%q' "${etc_dir}/env.sh")"
+	printf '%s\n' "${env_file}" | ssh -o BatchMode=yes "${ssh_host}" "${script}"
+}
+
+# Install the guest's own tools (lazy in config.container.toml, so no other guest carries them) and start its declared
+# pitchfork daemons. A daemon that fails to start warns: the project owns its daemon config.
+ensure_guest_services() {
+	local -a dcmd=("$@") tools=()
+	local t
+	while IFS= read -r t; do [[ -n ${t} ]] && tools+=("${t}"); done < <(jq -r '.tools[]' <<<"${guest_state}")
+	if ((${#tools[@]})); then
+		"${dcmd[@]}" exec -w /home/dev -e MISE_LOCKED=1 "${guest_id:?}" mise install "${tools[@]}" </dev/null || {
+			echo "container:up: could not install ${tools[*]} in ${name}" >&2
+			return 1
+		}
+	fi
+	[[ $(jq '.daemons | length' <<<"${guest_state}") -gt 0 ]] || return 0
+	"${dcmd[@]}" exec "${guest_id:?}" /usr/local/bin/guest-daemons 60 </dev/null ||
+		echo "container:up: WARN ${name}'s declared pitchfork daemons did not all start (see above; pitchfork logs <daemon> in the guest)" >&2
+}
+
 # Project guests own their container and volumes through the io.dotfiles-v2.project label, so a
 # same-named object that some other hand made is never started, replaced, attached or deleted.
 # shellcheck source=tasks/lib/pc-docker.sh
@@ -358,7 +399,7 @@ ensure_project_volumes() {
 }
 
 needs_recreate() {
-	local want_image="$1" hostname="$2" cuda="$3" is_pc="$4" image config runtime matches
+	local want_image="$1" hostname="$2" cuda="$3" is_pc="$4" image config runtime matches extras
 	shift 4
 	[[ ${guest_id} != none ]] || return 0
 	image="$("$@" container inspect --format '{{.Image}}' "${guest_id}")" || exit 1
@@ -374,7 +415,16 @@ needs_recreate() {
 		.Hostname == $hostname and
 		(.Env | index("MISE_ENV=container") != null and index($udp) != null and index($proxy) != null)
 	' <<<"${config}")" || exit 1
-	[[ ${runtime} != true || ${matches} != true ]]
+	# Per-guest binds and env (docker/ubuntu/guest-state.json): an image-identical guest without them is recreated.
+	extras=true
+	[[ $(jq '(.binds | length) + (.env | length)' <<<"${guest_state}") -eq 0 ]] ||
+		extras="$("$@" container inspect --format '{{json .}}' "${guest_id}" | jq -r --argjson gs "${guest_state}" '
+		[(.Mounts // [])[] | select(.Type == "bind") | [.Source, .Destination, .RW]] as $m
+		| (.Config.Env // []) as $e
+		| all($gs.binds[]; . as $b | any($m[]; . == $b))
+		and all($gs.env | to_entries[]; "\(.key)=\(.value)" as $kv | any($e[]; . == $kv))
+	')" || exit 1
+	[[ ${runtime} != true || ${matches} != true || ${extras} != true ]]
 }
 
 # Capture the singleton identity and selection before building. A concurrent
@@ -743,6 +793,19 @@ up_pc() {
 	fi
 	remote_home="$(ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"
 	remote_dir="${remote_home}/dev/containers/${name}"
+	if [[ -n ${project_repo} ]]; then
+		guest_state="$(guest_state_render "${remote_home}" "${guest_ports:-}")" || return 1
+		guest_extra_mounts="$(jq -c .binds <<<"${guest_state}")"
+		prepare_guest_state "${host}" || return 1
+		local bind_src bind_dst bind_rw env_entry
+		while IFS=$'\t' read -r bind_src bind_dst bind_rw; do
+			[[ -n ${bind_src} ]] || continue
+			project_args+=(--mount "type=bind,src=${bind_src},dst=${bind_dst}$([[ ${bind_rw} == true ]] || printf ',readonly')")
+		done < <(jq -r '.binds[] | @tsv' <<<"${guest_state}")
+		while IFS= read -r env_entry; do
+			[[ -n ${env_entry} ]] && project_args+=(-e "${env_entry}")
+		done < <(jq -r '.env | to_entries[] | "\(.key)=\(.value)"' <<<"${guest_state}")
+	fi
 
 	keys="$(ssh -o BatchMode=yes "${host}" "cd && MISE_YES=1 /usr/local/bin/mise run -q agents:register '${name}' '${slug_repo}'")" || {
 		echo "agents:register failed on ${host} for ${name}" >&2
@@ -868,6 +931,7 @@ up_pc() {
 	ensure_tailscale_container "${ts_hostname}" "${pc_docker[@]}"
 	run_phase2_bootstrap "${pc_docker[@]}"
 	ensure_project_checkout "${pc_docker[@]}"
+	ensure_guest_services "${pc_docker[@]}" || return 1
 	[[ "$("${pc_docker[@]}" inspect --format '{{.State.Running}}' "${guest_id}")" == true ]] || return 1
 	if [[ ${old_id} != none ]]; then
 		"${pc_docker[@]}" rename "${old_id}" "${launch_name}-previous" || return 1

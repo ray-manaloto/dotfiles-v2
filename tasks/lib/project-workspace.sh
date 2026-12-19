@@ -218,7 +218,8 @@ require_persistent_mounts() {
 	[[ ${guest_id:?} != none ]] || return 0
 	mounts="$("$@" container inspect --format '{{json .Mounts}}' "${guest_id}" |
 		jq -r --arg name "${name}" --arg keys "${keys}" --arg workspace "${workspace}" --argjson desktop "${desktop}" \
-			--argjson project "$([[ -n ${project_repo} ]] && echo true || echo false)" -f "${policy_directory:?}/persistent-mounts.jq")" || exit 1
+			--argjson project "$([[ -n ${project_repo} ]] && echo true || echo false)" --argjson extras "${guest_extra_mounts:-[]}" \
+			-f "${policy_directory:?}/persistent-mounts.jq")" || exit 1
 	if [[ ${mounts} != true ]]; then
 		echo "project guest: unexpected persistent mounts on ${guest_id}; preserve its data and migrate it before replacement" >&2
 		exit 1

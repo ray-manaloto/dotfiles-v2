@@ -408,6 +408,25 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                 "tools", {}
             )
             env_lock_tools = env_lock_data.get("tools", {})
+            # npm tools in an env lock keep their aube sidecars under locks/mise.<env>/<tool>/<version>.
+            for tname, entries in env_lock_tools.items():
+                for entry in entries if isinstance(entries, list) else []:
+                    aube_info = entry.get("aube") if isinstance(entry, dict) else None
+                    rel = aube_info.get("path") if isinstance(aube_info, dict) else None
+                    if not isinstance(rel, str) or not rel:
+                        continue
+                    env_aube = (mise_cfg_root / rel).resolve(strict=False)
+                    if not env_aube.is_relative_to(resolved_root):
+                        errors.append(
+                            f"{env_lock.name} aube.path escapes repository root for {tname}: {rel!r}"
+                        )
+                        continue
+                    referenced_aube_dirs.add(env_aube)
+                    for required_file in ("package.json", "aube-lock.yaml"):
+                        if not (env_aube / required_file).is_file():
+                            errors.append(
+                                f"Missing {(env_aube / required_file).relative_to(resolved_root)} referenced by {env_lock.name}"
+                            )
             for tname, tspec in env_cfg_tools.items():
                 if (
                     not isinstance(env_lock_tools.get(tname), list)
@@ -436,7 +455,18 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                         f"{file_path.resolve(strict=False).relative_to(resolved_root)}"
                     )
         if not npm_lock_unresolved:
-            for pkg_dir in sorted(locks_dir.iterdir()):
+            # locks/<tool>/<version> for mise.lock; locks/mise.<env>/<tool>/<version> for an env lock.
+            pkg_dirs = [
+                nested
+                for top in sorted(locks_dir.iterdir())
+                if top.is_dir()
+                for nested in (
+                    sorted(top.iterdir())
+                    if re.fullmatch(r"mise\.[\w-]+", top.name)
+                    else [top]
+                )
+            ]
+            for pkg_dir in pkg_dirs:
                 if not pkg_dir.is_dir():
                     continue
                 for ver_dir in sorted(pkg_dir.iterdir()):

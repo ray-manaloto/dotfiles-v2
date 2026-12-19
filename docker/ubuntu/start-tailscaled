@@ -5,6 +5,8 @@ printf '%s\n' "${DOTFILES_TS_PROXY_PORT:?}" >/run/tailscale/proxy-port.tmp
 mv -f /run/tailscale/proxy-port.tmp /run/tailscale/proxy-port
 # Re-validate the harness logins on every start (background, bounded, never blocks).
 /usr/local/bin/harness-auth-receipt /workspace || true
+# Start the guest's declared pitchfork daemons (background, bounded; a no-op for guests that declare none).
+/usr/local/bin/guest-daemons &
 exec tailscaled --tun=userspace-networking \
 	--statedir=/home/dev/.local/state/tailscale --socket=/var/run/tailscale/tailscaled.sock \
 	--port="${DOTFILES_TS_UDP_PORT:?}" --socks5-server="127.0.0.1:${DOTFILES_TS_PROXY_PORT}" \

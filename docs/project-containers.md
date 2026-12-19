@@ -30,6 +30,52 @@ Reserve a UDP port and a loopback TCP proxy port for each project name in
 volume and its control socket in its own filesystem. Login shells expose the proxy port as
 `DOTFILES_TS_PROXY_PORT`.
 
+A guest that serves something on pc reserves the port in the same ledger, under `"tcp"`, keyed by the env var the
+guest gets (`"tcp": {"KB_QMD_PORT": 10650}` for proj-knowledge-base-v2). Every port in the file is distinct. Guests
+share pc's network (`--network host`), so there is no `-p`: the service itself binds `127.0.0.1:<port>`, which is pc's
+loopback, and pc-hub's Caddy proxies to it. Binding `0.0.0.0` would serve pc's LAN and tailnet addresses past Caddy's
+Tailscale auth; the `guest-state-port` doctor check fails on any listener beyond loopback.
+
+### Host-backed guest state
+
+`docker/ubuntu/guest-state.json` gives a project guest, by name, what its named volumes cannot: host directories that
+survive recreation, the env pointing at them, its own tools and its pitchfork daemons. A guest with no entry is
+launched exactly as before. `container:up` renders the entry with `docker/ubuntu/guest-state.jq`, resolving pc's home
+at run time (it is never committed):
+
+| Key | Effect |
+|---|---|
+| `home_binds` | `~/<path>` on pc bound read-write at the same absolute path in the guest (a real directory, never a symlink), so absolute paths recorded inside it (qmd collection paths) mean the same file on both sides; listed in `MISE_IGNORED_CONFIG_PATHS` <!-- env-policy: ok bind layout is a launch mechanism --> |
+| `state_dirs`, `state_files` | env vars pointing into `/home/dev/.local/state/guest-state`, a bind of `~/.local/state/dotfiles-v2/guests/<guest>/state` on pc |
+| `env` | literal values; `{NAME}` is replaced by that guest's reserved `tcp` port |
+| `tools` | tools declared `lazy` in `config.container.toml`, installed by `container:up` for the guests that list them <!-- env-policy: ok per-guest install is a mechanism --> |
+| `daemons` | pitchfork daemons (`config`, `dir`, `daemon`) started at every container start |
+
+The values reach a guest two ways: as container env (`docker exec`, the init process and the pitchfork supervisor it
+starts) and as `/etc/dotfiles-v2-guest/env.sh`, a read-only bind that `/etc/profile.d/dotfiles-v2-env.sh` sources for
+Tailscale SSH and other shells. `container:up` recreates a guest whose binds or env differ, and the persistent-mount
+policy accepts a guest with all of its guest-state binds or, before its first such recreate, none. On every container
+start `start-tailscaled` runs `guest-daemons` in the background: it waits (bounded) for pitchfork and the guest's tools,
+registers each daemon config with `pitchfork config add` and runs `pitchfork start <daemon>`; the supervisor it starts
+inherits the container env. A missing daemon config is skipped, so the guest can land before the project's daemon does.
+The user-global doctor checks `guest-state-binds`, `guest-state-dirs`, `guest-state-ignored` and `guest-state-port`
+verify it from inside the guest (they skip elsewhere).
+
+proj-knowledge-base-v2 (owner, 2026-12-19: "KB owns all; hub runs in its container"): the store `~/dev/kb.noindex`;
+`KB_STATE`, `OPENWIKI_CONFIG_DIR`, `CBM_CACHE_DIR`, `QMD_CONFIG_DIR` and qmd's `INDEX_PATH` (its `-wal` and `-shm`
+files sit beside it) in the state bind; `KB_QMD_PORT`, `QMD_HOST=127.0.0.1` and `QMD_ALLOWED_HOSTS`; the lazy
+`npm:@tobilu/qmd` pin (equal to pc-hub's `QMD_VERSION` while pc-hub still runs a hub); and the `qmd-hub` daemon from
+`/project/pitchfork.toml`.
+
+### mise from env-stripped launchers
+
+Guests keep every tool in `/opt/mise` (`MISE_DATA_DIR`, image `ENV`, profile.d). A launcher that rebuilds the env
+from an allowlist (shipkit's land hooks, Codex plugin MCP servers) drops `MISE_DATA_DIR` and `MISE_ENV`. The image
+links mise's fallback data dir `~/.local/share/mise` to `/opt/mise`, and `/etc/mise/miserc.toml` selects
+`env = ["container"]`, so such a process resolves the same toolset and configuration. Images from before this keep an
+empty read-only fallback dir; there `tasks/pr/land-post` stops with the cause when `MISE_DATA_DIR` is still unset.
+`mise-fallback-dir` checks both.
+
 Container builds and guest bootstrap install the locked Tailscale release candidate.
 If the archive returns HTTP 404 or 410, bootstrap retries the same version and
 architecture from the stable directory and verifies the lockfile checksum.
@@ -514,7 +560,8 @@ Agent steps:
 
 1. Add `[leases.gh-<repo>]` (and its `.permissions` table) to `unix/home/.config/fnox/agents.toml`,
    `/repos/ray-manaloto/<repo>` to both `unix/home/.config/fnox/land/guest-*.toml` path lists, and the
-   next free port pair for `proj-<repo>` to `docker/ubuntu/guest-ports.json`. Ship them together, then
+   next free port pair for `proj-<repo>` to `docker/ubuntu/guest-ports.json` (plus any `tcp` service port and a
+   `docker/ubuntu/guest-state.json` entry when the project keeps host-backed state). Ship them together, then
    `mise run pc:sync` so pc's copy has them.
 2. `mise run container:up --project ray-manaloto/agent-pipelines`.
 3. Enter with `mise run container:shell --project ray-manaloto/agent-pipelines`.
