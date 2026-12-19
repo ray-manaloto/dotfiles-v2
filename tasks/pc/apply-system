@@ -58,6 +58,15 @@ if ! flock -n 9; then
 	echo "pc:apply-system: another sync holds $lock_dir/pc-sync.lock" >&2
 	exit 75
 fi
+# A firewall restart still queued from an earlier unattended run (it failed, or the run was cut after the
+# files stage) is retried by an apply on a plan that may be clean. The FWAPPLY line tells the caller that
+# firewall content is in play although the plan no longer says so; it is printed first, so every later
+# exit of this task (a dirty checkout, an unreadable plan, a busy slot) still carries it.
+fw_queued=0
+if grep -qxE 'ufw\.service|gha-fence\.service' "$lock_dir/apply-system.pending-restarts" 2>/dev/null; then
+	fw_queued=1
+	echo "FWAPPLY queue:firewall-restart (retry of a restart queued by an earlier run)"
+fi
 case ":$PATH:" in
 *:/usr/local/bin:*) ;;
 *) export PATH="/usr/local/bin:$PATH" ;;
@@ -294,14 +303,6 @@ if ((decision == 0)) && [[ -z $(pending) ]]; then
 fi
 if [[ -n $(pending) ]]; then
 	echo "pending restarts from an earlier run: $(pending | tr '\n' ' ')"
-fi
-# A firewall restart still queued from an earlier unattended run (it failed, or the run was cut after the
-# files stage) is retried by this run on a plan that may be clean. The FWAPPLY line tells the caller that
-# firewall content is in play although the plan no longer says so.
-fw_queued=0
-if grep -qxE 'ufw\.service|gha-fence\.service' "$pending_file" 2>/dev/null; then
-	fw_queued=1
-	echo "FWAPPLY queue:firewall-restart (retry of a restart queued by an earlier run)"
 fi
 if [[ $mode != apply ]]; then
 	echo "pc:apply-system: preview only; rerun with --apply to apply the changes above"

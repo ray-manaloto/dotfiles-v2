@@ -1062,18 +1062,29 @@ def test_an_applied_firewall_change_is_named_in_the_report_with_its_restarts():
     assert "restart of ufw.service failed" in broken["detail"]
 
 
-def test_a_failed_apply_with_firewall_content_stops_before_the_os_update_and_reboot(
-    monkeypatch, tmp_path
+_FW_CHANGED = {**CHANGED, "firewall": True}
+_FW_QUEUED = {"firewall": True, "firewall_queued": True}
+
+
+@pytest.mark.parametrize(
+    ("preview", "applied"),
+    [
+        # The apply failed and said so (a rejected rule file, a failed restart).
+        (CHANGED, {**_system("failed", detail="rc=9"), "rc": 9, "firewall": True}),
+        # The apply timed out: its answer has no lines, the preview knew firewall content was in it.
+        (_FW_CHANGED, {**_system("failed", detail="rc=124 timed out"), "rc": 124}),
+        # A firewall restart is queued from an earlier night and tonight's preview cannot be read.
+        ({**_system("failed", detail="rc=6"), "rc": 6, **_FW_QUEUED}, None),
+    ],
+)
+def test_a_firewall_in_doubt_stops_the_run_before_the_os_update_and_reboot(
+    monkeypatch, tmp_path, preview, applied
 ):
     """ufw may be half loaded: an update that ends in a reboot would start it from the same file."""
     host = _Host()
     _patch_run(monkeypatch, tmp_path, host)
-    failed = {
-        **_system("failed", ["update file:/etc/ufw/after.rules"], detail="rc=9"),
-        "rc": 9,
-        "firewall": True,
-    }
-    monkeypatch.setattr(pu, "apply_system", _Drift(CHANGED, failed))
+    failed = applied
+    monkeypatch.setattr(pu, "apply_system", _Drift(preview, failed))
     touched = []
     monkeypatch.setattr(
         pu, "drain", lambda report, cap, stop: touched.append("drain") or True
@@ -1086,6 +1097,52 @@ def test_a_failed_apply_with_firewall_content_stops_before_the_os_update_and_reb
     # The only command that names a reboot is the notice that says none was run.
     assert not [c for c in host.calls if "reboot" in c and "hw-notify" not in str(c)]
     assert "firewall content failed" in _notices(host)[0]
+
+
+def test_a_queued_firewall_restart_behind_a_busy_slot_waits_without_an_os_update(
+    monkeypatch, tmp_path
+):
+    host = _Host()
+    _patch_run(monkeypatch, tmp_path, host)
+    busy = {
+        **_system("deferred", detail=pu.APPLY_DEFER_EXITS[5]),
+        "rc": 5,
+        **_FW_QUEUED,
+    }
+    monkeypatch.setattr(pu, "apply_system", _Drift(busy))
+    updates = []
+    monkeypatch.setattr(pu, "run_update", lambda report: updates.append(1) or True)
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+    assert updates == [] and _calls(host, "docker", "stop") == []
+    assert not (
+        tmp_path / "last-report.json"
+    ).exists()  # no failure backoff: the next slot retries
+
+
+def test_a_failed_image_build_after_a_good_firewall_apply_is_not_a_firewall_stop(
+    monkeypatch, tmp_path
+):
+    host = _Host()
+    _patch_run(monkeypatch, tmp_path, host)
+    monkeypatch.setattr(pu, "live_agent_containers", lambda names: [])
+    applied = {**APPLIED, "firewall": True, "restarted": ["ufw.service"]}
+    monkeypatch.setattr(pu, "apply_system", _Drift(_FW_CHANGED, applied))
+    monkeypatch.setattr(pu, "image_state", lambda: dict(_STALE_IMAGE))
+    monkeypatch.setattr(pu, "build_image", lambda report, image: False)
+    updates = []
+    monkeypatch.setattr(pu, "run_update", lambda report: updates.append(1) or True)
+    monkeypatch.setattr(
+        pu,
+        "reboot_state",
+        lambda now, prev=None: {
+            "required": False,
+            "marker": False,
+            "kernel_mismatch": False,
+        },
+    )
+    pu.cmd_run(_run_args())
+    assert updates == [1]
+    assert not [n for n in _notices(host) if "firewall content failed" in n]
 
 
 def test_run_system_reports_the_restarted_firewall_unit(monkeypatch):

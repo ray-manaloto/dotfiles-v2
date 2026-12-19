@@ -905,6 +905,8 @@ def read_apply_result(rc: int, out: str) -> dict:
         # Declared firewall content this run applies (D157), and the units the task restarted onto
         # changed files (`restart: <unit> (active before, its file changed)`).
         "firewall": any(line.startswith("FWAPPLY ") for line in lines),
+        # A restart of ufw or the fence is still queued from an earlier run: it failed then, or was cut.
+        "firewall_queued": any(line.startswith("FWAPPLY queue:") for line in lines),
         "restarted": list(
             dict.fromkeys(
                 line.split()[1]
@@ -1130,6 +1132,8 @@ def run_system(report: dict, system: dict, checkout: str) -> dict:
     Returns {ok, applied, rebuilt, system: the last pc:apply-system answer}."""
     done = {"ok": True, "applied": False, "rebuilt": False}
     tried = system["status"] == "changes"
+    # Firewall content in play, from the preview as well: an apply that timed out answers with no lines.
+    preview = system
     if tried:
         system = apply_system(checkout, apply=True)
         if system.get("signals"):
@@ -1139,6 +1143,13 @@ def run_system(report: dict, system: dict, checkout: str) -> dict:
     done["unsettled"] = bool(system.get("unsettled"))
     done["unrestored"] = bool(system.get("unrestored"))
     status, changes = system["status"], system["changes"]
+    firewall = bool(preview.get("firewall") or system.get("firewall"))
+    queued = bool(preview.get("firewall_queued") or system.get("firewall_queued"))
+    # The firewall is in doubt when an answer that involved it is a failure, or when a restart of ufw or
+    # the fence is still queued and this run did not get it through. A failed image build is not that.
+    done["firewall_doubt"] = (firewall and status == "failed") or (
+        queued and status != "applied"
+    )
     if status == "applied":
         done["applied"] = True
         listed = ", ".join(changes) or "queued restarts"
@@ -1471,16 +1482,21 @@ def _run_mutating(
             state_path,
             True,
         )
-    if not done["ok"] and done["system"].get("firewall"):
-        # A failed apply that carried firewall content (a rule file the check rejected, a failed restart of
-        # ufw or the fence): ufw may be half loaded. An OS update could end in a reboot, and the boot would
-        # start ufw from the same file with nobody watching, so nothing else runs.
+    if done.get("firewall_doubt"):
+        # A failed apply or preview that carried firewall content (a rule file the check rejected, a failed
+        # or timed-out restart of ufw or the fence), or a firewall restart still queued from an earlier
+        # night that this run could not retry: ufw may be half loaded. An OS update could end in a reboot,
+        # and the boot would start ufw from the same file with nobody watching, so nothing else runs.
+        if done["system"]["status"] in ("held", "deferred"):
+            # Not this run's failure (a busy slot, a hold): the next slot retries; the hold is told once.
+            quiet_exit(report, done["system"], count=args.scheduled)
+            return EXIT_OK if args.scheduled else EXIT_BUSY
         return finish(
             report,
             "failed",
-            "pc update stopped: a system-file apply with firewall content failed; no slot or container was"
-            " stopped and no OS update or reboot was run. Check `systemctl status ufw gha-fence` on pc and"
-            " `mise run pc:doctor`",
+            "pc update stopped: a system-file apply with firewall content failed or a firewall restart is"
+            " still queued; no slot or container was stopped and no OS update or reboot was run. Check"
+            " `systemctl status ufw gha-fence` on pc and `mise run pc:doctor`",
             state_path,
             True,
         )

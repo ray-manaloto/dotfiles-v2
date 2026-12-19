@@ -670,7 +670,11 @@ non-mutating and run before any slot is touched.
   restart leaves). The report names the restarted units and says that firewall content was among the
   changes. A rejected rule file or a failed restart is a failed run: one notice, then the 20-hour backoff.
   That run stops there: no slot or container is stopped and no `omarchy update` or reboot follows, because
-  a boot would start ufw from the same file.
+  a boot would start ufw from the same file. The same holds for an apply that timed out with firewall
+  content in it, and on every later night while a restart of `ufw` or `gha-fence` is still queued (the
+  task prints `FWAPPLY queue:firewall-restart` first thing) and that night's run did not get it through:
+  a failed preview or apply ends the run as failed, a busy slot or a hold waits for the next slot, and
+  no OS update runs either way.
   Residual risk: a rule file that parses and still blocks the tailnet takes pc off the network with nobody
   watching, and the notice may not get out; the run does not test reachability.
 - **Other firewall content is held.** A `firewall` resource or a firewall file or unit outside that list
