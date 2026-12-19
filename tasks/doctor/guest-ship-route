@@ -188,8 +188,13 @@ cred_out="$(
     for n in MISE_ENV LOGNAME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME PATH HOME PLAN_ID PWD container; do
         v="$(printenv "$n")" && set -- "$@" "$n=$v"
     done
-    if test "$repo" != invalid-origin; then cred_in="url=https://github.com/$repo.git"; else cred_in="protocol=https
-host=github.com"; fi
+    origin_url="$(git remote get-url origin 2>/dev/null)"
+    case "$repo:$origin_url" in
+    invalid-origin:*) cred_in="protocol=https
+host=github.com" ;;
+    "$repo:https://github.com/$repo" | "$repo:https://github.com/$repo.git") cred_in="url=$origin_url" ;;
+    *) cred_in="url=https://github.com/$repo.git" ;;
+    esac
     printf '%s\n\n' "$cred_in" | env -i "$@" GIT_TERMINAL_PROMPT=0 timeout -k 3 20 git credential fill 2>/dev/null
 )" || true
 if test "$(printf '%s\n' "$cred_out" | grep -c '^password=.')" = 1; then echo git_credential=ok; else echo git_credential=fail; fi
