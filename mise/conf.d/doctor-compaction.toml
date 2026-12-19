@@ -1,6 +1,6 @@
 #:schema https://mise.jdx.dev/schema/mise.json
-# Compaction checks (owner rulings 2026-12-19, D149, #810, #711). Shell `run =` state checks: the
-# PR body carries one red and one green run of each.
+# Compaction checks (owner rulings 2026-12-19, D149, #810, #711). Shell `run =` state checks; they
+# need Python 3.11+ (tomllib), which mise provides.
 
 [doctor.checks.compaction-d149]
 description = "Compaction settings match D149 and the 2026-12-19 rulings: no explicit Claude window, DISABLE_AUTO_COMPACT, DISABLE_COMPACT, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, idleCompaction false or autoCompactEnabled false (managed and live); no Codex model_auto_compact_token_limit (managed and live); compact_prompt keeps every compact-rulings instruction line"
@@ -10,9 +10,14 @@ python3 -I -B - <<'PY'
 import json
 import os
 import re
+import shutil
 import sys
-import tomllib
 from pathlib import Path
+
+try:
+    import tomllib
+except ImportError:
+    sys.exit(f"compaction-d149: needs Python 3.11+ for tomllib, got {sys.version.split()[0]}; run through mise")
 
 errors = []
 ENV_KEYS = (
@@ -86,6 +91,8 @@ if live:
             errors.append(f"live process environment sets {key}")
     codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
     codex_cfg = codex_home / "config.toml"
+    if not codex_cfg.is_file() and shutil.which("codex"):
+        errors.append(f"live {codex_cfg}: missing while codex is installed; run `mise dot apply`")
     if codex_cfg.is_file():
         for path in sorted([codex_cfg, *codex_home.glob("*.config.toml")]):
             try:
@@ -98,14 +105,17 @@ if live:
             for name, prof in (doc.get("profiles") or {}).items():
                 if isinstance(prof, dict) and "model_auto_compact_token_limit" in prof:
                     errors.append(f"live {path}: profiles.{name}.model_auto_compact_token_limit set")
-        live_prompt = tomllib.loads(codex_cfg.read_text(encoding="utf-8")).get("compact_prompt", "")
-        if managed_prompt and live_prompt != managed_prompt:
+        try:
+            live_prompt = tomllib.loads(codex_cfg.read_text(encoding="utf-8")).get("compact_prompt", "")
+        except (OSError, tomllib.TOMLDecodeError):
+            live_prompt = None  # reported as unreadable above
+        if managed_prompt and live_prompt is not None and live_prompt != managed_prompt:
             errors.append(f"live {codex_cfg}: compact_prompt differs from assets/codex/config-common.toml; run `mise dot apply`")
 if errors:
     print("\n".join(f"compaction-d149: {e}" for e in errors), file=sys.stderr)
     sys.exit(1)
 scope = "managed and live" if live else "managed only (live skipped: CI or DOTFILES_DOCTOR_SCOPE=repo)"
-print(f"compaction-d149: OK, {scope}: built-in Claude and Codex thresholds, compact_prompt carries {len(want)} compact-rulings lines")
+print(f"compaction-d149: OK, {scope}: built-in Claude and Codex thresholds; Codex compact_prompt carries {len(want)} compact-rulings lines (configured; Codex 0.179.0 sends it only on local compaction, not on the built-in OpenAI provider's remote compaction)")
 PY
 '''
 hint = "Remove the named override (D149; Codex ruling 2026-12-19 'Built-in default + compact_prompt'); keep compact_prompt in assets/codex/config-common.toml in step with INSTRUCTIONS in the compact-rulings mod; then `mise dot apply`. See docs/harness-config.md (Compaction)."

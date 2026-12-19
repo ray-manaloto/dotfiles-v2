@@ -100,16 +100,18 @@ def _plan_id(top):
 
 
 def _open_lines(plan_text):
-    """Unchecked `- [ ]` lines anywhere, plus every line under an `## Open requests` heading."""
-    out = []
+    """Every line under an `## Open requests` heading first, then unchecked `- [ ]` lines elsewhere."""
+    requests, others = [], []
     in_requests = False
     for line in plan_text.splitlines():
         if line.startswith("#"):
             in_requests = line.lstrip("#").strip().lower() == "open requests"
             continue
-        if (in_requests and line.strip()) or _OPEN_RE.match(line):
-            out.append(line.rstrip())
-    return out[:MAX_PLAN_LINES]
+        if in_requests and line.strip():
+            requests.append(line.rstrip())
+        elif _OPEN_RE.match(line):
+            others.append(line.rstrip())
+    return requests + others
 
 
 def build(payload):
@@ -138,7 +140,19 @@ def build(payload):
             block = [f"Active plan: PLAN_ID={plan_id} ({plan_path})"]
             if lines:
                 block.append("Open request lines (keep every line verbatim):")
-                block.extend(lines)
+                budget = LIMIT - len("\n\n".join(parts)) - len("\n".join(block)) - 200
+                kept = 0
+                for line in lines[:MAX_PLAN_LINES]:
+                    if len(line) + 1 > budget:
+                        break
+                    block.append(line)
+                    budget -= len(line) + 1
+                    kept += 1
+                if kept < len(lines):
+                    block.append(
+                        f"[compact-rulings: {len(lines) - kept} more open lines omitted; "
+                        f"read them from {plan_path}]"
+                    )
             else:
                 block.append("The plan has no open request lines.")
             parts.append("\n".join(block))
