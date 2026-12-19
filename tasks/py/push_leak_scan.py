@@ -17,8 +17,9 @@ import re
 import subprocess
 import sys
 
-BETTERLEAKS = ["betterleaks", "git", "--redact", "--verbose", "--no-banner"]
-MAX_LOG_OPTS_BYTES = 120 * 1024  # Leave room below Linux's 128 KiB per-argument limit.
+# betterleaks 2: findings print by default, and `-v`/`--verbose` would turn on credential validation
+# (requests to provider APIs), so it must never be passed here.
+BETTERLEAKS = ["betterleaks", "git", "--redact", "--no-banner"]
 
 
 def git_env() -> dict[str, str]:
@@ -217,14 +218,9 @@ def range_log_opts(from_ref: str, to_ref: str) -> list[str]:
 
 
 def scan_with_betterleaks(opts: list[str]) -> int:
-    log_opts = " ".join(opts)
-    if len(log_opts.encode()) <= MAX_LOG_OPTS_BYTES:
-        return subprocess.run(
-            [*BETTERLEAKS, "--log-opts=" + log_opts], env=git_env(), check=False
-        ).returncode
-
-    # Resolve the same revision set through Git's stdin, then scan bounded batches.
-    # Betterleaks' custom git log command does not forward stdin to Git.
+    # Resolve the revision set through Git's stdin (no argument size limit), then hand the
+    # exact commit ids to betterleaks 2, which reads Git in process and walks no history of
+    # its own. An empty list selects no commits.
     commits = (
         run_git(
             ["rev-list", "--stdin"],
@@ -235,14 +231,12 @@ def scan_with_betterleaks(opts: list[str]) -> int:
         .stdout.decode("ascii")
         .splitlines()
     )
-    for start in range(0, len(commits), 1000):
-        batch = " ".join(commits[start : start + 1000])
-        result = subprocess.run(
-            [*BETTERLEAKS, "--log-opts=--no-walk " + batch], env=git_env(), check=False
-        )
-        if result.returncode:
-            return result.returncode
-    return 0
+    return subprocess.run(
+        [*BETTERLEAKS, "--commit-list-file=-"],
+        input=("\n".join(commits) + "\n").encode("ascii") if commits else b"",
+        env=git_env(),
+        check=False,
+    ).returncode
 
 
 def main(argv: list[str]) -> int:

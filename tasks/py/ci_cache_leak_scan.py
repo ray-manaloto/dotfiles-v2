@@ -252,27 +252,37 @@ def betterleaks_findings(
     result = subprocess.run(
         [
             binary,
-            "dir",
-            str(root),
+            "fs",
             "--config",
             config,
             "--redact",
             "--no-banner",
             "--log-level",
             "error",
-            "--report-format",
-            "json",
-            "--report-path",
+            "--output",
             str(report),
             "--exit-code",
             "0",
+            "--",
+            str(root),
         ],
         check=False,
     )
     if result.returncode != 0:
         raise ScanError(f"betterleaks exited {result.returncode}")
-    data = json.loads(report.read_text(encoding="utf-8") or "[]")
-    return data if isinstance(data, list) else []
+    data = json.loads(report.read_text(encoding="utf-8") or "{}")
+    # betterleaks 2 writes {"schema_version", "findings", "scan"}; version 1 wrote a bare array.
+    findings = data.get("findings") if isinstance(data, dict) else data
+    return findings if isinstance(findings, list) else []
+
+
+def finding_rule(item: dict[str, Any]) -> str:
+    return str(item.get("rule_id") or "?")
+
+
+def finding_path(item: dict[str, Any]) -> str:
+    location = item.get("location")
+    return str(location.get("path", "")) if isinstance(location, dict) else ""
 
 
 def scan(args: argparse.Namespace) -> int:
@@ -326,7 +336,7 @@ def scan(args: argparse.Namespace) -> int:
         )
         shutil.rmtree(config_root, ignore_errors=True)
         failures.extend(
-            f"betterleaks {item.get('RuleID', '?')} in cache config {config['digest'][:19]}"
+            f"betterleaks {finding_rule(item)} in cache config {config['digest'][:19]}"
             for item in config_found
         )
         lines.append(
@@ -361,9 +371,9 @@ def scan(args: argparse.Namespace) -> int:
             f"betterleaks {len(found)}, private {len(hits['private'])}, mac-home {len(hits['mac-home'])}"
         )
         for item in found:
-            where = finding_label(root, str(item.get("File", "")), patterns)
+            where = finding_label(root, finding_path(item), patterns)
             failures.append(
-                f"betterleaks {item.get('RuleID', '?')} in {digest[:19]}:{where}"
+                f"betterleaks {finding_rule(item)} in {digest[:19]}:{where}"
             )
         failures.extend(
             f"private pattern in {digest[:19]}:{name}" for name in hits["private"]

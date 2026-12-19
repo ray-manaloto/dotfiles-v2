@@ -107,7 +107,7 @@ def test_hook_stdin_read_error_blocks_the_push(
     assert "input unavailable" in capsys.readouterr().err
 
 
-def test_large_revision_set_uses_stdin_then_bounded_scans(
+def test_pushed_commits_are_resolved_by_git_and_handed_to_betterleaks_on_stdin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     commits = [f"{i:040x}" for i in range(1, 1002)]
@@ -119,7 +119,6 @@ def test_large_revision_set_uses_stdin_then_bounded_scans(
         stdout = "\n".join(commits).encode() if command[0] == "git" else b""
         return subprocess.CompletedProcess(command, 0, stdout)
 
-    monkeypatch.setattr(scan, "MAX_LOG_OPTS_BYTES", 1)
     monkeypatch.setattr(scan.subprocess, "run", run)
     assert scan.scan_with_betterleaks(opts) == 0
     command, kwargs = calls[0]
@@ -129,10 +128,11 @@ def test_large_revision_set_uses_stdin_then_bounded_scans(
     env = kwargs.get("env")
     assert isinstance(env, dict)
     assert env.get("GIT_NO_REPLACE_OBJECTS") == "1"
-    assert [cmd[-1] for cmd, _ in calls[1:]] == [
-        "--log-opts=--no-walk " + " ".join(commits[:1000]),
-        "--log-opts=--no-walk " + commits[-1],
-    ]
+    scan_command, scan_kwargs = calls[1]
+    assert scan_command[-1] == "--commit-list-file=-"
+    assert "--verbose" not in scan_command and "-v" not in scan_command
+    assert scan_kwargs["input"] == ("\n".join(commits) + "\n").encode()
+    assert len(calls) == 2
 
 
 def test_fallback_range_and_delete() -> None:

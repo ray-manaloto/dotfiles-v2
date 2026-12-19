@@ -268,8 +268,8 @@ def scan() -> None:
             result = subprocess.run(
                 [
                     scanner,
-                    "dir",
-                    "--ignore-gitleaks-allow",
+                    "fs",
+                    "--no-allow-signatures",
                     "--redact",
                     "--no-banner",
                     "--log-level",

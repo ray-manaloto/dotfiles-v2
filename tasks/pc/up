@@ -37,8 +37,8 @@ fi
 	cat <<'REMOTE'
 [[ $(uname -sm) == "Linux x86_64" ]]
 MISE_VER="2026.12.11"
-PACKSLIP_VER="v1.12.0"
-PACKSLIP_SHA256_LINUX_X64="d5ed40ec245c5032785b69b942417365678384a29212cedc61a7d96a3d1c928c"
+PACKSLIP_VER="v1.12.1"
+PACKSLIP_SHA256_LINUX_X64="e3a61ce3f786228f8b8918fb9ec58785ef4e6212370a57269b67e4788d6dfca5"
 PACKSLIP_MISE_PIN="ps1_nlhmwtfeufglxv5myvwvronk7a"
 if [[ ! -x /usr/local/bin/mise || $(/usr/local/bin/mise --version | awk '{print $1}') != "$MISE_VER" ]]; then
 	if [[ -z ${GH_TOKEN:-} ]]; then
