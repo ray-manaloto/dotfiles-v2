@@ -31,10 +31,10 @@ while read -r cmd; do
 done
 EOS
 
-# Print the first line of $project_lock_out that starts with one of the words in $1, waiting up to ~30 s.
+# Print the first line of $project_lock_out that starts with one of the words in $1, waiting up to ~60 s.
 _project_lock_wait_reply() {
 	local tries=0 line word dead=false
-	while ((tries < 150)); do
+	while ((tries < 300)); do
 		while IFS= read -r line; do
 			for word in $1; do
 				[[ ${line} == "${word}"* ]] && {
@@ -116,13 +116,16 @@ take_project_lock() {
 	case "${reply}" in
 	LOCKED)
 		# If the session dies while this run lives (network loss, sshd reset), the kernel has freed the lock under a live
-		# holder: ask this run to stop (SIGTERM) rather than let a second one overlap it. Best effort: a run blocked in a foreground
-		# child acts on it when that child returns. Release, retain and project_lock_quiesce (the caller's EXIT recovery) silence it.
+		# holder: stop this run (SIGTERM to it and to its children, so a blocked foreground command ends and its TERM trap runs)
+		# rather than let a second one overlap it. Release, retain and project_lock_quiesce (the caller's EXIT recovery) silence it.
 		(
 			while kill -0 "$$" 2>/dev/null && kill -0 "${project_lock_ssh_pid}" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; do sleep 1; done
 			if kill -0 "$$" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; then
 				echo "project lock session for ${project_lock_path} on ${host} was lost; stopping this run so it cannot overlap another" >&2
 				kill -TERM "$$" 2>/dev/null
+				# A foreground child (docker exec, ssh) would delay the holder's TERM handler until it returns: stop it too.
+				# shellcheck disable=SC2046
+				kill -TERM $(pgrep -P "$$") 2>/dev/null
 			fi
 		) &
 		project_lock_monitor_pid=$!

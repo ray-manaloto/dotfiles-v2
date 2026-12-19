@@ -1827,3 +1827,69 @@ def test_project_idle_guest_is_paused_before_it_is_stopped(tmp_path: Path) -> No
     assert "pause" in verbs and "stop" in verbs
     assert verbs.index("pause") < verbs.index("stop")
     assert not Path(env["PAUSED_STATE"]).exists()
+
+
+PROJECT_LOCK_DRIVER = """
+source "$LIB"
+host=pc name=proj-x
+pc_docker=(bash -c 'echo daemon1' --)
+case "$1" in
+hold) take_project_lock && echo held && sleep 60 ;;
+try) take_project_lock && { echo acquired; release_project_lock; } ;;
+retain) take_project_lock && retain_project_lock && echo retained ;;
+esac
+"""
+
+
+@pytest.mark.skipif(
+    shutil.which("flock") is None, reason="needs flock(1) (the pc guest runs it)"
+)
+def test_project_lock_ends_with_its_holder_and_never_robs_a_live_one(
+    tmp_path: Path,
+) -> None:
+    """Kernel flock held by one ssh session: a live holder refuses, a SIGKILLed holder frees it, retain leaves a marker."""
+    _write_executable(
+        tmp_path / "ssh",
+        '#!/bin/sh\nwhile [ "$1" = -o ]; do shift 2; done\nshift\nexec sh -c "$1"\n',
+    )
+    driver = tmp_path / "driver.sh"
+    driver.write_text(PROJECT_LOCK_DRIVER, encoding="utf-8")
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "LIB": str(REPO_ROOT / "tasks/lib/project-lock.sh"),
+        "DOTFILES_PROJECT_LOCK_ROOT": str(tmp_path / "locks"),
+    }
+
+    def run(mode: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(driver), mode],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=90,
+        )
+
+    holder = subprocess.Popen(
+        ["bash", str(driver), "hold"], env=env, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline().strip() == "held"
+        busy = run("try")
+        assert busy.returncode != 0 and "a live run holds it" in busy.stderr
+        holder.kill()  # SIGKILL: no trap runs, as when the real run is killed
+        holder.wait()
+        freed = run("try")
+        for _ in range(20):
+            if "acquired" in freed.stdout:
+                break
+            freed = run("try")
+        assert "acquired" in freed.stdout, freed.stderr
+    finally:
+        holder.kill()
+    kept = run("retain")
+    assert "retained" in kept.stdout, kept.stderr
+    again = run("try")
+    assert again.returncode != 0 and "retained it on purpose" in again.stderr
