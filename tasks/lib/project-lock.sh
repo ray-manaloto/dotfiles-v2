@@ -55,11 +55,17 @@ _project_lock_wait_reply() {
 	return 1
 }
 
+# True while process $1 runs. A zombie (died, not yet reaped by a parent that is not waiting) counts as gone, or its
+# watcher would hold the holder's stdout pipe open forever.
+_project_lock_alive() {
+	kill -0 "$1" 2>/dev/null && [[ $(ps -o stat= -p "$1" 2>/dev/null) != Z* ]]
+}
+
 # stdin of the lock session: it stays open while the holder process lives, so the kernel frees the flock the moment
 # the holder dies by any means (a watcher, not an inherited descriptor, so a surviving child cannot pin the lock).
 # `retain` and `stop` are requests from this process through files in $2.
 _project_lock_watch() {
-	while kill -0 "$1" 2>/dev/null && [[ -d $2 && ! -e $2/stop ]]; do
+	while _project_lock_alive "$1" && [[ -d $2 && ! -e $2/stop ]]; do
 		if [[ -e $2/retain ]]; then
 			echo retain
 			rm -f "$2/retain"
@@ -119,13 +125,16 @@ take_project_lock() {
 		# holder: stop this run (SIGTERM to it and to its children, so a blocked foreground command ends and its TERM trap runs)
 		# rather than let a second one overlap it. Release, retain and project_lock_quiesce (the caller's EXIT recovery) silence it.
 		(
-			while kill -0 "$$" 2>/dev/null && kill -0 "${project_lock_ssh_pid}" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; do sleep 1; done
-			if kill -0 "$$" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; then
+			while _project_lock_alive "$$" && kill -0 "${project_lock_ssh_pid}" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; do sleep 1; done
+			if _project_lock_alive "$$" && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; then
 				echo "project lock session for ${project_lock_path} on ${host} was lost; stopping this run so it cannot overlap another" >&2
+				# A foreground child (docker exec, ssh) would delay the holder's TERM handler until it returns: stop the holder's
+				# other children first (never this monitor, itself a child), then the holder.
+				me="$(sh -c 'echo $PPID')"
+				for child in $(pgrep -P "$$"); do
+					[[ ${child} == "${me}" ]] || kill -TERM "${child}" 2>/dev/null
+				done
 				kill -TERM "$$" 2>/dev/null
-				# A foreground child (docker exec, ssh) would delay the holder's TERM handler until it returns: stop it too.
-				# shellcheck disable=SC2046
-				kill -TERM $(pgrep -P "$$") 2>/dev/null
 			fi
 		) &
 		project_lock_monitor_pid=$!

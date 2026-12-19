@@ -1837,6 +1837,7 @@ case "$1" in
 hold) take_project_lock && echo held && sleep 60 ;;
 try) take_project_lock && { echo acquired; release_project_lock; } ;;
 retain) take_project_lock && retain_project_lock && echo retained ;;
+lost) take_project_lock && trap 'echo trapped; exit 143' TERM && { (sleep 2; kill "$project_lock_ssh_pid") & } && sleep 30 && echo finished ;;
 esac
 """
 
@@ -1859,6 +1860,7 @@ def test_project_lock_ends_with_its_holder_and_never_robs_a_live_one(
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
         "LIB": str(REPO_ROOT / "tasks/lib/project-lock.sh"),
         "DOTFILES_PROJECT_LOCK_ROOT": str(tmp_path / "locks"),
+        "TMPDIR": str(tmp_path),
     }
 
     def run(mode: str) -> subprocess.CompletedProcess[str]:
@@ -1872,7 +1874,11 @@ def test_project_lock_ends_with_its_holder_and_never_robs_a_live_one(
         )
 
     holder = subprocess.Popen(
-        ["bash", str(driver), "hold"], env=env, stdout=subprocess.PIPE, text=True
+        ["bash", str(driver), "hold"],
+        env=env,
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
     )
     try:
         assert holder.stdout is not None
@@ -1888,7 +1894,12 @@ def test_project_lock_ends_with_its_holder_and_never_robs_a_live_one(
             freed = run("try")
         assert "acquired" in freed.stdout, freed.stderr
     finally:
-        holder.kill()
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(holder.pid, signal.SIGKILL)
+    # The session is lost while the holder blocks in a foreground command: the monitor stops it, its TERM trap runs.
+    lost = run("lost")
+    assert "trapped" in lost.stdout and "finished" not in lost.stdout, lost.stderr
+    assert "was lost" in lost.stderr
     kept = run("retain")
     assert "retained" in kept.stdout, kept.stderr
     again = run("try")
