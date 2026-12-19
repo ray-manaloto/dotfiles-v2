@@ -626,9 +626,11 @@ def drain(report: dict, cap_s: int, stop: bool) -> bool:
 
 
 def stop_unit(report: dict, unit: str) -> bool:
-    containers = runner_containers() or []
-    if slot_busy(unit, containers) is not False:
-        return False  # a job arrived between the check and the stop: keep polling
+    containers = runner_containers()
+    if containers is None or slot_busy(unit, containers) is not False:
+        # A job arrived between the check and the stop, or Docker did not answer (no container list is
+        # not "idle"): keep polling.
+        return False
     # Recorded first: a stop that times out half way still leaves the unit for restore().
     report["drained_units"].append(unit)
     rc, out = sh(["sudo", "-n", "systemctl", "stop", unit], timeout=500)
@@ -813,7 +815,11 @@ def sh_settled(argv, timeout, env=None, pass_fds=()):
     except BaseException:
         # Ctrl-C on a manual run, or any error while waiting: the step is in its own session, so it would
         # run on, detached, with slots stopped and the update lock released. End it before leaving.
-        end_group(proc)
+        if not end_group(proc):
+            sys.stderr.write(
+                f"pc:update: {' '.join(argv[:5])} is still running after the interrupt"
+                f" (process group {proc.pid}); check the gha-slot units before anything else\n"
+            )
         raise
     message = f"timed out after {timeout}s: {' '.join(argv[:3])}"
     if not end_group(proc):
@@ -863,11 +869,17 @@ def read_apply_result(rc: int, out: str) -> dict:
     changes = list(
         dict.fromkeys(line[len("CHANGE ") :] for line in lines if line[:7] == "CHANGE ")
     )
+    # `FIREWALL kind:name (action)` / `HELD kind:name (reason)`: the name may hold spaces (a firewall rule
+    # such as `allow 22/tcp`), so the identity is everything before the first " (".
     held = list(
         dict.fromkeys(
-            line.split()[1]
-            for line in lines
-            if line.startswith(("FIREWALL ", "HELD ")) and len(line.split()) > 1
+            name
+            for name in (
+                line.split(" ", 1)[1].split(" (", 1)[0].strip()
+                for line in lines
+                if line.startswith(("FIREWALL ", "HELD "))
+            )
+            if name
         )
     )
     result = {
@@ -876,6 +888,8 @@ def read_apply_result(rc: int, out: str) -> dict:
         "held": held,
         "detail": "",
         "rc": rc,
+        # The apply itself stops and restarts the idle slots when a protected (RUNNER) resource changes.
+        "runner": any(line.startswith("RUNNER ") for line in lines),
     }
     if rc == 0 and "pc:apply-system: nothing to apply" in lines:
         result["status"] = "nothing"
@@ -977,10 +991,6 @@ def build_image(report: dict, image: dict) -> bool:
     if pending:
         step(report, "runner-image", "ok" if rc == 0 else "failed", f"rc={rc}")
         raise SystemExit(128 + pending[0])
-    if rc == 0:
-        rc, out = sh(
-            ["docker", "image", "inspect", "-f", "{{.Id}}", image["image"]], timeout=30
-        )
     if rc != 0:
         tail = " | ".join(out.strip().splitlines()[-2:])
         fail_step(
@@ -988,6 +998,30 @@ def build_image(report: dict, image: dict) -> bool:
             "runner-image",
             "image-build-failed",
             f"build of {image['image']} failed, the old image stays: rc={rc} {tail}",
+        )
+        return False
+    rc, out = sh(
+        ["docker", "image", "inspect", "-f", "{{.Id}}", image["image"]], timeout=30
+    )
+    # No record and no swap unless the build is proven to be of the Dockerfile that was hashed: the image
+    # id must be readable, and the Dockerfile must not have been replaced while the build ran.
+    unproven = ""
+    if rc != 0:
+        unproven = f"its image id could not be read (rc={rc})"
+    else:
+        try:
+            same = dockerfile_sha256() == image["sha256"]
+        except OSError:
+            same = False
+        if not same:
+            unproven = "the Dockerfile changed while it ran"
+    if unproven:
+        fail_step(
+            report,
+            "runner-image",
+            "image-build-failed",
+            f"build of {image['image']} finished but {unproven}; the tag may have moved,"
+            " nothing is recorded and the next slot builds again",
         )
         return False
     write_json(
@@ -1027,7 +1061,12 @@ def describe_system(report: dict, system: dict, image: dict) -> None:
             report,
             "system-files",
             "would",
-            f"apply {len(changes)} change(s): {listed}",
+            f"apply {len(changes)} change(s): {listed}"
+            + (
+                "; pc:apply-system stops the idle runner slots for it and starts them again"
+                if system.get("runner")
+                else ""
+            ),
         )
     elif status in ("held", "deferred"):
         step(report, "system-files", "skipped", system["detail"])
@@ -1235,6 +1274,10 @@ def failed_verification_note(report: dict) -> str:
 
 def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -> int:
     text += system_note(report)
+    if outcome == "ok":
+        # A run that applied or updated cleanly ends a blocker streak, like a clean idle tick does.
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(os.path.join(STATE_DIR, "system-stuck.json"))
     report["outcome"] = outcome
     report["finished_at"] = ts_ns()
     ret(

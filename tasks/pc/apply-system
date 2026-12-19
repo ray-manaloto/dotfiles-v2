@@ -104,7 +104,18 @@ if [[ $unattended == true ]]; then
 	# candidate added with `gha-slot slot add`). The live file is root-only: hand over its slot names alone.
 	# An unreadable file leaves the list empty, which the classifier reads as "cannot compare" and holds.
 	live_slots="$lock_dir/apply-system.live-slots.json"
-	sudo -n jq -c '.slots | keys' "${PC_APPLY_RUNNER_CONFIG:-/etc/gha-runner/runner.json}" </dev/null >"$live_slots" 2>/dev/null || : >"$live_slots"
+	runner_config="${PC_APPLY_RUNNER_CONFIG:-/etc/gha-runner/runner.json}"
+	# `gha-slot slot add` edits the runner config under a lock on its directory (lock_conf in gha-slot).
+	# Hold the same lock from this read until the task exits, so a candidate cannot be added between the
+	# comparison and the files stage: one committed first is seen and held, a later one waits for this run.
+	# The braces keep 2>/dev/null off the shell itself: on a bare `exec` it would silence the whole task.
+	if { exec 8<"$(dirname -- "$runner_config")"; } 2>/dev/null; then
+		if ! flock -n 8; then
+			echo "pc:apply-system: gha-slot is editing the runner config; try again" >&2
+			exit 75
+		fi
+	fi
+	sudo -n jq -c '.slots | keys' "$runner_config" </dev/null >"$live_slots" 2>/dev/null || : >"$live_slots"
 	classify_flags+=(--unattended "--live-slots=$live_slots" "--declared-runner=$target/assets/pc/runner.json")
 fi
 
@@ -231,7 +242,9 @@ restore_slots() {
 on_exit() {
 	local rc=$?
 	trap - EXIT
-	if ((${#drained[@]})); then restore_slots || { ((rc)) || rc=7; }; fi
+	# A slot that did not start again is exit 7 whatever the run was ending with: 5 (busy) or 75 (lock)
+	# would read as "try again later" while a slot stays stopped.
+	if ((${#drained[@]})); then restore_slots || rc=7; fi
 	exit "$rc"
 }
 trap on_exit EXIT

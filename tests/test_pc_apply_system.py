@@ -293,6 +293,7 @@ def run_apply(
     move_restarted_slots: bool = False,
     unattended: str = "false",
     live_slots: str = '["glaze"]',
+    config_lock_rc: int = 0,
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
@@ -314,7 +315,12 @@ def run_apply(
         }
         (tmp_path / f"units{int(desired)}.json").write_text(json.dumps(report))
     (tmp_path / "stamp").write_text("100")
-    stub(bindir, "flock", f"exit {flock_rc}")
+    # fd 9 is the pc-sync lock; fd 8 is the runner config directory lock `gha-slot slot add` takes.
+    stub(
+        bindir,
+        "flock",
+        f'[ "$2" = 8 ] && {{ echo config-lock >> "{calls}.locks"; exit {config_lock_rc}; }}; exit {flock_rc}',
+    )
     stub(bindir, "sudo", 'shift; exec "$@"')
     # The slot names of the runner config on pc (`sudo -n jq -c '.slots | keys' ...`).
     stub(bindir, "jq", f"echo '{live_slots}'" if live_slots else "exit 2")
@@ -368,6 +374,7 @@ esac""",
             "PATH": f"{bindir}:{os.environ['PATH']}",
             "PC_APPLY_PYTHON": python,
             "PC_APPLY_SLOT_RETRY_SLEEP": "0",
+            "PC_APPLY_RUNNER_CONFIG": str(tmp_path / "runner.json"),
         },
     )
     return result, calls.read_text().splitlines()
@@ -955,6 +962,52 @@ def test_a_declared_runner_config_change_applies_unattended(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "pc:apply-system: applied; plan is clean" in result.stdout
+
+
+def test_the_unattended_apply_takes_the_runner_config_lock_and_defers_when_it_is_held(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        unattended="true",
+        plans=(RUNNER_CONFIG_PLAN, CLEAN_PLAN),
+        config_lock_rc=1,
+    )
+    assert result.returncode == 75, result.stdout + result.stderr
+    assert "gha-slot is editing the runner config" in result.stderr and calls == []
+    # Taken on every unattended run, never by the manual task.
+    locks = tmp_path / "calls.locks"
+    run_apply(tmp_path, allow="true", unattended="true", plans=(CLEAN_PLAN,))
+    assert locks.read_text().count("config-lock") == 2
+    run_apply(tmp_path, allow="true", plans=(CLEAN_PLAN,))
+    assert locks.read_text().count("config-lock") == 2
+
+
+def test_an_unknown_held_resource_still_gets_its_hold_marker(
+    helper: ModuleType,
+) -> None:
+    plan = {"resources": [res("file", "/etc/ufw/after.rules", "unknown")]}
+    code, lines = helper.decide(plan, True, True)
+    assert code == 11 and "FIREWALL file:/etc/ufw/after.rules (unknown)" in lines
+
+
+def test_a_plan_that_also_holds_a_slot_never_offers_the_by_hand_apply(
+    helper: ModuleType,
+) -> None:
+    plan = {
+        "resources": [
+            res("file", "/etc/ufw/after.rules", "update"),
+            res("file", "/etc/gha-runner/runner.json", "update"),
+        ]
+    }
+    code, lines = helper.decide(plan, True, True, {"glaze", "candidate"}, {"glaze"})
+    assert code == 11
+    assert not [ln for ln in lines if "apply by hand" in ln]
+    assert [ln for ln in lines if ln.startswith("REFUSE firewall content")]
+    # A firewall-only hold keeps the command.
+    code, lines = helper.decide(FIREWALL_PLAN, True, True)
+    assert [ln for ln in lines if "apply by hand: pc:apply-system --apply" in ln]
 
 
 def test_a_held_firewall_file_holds_the_whole_apply(tmp_path: Path, host: Path) -> None:

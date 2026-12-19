@@ -841,16 +841,18 @@ def test_a_drift_only_night_applies_and_reports_without_stopping_containers(
     assert json.loads((tmp_path / "last-report.json").read_text())["outcome"] == "ok"
 
 
-def _build_host(monkeypatch, tmp_path, build_rc):
+def _build_host(monkeypatch, tmp_path, build_rc, inspect_rc=0, dockerfile="aa"):
     host = _quiet_host(monkeypatch, tmp_path, _Drift(_system()), image=_STALE_IMAGE)
     real = host.sh
+    # The Dockerfile's hash after the build ("aa" is the hash the stale image state was read with).
+    monkeypatch.setattr(pu, "dockerfile_sha256", lambda: dockerfile)
 
     def sh(argv, **kw):
         if argv[:3] == ["sudo", "-n", pu.GHA_SLOT]:
             host.calls.append(list(argv))
             return build_rc, "" if build_rc == 0 else "step 4/9 failed"
         if argv[:3] == ["docker", "image", "inspect"]:
-            return 0, "sha256:new\n"
+            return inspect_rc, "sha256:new\n" if inspect_rc == 0 else "daemon gone"
         return real(argv, **kw)
 
     def drain(report, cap, stop):
@@ -888,6 +890,69 @@ def test_a_failed_build_keeps_the_old_image_records_nothing_and_stops_no_slot(
     assert last["outcome"] == "failed"
     assert last["errors"][-1]["code"] == "image-build-failed"
     assert "the old image stays" in _notices(host)[0]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "said"),
+    [
+        ({"inspect_rc": 1}, "finished but its image id could not be read"),
+        ({"dockerfile": "bb"}, "finished but the Dockerfile changed while it ran"),
+    ],
+)
+def test_a_build_that_cannot_be_proven_is_not_recorded_or_swapped_and_is_not_called_failed(
+    monkeypatch, tmp_path, kwargs, said
+):
+    host = _build_host(monkeypatch, tmp_path, build_rc=0, **kwargs)
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_FAILED
+    assert ["drain"] not in host.calls
+    assert not (tmp_path / "runner-image.json").exists()
+    notice = _notices(host)[0]
+    assert said in notice and "the old image stays" not in notice
+
+
+def test_a_clean_run_that_applied_ends_a_blocker_streak(monkeypatch, tmp_path):
+    drift = _Drift(CHANGED, _system("applied", ["update file:/etc/x"]))
+    _quiet_host(monkeypatch, tmp_path, drift)
+    (tmp_path / "system-stuck.json").write_text('{"key": "blocked", "count": 2}')
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+    assert not (tmp_path / "system-stuck.json").exists()
+
+
+def test_a_slot_is_not_stopped_when_docker_does_not_answer_the_last_check(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pu, "runner_containers", lambda: None)
+    monkeypatch.setattr(pu, "sh", lambda argv, **kw: calls.append(argv) or (0, ""))
+    report = {"drained_units": [], "errors": [], "steps": []}
+    assert pu.stop_unit(report, "gha-slot@glaze.service") is False
+    assert calls == [] and report["drained_units"] == []
+
+
+def test_a_dry_run_names_the_slot_drain_the_apply_itself_owns(monkeypatch, tmp_path):
+    preview = pu.read_apply_result(
+        0,
+        "CHANGE update file:/usr/local/sbin/gha-slot\n"
+        "RUNNER file:/usr/local/sbin/gha-slot (update)\n"
+        "pc:apply-system: preview only; rerun with --apply to apply the changes above\n",
+    )
+    safe = pu.read_apply_result(
+        0,
+        "CHANGE update file:/etc/smartd.conf\n"
+        "pc:apply-system: preview only; rerun with --apply to apply the changes above\n",
+    )
+    for system, drains in ((preview, True), (safe, False)):
+        report = {"steps": [], "errors": []}
+        pu.describe_system(report, system, dict(_CURRENT_IMAGE))
+        said = report["steps"][0]["detail"]
+        assert ("stops the idle runner slots" in said) is drains
+
+
+def test_held_names_keep_their_spaces_so_two_firewall_rules_are_two_resources():
+    result = pu.read_apply_result(
+        6,
+        "FIREWALL firewall:allow 22/tcp (update)\nFIREWALL firewall:allow 443/tcp (update)\n"
+        "FIREWALL firewall:allow 22/tcp (update)\n",
+    )
+    assert result["held"] == ["firewall:allow 22/tcp", "firewall:allow 443/tcp"]
 
 
 def test_held_firewall_drift_applies_nothing_and_is_reported_once_per_set(
@@ -950,6 +1015,11 @@ def test_a_blocker_on_an_idle_night_never_backs_off_and_is_told_once_when_it_sta
     monkeypatch.setattr(pu, "image_state", lambda: dict(_CURRENT_IMAGE))
     pu.cmd_run(_run_args(scheduled=True))
     assert not (tmp_path / "system-stuck.json").exists()
+    assert len(_notices(host)) == 1
+    for tick in range(1, pu.STUCK_TICKS + 1):
+        drift.preview = {**blocked, "detail": f"{blocked['detail']} (again {tick})"}
+        assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+        assert len(_notices(host)) == (1 if tick < pu.STUCK_TICKS else 2)
 
 
 def test_a_busy_slot_or_a_held_lock_is_never_told(monkeypatch, tmp_path):

@@ -51,7 +51,8 @@ else
 	# On the pc host the helper runs this checkout's pc:apply-system (the task tree that shipped the helper);
 	# over ssh it cannot know a remote path and uses pc's own checkout.
 	root=$(cd -- "$taskdir/../.." && pwd)
-	if [[ $host == pc ]] && pc_on_host && [[ $root =~ ^[A-Za-z0-9_./-]+$ ]]; then flags+=(--checkout "$root"); fi
+	# pc_run on the host passes argv as is (no shell parses it), so any path is safe here.
+	if [[ $host == pc ]] && pc_on_host; then flags+=(--checkout "$root"); fi
 	# Hold the Omarchy update lock for the whole run; the helper refuses to run without the inherited lock fd.
 	pc_run "$host" /usr/bin/env OMARCHY_PATH=/usr/share/omarchy /usr/bin/omarchy-update-lock run "${py[@]}" run "${flags[@]}" <"$helper"
 fi

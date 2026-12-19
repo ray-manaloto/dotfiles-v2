@@ -576,7 +576,9 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
      slot rollback above).
    - `HELD` for `/etc/gha-runner/runner.json` when the live file names a slot the declared file does not
      (a qualification candidate added with `gha-slot slot add`, which the apply would remove), or when the
-     two slot tables cannot be compared.
+     two slot tables cannot be compared. The run holds the lock `gha-slot slot add` takes (a lock on the
+     runner config directory) from that comparison until it exits, so a candidate cannot be added in between;
+     while `gha-slot` holds it the run exits 75 and the next slot tries again.
 
    Bootstrap applies by part and has no per-file filter, so one held resource holds the other changes of that
    night too. Without the flag the task behaves as before.

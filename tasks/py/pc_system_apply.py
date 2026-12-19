@@ -192,6 +192,15 @@ def decide(
     for r in pending:
         kind, name, action = r["id"]["kind"], r["id"]["name"], r["action"]
         lines.append(f"CHANGE {action} {kind}:{name}")
+        # The hold markers come before the unknown-state refusal, so the caller still names the held
+        # resource and its remedy when that resource is also unreadable.
+        if unattended and is_firewall(kind, name):
+            held_firewall = True
+            lines.append(f"FIREWALL {kind}:{name} ({action})")
+        reason = held_reason(r, live_slots, declared_slots) if unattended else None
+        if reason:
+            held_slot = True
+            lines.append(f"HELD {kind}:{name} ({reason})")
         if action == "unknown" and (
             kind != "service" or unit_file(name, created) not in created
         ):
@@ -200,13 +209,6 @@ def decide(
                 f"REFUSE {kind}:{name} has an unknown state the apply cannot resolve"
             )
             continue
-        if unattended and is_firewall(kind, name):
-            held_firewall = True
-            lines.append(f"FIREWALL {kind}:{name} ({action})")
-        reason = held_reason(r, live_slots, declared_slots) if unattended else None
-        if reason:
-            held_slot = True
-            lines.append(f"HELD {kind}:{name} ({reason})")
         if is_protected(kind, name):
             runner = True
             lines.append(f"RUNNER {kind}:{name} ({action})")
@@ -227,7 +229,13 @@ def decide(
         refused = True
         lines.append(
             "REFUSE firewall content would change; this unattended run holds it for the owner"
-            " (apply by hand: pc:apply-system --apply --allow-runner-change)"
+            # With a held slot in the same plan the by-hand apply is not the remedy: it would restart or
+            # remove that slot.
+            + (
+                ""
+                if held_slot
+                else " (apply by hand: pc:apply-system --apply --allow-runner-change)"
+            )
         )
     if held_slot:
         # No by-hand command here: run as is, the manual apply would restart or remove the slot.
