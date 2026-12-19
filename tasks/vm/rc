@@ -28,8 +28,9 @@ guest_rc_need_tty vm:rc
 # Fail with the real cause (VM stopped, jq or claude missing) before the login probe, so exit 2 always
 # means "not logged in" and never "could not look".
 # shellcheck disable=SC2016 # ${HOME} expands in the VM
-if ! mise run -q vm:shell 'command -v jq >/dev/null && test -x "${HOME}/.local/bin/claude"' </dev/null; then
-	echo "vm:rc: the VM is not running (mise run vm:up) or lacks jq or ~/.local/bin/claude; cannot check the login" >&2
+# jq is executed, from / like the probe runs it: a mise shim can exist and still refuse to run.
+if ! mise run -q vm:shell 'command -v jq >/dev/null && (cd / && jq -n 1 >/dev/null) && test -x "${HOME}/.local/bin/claude"' </dev/null; then
+	echo "vm:rc: the VM is not running (mise run vm:up) or lacks a runnable jq or ~/.local/bin/claude; cannot check the login" >&2
 	exit 1
 fi
 
