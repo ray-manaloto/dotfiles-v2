@@ -157,7 +157,8 @@ if script.is_file():
 env_tera = Path("unix/home/.config/mise/assets/claude/env-common.json.tera")
 tera = env_tera.read_text(encoding="utf-8") if env_tera.is_file() else ""
 dirs_line = next((l for l in tera.splitlines() if '"CLAUDE_CODE_PLUGIN_DIRS"' in l), "")
-if "/claude-mods/compact-rulings" not in dirs_line.split("{% if os()")[0]:
+always = dirs_line.split("{" + "% if os()")[0]  # spelled split: mise renders run strings as Tera
+if "/claude-mods/compact-rulings" not in always:
     errors.append(f"{env_tera}: CLAUDE_CODE_PLUGIN_DIRS does not load compact-rulings on every target")
 live = not (os.environ.get("CI") or os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo")
 if live and not errors:
