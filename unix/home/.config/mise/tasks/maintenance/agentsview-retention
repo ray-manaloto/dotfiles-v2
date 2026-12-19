@@ -3,6 +3,7 @@
 #USAGE flag "--days <days>" default="90" help="Retention cutoff: sessions ended before today minus this many days"
 #USAGE flag "--dry-run" help="Preview the prune and the compaction (default)"
 #USAGE flag "--apply" help="Run `session prune --yes` and `db compact --yes`"
+#USAGE flag "--daemon-stopped" help="The caller stopped the owning daemon: a daemon that owns the archive again is a failure, never a deferral"
 set -euo pipefail
 
 days="${usage_days:-90}"
@@ -46,19 +47,66 @@ if grep -qi "incompatible" <<<"${daemon_status}"; then
 	exit 0
 fi
 
-if date -v-"${days}"d +%Y-%m-%d >/dev/null 2>&1; then
-	cutoff="$(date -v-"${days}"d +%Y-%m-%d)"
-else
-	cutoff="$(date -d "${days} days ago" +%Y-%m-%d)"
-fi
+days_ago() {
+	if date -v-"$1"d +%Y-%m-%d >/dev/null 2>&1; then
+		date -v-"$1"d +%Y-%m-%d
+	else
+		date -d "$1 days ago" +%Y-%m-%d
+	fi
+}
+cutoff="$(days_ago "${days}")"
 echo "cutoff: sessions ended before ${cutoff} (${days}-day retention)"
+# --dry-run is explicit and wins over --apply (the same rule as maintenance:daily):
+# a run asking for a preview never prunes or compacts.
+apply="false"
+if [[ ${usage_apply:-false} == "true" && ${usage_dry_run:-false} != "true" ]]; then
+	apply="true"
+fi
+
+# `session prune` writes the archive directly, and agentsview refuses every direct writer (a preview
+# included) while a running daemon owns the archive; it has no prune through the daemon. Only
+# `db compact` is delegated to the daemon, and compacting without a prune pauses saving for minutes
+# to reclaim almost nothing, so neither runs here. Stopping the daemon is a deliberate run of
+# `agentsview:maintenance --apply`, never something the schedule does.
+# The blocked prune is a declared deferral, not a skip: it is printed on every run, and an applying
+# run fails once the date below has passed (refs #1004: the owner has not yet chosen how an archive
+# owned by a daemon gets pruned).
+daemon_owner_deferral_until="2027-01-02"
+daemon_owner_deferral_ref="#1004"
+owner_pid="$(sed -n 's/^ *pid: *//p' <<<"${daemon_status}" | head -1)"
+if [[ -n ${owner_pid} ]]; then
+	echo "BLOCKED: agentsview-retention: a running daemon (pid ${owner_pid}) owns the archive, so session prune cannot open it; nothing was pruned or compacted"
+	echo "  deliberate run: mise run agentsview:maintenance --apply (stops the daemon, prunes, compacts and restarts it)"
+	if [[ ${apply} != "true" ]]; then
+		# Read-only figures through the daemon. The count is an estimate: it filters on the last
+		# active day, while prune selects on the session end and keeps parents of kept children.
+		if command -v jq >/dev/null 2>&1 &&
+			listed="$("${agentsview_bin}" session list --date-to "$(days_ago "$((days + 1))")" \
+				--include-automated --include-one-shot --include-children --limit 1 --json 2>/dev/null)" &&
+			total="$(jq -er '.total | numbers' <<<"${listed}" 2>/dev/null)"; then
+			echo "  estimate: ${total} sessions were last active before ${cutoff}"
+		else
+			echo "  estimate: unavailable (no session count from the daemon)"
+		fi
+		"${agentsview_bin}" db compact --dry-run 2>&1 || echo "  compaction estimate: unavailable"
+		exit 0
+	fi
+	if [[ ${usage_daemon_stopped:-false} == "true" ]]; then
+		echo "maintenance:agentsview-retention: a daemon owns the archive again after the caller stopped it; nothing was pruned" >&2
+		exit 1
+	fi
+	if [[ "$(date +%Y-%m-%d)" < ${daemon_owner_deferral_until} ]]; then
+		echo "DEFERRED until ${daemon_owner_deferral_until} (${daemon_owner_deferral_ref}): retention has not run on this archive"
+		exit 0
+	fi
+	echo "maintenance:agentsview-retention: the deferral for a daemon-owned archive ended on ${daemon_owner_deferral_until} (${daemon_owner_deferral_ref}) and retention still cannot run" >&2
+	exit 1
+fi
 # Only the session archive is touched. remote-mirrors is the per-host source mirror managed by
 # `agentsview source sync`; it reconciles to the remote manifest and is never named or pruned here.
 prune=("${agentsview_bin}" session prune --before "${cutoff}")
 compact=("${agentsview_bin}" db compact)
-# --dry-run is explicit and wins over --apply (the same rule as maintenance:daily):
-# a run asking for a preview never prunes or compacts.
-if [[ ${usage_apply:-false} == "true" && ${usage_dry_run:-false} != "true" ]]; then
+if [[ ${apply} == "true" ]]; then
 	prune+=(--yes)
 	compact+=(--yes)
 else

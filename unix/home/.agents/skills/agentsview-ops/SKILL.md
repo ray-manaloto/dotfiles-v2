@@ -34,6 +34,12 @@ is restarted, so a lockstep install of a new binary changes nothing until
   tasks resolve the real mise-installed binary themselves.
 - `maintenance:agentsview-retention` never touches `remote-mirrors`; only the
   explicit `--mirrors` flag does, and it soft-deletes via `gio trash`.
+- While a running daemon owns the archive, `maintenance:agentsview-retention`
+  never prunes or compacts (agentsview refuses a direct writer, a preview
+  included, and has no prune through the daemon). It prints `BLOCKED`, a dry
+  run adds the daemon-side estimates, and an applying run is `DEFERRED` until
+  the date in the task and fails after it. Only `agentsview:maintenance
+  --apply` stops the daemon to prune.
 - The archive prune is irreversible: check `agentsview:status` (or the dry run)
   before `--apply`. The retention cutoff is `--days` (default 90).
 - After an upgrade the daemon restart invalidates other long-running clients;
