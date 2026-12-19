@@ -53,6 +53,16 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
+      # TODO(mise-upgrade App): a read-only token for the private herdr-mods repository, whose main commit the
+      # herdr-mods provider reads (the App must be installed there with contents read).
+      - name: herdr-mods read token
+        id: herdr
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.MISE_UPGRADE_APP_CLIENT_ID }}
+          repositories: herdr-mods
+          permission-contents: read
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,6 +99,7 @@ jobs:
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
           # Read-only lookups for the custom providers (mise strips GITHUB_TOKEN from them).
           DEPS_UPGRADE_READ_TOKEN: ${{ github.token }}
+          DEPS_UPGRADE_HERDR_MODS_TOKEN: ${{ steps.herdr.outputs.token }}
           SCHEDULE: ${{ github.event.schedule }}
           GROUP: ${{ inputs.group }}
         run: |
@@ -100,9 +111,11 @@ jobs:
           [[ "${#groups[@]}" -gt 0 ]]
           exec mise upgrade --pr "${groups[@]}"
 
-      # GitHub auto-merge: the pull request merges through the merge queue once the required checks pass. Under a
-      # queue gh only warns about --merge (the queue's merge-commit method wins); without one, gh refuses a
-      # non-interactive merge that names no method. The policy holds the groups and major updates a person merges.
+      # GitHub auto-merge: the pull request merges through the merge queue once the required checks pass. The
+      # owner's uniform-squash ruling names --squash; under a merge queue gh only warns about the flag and the
+      # queue's own method applies, and without one gh refuses a non-interactive merge that names no method. The
+      # policy holds the groups and major updates a person merges; the diff carries uv.lock majors, which the
+      # uv provider does not list in the body.
       - name: Arm auto-merge
         if: ${{ always() }}
         env:
@@ -112,10 +125,11 @@ jobs:
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.autoMergeRequest == null)
                   | [.number, .headRefName, (.body | @base64)] | @tsv' |
           while IFS=$'\t' read -r number branch body; do
-            verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge "${branch}")"
+            gh pr diff "${number}" > "${RUNNER_TEMP}/pr.diff"
+            verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge "${branch}" "${RUNNER_TEMP}/pr.diff")"
             echo "#${number} ${branch}: ${verdict}"
             if [[ "${verdict}" == arm ]]; then
-              gh pr merge --auto --merge "${number}"
+              gh pr merge --auto --squash "${number}"
             fi
           done
 

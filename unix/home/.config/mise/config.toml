@@ -3,9 +3,6 @@
 
 min_version = "2026.12.11"
 
-[tool_config]
-locked = true
-
 [tool_alias]
 chrome-headless-shell = "http:chrome-headless-shell"
 # Upstream aqua:firebase/firebase-tools ships an x86_64-only macOS binary and lacks linux-arm64;
@@ -50,7 +47,7 @@ fzf = "0.76.0"
 # crawl/batch silently degrade to HTTP-only. Building it once here (with the Chrome runtime libs
 # in config.container.toml for guests) removes the per-environment webclaw build and its
 # clang/libclang need.
-# MANUAL BUMP: Renovate does not manage `http:` tools (the release URL is not a datasource), so
+# MANUAL BUMP: `http:` tools without a version list are excluded from the mise upgrade groups, so
 # dispatch the workflow for the new upstream tag, then update `version` (every URL is
 # {{ version }}-templated) and relock all three locks. webclaw is AGPL-3.0-only; its release
 # notes carry the source offer.
@@ -65,7 +62,7 @@ fzf = "0.76.0"
 "github:Dicklesworthstone/destructive_command_guard" = { version = "0.18.1", bin = "dcg", platforms = { macos-arm64 = { asset_pattern = "dcg-aarch64-apple-darwin.tar.xz" }, linux-arm64 = { asset_pattern = "dcg-aarch64-unknown-linux-gnu.tar.xz" }, linux-x64 = { asset_pattern = "dcg-x86_64-unknown-linux-musl.tar.xz" } } }
 "github:agent-sh/agnix" = { version = "0.66.2", minimum_release_age = "0s" }
 # gh extensions: mise owns the pinned binary; the postinstall hook links it into gh's extension dir with a pinned
-# manifest (what `gh extension install --pin` writes), so `gh extension upgrade` leaves it alone and Renovate bumps
+# manifest (what `gh extension install --pin` writes), so `gh extension upgrade` leaves it alone and `mise upgrade --pr` bumps
 # the version here. Releases ship bare per-platform binaries, so each platform names its asset and the exe is renamed.
 "github:github/gh-actions-lock" = { version = "0.5.1", rename_exe = "gh-actions-lock", platforms = { macos-arm64 = { asset_pattern = "darwin-arm64" }, linux-arm64 = { asset_pattern = "linux-arm64" }, linux-x64 = { asset_pattern = "linux-amd64" } }, postinstall = { when = "always", run = '''n=gh-actions-lock; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
 "github:github/gh-stack" = { version = "0.3.0", rename_exe = "gh-stack", platforms = { macos-arm64 = { asset_pattern = "darwin-arm64" }, linux-arm64 = { asset_pattern = "linux-arm64" }, linux-x64 = { asset_pattern = "linux-amd64" } }, postinstall = { when = "always", run = '''n=gh-stack; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
@@ -98,9 +95,6 @@ node = "26.15.1"
 "npm:openwiki" = { version = "0.10.0", allow_builds = [
   "better-sqlite3",
 ], minimum_release_age = "0s" }
-"npm:renovate" = { version = "45.43.2", trust_policy_excludes = [
-  "@yarnpkg/libzip@3.2.2",
-] }
 "npm:skills" = { version = "1.11.0", minimum_release_age = "0s" }
 "npm:typescript" = "7.1.2"
 "npm:zcode-app-cli" = { version = "4.2.1-55", prerelease = true, minimum_release_age = "0s" }
@@ -695,7 +689,7 @@ depends = [
 ]
 
 [settings]
-# mise is pinned (Renovate, deps:watch, parity checks); the "newer mise available" nag only turns `mise doctor` red.
+# mise is pinned (the mise upgrade group, deps:watch, parity checks); the "newer mise available" nag only turns `mise doctor` red.
 disable_update_warning = true
 # ~/.local/bin wrappers (see [wrappers]) own these names; a mise shim would be shadowed and trip `mise doctor`.
 # Containers also exclude the clang-p2996 names: see shims.exclude in config.container.toml, which replaces this

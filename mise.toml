@@ -57,16 +57,6 @@ files = [
 ]
 run = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" bootstrap-pins run'
 
-[deps.pyproject.upgrade]
-files = ["pyproject.toml", "uv.lock"]
-plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" pyproject plan'
-apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" pyproject apply'
-
-[deps.llvm.upgrade]
-files = ["docker/ubuntu/Dockerfile"]
-plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" llvm plan'
-apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" llvm apply'
-
 [deps.gha-runner.upgrade]
 files = ["unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"]
 plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" gha-runner plan'
@@ -90,6 +80,11 @@ files = ["hk.pkl"]
 plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" hk-config plan'
 apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" hk-config apply'
 
+[deps.herdr-mods.upgrade]
+files = ["unix/home/.config/mise/config.macos.toml"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" herdr-mods plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" herdr-mods apply'
+
 # Dependency updates: `mise upgrade --pr` opens one pull request per group below, from the mise-upgrade
 # workflow (.github/workflows/mise-upgrade.yml, docs/deps/upgrade-prs.md). The first group that matches a
 # package takes it, and the first tool group in a directory also takes the skill updates, so `tools` comes first
@@ -100,7 +95,9 @@ apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" hk-c
 minimum_release_age = "1h"
 
 # Every tool in unix/home/.config/mise (base and MISE_ENV configs, their lockfiles and the locks/ sidecars),
-# except the held tools below and the http: tools, which have no version list and are bumped by hand.
+# tailscale included (its version list is the stable track's JSON index), except the held tools below and two
+# http: tools bumped by hand: webclaw (installable only after webclaw-browser-release publishes its +browser
+# artifact) and chrome-headless-shell (config.toml "Bump procedure").
 [upgrade_prs.groups.tools]
 dir = "unix/home"
 tools = ["*"]
@@ -109,10 +106,10 @@ exclude_tools = [
   "agentsview",
   "github:kenn-io/agentsview",
   "ollama",
-  "http:*",
-  "tailscale",
   "webclaw",
+  "http:webclaw",
   "chrome-headless-shell",
+  "http:chrome-headless-shell",
 ]
 bump = true
 
@@ -140,16 +137,22 @@ bump = true
 hk-config = ["*"]
 minimum_release_age = "0s"
 
+# HERDR_MODS_PIN (config.macos.toml) follows the private herdr-mods main: it changes the panels on the owner's Herdr
+# window, so it is dispatched by hand (owner repo, no age wait). The workflow reads the repo with its own token.
+[upgrade_prs.groups.held-herdr-mods]
+herdr-mods = ["*"]
+minimum_release_age = "0s"
+
 # The mise release and packslip at every pin site (floors, provisioning, images, mise-action). Never auto-merged:
 # a new floor makes an older host refuse every mise call (#858).
 [upgrade_prs.groups.mise]
 bootstrap-pins = ["*"]
 minimum_release_age = "0s"
 
+# pyproject.toml keeps lower bounds; mise's uv provider refreshes uv.lock as a whole (`uv lock --upgrade`), where
+# the exact versions live. A major version move in uv.lock holds auto-merge (mise_upgrade_policy.lock_majors).
 [upgrade_prs.groups.python]
-pyproject = ["*"]
-# Majors (the provider marks them breaking) get their own pull request, which is never auto-merged.
-breaking = "separate"
+uv = ["*"]
 
 [upgrade_prs.groups.npm]
 dir = "tasks/doctor/.deps"
@@ -170,9 +173,19 @@ exclude_paths = ["tests"]
 # Tag and digest move together with the mise release in the mise group.
 exclude_packages = ["ghcr.io/jdx/mise"]
 
-# 23.x only; the per-arch tarball and source sha256 ARGs move with LLVM_VER.
+# LLVM for the image (docker/ubuntu/llvm/mise.toml and mise.lock, read by the Dockerfile llvm-tarball stage):
+# within the "23" request, so the release tarballs, the source tarball and their lock entries move together.
+# The lock records each platform's url, sha256 and GitHub attestation; relocking downloads ~1 GB per platform.
 [upgrade_prs.groups.llvm]
-llvm = ["*"]
+dir = "docker/ubuntu/llvm"
+tools = ["*"]
+
+# A new LLVM major raises the request, which also renames /usr/lib/llvm-<major> in the Dockerfile: held,
+# dispatched by hand.
+[upgrade_prs.groups.llvm-major]
+dir = "docker/ubuntu/llvm"
+tools = ["*"]
+bump = true
 
 [upgrade_prs.groups.gha-runner]
 gha-runner = ["*"]

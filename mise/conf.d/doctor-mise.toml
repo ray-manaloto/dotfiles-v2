@@ -163,3 +163,26 @@ run = '''
 d=$(grep -ho '^\[doctor\.checks\.[^]]*\]' mise.toml mise/conf.d/*.toml unix/home/.config/mise/config.toml unix/home/.config/mise/conf.d/*.toml | sort | uniq -d)
 test -z "$d" || { echo "doctor-check-names-unique: defined more than once: $d" >&2; exit 1; }
 '''
+
+[doctor.checks.mise-install-locked]
+description = "Every `mise install` in .github/, docker/ and any Dockerfile passes `--locked` or `MISE_LOCKED=1` on the same command (continued lines joined): the global config sets no persistent locked mode, so CI and images stay read-only against mise.lock only through their install sites"
+timeout = "30s"
+run = '''
+python3 -I -B -c '
+import pathlib, re, subprocess, sys
+files = subprocess.run(["git", "ls-files", "--", ".github", "docker", "*Dockerfile*"], capture_output=True, text=True, check=True).stdout.split()
+bad = []
+for name in files:
+    try:
+        text = pathlib.Path(name).read_text(encoding="utf-8")
+    except (UnicodeDecodeError, IsADirectoryError):
+        continue
+    for line in re.sub(r"\\\n", " ", text).splitlines():
+        code = "" if line.lstrip().startswith("#") else line
+        if re.search(r"(^|[\s;&|(\x22\x27])mise\b[^;&|\n]*?\sinstall(?![\w-])", code) and "--locked" not in code and "MISE_LOCKED=1" not in code:
+            bad.append(name + ": " + " ".join(line.split())[:160])
+print("unlocked mise install:", *bad, sep="\n  ") if bad else None
+sys.exit(1 if bad else 0)
+'
+'''
+hint = "Add `--locked` (and `MISE_LOCKED=1` where the command also runs a bootstrap or task) to the `mise install`, and commit the lockfile it reads; a directory with its own mise.toml needs its own mise.lock (`mise lock`). Owner ruling 2026-12-19: lock at install sites, no `[tool_config] locked`."

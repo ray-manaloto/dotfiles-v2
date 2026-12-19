@@ -25,6 +25,7 @@ def test_schedules_split_the_groups_and_dispatch_reaches_held_ones():
         "held-hk",
         "held-agentsview",
         "held-hk-config",
+        "held-herdr-mods",
     ]
     assert policy.schedule_groups("dispatch", "") == policy.DAILY + policy.MONTHLY
     with pytest.raises(ValueError, match="matches no group"):
@@ -91,3 +92,32 @@ def test_check_names_each_drift(tmp_path, monkeypatch):
     assert "held-hk: listed 2 times" in problems
     assert any(p.startswith("mise: auto-merged") for p in problems)
     assert any("does not call mise_upgrade_policy.py automerge" in p for p in problems)
+
+
+LOCK_DIFF = """diff --git a/uv.lock b/uv.lock
+--- a/uv.lock
++++ b/uv.lock
+@@ -10,7 +10,7 @@
+ [[package]]
+ name = "pydantic"
+-version = "2.14.4"
++version = "2.15.0"
+ source = { registry = "https://pypi.org/simple" }
+@@ -40,7 +40,7 @@
+ [[package]]
+ name = "ruff"
+-version = "0.17.8"
++version = "0.18.0"
+diff --git a/README.md b/README.md
+-version = "1.0.0"
++version = "2.0.0"
+"""
+
+
+def test_uv_lock_majors_hold_the_python_group_and_minors_arm_it():
+    assert policy.automerge("mise/upgrade-python", "", LOCK_DIFF) == "arm"
+    major = LOCK_DIFF.replace('+version = "2.15.0"', '+version = "3.0.0"')
+    assert policy.lock_majors(major) == [("pydantic", "2.14.4", "3.0.0")]
+    assert policy.automerge("mise/upgrade-python", "", major).startswith(
+        "hold: major uv.lock update pydantic 2.14.4 -> 3.0.0"
+    )

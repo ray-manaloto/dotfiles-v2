@@ -1250,18 +1250,6 @@ allow_builds = '["better-sqlite3"]'
 [tools."npm:openwiki".provenance]
 repository = "github.com/langchain-ai/openwiki"
 
-[[tools."npm:renovate"]]
-version = "45.43.2"
-aube = { path = "locks/npm-renovate/45.43.2~aa673d8d", digest = "sha256:243f02a174a787daac008d64505ad39b55a2c084ba941fd15de6a27767f8a93c" }
-backend = "npm:renovate"
-specifiers = ["45.43.2"]
-
-[tools."npm:renovate".options]
-trust_policy_excludes = '["@yarnpkg/libzip@3.2.2"]'
-
-[tools."npm:renovate".provenance]
-repository = "github.com/renovatebot/renovate"
-
 [[tools."npm:skills"]]
 version = "1.11.0"
 aube = { path = "locks/npm-skills/1.11.0", digest = "sha256:61dbbe263097ae426a8b23ac7272180c590dfb4cd28a966b596356e251ecefd1" }

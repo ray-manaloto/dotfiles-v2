@@ -16,7 +16,6 @@ processes, so the workflow passes its read-only job token as DEPS_UPGRADE_READ_T
 import json
 import os
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -52,10 +51,10 @@ def http_json(url, headers=None):
     return json.loads(body)
 
 
-def github(path):
-    """GET api.github.com with the read-only job token when the workflow passes one."""
+def github(path, token_var="DEPS_UPGRADE_READ_TOKEN"):
+    """GET api.github.com with the read-only token the workflow passes in `token_var`, when it passes one."""
     headers = {"Accept": "application/vnd.github+json"}
-    token = os.environ.get("DEPS_UPGRADE_READ_TOKEN", "")
+    token = os.environ.get(token_var, "")
     if token:
         headers["Authorization"] = f"Bearer {token}"
     return http_json(f"{_API}/{path}", headers)
@@ -311,48 +310,6 @@ def _change(path, name, current, new, published_at, breaking=None):
     }
 
 
-LLVM_FILE = "docker/ubuntu/Dockerfile"
-
-
-def llvm_plan(text, candidates):
-    """candidates: [(version, release)] newest first, already limited to 23.x."""
-    current = need(r"^ARG LLVM_VER=(23\.\d+\.\d+)$", text, re.M)
-    newer = [(v, r) for v, r in candidates if version_key(v) > version_key(current)]
-    if not newer:
-        return []
-    version, release = newer[0]
-    return [_change(LLVM_FILE, "llvm", current, version, release["published_at"])]
-
-
-def llvm_apply(text, version, release):
-    for arg, asset in (
-        ("LLVM_SHA256_AMD64", f"LLVM-{version}-Linux-X64.tar.zst"),
-        ("LLVM_SHA256_ARM64", f"LLVM-{version}-Linux-ARM64.tar.zst"),
-        ("LLVM_SRC_SHA256", f"llvm-project-{version}.src.tar.xz"),
-    ):
-        text = replace_once(
-            text,
-            rf"^ARG {arg}=[0-9a-f]{{64}}$",
-            f"ARG {arg}={asset_digest(release, asset)}",
-            arg,
-        )
-    return replace_once(
-        text, r"^ARG LLVM_VER=23\.\d+\.\d+$", f"ARG LLVM_VER={version}", "LLVM_VER"
-    )
-
-
-def llvm(mode, request):
-    candidates = releases("llvm/llvm-project", r"llvmorg-(23\.\d+\.\d+)")
-    text = read(LLVM_FILE)
-    if mode == "plan":
-        return llvm_plan(text, candidates)
-    by_version = dict(candidates)
-    for change in request["changes"]:
-        text = llvm_apply(text, change["to"], by_version[change["to"]])
-    write(LLVM_FILE, text)
-    return None
-
-
 RUNNER_FILE = "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"
 # ARG name -> (package name in the PR, GitHub release repo, tag pattern, ghcr image whose digest rides along)
 RUNNER_ARGS = {
@@ -512,7 +469,16 @@ COMMIT_SITES = {
         ),
     ],
     "hk-config": [("hk.pkl", "ray-manaloto/hk-config", "main")],
+    "herdr-mods": [
+        (
+            "unix/home/.config/mise/config.macos.toml",
+            "ray-manaloto/herdr-mods",
+            "main",
+        )
+    ],
 }
+# Private repositories: the workflow mints a read-only App token for each and passes it in this variable.
+PRIVATE_READ_TOKENS = {"ray-manaloto/herdr-mods": "DEPS_UPGRADE_HERDR_MODS_TOKEN"}
 
 
 def _commit_pattern(repo):
@@ -552,7 +518,10 @@ def commits_apply(texts, changes):
 
 
 def branch_head(repo, branch):
-    data = github(f"repos/{repo}/commits/{branch}")
+    data = github(
+        f"repos/{repo}/commits/{branch}",
+        PRIVATE_READ_TOKENS.get(repo, "DEPS_UPGRADE_READ_TOKEN"),
+    )
     return data["sha"], data["commit"]["committer"]["date"]
 
 
@@ -573,122 +542,13 @@ def commits(provider):
     return handler
 
 
-# pyproject.toml exact pins (`name==x.y.z`) plus uv.lock. mise's built-in uv provider runs `uv lock --upgrade`,
-# which never raises an exact pin, so this provider owns both files: it raises the pins, then relocks every
-# transitive package under the same cutoff with --exclude-newer.
-PYPROJECT_FILES = ["pyproject.toml", "uv.lock"]
-_PIN = re.compile(r'"([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?==([^"]+)"')
-_FINAL = re.compile(r"^\d+(?:\.\d+)*(?:\.post\d+)?$")
-
-
-def pyproject_pins(text):
-    """{name: version} for every exact pin in the dependency arrays (one pin per name)."""
-    return {m.group(1): m.group(3) for m in _PIN.finditer(text)}
-
-
-def pypi_latest(name, fetch=http_json):
-    """(version, upload time) of the newest final, non-yanked release on PyPI."""
-    data = fetch(f"https://pypi.org/pypi/{name}/json")
-    best = None
-    for version, files in data["releases"].items():
-        if (
-            not _FINAL.match(version)
-            or not files
-            or all(f.get("yanked") for f in files)
-        ):
-            continue
-        key = tuple(int(p) for p in re.findall(r"\d+", version))
-        if best is None or key > best[0]:
-            uploaded = min(
-                f["upload_time_iso_8601"] for f in files if not f.get("yanked")
-            )
-            best = (key, version, uploaded)
-    if best is None:
-        raise RuntimeError(f"PyPI lists no final release of {name}")
-    return best[1], best[2]
-
-
-def pyproject_plan(text, latest):
-    changes = []
-    for name, current in sorted(pyproject_pins(text).items()):
-        version, published = latest[name]
-        if version != current and _version_tuple(version) > _version_tuple(current):
-            changes.append(_change("pyproject.toml", name, current, version, published))
-    return changes
-
-
-def _version_tuple(value):
-    return tuple(int(p) for p in re.findall(r"\d+", value))
-
-
-def pyproject_apply(text, changes):
-    for change in changes:
-        pattern = rf'"({re.escape(change["name"])}(?:\[[^\]]*\])?)=={re.escape(change["from"])}"'
-        text = replace_once(text, pattern, rf'"\g<1>=={change["to"]}"', change["name"])
-    return text
-
-
-_LOCK_UPDATE = re.compile(r"^Update (\S+) v(\S+) -> v(\S+)$", re.M)
-
-
-def lock_updates(dry_run_output, direct):
-    """(name, from, to) uv.lock would move, from `uv lock --upgrade --dry-run`, minus direct pins."""
-    return [
-        m.groups()
-        for m in _LOCK_UPDATE.finditer(dry_run_output)
-        if m.group(1) not in direct
-    ]
-
-
-def pypi_uploaded(name, version, fetch=http_json):
-    files = fetch(f"https://pypi.org/pypi/{name}/{version}/json")["urls"]
-    if not files:
-        raise RuntimeError(f"PyPI lists no files for {name} {version}")
-    return min(f["upload_time_iso_8601"] for f in files)
-
-
-def _uv_lock(*args, capture=False):
-    # [tool.uv] exclude-newer = "1 hour" in pyproject.toml is uv's own copy of the cooldown.
-    if capture:
-        result = subprocess.run(
-            ["uv", "lock", *args], check=True, text=True, capture_output=True
-        )
-        return result.stdout + result.stderr
-    subprocess.run(["uv", "lock", *args], check=True, stdout=sys.stderr)
-    return ""
-
-
-def pyproject(mode, request):
-    text = read("pyproject.toml")
-    if mode == "plan":
-        pins = pyproject_pins(text)
-        changes = pyproject_plan(text, {name: pypi_latest(name) for name in pins})
-        for name, old, new in lock_updates(
-            _uv_lock("--upgrade", "--dry-run", capture=True), pins
-        ):
-            changes.append(_change("uv.lock", name, old, new, pypi_uploaded(name, new)))
-        return changes
-    write(
-        "pyproject.toml",
-        pyproject_apply(
-            text, [c for c in request["changes"] if c["path"] == "pyproject.toml"]
-        ),
-    )
-    upgrade = []
-    for change in request["changes"]:
-        upgrade += ["--upgrade-package", f"{change['name']}=={change['to']}"]
-    _uv_lock(*upgrade)
-    return None
-
-
 PROVIDERS = {
-    "pyproject": pyproject,
     "bootstrap-pins": bootstrap,
-    "llvm": llvm,
     "gha-runner": runner,
     "images": images,
     "codex-marketplaces": commits("codex-marketplaces"),
     "hk-config": commits("hk-config"),
+    "herdr-mods": commits("herdr-mods"),
 }
 
 
@@ -712,7 +572,6 @@ def main(argv):
         RuntimeError,
         KeyError,
         AttributeError,
-        subprocess.SubprocessError,
     ) as error:
         print(f"{argv[1]} {argv[2]}: {error}", file=sys.stderr)
         return 1

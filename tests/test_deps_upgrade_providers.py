@@ -50,54 +50,6 @@ def test_asset_digest_requires_a_sha256_digest():
         prov.asset_digest(release, "b")
 
 
-LLVM_TEXT = (
-    "ARG LLVM_VER=23.1.7\n"
-    f"ARG LLVM_SHA256_AMD64={'a' * 64}\n"
-    f"ARG LLVM_SHA256_ARM64={'b' * 64}\n"
-    "...\n"
-    f"ARG LLVM_SRC_SHA256={'c' * 64}\n"
-)
-
-
-def test_llvm_plan_proposes_newest_with_release_date_and_nothing_when_current():
-    rel = _release("llvmorg-23.1.8", published="2026-12-15T10:00:00Z")
-    change = prov.llvm_plan(
-        LLVM_TEXT, [("23.1.8", rel), ("23.1.7", _release("llvmorg-23.1.7"))]
-    )
-    assert change == [
-        {
-            "path": "docker/ubuntu/Dockerfile",
-            "name": "llvm",
-            "from": "23.1.7",
-            "to": "23.1.8",
-            "breaking": False,
-            "published_at": "2026-12-15T10:00:00Z",
-        }
-    ]
-    assert prov.llvm_plan(LLVM_TEXT, [("23.1.7", rel)]) == []
-
-
-def test_llvm_apply_moves_version_and_all_three_hashes_so_replanning_is_empty():
-    rel = _release(
-        "llvmorg-23.1.8",
-        assets=[
-            ("LLVM-23.1.8-Linux-X64.tar.zst", D1),
-            ("LLVM-23.1.8-Linux-ARM64.tar.zst", D2),
-            ("llvm-project-23.1.8.src.tar.xz", "3" * 64),
-        ],
-    )
-    text = prov.llvm_apply(LLVM_TEXT, "23.1.8", rel)
-    assert f"ARG LLVM_SHA256_AMD64={D1}" in text
-    assert f"ARG LLVM_SHA256_ARM64={D2}" in text
-    assert f"ARG LLVM_SRC_SHA256={'3' * 64}" in text
-    assert prov.llvm_plan(text, [("23.1.8", rel)]) == []
-
-
-def test_llvm_apply_fails_when_an_asset_is_missing():
-    with pytest.raises(RuntimeError, match="no asset"):
-        prov.llvm_apply(LLVM_TEXT, "23.1.8", _release("llvmorg-23.1.8"))
-
-
 RUNNER_TEXT = (
     f"ARG RUNNER_VERSION=2.339.1@sha256:{'a' * 64}\n"
     f"ARG MISE_VERSION=2026.12.12@sha256:{'b' * 64}\n"
@@ -259,58 +211,6 @@ def test_bootstrap_run_never_moves_a_pin_backwards(bootstrap_tree):
     assert {p: (bootstrap_tree / p).read_text() for p in before} == before
 
 
-PYPROJECT = 'dependencies = [\n  "PyYAML==6.0.5",\n  "pydantic==2.14.4",\n]\nlint = ["datamodel-code-generator[ruff]==0.114.0"]\n'
-
-
-def test_pyproject_pins_keep_extras_and_plan_moves_only_forward():
-    assert prov.pyproject_pins(PYPROJECT) == {
-        "PyYAML": "6.0.5",
-        "pydantic": "2.14.4",
-        "datamodel-code-generator": "0.114.0",
-    }
-    latest = {
-        "PyYAML": ("6.0.5", "2026-01-01T00:00:00Z"),
-        "pydantic": ("2.14.3", "2026-01-01T00:00:00Z"),
-        "datamodel-code-generator": ("0.115.0", "2026-12-18T00:00:00Z"),
-    }
-    changes = prov.pyproject_plan(PYPROJECT, latest)
-    assert [(c["name"], c["to"]) for c in changes] == [
-        ("datamodel-code-generator", "0.115.0")
-    ]
-    text = prov.pyproject_apply(PYPROJECT, changes)
-    assert '"datamodel-code-generator[ruff]==0.115.0"' in text
-    assert prov.pyproject_plan(text, latest) == []
-
-
-def test_pypi_latest_skips_prereleases_yanked_and_empty_releases():
-    data = {
-        "releases": {
-            "2.0.0": [{"yanked": True, "upload_time_iso_8601": "2026-12-01T00:00:00Z"}],
-            "1.10.0": [
-                {"yanked": False, "upload_time_iso_8601": "2026-11-01T00:00:00Z"}
-            ],
-            "1.9.0": [
-                {"yanked": False, "upload_time_iso_8601": "2026-10-01T00:00:00Z"}
-            ],
-            "2.1.0rc1": [
-                {"yanked": False, "upload_time_iso_8601": "2026-12-02T00:00:00Z"}
-            ],
-            "3.0.0": [],
-        }
-    }
-    assert prov.pypi_latest("x", fetch=lambda _: data) == (
-        "1.10.0",
-        "2026-11-01T00:00:00Z",
-    )
-
-
-def test_lock_updates_reads_uv_dry_run_and_leaves_direct_pins_to_the_manifest():
-    out = "Resolved 83 packages\nUpdate argcomplete v3.9.1 -> v3.9.3\nUpdate pydantic v2.14.4 -> v2.14.5\n"
-    assert prov.lock_updates(out, {"pydantic": "2.14.4"}) == [
-        ("argcomplete", "3.9.1", "3.9.3")
-    ]
-
-
 def test_version_key_orders_tags_with_and_without_v():
     assert (
         prov.version_key("v1.12.1")
@@ -323,3 +223,28 @@ def test_a_major_version_move_is_breaking_and_a_commit_pin_never_is():
     assert prov._change("f", "n", "2.339.1", "3.0.0", "t")["breaking"] is True
     assert prov._change("f", "n", "v0.11.0", "v0.12.0", "t")["breaking"] is False
     assert prov._change("f", "n", "a" * 40, "b" * 40, "t")["breaking"] is False
+
+
+def test_herdr_mods_pin_moves_and_reads_with_its_own_token(monkeypatch):
+    old, new = "a" * 40, "b" * 40
+    path = "unix/home/.config/mise/config.macos.toml"
+    texts = {path: f'HERDR_MODS_PIN = "ray-manaloto/herdr-mods@{old}"\n'}
+    heads = {"ray-manaloto/herdr-mods": (new, "2026-12-19T00:00:00Z")}
+    (change,) = prov.commits_plan("herdr-mods", texts, heads)
+    assert (change["path"], change["from"], change["to"]) == (path, old, new)
+    out = prov.commits_apply(texts, [change])
+    assert out[path] == f'HERDR_MODS_PIN = "ray-manaloto/herdr-mods@{new}"\n'
+    seen = {}
+    monkeypatch.setattr(
+        prov,
+        "github",
+        lambda path, token_var="DEPS_UPGRADE_READ_TOKEN": (
+            seen.setdefault("call", (path, token_var))
+            and {"sha": new, "commit": {"committer": {"date": "d"}}}
+        ),
+    )
+    assert prov.branch_head("ray-manaloto/herdr-mods", "main") == (new, "d")
+    assert seen["call"] == (
+        "repos/ray-manaloto/herdr-mods/commits/main",
+        "DEPS_UPGRADE_HERDR_MODS_TOKEN",
+    )

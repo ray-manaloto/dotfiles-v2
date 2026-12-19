@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +45,7 @@ def _seed_cpp26_tree(tmp_path: Path) -> Path:
         "unix/home/.config/mise/assets/container/apt-snapshot-preflight.sh",
         "unix/home/.config/mise/assets/container/apt-snapshot-guard.sh",
         "docker/ubuntu/Dockerfile",
+        "docker/ubuntu/llvm/mise.lock",
         "tasks/lib/guest-run-flags.sh",
         "tasks/container/up",
     ):
@@ -119,15 +119,15 @@ def test_check_cpp26_core_passes_on_repo() -> None:
         ),
         (
             "docker/ubuntu/Dockerfile",
-            "sha256sum -c -",
-            "true",
-            "Dockerfile missing 'sha256sum -c -'",
+            "mise install --locked llvm \\",
+            "mise install llvm \\",
+            "Dockerfile missing 'mise install --locked llvm",
         ),
         (
-            "docker/ubuntu/Dockerfile",
-            "ARG LLVM_SHA256_ARM64=788ba56506544d98bb5a29e59ac1c80055d879faeb5b1c6c74c199a39ad68f38",
-            "ARG LLVM_SHA256_ARM64=deadbeef",
-            "LLVM_SHA256_ARM64 must be a 64-hex sha256",
+            "docker/ubuntu/llvm/mise.lock",
+            '[tools.llvm."platforms.linux-arm64"]\nchecksum = "sha256:',
+            '[tools.llvm."platforms.linux-arm64"]\nchecksum = "blake3:',
+            "LLVM lock llvm linux-arm64 needs a sha256 checksum",
         ),
         (
             "docker/ubuntu/Dockerfile",
@@ -716,46 +716,6 @@ def test_cpp_cert_cleans_up_container_and_volume_on_set_e_failure(
         line.startswith("volume rm -f dotfiles-v2-cpp-cert-build-local-")
         for line in lines
     ), lines
-
-
-def test_renovate_deb_manager_covers_all_container_cpp_pins() -> None:
-    renovate_txt = (REPO_ROOT / ".github" / "renovate.json5").read_text(
-        encoding="utf-8"
-    )
-    cpp_toml = (
-        REPO_ROOT / "unix" / "home" / ".config" / "mise" / "config.container-cpp.toml"
-    ).read_text(encoding="utf-8")
-    # LLVM 23 now comes from the checksum-pinned release tarball: no apt.llvm.org manager remains.
-    assert "apt.llvm.org" not in renovate_txt
-    assert "llvm-23" not in renovate_txt
-
-    assert r'(?:^|\\n)[ \\t]*"apt:(?<depName>[^"]+)"' in renovate_txt
-    assert (
-        r'(?:^|\\n)[ \\t]*"apt:(?<depName>[^":]+):(?<arch>amd64|arm64)"' in renovate_txt
-    )
-
-    # Verify the custom deb manager regexes extract every apt package in config.container-cpp.toml.
-    pkgs = tomllib.loads(cpp_toml)["bootstrap"]["packages"]
-    deb_plain_re = re.compile(
-        r'(?:^|\n)[ \t]*"apt:(?P<depName>[^"]+)"[ \t]*=[ \t]*"(?P<currentValue>[^"]+)"'
-    )
-    deb_arch_re = re.compile(
-        r'(?:^|\n)[ \t]*"apt:(?P<depName>[^":]+):(?P<arch>amd64|arm64)"[ \t]*=[ \t]*\{[^\n}]*\bversion[ \t]*=[ \t]*"(?P<currentValue>[^"]+)"[^\n}]*\}'
-    )
-    extracted: dict[str, str] = {}
-    for m in deb_plain_re.finditer(cpp_toml):
-        extracted[f"apt:{m.group('depName')}"] = m.group("currentValue")
-    for m in deb_arch_re.finditer(cpp_toml):
-        extracted[f"apt:{m.group('depName')}:{m.group('arch')}"] = m.group(
-            "currentValue"
-        )
-    expected = {
-        k: (v["version"] if isinstance(v, dict) else v) for k, v in pkgs.items()
-    }
-    assert extracted == expected
-    assert all(ver != "latest" for ver in extracted.values()), extracted
-
-    assert not [k for k in extracted if "-23" in k], extracted
 
 
 @pytest.mark.parametrize(
