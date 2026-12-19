@@ -74,9 +74,10 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   dispatch runs, in the `mise-upgrade` environment (deployment branches: `main`). The token requests contents,
   pull requests and Workflows write: the `actions`, `docker` and `mise` groups edit `.github/workflows/*`. A
   permission the installation lacks fails token creation (HTTP 422), and with it every group.
-- **mise version.** The job needs mise 2026.12.14 or newer (`version` and `min_version` on the mise-action step,
-  set with the fleet move to 2026.12.14): an older mise has no `--group` or
-  `--pr-rebase` and ignores `[upgrade_prs]`.
+- **mise version.** The mise-action step pins 2026.12.14: an older mise has no `--group` or `--pr-rebase` and
+  ignores `[upgrade_prs]`. The repository floor (`min_version` in `mise.toml`) stays 2026.12.11 until every host
+  runs 2026.12.14, because 2026.12.12 refuses a config whose floor is newer than itself; the floor rises with the
+  fleet move's second step.
 - **No global config.** The `tools` group runs with `MISE_CONFIG_DIR` pointed at an empty directory: a config that
   is both global and the group's project config gives the group no tools. `MISE_ENV=pc,container` makes it install
   and lock every environment's tools.

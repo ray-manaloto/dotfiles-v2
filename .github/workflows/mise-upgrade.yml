@@ -120,13 +120,10 @@ jobs:
           persist-credentials: false
 
       # An older mise ignores [upgrade_prs] and has no --group or --pr-rebase (jdx/mise#17206).
-      # TODO(mise 2026.12.14): this branch stacks on the fleet move to 2026.12.14 (wt/mise-2026-12-14); with it,
-      # this step pins `version: 2026.12.14` and `min_version: 2026.12.14`. Until then mise-version-parity keeps it
-      # with the fleet, and the workflow cannot run the groups.
       - name: Set up mise
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: 2026.12.12
+          version: 2026.12.14
           cache: false
           install: false
 
