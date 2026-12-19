@@ -1119,7 +1119,7 @@ def _collect_host_tools_and_wrappers(
         if (
             collect_wrappers
             and isinstance(data.get("wrappers"), dict)
-            and (not owned_only or _project_wrappers().owned_project_config(cfg_path))
+            and (not owned_only or _project_wrappers().ownership(cfg_path) == "owned")
         ):
             declared_wrappers.update(str(k) for k in data["wrappers"])
         if isinstance(data.get("tools"), dict):
@@ -1180,11 +1180,16 @@ def _orphan_wrapper_detail(wrapper: Path, mise_dir: Path, state_dir: Path) -> st
             continue
         wrappers = data.get("wrappers")
         if isinstance(wrappers, dict) and wrapper.name in wrappers:
+            pw = _project_wrappers()
             if _is_ignored_path(target, ignored_prefixes):
                 why = "ignored by miserc ignored_config_paths"
             else:
-                origin = _project_wrappers().config_origin(target)
-                why = f"not an owned project: origin {origin or 'none'}"
+                state, origin = pw.config_origin(target)
+                why = (
+                    "ownership-probe-failed: git could not read its origin"
+                    if state == pw.UNKNOWN
+                    else f"not an owned project: origin {pw.shown_origin(origin)}"
+                )
             home = Path.home()
             shown = (
                 f"~/{target.relative_to(home)}"

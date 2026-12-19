@@ -131,7 +131,7 @@ from mise_staging_prune import (
     prune_staging,
     install_reference_reasons,
 )
-from project_wrappers import owned_project_config
+from project_wrappers import config_wrappers, ownership
 
 mise_dir = home / ".config" / "mise"
 state_dir = Path(os.environ.get("MISE_STATE_DIR", str(home / ".local" / "state" / "mise")))
@@ -275,11 +275,16 @@ def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str]]:
                 continue
             # A live tracked config of an owned project (a lead's project or worktree in use) owns its [wrappers];
             # third-party, ignored and removed configs leave orphans (host-hygiene applies the same rule, #140).
-            _collect_tools_from_toml(
-                target,
-                used_tools,
-                declared_wrappers if owned_project_config(target) else None,
-            )
+            _collect_tools_from_toml(target, used_tools)
+            names = config_wrappers(target)  # git runs only for a config that declares [wrappers]
+            if not names:
+                continue
+            state = ownership(target)
+            if state == "unknown":
+                # Never delete on an undecided state: keep the wrappers of a config whose origin git cannot read.
+                print(f"SKIP  wrapper ownership unknown (git could not read the origin of {target}); keeping {sorted(names)}")
+            if state != "not-owned":
+                declared_wrappers.update(names)
     return declared_wrappers, used_tools
 
 

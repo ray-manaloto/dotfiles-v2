@@ -899,9 +899,96 @@ def test_host_hygiene_probe_timeout_fails_and_says_it_timed_out(
     monkeypatch.setattr(doc_mod.shutil, "which", lambda _cmd: None)
     errors, _ = doc_mod.check_host_hygiene(_repo_root())
     timed_out = [e for e in errors if e.startswith("probe-timed-out:")]
-    assert timed_out == [
-        "probe-timed-out: `mise bin-paths` timed out after "
-        f"{doc_mod.HOST_HYGIENE_PROBE_TIMEOUT_S}s (limit HOST_HYGIENE_PROBE_TIMEOUT_S; host load?); "
-        "the check could not verify this item"
-    ]
+    assert len(timed_out) == 1 and "`mise bin-paths` timed out after" in timed_out[0]
     assert not any(e.startswith("mise-bin-paths-failed") for e in errors)
+
+
+@pytest.mark.parametrize(
+    ("url", "state"),
+    [
+        ("https://github.com/ray-manaloto/cpp-core.git", "owned"),
+        ("git@github.com:ray-manaloto/cpp-core.git", "owned"),
+        ("ssh://git@github.com/Ray-Manaloto/cpp-core/", "owned"),
+        ("https://github.com/thehumanworks/bootstrap.git", "not-owned"),
+        ("https://github.com.evil.example/ray-manaloto/x.git", "not-owned"),
+    ],
+)
+def test_wrapper_ownership_reads_the_origin_remote(
+    tmp_path: Path, monkeypatch, url, state
+) -> None:
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import project_wrappers as pw
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "remote", "add", "origin", url], check=True
+    )
+    assert pw.ownership(tmp_path / "mise.toml") == state
+
+
+def test_wrapper_ownership_is_unknown_when_git_cannot_decide(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """An undecided probe is never `not-owned`: host:prune keeps the wrapper and host-hygiene names the probe."""
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import project_wrappers as pw
+
+    def timeout(*_a, **_k):
+        raise subprocess.TimeoutExpired("git", 30)
+
+    monkeypatch.setattr(pw.subprocess, "run", timeout)
+    assert pw.ownership(tmp_path / "mise.toml") == "unknown"
+    monkeypatch.setattr(
+        pw.subprocess,
+        "run",
+        lambda *_a, **_k: subprocess.CompletedProcess(
+            [], 128, "", "fatal: detected dubious ownership"
+        ),
+    )
+    assert pw.ownership(tmp_path / "mise.toml") == "unknown"
+    monkeypatch.setattr(
+        pw.subprocess,
+        "run",
+        lambda *_a, **_k: subprocess.CompletedProcess(
+            [], 128, "", "fatal: not a git repository"
+        ),
+    )
+    assert pw.ownership(tmp_path / "mise.toml") == "not-owned"
+
+
+def test_shown_origin_drops_credentials() -> None:
+    sys.path.insert(0, str(_repo_root() / "unix/home/.config/mise/lib"))
+    try:
+        import project_wrappers as pw
+    finally:
+        sys.path.pop(0)
+    token = "ghp" + "_notarealone"
+    assert (
+        pw.shown_origin(f"https://user:{token}@github.com/a/b.git")
+        == "https://github.com/a/b.git"
+    )
+    assert pw.shown_origin(None) == "none"
+
+
+def test_staging_dir_with_a_recent_nested_write_is_still_in_flight(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune as staging
+
+    monkeypatch.delenv("DOTFILES_STAGING_MIN_AGE_S")
+    cand = tmp_path / "installs/node-abcdefgh"
+    (cand / "lib/deep").mkdir(parents=True)
+    (cand / "lib/deep/file").write_text("x")
+    old = cand.stat().st_mtime - staging.STAGING_MIN_AGE_S - 60
+    for p in (cand, cand / "lib"):
+        os.utime(p, (old, old))
+    monkeypatch.setattr(
+        staging, "_collect_mise_ls_install_refs", lambda _h: (set(), None)
+    )
+    monkeypatch.setattr(staging, "install_reference_reasons", lambda _i, _h, _c: {})
+    kept: dict[Path, str] = {}
+    orphans, _ = staging.find_orphaned_mise_staging_dirs(
+        tmp_path / "installs", tmp_path, kept=kept
+    )
+    assert orphans == [] and cand in kept

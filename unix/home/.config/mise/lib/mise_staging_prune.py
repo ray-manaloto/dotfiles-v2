@@ -393,6 +393,20 @@ def _collect_launchagent_refs(home: Path) -> tuple[set[str] | None, str | None]:
 STAGING_MIN_AGE_S = 15 * 60
 
 
+def _newest_mtime(path: Path, depth: int = 2) -> float:
+    """Newest mtime of *path* and its entries down to *depth* levels (an install writes below the top level)."""
+    newest = os.lstat(path).st_mtime
+    if depth <= 0:
+        return newest
+    with os.scandir(path) as it:
+        for child in it:
+            if child.is_dir(follow_symlinks=False):
+                newest = max(newest, _newest_mtime(Path(child.path), depth - 1))
+            else:
+                newest = max(newest, child.stat(follow_symlinks=False).st_mtime)
+    return newest
+
+
 def staging_min_age_s() -> float:
     """Minimum staging-dir age before it can be an orphan: 15 min, or DOTFILES_STAGING_MIN_AGE_S (>= 0)."""
     raw = os.environ.get("DOTFILES_STAGING_MIN_AGE_S", "")
@@ -444,7 +458,7 @@ def find_orphaned_mise_staging_dirs(
                 f"staging-dir-check-failed: failed to inspect {backend_marker}: {exc}"
             ]
         try:
-            age = now - entry.stat(follow_symlinks=False).st_mtime
+            age = now - _newest_mtime(cand)
         except OSError as exc:
             return [], [f"staging-dir-check-failed: failed to inspect {cand}: {exc}"]
         if age < min_age:
