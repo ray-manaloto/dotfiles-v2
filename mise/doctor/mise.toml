@@ -38,7 +38,7 @@ run = "mise -C ../.. run doctor:guest-gh-lease-readers"
 timeout = "3m"
 
 [doctor.checks.guest-ship-route]
-description = "Every registered guest container ships and lands through dotfiles-sanctioned and shipkit-land-gh"
+description = "Every registered guest container ships and lands through dotfiles-sanctioned and shipkit-land-gh, and the land's fetch, credential helper and by-name commands work inside a mise task under shipkit's landing environment"
 os = "macos"
 run = "mise -C ../.. run doctor:guest-ship-route"
 timeout = "4m"

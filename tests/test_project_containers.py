@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -185,6 +186,7 @@ def _with_ssh_log(env: dict[str, str], tmp_path: Path) -> Path:
         """#!/bin/sh
 printf '%s\\n' "$*" >>"$SSH_LOG"
 case "$*" in
+  *project-locks*) echo LOCKED; cat >/dev/null ;;
   *agents:register*) printf '%s' "$KEYS" ;;
   *'printf "%s" "$HOME"'*) printf '/tmp/pc-home' ;;
   *'--get dotfiles-v2.project'*) printf '%s\\n' "${CHECKOUT_OWNER:-<new>}" ;;
@@ -311,7 +313,6 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     ssh_calls = ssh_log.read_text(encoding="utf-8")
     assert f"agents:register '{name}' 'ray-manaloto/cpp-core'" in ssh_calls
     assert "dotfiles-v2.project" not in ssh_calls
-    assert "ln -sT -- " in ssh_calls
     lock = ".local/state/dotfiles-v2/project-locks/fixture-daemon/proj-cpp-core"
     assert f"'{lock}'" in ssh_calls
     assert "dotfiles-v2/.git" not in ssh_calls
@@ -418,7 +419,7 @@ def test_container_down_refuses_without_yes_and_never_targets_dotfiles_v2(
     )
     _write_executable(
         tmp_path / "ssh",
-        '#!/bin/sh\ncase "$*" in *project-locks*) exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
+        '#!/bin/sh\ncase "$*" in *project-locks*) echo LOCKED; cat >/dev/null; exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
     )
     no_yes = subprocess.run(
         ["/bin/bash", str(CONTAINER_DOWN)],
@@ -461,7 +462,7 @@ esac
         )
         _write_executable(
             tmp_path / "ssh",
-            '#!/bin/sh\ncase "$*" in *project-locks*) exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
+            '#!/bin/sh\ncase "$*" in *project-locks*) echo LOCKED; cat >/dev/null; exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
         )
         res = subprocess.run(
             ["/bin/bash", str(CONTAINER_DOWN)],
@@ -1173,7 +1174,7 @@ def test_container_down_aborts_when_docker_cannot_answer(tmp_path: Path) -> None
     )
     _write_executable(
         tmp_path / "ssh",
-        '#!/bin/sh\ncase "$*" in *project-locks*) exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
+        '#!/bin/sh\ncase "$*" in *project-locks*) echo LOCKED; cat >/dev/null; exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
     )
     res = subprocess.run(
         ["/bin/bash", str(CONTAINER_DOWN)],
@@ -1374,7 +1375,10 @@ def test_container_down_keeps_a_registration_for_another_repository(
         tmp_path / "ssh",
         f"""#!/bin/sh
 printf '%s\\n' "$*" >>"{ssh_log}"
-case "$*" in *agent-secrets/proj-r/repo*) printf 'ray-manaloto/other\\n' ;; esac
+case "$*" in
+*project-locks*) echo LOCKED; cat >/dev/null ;;
+*agent-secrets/proj-r/repo*) printf 'ray-manaloto/other\\n' ;;
+esac
 """,
     )
     res = subprocess.run(
@@ -1440,6 +1444,7 @@ def test_project_reuse_keeps_rollback_through_setup(
             guest_run_flags() { guest_flags=(); }
             take_project_lock() { :; }
             release_project_lock() { :; }
+            project_lock_quiesce() { :; }
             require_project_owner() { :; }
             ensure_project_volumes() { :; }
             require_unchanged_container() { :; }
@@ -1510,6 +1515,7 @@ def test_candidate_cleanup_restores_workspace_after_stop(
             docker_stub() { echo "$*" >>calls; [[ $1 != "$FAILED_COMMAND" ]]; }
             restore_workspace() { echo "$workspace_before" >workspace; echo restore >>calls; }
             release_project_lock() { :; }
+            project_lock_quiesce() { :; }
             cleanup_build_metadata() { :; }
             echo updated >workspace
             trap finish_project EXIT
@@ -1822,3 +1828,147 @@ def test_project_idle_guest_is_paused_before_it_is_stopped(tmp_path: Path) -> No
     assert "pause" in verbs and "stop" in verbs
     assert verbs.index("pause") < verbs.index("stop")
     assert not Path(env["PAUSED_STATE"]).exists()
+
+
+PROJECT_LOCK_DRIVER = """
+source "$LIB"
+host=pc name=proj-x
+pc_docker=(bash -c 'echo daemon1' --)
+case "$1" in
+hold) take_project_lock && echo held && sleep 60 ;;
+try) take_project_lock && { echo acquired; release_project_lock; } ;;
+retain) take_project_lock && retain_project_lock && echo retained ;;
+group) take_project_lock && trap 'release_project_lock && echo released' EXIT && trap 'sleep 1; exit 129' HUP && echo held && sleep 60 ;;
+lost) take_project_lock && trap 'echo trapped; exit 143' TERM && { (sleep 2; kill -KILL "$project_lock_ssh_pid") & } && sleep 30 && echo finished ;;
+esac
+"""
+
+
+@pytest.mark.skipif(
+    shutil.which("flock") is None, reason="needs flock(1) (the pc guest runs it)"
+)
+def test_project_lock_ends_with_its_holder_and_never_robs_a_live_one(
+    tmp_path: Path,
+) -> None:
+    """Kernel flock held by one ssh session: a live holder refuses, a SIGKILLed holder frees it, retain leaves a marker."""
+    _write_executable(
+        tmp_path / "ssh",
+        '#!/bin/sh\nwhile [ "$1" = -o ]; do shift 2; done\nshift\nexec sh -c "$1"\n',
+    )
+    driver = tmp_path / "driver.sh"
+    driver.write_text(PROJECT_LOCK_DRIVER, encoding="utf-8")
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "LIB": str(REPO_ROOT / "tasks/lib/project-lock.sh"),
+        "DOTFILES_PROJECT_LOCK_ROOT": str(tmp_path / "locks"),
+        "TMPDIR": str(tmp_path),
+    }
+
+    def run(mode: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(driver), mode],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=90,
+        )
+
+    holder = subprocess.Popen(
+        ["bash", str(driver), "hold"],
+        env=env,
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline().strip() == "held"
+        busy = run("try")
+        assert busy.returncode != 0 and "a live run holds it" in busy.stderr
+        holder.kill()  # SIGKILL: no trap runs, as when the real run is killed
+        holder.wait()
+        freed = run("try")
+        for _ in range(20):
+            if "acquired" in freed.stdout:
+                break
+            freed = run("try")
+        assert "acquired" in freed.stdout, freed.stderr
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(holder.pid, signal.SIGKILL)
+    # A signal to the whole process group (closed terminal, harness timeout) must not end the lock session before the
+    # holder's own EXIT recovery releases it, or the release would find the session gone and leave the retained marker.
+    grouped = subprocess.Popen(
+        ["bash", str(driver), "group"],
+        env=env,
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        assert grouped.stdout is not None
+        assert grouped.stdout.readline().strip() == "held"
+        # Let the holder reach its foreground command, as a real run would be in one. Its HUP trap waits a second before
+        # the EXIT release, so a session that the signal killed is certainly gone by then.
+        time.sleep(1)
+        os.killpg(grouped.pid, signal.SIGHUP)
+        assert "released" in grouped.communicate(timeout=60)[0]
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(grouped.pid, signal.SIGKILL)
+    assert not (tmp_path / "locks/daemon1/proj-x").is_symlink()
+    # The session is lost while the holder blocks in a foreground command: the monitor stops it, its TERM trap runs.
+    lost = run("lost")
+    assert "trapped" in lost.stdout and "finished" not in lost.stdout, lost.stderr
+    assert "was lost" in lost.stderr
+    # A lost lock leaves the retained marker, so no other run starts until someone verifies the guest and clears it.
+    marker = tmp_path / "locks/daemon1/proj-x"
+    assert marker.is_symlink()
+    assert "retained it on purpose" in run("try").stderr
+    marker.unlink()
+    kept = run("retain")
+    for _ in range(
+        20
+    ):  # the lost session's remote shell frees the flock a moment after the holder ends
+        if "retained" in kept.stdout:
+            break
+        kept = run("retain")
+    assert "retained" in kept.stdout, kept.stderr
+    again = run("try")
+    assert again.returncode != 0 and "retained it on purpose" in again.stderr
+
+
+def test_project_up_pins_to_the_export_commit_and_refuses_other_roots(
+    tmp_path: Path,
+) -> None:
+    """project-up builds from the commit the launcher verified, so the trusted root must be a commit-named export."""
+    sha = "a" * 40
+    pinned = tmp_path / sha
+    pinned.mkdir()
+    task = REPO_ROOT / "tasks/container/project-up"
+
+    def run(root: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(task)],
+            env={
+                **os.environ,
+                "usage_repo": "skills",
+                "DOTFILES_TRUSTED_ROOT": str(root),
+                **dict.fromkeys(extra, "true"),
+            },
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    dry = run(pinned, "usage_dry_run")
+    assert dry.returncode == 0, dry.stderr
+    assert f"would fetch {sha} from" in dry.stdout
+    assert (
+        f"-C {pinned} run container:up --host pc --project ray-manaloto/skills --ref main"
+        in dry.stdout
+    )
+    bad = run(tmp_path, "usage_dry_run")
+    assert bad.returncode == 2 and "not a commit-named trusted export" in bad.stderr

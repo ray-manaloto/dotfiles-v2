@@ -114,17 +114,60 @@ def test_a_corrupt_receipt_file_refuses_instead_of_being_skipped(tmp_path):
     assert kind(state) == "unreadable"
 
 
-def test_a_running_sync_refuses_whatever_the_last_receipt_says_and_no_flag_overrides(
+def _running_state(tmp_path, last):
+    state = seed(tmp_path, last)
+    (state / "runner.json").write_text(json.dumps({"pid": 1, "sha": "c" * 40}))
+    return state
+
+
+def test_a_running_sync_refuses_without_the_override_whatever_the_last_receipt_says(
     tmp_path,
 ):
     for last in (
         receipt("r1", "ok", 1, mac="ok"),
         receipt("r1", "failed", 1, pc="failed"),
     ):
-        state = seed(tmp_path / last["status"], last)
-        (state / "runner.json").write_text(json.dumps({"pid": 1, "sha": "c" * 40}))
+        state = _running_state(tmp_path / last["status"], last)
+        flags = ("", "r1") if last["status"] == "ok" else ("",)
+        for flag in flags:  # a red verdict plus the override is the new test below
+            ok, line = sr.gate(flag, REASON if flag else "", state, True)
+            assert not ok and "running" in line and "c" * 12 in line
+
+
+def test_the_override_passes_a_running_sync_only_for_the_red_run_it_names(tmp_path):
+    state = _running_state(tmp_path, receipt("r1", "failed", 1, pc="failed"))
+    ok, line = sr.gate("r1", REASON, state, True)
+    assert (
+        ok and line.startswith("RED-SYNC OVERRIDE") and "running at " + "c" * 12 in line
+    )
+    assert REASON in line
+    ok, line = sr.gate("r0", REASON, state, True)
+    assert not ok and "is not the red run" in line
+    ok, line = sr.gate("r1", "too short", state, True)
+    assert not ok and "--red-sync-reason needs" in line
+
+
+def test_the_override_does_not_pass_a_running_sync_after_a_green_verdict_or_no_receipt(
+    tmp_path,
+):
+    for name, last in (
+        ("green", receipt("r1", "ok", 1, mac="ok")),
+        ("partial", receipt("r1", "partial", 1, mac="ok")),
+    ):
+        state = _running_state(tmp_path / name, last)
         ok, line = sr.gate("r1", REASON, state, True)
-        assert not ok and "running" in line and "c" * 12 in line
+        assert not ok and "running" in line
+    corrupt = _running_state(
+        tmp_path / "corrupt", receipt("r1", "failed", 1, pc="failed")
+    )
+    (corrupt / "receipts" / "zz.json").write_text("{not json")
+    ok, line = sr.gate("r1", REASON, corrupt, True)
+    assert not ok and "running" in line
+    empty = tmp_path / "none"
+    (empty / "receipts").mkdir(parents=True)
+    (empty / "runner.json").write_text(json.dumps({"pid": 1, "sha": "c" * 40}))
+    ok, line = sr.gate("r1", REASON, empty, True)
+    assert not ok and "running" in line
 
 
 def test_non_main_receipts_are_ignored(tmp_path):

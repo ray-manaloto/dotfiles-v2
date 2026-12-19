@@ -74,7 +74,10 @@ if [[ -d "$checkout/.git" ]]; then
 		echo "pc:sync: refusing, $checkout HEAD $(git -C "$checkout" rev-parse --short HEAD) is not an ancestor of $target" >&2
 		exit 3
 	fi
-	git -c core.hooksPath=/dev/null -C "$checkout" merge --ff-only --no-overwrite-ignore "$target" </dev/null
+	# core.hooksPath=/dev/null does not switch off the config-based hook.* entries in ~/.gitconfig; those honour HK=0.
+	# The post-merge hk steps read the live dotfiles, so they run after the apply below, not between merge and apply.
+	old_head=$(git -C "$checkout" rev-parse HEAD </dev/null)
+	HK=0 git -c core.hooksPath=/dev/null -C "$checkout" merge --ff-only --no-overwrite-ignore "$target" </dev/null
 else
 	mkdir -p "$HOME/dev"
 	git clone "$repo" "$checkout" </dev/null
@@ -135,6 +138,11 @@ fi
 /usr/local/bin/mise -C "$HOME" run -q codex:hook-trust --repair --managed-plugins-only </dev/null ||
 	echo "pc:sync: WARN codex:hook-trust --repair --managed-plugins-only failed; the codex-hook-trust check will report it" >&2
 /usr/local/bin/mise -C "$checkout" deps </dev/null
+# The merge ran with HK=0; run the post-merge hk steps now that the dotfiles are applied (a failure warns, as it did from the hook).
+if [[ -n ${old_head:-} && $old_head != "$(git -C "$checkout" rev-parse HEAD </dev/null)" ]]; then
+	(cd "$checkout" && /usr/local/bin/mise x hk -- hk run post-merge --from-hook --from-ref "$old_head" --to-ref HEAD 0 </dev/null) ||
+		echo "pc:sync: WARN the post-merge hk steps failed after the apply; run mise x hk -- hk run post-merge 0 in $checkout" >&2
+fi
 REMOTE
 # Verify the deploy: bootstrap can exit 0 yet leave a declared dotfile or locked global tool unapplied
 # (the 2026-12 shipkit@0.1.4 + land dotfiles gap), so the target must fail rather than read OK.

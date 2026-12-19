@@ -307,7 +307,8 @@ case "$*" in
     "-C $HOME/dev/dotfiles-v2 status --porcelain --untracked-files=normal") ;;
     "-C $HOME/dev/dotfiles-v2 symbolic-ref --short -q HEAD") echo main ;;
     "-C $HOME/dev/dotfiles-v2 merge-base --is-ancestor HEAD origin/main") ;;
-    "-c core.hooksPath=/dev/null -C $HOME/dev/dotfiles-v2 merge --ff-only --no-overwrite-ignore origin/main") ;;
+    "-C "*" rev-parse HEAD") if [ -e "$HOME/merged" ]; then echo newsha; else echo oldsha; fi ;;
+    "-c core.hooksPath=/dev/null -C $HOME/dev/dotfiles-v2 merge --ff-only --no-overwrite-ignore origin/main") test "${HK:-}" = 0 && touch "$HOME/merged" ;;
     *) echo "unexpected git $*" >&2; exit 99 ;;
 esac
 """,
@@ -325,6 +326,9 @@ if [ "$1" = bootstrap ]; then
     ln -s "$HOME/dev/dotfiles-v2/unix/home/.config/mise" "$HOME/.config/mise"
 elif [ "$*" = "-C $HOME run -q host:trust" ]; then
     touch "$HOME/host-trust-ran"
+elif [ "$*" = "x hk -- hk run post-merge --from-hook --from-ref oldsha --to-ref HEAD 0" ]; then
+    test -L "$HOME/.config/mise"
+    touch "$HOME/post-merge-after-apply"
 else
     test "$#" -eq 3
     test "$1" = "-C"
@@ -352,6 +356,8 @@ fi
         check=True,
     )
     assert (tmp_path / "host-trust-ran").exists()
+    # The merge ran with HK=0 (stub), so the post-merge hk steps ran once, after the apply linked the config.
+    assert (tmp_path / "post-merge-after-apply").exists()
     user = subprocess.check_output(["id", "-un"], text=True).strip()
     if login_shell.endswith("/bash"):
         assert sudo_calls.read_text().splitlines() == [
