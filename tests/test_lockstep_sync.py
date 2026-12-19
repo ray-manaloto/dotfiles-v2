@@ -102,6 +102,31 @@ exit 0
 FAKE_GH = """#!/bin/bash
 # fake gh: the ci.yml push-run lookup only. State from $FAKE_DIR/ci-<sha> or ci-state (default success).
 echo "gh $*" >> "$FAKE_DIR/gh_calls"
+case "$*" in
+  *"/jobs"*)  # push run jobs: one "Name|conclusion" per line in $FAKE_DIR/jobs (default none)
+    printf '{"jobs":['
+    n=0
+    while IFS='|' read -r name concl; do
+      [ -n "$name" ] || continue
+      [ "$n" -gt 0 ] && printf ','
+      printf '{"name":"%s","conclusion":"%s"}' "$name" "$concl"
+      n=$((n+1))
+    done < "$FAKE_DIR/jobs" 2>/dev/null
+    echo ']}'
+    exit 0 ;;
+  *"event=merge_group"*)  # merge queue run: $FAKE_DIR/mg-<sha> or mg-state (default none)
+    sha=$(printf '%s' "$*" | sed -n 's/.*head_sha=\\([0-9a-f]*\\).*/\\1/p')
+    mst=$(cat "$FAKE_DIR/mg-$sha" 2>/dev/null || cat "$FAKE_DIR/mg-state" 2>/dev/null || echo none)
+    mrun() { echo "{\\"workflow_runs\\":[{\\"id\\":9,\\"head_sha\\":\\"$2\\",\\"status\\":\\"completed\\",\\"conclusion\\":\\"$1\\"}]}"; }
+    case "$mst" in
+      success) mrun success "$sha" ;;
+      failure|cancelled) mrun "$mst" "$sha" ;;
+      othersha) mrun success "0000000000000000000000000000000000000000" ;;
+      none) echo '{"workflow_runs":[]}' ;;
+      *) exit 1 ;;
+    esac
+    exit 0 ;;
+esac
 sha=$(printf '%s' "$*" | sed -n 's/.*head_sha=\\([0-9a-f]*\\).*/\\1/p')
 st=$(cat "$FAKE_DIR/ci-$sha" 2>/dev/null || cat "$FAKE_DIR/ci-state" 2>/dev/null || echo success)
 run() { echo "{\\"workflow_runs\\":[{\\"id\\":5,\\"head_sha\\":\\"$sha\\",\\"status\\":\\"$1\\",\\"conclusion\\":$2}]}"; }
@@ -683,6 +708,32 @@ def test_three_rapid_triggers_run_exactly_two_syncs(lk: Env) -> None:
     assert lk.last()["gate"].startswith("ungated")
 
 
+def test_two_lands_that_move_main_during_one_running_sync_end_at_the_latest_main(
+    lk: Env,
+) -> None:
+    """The lead-override merge lands while a sync runs (sync_red.gate): pr:land fast-forwards main, then triggers."""
+    (lk.fake / "block").write_text("")
+    assert "started in the background" in lk.run("trigger", "--sha", "a").stdout
+    deadline = time.monotonic() + 30
+    while not (lk.fake / "started-pc").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    for msg in ("land one", "land two"):
+        git(lk.root, "commit", "-q", "--allow-empty", "-m", msg)
+        git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        out = lk.run("trigger", "--sha", git(lk.root, "rev-parse", "HEAD")).stdout
+        assert "exactly one more will run" in out
+    latest = git(lk.root, "rev-parse", "origin/main")
+    (lk.fake / "block").unlink()
+    lk.idle()
+    lock = lk.state / "dotfiles-v2/lockstep"
+    assert lk.last()["sha"] == latest and lk.last()["status"] == "ok"
+    assert not (lock / "dirty").exists() and not (lock / "dirty.claimed").exists()
+    receipts = sorted((lock / "receipts").glob("*.json"))
+    assert json.loads(receipts[-1].read_text())["sha"] == latest
+    assert len(receipts) <= 3  # the in-flight run plus one more, never one per land
+
+
 def test_doctor_fails_when_the_last_sync_is_behind(lk: Env) -> None:
     assert (
         "not applicable" in lk.run("doctor").stdout
@@ -773,6 +824,292 @@ def test_receipt_records_how_main_ci_was_handled(lk: Env) -> None:
     assert lk.last()["ci_gate"].startswith("verified")
     assert lk.run("run").returncode == 0
     assert lk.last()["ci_gate"].startswith("not-checked")
+
+
+def _syncs(lk: Env) -> int:
+    return sum(c.split(" --sha")[0].endswith("pc:sync") for c in lk.calls())
+
+
+def test_a_green_merge_queue_run_starts_the_sync_without_the_push_run(lk: Env) -> None:
+    (lk.fake / "mg-state").write_text("success")
+    (lk.fake / "ci-state").write_text("running")  # main's push run is still going
+    lk.run("trigger", "--sha", "a")
+    lk.idle()
+    receipt = lk.last()
+    assert receipt["status"] == "ok" and _syncs(lk) == 1
+    assert "merge_group ci run 9" in receipt["ci_gate"]
+    assert "WARNING" in receipt["ci_gate"] and "not finished" in receipt["ci_gate"]
+    assert "WARNING" in lk.run("status").stdout
+
+
+def test_a_failed_image_cache_export_on_the_push_run_only_warns(lk: Env) -> None:
+    (lk.fake / "mg-state").write_text("success")
+    (lk.fake / "ci-state").write_text("red")
+    (lk.fake / "jobs").write_text(
+        "Changes|success\nCompose Config|success\nImage Build (linux/amd64)|failure\nImage Build|failure\n"
+    )
+    lk.run("trigger", "--sha", "a")
+    lk.idle()
+    receipt = lk.last()
+    assert receipt["status"] == "ok" and _syncs(lk) == 1
+    assert "Image Build (linux/amd64) failure" in receipt["ci_gate"]
+    assert (
+        "  WARNING: main push CI job Image Build (linux/amd64)"
+        in lk.run("status").stdout
+    )
+
+
+def test_a_failed_shared_job_on_the_push_run_still_fails_the_sync(lk: Env) -> None:
+    (lk.fake / "mg-state").write_text("success")
+    (lk.fake / "ci-state").write_text("red")
+    (lk.fake / "jobs").write_text(
+        "Lint, Gates, and Tests|failure\nImage Build|success\n"
+    )
+    lk.run("trigger", "--sha", "a")
+    lk.idle()
+    receipt = lk.last()
+    assert (
+        receipt["status"] == "skipped"
+        and "Lint, Gates, and Tests failure" in receipt["skipped"]
+    )
+    assert not lk.calls()
+
+
+def test_a_failed_push_run_with_no_named_job_still_fails_the_sync(lk: Env) -> None:
+    (lk.fake / "mg-state").write_text("success")
+    (lk.fake / "ci-state").write_text("red")
+    lk.run("trigger", "--sha", "a")
+    lk.idle()
+    assert lk.last()["status"] == "skipped" and not lk.calls()
+
+
+def test_the_verdict_rereads_the_push_run_and_fails_on_a_shared_job(lk: Env) -> None:
+    sha = git(lk.root, "rev-parse", "origin/main")
+    (lk.fake / "ci-state").write_text("red")
+    (lk.fake / "jobs").write_text("Bootstrap Convergence|failure\n")
+    proc = lk.run(
+        "run",
+        "--sha",
+        sha,
+        "--ci-gate",
+        "verified: merge_group ci run 9 concluded success",
+    )
+    assert proc.returncode != 0
+    assert (
+        lk.last()["status"] == "failed"
+        and "Bootstrap Convergence failure" in lk.last()["error"]
+    )
+
+
+@pytest.mark.parametrize("mg", ["failure", "cancelled", "othersha", "none", "error"])
+def test_a_merge_queue_run_that_is_not_green_for_this_sha_waits_for_the_push_run(
+    lk: Env, mg: str
+) -> None:
+    (lk.fake / "mg-state").write_text(mg)
+    (lk.fake / "ci-state").write_text("running")
+    lk.run("trigger", "--sha", "a", DOTFILES_LOCKSTEP_CI_TIMEOUT="0.5")
+    lk.idle()
+    receipt = lk.last()
+    assert receipt["status"] == "skipped" and "not green" in receipt["skipped"]
+    assert not lk.calls()
+
+
+def test_without_a_merge_queue_run_a_green_push_run_still_syncs(lk: Env) -> None:
+    (lk.fake / "mg-state").write_text("none")
+    lk.run("trigger", "--sha", "a")
+    lk.idle()
+    assert lk.last()["status"] == "ok" and "merge_group" not in lk.last()["ci_gate"]
+
+
+SHA = "a" * 40
+EXPORT_LEG = "Image Build (linux/amd64)"
+_FAILED, _GOING = ("completed", "failure"), ("in_progress", None)
+# (case, push run (status, conclusion) or None for an unreadable list, jobs or None for unreadable, blocks?, text)
+PUSH_RUN_CASES = [
+    (
+        "shared job cancelled",
+        ("completed", "cancelled"),
+        {"Lint, Gates, and Tests": "cancelled"},
+        True,
+        "Lint, Gates, and Tests cancelled",
+    ),
+    (
+        "shared job startup_failure",
+        _FAILED,
+        {"Bootstrap Convergence": "startup_failure"},
+        True,
+        "Bootstrap Convergence startup_failure",
+    ),
+    (
+        "unknown conclusion",
+        _FAILED,
+        {"Changes": "action_required"},
+        True,
+        "Changes action_required",
+    ),
+    (
+        "health job is shared",
+        _FAILED,
+        {"Image Build Health": "failure"},
+        True,
+        "Image Build Health failure",
+    ),
+    (
+        "aggregate fails alone",
+        _FAILED,
+        {"Image Build": "failure", EXPORT_LEG: "success"},
+        True,
+        "Image Build failure",
+    ),
+    (
+        "prefix lookalike",
+        _FAILED,
+        {"Image Build (linux/riscv64)": "failure"},
+        True,
+        "riscv64",
+    ),
+    (
+        "leak scan is not advisory",
+        _FAILED,
+        {"Image Cache Leak Scan (image-amd64)": "failure"},
+        True,
+        "Leak Scan",
+    ),
+    (
+        "run startup_failure, no job",
+        ("completed", "startup_failure"),
+        {},
+        True,
+        "no failed job named",
+    ),
+    ("failed run, jobs unreadable", _FAILED, None, True, "jobs unreadable"),
+    (
+        "export leg cancelled",
+        ("completed", "cancelled"),
+        {
+            EXPORT_LEG: "cancelled",
+            "Image Build": "cancelled",
+            "Changes": "success",
+            "Compose Config": "success",
+        },
+        False,
+        "follows the image cache export",
+    ),
+    (
+        "export leg failed, aggregate follows",
+        _FAILED,
+        {
+            EXPORT_LEG: "failure",
+            "Image Build": "failure",
+            "Changes": "success",
+            "Compose Config": "success",
+        },
+        False,
+        "image cache export, advisory",
+    ),
+    (
+        "aggregate fails with an export leg but its classifier was skipped",
+        _FAILED,
+        {
+            EXPORT_LEG: "failure",
+            "Image Build": "failure",
+            "Changes": "skipped",
+            "Compose Config": "success",
+        },
+        True,
+        "Image Build failure",
+    ),
+    ("run list unreadable", None, {}, False, "unreadable"),
+    ("unfinished run, jobs unreadable", _GOING, None, False, "jobs unreadable"),
+    (
+        "shared job still going",
+        _GOING,
+        {"Lint, Gates, and Tests": None, EXPORT_LEG: None},
+        False,
+        "Lint, Gates, and Tests; Image Build (linux/amd64) still going and not seen",
+    ),
+    (
+        "unfinished run with a failed shared job",
+        _GOING,
+        {"Changes": "failure", EXPORT_LEG: None},
+        True,
+        "Changes failure",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("run", "jobs", "blocks", "text"),
+    [c[1:] for c in PUSH_RUN_CASES],
+    ids=[c[0] for c in PUSH_RUN_CASES],
+)
+def test_push_run_report_blocks_or_warns_and_is_never_silent(
+    monkeypatch: pytest.MonkeyPatch,
+    run: tuple | None,
+    jobs: dict | None,
+    blocks: bool,
+    text: str,
+) -> None:
+    mod = _load_lockstep()
+
+    def fake(_root: Path, query: str) -> dict | None:
+        if "/jobs" in query:
+            if jobs is None:
+                return None
+            return {"jobs": [{"name": n, "conclusion": c} for n, c in jobs.items()]}
+        if run is None:
+            return None
+        return {
+            "workflow_runs": [
+                {"id": 5, "head_sha": SHA, "status": run[0], "conclusion": run[1]}
+            ]
+        }
+
+    monkeypatch.setattr(mod, "_gh_json", fake)
+    blocking, warnings = mod.push_run_report(Path("."), SHA, "main")
+    assert bool(blocking) is blocks
+    assert text in "; ".join(blocking if blocks else warnings)
+    assert blocks or all(w.startswith("WARNING: ") for w in warnings)
+    assert (
+        blocking or warnings
+    )  # a push run that is not a finished success always says so
+
+
+def test_the_export_job_names_block_on_a_ref_other_than_main(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_lockstep()
+    run = {"id": 5, "head_sha": SHA, "status": "completed", "conclusion": "failure"}
+    jobs = [
+        {"name": EXPORT_LEG, "conclusion": "failure"},
+        {"name": "Image Build", "conclusion": "failure"},
+        {"name": "Changes", "conclusion": "success"},
+        {"name": "Compose Config", "conclusion": "success"},
+    ]
+    monkeypatch.setattr(
+        mod,
+        "_gh_json",
+        lambda _r, q: {"jobs": jobs} if "/jobs" in q else {"workflow_runs": [run]},
+    )
+    assert mod.push_run_report(Path("."), SHA, "main")[0] == []
+    blocking, _ = mod.push_run_report(Path("."), SHA, "release")
+    assert blocking == [f"{EXPORT_LEG} failure", "Image Build failure"]
+
+
+def test_a_merge_queue_run_without_a_usable_id_never_satisfies_the_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_lockstep()
+    row = {"head_sha": SHA, "status": "completed", "conclusion": "success"}
+    for bad_id in (None, "x", 0):
+        monkeypatch.setattr(
+            mod, "_gh_json", lambda *_, i=bad_id: {"workflow_runs": [{**row, "id": i}]}
+        )
+        assert mod.merge_group_success(Path("."), SHA) == ""
+    monkeypatch.setattr(
+        mod, "_gh_json", lambda *_: {"workflow_runs": [{**row, "id": 7}, "junk"]}
+    )
+    assert mod.merge_group_success(Path("."), SHA) == "7"
 
 
 def test_run_refuses_a_sha_that_is_no_longer_the_tip(lk: Env) -> None:
