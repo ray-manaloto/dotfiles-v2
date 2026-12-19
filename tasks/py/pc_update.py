@@ -69,7 +69,7 @@ BUILD_TIMEOUT_SECONDS = 45 * 60
 APPLY_DEFER_EXITS = {
     3: "the pc checkout is not a clean main contained in origin/main",
     5: "a runner slot is busy or its state is unknown",
-    75: "a sync holds the pc-sync lock",
+    75: "a pc:sync or pc:apply-system, or a gha-slot config edit, holds its lock",
 }
 
 # Exit codes (the pc:apply-system convention): 3 refused, 5 busy, 75 another update holds the lock.
@@ -1197,6 +1197,16 @@ def quiet_exit(report: dict, system: dict, image: dict | None = None) -> int:
         report["outcome"] = "deferred"
         ret(report, "deferred", detail)
     elif status == "deferred":
+        if system.get("rc") == 75:
+            # A lock is held for seconds or minutes. One that stays across slots (a hung sync, a leaked
+            # descriptor) would hold system files and OS updates back for ever without a word.
+            notify_stuck(
+                report,
+                "locked:75",
+                f"pc update has waited {STUCK_TICKS} window slots for a lock: {system['detail'][:260]};"
+                " neither system files nor OS updates run until it is released",
+                STUCK_TICKS,
+            )
         report["outcome"] = "deferred"
         ret(report, "deferred", system["detail"])
     else:
@@ -1407,8 +1417,9 @@ def _run_mutating(
     if done["system"].get("rc") == 75 and not done["rebuilt"]:
         # Another pc:sync or pc:apply-system (or a gha-slot config edit) holds its lock right now: stopping
         # slots and containers and updating the OS under it is not safe. Nothing was touched; try the next
-        # slot, or run again by hand.
-        return quiet_exit(report, done["system"])
+        # slot. A run by hand says so with the lock exit code instead of 0.
+        quiet_exit(report, done["system"])
+        return EXIT_OK if args.scheduled else EXIT_LOCKED
     if not os_work and done["ok"] and not done["applied"] and not done["rebuilt"]:
         # Held, deferred, or the drift went away since the preview: nothing changed.
         return quiet_exit(report, done["system"])

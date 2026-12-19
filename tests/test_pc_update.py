@@ -1053,12 +1053,31 @@ def test_a_blocker_on_an_idle_night_never_backs_off_and_is_told_once_when_it_sta
         assert len(_notices(host)) == (1 if tick < pu.STUCK_TICKS else 2)
 
 
-def test_a_busy_slot_or_a_held_lock_is_never_told(monkeypatch, tmp_path):
-    drift = _Drift({**_system("deferred", detail=pu.APPLY_DEFER_EXITS[75]), "rc": 75})
+def test_a_busy_slot_is_never_told_and_a_lock_that_stays_is_told_once(
+    monkeypatch, tmp_path
+):
+    drift = _Drift({**_system("deferred", detail=pu.APPLY_DEFER_EXITS[5]), "rc": 5})
     host = _quiet_host(monkeypatch, tmp_path, drift)
     for _ in range(5):
         assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
     assert _notices(host) == []
+    drift.preview = {**_system("deferred", detail=pu.APPLY_DEFER_EXITS[75]), "rc": 75}
+    for tick in range(1, 6):
+        assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+        assert len(_notices(host)) == (0 if tick < pu.STUCK_TICKS else 1)
+    assert "for a lock" in _notices(host)[0]
+    assert not (tmp_path / "last-report.json").exists()
+
+
+def test_a_run_by_hand_under_a_held_lock_exits_with_the_lock_code(
+    monkeypatch, tmp_path
+):
+    host = _Host()
+    _patch_run(monkeypatch, tmp_path, host)
+    locked = {**_system("deferred", detail=pu.APPLY_DEFER_EXITS[75]), "rc": 75}
+    monkeypatch.setattr(pu, "apply_system", _Drift(locked))
+    assert pu.cmd_run(_run_args()) == pu.EXIT_LOCKED
+    assert _calls(host, "docker", "stop") == []
 
 
 def test_a_scheduled_dry_run_sends_no_notice_and_writes_no_state(monkeypatch, tmp_path):
