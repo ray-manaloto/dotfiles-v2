@@ -29,16 +29,15 @@ def repo(tmp_path: Path, monkeypatch) -> Path:
     # Pin the host platform so the test does not depend on where it runs.
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr("platform.machine", lambda: "x86_64")
-    (tmp_path / "tasks" / "vm").mkdir(parents=True)
-    (tmp_path / "tasks" / "pc").mkdir(parents=True)
-    common = (
-        f'MISE_VER="2026.11.15"\nPACKSLIP_VER="v1.11.5"\nPACKSLIP_MISE_PIN="{PIN}"\n'
-    )
-    (tmp_path / "tasks" / "vm" / "up").write_text(
-        common + 'PACKSLIP_SHA256_MACOS_ARM64="' + "0" * 64 + '"\n', encoding="utf-8"
-    )
-    (tmp_path / "tasks" / "pc" / "up").write_text(
-        common + f'PACKSLIP_SHA256_LINUX_X64="{SHA}"\n', encoding="utf-8"
+    installer = tmp_path / "unix/home/.config/mise/assets/mise-install.sh"
+    installer.parent.mkdir(parents=True)
+    installer.write_text(
+        f'MISE_VER="2026.11.15"\nPACKSLIP_MISE_PIN="{PIN}"\n'
+        '\tPACKSLIP_VER="v1.11.5"\n'
+        f'\tPACKSLIP_SHA256_LINUX_X64="{SHA}"\n'
+        '\tPACKSLIP_VER="v1.11.5"\n'
+        '\tPACKSLIP_SHA256_MACOS_ARM64="' + "0" * 64 + '"\n',
+        encoding="utf-8",
     )
     return tmp_path
 
@@ -113,15 +112,10 @@ def test_tampered_binary_is_error(doc_mod, repo, tmp_path) -> None:
     assert any("does not match PACKSLIP_SHA256_LINUX_X64" in e for e in errs)
 
 
-def test_malformed_or_skewed_pin_is_error(doc_mod, repo, tmp_path) -> None:
-    vm_up = repo / "tasks" / "vm" / "up"
-    vm_up.write_text(
-        vm_up.read_text().replace(PIN, "ps1_" + "b" * 26), encoding="utf-8"
-    )
-    errs, _ = doc_mod.check_packslip_mise_pin(repo, fetch=_fetch_ok, run=_run(0))
-    assert any("differs between tasks" in e for e in errs)
-    vm_up.write_text(
-        vm_up.read_text().replace("ps1_" + "b" * 26, "ps1_short"), encoding="utf-8"
+def test_malformed_pin_is_error(doc_mod, repo, tmp_path) -> None:
+    installer = repo / "unix/home/.config/mise/assets/mise-install.sh"
+    installer.write_text(
+        installer.read_text().replace(PIN, "ps1_short"), encoding="utf-8"
     )
     errs, _ = doc_mod.check_packslip_mise_pin(repo, fetch=_fetch_ok, run=_run(0))
     assert any("well-formed" in e for e in errs)
@@ -211,9 +205,8 @@ def test_cli_skip_is_warning_locally_but_error_in_ci(tmp_path: Path) -> None:
 
 
 def test_pin_with_trailing_characters_is_malformed(doc_mod, repo, tmp_path) -> None:
-    for rel in ("vm", "pc"):
-        f = repo / "tasks" / rel / "up"
-        f.write_text(f.read_text().replace(PIN + '"', PIN + 'zz"'), encoding="utf-8")
+    f = repo / "unix/home/.config/mise/assets/mise-install.sh"
+    f.write_text(f.read_text().replace(PIN + '"', PIN + 'zz"'), encoding="utf-8")
     errors, _ = doc_mod.check_packslip_mise_pin(
         repo, fetch=lambda *_: None, cache_dir=tmp_path / "c"
     )

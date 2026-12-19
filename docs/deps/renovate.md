@@ -49,7 +49,7 @@ re-add a rule the preset covers; change the preset instead.
 | `pyproject.toml` / `uv.lock` | built-in `pep621` |
 | hk package and `hk-config` preset URLs in `hk.pkl` | preset regex manager (`v` tags) and the `git-refs` manager here (commit pins) |
 | `mise` version pins (`min_version` in mise configs) | preset `jsonata` manager |
-| `mise` version pins (`MISE_VER`, `mise-action`, `env:doctor`, `AGENTS.md`, skill prose) | regex managers here; they use the `jdx/mise` and `ghcr.io/jdx/mise` packages, so the preset's one `mise` group covers them |
+| `mise` version pins (`MISE_VER` and the per-platform `PACKSLIP_VER` blocks in `unix/home/.config/mise/assets/mise-install.sh`, `mise-action`, `env:doctor`, `AGENTS.md`, skill prose) | regex managers here; they use the `jdx/mise` and `ghcr.io/jdx/mise` packages, so the preset's one `mise` group covers them |
 | apt pins `"apt:<pkg>" = "<version>"` in `config.container*.toml` | regex manager with the `deb` datasource |
 
 For GHCR Docker pins, `deps:bulk` reads the registry tag inventory and uses the
@@ -87,17 +87,18 @@ differs, stop and inspect that worktree; do not apply the batch again.
 Incomplete discovery exits before the task creates a worktree. Majors require
 `--include-majors`. Select a held dependency with `--only <name>`, or include
 all held dependencies with `--include-held`. When selecting a new mise version,
-first run `mise self-update <version>` if the host binary is older.
+first move the host binary forward if it is older (below).
 
 Before discovery and before every gate, `deps:bulk` compares the standalone
 host mise with the proposed checkout's root `mise.toml` `min_version`. If mise
 rejects `mise run deps:bulk` before the task starts, invoke the task script
 directly with the same options, for example `tasks/deps/bulk --dry-run`. It
-prints the required `mise self-update <version>` command and stops before
-discovery when the host version is too old. Run that command with the
-standalone binary (`~/.local/bin/mise self-update <version>` on the host or
-`/usr/local/bin/mise self-update <version>` in a container), then retry through
-`mise run deps:bulk`.
+prints the required version and stops before discovery when the host version
+is too old. Every environment runs the root-owned `/usr/local/bin/mise`, which
+refuses a plain `mise self-update`, so move it forward with the installer that
+owns it: `mise run host:mise-install` (asks for the sudo password; installs the
+`MISE_VER` pin from `unix/home/.config/mise/assets/mise-install.sh`), `pc:up`,
+`vm:up`, or `container:sync` in a guest. Then retry through `mise run deps:bulk`.
 
 Never approve all items on the Dependency Dashboard. Use `deps:bulk` to make a
 single reviewed batch, and keep dashboard approval for the specific held items
@@ -224,8 +225,12 @@ that require owner review.
   dry run (which exercised `github-releases`, `github-tags`, `git-refs`, `docker` and
   `github-release-attachments`, but not `deb`, whose Ubuntu lookups are disabled), every
   datasource this repo uses that lacks timestamps is in that list, so none freezes.
-- The mise version is pinned in many files; `tasks/pc/doctor` derives its expectation
-  from `MISE_VER` in `tasks/pc/up`, and `mise-version-parity` rejects a hardcoded
+- The mise version is pinned in many files. The shared installer
+  `unix/home/.config/mise/assets/mise-install.sh` holds the only `MISE_VER`,
+  `PACKSLIP_VER` and `PACKSLIP_MISE_PIN`; `pc:up`, `vm:up` and `host:mise-install`
+  run it and carry no pin (`mise-version-parity` fails on one). `tasks/pc/doctor`
+  derives its minimum from that `MISE_VER` with `is-at-least` (a mise ahead of the
+  pin is healthy: never downgrade), and `mise-version-parity` rejects a hardcoded
   version there. `PACKSLIP_MISE_PIN` is a publisher identity that Renovate cannot bump;
   it stays valid across mise releases, and the `packslip-mise-pin` check fails the
   `mise` PR if a release stops matching it.

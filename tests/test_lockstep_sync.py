@@ -1210,13 +1210,14 @@ def test_a_refused_gate_is_a_loud_failed_receipt(lk: Env) -> None:
 
 
 def test_a_packslip_pin_bump_triggers_up_for_the_vm(lk: Env) -> None:
-    (lk.root / "tasks/vm").mkdir(parents=True)
-    (lk.root / "tasks/vm/up").write_text('PACKSLIP_VER="v1"\n')
-    git(lk.root, "add", "tasks/vm/up")
-    git(lk.root, "commit", "-q", "-m", "vm up")
+    installer = lk.root / "unix/home/.config/mise/assets/mise-install.sh"
+    installer.parent.mkdir(parents=True)
+    installer.write_text('\tPACKSLIP_VER="v1"\n')
+    git(lk.root, "add", "unix/home/.config/mise/assets/mise-install.sh")
+    git(lk.root, "commit", "-q", "-m", "installer")
     git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
     assert lk.run("run").returncode == 0
-    (lk.root / "tasks/vm/up").write_text('PACKSLIP_VER="v2"\n')
+    installer.write_text('\tPACKSLIP_VER="v2"\n')
     git(lk.root, "commit", "-q", "-a", "-m", "bump")
     git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
     before = len(lk.calls())

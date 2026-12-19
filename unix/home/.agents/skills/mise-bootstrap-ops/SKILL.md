@@ -42,10 +42,11 @@ metadata:
 
 ## 3. Binary Verification (`packslip` & Digest-Pinned Docker)
 
-- With pinned `jdx/packslip` (`PACKSLIP_VER` in `tasks/vm/up`), copy digest-pinned
+- With pinned `jdx/packslip` (`PACKSLIP_VER` in the shared installer
+  `~/.config/mise/assets/mise-install.sh`), copy digest-pinned
   `ghcr.io/jdx/mise` (version and digest in `docker/ubuntu/Dockerfile`) in Docker
   and run `packslip install github.com/jdx/mise --version ... --pin <pin> --system --bin-dir /usr/local/bin --force`
-  on macOS.
+  through the shared installer (it runs as root and never downgrades).
 - `[hooks] postinstall` runs `bootstrap:skills` and `host:harden-bins` (`chmod a-w`
   on compiled Mach-O/ELF binaries inside `$MISE_DATA_DIR/installs` while leaving
   parent directories `0755` for `mise` upgrades/pruning), paired with
@@ -110,7 +111,7 @@ metadata:
   group/world-writable prefix directories. Normalize `/usr/local` and
   `/usr/local/bin` to `root:wheel` (`0755`) via
   `sudo install -d -o root -g wheel -m 0755 /usr/local/bin && sudo chown root:wheel /usr/local /usr/local/bin && sudo chmod 0755 /usr/local /usr/local/bin`
-  before invoking `packslip install ... --system` in `tasks/vm/up`.
+  before invoking `packslip install ... --system` (the shared installer does this on macOS).
 - **Ubuntu container login vs non-login parity:** `config.container.toml`
   appends `. /etc/profile.d/dotfiles-v2-env.sh && . /etc/profile.d/agent-secrets.sh`
   to `~/.profile` (`position = "append"`) alongside prepending at line 1 of
@@ -217,14 +218,14 @@ metadata:
 
 - `docker/ubuntu/Dockerfile` copies `mise` from the digest-pinned multi-arch
   `ghcr.io/jdx/mise` image on its first `FROM` line (official `mise` Docker
-  cookbook pattern; the version and digest are also pinned in `tasks/vm/up`,
-  `tasks/pc/up` and `mise.toml`, kept aligned by the `mise-version-parity`
+  cookbook pattern; the version is also pinned in the shared installer
+  `~/.config/mise/assets/mise-install.sh` and `mise.toml`, kept aligned by the `mise-version-parity`
   doctor check), then runs a 2-phase `mise bootstrap` with BuildKit `apt` /
   `downloads-cas` (`download_cache = true`, `10GiB`) caches and optional
   `acu-trial` `ubuntu-cache` (`DOTFILES_APT_CACHE`, auto-probed on `pc:3142`
-  via `/healthz`). `tasks/vm/up` installs the same `mise` on macOS via pinned
-  `packslip` (`PACKSLIP_VER` and `PACKSLIP_MISE_PIN` in `tasks/vm/up`;
-  `mise-version-parity` covers the mise pin).
+  via `/healthz`). `pc:up`, `vm:up` and `host:mise-install` install the same `mise`
+  with that installer via pinned `packslip` (`PACKSLIP_VER` and `PACKSLIP_MISE_PIN`
+  live only there; `mise-version-parity` covers the mise pin and the callers).
 - Phase 1a (`root`) runs `container-prune-ubuntu` (removes stock `ubuntu`
   1000:1000) then `container,linux` (creates `dev` 1000:1000, installs pinned
   `apt` packages, creates directories and `/etc/profile.d/*` files). Phase 1b
@@ -266,8 +267,10 @@ metadata:
   `conf.d/*.toml`) for additive `[task_config].includes`. Flat
   `conf.d/doctor-<topic>.toml` files carry only `[doctor.checks.*]` tables (global
   and project dirs both load them; probed on mise 2026.12.12).
-- Use only pinned standalone `mise` (`/usr/local/bin/mise` on VM/containers via
-  digest-pinned `ghcr.io/jdx/mise` or `packslip install`, `~/.local/bin/mise`
-  on host) instead of Homebrew `mise`; uninstall any base-image Homebrew `mise`
+- Use only pinned standalone `mise` at the root-owned `/usr/local/bin/mise`
+  everywhere (digest-pinned `ghcr.io/jdx/mise` in images; the shared installer
+  `~/.config/mise/assets/mise-install.sh`, `packslip install --system`,
+  run by `pc:up`, `vm:up` and `host:mise-install`) instead of Homebrew `mise` or a
+  user-scope `~/.local/bin/mise` (doctor check `mise-sanctioned-path`); uninstall any base-image Homebrew `mise`
   formula (`brew uninstall --force mise`) so `/opt/homebrew/bin/mise` stays
   absent.

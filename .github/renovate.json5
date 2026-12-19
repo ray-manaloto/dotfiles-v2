@@ -51,8 +51,8 @@
     },
     {
       customType: "regex",
-      description: "Updates MISE_VER in Tart VM and pc provisioning tasks",
-      managerFilePatterns: ["/^tasks\\/(?:vm|pc)\\/up$/"],
+      description: "Updates MISE_VER in the shared mise installer (pc:up, vm:up and host:mise-install run it)",
+      managerFilePatterns: ["/^unix\\/home\\/\\.config\\/mise\\/assets\\/mise-install\\.sh$/"],
       datasourceTemplate: "github-releases",
       depNameTemplate: "mise",
       packageNameTemplate: "jdx/mise",
@@ -61,24 +61,24 @@
     },
     {
       customType: "regex",
-      description: "Updates PACKSLIP_VER and PACKSLIP_SHA256_MACOS_ARM64 in Tart VM provisioning task",
-      managerFilePatterns: ["/^tasks\\/vm\\/up$/"],
+      description: "Updates the darwin-arm64 PACKSLIP_VER and PACKSLIP_SHA256_MACOS_ARM64 block of the shared mise installer",
+      managerFilePatterns: ["/^unix\\/home\\/\\.config\\/mise\\/assets\\/mise-install\\.sh$/"],
       datasourceTemplate: "github-release-attachments",
       depNameTemplate: "packslip",
       packageNameTemplate: "jdx/packslip",
       matchStrings: [
-        'PACKSLIP_VER="(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)"\\nPACKSLIP_SHA256_MACOS_ARM64="(?<currentDigest>[a-f0-9]{64})"',
+        'PACKSLIP_VER="(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)"\\n[ \\t]*PACKSLIP_SHA256_MACOS_ARM64="(?<currentDigest>[a-f0-9]{64})"',
       ],
     },
     {
       customType: "regex",
-      description: "Updates PACKSLIP_VER and PACKSLIP_SHA256_LINUX_X64 in pc provisioning task",
-      managerFilePatterns: ["/^tasks\\/pc\\/up$/"],
+      description: "Updates the linux-x64 PACKSLIP_VER and PACKSLIP_SHA256_LINUX_X64 block of the shared mise installer",
+      managerFilePatterns: ["/^unix\\/home\\/\\.config\\/mise\\/assets\\/mise-install\\.sh$/"],
       datasourceTemplate: "github-release-attachments",
       depNameTemplate: "packslip",
       packageNameTemplate: "jdx/packslip",
       matchStrings: [
-        'PACKSLIP_VER="(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)"\\nPACKSLIP_SHA256_LINUX_X64="(?<currentDigest>[a-f0-9]{64})"',
+        'PACKSLIP_VER="(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)"\\n[ \\t]*PACKSLIP_SHA256_LINUX_X64="(?<currentDigest>[a-f0-9]{64})"',
       ],
     },
     {

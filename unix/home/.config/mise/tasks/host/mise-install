@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+#MISE description="Install the pinned standalone mise on this machine as root-owned /usr/local/bin/mise (packslip --system, the same shared installer pc:up and vm:up run); asks for the sudo password; never downgrades"
+#USAGE flag "--check" help="Only report whether /usr/local/bin/mise is below the pin (exit 10); no sudo, no network"
+# Owner ruling (#1044): "System install, same as pc/VM (Recommended)". The pins live only in
+# assets/mise-install.sh; Renovate bumps them there. Must run on macOS /bin/bash 3.2.
+set -euo pipefail
+
+installer="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../assets" && pwd)/mise-install.sh"
+if [[ ! -r ${installer} ]]; then
+	echo "host:mise-install: missing ${installer}" >&2
+	exit 1
+fi
+
+note_leftover() {
+	if [[ -e "${HOME}/.local/bin/mise" || -L "${HOME}/.local/bin/mise" ]]; then
+		echo "host:mise-install: a user-scope ~/.local/bin/mise still shadows /usr/local/bin/mise (~/.local/bin is first on PATH); remove it and its packslip user state (doctor check mise-sanctioned-path)" >&2
+	fi
+}
+
+rc=0
+/bin/bash "${installer}" --check || rc=$?
+if [[ ${usage_check:-false} == true ]]; then
+	note_leftover
+	exit "${rc}"
+fi
+if ((rc == 0)); then
+	note_leftover
+	exit 0
+fi
+((rc == 10)) || exit "${rc}"
+
+# packslip needs a GitHub token (anonymous api.github.com calls share 60/h); it travels in the environment.
+token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+# lookup-ok: an empty token is refused by the installer before any download
+[[ -n ${token} ]] || token="$(gh auth token 2>/dev/null)" || token=""
+# The installer switches to root's HOME and drops XDG_* itself (macOS sudo keeps the caller's HOME).
+GH_TOKEN="${token}" sudo --preserve-env=GH_TOKEN /bin/bash "${installer}"
+unset token
+note_leftover

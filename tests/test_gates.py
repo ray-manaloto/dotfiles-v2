@@ -500,37 +500,48 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
         )
         assert doc_mod.check_mise_version_parity(root) == []
 
-        # mise-version-parity also covers pc:up, CI mise-action pins, and the packslip pin
+        # mise-version-parity also covers the shared installer, its callers, CI mise-action pins and packslip
         (root / "mise.toml").write_text(
             'min_version = "2026.11.14"\n', encoding="utf-8"
         )
-        (root / "tasks" / "vm").mkdir(parents=True)
-        (root / "tasks" / "pc").mkdir(parents=True)
-        (root / "tasks" / "vm" / "up").write_text(
-            'MISE_VER="2026.11.14"\nPACKSLIP_MISE_PIN="ps1_aaaa"\n', encoding="utf-8"
+        installer = root / "unix/home/.config/mise/assets/mise-install.sh"
+        installer.parent.mkdir(parents=True)
+        installer.write_text(
+            'MISE_VER="2026.11.14"\nPACKSLIP_MISE_PIN="ps1_aaaa"\n'
+            '\tPACKSLIP_VER="v1.1.0"\n\tPACKSLIP_VER="v1.2.0"\n',
+            encoding="utf-8",
         )
-        (root / "tasks" / "pc" / "up").write_text(
-            'MISE_VER="2026.11.14"\nPACKSLIP_MISE_PIN="ps1_bbbb"\n', encoding="utf-8"
-        )
+        callers = {
+            "tasks/pc/up": 'cat "$d/mise-install.sh"\n',
+            "tasks/vm/up": 'MISE_VER="2026.11.14"\ncat "$d/mise-install.sh"\n',
+            "unix/home/.config/mise/tasks/host/mise-install": "# mise-install.sh\n",
+        }
+        for rel, body in callers.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(body, encoding="utf-8")
         (root / ".github" / "workflows").mkdir(parents=True)
         (root / ".github" / "workflows" / "ci.yml").write_text(
             "      - uses: jdx/mise-action@abc  # v5\n        with:\n          version: 2026.11.13\n",
             encoding="utf-8",
         )
         p_errs = doc_mod.check_mise_version_parity(root)
-        assert any("PACKSLIP_MISE_PIN skew" in e for e in p_errs)
-        assert any(".github/workflows/ci.yml:1=2026.11.13" in e for e in p_errs)
-        (root / "tasks" / "pc" / "up").write_text(
-            'PACKSLIP_MISE_PIN="ps1_aaaa"\n', encoding="utf-8"
-        )
+        assert any("PACKSLIP_VER must be one version" in e for e in p_errs)
+        assert any("tasks/vm/up carries its own pin (MISE_VER=)" in e for e in p_errs)
+        # A comment naming the installer is not a call.
         assert any(
-            "missing MISE_VER in tasks/pc/up" in e
+            "host/mise-install does not run the shared installer" in e for e in p_errs
+        )
+        assert any(".github/workflows/ci.yml:1=2026.11.13" in e for e in p_errs)
+        installer.write_text('PACKSLIP_MISE_PIN="ps1_aaaa"\n', encoding="utf-8")
+        assert any(
+            "missing MISE_VER in unix/home/.config/mise/assets/mise-install.sh" in e
             for e in doc_mod.check_mise_version_parity(root)
         )
-        for rel in ("tasks/vm/up", "tasks/pc/up", ".github/workflows/ci.yml"):
+        for rel in (*callers, ".github/workflows/ci.yml"):
             (root / rel).unlink()
+        installer.unlink()
 
-        # pc:doctor must derive the expected mise from tasks/pc/up, and the skill prose is a pin site.
+        # pc:doctor must derive the minimum mise from the installer, and the skill prose is a pin site.
         (root / "tasks" / "pc" / "doctor").write_text(
             "[[ $(mise --version) == 2026.11.14\\ * ]]\n", encoding="utf-8"
         )
@@ -540,34 +551,33 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
         )
         # Exporting EXPECTED_MISE_VER without comparing it is not enough.
         (root / "tasks" / "pc" / "doctor").write_text(
-            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$v\"\nexpected=$(sed MISE_VER= up)\n",
+            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$v\"\nexpected=$(sed MISE_VER= mise-install.sh)\n",
             encoding="utf-8",
         )
-        assert any(
-            "must compare `mise --version` to EXPECTED_MISE_VER" in e
-            for e in doc_mod.check_mise_version_parity(root)
-        )
-        # A comment, or a missing derivation, must not satisfy the gate.
+        must = "must check `mise --version` is at least EXPECTED_MISE_VER"
+        assert any(must in e for e in doc_mod.check_mise_version_parity(root))
+        # A comment, an exact-equality compare (it would flag a pc ahead of the pin) or a missing
+        # derivation must not satisfy the gate.
         for body in (
-            "# [[ $(mise --version) == $EXPECTED_MISE_VER ]]\n"
+            '# is-at-least "$EXPECTED_MISE_VER" "$(mise --version)"\n'
             "# printf 'export EXPECTED_MISE_VER=%q\\n' x\n"
-            "# expected=$(sed MISE_VER= up)\n",
-            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$x\"\n"
-            '[[ $(mise --version) == "${EXPECTED_MISE_VER:?}"\\ * ]]\n',
-        ):
-            (root / "tasks" / "pc" / "doctor").write_text(body, encoding="utf-8")
-            assert any(
-                "must compare `mise --version` to EXPECTED_MISE_VER" in e
-                for e in doc_mod.check_mise_version_parity(root)
-            )
-        (root / "tasks" / "pc" / "doctor").write_text(
-            "expected=$(sed -n 's/^MISE_VER=//p' up)\n"
+            "# expected=$(sed MISE_VER= mise-install.sh)\n",
+            "expected=$(sed -n 's/^MISE_VER=//p' mise-install.sh)\n"
             "printf 'export EXPECTED_MISE_VER=%q\\n' \"$expected\"\n"
             '[[ $(mise --version) == "${EXPECTED_MISE_VER:?}"\\ * ]]\n',
+            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$x\"\n"
+            'is-at-least "${EXPECTED_MISE_VER:?}" "${$(mise --version)%% *}"\n',
+        ):
+            (root / "tasks" / "pc" / "doctor").write_text(body, encoding="utf-8")
+            assert any(must in e for e in doc_mod.check_mise_version_parity(root))
+        (root / "tasks" / "pc" / "doctor").write_text(
+            "expected=$(sed -n 's/^MISE_VER=//p' mise-install.sh)\n"
+            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$expected\"\n"
+            'is-at-least "${EXPECTED_MISE_VER:?}" "${$(mise --version)%% *}"\n',
             encoding="utf-8",
         )
         assert not any(
-            "hardcodes" in e or "must compare" in e
+            "hardcodes" in e or "must check" in e
             for e in doc_mod.check_mise_version_parity(root)
         )
         skill = root / "unix" / "home" / ".agents" / "skills" / "mise-bootstrap-ops"

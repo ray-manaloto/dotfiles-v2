@@ -401,6 +401,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "docker/ubuntu/Dockerfile",
         "tasks/vm/up",
         "tasks/pc/up",
+        "unix/home/.config/mise/assets/mise-install.sh",
+        "unix/home/.config/mise/tasks/host/mise-install",
         "tasks/env/doctor",
         ".github/workflows/*.yml",
         ".github/workflows/*.yaml",

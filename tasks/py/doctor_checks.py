@@ -4135,6 +4135,16 @@ def _packslip_fetch(url: str, dest: Path) -> None:
     dest.write_bytes(b"".join(chunks))
 
 
+# The shared plain-bash installer: the only copy of the mise, packslip and signer pins (#1044).
+MISE_INSTALLER = "unix/home/.config/mise/assets/mise-install.sh"
+# Every task that installs the standalone mise runs the shared installer and carries no pin of its own.
+MISE_INSTALLER_CALLERS = (
+    "tasks/pc/up",
+    "tasks/vm/up",
+    "unix/home/.config/mise/tasks/host/mise-install",
+)
+
+
 def check_packslip_mise_pin(
     repo_root: Path,
     *,
@@ -4144,7 +4154,7 @@ def check_packslip_mise_pin(
 ) -> tuple[list[str], list[str]]:
     """Check that PACKSLIP_MISE_PIN signs the pinned mise release; return (errors, warnings).
 
-    Offline part: both provisioning tasks carry a well-formed pin that agrees. Online part:
+    Offline part: the shared installer carries a well-formed pin and MISE_VER. Online part:
     fetch the pinned mise release's packslip bundle and the pinned packslip binary (sha256
     checked), then run `packslip verify --pin`. A missing network downgrades to a warning;
     a 404 bundle, a digest mismatch or a failed verify is an error.
@@ -4153,51 +4163,50 @@ def check_packslip_mise_pin(
     run = run or subprocess.run
     errors: list[str] = []
     warnings: list[str] = []
-    vm_text = (repo_root / "tasks" / "vm" / "up").read_text(encoding="utf-8")
-    pc_text = (repo_root / "tasks" / "pc" / "up").read_text(encoding="utf-8")
+    try:
+        text = (repo_root / MISE_INSTALLER).read_text(encoding="utf-8")
+    except OSError as exc:
+        errors.append(f"packslip-mise-pin: cannot read {MISE_INSTALLER}: {exc}")
+        return errors, warnings
 
-    def var(text: str, name: str, pattern: str) -> str | None:
+    def var(name: str, pattern: str) -> str | None:
         m = re.search(rf'^{name}="({pattern})"', text, re.MULTILINE)
         return m.group(1) if m else None
 
-    mise_ver = var(pc_text, "MISE_VER", r"[0-9]{4}\.[0-9]+\.[0-9]+")
-    pins = {
-        "tasks/vm/up": var(vm_text, "PACKSLIP_MISE_PIN", r"ps1_[a-z0-9]{26}"),
-        "tasks/pc/up": var(pc_text, "PACKSLIP_MISE_PIN", r"ps1_[a-z0-9]{26}"),
-    }
-    for rel, found in pins.items():
-        if found is None:
-            errors.append(
-                f"packslip-mise-pin: {rel} lacks a well-formed PACKSLIP_MISE_PIN (ps1_ + 26 chars)"
-            )
-    if mise_ver is None:
-        errors.append("packslip-mise-pin: tasks/pc/up lacks MISE_VER")
-    if len({p for p in pins.values() if p}) > 1:
+    mise_ver = var("MISE_VER", r"[0-9]{4}\.[0-9]+\.[0-9]+")
+    pin = var("PACKSLIP_MISE_PIN", r"ps1_[a-z0-9]{26}") or ""
+    if not pin:
         errors.append(
-            f"packslip-mise-pin: PACKSLIP_MISE_PIN differs between tasks: {pins}"
+            f"packslip-mise-pin: {MISE_INSTALLER} lacks a well-formed PACKSLIP_MISE_PIN (ps1_ + 26 chars)"
         )
+    if mise_ver is None:
+        errors.append(f"packslip-mise-pin: {MISE_INSTALLER} lacks MISE_VER")
     if errors or mise_ver is None:
         return errors, warnings
-    pin = pins["tasks/pc/up"] or ""
 
     machine = platform.machine().lower()
     if sys.platform == "linux" and machine in {"x86_64", "amd64"}:
-        os_arch, src, sha_var = "linux-x64", pc_text, "PACKSLIP_SHA256_LINUX_X64"
+        os_arch, sha_var = "linux-x64", "PACKSLIP_SHA256_LINUX_X64"
     elif sys.platform == "darwin" and machine in {"arm64", "aarch64"}:
-        os_arch, src, sha_var = "darwin-arm64", vm_text, "PACKSLIP_SHA256_MACOS_ARM64"
+        os_arch, sha_var = "darwin-arm64", "PACKSLIP_SHA256_MACOS_ARM64"
     else:
         warnings.append(
             f"WARNING packslip-mise-pin: skipped signer verification on {sys.platform}/{machine} "
             "(no pinned packslip binary for this platform)"
         )
         return errors, warnings
-    packslip_ver = var(src, "PACKSLIP_VER", r"v[0-9]+\.[0-9]+\.[0-9]+")
-    packslip_sha = var(src, sha_var, r"[a-f0-9]{64}")
-    if not packslip_ver or not packslip_sha:
+    # Same adjacency the Renovate regex manager uses: the platform block's PACKSLIP_VER, then its digest.
+    block = re.search(
+        rf'^[ \t]*PACKSLIP_VER="(v[0-9]+\.[0-9]+\.[0-9]+)"\n[ \t]*{sha_var}="([a-f0-9]{{64}})"',
+        text,
+        re.MULTILINE,
+    )
+    if not block:
         errors.append(
-            f"packslip-mise-pin: missing PACKSLIP_VER or {sha_var} in provisioning task"
+            f"packslip-mise-pin: missing PACKSLIP_VER or {sha_var} in {MISE_INSTALLER}"
         )
         return errors, warnings
+    packslip_ver, packslip_sha = block.group(1), block.group(2)
 
     root = cache_dir or (
         Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
@@ -4474,7 +4483,7 @@ def check_renovate_canary_ignores(repo_root: Path) -> list[str]:
 
 
 def check_mise_version_parity(repo_root: Path) -> list[str]:
-    """Verify pinned mise versions match across Dockerfile, vm:up, pc:up, env:doctor, CI workflows, AGENTS.md, and configs."""
+    """Verify pinned mise versions match across Dockerfile, the shared installer (and its callers), env:doctor, CI workflows, AGENTS.md, and configs."""
     errors: list[str] = []
     observed: dict[str, str] = {}
     floors: dict[str, str] = {}
@@ -4492,38 +4501,48 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
                 "mise-version-parity: missing pinned mise image in docker/ubuntu/Dockerfile"
             )
 
-    vm_up = repo_root / "tasks" / "vm" / "up"
-    if vm_up.is_file():
-        m = re.search(
-            r'^MISE_VER="([0-9]+\.[0-9]+\.[0-9]+)"',
-            vm_up.read_text(encoding="utf-8"),
-            re.MULTILINE,
+    installer = repo_root / MISE_INSTALLER
+    if installer.is_file():
+        inst_text = installer.read_text(encoding="utf-8")
+        m = re.search(r'^MISE_VER="([0-9]+\.[0-9]+\.[0-9]+)"', inst_text, re.MULTILINE)
+        if m:
+            observed[MISE_INSTALLER] = m.group(1)
+        else:
+            errors.append(f"mise-version-parity: missing MISE_VER in {MISE_INSTALLER}")
+        if not re.search(
+            r'^PACKSLIP_MISE_PIN="ps1_[a-z0-9]+"', inst_text, re.MULTILINE
+        ):
+            errors.append(
+                f"mise-version-parity: missing PACKSLIP_MISE_PIN in {MISE_INSTALLER}"
+            )
+        packslip_vers = re.findall(
+            r'^[ \t]*PACKSLIP_VER="([^"]*)"', inst_text, re.MULTILINE
         )
-        if m:
-            observed["tasks/vm/up"] = m.group(1)
-        else:
-            errors.append("mise-version-parity: missing MISE_VER in tasks/vm/up")
-
-    pc_up = repo_root / "tasks" / "pc" / "up"
-    if pc_up.is_file():
-        pc_text = pc_up.read_text(encoding="utf-8")
-        m = re.search(r'^MISE_VER="([0-9]+\.[0-9]+\.[0-9]+)"', pc_text, re.MULTILINE)
-        if m:
-            observed["tasks/pc/up"] = m.group(1)
-        else:
-            errors.append("mise-version-parity: missing MISE_VER in tasks/pc/up")
-        if vm_up.is_file():
-            pin_re = re.compile(r'^PACKSLIP_MISE_PIN="(ps1_[a-z0-9]+)"', re.MULTILINE)
-            vm_pin = pin_re.search(vm_up.read_text(encoding="utf-8"))
-            pc_pin = pin_re.search(pc_text)
-            if not vm_pin or not pc_pin:
+        if len(set(packslip_vers)) != 1:
+            errors.append(
+                f"mise-version-parity: PACKSLIP_VER must be one version across the platform blocks of {MISE_INSTALLER}: {sorted(set(packslip_vers))}"
+            )
+        for rel in MISE_INSTALLER_CALLERS:
+            caller = repo_root / rel
+            if not caller.is_file():
                 errors.append(
-                    "mise-version-parity: missing PACKSLIP_MISE_PIN in tasks/vm/up or tasks/pc/up"
+                    f"mise-version-parity: {rel} is gone; update MISE_INSTALLER_CALLERS"
                 )
-            elif vm_pin.group(1) != pc_pin.group(1):
+                continue
+            caller_text = re.sub(
+                r"(?m)^\s*#.*$", "", caller.read_text(encoding="utf-8")
+            )
+            if "mise-install.sh" not in caller_text:
                 errors.append(
-                    "mise-version-parity: PACKSLIP_MISE_PIN skew between tasks/vm/up "
-                    f"({vm_pin.group(1)}) and tasks/pc/up ({pc_pin.group(1)})"
+                    f"mise-version-parity: {rel} does not run the shared installer {MISE_INSTALLER}"
+                )
+            own = re.search(
+                r"^[ \t]*(?:MISE_VER|PACKSLIP_[A-Z0-9_]+)=", caller_text, re.MULTILINE
+            )
+            if own:
+                errors.append(
+                    f"mise-version-parity: {rel} carries its own pin ({own.group(0).strip()}); "
+                    f"the pins live only in {MISE_INSTALLER}"
                 )
 
     workflows_dir = repo_root / ".github" / "workflows"
@@ -4581,17 +4600,21 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
         )
         if re.search(r"[0-9]{4}\.[0-9]+\.[0-9]+", pc_doctor_text):
             errors.append(
-                "mise-version-parity: tasks/pc/doctor hardcodes a mise version; derive it from MISE_VER in tasks/pc/up"
+                f"mise-version-parity: tasks/pc/doctor hardcodes a mise version; derive it from MISE_VER in {MISE_INSTALLER}"
             )
         elif not (
+            # Never downgrade: pc may run a mise ahead of the pin, so the comparison is at-least.
             re.search(
-                r"\$\(mise --version\)\s*==[^\n]*EXPECTED_MISE_VER", pc_doctor_text
+                r"is-at-least\s+\"?\$\{?EXPECTED_MISE_VER[^\n]*\$\(mise --version\)",
+                pc_doctor_text,
             )
             and re.search(r"EXPECTED_MISE_VER=%q", pc_doctor_text)
             and re.search(r"(?<![A-Z_])MISE_VER=", pc_doctor_text)
+            and "mise-install.sh" in pc_doctor_text
         ):
             errors.append(
-                "mise-version-parity: tasks/pc/doctor must compare `mise --version` to EXPECTED_MISE_VER, exported from MISE_VER in tasks/pc/up"
+                "mise-version-parity: tasks/pc/doctor must check `mise --version` is at least EXPECTED_MISE_VER "
+                f"(is-at-least), exported from MISE_VER in {MISE_INSTALLER}"
             )
 
     env_doctor = repo_root / "tasks" / "env" / "doctor"

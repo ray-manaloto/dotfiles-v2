@@ -172,7 +172,8 @@ binary (the swap is a rename). A guest at or above the floor is never touched. I
 mise's output and the usual `container:up` rebuild hint. `mise self-update` verifies the release signature before it replaces the binary. For a `--project` guest the update runs in the preflight, before the
 workspace moves; the default pc and Mac guests run it after `checkout_workspace`, so a failed update there leaves the checkout already moved. The sync rollback does not restore the mise binary: a later failure leaves the newer mise in place, which is
 the intended forward-only state. This covers the dotfiles guests and `--project` guests; the pc
-host and the VM still install the pin through `tasks/pc/up` and `tasks/vm/up`. Lock-step still runs `container:up` for
+host, the VM and the Mac install the pin with the shared installer `unix/home/.config/mise/assets/mise-install.sh`
+(run by `pc:up`, `vm:up` and `host:mise-install`). Lock-step still runs `container:up` for
 `ctr-pc` and `ctr-mac` when the Dockerfile `FROM` line changes (a changed image); when live sessions defer that recreate, the
 in-place sync is what brings the guest's mise forward. The `guest-mise-not-below-pin` doctor row reports any
 running guest below the pin.

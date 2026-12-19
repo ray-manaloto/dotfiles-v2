@@ -92,8 +92,10 @@ PIN_SOURCES = (
     ("docker/ubuntu/Dockerfile", re.compile(r"^FROM ghcr\.io/jdx/mise\b")),
     ("mise.toml", re.compile(r"^min_version\b")),
     ("unix/home/.config/mise/config.toml", re.compile(r"^min_version\b")),
-    ("tasks/vm/up", re.compile(r"^PACKSLIP_(VER|MISE_PIN)=")),
-    ("tasks/pc/up", re.compile(r"^PACKSLIP_(VER|MISE_PIN)=")),
+    (
+        "unix/home/.config/mise/assets/mise-install.sh",
+        re.compile(r"^\s*PACKSLIP_(VER|MISE_PIN)="),
+    ),
 )
 HERE = Path(__file__).resolve()
 # The pc apt cache fallback endpoint (tasks/lib/apt-cache.sh owns the shell copy): the SSH

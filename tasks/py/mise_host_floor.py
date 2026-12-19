@@ -221,7 +221,7 @@ def ensure(repo, ref, fetch=False, update=True):
     if not _replaceable(executable):
         print(
             f"{_PREFIX}: STOP: {executable} is not writable by this user (a system install). Nothing was changed. "
-            f"Reinstall the pinned version through this environment's bootstrap (pc:up, vm:up or container:up), "
+            f"Reinstall the pinned version through the installer that owns it (host:mise-install, pc:up, vm:up or container:up), "
             f"or a user with write access runs: {command}",
             file=sys.stderr,
         )
