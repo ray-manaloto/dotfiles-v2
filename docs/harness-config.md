@@ -120,8 +120,9 @@ the daemon, listening on `127.0.0.1:49375` with a `ready_http` check on `/api/in
 `unix/home/.config/pitchfork/opencode-password.sh` validates it before the daemon reads it
 (a regular file, never a symlink, owned by the daemon user, mode 0600; anything else refuses
 to start) and creates it atomically when missing. The pitchfork
-supervisor runs at login on the Mac host and VM (`docs/mise-services.md`); pc has none, so the
-CLI-managed background service stays the restart path there.
+supervisor runs at login on the Mac host and VM as a launchd job (`docs/mise-services.md`). pc has no launchd job, <!-- env-policy: ok only config.macos.toml declares the launchd job, a mechanism -->
+but pitchfork's `supervisor.auto_start` starts an unmanaged supervisor there on the first pitchfork call; `opencode:paid`
+still treats pc as having no supervisor and uses the CLI-managed background service.
 
 Without `--restart` the task opens the TUI: when the supervised server answers it connects as a
 client (`opencode --server http://127.0.0.1:49375`, password from the file, no fnox wrapper — the

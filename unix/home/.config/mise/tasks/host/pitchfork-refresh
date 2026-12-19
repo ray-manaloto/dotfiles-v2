@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+#MISE description="Restart the pitchfork supervisor when it runs another pitchfork than the installed CLI; --check only reports"
+#USAGE flag "--check" help="Only report: exit 1 when the running supervisor differs from the installed CLI; change nothing"
+# pitchfork compares versions only in its IPC handshake and never restarts itself, and mise reloads a launchd agent only
+# when its plist changes, so after mise installs a new pitchfork the old supervisor keeps running (docs/mise-services.md
+# "Refreshing the supervisor"). The handshake warning on stderr is the only version signal: `supervisor status --json`
+# has no version field. Never use pgrep here: dev containers share the host pid namespace.
+# The restart method follows the mechanism that owns the supervisor:
+# - a loaded launchd job (dev.mise.pitchfork-supervisor): `launchctl kickstart -k`, so launchd keeps ownership and the
+#   job's `run --boot --force` starts boot_start daemons again. `supervisor start --force` would replace it with a
+#   detached supervisor that has no --boot, and the job would never come back (the 2026-12-11 OpenCode outage).
+# - otherwise an auto-started `supervisor run` (settings.supervisor.auto_start, no --boot): `supervisor start --force`,
+#   which starts the same shape from the new binary.
+# Every running daemon is stopped through pitchfork first, with its own stop_signal timeout. launchd gives the job only
+# 5 s (`exit timeout = 5`) before SIGKILL, so a daemon still stopping then (opencode allows 20 s) would be orphaned: the
+# new supervisor re-adopts it without its log capture and its boot start runs a second copy (measured 2026-12-19).
+# Afterwards the task starts any long-running daemon that did not come back, fails if an old daemon pid survived, and
+# fails unless the new supervisor answers on the installed version. Must run on macOS /bin/bash 3.2.
+set -euo pipefail
+
+check="${usage_check:-false}"
+label="${DOTFILES_PITCHFORK_LAUNCHD_LABEL:-dev.mise.pitchfork-supervisor}"
+settle="${DOTFILES_PITCHFORK_SETTLE_S:-60}"
+stop_wait="${DOTFILES_PITCHFORK_STOP_WAIT_S:-180}"
+export PITCHFORK_LOG=info # the version warning is a WARN line; a quieter inherited level would hide it
+mismatch_re='differs from supervisor version|Supervisor is running an older version'
+
+fail() {
+	echo "pitchfork-refresh: FAIL: $*" >&2
+	exit 1
+}
+
+# A stale PATH (a shell activated before the upgrade) resolves the old CLI, which agrees with the old supervisor.
+want=""
+if command -v mise >/dev/null 2>&1; then
+	want="$(mise -C "${HOME}" current pitchfork 2>/dev/null || true)"
+fi
+if ! command -v pitchfork >/dev/null 2>&1; then
+	[ -z "${want}" ] || fail "mise pins pitchfork ${want} but no pitchfork is on PATH; run \`mise -C ~ install --locked\`"
+	echo "pitchfork-refresh: OK: pitchfork is not installed here, so no supervisor can be stale"
+	exit 0
+fi
+cli="$(command -v pitchfork)"
+have="$(pitchfork --version 2>/dev/null | awk '{print $2}')"
+[ -n "${have}" ] || fail "cannot read the version of ${cli}"
+if [ -n "${want}" ] && [ "${want}" != "${have}" ]; then
+	fail "mise pins pitchfork ${want} but ${cli} is ${have}; run \`mise -C ~ install --locked\`, then rerun"
+fi
+# The warning text is the signal, so a release that rewords it must turn this red, not silently green.
+real_cli="$(realpath "${cli}" 2>/dev/null || printf '%s' "${cli}")"
+grep -aqE "${mismatch_re}" "${real_cli}" ||
+	fail "pitchfork ${have} (${real_cli}) no longer contains the version-mismatch warning this check reads; update host:pitchfork-refresh"
+
+errf="$(mktemp "${TMPDIR:-/tmp}/pitchfork-refresh.XXXXXX")"
+trap 'rm -f "${errf}"' EXIT
+
+# Sets sup_status (up|down) and sup_version (the supervisor's version, "older", or the CLI's when they agree).
+probe() {
+	local json
+	json="$(pitchfork supervisor status --json 2>"${errf}")" || fail "pitchfork supervisor status --json exited non-zero: $(tr '\n' ' ' <"${errf}")"
+	sup_status="$(printf '%s' "${json}" | jq -r '.status // empty' 2>/dev/null)" || sup_status=""
+	sup_version="${have}"
+	if grep -qE "${mismatch_re}" "${errf}"; then
+		sup_version="$(grep -oE 'supervisor version [0-9][^ ]*' "${errf}" | head -1 | awk '{print $3}' | sed 's/\.$//')"
+		[ -n "${sup_version}" ] || sup_version="older"
+	fi
+	case "${sup_status}" in
+	up | down) ;;
+	*) fail "cannot tell which supervisor runs (status '${sup_status:-unparsed}'): $(printf '%s' "${json}" | tr '\n' ' ') $(tr '\n' ' ' <"${errf}")" ;;
+	esac
+}
+
+daemon_status() { pitchfork status --json "$1" 2>/dev/null | jq -r '.status // "unknown"'; }
+
+probe
+if [ "${sup_status}" = down ]; then
+	echo "pitchfork-refresh: OK: no pitchfork supervisor runs here; the next one starts from pitchfork ${have}"
+	exit 0
+fi
+if [ "${sup_version}" = "${have}" ]; then
+	echo "pitchfork-refresh: OK: the supervisor runs pitchfork ${have}, the installed CLI"
+	exit 0
+fi
+if [ "${check}" = true ]; then
+	echo "pitchfork-refresh: FAIL: the supervisor runs pitchfork ${sup_version}, the installed CLI is ${have}" >&2
+	echo 'pitchfork-refresh: run "mise -C ~ run host:pitchfork-refresh" (it prints the daemons a restart interrupts)' >&2
+	exit 1
+fi
+
+# Long-running daemons (no cron schedule) must be running again afterwards; cron runs in flight are stopped and reported.
+running="$(pitchfork list --json 2>/dev/null | jq -r '.[] | select(.status == "running" or .status == "waiting") | "\(.id) \(.pid // "-")"')" ||
+	fail "cannot list daemons before the restart"
+keep=""
+oldpids=""
+if [ -z "${running}" ]; then
+	echo "pitchfork-refresh: the restart interrupts no running daemon"
+else
+	echo "pitchfork-refresh: the restart stops these daemons:"
+	while read -r id pid; do
+		[ -n "${id}" ] || continue
+		cron="$(pitchfork status --json "${id}" 2>/dev/null | jq -r '.cron_schedule // empty')" ||
+			fail "cannot read the status of ${id}"
+		if [ -n "${cron}" ]; then
+			echo "pitchfork-refresh:   ${id} (pid ${pid}): cron run in flight, stopped; it runs again at its next schedule"
+		else
+			echo "pitchfork-refresh:   ${id} (pid ${pid}): long-running, started again afterwards"
+			keep="${keep} ${id}"
+		fi
+		case "${pid}" in '' | - | *[!0-9]*) ;; *) oldpids="${oldpids} ${pid}" ;; esac
+		# `pitchfork stop` gives up after its 27 s IPC timeout while the supervisor keeps stopping the daemon, and on
+		# macOS the supervisor's stop timeout runs about three times its configured length (it counts poll sleeps,
+		# not wall time), so wait for the stop to finish instead of trusting the CLI's exit status.
+		pitchfork stop "${id}" >/dev/null 2>&1 || true
+		waited=0
+		while :; do
+			case "$(daemon_status "${id}")" in running | stopping | waiting) ;; *) break ;; esac
+			[ "${waited}" -lt "${stop_wait}" ] || fail "${id} is still running ${stop_wait}s after \`pitchfork stop\`; nothing was restarted"
+			sleep 2
+			waited=$((waited + 2))
+		done
+	done <<EOF
+${running}
+EOF
+fi
+
+managed=launchd
+if [ "$(uname -s)" = Darwin ] && launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then
+	echo "pitchfork-refresh: supervisor ${sup_version} -> ${have} through the launchd job: launchctl kickstart -k gui/$(id -u)/${label}"
+	launchctl kickstart -k "gui/$(id -u)/${label}" || fail "launchctl kickstart -k gui/$(id -u)/${label} failed"
+else
+	managed=none
+	echo "pitchfork-refresh: supervisor ${sup_version} -> ${have} (auto-started, no service manager): pitchfork supervisor start --force"
+	pitchfork supervisor start --force || fail "pitchfork supervisor start --force failed"
+fi
+
+waited=0
+while :; do
+	if json="$(pitchfork supervisor status --json 2>"${errf}")" &&
+		[ "$(printf '%s' "${json}" | jq -r '.status // empty' 2>/dev/null)" = up ] &&
+		! grep -qE "${mismatch_re}" "${errf}"; then
+		break
+	fi
+	[ "${waited}" -lt "${settle}" ] ||
+		fail "no supervisor on pitchfork ${have} answered within ${settle}s: $(tr '\n' ' ' <"${errf}")"
+	sleep 2
+	waited=$((waited + 2))
+done
+echo "pitchfork-refresh: the supervisor answers on pitchfork ${have}"
+
+missing=""
+for id in ${keep}; do
+	# Under launchd, `run --boot` starts boot_start daemons itself; give it the settle time before starting one here.
+	waited=0
+	while [ "${managed}" = launchd ] && [ "$(daemon_status "${id}")" != running ] && [ "${waited}" -lt "${settle}" ]; do
+		sleep 2
+		waited=$((waited + 2))
+	done
+	if [ "$(daemon_status "${id}")" != running ]; then
+		pitchfork start "${id}" >/dev/null 2>&1 || true
+	fi
+	st="$(pitchfork status --json "${id}" 2>/dev/null | jq -r '"\(.status // "unknown") pid \(.pid // "-")"')"
+	echo "pitchfork-refresh:   ${id}: ${st}"
+	case "${st}" in running*) ;; *) missing="${missing} ${id}" ;; esac
+done
+leaked=""
+for pid in ${oldpids}; do
+	if kill -0 "${pid}" 2>/dev/null && [ -z "$(pitchfork list --json 2>/dev/null | jq -r --argjson p "${pid}" '.[] | select(.pid == $p) | .id')" ]; then
+		leaked="${leaked} ${pid}"
+	fi
+done
+[ -z "${leaked}" ] || fail "old daemon pid(s)${leaked} still run outside pitchfork after the restart; stop them by pid"
+[ -z "${missing}" ] || fail "not running after the restart:${missing}; check \`pitchfork logs <id> -n 50 --no-pager\`"
+echo "pitchfork-refresh: OK: refreshed to pitchfork ${have}"

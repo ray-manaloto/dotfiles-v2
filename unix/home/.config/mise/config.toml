@@ -497,6 +497,14 @@ exclude = ["*"]
 "~/.zcode/cli/setting.json" = { main_checkout = true }
 "~/.zshenv" = { main_checkout = true }
 
+# After `mise bootstrap` installs tools (the pc, VM and container lock-step syncs run `--only dotfiles,tools,task`),
+# restart the pitchfork supervisor only if it runs another pitchfork than the one now installed. mise reloads the launchd
+# agent only when its plist changes, and an auto-started supervisor never restarts itself. A failed refresh fails the
+# bootstrap on purpose. The Mac host sync runs no bootstrap and calls the same task as its own step (docs/mise-services.md).
+[bootstrap.hooks.post-tools]
+description = "Restart the pitchfork supervisor if it runs an older pitchfork (host:pitchfork-refresh)"
+run = 'mise -C "$HOME" run -q host:pitchfork-refresh </dev/null'
+
 [bootstrap.hooks.pre-dotfiles]
 run = '''
 if [ -z "${CI:-}" ] && [ "${DOTFILES_ALLOW_WORKTREE_DOTFILES:-}" != "1" ] && command -v git >/dev/null 2>&1; then

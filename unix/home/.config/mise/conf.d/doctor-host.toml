@@ -112,3 +112,12 @@ case " $got " in *" $want "*) ;; *) echo "shipkit-pinned-installed: pinned $want
 '''
 hint = "Run `mise -C ~/.config/mise install --locked` (the VM and pc get it from `mise run vm:sync` / `pc:sync`); the pin is the github:ray-manaloto/shipkit line in config.toml and the release must ship an asset for this platform."
 timeout = "30s"
+
+# pitchfork never restarts its supervisor after mise installs a new pitchfork, and its version check is only the IPC
+# handshake warning (docs/mise-services.md "Refreshing the supervisor"). Skips repo-scoped runs and CI: those gates must
+# not go red on host state between a merge and its lock-step sync, which refreshes the supervisor.
+[doctor.checks.pitchfork-supervisor-version]
+description = "The running pitchfork supervisor runs the installed pitchfork version (no supervisor running also passes)"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else mise -C ~ run -q host:pitchfork-refresh --check; fi'
+hint = "Run `mise -C ~ run host:pitchfork-refresh`: it prints the daemons it stops, restarts the supervisor through its launchd job (kickstart -k) or, for an auto-started one, `pitchfork supervisor start --force`, and fails unless the new one answers on the installed version. Never run `supervisor start --force` against the launchd-managed supervisor. The lock-step sync runs the refresh on every target."
+timeout = "300s"

@@ -12,7 +12,7 @@ listed at the end of this page.
 | A unit a package ships (ufw, nvidia-cdi-refresh) | `[bootstrap.services.<unit>]` with `state` and `enabled` | nothing; it starts and enables the unit |
 | launchd-only features (calendar schedule, own PATH, log paths) | `[bootstrap.macos.launchd.agents.<name>]` | `~/Library/LaunchAgents/dev.mise.<name>.plist` |
 | systemd-only features (timers, `Type=`, env files) | `[bootstrap.linux.systemd.units.<name>]` (pc schedules, including the `pc:update` timers) | `~/.config/systemd/user/dev.mise.<name>.{service,timer}` |
-| A daemon or cron job that should run while the machine is up | `~/.config/pitchfork/config.toml` (`boot_start = true` or `cron = {...}`) | supervised by the login pitchfork supervisor (Mac host and VM only) |
+| A daemon or cron job that should run while the machine is up | `~/.config/pitchfork/config.toml` (`boot_start = true` or `cron = {...}`) | supervised by the pitchfork supervisor: the `dev.mise.pitchfork-supervisor` launchd job where it is declared, otherwise one that `supervisor.auto_start` started on the first pitchfork call |
 
 ## Applying and checking
 
@@ -72,6 +72,36 @@ Two details matter:
   resolves `mise` through it: `~/.local/bin` on the host, `/usr/local/bin` on the VM.
 - **`--force`:** the supervisor runs with `--force`, so it replaces any supervisor that a shell
   started earlier. Daemons with `boot_start = true` come back on their own.
+
+Where no launchd job is declared (pc and the dev containers), pitchfork's default `supervisor.auto_start` starts a
+plain `supervisor run` (no `--boot`) on the first pitchfork call, and that supervisor fires the same crons.
+
+### Refreshing the supervisor
+
+mise installs a new pitchfork without restarting the supervisor: mise reloads the launchd agent only when its plist
+changes, and pitchfork never restarts itself. The old supervisor keeps running and every CLI call warns
+`CLI version X differs from supervisor version Y. Restart the supervisor with: pitchfork supervisor start --force`.
+That command is wrong for the launchd job: it replaces the job's process with a detached supervisor without `--boot`,
+the job exits 0 so `keep_alive_on_failure` never restarts it, and boot_start daemons stay down (the 2026-12-11 OpenCode
+outage). Run `mise -C ~ run host:pitchfork-refresh` instead. It does nothing unless the supervisor is stale; otherwise it
+prints the running daemons, stops them through pitchfork, restarts the supervisor (`launchctl kickstart -k
+gui/<uid>/dev.mise.pitchfork-supervisor` for the launchd job, `pitchfork supervisor start --force` for an auto-started
+one), starts any long-running daemon that did not come back, and fails unless the new supervisor answers on the
+installed version. The doctor check `pitchfork-supervisor-version` runs it with `--check`.
+
+The lock-step sync runs it on every target: the pc, VM and container syncs through the `[bootstrap.hooks.post-tools]`
+hook of their `mise bootstrap --only dotfiles,tools,task`, the Mac host as the last step of its plan (it runs no
+bootstrap). Measured on 2026-12-19 with a throwaway launchd job:
+
+- A lock-step runner keeps running through the kickstart even when a `sync-watch` cron run started it: `sync:all
+  --trigger` starts the runner in its own session, and pitchfork and launchd signal only process groups.
+- launchd gives the job 5 s (`exit timeout = 5`, and `[bootstrap.macos.launchd.agents]` has no key to change it) before
+  SIGKILL. A bare kickstart while a daemon is still stopping (opencode allows 20 s) orphans that daemon: the new
+  supervisor re-adopts it without its log capture and `--boot` starts a second copy. Stopping the daemons through
+  pitchfork first, as the task does, makes the supervisor exit within the 5 s and avoids both.
+- On macOS pitchfork's stop timeout runs about three times its configured length (it counts poll sleeps, not wall time),
+  and `pitchfork stop` gives up after its 27 s IPC timeout while the supervisor keeps stopping the daemon, so the task
+  waits on the daemon's status rather than the CLI's exit status.
 
 ## Not managed by mise
 

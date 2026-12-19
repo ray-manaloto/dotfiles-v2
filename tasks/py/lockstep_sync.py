@@ -431,6 +431,21 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                         ' mise -C "$HOME" run -q codex:hook-trust --check </dev/null',
                     ],
                 ),
+                # Last: restart the pitchfork supervisor only when it runs another pitchfork than the installed one (this
+                # target runs no `mise bootstrap`, so the post-tools hook the other targets use never fires here). It
+                # stops supervised daemons first and kickstarts the launchd job; this runner is in its own session, so
+                # it survives even when a sync-watch cron run started it (measured 2026-12-19, docs/mise-services.md).
+                (
+                    "pitchfork-supervisor",
+                    [
+                        "mise",
+                        "-C",
+                        str(Path.home()),
+                        "run",
+                        "-q",
+                        "host:pitchfork-refresh",
+                    ],
+                ),
             ],
             "doctor": "mac-host",
         },
