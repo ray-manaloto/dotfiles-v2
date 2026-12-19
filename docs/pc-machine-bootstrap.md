@@ -522,8 +522,11 @@ and desktop alerts and the weekly heartbeat are unavailable.
 
 `pc:sync` bootstraps only `dotfiles,tools,task`, and `pc:up` installs mise and then runs `pc:sync`.
 Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
-`linux-systemd-units`), so a merged change to pc's system files does not reach the host by itself;
-`mise run pc:doctor` reports it as `pc resources differ` with the command to run.
+`linux-systemd-units`). The nightly `pc:update --scheduled` window applies them (D156, see
+[pc updates](#pc-updates)): it runs `pc:apply-system --apply --allow-runner-change --hold-firewall`, so a
+merged change to pc's system files reaches the host the next night without a manual step. Until then, and for
+firewall content (which the nightly run holds), `mise run pc:doctor` reports the drift as
+`pc resources differ` with the command to run.
 
 After syncing the merged D46 change, the owner can install and load the pc development
 sysctls with `mise run pc:apply-system --apply --allow-runner-change && ssh -t pc sudo sysctl -p /etc/sysctl.d/90-dotfiles-dev.conf`.
@@ -559,6 +562,13 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
    succeeds. It never restarts `gha-fence` or the cooling units.
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
+6. `--hold-firewall` (what the unattended nightly run passes) refuses the whole run with exit 6 and a `FIREWALL` line
+   per resource when firewall content would change: a `firewall` resource, or a file or service whose name carries
+   `ufw`, `fence`, `netguard`, `iptables`, `nftables` or `firewall`. Bootstrap applies by part and has no per-file
+   filter, so a held firewall file holds the other changes of that night too. Without the flag the task behaves as before.
+
+On the pc host itself (`MISE_ENV` holds `pc`) the task runs its payload directly instead of over `ssh pc`,
+which does not resolve from pc.
 
 ## pc updates
 
@@ -571,14 +581,43 @@ This replaces the earlier rule that upgrading pc needs owner approval each time.
 |---|---|
 | `mise run pc:update --detect` | Hourly detector (`pc-update-detect.timer`). Runs `checkupdates` on a temporary database, keeps the relevant classes (kernel, firmware and drivers; container runtime and tailscale; mise and jdx tooling; Omarchy), checks `arch-audit`, Omarchy tags and the `actions/runner` release, and writes `~/.local/state/dotfiles-v2/pc-update/detect.json`. |
 | `mise run pc:update --plan` | Runs the detector (refreshing `detect.json`) and prints what a run would do. Stops and restarts nothing. |
-| `mise run pc:update --dry-run` | The same preflight and a report of what would be drained and stopped. Takes Omarchy's lock and refreshes `detect.json`, but stops nothing, writes no run state and sends no notice. |
-| `mise run pc:update` | The update: take Omarchy's lock, drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly and list any that had a live agent, run `omarchy update -y` (never `pacman`), reboot only when the reboot marker or a kernel mismatch says so, then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
-| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active. |
+| `mise run pc:update --dry-run` | The same preflight and a report of what would be applied, rebuilt, drained and stopped: a `system-files` step (the `pc:apply-system` preview: `nothing to apply` or the changes it would apply) and a `runner-image` step (`current` or the rebuild it would do). Takes Omarchy's lock and refreshes `detect.json`, but applies nothing, builds nothing, stops nothing, writes no run state and sends no notice. |
+| `mise run pc:update` | The update: take Omarchy's lock, apply declared system files and rebuild a stale runner image (below), drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly and list any that had a live agent, run `omarchy update -y` (never `pacman`), reboot only when the reboot marker or a kernel mismatch says so, then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
+| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update, declared system-file drift or a stale runner image is pending, and it defers when a runner job is active. |
 | `/usr/local/sbin/hw-notify` | Carries the report to the owner (via `sudo -n`). |
 | doctor `pc-updates-current` | Red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours. Skipped in repo scope and when pc is unreachable. |
 
-The schedules are mise-declared systemd user timers <!-- env-policy: ok the supervisor that runs pitchfork cron exists only on the Mac host and VM, a mechanism --> like `host-reclaim` and `harness-upgrade`. Apply them with
-`mise run pc:apply-system --apply` (add `--allow-runner-change` for the runner Dockerfile).
+The schedules are mise-declared systemd user timers <!-- env-policy: ok the supervisor that runs pitchfork cron exists only on the Mac host and VM, a mechanism --> like `host-reclaim` and `harness-upgrade`. The nightly
+window applies a change to them; `mise run pc:apply-system --apply` (add `--allow-runner-change` for runner
+content) applies one at once.
+
+### System files and the runner image in the window (D156)
+
+Every run (`--scheduled`, manual and `--dry-run`) first previews declared system files with
+`pc:apply-system --allow-runner-change --hold-firewall` and reads the runner image record. Both are
+non-mutating and run before any slot is touched.
+
+- **System files.** When the preview shows changes, the run applies them with the same task and `--apply`,
+  inside Omarchy's update lock. `pc:apply-system` keeps its own guards: it refuses while a slot runs a job,
+  stops the idle slots for the apply and starts them again. `pc:update` does not drain first, because the
+  declared slot services are `running` and a slot it had stopped would itself read as drift. Exit 3, 5 or 75
+  from the task (checkout not a clean `main`, busy slot, sync lock held) defers to the next 30-minute slot
+  without a failure backoff; any other unexpected answer is a failed run (one notice, then the 20-hour backoff).
+- **Firewall content is held.** No owner ruling sanctions an unattended firewall change, so `--hold-firewall`
+  makes the task refuse the night's apply. The owner gets one notice per distinct set of held resources, and
+  `pc:doctor` stays red until `mise run pc:apply-system --apply --allow-runner-change` is run by hand.
+- **Runner image.** Before this change nothing rebuilt `local/gha-runner` after its Dockerfile changed: the
+  only builder is the manual `sudo gha-slot build` (`docker build -t <image> -f /etc/gha-runner/Dockerfile`).
+  The run now rebuilds when `~/.local/state/dotfiles-v2/pc-update/runner-image.json` does not name the sha256
+  of the Dockerfile on pc and the current image id; the record is written only after a successful build, so a
+  failed build, a hand-applied Dockerfile and the first run all rebuild. Build first, swap after:
+  `docker build -t` moves the tag only on success, so a failed build leaves the old image and the running
+  slots as they were. After a successful build the run drains the idle slots and starts them again so they
+  take the new image (a busy slot takes it at its next job).
+- **Scope of a system-only night.** With no relevant update and no reboot owed, a scheduled run stops no
+  container and runs no `omarchy update`.
+- **Report.** The owner's notice ends with `system files: ...; runner image: ...` (what was applied and
+  rebuilt, `nothing to apply`, or why a step was held or failed). A tick that changes nothing stays silent.
 
 `/etc/gha-runner/Dockerfile` is tracked at `unix/home/.config/mise/assets/pc/gha-runner.Dockerfile`
 and Renovate bumps its `RUNNER_VERSION`, `MISE_VERSION`, `SCCACHE_VERSION` and `UV_VERSION`

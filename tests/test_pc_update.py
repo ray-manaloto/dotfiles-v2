@@ -254,8 +254,37 @@ def _run_args(**kw):
     import argparse
 
     return argparse.Namespace(
-        **{"dry_run": False, "scheduled": False, "drain_cap_minutes": 1, **kw}
+        **{
+            "dry_run": False,
+            "scheduled": False,
+            "drain_cap_minutes": 1,
+            "checkout": "",
+            **kw,
+        }
     )
+
+
+def _system(status="nothing", changes=(), held=(), detail=""):
+    return {
+        "status": status,
+        "changes": list(changes),
+        "held": list(held),
+        "detail": detail,
+    }
+
+
+_CURRENT_IMAGE = {
+    "status": "current",
+    "image": "local/gha-runner:latest",
+    "image_id": "sha256:old",
+    "sha256": "aa",
+    "detail": "local/gha-runner:latest is current",
+}
+_STALE_IMAGE = {
+    **_CURRENT_IMAGE,
+    "status": "stale",
+    "detail": "no build is recorded for the Dockerfile on pc",
+}
 
 
 def _patch_run(monkeypatch, tmp_path, host):
@@ -271,6 +300,9 @@ def _patch_run(monkeypatch, tmp_path, host):
     monkeypatch.setattr(pu, "drain", lambda report, cap, stop: True)
     monkeypatch.setattr(pu, "verification", lambda report, checkout: None)
     monkeypatch.setattr(pu, "refresh_detect", lambda report: None)
+    # A clean host by default: nothing to apply and a current runner image.
+    monkeypatch.setattr(pu, "apply_system", lambda checkout, apply: _system())
+    monkeypatch.setattr(pu, "image_state", lambda: dict(_CURRENT_IMAGE))
 
 
 def test_an_exception_mid_update_restores_what_was_stopped(monkeypatch, tmp_path):
@@ -598,3 +630,324 @@ def test_an_unreadable_container_state_after_a_unit_stop_is_not_taken_as_stopped
     report = pu.new_report("run", "20261214T000005")
     pu.stop_containers(report, False)
     assert ["-t", "30", "acu-trial"] in _calls(host, "docker", "stop")
+
+
+# --- system files and the runner image in the window (D156) -------------------------------------
+
+PREVIEW_TAIL = (
+    "pc:apply-system: preview only; rerun with --apply to apply the changes above"
+)
+
+
+@pytest.mark.parametrize(
+    ("rc", "out", "status"),
+    [
+        (0, "pc:apply-system: nothing to apply\n", "nothing"),
+        (0, f"CHANGE update file:/etc/x\n{PREVIEW_TAIL}\n", "changes"),
+        (
+            0,
+            "CHANGE update file:/etc/x\npc:apply-system: applied; plan is clean\n",
+            "applied",
+        ),
+        (
+            6,
+            "CHANGE update file:/etc/ufw/after.rules\n"
+            "FIREWALL file:/etc/ufw/after.rules (update)\nREFUSE firewall content\n",
+            "held",
+        ),
+        # A refusal without a FIREWALL line is a broken plan, not a hold.
+        (
+            6,
+            "CHANGE unknown service:x\nREFUSE service:x has an unknown state\n",
+            "failed",
+        ),
+        (
+            3,
+            "pc:apply-system: refusing, checkout has uncommitted changes\n",
+            "deferred",
+        ),
+        (5, "pc:apply-system: refusing, a runner slot is busy\n", "deferred"),
+        (75, "pc:apply-system: another sync holds the lock\n", "deferred"),
+        # Fail closed: silence, a line that only contains the phrase, an older task that does not know
+        # the flag, and every other exit are failures, never a clean host.
+        (0, "", "failed"),
+        (0, "pc:apply-system dry-run (pc, preview): nothing to apply\n", "failed"),
+        (2, "error: unexpected argument '--hold-firewall'\n", "failed"),
+        (4, "pc:apply-system: pc is offline\n", "failed"),
+        (
+            7,
+            "pc:apply-system: a gha-slot unit changed ActiveEnterTimestamp\n",
+            "failed",
+        ),
+        (8, "pc:apply-system: drift remains after apply:\n", "failed"),
+        (9, "pc:apply-system: a bootstrap stage failed\n", "failed"),
+        (1, "pc:apply-system: nothing to apply\n", "failed"),
+    ],
+)
+def test_apply_system_answer_is_read_fail_closed(rc, out, status):
+    assert pu.read_apply_result(rc, out)["status"] == status
+
+
+def test_apply_system_answer_lists_changes_and_held_resources_once():
+    result = pu.read_apply_result(
+        6,
+        "CHANGE update file:/etc/ufw/after.rules\nCHANGE update file:/etc/x\n"
+        "FIREWALL file:/etc/ufw/after.rules (update)\nCHANGE update file:/etc/x\n",
+    )
+    assert result["changes"] == [
+        "update file:/etc/ufw/after.rules",
+        "update file:/etc/x",
+    ]
+    assert result["held"] == ["file:/etc/ufw/after.rules"]
+
+
+class _Drift:
+    """Stands in for pc:apply-system: one answer for the preview, one for the apply."""
+
+    def __init__(self, preview, applied=None):
+        self.preview, self.applied, self.applies = preview, applied, []
+
+    def __call__(self, checkout, apply):
+        self.applies.append(apply)
+        return self.applied if apply else self.preview
+
+
+def _quiet_host(monkeypatch, tmp_path, drift, image=None):
+    """A scheduled night with no relevant update and no reboot owed."""
+    host = _Host()
+    _patch_run(monkeypatch, tmp_path, host)
+    state = {
+        "relevant": [],
+        "reboot": {"required": False, "marker": False, "kernel_mismatch": False},
+        "total_pending": 0,
+    }
+    monkeypatch.setattr(pu, "detect", lambda *a, **k: state)
+    monkeypatch.setattr(pu, "apply_system", drift)
+    monkeypatch.setattr(pu, "image_state", lambda: dict(image or _CURRENT_IMAGE))
+    monkeypatch.setattr(pu, "slot_units", lambda: [])
+
+    def no_update(report):
+        raise AssertionError("a system-only night must not run omarchy update")
+
+    monkeypatch.setattr(pu, "run_update", no_update)
+    return host
+
+
+def _notices(host):
+    return [c[4] for c in host.calls if c[:3] == ["sudo", "-n", pu.NOTIFY]]
+
+
+CHANGED = _system("changes", ["update file:/etc/gha-runner/README.md"])
+APPLIED = _system("applied", ["update file:/etc/gha-runner/README.md"])
+
+
+def test_a_scheduled_tick_on_a_clean_host_changes_nothing_and_stays_silent(
+    monkeypatch, tmp_path
+):
+    drift = _Drift(_system())
+    host = _quiet_host(monkeypatch, tmp_path, drift)
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+    assert drift.applies == [False]
+    assert _notices(host) == []
+    assert not (tmp_path / "last-report.json").exists()
+
+
+def test_a_drift_only_night_applies_and_reports_without_stopping_containers(
+    monkeypatch, tmp_path
+):
+    drift = _Drift(CHANGED, APPLIED)
+    host = _quiet_host(monkeypatch, tmp_path, drift)
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+    assert drift.applies == [False, True]
+    assert _calls(host, "docker", "stop") == []
+    assert _calls(host, "sudo", "-n", "systemctl", "stop") == []
+    (notice,) = _notices(host)
+    assert (
+        "system files: applied 1 change(s): update file:/etc/gha-runner/README.md"
+        in notice
+    )
+    assert "runner image: local/gha-runner:latest is current" in notice
+    assert json.loads((tmp_path / "last-report.json").read_text())["outcome"] == "ok"
+
+
+def _build_host(monkeypatch, tmp_path, build_rc):
+    host = _quiet_host(monkeypatch, tmp_path, _Drift(_system()), image=_STALE_IMAGE)
+    real = host.sh
+
+    def sh(argv, **kw):
+        if argv[:3] == ["sudo", "-n", pu.GHA_SLOT]:
+            host.calls.append(list(argv))
+            return build_rc, "" if build_rc == 0 else "step 4/9 failed"
+        if argv[:3] == ["docker", "image", "inspect"]:
+            return 0, "sha256:new\n"
+        return real(argv, **kw)
+
+    def drain(report, cap, stop):
+        host.calls.append(["drain"])
+        return True
+
+    monkeypatch.setattr(pu, "sh", sh)
+    monkeypatch.setattr(pu, "drain", drain)
+    return host
+
+
+def test_a_stale_image_is_built_before_any_slot_is_stopped_and_recorded_after(
+    monkeypatch, tmp_path
+):
+    host = _build_host(monkeypatch, tmp_path, build_rc=0)
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+    order = [c for c in host.calls if c == ["drain"] or c[2:] == [pu.GHA_SLOT, "build"]]
+    assert order == [["sudo", "-n", pu.GHA_SLOT, "build"], ["drain"]]
+    record = json.loads((tmp_path / "runner-image.json").read_text())
+    assert (record["dockerfile_sha256"], record["image_id"]) == ("aa", "sha256:new")
+    assert _calls(host, "docker", "stop") == []
+    (notice,) = _notices(host)
+    assert "runner image: rebuilt local/gha-runner:latest" in notice
+    assert not (tmp_path / "run.json").exists()
+
+
+def test_a_failed_build_keeps_the_old_image_records_nothing_and_stops_no_slot(
+    monkeypatch, tmp_path
+):
+    host = _build_host(monkeypatch, tmp_path, build_rc=1)
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_FAILED
+    assert ["drain"] not in host.calls
+    assert not (tmp_path / "runner-image.json").exists()
+    last = json.loads((tmp_path / "last-report.json").read_text())
+    assert last["outcome"] == "failed"
+    assert last["errors"][-1]["code"] == "image-build-failed"
+    assert "the old image stays" in _notices(host)[0]
+
+
+def test_held_firewall_drift_applies_nothing_and_is_reported_once_per_set(
+    monkeypatch, tmp_path
+):
+    held = _system(
+        "held",
+        ["update file:/etc/ufw/after.rules"],
+        ["file:/etc/ufw/after.rules"],
+        "firewall content would change (file:/etc/ufw/after.rules); held for the owner",
+    )
+    drift = _Drift(held)
+    host = _quiet_host(monkeypatch, tmp_path, drift)
+    for _ in range(3):
+        assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+    assert True not in drift.applies
+    assert len(_notices(host)) == 1 and "file:/etc/ufw/after.rules" in _notices(host)[0]
+    assert not (tmp_path / "last-report.json").exists()
+    drift.preview = {**held, "held": ["service:ufw"]}
+    pu.cmd_run(_run_args(scheduled=True))
+    assert len(_notices(host)) == 2
+
+
+def test_a_busy_slot_at_apply_time_defers_without_a_failure_backoff(
+    monkeypatch, tmp_path
+):
+    deferred = _system("deferred", detail=pu.APPLY_DEFER_EXITS[5])
+    drift = _Drift(CHANGED, deferred)
+    host = _quiet_host(monkeypatch, tmp_path, drift)
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+    assert drift.applies == [False, True]
+    assert _notices(host) == []
+    assert not (tmp_path / "last-report.json").exists()
+    assert pu.recent_failure(pu.time.time()) is False
+
+
+def test_an_unreadable_preview_fails_once_then_backs_off(monkeypatch, tmp_path):
+    drift = _Drift(_system("failed", detail="pc:apply-system rc=2 unexpected argument"))
+    host = _quiet_host(monkeypatch, tmp_path, drift)
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_FAILED
+    last = json.loads((tmp_path / "last-report.json").read_text())
+    assert last["errors"][-1]["code"] == "system-check-failed"
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+    assert drift.applies == [False]  # the second tick backed off before the preview
+    assert len(_notices(host)) == 1
+
+
+def test_dry_run_reports_the_system_and_image_steps_and_applies_nothing(
+    monkeypatch, tmp_path, capsys
+):
+    preview = _system("changes", [f"update file:{pu.RUNNER_DOCKERFILE}"])
+    drift = _Drift(preview)
+    host = _quiet_host(monkeypatch, tmp_path, drift)
+    assert pu.cmd_run(_run_args(scheduled=True, dry_run=True)) == pu.EXIT_OK
+    steps = {s["name"]: s for s in json.loads(capsys.readouterr().out)["steps"]}
+    assert steps["system-files"]["status"] == "would"
+    assert pu.RUNNER_DOCKERFILE in steps["system-files"]["detail"]
+    assert steps["runner-image"]["status"] == "would"
+    assert "its Dockerfile is among the changes" in steps["runner-image"]["detail"]
+    assert "containers" not in steps and "omarchy-update" not in steps
+    assert drift.applies == [False]
+    assert not any(c[2:3] == [pu.GHA_SLOT] for c in host.calls)
+
+
+def test_a_failed_apply_still_runs_the_pending_os_update_and_fails_the_report(
+    monkeypatch, tmp_path
+):
+    host = _Host()
+    _patch_run(monkeypatch, tmp_path, host)
+    monkeypatch.setattr(pu, "live_agent_containers", lambda names: [])
+    failed = _system("failed", ["update file:/etc/x"], detail="pc:apply-system rc=9")
+    monkeypatch.setattr(pu, "apply_system", _Drift(CHANGED, failed))
+    updates = []
+    monkeypatch.setattr(pu, "run_update", lambda report: updates.append(1) or True)
+    monkeypatch.setattr(
+        pu,
+        "reboot_state",
+        lambda now, prev=None: {
+            "required": False,
+            "marker": False,
+            "kernel_mismatch": False,
+        },
+    )
+    assert pu.cmd_run(_run_args()) == pu.EXIT_FAILED
+    assert updates == [1]
+    last = json.loads((tmp_path / "last-report.json").read_text())
+    assert [e["code"] for e in last["errors"]] == ["system-apply-failed"]
+    assert "system files: pc:apply-system rc=9" in _notices(host)[0]
+
+
+@pytest.mark.parametrize(
+    ("record", "inspect", "status", "reason"),
+    [
+        (
+            {"dockerfile_sha256": "SHA", "image": "img:1", "image_id": "sha256:a"},
+            (0, "sha256:a\n"),
+            "current",
+            "img:1 is current",
+        ),
+        (None, (0, "sha256:a\n"), "stale", "no build is recorded"),
+        (
+            {"dockerfile_sha256": "old", "image": "img:1", "image_id": "sha256:a"},
+            (0, "sha256:a\n"),
+            "stale",
+            "the Dockerfile changed",
+        ),
+        (
+            {"dockerfile_sha256": "SHA", "image": "img:1", "image_id": "sha256:b"},
+            (0, "sha256:a\n"),
+            "stale",
+            "not the recorded build",
+        ),
+        (None, (1, "Error: No such image: img:1"), "stale", "does not exist"),
+        (None, (1, "Cannot connect to the Docker daemon"), "unknown", "inspect failed"),
+    ],
+)
+def test_image_state_reads_the_build_record(
+    monkeypatch, tmp_path, record, inspect, status, reason
+):
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("FROM scratch\n")
+    monkeypatch.setattr(pu, "RUNNER_DOCKERFILE", str(dockerfile))
+    monkeypatch.setattr(pu, "STATE_DIR", str(tmp_path))
+    if record:
+        if record["dockerfile_sha256"] == "SHA":
+            record = {**record, "dockerfile_sha256": pu.dockerfile_sha256()}
+        (tmp_path / "runner-image.json").write_text(json.dumps(record))
+
+    def sh(argv, **kw):
+        return (0, "img:1\n") if argv[:3] == ["sudo", "-n", "jq"] else inspect
+
+    monkeypatch.setattr(pu, "sh", sh)
+    state = pu.image_state()
+    assert state["status"] == status and reason in state["detail"]

@@ -5,6 +5,7 @@
 #USAGE flag "--dry-run" help="Describe the task without connecting"
 #USAGE flag "--apply" help="Apply after the preview; without it the task only previews"
 #USAGE flag "--allow-runner-change" help="Permit gha-slot, gha-fence, ufw or firewall content to change (refused while any slot runs a job or is unmatched; active slot units are stopped for the apply and started again, never restarted by the task otherwise)"
+#USAGE flag "--hold-firewall" help="Refuse the whole run (exit 6, FIREWALL lines) when firewall content would change: ufw, the gha-fence, a firewall resource. The unattended nightly pc:update passes it"
 # pc:sync applies only `dotfiles,tools,task`; pc:up only installs mise and runs pc:sync. This is the one
 # path that applies the `files`, `services` and `firewall` parts, from the checkout pc:sync maintains
 # (same lock, clean tree, on main, HEAD contained in origin/main; the checkout is never advanced here).
@@ -20,21 +21,36 @@ host="${usage_host:-pc}"
 mode=preview
 [[ ${usage_apply:-false} == true ]] && mode=apply
 allow="${usage_allow_runner_change:-false}"
+hold="${usage_hold_firewall:-false}"
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
 if [[ ${usage_dry_run:-false} == true ]]; then
 	echo "pc:apply-system dry-run ($host, $mode): lock, require a clean checkout on main contained in origin/main, print mise bootstrap plan and dry-run for files,services,firewall,linux-systemd-units, refuse runner/ufw changes unless --allow-runner-change and no slot busy, then (with --apply) mise bootstrap --only files then services,firewall and changed systemd user units (linux,pc) and reload-or-restart only the changed non-runner units; fail if any gha-slot ActiveEnterTimestamp moved"
 	exit 0
 fi
 taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=tasks/lib/pc-host.sh
+source "$taskdir/../lib/pc-host.sh"
 helper_b64=$(base64 <"$taskdir/../py/pc_system_apply.py" | tr -d '\n')
-if ! ssh "${ssh_opts[@]}" -- "$host" true </dev/null >/dev/null 2>&1; then
+# On the pc host itself (the nightly pc:update runs there) the payload runs directly: `ssh pc` does not
+# resolve from pc. Every other caller keeps the ssh path and its options.
+on_host=false
+if [[ $host == pc ]] && pc_on_host; then on_host=true; fi
+if [[ $on_host == false ]] && ! ssh "${ssh_opts[@]}" -- "$host" true </dev/null >/dev/null 2>&1; then
 	echo "pc:apply-system: ${host} is offline (ssh connect failed); nothing applied" >&2
 	exit 4
 fi
-ssh "${ssh_opts[@]}" -- "$host" /bin/bash -euo pipefail -s -- "$mode" "$allow" "$helper_b64" <<'REMOTE'
+on_target() {
+	if [[ $on_host == true ]]; then
+		pc_run "$host" "$@"
+	else
+		ssh "${ssh_opts[@]}" -- "$host" "$@"
+	fi
+}
+on_target /bin/bash -euo pipefail -s -- "$mode" "$allow" "$helper_b64" "$hold" <<'REMOTE'
 mode=${1:?}
 allow=${2:?}
 helper_b64=${3:?}
+hold=${4:-false}
 lock_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2"
 mkdir -p "$lock_dir"
 exec 9>"$lock_dir/pc-sync.lock"
@@ -83,6 +99,7 @@ plan_json="$lock_dir/apply-system.plan.json"
 units_json="$lock_dir/apply-system.units.json"
 classify_flags=()
 [[ $allow == true ]] && classify_flags+=(--allow-runner-change)
+[[ $hold == true ]] && classify_flags+=(--hold-firewall)
 
 plan() {
 	# `plan -J` prints the report even when a resource is unknown; the classifier refuses what it cannot read.

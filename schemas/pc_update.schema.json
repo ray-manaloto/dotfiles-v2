@@ -26,7 +26,10 @@
         "update-failed",
         "reboot-failed",
         "reboot-missing",
-        "notify-failed"
+        "notify-failed",
+        "system-check-failed",
+        "system-apply-failed",
+        "image-build-failed"
       ]
     },
     "ReturnCode": {

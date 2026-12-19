@@ -5,10 +5,10 @@ Streamed to pc over ssh, stdlib only. Reads a plan report and decides what a sys
 
 * exit 0: nothing to apply
 * exit 10: changes, all safe to apply
-* exit 11: refused (runner-affecting change without --allow-runner-change, or a resource whose
-  state is unknown and is not created by the same plan)
+* exit 11: refused (runner-affecting change without --allow-runner-change, firewall content with
+  --hold-firewall, or a resource whose state is unknown and is not created by the same plan)
 
-Output lines are `CHANGE`, `RUNNER`, `MANUAL`, `REFUSE` and `RESTART <unit>`; the task greps them.
+Output lines are `CHANGE`, `RUNNER`, `MANUAL`, `FIREWALL`, `REFUSE` and `RESTART <unit>`; the task greps them.
 """
 
 import json
@@ -79,6 +79,10 @@ USER_SYSTEMD_UNITS = frozenset(
         "pc-update-window-timer",
     }
 )
+# Firewall content, by resource kind or a marker in its name: the ufw rule files and service, the gha-fence
+# unit and its rules. --hold-firewall (the unattended nightly pc:update) refuses a plan that changes any of it;
+# an unlisted new firewall name is still runner content, so it is never applied without --allow-runner-change.
+FIREWALL_MARKERS = ("ufw", "fence", "netguard", "iptables", "nftables", "firewall")
 APPLIED_KINDS = {
     "file",
     "directory",
@@ -101,6 +105,12 @@ def is_protected(kind: str, name: str) -> bool:
     return True
 
 
+def is_firewall(kind: str, name: str) -> bool:
+    return kind == "firewall" or any(
+        marker in name.lower() for marker in FIREWALL_MARKERS
+    )
+
+
 def is_cooling(name: str) -> bool:
     return any(marker in name for marker in COOLING_MARKERS)
 
@@ -114,7 +124,9 @@ def unit_file(name: str, created: set[str]) -> str:
     return SYSTEM_UNIT_DIR + base
 
 
-def decide(plan: dict, allow_runner: bool) -> tuple[int, list[str]]:
+def decide(
+    plan: dict, allow_runner: bool, hold_firewall: bool = False
+) -> tuple[int, list[str]]:
     resources = plan["resources"]
     created = {
         r["id"]["name"]
@@ -130,6 +142,7 @@ def decide(plan: dict, allow_runner: bool) -> tuple[int, list[str]]:
     refused = False
     restarts: list[str] = []
     runner = False
+    held = False
     for r in pending:
         kind, name, action = r["id"]["kind"], r["id"]["name"], r["action"]
         lines.append(f"CHANGE {action} {kind}:{name}")
@@ -141,6 +154,9 @@ def decide(plan: dict, allow_runner: bool) -> tuple[int, list[str]]:
                 f"REFUSE {kind}:{name} has an unknown state the apply cannot resolve"
             )
             continue
+        if hold_firewall and is_firewall(kind, name):
+            held = True
+            lines.append(f"FIREWALL {kind}:{name} ({action})")
         if is_protected(kind, name):
             runner = True
             lines.append(f"RUNNER {kind}:{name} ({action})")
@@ -156,6 +172,12 @@ def decide(plan: dict, allow_runner: bool) -> tuple[int, list[str]]:
         refused = True
         lines.append(
             "REFUSE runner or firewall content would change; rerun with --allow-runner-change after the slots are idle"
+        )
+    if held:
+        refused = True
+        lines.append(
+            "REFUSE firewall content would change; this unattended run holds it for the owner"
+            " (apply by hand: pc:apply-system --apply --allow-runner-change)"
         )
     if refused:
         return 11, lines
@@ -191,16 +213,18 @@ def unit_resources(report: dict) -> list[dict]:
 def main(argv: list[str]) -> int:
     if len(argv) < 2 or argv[0] != "classify":
         sys.stderr.write(
-            "usage: pc_system_apply.py classify PLAN.json [UNITS.json] [--allow-runner-change]\n"
+            "usage: pc_system_apply.py classify PLAN.json [UNITS.json] [--allow-runner-change] [--hold-firewall]\n"
         )
         return 2
     try:
         with open(argv[1], encoding="utf-8") as handle:
             plan = json.load(handle)
-        if len(argv) > 2 and argv[2] != "--allow-runner-change":
+        if len(argv) > 2 and not argv[2].startswith("--"):
             with open(argv[2], encoding="utf-8") as handle:
                 plan["resources"].extend(unit_resources(json.load(handle)))
-        code, lines = decide(plan, "--allow-runner-change" in argv[2:])
+        code, lines = decide(
+            plan, "--allow-runner-change" in argv[2:], "--hold-firewall" in argv[2:]
+        )
     except (OSError, ValueError, KeyError, TypeError) as error:
         sys.stderr.write(f"pc_system_apply: unreadable plan ({type(error).__name__})\n")
         return 12

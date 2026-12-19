@@ -289,6 +289,7 @@ def run_apply(
     first_enable: bool = False,
     unexpected_slot_start: bool = False,
     move_restarted_slots: bool = False,
+    hold: str = "false",
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
@@ -350,7 +351,7 @@ esac""",
     )
     b64 = base64.b64encode(HELPER.read_bytes()).decode()
     result = subprocess.run(
-        ["bash", "-euo", "pipefail", "-s", "--", mode, allow, b64],
+        ["bash", "-euo", "pipefail", "-s", "--", mode, allow, b64, hold],
         input=payload(),
         text=True,
         capture_output=True,
@@ -803,3 +804,82 @@ def test_unit_plan(helper, created, service, units, expected):
             ]
         )
     assert helper.decide({"resources": resources}, bool(service))[0] == expected
+
+
+# --- --hold-firewall (the unattended nightly pc:update) and the on-host path ----------------------
+
+FIREWALL_PLAN = {
+    "resources": [
+        res("file", "/usr/local/sbin/gha-slot", "update"),
+        res("file", "/etc/ufw/after.rules", "update"),
+    ]
+}
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"),
+    [
+        ("file", "/etc/ufw/before.rules"),
+        ("file", "/etc/gha-runner/fence6.rules"),
+        ("file", "/etc/systemd/system/gha-fence.service"),
+        ("service", "ufw"),
+        ("service", "gha-fence.service"),
+        ("firewall", "allow 22/tcp"),
+    ],
+)
+def test_hold_firewall_refuses_firewall_content_even_with_the_runner_flag(
+    helper: ModuleType, kind: str, name: str
+) -> None:
+    plan = {"resources": [res(kind, name, "update")]}
+    code, lines = helper.decide(plan, True, True)
+    assert code == 11 and f"FIREWALL {kind}:{name} (update)" in lines
+    # The manual path is unchanged: no FIREWALL line, applied with the runner flag.
+    code, lines = helper.decide(plan, True)
+    assert code == 10 and not [ln for ln in lines if ln.startswith("FIREWALL")]
+
+
+def test_hold_firewall_lets_runner_and_file_content_through(helper: ModuleType) -> None:
+    code, lines = helper.decide(RUNNER_PLAN, True, True)
+    assert code == 10 and not [ln for ln in lines if ln.startswith("FIREWALL")]
+
+
+def test_a_held_firewall_file_holds_the_whole_apply(tmp_path: Path, host: Path) -> None:
+    result, calls = run_apply(
+        tmp_path, allow="true", hold="true", plans=(FIREWALL_PLAN, CLEAN_PLAN)
+    )
+    assert result.returncode == 6, result.stdout + result.stderr
+    assert "FIREWALL file:/etc/ufw/after.rules (update)" in result.stdout
+    assert calls == []  # no stage ran and no slot was stopped
+
+
+def test_hold_firewall_still_applies_a_runner_change(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(
+        tmp_path, allow="true", hold="true", plans=(RUNNER_PLAN, CLEAN_PLAN)
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "pc:apply-system: applied; plan is clean" in result.stdout
+    assert any("--only files" in c for c in calls)
+
+
+def test_on_the_pc_host_the_payload_runs_directly_not_over_ssh(tmp_path: Path) -> None:
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    stub(bindir, "ssh", f'echo "$*" >> "{tmp_path}/ssh-calls"; exit 255')
+    stub(bindir, "flock", "exit 0")
+    result = subprocess.run(
+        ["bash", str(APPLY)],
+        text=True,
+        capture_output=True,
+        env={
+            **CLEAN_ENV,
+            "HOME": str(tmp_path),
+            "XDG_STATE_HOME": str(tmp_path / "state"),
+            "MISE_ENV": "linux,pc",
+            "PATH": f"{bindir}:{os.environ['PATH']}",
+        },
+    )
+    # The payload ran here and stopped at its first guard (this HOME has no checkout): not exit 4, no ssh.
+    assert result.returncode == 3 and "no checkout at" in result.stderr
+    assert not (tmp_path / "ssh-calls").exists()

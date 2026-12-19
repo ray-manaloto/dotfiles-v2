@@ -1,11 +1,11 @@
 #!/usr/bin/env -S usage exec bash
 # shellcheck shell=bash
-#MISE description="Update pc (Omarchy) in a drained, lock-held window: detect relevant updates, drain the gha-slot runners, stop containers, omarchy update -y, reboot only when required, verify, report"
+#MISE description="Update pc (Omarchy) in a lock-held window: apply declared system files (pc:apply-system), rebuild a stale runner image, detect relevant updates, drain the gha-slot runners, stop containers, omarchy update -y, reboot only when required, verify, report"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
 #USAGE flag "--detect" help="Only run the relevance detector and write its state file (the hourly timer runs this)"
 #USAGE flag "--plan" help="Non-mutating: print what a run would do now (busy slots, containers, live agents)"
-#USAGE flag "--dry-run" help="Take the update lock and report the drain, container stop, update and reboot it would do; stops, updates and reboots nothing"
-#USAGE flag "--scheduled" help="Nightly-window mode: do nothing unless a relevant update is pending, and defer when a runner job is active"
+#USAGE flag "--dry-run" help="Take the update lock and report the system-file apply, image rebuild, drain, container stop, update and reboot it would do; applies, builds, stops, updates and reboots nothing"
+#USAGE flag "--scheduled" help="Nightly-window mode: do nothing unless a relevant update, declared system-file drift or a stale runner image is pending, and defer when a runner job is active"
 #USAGE flag "--resume" help="After a reboot: bring docker, the containers and the runners back, verify, write the report (the boot-time unit runs this)"
 #USAGE flag "--drain-cap-minutes <minutes>" default="30" help="How long to wait for running jobs before the run aborts and restores the slots"
 # The update is always `omarchy update -y` (OMARCHY_PATH=/usr/share/omarchy); this task never calls pacman to change
@@ -48,6 +48,10 @@ else
 	flags=(--drain-cap-minutes "$cap")
 	[[ ${usage_dry_run:-false} == true ]] && flags+=(--dry-run)
 	[[ ${usage_scheduled:-false} == true ]] && flags+=(--scheduled)
+	# On the pc host the helper runs this checkout's pc:apply-system (the task tree that shipped the helper);
+	# over ssh it cannot know a remote path and uses pc's own checkout.
+	root=$(cd -- "$taskdir/../.." && pwd)
+	if [[ $host == pc ]] && pc_on_host && [[ $root =~ ^[A-Za-z0-9_./-]+$ ]]; then flags+=(--checkout "$root"); fi
 	# Hold the Omarchy update lock for the whole run; the helper refuses to run without the inherited lock fd.
 	pc_run "$host" /usr/bin/env OMARCHY_PATH=/usr/share/omarchy /usr/bin/omarchy-update-lock run "${py[@]}" run "${flags[@]}" <"$helper"
 fi

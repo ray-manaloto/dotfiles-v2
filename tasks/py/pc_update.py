@@ -10,10 +10,15 @@ Subcommands (every one prints one JSON document that matches schemas/pc_update.s
   arch-audit advisories, the newest Omarchy tag and the newest actions/runner release, and write
   ~/.local/state/dotfiles-v2/pc-update/detect.json (the file the `pc-updates-current` doctor row reads).
 * plan: non-mutating. Print what a run would do right now (busy slots, containers, live agents).
-* run: lock, drain the gha-slot runners, stop the containers, `omarchy update -y`, reboot only when required.
-  `--dry-run` takes the same lock and runs the same preflight, detector and checks, but stops nothing, updates
-  nothing and reboots nothing: it reports which slots are idle or busy, which containers it would stop and which of
-  those hold a live agent.
+* run: lock, apply declared system-file drift through `pc:apply-system` (which drains and restores the slots
+  itself; firewall content is held for the owner), rebuild the runner image when the Dockerfile on pc has no
+  recorded build (build first, then restart the idle slots onto it), drain the gha-slot runners, stop the
+  containers, `omarchy update -y`, reboot only when required. A scheduled run with only system-file or image
+  work stops no container and runs no update.
+  `--dry-run` takes the same lock and runs the same preflight, detector and checks, but applies nothing, builds
+  nothing, stops nothing, updates nothing and reboots nothing: it reports the system-file changes and the image
+  rebuild it would do, which slots are idle or busy, which containers it would stop and which of those hold a
+  live agent.
 * resume: after the reboot, bring the host back, run the verification commands and write the report.
 
 The update itself is always `omarchy update -y`; this module never calls pacman to change the system.
@@ -23,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -51,6 +57,16 @@ UPDATE_TIMEOUT_SECONDS = 3 * 3600
 REBOOT_WAIT_SECONDS = 15 * 60
 FAILURE_BACKOFF_SECONDS = 20 * 3600
 STALE_RUN_SECONDS = 4 * 3600
+RUNNER_CONFIG = "/etc/gha-runner/runner.json"
+GHA_SLOT = "/usr/local/sbin/gha-slot"
+APPLY_TIMEOUT_SECONDS = 30 * 60
+BUILD_TIMEOUT_SECONDS = 45 * 60
+# pc:apply-system exits that mean "not now", not "broken": the next window slot tries again, with no backoff.
+APPLY_DEFER_EXITS = {
+    3: "the pc checkout is not a clean main contained in origin/main",
+    5: "a runner slot is busy or its state is unknown",
+    75: "a sync holds the pc-sync lock",
+}
 
 # Exit codes (the pc:apply-system convention): 3 refused, 5 busy, 75 another update holds the lock.
 EXIT_OK, EXIT_FAILED, EXIT_REFUSED, EXIT_BUSY, EXIT_LOCKED = 0, 1, 3, 5, 75
@@ -756,6 +772,295 @@ def restore(report: dict) -> bool:
     return restored
 
 
+def sh_to_completion(argv, timeout, env=None, pass_fds=()):
+    """sh() for a step that must not be cut half way (a pacman transaction, a system-file apply, an image
+    build): a termination signal is noted, the child finishes, and the caller raises once it has exited.
+    Returns (returncode, output, signals noted)."""
+    pending: list[int] = []
+    old = {
+        sig: signal.signal(sig, lambda signum, frame: pending.append(signum))
+        for sig in (signal.SIGTERM, signal.SIGHUP)
+    }
+    try:
+        rc, out = sh(argv, timeout=timeout, env=env, pass_fds=pass_fds)
+    finally:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+    return rc, out, pending
+
+
+# ------------------------------------------------------------------------- system files and runner image
+
+
+def read_apply_result(rc: int, out: str) -> dict:
+    """What one `pc:apply-system` run said, read fail-closed from its exit code and its own closing lines.
+
+    status: `nothing` (plan clean), `changes` (a preview found work), `applied`, `held` (firewall content
+    would change), `deferred` (lock, busy slot, checkout not ready: try the next slot) or `failed`. Anything
+    not recognised is `failed`, so an unreadable answer never counts as a clean host."""
+    lines = [line.strip() for line in out.splitlines()]
+    changes = list(
+        dict.fromkeys(line[len("CHANGE ") :] for line in lines if line[:7] == "CHANGE ")
+    )
+    held = list(
+        dict.fromkeys(line.split()[1] for line in lines if line[:9] == "FIREWALL ")
+    )
+    result = {"status": "failed", "changes": changes, "held": held, "detail": ""}
+    if rc == 0 and "pc:apply-system: nothing to apply" in lines:
+        result["status"] = "nothing"
+    elif rc == 0 and "pc:apply-system: applied; plan is clean" in lines:
+        result["status"] = "applied"
+    elif rc == 0 and any(
+        line.startswith("pc:apply-system: preview only;") for line in lines
+    ):
+        result["status"] = "changes"
+    elif rc == 6 and held:
+        result["status"] = "held"
+        result["detail"] = (
+            f"firewall content would change ({', '.join(held)}); held for the owner"
+        )
+    elif rc in APPLY_DEFER_EXITS:
+        result["status"] = "deferred"
+        result["detail"] = APPLY_DEFER_EXITS[rc]
+    else:
+        tail = [line for line in lines if line][-2:]
+        result["detail"] = f"pc:apply-system rc={rc} {' | '.join(tail)}"[:300]
+    return result
+
+
+def apply_system(checkout: str, apply: bool) -> dict:
+    """Preview (or, with `apply`, apply) declared system files through the one guarded path. A runner change
+    is allowed because the task itself refuses while a slot is busy and stops the slots for the apply;
+    firewall content is held (no owner ruling sanctions an unattended firewall change)."""
+    argv = ["mise", "-C", checkout, "run", "pc:apply-system"]
+    argv += ["--allow-runner-change", "--hold-firewall"]
+    # On the host this helper inherits pc:update's own parsed flags (usage_dry_run and friends); the nested
+    # task must read only the flags passed here.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("usage_")}
+    env.update({"MISE_YES": "1", "MISE_ENV": "linux,pc"})
+    if not apply:
+        return read_apply_result(*sh(argv, timeout=APPLY_TIMEOUT_SECONDS, env=env))
+    rc, out, pending = sh_to_completion(
+        [*argv, "--apply"], APPLY_TIMEOUT_SECONDS, env=env
+    )
+    result = read_apply_result(rc, out)
+    result["signals"] = pending
+    return result
+
+
+def dockerfile_sha256() -> str:
+    with open(RUNNER_DOCKERFILE, "rb") as handle:
+        return hashlib.sha256(handle.read()).hexdigest()
+
+
+def image_state() -> dict:
+    """Is the runner image the recorded build of the Dockerfile on pc? status `current`, `stale` or `unknown`.
+
+    The record (runner-image.json, written only after a successful build) names the Dockerfile's sha256 and the
+    image id it produced, so a failed build, a hand-applied Dockerfile and a first run all read as stale."""
+    state = {"status": "unknown", "image": None, "image_id": None, "sha256": None}
+    try:
+        state["sha256"] = dockerfile_sha256()
+    except OSError as exc:
+        return {**state, "detail": f"cannot read {RUNNER_DOCKERFILE}: {exc}"[:200]}
+    rc, out = sh(["sudo", "-n", "jq", "-er", ".image", RUNNER_CONFIG], timeout=20)
+    if rc != 0 or not out.strip():
+        return {**state, "detail": f"cannot read .image from {RUNNER_CONFIG}"}
+    state["image"] = image = out.strip()
+    rc, out = sh(["docker", "image", "inspect", "-f", "{{.Id}}", image], timeout=30)
+    if rc != 0 and "no such image" not in out.lower():
+        return {**state, "detail": f"docker image inspect failed: {out.strip()[:150]}"}
+    state["image_id"] = out.strip() if rc == 0 else None
+    record = read_json(os.path.join(STATE_DIR, "runner-image.json"))
+    if state["image_id"] is None:
+        reason = "the image does not exist"
+    elif not isinstance(record, dict):
+        reason = "no build is recorded for the Dockerfile on pc"
+    elif record.get("dockerfile_sha256") != state["sha256"]:
+        reason = "the Dockerfile changed since the recorded build"
+    elif record.get("image") != image or record.get("image_id") != state["image_id"]:
+        reason = "the image is not the recorded build"
+    else:
+        return {**state, "status": "current", "detail": f"{image} is current"}
+    return {**state, "status": "stale", "detail": reason}
+
+
+def build_image(report: dict, image: dict) -> bool:
+    """`gha-slot build` (docker build -t): the tag moves only when the build succeeds, so a failure leaves the
+    old image and the running slots as they were. The record is written last."""
+    rc, out, pending = sh_to_completion(
+        ["sudo", "-n", GHA_SLOT, "build"], BUILD_TIMEOUT_SECONDS
+    )
+    if pending:
+        step(report, "runner-image", "ok" if rc == 0 else "failed", f"rc={rc}")
+        raise SystemExit(128 + pending[0])
+    if rc == 0:
+        rc, out = sh(
+            ["docker", "image", "inspect", "-f", "{{.Id}}", image["image"]], timeout=30
+        )
+    if rc != 0:
+        tail = " | ".join(out.strip().splitlines()[-2:])
+        fail_step(
+            report,
+            "runner-image",
+            "image-build-failed",
+            f"build of {image['image']} failed, the old image stays: rc={rc} {tail}",
+        )
+        return False
+    write_json(
+        os.path.join(STATE_DIR, "runner-image.json"),
+        {
+            "dockerfile_sha256": image["sha256"],
+            "image": image["image"],
+            "image_id": out.strip(),
+            "built_at": ts_ns(),
+        },
+    )
+    step(report, "runner-image", "ok", f"rebuilt {image['image']} ({image['detail']})")
+    return True
+
+
+def fail_step(report: dict, name: str, code: str, detail: str) -> None:
+    """fail() under the step's own name, so the owner's notice reads it by that name."""
+    report["errors"].append({"code": code, "detail": detail[:300]})
+    step(report, name, "failed", detail)
+
+
+def image_would_rebuild(system: dict, image: dict) -> bool:
+    return image["status"] == "stale" or (
+        system["status"] == "changes"
+        and any(c.endswith(f"file:{RUNNER_DOCKERFILE}") for c in system["changes"])
+    )
+
+
+def describe_system(report: dict, system: dict, image: dict) -> None:
+    """The two steps a dry run or an idle tick prints: what the system-file apply and the image step would do."""
+    status, changes = system["status"], system["changes"]
+    if status == "nothing":
+        step(report, "system-files", "ok", "nothing to apply")
+    elif status == "changes":
+        listed = ", ".join(changes) or "queued restarts only"
+        step(
+            report,
+            "system-files",
+            "would",
+            f"apply {len(changes)} change(s): {listed}",
+        )
+    elif status in ("held", "deferred"):
+        step(report, "system-files", "skipped", system["detail"])
+    else:
+        step(report, "system-files", "failed", system["detail"])
+    if image_would_rebuild(system, image):
+        why = (
+            image["detail"]
+            if image["status"] == "stale"
+            else "its Dockerfile is among the changes"
+        )
+        step(
+            report,
+            "runner-image",
+            "would",
+            f"rebuild {image['image'] or 'the runner image'} ({why}), then restart the idle slots onto it",
+        )
+    elif image["status"] == "current":
+        step(report, "runner-image", "ok", image["detail"])
+    else:
+        step(report, "runner-image", "failed", image["detail"])
+
+
+def run_system(report: dict, system: dict, checkout: str) -> dict:
+    """Apply the previewed system-file drift, then rebuild a stale runner image. Nothing here stops a slot:
+    pc:apply-system drains and restores its own, and a failed build leaves the old image tagged.
+    Returns {ok, applied, rebuilt, system: the last pc:apply-system answer}."""
+    done = {"ok": True, "applied": False, "rebuilt": False}
+    tried = system["status"] == "changes"
+    if tried:
+        system = apply_system(checkout, apply=True)
+        if system.get("signals"):
+            step(report, "system-files", "ok", f"interrupted: {system['status']}")
+            raise SystemExit(128 + system["signals"][0])
+    done["system"] = system
+    status, changes = system["status"], system["changes"]
+    if status == "applied":
+        done["applied"] = True
+        listed = ", ".join(changes) or "queued restarts"
+        step(
+            report, "system-files", "ok", f"applied {len(changes)} change(s): {listed}"
+        )
+    elif status == "nothing":
+        step(report, "system-files", "ok", "nothing to apply")
+    elif status in ("held", "deferred"):
+        step(report, "system-files", "skipped", system["detail"])
+    else:
+        done["ok"] = False
+        code = "system-apply-failed" if tried else "system-check-failed"
+        fail_step(report, "system-files", code, system["detail"] or status)
+    if status not in ("applied", "nothing", "held"):
+        step(
+            report, "runner-image", "skipped", "not checked: system files did not apply"
+        )
+        return done
+    image = image_state()
+    if image["status"] == "current":
+        step(report, "runner-image", "ok", image["detail"])
+    elif image["status"] == "stale":
+        done["rebuilt"] = build_image(report, image)
+        done["ok"] = done["ok"] and done["rebuilt"]
+    else:
+        done["ok"] = False
+        fail_step(report, "runner-image", "system-check-failed", image["detail"])
+    return done
+
+
+def system_note(report: dict) -> str:
+    """What the owner's notice says about system files and the runner image: applied, rebuilt or not needed."""
+    parts = []
+    for name, label in (
+        ("system-files", "system files"),
+        ("runner-image", "runner image"),
+    ):
+        found = [s for s in report["steps"] if s["name"] == name]
+        if found:
+            parts.append(f"{label}: {found[-1]['detail'] or found[-1]['status']}")
+    return "".join(f"; {part}" for part in parts)
+
+
+def notify_held_once(report: dict, held: list[str]) -> None:
+    """One notice per distinct set of held firewall changes, not one per 30-minute tick."""
+    path = os.path.join(STATE_DIR, "system-held.json")
+    names = sorted(held)
+    if (read_json(path) or {}).get("held") == names:
+        return
+    before = len(report["errors"])
+    notify(
+        report,
+        f"pc update: firewall drift is held for the owner ({', '.join(names)[:200]});"
+        " apply it with `mise run pc:apply-system --apply --allow-runner-change`",
+    )
+    if len(report["errors"]) == before:
+        write_json(path, {"held": names, "notified_at": ts_ns()})
+
+
+def quiet_exit(report: dict, system: dict) -> int:
+    """A scheduled tick that changed nothing: print the report, write no last-report, send no routine notice."""
+    held_path = os.path.join(STATE_DIR, "system-held.json")
+    if system["status"] == "held":
+        notify_held_once(report, system["held"])
+        report["outcome"] = "deferred"
+        ret(report, "deferred", system["detail"])
+    elif system["status"] == "deferred":
+        report["outcome"] = "deferred"
+        ret(report, "deferred", system["detail"])
+    else:
+        if os.path.exists(held_path):
+            os.unlink(held_path)
+        report["outcome"] = "ok"
+        ret(report, "nothing-relevant")
+    report["finished_at"] = ts_ns()
+    sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    return EXIT_OK
+
+
 def run_update(report: dict) -> bool:
     fd = int(os.environ["OMARCHY_UPDATE_LOCK_FD"])
     env = {
@@ -766,21 +1071,9 @@ def run_update(report: dict) -> bool:
     }
     # A termination signal must not make subprocess.run SIGKILL the update half way through a pacman
     # transaction: note it, let the update finish, then raise once the child has exited.
-    pending: list[int] = []
-    old = {
-        sig: signal.signal(sig, lambda signum, frame: pending.append(signum))
-        for sig in (signal.SIGTERM, signal.SIGHUP)
-    }
-    try:
-        rc, out = sh(
-            ["omarchy-update", "-y"],
-            timeout=UPDATE_TIMEOUT_SECONDS,
-            env=env,
-            pass_fds=(fd,),
-        )
-    finally:
-        for sig, handler in old.items():
-            signal.signal(sig, handler)
+    rc, out, pending = sh_to_completion(
+        ["omarchy-update", "-y"], UPDATE_TIMEOUT_SECONDS, env=env, pass_fds=(fd,)
+    )
     if pending:
         step(report, "omarchy-update", "ok" if rc == 0 else "failed", f"rc={rc}")
         raise SystemExit(128 + pending[0])
@@ -831,6 +1124,7 @@ def failed_verification_note(report: dict) -> str:
 
 
 def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -> int:
+    text += system_note(report)
     report["outcome"] = outcome
     report["finished_at"] = ts_ns()
     ret(
@@ -939,7 +1233,27 @@ def cmd_plan(args) -> int:
     return EXIT_OK
 
 
-def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
+def _run_mutating(
+    args, report, state, state_path, mode, reboot_owed, system, os_work
+) -> int:
+    # System files and the image come first, while Docker is known good and before anything is stopped:
+    # declared slot services are `running`, so a slot this run had stopped would itself read as drift.
+    done = run_system(report, system, args.checkout or checkout_dir())
+    if not os_work and done["ok"] and not done["applied"] and not done["rebuilt"]:
+        # Held, deferred, or the drift went away since the preview: nothing changed.
+        return quiet_exit(report, done["system"])
+    if not os_work and not done["rebuilt"]:
+        # Nothing was stopped and nothing needs a restart: verify and tell the owner what was applied.
+        verification(report, checkout_dir())
+        ok = done["ok"] and not any(v["exit"] for v in report["verification"].values())
+        return finish(
+            report,
+            "ok" if ok else "failed",
+            f"pc update {'ok' if ok else 'FAILED'}: {len(report['steps'])} steps"
+            f"{failed_verification_note(report)}",
+            state_path,
+            True,
+        )
     write_json(
         state_path,
         {
@@ -950,6 +1264,9 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
             "since": int(time.time()),
         },
     )
+    # With only a rebuilt image this drain is the swap: the build already succeeded, so the idle slots are
+    # stopped and started again to take the new image (a slot that stays busy keeps running and takes it
+    # at its next job).
     if not drain(report, args.drain_cap_minutes * 60, stop=True):
         restore(report)
         capped = bool(report["errors"]) and report["errors"][-1]["code"] == "drain-cap"
@@ -962,7 +1279,7 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
             state_path,
             True,
         )
-    if not stop_containers(report, False):
+    if os_work and not stop_containers(report, False):
         restore(report)
         return finish(
             report,
@@ -971,7 +1288,9 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
             state_path,
             True,
         )
-    if state["relevant"] or not reboot_owed:
+    if not os_work:
+        updated = True  # image swap only: no container stop, no update, no reboot
+    elif state["relevant"] or not reboot_owed:
         updated = run_update(report)
     else:
         step(
@@ -991,7 +1310,7 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
         if reboot["kernel_mismatch"]
         else "",
     }
-    if updated and reboot["required"]:
+    if os_work and updated and reboot["required"]:
         with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as handle:
             boot_id = handle.read().strip()
         # The state file says the reboot happened (resume reads it); the live report only says so once
@@ -1028,11 +1347,13 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
             )
         return EXIT_OK
     restored = restore(report)
-    refresh_detect(report)
+    if os_work:
+        refresh_detect(report)
     verification(report, checkout_dir())
     ok = (
         restored
         and updated
+        and done["ok"]
         and not any(v["exit"] for v in report["verification"].values())
     )
     return finish(
@@ -1074,18 +1395,38 @@ def cmd_run(args) -> int:
         return cmd_resume(args)
     state = detect()
     reboot_owed = state["reboot"]["required"]
-    if args.scheduled and not state["relevant"] and not reboot_owed:
-        step(report, "scheduled", "skipped", "nothing relevant is pending")
-        ret(report, "nothing-relevant")
-        report["outcome"] = "ok"
-        sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
-        return EXIT_OK
+    # A manual run always updates; a scheduled one only when the detector or a owed reboot says so.
+    os_work = bool(state["relevant"]) or reboot_owed or not args.scheduled
+    # The backoff comes before the system check, so a check that keeps failing sends one notice a night.
     if args.scheduled and recent_failure(time.time()):
         step(report, "scheduled", "skipped", "backing off after a failed run")
         report["outcome"] = "deferred"
         ret(report, "deferred", "backoff")
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
         return EXIT_OK
+    # Non-mutating: the pc:apply-system preview and the image record. Both run before any slot is touched.
+    system = apply_system(args.checkout or checkout_dir(), apply=False)
+    image = image_state()
+    system_work = system["status"] == "changes" or image["status"] == "stale"
+    if args.scheduled and not os_work and not system_work:
+        step(report, "scheduled", "skipped", "nothing relevant is pending")
+        describe_system(report, system, image)
+        if system["status"] == "failed" or image["status"] == "unknown":
+            # The host's declared state cannot be read: one notice, then the failure backoff.
+            detail = (
+                system["detail"] if system["status"] == "failed" else image["detail"]
+            )
+            report["errors"].append(
+                {"code": "system-check-failed", "detail": detail[:300]}
+            )
+            return finish(
+                report,
+                "failed",
+                "pc update FAILED: system files or the runner image could not be checked",
+                state_path,
+                True,
+            )
+        return quiet_exit(report, system)
     if args.scheduled:
         containers = runner_containers() or []
         busy = [
@@ -1103,28 +1444,34 @@ def cmd_run(args) -> int:
             sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
             return EXIT_OK
     if args.dry_run:
+        describe_system(report, system, image)
         busy = [
             u
             for u in (slot_units() or [])
             if slot_busy(u, runner_containers() or []) is not False
         ]
-        step(
-            report,
-            "drain",
-            "would",
-            f"stop {len(slot_units() or [])} slot(s); busy now: {', '.join(busy) or 'none'}"
-            f" (a real run waits up to {args.drain_cap_minutes} min)",
-        )
-        stop_containers(report, True)
-        step(
-            report, "omarchy-update", "would", "omarchy update -y; skipped by --dry-run"
-        )
-        step(
-            report,
-            "reboot",
-            "would",
-            "only if the marker or a kernel mismatch says so; skipped by --dry-run",
-        )
+        if os_work or image_would_rebuild(system, image):
+            step(
+                report,
+                "drain",
+                "would",
+                f"stop {len(slot_units() or [])} slot(s); busy now: {', '.join(busy) or 'none'}"
+                f" (a real run waits up to {args.drain_cap_minutes} min)",
+            )
+        if os_work:
+            stop_containers(report, True)
+            step(
+                report,
+                "omarchy-update",
+                "would",
+                "omarchy update -y; skipped by --dry-run",
+            )
+            step(
+                report,
+                "reboot",
+                "would",
+                "only if the marker or a kernel mismatch says so; skipped by --dry-run",
+            )
         ret(report, "dry-run")
         report["outcome"] = "ok"
         report["finished_at"] = ts_ns()
@@ -1138,7 +1485,9 @@ def cmd_run(args) -> int:
         sig: signal.signal(sig, on_term) for sig in (signal.SIGTERM, signal.SIGHUP)
     }
     try:
-        return _run_mutating(args, report, state, state_path, mode, reboot_owed)
+        return _run_mutating(
+            args, report, state, state_path, mode, reboot_owed, system, os_work
+        )
     except (
         BaseException
     ) as exc:  # SystemExit from a signal included: never leave slots stopped
@@ -1255,6 +1604,11 @@ def main(argv=None) -> int:
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--scheduled", action="store_true")
     run.add_argument("--drain-cap-minutes", type=int, default=DEFAULT_DRAIN_CAP_MINUTES)
+    run.add_argument(
+        "--checkout",
+        default="",
+        help="checkout whose pc:apply-system task is run (default: pc's own checkout)",
+    )
     args = parser.parse_args(argv)
     return {
         "detect": cmd_detect,
