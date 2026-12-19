@@ -257,6 +257,7 @@ def betterleaks_findings(
             config,
             "--redact",
             "--no-banner",
+            "--silent",
             "--log-level",
             "error",
             "--output",
