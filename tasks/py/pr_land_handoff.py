@@ -54,7 +54,7 @@ def check_handoff_data(payload):
                 "stdin",
                 "--no-banner",
                 "--redact",
-                "--ignore-gitleaks-allow",
+                "--no-allow-signatures",
             ],
             input=payload,
             text=True,
