@@ -1838,7 +1838,7 @@ case "$1" in
 hold) take_project_lock && echo held && sleep 60 ;;
 try) take_project_lock && { echo acquired; release_project_lock; } ;;
 retain) take_project_lock && retain_project_lock && echo retained ;;
-group) take_project_lock && trap 'release_project_lock && echo released' EXIT && trap 'exit 129' HUP && echo held && sleep 60 ;;
+group) take_project_lock && trap 'release_project_lock && echo released' EXIT && trap 'sleep 1; exit 129' HUP && echo held && sleep 60 ;;
 lost) take_project_lock && trap 'echo trapped; exit 143' TERM && { (sleep 2; kill -KILL "$project_lock_ssh_pid") & } && sleep 30 && echo finished ;;
 esac
 """
@@ -1907,13 +1907,17 @@ def test_project_lock_ends_with_its_holder_and_never_robs_a_live_one(
         text=True,
         start_new_session=True,
     )
-    assert grouped.stdout is not None
-    assert grouped.stdout.readline().strip() == "held"
-    time.sleep(
-        1
-    )  # let the holder reach its foreground command, as a real run would be in one
-    os.killpg(grouped.pid, signal.SIGHUP)
-    assert "released" in grouped.communicate(timeout=60)[0]
+    try:
+        assert grouped.stdout is not None
+        assert grouped.stdout.readline().strip() == "held"
+        # Let the holder reach its foreground command, as a real run would be in one. Its HUP trap waits a second before
+        # the EXIT release, so a session that the signal killed is certainly gone by then.
+        time.sleep(1)
+        os.killpg(grouped.pid, signal.SIGHUP)
+        assert "released" in grouped.communicate(timeout=60)[0]
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(grouped.pid, signal.SIGKILL)
     assert not (tmp_path / "locks/daemon1/proj-x").is_symlink()
     # The session is lost while the holder blocks in a foreground command: the monitor stops it, its TERM trap runs.
     lost = run("lost")
