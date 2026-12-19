@@ -674,7 +674,9 @@ non-mutating and run before any slot is touched.
   content in it, and on every later night while a restart of `ufw` or `gha-fence` is still queued (the
   task prints `FWAPPLY queue:firewall-restart` first thing) and that night's run did not get it through:
   a failed preview or apply ends the run as failed, a busy slot or a hold waits for the next slot, and
-  no OS update runs either way.
+  no OS update runs either way. A hold does not clear by itself, so held content next to a queued firewall
+  restart keeps OS updates stopped until the owner resolves the hold; the hold notice names the held
+  resources and does not say that OS updates wait, too.
   Residual risk: a rule file that parses and still blocks the tailnet takes pc off the network with nobody
   watching, and the notice may not get out; the run does not test reachability.
 - **Other firewall content is held.** A `firewall` resource or a firewall file or unit outside that list
