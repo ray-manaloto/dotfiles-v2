@@ -18,7 +18,7 @@ because every lease mints from that one App installation, and `<repo>` may hold 
 | `/workspace` | its own dotfiles-v2 checkout in volume `proj-<repo>-workspace`, cloned and updated only inside containers | `~/dev/containers/dotfiles-v2` on pc |
 | Project checkout | `/project`, volume `proj-<repo>-project`, cloned inside the guest | - |
 | Agent state volumes | `proj-<repo>-{build,board,claude,codex,opencode,zcode,tailscale,agy}` | `dotfiles-v2-*` |
-| Lock | `~/.local/state/dotfiles-v2/project-locks/<daemon-id>/proj-<repo>` on pc during bring-up, explicit project sync and teardown | - |
+| Lock | kernel `flock` on `~/.local/state/dotfiles-v2/project-locks/<daemon-id>/proj-<repo>.flock` on pc, held by one ssh session for the life of the run, during bring-up, explicit project sync and teardown; the kernel frees it when that session ends, which is the moment the holder dies or releases (a holder machine that vanishes without closing its connection holds it until sshd on pc notices) | - |
 | Secrets | `agents:register proj-<repo> ray-manaloto/<repo>` → `/run/agent-secrets` (read-only) | `agents:register dotfiles-v2 ...` |
 | GitHub token | lease `[leases.gh-<repo>]` in `unix/home/.config/fnox/agents.toml` | `gh-dotfiles-v2` |
 | Tailscale SSH name | `proj-<repo>-pc` (tag `tag:dev-env`) | `dotfiles-v2-pc` |
@@ -124,7 +124,14 @@ or `skipped: git refused the fast-forward: <git's message>`, for example when an
 fast-forward prints the before and after sha. A skip never fails the sync.
 If bootstrap fails, the workspace stays on the selected revision. Correct the reported
 error and retry the pinned sync command in the diagnostic to finish applying that revision.
-If sync retains the project lock, check the reported checkout helper and guest on pc.
+If sync retains the project lock (a `proj-<repo>` marker symlink next to the `.flock` file), check the reported checkout helper and guest on pc,
+then clear the marker with the command the next run prints. A lock with no marker never needs clearing: it ends with its holder.
+A `proj-<repo>` symlink can also be the live lock of a copy of the tasks from before the flock lock: confirm no such run is alive before clearing it.
+If the holder machine loses power or network without closing its connection, later runs are refused as busy until sshd on pc sees the dead connection; nothing needs clearing.
+Known limits (owner decision 2026-12-18, refs #1004): the lock frees when the holder's session ends, so in-container
+work started by a hard-killed holder can still be running when the next run acquires; the follow-up is an in-guest work token probed at acquire.
+Copies of the tasks from before this change use the old symlink protocol and do not see this lock (`container:sync --project`,
+`container:down`, `container:up --allow-drift`) until those worktrees merge main.
 After an interrupted bootstrap, use `docker top <guest-id>` on pc to confirm the bootstrap
 and its children have exited. To inspect a paused guest's checkout, mount its existing
 workspace volume read-only in a helper using the same guest image and compare Git's HEAD,

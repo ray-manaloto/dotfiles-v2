@@ -121,8 +121,11 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `--skip-openai-review --openai-review-reason "<20+ chars>"`; an override is appended to the review notes. Docs-only (the workflow's `paths:` filter, which
    still reviews `AGENTS.md`, `SKILL.md` and `CLAUDE.md`), fork and private cases skip cleanly.
    **Main sync proof (#939, #963).** For `ray-manaloto/dotfiles-v2` PRs into `main`, the gate reads the remote head before the bot
-   and review gates and again before requesting a merge. `mise run sync:red` shows the same proof. A running sync blocks even
-   with an override. Wait for it to finish and retry. A missing, unreadable, stale, `partial` or `synced-unverified` result blocks.
+   and review gates and again before requesting a merge. `mise run sync:red` shows the same proof. A running sync blocks a merge
+   without the override: wait for it to finish and retry. With the lead override (D155), a running sync does not block when the
+   last finished verdict is the red run `--red-sync-run` names: the gate prints the `RED-SYNC OVERRIDE` line plus that a sync is
+   running, the learn review records both, and the land coalesces into one more sync at the latest `main`. A green last verdict
+   or no finished verdict still blocks while a sync runs. A missing, unreadable, stale, `partial` or `synced-unverified` result blocks.
    Only a full `ok` sync at that exact commit covers the fixed targets and the project guests discovered on that run.
    The verdict lists held targets. A `skipped` run synced nothing and a successful explicit `--targets` run leaves the prior verdict in force.
    A newer failure blocks until a full run goes green. Run `mise run sync:all` from the up-to-date main checkout.

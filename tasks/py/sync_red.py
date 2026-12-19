@@ -204,11 +204,26 @@ def gate(
     state: Path | None = None,
     running: bool | None = None,
 ) -> tuple[bool, str]:
-    """(allowed, line to print). The lead flag passes only for exactly the current red run and a real reason."""
+    """(allowed, line to print). The lead flag passes only for exactly the current red run and a real reason.
+
+    A running sync blocks a merge unless the lead passes the override AND the last finished verdict
+    is the red run it names: then the merge may land while the recovery sync runs, because lands
+    coalesce into one more sync at the latest main (docs/shipping/lockstep-sync.md)."""
     v = verdict(state, running)
     if v["kind"] == "pass":
         return True, f"lock-step sync: {v['detail']}"
-    if v["kind"] == "red" and run:  # a running sync has no override
+    note = ""
+    if v["kind"] == "running":
+        if not run:
+            return False, refusal(v)
+        finished = verdict(
+            state, False
+        )  # the last finished verdict, ignoring the running sync
+        if finished["kind"] != "red":
+            return False, refusal(v)
+        note = f" ({v['detail'].split('. Wait for it')[0]})"
+        v = finished
+    if v["kind"] == "red" and run:
         if run != v["run_id"]:
             return False, f"--red-sync-run {run} is not the red run: {refusal(v)}"
         if len(reason.strip()) < MIN_REASON:
@@ -216,7 +231,7 @@ def gate(
                 False,
                 f"--red-sync-reason needs at least {MIN_REASON} characters: {refusal(v)}",
             )
-        return True, f"RED-SYNC OVERRIDE: {v['detail']}. Reason: {reason.strip()}"
+        return True, f"RED-SYNC OVERRIDE: {v['detail']}{note}. Reason: {reason.strip()}"
     return False, refusal(v)
 
 
