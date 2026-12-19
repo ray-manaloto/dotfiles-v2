@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       openwiki:
-        specifier: 0.9.0
-        version: 0.9.0(19e6e1d410dcf957fae70a7a2529329f)
+        specifier: 0.10.1
+        version: 0.10.1(@aws-sdk/credential-provider-node@3.973.2)(@cfworker/json-schema@4.1.9)(@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))))(@langchain/langgraph-sdk@1.18.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(react@19.3.1))(@langchain/langgraph@1.8.1(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(react@19.3.1)(zod@4.6.7))(@opentelemetry/api@1.10.0)(@smithy/signature-v4@5.7.6)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
 
 packages:
 
@@ -18,8 +18,8 @@ packages:
     resolution: {integrity: sha512-GZdcaU9RV2Gn9SAg1hcsSoQ4nIWZfutPqIvxayUYsOzfBPJioJ+aQIXnMJiGDz+35Gg2pskkPxioYnSblPELEw==}
     engines: {node: '>=18'}
 
-  '@anthropic-ai/sdk@1.16.0':
-    resolution: {integrity: sha512-cznGnPGLEixzaTsH7h06/k2Bq3ZwE8KqP5j/bZrQ4fYv13SQUqu/dAEuGaK233sW1JPIzmWLr7zE51U0WNhIHQ==}
+  '@anthropic-ai/sdk@1.23.0':
+    resolution: {integrity: sha512-R0eEORr+MLywbXVkUHniDBcCpsan3kLsBrgTS9UUkrCXpO63ZNkN45CfbfRYGZQb47bg2tsBkjYESmUgxJad9A==}
     hasBin: true
     peerDependencies:
       zod: ^3.25.0 || ^4.0.0
@@ -27,91 +27,87 @@ packages:
       zod:
         optional: true
 
-  '@anthropic-ai/vertex-sdk@1.1.4':
-    resolution: {integrity: sha512-zsSPzc7RNaxjhEpn866JEfTqz3Ln1Q0eMf11lRYYsqIgzYJgvosyAxq/1xM8/PQS/JYFcJceGtDGLa4Me11hCw==}
+  '@anthropic-ai/vertex-sdk@1.2.2':
+    resolution: {integrity: sha512-6jdiFTIwObwK9vpSSwI4tEOcKZplTYQLzZMA/9y8DUHVAPSbHJ6ECVpW8836btv86XV10JXH9GvoCsIwy7PqCw==}
 
-  '@aws-sdk/client-bedrock-agent-runtime@3.1183.0':
-    resolution: {integrity: sha512-e59tfReG8vAS6WCRyHqZrzXFlt/rB0jut2jEsilQMxMBbTBiqUbOiJu9GcqmUCvTZiy/NMM2+rBPfgt9ChVcrw==}
+  '@aws-sdk/client-bedrock-agent-runtime@3.1194.0':
+    resolution: {integrity: sha512-3zUnstwcrFeNbMq3rI/o027vc7RmPt+ZWw8gQktm15QznMgwl5AefUIk2/xbasO+t1BK0IzM8ODHqCbdNx3QWg==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/client-bedrock-runtime@3.1183.0':
-    resolution: {integrity: sha512-K+ZC/GGcxgpvu5Qr8vy+/k6MYjB7ivjZHQV8SnS0DeFDOGY55y+YUMoTsNVNV9eSQR0Sa0wJgvY7BTKJPCU8mA==}
+  '@aws-sdk/client-bedrock-runtime@3.1194.0':
+    resolution: {integrity: sha512-YfTYDXvIwiypLSDW3BiPVJYh3nYDSZjPpbece0t9slGSpxncXJYy6hvcxbESAqSahpeMCw53Yr8VoMyF/to5vg==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/client-kendra@3.1183.0':
-    resolution: {integrity: sha512-TYPA3XG/k1GZ2n5fsLAxpr/YSrfX2ELhvmrws8VXG6LQzc697FCY0irng/rmOA6sOq7Mow+1k5TRnHq2eYzRVQ==}
+  '@aws-sdk/client-kendra@3.1194.0':
+    resolution: {integrity: sha512-ELQudKJcxvcIPGHdt9lanQAax9cZtMUUtKndDeOq017ZUsDCLWSB6/dEdo754oChKJCMqMd6hUhbfMK1iyu2Gw==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/core@3.981.2':
-    resolution: {integrity: sha512-N3XKZdfa+Dcm7Kl8NJnaaHLx860Ts3QYHOraj/wuKOYHqqCApQBIKwzSxrpwZdwrqfbPt7BvJdYVhVMPpsRoGA==}
+  '@aws-sdk/core@3.982.2':
+    resolution: {integrity: sha512-HfR8wRRXRAXC1/baKX3oLhTd9oky9ZRaDLSRFx8wufNH0eiOgLBbiaaJ6cInbNePQ5Udl4dlP8KqX7f4wScFQg==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/credential-provider-env@3.972.86':
-    resolution: {integrity: sha512-ZFIkIzLAiOLOakfrzUuOz938+AF+q4nc/MYINYwFlgBbl8CsI8ofJ8Ueh0/Pp7hXMJfpq10eJdnQ7aaE6kfikQ==}
+  '@aws-sdk/credential-provider-env@3.972.91':
+    resolution: {integrity: sha512-GgRdYPoGrkkcNMs7PNdLuHpDsavV2MCk8EsVItNBIfjokkHVt1fQxNlXky+DvqRCJRUFwn4czcIqyLlbyKHBVA==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/credential-provider-http@3.972.89':
-    resolution: {integrity: sha512-vxYNKrLdpHz7PF6grBBAC9QIC5bK7sP7/SFdx0PewJwbQbjpjiR/JuNDzXQQr+ix9Pb5ABRm6HcO68Vu401JuQ==}
+  '@aws-sdk/credential-provider-http@3.973.2':
+    resolution: {integrity: sha512-6JhXZoHPcwtdS8e6F9Khlh+TIR/ZsqYLNUmlzXSNOTSHO5azJrn122OynhsDHHAdKT4tItU8MCmBygqDXzMTpA==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/credential-provider-ini@3.973.33':
-    resolution: {integrity: sha512-5h3d9kIhkUBWgzOMcmDSpnPxOKVWivwrdJe2K4E7D7n5sSJsYuBFkK6D5m2/KBnPpfcqYc/HIYfeRpQDFGVnOg==}
+  '@aws-sdk/credential-provider-ini@3.974.2':
+    resolution: {integrity: sha512-3henlKD5rbOFFUR9S1ziuFHWMWm/S5uqm+cgfq6QBl2K0fOwdGRzjmQX/Kc1tExF/KZS+8Fw7jK/aWJfnuZmSw==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/credential-provider-login@3.972.94':
-    resolution: {integrity: sha512-sSq1PxdXT1kqR11/dRvE5AC2dEWMbYJCXzRU03Ulu4stu6vv08zju8uUNhVdqiIX+OrMIcEHHT1maLrUZDBGDA==}
+  '@aws-sdk/credential-provider-login@3.973.2':
+    resolution: {integrity: sha512-Ly90DZaPvokalBRksHvd14g+ZXzAOUV7q/aUEpKdtkhEWtr8v7N2wXy9RV1lGoiPirDui7H1BPp75sEN/O+VNA==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/credential-provider-node@3.972.100':
-    resolution: {integrity: sha512-7VCE4tJSre4xuC1M77AleZv0MPwQh/KfvozgYEbfqKAbfMhUYATRv011NZgqVn4Mf+4NeVZJ0NC3Ci8OagwHrg==}
+  '@aws-sdk/credential-provider-node@3.973.2':
+    resolution: {integrity: sha512-iChm8x0NFwCXSfYzCuA1IS33fnW4N3EZCuwItMy1pOCMwVH5OLCIxjO82btS45oQvMgnDObUsSf9s80Yox8XMQ==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/credential-provider-process@3.972.86':
-    resolution: {integrity: sha512-9x/+gtSDNxMQrRXgwIdwdNCVGxzUZtTZArjEeLfsn9xDvyXdsgs4my1g7JN5wKxT61ZLx4bKPREaDXnO8j7gkg==}
+  '@aws-sdk/credential-provider-process@3.972.91':
+    resolution: {integrity: sha512-vfehOZfYOy2w5u/YMaYUQQ685As9UBHSU34h3eksK7WBxdKvDQaqLpvzFt48GUK7RkJ/5454eDetJZcQ5sMR/Q==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/credential-provider-sso@3.973.30':
-    resolution: {integrity: sha512-sMvwUIaKQEeprbMT5LXrI6nhM1IUEBDRpJAydEkAMrI7brrsRl7pxnOAJ6nweg/Hn5pJOVS7JgieJIv6CvJ7Sw==}
+  '@aws-sdk/credential-provider-sso@3.974.2':
+    resolution: {integrity: sha512-Fb10YytbqRnzhVVdpEMoojbcuoKpg479fxLrh97Tv84PdEyLtvkJZ5nhvI7VruKxra7sMknJIXMSabY/+YGF6g==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/credential-provider-web-identity@3.972.92':
-    resolution: {integrity: sha512-AKaUwpy1wPN3B/byFWuvL6v+Qk8Gm840InZJw/bA1A+ciCL3zkzBUyEgxdeghJPEe79VKLs6BvbME74MQa3YKg==}
+  '@aws-sdk/credential-provider-web-identity@3.973.2':
+    resolution: {integrity: sha512-bZLZZxkuDh0hmBQPKl+1PQTCMV+FhAo7zKt3VNQ1aJuKb6NN5kZUJMVK/LQgo9KEtBbRj7b4ISky3PGqPcd6bA==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/eventstream-handler-node@3.972.43':
-    resolution: {integrity: sha512-q7r2UxyaGdDf+//7esWvC95JLz9oEFljL2sKCZlkHa22HhEiIE4xwaP1CbWSxSPua/P2h2sgTHOgywuw8mVJRQ==}
+  '@aws-sdk/eventstream-handler-node@3.972.46':
+    resolution: {integrity: sha512-sV5uTbwvjuzQ2AKkreb6Pg1WUlAZhpl9h9nWEUNfk8qTKmCaIw0hFfTHu7HC1wwz7xmWwNy7na366CrZtWDryw==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/middleware-eventstream@3.972.39':
-    resolution: {integrity: sha512-FZiEHXudprvzex41hoFZecbVmqYhbrOGsCm2W8C+xBPhKtk4DCkvnCIohh1WfmXPcphoHICeLcdR3sVQClMNUw==}
+  '@aws-sdk/middleware-eventstream@3.972.42':
+    resolution: {integrity: sha512-j/nqd0qOWubeBC5JZgvWoLHXYWcuQuKyZSbWVuHhkZsgTnNsCm9c7A9YimiyojWhl4IwugGaZ4PWSn8DMGW9SQ==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/middleware-websocket@3.972.68':
-    resolution: {integrity: sha512-Jm9R6LtSw8IeolnhInwcUaAUOO74kKTpy+URWthFrCBQKbd5ZulLtePYoGwiRBkao1UiIjvU1vfDjksOJFP1Vw==}
+  '@aws-sdk/middleware-websocket@3.972.73':
+    resolution: {integrity: sha512-FVCX6boTzcf7RuXbjDphzVhjQXsDbl1Ap81DBI3aEt/BBZ/3SWAJo8pIaeOxtnRaBY6WYQriAwi7Hwo4OEHNXw==}
     engines: {node: '>= 14.0.0'}
 
-  '@aws-sdk/nested-clients@3.998.5':
-    resolution: {integrity: sha512-9w5mkwVLOuGqlJkPR1uhod6ZP+TOtaxrKtvK2pY9G/+FEx0e8wYRLIDeg30dYQjFDx27jHGSzEA+OaMqxeyTPg==}
+  '@aws-sdk/nested-clients@3.998.10':
+    resolution: {integrity: sha512-WMKqcts+bR+F6tWUuQD7k/B1W5swrHzB2sB0zrq+CqweUd6yLYsAPVHXXAeDZ43/yir0pJiWmmSZAb384JZ55g==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/signature-v4-multi-region@3.996.52':
-    resolution: {integrity: sha512-6W6SjGc8OXUhMzNxU1X922ghD+PP1XvzmCk5Scui0jaYsLezycMYR1RaLp5xTIOUrhTXyb4DnAbPr3fBgmdnzg==}
+  '@aws-sdk/signature-v4-multi-region@3.996.53':
+    resolution: {integrity: sha512-Qsy2NibCVCoacZk3thQzWJ9OIsec64cCRhH+6vO/ugqty71Km/w+vnqX4dcJzj6ExaTmE4C1t6qei8Xg6I0W7w==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/token-providers@3.1177.0':
-    resolution: {integrity: sha512-KFQ/2YqE7OIGNu05hys6y9ZUyoNxxLJVHM7NCvjfyjV0Mki0u0Euwjduj5M/HMurdbZJfBV0NjMNQQkGlJEQqg==}
+  '@aws-sdk/token-providers@3.1194.0':
+    resolution: {integrity: sha512-Ic9ioN5UamzY7EfT8tK5RnVfKYFDcYcE0ttMZ6Y9CqYOKZGA+993d+8J34tVEEfqK2Ag7uFpkfTnlYp8UnsGmQ==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/token-providers@3.1183.0':
-    resolution: {integrity: sha512-3FjbYLLXQoCLFOVuNYGdwUNQvFB61ta5P/ErtBK8TNyf4K2rdBKnN1oO6a/1Pnq8wrV9UL5a3eDOzkwwcOxq+Q==}
+  '@aws-sdk/types@3.975.2':
+    resolution: {integrity: sha512-i5x3rnVFwM3ILVRDwCYDEFME/ij1peaqXyS0QiQprTMlUSkjIDp/YQ54KvUkKSjowovJstHVkqafog25RzfTTg==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/types@3.975.1':
-    resolution: {integrity: sha512-7rGxUkCB2QPoQOeJmonmAICTN2zrH+fpmi1p4Iwu72lnxNaMhOgqcbpyddifnM1DBb19TWQ1u6z/XjkaFNEDWw==}
-    engines: {node: '>=20.0.0'}
-
-  '@aws-sdk/xml-builder@3.972.43':
-    resolution: {integrity: sha512-rG8QVx4DOrJWptsogu1Aq+CDsnPKaBrAlJpKLxrJrIDXAq1ElnW0yQjjBnlWSXll0cDakCG6UDvaqwz0A9d9Og==}
+  '@aws-sdk/xml-builder@3.972.45':
+    resolution: {integrity: sha512-sUQoJdm6x7UTNYZmHFG+gBiV7A66T+e4Olc1FupTmigT0wbARd/nmLZk0/KkC4qi9YXHE6RaALGiSZf0iETinQ==}
     engines: {node: '>=20.0.0'}
 
   '@aws/lambda-invoke-store@0.3.0':
@@ -154,27 +150,27 @@ packages:
     resolution: {integrity: sha512-rbAE25KUfjU/s3XHUdJgceoCP5dEOpMx85J04kF+QMdta73XkuG9JGHHinch+XIoKpBdqljin+KqURpJriSzLA==}
     engines: {node: '>=22.0.0'}
 
-  '@azure/msal-browser@5.30.0':
-    resolution: {integrity: sha512-o/ADxWxEFcVrE65a7ssOGuxnivq8lcy+2hSGlOOwtn0gGd6iiwl3q8/BMVRorYE81UB/r4B+8WGEUxWnqP7ryA==}
+  '@azure/msal-browser@5.32.0':
+    resolution: {integrity: sha512-y1d1a7pmVUU9Wm3QrZA5Ci0eO2wcdFsp3kpOb7qOTBeM2VdMJqWXdFKAvZep+CqyNecuZn854aKLIS9W8efkhw==}
     engines: {node: '>=0.8.0'}
 
-  '@azure/msal-common@16.17.0':
-    resolution: {integrity: sha512-rNvtEm7Axzj18neIk0C8kjr1ZXbJsHkWDqGedCfOiLVBjSCxWBcbJ26/I7g9owoeGKUoyrOgs73cIk7WxLd9qA==}
+  '@azure/msal-common@16.18.1':
+    resolution: {integrity: sha512-TIVEKteNU/wwaGYhdxr399oRfE/J9XR4tJVW5SSrh5q97sSrjT/FMuJtZx1YrXaRO1zd1vEFreZWEStiL29Hcg==}
     engines: {node: '>=0.8.0'}
 
-  '@azure/msal-node@7.2.3':
-    resolution: {integrity: sha512-eRIo5XuQAJrubo4514gEnmREKI35045LItjucOEK/YNQYj3LhEpYEbBdqjlu/wmd9Rcqp2c3GJ4ynFoEqby3sg==}
+  '@azure/msal-node@7.2.5':
+    resolution: {integrity: sha512-DmgN4jTdXbxDY4z8L4rnwOPzEllidzKAH5ep5AlLPxejMPW1w42KxlGbyKpYdiDukopt0CKDnNKU9hPz47fd+g==}
     engines: {node: '>=20'}
 
-  '@babel/runtime@7.29.16':
-    resolution: {integrity: sha512-LKBjGopxrQE0aFucNL69OyyyF143MOWUULEOftU3oCgyD35Sy84UUpVnt/sNvTb7ZmCyALSt7om+fojlW35zYQ==}
+  '@babel/runtime@7.29.20':
+    resolution: {integrity: sha512-Q7uQeXR2XfuvErVZpkPQR71QDIuQ7jNCDgERD8JWLWyREcNj3MGHnt8DMstJPlCnwx5SwNcDsg7ZB/5GqcW+LQ==}
     engines: {node: '>=6.9.0'}
 
-  '@cfworker/json-schema@4.1.7':
-    resolution: {integrity: sha512-X/SpuO5UlfOsqkKSBKSlBUjp7oO22MspkhhqeaoU8aKOF6m8SR5Lue0kX/jujURN4xEvHa0ntWA2V3/DmXqN6w==}
+  '@cfworker/json-schema@4.1.9':
+    resolution: {integrity: sha512-H7IlKgkw7PsiKYpvVEPPZgQAv7kEKuobC4LWVdOW3REgcedGVx214jIwIOWlLSIrKl7497rUlr8upIZG5YqPRQ==}
 
-  '@hono/node-server@2.1.11':
-    resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
+  '@hono/node-server@2.1.13':
+    resolution: {integrity: sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw==}
     engines: {node: '>=20'}
     peerDependencies:
       hono: ^4 || ^5.0.0-0
@@ -191,8 +187,8 @@ packages:
     peerDependencies:
       '@langchain/core': ^1.5.0
 
-  '@langchain/core@1.5.1':
-    resolution: {integrity: sha512-vPtTZGYxzpJBDJ4BHkPJZpC4+ceAFl+Fs1YCXy2VQiUsPRvNEJmXIE/sJLza5MroKRltPLMfJ/qIsSPHqUBr1w==}
+  '@langchain/core@1.5.4':
+    resolution: {integrity: sha512-q2uxvUAa0jI/P7keD2jD+3862D34hQJca4nSYT2/hlobNsp9aW3yGsqhYUCq8QjmbVN1bwrb89JZOsXOMNh7og==}
     engines: {node: '>=20'}
 
   '@langchain/google@0.2.18':
@@ -214,8 +210,8 @@ packages:
     peerDependencies:
       '@langchain/core': ^1.1.48
 
-  '@langchain/langgraph-sdk@1.17.0':
-    resolution: {integrity: sha512-m6fAzU7N5yXyG+9QY3A/92tXiT8KXj2hz2wa0XpC7h6DLg0ynNjaVHeyZPxyAd5ioEw9ylUabreSdE7HrZt5Ag==}
+  '@langchain/langgraph-sdk@1.18.3':
+    resolution: {integrity: sha512-os1OPccElTkGqhzzvTHbfo/Xki/IAKzt5jJYl4wSGCEf7oD1Ln26E6oDmFbRtnIqQS7HjM6DR9RwdcgYSCljjA==}
     peerDependencies:
       '@langchain/core': ^1.3.2
       react: ^18 || ^19
@@ -226,8 +222,8 @@ packages:
       react-dom:
         optional: true
 
-  '@langchain/langgraph@1.7.6':
-    resolution: {integrity: sha512-61KIx3eaHLYiyhft1uJuD3juKSCJCAU2qbclD3IU8AquHxuOP0cRYEvXUQR8Rhkeb+4SKuVz9Z6XPycSD9UQjQ==}
+  '@langchain/langgraph@1.8.1':
+    resolution: {integrity: sha512-3gnGpdxztEeVchbu3NWvRGcoZRtCRXQ0En/8XL2kR/H0Hmno+S9OYF2D/+rL2SkTN61ixGk4z+K/XEPlzjGG6A==}
     engines: {node: '>=18'}
     peerDependencies:
       '@langchain/core': ^1.3.4
@@ -239,26 +235,29 @@ packages:
     peerDependencies:
       '@langchain/core': ^1.5.1
 
+  '@langchain/openai@1.8.8':
+    resolution: {integrity: sha512-CtExSqsZlGMunFaPlLA9uraXRRsahSmbKJkAa8X7LIrWz/nlH8OyfWobaISp7c3GsksjypfopZ4HYBGTKJHPfg==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      '@langchain/core': ^1.5.4
+
   '@langchain/openrouter@0.4.27':
     resolution: {integrity: sha512-rgZ9GbjYbFaPBVJdlcj0QTmTpT/i0zNaesA3+1Ccy2V+D4kFxCkewRoCJFGz0mU/C0pxc1yYv3GgyI/OA1eFhw==}
     engines: {node: '>=20'}
     peerDependencies:
       '@langchain/core': ^1.0.0
 
-  '@langchain/protocol@0.0.20':
-    resolution: {integrity: sha512-sxlkDG2/HGyjDFLTJ8B/o3oglRjOv8iLCFgrV0550/Vym3V6RZ0SUjAQFe8jrLQw8ZXjERy3swJp5OODBSrUYA==}
-
   '@langchain/protocol@0.0.21':
     resolution: {integrity: sha512-HJS8Cd5GJ437MIrCnbrPHx0FJcluyOk5HdZzD081ap4SBzfWpAj/6AtI7fqpNSMo6VZEoEdaN9fIts8R0XR1AQ==}
 
-  '@langchain/tavily@1.2.0':
-    resolution: {integrity: sha512-aPLPgtw8+b/Rnr3H+X8H8z98T/Y7JuCE4B5eqRDHoEWgZvMDUFF7divqwQqCTMq2deQttlVrm5bN5JbKaAR7/w==}
+  '@langchain/tavily@1.2.1':
+    resolution: {integrity: sha512-VVkZf7icx0mZaNQ1G3fxSBtiOGXBkrW6mkm1Jlfpq4COG2qCaqxY+ucXS7ksD23jt8jQV9sK/Zb4vgubHC0sdQ==}
     engines: {node: '>=20'}
     peerDependencies:
       '@langchain/core': ^1.0.0
 
-  '@modelcontextprotocol/sdk@1.32.2':
-    resolution: {integrity: sha512-SWsVtH/0vULSQStoZ6xxH2K09Li8fXYTMC64ZeogCdpZ3XSi1eCPOByV1OpuJxuI3OcmHhosDWYyii07tpPsLw==}
+  '@modelcontextprotocol/sdk@1.32.3':
+    resolution: {integrity: sha512-S6tReHTa9RR8WYYnofFPnLG4nqKWAQV6Oso4565HRMaPf0UwwMnfjM1SM+7wwVWhnleXTxuf0C1C6CAqUjE90w==}
     engines: {node: '>=18'}
     peerDependencies:
       '@cfworker/json-schema': ^4.1.1
@@ -283,18 +282,18 @@ packages:
     resolution: {integrity: sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ==}
     engines: {node: '>=8.0.0'}
 
-  '@posthog/core@1.69.8':
-    resolution: {integrity: sha512-hFzuSQVH9sRaY/+W9lZ8PPjIGPf3uyqoQE/i0LQz250xXR3sgZYkazJOJ3qPwdaLYEolU66i1qzby31jRHu6zw==}
+  '@posthog/core@1.74.0':
+    resolution: {integrity: sha512-QQpSwEfm7rV/ZLx+/u73T42FBfzGsbqH6A5KixApnWm6qFvfssSSTHq9kCM87s5FsYUw0R02NllrWsCrSqPLcQ==}
 
-  '@posthog/types@1.428.0':
-    resolution: {integrity: sha512-L/sVni5NqCy1bgXvHPQo5bQiTRY5OHMxKU2m4dN8GyrjoHn1+c/zpQXauS7kBhVjVgr4F6kHfBTx3WKSnQnfrQ==}
+  '@posthog/types@1.430.2':
+    resolution: {integrity: sha512-lArG9BNKELOS0nf2POs5muxeouUjc8ZkLx/Dy5dVk0dLoL5v8UygaySyGfMdTlw9GsbLRspNVw+0Ctz86rYwCA==}
 
-  '@smithy/core@3.41.1':
-    resolution: {integrity: sha512-24LyiHSY0R/MLcbTylurWXU6Uy4lzI6KJgsdzxkNnjT9/OLWc2zGPb/3k5AM1f0vcgCGrExanUG339t+TBiIrA==}
+  '@smithy/core@3.43.3':
+    resolution: {integrity: sha512-rCI4izVySauHo8TDsINIL/iaNoobsAG3jDJC+7+vDv7z1m5RCDaVR7kD5LbACVAG6f2Q62O6D5YOPYQsIUputw==}
     engines: {node: '>=18.0.0'}
 
-  '@smithy/credential-provider-imds@4.5.2':
-    resolution: {integrity: sha512-A9uSdn72ozbRUSit0eib0TW7nXuNPlaeM0zcGkJ+nE6tFcSDbnmtwoxbTCFBukVQcszDAyvsd7+rTduPTXpygg==}
+  '@smithy/credential-provider-imds@4.6.0':
+    resolution: {integrity: sha512-cqIzl6UkKl2O/KvGhO0Ebgq72POAsYp6n65n5Zh2CtCCcCaMsaG0D8f58j0uI/M7YlYn9Lplc6e/jtQzCc/bOA==}
     engines: {node: '>=18.0.0'}
 
   '@smithy/fetch-http-handler@5.8.1':
@@ -305,12 +304,12 @@ packages:
     resolution: {integrity: sha512-i1uORV1v3qBqP43ayRKzIdm1q5x14tf8N4Dd06/QUX1Szm6VxHMrTsu20X5E63UFsaNZCRjI4SXG0jDmqYa+3w==}
     engines: {node: '>=18.0.0'}
 
-  '@smithy/signature-v4@5.7.5':
-    resolution: {integrity: sha512-WPjdr5oWOk1LArpI4pavu+fSo+/evi0Re1olxGvqwuZopd4gYR1UGCi+Soyn/IjmafqbWs+ZC+3AKxJS3ZpwUg==}
+  '@smithy/signature-v4@5.7.6':
+    resolution: {integrity: sha512-pUD4rYByPT0JzealoFbIO5XkyeJxYjrXCjMAdKL16pOKH4aVIY3PnD3RUfWrHv0/NLxQDV4r/uS6RVDdB3sANw==}
     engines: {node: '>=18.0.0'}
 
-  '@smithy/types@4.20.0':
-    resolution: {integrity: sha512-lCA6QG22dPk9ecHbv91jDQZsmtPUjdS1aE2Il6NNPqe7DrYc0dZQi6DhcESk2KYXH2sp5xbAcGdYMZDFnuzA2A==}
+  '@smithy/types@4.21.0':
+    resolution: {integrity: sha512-4zXqqxCPZFUQ5ByaqaCrMCiaKo2aJ7df05sVEy+hdWMtDzNXIkPoy8S0ZpgYZSrBAii/3YtLAAkfq92lNeEd0g==}
     engines: {node: '>=18.0.0'}
 
   '@stablelib/base64@1.0.1':
@@ -433,8 +432,8 @@ packages:
     resolution: {integrity: sha512-VGtlMu3x/4DOtIUwEkRezxUZ2lBacNJCHash0N0WeZDBS+7Ux1dm3XWAgWYxLJFMMdOeXMHXorshEFhbMSGelg==}
     engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
 
-  cli-truncate@6.2.0:
-    resolution: {integrity: sha512-5uyZew3nYoDgyltqSI8OER6DuyecorYOSVDAXl9wQ9Y8Re/HaQ/5qP0HmTUOUQqmvtpB+mlsf1gG/FUS3U1gLQ==}
+  cli-truncate@6.2.1:
+    resolution: {integrity: sha512-9XyA3V3uYEqGN+KxWsa5fFnE6ONab9+nkyhUzJNRDMxZc13FHooOQYoJ41U/g2rlQoeHoOEGgk2qh0VRKR99TA==}
     engines: {node: '>=22'}
 
   code-excerpt@4.0.0:
@@ -469,12 +468,12 @@ packages:
     resolution: {integrity: sha512-tJtZBBHA6vjIAaF6EnIaq6laBBP9aq/Y3ouVJjEfoHbRBcHBAHYcMh/w8LDrk2PvIMMq8gmopa5D4V8RmbrxGw==}
     engines: {node: '>= 0.10'}
 
-  cron-parser@5.10.2:
-    resolution: {integrity: sha512-JfAYMY0LZaWQTuict8PhtF/ksSnq8xefSDmQUnnoqvkPYkU/y3UP0DTWzJKFBz0P1IXsDG8q0vY3zHkoFZOhvw==}
+  cron-parser@5.10.7:
+    resolution: {integrity: sha512-ST6Y7vq40qyah/5sGTKpj2DpABiRL9khy8xC+amICUXbwAWXzzzWs11wxyV/hG+SVQHMLyUKRxBZpqElsJo8+Q==}
     engines: {node: '>=18'}
 
-  cronstrue@3.38.0:
-    resolution: {integrity: sha512-i10xR7fS4AH9LKwmt3gYdt/5lSsB2qFGSNfC8aeyYybxo48DCMz+nUrSVI4kUj8yo+SgTbMJqp/BWEem9avlcA==}
+  cronstrue@3.66.0:
+    resolution: {integrity: sha512-p/Vtxv04dpdayMBRhsUy8cMI5dQrDvqlRDybH8UQYORQl5Oi4nKrH1WNmLDlREEdo1FOcHBooZRmdi560G8afA==}
     hasBin: true
 
   cross-spawn@7.1.2:
@@ -502,17 +501,17 @@ packages:
     resolution: {integrity: sha512-LOHxIOaPYdHlJRtCQfDIVZtfw/ufM8+rVj649RIHzcm/vGwQRXFt6OPqIFWsm2XEMrNIEtWR64sY1LEKD2vAOA==}
     engines: {node: '>=4.0.0'}
 
-  deepagents@1.15.1:
-    resolution: {integrity: sha512-lnzyRxD9006EtejOJrKmbNX90rCIRwEOtiB/MVUI0gOjVoE8csNMnlStrmsgSfZTbskH1131S+z4Iwpi6rLD5A==}
+  deepagents@1.17.1:
+    resolution: {integrity: sha512-vfyF2r/CbexofuVWgAGYjngSDeOlEVnQ5FbXp6j/gur/PgS+tEsKiChE6R5+343y6G0NHFOxInhGKQZL6aL6Tg==}
     peerDependencies:
-      '@langchain/anthropic': ^1.5.12
-      '@langchain/core': ^1.2.14
-      '@langchain/langgraph': ^1.4.10
-      '@langchain/langgraph-checkpoint': ^1.1.5
-      '@langchain/langgraph-sdk': ^1.9.23
-      '@langchain/openai': ^1.6.2
-      langchain: ^1.5.10
-      langsmith: '>=0.7.1 <0.10.0'
+      '@langchain/anthropic': ^1.5.13
+      '@langchain/core': ^1.3.7
+      '@langchain/langgraph': ^1.6.1
+      '@langchain/langgraph-checkpoint': ^1.2.0
+      '@langchain/langgraph-sdk': ^1.9.23 || ^2.0.1
+      '@langchain/openai': ^1.6.3
+      langchain: ^1.6.4
+      langsmith: '>=0.11.0 <1.0.0'
     peerDependenciesMeta:
       '@langchain/anthropic':
         optional: true
@@ -572,8 +571,8 @@ packages:
     resolution: {integrity: sha512-HWcBoN6NileqtSydK2FqHbS/LoDd2pqrnQHLyJzBj4kOp/ky2MWMN694xOfkK8/SnUsW2DH7EfyVlydKCsm1Zw==}
     engines: {node: '>= 0.4'}
 
-  es-toolkit@1.53.2:
-    resolution: {integrity: sha512-iUqZ+NlwH4jUgRmXZUxFBsV/9762TQEa1O4IXLFBmDEjVHScBytKuseX23I0+v9ShZ5MYxEx6WKNzm6IPnex8g==}
+  es-toolkit@1.54.0:
+    resolution: {integrity: sha512-FJGi3boRWj37yPXkjLxSJnz0NZoDrBZbmWFz1EBu4bi57oeiOubUrucPwm4TEF4z5G4RIfD28utqMrXa/evTNQ==}
 
   escape-html@1.0.3:
     resolution: {integrity: sha512-NiSupZ4OeuGwr68lGIeym/ksIZMJodUGOSCZ/FSnTxcrekbvqrgdUxlJOMpijaKZVjAJrWrGs/6Jy8OMuyj9ow==}
@@ -608,8 +607,8 @@ packages:
     resolution: {integrity: sha512-XYfuKMvj4O35f/pOXLObndIRvyQ+/+6AhODh+OKWj9S9498pHHn/IMszH+gt0fBCRWMNfk1ZSp5x3AifmnI2vg==}
     engines: {node: '>=6'}
 
-  express-rate-limit@8.7.5:
-    resolution: {integrity: sha512-wi+v38cx2EqD0JnhE/e74o5tFqKWUOAPFJIgyEiqJ8v2MNpoOAA3kI2hXYOI+YM+HE5yqbdAlVxm2GqOIeYOgA==}
+  express-rate-limit@8.7.6:
+    resolution: {integrity: sha512-dJhOEVq65pkGdDvM1sw/w8FbZTC+zvbfK53sW/7wXLnIaNw6p9lD9R5jz87T1XAyOKrxU8ICDlibW9VvlZ9p4Q==}
     engines: {node: '>= 16'}
     peerDependencies:
       express: '>= 4.11'
@@ -634,8 +633,8 @@ packages:
   fast-uri@3.1.9:
     resolution: {integrity: sha512-hS/0Wt3Ya043oKXs0sIxrMpKQITXhMLIrVAKKXi4gozGC9v7YRWVnXIZzjNPTO02M9BdxLCWqK1yRXgNziVyJQ==}
 
-  fastq@1.20.3:
-    resolution: {integrity: sha512-XKv5nnLs6nLF71NgiKJLIZFLkPyIEuOselLG7ujZnGrRfQK8HpvY+WqKhAJUAdLomwVHErVS4LfxFlPq0/FTAw==}
+  fastq@1.20.5:
+    resolution: {integrity: sha512-+dv5giXJKX0KDuv811PTv40wzmuwvan6gane0VJdtiThfHRFUzPIKp+Q9e1kT/oanUDCgj7ppIp8X2E2JWt8KQ==}
 
   fetch-blob@3.2.0:
     resolution: {integrity: sha512-7yAQpD2UMJzLi1Dqv7qFYnPbaPx7ZfFK6PiIxQ4PfkGPyNyl2Ugx+a/umUonmKqjhM4DnfbMvdX6otXq83soQQ==}
@@ -674,16 +673,16 @@ packages:
     resolution: {integrity: sha512-kB3rzJV7d9juLZh8/56QTXCwQfxyhdOMdyYk1HdQKFtF8TJTDTZQJtixWIwXdE9Jji91mC41DUNpjleo4L4eAQ==}
     engines: {node: '>=18'}
 
-  gaxios@8.3.3:
-    resolution: {integrity: sha512-zqPbbtW5bAOZ8BRjS7bxj5VG7PBY5PwKRxpku9NplLqAPmYMoXExL1KOdaK5fHvwRETu3bPplLEsFGDdUUlrpw==}
+  gaxios@8.4.0:
+    resolution: {integrity: sha512-O9Ayh2q7xUkvanXvKfR8E1b1wb9wWTLygHCbzcowF8qtZhrB41GJ2CVr8gM95TJ2QAhjvZc3q6SfBisA8GKQdQ==}
     engines: {node: '>=22'}
 
   gcp-metadata@8.1.2:
     resolution: {integrity: sha512-zV/5HKTfCeKWnxG0Dmrw51hEWFGfcF2xiXqcA3+J90WDuP0SvoiSO5ORvcBsifmx/FoIjgQN3oNOGaQ5PhLFkg==}
     engines: {node: '>=18'}
 
-  gcp-metadata@9.2.3:
-    resolution: {integrity: sha512-d2OI/dJJ3IIaeOz3c9jvr5j5G5beI5fQzbgilNiWhDKGwvJN9o10Qub70NkbF6PNJSUoNKZ77JKYGz0Fs4+9Lg==}
+  gcp-metadata@9.3.0:
+    resolution: {integrity: sha512-yhdCX17vSQOSwHPsKgTeY/4D/FnD1xgA2tUJ+tvyIlmQUd09xd/2Mt9uot2/QTWc8qlahH0Gjm79nrj1at25AQ==}
     engines: {node: '>=22'}
 
   get-east-asian-width@1.7.0:
@@ -709,16 +708,16 @@ packages:
     resolution: {integrity: sha512-i1ydyHrqcIxXkWh/uBmVkzCvIuq5yiK2ATndIe5XxKholrG/MTYP9xGYka4sQhrbIAgGjL2B6NOE7rFaiF3fXw==}
     engines: {node: '>=18'}
 
-  google-auth-library@11.3.4:
-    resolution: {integrity: sha512-RaYCDoeYIIFTRgH8hesSxqLrmtC2l+DB3cSCS/SN1TPGjI2VpPdJmF3bfRLUn8VvP/4I2Af9fsktw2f9SvVSVg==}
+  google-auth-library@11.4.1:
+    resolution: {integrity: sha512-PendZ+c9zzT1LeDURlleb9yzRsuPQbettzSNd5xZlsNPPOG774NVQhWBwa3gMBmUk0w9L9SHGVYqgj2Ed/lB+g==}
     engines: {node: '>=22'}
 
   google-logging-utils@1.1.3:
     resolution: {integrity: sha512-eAmLkjDjAFCVXg7A1unxHsLf961m6y17QFqXqAXGj/gVkKFrEICfStRfwUlGNfeCEjNRa32JEWOUTlYXPyyKvA==}
     engines: {node: '>=14'}
 
-  google-logging-utils@2.2.0:
-    resolution: {integrity: sha512-Q6HuSEyoaxi0AgqUrOYb2gc77fDl4QugRoHpreI8VpW/VzPsoKyxjL8tGKLmZpWlvC1uVBXM85tykoQpCGBF5g==}
+  google-logging-utils@2.4.0:
+    resolution: {integrity: sha512-4HXp/fPuY9ikEz1oCZeYe8fPGvOo0jF9uB2SSSWsDCzHRUeZhTjmpHOHxxeH4V2LnKUFDeHmjYnmvQo+94XpMg==}
     engines: {node: '>=22'}
 
   gopd@1.2.0:
@@ -733,8 +732,8 @@ packages:
     resolution: {integrity: sha512-T2UbfbBEF32wiepXIsMlTW9+dDYC6wMh/t/vYA4tuOMKqWz/n3vr1NFSxQiyP+zk2mXsoMA/i/7qV6LKut1t1A==}
     engines: {node: '>= 0.4'}
 
-  hono@4.13.23:
-    resolution: {integrity: sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==}
+  hono@4.13.27:
+    resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
     engines: {node: '>=16.9.0'}
 
   http-errors@2.0.1:
@@ -836,8 +835,8 @@ packages:
   isexe@2.0.0:
     resolution: {integrity: sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==}
 
-  jose@6.2.19:
-    resolution: {integrity: sha512-NnThKzdK4dJTUQOBoMB0bF3Xmw4EtbFTo4xzeLaoBwcuOdBVDQcKB3/86DUTWjVMXkZOdaqZVo2OU6DllhS+9Q==}
+  jose@6.3.1:
+    resolution: {integrity: sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==}
 
   js-tiktoken@1.0.21:
     resolution: {integrity: sha512-biOj/6M5qdgx5TKjDnFT1ymSpM5tbd3ylwDtrQvFQSu0Z7bBYko2dF+W/aUkXUPuk6IVpRxk/3Q2sHOzGlS36g==}
@@ -868,37 +867,14 @@ packages:
   jws@4.0.1:
     resolution: {integrity: sha512-EKI/M/yqPncGUUh44xz0PxSidXFr/+r0pA70+gIYhjv+et7yxM+s29Y+VGDkovRofQem0fs7Uvf4+YmAdyRduA==}
 
-  langchain@1.6.9:
-    resolution: {integrity: sha512-1CNFhCU3Tklpiajo3yOIYjjjjz1l2CTkx6AC56XuYyn5lLp1TDPP4lTzRXwJhOMy+dJ+H4ybSGVYeHx+h5Icgg==}
+  langchain@1.6.10:
+    resolution: {integrity: sha512-RvbvH872Xs7/QEZ8PVBC6PGhUKVxHwNhD//Ry0tGxKT4TfQMImlxnOnQu5A+qDhLMbfBY5R8ON4oCyRSmBqaAQ==}
     engines: {node: '>=20'}
     peerDependencies:
-      '@langchain/core': ^1.5.1
+      '@langchain/core': ^1.5.2
 
-  langsmith@0.14.2:
-    resolution: {integrity: sha512-Kyab0BZDMe/Yd86EBPx2VT9lF8EjPBBwBDvTt+COZJul2OG+0uUn84D2F7ZgQ8O284SbR7zpS2OXRfmjxYKeew==}
-    peerDependencies:
-      '@modelcontextprotocol/sdk': '*'
-      '@opentelemetry/api': '*'
-      '@opentelemetry/exporter-trace-otlp-proto': '*'
-      '@opentelemetry/sdk-trace-base': '*'
-      openai: '*'
-      ws: '>=7'
-    peerDependenciesMeta:
-      '@modelcontextprotocol/sdk':
-        optional: true
-      '@opentelemetry/api':
-        optional: true
-      '@opentelemetry/exporter-trace-otlp-proto':
-        optional: true
-      '@opentelemetry/sdk-trace-base':
-        optional: true
-      openai:
-        optional: true
-      ws:
-        optional: true
-
-  langsmith@0.9.0:
-    resolution: {integrity: sha512-tlg/aG7qezAKY6G3fgADSX7PkRj+JKoF3z7QNkCMsAOvwvuzhiwP9Amn1Z+zAIxuKoWuXQdIjtFN0LVmUC1oUQ==}
+  langsmith@0.11.1:
+    resolution: {integrity: sha512-wcJKmXnJK6sKRTDm/eJ4ZAtsdSyjaQBu2VM9Hw6UZXBFzbICldlpNOcdDFbSIGzWr/kE7deV9kAVuxcE6V5vtg==}
     peerDependencies:
       '@opentelemetry/api': '*'
       '@opentelemetry/exporter-trace-otlp-proto': '*'
@@ -942,8 +918,8 @@ packages:
     resolution: {integrity: sha512-vtEhXh/gNjI9Yg1u4jX/0YVPMvxzHuGgCm6tC5kZyb08yjGWGnqAjGJvcXbqQR2P3MyMEFnRbpcdFS6PBcLqew==}
     engines: {node: '>=12'}
 
-  marked@18.4.0:
-    resolution: {integrity: sha512-evbvoaiBPFO2lk2kSkIbrwjPMuX/HjKyefPdZbtwccsJWY91xlLF/SzB5hRsAOwStztmKC09i+IGsUcTYMt//A==}
+  marked@18.4.2:
+    resolution: {integrity: sha512-EHujIgGWudiac7qfNcbxZNaxyQej0dGsZhcxGzbnO4HeqaAntrvOnVE5RGrDRMMLjnmooblSINei/xD05Ma0wQ==}
     engines: {node: '>= 20'}
     hasBin: true
 
@@ -1003,8 +979,8 @@ packages:
     resolution: {integrity: sha512-NMPBRMJgiQHjbd8phG3Vebdx4kZ1H121rbl5IkMqeOsahptB9BKo/d7oJ3zTXqTgagn2bWlNSXkh0QUGM31RYg==}
     engines: {node: '>=18'}
 
-  node-abi@3.104.0:
-    resolution: {integrity: sha512-J2lVAHTQ8v1J7hl2k1eX70d/Fm+HE1EyUes2dOew59JgBlAW6NB7DABI8kdrgRPehhepJd18p1ivekA8BF7AOg==}
+  node-abi@3.106.0:
+    resolution: {integrity: sha512-+CZnaXAsONVtIsB75KZUvNNFnhyUsG8lpAO2Xq5zfLWFjEHNWSQNq6N+aBsqTX32gvCNCtCIrSZL9uNiU1rfJQ==}
     engines: {node: '>=10'}
 
   node-domexception@1.0.0:
@@ -1039,8 +1015,8 @@ packages:
     resolution: {integrity: sha512-++Zlftm0kVLPmzC06t6epuWmcRMDbI4z5P3NNX979WA/k23+NtSOynEGzsVfZwguKw2mi5umVgnBlJQMwRz4Pg==}
     engines: {node: '>=20'}
 
-  openai@7.67.0:
-    resolution: {integrity: sha512-N2zbnOG1Y7+MuGRwvBaehAyH3Lothtfr2YAig+SHuIBClzRmux13CS9h6JXplAAUzSvGQr2eKokLFXa9xCoo/A==}
+  openai@7.79.0:
+    resolution: {integrity: sha512-7xnV6rv/rJjkCcC2KfMWVWAbsDP3n0nWm3z7AtJuigaCYBevxvTtQt5l/G+PC18hbG5fUVl3G/tHActX2SFpFA==}
     engines: {node: '>=22.0.0'}
     peerDependencies:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
@@ -1066,8 +1042,8 @@ packages:
       zod:
         optional: true
 
-  openwiki@0.9.0:
-    resolution: {integrity: sha512-ARArQcKjvBWD56cAl0L5SGNmPfrE957zTPVvY+Hi1wVqBg7FqWWeqquPA4+fkA+iHAWclCScD9Snu7jUB9DCHw==}
+  openwiki@0.10.1:
+    resolution: {integrity: sha512-2pCy5Ckl29wClGOjIwG7AwSqcT2JxUmvz76heXiscSuViTL2DXoc0xej/T9dosJheS95Vwfugo6dD8pdhuzWmQ==}
     engines: {node: '>=22.22.0'}
     hasBin: true
     peerDependencies:
@@ -1126,9 +1102,9 @@ packages:
     resolution: {integrity: sha512-vCc54+qyIfKC5e2UN28AZKElwqjLINgiIV3RKI8pDu93TjaAJoB3QrgMzEBouy8yOKsXVXdAinO1QArJf9x5WA==}
     engines: {node: '>=16.20.0'}
 
-  posthog-node@5.74.0:
-    resolution: {integrity: sha512-lAnGzPVobruQ7rZe45kzcXKZAcCK3J+1dMNS3WOOdx9mnM4ECRc2WRxBdS1ncBO/h/vDtHIEmcuIr/LUxxze5w==}
-    engines: {node: ^20.20.0 || >=22.22.0}
+  posthog-node@6.13.1:
+    resolution: {integrity: sha512-8OhT2eJda54PXazcsz7OvZj53uCsbvjzWsT652kufP8RcpBuZi4SHjeIQVLzqu6RWwKaOCf2dDuNHc4f9J8egw==}
+    engines: {node: '>=22.22.0'}
     peerDependencies:
       '@opentelemetry/api': ^1.2.0
       '@react-email/render': ^2.1.0
@@ -1158,8 +1134,8 @@ packages:
   pump@3.0.4:
     resolution: {integrity: sha512-VS7sjc6KR7e1ukRFhQSY5LM2uBWAUPiOPa/A3mkKmiMwSmRFUITt0xuj+/lesgnCv+dPIEYlkzrcyXgquIHMcA==}
 
-  qs@6.17.1:
-    resolution: {integrity: sha512-jd3COkaKVgGUW+ZHyEHCG9bH7RoaaiWuMgzsIBjUMVjLAaWGWpoUAVwljVvBHxRu/2qEHnadLGZrkutYUBPQJA==}
+  qs@6.17.2:
+    resolution: {integrity: sha512-bvpC1/FAyCs9N4zOou5SfKHfyzEnDadNuspMmBKFU7enxU6Mx2DMtDhXavBs2G3SC1SpyDhJkOk5InIIMMEksw==}
     engines: {node: '>=0.6'}
 
   queue-microtask@1.2.3:
@@ -1404,7 +1380,7 @@ snapshots:
       ansi-styles: 6.2.3
       is-fullwidth-code-point: 5.1.0
 
-  '@anthropic-ai/sdk@1.16.0(zod@4.6.7)':
+  '@anthropic-ai/sdk@1.23.0(zod@4.6.7)':
     dependencies:
       '@opentelemetry/api': 1.10.0
       json-schema-to-ts: 3.1.1
@@ -1412,215 +1388,207 @@ snapshots:
     optionalDependencies:
       zod: 4.6.7
 
-  '@anthropic-ai/vertex-sdk@1.1.4(zod@4.6.7)':
+  '@anthropic-ai/vertex-sdk@1.2.2(zod@4.6.7)':
     dependencies:
-      '@anthropic-ai/sdk': 1.16.0(zod@4.6.7)
+      '@anthropic-ai/sdk': 1.23.0(zod@4.6.7)
       '@opentelemetry/api': 1.10.0
       google-auth-library: 10.9.1
     transitivePeerDependencies:
       - supports-color
       - zod
 
-  '@aws-sdk/client-bedrock-agent-runtime@3.1183.0':
+  '@aws-sdk/client-bedrock-agent-runtime@3.1194.0':
     dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/credential-provider-node': 3.972.100
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/credential-provider-node': 3.973.2
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
       '@smithy/fetch-http-handler': 5.8.1
       '@smithy/node-http-handler': 4.14.2
-      '@smithy/types': 4.20.0
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/client-bedrock-runtime@3.1183.0':
+  '@aws-sdk/client-bedrock-runtime@3.1194.0':
     dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/credential-provider-node': 3.972.100
-      '@aws-sdk/eventstream-handler-node': 3.972.43
-      '@aws-sdk/middleware-eventstream': 3.972.39
-      '@aws-sdk/middleware-websocket': 3.972.68
-      '@aws-sdk/token-providers': 3.1183.0
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/credential-provider-node': 3.973.2
+      '@aws-sdk/eventstream-handler-node': 3.972.46
+      '@aws-sdk/middleware-eventstream': 3.972.42
+      '@aws-sdk/middleware-websocket': 3.972.73
+      '@aws-sdk/token-providers': 3.1194.0
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
       '@smithy/fetch-http-handler': 5.8.1
       '@smithy/node-http-handler': 4.14.2
-      '@smithy/types': 4.20.0
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/client-kendra@3.1183.0':
+  '@aws-sdk/client-kendra@3.1194.0':
     dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/credential-provider-node': 3.972.100
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/credential-provider-node': 3.973.2
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
       '@smithy/fetch-http-handler': 5.8.1
       '@smithy/node-http-handler': 4.14.2
-      '@smithy/types': 4.20.0
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/core@3.981.2':
+  '@aws-sdk/core@3.982.2':
     dependencies:
-      '@aws-sdk/types': 3.975.1
-      '@aws-sdk/xml-builder': 3.972.43
+      '@aws-sdk/types': 3.975.2
+      '@aws-sdk/xml-builder': 3.972.45
       '@aws/lambda-invoke-store': 0.3.0
-      '@smithy/core': 3.41.1
-      '@smithy/signature-v4': 5.7.5
-      '@smithy/types': 4.20.0
+      '@smithy/core': 3.43.3
+      '@smithy/signature-v4': 5.7.6
+      '@smithy/types': 4.21.0
       bowser: 2.15.1
       tslib: 2.9.1
 
-  '@aws-sdk/credential-provider-env@3.972.86':
+  '@aws-sdk/credential-provider-env@3.972.91':
     dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
-      '@smithy/types': 4.20.0
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/credential-provider-http@3.972.89':
+  '@aws-sdk/credential-provider-http@3.973.2':
     dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
       '@smithy/fetch-http-handler': 5.8.1
       '@smithy/node-http-handler': 4.14.2
-      '@smithy/types': 4.20.0
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/credential-provider-ini@3.973.33':
+  '@aws-sdk/credential-provider-ini@3.974.2':
     dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/credential-provider-env': 3.972.86
-      '@aws-sdk/credential-provider-http': 3.972.89
-      '@aws-sdk/credential-provider-login': 3.972.94
-      '@aws-sdk/credential-provider-process': 3.972.86
-      '@aws-sdk/credential-provider-sso': 3.973.30
-      '@aws-sdk/credential-provider-web-identity': 3.972.92
-      '@aws-sdk/nested-clients': 3.998.5
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
-      '@smithy/credential-provider-imds': 4.5.2
-      '@smithy/types': 4.20.0
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/credential-provider-env': 3.972.91
+      '@aws-sdk/credential-provider-http': 3.973.2
+      '@aws-sdk/credential-provider-login': 3.973.2
+      '@aws-sdk/credential-provider-process': 3.972.91
+      '@aws-sdk/credential-provider-sso': 3.974.2
+      '@aws-sdk/credential-provider-web-identity': 3.973.2
+      '@aws-sdk/nested-clients': 3.998.10
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
+      '@smithy/credential-provider-imds': 4.6.0
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/credential-provider-login@3.972.94':
+  '@aws-sdk/credential-provider-login@3.973.2':
     dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/nested-clients': 3.998.5
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
-      '@smithy/types': 4.20.0
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/nested-clients': 3.998.10
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/credential-provider-node@3.972.100':
+  '@aws-sdk/credential-provider-node@3.973.2':
     dependencies:
-      '@aws-sdk/credential-provider-env': 3.972.86
-      '@aws-sdk/credential-provider-http': 3.972.89
-      '@aws-sdk/credential-provider-ini': 3.973.33
-      '@aws-sdk/credential-provider-process': 3.972.86
-      '@aws-sdk/credential-provider-sso': 3.973.30
-      '@aws-sdk/credential-provider-web-identity': 3.972.92
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
-      '@smithy/credential-provider-imds': 4.5.2
-      '@smithy/types': 4.20.0
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/credential-provider-env': 3.972.91
+      '@aws-sdk/credential-provider-http': 3.973.2
+      '@aws-sdk/credential-provider-ini': 3.974.2
+      '@aws-sdk/credential-provider-process': 3.972.91
+      '@aws-sdk/credential-provider-sso': 3.974.2
+      '@aws-sdk/credential-provider-web-identity': 3.973.2
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
+      '@smithy/credential-provider-imds': 4.6.0
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/credential-provider-process@3.972.86':
+  '@aws-sdk/credential-provider-process@3.972.91':
     dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
-      '@smithy/types': 4.20.0
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/credential-provider-sso@3.973.30':
+  '@aws-sdk/credential-provider-sso@3.974.2':
     dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/nested-clients': 3.998.5
-      '@aws-sdk/token-providers': 3.1177.0
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
-      '@smithy/types': 4.20.0
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/nested-clients': 3.998.10
+      '@aws-sdk/token-providers': 3.1194.0
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/credential-provider-web-identity@3.972.92':
+  '@aws-sdk/credential-provider-web-identity@3.973.2':
     dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/nested-clients': 3.998.5
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
-      '@smithy/types': 4.20.0
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/nested-clients': 3.998.10
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/eventstream-handler-node@3.972.43':
+  '@aws-sdk/eventstream-handler-node@3.972.46':
     dependencies:
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
-      '@smithy/types': 4.20.0
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/middleware-eventstream@3.972.39':
+  '@aws-sdk/middleware-eventstream@3.972.42':
     dependencies:
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
-      '@smithy/types': 4.20.0
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/middleware-websocket@3.972.68':
+  '@aws-sdk/middleware-websocket@3.972.73':
     dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
       '@smithy/fetch-http-handler': 5.8.1
-      '@smithy/signature-v4': 5.7.5
-      '@smithy/types': 4.20.0
+      '@smithy/signature-v4': 5.7.6
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/nested-clients@3.998.5':
+  '@aws-sdk/nested-clients@3.998.10':
     dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/signature-v4-multi-region': 3.996.52
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/signature-v4-multi-region': 3.996.53
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
       '@smithy/fetch-http-handler': 5.8.1
       '@smithy/node-http-handler': 4.14.2
-      '@smithy/types': 4.20.0
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/signature-v4-multi-region@3.996.52':
+  '@aws-sdk/signature-v4-multi-region@3.996.53':
     dependencies:
-      '@aws-sdk/types': 3.975.1
-      '@smithy/signature-v4': 5.7.5
-      '@smithy/types': 4.20.0
+      '@aws-sdk/types': 3.975.2
+      '@smithy/signature-v4': 5.7.6
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/token-providers@3.1177.0':
+  '@aws-sdk/token-providers@3.1194.0':
     dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/nested-clients': 3.998.5
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
-      '@smithy/types': 4.20.0
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/nested-clients': 3.998.10
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/token-providers@3.1183.0':
+  '@aws-sdk/types@3.975.2':
     dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/nested-clients': 3.998.5
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
-      '@smithy/types': 4.20.0
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/types@3.975.1':
+  '@aws-sdk/xml-builder@3.972.45':
     dependencies:
-      '@smithy/types': 4.20.0
-      tslib: 2.9.1
-
-  '@aws-sdk/xml-builder@3.972.43':
-    dependencies:
-      '@smithy/types': 4.20.0
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
   '@aws/lambda-invoke-store@0.3.0': {}
@@ -1685,8 +1653,8 @@ snapshots:
       '@azure/core-tracing': 1.4.0
       '@azure/core-util': 1.14.0
       '@azure/logger': 1.4.0
-      '@azure/msal-browser': 5.30.0
-      '@azure/msal-node': 7.2.3
+      '@azure/msal-browser': 5.32.0
+      '@azure/msal-node': 7.2.5
       open: 11.0.4
       tslib: 2.9.1
     transitivePeerDependencies:
@@ -1699,78 +1667,77 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@azure/msal-browser@5.30.0':
+  '@azure/msal-browser@5.32.0':
     dependencies:
-      '@azure/msal-common': 16.17.0
+      '@azure/msal-common': 16.18.1
 
-  '@azure/msal-common@16.17.0': {}
+  '@azure/msal-common@16.18.1': {}
 
-  '@azure/msal-node@7.2.3':
+  '@azure/msal-node@7.2.5':
     dependencies:
-      '@azure/msal-common': 16.17.0
+      '@azure/msal-common': 16.18.1
       jsonwebtoken: 9.0.3
 
-  '@babel/runtime@7.29.16': {}
+  '@babel/runtime@7.29.20': {}
 
-  '@cfworker/json-schema@4.1.7': {}
+  '@cfworker/json-schema@4.1.9': {}
 
-  '@hono/node-server@2.1.11(hono@4.13.23)':
+  '@hono/node-server@2.1.13(hono@4.13.27)':
     dependencies:
-      hono: 4.13.23
+      hono: 4.13.27
 
-  '@langchain/anthropic@1.6.7(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))':
+  '@langchain/anthropic@1.6.7(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))':
     dependencies:
-      '@anthropic-ai/sdk': 1.16.0(zod@4.6.7)
-      '@langchain/core': 1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
+      '@anthropic-ai/sdk': 1.23.0(zod@4.6.7)
+      '@langchain/core': 1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
       zod: 4.6.7
 
-  '@langchain/aws@1.5.3(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))':
+  '@langchain/aws@1.5.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))':
     dependencies:
-      '@aws-sdk/client-bedrock-agent-runtime': 3.1183.0
-      '@aws-sdk/client-bedrock-runtime': 3.1183.0
-      '@aws-sdk/client-kendra': 3.1183.0
-      '@aws-sdk/credential-provider-node': 3.972.100
-      '@langchain/core': 1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
+      '@aws-sdk/client-bedrock-agent-runtime': 3.1194.0
+      '@aws-sdk/client-bedrock-runtime': 3.1194.0
+      '@aws-sdk/client-kendra': 3.1194.0
+      '@aws-sdk/credential-provider-node': 3.973.2
+      '@langchain/core': 1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
 
-  '@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))':
+  '@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))':
     dependencies:
-      '@cfworker/json-schema': 4.1.7
+      '@cfworker/json-schema': 4.1.9
       '@standard-schema/spec': 1.1.0
       js-tiktoken: 1.0.21
-      langsmith: 0.14.2(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
+      langsmith: 0.11.1(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
       mustache: 4.2.0
       p-queue: 6.6.2
       zod: 4.6.7
     transitivePeerDependencies:
-      - '@modelcontextprotocol/sdk'
       - '@opentelemetry/api'
       - '@opentelemetry/exporter-trace-otlp-proto'
       - '@opentelemetry/sdk-trace-base'
       - openai
       - ws
 
-  '@langchain/google@0.2.18(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))':
+  '@langchain/google@0.2.18(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))':
     dependencies:
-      '@langchain/core': 1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
+      '@langchain/core': 1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
       eventsource-parser: 4.1.3
-      google-auth-library: 11.3.4
-      jose: 6.2.19
+      google-auth-library: 11.4.1
+      jose: 6.3.1
     transitivePeerDependencies:
       - supports-color
 
-  '@langchain/langgraph-checkpoint-sqlite@1.1.1(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))))':
+  '@langchain/langgraph-checkpoint-sqlite@1.1.1(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))))':
     dependencies:
-      '@langchain/core': 1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
-      '@langchain/langgraph-checkpoint': 1.2.3(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))
+      '@langchain/core': 1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
+      '@langchain/langgraph-checkpoint': 1.2.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))
       better-sqlite3: 12.11.1
 
-  '@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))':
+  '@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))':
     dependencies:
-      '@langchain/core': 1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
+      '@langchain/core': 1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
 
-  '@langchain/langgraph-sdk@1.17.0(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(react@19.3.1)':
+  '@langchain/langgraph-sdk@1.18.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(react@19.3.1)':
     dependencies:
-      '@langchain/core': 1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
+      '@langchain/core': 1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
       '@langchain/protocol': 0.0.21
       '@types/json-schema': 7.0.15
       p-queue: 9.3.5
@@ -1778,11 +1745,11 @@ snapshots:
     optionalDependencies:
       react: 19.3.1
 
-  '@langchain/langgraph@1.7.6(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(react@19.3.1)(zod@4.6.7)':
+  '@langchain/langgraph@1.8.1(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(react@19.3.1)(zod@4.6.7)':
     dependencies:
-      '@langchain/core': 1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
-      '@langchain/langgraph-checkpoint': 1.2.3(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))
-      '@langchain/langgraph-sdk': 1.17.0(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(react@19.3.1)
+      '@langchain/core': 1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
+      '@langchain/langgraph-checkpoint': 1.2.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))
+      '@langchain/langgraph-sdk': 1.18.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(react@19.3.1)
       '@langchain/protocol': 0.0.21
       '@standard-schema/spec': 1.1.0
       zod: 4.6.7
@@ -1790,11 +1757,11 @@ snapshots:
       - react
       - react-dom
 
-  '@langchain/openai@1.8.6(@aws-sdk/credential-provider-node@3.972.100)(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)':
+  '@langchain/openai@1.8.6(@aws-sdk/credential-provider-node@3.973.2)(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)':
     dependencies:
-      '@langchain/core': 1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
+      '@langchain/core': 1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
       js-tiktoken: 1.0.21
-      openai: 7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)
+      openai: 7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
       - '@aws-sdk/credential-provider-node'
@@ -1804,12 +1771,26 @@ snapshots:
       - undici
       - ws
 
-  '@langchain/openrouter@0.4.27(@aws-sdk/credential-provider-node@3.972.100)(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)':
+  '@langchain/openai@1.8.8(@aws-sdk/credential-provider-node@3.973.2)(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)':
     dependencies:
-      '@langchain/core': 1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
-      '@langchain/openai': 1.8.6(@aws-sdk/credential-provider-node@3.972.100)(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)
+      '@langchain/core': 1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
+      js-tiktoken: 1.0.21
+      openai: 7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)
+      zod: 4.6.7
+    transitivePeerDependencies:
+      - '@aws-sdk/credential-provider-node'
+      - '@smithy/hash-node'
+      - '@smithy/signature-v4'
+      - google-auth-library
+      - undici
+      - ws
+
+  '@langchain/openrouter@0.4.27(@aws-sdk/credential-provider-node@3.973.2)(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)':
+    dependencies:
+      '@langchain/core': 1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
+      '@langchain/openai': 1.8.6(@aws-sdk/credential-provider-node@3.973.2)(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)
       eventsource-parser: 4.1.3
-      openai: 7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)
+      openai: 7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)
     transitivePeerDependencies:
       - '@aws-sdk/credential-provider-node'
       - '@smithy/hash-node'
@@ -1819,18 +1800,16 @@ snapshots:
       - ws
       - zod
 
-  '@langchain/protocol@0.0.20': {}
-
   '@langchain/protocol@0.0.21': {}
 
-  '@langchain/tavily@1.2.0(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))':
+  '@langchain/tavily@1.2.1(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))':
     dependencies:
-      '@langchain/core': 1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
+      '@langchain/core': 1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
       zod: 4.6.7
 
-  '@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7)':
+  '@modelcontextprotocol/sdk@1.32.3(@cfworker/json-schema@4.1.9)(zod@4.6.7)':
     dependencies:
-      '@hono/node-server': 2.1.11(hono@4.13.23)
+      '@hono/node-server': 2.1.13(hono@4.13.27)
       ajv: 8.20.0
       ajv-formats: 3.0.1(ajv@8.20.0)
       content-type: 1.0.5
@@ -1839,16 +1818,16 @@ snapshots:
       eventsource: 3.0.7
       eventsource-parser: 3.1.1
       express: 5.3.0
-      express-rate-limit: 8.7.5(express@5.3.0)
-      hono: 4.13.23
-      jose: 6.2.19
+      express-rate-limit: 8.7.6(express@5.3.0)
+      hono: 4.13.27
+      jose: 6.3.1
       json-schema-typed: 8.0.2
       pkce-challenge: 5.0.2
       raw-body: 3.0.2
       zod: 4.6.7
       zod-to-json-schema: 3.25.2(zod@4.6.7)
     optionalDependencies:
-      '@cfworker/json-schema': 4.1.7
+      '@cfworker/json-schema': 4.1.9
     transitivePeerDependencies:
       - supports-color
 
@@ -1862,46 +1841,46 @@ snapshots:
   '@nodelib/fs.walk@1.2.8':
     dependencies:
       '@nodelib/fs.scandir': 2.1.5
-      fastq: 1.20.3
+      fastq: 1.20.5
 
   '@opentelemetry/api@1.10.0': {}
 
-  '@posthog/core@1.69.8':
+  '@posthog/core@1.74.0':
     dependencies:
-      '@posthog/types': 1.428.0
+      '@posthog/types': 1.430.2
 
-  '@posthog/types@1.428.0': {}
+  '@posthog/types@1.430.2': {}
 
-  '@smithy/core@3.41.1':
+  '@smithy/core@3.43.3':
     dependencies:
-      '@smithy/types': 4.20.0
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@smithy/credential-provider-imds@4.5.2':
+  '@smithy/credential-provider-imds@4.6.0':
     dependencies:
-      '@smithy/core': 3.41.1
-      '@smithy/types': 4.20.0
+      '@smithy/core': 3.43.3
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
   '@smithy/fetch-http-handler@5.8.1':
     dependencies:
-      '@smithy/core': 3.41.1
-      '@smithy/types': 4.20.0
+      '@smithy/core': 3.43.3
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
   '@smithy/node-http-handler@4.14.2':
     dependencies:
-      '@smithy/core': 3.41.1
-      '@smithy/types': 4.20.0
+      '@smithy/core': 3.43.3
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@smithy/signature-v4@5.7.5':
+  '@smithy/signature-v4@5.7.6':
     dependencies:
-      '@smithy/core': 3.41.1
-      '@smithy/types': 4.20.0
+      '@smithy/core': 3.43.3
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@smithy/types@4.20.0':
+  '@smithy/types@4.21.0':
     dependencies:
       tslib: 2.9.1
 
@@ -1976,7 +1955,7 @@ snapshots:
       http-errors: 2.0.1
       iconv-lite: 0.7.3
       on-finished: 2.4.2
-      qs: 6.17.1
+      qs: 6.17.2
       raw-body: 3.0.2
       type-is: 2.1.0
     transitivePeerDependencies:
@@ -2023,10 +2002,11 @@ snapshots:
     dependencies:
       restore-cursor: 4.0.0
 
-  cli-truncate@6.2.0:
+  cli-truncate@6.2.1:
     dependencies:
       slice-ansi: 10.0.1
       string-width: 8.3.0
+      strip-ansi: 7.2.0
 
   code-excerpt@4.0.0:
     dependencies:
@@ -2049,11 +2029,11 @@ snapshots:
       object-assign: 4.1.1
       vary: 1.1.2
 
-  cron-parser@5.10.2:
+  cron-parser@5.10.7:
     dependencies:
       luxon: 3.7.2
 
-  cronstrue@3.38.0: {}
+  cronstrue@3.66.0: {}
 
   cross-spawn@7.1.2:
     dependencies:
@@ -2073,21 +2053,21 @@ snapshots:
 
   deep-extend@0.6.0: {}
 
-  deepagents@1.15.1(3b4f26abf4b7ce62b39b349abf2be431):
+  deepagents@1.17.1(adb38ac4daf78b7c20833fe55842e900):
     dependencies:
-      '@langchain/core': 1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
-      '@langchain/langgraph': 1.7.6(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(react@19.3.1)(zod@4.6.7)
-      '@langchain/langgraph-checkpoint': 1.2.3(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))
-      '@langchain/langgraph-sdk': 1.17.0(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(react@19.3.1)
+      '@langchain/core': 1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
+      '@langchain/langgraph': 1.8.1(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(react@19.3.1)(zod@4.6.7)
+      '@langchain/langgraph-checkpoint': 1.2.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))
+      '@langchain/langgraph-sdk': 1.18.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(react@19.3.1)
       fast-glob: 3.3.3
-      langchain: 1.6.9(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))(react@19.3.1)
-      langsmith: 0.9.0(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
+      langchain: 1.6.10(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))(react@19.3.1)
+      langsmith: 0.11.1(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
       micromatch: 4.0.8
       yaml: 2.9.1
       zod: 4.6.7
     optionalDependencies:
-      '@langchain/anthropic': 1.6.7(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))
-      '@langchain/openai': 1.8.6(@aws-sdk/credential-provider-node@3.972.100)(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)
+      '@langchain/anthropic': 1.6.7(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))
+      '@langchain/openai': 1.8.8(@aws-sdk/credential-provider-node@3.973.2)(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)
 
   default-browser-id@5.0.1: {}
 
@@ -2130,7 +2110,7 @@ snapshots:
     dependencies:
       es-errors: 1.3.0
 
-  es-toolkit@1.53.2: {}
+  es-toolkit@1.54.0: {}
 
   escape-html@1.0.3: {}
 
@@ -2152,7 +2132,7 @@ snapshots:
 
   expand-template@2.0.3: {}
 
-  express-rate-limit@8.7.5(express@5.3.0):
+  express-rate-limit@8.7.6(express@5.3.0):
     dependencies:
       debug: 4.4.3
       express: 5.3.0
@@ -2182,7 +2162,7 @@ snapshots:
       once: 1.4.0
       parseurl: 1.3.3
       proxy-addr: 2.0.8
-      qs: 6.17.1
+      qs: 6.17.2
       range-parser: 1.3.0
       router: 2.3.0
       send: 1.2.1
@@ -2209,7 +2189,7 @@ snapshots:
 
   fast-uri@3.1.9: {}
 
-  fastq@1.20.3:
+  fastq@1.20.5:
     dependencies:
       reusify: 1.1.0
 
@@ -2255,7 +2235,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  gaxios@8.3.3:
+  gaxios@8.4.0:
     dependencies:
       extend: 3.0.2
       https-proxy-agent: 7.0.6
@@ -2271,10 +2251,10 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  gcp-metadata@9.2.3:
+  gcp-metadata@9.3.0:
     dependencies:
-      gaxios: 8.3.3
-      google-logging-utils: 2.2.0
+      gaxios: 8.4.0
+      google-logging-utils: 2.4.0
       json-bigint: 1.0.0
     transitivePeerDependencies:
       - supports-color
@@ -2316,20 +2296,20 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  google-auth-library@11.3.4:
+  google-auth-library@11.4.1:
     dependencies:
       base64-js: 1.5.1
       ecdsa-sig-formatter: 1.0.11
-      gaxios: 8.3.3
-      gcp-metadata: 9.2.3
-      google-logging-utils: 2.2.0
+      gaxios: 8.4.0
+      gcp-metadata: 9.3.0
+      google-logging-utils: 2.4.0
       jws: 4.0.1
     transitivePeerDependencies:
       - supports-color
 
   google-logging-utils@1.1.3: {}
 
-  google-logging-utils@2.2.0: {}
+  google-logging-utils@2.4.0: {}
 
   gopd@1.2.0: {}
 
@@ -2339,7 +2319,7 @@ snapshots:
     dependencies:
       function-bind: 1.1.2
 
-  hono@4.13.23: {}
+  hono@4.13.27: {}
 
   http-errors@2.0.1:
     dependencies:
@@ -2384,9 +2364,9 @@ snapshots:
       chalk: 6.0.1
       cli-boxes: 4.0.1
       cli-cursor: 4.0.0
-      cli-truncate: 6.2.0
+      cli-truncate: 6.2.1
       code-excerpt: 4.0.0
-      es-toolkit: 1.53.2
+      es-toolkit: 1.54.0
       indent-string: 5.0.0
       is-in-ci: 2.0.0
       patch-console: 2.0.0
@@ -2438,7 +2418,7 @@ snapshots:
 
   isexe@2.0.0: {}
 
-  jose@6.2.19: {}
+  jose@6.3.1: {}
 
   js-tiktoken@1.0.21:
     dependencies:
@@ -2450,7 +2430,7 @@ snapshots:
 
   json-schema-to-ts@3.1.1:
     dependencies:
-      '@babel/runtime': 7.29.16
+      '@babel/runtime': 7.29.20
       ts-algebra: 2.0.0
 
   json-schema-traverse@1.0.0: {}
@@ -2483,15 +2463,14 @@ snapshots:
       jwa: 2.0.1
       safe-buffer: 5.2.1
 
-  langchain@1.6.9(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))(react@19.3.1):
+  langchain@1.6.10(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))(react@19.3.1):
     dependencies:
-      '@langchain/core': 1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
-      '@langchain/langgraph': 1.7.6(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(react@19.3.1)(zod@4.6.7)
-      '@langchain/langgraph-checkpoint': 1.2.3(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))
-      langsmith: 0.14.2(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
+      '@langchain/core': 1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
+      '@langchain/langgraph': 1.8.1(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(react@19.3.1)(zod@4.6.7)
+      '@langchain/langgraph-checkpoint': 1.2.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))
+      langsmith: 0.11.1(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
       zod: 4.6.7
     transitivePeerDependencies:
-      - '@modelcontextprotocol/sdk'
       - '@opentelemetry/api'
       - '@opentelemetry/exporter-trace-otlp-proto'
       - '@opentelemetry/sdk-trace-base'
@@ -2500,20 +2479,12 @@ snapshots:
       - react-dom
       - ws
 
-  langsmith@0.14.2(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)):
-    dependencies:
-      p-queue: 6.6.2
-    optionalDependencies:
-      '@modelcontextprotocol/sdk': 1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7)
-      '@opentelemetry/api': 1.10.0
-      openai: 7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)
-
-  langsmith@0.9.0(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)):
+  langsmith@0.11.1(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)):
     dependencies:
       p-queue: 6.6.2
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
-      openai: 7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)
+      openai: 7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)
 
   lodash.includes@4.3.0: {}
 
@@ -2531,7 +2502,7 @@ snapshots:
 
   luxon@3.7.2: {}
 
-  marked@18.4.0: {}
+  marked@18.4.2: {}
 
   math-intrinsics@1.1.0: {}
 
@@ -2570,7 +2541,7 @@ snapshots:
     dependencies:
       content-type: 2.1.0
 
-  node-abi@3.104.0:
+  node-abi@3.106.0:
     dependencies:
       semver: 7.8.6
 
@@ -2607,39 +2578,39 @@ snapshots:
       powershell-utils: 0.2.1
       wsl-utils: 1.0.1
 
-  openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7):
+  openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7):
     optionalDependencies:
-      '@aws-sdk/credential-provider-node': 3.972.100
-      '@smithy/signature-v4': 5.7.5
-      google-auth-library: 11.3.4
+      '@aws-sdk/credential-provider-node': 3.973.2
+      '@smithy/signature-v4': 5.7.6
+      google-auth-library: 11.4.1
       zod: 4.6.7
 
-  openwiki@0.9.0(19e6e1d410dcf957fae70a7a2529329f):
+  openwiki@0.10.1(@aws-sdk/credential-provider-node@3.973.2)(@cfworker/json-schema@4.1.9)(@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))))(@langchain/langgraph-sdk@1.18.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(react@19.3.1))(@langchain/langgraph@1.8.1(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(react@19.3.1)(zod@4.6.7))(@opentelemetry/api@1.10.0)(@smithy/signature-v4@5.7.6)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)):
     dependencies:
-      '@anthropic-ai/vertex-sdk': 1.1.4(zod@4.6.7)
-      '@aws-sdk/client-bedrock-runtime': 3.1183.0
+      '@anthropic-ai/vertex-sdk': 1.2.2(zod@4.6.7)
+      '@aws-sdk/client-bedrock-runtime': 3.1194.0
       '@azure/identity': 4.14.1
-      '@langchain/anthropic': 1.6.7(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))
-      '@langchain/aws': 1.5.3(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))
-      '@langchain/core': 1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
-      '@langchain/google': 0.2.18(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))
-      '@langchain/langgraph-checkpoint-sqlite': 1.1.1(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))))
-      '@langchain/openai': 1.8.6(@aws-sdk/credential-provider-node@3.972.100)(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)
-      '@langchain/openrouter': 0.4.27(@aws-sdk/credential-provider-node@3.972.100)(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)
-      '@langchain/protocol': 0.0.20
-      '@langchain/tavily': 1.2.0(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))
-      '@modelcontextprotocol/sdk': 1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7)
+      '@langchain/anthropic': 1.6.7(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))
+      '@langchain/aws': 1.5.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))
+      '@langchain/core': 1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
+      '@langchain/google': 0.2.18(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))
+      '@langchain/langgraph-checkpoint-sqlite': 1.1.1(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))))
+      '@langchain/openai': 1.8.8(@aws-sdk/credential-provider-node@3.973.2)(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)
+      '@langchain/openrouter': 0.4.27(@aws-sdk/credential-provider-node@3.973.2)(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)
+      '@langchain/protocol': 0.0.21
+      '@langchain/tavily': 1.2.1(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))
+      '@modelcontextprotocol/sdk': 1.32.3(@cfworker/json-schema@4.1.9)(zod@4.6.7)
       ci-info: 4.5.0
-      cron-parser: 5.10.2
-      cronstrue: 3.38.0
-      deepagents: 1.15.1(3b4f26abf4b7ce62b39b349abf2be431)
-      google-auth-library: 11.3.4
+      cron-parser: 5.10.7
+      cronstrue: 3.66.0
+      deepagents: 1.17.1(adb38ac4daf78b7c20833fe55842e900)
+      google-auth-library: 11.4.1
       ink: 8.0.0(react@19.3.1)
       jsonc-parser: 3.3.1
-      langchain: 1.6.9(@langchain/core@1.5.1(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7)))(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.7)(zod@4.6.7))(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))(react@19.3.1)
-      langsmith: 0.9.0(@opentelemetry/api@1.10.0)(openai@7.67.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.4)(zod@4.6.7))
-      marked: 18.4.0
-      posthog-node: 5.74.0(@opentelemetry/api@1.10.0)
+      langchain: 1.6.10(@langchain/core@1.5.4(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7)))(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))(react@19.3.1)
+      langsmith: 0.11.1(@opentelemetry/api@1.10.0)(openai@7.79.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(zod@4.6.7))
+      marked: 18.4.2
+      posthog-node: 6.13.1(@opentelemetry/api@1.10.0)
       react: 19.3.1
       yaml: 2.9.1
       zod: 4.6.7
@@ -2698,9 +2669,9 @@ snapshots:
 
   pkce-challenge@5.0.2: {}
 
-  posthog-node@5.74.0(@opentelemetry/api@1.10.0):
+  posthog-node@6.13.1(@opentelemetry/api@1.10.0):
     dependencies:
-      '@posthog/core': 1.69.8
+      '@posthog/core': 1.74.0
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
 
@@ -2714,7 +2685,7 @@ snapshots:
       minimist: 1.2.8
       mkdirp-classic: 0.5.3
       napi-build-utils: 2.0.0
-      node-abi: 3.104.0
+      node-abi: 3.106.0
       pump: 3.0.4
       rc: 1.2.8
       simple-get: 4.0.1
@@ -2731,7 +2702,7 @@ snapshots:
       end-of-stream: 1.4.5
       once: 1.4.0
 
-  qs@6.17.1:
+  qs@6.17.2:
     dependencies:
       es-define-property: 1.0.1
       side-channel: 1.1.1

@@ -4,10 +4,10 @@ version = "0.1.0"
 description = "Clean-room mise-managed dotfiles and schema-first Python automation"
 requires-python = ">=3.15"
 dependencies = [
-  "PyYAML==6.0.4",
-  "cyclopts==5.7.5",
-  "filelock==4.5.3",
-  "openai-agents==0.27.0",
+  "PyYAML==6.0.5",
+  "cyclopts==5.8.1",
+  "filelock==4.7.0",
+  "openai-agents==0.28.0",
   "orjson==3.13.0",
   "psutil==7.2.2",
   "pydantic==2.14.4",
@@ -22,9 +22,9 @@ dev = [
   { include-group = "test" },
 ]
 lint = [
-  "datamodel-code-generator[ruff]==0.111.0",
-  "ruff==0.17.7",
-  "ty==1.4.0",
+  "datamodel-code-generator[ruff]==0.114.0",
+  "ruff==0.17.8",
+  "ty==1.5.0",
 ]
 test = [
   "dirty-equals==0.11.0",
