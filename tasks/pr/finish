@@ -16,7 +16,7 @@
 #USAGE flag "--red-sync-reason <text>" help="Why this merge may pass a red sync, e.g. it is the fix or the revert (>= 20 chars; printed in the output)"
 #USAGE flag "--repo <owner/name>" help="GitHub repository (default: the checkout's, from gh repo view)"
 #USAGE flag "--dry-run" help="Run only the read-only checks; print each command instead of running it"
-#USAGE flag "--guest <name>" help="The PR was shipped from a guest: vm, ctr-pc or ctr-mac; its worktree is read through the guest transport and landed there"
+#USAGE flag "--guest <name>" help="The PR was shipped from a guest: vm, ctr-pc, ctr-mac or proj-<repo> (a project container on pc); its worktree is read through the guest transport and landed there"
 set -euo pipefail
 
 args=(--pr "${usage_pr:?--pr is required}" --sha "${usage_sha:?--sha is required}")

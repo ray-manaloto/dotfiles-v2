@@ -87,7 +87,26 @@ def test_transport_names_follow_the_lockstep_targets():
         "mac",
         "-p",
     ]
-    for bad in ("pc", "mac", "proj-agent-pipelines", "vm; x", ""):
+    # a project guest is entered through the project container of exactly the repository its name designates
+    assert gm.transport_args("proj-knowledge-base-v2")[2:] == [
+        "--target",
+        "pc",
+        "-p",
+        "ray-manaloto/knowledge-base-v2",
+        "bash -s",
+    ]
+    with pytest.raises(gm.GuestError, match="project guest of ray-manaloto/skills"):
+        gm.Guest("proj-skills", Path("/x"), "ray-manaloto/shipkit")
+    for bad in (
+        "pc",
+        "mac",
+        "proj-dotfiles-v2",
+        "proj-",
+        "proj-X",
+        "proj-a;b",
+        "vm; x",
+        "",
+    ):
         with pytest.raises(gm.GuestError):
             gm.transport_args(bad)
 
