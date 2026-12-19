@@ -62,6 +62,15 @@ else
 		fi
 	fi
 fi
+# git runs `!gh auth git-credential` from shipkit's allowlisted land environment, which drops MISE_DATA_DIR.
+# mise would then fall back to the read-only ~/.local/share/mise and fail, so restore the guest's data
+# directory first, through the one implementation shipkit-land-gh already owns.
+if [ -z "${MISE_DATA_DIR:-}" ] && [ -x "${HOME}/.local/bin/shipkit-land-gh" ] &&
+	_as_data_dir="$("${HOME}/.local/bin/shipkit-land-gh" --shipkit-land-print-mise-data-dir 2>/dev/null)" &&
+	[ -n "${_as_data_dir}" ]; then
+	export MISE_DATA_DIR="${_as_data_dir}"
+	export MISE_CACHE_DIR="${MISE_CACHE_DIR:-${_as_data_dir}/cache}"
+fi
 # Only the managed executable receives the rotating token.
 if _as_real="$(mise -C "${HOME}" which --tool github-cli gh 2>/dev/null)" && [ -x "${_as_real}" ]; then
 	if [ -n "${_as_tok}" ]; then

@@ -49,12 +49,19 @@ GREEN = (
     "identity=ok\n"
     "settings=ok\n"
     "land=ok\n"
+    "git_credential=ok\n"
     "lease_sidecar=ok\n"
 )
 
 
 def test_green_report_has_no_problems() -> None:
     assert judge(GREEN, AGENTS) == []
+
+
+def test_git_credential_failure_under_the_land_env_is_named() -> None:
+    problems = judge(GREEN.replace("git_credential=ok", "git_credential=fail"), AGENTS)
+    assert len(problems) == 1
+    assert "MISE_DATA_DIR" in problems[0]
 
 
 def test_missing_repo_dir_short_circuits() -> None:
