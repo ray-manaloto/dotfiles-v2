@@ -7,6 +7,31 @@
 set -euo pipefail
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 
+# Before anything makes a new min_version live (the fast-forward of main, then the dotfiles apply), move this host's mise
+# binary to the incoming floor while the old config still lets mise run, or stop and print the one-line command (#1004 B3).
+# A host whose binary is below the floor refuses every mise call and the agent guard then fails closed.
+# It runs after the cheap prerequisites (shipkit resolved, PLAN_ID read) so a land that fails them never moves the binary.
+# shipkit fetches and fast-forwards on its own, so land-after repeats the check against the landed HEAD as a repair.
+floor_guard() {
+	# A resume completes a land whose fast-forward already happened: check the main checkout's own HEAD, not a newer tip.
+	local ref=origin/main fetch=(--fetch)
+	if [[ -n ${usage_resume:-} ]]; then ref=HEAD fetch=(); fi
+	python3 -I -B "${script_dir}/../py/mise_host_floor.py" ensure --repo "$(git rev-parse --path-format=absolute --git-common-dir)/.." --ref "${ref}" ${fetch[@]+"${fetch[@]}"} </dev/null ||
+		{
+			if [[ -n ${usage_resume:-} ]]; then
+				printf '%s\n' 'pr:land: stopped; the host mise binary could not be confirmed against the landed min_version (see above). If a command is printed above, run it in a terminal; fix the cause shown otherwise; then resume.' >&2
+			else
+				printf '%s\n' 'pr:land: stopped before the fast-forward; the main checkout and the host config are unchanged.' >&2
+			fi
+			exit 1
+		}
+}
+
+# Harmless extra check on a resume. On a host already below the landed floor mise refuses `mise run pr:land --resume`
+# before this task starts, so this cannot be what repairs it: that state is left with `mise self-update <version> --yes`
+# run in a terminal (docs/shipping/pr-finish.md).
+[[ -z ${usage_resume:-} ]] || floor_guard
+
 # Resolve through mise, never the bare PATH: a long-lived session inherits a stale PATH that can put an older shipkit first.
 # DOTFILES_SHIPKIT_BIN is an explicit override (tests only).
 shipkit_bin="${DOTFILES_SHIPKIT_BIN:-}"
@@ -39,6 +64,7 @@ except pr_finish.Fail as exc:
 ' "${script_dir}/../py" </dev/null)"
 read -r -a land_fields <<<"${land_context}"
 export PLAN_ID="${land_fields[0]}" SHIPKIT_PLAN_ID="${land_fields[0]}"
+floor_guard
 args=()
 if [[ ${usage_force_live_tabs:-false} == true || ${usage_force_live_tabs:-} == 1 ]]; then
 	args+=(--force-live-tabs)

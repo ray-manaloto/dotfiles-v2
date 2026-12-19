@@ -4465,6 +4465,7 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
     """Verify pinned mise versions match across Dockerfile, vm:up, pc:up, env:doctor, CI workflows, AGENTS.md, and configs."""
     errors: list[str] = []
     observed: dict[str, str] = {}
+    floors: dict[str, str] = {}
 
     dockerfile = repo_root / "docker" / "ubuntu" / "Dockerfile"
     if dockerfile.is_file():
@@ -4594,7 +4595,7 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
                 f"mise-version-parity: inconsistent versions in tasks/env/doctor: {sorted(set(ed_vers))}"
             )
         else:
-            observed["tasks/env/doctor"] = ed_vers[0]
+            floors["tasks/env/doctor"] = ed_vers[0]
 
     for rel_toml in ("mise.toml", "unix/home/.config/mise/config.toml"):
         p = repo_root / rel_toml
@@ -4602,14 +4603,30 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
             data = tomllib.loads(p.read_text(encoding="utf-8"))
             mv = data.get("min_version")
             if isinstance(mv, str) and mv:
-                observed[rel_toml] = mv
+                floors[rel_toml] = mv
             else:
                 errors.append(f"mise-version-parity: missing min_version in {rel_toml}")
 
-    unique_vers = set(observed.values())
-    if len(unique_vers) > 1:
+    # Installed pins must all agree; the floors must agree with each other and
+    # never exceed the installed pin (a floor can only rise after every
+    # environment runs the binary, so the pin may lead the floor).
+    if len(set(observed.values())) > 1:
         summary = ", ".join(f"{k}={v}" for k, v in sorted(observed.items()))
         errors.append(f"mise-version-parity: version skew detected: {summary}")
+    if len(set(floors.values())) > 1:
+        summary = ", ".join(f"{k}={v}" for k, v in sorted(floors.items()))
+        errors.append(f"mise-version-parity: floor skew detected: {summary}")
+    if observed and floors:
+
+        def _key(v: str) -> tuple[int, ...]:
+            return tuple(int(x) for x in v.split("."))
+
+        installed = min(observed.values(), key=_key)
+        for where, floor in sorted(floors.items()):
+            if _key(floor) > _key(installed):
+                errors.append(
+                    f"mise-version-parity: floor above the installed pin: {where}={floor} > {installed}"
+                )
     return errors
 
 
@@ -7095,6 +7112,7 @@ GATE_EMPTY_DEFAULTS: dict[str, Any] = {
     "depends": [],
     "exclude": [],
     "env": {},
+    "sandbox_writable": [],
 }
 
 
@@ -7117,7 +7135,7 @@ LEAK_GATE_ARGV = [
 
 # hk version whose evaluated Step defaults GATE_INERT_BASELINE was captured from. A bump of the pinned
 # `[tools].hk` must regenerate the dict (`doctor_checks.py gate-baseline`) and update this in the same PR.
-GATE_INERT_BASELINE_HK = "2.16.0"
+GATE_INERT_BASELINE_HK = "2.18.0"
 
 # Pkl of each gated step's required (non-default) fields, per step name, and the Pkl expression it extends
 # (a Builtins entry carries its own non-default fields). `gate-baseline` evaluates both against the pinned hk
@@ -7179,6 +7197,7 @@ _GATE_COMMON: dict[str, Any] = {
     "clean_git_env": False,
     "stomp": False,
     "interactive": False,
+    "sandbox_network": False,
     "hide": False,
     "output_summary": "stderr",
 }

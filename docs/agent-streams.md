@@ -11,7 +11,9 @@ command and no owner step:
 
 The managed Claude settings allow exactly that form (`Bash(~/.local/bin/dotfiles-sanctioned agents:launch *)`, owner
 decision 2026-12-06 "Sanctioned form + drop tab.new allow"). `herdr-app do tab.new` itself has no allow rule, so a
-hand-built launch goes through the auto-mode classifier like any other unlisted command.
+hand-built launch goes through the auto-mode classifier like any other unlisted command. The one other tab the launcher opens
+is a project lead's: `~/.local/bin/dotfiles-sanctioned container:project-lead-tab <repo> [--name N] [--space ID]`
+(docs/project-containers.md); the launcher validates those arguments itself and the tab runs the pinned `container:rc`.
 
 ## Queueing a stream: a merged PR
 

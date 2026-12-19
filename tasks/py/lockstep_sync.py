@@ -55,6 +55,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import UTC, datetime
@@ -385,6 +386,23 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
         "mac": {
             "up": None,
             "sync": [
+                # First: ~/.config/mise resolves into the main checkout, so a fast-forward outside pr:land and pr:finish
+                # can already have made the new min_version live. `mise --version` still answers on a refused host, so
+                # this moves the binary forward (or stops with the command for a human) before any `mise run` below.
+                (
+                    "mise-floor",
+                    [
+                        sys.executable,
+                        "-I",
+                        "-B",
+                        str(HERE.parent / "mise_host_floor.py"),
+                        "ensure",
+                        "--repo",
+                        str(main_root),
+                        "--ref",
+                        "HEAD",  # what the dotfiles apply below renders from
+                    ],
+                ),
                 ("host:trust", ["mise", "-C", str(Path.home()), "run", "host:trust"]),
                 (
                     "reviewer-plugins",
@@ -1323,6 +1341,71 @@ def _stop_leaf_groups(procs: list[subprocess.Popen]) -> None:
         signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
 
+def repair_floor_before_targets(wanted: list[str], held: dict, root: Path) -> str:
+    """Check the host mise binary once before the targets start; returns an error text, "" when fine or skipped.
+
+    Every target (mac, pc, vm, ctr-*, proj-*) runs `mise -C ... run` on this host, in parallel with the mac target, so a
+    binary below the floor would fail all of them with the same version error: the caller stops the run instead. The
+    binary is moved only when the mac target runs (a hold also holds the binary update); otherwise a too-old binary
+    stops the run with the command for a person."""
+    runnable = [
+        name
+        for name in wanted
+        if not (held.get(name) or (held.get("pc") if is_proj(name) else None))
+    ]
+    if not runnable:
+        return ""
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    rc, text = run_floor_repair(
+        Path(common).parent if common else root, update="mac" in runnable
+    )
+    if rc == 0:
+        return ""
+    return f"host mise does not meet the checkout's min_version and was not moved (rc={rc}): {text}"[
+        :900
+    ]
+
+
+def run_floor_repair(
+    repo: Path, script: Path | None = None, update: bool = True
+) -> tuple[int, str]:
+    """Run `mise_host_floor.py ensure` for the main checkout HEAD in its own process group; (rc, stderr tail).
+
+    Its own group, so a cancellation (SIGTERM raises SystemExit here) kills the self-update and anything it started
+    instead of leaving them running after the runner lock is released. stderr goes to a file so a grandchild that
+    holds the descriptor can never block the read."""
+    with tempfile.TemporaryFile("w+") as err:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(script or HERE.parent / "mise_host_floor.py"),
+                "ensure",
+                "--repo",
+                str(repo),
+                "--ref",
+                "HEAD",
+                *([] if update else ["--no-update"]),
+            ],
+            stdin=subprocess.DEVNULL,
+            stderr=err,
+            start_new_session=True,
+        )
+        text = ""
+        try:
+            rc = proc.wait()
+        finally:
+            _stop_leaf_groups([proc])
+            err.seek(0)
+            text = err.read().strip()
+            if (
+                text
+            ):  # also on cancellation, so a killed repair still says what it was doing
+                sys.stderr.write(text + "\n")
+    return rc, text[-600:]
+
+
 def _require_ci_flag(val: str | None = None) -> str:
     raw = (
         val if val is not None else os.environ.get("DOTFILES_LOCKSTEP_REQUIRE_CI", "1")
@@ -1637,6 +1720,22 @@ def _cmd_run_locked(
         found, discovery_error = discover_proj()
         wanted += found
     wanted = list(dict.fromkeys(wanted))
+    repair_error = repair_floor_before_targets(wanted, held, root)
+    if repair_error:
+        # Every target runs mise on this host and would fail on the same version error: stop before spawning any.
+        receipt = make_receipt(
+            run_id,
+            sha,
+            ref,
+            args.trigger,
+            started,
+            {},
+            args.gate,
+            error=repair_error,
+            ci_gate=args.ci_gate,
+        )
+        publish_receipt(receipt)
+        die(receipt["error"])
 
     def hold_reason(name: str) -> str | None:
         return held.get(name) or (held.get("pc") if is_proj(name) else None)
