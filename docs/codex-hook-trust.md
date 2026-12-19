@@ -118,7 +118,7 @@ Repair and plugin-update JSON include `restart_tabs` when the restart task repor
 
 ## hk version lockstep
 
-`hk-config` v2.0.0 uses `hk:/` module URIs and requires hk 2.16, and the doctor
+`hk-config` v3.0.0 uses `hk:/` module URIs and requires hk 2.18, and the doctor
 keeps the hk import, `[tools].hk` and `GATE_INERT_BASELINE_HK` on one version.
 Bump hk, the `hk-config` SHA and the regenerated
 `GATE_INERT_BASELINE` together, and coordinate knowledge-base-v2's
