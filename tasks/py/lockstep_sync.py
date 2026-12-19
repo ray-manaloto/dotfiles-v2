@@ -419,20 +419,9 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                         str(main_root),
                     ],
                 ),
-                # Trust is recorded only after the apply above renders hooks.json (land-after repairs before it).
-                (
-                    "codex-hook-trust",
-                    [
-                        "bash",
-                        "-c",
-                        'mise -C "$HOME" run -q codex:hook-trust --repair --managed-plugins-only </dev/null'
-                        " || echo 'WARN codex:hook-trust --repair failed' >&2;"
-                        # The verdict is the read-only check: it fails the Mac target on an untrusted declared hook.
-                        ' mise -C "$HOME" run -q codex:hook-trust --check </dev/null',
-                    ],
-                ),
-                # Last: restart the pitchfork supervisor only when it runs another pitchfork than the installed one (this
-                # target runs no `mise bootstrap`, so the post-tools hook the other targets use never fires here). It
+                # Restart the pitchfork supervisor only when it runs another pitchfork than the installed one (this target
+                # runs no `mise bootstrap`, so the post-tools hook the other targets use never fires here). After the
+                # dotfiles apply (the pitchfork config), before codex-hook-trust, whose verdict must not skip it. It
                 # stops supervised daemons first and kickstarts the launchd job; this runner is in its own session, so
                 # it survives even when a sync-watch cron run started it (measured 2026-12-19, docs/mise-services.md).
                 (
@@ -444,6 +433,18 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                         "run",
                         "-q",
                         "host:pitchfork-refresh",
+                    ],
+                ),
+                # Trust is recorded only after the apply above renders hooks.json (land-after repairs before it).
+                (
+                    "codex-hook-trust",
+                    [
+                        "bash",
+                        "-c",
+                        'mise -C "$HOME" run -q codex:hook-trust --repair --managed-plugins-only </dev/null'
+                        " || echo 'WARN codex:hook-trust --repair failed' >&2;"
+                        # The verdict is the read-only check: it fails the Mac target on an untrusted declared hook.
+                        ' mise -C "$HOME" run -q codex:hook-trust --check </dev/null',
                     ],
                 ),
             ],

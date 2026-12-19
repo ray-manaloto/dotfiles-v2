@@ -503,7 +503,9 @@ exclude = ["*"]
 # bootstrap on purpose. The Mac host sync runs no bootstrap and calls the same task as its own step (docs/mise-services.md).
 [bootstrap.hooks.post-tools]
 description = "Restart the pitchfork supervisor if it runs an older pitchfork (host:pitchfork-refresh)"
-run = 'mise -C "$HOME" run -q host:pitchfork-refresh </dev/null'
+# The hook's PATH need not contain mise (vm:sync and pc:sync call it by absolute path), so name the running binary and
+# put its directory on PATH for the task too.
+run = 'PATH="$(dirname "{{ mise_bin }}"):$PATH" "{{ mise_bin }}" -C "$HOME" run -q host:pitchfork-refresh </dev/null'
 
 [bootstrap.hooks.pre-dotfiles]
 run = '''

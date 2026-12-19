@@ -90,7 +90,7 @@ one), starts any long-running daemon that did not come back, and fails unless th
 installed version. The doctor check `pitchfork-supervisor-version` runs it with `--check`.
 
 The lock-step sync runs it on every target: the pc, VM and container syncs through the `[bootstrap.hooks.post-tools]`
-hook of their `mise bootstrap --only dotfiles,tools,task`, the Mac host as the last step of its plan (it runs no
+hook of their `mise bootstrap --only dotfiles,tools,task`, the Mac host as a step of its plan right after the dotfiles apply (it runs no
 bootstrap). Measured on 2026-12-19 with a throwaway launchd job:
 
 - A lock-step runner keeps running through the kickstart even when a `sync-watch` cron run started it: `sync:all

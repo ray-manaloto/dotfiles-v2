@@ -45,7 +45,7 @@ on_exit() {
 	if [ "${rc}" -ne 0 ] && [ "${stopped}" = 1 ] && [ -n "${keep}" ]; then
 		echo "pitchfork-refresh: starting the long-running daemons this run stopped:${keep}" >&2
 		for id in ${keep}; do
-			if pitchfork start "${id}" >/dev/null 2>&1; then
+			if clean_env pitchfork start "${id}" >/dev/null 2>&1; then
 				echo "pitchfork-refresh:   ${id}: started" >&2
 			else
 				echo "pitchfork-refresh:   ${id}: could not start; run \"pitchfork start ${id}\"" >&2
@@ -98,6 +98,18 @@ probe() {
 	up | down) ;;
 	*) fail "cannot tell which supervisor runs (status '${sup_status:-unparsed}'): $(printf '%s' "${json}" | tr '\n' ' ') $(tr '\n' ' ' <"${errf}")" ;;
 	esac
+}
+
+# A supervisor started from here inherits this environment, and so does every daemon and cron it runs. Drop what
+# `mise run` and `mise bootstrap` set for this task (MISE_PROJECT_ROOT and MISE_CONFIG_ROOT redirect later `mise -C ~`
+# calls, MISE_TASK_* and usage_* describe this task), keeping the shape a login shell's auto-start gives.
+clean_env() {
+	local n unset_args=""
+	for n in $(env | cut -d= -f1 | grep -E '^(MISE_TASK_[A-Z_]*|__MISE_[A-Z_]*|usage_[a-z_]*|MISE_PROJECT_ROOT|MISE_CONFIG_ROOT|MISE_ORIGINAL_CWD|MISE_LOCKED|MISE_YES)$' || true); do
+		unset_args="${unset_args} -u ${n}"
+	done
+	# shellcheck disable=SC2086 # the names are identifiers; word splitting builds the -u list
+	env ${unset_args} "$@"
 }
 
 daemon_status() { pitchfork status --json "$1" 2>/dev/null | jq -r '.status // empty' 2>/dev/null || true; }
@@ -165,13 +177,18 @@ done
 [ "${stopped}" = 1 ] || echo "pitchfork-refresh: the restart interrupts no running daemon"
 
 managed=launchd
+if [ "$(uname -s)" = Darwin ] && [ -e "${HOME}/Library/LaunchAgents/${label}.plist" ] &&
+	! launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then
+	# Never replace a declared launchd supervisor with a detached one (the 2026-12-11 outage).
+	fail "the launchd job ${label} is declared but launchctl cannot see it in gui/$(id -u); load it with \"mise -C ~ bootstrap macos launchd-agents apply --yes\" and rerun"
+fi
 if [ "$(uname -s)" = Darwin ] && launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then
 	echo "pitchfork-refresh: supervisor ${sup_version} -> ${have} through the launchd job: launchctl kickstart -k gui/$(id -u)/${label}"
 	launchctl kickstart -k "gui/$(id -u)/${label}" || fail "launchctl kickstart -k gui/$(id -u)/${label} failed"
 else
 	managed=none
 	echo "pitchfork-refresh: supervisor ${sup_version} -> ${have} (auto-started, no service manager): pitchfork supervisor start --force"
-	pitchfork supervisor start --force || fail "pitchfork supervisor start --force failed"
+	clean_env pitchfork supervisor start --force || fail "pitchfork supervisor start --force failed"
 fi
 
 waited=0
@@ -197,7 +214,7 @@ for id in ${keep}; do
 		waited=$((waited + 2))
 	done
 	if [ "$(daemon_status "${id}")" != running ]; then
-		pitchfork start "${id}" >/dev/null 2>&1 || true
+		clean_env pitchfork start "${id}" >/dev/null 2>&1 || true
 	fi
 	st="$(pitchfork status --json "${id}" 2>/dev/null | jq -r '"\(.status // "unknown") pid \(.pid // "-")"' 2>/dev/null)" || st="unknown"
 	echo "pitchfork-refresh:   ${id}: ${st:-unknown}"
