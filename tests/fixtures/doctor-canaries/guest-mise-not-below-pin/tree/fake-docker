@@ -1,6 +1,2 @@
 #!/bin/sh
-case "$1" in ps)
-	echo "CONTAINER ID STATUS NAMES"
-	echo "abc Up 2 hours dotfiles-v2"
-	;;
-exec) echo "2026.12.6 linux-x64" ;; esac
+case "$1" in ps) echo "dotfiles-v2 Up 2 hours" ;; exec) echo "2026.12.6 linux-x64" ;; esac

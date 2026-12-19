@@ -123,12 +123,12 @@ def _self_update_run(
     """Run the container guard with `self-update` against a fake mise whose version a fake sudo rewrites."""
     (tmp_path / "ver").write_text(have, encoding="utf-8")
     fake = tmp_path / "mise"
-    fake.write_text(f'#!/bin/sh\necho "$(cat {tmp_path}/ver) linux-x64"\n')
+    fake.write_text(f"#!/bin/sh\necho \"$(cat '{tmp_path}/ver') linux-x64\"\n")
     fake.chmod(0o755)
     sudo = tmp_path / "sudo"
     sudo.write_text(
-        f'#!/bin/sh\ntouch {tmp_path}/sudo-called\necho "$*" > {tmp_path}/sudo-args\n'
-        + (f'printf %s "{after}" > {tmp_path}/ver\n' if after else "exit 1\n")
+        f"#!/bin/sh\ntouch '{tmp_path}/sudo-called'\necho \"$*\" > '{tmp_path}/sudo-args'\n"
+        + (f"printf %s \"{after}\" > '{tmp_path}/ver'\n" if after else "exit 1\n")
     )
     sudo.chmod(0o755)
     cfg = tmp_path / "config.toml"
