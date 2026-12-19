@@ -34,6 +34,9 @@ class ErrorCode(StrEnum):
     REBOOT_FAILED = "reboot-failed"
     REBOOT_MISSING = "reboot-missing"
     NOTIFY_FAILED = "notify-failed"
+    SYSTEM_CHECK_FAILED = "system-check-failed"
+    SYSTEM_APPLY_FAILED = "system-apply-failed"
+    IMAGE_BUILD_FAILED = "image-build-failed"
 
 
 class ReturnCode(StrEnum):
