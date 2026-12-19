@@ -8265,32 +8265,50 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
+# Owner rulings of 2026-12-19 (the D-row that supersedes D148): Opus/medium by default, Fable on demand, no advisor,
+# subagents default to Opus. None means the key must be absent. The managed fragment carries the whole policy; the live
+# file is held only to the keys no in-session pick writes, because `/model` and `/effort` save `model` and
+# `modelSettings` to user settings (settings-reference.md#modelsettings) and a `/model fable` session is allowed.
 _CLAUDE_MODEL_ROUTING = (
-    ("advisorModel", "fable"),
-    ("env.CLAUDE_CODE_SUBAGENT_MODEL", "sonnet"),
+    ("model", "opus"),
+    ("modelSettings.claude-opus-5-5.effortLevel", "medium"),
+    ("modelSettings.claude-sonnet-5-5.effortLevel", "medium"),
+    ("modelSettings.claude-fable-5-2.effortLevel", "medium"),
+    ("advisorModel", None),
+    ("effortLevel", None),
+    ("env.CLAUDE_CODE_SUBAGENT_MODEL", "opus"),
+    ("env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE", None),
+)
+_CLAUDE_MODEL_ROUTING_LIVE = (
+    "advisorModel",
+    "effortLevel",
+    "env.CLAUDE_CODE_SUBAGENT_MODEL",
+    "env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
 )
 
 
-def _claude_model_routing_errors(label: str, data: object) -> list[str]:
-    """Owner rule: `/advisor` is Fable and every subagent defaults to Sonnet (native `advisorModel`; no settings key exists for the subagent default, so its env var)."""
+def _claude_model_routing_errors(
+    label: str, data: object, keys: tuple[str, ...] | None = None
+) -> list[str]:
+    """Compare each policy key path (all, or only `keys`) with its pinned value; None requires the key to be absent."""
     if not isinstance(data, dict):
         return [f"claude-model-routing: {label} is not a JSON object"]
-    env = data.get("env")
-    got = {
-        "advisorModel": data.get("advisorModel"),
-        "env.CLAUDE_CODE_SUBAGENT_MODEL": env.get("CLAUDE_CODE_SUBAGENT_MODEL")
-        if isinstance(env, dict)
-        else None,
-    }
-    return [
-        f"claude-model-routing: {label} {key}={got[key]!r}, expected {want!r}"
-        for key, want in _CLAUDE_MODEL_ROUTING
-        if got[key] != want
-    ]
+    errors = []
+    for key, want in _CLAUDE_MODEL_ROUTING:
+        if keys is not None and key not in keys:
+            continue
+        got: object = data
+        for part in key.split("."):
+            got = got.get(part) if isinstance(got, dict) else None
+        if got != want:
+            errors.append(
+                f"claude-model-routing: {label} {key}={got!r}, expected {'absent' if want is None else repr(want)}"
+            )
+    return errors
 
 
 def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
-    """The managed settings-common.json fragment and the live host set advisor=fable and subagent model=sonnet."""
+    """settings-common.json carries the model policy; the live host has no advisor or top-level effortLevel and subagents default to Opus."""
     errors: list[str] = []
     fragment = repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
     merged: dict = {}
@@ -8304,7 +8322,7 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
     if errors or _live_host_skipped():
         return errors, (
             _skip_reason(
-                "managed fragments set advisor=fable, subagent=sonnet; live not probed"
+                "managed fragment sets model=opus, efforts medium, subagent=opus, no advisor; live not probed"
             )
             if not errors
             else ""
@@ -8314,6 +8332,7 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
         errors += _claude_model_routing_errors(
             "~/.claude/settings.json",
             json.loads(settings.read_text(encoding="utf-8")),
+            _CLAUDE_MODEL_ROUTING_LIVE,
         )
     except (OSError, ValueError) as exc:
         errors.append(
@@ -8321,7 +8340,7 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
         )
     return (
         errors,
-        "managed and live Claude settings set advisorModel=fable and CLAUDE_CODE_SUBAGENT_MODEL=sonnet",
+        "managed settings set model=opus with medium effort per model and subagent=opus; managed and live have no advisor",
     )
 
 

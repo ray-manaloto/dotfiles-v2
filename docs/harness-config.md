@@ -41,6 +41,38 @@ the figure toward compaction; the percentage of the model window is `total_input
 context_window_size`. The payload does not expose the trigger token count, so the script takes the
 documented `used_percentage` as given.
 
+### Choosing a model
+
+`assets/claude/settings-common.json` sets the defaults, and the `claude-model-routing` doctor check enforces them:
+
+- `model: opus`, at `medium` effort. Each model's level lives in `modelSettings` (Opus, Sonnet and Fable at
+  `medium`). Claude Code ignores a top-level `effortLevel` in user settings for the 5.x models
+  (<https://code.claude.com/docs/en/settings-reference#modelsettings>), so the fragment sets none.
+- Subagents default to Opus through `env.CLAUDE_CODE_SUBAGENT_MODEL=opus`. `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` stays
+  unset, so an agent definition's own `model:` still wins. Examples are `fleet-agents:scout` on Haiku and the
+  per-stage models pinned in `.claude/workflows/*.js`.
+- Stage 1 reviews run on Opus at `high` effort (`mise run review:stage1` defaults to `--effort high`).
+- Raise effort per task with `/effort high` or `xhigh`, or `ultrathink` for one turn, before switching models.
+
+Use Fable only for a named hard task, such as an architecture plan, a large refactor or a PR stuck after repeated
+attempts. Check first that `mise run env:quota --harness claude --json` shows headroom in its `Weekly · Fable` window:
+Fable may use at most half of the weekly limit and draws it down faster. Then pick Fable explicitly:
+
+- for a whole session, with `/model fable`;
+- for a consult, with a read-only subagent spawned with `model: fable`;
+- for a Fable Stage 1 pass, with an Agent-tool reviewer spawned with `model: fable`. `review:stage1` does not offer
+  `fable`, because `claude -p` bills Fable to usage credits without asking.
+
+The advisor is retired (the docs say it turns off on 2027-01-05), so never use `/advisor` or `advisorModel` for a
+consult. The `pre-dotfiles` hook in `unix/home/.config/mise/config.toml` removes the old managed `advisorModel: fable`
+and top-level `effortLevel: medium` from the live file (see Retiring a key below).
+
+Forks (`CLAUDE_CODE_FORK_SUBAGENT=1`) inherit the lead's model and ignore `CLAUDE_CODE_SUBAGENT_MODEL`, so a Fable
+lead's forks spend Fable too.
+
+A `/model` or `/effort` pick is saved to the live file, and the check does not hold the live `model` or `modelSettings`
+to these defaults. The next `mise dot apply` restores `model: opus`.
+
 ## Other harnesses
 
 The drift check governs Claude first; G32-4 adds these files to `assets/harness-config.json`.
