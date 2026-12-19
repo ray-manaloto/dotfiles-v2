@@ -64,7 +64,10 @@ def test_up_only_installs_mise_and_delegates_to_sync() -> None:
     text = PC_UP.read_text()
     assert "--only" not in text
     assert text.rstrip().endswith('exec mise run pc:sync --host "$host"')
-    assert "apply-system" not in text.split("<<'REMOTE'")[1]
+    # The remote part is the shared mise installer; it never applies system parts.
+    assert "assets/mise-install.sh" in text
+    installer = ROOT / "unix/home/.config/mise/assets/mise-install.sh"
+    assert "apply-system" not in installer.read_text()
 
 
 def test_apply_system_applies_only_system_parts() -> None:
