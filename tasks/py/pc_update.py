@@ -64,6 +64,9 @@ APPLY_TIMEOUT_SECONDS = 30 * 60
 SETTLE_SECONDS = (
     10 * 60
 )  # after SIGTERM: the task's exit trap starts each drained slot (90 s cap each)
+REAP_SECONDS = (
+    10  # an exited member of the step's group stays visible until init has reaped it
+)
 BUILD_TIMEOUT_SECONDS = 45 * 60
 # pc:apply-system exits that mean "not now", not "broken": the next window slot tries again, with no backoff.
 APPLY_DEFER_EXITS = {
@@ -831,12 +834,19 @@ def end_group(proc: subprocess.Popen) -> bool:
     """SIGTERM the step's process group and wait for all of it; True when nothing of it is left."""
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(proc.pid, signal.SIGTERM)
+    deadline = time.monotonic() + max(SETTLE_SECONDS, REAP_SECONDS)
     try:
         # The pipes stay open while any descendant lives, so this waits for the whole group.
         proc.communicate(timeout=SETTLE_SECONDS)
     except subprocess.TimeoutExpired:
         return False
-    return not group_alive(proc.pid)
+    # A member that has exited still counts as alive until its new parent (init, once the step's shell is
+    # gone) has reaped it, and one that closed its pipes may still work: ask until the group is empty.
+    while group_alive(proc.pid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
 
 
 def sh_to_completion(argv, timeout, env=None, pass_fds=(), run=None):

@@ -744,6 +744,25 @@ def test_a_timed_out_step_is_ended_by_group_and_waited_for(monkeypatch, tmp_path
     assert (rc, marker.exists()) == (124, True), out
 
 
+def test_an_exited_member_not_yet_reaped_does_not_count_as_still_running(monkeypatch):
+    """CI showed it: the pipes close, and the orphaned shell is a zombie until init reaps it."""
+    answers = iter([True, True, False])
+    monkeypatch.setattr(pu, "group_alive", lambda pgid: next(answers))
+    monkeypatch.setattr(pu.time, "sleep", lambda seconds: None)
+    proc = pu.subprocess.Popen(["true"], stdout=pu.subprocess.PIPE, text=True)
+    assert pu.end_group(proc) is True
+
+
+def test_a_member_that_closed_its_pipes_and_stays_is_reported_as_still_running(
+    monkeypatch,
+):
+    monkeypatch.setattr(pu, "group_alive", lambda pgid: True)
+    monkeypatch.setattr(pu, "SETTLE_SECONDS", 0.2)
+    monkeypatch.setattr(pu, "REAP_SECONDS", 0.2)
+    proc = pu.subprocess.Popen(["true"], stdout=pu.subprocess.PIPE, text=True)
+    assert pu.end_group(proc) is False
+
+
 def test_a_timed_out_step_that_does_not_end_is_reported_as_still_running(
     monkeypatch, tmp_path
 ):
