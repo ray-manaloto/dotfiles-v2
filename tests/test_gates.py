@@ -490,10 +490,15 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
             "FROM ghcr.io/jdx/mise:2026.11.14@sha256:0000 AS mise\n", encoding="utf-8"
         )
         (root / "mise.toml").write_text(
-            'min_version = "2026.11.12"\n', encoding="utf-8"
+            'min_version = "2026.11.16"\n', encoding="utf-8"
         )
         v_errs = doc_mod.check_mise_version_parity(root)
-        assert any("version skew detected" in e for e in v_errs)
+        assert any("floor above the installed pin" in e for e in v_errs)
+        # A floor below the installed pin is valid: the floor trails the binary.
+        (root / "mise.toml").write_text(
+            'min_version = "2026.11.12"\n', encoding="utf-8"
+        )
+        assert doc_mod.check_mise_version_parity(root) == []
 
         # mise-version-parity also covers pc:up, CI mise-action pins, and the packslip pin
         (root / "mise.toml").write_text(
