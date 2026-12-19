@@ -87,6 +87,27 @@ local const typosStep = picked["typos"] as Step
 
 local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["betterleaks"] = (betterleaksStep) {
+    // hk 2.18 makes Builtins.betterleaks target betterleaks 2 (`betterleaks fs`); the global pin is
+    // still betterleaks 1. The explicit command is the betterleaks 1 `dir` form (hk 2.18 only adds `--`),
+    // and batching is off as hk 2.16 had it, so this file evaluates and behaves the same under either
+    // (the 2.18-only `version` property does not exist in 2.16).
+    batch = false
+    batch_min_files = null
+    check = new CommandSpec {
+      command = new Command {
+        argv =
+          List(
+            "betterleaks",
+            "dir",
+            "--redact",
+            "--no-banner",
+            "--verbose",
+            "--",
+            "{{files}}",
+          )
+      }
+      effect = "read"
+    }
     exclude = (betterleaksStep.exclude ?? List()) + lockfileExcludes
     env {
       ["BETTERLEAKS_CONFIG"] = ".betterleaks.toml"
