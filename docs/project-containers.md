@@ -512,8 +512,10 @@ Owner-only steps, once per repository:
 
 Agent steps:
 
-1. Add `[leases.gh-<repo>]` (and its `.permissions` table) to `unix/home/.config/fnox/agents.toml`
-   and ship it, then `mise run pc:sync` so pc's copy has it.
+1. Add `[leases.gh-<repo>]` (and its `.permissions` table) to `unix/home/.config/fnox/agents.toml`,
+   `/repos/ray-manaloto/<repo>` to both `unix/home/.config/fnox/land/guest-*.toml` path lists, and the
+   next free port pair for `proj-<repo>` to `docker/ubuntu/guest-ports.json`. Ship them together, then
+   `mise run pc:sync` so pc's copy has them.
 2. `mise run container:up --project ray-manaloto/agent-pipelines`.
 3. Enter with `mise run container:shell --project ray-manaloto/agent-pipelines`.
 
