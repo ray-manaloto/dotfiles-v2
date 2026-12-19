@@ -147,8 +147,9 @@ take_project_lock() {
 		# holder: stop this run (SIGTERM to it and to its children, so a blocked foreground command ends and its TERM trap runs)
 		# rather than let a second one overlap it. Release, retain and project_lock_quiesce (the caller's EXIT recovery) silence it.
 		(
-			while _project_lock_alive "$$" && kill -0 "${project_lock_ssh_pid}" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; do sleep 1; done
-			if _project_lock_alive "$$" && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop && ! -e ${project_lock_dir}/exiting ]]; then
+			while _project_lock_alive "$$" && kill -0 "${project_lock_ssh_pid}" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop ]]; do sleep 1; done
+			# The marker is written even during the run's own recovery (exiting): the lock is gone either way.
+			if _project_lock_alive "$$" && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop ]]; then
 				echo "project lock session for ${project_lock_path} on ${host} was lost; stopping this run so it cannot overlap another" >&2
 				_project_lock_mark_over_new_ssh 1 || echo "could not write the retained marker ${project_lock_path} on ${host}; no other run is excluded while this one recovers" >&2
 			fi

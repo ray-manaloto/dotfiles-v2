@@ -326,7 +326,7 @@ if [ "$1" = bootstrap ]; then
     ln -s "$HOME/dev/dotfiles-v2/unix/home/.config/mise" "$HOME/.config/mise"
 elif [ "$*" = "-C $HOME run -q host:trust" ]; then
     touch "$HOME/host-trust-ran"
-elif [ "$*" = "x hk -- hk run post-merge --from-hook --from-ref oldsha --to-ref HEAD" ]; then
+elif [ "$*" = "x hk -- hk run post-merge --from-hook --from-ref oldsha --to-ref HEAD 0" ]; then
     test -L "$HOME/.config/mise"
     touch "$HOME/post-merge-after-apply"
 else
