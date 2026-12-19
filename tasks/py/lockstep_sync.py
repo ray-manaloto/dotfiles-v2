@@ -31,6 +31,11 @@ proj-<repo> (a dynamic class: every running `proj-*` guest on pc, discovered per
 guest never blocks the others; a pc hold holds them). A run is `ok` when its only non-ok targets are held (receipt
 `held`); a target that failed only on the doctor's drift row because origin/<ref> moved is retried once at the new tip.
 
+Each target gets two verdicts (docs/shipping/lockstep-sync.md): rollout (up, the sync steps, then `rollout-verify`:
+checkout HEAD is the synced sha, strict dotfiles, locked tools installed) blocks merges and is the target's `status`;
+health (the doctors, staging prune, image housekeeping) is shown and never blocks. At most GUEST_DOCTOR_SLOTS guest
+doctors run at once, and each failing doctor check is re-run through `doctor:explain` into the leaf log (#946).
+
 `*:up` runs first when the mise pin fingerprint (Dockerfile mise FROM line and `min_version`) differs from the
 one recorded at the target's last successful sync, and after any sync step that exits 5 (the existing
 guest-mise floor guard or a development container with a stale runtime policy), once, followed by one retry.
@@ -80,6 +85,14 @@ EX_LEAF_LOST = 70
 EX_BUSY = 75  # another lock-step sync or runner holds runner.lock
 EX_MOVED = 76  # `run --sha`: origin/<ref> moved after its CI was verified
 STEP_TIMEOUT_S = 3600
+# Owner decision 2026-12-19: at most two guest `mise doctor project` runs at once; each run's guest doctors share
+# these flock slots in the run dir (leaves are separate processes).
+GUEST_DOCTOR_SLOTS = 2
+# A failing health check is re-run once through `doctor:explain` so its real output reaches the leaf log (#946).
+RERUN_TIMEOUT_S = 300
+RERUN_CAP = 8
+VM_NAME = "dotfiles-v2-macos"
+CTR_NAME = "dotfiles-v2"
 STOP_TIMEOUT_S = 10.0
 KEEP_RECEIPTS = 30
 KEEP_RUNS = 10
@@ -373,7 +386,10 @@ def format_age(seconds: float) -> str:
 # --- one target ------------------------------------------------------------------------------------------
 
 
-def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any]:
+def target_plan(
+    name: str, root: Path, ref: str, sha: str = "", expect_sha: str = ""
+) -> dict[str, Any]:
+    """One target's steps. Rollout: `up`, `sync`, `verify`. Health: `prune`, `project`, `doctor`."""
     mise = ["mise", "-C", str(root), "run"]
     pin = (
         ["--sha", sha] if sha else []
@@ -504,8 +520,21 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                 "mise",
                 "doctor",
                 "project",
+                "--json",
             ],
         )
+        plan["explain"] = lambda check: [
+            *pc_docker(),
+            "exec",
+            "-w",
+            "/workspace",
+            name,
+            "mise",
+            "run",
+            "-q",
+            "doctor:explain",
+            check,
+        ]
     else:
         plan["doctor"] = (
             "env:doctor",
@@ -522,7 +551,7 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                 str(root / "unix/home/.config/mise/tasks/host/prune"),
             ],
         )
-        plan["project"] = [
+        mac_env = [
             "env",
             "-u",
             "PLAN_ID",
@@ -540,8 +569,18 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
             "mise",
             "-C",
             str(main_root),
-            "doctor",
-            "project",
+        ]
+        plan["project"] = [*mac_env, "doctor", "project", "--json"]
+        plan["explain"] = lambda check: [*mac_env, "run", "-q", "doctor:explain", check]
+        plan["verify"] = [
+            sys.executable,
+            "-I",
+            "-B",
+            str(HERE.parent / "rollout_verify.py"),
+            "--root",
+            str(main_root),
+            "--sha",
+            expect_sha,
         ]
     elif name == "pc":
         transport = (
@@ -556,18 +595,63 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                 "pc",
             ]
         )
-        command = [
-            "bash",
-            "-lc",
+        in_checkout = (
             'co=$(git -C "$HOME/.config/mise" rev-parse --show-toplevel) && '
-            'cd "$co" && MISE_ENV=linux,pc MISE_YES=1 mise doctor project',
+            'cd "$co" && MISE_ENV=linux,pc MISE_YES=1 '
+        )
+
+        def on_pc(tail: str) -> list[str]:
+            command = ["bash", "-lc", in_checkout + tail]
+            return [*transport, shlex.join(command)] if transport else command
+
+        plan["project"] = on_pc("mise doctor project --json")
+        plan["explain"] = lambda check: on_pc(
+            f"mise run -q doctor:explain {shlex.quote(check)}"
+        )
+        plan["verify"] = on_pc(
+            'python3 -I -B tasks/py/rollout_verify.py --root "$co" --sha '
+            + shlex.quote(expect_sha)
+        )
+    verify_tail = [
+        "python3",
+        "-I",
+        "-B",
+        "tasks/py/rollout_verify.py",
+        "--root",
+        "/workspace",
+        "--sha",
+        expect_sha,
+    ]
+    if is_proj(name):
+        plan["verify"] = [*pc_docker(), "exec", "-w", "/workspace", name, *verify_tail]
+    elif name in {"ctr-pc", "ctr-mac"}:
+        plan["verify"] = [
+            *docker_target(name),
+            "exec",
+            "-w",
+            "/workspace",
+            CTR_NAME,
+            *verify_tail,
         ]
-        plan["project"] = [*transport, shlex.join(command)] if transport else command
+    elif name == "vm":
+        plan["verify"] = [
+            "tart",
+            "exec",
+            VM_NAME,
+            "/bin/bash",
+            "-lc",
+            'export PATH="/usr/local/bin:$PATH" co="$HOME/dev/dotfiles-v2" && cd "$co" && '
+            'python3 -I -B tasks/py/rollout_verify.py --root "$co" --sha '
+            + shlex.quote(expect_sha),
+        ]
     return plan
 
 
-def run_step(argv: list[str], log, cwd: Path) -> int:
-    """Run one step in its own process group; a timeout or SIGTERM kills the whole group."""
+def run_step(argv: list[str], log, cwd: Path, stdout=None) -> int:
+    """Run one step in its own process group; a timeout or SIGTERM kills the whole group.
+
+    Output goes to the leaf log; with `stdout`, standard output goes there instead (a JSON report).
+    """
     log.write(f"$ {shlex.join(argv)}\n")
     log.flush()
     try:
@@ -585,8 +669,8 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
             argv,
             cwd=cwd,
             stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
+            stdout=stdout or log,
+            stderr=log if stdout else subprocess.STDOUT,
             start_new_session=True,
         )
     except OSError as exc:
@@ -607,6 +691,94 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
         return 124
     finally:
         signal.signal(signal.SIGTERM, old)
+
+
+@contextlib.contextmanager
+def guest_doctor_slot(run_dir: Path, log):
+    """Hold one of GUEST_DOCTOR_SLOTS flock slots shared by this run's leaves (owner: two guest doctors at once)."""
+    slots = [
+        run_dir / f".guest-doctor-slot-{i}.lock" for i in range(GUEST_DOCTOR_SLOTS)
+    ]
+    started = time.monotonic()
+    waited = False
+    while True:
+        for path in slots:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                continue
+            if waited:
+                log.write(
+                    f"sync:all: guest doctor slot free after {time.monotonic() - started:.0f}s\n"
+                )
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
+            return
+        if not waited:
+            log.write(
+                f"sync:all: waiting for a guest doctor slot (at most {GUEST_DOCTOR_SLOTS} run at once)\n"
+            )
+            log.flush()
+            waited = True
+        time.sleep(0.5)
+
+
+def failed_doctor_checks(report: Path) -> list[str] | None:
+    """Names of the `fail` rows in a `mise doctor project --json` report; None when it cannot be read."""
+    try:
+        data = json.loads(report.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    checks = data.get("checks") if isinstance(data, dict) else None
+    if not isinstance(checks, list):
+        return None
+    return sorted(
+        c["name"]
+        for c in checks
+        if isinstance(c, dict)
+        and c.get("status") == "fail"
+        and isinstance(c.get("name"), str)
+    )
+
+
+def rerun_check(argv: list[str], log, cwd: Path) -> int:
+    """Re-run one failing check once and append its real output to the log, every line prefixed `rerun| ` (#946).
+
+    The prefix keeps a re-run line from reading as a doctor `FAIL ` row. A pass here never turns health green.
+    """
+    log.write(f"rerun| $ {shlex.join(argv)}\n")
+    log.flush()
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=RERUN_TIMEOUT_S,
+            start_new_session=True,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        log.write(f"rerun| timed out after {RERUN_TIMEOUT_S}s\n")
+        return 124
+    except OSError as exc:
+        log.write(f"rerun| cannot start: {exc}\n")
+        return 127
+    for line in (proc.stdout + proc.stderr).splitlines():
+        log.write(f"rerun| {line}\n")
+    note = (
+        " (passed on the re-run: flaky, for example under load)"
+        if proc.returncode == 0
+        else ""
+    )
+    log.write(f"rerun| exit {proc.returncode}{note}\n")
+    return proc.returncode
 
 
 def image_inputs(recipe: str, dockerfile: str) -> list[str] | None:
@@ -830,7 +1002,13 @@ def cmd_retry_image(args: argparse.Namespace) -> int:
 def cmd_target(args: argparse.Namespace) -> int:
     root = Path(args.root)
     run_dir = Path(args.run_dir)
-    plan = target_plan(args.name, root, args.ref, args.sha)
+    expect_sha = (
+        args.expect_sha
+        or args.sha
+        or git(root, "rev-parse", f"origin/{args.ref}")
+        or ""
+    )
+    plan = target_plan(args.name, root, args.ref, args.sha, expect_sha)
     log_path = run_dir / f"{args.name}.log"
     started = time.time_ns()
     steps: list[dict] = []
@@ -1016,18 +1194,90 @@ def cmd_target(args: argparse.Namespace) -> int:
                 rc = up() or step(label, argv)
             if rc != 0:
                 break
-        if rc == 0:
-            prune_rc = step(*plan["prune"]) if "prune" in plan else 0
-            project_rc = (
-                step("mise doctor project", plan["project"]) if "project" in plan else 0
-            )
-            env_rc = step(*plan["doctor"])
-            rc = prune_rc or project_rc or env_rc
-        rc = rc or cleanup_rc
+        # Rollout verdict (blocks merges): up, the sync steps, then an explicit verify that the target runs the
+        # synced sha with strict dotfiles and locked tools installed.
+        if rc == 0 and plan.get("verify"):
+            rc = step("rollout-verify", plan["verify"])
+        # rc is the failing step's (the loop stops there); a recovered EX_NEEDS_UP attempt is not a failure.
+        rollout_steps = [steps[-1]["name"]] if rc and steps else []
+        first_health_step = len(steps)
+        # Health verdict (shown, never blocks): doctors, staging prune and image housekeeping.
+        health_failed: list[str] = []
+        failed_checks: list[str] = []
+        health_ran = rc == 0
+        if health_ran:
 
+            def doctor(label: str, argv: list[str], slot: bool) -> None:
+                report = run_dir / f"{args.name}.doctor.json"
+                with (
+                    guest_doctor_slot(run_dir, log)
+                    if slot
+                    else contextlib.nullcontext()
+                ):
+                    t0 = time.monotonic()
+                    with report.open("w", encoding="utf-8") as out:
+                        code = run_step(argv, log, root, stdout=out)
+                    steps.append(
+                        {
+                            "name": label,
+                            "rc": code,
+                            "seconds": round(time.monotonic() - t0, 3),
+                        }
+                    )
+                    if not code:
+                        log.write(f"sync:all: {label}: no failed checks\n")
+                        return
+                    health_failed.append(label)
+                    names = failed_doctor_checks(report)
+                    if names is None:
+                        log.write(
+                            f"sync:all: {label} exited {code} and left no readable JSON report; no per-check re-run\n"
+                        )
+                        return
+                    failed_checks.extend(names)
+                    log.write(
+                        f"sync:all: {label} exited {code}; failed checks: {', '.join(names) or 'none listed'}\n"
+                    )
+                    for check in names[:RERUN_CAP]:
+                        rerun_check(plan["explain"](check), log, root)
+                    if len(names) > RERUN_CAP:
+                        log.write(
+                            f"rerun| {len(names) - RERUN_CAP} more failed checks not re-run (cap {RERUN_CAP})\n"
+                        )
+
+            if "prune" in plan and step(*plan["prune"]):
+                health_failed.append(plan["prune"][0])
+            if "project" in plan:
+                doctor("mise doctor project", plan["project"], slot=False)
+            label, argv = plan["doctor"]
+            if label == "mise doctor project":
+                doctor(label, argv, slot=True)  # a project guest: at most two at once
+            elif step(label, argv):
+                health_failed.append(label)
+        if cleanup_rc:
+            health_failed.append("image housekeeping")
+
+    health_rcs = [s["rc"] for s in steps[first_health_step:] if s["rc"]]
     result = {
         "status": "ok" if rc == 0 else "failed",
         "rc": rc,
+        "rollout": {
+            "status": "ok" if rc == 0 else "failed",
+            "rc": rc,
+            "failed_steps": rollout_steps,
+        },
+        "health": {
+            "status": (
+                "not-run" if not health_ran else "failed" if health_failed else "ok"
+            ),
+            "rc": (
+                None
+                if not health_ran
+                else (health_rcs[0] if health_rcs else cleanup_rc or 0)
+            ),
+            "failed_steps": health_failed,
+            "failed_checks": failed_checks,
+        },
         "started": ns_stamp(started),
         "started_unix_ns": started,
         "finished": ns_stamp(),
@@ -1038,7 +1288,7 @@ def cmd_target(args: argparse.Namespace) -> int:
         "log": str(log_path),
     }
     write_json(run_dir / f"{args.name}.json", result)
-    return 0 if rc == 0 else 1
+    return 0 if rc == 0 else 1  # the leaf's exit is its rollout verdict
 
 
 # --- dispatcher ------------------------------------------------------------------------------------------
@@ -1127,6 +1377,27 @@ def publish_receipt(receipt: dict) -> None:
             sys.stderr.write(f"sync:all: red sync notice for the lead: {outcome}\n")
 
 
+def verdicts(res: dict) -> str:
+    """`rollout=<s> health=<s>`, naming what failed; a receipt from before the split shows health=unknown."""
+    parts = []
+    for key in ("rollout", "health"):
+        verdict = res.get(key)
+        if not isinstance(verdict, dict):
+            status = res.get("status") if key == "rollout" else "unknown"
+            parts.append(f"{key}={status}")
+            continue
+        what = list(verdict.get("failed_checks") or []) or list(
+            verdict.get("failed_steps") or []
+        )
+        status = (
+            str(verdict.get("status")).upper()
+            if verdict.get("status") == "failed"
+            else verdict.get("status")
+        )
+        parts.append(f"{key}={status}" + (f" ({', '.join(what)})" if what else ""))
+    return " ".join(parts)
+
+
 def print_summary(receipt: dict, run_dir: Path | None) -> None:
     out = sys.stdout
     for name, res in receipt["targets"].items():
@@ -1137,7 +1408,7 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
         if res["status"] == "held":
             out.write(f"HELD: {res.get('reason', '')}\n")
     for name, res in receipt["targets"].items():
-        out.write(f"{res['status'].upper():7s} {name}\n")
+        out.write(f"{res['status'].upper():7s} {name}  {verdicts(res)}\n")
     out.write(
         f"sync:all: {receipt['status'].upper()} sha={receipt['sha'][:12]} run={receipt['run_id']}\n"
     )
@@ -1157,13 +1428,13 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
 
 
 def drift_only(res: dict) -> bool:
-    """True when the target's only failure rows are the doctor's `drift: checkout is ...` row."""
-    if res.get("status") != "failed" or not res.get("steps"):
-        return False
-    # A recovered EX_NEEDS_UP is not an outstanding failure.
-    if any(
-        s.get("rc") and s.get("name") in {"staging prune", "mise doctor project"}
-        for s in res["steps"][:-1]
+    """True when the target's rollout passed and its only health failure rows are the doctor's drift row."""
+    health = res.get("health") or {}
+    if (
+        res.get("status") != "ok"
+        or health.get("status") != "failed"
+        or health.get("failed_steps") != ["env:doctor"]
+        or not res.get("steps")
     ):
         return False
     if res["steps"][-1].get("name") != "env:doctor" or res["steps"][-1].get("rc") == 0:
@@ -1774,6 +2045,9 @@ def _cmd_run_locked(
                     pin,
                     "--sha",
                     (sha_arg or sha) if name in {"ctr-mac", "ctr-pc"} else sha_arg,
+                    "--expect-sha",
+                    sha_arg
+                    or sha,  # rollout-verify always checks the sha this run resolved
                     *(["--needs-up"] if needs_up else []),
                     *(
                         ["--build-slot"]
@@ -1832,9 +2106,7 @@ def _cmd_run_locked(
             results[name] = collect(name, proc)
         # A target that failed ONLY because origin/<ref> moved while it synced (the doctor's drift row) is
         # retried once at the re-resolved tip; any other failure is real and is never retried.
-        failed = [
-            n for n, r in results.items() if r["status"] == "failed" and drift_only(r)
-        ]
+        failed = [n for n, r in results.items() if drift_only(r)]
         if failed:
             git(root, "fetch", "origin", ref)
             tip = git(root, "rev-parse", f"origin/{ref}")
@@ -2581,7 +2853,9 @@ def cmd_status(args: argparse.Namespace) -> int:
             f"{data['status']} sha={data['sha'][:12]} finished={data['finished']} trigger={data['trigger']}\n"
         )
         for t, res in data["targets"].items():
-            sys.stdout.write(f"  {t:8s} {res['status']:7s} rc={res.get('rc')}\n")
+            sys.stdout.write(
+                f"  {t:8s} {res['status']:7s} rc={res.get('rc')}  {verdicts(res)}\n"
+            )
         if data.get("held"):
             sys.stdout.write(f"  held: {', '.join(data['held'])}\n")
         for w in str(data.get("ci_gate", "")).split("WARNING: ")[1:]:
@@ -2629,6 +2903,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--run-dir", required=True)
     p.add_argument("--pin", default="")
     p.add_argument("--sha", default="")
+    p.add_argument(
+        "--expect-sha",
+        default="",
+        help="the sha rollout-verify requires (default --sha, else origin/<ref>)",
+    )
     p.add_argument("--needs-up", action="store_true")
     add("retry-image", cmd_retry_image).add_argument("--metadata", required=True)
     p = add("trigger", cmd_trigger)

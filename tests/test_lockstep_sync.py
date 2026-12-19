@@ -165,12 +165,13 @@ class Env:
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
         for name, body in {
-            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
+            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
             + "1" * 64
             + '}}|false" ;; *"image rm"*) exit "${FAKE_RM_RC:-0}" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
             + '}" ;; *"buildx prune"*) exit "${FAKE_PRUNE_RC:-0}" ;; esac',
             "ssh": 'echo "hostname pc"',
+            "tart": 'echo "$*" >> "$FAKE_DIR/tart_exec"; exit "${FAKE_VERIFY_RC:-0}"',
             "curl": "exit 1",
         }.items():
             executable = bindir / name
@@ -489,7 +490,11 @@ def test_non_main_sync_only_does_not_build(lk: Env) -> None:
     )
     for result in lk.last()["targets"].values():
         assert not result["up_ran"]
-        assert [s["name"] for s in result["steps"]] == ["container:sync", "env:doctor"]
+        assert [s["name"] for s in result["steps"]] == [
+            "container:sync",
+            "rollout-verify",
+            "env:doctor",
+        ]
 
 
 def test_dirty_build_revision_cannot_authorize_reuse_after_restore(lk: Env) -> None:
@@ -536,13 +541,18 @@ def test_lockstep_build_record_requires_own_image_and_running_container(
 
 
 def test_mac_cleanup_failure_still_syncs_and_verifies(lk: Env) -> None:
-    assert lk.run("run", "--targets", "ctr-mac", FAKE_PRUNE_RC="9").returncode == 1
+    # Image housekeeping is health: it shows red but never fails the rollout (or blocks a merge).
+    assert lk.run("run", "--targets", "ctr-mac", FAKE_PRUNE_RC="9").returncode == 0
     result = lk.last()["targets"]["ctr-mac"]
-    assert result["rc"] == 9
+    assert (result["status"], result["rc"]) == ("ok", 0)
+    assert result["rollout"] == {"status": "ok", "rc": 0, "failed_steps": []}
+    assert result["health"]["status"] == "failed"
+    assert result["health"]["failed_steps"] == ["image housekeeping"]
     assert [(step["name"], step["rc"]) for step in result["steps"]] == [
         ("up", 0),
         ("prune build cache", 9),
         ("container:sync", 0),
+        ("rollout-verify", 0),
         ("env:doctor", 0),
     ]
 
@@ -1230,7 +1240,7 @@ def test_hold_shim_default_covers_pc_and_ctr_pc() -> None:
     assert 'default="pc"' not in shim and "usage_targets:-pc" not in shim
 
 
-def test_a_checkout_head_that_differs_from_origin_is_noted_but_never_regated(
+def test_an_unpushed_mac_checkout_head_fails_rollout_but_is_never_regated(
     lk: Env,
 ) -> None:
     verified = git(lk.root, "rev-parse", "origin/main")
@@ -1244,9 +1254,16 @@ def test_a_checkout_head_that_differs_from_origin_is_noted_but_never_regated(
         "local only",
     )
     assert git(lk.root, "rev-parse", "HEAD") != verified
-    assert lk.run("run", "--sha", verified).returncode == 0
+    # rollout-verify: the Mac renders from its main checkout, whose HEAD is neither the synced sha nor a pushed
+    # descendant of it, so the Mac rollout fails (merge-blocking) and names the reason.
+    proc = lk.run("run", "--sha", verified)
+    assert proc.returncode == 1
     receipt = lk.last()
-    assert receipt["status"] == "synced-unverified"
+    assert receipt["status"] == "failed"
+    assert receipt["synced_sha"] == git(lk.root, "rev-parse", "HEAD")
+    assert receipt["targets"]["mac"]["rollout"]["failed_steps"] == ["rollout-verify"]
+    assert receipt["targets"]["mac"]["health"]["status"] == "not-run"
+    assert "FAIL rollout-verify head: checkout HEAD" in proc.stdout
     assert not (
         lk.state / "dotfiles-v2/lockstep/dirty"
     ).exists()  # no endless resync loop
@@ -1946,7 +1963,11 @@ def test_ctr_mac_deferred_swap_records_build_and_reuses_without_rebuilding(
     assert lk.run("run", "--targets", "ctr-mac", FAKE_IMAGE=new_image).returncode == 0
     mac = lk.last()["targets"]["ctr-mac"]
     assert not mac["up_ran"]
-    assert [s["name"] for s in mac["steps"]][1:] == ["container:sync", "env:doctor"]
+    assert [s["name"] for s in mac["steps"]][1:] == [
+        "container:sync",
+        "rollout-verify",
+        "env:doctor",
+    ]
     assert (lk.fake / "mac-builds").read_text(encoding="utf-8").split() == [
         "build",
         "reuse",
@@ -2747,3 +2768,88 @@ def test_the_floor_is_checked_when_any_target_runs_and_updated_only_with_the_mac
     err = ls.repair_floor_before_targets(wanted, held, tmp_path)
     assert seen == calls
     assert bool(err) == bool(calls)
+
+
+def _doctor_report(lk: Env, failed: list[str]) -> str:
+    report = lk.tmp / "doctor.json"
+    checks = [{"name": "fine", "status": "pass"}] + [
+        {"name": n, "status": "fail", "message": "Command exited with exit status: 1"}
+        for n in failed
+    ]
+    report.write_text(json.dumps({"errors": [], "checks": checks}), encoding="utf-8")
+    return str(report)
+
+
+def test_a_red_guest_doctor_is_health_only_and_its_checks_are_rerun_into_the_log(
+    lk: Env,
+) -> None:
+    proc = lk.run(
+        "run",
+        FAKE_PROJ="proj-alpha",
+        FAKE_EXEC_RC="1",
+        FAKE_DOCTOR_JSON=_doctor_report(lk, ["host-hygiene"]),
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr  # health never fails the run
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    assert receipt["status"] == "ok"
+    alpha = receipt["targets"]["proj-alpha"]
+    assert alpha["rollout"] == {"status": "ok", "rc": 0, "failed_steps": []}
+    assert alpha["health"] == {
+        "status": "failed",
+        "rc": 1,
+        "failed_steps": ["mise doctor project"],
+        "failed_checks": ["host-hygiene"],
+    }
+    log = Path(alpha["log"]).read_text(encoding="utf-8")
+    assert "failed checks: host-hygiene" in log
+    # #946: the failing check's own output reaches the log, prefixed so it never reads as a doctor FAIL row.
+    assert "rerun| FAIL  explained: the check output" in log
+    assert "doctor:explain host-hygiene" in (lk.fake / "docker_exec").read_text()
+    assert not [ln for ln in log.splitlines() if ln.startswith("FAIL ")]
+    assert "proj-alpha  rollout=ok health=FAILED (host-hygiene)" in proc.stdout
+    status = lk.run("status")
+    assert "rollout=ok health=FAILED (host-hygiene)" in status.stdout
+
+
+def test_a_failed_rollout_verify_fails_the_rollout_and_skips_health(lk: Env) -> None:
+    proc = lk.run("run", "--targets", "ctr-pc", FAKE_VERIFY_RC="1")
+    assert proc.returncode == 1
+    result = lk.last()["targets"]["ctr-pc"]
+    assert result["status"] == "failed"
+    assert result["rollout"] == {
+        "status": "failed",
+        "rc": 1,
+        "failed_steps": ["rollout-verify"],
+    }
+    assert result["health"]["status"] == "not-run"
+    verify = (lk.fake / "docker_exec").read_text(encoding="utf-8")
+    sha = git(lk.root, "rev-parse", "origin/main")
+    assert (
+        f"exec -w /workspace dotfiles-v2 python3 -I -B tasks/py/rollout_verify.py "
+        f"--root /workspace --sha {sha}" in verify
+    )
+
+
+def test_vm_rollout_verify_runs_in_the_guest_with_the_resolved_sha(lk: Env) -> None:
+    assert lk.run("run", "--targets", "vm").returncode == 0
+    call = (lk.fake / "tart_exec").read_text(encoding="utf-8")
+    assert call.startswith("exec dotfiles-v2-macos /bin/bash -lc ")
+    assert git(lk.root, "rev-parse", "origin/main") in call
+
+
+def test_at_most_two_guest_doctors_run_at_once(lk: Env) -> None:
+    proc = lk.run(
+        "run",
+        "--targets",
+        "proj-a,proj-b,proj-c,proj-d",
+        FAKE_DOCTOR_HOLD="1",
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    counts = [
+        int(n)
+        for n in (lk.fake / "doctor-concurrency").read_text().split()
+        if n.strip()
+    ]
+    assert len(counts) == 4 and max(counts) <= 2, counts
+    assert "waiting for a guest doctor slot" in proc.stdout
