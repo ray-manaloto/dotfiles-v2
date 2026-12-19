@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -1837,7 +1838,8 @@ case "$1" in
 hold) take_project_lock && echo held && sleep 60 ;;
 try) take_project_lock && { echo acquired; release_project_lock; } ;;
 retain) take_project_lock && retain_project_lock && echo retained ;;
-lost) take_project_lock && trap 'echo trapped; exit 143' TERM && { (sleep 2; kill "$project_lock_ssh_pid") & } && sleep 30 && echo finished ;;
+group) take_project_lock && trap 'release_project_lock && echo released' EXIT && trap 'exit 129' HUP && echo held && sleep 60 ;;
+lost) take_project_lock && trap 'echo trapped; exit 143' TERM && { (sleep 2; kill -KILL "$project_lock_ssh_pid") & } && sleep 30 && echo finished ;;
 esac
 """
 
@@ -1896,6 +1898,23 @@ def test_project_lock_ends_with_its_holder_and_never_robs_a_live_one(
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(holder.pid, signal.SIGKILL)
+    # A signal to the whole process group (closed terminal, harness timeout) must not end the lock session before the
+    # holder's own EXIT recovery releases it, or the release would find the session gone and leave the retained marker.
+    grouped = subprocess.Popen(
+        ["bash", str(driver), "group"],
+        env=env,
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    assert grouped.stdout is not None
+    assert grouped.stdout.readline().strip() == "held"
+    time.sleep(
+        1
+    )  # let the holder reach its foreground command, as a real run would be in one
+    os.killpg(grouped.pid, signal.SIGHUP)
+    assert "released" in grouped.communicate(timeout=60)[0]
+    assert not (tmp_path / "locks/daemon1/proj-x").is_symlink()
     # The session is lost while the holder blocks in a foreground command: the monitor stops it, its TERM trap runs.
     lost = run("lost")
     assert "trapped" in lost.stdout and "finished" not in lost.stdout, lost.stderr

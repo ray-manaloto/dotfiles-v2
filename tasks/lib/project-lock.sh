@@ -71,7 +71,11 @@ _project_lock_alive() {
 # stdin of the lock session: it stays open while the holder process lives, so the kernel frees the flock the moment
 # the holder dies by any means (a watcher, not an inherited descriptor, so a surviving child cannot pin the lock).
 # `retain` and `stop` are requests from this process through files in $2.
+# The watcher, the lock session and the monitor ignore HUP, INT and TERM: a signal to the whole process group (Ctrl-C, a
+# closed terminal, a harness timeout) must not end the session before the holder's own EXIT recovery has released the
+# lock, or that recovery would find the session gone and leave a retained marker for someone to clear by hand.
 _project_lock_watch() {
+	trap '' HUP INT TERM
 	while _project_lock_alive "$1" && [[ -d $2 && ! -e $2/stop ]]; do
 		if [[ -e $2/retain ]]; then
 			echo retain
@@ -86,7 +90,7 @@ _project_lock_close() {
 	local tries=0
 	: >"${project_lock_dir}/stop"
 	if [[ -n ${project_lock_monitor_pid:-} ]]; then
-		kill "${project_lock_monitor_pid}" 2>/dev/null || true
+		kill -KILL "${project_lock_monitor_pid}" 2>/dev/null || true
 		wait "${project_lock_monitor_pid}" 2>/dev/null || true
 	fi
 	project_lock_monitor_pid=""
@@ -94,7 +98,7 @@ _project_lock_close() {
 		sleep 0.2
 		tries=$((tries + 1))
 	done
-	kill "${project_lock_ssh_pid}" 2>/dev/null || true
+	kill -KILL "${project_lock_ssh_pid}" 2>/dev/null || true
 	wait "${project_lock_ssh_pid}" 2>/dev/null || true
 	rm -rf "${project_lock_dir:?}"
 	project_lock_ssh_pid=""
@@ -136,9 +140,11 @@ take_project_lock() {
 	project_lock_out="${project_lock_dir}/out"
 	: >"${project_lock_out}"
 	b64="$(printf '%s' "${_project_lock_remote}" | base64 | tr -d '\n')"
-	ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "${host}" \
-		"sh -c \"\$(printf %s '${b64}' | base64 -d)\" sh '${project_lock_path%/*}' '${lock_file}' '${project_lock_path}' '${project_lock_owner}' 'pid $$ on $(hostname -s)'" \
-		< <(_project_lock_watch "$$" "${project_lock_dir}") >"${project_lock_out}" 2>>"${project_lock_dir}/err" &
+	(
+		trap '' HUP INT TERM # inherited by ssh: it ends on stdin EOF (see _project_lock_watch) or SIGKILL only
+		exec ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "${host}" \
+			"sh -c \"\$(printf %s '${b64}' | base64 -d)\" sh '${project_lock_path%/*}' '${lock_file}' '${project_lock_path}' '${project_lock_owner}' 'pid $$ on $(hostname -s)'"
+	) < <(_project_lock_watch "$$" "${project_lock_dir}") >"${project_lock_out}" 2>>"${project_lock_dir}/err" &
 	project_lock_ssh_pid=$!
 	reply="$(_project_lock_wait_reply 'LOCKED BUSY RETAINED')" || reply=""
 	case "${reply}" in
@@ -147,6 +153,7 @@ take_project_lock() {
 		# holder: stop this run (SIGTERM to it and to its children, so a blocked foreground command ends and its TERM trap runs)
 		# rather than let a second one overlap it. Release, retain and project_lock_quiesce (the caller's EXIT recovery) silence it.
 		(
+			trap '' HUP INT TERM
 			while _project_lock_alive "$$" && kill -0 "${project_lock_ssh_pid}" 2>/dev/null && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop ]]; do sleep 1; done
 			# The marker is written even during the run's own recovery (exiting): the lock is gone either way.
 			if _project_lock_alive "$$" && [[ -d ${project_lock_dir} && ! -e ${project_lock_dir}/stop ]]; then
