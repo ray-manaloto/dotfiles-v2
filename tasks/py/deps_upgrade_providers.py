@@ -36,8 +36,8 @@ _CALVER = re.compile(r"^\d{4}\.\d+\.\d+$")
 
 
 def version_key(value):
-    """Numeric sort key for dotted versions (calendar or semantic)."""
-    return tuple(int(part) for part in value.split("."))
+    """Numeric sort key for dotted versions (calendar or semantic), with or without a leading `v`."""
+    return tuple(int(part) for part in value.removeprefix("v").split("."))
 
 
 def _request(url, headers=None, method="GET"):

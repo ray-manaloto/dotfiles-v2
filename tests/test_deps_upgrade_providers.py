@@ -309,3 +309,11 @@ def test_lock_updates_reads_uv_dry_run_and_leaves_direct_pins_to_the_manifest():
     assert prov.lock_updates(out, {"pydantic": "2.14.4"}) == [
         ("argcomplete", "3.9.1", "3.9.3")
     ]
+
+
+def test_version_key_orders_tags_with_and_without_v():
+    assert (
+        prov.version_key("v1.12.1")
+        == prov.version_key("1.12.1")
+        < prov.version_key("v1.13.0")
+    )
