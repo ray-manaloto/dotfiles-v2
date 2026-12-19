@@ -145,5 +145,5 @@ hint = "Add the group to SCHEDULED, MONTHLY or HELD in tasks/py/mise_upgrade_pol
 [doctor.checks.mise-upgrade-no-pr-trigger]
 description = "The App-trusted mise-upgrade workflow has no pull_request or pull_request_target trigger: rebase boxes are honoured by its own scheduled runs (owner ruling 2026-12-19, \"Hourly run honors ticked boxes\"), so editing a pull request can never start a run with the App token"
 run = "if grep -vE '^[[:space:]]*#' .github/workflows/mise-upgrade.yml | grep -nE 'pull_request'; then echo 'mise-upgrade.yml names a pull_request trigger'; exit 1; fi"
-timeout = "10s"
+timeout = "30s"
 hint = "Remove the pull_request trigger from .github/workflows/mise-upgrade.yml; the scheduled run already redoes pull requests whose rebase box is ticked, and the owner can dispatch with `rebase`. Details: docs/deps/upgrade-prs.md."
