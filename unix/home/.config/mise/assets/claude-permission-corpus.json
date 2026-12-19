@@ -1021,6 +1021,21 @@
       "command": "gh api repos/o/r/issues/5/comments -f body=hi",
       "verdict": "allow",
       "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
+    },
+    {
+      "command": "gh api repos/o/r -X patch -f archived=true",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api repos/o/r/branches/main/protection/enforce_admins -X POST",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
+    },
+    {
+      "command": "gh api repos/o/r/actions/runs/1/approve -X POST",
+      "verdict": "ask",
+      "reason": "Merge and repo admin through `gh api` stay out of the blanket `gh api *` allow (owner ruling 2026-12-19); a glob cannot route a call to the auto-mode check, so it asks."
     }
   ],
   "known_gaps": [
