@@ -8,5 +8,5 @@ extend-ignore-re = ["dont fully copy it, i want to control how implemen tit"]
 dilligence = "dilligence"
 # BuildKit SolveStatus JSON field name.
 vertexes = "vertexes"
-# jdx/arbitre, the renamed jactionlint (a proper noun, not "arbiter").
+# jdx/arbitre (a proper noun, not "arbiter").
 arbitre = "arbitre"
