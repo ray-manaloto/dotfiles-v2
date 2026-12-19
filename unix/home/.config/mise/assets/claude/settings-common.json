@@ -515,6 +515,8 @@
       "Bash(gh pr merge *--admin*)",
       "Bash(gh workflow run*)",
       "Bash(gh secret*)",
+      "Bash(gh pr close*--delete-branch*)",
+      "Bash(gh pr close* -d*)",
       "Bash(herdr-app *--no-verify*)"
     ]
   },

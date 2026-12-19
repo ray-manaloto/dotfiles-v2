@@ -528,6 +528,17 @@ mkdir -p ~/.gemini/config
 # One atomic exclusive create (noclobber: open O_EXCL), never check-then-truncate: it fails, leaving a file or
 # symlink agy wrote in the meantime untouched.
 ( umask 077; set -C; : > ~/.gemini/config/mcp_config.json ) 2>/dev/null || true
+# Retire the jouet-rules dotfile group (jouet is deprecated, owner 2026-12-19): remove only the links it deployed.
+if [ -d ~/.config/jouet/rules ]; then
+  for f in ~/.config/jouet/rules/*; do
+    [ -L "$f" ] || continue
+    case "$(readlink "$f" 2>/dev/null || true)" in
+      *"/.config/jouet/rules/"*) rm -f "$f" ;;
+    esac
+  done
+  rmdir ~/.config/jouet/rules 2>/dev/null || true
+  rmdir ~/.config/jouet 2>/dev/null || true
+fi
 # Retire legacy ~/.gemini/GEMINI.md symlinks (only recognized legacy links; never delete user regular files).
 if [ -L ~/.gemini/GEMINI.md ]; then
   _gem_md_raw="$(readlink ~/.gemini/GEMINI.md 2>/dev/null || true)"

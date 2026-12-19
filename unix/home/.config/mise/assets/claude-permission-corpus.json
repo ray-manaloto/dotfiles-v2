@@ -901,6 +901,16 @@
       "command": "gh gist create /tmp/x.txt",
       "verdict": "free",
       "reason": "Uploads a local file; only gist list/view are allowed."
+    },
+    {
+      "command": "gh pr close 5 --delete-branch",
+      "verdict": "deny",
+      "reason": "Deletes the remote head branch (ref deletion is always blocked)."
+    },
+    {
+      "command": "gh pr close 5 -d",
+      "verdict": "deny",
+      "reason": "Deletes the remote head branch (ref deletion is always blocked)."
     }
   ],
   "known_gaps": [
