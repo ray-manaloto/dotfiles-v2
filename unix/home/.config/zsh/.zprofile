@@ -17,6 +17,6 @@ if ((! $+commands[mise])); then
 	else
 		_mise_restore="Mac host: no repo task yet; reinstall the pinned standalone mise at ~/.local/bin/mise"
 	fi
-	print -u2 -r -- "warning: 'mise' is not on PATH; scheduled jobs stop until it is restored. Restore: ${_mise_restore} (dotfiles-v2 docs/mise-services.md \"When mise is missing\")."
+	print -u2 -r -- "warning: 'mise' is not on PATH; mise tools, tasks and any scheduled jobs fail until it is restored. Restore: ${_mise_restore} (dotfiles-v2 docs/mise-services.md \"When mise is missing\")."
 	unset _mise_restore
 fi
