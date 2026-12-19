@@ -8373,12 +8373,12 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
 
 _CLAUDE_MODEL_ROUTING = (
     ("advisorModel", "fable"),
-    ("env.CLAUDE_CODE_SUBAGENT_MODEL", "opus"),
+    ("env.CLAUDE_CODE_SUBAGENT_MODEL", "sonnet"),
 )
 
 
 def _claude_model_routing_errors(label: str, data: object) -> list[str]:
-    """Owner rule: `/advisor` is Fable and every subagent defaults to Opus (native `advisorModel`; no settings key exists for the subagent default, so its env var)."""
+    """Owner rule: `/advisor` is Fable and every subagent defaults to Sonnet (native `advisorModel`; no settings key exists for the subagent default, so its env var)."""
     if not isinstance(data, dict):
         return [f"claude-model-routing: {label} is not a JSON object"]
     env = data.get("env")
@@ -8396,7 +8396,7 @@ def _claude_model_routing_errors(label: str, data: object) -> list[str]:
 
 
 def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
-    """The managed settings-common.json fragment and the live host set advisor=fable and subagent model=opus."""
+    """The managed settings-common.json fragment and the live host set advisor=fable and subagent model=sonnet."""
     errors: list[str] = []
     fragment = repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
     merged: dict = {}
@@ -8410,7 +8410,7 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
     if errors or _live_host_skipped():
         return errors, (
             _skip_reason(
-                "managed fragments set advisor=fable, subagent=opus; live not probed"
+                "managed fragments set advisor=fable, subagent=sonnet; live not probed"
             )
             if not errors
             else ""
@@ -8427,7 +8427,7 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
         )
     return (
         errors,
-        "managed and live Claude settings set advisorModel=fable and CLAUDE_CODE_SUBAGENT_MODEL=opus",
+        "managed and live Claude settings set advisorModel=fable and CLAUDE_CODE_SUBAGENT_MODEL=sonnet",
     )
 
 

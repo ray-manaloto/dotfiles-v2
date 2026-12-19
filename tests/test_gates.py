@@ -5510,7 +5510,7 @@ def test_dotfile_group_parity_uses_effective_replacements(tmp_path: Path) -> Non
     ), errors
 
 
-def test_claude_model_routing_requires_fable_advisor_and_opus_subagents(
+def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     tmp_path, monkeypatch
 ) -> None:
     """The check fails when settings-common.json loses either value, ignores unregistered assets, and passes on the real repo."""
@@ -5526,7 +5526,7 @@ def test_claude_model_routing_requires_fable_advisor_and_opus_subagents(
     )
     # An unregistered asset with the right values must not mask the real fragment.
     (assets / "other.json").write_text(
-        '{"advisorModel": "fable", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "opus"}}'
+        '{"advisorModel": "fable", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}}'
     )
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
     assert [e.split(" expected")[0] for e in errors] == [
@@ -5537,7 +5537,7 @@ def test_claude_model_routing_requires_fable_advisor_and_opus_subagents(
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
     assert len(errors) == 2 and all("expected" in e for e in errors), errors
     common.write_text(
-        '{"advisorModel": "fable", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "opus"}}'
+        '{"advisorModel": "fable", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}}'
     )
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
     assert errors == []
