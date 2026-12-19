@@ -846,7 +846,7 @@ def test_a_failed_image_cache_export_on_the_push_run_only_warns(lk: Env) -> None
     (lk.fake / "mg-state").write_text("success")
     (lk.fake / "ci-state").write_text("red")
     (lk.fake / "jobs").write_text(
-        "Changes|success\nLint, Gates, and Tests|success\nImage Build (linux/amd64)|failure\nImage Build|failure\n"
+        "Changes|success\nCompose Config|success\nImage Build (linux/amd64)|failure\nImage Build|failure\n"
     )
     lk.run("trigger", "--sha", "a")
     lk.idle()
@@ -986,16 +986,38 @@ PUSH_RUN_CASES = [
     (
         "export leg cancelled",
         ("completed", "cancelled"),
-        {EXPORT_LEG: "cancelled", "Image Build": "cancelled"},
+        {
+            EXPORT_LEG: "cancelled",
+            "Image Build": "cancelled",
+            "Changes": "success",
+            "Compose Config": "success",
+        },
         False,
         "follows the image cache export",
     ),
     (
         "export leg failed, aggregate follows",
         _FAILED,
-        {EXPORT_LEG: "failure", "Image Build": "failure", "Changes": "success"},
+        {
+            EXPORT_LEG: "failure",
+            "Image Build": "failure",
+            "Changes": "success",
+            "Compose Config": "success",
+        },
         False,
         "image cache export, advisory",
+    ),
+    (
+        "aggregate fails with an export leg but its classifier was skipped",
+        _FAILED,
+        {
+            EXPORT_LEG: "failure",
+            "Image Build": "failure",
+            "Changes": "skipped",
+            "Compose Config": "success",
+        },
+        True,
+        "Image Build failure",
     ),
     ("run list unreadable", None, {}, False, "unreadable"),
     ("unfinished run, jobs unreadable", _GOING, None, False, "jobs unreadable"),
@@ -1051,6 +1073,27 @@ def test_push_run_report_blocks_or_warns_and_is_never_silent(
     assert (
         blocking or warnings
     )  # a push run that is not a finished success always says so
+
+
+def test_the_export_job_names_block_on_a_ref_other_than_main(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_lockstep()
+    run = {"id": 5, "head_sha": SHA, "status": "completed", "conclusion": "failure"}
+    jobs = [
+        {"name": EXPORT_LEG, "conclusion": "failure"},
+        {"name": "Image Build", "conclusion": "failure"},
+        {"name": "Changes", "conclusion": "success"},
+        {"name": "Compose Config", "conclusion": "success"},
+    ]
+    monkeypatch.setattr(
+        mod,
+        "_gh_json",
+        lambda _r, q: {"jobs": jobs} if "/jobs" in q else {"workflow_runs": [run]},
+    )
+    assert mod.push_run_report(Path("."), SHA, "main")[0] == []
+    blocking, _ = mod.push_run_report(Path("."), SHA, "release")
+    assert blocking == [f"{EXPORT_LEG} failure", "Image Build failure"]
 
 
 def test_a_merge_queue_run_without_a_usable_id_never_satisfies_the_wait(

@@ -70,7 +70,7 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   push run of `main` the `if:` conditions in `ci.yml` leave `image-build-export` as the only job with those names (doctor
   check `image-build-cache` pins the names). An export leg that failed or was cancelled is a `WARNING` in the receipt's
   `ci_gate` and in `sync:all --status`, never a blocker; the aggregate `Image Build` check is a `WARNING` only when an
-  export leg explains it, and `Image Build Health` blocks like any other job. A merge_group run that failed, was
+  export leg is bad and `Changes` and `Compose Config` concluded `success` (on a ref other than `main` nothing is advisory), and `Image Build Health` blocks like any other job. A merge_group run that failed, was
   cancelled, is for another sha, has no id, is missing or cannot be read never satisfies the wait: the gate below applies.
   Known limits of the owner's ruling (D155), each a `WARNING` and never a silent pass: a push run that is not visible or
   that `gh` cannot read ("unreadable"), and a push run not finished at the verdict read. The warning names the jobs still

@@ -1940,8 +1940,10 @@ def _run_id(run: dict) -> int:
 # names are the export legs and nothing else (doctor `image-build-cache` pins the names, the condition and this
 # tuple). D155: a failed or unfinished export is advisory. Every other job blocks, `Image Build Health` included.
 CI_EXPORT_JOB_NAMES = ("Image Build (linux/amd64)", "Image Build (linux/arm64)")
-# The aggregate required check over the legs and the compose check: advisory only when an export leg is not green.
+# The aggregate required check over the legs and the compose check: advisory only when an export leg is not green
+# AND the other jobs it reads concluded success, so the export is the only thing that can explain its failure.
 CI_IMAGE_GATE_JOB = "Image Build"
+CI_IMAGE_GATE_OTHER_NEEDS = ("Changes", "Compose Config")
 CI_JOB_OK = ("success", "skipped", "neutral")
 _PUSH_RUNS = "repos/{{owner}}/{{repo}}/actions/workflows/{wf}/runs?head_sha={sha}&event=push&branch={ref}&per_page=30"
 
@@ -2016,10 +2018,15 @@ def push_run_report(root: Path, sha: str, ref: str) -> tuple[list[str], list[str
         (str(j.get("name")), j.get("conclusion")) for j in jobs if isinstance(j, dict)
     ]
     bad = [(n, str(c)) for n, c in rows if c is not None and c not in CI_JOB_OK]
-    export_bad = any(n in CI_EXPORT_JOB_NAMES for n, _ in bad)
+    # Only main's push run has the export job; on any other ref the same names are the real build: they block.
+    export_names = CI_EXPORT_JOB_NAMES if ref == "main" else ()
+    conclusions = dict(rows)
+    export_bad = any(n in export_names for n, _ in bad) and all(
+        conclusions.get(n) == "success" for n in CI_IMAGE_GATE_OTHER_NEEDS
+    )
     blocking, warnings = [], []
     for n, c in bad:
-        if n in CI_EXPORT_JOB_NAMES:
+        if n in export_names:
             warnings.append(
                 f"WARNING: main push CI job {n} {c} (image cache export, advisory)"
             )
