@@ -73,9 +73,10 @@ jobs:
     runs-on: ubuntu-26.04
     # The llvm group relocks about 1 GB of release artifacts per platform.
     timeout-minutes: 90
-    # TODO(mise-upgrade App): the environment and the job below must match the App's workload-federation policy
-    # (repository, this workflow file, branch main, events schedule and workflow_dispatch, environment claim).
-    # Replace this block with the exact snippet from the App setup report before the first run.
+    # The App ray-manaloto-mise-upgrade (installed on dotfiles-v2 only) trusts this job through its workload-federation
+    # policy mise-upgrade-main: this repository, this workflow file, branch main, events schedule and
+    # workflow_dispatch, environment claim mise-upgrade (deployment branches limited to main). A change to any of
+    # these needs the same change in that policy, or the token exchange fails.
     environment: mise-upgrade
     permissions:
       contents: read
@@ -83,10 +84,10 @@ jobs:
     env:
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
     steps:
-      # TODO(mise-upgrade App): keyless token exchange. `client-id` without `private-key` makes
-      # create-github-app-token exchange this job's OIDC token for an installation token. Workflows write: the
-      # actions, docker and mise groups edit .github/workflows/*. The App registration and its installation must
-      # grant it first, or the token request fails (HTTP 422) and with it every group.
+      # Keyless token exchange: `client-id` (repository variable MISE_UPGRADE_APP_CLIENT_ID) without `private-key`
+      # makes create-github-app-token exchange this job's OIDC token for an installation token. The App grants
+      # contents, pull requests and workflows write (the actions, docker and mise groups edit .github/workflows/*);
+      # requesting a permission the installation lacks fails the exchange (HTTP 422) and with it every group.
       - name: App token
         id: app
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
@@ -96,9 +97,9 @@ jobs:
           permission-pull-requests: write
           permission-workflows: write
 
-      # TODO(mise-upgrade App): a read-only token for the private herdr-mods repository, whose main commit the
-      # herdr-mods provider reads (the App must be installed there with contents read).
-      # Best effort: without it only the held-herdr-mods group fails (its provider then reads unauthenticated).
+      # A read-only token for the private herdr-mods repository, whose main commit the herdr-mods provider reads. The
+      # App is not installed there yet, so this step fails and held-herdr-mods reads unauthenticated (and fails on
+      # the private repository) until that is decided; continue-on-error keeps every other group running.
       - name: herdr-mods read token
         id: herdr
         continue-on-error: true

@@ -68,11 +68,12 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   workflow with `rebase: <number>`. There is no `pull_request` trigger, so editing a pull request never starts a
   run with the App token (doctor `mise-upgrade-no-pr-trigger`).
 - **Identity.** It authenticates as a keyless GitHub App (`actions/create-github-app-token` with `client-id` and
-  the job's OIDC token), so the pull requests it opens start CI. Until the App exists the job's
-  `TODO(mise-upgrade App)` blocks stand, and the workflow cannot open pull requests. The token requests contents,
-  pull requests and Workflows write: the `actions`, `docker` and `mise` groups edit `.github/workflows/*`. The App
-  registration and its installation must grant Workflows write before the first run, or token creation fails
-  (HTTP 422) and with it every group.
+  the job's OIDC token), so the pull requests it opens start CI. The App is `ray-manaloto-mise-upgrade`, installed
+  on this repository only; its client ID is the repository variable `MISE_UPGRADE_APP_CLIENT_ID`. Its
+  workload-federation policy `mise-upgrade-main` trusts only this workflow file on `main`, for schedule and
+  dispatch runs, in the `mise-upgrade` environment (deployment branches: `main`). The token requests contents,
+  pull requests and Workflows write: the `actions`, `docker` and `mise` groups edit `.github/workflows/*`. A
+  permission the installation lacks fails token creation (HTTP 422), and with it every group.
 - **mise version.** The job needs mise 2026.12.14 or newer (`version` and `min_version` on the mise-action step,
   set with the fleet move to 2026.12.14): an older mise has no `--group` or
   `--pr-rebase` and ignores `[upgrade_prs]`.
@@ -88,7 +89,8 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   `mise/upgrade-*` branch and when `mise-upgrade` finishes. The fix lands on `main`; the next run rebuilds the
   branch from it. A commit pushed to a `mise/upgrade-*` branch makes mise leave that branch alone until it merges,
   is deleted, or its rebase box is ticked.
-- The herdr-mods read token is best effort: without it only `held-herdr-mods` fails.
+- The herdr-mods read token is best effort. The App is not installed on `herdr-mods`, so `held-herdr-mods`
+  reads the private repository unauthenticated, and fails, until that is decided; every other group still runs.
 - **Checks instead of `verify` tasks.** No group runs a mise `verify` task (owner ruling 2026-12-19). Each pull
   request is checked by CI, the hk steps and `mise doctor project`, including `image-mise-locks` (the image's
   LLVM and CUDA locks pass a locked install on their platforms) and `mise-install-locked` (every install site in
