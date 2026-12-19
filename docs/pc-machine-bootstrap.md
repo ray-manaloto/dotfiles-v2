@@ -525,7 +525,7 @@ Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
 `linux-systemd-units`). The nightly `pc:update --scheduled` window applies them (D156, see
 [pc updates](#pc-updates)): it runs `pc:apply-system --apply --allow-runner-change --unattended`, so a
 merged change to pc's system files reaches the host the next night without a manual step. Until then, and for
-the content the nightly run holds (firewall content, a slot not declared running, a slot table with an
+the content the nightly run holds (firewall content without a check, a slot not declared running, a slot table with an
 undeclared live slot, a user systemd unit), `mise run pc:doctor` reports the drift as
 `pc resources differ` with the command to run.
 
@@ -563,14 +563,16 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
    (`smartd`, `scrutiny`, the `hw-watch` and `hw-heartbeat` timers), even when a later stage failed (exit 9). Restarts are queued in
    `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
    queued, the next `--apply` retries them (even on a clean plan) and drops each entry only when its restart
-   succeeds. It never restarts `gha-fence` or the cooling units.
+   succeeds. It never restarts the cooling units, and `gha-fence` or `ufw` only under `--unattended` or from
+   a restart that such a run left queued (item 7).
 
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
 
 6. `--unattended` (what the nightly run passes) refuses the whole run with exit 6 and one line per held resource:
-   - `FIREWALL` when firewall content would change: a `firewall` resource, or a file or service whose name carries
-     `ufw`, `fence`, `netguard`, `iptables`, `nftables` or `firewall`.
+   - `FIREWALL` when firewall content the run has no check for would change: a `firewall` resource, or a file
+     or service whose name carries `ufw`, `fence`, `netguard`, `iptables`, `nftables` or `firewall` and is
+     not one of the seven below.
    - `HELD` for a `gha-slot@*` service whose declared state is not `running`. The task starts every slot it
      drained again, so stopping a slot stays the operator's procedure (explicit stop first, step 8 of the
      slot rollback above).
@@ -589,6 +591,33 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
 
    Bootstrap applies by part and has no per-file filter, so one held resource holds the other changes of that
    night too. Without the flag the task behaves as before.
+
+7. `--unattended` applies the declared firewall content (D157): `/etc/ufw/before.rules`,
+   `/etc/ufw/after.rules`, `/etc/gha-runner/fence.rules`, `/etc/gha-runner/fence6.rules`,
+   `/etc/systemd/system/gha-fence.service`, and the `ufw` and `gha-fence.service` services. Each prints an
+   `FWAPPLY` line. The manual task does neither of the two steps below; it still never restarts `gha-fence`.
+   - **Check before anything changes.** With `--apply`, before a slot is stopped or a file is written, the
+     task parses all four declared rule files (`CHECK` lines) with `sudo -n iptables-restore --test --noflush`
+     (`ip6tables-restore` for `fence6.rules`). The tool builds the ruleset and commits nothing. One rejected
+     file ends the run with exit 6 and `firewall check failed`; nothing is applied. The check catches what
+     the tool cannot parse (an unknown option, a bad port or address). It does not catch a rule that names a
+     chain missing at load time, and it cannot tell a valid rule that blocks Tailscale or SSH.
+   - **Restart after the files stage.** A changed rule file or fence unit file queues `ufw.service` or
+     `gha-fence.service` in the same restart queue as the other units: restarted only when it was active
+     before, while the slots are still drained, and kept queued until a restart succeeds. A later `--apply`
+     that finds one of the two still queued (the plan may be clean by then) runs the four checks and the
+     slot drain again before it retries the restart, defers with exit 5 while a slot is busy, and refuses
+     (exit 6) without `--allow-runner-change`; this is the one case in which a manual apply restarts them.
+     The fence unit file itself has no check: a unit that fails to start leaves the rules loaded before.
+   - **A failed restart** ends the task with exit 9 after the slots are started again. `gha-fence` loads each
+     table in one `iptables-restore` commit and has no stop action, so a load that fails leaves the rules
+     that were loaded before. `ufw.service` has no reload: a restart runs `ufw-init stop`, which removes
+     ufw's chains and sets the built-in policies to ACCEPT, and then `ufw-init start`, which sets the default
+     policies again (input and forward DROP on pc) and loads `before.rules`, the user rules and `after.rules`
+     one file after another, reporting an error after loading what it could. A file that fails there
+     leaves ufw partly loaded, possibly with input dropped and the accept rules of `before.rules` missing,
+     until someone restarts it with a good file. There is no rollback: the earlier file content is not kept
+     by the task, and no test of a failed ufw start has been run on pc.
 
 On the pc host itself (`MISE_ENV` holds `pc`) the task runs its payload directly instead of over `ssh pc`,
 which does not resolve from pc.
@@ -631,11 +660,18 @@ non-mutating and run before any slot is touched.
   with no update pending waits for the next slot, so one network blip does not hold a real update back.
   A blocker that stays for three consecutive slots (exit 3, an unreadable preview, an unreadable image
   state) is told to the owner once (`system-stuck.json` keeps the streak).
-- **Firewall content is held.** No owner ruling sanctions an unattended firewall change, so `--unattended`
-  makes the task refuse the night's apply, including the non-firewall changes of that night. The owner gets
-  one notice per distinct set of held resources saying so, and `pc:doctor` stays red until
-  `mise run pc:apply-system --apply --allow-runner-change` is run by hand (after the slot procedure, when a
-  slot change is held the same night).
+- **Declared firewall content is applied (D157).** The ufw rule files, the gha-fence rules and unit, and
+  the two services are parsed first, applied, and `ufw` or `gha-fence` is restarted onto a changed file
+  (item 7 of [Applying system files](#applying-system-files) says what the check covers and what a failed
+  restart leaves). The report names the restarted units and says that firewall content was among the
+  changes. A rejected rule file or a failed restart is a failed run: one notice, then the 20-hour backoff.
+  Residual risk: a rule file that parses and still blocks the tailnet takes pc off the network with nobody
+  watching, and the notice may not get out; the run does not test reachability.
+- **Other firewall content is held.** A `firewall` resource or a firewall file or unit outside that list
+  has no check, so `--unattended` makes the task refuse the night's apply, including the other changes of
+  that night. The owner gets one notice per distinct set of held resources saying so, and `pc:doctor` stays
+  red until `mise run pc:apply-system --apply --allow-runner-change` is run by hand (after the slot
+  procedure, when a slot change is held the same night).
 - **Two runner slot changes are held the same way.** A `gha-slot@*` service not declared `running` (the
   task would start the slot again after its drain, and the next slot would apply again), and a runner config
   on pc with a slot the declaration lacks (a temporary qualification candidate, which the declared file would

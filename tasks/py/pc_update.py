@@ -11,7 +11,7 @@ Subcommands (every one prints one JSON document that matches schemas/pc_update.s
   ~/.local/state/dotfiles-v2/pc-update/detect.json (the file the `pc-updates-current` doctor row reads).
 * plan: non-mutating. Print what a run would do right now (busy slots, containers, live agents).
 * run: lock, apply declared system-file drift through `pc:apply-system` (which drains and restores the slots
-  itself; firewall content is held for the owner), rebuild the runner image when the Dockerfile on pc has no
+  itself; the declared firewall files are checked, applied and their units restarted, D157), rebuild the runner image when the Dockerfile on pc has no
   recorded build (build first, then restart the idle slots onto it), drain the gha-slot runners, stop the
   containers, `omarchy update -y`, reboot only when required. A scheduled run with only system-file or image
   work stops no container and runs no update.
@@ -874,8 +874,8 @@ def sh_to_completion(argv, timeout, env=None, pass_fds=(), run=None):
 def read_apply_result(rc: int, out: str) -> dict:
     """What one `pc:apply-system` run said, read fail-closed from its exit code and its own closing lines.
 
-    status: `nothing` (plan clean), `changes` (a preview found work), `applied`, `held` (firewall content
-    would change), `deferred` (lock, busy slot, checkout not ready: try the next slot) or `failed`. Anything
+    status: `nothing` (plan clean), `changes` (a preview found work), `applied`, `held` (a runner slot,
+    user systemd units or firewall content without a check would change), `deferred` (lock, busy slot, checkout not ready: try the next slot) or `failed`. Anything
     not recognised is `failed`, so an unreadable answer never counts as a clean host."""
     lines = [line.strip() for line in out.splitlines()]
     changes = list(
@@ -902,6 +902,16 @@ def read_apply_result(rc: int, out: str) -> dict:
         "rc": rc,
         # The apply itself stops and restarts the idle slots when a protected (RUNNER) resource changes.
         "runner": any(line.startswith("RUNNER ") for line in lines),
+        # Declared firewall content this run applies (D157), and the units the task restarted onto
+        # changed files (`restart: <unit> (active before, its file changed)`).
+        "firewall": any(line.startswith("FWAPPLY ") for line in lines),
+        "restarted": list(
+            dict.fromkeys(
+                line.split()[1]
+                for line in lines
+                if line.startswith("restart: ") and "(active before" in line
+            )
+        ),
     }
     if rc == 0 and "pc:apply-system: nothing to apply" in lines:
         result["status"] = "nothing"
@@ -914,7 +924,7 @@ def read_apply_result(rc: int, out: str) -> dict:
     elif rc == 6 and held:
         result["status"] = "held"
         result["detail"] = (
-            f"firewall content, a runner slot or user systemd units would change ({', '.join(held)}); the whole"
+            f"firewall content without a check, a runner slot or user systemd units would change ({', '.join(held)}); the whole"
             " system-file apply is held for the owner"
         )
         # A held slot gets no by-hand command: run as is, the manual apply restarts a slot declared stopped
@@ -930,14 +940,17 @@ def read_apply_result(rc: int, out: str) -> dict:
         result["detail"] = APPLY_DEFER_EXITS[rc]
     else:
         tail = [line for line in lines if line][-2:]
-        result["detail"] = f"pc:apply-system rc={rc} {' | '.join(tail)}"[:300]
+        # A failed apply that carried firewall content says so first: ufw or the fence may be half loaded.
+        about = "firewall content was in this apply; " if result["firewall"] else ""
+        result["detail"] = f"{about}pc:apply-system rc={rc} {' | '.join(tail)}"[:300]
     return result
 
 
 def apply_system(checkout: str, apply: bool) -> dict:
     """Preview (or, with `apply`, apply) declared system files through the one guarded path. A runner change
     is allowed because the task itself refuses while a slot is busy and stops the slots for the apply;
-    firewall content is held (no owner ruling sanctions an unattended firewall change)."""
+    the declared firewall files are applied, too (D157): the task parses them first and restarts ufw or
+    the gha-fence onto a changed file. Firewall content it has no check for stays held."""
     argv = ["mise", "-C", checkout, "run", "pc:apply-system"]
     argv += ["--allow-runner-change", "--unattended"]
     # On the host this helper inherits pc:update's own parsed flags (usage_dry_run and friends); the nested
@@ -1081,6 +1094,12 @@ def describe_system(report: dict, system: dict, image: dict) -> None:
                 "; pc:apply-system stops the idle runner slots for it and starts them again"
                 if system.get("runner")
                 else ""
+            )
+            + (
+                "; firewall content: the declared rule files are parsed first (ip[6]tables-restore --test),"
+                " then ufw or the gha-fence is restarted onto a changed file"
+                if system.get("firewall")
+                else ""
             ),
         )
     elif status in ("held", "deferred"):
@@ -1123,8 +1142,18 @@ def run_system(report: dict, system: dict, checkout: str) -> dict:
     if status == "applied":
         done["applied"] = True
         listed = ", ".join(changes) or "queued restarts"
+        restarted = system.get("restarted") or []
         step(
-            report, "system-files", "ok", f"applied {len(changes)} change(s): {listed}"
+            report,
+            "system-files",
+            "ok",
+            f"applied {len(changes)} change(s): {listed}"
+            + (f"; restarted {', '.join(restarted)}" if restarted else "")
+            + (
+                "; firewall content was among them, check `mise run pc:doctor`"
+                if system.get("firewall")
+                else ""
+            ),
         )
     elif status == "nothing":
         step(report, "system-files", "ok", "nothing to apply")

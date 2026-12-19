@@ -1021,6 +1021,65 @@ def test_held_names_keep_their_spaces_so_two_firewall_rules_are_two_resources():
     assert result["held"] == ["firewall:allow 22/tcp", "firewall:allow 443/tcp"]
 
 
+def test_an_applied_firewall_change_is_named_in_the_report_with_its_restarts():
+    """D157: the owner is told afterwards that firewall content was applied and what was restarted."""
+    out = (
+        "CHANGE update file:/etc/ufw/after.rules\nFWAPPLY file:/etc/ufw/after.rules (update)\n"
+        "RUNNER file:/etc/ufw/after.rules (update)\nCHECK iptables-restore ufw-after.rules\n"
+        "RESTART ufw.service\nrestart: ufw.service (active before, its file changed)\n"
+        "pc:apply-system: applied; plan is clean\n"
+    )
+    result = pu.read_apply_result(0, out)
+    assert (result["status"], result["held"]) == ("applied", [])
+    assert result["firewall"] is True and result["restarted"] == ["ufw.service"]
+    report = pu.new_report("run", "20261219T000000")
+    preview = {**result, "status": "changes"}
+    pu.describe_system(report, preview, _CURRENT_IMAGE)
+    assert "ip[6]tables-restore --test" in report["steps"][-2]["detail"]
+    # A declared rule file the tool rejects is a failed apply, never a hold or a clean host.
+    rejected = pu.read_apply_result(
+        6,
+        "FWAPPLY file:/etc/ufw/after.rules (update)\n"
+        "pc:apply-system: firewall check failed: iptables-restore --test rejects the declared"
+        " ufw-after.rules; nothing applied\n",
+    )
+    assert (
+        rejected["status"] == "failed" and "firewall check failed" in rejected["detail"]
+    )
+    # A restart that fails: the notice the owner gets says firewall and names the unit. The task's stderr
+    # comes after its stdout in what the run reads, so its two closing lines are the stderr ones.
+    broken = pu.read_apply_result(
+        9,
+        "FWAPPLY file:/etc/ufw/after.rules (update)\nRESTART ufw.service\n"
+        "restart: ufw.service (active before, its file changed)\n"
+        "drain: started gha-slot@glaze.service\n"
+        "pc:apply-system: restart of ufw.service failed; kept queued in /state/q\n"
+        "pc:apply-system: a bootstrap stage failed or a restart is pending (rc 1); queued restarts are"
+        " retried by the next --apply\n",
+    )
+    assert broken["status"] == "failed"
+    assert broken["detail"].startswith("firewall content was in this apply; ")
+    assert "restart of ufw.service failed" in broken["detail"]
+
+
+def test_run_system_reports_the_restarted_firewall_unit(monkeypatch):
+    applied = {
+        **_system("applied", ["update file:/etc/ufw/after.rules"]),
+        "firewall": True,
+        "restarted": ["ufw.service"],
+    }
+    monkeypatch.setattr(pu, "apply_system", lambda checkout, apply: applied)
+    monkeypatch.setattr(pu, "image_state", lambda: _CURRENT_IMAGE)
+    report = pu.new_report("run", "20261219T000000")
+    done = pu.run_system(report, _system("changes", applied["changes"]), "/checkout")
+    assert done["applied"]
+    detail = report["steps"][0]["detail"]
+    assert (
+        "restarted ufw.service" in detail
+        and "firewall content was among them" in detail
+    )
+
+
 def test_held_firewall_drift_applies_nothing_and_is_reported_once_per_set(
     monkeypatch, tmp_path
 ):

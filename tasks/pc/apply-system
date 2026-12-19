@@ -5,7 +5,7 @@
 #USAGE flag "--dry-run" help="Describe the task without connecting"
 #USAGE flag "--apply" help="Apply after the preview; without it the task only previews"
 #USAGE flag "--allow-runner-change" help="Permit gha-slot, gha-fence, ufw or firewall content to change (refused while any slot runs a job or is unmatched; active slot units are stopped for the apply and started again, never restarted by the task otherwise)"
-#USAGE flag "--unattended" help="For the nightly pc:update: refuse the whole run (exit 6, FIREWALL, HELD or SELF lines) when a user systemd unit would change, when firewall content would change (ufw, the gha-fence, a firewall resource), when a gha-slot service is not declared running, or when the runner config on pc has a slot that is not declared"
+#USAGE flag "--unattended" help="For the nightly pc:update: refuse the whole run (exit 6, FIREWALL, HELD or SELF lines) when a user systemd unit would change, when firewall content other than the declared ufw and gha-fence files and services would change (those are parsed with ip[6]tables-restore --test first, applied, and ufw or the gha-fence restarted onto a changed file), when a gha-slot service is not declared running, or when the runner config on pc has a slot that is not declared"
 # pc:sync applies only `dotfiles,tools,task`; pc:up only installs mise and runs pc:sync. This is the one
 # path that applies the `files`, `services` and `firewall` parts, from the checkout pc:sync maintains
 # (same lock, clean tree, on main, HEAD contained in origin/main; the checkout is never advanced here).
@@ -299,7 +299,39 @@ if [[ $mode != apply ]]; then
 	echo "pc:apply-system: preview only; rerun with --apply to apply the changes above"
 	exit 0
 fi
-if grep -q '^RUNNER ' "$lock_dir/apply-system.decision"; then
+# Firewall content of an unattended run (D157): parse every declared rule file with the restore tool's own
+# --test mode (it builds the ruleset and commits nothing) before a slot is stopped or a file is written.
+# This catches what the tool cannot parse (a bad option, port or address); it does not catch a rule that
+# names a chain missing at load time, nor a valid rule that blocks the wrong traffic.
+# A firewall restart still queued from an earlier unattended run (it failed, or the run was cut after the
+# files stage) is retried by this run on a plan that may be clean: it gets the same checks and the same
+# drain as the change itself, and is never retried without the runner flag.
+fw_queued=0
+if grep -qxE 'ufw\.service|gha-fence\.service' "$pending_file" 2>/dev/null; then fw_queued=1; fi
+if ((fw_queued)) && [[ $allow != true ]]; then
+	echo "pc:apply-system: a firewall restart is queued from an earlier unattended run; rerun with --allow-runner-change (the idle slots are stopped for it)" >&2
+	exit 6
+fi
+checks=$(sed -n 's/^CHECK //p' "$lock_dir/apply-system.decision")
+if ((fw_queued)) && [[ -z $checks ]]; then
+	checks=$'iptables-restore fence.rules\nip6tables-restore fence6.rules\niptables-restore ufw-before.rules\niptables-restore ufw-after.rules'
+fi
+while read -r tool asset; do
+	[[ -n $tool ]] || continue
+	case "$tool $asset" in
+	"iptables-restore fence.rules" | "ip6tables-restore fence6.rules" | "iptables-restore ufw-before.rules" | "iptables-restore ufw-after.rules") ;;
+	*)
+		echo "pc:apply-system: unknown firewall check; nothing applied" >&2
+		exit 6
+		;;
+	esac
+	if ! sudo -n "$tool" --test --noflush <"$target/assets/pc/$asset"; then
+		echo "pc:apply-system: firewall check failed: $tool --test rejects the declared $asset; nothing applied" >&2
+		exit 6
+	fi
+	echo "firewall check: the declared $asset parses ($tool --test)"
+done <<<"$checks"
+if grep -q '^RUNNER ' "$lock_dir/apply-system.decision" || ((fw_queued)); then
 	echo "--- runner slots (recheck right before applying) ---"
 	check_slots_settled
 	if ((slots_busy)); then

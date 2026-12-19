@@ -8,8 +8,8 @@ Streamed to pc over ssh, stdlib only. Reads a plan report and decides what a sys
 * exit 11: refused (runner-affecting change without --allow-runner-change, content that --unattended
   holds for the owner, or a resource whose state is unknown and is not created by the same plan)
 
-Output lines are `CHANGE`, `RUNNER`, `MANUAL`, `FIREWALL`, `HELD`, `SELF`, `REFUSE` and `RESTART <unit>`; the task
-greps them.
+Output lines are `CHANGE`, `RUNNER`, `MANUAL`, `FIREWALL`, `FWAPPLY`, `HELD`, `SELF`, `REFUSE`,
+`CHECK <tool> <asset>` and `RESTART <unit>`; the task greps them.
 """
 
 import json
@@ -81,9 +81,28 @@ USER_SYSTEMD_UNITS = frozenset(
     }
 )
 # Firewall content, by resource kind or a marker in its name: the ufw rule files and service, the gha-fence
-# unit and its rules. --unattended (the nightly pc:update) refuses a plan that changes any of it;
-# an unlisted new firewall name is still runner content, so it is never applied without --allow-runner-change.
+# unit and its rules. An unlisted new firewall name is still runner content, so it is never applied without
+# --allow-runner-change.
 FIREWALL_MARKERS = ("ufw", "fence", "netguard", "iptables", "nftables", "firewall")
+# The firewall content --unattended (the nightly pc:update) applies (D157): these files, each with the
+# unit that keeps the old rules loaded until it is restarted, and these two services. Any other firewall
+# content (a `firewall` resource, a new file or unit) has no check here and is held for the owner.
+FIREWALL_FILES = {
+    "/etc/gha-runner/fence.rules": "gha-fence.service",
+    "/etc/gha-runner/fence6.rules": "gha-fence.service",
+    "/etc/systemd/system/gha-fence.service": "gha-fence.service",
+    "/etc/ufw/before.rules": "ufw.service",
+    "/etc/ufw/after.rules": "ufw.service",
+}
+FIREWALL_SERVICES = frozenset({"gha-fence.service", "ufw"})
+# What the task parses, without loading, before it stops a slot or writes a file: `CHECK <tool> <asset>`,
+# the declared rule file under assets/pc/ through the restore tool's own `--test` mode.
+FIREWALL_CHECKS = (
+    ("iptables-restore", "fence.rules"),
+    ("ip6tables-restore", "fence6.rules"),
+    ("iptables-restore", "ufw-before.rules"),
+    ("iptables-restore", "ufw-after.rules"),
+)
 RUNNER_CONFIG = "/etc/gha-runner/runner.json"
 SLOT_SERVICE = "gha-slot@"
 APPLIED_KINDS = {
@@ -111,6 +130,12 @@ def is_protected(kind: str, name: str) -> bool:
 def is_firewall(kind: str, name: str) -> bool:
     return kind == "firewall" or any(
         marker in name.lower() for marker in FIREWALL_MARKERS
+    )
+
+
+def is_known_firewall(kind: str, name: str) -> bool:
+    return (kind == "file" and name in FIREWALL_FILES) or (
+        kind == "service" and name in FIREWALL_SERVICES
     )
 
 
@@ -189,14 +214,23 @@ def decide(
     restarts: list[str] = []
     runner = False
     held_firewall = held_slot = held_units = False
+    firewall_units: list[str] = []
+    applies_firewall = False
     for r in pending:
         kind, name, action = r["id"]["kind"], r["id"]["name"], r["action"]
         lines.append(f"CHANGE {action} {kind}:{name}")
         # The hold markers come before the unknown-state refusal, so the caller still names the held
         # resource and its remedy when that resource is also unreadable.
         if unattended and is_firewall(kind, name):
-            held_firewall = True
-            lines.append(f"FIREWALL {kind}:{name} ({action})")
+            if is_known_firewall(kind, name):
+                applies_firewall = True
+                lines.append(f"FWAPPLY {kind}:{name} ({action})")
+                unit = FIREWALL_FILES.get(name) if kind == "file" else None
+                if unit and unit not in firewall_units:
+                    firewall_units.append(unit)
+            else:
+                held_firewall = True
+                lines.append(f"FIREWALL {kind}:{name} ({action})")
         reason = held_reason(r, live_slots, declared_slots) if unattended else None
         if reason:
             held_slot = True
@@ -233,7 +267,7 @@ def decide(
     if held_firewall:
         refused = True
         lines.append(
-            "REFUSE firewall content would change; this unattended run holds it for the owner"
+            "REFUSE firewall content this unattended run has no check for would change; it holds it for the owner"
             # With a held slot in the same plan the by-hand apply is not the remedy: it would restart or
             # remove that slot.
             + (
@@ -262,6 +296,12 @@ def decide(
         )
     if refused:
         return 11, lines
+    if applies_firewall:
+        # Every declared rule file is parsed, whichever of them changed: a start of ufw or the fence (the
+        # services stage, a restart below) loads them all. The restarts go through the task's queue like
+        # the others: only a unit that was active, and kept queued until the restart succeeds.
+        lines.extend(f"CHECK {tool} {asset}" for tool, asset in FIREWALL_CHECKS)
+        restarts.extend(unit for unit in firewall_units if unit not in restarts)
     lines.extend(f"RESTART {unit}" for unit in restarts)
     return (10 if pending else 0), lines
 

@@ -242,6 +242,8 @@ def host(tmp_path: Path) -> Path:
     (cfg / "config.pc.toml").write_text("")
     (cfg / "assets/pc").mkdir(parents=True)
     (cfg / "assets/pc/runner.json").write_text('{"slots": {"glaze": {}}}\n')
+    for asset in ("fence.rules", "fence6.rules", "ufw-before.rules", "ufw-after.rules"):
+        (cfg / "assets/pc" / asset).write_text(f"# {asset}\n")
     git(seed, "add", ".")
     git(seed, "commit", "-q", "-m", "one")
     bare = tmp_path / "origin.git"
@@ -295,6 +297,7 @@ def run_apply(
     live_slots: str = '["glaze"]',
     config_lock_rc: int = 0,
     runner_config: str = "",
+    rejected_rules: str = "",
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
@@ -323,6 +326,15 @@ def run_apply(
         f'[ "$2" = 8 ] && {{ echo config-lock >> "{calls}.locks"; exit {config_lock_rc}; }}; exit {flock_rc}',
     )
     stub(bindir, "sudo", 'shift; exec "$@"')
+    # `sudo -n ip[6]tables-restore --test --noflush <declared file>`: the stub reads the file's first line
+    # (`# <asset>`) and rejects the one named in `rejected_rules`.
+    for tool in ("iptables-restore", "ip6tables-restore"):
+        stub(
+            bindir,
+            tool,
+            f'read -r _ asset; echo "{tool} $* $asset" >> "{calls}";'
+            f' [ "$asset" != "{rejected_rules}" ]',
+        )
     # The slot names of the runner config on pc (`sudo -n jq -c '.slots | ... keys ...' ...`).
     stub(bindir, "jq", f"echo '{live_slots}'" if live_slots else "exit 2")
     # The first `plan -J` returns plan0, later ones the next fixture (the last repeats).
@@ -829,26 +841,86 @@ FIREWALL_PLAN = {
 }
 
 
+UNCHECKED_FIREWALL_PLAN = {
+    "resources": [
+        res("file", "/usr/local/sbin/gha-slot", "update"),
+        res("firewall", "allow 22/tcp", "update"),
+    ]
+}
+ALL_CHECKS = [
+    "CHECK iptables-restore fence.rules",
+    "CHECK ip6tables-restore fence6.rules",
+    "CHECK iptables-restore ufw-before.rules",
+    "CHECK iptables-restore ufw-after.rules",
+]
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "restart"),
+    [
+        ("file", "/etc/ufw/before.rules", "ufw.service"),
+        ("file", "/etc/ufw/after.rules", "ufw.service"),
+        ("file", "/etc/gha-runner/fence.rules", "gha-fence.service"),
+        ("file", "/etc/gha-runner/fence6.rules", "gha-fence.service"),
+        ("file", "/etc/systemd/system/gha-fence.service", "gha-fence.service"),
+        ("service", "ufw", None),
+        ("service", "gha-fence.service", None),
+    ],
+)
+def test_unattended_applies_the_declared_firewall_content_with_checks_and_restarts(
+    helper: ModuleType, kind: str, name: str, restart: str | None
+) -> None:
+    """D157 (owner, 2026-12-19): the nightly run applies firewall files and restarts ufw and the fence."""
+    plan = {"resources": [res(kind, name, "update")]}
+    code, lines = helper.decide(plan, True, True)
+    assert code == 10 and f"FWAPPLY {kind}:{name} (update)" in lines
+    assert not [ln for ln in lines if ln.startswith(("FIREWALL ", "REFUSE"))]
+    # Every declared rule file is parsed before anything is written, whichever resource changed.
+    assert [ln for ln in lines if ln.startswith("CHECK ")] == ALL_CHECKS
+    assert [ln for ln in lines if ln.startswith("RESTART ")] == (
+        [f"RESTART {restart}"] if restart else []
+    )
+    # Still runner content: never without the runner flag.
+    assert helper.decide(plan, False, True)[0] == 11
+    # The manual path is unchanged: applied with the runner flag, no check and no restart of its own.
+    code, lines = helper.decide(plan, True)
+    assert code == 10
+    assert not [ln for ln in lines if ln.startswith(("FWAPPLY", "CHECK", "RESTART"))]
+
+
 @pytest.mark.parametrize(
     ("kind", "name"),
     [
-        ("file", "/etc/ufw/before.rules"),
-        ("file", "/etc/gha-runner/fence6.rules"),
-        ("file", "/etc/systemd/system/gha-fence.service"),
-        ("service", "ufw"),
-        ("service", "gha-fence.service"),
         ("firewall", "allow 22/tcp"),
+        ("file", "/etc/ufw/before6.rules"),
+        ("file", "/etc/nftables.conf"),
+        ("service", "netguard.service"),
     ],
 )
-def test_unattended_refuses_firewall_content_even_with_the_runner_flag(
+def test_unattended_holds_firewall_content_it_has_no_check_for(
     helper: ModuleType, kind: str, name: str
 ) -> None:
     plan = {"resources": [res(kind, name, "update")]}
     code, lines = helper.decide(plan, True, True)
     assert code == 11 and f"FIREWALL {kind}:{name} (update)" in lines
+    assert not [ln for ln in lines if ln.startswith(("CHECK", "RESTART"))]
     # The manual path is unchanged: no FIREWALL line, applied with the runner flag.
     code, lines = helper.decide(plan, True)
     assert code == 10 and not [ln for ln in lines if ln.startswith("FIREWALL")]
+
+
+def test_one_unchecked_firewall_resource_holds_the_checked_ones_too(
+    helper: ModuleType,
+) -> None:
+    plan = {
+        "resources": [
+            res("file", "/etc/ufw/after.rules", "update"),
+            res("firewall", "allow 22/tcp", "update"),
+        ]
+    }
+    code, lines = helper.decide(plan, True, True)
+    assert code == 11
+    assert not [ln for ln in lines if ln.startswith(("CHECK", "RESTART"))]
 
 
 def test_unattended_lets_runner_and_file_content_through(helper: ModuleType) -> None:
@@ -1014,9 +1086,15 @@ def test_a_runner_config_directory_that_cannot_be_locked_refuses_the_unattended_
 def test_an_unknown_held_resource_still_gets_its_hold_marker(
     helper: ModuleType,
 ) -> None:
+    plan = {"resources": [res("file", "/etc/ufw/user.rules", "unknown")]}
+    code, lines = helper.decide(plan, True, True)
+    assert code == 11 and "FIREWALL file:/etc/ufw/user.rules (unknown)" in lines
+    # A declared firewall file in an unknown state is refused like any unreadable resource.
     plan = {"resources": [res("file", "/etc/ufw/after.rules", "unknown")]}
     code, lines = helper.decide(plan, True, True)
-    assert code == 11 and "FIREWALL file:/etc/ufw/after.rules (unknown)" in lines
+    assert code == 11 and not [
+        ln for ln in lines if ln.startswith(("CHECK", "RESTART"))
+    ]
 
 
 def test_a_plan_that_also_holds_a_slot_never_offers_the_by_hand_apply(
@@ -1024,7 +1102,7 @@ def test_a_plan_that_also_holds_a_slot_never_offers_the_by_hand_apply(
 ) -> None:
     plan = {
         "resources": [
-            res("file", "/etc/ufw/after.rules", "update"),
+            res("firewall", "allow 22/tcp", "update"),
             res("file", "/etc/gha-runner/runner.json", "update"),
         ]
     }
@@ -1033,17 +1111,183 @@ def test_a_plan_that_also_holds_a_slot_never_offers_the_by_hand_apply(
     assert not [ln for ln in lines if "apply by hand" in ln]
     assert [ln for ln in lines if ln.startswith("REFUSE firewall content")]
     # A firewall-only hold keeps the command.
-    code, lines = helper.decide(FIREWALL_PLAN, True, True)
+    code, lines = helper.decide(UNCHECKED_FIREWALL_PLAN, True, True)
     assert [ln for ln in lines if "apply by hand: pc:apply-system --apply" in ln]
 
 
-def test_a_held_firewall_file_holds_the_whole_apply(tmp_path: Path, host: Path) -> None:
+def test_held_firewall_content_holds_the_whole_apply(
+    tmp_path: Path, host: Path
+) -> None:
     result, calls = run_apply(
-        tmp_path, allow="true", unattended="true", plans=(FIREWALL_PLAN, CLEAN_PLAN)
+        tmp_path,
+        allow="true",
+        unattended="true",
+        plans=(UNCHECKED_FIREWALL_PLAN, CLEAN_PLAN),
     )
     assert result.returncode == 6, result.stdout + result.stderr
-    assert "FIREWALL file:/etc/ufw/after.rules (update)" in result.stdout
+    assert "FIREWALL firewall:allow 22/tcp (update)" in result.stdout
     assert calls == []  # no stage ran and no slot was stopped
+
+
+def test_unattended_checks_the_declared_rules_then_applies_and_restarts_the_firewall(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        unattended="true",
+        plans=(FIREWALL_PLAN, CLEAN_PLAN),
+        active="ufw.service gha-fence.service",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "pc:apply-system: applied; plan is clean" in result.stdout
+    # All four checks come first: before a slot is stopped and before the files stage.
+    assert calls[:4] == [
+        "iptables-restore --test --noflush fence.rules",
+        "ip6tables-restore --test --noflush fence6.rules",
+        "iptables-restore --test --noflush ufw-before.rules",
+        "iptables-restore --test --noflush ufw-after.rules",
+    ]
+    assert calls[4].startswith("systemctl stop gha-slot@")
+    order = [calls.index(c) for c in calls if "--only files" in c or "ufw.service" in c]
+    assert len(order) == 2 and order == sorted(order)
+    # Only the unit whose file changed is restarted, and before the drained slots start again.
+    assert "systemctl reload-or-restart -- ufw.service" in calls
+    assert not [c for c in calls if "gha-fence" in c]
+    restart = calls.index("systemctl reload-or-restart -- ufw.service")
+    assert all(
+        calls.index(c) > restart for c in calls if c.startswith("systemctl start")
+    )
+
+
+def test_a_declared_rule_file_that_does_not_parse_applies_nothing(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        unattended="true",
+        plans=(FIREWALL_PLAN, CLEAN_PLAN),
+        active="ufw.service",
+        rejected_rules="ufw-before.rules",
+    )
+    assert result.returncode == 6, result.stdout + result.stderr
+    assert (
+        "firewall check failed" in result.stderr and "ufw-before.rules" in result.stderr
+    )
+    # Nothing but checks ran: no slot stopped, no file written, no unit restarted.
+    assert calls and all("--test --noflush" in c for c in calls)
+
+
+def test_a_failed_firewall_restart_fails_the_apply_and_stays_queued(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        unattended="true",
+        plans=(FIREWALL_PLAN, CLEAN_PLAN),
+        active="ufw.service",
+        fail_restart=True,
+    )
+    assert result.returncode == 9, result.stdout + result.stderr
+    assert "restart of ufw.service failed" in result.stderr
+    queue = tmp_path / "state/dotfiles-v2/apply-system.pending-restarts"
+    assert queue.read_text().split() == ["ufw.service"]
+    # The drained slots are started again whatever the restart did.
+    assert [c for c in calls if c.startswith("systemctl start gha-slot@")]
+
+
+def _queue_a_failed_ufw_restart(tmp_path: Path) -> Path:
+    result, _ = run_apply(
+        tmp_path,
+        allow="true",
+        unattended="true",
+        plans=(FIREWALL_PLAN, CLEAN_PLAN),
+        active="ufw.service",
+        fail_restart=True,
+    )
+    assert result.returncode == 9, result.stdout + result.stderr
+    return tmp_path / "state/dotfiles-v2/apply-system.pending-restarts"
+
+
+def test_a_queued_firewall_restart_is_retried_with_the_checks_and_the_drain(
+    tmp_path: Path, host: Path
+) -> None:
+    """The plan is clean on the retry, so nothing but the queue says that firewall content is in play."""
+    queue = _queue_a_failed_ufw_restart(tmp_path)
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        unattended="true",
+        plans=(CLEAN_PLAN,),
+        active="ufw.service",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [c for c in calls[:4] if "--test --noflush" in c] == calls[:4]
+    stop = next(
+        i for i, c in enumerate(calls) if c.startswith("systemctl stop gha-slot@")
+    )
+    restart = calls.index("systemctl reload-or-restart -- ufw.service")
+    start = next(
+        i for i, c in enumerate(calls) if c.startswith("systemctl start gha-slot@")
+    )
+    assert 3 < stop < restart < start
+    assert queue.read_text().strip() == ""
+
+
+def test_a_queued_firewall_restart_waits_while_a_slot_is_busy(
+    tmp_path: Path, host: Path
+) -> None:
+    queue = _queue_a_failed_ufw_restart(tmp_path)
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        unattended="true",
+        plans=(CLEAN_PLAN,),
+        active="ufw.service",
+        busy_rc="0",
+    )
+    assert result.returncode == 5, result.stdout + result.stderr
+    assert not [c for c in calls if c.startswith("systemctl")]
+    assert queue.read_text().split() == ["ufw.service"]
+
+
+def test_a_queued_firewall_restart_is_not_retried_on_rules_that_no_longer_parse(
+    tmp_path: Path, host: Path
+) -> None:
+    queue = _queue_a_failed_ufw_restart(tmp_path)
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        unattended="true",
+        plans=(CLEAN_PLAN,),
+        active="ufw.service",
+        rejected_rules="ufw-after.rules",
+    )
+    assert result.returncode == 6, result.stdout + result.stderr
+    assert not [c for c in calls if c.startswith("systemctl")]
+    assert queue.read_text().split() == ["ufw.service"]
+
+
+def test_a_queued_firewall_restart_is_never_retried_without_the_runner_flag(
+    tmp_path: Path, host: Path
+) -> None:
+    queue = _queue_a_failed_ufw_restart(tmp_path)
+    result, calls = run_apply(tmp_path, plans=(CLEAN_PLAN,), active="ufw.service")
+    assert result.returncode == 6, result.stdout + result.stderr
+    assert "a firewall restart is queued" in result.stderr and calls == []
+    assert queue.read_text().split() == ["ufw.service"]
+
+
+def test_the_manual_apply_neither_checks_nor_restarts_the_firewall(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(
+        tmp_path, allow="true", plans=(FIREWALL_PLAN, CLEAN_PLAN), active="ufw.service"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not [c for c in calls if "--test" in c or "ufw.service" in c]
 
 
 def test_unattended_still_applies_a_runner_change(tmp_path: Path, host: Path) -> None:
