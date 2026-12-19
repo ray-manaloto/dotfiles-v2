@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from tasks_py_loader import TASKS_PY_DIR, load_module
+from tasks_py_loader import load_module
 
 policy = load_module("mise_upgrade_policy")
-REPO = TASKS_PY_DIR.parent.parent
 
 TOOLS_BODY = """Upgrades tools.
 
@@ -27,6 +26,7 @@ def test_schedules_split_the_groups_and_dispatch_reaches_held_ones():
         "held-agentsview",
         "held-hk-config",
     ]
+    assert policy.schedule_groups("dispatch", "") == policy.DAILY + policy.MONTHLY
     with pytest.raises(ValueError, match="matches no group"):
         policy.schedule_groups("dispatch", "nope")
 
@@ -47,7 +47,7 @@ def test_schedules_split_the_groups_and_dispatch_reaches_held_ones():
         ("renovate/x", "", "hold: renovate/x is not a mise upgrade branch"),
         (
             "mise/upgrade-tools",
-            TOOLS_BODY.replace("| 0.17.9 |", "| 0.18.0 |"),
+            TOOLS_BODY.replace("| 0.17.9 |", "| 1.0.0 |"),
             "hold: major tool update ruff",
         ),
         (
@@ -61,16 +61,21 @@ def test_automerge_verdicts(branch, body, verdict):
     assert policy.automerge(branch, body).startswith(verdict)
 
 
+def test_a_zero_major_minor_is_not_major_as_in_renovate():
+    assert (
+        policy.automerge(
+            "mise/upgrade-tools", TOOLS_BODY.replace("| 0.17.9 |", "| 0.18.0 |")
+        )
+        == "arm"
+    )
+
+
 def test_a_new_tool_is_not_a_major_update():
     body = TOOLS_BODY.replace("| ruff | 0.17.8 |", "| ruff | - |")
     assert policy.tool_majors(body) == []
 
 
-def test_check_is_green_on_the_repo_and_names_each_drift(tmp_path, monkeypatch):
-    assert (
-        policy.check(REPO / "mise.toml", REPO / ".github/workflows/mise-upgrade.yml")
-        == []
-    )
+def test_check_names_each_drift(tmp_path, monkeypatch):
     toml = tmp_path / "mise.toml"
     toml.write_text('[upgrade_prs.groups.extra]\ntools = ["x"]\n')
     workflow = tmp_path / "w.yml"

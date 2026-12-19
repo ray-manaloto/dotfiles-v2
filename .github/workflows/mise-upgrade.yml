@@ -100,9 +100,9 @@ jobs:
           [[ "${#groups[@]}" -gt 0 ]]
           exec mise upgrade --pr "${groups[@]}"
 
-      # GitHub auto-merge: the pull request merges through the merge queue once the required checks pass. No
-      # strategy flag: the queue sets it (merge commits). The policy holds the groups and major updates a person
-      # merges.
+      # GitHub auto-merge: the pull request merges through the merge queue once the required checks pass. Under a
+      # queue gh only warns about --merge (the queue's merge-commit method wins); without one, gh refuses a
+      # non-interactive merge that names no method. The policy holds the groups and major updates a person merges.
       - name: Arm auto-merge
         if: ${{ always() }}
         env:
@@ -115,7 +115,7 @@ jobs:
             verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge "${branch}")"
             echo "#${number} ${branch}: ${verdict}"
             if [[ "${verdict}" == arm ]]; then
-              gh pr merge --auto "${number}"
+              gh pr merge --auto --merge "${number}"
             fi
           done
 
@@ -138,6 +138,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TITLE: 'mise upgrade: failed checks'
+          UPGRADE_RESULT: ${{ needs.upgrade.result }}
         run: |
           # shellcheck disable=SC2016 # jq string interpolation and Markdown backticks, not shell
           gh pr list --state open --limit 100 --json number,headRefName,url,statusCheckRollup \
@@ -147,10 +148,13 @@ jobs:
                         | "\(.name // .context) \(.detailsUrl // .targetUrl)"]}
                   | select(.f | length > 0)
                   | "- #\(.n) `\(.b)`\n" + (.f | map("  - " + .) | join("\n"))' > failed.md
+          if [[ "${UPGRADE_RESULT}" != success ]]; then
+            echo "- the upgrade job itself ended ${UPGRADE_RESULT}: one or more groups opened no pull request" >> failed.md
+          fi
           issue="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
           if [[ -s failed.md ]]; then
-            { echo "Open mise upgrade pull requests with failed checks (run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}):"; echo; cat failed.md; } > body.md
+            { echo "mise upgrade failures (run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}):"; echo; cat failed.md; } > body.md
             if [[ -n "${issue}" ]]; then gh issue edit "${issue}" --body-file body.md; else gh issue create --title "${TITLE}" --body-file body.md; fi
           elif [[ -n "${issue}" ]]; then
-            gh issue close "${issue}" --comment "No open mise upgrade pull request has a failed check."
+            gh issue close "${issue}" --comment "The upgrade run passed and no open mise upgrade pull request has a failed check."
           fi

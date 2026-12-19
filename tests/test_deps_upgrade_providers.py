@@ -317,3 +317,9 @@ def test_version_key_orders_tags_with_and_without_v():
         == prov.version_key("1.12.1")
         < prov.version_key("v1.13.0")
     )
+
+
+def test_a_major_version_move_is_breaking_and_a_commit_pin_never_is():
+    assert prov._change("f", "n", "2.339.1", "3.0.0", "t")["breaking"] is True
+    assert prov._change("f", "n", "v0.11.0", "v0.12.0", "t")["breaking"] is False
+    assert prov._change("f", "n", "a" * 40, "b" * 40, "t")["breaking"] is False

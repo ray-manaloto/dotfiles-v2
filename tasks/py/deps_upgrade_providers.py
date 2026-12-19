@@ -292,7 +292,15 @@ def bootstrap(mode, _request_body):
 # --- structured providers (plan/apply; keep the 1h cooldown through published_at) -------------------------
 
 
-def _change(path, name, current, new, published_at, breaking=False):
+def _breaking(current, new):
+    """Renovate's update type "major": the first number of a dotted version moves (commit pins never break)."""
+    old, now = re.match(r"v?(\d+)\.", current), re.match(r"v?(\d+)\.", new)
+    return old is not None and now is not None and old.group(1) != now.group(1)
+
+
+def _change(path, name, current, new, published_at, breaking=None):
+    if breaking is None:
+        breaking = bool(_breaking(current, new))
     return {
         "path": path,
         "name": name,

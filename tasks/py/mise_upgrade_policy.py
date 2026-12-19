@@ -58,7 +58,7 @@ def schedule_groups(schedule, pattern=None):
     elif schedule == "monthly":
         names = MONTHLY
     elif schedule == "dispatch":
-        names = DAILY + MONTHLY + HELD
+        names = DAILY + MONTHLY + HELD if pattern else DAILY + MONTHLY
     else:
         raise ValueError(f"unknown schedule {schedule!r}")
     if pattern:
@@ -69,14 +69,9 @@ def schedule_groups(schedule, pattern=None):
 
 
 def _major(version):
-    """The part of a version whose change breaks compatibility: the first non-zero number (0.14.0 -> (0, 14))."""
-    numbers = [int(n) for n in re.findall(r"\d+", version.split("+")[0])[:3]]
-    if not numbers:
-        return None
-    for index, number in enumerate(numbers):
-        if number != 0:
-            return tuple(numbers[: index + 1])
-    return tuple(numbers)
+    """The first number of a version: a change there is Renovate's update type "major" (0.14 -> 0.15 is not)."""
+    numbers = re.findall(r"\d+", version.split("+")[0])
+    return int(numbers[0]) if numbers else None
 
 
 def tool_majors(body):

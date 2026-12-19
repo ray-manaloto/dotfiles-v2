@@ -148,6 +148,8 @@ minimum_release_age = "0s"
 
 [upgrade_prs.groups.python]
 pyproject = ["*"]
+# Majors (the provider marks them breaking) get their own pull request, which is never auto-merged.
+breaking = "separate"
 
 [upgrade_prs.groups.npm]
 dir = "tasks/doctor/.deps"
@@ -159,7 +161,7 @@ breaking = "separate"
 [upgrade_prs.groups.actions]
 github-actions = ["*"]
 bump = true
-# A new major opens its own pull request (mise/upgrade-actions-breaking), which is never auto-merged.
+# A new major opens its own pull request (mise/upgrade-actions--github-actions/<action>), never auto-merged.
 breaking = "separate"
 
 [upgrade_prs.groups.docker]
@@ -174,9 +176,11 @@ llvm = ["*"]
 
 [upgrade_prs.groups.gha-runner]
 gha-runner = ["*"]
+breaking = "separate"
 
 [upgrade_prs.groups.images]
 images = ["*"]
+breaking = "separate"
 
 # Monthly (the workflow's monthly cron): every bump re-prompts Codex hook approval.
 [upgrade_prs.groups.codex-marketplaces]
