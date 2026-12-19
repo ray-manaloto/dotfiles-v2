@@ -1839,7 +1839,9 @@ def _cmd_run_locked(
             git(root, "fetch", "origin", ref)
             tip = git(root, "rev-parse", f"origin/{ref}")
             # A sha-pinned (CI-verified) run only follows the new tip once CI verified it; otherwise the
-            # re-dirty marker below makes the runner gate and sync it.
+            # re-dirty marker below makes the runner gate and sync it. `ci_state` reads the tip's push run once here
+            # (a blocking job refuses the retry). This run's verdict re-reads the push run of `sha` only: the moved
+            # tip always re-dirties the marker, so the next run gates the tip and re-reads its push run at its verdict.
             if (
                 tip
                 and tip != sha
@@ -1874,9 +1876,10 @@ def _cmd_run_locked(
             tmp.write_text(_dirty_payload("unverified", root, ref), encoding="utf-8")
             os.replace(tmp, dirty_path())
     ci_gate, ci_error = args.ci_gate, ""
-    if (
-        args.sha and "merge_group" in ci_gate
-    ):  # the push run was not awaited: read it once more at the verdict
+    if args.sha and "merge_group" in ci_gate:
+        # The push run was not awaited: read it once more at the verdict. A shared job still going then is named in
+        # a WARNING and not waited for (the merge_group run passed the same job on the same sha); an unreadable
+        # push run is a WARNING that says so, never a clean receipt.
         blocking, warnings = push_run_report(root, sha, ref)
         if blocking:
             ci_error = f"main push CI failed after the merge_group run passed: {'; '.join(blocking)}"
@@ -1932,15 +1935,23 @@ def _run_id(run: dict) -> int:
         return 0
 
 
-# Jobs that exist only to publish the GHCR layer cache or measure the build; D-row "merge-queue CI": advisory.
-CI_ADVISORY_JOB_PREFIXES = ("Image Build", "Image Cache")
+# The jobs API names jobs by display name only; it carries no workflow job id. On an `event=push` run of main the
+# `if:` conditions of `image-build` and `image-build-export` in ci.yml exclude each other, so on that run these exact
+# names are the export legs and nothing else (doctor `image-build-cache` pins the names, the condition and this
+# tuple). D155: a failed or unfinished export is advisory. Every other job blocks, `Image Build Health` included.
+CI_EXPORT_JOB_NAMES = ("Image Build (linux/amd64)", "Image Build (linux/arm64)")
+# The aggregate required check over the legs and the compose check: advisory only when an export leg is not green.
+CI_IMAGE_GATE_JOB = "Image Build"
+CI_JOB_OK = ("success", "skipped", "neutral")
+_PUSH_RUNS = "repos/{{owner}}/{{repo}}/actions/workflows/{wf}/runs?head_sha={sha}&event=push&branch={ref}&per_page=30"
 
 
 def merge_group_success(root: Path, sha: str) -> str:
     """The id of a completed successful `ci.yml` merge_group run whose head_sha is exactly `sha`, else "".
 
     The merge queue runs CI on the commit that becomes main, so this run proves the same tree. Fails closed:
-    a failed, cancelled, unfinished, other-sha or unreadable run returns "" and the caller waits for the push run."""
+    a failed, cancelled, unfinished, other-sha, id-less or unreadable run returns "" and the caller waits for the
+    push run."""
     data = _gh_json(
         root,
         f"repos/{{owner}}/{{repo}}/actions/workflows/{CI_WORKFLOW}/runs?head_sha={sha}&event=merge_group&per_page=30",
@@ -1949,69 +1960,82 @@ def merge_group_success(root: Path, sha: str) -> str:
     if not isinstance(runs, list):
         return ""
     ok = [
-        r
+        _run_id(r)
         for r in runs
         if isinstance(r, dict)
         and r.get("head_sha") == sha
         and r.get("status") == "completed"
         and r.get("conclusion") == "success"
+        and _run_id(r) > 0
     ]
-    return str(max(_run_id(r) for r in ok)) if ok else ""
+    return str(max(ok)) if ok else ""
 
 
 def push_run_report(root: Path, sha: str, ref: str) -> tuple[list[str], list[str]]:
-    """Read main's push run for `sha` once: (blocking jobs, warnings).
+    """Read main's push run for `sha` once: (blocking reasons, warnings). Called only after a merge_group pass.
 
-    Blocking: a job that both events run (anything but the advisory image-cache jobs) has failed, or the run
-    failed and its jobs cannot be read. Warning: an advisory job failed, or the push run is absent, unfinished
-    or unreadable (the image-build-export job may still be running)."""
-    data = _gh_json(
-        root,
-        f"repos/{{owner}}/{{repo}}/actions/workflows/{CI_WORKFLOW}/runs?head_sha={sha}&event=push&branch={ref}&per_page=30",
-    )
-    runs = [
-        r
-        for r in (data.get("workflow_runs") if data else None) or []
-        if isinstance(r, dict) and r.get("head_sha") == sha
-    ]
+    Blocking: a job other than an export leg ended in anything but success, skipped or neutral (failure, timed_out,
+    cancelled, startup_failure, any unknown conclusion); the aggregate `Image Build` check ended that way with no
+    export leg to explain it; or the run ended without success and no such job can be named (jobs unreadable
+    included). Warning, never silent: an export leg ended badly; the run list or the jobs cannot be read
+    ("unreadable"); the run is not visible yet; the run is not finished (the jobs still going are named: a shared job
+    among them is not waited for, because the merge_group run passed the same job on the same sha)."""
+    data = _gh_json(root, _PUSH_RUNS.format(wf=CI_WORKFLOW, sha=sha, ref=ref))
+    listed = data.get("workflow_runs") if data else None
+    if not isinstance(listed, list):
+        return [], [
+            "WARNING: main push CI run unreadable (gh api failed); its jobs and image cache export are unproven"
+        ]
+    runs = [r for r in listed if isinstance(r, dict) and r.get("head_sha") == sha]
     if not runs:
         return [], [
-            "WARNING: main push CI run not visible yet; its image cache export is unproven"
+            "WARNING: main push CI run not visible yet; its jobs and image cache export are unproven"
         ]
     run = max(runs, key=_run_id)
+    rid, conclusion = run.get("id"), run.get("conclusion")
+    done = run.get("status") == "completed"
+    if done and conclusion == "success":
+        return [], []
+    unfinished = (
+        []
+        if done
+        else [f"WARNING: main push CI run {rid} is {run.get('status')}, not finished"]
+    )
     jobs_data = _gh_json(
-        root,
-        f"repos/{{owner}}/{{repo}}/actions/runs/{run.get('id')}/jobs?per_page=100",
+        root, f"repos/{{owner}}/{{repo}}/actions/runs/{rid}/jobs?per_page=100"
     )
     jobs = jobs_data.get("jobs") if jobs_data else None
     if not isinstance(jobs, list):
-        if run.get("conclusion") not in (None, "success"):
-            return [
-                f"push run {run.get('id')} {run.get('conclusion')} (jobs unreadable)"
-            ], []
+        if done:
+            return [f"push run {rid} {conclusion} (jobs unreadable)"], []
         return [], [
-            "WARNING: main push CI jobs unreadable; its image cache export is unproven"
+            *unfinished,
+            f"WARNING: main push CI run {rid} jobs unreadable; its jobs and image cache export are unproven",
         ]
-    bad = [
-        (str(j.get("name")), str(j.get("conclusion")))
-        for j in jobs
-        if isinstance(j, dict) and j.get("conclusion") in ("failure", "timed_out")
+    rows = [
+        (str(j.get("name")), j.get("conclusion")) for j in jobs if isinstance(j, dict)
     ]
-    blocking = [
-        f"{n} {c}" for n, c in bad if not n.startswith(CI_ADVISORY_JOB_PREFIXES)
-    ]
-    if not bad and run.get("conclusion") in ("failure", "timed_out"):
-        blocking.append(
-            f"push run {run.get('id')} {run.get('conclusion')} (no failed job named)"
-        )
-    warnings = [
-        f"WARNING: main push CI job {n} {c} (image cache export, advisory)"
-        for n, c in bad
-        if n.startswith(CI_ADVISORY_JOB_PREFIXES)
-    ]
-    if not blocking and not warnings and run.get("status") != "completed":
+    bad = [(n, str(c)) for n, c in rows if c is not None and c not in CI_JOB_OK]
+    export_bad = any(n in CI_EXPORT_JOB_NAMES for n, _ in bad)
+    blocking, warnings = [], []
+    for n, c in bad:
+        if n in CI_EXPORT_JOB_NAMES:
+            warnings.append(
+                f"WARNING: main push CI job {n} {c} (image cache export, advisory)"
+            )
+        elif n == CI_IMAGE_GATE_JOB and export_bad:
+            warnings.append(
+                f"WARNING: main push CI job {n} {c} (follows the image cache export, advisory)"
+            )
+        else:
+            blocking.append(f"{n} {c}")
+    if done and not bad:
+        blocking.append(f"push run {rid} {conclusion} (no failed job named)")
+    if unfinished:
+        going = [n for n, c in rows if c is None]
         warnings.append(
-            f"WARNING: main push CI run {run.get('id')} is {run.get('status')}; its image cache export is not finished"
+            f"{unfinished[0]}: {'; '.join(going) or 'no job listed'} still going and not seen"
+            " (the merge_group run passed the shared jobs on this sha)"
         )
     return blocking, warnings
 
@@ -2020,7 +2044,7 @@ def ci_state(root: Path, sha: str, ref: str = "main") -> tuple[str, str]:
     """Read-only `gh api` look at `ci.yml` for exactly `sha`.
 
     A successful merge_group run for the sha satisfies the wait (the merge queue tested this commit), unless the
-    push run already shows a failed job that both events run. Otherwise main's push run decides.
+    push run already shows a blocking job (`push_run_report`). Otherwise main's push run decides.
 
     Returns (state, detail): success | red | pending (no run yet, queued or running) | cancelled | unknown
     (gh failed or answered nonsense). Only `success` lets a sync proceed; every other state fails closed.
@@ -2036,14 +2060,11 @@ def ci_state(root: Path, sha: str, ref: str = "main") -> tuple[str, str]:
         for w in warnings:
             sys.stderr.write(f"sync:all: {w}\n")
         return "success", f"merge_group ci run {mg}"
-    data = _gh_json(
-        root,
-        f"repos/{{owner}}/{{repo}}/actions/workflows/{CI_WORKFLOW}/runs?head_sha={sha}&event=push&branch={ref}&per_page=30",
-    )
+    data = _gh_json(root, _PUSH_RUNS.format(wf=CI_WORKFLOW, sha=sha, ref=ref))
     runs = data.get("workflow_runs") if data else None
-    if runs is None:
+    if not isinstance(runs, list):
         return "unknown", "gh api failed or returned no workflow_runs"
-    runs = [r for r in runs if r.get("head_sha") == sha]
+    runs = [r for r in runs if isinstance(r, dict) and r.get("head_sha") == sha]
     if not runs:
         return "pending", "no ci.yml push run for this sha yet"
     run = max(runs, key=_run_id)

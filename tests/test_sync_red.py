@@ -150,8 +150,18 @@ def test_the_override_passes_a_running_sync_only_for_the_red_run_it_names(tmp_pa
 def test_the_override_does_not_pass_a_running_sync_after_a_green_verdict_or_no_receipt(
     tmp_path,
 ):
-    state = _running_state(tmp_path / "green", receipt("r1", "ok", 1, mac="ok"))
-    ok, line = sr.gate("r1", REASON, state, True)
+    for name, last in (
+        ("green", receipt("r1", "ok", 1, mac="ok")),
+        ("partial", receipt("r1", "partial", 1, mac="ok")),
+    ):
+        state = _running_state(tmp_path / name, last)
+        ok, line = sr.gate("r1", REASON, state, True)
+        assert not ok and "running" in line
+    corrupt = _running_state(
+        tmp_path / "corrupt", receipt("r1", "failed", 1, pc="failed")
+    )
+    (corrupt / "receipts" / "zz.json").write_text("{not json")
+    ok, line = sr.gate("r1", REASON, corrupt, True)
     assert not ok and "running" in line
     empty = tmp_path / "none"
     (empty / "receipts").mkdir(parents=True)

@@ -921,6 +921,154 @@ def test_without_a_merge_queue_run_a_green_push_run_still_syncs(lk: Env) -> None
     assert lk.last()["status"] == "ok" and "merge_group" not in lk.last()["ci_gate"]
 
 
+SHA = "a" * 40
+EXPORT_LEG = "Image Build (linux/amd64)"
+_FAILED, _GOING = ("completed", "failure"), ("in_progress", None)
+# (case, push run (status, conclusion) or None for an unreadable list, jobs or None for unreadable, blocks?, text)
+PUSH_RUN_CASES = [
+    (
+        "shared job cancelled",
+        ("completed", "cancelled"),
+        {"Lint, Gates, and Tests": "cancelled"},
+        True,
+        "Lint, Gates, and Tests cancelled",
+    ),
+    (
+        "shared job startup_failure",
+        _FAILED,
+        {"Bootstrap Convergence": "startup_failure"},
+        True,
+        "Bootstrap Convergence startup_failure",
+    ),
+    (
+        "unknown conclusion",
+        _FAILED,
+        {"Changes": "action_required"},
+        True,
+        "Changes action_required",
+    ),
+    (
+        "health job is shared",
+        _FAILED,
+        {"Image Build Health": "failure"},
+        True,
+        "Image Build Health failure",
+    ),
+    (
+        "aggregate fails alone",
+        _FAILED,
+        {"Image Build": "failure", EXPORT_LEG: "success"},
+        True,
+        "Image Build failure",
+    ),
+    (
+        "prefix lookalike",
+        _FAILED,
+        {"Image Build (linux/riscv64)": "failure"},
+        True,
+        "riscv64",
+    ),
+    (
+        "leak scan is not advisory",
+        _FAILED,
+        {"Image Cache Leak Scan (image-amd64)": "failure"},
+        True,
+        "Leak Scan",
+    ),
+    (
+        "run startup_failure, no job",
+        ("completed", "startup_failure"),
+        {},
+        True,
+        "no failed job named",
+    ),
+    ("failed run, jobs unreadable", _FAILED, None, True, "jobs unreadable"),
+    (
+        "export leg cancelled",
+        ("completed", "cancelled"),
+        {EXPORT_LEG: "cancelled", "Image Build": "cancelled"},
+        False,
+        "follows the image cache export",
+    ),
+    (
+        "export leg failed, aggregate follows",
+        _FAILED,
+        {EXPORT_LEG: "failure", "Image Build": "failure", "Changes": "success"},
+        False,
+        "image cache export, advisory",
+    ),
+    ("run list unreadable", None, {}, False, "unreadable"),
+    ("unfinished run, jobs unreadable", _GOING, None, False, "jobs unreadable"),
+    (
+        "shared job still going",
+        _GOING,
+        {"Lint, Gates, and Tests": None, EXPORT_LEG: None},
+        False,
+        "Lint, Gates, and Tests; Image Build (linux/amd64) still going and not seen",
+    ),
+    (
+        "unfinished run with a failed shared job",
+        _GOING,
+        {"Changes": "failure", EXPORT_LEG: None},
+        True,
+        "Changes failure",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("run", "jobs", "blocks", "text"),
+    [c[1:] for c in PUSH_RUN_CASES],
+    ids=[c[0] for c in PUSH_RUN_CASES],
+)
+def test_push_run_report_blocks_or_warns_and_is_never_silent(
+    monkeypatch: pytest.MonkeyPatch,
+    run: tuple | None,
+    jobs: dict | None,
+    blocks: bool,
+    text: str,
+) -> None:
+    mod = _load_lockstep()
+
+    def fake(_root: Path, query: str) -> dict | None:
+        if "/jobs" in query:
+            if jobs is None:
+                return None
+            return {"jobs": [{"name": n, "conclusion": c} for n, c in jobs.items()]}
+        if run is None:
+            return None
+        return {
+            "workflow_runs": [
+                {"id": 5, "head_sha": SHA, "status": run[0], "conclusion": run[1]}
+            ]
+        }
+
+    monkeypatch.setattr(mod, "_gh_json", fake)
+    blocking, warnings = mod.push_run_report(Path("."), SHA, "main")
+    assert bool(blocking) is blocks
+    assert text in "; ".join(blocking if blocks else warnings)
+    assert blocks or all(w.startswith("WARNING: ") for w in warnings)
+    assert (
+        blocking or warnings
+    )  # a push run that is not a finished success always says so
+
+
+def test_a_merge_queue_run_without_a_usable_id_never_satisfies_the_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_lockstep()
+    row = {"head_sha": SHA, "status": "completed", "conclusion": "success"}
+    for bad_id in (None, "x", 0):
+        monkeypatch.setattr(
+            mod, "_gh_json", lambda *_, i=bad_id: {"workflow_runs": [{**row, "id": i}]}
+        )
+        assert mod.merge_group_success(Path("."), SHA) == ""
+    monkeypatch.setattr(
+        mod, "_gh_json", lambda *_: {"workflow_runs": [{**row, "id": 7}, "junk"]}
+    )
+    assert mod.merge_group_success(Path("."), SHA) == "7"
+
+
 def test_run_refuses_a_sha_that_is_no_longer_the_tip(lk: Env) -> None:
     old = git(lk.root, "rev-parse", "origin/main")
     git(lk.root, "commit", "-q", "--allow-empty", "-m", "newer")

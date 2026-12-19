@@ -63,13 +63,20 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
 - **Merge-queue CI (D155):** the merge queue tests the exact commit that becomes `main`, so a completed, successful
   `ci.yml` `merge_group` run whose `head_sha` equals the sha being synced starts the sync without waiting for main's
   push run (about 13 minutes saved per merge). The push run is read once at that moment and again when the sync writes its
-  verdict: a failed job that both events run (everything except the `Image Build*` and `Image Cache*` jobs) fails the
-  sync as before; an `image-build-export` job (it only publishes the GHCR layer cache) that failed, or a push run not
-  finished, is a `WARNING` in the receipt's `ci_gate` and in `sync:all --status`, never a blocker. A merge_group run that
-  failed, was cancelled, is for another sha, is missing or cannot be read never satisfies the wait: the gate below applies.
-  Known limits of the owner's ruling (D155): a job that both events run and that is still running at the verdict read, or a
-  push run that `gh` cannot read then, is not seen (the same tree passed the merge queue), and only `failure` and
-  `timed_out` count as failed. `mise run sync:all --status` shows any warning; the CI notice on main still reports a red push run.
+  verdict (`push_run_report`). It blocks the sync when a job other than an export leg ended in anything but `success`,
+  `skipped` or `neutral` (`failure`, `timed_out`, `cancelled`, `startup_failure` and any unknown conclusion), or when the
+  run ended without success and no such job can be named (unreadable jobs included). The export legs are the jobs named
+  exactly `Image Build (linux/amd64)` and `Image Build (linux/arm64)`: the jobs API gives display names only, and on a
+  push run of `main` the `if:` conditions in `ci.yml` leave `image-build-export` as the only job with those names (doctor
+  check `image-build-cache` pins the names). An export leg that failed or was cancelled is a `WARNING` in the receipt's
+  `ci_gate` and in `sync:all --status`, never a blocker; the aggregate `Image Build` check is a `WARNING` only when an
+  export leg explains it, and `Image Build Health` blocks like any other job. A merge_group run that failed, was
+  cancelled, is for another sha, has no id, is missing or cannot be read never satisfies the wait: the gate below applies.
+  Known limits of the owner's ruling (D155), each a `WARNING` and never a silent pass: a push run that is not visible or
+  that `gh` cannot read ("unreadable"), and a push run not finished at the verdict read. The warning names the jobs still
+  going; a job that both events run is not waited for, because the merge_group run already passed that job on the same
+  sha. The CI notice on main still reports a push run that goes red later. A drift retry reads the new tip's push run once
+  before retrying; the next sync run, which the moved tip always queues, writes that tip's verdict.
 - **Main CI gate:** otherwise only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded
   `success` is synced. Running, queued or missing: wait, coalescing to the newest sha. Cancelled by a newer merge: wait for
   the newer sha. Red or timed out (`DOTFILES_LOCKSTEP_CI_TIMEOUT`): write a `skipped` receipt and a loud warning, no sync.
