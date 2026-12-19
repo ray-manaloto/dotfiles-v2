@@ -50,7 +50,6 @@ local const picked =
   helpers.pick(new Listing {
     "agnix"
     "betterleaks"
-    "jactionlint"
     "hadolint"
     "hk"
     "hygiene"
@@ -115,6 +114,11 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   }
   ["zizmor"] = (githubActionsGroup.steps["zizmor"] as Step) {
     depends = List()
+  }
+  // jactionlint was renamed arbitre in v3 (same rules and flags). hk has no arbitre builtin and the
+  // pinned hk-config preset still runs `jactionlint`, so reuse its step with the new command.
+  ["arbitre"] = (githubActionsGroup.steps["jactionlint"] as Step) {
+    check = "arbitre --profile pedantic --strict-exit --format gcc {{ files }}"
   }
   ["hadolint"] = (hadolintStep) {
     // hk 2.15 also matches prose such as docs/dockerfile-cache-layers.md.
@@ -888,7 +892,7 @@ local const prePushExcluded: Mapping<String, String> = new {
   ["lychee"] = "offline markdown link check: pre-commit gates it and CI check --all re-runs it"
   ["editorconfig-checker"] = "style lint: pre-commit gates it and CI check --all re-runs it"
   ["ryl"] = "YAML lint: pre-commit gates it and CI check --all re-runs it"
-  ["jactionlint"] = "workflow lint: pre-commit gates it and CI check --all re-runs it"
+  ["arbitre"] = "workflow lint: pre-commit gates it and CI check --all re-runs it"
   ["zizmor"] =
     "workflow security lint: pre-commit gates it and CI check --all re-runs it before merge"
   ["hadolint"] = "Dockerfile lint: pre-commit gates it and CI check --all re-runs it"

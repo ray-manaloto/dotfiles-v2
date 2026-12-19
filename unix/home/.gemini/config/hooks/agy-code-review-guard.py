@@ -1599,7 +1599,7 @@ def _record_receipt(
 STAGE2_VERIFIERS = frozenset(
     {
         "pytest", "unittest", "ruff", "ty", "shellcheck", "shfmt", "agnix", "typos", "zizmor", "tombi",
-        "actionlint", "jactionlint", "betterleaks", "test", "[", "[[", "diff", "cmp", "grep", "rg",
+        "actionlint", "arbitre", "betterleaks", "test", "[", "[[", "diff", "cmp", "grep", "rg",
     }
 )  # fmt: skip
 STAGE2_VERIFIER_PAIRS = frozenset(
