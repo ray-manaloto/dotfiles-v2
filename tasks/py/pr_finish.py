@@ -638,18 +638,22 @@ def check_pr(args, view: dict, repo: str) -> tuple:
         "--json",
         "name,bucket,state",
     ]
+    declared = upper  # judge the checks the repository declares in .shipkit.toml, not GitHub's required set
     try:
         checks = gh_json([*checks_argv, *([] if upper else ["--required"])])
     except Fail as exc:
-        # A project repository on the free plan cannot hold rulesets, so it has no required checks: its guest PRs are
-        # judged on every check they report instead (all must pass; none at all still refuses below).
+        # A project repository on the free plan cannot hold rulesets, so GitHub has no required checks for it: its guest
+        # PRs are judged on the checks its own .shipkit.toml declares (the stack-parent rule), each must exist and pass.
         if upper or "no required checks reported" not in str(exc):
             raise
         if not (args.guest and guest_module().project_repo(args.guest)):
             raise
-        say(f"{repo} reports no required checks; judging all of its checks")
+        say(
+            f"{repo} reports no required checks; judging its .shipkit.toml required_checks"
+        )
         checks = gh_json(checks_argv)
-    if upper:
+        declared = True
+    if declared:
         # Stack parents normally have no ruleset. Require the same named CI jobs
         # as pr:ship; GitHub also enforces any protection on the target branch.
         config = run(
@@ -664,13 +668,15 @@ def check_pr(args, view: dict, repo: str) -> tuple:
         try:
             required = tomllib.loads(config)["ship"]["required_checks"]
         except (KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
-            raise Fail(f"cannot read configured stack checks: {exc}") from exc
+            raise Fail(f"cannot read configured required checks: {exc}") from exc
         if (
             not isinstance(required, list)
             or not required
             or not all(isinstance(name, str) and name for name in required)
         ):
-            raise Fail("missing configured required checks for the stack parent")
+            raise Fail(
+                "missing configured required checks (.shipkit.toml [ship] required_checks)"
+            )
         checks = [c for c in checks if c.get("name") in required]
         missing = set(required) - {c["name"] for c in checks}
         if missing:
@@ -1665,6 +1671,11 @@ def read_guest(args, proposals: list):
         soft_fail(
             args,
             f"guest {args.guest} has no mise task {', '.join(missing)}; the merge would strand the learn and land steps",
+        )
+    if project and not facts["wt_land"]:
+        soft_fail(
+            args,
+            f"guest {args.guest}'s worktree has no mise task pr:land, which a project guest runs from the worktree after the merge",
         )
     if facts["main_ahead"]:
         soft_fail(

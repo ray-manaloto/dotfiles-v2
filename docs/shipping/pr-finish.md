@@ -228,9 +228,9 @@ dotfiles-v2-only assumption:
 |---|---|
 | Mac main checkout (preflight, fast-forward, `land-dotfiles`, `land-after`, lock-step sync) | not run: the project's own `pr:land` in the container fast-forwards its main and runs its hooks; the Mac checkout of that repository is never touched |
 | Stage 1/2 merge receipt | not required: those receipts are the dotfiles-v2 protocol; the project's own `pr:ship` gates apply |
-| Required checks | the repository's required checks; when it reports none (a free-plan private repository cannot hold rulesets), every check the PR reports must pass and at least one must exist |
+| Required checks | the repository's required checks; when it reports none (a free-plan private repository cannot hold rulesets), the checks its `.shipkit.toml [ship] required_checks` names must each exist and pass; none declared refuses |
 | OpenAI review gate | applied only when the repository has `.github/workflows/openai-pr-review.yml`; otherwise recorded as skipped in the review notes |
-| `pr:land` and `learn:*` tasks | must exist in the project guest (found before the merge); a project without a `pr:land` mise task is refused before anything merges |
+| `pr:land` and `learn:*` tasks | must exist in the project guest (found before the merge; `pr:land` also in the verified worktree, where a project guest runs it); a project without a `pr:land` mise task is refused before anything merges |
 | Red lock-step sync gate | dotfiles-v2 merges only, as before |
 `--dry-run` performs every read above (the guest login shell starts as it does for any `vm:shell` or `container:shell`; the scripts themselves write nothing) and prints each write as `would run in guest <name>`.
 

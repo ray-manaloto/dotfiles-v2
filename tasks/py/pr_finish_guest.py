@@ -295,6 +295,7 @@ class Guest:
             self._verify_head(sha)
             + f'sec plan\nif [ -f {plan} ]; then out="$(base64 < {plan})" && printf "%s\\n" "$out" || echo UNREADABLE; else echo MISSING; fi\n'
             + 'proj="$PWD"\nsec tasks\n(cd "$proj" && mise tasks ls --no-header </dev/null 2>&1)\n'
+            + 'sec wtland\n(cd "$wt" && MISE_TRUSTED_CONFIG_PATHS="$proj:$wt" mise tasks ls --no-header </dev/null 2>/dev/null | grep -q "^pr:land ") && echo yes || echo no\n'
             + 'sec shipkit\n(cd "$proj" && mise which shipkit </dev/null >/dev/null 2>&1) && echo found || echo missing\n'
             + 'sec mainbranch\ngit -C "$proj" rev-parse --abbrev-ref HEAD </dev/null 2>&1\n'
             + 'sec maindirty\nGIT_OPTIONAL_LOCKS=0 git -C "$proj" status --porcelain --untracked-files=no </dev/null 2>&1\n'
@@ -318,6 +319,7 @@ class Guest:
         out: dict = {
             "plan": None,
             "tasks": {ln.split()[0] for ln in got["tasks"].splitlines() if ln.split()},
+            "wt_land": got["wtland"].strip() == "yes",
             "shipkit": got["shipkit"].strip() == "found",
             "main_branch": got["mainbranch"].strip(),
             "main_dirty": got["maindirty"].strip(),

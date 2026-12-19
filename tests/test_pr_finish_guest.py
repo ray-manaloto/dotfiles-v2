@@ -410,10 +410,14 @@ def test_no_required_checks_fallback_is_for_project_guests_only(monkeypatch):
         return [{"name": "hk", "bucket": "pass", "state": "SUCCESS"}]
 
     monkeypatch.setattr(pf, "gh_json", fake_gh_json)
+    monkeypatch.setattr(pf, "run", lambda argv: '[ship]\nrequired_checks = ["hk"]\n')
     view = {"headRefOid": "a" * 40, "state": "OPEN", "mergeable": "MERGEABLE"}
     base = dict(pr=1, sha="a" * 40, base="main", dry_run=True)
     merged, _ = pf.check_pr(SimpleNamespace(**base, guest="proj-skills"), view, "o/r")
     assert merged is False and "--required" not in calls[-1]
+    monkeypatch.setattr(pf, "run", lambda argv: '[ship]\nrequired_checks = ["other"]\n')
+    with pytest.raises(pf.Fail, match="missing required checks: other"):
+        pf.check_pr(SimpleNamespace(**base, guest="proj-skills"), view, "o/r")
     for guest in ("ctr-pc", ""):
         with pytest.raises(pf.Fail, match="no required checks reported"):
             pf.check_pr(SimpleNamespace(**base, guest=guest), view, "o/r")
