@@ -95,7 +95,7 @@ timeout = "120s"
 hint = "Inspect a named plugin with `agy plugin validate ~/.gemini/config/plugins/<name> --strict --json`; reinstall it with `agy plugin install` if files are broken. Details: `mise run doctor:explain agy-plugin-validate`."
 
 [doctor.checks.agy-statusline-cpu-budget]
-description = "agy-statusline costs under 10 bare jq launches of CPU (each call divided by the `jq -n 1` launches run just before and after it, median of 15, so host load cancels out) and its fastest call returns within a 250 ms wall bound that catches blocking, in any of up to 3 windows; SKIP when jq is absent"
+description = "agy-statusline costs under 10 bare jq launches of CPU (each call divided by the `jq -n 1` launches run just before and after it, median of 15, so host load cancels out) and its fastest call returns within a 250 ms wall bound that catches blocking, in any window measured (up to 3); SKIP when jq is absent"
 timeout = "120s"
 run = '''
 set -eu
@@ -141,6 +141,8 @@ def launch():
 # starts after the 60 s deadline, which bounds a renderer that blocks in every call well inside the timeout.
 deadline = time.monotonic() + 60
 total = 0
+passed = False
+windows = 0  # windows that produced a verdict
 verdict = None  # (median jq launches, fastest wall ms) of the last window measured
 for window in range(3):
     if window:
@@ -168,17 +170,19 @@ for window in range(3):
         calls.append((cpu_ms / ((ref_before + ref_after) / 2) if known else float("inf"), cpu_ms, wall_ms))
     if not calls:
         break
+    windows += 1
     verdict = (statistics.median(c[0] for c in calls), min(c[2] for c in calls))
-    if verdict[0] < BUDGET_JQ_LAUNCHES and verdict[1] < WALL_MS:
+    passed = len(calls) == 15 and verdict[0] < BUDGET_JQ_LAUNCHES and verdict[1] < WALL_MS  # a window the deadline cut short cannot pass
+    if passed:
         break
-    print("window %d calls, jq launches/cpu ms/wall ms: " % (window + 1) + " ".join("%.1f/%s/%.0f" % (c[0], "-" if c[1] is None else "%.0f" % c[1], c[2]) for c in calls))
+    print("window %d calls, jq launches/cpu ms/wall ms: " % windows + " ".join("%.1f/%s/%.0f" % (c[0], "-" if c[1] is None else "%.0f" % c[1], c[2]) for c in calls))
     if verdict[1] >= 2000 or time.monotonic() > deadline:
         break  # every call took 2 s or more (blocked) or time is up: measuring again only delays the red
 if verdict is None:
     print("FAIL agy-statusline-cpu-budget: no renderer call could be measured")
     sys.exit(1)
-print("agy-statusline after %d calls in %d window(s): median %.2f bare jq launches of child CPU (budget %.0f), fastest call %.2f ms of wall time (bound %.0f ms)" % (total, window + 1, verdict[0], BUDGET_JQ_LAUNCHES, verdict[1], WALL_MS))
-sys.exit(0 if verdict[0] < BUDGET_JQ_LAUNCHES and verdict[1] < WALL_MS else 1)
+print("agy-statusline after %d calls in %d window(s): median %.2f bare jq launches of child CPU (budget %.0f), fastest call %.2f ms of wall time (bound %.0f ms)" % (total, windows, verdict[0], BUDGET_JQ_LAUNCHES, verdict[1], WALL_MS))
+sys.exit(0 if passed else 1)
 PY
 '''
-hint = "In each of 3 windows agy-statusline cost a median of 10 or more bare jq launches of CPU, or its fastest call took 250 ms or more of wall time. The CPU figure is relative to `jq -n 1` launches run around each call, so host load is not the cause. Profile unix/home/.local/bin/agy-statusline for new forks, jq passes or blocking calls. Details: `mise run doctor:explain agy-statusline-cpu-budget`."
+hint = "In every window measured (up to 3) agy-statusline cost a median of 10 or more bare jq launches of CPU, or its fastest call took 250 ms or more of wall time. The CPU figure is relative to `jq -n 1` launches run around each call, so host load is not the cause. Profile unix/home/.local/bin/agy-statusline for new forks, jq passes or blocking calls. Details: `mise run doctor:explain agy-statusline-cpu-budget`."
