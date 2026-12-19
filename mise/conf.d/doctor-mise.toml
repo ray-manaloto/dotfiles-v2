@@ -164,8 +164,21 @@ d=$(grep -ho '^\[doctor\.checks\.[^]]*\]' mise.toml mise/conf.d/*.toml unix/home
 test -z "$d" || { echo "doctor-check-names-unique: defined more than once: $d" >&2; exit 1; }
 '''
 
+[doctor.checks.image-mise-locks]
+description = "The image's own mise roots (docker/ubuntu/llvm: LLVM release and source; docker/ubuntu/cuda: CUDA tools) have a mise.lock that a locked install on each of their lockfile_platforms accepts: url and sha256 for every tool (offline, isolated from the repo and global configs)"
+timeout = "60s"
+run = '''
+root=$PWD; empty=$(mktemp -d); rc=0
+for d in docker/ubuntu/llvm docker/ubuntu/cuda; do
+  platforms=$(sed -n 's/^lockfile_platforms = \[\(.*\)\]$/\1/p' "$d/mise.toml" | tr -d '" ')
+  (cd "$d" && env MISE_CONFIG_DIR="$empty" MISE_CEILING_PATHS="$root/docker/ubuntu" MISE_TRUSTED_CONFIG_PATHS="$root/$d" MISE_ENV= MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 mise lock --check --platform "$platforms") || rc=1
+done
+rmdir "$empty"; exit $rc
+'''
+hint = "Relock the directory with mise 2026.12.14 in a container (`mise lock` there; LLVM downloads about 1 GB per platform to verify its attestations), commit mise.lock, and never hand-edit it. The `llvm` upgrade group relocks docker/ubuntu/llvm by itself. Details: docs/deps/upgrade-prs.md."
+
 [doctor.checks.mise-install-locked]
-description = "Every `mise install` in .github/, docker/ and any Dockerfile passes `--locked` or `MISE_LOCKED=1` on the same command (continued lines joined): the global config sets no persistent locked mode, so CI and images stay read-only against mise.lock only through their install sites"
+description = "Every `mise install` in .github/, docker/ and any Dockerfile passes `--locked` or `MISE_LOCKED=1` in the same command segment (continued lines joined, split at `&&`, `||`, `;` and `|`; `mise i`, flags before the subcommand and an absolute mise path count): the global config sets no persistent locked mode, so CI and images stay read-only against mise.lock only through their install sites"
 timeout = "30s"
 run = '''
 python3 -I -B -c '
@@ -178,9 +191,11 @@ for name in files:
     except (UnicodeDecodeError, IsADirectoryError):
         continue
     for line in re.sub(r"\\\n", " ", text).splitlines():
-        code = "" if line.lstrip().startswith("#") else line
-        if re.search(r"(^|[\s;&|(\x22\x27])mise\b[^;&|\n]*?\sinstall(?![\w-])", code) and "--locked" not in code and "MISE_LOCKED=1" not in code:
-            bad.append(name + ": " + " ".join(line.split())[:160])
+        if line.lstrip().startswith("#"):
+            continue
+        for seg in re.split(r"&&|\|\||;|\|", line):
+            if re.search(r"(^|[\s(\x22\x27/])mise(\s+-{1,2}[\w-]+(=\S+|\s+[^\s-]\S*)?)*\s+(install|i)(?![\w-])", seg) and "--locked" not in seg and "MISE_LOCKED=1" not in seg:
+                bad.append(name + ": " + " ".join(seg.split())[:160])
 print("unlocked mise install:", *bad, sep="\n  ") if bad else None
 sys.exit(1 if bad else 0)
 '

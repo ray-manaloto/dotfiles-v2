@@ -4,9 +4,10 @@ The groups themselves live in the root mise.toml. This file is the one place tha
 its pull request may merge itself; the workflow reads it, and the `upgrade-prs-groups` doctor check fails when a
 group in mise.toml is missing here or listed twice. Stdlib only: the workflow runs it before any tool is installed.
 
-  mise_upgrade_policy.py groups <daily|monthly|dispatch> [GLOB]   print `--group` arguments, one per line
+  mise_upgrade_policy.py groups <scheduled|monthly|dispatch> [GLOB]   print `--group` arguments, one per line
   mise_upgrade_policy.py automerge BRANCH [DIFF] < PR_BODY        print `arm` or `hold: <reason>`
   mise_upgrade_policy.py check MISE_TOML [WORKFLOW]               exit 1 when the lists, mise.toml and the workflow disagree
+  mise_upgrade_policy.py rebase-ticked < PR_BODY                       exit 0 when the body's rebase box is ticked
 """
 
 # ruff: noqa: T201 -- a CLI that prints its answer.
@@ -18,8 +19,9 @@ import tomllib
 
 BRANCH_PREFIX = "mise/upgrade-"
 
-# Runs every day (Renovate ran daily). Auto-merge is armed unless the group is in NO_AUTOMERGE.
-DAILY = [
+# Runs on every scheduled run: hourly, or every MISE_UPGRADE_EVERY_HOURS hours (the workflow's gate job).
+# Auto-merge is armed unless the group is in NO_AUTOMERGE.
+SCHEDULED = [
     "tools",
     "ollama",
     "mise",
@@ -56,12 +58,12 @@ _ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|", re.M)
 
 
 def schedule_groups(schedule, pattern=None):
-    if schedule == "daily":
-        names = DAILY
+    if schedule == "scheduled":
+        names = SCHEDULED
     elif schedule == "monthly":
         names = MONTHLY
     elif schedule == "dispatch":
-        names = DAILY + MONTHLY + HELD if pattern else DAILY + MONTHLY
+        names = SCHEDULED + MONTHLY + HELD if pattern else SCHEDULED + MONTHLY
     else:
         raise ValueError(f"unknown schedule {schedule!r}")
     if pattern:
@@ -77,18 +79,26 @@ def _major(version):
     return int(numbers[0]) if numbers else None
 
 
+_COMMIT = re.compile(r"[0-9a-f]{7,40}")
+
+
 def tool_majors(body):
-    """(tool, from, to) rows of the body's `| Tool | From | To |` table whose major version changes."""
-    section = body.split("| Tool | From | To |", 1)
-    if len(section) < 2:
-        return []
-    table = section[1].split("\n\n", 1)[0]
+    """(name, from, to) rows whose major version changes, from both tables of a mise upgrade body.
+
+    `| Tool | From | To |` lists the tools and `| Dependency | From | To | File |` the provider packages (docker
+    images, actions, custom providers). Commit pins have no major and are skipped.
+    """
     found = []
-    for name, old, new in _ROW.findall(table):
-        if name.startswith("---") or old == "-":
-            continue
-        if _major(old) != _major(new):
-            found.append((name, old, new))
+    for header in ("| Tool | From | To |", "| Dependency | From | To |"):
+        for section in body.split(header)[1:]:
+            table = section.split("\n\n", 1)[0]
+            for name, old, new in _ROW.findall(table):
+                if name.startswith("---") or old == "-":
+                    continue
+                if _COMMIT.fullmatch(old) and _COMMIT.fullmatch(new):
+                    continue
+                if _major(old) != _major(new):
+                    found.append((name, old, new))
     return found
 
 
@@ -120,13 +130,24 @@ def lock_majors(diff):
     return found
 
 
+REBASE_MARKER = "<!-- mise rebase -->"
+
+
+def rebase_ticked(body):
+    """Whether a mise upgrade body has its rebase box ticked (mise 2026.12.14 upgrade_pr.rs `rebase_ticked`)."""
+    return any(
+        line.strip().startswith(("- [x] ", "- [X] ")) and REBASE_MARKER in line
+        for line in body.splitlines()
+    )
+
+
 def automerge(branch, body, diff=""):
     if not branch.startswith(BRANCH_PREFIX):
         return f"hold: {branch} is not a mise upgrade branch"
     group, _, split = branch[len(BRANCH_PREFIX) :].partition("--")
     if split:
         return f"hold: {split} is a breaking update (its own pull request)"
-    if group not in DAILY + MONTHLY + HELD:
+    if group not in SCHEDULED + MONTHLY + HELD:
         return f"hold: {group} is not a known group"
     if group in NO_AUTOMERGE:
         return f"hold: {NO_AUTOMERGE[group]}"
@@ -146,7 +167,7 @@ def automerge(branch, body, diff=""):
 def check(mise_toml, workflow=None):
     with open(mise_toml, "rb") as handle:
         declared = list(tomllib.load(handle).get("upgrade_prs", {}).get("groups", {}))
-    listed = DAILY + MONTHLY + HELD
+    listed = SCHEDULED + MONTHLY + HELD
     problems = [
         f"{name}: in mise.toml but in no schedule list"
         for name in declared
@@ -199,6 +220,8 @@ def main(argv):
                     diff = handle.read()
             print(automerge(argv[1], sys.stdin.read(), diff))
             return 0
+        if argv == ["rebase-ticked"]:
+            return 0 if rebase_ticked(sys.stdin.read()) else 1
         if argv[:1] == ["check"] and len(argv) in (2, 3):
             problems = check(*argv[1:])
             for problem in problems:

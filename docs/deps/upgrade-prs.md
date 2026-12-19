@@ -13,18 +13,18 @@ Renovate and `deps:bulk` were removed when this replaced them (refs #1004). apt 
 
 | Group | What it updates | Schedule | Auto-merge |
 | --- | --- | --- | --- |
-| `tools` | Every tool in `unix/home/.config/mise` (base config and the `pc` and `container` overlays, their locks and `locks/` sidecars), Tailscale included, raising exact pins (`bump`) | daily | yes, unless a tool's major version moves |
-| `ollama` | `ollama` (pinned only in `config.pc.toml`) | daily | no: CI never installs it, so the pc proves it |
+| `tools` | Every tool in `unix/home/.config/mise` (base config and the `pc` and `container` overlays, their locks and `locks/` sidecars), Tailscale included, raising exact pins (`bump`) | scheduled | yes, unless a tool's major version moves |
+| `ollama` | `ollama` (pinned only in `config.pc.toml`) | scheduled | no: CI never installs it, so the pc proves it |
 | `held-hk`, `held-agentsview`, `held-hk-config`, `held-herdr-mods` | hk; agentsview; the `hk.pkl` hk-config commit; `HERDR_MODS_PIN` in `config.macos.toml` (private repository, read with its own App token) | dispatch only | no |
-| `mise` | the mise release and packslip at every pin site (`bootstrap-pins` provider) | daily | no: a new floor needs a live proof on every environment (#858) |
-| `python` | `uv.lock` (`uv lock --upgrade`, mise's built-in `uv` provider) | daily | yes, unless a package's major version moves in `uv.lock` |
-| `npm` | `tasks/doctor/.deps` | daily | yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
-| `actions` | GitHub Actions in `.github/workflows` (arbitre, `actions.lock`) | daily | yes; a major opens its own pull request, never auto-merged |
-| `docker` | literal `FROM` images in Dockerfiles and workflows (`tests/` excluded) | daily | yes |
-| `llvm` | `docker/ubuntu/llvm/mise.toml` and `mise.lock`: the LLVM release tarballs and source within the `"23"` request | daily | no: merge after the image build and `cpp:cert` |
+| `mise` | the mise release and packslip at every pin site (`bootstrap-pins` provider) | scheduled | no: a new floor needs a live proof on every environment (#858) |
+| `python` | `uv.lock` (`uv lock --upgrade`, mise's built-in `uv` provider) | scheduled | yes, unless a package's major version moves in `uv.lock` |
+| `npm` | `tasks/doctor/.deps` | scheduled | yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
+| `actions` | GitHub Actions in `.github/workflows` (arbitre, `actions.lock`) | scheduled | yes; a major opens its own pull request, never auto-merged |
+| `docker` | literal `FROM` images in Dockerfiles and workflows (`tests/` excluded) | scheduled | yes |
+| `llvm` | `docker/ubuntu/llvm/mise.toml` and `mise.lock`: the LLVM release tarballs and source within the `"23"` request | scheduled | no: merge after the image build and `cpp:cert` |
 | `llvm-major` | the same, raising the `"23"` request | dispatch only | no: the Dockerfile's `/usr/lib/llvm-<major>` paths move by hand |
-| `gha-runner` | the pc runner image pins (`RUNNER_VERSION@digest`, `SCCACHE_VERSION`, `UV_VERSION`) | daily | yes; a major opens its own pull request |
-| `images` | the scrutiny unit and the mac-agent compose image (tag and digest) | daily | yes; a major opens its own pull request |
+| `gha-runner` | the pc runner image pins (`RUNNER_VERSION@digest`, `SCCACHE_VERSION`, `UV_VERSION`) | scheduled | yes; a major opens its own pull request |
+| `images` | the scrutiny unit and the mac-agent compose image (tag and digest) | scheduled | yes; a major opens its own pull request |
 | `codex-marketplaces` | the three commit-pinned Codex marketplaces in `reviewer-plugins.json` | monthly (1st) | no: every bump re-prompts Codex hook approval |
 
 Preview what each group would open: `MISE_EXPERIMENTAL=1 mise upgrade --pr --dry-run --json`. Run a held group
@@ -58,14 +58,57 @@ the linked `mise.lock`, which `mise-lock-fresh` and hk then report.
 
 The workflow was generated with `mise generate github-action --upgrade-pr` and changed only where its header says.
 
-- It authenticates as a keyless GitHub App (`actions/create-github-app-token` with `client-id` and the job's OIDC
-  token), so the pull requests it opens start CI. Until the App exists the job's `TODO(mise-upgrade App)` blocks
-  stand, and the workflow cannot open pull requests.
-- The `tools` group runs with no global config (`MISE_CONFIG_DIR` pointed at an empty directory): a config that is
-  both global and the group's project config gives the group no tools. `MISE_ENV=pc,container` makes it install
+- **Cadence.** It runs hourly (cron `7 * * * *`; owner ruling 2026-12-19, "i want the dependency update to run
+  hourly (make configurable)"). The repository variable `MISE_UPGRADE_EVERY_HOURS` (default `1`) thins it: the
+  `gate` job runs the groups only in UTC hours that are a multiple of it. `codex-marketplaces` runs on the 1st of
+  the month. "scheduled" in the table above means every run the gate lets through.
+- **Rebase boxes.** Every pull request mise opens ends with a rebase box. Each scheduled run first redoes, one
+  `mise upgrade --pr --pr-rebase <number>` each, every open pull request of this App whose box is ticked, then
+  runs the groups (owner ruling 2026-12-19, "Hourly run honors ticked boxes"). The owner can also dispatch the
+  workflow with `rebase: <number>`. There is no `pull_request` trigger, so editing a pull request never starts a
+  run with the App token (doctor `mise-upgrade-no-pr-trigger`).
+- **Identity.** It authenticates as a keyless GitHub App (`actions/create-github-app-token` with `client-id` and
+  the job's OIDC token), so the pull requests it opens start CI. Until the App exists the job's
+  `TODO(mise-upgrade App)` blocks stand, and the workflow cannot open pull requests. The token requests contents,
+  pull requests and Workflows write: the `actions`, `docker` and `mise` groups edit `.github/workflows/*`. The App
+  registration and its installation must grant Workflows write before the first run, or token creation fails
+  (HTTP 422) and with it every group.
+- **mise version.** The job needs mise 2026.12.14 or newer (`version` and `min_version` on the mise-action step,
+  set with the fleet move to 2026.12.14): an older mise has no `--group` or
+  `--pr-rebase` and ignores `[upgrade_prs]`.
+- **No global config.** The `tools` group runs with `MISE_CONFIG_DIR` pointed at an empty directory: a config that
+  is both global and the group's project config gives the group no tools. `MISE_ENV=pc,container` makes it install
   and lock every environment's tools.
-- Auto-merge is armed with `gh pr merge --auto --squash` for the pull requests the policy allows. Under the
-  `main` merge queue the queue's own merge method applies.
-- A pull request whose checks failed is listed in one tracking issue, `mise upgrade: failed checks`. The fix lands
-  on `main`; the next run rebuilds the branch from it. A commit pushed to a `mise/upgrade-*` branch makes mise
-  leave that branch alone until it merges or is deleted.
+- **Auto-merge.** On every run each open pull request of this App from this repository is decided again: armed
+  with `gh pr merge --auto --squash` when the policy allows it, disarmed when a newer push brought a major update.
+  Under the `main` merge queue the queue's own merge method applies. The policy reads the major versions from
+  both body tables (tools and provider dependencies) and from the `uv.lock` diff.
+- **Failures.** `mise-upgrade-report.yml` lists every open upgrade pull request whose checks failed, and a failed
+  `mise-upgrade` run, in one tracking issue, `mise upgrade: failed checks`. It runs when CI finishes on a
+  `mise/upgrade-*` branch and when `mise-upgrade` finishes. The fix lands on `main`; the next run rebuilds the
+  branch from it. A commit pushed to a `mise/upgrade-*` branch makes mise leave that branch alone until it merges,
+  is deleted, or its rebase box is ticked.
+- The herdr-mods read token is best effort: without it only `held-herdr-mods` fails.
+- **Checks instead of `verify` tasks.** No group runs a mise `verify` task (owner ruling 2026-12-19). Each pull
+  request is checked by CI, the hk steps and `mise doctor project`, including `image-mise-locks` (the image's
+  LLVM and CUDA locks pass a locked install on their platforms) and `mise-install-locked` (every install site in
+  `.github/` and `docker/` is locked).
+
+## First run
+
+1. Dry run: in a clean clone of the commit (not a working tree with changes), inside a pc container with mise
+   2026.12.14, run the groups as the workflow does, with no push, no pull request and no token:
+
+   ```sh
+   MISE_CONFIG_DIR=<empty dir> MISE_ENV=pc,container MISE_NO_HOOKS=1 MISE_EXPERIMENTAL=1 \
+     mise upgrade --pr --dry-run --json --group <group>
+   ```
+
+   It prints each group's branch, directory, tools and provider packages. It still runs the planners (`arbitre`,
+   `uv`, the custom providers) and, for `llvm`, downloads the release artifacts.
+
+2. Canary: after the App has Workflows write, the owner dispatches one group from the Actions tab. Pick one the
+   dry run shows with a pending update, that edits a workflow file and is never auto-merged (`actions`: its major
+   pull requests are held). Check the pull request it opens: author, body table, CI starts.
+
+3. Then let the schedule run.

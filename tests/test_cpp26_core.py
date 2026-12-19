@@ -45,7 +45,6 @@ def _seed_cpp26_tree(tmp_path: Path) -> Path:
         "unix/home/.config/mise/assets/container/apt-snapshot-preflight.sh",
         "unix/home/.config/mise/assets/container/apt-snapshot-guard.sh",
         "docker/ubuntu/Dockerfile",
-        "docker/ubuntu/llvm/mise.lock",
         "tasks/lib/guest-run-flags.sh",
         "tasks/container/up",
     ):
@@ -116,18 +115,6 @@ def test_check_cpp26_core_passes_on_repo() -> None:
             "unresolved shared libraries in the LLVM tarball:",
             "resolved-ok",
             "Dockerfile missing 'unresolved shared libraries in the LLVM tarball:'",
-        ),
-        (
-            "docker/ubuntu/Dockerfile",
-            "mise install --locked llvm \\",
-            "mise install llvm \\",
-            "Dockerfile missing 'mise install --locked llvm",
-        ),
-        (
-            "docker/ubuntu/llvm/mise.lock",
-            '[tools.llvm."platforms.linux-arm64"]\nchecksum = "sha256:',
-            '[tools.llvm."platforms.linux-arm64"]\nchecksum = "blake3:',
-            "LLVM lock llvm linux-arm64 needs a sha256 checksum",
         ),
         (
             "docker/ubuntu/Dockerfile",

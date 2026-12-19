@@ -11128,37 +11128,6 @@ APT_GUARD_BOOTSTRAP_RE = re.compile(
 APT_PACKAGES_BOOTSTRAP_RE = re.compile(r"\bmise -E \S+ bootstrap --only [\w,]*packages")
 
 
-def _llvm_lock_errors(lock_path: Path) -> list[str]:
-    """The image's LLVM lock pins one 23.x release of `llvm` and `llvm-src` with a sha256 per Linux platform."""
-    if not lock_path.is_file():
-        return [f"cpp26-core: missing {lock_path.parent.name}/{lock_path.name} (LLVM)"]
-    tools = tomllib.loads(lock_path.read_text(encoding="utf-8")).get("tools", {})
-    errors: list[str] = []
-    versions = set()
-    for name in ("llvm", "llvm-src"):
-        entries = tools.get(name)
-        if not isinstance(entries, list) or len(entries) != 1:
-            errors.append(f"cpp26-core: LLVM lock must hold exactly one {name} version")
-            continue
-        entry = entries[0]
-        versions.add(entry.get("version"))
-        if entry.get("backend") != "github:llvm/llvm-project":
-            errors.append(
-                f"cpp26-core: LLVM lock {name} backend must be github:llvm/llvm-project"
-            )
-        if not re.fullmatch(r"23\.\d+\.\d+", str(entry.get("version"))):
-            errors.append(f"cpp26-core: LLVM lock {name} must be a 23.x release")
-        for plat in ("linux-x64", "linux-arm64"):
-            checksum = str(entry.get(f"platforms.{plat}", {}).get("checksum", ""))
-            if not re.fullmatch(r"sha256:[0-9a-f]{64}", checksum):
-                errors.append(
-                    f"cpp26-core: LLVM lock {name} {plat} needs a sha256 checksum"
-                )
-    if len(versions) > 1:
-        errors.append("cpp26-core: LLVM lock llvm and llvm-src versions differ")
-    return errors
-
-
 def check_cpp26_core(repo_root: Path) -> list[str]:
     """Verify container C++26 config, Dockerfile layers, cache routing, and runtime flags."""
     errors: list[str] = []
@@ -11363,7 +11332,6 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             errors.append(
                 "cpp26-core: Dockerfile org.opencontainers.image.base.digest label missing or mismatches final FROM digest"
             )
-        errors.extend(_llvm_lock_errors(repo_root / "docker/ubuntu/llvm/mise.lock"))
         for needle in (
             "AS offload-runtimes",
             "FROM llvm-tarball AS offload-runtimes",

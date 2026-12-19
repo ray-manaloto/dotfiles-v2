@@ -19,15 +19,12 @@ TOOLS_BODY = """Upgrades tools.
 
 
 def test_schedules_split_the_groups_and_dispatch_reaches_held_ones():
-    assert "held-hk" not in policy.schedule_groups("daily")
+    assert "held-hk" not in policy.schedule_groups("scheduled")
     assert policy.schedule_groups("monthly") == ["codex-marketplaces"]
     assert policy.schedule_groups("dispatch", "held-*") == [
-        "held-hk",
-        "held-agentsview",
-        "held-hk-config",
-        "held-herdr-mods",
+        name for name in policy.HELD if name.startswith("held-")
     ]
-    assert policy.schedule_groups("dispatch", "") == policy.DAILY + policy.MONTHLY
+    assert policy.schedule_groups("dispatch", "") == policy.SCHEDULED + policy.MONTHLY
     with pytest.raises(ValueError, match="matches no group"):
         policy.schedule_groups("dispatch", "nope")
 
@@ -69,6 +66,20 @@ def test_a_zero_major_minor_is_not_major_as_in_renovate():
         )
         == "arm"
     )
+
+
+def test_dependency_table_majors_hold_and_commit_pins_do_not():
+    body = (
+        TOOLS_BODY
+        + "| --- | --- | --- | --- |\n| node | 24.1.0 | 26.0.0 | Dockerfile |\n"
+    )
+    assert policy.tool_majors(body) == [("node", "24.1.0", "26.0.0")]
+    assert policy.automerge("mise/upgrade-docker", body).startswith("hold: major")
+    pins = (
+        TOOLS_BODY
+        + "| --- | --- | --- | --- |\n| a/b | 2451f63cd121 | 3cc19dff5008 | x.json |\n"
+    )
+    assert policy.tool_majors(pins) == []
 
 
 def test_a_new_tool_is_not_a_major_update():
