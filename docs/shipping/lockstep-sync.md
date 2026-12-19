@@ -75,7 +75,7 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   Known limits of the owner's ruling (D155), each a `WARNING` and never a silent pass: a push run that is not visible or
   that `gh` cannot read ("unreadable"), and a push run not finished at the verdict read. The warning names the jobs still
   going; a job that both events run is not waited for, because the merge_group run already passed that job on the same
-  sha. The CI notice on main still reports a push run that goes red later. A drift retry reads the new tip's push run once
+  sha. A push run that goes red after the verdict does not change the receipt. A drift retry reads the new tip's push run once
   before retrying; the next sync run, which the moved tip always queues, writes that tip's verdict.
 - **Main CI gate:** otherwise only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded
   `success` is synced. Running, queued or missing: wait, coalescing to the newest sha. Cancelled by a newer merge: wait for
