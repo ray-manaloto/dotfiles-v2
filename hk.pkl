@@ -88,8 +88,9 @@ local const typosStep = picked["typos"] as Step
 local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["betterleaks"] = (betterleaksStep) {
     // betterleaks 2 form (`fs`; findings print by default and `--verbose` would enable credential
-    // validation, so it is never passed). The builtin of hk 2.16 is the betterleaks 1 `dir` command,
-    // and hk 2.18 only adds `--`, so an explicit check evaluates and behaves the same under either.
+    // validation, so it is never passed). hk 2.18's builtin targets betterleaks 2 as well, but the
+    // explicit command keeps this file evaluating and behaving the same under any hk that has the
+    // step (the 2.18-only `version` property does not exist in 2.16).
     batch = false
     batch_min_files = null
     check = new CommandSpec {
