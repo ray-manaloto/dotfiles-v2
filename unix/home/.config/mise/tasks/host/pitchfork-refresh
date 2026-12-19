@@ -55,6 +55,9 @@ on_exit() {
 	exit "${rc}"
 }
 trap on_exit EXIT
+# A TERM, INT or HUP (a cancelled sync or hook) exits through on_exit, so stopped daemons are started again. A SIGKILL
+# cannot be caught.
+trap 'exit 143' TERM INT HUP
 
 # A stale PATH (a shell activated before the upgrade) resolves the old CLI, which agrees with the old supervisor.
 want=""
@@ -113,17 +116,24 @@ clean_env() {
 }
 
 daemon_status() { pitchfork status --json "$1" 2>/dev/null | jq -r '.status // empty' 2>/dev/null || true; }
-running_list() { pitchfork list --json 2>/dev/null | jq -r '.[] | select(.status == "running" or .status == "waiting" or .status == "stopping") | "\(.id) \(.pid // "-")"'; }
+running_list() { pitchfork list --json 2>/dev/null | jq -r '.[] | select(.status == "running" or .status == "waiting" or .status == "stopping" or .status == "restarting") | "\(.id) \(.pid // "-")"'; }
 
 # Stop one daemon and wait until pitchfork reports a terminal state. `pitchfork stop` gives up after its 27 s IPC
 # timeout while the supervisor keeps stopping the daemon, and on macOS the supervisor's stop timeout runs about three
 # times its configured length (it counts poll sleeps, not wall time), so the CLI's exit status proves nothing. An
 # unreadable or unknown status keeps waiting: only a listed terminal state, or the recorded pid being gone, ends it.
 stop_one() {
-	local id="$1" pid="$2" cron st waited=0
-	cron="$(pitchfork status --json "${id}" 2>/dev/null | jq -r '.cron_schedule // empty' 2>/dev/null)" || cron=""
+	local id="$1" pid="$2" json cron oneshot st0 st waited=0
+	json="$(pitchfork status --json "${id}" 2>/dev/null)" || json=""
+	cron="$(printf '%s' "${json}" | jq -r '.cron_schedule // empty' 2>/dev/null)" || cron=""
+	oneshot="$(printf '%s' "${json}" | jq -r '.oneshot // false' 2>/dev/null)" || oneshot=false
+	st0="$(printf '%s' "${json}" | jq -r '.status // empty' 2>/dev/null)" || st0=""
 	if [ -n "${cron}" ]; then
 		echo "pitchfork-refresh:   ${id} (pid ${pid}): cron run in flight, stopped; it runs again at its next schedule"
+	elif [ "${oneshot}" = true ]; then
+		echo "pitchfork-refresh:   ${id} (pid ${pid}): one-shot run in flight, stopped; not started again (rerun it with \"pitchfork start ${id}\")"
+	elif [ "${st0}" = stopping ]; then
+		echo "pitchfork-refresh:   ${id} (pid ${pid}): already stopping on request; left stopped"
 	else
 		echo "pitchfork-refresh:   ${id} (pid ${pid}): long-running, started again afterwards"
 		case " ${keep} " in *" ${id} "*) ;; *) keep="${keep} ${id}" ;; esac
@@ -133,8 +143,8 @@ stop_one() {
 	pitchfork stop "${id}" >/dev/null 2>&1 || true
 	while :; do
 		st="$(daemon_status "${id}")"
-		case "${st}" in stopped | errored | failed | exited | available) return 0 ;; esac
-		if [ -n "${pid}" ] && ! kill -0 "${pid}" 2>/dev/null && [ "${st}" != running ] && [ "${st}" != waiting ]; then
+		case "${st}" in stopped | errored | failed | exited | available | completed) return 0 ;; esac
+		if [ -n "${pid}" ] && ! kill -0 "${pid}" 2>/dev/null && [ "${st}" != running ] && [ "${st}" != waiting ] && [ "${st}" != restarting ]; then
 			return 0
 		fi
 		[ "${waited}" -lt "${stop_wait}" ] || fail "${id} still reports '${st:-unreadable}' ${stop_wait}s after \"pitchfork stop\""
