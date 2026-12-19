@@ -1,10 +1,10 @@
-// hk-config v2.0.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
+// hk-config v3.0.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
 amends
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/6abd3f86ae8edcf7c5c6c89067b38da53dbd281d/presets.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/7e2e6552f3bb9657499b6fec8488d5c9bb821356/presets.pkl"
 
 import "hk:/Builtins.pkl"
 import
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/6abd3f86ae8edcf7c5c6c89067b38da53dbd281d/helpers.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/7e2e6552f3bb9657499b6fec8488d5c9bb821356/helpers.pkl"
 
 recheck_after_fix = true
 
@@ -94,11 +94,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["zizmor"] = (githubActionsGroup.steps["zizmor"] as Step) {
     depends = List()
   }
-  // jactionlint was renamed arbitre in v3 (same rules and flags). hk has no arbitre builtin and the
-  // pinned hk-config preset still runs `jactionlint`, so reuse its step with the new command.
-  ["arbitre"] = (githubActionsGroup.steps["jactionlint"] as Step) {
-    check = "arbitre --profile pedantic --strict-exit --format gcc {{ files }}"
-  }
+  ["arbitre"] = githubActionsGroup.steps["arbitre"]
   ["hadolint"] = (hadolintStep) {
     // hk 2.15 also matches prose such as docs/dockerfile-cache-layers.md.
     exclude = List(hadolintStep.exclude as String, "docs/**/*.md")
