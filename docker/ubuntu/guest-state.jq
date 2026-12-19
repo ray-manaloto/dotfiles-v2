@@ -23,7 +23,11 @@ def valid:
     and ((.tools // []) | type == "array" and all(.[]; type == "string" and test("\\A[a-z]+:[@A-Za-z0-9._/-]+\\z")))
     and ((.daemons // []) | type == "array" and all(.[];
       (keys == ["config", "daemon", "dir"]) and (.config | abs) and (.dir | abs)
-      and (.daemon | type == "string" and test("\\A[A-Za-z0-9._-]+\\z")))))
+      and (.daemon | type == "string" and test("\\A[A-Za-z0-9._-]+\\z"))))
+    # Names render into one env: no name twice, none of the names render() sets itself.
+    and ([(.env // {}), (.state_dirs // {}), (.state_files // {})] | map(keys[]) as $names
+      | ($names | length) == ($names | unique | length)
+      and all($names[]; . != "MISE_IGNORED_CONFIG_PATHS" and (startswith("DOTFILES_GUEST_") | not))))
   and ((map(.guest) | length) == (map(.guest) | unique | length));
 
 def render($guest; $home; $ports):

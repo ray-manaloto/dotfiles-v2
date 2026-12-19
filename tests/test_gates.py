@@ -705,6 +705,53 @@ def test_check_mise_lock_integrity_accepts_canonical_npm_registry_tool() -> None
         assert any("aube-lock.yaml" in e for e in missing_errs)
 
 
+def test_mise_lock_integrity_reads_env_lock_aube_sidecars(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An npm tool in an env lock keeps its sidecar under locks/mise.<env>/<tool>/<version>."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    sidecar = mise_dir / "locks/mise.container/npm-tool/1.0.0~abc"
+    sidecar.mkdir(parents=True)
+    for fname in ("package.json", "aube-lock.yaml"):
+        (sidecar / fname).write_text("{}\n", encoding="utf-8")
+        (sidecar / fname).chmod(0o644)
+    (mise_dir / "config.toml").write_text(
+        '[settings]\nlockfile_platforms = ["macos-arm64"]\n', encoding="utf-8"
+    )
+    (mise_dir / "config.container.toml").write_text(
+        '[tools."npm:tool"]\nversion = "1.0.0"\n', encoding="utf-8"
+    )
+    (mise_dir / "mise.lock").write_text("", encoding="utf-8")
+    (mise_dir / "mise.lock").chmod(0o644)
+    env_lock = mise_dir / "mise.container.lock"
+
+    def write_env_lock(path: str) -> None:
+        env_lock.write_text(
+            '[[tools."npm:tool"]]\nversion = "1.0.0"\n'
+            f'aube = {{ path = "{path}", digest = "sha256:00" }}\n',
+            encoding="utf-8",
+        )
+        env_lock.chmod(0o644)
+
+    write_env_lock("locks/mise.container/npm-tool/1.0.0~abc")
+    assert doc_mod.check_mise_lock_integrity(tmp_path) == []
+
+    write_env_lock("../../../../../outside")
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("aube.path escapes repository root" in e for e in errs)
+    assert any(
+        "Unreferenced npm lock directory" in e and "mise.container/npm-tool" in e
+        for e in errs
+    )
+
+    write_env_lock("locks/mise.container/npm-tool/1.0.0~abc")
+    (sidecar / "aube-lock.yaml").unlink()
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("aube-lock.yaml referenced by mise.container.lock" in e for e in errs)
+
+
 def test_mise_lock_integrity_reads_flat_and_folder_global_fragments(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
