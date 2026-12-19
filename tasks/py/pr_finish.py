@@ -629,19 +629,31 @@ def check_pr(args, view: dict, repo: str) -> tuple:
     if state != "OPEN":
         raise Fail(f"PR #{args.pr} is {state}, not OPEN")
     upper = args.base != "main"
-    checks = gh_json(
-        [
-            "pr",
-            "checks",
-            str(args.pr),
-            "-R",
-            repo,
-            *([] if upper else ["--required"]),
-            "--json",
-            "name,bucket,state",
-        ]
-    )
-    if upper:
+    checks_argv = [
+        "pr",
+        "checks",
+        str(args.pr),
+        "-R",
+        repo,
+        "--json",
+        "name,bucket,state",
+    ]
+    declared = upper  # judge the checks the repository declares in .shipkit.toml, not GitHub's required set
+    try:
+        checks = gh_json([*checks_argv, *([] if upper else ["--required"])])
+    except Fail as exc:
+        # A project repository on the free plan cannot hold rulesets, so GitHub has no required checks for it: its guest
+        # PRs are judged on the checks its own .shipkit.toml declares (the stack-parent rule), each must exist and pass.
+        if upper or "no required checks reported" not in str(exc):
+            raise
+        if not (args.guest and guest_module().project_repo(args.guest)):
+            raise
+        say(
+            f"{repo} reports no required checks; judging its .shipkit.toml required_checks"
+        )
+        checks = gh_json(checks_argv)
+        declared = True
+    if declared:
         # Stack parents normally have no ruleset. Require the same named CI jobs
         # as pr:ship; GitHub also enforces any protection on the target branch.
         config = run(
@@ -656,13 +668,15 @@ def check_pr(args, view: dict, repo: str) -> tuple:
         try:
             required = tomllib.loads(config)["ship"]["required_checks"]
         except (KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
-            raise Fail(f"cannot read configured stack checks: {exc}") from exc
+            raise Fail(f"cannot read configured required checks: {exc}") from exc
         if (
             not isinstance(required, list)
             or not required
             or not all(isinstance(name, str) and name for name in required)
         ):
-            raise Fail("missing configured required checks for the stack parent")
+            raise Fail(
+                "missing configured required checks (.shipkit.toml [ship] required_checks)"
+            )
         checks = [c for c in checks if c.get("name") in required]
         missing = set(required) - {c["name"] for c in checks}
         if missing:
@@ -851,6 +865,28 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
     paths = [f.get("path", "") for f in view.get("files") or []]
     if paths and len(paths) < 100 and all(openai_ignores(p) for p in paths):
         return {"kind": "skipped", "detail": "docs-only change (workflow paths filter)"}
+    if args.guest and guest_module().project_repo(args.guest):
+        # The review workflow is dotfiles-v2's; a project repository may not have it (a failed lookup refuses).
+        listed = gh_json(
+            [
+                "workflow",
+                "list",
+                "-R",
+                repo["name"],
+                "--all",
+                "--limit",
+                "1000",
+                "--json",
+                "path",
+            ]
+        )
+        if f".github/workflows/{OPENAI_WORKFLOW}" not in {
+            w.get("path") for w in listed
+        }:
+            return {
+                "kind": "skipped",
+                "detail": f"{repo['name']} has no {OPENAI_WORKFLOW} workflow",
+            }
     out = gh_json(
         [
             "api",
@@ -917,10 +953,18 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
         return verdict
     # The run list can lag the dispatch response. Concurrent finishers and
     # retries in this checkout must watch the same run through that window.
-    git_dir = Path(
-        run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()
-    )
-    marker = git_dir / f"pr-review-{args.pr}-{args.sha}.run"
+    if args.guest and guest_module().project_repo(args.guest):
+        # No dotfiles-v2 checkout is involved: the marker lives in the state directory, named by repository.
+        git_dir = state_dir() / "review-dispatch"
+        git_dir.mkdir(parents=True, exist_ok=True)
+        marker = git_dir / f"{repo['name'].replace('/', '-')}-{args.pr}-{args.sha}.run"
+    else:
+        git_dir = Path(
+            run(
+                ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
+            ).strip()
+        )
+        marker = git_dir / f"pr-review-{args.pr}-{args.sha}.run"
     with marker.open("a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         handle.seek(0)
@@ -1506,7 +1550,7 @@ def main(argv: list) -> int:
     ap.add_argument(
         "--guest",
         default="",
-        help="Where the task worktree lives when the PR was shipped from a guest: vm, ctr-pc or ctr-mac",
+        help="Where the task worktree lives when the PR was shipped from a guest: vm, ctr-pc, ctr-mac or proj-<repo> (a project container on pc)",
     )
     args = ap.parse_args(argv)
     try:
@@ -1556,19 +1600,28 @@ def read_guest(args, proposals: list):
     main checkout was left to finish.
     """
     mod = guest_module()
+    project = mod.project_repo(args.guest)
+    if project and args.repo and args.repo.lower() != project:
+        raise Fail(
+            f"guest {args.guest} is the project guest of {project}, not --repo {args.repo}"
+        )
+    if project:
+        args.repo = project  # the guest name designates the repository; the cwd is not consulted
     repo = detect_repo(args)
     view = pr_view(args, repo["name"])
     branch = view.get("headRefName") or ""
     if not branch.startswith("wt/"):
         raise Fail(f"PR #{args.pr} head {branch!r} is not a wt/* task branch")
-    main_root = main_root_of_cwd()
-    origin = run(["git", "-C", main_root, "remote", "get-url", "origin"]).strip()
-    if mod.repo_from_url(origin) != repo["name"].lower():
-        raise Fail(
-            f"the main checkout {main_root} is not a checkout of {repo['name']}; run pr:finish --guest from that repository"
-        )
-    if args.base == "main":
-        main_checkout_preflight(args, main_root)
+    main_root = ""
+    if not project:
+        main_root = main_root_of_cwd()
+        origin = run(["git", "-C", main_root, "remote", "get-url", "origin"]).strip()
+        if mod.repo_from_url(origin) != repo["name"].lower():
+            raise Fail(
+                f"the main checkout {main_root} is not a checkout of {repo['name']}; run pr:finish --guest from that repository"
+            )
+        if args.base == "main":
+            main_checkout_preflight(args, main_root)
     guest = guest_call(mod.Guest, args.guest, TRUSTED_ROOT, repo["name"])
     entry = guest_call(guest.discover, branch)
     if entry is None:
@@ -1580,6 +1633,9 @@ def read_guest(args, proposals: list):
             and args.base == "main"
             and guest_call(guest.landed, branch, msha)
         ):
+            if project:
+                say(f"{branch} already landed in guest {args.guest}; nothing is left")
+                return None, 0
             say(
                 f"{branch} already landed in guest {args.guest}; only the main checkout is left"
             )
@@ -1595,7 +1651,11 @@ def read_guest(args, proposals: list):
             f"the guest worktree is not clean (e.g. `{state['dirty'].splitlines()[0]}`)",
         )
     facts = guest_call(
-        guest.facts, args.sha, state["plan_id"], view.get("state") != "MERGED"
+        guest.facts,
+        args.sha,
+        state["plan_id"],
+        # The Stage 1/2 receipts are dotfiles-v2's shipping protocol; a project repository ships under its own gates.
+        view.get("state") != "MERGED" and not project,
     )
     if facts["plan"] is None:
         raise Fail(
@@ -1611,6 +1671,11 @@ def read_guest(args, proposals: list):
         soft_fail(
             args,
             f"guest {args.guest} has no mise task {', '.join(missing)}; the merge would strand the learn and land steps",
+        )
+    if project and not facts["wt_land"]:
+        soft_fail(
+            args,
+            f"guest {args.guest}'s worktree has no mise task pr:land, which a project guest runs from the worktree after the merge",
         )
     if facts["main_ahead"]:
         soft_fail(
@@ -1750,7 +1815,11 @@ def finish(args) -> int:
         except Fail as exc:
             soft_fail(args, str(exc))
         try:
-            if guest:
+            if guest and guest_module().project_repo(args.guest):
+                say(
+                    f"{repo['name']} ships under its own gates: no dotfiles-v2 Stage 1/2 merge receipt is required"
+                )
+            elif guest:
                 if receipt is None or receipt:
                     raise Fail(receipt or "the guest merge-receipt check did not run")
             else:
@@ -1976,7 +2045,12 @@ def finish(args) -> int:
                     f"pr:land ran in guest {args.guest} but {branch} remains or {msha} is not on its main; "
                     "re-run pr:finish after fixing the guest"
                 )
-        result = finish_main_checkout(args, main_root, msha)
+        # A project guest has no dotfiles main checkout here: its own pr:land fast-forwarded its main and ran its hooks.
+        result = (
+            0
+            if guest_module().project_repo(args.guest)
+            else finish_main_checkout(args, main_root, msha)
+        )
         if land_error:
             raise Fail(
                 "guest land reported failure after the merge; see full output above"
