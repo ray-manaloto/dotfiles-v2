@@ -649,6 +649,9 @@ detached_sessions() {
 					if (p != t && parent[p] == t) { n++; what = what (what == "" ? "" : "; ") "herdr pane " p ": " cmd(args[p]) }
 					continue
 				}
+				# Guest services, restarted by the recreate. OpenCode sessions live inside `opencode serve` itself, so
+				# no process tree shows them: only the Mac ctr runs it, and lock-step recreates only proj-* guests, none
+				# of which run it (lead ruling on #1120). Querying the OpenCode session API first is a follow-up.
 				if (args[t] ~ /^([^ ]*\/)?pitchfork supervisor run( |$)/ || args[t] ~ /^([^ ]*\/)?opencode serve --service( |$)/) continue
 				if (p == t) { n++; what = what (what == "" ? "" : "; ") "detached " p ": " cmd(args[p]) }
 			}
