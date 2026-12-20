@@ -84,11 +84,16 @@ def check_dotfiles(root: Path) -> tuple[bool, str]:
 
 
 def count_missing(output: str) -> int:
-    """Rows of `mise ls --missing`: non-empty lines other than a header row."""
+    """Rows of `mise ls --missing`: non-empty lines other than a header row.
+
+    A lazy tool (`lazy = true`, installed on first use) is listed as `<version> (lazy)` though nothing is missing
+    (mise ls has no lazy exemption and --json has no lazy field), so its rows do not count. Same rule as
+    count_missing_tools in tasks/env/doctor and tasks/pc/host-verify.
+    """
     rows = [ln for ln in output.splitlines() if ln.strip()]
     if rows and rows[0].split()[:1] == ["Tool"]:
         rows = rows[1:]
-    return len(rows)
+    return len([ln for ln in rows if "(lazy)" not in ln.split()])
 
 
 def check_tools(root: Path) -> tuple[bool, str]:

@@ -430,6 +430,7 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                     rel_parts = Path(rel).parts
                     if (
                         len(rel_parts) != 4
+                        or any(part in {"", ".", ".."} for part in rel_parts)
                         or rel_parts[0] != "locks"
                         or rel_parts[1] != env_lock.name.removesuffix(".lock")
                     ):
