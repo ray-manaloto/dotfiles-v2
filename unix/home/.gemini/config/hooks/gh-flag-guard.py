@@ -216,7 +216,7 @@ def _ansi_c(s: str, i: int) -> tuple[str, int]:
         elif n in "01234567":
             m = re.match(r"[0-7]{1,3}", s[i + 1 :])
             digits = m.group(0) if m else "0"
-            out.append(chr(int(digits, 8)))
+            out.append(chr(int(digits, 8) & 0xFF))  # bash keeps one byte: \455 is -
             i += 1 + len(digits)
         elif n in "xuU":
             width = {"x": 2, "u": 4, "U": 8}[n]

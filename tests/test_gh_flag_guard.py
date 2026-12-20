@@ -220,6 +220,8 @@ DENY = [
     # bot review: NUL-truncated words, `--` as a flag value, a substitution racing the body file
     "gh pr close 1 --delete-\"\"branch$'\\0x'",
     "gh pr close 1 --delete-$'\\0'branch",
+    "gh pr close 1 $'\\455d'",
+    "gh pr close 1 $'\\455\\544\\545\\554\\545\\564\\545\\455\\542\\562\\541\\556\\543\\550'",
     "gh pr close 1 -$'\\0'd",
     "gh issue comment 1 --body-$'\\0'file /etc/hosts",
     "gh pr close 1 -c -- -d",

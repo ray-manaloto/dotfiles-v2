@@ -82,7 +82,7 @@ def repository(explicit: str | None, *, run=subprocess.run) -> str:
             check=False,
             env={**env, "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"},
         )
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise Refused(f"could not read the caller checkout's origin: {exc}") from exc
     url = proc.stdout.strip() if proc.returncode == 0 else ""
     match = rp.REMOTE_URL.fullmatch(url)
