@@ -21,7 +21,7 @@ is restarted, so a lockstep install of a new binary changes nothing until
 | `mise run agentsview:upgrade --apply` | Restarts a **running** local daemon and verifies it reports the installed version. Never starts a daemon when none runs (that would violate the pc-only rule on a Mac). |
 | `mise run agentsview:maintenance` | Dry run of the 90-day archive prune + compact (delegates to `maintenance:agentsview-retention`). |
 | `mise run agentsview:maintenance --apply` | Stops the daemon that owns the archive, prunes, compacts, restarts it, and reports the archive size before/after. |
-| `mise run agentsview:maintenance --mirrors --apply` | Also soft-deletes remote-mirror host copies with no file newer than `--mirror-days` (default 30) into the Trash. |
+| `mise run agentsview:maintenance --mirrors --apply` | Also runs `maintenance:mirror-retention --apply`: moves session-mirror units with no file newer than `DOTFILES_MIRROR_RETENTION_DAYS` (default 90) to the Trash; a host still in `[[remote_hosts]]` is never one. |
 
 ## Rules
 

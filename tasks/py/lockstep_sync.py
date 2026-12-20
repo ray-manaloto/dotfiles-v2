@@ -1329,8 +1329,10 @@ def cmd_target(args: argparse.Namespace) -> int:
             # anything else would record a dirty or other revision and look stale again on every run.
             if args.ref != "main" or not re.fullmatch(r"[a-f0-9]{40}", expect_sha):
                 stale, why = False, "not a sync of a resolved main commit"
-            elif git(root, "rev-parse", "HEAD") != expect_sha or git(
-                root, "status", "--porcelain", "--untracked-files=all"
+            elif (
+                git(root, "rev-parse", "HEAD") != expect_sha
+                # None (git failed) is not clean either.
+                or git(root, "status", "--porcelain", "--untracked-files=all") != ""
             ):
                 stale, why = (
                     False,

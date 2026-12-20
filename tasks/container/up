@@ -630,6 +630,7 @@ release_pause() {
 # server and the opencode service.
 detached_sessions() {
 	awk -v main="$1" '
+		function cmd(a) { sub(/ .*/, "", a); sub(/.*\//, "", a); return a }
 		NR == 1 { next }
 		{ pid = $1; parent[pid] = $2; $1 = ""; $2 = ""; sub(/^ +/, ""); args[pid] = $0; seen[pid] = 1 }
 		END {
@@ -640,15 +641,15 @@ detached_sessions() {
 				if (t == main) {
 					# An idle guest main (tailscaled) has no children; an SSH login tree is counted by the caller.
 					# Anything else under it (a process reparented to it, or one it started) is a session.
-					if (p != t && p == c && args[c] !~ /tailscaled be-child ssh/) { n++; what = what (what == "" ? "" : "; ") "under the guest main " p ": " substr(args[p], 1, 60) }
+					if (p != t && p == c && args[c] !~ /tailscaled be-child ssh/) { n++; what = what (what == "" ? "" : "; ") "under the guest main " p ": " cmd(args[p]) }
 					continue
 				}
 				if (args[t] ~ /(^|\/)herdr-core serve( |$)/) {
-					if (p != t && parent[p] == t) { n++; what = what (what == "" ? "" : "; ") "herdr pane " p ": " substr(args[p], 1, 60) }
+					if (p != t && parent[p] == t) { n++; what = what (what == "" ? "" : "; ") "herdr pane " p ": " cmd(args[p]) }
 					continue
 				}
 				if (args[t] ~ /(^|\/)pitchfork supervisor run( |$)/ || args[t] ~ /(^|\/)opencode serve --service( |$)/) continue
-				if (p == t) { n++; what = what (what == "" ? "" : "; ") "detached " p ": " substr(args[p], 1, 60) }
+				if (p == t) { n++; what = what (what == "" ? "" : "; ") "detached " p ": " cmd(args[p]) }
 			}
 			print n "|" what
 		}'

@@ -604,14 +604,17 @@ def test_recreate_defers_for_a_guest_with_live_sessions(
             data["exec_sessions"] + data["ssh_logins"] + data["detached_sessions"] > 0
         )
         expected = {
-            "DETACHED_AGENT": "detached 6",
-            "HERDR_PANE": "herdr pane 8",
+            "DETACHED_AGENT": "detached 6: agy",
+            "HERDR_PANE": "herdr pane 8: zsh",
             # An agent left under tailscaled with no SSH login tree around it (an orphan of a closed login).
-            "UNDER_MAIN": "under the guest main 10",
+            "UNDER_MAIN": "under the guest main 10: agy",
         }
         if kind in expected:
             assert data["detached_sessions"] == 1
             assert expected[kind] in result.stderr
+            assert (
+                "--effort" not in result.stderr
+            )  # only the executable name is printed
 
 
 def test_recreate_fails_closed_when_the_main_process_is_unreadable(
