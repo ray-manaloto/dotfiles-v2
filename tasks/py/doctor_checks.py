@@ -1445,15 +1445,49 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
     except (OSError, subprocess.SubprocessError):  # fmt: skip
         reg_plugins = []
 
+    def _held_by_versions(name: str) -> str:
+        # Mirrors plugin_keeps_installs in host:prune (#1055): a plugin is kept while installs/<name> holds
+        # versions, unless .mise.backend.toml names a backend-qualified non-plugin `full`; then --apply cannot clear it.
+        tool_dir = data_dir / "installs" / name
+        try:
+            held = any(
+                not e.name.startswith(".") and e.exists() for e in tool_dir.iterdir()
+            )
+        except FileNotFoundError:
+            held = False
+        except OSError:
+            held = True
+        if not held:
+            return ""
+        try:
+            full = tomllib.loads(
+                (tool_dir / ".mise.backend.toml").read_text(encoding="utf-8")
+            ).get("full")
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            full = None
+        if not isinstance(full, str) or ":" not in full:
+            return (
+                f" (versions remain in installs/{name} with no readable backend in .mise.backend.toml, so host:prune"
+                " keeps it: identify the tool's backend with `mise ls` and check nothing uses it before uninstalling)"
+            )
+        if not full.startswith(("vfox:", "vfox-backend:", "asdf:")):
+            return ""
+        return (
+            f" (versions remain in installs/{name}, so host:prune keeps it: check nothing uses them, then"
+            f" `mise uninstall --all --yes {full}`)"
+        )
+
     for plugin in reg_plugins:
         if plugin not in configured_plugin_tokens:
-            errors.append(f"stale-mise-plugin: {plugin}")
+            errors.append(f"stale-mise-plugin: {plugin}{_held_by_versions(plugin)}")
 
     plugins_dir = data_dir / "plugins"
     if plugins_dir.is_dir():
         for pdir in sorted(plugins_dir.iterdir()):
             if pdir.name != ".DS_Store" and pdir.name not in configured_plugin_tokens:
-                errors.append(f"orphaned-plugin-dir: {pdir}")
+                errors.append(
+                    f"orphaned-plugin-dir: {pdir}{_held_by_versions(pdir.name)}"
+                )
 
     # 4. Retired stopped pitchfork daemons
     if shutil.which("pitchfork"):
