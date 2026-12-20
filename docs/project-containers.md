@@ -30,9 +30,9 @@ Reserve a UDP port and a loopback TCP proxy port for each project name in
 volume and its control socket in its own filesystem. Login shells expose the proxy port as
 `DOTFILES_TS_PROXY_PORT`.
 
-Container builds and guest bootstrap install the locked Tailscale release candidate.
-If the archive returns HTTP 404 or 410, bootstrap retries the same version and
-architecture from the stable directory and verifies the lockfile checksum.
+Container builds and guest bootstrap install the locked Tailscale stable release.
+`config.container.toml` lists versions from the stable channel's JSON index, which names only a version whose
+tarballs are published, and the `mise upgrade` `tools` group (docs/deps/upgrade-prs.md) bumps it.
 On the Mac host, the owner installs the standalone macOS package from the
 [Tailscale release-candidate channel](https://pkgs.tailscale.com/release-candidate/),
 approves the system extension if prompted, and checks the result with `tailscale version`.

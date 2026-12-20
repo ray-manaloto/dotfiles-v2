@@ -531,6 +531,23 @@ def _write_tailscale_config(tmp_path: Path, *, arm_url: str | None = None) -> No
     )
 
 
+def test_tailscale_channel_reads_version_templated_urls() -> None:
+    base = "https://pkgs.tailscale.com/stable/tailscale_{{ version }}_"
+    spec = {
+        "version": "1.106.4",
+        "platforms": {
+            "linux-x64": {"url": base + "amd64.tgz"},
+            "linux-arm64": {"url": base + "arm64.tgz"},
+        },
+    }
+
+    assert auditor._tailscale_channel(spec) == "stable"
+    spec["platforms"]["linux-arm64"] = {
+        "url": base.replace("stable", "unstable") + "arm64.tgz"
+    }
+    assert auditor._tailscale_channel(spec) is None
+
+
 def test_tailscale_audit_ignores_checksum_links_and_does_not_claim_current(
     tmp_path: Path, monkeypatch
 ) -> None:

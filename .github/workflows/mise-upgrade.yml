@@ -1,0 +1,302 @@
+# Dependency updates: `mise upgrade --pr` opens one pull request per [upgrade_prs] group in the root mise.toml
+# (docs/deps/upgrade-prs.md). Generated with `mise generate github-action --upgrade-pr --daily-group '*'` on mise
+# 2026.12.14, then changed only where docs/deps/upgrade-prs.md "Workflow" gives the reason: a keyless GitHub App
+# token (CI runs on the pull requests it opens); no `pull_request: edited` trigger, so each scheduled run honours
+# ticked rebase boxes itself (doctor mise-upgrade-no-pr-trigger); an hourly schedule thinned by the
+# MISE_UPGRADE_EVERY_HOURS repository variable; schedules and auto-merge read from tasks/py/mise_upgrade_policy.py;
+# MISE_ENV and MISE_NO_HOOKS on the run steps; the fleet's runner pin. Failed checks on the open pull requests are
+# reported by mise-upgrade-report.yml. Ported from jdx/mise's dependency-updates.yml: the mise floor, Workflows
+# write on the App token, the repository guard, one queue per rebase request and the 90-minute budget.
+name: mise-upgrade
+
+on:
+  schedule:
+    # Hourly (owner ruling 2026-12-19); the gate job skips hours that are not a multiple of MISE_UPGRADE_EVERY_HOURS.
+    # Every scheduled run on the 1st (UTC) also runs the monthly groups; mise keeps their pull request current.
+    - cron: '7 * * * *'
+  workflow_dispatch:
+    inputs:
+      group:
+        description: 'Glob of the groups to run, held groups included (empty: every scheduled and monthly group)'
+        required: false
+        default: ''
+      rebase:
+        description: Number of one mise upgrade pull request to redo from main (its rebase box must be ticked); no groups run
+        required: false
+        default: ''
+
+permissions: {}
+
+# One queue for every run: only one run at a time moves branches and decides auto-merge, so no run re-arms a pull
+# request another run has disarmed before its push. A running run is never cancelled; GitHub keeps one pending run
+# and drops an older pending one, which the next hourly run covers (the monthly groups run with every scheduled run
+# on the 1st). A pending owner dispatch can be replaced the same way: dispatch it again.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The cadence: repository variable MISE_UPGRADE_EVERY_HOURS (default 1) runs the hourly schedule only in UTC
+  # hours that are a multiple of it (hour 0 always is). Dispatch always runs.
+  gate:
+    name: Cadence
+    if: ${{ github.repository == 'ray-manaloto/dotfiles-v2' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+    steps:
+      - name: Is this hour due
+        id: due
+        env:
+          EVERY: ${{ vars.MISE_UPGRADE_EVERY_HOURS || '1' }}
+        run: |
+          if [[ ! "${EVERY}" =~ ^[1-9][0-9]*$ ]] || (( EVERY > 24 )); then
+            echo "MISE_UPGRADE_EVERY_HOURS must be a whole number of hours from 1 to 24, not '${EVERY}'" >&2
+            exit 1
+          fi
+          due=true
+          if [[ "${GITHUB_EVENT_NAME}" == schedule ]] && (( 10#$(date -u +%H) % EVERY != 0 )); then
+            due=false
+          fi
+          echo "every ${EVERY}h: due=${due}"
+          echo "due=${due}" >> "${GITHUB_OUTPUT}"
+
+  upgrade:
+    name: Open mise upgrade pull requests
+    needs: gate
+    if: ${{ needs.gate.outputs.due == 'true' }}
+    runs-on: ubuntu-26.04
+    # The llvm group relocks about 1 GB of release artifacts per platform.
+    timeout-minutes: 90
+    # The App ray-manaloto-mise-upgrade (installed on dotfiles-v2 only) trusts this job through its workload-federation
+    # policy mise-upgrade-main: this repository, this workflow file, branch main, events schedule and
+    # workflow_dispatch, environment claim mise-upgrade (deployment branches limited to main). A change to any of
+    # these needs the same change in that policy, or the token exchange fails.
+    environment: mise-upgrade
+    permissions:
+      contents: read
+      id-token: write # the keyless App token exchange presents this job's OIDC token
+    env:
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+    steps:
+      # Keyless token exchange: `client-id` (repository variable MISE_UPGRADE_APP_CLIENT_ID) without `private-key`
+      # makes create-github-app-token exchange this job's OIDC token for an installation token. The App grants
+      # contents, pull requests and workflows write (the actions, docker and mise groups edit .github/workflows/*);
+      # requesting a permission the installation lacks fails the exchange (HTTP 422) and with it every group.
+      - name: App token
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.MISE_UPGRADE_APP_CLIENT_ID }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      # A read-only token for the private herdr-mods repository, whose main commit the herdr-mods provider reads. The
+      # App is not installed there yet, so this step fails and held-herdr-mods reads unauthenticated (and fails on
+      # the private repository) until that is decided; continue-on-error keeps every other group running.
+      - name: herdr-mods read token
+        id: herdr
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.MISE_UPGRADE_APP_CLIENT_ID }}
+          repositories: herdr-mods
+          permission-contents: read
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # An older mise ignores [upgrade_prs] and has no --group or --pr-rebase (jdx/mise#17206): min_version refuses a
+      # cached older one. `version` is the pin the mise group moves; `min_version` is the repository floor (doctor
+      # mise-version-parity), raised only by hand (docs/deps/upgrade-prs.md "Raising the mise floor").
+      - name: Set up mise
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.14
+          min_version: 2026.12.14
+          cache: false
+          install: false
+
+      # Every locked tool of the base config: a bumped npm: or pypi: tool installs only after its aube, node and
+      # python versions are installed, and the python and actions groups run uv and arbitre from PATH.
+      - name: Install locked tools
+        env:
+          MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs
+          # it. Re-run this script without it (`unset` would leave it in this shell's /proc/<pid>/environ, readable by
+          # tool install code as the same user). Partial: the runner process above this step still holds it; only a
+          # job without id-token: write closes that (open, PR #1062).
+          if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
+            exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
+          fi
+          mise trust --all
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
+          for tool in uv arbitre; do
+            tool_path="$(mise -C unix/home/.config/mise which "${tool}")" || exit 1
+            dirname "${tool_path}" >> "${GITHUB_PATH}"
+          done
+
+      # mise force-pushes a branch when a newer update arrives, and an App push leaves GitHub auto-merge armed. So
+      # every armed pull request of this App is disarmed before any branch moves; the last step re-arms the ones the
+      # policy still allows, after their new content is known. A pull request never merges content nobody decided on.
+      - name: Disarm auto-merge before the branches move
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
+        run: |
+          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs
+          # it. Re-run this script without it (`unset` would leave it in this shell's /proc/<pid>/environ, readable by
+          # tool install code as the same user). Partial: the runner process above this step still holds it; only a
+          # job without id-token: write closes that (open, PR #1062).
+          if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
+            exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
+          fi
+          # heads.tsv: each pull request's head before this run, so the last step can tell which ones it moved.
+          gh pr list --state open --limit 100 --json number,headRefName,headRefOid,autoMergeRequest,author,isCrossRepository \
+            --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
+                  | select(.author.login == env.APP_LOGIN) | [.number, .headRefOid, (.autoMergeRequest != null)] | @tsv' \
+            > "${RUNNER_TEMP}/heads.tsv"
+          awk -F '\t' '$3 == "true" { print $1 }' "${RUNNER_TEMP}/heads.tsv" > "${RUNNER_TEMP}/armed.txt"
+          while read -r number; do
+            echo "disarming #${number} until this run decides it again"
+            gh pr merge --disable-auto "${number}" </dev/null
+          done < "${RUNNER_TEMP}/armed.txt"
+
+      # Rebase boxes (owner ruling 2026-12-19, "Hourly run honors ticked boxes"): every scheduled run redoes each of
+      # this App's own pull requests whose box is ticked, one `--pr-rebase` run each, before the groups run. A
+      # dispatch with `rebase` redoes that one pull request only. mise itself refuses an unticked box, a pull
+      # request from another repository and a checkout that is not the latest main.
+      - name: Open or update the upgrade pull requests
+        id: upgrade
+        env:
+          # No global config: the tools group reads unix/home/.config/mise as its own project config (a config
+          # that is also the global one gives the group no tools).
+          MISE_CONFIG_DIR: ${{ runner.temp }}/no-global-config
+          MISE_EXPERIMENTAL: 1
+          # Install and lock every environment's tools: the base config plus the pc and container overlays.
+          MISE_ENV: pc,container
+          # Stops config-level hooks (enter, postinstall in mise.toml) only. A tool's own install code (npm install
+          # scripts, a pypi sdist build) still runs in this step and sees GITHUB_TOKEN and GH_TOKEN, which mise needs
+          # to push. Keeping the App token and the OIDC request pair from tool installs is open (PR #1062).
+          MISE_NO_HOOKS: 1
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
+          # Read-only lookups for the custom providers (mise strips GITHUB_TOKEN from them).
+          DEPS_UPGRADE_READ_TOKEN: ${{ github.token }}
+          DEPS_UPGRADE_HERDR_MODS_TOKEN: ${{ steps.herdr.outputs.token }}
+          GROUP: ${{ inputs.group }}
+          REBASE: ${{ inputs.rebase }}
+        run: |
+          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs
+          # it. Re-run this script without it (`unset` would leave it in this shell's /proc/<pid>/environ, readable by
+          # tool install code as the same user). Partial: the runner process above this step still holds it; only a
+          # job without id-token: write closes that (open, PR #1062).
+          if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
+            exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
+          fi
+          # mise refuses --pr-rebase on a checkout that is not the latest main (it checks the tip itself), and this
+          # run may have waited in the queue while main moved: start from the latest main.
+          git fetch --quiet --no-tags --depth=1 origin main
+          git reset --quiet --hard FETCH_HEAD
+          if [[ -n "${REBASE}" ]]; then
+            [[ "${REBASE}" =~ ^[1-9][0-9]*$ ]] || { echo "rebase must be a pull request number, not '${REBASE}'" >&2; exit 1; }
+            exec mise upgrade --pr --pr-rebase "${REBASE}"
+          fi
+          rc=0
+          if [[ "${GITHUB_EVENT_NAME}" == schedule ]]; then
+            gh pr list --state open --limit 100 --json number,headRefName,author,isCrossRepository,body \
+              --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
+                    | select(.author.login == env.APP_LOGIN) | [.number, (.body | @base64)] | @tsv' > "${RUNNER_TEMP}/prs.tsv"
+            while IFS=$'\t' read -r number body; do
+              if printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py rebase-ticked; then
+                echo "rebase box ticked on #${number}"
+                mise upgrade --pr --pr-rebase "${number}" </dev/null || rc=1
+              fi
+            done < "${RUNNER_TEMP}/prs.tsv"
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" == schedule ]]; then
+            mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups scheduled)
+            if [[ "$(date -u +%d)" == 01 ]]; then
+              mapfile -t -O "${#groups[@]}" groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups monthly)
+            fi
+          else
+            mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups dispatch "${GROUP}")
+          fi
+          [[ "${#groups[@]}" -gt 0 ]]
+          mise upgrade --pr "${groups[@]}" || rc=1
+          exit "${rc}"
+
+      # GitHub auto-merge: the pull request merges through the merge queue once the required checks pass. --merge is
+      # the repository's merge method (pr:finish); under a merge queue gh only warns about the flag and the queue's own
+      # method applies, and without one gh refuses a non-interactive merge that names no method. --match-head-commit
+      # closes only the race between listing a pull request and arming it; a push after arming keeps auto-merge
+      # until the next run decides again. The
+      # policy holds the groups and major updates a person merges; the diff carries uv.lock majors, which the
+      # uv provider does not list in the body. Only this App's own pull requests from this repository count, and
+      # every one is decided again on each run: mise force-pushes a branch when a newer update arrives, so a pull
+      # request armed for a minor update is disarmed when it now carries a major one. The step before the groups
+      # already disarmed every armed one, so here `armed` is true only when that step failed. After an upgrade step
+      # that did not succeed, a pull request this run moved (or one it never recorded) may hold a push whose body was
+      # never rewritten, so it is not armed; one whose head is unchanged is decided as usual.
+      - name: Arm or disarm auto-merge
+        if: ${{ always() && steps.app.outputs.token != '' }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
+          UPGRADE: ${{ steps.upgrade.outcome }}
+        run: |
+          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs
+          # it. Re-run this script without it (`unset` would leave it in this shell's /proc/<pid>/environ, readable by
+          # tool install code as the same user). Partial: the runner process above this step still holds it; only a
+          # job without id-token: write closes that (open, PR #1062).
+          if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
+            exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
+          fi
+          gh pr list --state open --limit 100 --json number,headRefName,headRefOid,body,autoMergeRequest,author,isCrossRepository \
+            --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
+                  | select(.author.login == env.APP_LOGIN)
+                  | [.number, .headRefName, (.autoMergeRequest != null), .headRefOid, (.body | @base64)] | @tsv' |
+          while IFS=$'\t' read -r number branch armed head body; do
+            # No diff (over GitHub's size limit, or an API error) means no uv.lock evidence: hold.
+            if gh pr diff "${number}" > "${RUNNER_TEMP}/pr.diff" </dev/null; then
+              verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge "${branch}" "${RUNNER_TEMP}/pr.diff")"
+            else
+              verdict="hold: cannot read the pull request diff"
+            fi
+            echo "#${number} ${branch} (armed=${armed}): ${verdict}"
+            before="$(awk -F '\t' -v n="${number}" '$1 == n { print $2 }' "${RUNNER_TEMP}/heads.tsv" 2>/dev/null || true)"
+            if [[ "${verdict}" == arm && "${UPGRADE}" != success && "${before}" != "${head}" ]]; then
+              verdict="hold: the upgrade step ended ${UPGRADE} after moving this branch"
+            fi
+            # Only mise's own tip counts, decided as mise's made_by_mise does: one parent, and a message line equal to
+            # Mise-Upgrade-Branch: <this branch> and one equal to Mise-Upgrade-Tree: <the commit's own tree> (so an
+            # amended commit fails). Someone else's commit on the branch, or an unreadable tip, holds it; mise then
+            # leaves the branch alone until its rebase box is ticked.
+            if [[ "${verdict}" == arm ]]; then
+              # shellcheck disable=SC2016 # jq variables, not shell
+              owned="$(BRANCH="${branch}" gh api "repos/${GITHUB_REPOSITORY}/commits/${head}" \
+                --jq '.commit.tree.sha as $t | (.commit.message | split("\n") | map(sub("\\s+$"; ""))) as $l
+                      | (.parents | length) == 1
+                        and any($l[]; . == "Mise-Upgrade-Branch: " + env.BRANCH)
+                        and any($l[]; . == "Mise-Upgrade-Tree: " + $t)' \
+                </dev/null 2>/dev/null || true)"
+              [[ "${owned}" == true ]] || verdict="hold: the branch tip is not mise's own commit"
+            fi
+            if [[ "${verdict}" == arm && "${armed}" == false ]]; then
+              gh pr merge --auto --merge --match-head-commit "${head}" "${number}" </dev/null
+            elif [[ "${verdict}" != arm && "${armed}" == true ]]; then
+              gh pr merge --disable-auto "${number}" </dev/null
+            fi
+          done

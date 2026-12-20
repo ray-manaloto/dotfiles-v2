@@ -229,8 +229,8 @@ metadata:
 - Phase 1a (`root`) runs `container-prune-ubuntu` (removes stock `ubuntu`
   1000:1000) then `container,linux` (creates `dev` 1000:1000, installs pinned
   `apt` packages, creates directories and `/etc/profile.d/*` files). Phase 1b
-  (`dev`) installs locked `[tools]` (including container Tailscale `1.106.4`
-  from the release-candidate channel via the `http:tailscale` alias) and runs
+  (`dev`) installs locked `[tools]` (including container Tailscale from the
+  stable channel via the `http:tailscale` alias) and runs
   `[tasks.bootstrap]` (`bootstrap:claude`, `bootstrap:opencode`).
 - Container sync (`container:up` / `container:sync`) and Tart VM (`vm:up` /
   `vm:sync`) run Option A
@@ -243,8 +243,10 @@ metadata:
 
 - Pin Tailscale `>= 1.104.4` (Tailworm `TS-2026-014` forwarding fix).
   Containers run non-root `tailscaled --tun=userspace-networking` (`--init`,
-  state dir `0700`) via the `http:tailscale` alias and the release-candidate
-  tarballs configured in `config.container.toml`; accept SSH only as `dev`.
+  state dir `0700`) via the `http:tailscale` alias and the stable-channel
+  tarballs configured in `config.container.toml` (versions listed from the
+  channel's `?mode=json` index, bumped by the `mise upgrade` `tools` group);
+  accept SSH only as `dev`.
 - Source `/etc/profile.d/{dotfiles-v2-env,agent-secrets}.sh` at line 1 of
   `~/.bashrc` (via prepended `line` dotfile edit above Ubuntu's interactive
   guard) so non-login Tailscale SSH (`SSH_SOURCE_BASHRC`) matches login shells
@@ -266,7 +268,7 @@ metadata:
 - Use `conf.d/<topic>/mise.toml` folder fragments (not single-file
   `conf.d/*.toml`) for additive `[task_config].includes`. Flat
   `conf.d/doctor-<topic>.toml` files carry only `[doctor.checks.*]` tables (global
-  and project dirs both load them; probed on mise 2026.12.14).
+  and project dirs both load them; probed when this rule was written).
 - Use only standalone `mise` at the root-owned `/usr/local/bin/mise`
   everywhere (digest-pinned `ghcr.io/jdx/mise` in images; `host:mise-install`,
   run directly on the Mac and by `pc:up` and `vm:up`) instead of Homebrew `mise` or a

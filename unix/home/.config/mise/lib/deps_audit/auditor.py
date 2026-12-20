@@ -494,6 +494,9 @@ def _tailscale_channel(spec: Any) -> str | None:
             for platform_name, expected_arch in expected_arches.items():
                 platform = platforms[platform_name]
                 url = platform.get("url") if isinstance(platform, dict) else None
+                if isinstance(url, str):
+                    # A version-listed config templates the archive URL with its version.
+                    url = re.sub(r"\{\{\s*version\s*\}\}", configured_version, url)
                 match = pattern.fullmatch(url) if isinstance(url, str) else None
                 if (
                     match is None
