@@ -544,6 +544,13 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
             ".github/workflows/ci.yml:1=2026.11.13 is below the floor" in e
             for e in p_errs
         )
+        # A missing task with callers present fails; it is never a skip.
+        task.unlink()
+        assert any(
+            "tasks/host/mise-install is gone" in e
+            for e in doc_mod.check_mise_version_parity(root)
+        )
+        task.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
         for rel in (*callers, ".github/workflows/ci.yml"):
             (root / rel).unlink()
         assert any(

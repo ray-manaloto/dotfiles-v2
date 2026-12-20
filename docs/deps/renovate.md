@@ -95,9 +95,10 @@ rejects `mise run deps:bulk` before the task starts, invoke the task script
 directly with the same options, for example `tasks/deps/bulk --dry-run`. It
 prints the required version and stops before discovery when the host version
 is too old. Every environment runs the root-owned `/usr/local/bin/mise`, so
-move it forward as root: `mise run host:mise-install` (runs
-`sudo -H mise self-update <floor> --yes --no-plugins`, where the floor is
-`min_version` of the global config; asks for the sudo password), `pc:up`,
+move it forward as root: `bash ~/.config/mise/tasks/host/mise-install <floor>`
+(plain bash, so it also works when mise refuses the new `min_version`; runs
+`sudo -H mise self-update <floor> --yes --no-plugins` and asks for the sudo
+password; `mise run host:mise-install` does the same while mise starts), `pc:up`,
 `vm:up`, or `container:sync` in a guest. Then retry through `mise run deps:bulk`.
 
 Never approve all items on the Dependency Dashboard. Use `deps:bulk` to make a

@@ -4315,9 +4315,16 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
 
     # The floor (min_version) is the only mise version the install path knows: pc:up and vm:up pipe
     # host:mise-install to the remote with the floor and carry no version or packslip pin of their own.
-    for rel in (
-        MISE_INSTALL_CALLERS if (repo_root / MISE_INSTALL_TASK).is_file() else ()
-    ):
+    # A tree with neither the task nor a caller (a test fixture) has nothing to check; the repo has both,
+    # so a missing task or caller is an error, never a skip.
+    install_tree = (repo_root / MISE_INSTALL_TASK).is_file() or any(
+        (repo_root / rel).is_file() for rel in MISE_INSTALL_CALLERS
+    )
+    if install_tree and not (repo_root / MISE_INSTALL_TASK).is_file():
+        errors.append(
+            f"mise-version-parity: {MISE_INSTALL_TASK} is gone; pc:up and vm:up have no install step"
+        )
+    for rel in MISE_INSTALL_CALLERS if install_tree else ():
         caller = repo_root / rel
         if not caller.is_file():
             errors.append(
