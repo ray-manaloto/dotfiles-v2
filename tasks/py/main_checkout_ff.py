@@ -7,7 +7,9 @@ Nothing here resets, stashes or checks out; a refusal leaves the checkout exactl
 
 from __future__ import annotations
 
+import contextlib
 import os
+import signal
 import subprocess
 from pathlib import Path
 
@@ -17,21 +19,39 @@ FETCH_TIMEOUT_S = 120
 def _git(
     root: str | Path, *args: str, timeout: float = 60, env: dict | None = None
 ) -> subprocess.CompletedProcess[str]:
-    """Run git; a timeout or a missing git comes back as a failed result (rc 1, the error as stderr), never raised."""
+    """Run git; a timeout or a missing git comes back as a failed result (rc 1, the error as stderr), never raised.
+
+    git runs in its own process group, killed on every way out (timeout, or a SIGTERM that raises SystemExit here), so
+    a fetch and its remote helpers never outlive the caller or the lock it holds."""
     argv = ["git", "-C", str(root), "-c", "core.hooksPath=/dev/null", *args]
     try:
-        return subprocess.run(
+        proc = subprocess.Popen(
             argv,
             # Read-only probes of a checkout others commit to never take git's optional index.lock (as rollout_verify).
             env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", **(env or {})},
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
-            check=False,
+            start_new_session=True,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except OSError as exc:
         return subprocess.CompletedProcess(argv, 1, "", f"git {args[0]} failed: {exc}")
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        _kill_group(proc)
+        return subprocess.CompletedProcess(argv, 1, "", f"git {args[0]} failed: {exc}")
+    except BaseException:
+        _kill_group(proc)
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
 
 
 def fetch(root: str | Path, ref: str, url: str = "") -> str:

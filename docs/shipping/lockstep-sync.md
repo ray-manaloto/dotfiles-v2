@@ -109,15 +109,17 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   before retrying; the next sync run, which the moved tip always queues, writes that tip's verdict.
 - **Main checkout fast-forward (#1073):** a merge that no `pr:land` follows (Renovate automerge, the hourly
   `mise upgrade --pr` auto-merge) leaves the Mac main checkout behind, and `container:up` and every rollout-verify read its
-  HEAD. The runner's CI gate and `run` fetch `origin/<ref>` by name first (`sync:watch` only ran `git ls-remote`, so the
-  tracking ref can be stale; a failed fetch keeps the cached tip with a warning, and `sync:red`, which
-  compares against the live remote head, never counts that run as current). Then, when the `mac` target runs
+  HEAD. The runner's CI gate and `run` fetch `origin/<ref>` by name first, anonymously over https as `sync:watch` reads it
+  (the pitchfork runner has no ssh agent; `sync:watch` only ran `git ls-remote`, so the tracking ref can be stale). A
+  failed fetch fails closed: the CI gate takes no verdict and keeps polling (a timeout names the fetch failure), and
+  `run` stops with a receipt `error` naming it. Then, when the `mac` target runs
   (selected and not held) and the main checkout is not already at the sha, moves it with `git merge --ff-only <sha>`
   before any target starts. It refuses when the checkout is on another branch, is not clean, or holds commits
   `origin/<ref>` lacks: the `mac` target then fails with that reason as its `error` (the run is `failed`) and the checkout
   is left as it was, while pc, the VM and the guests, which do not read it, still sync; a `merge --ff-only` that fails at
   move time does the same. The order is `pr:finish`'s: refuse early, check the host mise floor at the incoming sha, move,
-  then `mise deps uv` and `mise deps bun` (warn-only, as `pr:finish`). The checks live once in
+  then `mise deps uv` and `mise deps bun` (warn-only, as `pr:finish`; on every sync the `mac` target runs, so a failed
+  refresh is retried). The checks live once in
   `tasks/py/main_checkout_ff.py`, shared with `pr:finish`. A drift retry moves the checkout to the retried tip the same way.
 - **Main CI gate:** otherwise only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded
   `success` is synced. Running, queued or missing: wait, coalescing to the newest sha. Cancelled by a newer merge: wait for

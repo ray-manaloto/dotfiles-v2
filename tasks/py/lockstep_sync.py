@@ -1726,6 +1726,8 @@ def fetch_tip(root: Path, ref: str) -> str:
         url = sync_watch.public_url(root)
     except (OSError, subprocess.SubprocessError) as exc:
         return f"cannot read the origin URL: {exc}"
+    if not url:
+        return ""  # no origin remote: the tracking ref is all there is to read
     return main_checkout_ff.fetch(root, ref, url=url)
 
 
@@ -1772,6 +1774,14 @@ def move_main_checkout(root: Path, ref: str, sha: str) -> str:
     sys.stderr.write(
         f"sync:all: fast-forwarded the main checkout {top} {before[:12]} -> {sha[:12]}\n"
     )
+    return ""
+
+
+def refresh_main_deps(root: Path) -> None:
+    """`mise deps uv` and `mise deps bun` in the main checkout, as `pr:finish` does after its fast-forward (bounded,
+    warn-only). Run on every sync the mac target runs, not only after a move, so a refresh that failed once is retried
+    by the next sync even though the checkout is then already current; each is a quick no-op when nothing changed."""
+    top = main_checkout(root)
     for provider in ("uv", "bun"):
         # Its own process group, stopped in `finally`, so a cancelled run never leaves an installer behind.
         proc = None
@@ -1797,10 +1807,9 @@ def move_main_checkout(root: Path, ref: str, sha: str) -> str:
             detail = out.read().strip()[-300:]
         if failed:
             sys.stderr.write(
-                f"sync:all: WARNING: mise deps {provider} after the fast-forward failed ({detail}); "
+                f"sync:all: WARNING: mise deps {provider} in the main checkout failed ({detail}); "
                 f"run `mise deps {provider}` in {top}\n"
             )
-    return ""
 
 
 def run_floor_repair(
@@ -2116,13 +2125,9 @@ def _cmd_run_locked(
 ) -> int:
     started = time.time_ns()
     # Resolve the real tip, not a stale tracking ref: `sync:watch` sees a merge with `git ls-remote` only, and a merge no
-    # `pr:land` followed was never fetched here. A failed fetch keeps the cached tip and says so: that run then syncs an
-    # older commit, and `sync:red` (live remote head) never counts it as current.
+    # `pr:land` followed was never fetched here. A failed fetch stops the run below with a receipt that names it (fail
+    # closed): syncing the cached tip could report an old commit as the synced one.
     fetch_error = fetch_tip(root, ref)
-    if fetch_error:
-        sys.stderr.write(
-            f"sync:all: WARNING: {fetch_error}; using the cached origin/{ref}\n"
-        )
     sha = git(root, "rev-parse", f"origin/{ref}")
     if args.sha and sha and sha != args.sha:
         # The sha main CI verified is no longer the tip (a newer land moved it while this run queued): sync
@@ -2144,16 +2149,18 @@ def _cmd_run_locked(
 
     signal.signal(signal.SIGTERM, _on_sigterm)
     run_id = f"{started}-{(sha or 'unknown')[:12]}"
-    if not sha:
+    if not sha or fetch_error:
         receipt = make_receipt(
             run_id,
-            "unknown",
+            sha or "unknown",
             ref,
             args.trigger,
             started,
             {},
             args.gate,
-            error=f"cannot resolve origin/{ref} in {root}",
+            error=f"{fetch_error}; not syncing a possibly stale origin/{ref}"
+            if fetch_error
+            else f"cannot resolve origin/{ref} in {root}",
             ci_gate=args.ci_gate,
         )
         publish_receipt(receipt)
@@ -2190,6 +2197,8 @@ def _cmd_run_locked(
         ff_refused = move_main_checkout(root, ref, sha)
     if ff_refused:
         sys.stderr.write(f"sync:all: {ff_refused}\n")
+    elif "mac" in wanted and not held.get("mac"):
+        refresh_main_deps(root)
 
     def hold_reason(name: str) -> str | None:
         return held.get(name) or (held.get("pc") if is_proj(name) else None)
@@ -2602,11 +2611,16 @@ def ci_wait(root: Path, ref: str, watch_dirty: bool) -> tuple[str, str, str]:
             else ""
         )
         sha = git(root, "rev-parse", f"origin/{ref}") or "unknown"
-        state, detail = (
-            ci_state(root, sha, ref)
-            if sha != "unknown"
-            else ("unknown", f"cannot resolve origin/{ref}")
-        )
+        if (
+            fetch_error
+        ):  # fail closed: never a verdict on a tip that could not be refreshed
+            state, detail = "unknown", f"cannot fetch origin/{ref}"
+        else:
+            state, detail = (
+                ci_state(root, sha, ref)
+                if sha != "unknown"
+                else ("unknown", f"cannot resolve origin/{ref}")
+            )
         if state == "success":
             return "go", sha, detail
         if state == "red":
