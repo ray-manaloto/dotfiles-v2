@@ -69,6 +69,9 @@ def _proc_scan(
         pids = [int(p) for p in os.listdir(proc) if p.isdigit()]
     except OSError as exc:
         raise Unknown(f"cannot list {proc}: {exc}") from exc
+    # /proc mounted with hidepid hides other users' processes (pid 1 is the tell): the view would be incomplete.
+    if 1 not in pids or _hidepid(proc):
+        raise Unknown(f"{proc} does not show every process (hidepid)")
     for pid in pids:
         base = f"{proc}/{pid}"
         try:
@@ -96,6 +99,47 @@ def _proc_scan(
                 continue
             opened.setdefault(target, set()).add(pid)
     return opened, git_cwds
+
+
+def _hidepid(proc: str) -> bool:
+    try:
+        with open(f"{proc}/self/mountinfo", encoding="utf-8") as fh:
+            for line in fh:
+                fields = line.split()
+                if (
+                    len(fields) > 4
+                    and fields[4] == proc
+                    and "hidepid=" in line
+                    and "hidepid=0" not in line
+                ):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _ps_git_pids() -> set[int]:
+    """Every git process on this host (macOS `ps` lists all users' processes). Raises Unknown when ps fails."""
+    try:
+        res = subprocess.run(
+            ["ps", "-axo", "pid=,comm="],
+            capture_output=True,
+            text=True,
+            timeout=LEAF_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Unknown(f"ps failed: {exc}") from exc
+    if res.returncode != 0:
+        raise Unknown(f"ps exit {res.returncode}: {res.stderr.strip()[:200]}")
+    pids: set[int] = set()
+    for line in res.stdout.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            name = os.path.basename(parts[1].strip())
+            if name == "git" or name.startswith("git-"):
+                pids.add(int(parts[0]))
+    return pids
 
 
 def _lsof(args: list[str]) -> str:
@@ -139,6 +183,7 @@ class ProcessView:
     def git_cwds(self) -> list[tuple[int, str]]:
         if self.linux:
             return list(self._linux()[1])
+        everyone = _ps_git_pids()
         text = _lsof(["-a", "-c", "git", "-d", "cwd", "-Fpn"])
         rows: list[tuple[int, str]] = []
         pid = -1
@@ -147,7 +192,25 @@ class ProcessView:
                 pid = int(line[1:])
             elif line.startswith("n") and pid >= 0:
                 rows.append((pid, line[1:]))
+        # lsof run by this user does not see other users' processes: a git pid that ps lists and lsof could not place
+        # (another user's, or one that started between the two calls) makes the view incomplete, so nothing is removed.
+        unseen = everyone - {p for p, _ in rows} - set(_ps_git_pids_gone(everyone))
+        if unseen:
+            raise Unknown(f"cannot read the cwd of git pid(s) {sorted(unseen)}")
         return rows
+
+
+def _ps_git_pids_gone(pids: set[int]) -> list[int]:
+    """The pids that exited since ps listed them (they hold nothing now)."""
+    gone = []
+    for pid in pids:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            gone.append(pid)
+        except PermissionError:
+            pass
+    return gone
 
 
 def _inside(path: str, roots: list[str]) -> bool:
@@ -203,7 +266,11 @@ def reap_git(
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
         out(caller, f"git locks in {repo}: skipped, cannot read the repo ({exc})")
         return False
-    locks = git_lock_candidates(common)
+    try:
+        locks = git_lock_candidates(common)
+    except OSError as exc:
+        out(caller, f"git locks in {repo}: skipped, cannot list them ({exc})")
+        return False
     if not locks:
         return True
     roots = [str(common)] + [
@@ -226,6 +293,10 @@ def reap_git(
         try:
             st = lock.stat()
         except FileNotFoundError:
+            continue
+        except OSError as exc:
+            out(caller, f"KEPT {lock}: cannot stat it ({exc})")
+            ok = False
             continue
         age = now - st.st_mtime
         if age < min_age:
@@ -365,8 +436,10 @@ def reap_leases(caller: str, lease_py: Path, check: bool) -> bool:
     for line in (res.stdout + res.stderr).splitlines():
         if line.strip():
             out(caller, f"leases: {line.strip()}")
-    # --check exits 1 when it found an expired lease: a report, not a failure of the reaper.
-    return res.returncode == 0 or check
+    # --check exits 1 after listing an EXPIRED lease: a report, not a failure. Any other non-zero exit is a failure.
+    if res.returncode == 0:
+        return True
+    return check and res.returncode == 1 and "EXPIRED " in res.stdout
 
 
 # --- main -------------------------------------------------------------------------------------------------

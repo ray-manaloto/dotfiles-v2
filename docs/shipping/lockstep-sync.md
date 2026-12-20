@@ -124,11 +124,12 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   The merge is never killed mid-write: a SIGTERM or Ctrl-C (a pitchfork restart, a lease kill) waits for it to finish,
   then stops the run, so no stale `index.lock` or half-written tree is left. A stale `index.lock` found later is named in
   the refusal.
-- **Lock reaper:** `sync:all` (run and `--trigger`, never `--status`) and `pr:land` first run
-  `unix/home/.config/mise/lib/lock_reaper.py`, and `maintenance:daily` runs it as `host:lock-reap` (owner ruling
+- **Lock reaper:** every foreground lock-step `run` and every `trigger` (`sync:all`, `pr:land`'s trigger and the
+  `sync-watch` cron; never `--status`, never in a guest) and `pr:land` first run `unix/home/.config/mise/lib/lock_reaper.py`, and `maintenance:daily` runs it as `host:lock-reap` (owner ruling
   2026-12-20, #1117). It removes only what the kernel proves unheld: `lease sweep`; a git `index.lock`, `HEAD.lock`,
   `ORIG_HEAD.lock`, `packed-refs.lock` or `refs/**/*.lock` older than an hour that no process has open while no git
-  process runs in that repo; and `scratchdaemon-*` lock-probe directories whose `*.flock` files are all free. A RETAINED
+  process runs in that repo (kept whenever the process view is incomplete: `/proc` with `hidepid`, or a git pid that
+  `ps` lists and `lsof` cannot place); and `scratchdaemon-*` lock-probe directories whose `*.flock` files are all free. A RETAINED
   project-lock marker of a real daemon is never removed (it means the guest state is unverified) and is printed with the
   command that clears it. A reaper failure prints a WARNING and the sync or land continues.
 - **Main CI gate:** otherwise only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded

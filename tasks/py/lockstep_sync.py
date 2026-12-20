@@ -2138,6 +2138,43 @@ def refresh_ready_receipts(
     return outcome
 
 
+LOCK_REAPER_TIMEOUT_S = 300
+
+
+def reap_locks(root: Path) -> None:
+    """Kernel-proven lock cleanup before a sync (owner ruling 2026-12-20, #1117): every foreground `run` and every
+    `trigger` (sync:all, pr:land's trigger and the sync-watch cron) on the lead host; a guest never gets here. Any
+    failure only warns: the sync continues."""
+    reaper = root / "unix/home/.config/mise/lib/lock_reaper.py"
+    if not reaper.is_file():
+        return
+    try:
+        rc = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(reaper),
+                "--caller",
+                "sync:all",
+                "--repo",
+                str(root),
+            ],
+            stdin=subprocess.DEVNULL,
+            timeout=LOCK_REAPER_TIMEOUT_S,
+            check=False,
+        ).returncode
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        sys.stderr.write(
+            f"sync:all: WARNING the lock reaper did not finish ({exc}); the sync continues\n"
+        )
+        return
+    if rc != 0:
+        sys.stderr.write(
+            "sync:all: WARNING the lock reaper failed (see above); the sync continues\n"
+        )
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     refuse_in_guest("run the lock-step sync")
     root = Path(args.root)
@@ -2152,6 +2189,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             f"unknown target(s) {bad}; known: {', '.join(TARGETS)}, proj-<repo>",
             2,
         )
+    if args.lock_fd is None:
+        reap_locks(root)
     owned_fd, lock_rc = acquire_run_lock(args.lock_fd, args.wait)
     if lock_rc != 0:
         return lock_rc
@@ -2767,6 +2806,7 @@ def cmd_trigger(args: argparse.Namespace) -> int:
         # Before any state is written: no dirty marker, no runner.lock, no sync warnings.
         sys.stdout.write(f"sync:all: {GUEST_OWNER_LINE}\n")
         return 0
+    reap_locks(Path(args.root))
     state = state_dir()
     tmp = state / f".dirty.{os.getpid()}"
     tmp.write_text(

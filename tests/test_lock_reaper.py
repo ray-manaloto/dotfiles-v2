@@ -204,3 +204,39 @@ def test_runner_log_rotates_past_the_cap(tmp_path: Path) -> None:
     log.write_bytes(b"y")
     mod.rotate_runner_log(log, limit=10)
     assert log.exists()
+
+
+def test_macos_view_is_unknown_when_ps_lists_a_git_pid_lsof_cannot_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Another user's git: ps lists it, this user's lsof cannot read its cwd, so nothing may be removed.
+    me = os.getpid()
+    monkeypatch.setattr(lr, "_ps_git_pids", lambda: {me})
+    monkeypatch.setattr(lr, "_lsof", lambda _a: "")
+    with pytest.raises(lr.Unknown):
+        lr.ProcessView(linux=False).git_cwds()
+    monkeypatch.setattr(lr, "_lsof", lambda _a: f"p{me}\nn/somewhere\n")
+    assert lr.ProcessView(linux=False).git_cwds() == [(me, "/somewhere")]
+
+
+def test_proc_scan_is_unknown_without_pid_one(tmp_path: Path) -> None:
+    (tmp_path / "42").mkdir()
+    with pytest.raises(lr.Unknown):
+        lr._proc_scan(str(tmp_path))
+
+
+def test_lease_check_exit_one_counts_only_with_an_expired_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    lease_py = tmp_path / "lease.py"
+    lease_py.write_text("", encoding="utf-8")
+
+    def fake(stdout: str, rc: int):
+        return lambda *a, **k: subprocess.CompletedProcess(
+            a, rc, stdout=stdout, stderr=""
+        )
+
+    monkeypatch.setattr(lr.subprocess, "run", fake("EXPIRED abc name pid=1\n", 1))
+    assert lr.reap_leases("t", lease_py, check=True)
+    monkeypatch.setattr(lr.subprocess, "run", fake("Traceback\n", 1))
+    assert not lr.reap_leases("t", lease_py, check=True)

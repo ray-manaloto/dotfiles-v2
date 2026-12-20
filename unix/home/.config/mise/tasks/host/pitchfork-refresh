@@ -209,18 +209,27 @@ fi
 # of the lock holder, so the lock is held for the child's whole life, including its EXIT restore, and the kernel frees
 # it the moment the holder dies by any means. Nothing is ever stale and nothing is removed by age. A run that finds it
 # held waits up to DOTFILES_PITCHFORK_LOCK_WAIT_S (default 600 s), then probes again: the holder has usually refreshed
-# the supervisor by then. The lock file is $XDG_STATE_HOME/dotfiles-v2/pitchfork-refresh.lock, so each dev container
-# has its own. Known limits: a copy of this task from before the flock (the pid file refresh.lock) does not see it;
-# and the lock belongs to the flock_exec parent, so a SIGKILL that reaches only that parent (not the process group)
+# the supervisor by then. The lock file sits in the supervisor's own state dir (pitchfork's default: ~/.local/state on
+# macOS, XDG_STATE_HOME on Linux, or PITCHFORK_STATE_DIR), so every run against one supervisor takes the same lock and
+# each dev container has its own. It is supervisor-refresh.lock, not the old pid file refresh.lock, which an older copy
+# of this task may still create and delete. Known limits: an older copy of this task does not see this lock; and the
+# lock belongs to the flock_exec parent, so a SIGKILL that reaches only that parent (not the process group)
 # frees it while this child may still be restoring daemons. A group-wide kill, a timeout or Ctrl-C takes both.
+if [ "$(uname -s)" = Darwin ]; then
+	state_dir="${PITCHFORK_STATE_DIR:-${HOME}/.local/state/pitchfork}"
+else
+	state_dir="${PITCHFORK_STATE_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/pitchfork}"
+fi
 if [ -z "${DOTFILES_PITCHFORK_REFRESH_LOCKED:-}" ]; then
 	lock_helper="$(cd "$(dirname "$0")/../../lib" && pwd)/flock_exec.py"
 	[ -f "${lock_helper}" ] || fail "cannot find the lock helper $(tilde "${lock_helper}")"
+	mkdir -p "${state_dir}" || fail "cannot create ${state_dir}"
+	case "${state_dir}" in /*) ;; *) fail "the pitchfork state dir ${state_dir} is not absolute" ;; esac
 	echo "pitchfork-refresh: taking the refresh lock (waits up to ${lock_wait}s for another refresh)"
 	locked_rc=0
-	DOTFILES_PITCHFORK_REFRESH_LOCKED=1 python3 -I -B "${lock_helper}" --wait "${lock_wait}" pitchfork-refresh -- "$0" "$@" || locked_rc=$?
+	DOTFILES_PITCHFORK_REFRESH_LOCKED=1 python3 -I -B "${lock_helper}" --wait "${lock_wait}" --lock-dir "${state_dir}" supervisor-refresh -- "$0" "$@" || locked_rc=$?
 	if [ "${locked_rc}" = 75 ]; then
-		fail "another refresh still holds the pitchfork-refresh lock after ${lock_wait}s; rerun once it ends"
+		fail "another refresh still holds $(tilde "${state_dir}/supervisor-refresh.lock") after ${lock_wait}s; rerun once it ends"
 	fi
 	exit "${locked_rc}"
 fi
