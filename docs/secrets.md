@@ -82,7 +82,8 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   complete, so a guest agy shows neither the theme picker nor the pre-ticked "Terms of Service & Data Use"
   screen (#1070). agy 1.6.1 has no setting or flag for either. The data-sharing answer is saved with the Google
   account rather than in the guest (`/config` shows it as `Enable Telemetry`), so a guest keeps the account's
-  choice instead of offering the ticked box again. The user-level doctor check `agy-guest-onboarding` fails
+  choice instead of offering the ticked box again. Nothing in the guest sets or reads that value; it was off
+  when this was checked on 2026-12-20. The user-level doctor check `agy-guest-onboarding` fails
   wherever the agy seed is mounted and the cache does not mark onboarding complete.
 
 The seeded agy login is a consumer OAuth login: use it for humans and deterministic scripts only.

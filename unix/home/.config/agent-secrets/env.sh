@@ -46,13 +46,14 @@ for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 		fi
 		# agy shows a theme picker and a pre-ticked "Terms of Service & Data Use" screen until its onboarding cache
 		# marks onboarding complete; no setting or flag covers it (agy 1.6.1, #1070). The data-sharing answer is
-		# saved with the Google account, so the guest keeps the account's choice and never offers the ticked box
-		# (owner ruling: data sharing off). agy writes the file all-false on a fresh launch: rewrite it until both
+		# saved with the Google account, not here: skipping the screen keeps whatever the account holds (off per the
+		# owner ruling, read in /config as Enable Telemetry) and stops a guest from offering the ticked box again.
+		# Nothing local can set or read it. agy writes the file all-false on a fresh launch: rewrite it until both
 		# flags are true, then leave it alone. The agy-guest-onboarding doctor check reports a guest that is not.
 		_as_ob="${_as_agy}/cache/onboarding.json"
 		if ! grep -Eq '"onboardingComplete": *true' "${_as_ob}" 2>/dev/null ||
 			! grep -Eq '"consumerOnboardingComplete": *true' "${_as_ob}" 2>/dev/null; then
-			(umask 077 && mkdir -p "${_as_agy}/cache" &&
+			(umask 077 && mkdir -p "${_as_agy}/cache" && rm -f "${_as_ob}.tmp" &&
 				printf '%s\n' '{"consumerOnboardingComplete": true, "enterpriseOnboardingComplete": false, "onboardingComplete": true}' >"${_as_ob}.tmp" &&
 				mv -f "${_as_ob}.tmp" "${_as_ob}") || true
 		fi

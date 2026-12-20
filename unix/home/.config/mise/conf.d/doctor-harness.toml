@@ -21,7 +21,8 @@ timeout = "2m"
 # Guests only (a mounted agy login seed): agy 1.6.1 shows a theme picker and a pre-ticked "Terms of Service &
 # Data Use" screen until cache/onboarding.json marks onboarding complete (#1070). The data-sharing answer is saved
 # with the Google account, not in the guest, so the guest must never show that screen: Done with the box left
-# ticked would turn sharing back on for the account (owner ruling: data sharing off). Hosts skip.
+# ticked would turn sharing back on for the account (owner ruling: data sharing off). This check cannot read the
+# account value itself (only agy's /config shows it, as Enable Telemetry). Hosts skip.
 [doctor.checks.agy-guest-onboarding]
 description = "In guests with the seeded agy login, agy's onboarding cache is complete, so no theme picker or pre-ticked Terms & Data Use screen can appear"
 run = '''for d in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do [ -d "$d" ] || continue; if [ "${DOTFILES_AGY_GUEST_LOGIN:-}" = 1 ] || [ ! -s "$d/agy-oauth-token" ]; then echo "SKIP agy-guest-onboarding: no seeded agy login here"; exit 0; fi; f="$HOME/.gemini/antigravity-cli/cache/onboarding.json"; if grep -Eq '"onboardingComplete": *true' "$f" 2>/dev/null && grep -Eq '"consumerOnboardingComplete": *true' "$f" 2>/dev/null; then exit 0; fi; echo "agy-guest-onboarding: $f is missing or does not mark onboarding complete; agy would show the theme picker and the pre-ticked Terms & Data Use screen" >&2; exit 1; done'''
