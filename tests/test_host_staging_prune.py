@@ -90,7 +90,7 @@ def isolated_processes(monkeypatch, tmp_path):
     import mise_staging_prune
 
     monkeypatch.setattr(mise_staging_prune, "_worktree_refs", lambda: iter(()))
-    monkeypatch.setattr(mise_staging_prune, "_linux_process_refs", lambda _: iter(()))
+    monkeypatch.setattr(mise_staging_prune, "_linux_process_refs", lambda *_: iter(()))
     monkeypatch.setattr(mise_staging_prune, "_mac_process_refs", lambda: iter(()))
 
 
@@ -1236,7 +1236,7 @@ def test_mise_version_alias_is_not_a_reference(tmp_path: Path, monkeypatch) -> N
     (installs / "age" / "1.3.2").symlink_to("../age-7newbu5w")
 
     monkeypatch.setattr(staging, "_worktree_refs", lambda: iter(()))
-    monkeypatch.setattr(staging, "_linux_process_refs", lambda _: iter(()))
+    monkeypatch.setattr(staging, "_linux_process_refs", lambda *_: iter(()))
     monkeypatch.setattr(staging, "_mac_process_refs", lambda: iter(()))
     monkeypatch.setattr(staging, "_collect_ps_cmdlines", lambda: ([], None))
     monkeypatch.setattr(staging, "_collect_launchagent_refs", lambda _h: ([], None))
