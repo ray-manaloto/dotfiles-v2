@@ -135,9 +135,8 @@
   },
   "permissions": {
     "allow": [
-      "Bash(hc read *)",
-      "Bash(hc ls *)",
-      "Bash(hc get *)",
+      "Bash(herdr-app *)",
+      "Bash(hc *)",
       "Bash(agent-send *)",
       "Bash(mise run container:sync --target pc --sha *)",
       "Bash(MISE_YES=1 mise run container:sync --target pc --sha *)",
@@ -351,6 +350,9 @@
       "Bash(herdr-app *git*push*)",
       "Bash(herdr-app *git push*)",
       "Bash(herdr-app *\"git\"*\"push\"*)",
+      "Bash(hc *git*push*)",
+      "Bash(hc *git push*)",
+      "Bash(hc *\"git\"*\"push\"*)",
       "Bash(mise run gate:slot -- git*)",
       "Bash(MISE_YES=1 mise run gate:slot -- git*)",
       "Bash(mise run gate:slot -- gh*)",
@@ -529,7 +531,8 @@
       "Bash(gh pr close* -d*)",
       "Bash(gh pr * close*--delete-branch*)",
       "Bash(gh pr * close* -d*)",
-      "Bash(herdr-app *--no-verify*)"
+      "Bash(herdr-app *--no-verify*)",
+      "Bash(hc *--no-verify*)"
     ]
   },
   "autoCompactEnabled": true,

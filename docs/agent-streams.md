@@ -1,7 +1,9 @@
 # Launching agent streams
 
-One stream is one task agent working in its own `wt/<slug>` worktree. The shepherd starts a queued stream with one
-command and no owner step:
+One stream is one task agent working in its own `wt/<slug>` worktree. Any agent may open an agent tab itself with any
+`herdr-app` or `hc` command, with `--folder` set to a `mise run worktree:new` worktree; the managed Claude settings
+allow `Bash(herdr-app *)` and `Bash(hc *)` outright (owner ruling 2026-12-20, D161). The launcher is an optional
+helper that starts a queued stream with one command and checks it:
 
 ```sh
 ~/.local/bin/dotfiles-sanctioned agents:launch <slug>                           # launch
@@ -9,11 +11,9 @@ command and no owner step:
 ~/.local/bin/dotfiles-sanctioned agents:launch session-retro --arg WINDOW=latest --dry-run  # template stream
 ```
 
-The managed Claude settings allow exactly that form (`Bash(~/.local/bin/dotfiles-sanctioned agents:launch *)`, owner
-decision 2026-12-06 "Sanctioned form + drop tab.new allow"). `herdr-app do tab.new` itself has no allow rule, so a
-hand-built launch goes through the auto-mode classifier like any other unlisted command. The one other tab the launcher opens
-is a project lead's: `~/.local/bin/dotfiles-sanctioned container:project-lead-tab <repo> [--name N] [--space ID]`
-(docs/project-containers.md); the launcher validates those arguments itself and the tab runs the pinned `container:rc`.
+The launcher also opens a project lead's tab: `~/.local/bin/dotfiles-sanctioned container:project-lead-tab <repo>
+[--name N] [--space ID]` (docs/project-containers.md); it validates those arguments itself and the tab runs the pinned
+`container:rc`.
 
 ## Queueing a stream: a merged PR
 
@@ -200,9 +200,9 @@ CI and repo scope skip it.
 
 - The `DOTFILES_TRUSTED_ROOT` check stops accidental direct runs; it is not the boundary. Running the module by
   hand with a forged variable is not covered by any allow rule, so it goes through the classifier like any other
-  unlisted command. The boundary is the permission layer: only the sanctioned form runs prompt-free.
-- Another tab started by hand, for example `claude --bg` or `herdr-app do tab.new` approved by the classifier, is
-  not checked by the launcher; the doctor row reports it afterwards.
+  unlisted command.
+- A tab started by hand, for example `claude --bg` or `herdr-app do tab.new`, is not checked by the launcher; the
+  doctor row reports it afterwards.
 - The plain `mise run agents:launch` form (never use it; sanctioned-legacy-ok) runs the copy of the task in the
   caller's own checkout (`[task_config]` includes `unix/home/.config/mise/tasks`), so it is never allowed; only the sanctioned form, which runs the pinned
   export of `origin/main`, is (tests/test_dotfiles_sanctioned.py shows both).

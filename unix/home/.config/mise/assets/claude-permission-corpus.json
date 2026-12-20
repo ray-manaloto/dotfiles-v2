@@ -211,8 +211,28 @@
     },
     {
       "command": "herdr-app do tab.new --space 1 --name t --folder /x",
-      "verdict": "free",
-      "reason": "tab.new has no allow or deny rule (owner decision 2026-12-06 dropped its allow), so the auto-mode classifier reviews it: agents open owner-requested watched tabs this way; queued dotfiles-v2 streams use dotfiles-sanctioned agents:launch."
+      "verdict": "allow",
+      "reason": "Every herdr-app and hc command is allowed (owner ruling 2026-12-20, D161): any agent opens watched agent tabs itself; agents:launch is an optional helper. Push and --no-verify wrappers stay denied, and deny beats allow."
+    },
+    {
+      "command": "hc run --bg codex",
+      "verdict": "allow"
+    },
+    {
+      "command": "hc send t1 hello",
+      "verdict": "allow"
+    },
+    {
+      "command": "hc exec git push",
+      "verdict": "deny"
+    },
+    {
+      "command": "hc run \"git push origin main\"",
+      "verdict": "deny"
+    },
+    {
+      "command": "hc send t1 \"git commit --no-verify\"",
+      "verdict": "deny"
     },
     {
       "command": "~/.local/bin/dotfiles-sanctioned container:project-up knowledge-base-v2",
@@ -256,15 +276,15 @@
     },
     {
       "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/knowledge-base-v2\",\"--name\",\"kb-lead\"]'",
-      "verdict": "free"
+      "verdict": "allow"
     },
     {
       "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"claude\"]'",
-      "verdict": "free"
+      "verdict": "allow"
     },
     {
       "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"bash\",\"-c\",\"id\"]'",
-      "verdict": "free"
+      "verdict": "allow"
     },
     {
       "command": "~/.local/bin/dotfiles-sanctioned agents:launch fix-flake",

@@ -1,7 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 
 [doctor.checks.container-sync-allow]
-description = "Claude allow rules for mise tasks stay limited to the in-place pc container:sync --sha form plus the pinned dotfiles-sanctioned launcher and its owner-approved agents:launch and pr:reship forms (the sanctioned tasks are never allowed as worktree-resolved mise run forms, and herdr tab.new has no allow rule, so a hand-built tab goes to the auto-mode classifier; the prompt-free forms of the project guest rebuild and project lead tab are dotfiles-sanctioned container:project-up and container:project-lead-tab)"
+description = "Claude allow rules for mise tasks stay limited to the in-place pc container:sync --sha form plus the pinned dotfiles-sanctioned launcher and its owner-approved agents:launch and pr:reship forms (the sanctioned tasks are never allowed as worktree-resolved mise run forms; the project guest rebuild and project lead tab run prompt-free as dotfiles-sanctioned container:project-up and container:project-lead-tab)"
 timeout = "30s"
 run = '''
 set -eu
@@ -13,7 +13,6 @@ jq -e '
   and ([.permissions.allow[] | select(test("^Bash\\(([A-Za-z_][A-Za-z0-9_]*=[^ ]* )*([^ ]*/)?mise( |\\))")) | select(test("container:sync") | not)] | length == 0)
   and ([.permissions.allow[] | select(test("pr:ship|pr:finish|pr:reship|proof:publish|release:tag|gh:dispatch|gh:reply|agents:launch")) | select(test("^Bash\\(~/\\.local/bin/dotfiles-sanctioned ") | not)] | length == 0)
   and ([.permissions.allow[] | select(test("dotfiles-sanctioned"))] == ["Bash(~/.local/bin/dotfiles-sanctioned *)", "Bash(~/.local/bin/dotfiles-sanctioned agents:launch *)", "Bash(~/.local/bin/dotfiles-sanctioned pr:reship *)"])
-  and ([.permissions.allow[] | select(test("tab\\.new"))] | length == 0)
   and (["Edit(~/.local/share/dotfiles-v2/trusted/**)","Edit(~/.local/bin/dotfiles-sanctioned)"] - .permissions.deny | length == 0)
   and (.autoMode.allow | any(startswith("Standing in-place pc resync:")))
   and (["Bash(*container:sync*--target all*)","Bash(*container:sync*--target mac*)","Bash(*container:sync*--target=*)","Bash(*container:sync*--host*)","Bash(*container:sync*--ref*)","Bash(*container:sync* ::: *)","Bash(*container:sync*container:up*)"]
