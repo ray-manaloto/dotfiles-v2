@@ -911,6 +911,16 @@
       "command": "gh pr close 5 -d",
       "verdict": "deny",
       "reason": "Deletes the remote head branch (ref deletion is always blocked)."
+    },
+    {
+      "command": "gh pr revert 5",
+      "verdict": "free",
+      "reason": "Publishes a new remote branch, so the auto-mode check decides."
+    },
+    {
+      "command": "gh issue develop 1 --name x",
+      "verdict": "free",
+      "reason": "Publishes a new remote branch, so the auto-mode check decides."
     }
   ],
   "known_gaps": [

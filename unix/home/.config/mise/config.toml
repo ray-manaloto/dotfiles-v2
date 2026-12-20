@@ -534,7 +534,8 @@ if [ -d ~/.config/jouet/rules ]; then
   for f in ~/.config/jouet/rules/*; do
     [ -L "$f" ] || continue
     case "$(readlink "$f" 2>/dev/null || true)" in
-      *"/.config/jouet/rules/"*) rm -f "$f" ;;
+      # Only the links mise dotfiles made (symlink-each targets inside the repo checkout).
+      */unix/home/.config/mise/../../.config/jouet/rules/*) rm -f "$f" ;;
     esac
   done
   rmdir ~/.config/jouet/rules 2>/dev/null || true
