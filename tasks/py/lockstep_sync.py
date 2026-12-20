@@ -2961,9 +2961,11 @@ def held_crash_loop_lines(held: dict[str, str]) -> list[str]:
             continue
         if parts[0] == "true":
             target = name.removeprefix("ctr-")
+            # The same Docker target the probe used, so the logs come from this guest, not the local default.
+            logs = shlex.join([*docker_target(name), "logs", CTR_NAME])
             lines.append(
                 f"held {name} is CRASH-LOOPING (status {parts[2]}, RestartCount {parts[1]}): the hold hides it; "
-                f"read `docker logs {CTR_NAME}`, then `mise run container:up --target {target}`"
+                f"read `{logs}`, then `mise run container:up --target {target}`"
             )
     return lines
 

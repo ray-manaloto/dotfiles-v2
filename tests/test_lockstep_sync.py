@@ -1721,6 +1721,9 @@ def test_status_flags_a_held_guest_that_is_crash_looping(
     else:
         (line,) = lines
         assert expect in line
+        if "CRASH-LOOPING" in line:
+            # The logs command names the same Docker target as the probe, not the local default context.
+            assert "docker --context desktop-linux logs dotfiles-v2" in line
     assert mod.held_crash_loop_lines({}) == [] and len(probed) == 1
 
 

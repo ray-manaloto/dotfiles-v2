@@ -575,7 +575,7 @@ settle_restart_backoff() {
 		# The daemon may have applied it anyway (a failure reported over ssh after the change), so the record
 		# stays armed and the restore (idempotent) runs now; a failed restore is retried by the EXIT trap.
 		echo "container:up: WARN refusing to recreate ${name}: docker update --restart=no reported a failure; restoring restart policy ${policy} in case it was applied." >&2
-		restore_settled_guest || true
+		restore_settled_guest start || true
 		return 1
 	}
 	for ((try = 0; try < restart_settle_tries; try++)); do
@@ -586,12 +586,12 @@ settle_restart_backoff() {
 				return 3
 			fi
 			# It came up and stayed up: give its policy back and let the normal session checks decide.
-			restore_settled_guest || return 1
+			restore_settled_guest start || return 1
 			return 0
 		fi
 		sleep 2
 	done
-	restore_settled_guest || true
+	restore_settled_guest start || true
 	echo "container:up: WARN refusing to recreate ${name}: it is still restarting after restarts were turned off, so live sessions cannot be ruled out." >&2
 	return 1
 }
@@ -720,6 +720,26 @@ run_pre_remove() {
 	return 1
 }
 
+# The command that puts the guest checkout back where it was before run_pre_remove moved it; run when
+# the old guest is kept after all (docker rm -f failed), so it never resumes over the new checkout.
+rollback_cmd=()
+# Prints a shell command restoring <dir> to <head> on <branch> (detached when no branch); prints nothing
+# without a head (a fresh clone has nothing to go back to).
+checkout_restore_cmd() {
+	[[ $2 =~ ^[0-9a-f]{40}$ ]] || return 0
+	if [[ -n $3 ]]; then
+		printf "git -C '%s' -c core.hooksPath=/dev/null checkout -q -B '%s' '%s'" "$1" "$3" "$2"
+	else
+		printf "git -C '%s' -c core.hooksPath=/dev/null checkout -q --detach '%s'" "$1" "$2"
+	fi
+}
+run_rollback() {
+	((${#rollback_cmd[@]})) || return 0
+	"${rollback_cmd[@]}" && return 0
+	echo "container:up: WARN could not put the ${name} guest checkout back (output above); the kept guest now sees the new checkout" >&2
+	return 1
+}
+
 remove_container_for_recreate() {
 	local expected="$1"
 	shift
@@ -750,6 +770,8 @@ remove_container_for_recreate() {
 		return 1
 	}
 	"${dcmd[@]}" rm -f "${container_id}" >/dev/null || {
+		# The old guest stays: put its checkout back before it resumes.
+		run_rollback || true
 		release_pause
 		return 1
 	}
@@ -927,6 +949,11 @@ up_pc() {
 				launch_name="${name}-candidate-${profile_tmp_dir##*.}"
 			fi
 		else
+			local remote_state remote_head remote_branch remote_restore
+			remote_state="$(ssh -o BatchMode=yes "${host}" "printf '%s|%s' \"\$(git -C '${remote_dir}' rev-parse -q --verify HEAD)\" \"\$(git -C '${remote_dir}' symbolic-ref -q --short HEAD)\"")" || remote_state=""
+			IFS='|' read -r remote_head remote_branch <<<"${remote_state}"
+			remote_restore="$(checkout_restore_cmd "${remote_dir}" "${remote_head}" "${remote_branch}")"
+			[[ -z ${remote_restore} ]] || rollback_cmd=(ssh -o BatchMode=yes "${host}" "${remote_restore}")
 			pre_remove_cmd=(ssh -o BatchMode=yes "${host}" "${remote_checkout_cmd}")
 			remove_container_for_recreate "${existing_snapshot}" "${pc_docker[@]}" || {
 				[[ $? -eq 10 ]] && return 0
@@ -1107,6 +1134,11 @@ up_mac() {
 
 	if needs_recreate "${want_image}" "${ts_hostname}" false false env -u DOCKER_HOST docker --context desktop-linux; then
 		preflight_image "${want_image}" false mac env -u DOCKER_HOST docker --context desktop-linux || return 1
+		local local_head local_branch local_restore
+		local_head="$(git -C "${local_dir}" rev-parse -q --verify HEAD)" || local_head=""
+		local_branch="$(git -C "${local_dir}" symbolic-ref -q --short HEAD)" || local_branch=""
+		local_restore="$(checkout_restore_cmd "${local_dir}" "${local_head}" "${local_branch}")"
+		[[ -z ${local_restore} ]] || rollback_cmd=(bash -c "${local_restore}")
 		pre_remove_cmd=(apply_local_checkout "${local_dir}" "${checkout_target}")
 		remove_container_for_recreate "${existing_snapshot}" env -u DOCKER_HOST docker --context desktop-linux || {
 			[[ $? -eq 10 ]] && return 0

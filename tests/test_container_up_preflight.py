@@ -143,7 +143,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
               case "$(ps -o args= -p "$p" 2>/dev/null)" in *tasks/container/up*) top=$p ;; esac
               p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); [ -n "$p" ] || break
             done
-            [ -n "$top" ] && kill -TERM "$top"
+            [ -n "$top" ] && kill -TERM "$top" && : >"$TERM_SENT"
             printf 'true|true|0|0\\n'
           elif [ "${RESTART_NEVER_SETTLES:-false}" = true ]; then printf 'true|true|0|0\\n'
           elif [ "${RESTART_COMES_UP:-false}" = true ]; then printf 'false|true|4242|0\\n'
@@ -205,6 +205,9 @@ if [ "${1:-}" = unpause ]; then
   [ -e "$PAUSED_STATE" ] || exit 1
   rm -f "$PAUSED_STATE"; exit 0
 fi
+if [ "${1:-}" = rm ] && [ "${RM_FAIL:-false}" = true ]; then
+  echo "Error response from daemon: removal failed" >&2; exit 1
+fi
 if [ "${1:-}" = rm ]; then
   # Like Docker, removing a container that is already gone fails. Exactly one
   # caller can claim an ID because mkdir is atomic: no lock, sleep or retry.
@@ -241,12 +244,14 @@ exit 0
     _write_executable(
         tools / "ssh",
         """#!/bin/sh
+case "$*" in *'checkout -q'*) printf 'ssh %s\\n' "$*" >>"$CHECKOUT_LOG" ;; esac
 case "$*" in
   *project-locks*) echo LOCKED; cat >/dev/null ;;
   *agents:register*) printf '%s' "$KEYS" ;;
   *'printf "%s" "$HOME"'*) printf '/tmp/pc-home' ;;
   *'test -s'*) exit 0 ;;
   *'checkout -q -B'*) [ "${CHECKOUT_FAIL:-false}" != true ] || exit 128 ;;
+  *symbolic-ref*) printf 'dddddddddddddddddddddddddddddddddddddddd|main' ;;
   *FETCH_HEAD*) echo eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee ;;
 esac
 exit 0
@@ -260,9 +265,12 @@ exit 0
         tools / "git",
         f"""#!/bin/sh
 if [ "${{1:-}}" = -C ] && [ "${{2:-}}" = "$HOME/dev/containers/dotfiles-v2" ]; then
+  case "$*" in *'checkout -q'*) printf 'git %s\\n' "$*" >>"$CHECKOUT_LOG" ;; esac
   case "$*" in
     *'checkout -q -B'*) [ "${{CHECKOUT_FAIL:-false}}" != true ] || exit 128 ;;
     *rev-parse*FETCH_HEAD*) echo {"e" * 40} ;;
+    *'rev-parse -q --verify HEAD'*) echo {"d" * 40} ;;
+    *symbolic-ref*) echo main ;;
   esac
   exit 0
 fi
@@ -286,6 +294,8 @@ exec {real_git} "$@"
         "SINGLETON_STATE": str(singleton_state),
         "PAUSED_STATE": str(tmp_path / "paused-state"),
         "RESTART_UPDATED": str(tmp_path / "restart-updated"),
+        "CHECKOUT_LOG": str(tmp_path / "checkout.log"),
+        "TERM_SENT": str(tmp_path / "term-sent"),
         "DOTFILES_RESTART_SETTLE_TRIES": "2",
         "KEYS": str(keys),
         "PC_IMAGE_ID": PC_IMAGE_ID,
@@ -764,6 +774,8 @@ def test_an_update_that_applies_then_reports_failure_still_restores_the_policy(
     no = verbs.index("update --restart=no existing-container-id")
     back = verbs.index("update --restart=on-failure:5 existing-container-id")
     assert no < back, (verbs, result.stderr)
+    # It finished its scheduled restart and stopped: started again, before the record is cleared.
+    assert back < verbs.index("start existing-container-id"), verbs
 
 
 def test_a_run_killed_while_settling_restores_the_restart_policy(
@@ -789,6 +801,26 @@ def test_a_run_killed_while_settling_restores_the_restart_policy(
     no = verbs.index("update --restart=no existing-container-id")
     back = verbs.index("update --restart=on-failure:5 existing-container-id")
     assert no < back, (verbs, result.stderr)
+    # TERM was delivered and the run ended through it, not through the settle timeout.
+    assert Path(env["TERM_SENT"]).exists(), result.stderr
+    assert "still restarting" not in result.stderr
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_a_failed_removal_puts_the_checkout_back_before_the_old_guest_resumes(
+    tmp_path: Path, target: str
+) -> None:
+    # #1051: the checkout moves before `docker rm -f`; when the removal fails the old guest is kept, so
+    # its checkout goes back to the branch and commit it had.
+    env, _log = _harness(tmp_path)
+    result = _run(target, {**env, "SIMULATE_EXISTING": "true", "RM_FAIL": "true"})
+
+    assert result.returncode != 0
+    moves = Path(env["CHECKOUT_LOG"]).read_text(encoding="utf-8").splitlines()
+    assert len(moves) == 2, (moves, result.stderr)
+    assert "d" * 40 not in moves[0], moves
+    # pc's command is shell-quoted for ssh, mac's runs through bash -c.
+    assert moves[1].replace("'", "").endswith(f"checkout -q -B main {'d' * 40}"), moves
 
 
 def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) -> None:
