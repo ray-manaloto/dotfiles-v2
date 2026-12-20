@@ -41,7 +41,7 @@ fi
 # (seen: "plugin vfox-jdx-vfox-gcloud is not installed", #1055), so the text exit status decides too.
 echo "mise-doctor-clean: checking the exit status of text-form mise -C ~ doctor"
 if ! text_out=$(mise -C "$HOME" doctor </dev/null 2>&1); then
-  printf '%s\n' "$text_out" | grep -E -A40 '^[0-9]+ problems? found:'
+  printf '%s\n' "$text_out" | grep -E -A80 '^[0-9]+ problems? found:' || printf '%s\n' "$text_out" | tail -n 40
   echo "mise-doctor-clean: text-form mise -C ~ doctor exited non-zero"
   exit 1
 fi

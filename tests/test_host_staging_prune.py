@@ -783,3 +783,158 @@ def test_harden_bins_and_integrity_skip_only_vcpkg_scratch(
     other_pkg.chmod(0o755)
     errs, _ = doc_mod.check_mise_binary_integrity(repo_root)
     assert any("npm-x" in e for e in errs), errs
+
+
+def _backend_toml(tool_dir: Path, short: str, full: str) -> None:
+    tool_dir.mkdir(parents=True, exist_ok=True)
+    (tool_dir / ".mise.backend.toml").write_text(
+        f'short = "{short}"\nfull = "{full}"\nexplicit_backend = true\n',
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("uninstall_fails", [False, True])
+def test_host_prune_never_strands_plugin_installs(
+    tmp_path: Path, uninstall_fails: bool
+) -> None:
+    """#1055: a plugin is removed only after the versions installed under it; installs already
+    left without their plugin are swept; non-plugin installs and declared tools stay."""
+    home = tmp_path / "home"
+    data = home / ".local/share/mise"
+    installs = data / "installs"
+    plugins = data / "plugins"
+    mise_dir = home / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        '[tools]\n"vfox:acme/vfox-kept" = "2.0.0"\n', encoding="utf-8"
+    )
+
+    # Left by an earlier run: plugin gone, version and its own alias link stay (vfox-jdx-vfox-gcloud).
+    orphan = installs / "vfox-acme-vfox-demo"
+    _backend_toml(orphan, "vfox:acme/vfox-demo", "vfox:acme/vfox-demo")
+    (orphan / "1.0.0").mkdir()
+    (orphan / "latest").symlink_to("./1.0.0")
+    # Stale registered plugin with a version installed under it.
+    stale = installs / "vfox-acme-vfox-stale"
+    _backend_toml(stale, "vfox:acme/vfox-stale", "vfox:acme/vfox-stale")
+    (stale / "3.0.0").mkdir()
+    (plugins / "vfox-acme-vfox-stale").mkdir(parents=True)
+    # Declared tool whose plugin is missing: never swept.
+    kept = installs / "vfox-acme-vfox-kept"
+    _backend_toml(kept, "vfox:acme/vfox-kept", "vfox:acme/vfox-kept")
+    (kept / "2.0.0").mkdir()
+    # Orphan plugin dir sharing a name with a core install: the install is not the plugin's.
+    core = installs / "node"
+    _backend_toml(core, "node", "core:node")
+    (core / "24.0.0").mkdir()
+    (plugins / "node").mkdir()
+    # Unreadable backend metadata under a stale plugin dir: kept, never guessed.
+    broken = installs / "vfox-acme-vfox-broken"
+    broken.mkdir(parents=True)
+    (broken / ".mise.backend.toml").write_text("short = [", encoding="utf-8")
+    (broken / "1.0.0").mkdir()
+    (plugins / "vfox-acme-vfox-broken").mkdir()
+    # No backend metadata, symlinked version only (asdf-vcpkg on the Mac host): kept with its plugin.
+    nometa = installs / "asdf-acme"
+    nometa.mkdir(parents=True)
+    (nometa / "1.0.0").symlink_to(tmp_path)
+    (plugins / "asdf-acme").mkdir()
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "mise-calls.log"
+    _write_exec(
+        bin_dir / "lsof",
+        f"#!/bin/sh\nprintf 'p{os.getpid()}\\0\\nfcwd\\0n/\\0\\nftxt\\0n/bin/sh\\0\\n'\n",
+    )
+    _write_exec(
+        bin_dir / "git", f"#!/bin/sh\nprintf 'worktree %s\\0\\0' '{tmp_path}'\n"
+    )
+    _write_exec(
+        bin_dir / "ps",
+        f"#!/bin/sh\nif [ \"$2\" = 'pid=,uid=,stat=' ]; then echo '{os.getpid()} {os.getuid()} S'; else echo '/bin/zsh -i'; fi\n",
+    )
+    stale_uninstall = "exit 1" if uninstall_fails else f'rm -rf "{stale / "3.0.0"}"'
+    _write_exec(
+        bin_dir / "mise",
+        f"""#!/bin/sh
+printf 'ARGS=%s\\n' "$*" >> "{log_file}"
+case " $* " in
+  *" ls --prunable --json "*) printf '{{}}' ;;
+  *" ls --installed --json "*) printf '{{}}' ;;
+  *" plugins ls "*) printf 'vfox-acme-vfox-stale\\n' ;;
+  *" plugins uninstall vfox-acme-vfox-stale "*) rm -rf "{plugins / "vfox-acme-vfox-stale"}" ;;
+  *" uninstall --all --yes vfox:acme/vfox-stale "*) {stale_uninstall} ;;
+  *" uninstall --all --yes vfox:acme/vfox-demo "*) rm -rf "{orphan / "1.0.0"}" "{orphan / "latest"}" ;;
+  *" doctor --json "*) printf '{{}}' ;;
+  *) exit 0 ;;
+esac
+""",
+    )
+    sys_py_dir = str(Path(shutil.which("python3") or sys.executable).parent)
+    base_env = {
+        "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin",
+        "HOME": str(home),
+        "MISE_DATA_DIR": str(data),
+        "MISE_STATE_DIR": str(home / ".local/state/mise"),
+    }
+    prune_script = (
+        _repo_root() / "unix" / "home" / ".config" / "mise" / "tasks" / "host" / "prune"
+    )
+
+    dry = subprocess.run(
+        ["bash", str(prune_script)],
+        env={**base_env, "usage_apply": "false"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dry.returncode == 0, dry.stderr
+    assert (
+        "WOULD UNINSTALL install left without its plugin: vfox:acme/vfox-demo (1.0.0)"
+        in dry.stdout
+    )
+    assert (
+        "WOULD UNINSTALL versions of stale plugin vfox-acme-vfox-stale: vfox:acme/vfox-stale (3.0.0)"
+        in dry.stdout
+    )
+    assert (orphan / "1.0.0").is_dir() and (stale / "3.0.0").is_dir()
+    assert "uninstall" not in log_file.read_text(encoding="utf-8")
+
+    applied = subprocess.run(
+        ["bash", str(prune_script)],
+        env={**base_env, "usage_apply": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert applied.returncode == 0, applied.stderr
+    calls = log_file.read_text(encoding="utf-8")
+    assert not (orphan / "1.0.0").exists(), applied.stdout
+    assert (
+        "UNINSTALLED install left without its plugin: vfox:acme/vfox-demo"
+        in applied.stdout
+    )
+    assert (kept / "2.0.0").is_dir() and "vfox:acme/vfox-kept" not in calls
+    assert (core / "24.0.0").is_dir() and not (plugins / "node").exists()
+    assert (broken / "1.0.0").is_dir() and (plugins / "vfox-acme-vfox-broken").is_dir()
+    assert (
+        "installs/vfox-acme-vfox-broken has entries but no readable plugin backend"
+        in applied.stdout
+    )
+    assert (nometa / "1.0.0").is_symlink() and (plugins / "asdf-acme").is_dir()
+    if uninstall_fails:
+        # Never the #1055 state: the plugin stays while its version does.
+        assert (stale / "3.0.0").is_dir() and (
+            plugins / "vfox-acme-vfox-stale"
+        ).is_dir()
+        assert "plugins uninstall vfox-acme-vfox-stale" not in calls
+        assert "KEEP  stale mise plugin: vfox-acme-vfox-stale" in applied.stdout
+    else:
+        assert (
+            not (stale / "3.0.0").exists()
+            and not (plugins / "vfox-acme-vfox-stale").exists()
+        )
+        assert calls.index("uninstall --all --yes vfox:acme/vfox-stale") < calls.index(
+            "plugins uninstall vfox-acme-vfox-stale"
+        )
