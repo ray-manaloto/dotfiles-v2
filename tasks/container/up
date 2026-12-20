@@ -308,16 +308,31 @@ prepare_guest_state() {
 
 # Write the env file the guest's shells source (/etc/dotfiles-v2-guest/env.sh, a read-only bind) atomically. Called only
 # after the session gate has passed (or found the guest stopped), so a deferred recreate never changes the env file a
-# live guest reads.
+# live guest reads. The previous file is kept as env.sh.prev so a rollback that restarts the old guest restores it
+# (restore_guest_env), keeping that guest's env file equal to its launch env.
+guest_env_dir=""
 publish_guest_env() {
-	local ssh_host="$1" etc_dir env_file
+	local ssh_host="$1" etc_dir env_file q
 	[[ $(jq '.binds | length' <<<"${guest_state}") -gt 0 ]] || return 0
 	etc_dir="$(jq -r '.binds[] | select(.[1] == "/etc/dotfiles-v2-guest") | .[0]' <<<"${guest_state}")"
 	[[ ${etc_dir} == /* ]] || return 1
 	env_file="$(jq -r '"# Written by container:up from docker/ubuntu/guest-state.json; do not edit.",
 		(.env | to_entries[] | "export \(.key)=\(.value | @sh)")' <<<"${guest_state}")" || return 1
+	q="$(printf '%q' "${etc_dir}")"
 	printf '%s\n' "${env_file}" | ssh -o BatchMode=yes "${ssh_host}" \
-		"set -eu; umask 022; cat >$(printf '%q' "${etc_dir}/env.sh.tmp"); mv -f $(printf '%q' "${etc_dir}/env.sh.tmp") $(printf '%q' "${etc_dir}/env.sh")"
+		"set -eu; umask 022; rm -f ${q}/env.sh.prev; if [ -e ${q}/env.sh ]; then cp -p ${q}/env.sh ${q}/env.sh.prev; fi; cat >${q}/env.sh.tmp; mv -f ${q}/env.sh.tmp ${q}/env.sh" || return 1
+	guest_env_dir="${etc_dir}"
+}
+
+# Put back the env file publish_guest_env replaced (none before the first publish: the old guest had no bind to read it).
+restore_guest_env() {
+	[[ -n ${guest_env_dir} ]] || return 0
+	local q
+	q="$(printf '%q' "${guest_env_dir}")"
+	ssh -o BatchMode=yes "${host}" "set -eu; if [ -e ${q}/env.sh.prev ]; then mv -f ${q}/env.sh.prev ${q}/env.sh; fi" </dev/null || {
+		echo "could not restore ${guest_env_dir}/env.sh from env.sh.prev; restore it before starting ${name}" >&2
+		return 1
+	}
 }
 
 # Install the guest's own tools (lazy in config.container.toml, so no other guest carries them) and start its declared
@@ -351,6 +366,7 @@ workspace_before=""
 rollback_image=""
 restart_stopped_guest() {
 	[[ -n ${stopped_guest_id} ]] || return 0
+	restore_guest_env || return 1
 	"${pc_docker[@]}" start "${stopped_guest_id}" >/dev/null </dev/null || {
 		echo "could not restart ${name}; start it with: docker start ${stopped_guest_id}" >&2
 		return 1
