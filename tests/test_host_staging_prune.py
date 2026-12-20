@@ -228,6 +228,34 @@ def test_find_orphaned_staging_dirs_and_host_hygiene(
     ):
         assert not any(str(protected) in e for e in hygiene_errs)
 
+    # An orphan plugin dir names the #1055 remedy only when host:prune keeps it (plugin-backed versions remain).
+    for name, full in (
+        ("vfox-acme-vfox-held", "vfox:acme/vfox-held"),
+        ("acme-tool", "aqua:acme/tool"),
+        ("bare-tool", "node"),
+    ):
+        (fx["data_dir"] / "plugins" / name).mkdir(parents=True)
+        (fx["data_dir"] / "installs" / name / "1.0.0").mkdir(parents=True)
+        (fx["data_dir"] / "installs" / name / ".mise.backend.toml").write_text(
+            f'short = "{full}"\nfull = "{full}"\n', encoding="utf-8"
+        )
+    plugin_errs = {
+        e.split("/plugins/")[-1].split(" ")[0]: e
+        for e in doc_mod.check_host_hygiene(_repo_root())[0]
+        if e.startswith("orphaned-plugin-dir:")
+    }
+    assert (
+        "versions remain in installs/vfox-acme-vfox-held"
+        in plugin_errs["vfox-acme-vfox-held"]
+    )
+    assert (
+        "`mise uninstall --all --yes vfox:acme/vfox-held`"
+        in plugin_errs["vfox-acme-vfox-held"]
+    )
+    assert "versions remain" not in plugin_errs["acme-tool"]
+    assert "no readable backend" in plugin_errs["bare-tool"]
+    assert "mise uninstall" not in plugin_errs["bare-tool"]
+
 
 def test_find_orphaned_staging_dirs_fails_closed_on_probe_errors(
     tmp_path: Path, monkeypatch, isolated_processes
@@ -818,6 +846,117 @@ def test_harden_bins_and_integrity_skip_only_vcpkg_scratch(
     other_pkg.chmod(0o755)
     errs, _ = doc_mod.check_mise_binary_integrity(repo_root)
     assert any("npm-x" in e for e in errs), errs
+
+
+def test_host_prune_keeps_a_plugin_while_versions_remain(tmp_path: Path) -> None:
+    """#1055: a stale plugin (or orphan plugin dir) is never removed while versions stay installed
+    under it; one with nothing installed, or a same-named non-plugin install, is still removed."""
+    home = tmp_path / "home"
+    data = home / ".local/share/mise"
+    installs = data / "installs"
+    plugins = data / "plugins"
+    (home / ".config" / "mise").mkdir(parents=True)
+
+    def install(name: str, meta: bytes | None, *entries: str) -> Path:
+        tool_dir = installs / name
+        tool_dir.mkdir(parents=True)
+        if meta is not None:
+            (tool_dir / ".mise.backend.toml").write_bytes(meta)
+        for entry in entries:
+            (tool_dir / entry).mkdir()
+        (plugins / name).mkdir(parents=True)
+        return tool_dir
+
+    vfox = b'short = "vfox:acme/vfox-gc"\nfull = "vfox:acme/vfox-gc"\n'
+    install(
+        "vfox-acme-vfox-gc", vfox, "595.0.0"
+    )  # registered stale plugin, version remains
+    install("vfox-acme-vfox-dir", vfox, "1.0.0")  # orphan plugin dir, version remains
+    install("vfox-acme-vfox-nometa", None, "1.0.0")  # versions, no metadata: kept
+    install(
+        "vfox-acme-vfox-badutf", b'full = "\xff"\n', "1.0.0"
+    )  # unreadable metadata: kept
+    install(
+        "vfox-acme-vfox-bare", b'full = "node"\n', "1.0.0"
+    )  # backend-less full: kept
+    install("vfox-acme-vfox-empty", vfox)  # nothing installed: removed
+    # Pruned down to residue (no version left): the orphan plugin dirs are removed.
+    (install("vfox-acme-vfox-dsstore", None) / ".DS_Store").write_bytes(b"")
+    (install("vfox-acme-vfox-legacy", vfox) / ".mise.backend").write_text(
+        "vfox:acme/vfox-legacy\n"
+    )
+    (install("vfox-acme-vfox-dangling", vfox) / "latest").symlink_to("./9.9.9")
+    install(
+        "node", b'short = "node"\nfull = "core:node"\n', "24.0.0"
+    )  # not the plugin's: removed
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "mise-calls.log"
+    _write_exec(
+        bin_dir / "mise",
+        f"""#!/bin/sh
+printf 'ARGS=%s\\n' "$*" >> "{log_file}"
+case " $* " in
+  *" ls --prunable --json "*|*" ls --installed --json "*|*" doctor --json "*) printf '{{}}' ;;
+  *" plugins ls "*) printf 'vfox-acme-vfox-gc\\nvfox-acme-vfox-empty\\n' ;;
+  *" plugins uninstall vfox-acme-vfox-empty "*) rm -rf "{plugins / "vfox-acme-vfox-empty"}" ;;
+  *) exit 0 ;;
+esac
+""",
+    )
+    _write_exec(
+        bin_dir / "lsof",
+        f"#!/bin/sh\nprintf 'p{os.getpid()}\\0\\nfcwd\\0n/\\0\\nftxt\\0n/bin/sh\\0\\n'\n",
+    )
+    _write_exec(
+        bin_dir / "git", f"#!/bin/sh\nprintf 'worktree %s\\0\\0' '{tmp_path}'\n"
+    )
+    _write_exec(
+        bin_dir / "ps",
+        f"#!/bin/sh\nif [ \"$2\" = 'pid=,uid=,stat=' ]; then echo '{os.getpid()} {os.getuid()} S'; else echo '/bin/zsh -i'; fi\n",
+    )
+    sys_py_dir = str(Path(shutil.which("python3") or sys.executable).parent)
+    env = {
+        "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin",
+        "HOME": str(home),
+        "MISE_DATA_DIR": str(data),
+        "MISE_STATE_DIR": str(home / ".local/state/mise"),
+        "usage_apply": "true",
+    }
+    prune_script = (
+        _repo_root() / "unix" / "home" / ".config" / "mise" / "tasks" / "host" / "prune"
+    )
+    applied = subprocess.run(
+        ["bash", str(prune_script)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert applied.returncode == 0, applied.stderr
+    calls = log_file.read_text(encoding="utf-8")
+
+    # Never the #1055 state: a version installed with its plugin gone.
+    assert (plugins / "vfox-acme-vfox-gc").is_dir(), applied.stdout
+    assert "plugins uninstall vfox-acme-vfox-gc " not in f"{calls} "
+    assert "KEEP  stale mise plugin: vfox-acme-vfox-gc" in applied.stdout
+    for kept in (
+        "vfox-acme-vfox-dir",
+        "vfox-acme-vfox-nometa",
+        "vfox-acme-vfox-badutf",
+        "vfox-acme-vfox-bare",
+    ):
+        assert (plugins / kept).is_dir() and (installs / kept / "1.0.0").is_dir(), kept
+    assert not (plugins / "vfox-acme-vfox-empty").exists()
+    for residue in (
+        "vfox-acme-vfox-dsstore",
+        "vfox-acme-vfox-legacy",
+        "vfox-acme-vfox-dangling",
+    ):
+        assert not (plugins / residue).exists(), applied.stdout
+    assert not (plugins / "node").exists() and (installs / "node" / "24.0.0").is_dir()
+    assert " uninstall --all" not in calls
 
 
 def test_host_hygiene_wrappers_from_live_tracked_configs_are_declared(

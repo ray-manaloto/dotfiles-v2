@@ -94,7 +94,7 @@ else
 fi
 
 # 2. Orphaned command-wrappers/bin/* not declared in [wrappers.*]
-# 3. Stale unconfigured mise plugins and orphaned dirs in ~/.local/share/mise/plugins/
+# 3. Stale unconfigured mise plugins and orphaned dirs in ~/.local/share/mise/plugins/ (kept while versions remain installed under them)
 # 3c. Inactive orphaned <tool>-<8-char> mise staging/install dirs (with LaunchAgents protection)
 # 3d. Disabled backend data directories (`conda-packages`, `dotnet-root`) when unused
 # 4. Retired stopped pitchfork entries
@@ -323,8 +323,41 @@ try:
 except (OSError, subprocess.SubprocessError):
     registered_plugins = []
 
+_PLUGIN_BACKENDS = ("vfox:", "vfox-backend:", "asdf:")
+
+
+def plugin_keeps_installs(name: str) -> bool:
+    """True when installs/<name> still holds versions a plugin named <name> may serve.
+
+    mise names a plugin dir and its tool's install dir after the same short name. Removing the plugin
+    while versions stay installed leaves installs mise cannot use, and `mise doctor` then fails with
+    "plugin <name> is not installed" (#1055). Only native `mise prune` removes versions; this keeps the
+    plugin until they are gone. An install whose metadata names a non-plugin backend (core, aqua, ...)
+    is not the plugin's; anything unreadable or incomplete counts as the plugin's.
+    """
+    tool_dir = installs_dir / name
+    try:
+        # A version is a visible entry that exists: not .DS_Store or legacy .mise.backend metadata, not a dangling link.
+        entries = [p for p in tool_dir.iterdir() if not p.name.startswith(".") and p.exists()]
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    if not entries:
+        return False
+    try:
+        full = tomllib.loads((tool_dir / ".mise.backend.toml").read_text(encoding="utf-8")).get("full")
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return True
+    # Released only for a backend-qualified non-plugin `full` (core:node, aqua:...); a bare name is unverified.
+    return not (isinstance(full, str) and ":" in full and not full.startswith(_PLUGIN_BACKENDS))
+
+
 for plugin in registered_plugins:
     if plugin in configured_plugin_tokens:
+        continue
+    if plugin_keeps_installs(plugin):
+        print(f"KEEP  stale mise plugin: {plugin} (versions remain in installs/{plugin}; it can go once they are uninstalled, by mise prune or by hand)")
         continue
     if apply:
         subprocess.run(["mise", "-C", str(home), "plugins", "uninstall", plugin], check=False)
@@ -335,6 +368,9 @@ for plugin in registered_plugins:
 if plugins_dir.is_dir():
     for pdir in sorted(plugins_dir.iterdir()):
         if pdir.name in configured_plugin_tokens:
+            continue
+        if plugin_keeps_installs(pdir.name):
+            print(f"KEEP  orphan plugin dir: {pdir} (versions remain in installs/{pdir.name}; it can go once they are uninstalled, by mise prune or by hand)")
             continue
         if apply:
             if pdir.is_symlink() or pdir.is_file():
