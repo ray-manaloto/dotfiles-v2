@@ -5,7 +5,8 @@ Three checks, each printed as one OK/FAIL line; exit 1 when any fails:
   1. the dotfiles-v2 checkout HEAD equals the synced sha and no tracked file is modified;
   2. dotfiles are in sync, strictly (`tasks/pr/land-dotfiles --check --strict`: every entry is in a healthy
      state from an allowlist, and nothing is orphaned);
-  3. tools match the lock (`mise ls --missing` lists nothing, so every locked tool version is installed).
+  3. tools match the lock (`mise ls --missing` lists nothing but lazy tools, so every locked non-lazy tool version
+     is installed; a lazy tool is installed on its first use, so its absence is expected).
 
 The sync runs this after a target's sync steps; its exit code is part of the merge-blocking rollout verdict.
 """
@@ -103,7 +104,10 @@ def check_tools(root: Path) -> tuple[bool, str]:
     missing = count_missing(proc.stdout)
     if missing:
         return False, f"{missing} locked tool version(s) not installed: {_tail(proc)}"
-    return True, "every locked tool version is installed"
+    return (
+        True,
+        "every locked non-lazy tool version is installed (lazy tools install on first use)",
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
