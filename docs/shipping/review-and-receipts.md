@@ -207,6 +207,20 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
      proof; only the last `&&`/`;` statement is judged, so an earlier failing check is not caught; the reviewer still reads
      the proof.
 
+## One batched fix round per push
+
+Each push draws findings from four or five reviewers, and every fix push re-runs the full gates (D159). After a push:
+
+1. Wait for every reviewer that runs on that sha: the pre-push Codex review, the OpenAI advisory review, the bots and
+   Stage 1.
+2. Fix every critical or high (P0/P1) finding, and any medium the lead requires, in one commit.
+3. Re-run the gates once and ship that commit.
+4. List the remaining P2, medium, low and nit findings from the other reviewers in one follow-up issue (`gh:issue`
+   once #1097 lands it, else `gh issue create --title ... --body ...`) instead of shipping again for them.
+
+Stage 1 is unchanged: its critical, high and medium findings are still fixed or rejected before `--record`. D110's
+two-round cap still holds: at the cap, stop and report to the lead.
+
 ## Pre-push Codex review
 
 `tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) before the push: one `codex review --base <sha>`

@@ -25,6 +25,10 @@ See [pr:finish --guest](shipping/pr-finish.md#finishing-a-pr-shipped-from-a-gues
 
 See the [lock-step sync procedure](shipping/lockstep-sync.md#lock-step-sync).
 
+## One batched fix round per push
+
+See [the batched fix round](shipping/review-and-receipts.md#one-batched-fix-round-per-push).
+
 ## Re-shipping a finished head
 
 See [pr:reship](shipping/reship.md#re-shipping-a-finished-head).
