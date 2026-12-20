@@ -121,6 +121,9 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   then `mise deps uv` and `mise deps bun` (warn-only, as `pr:finish`; on every sync the `mac` target runs, so a failed
   refresh is retried). The checks live once in
   `tasks/py/main_checkout_ff.py`, shared with `pr:finish`. A drift retry moves the checkout to the retried tip the same way.
+  The merge is never killed mid-write: a SIGTERM or Ctrl-C (a pitchfork restart, a lease kill) waits for it to finish,
+  then stops the run, so no stale `index.lock` or half-written tree is left. A stale `index.lock` found later is named in
+  the refusal.
 - **Main CI gate:** otherwise only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded
   `success` is synced. Running, queued or missing: wait, coalescing to the newest sha. Cancelled by a newer merge: wait for
   the newer sha. Red or timed out (`DOTFILES_LOCKSTEP_CI_TIMEOUT`): write a `skipped` receipt and a loud warning, no sync.

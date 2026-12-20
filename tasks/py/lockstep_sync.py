@@ -2320,7 +2320,9 @@ def _cmd_run_locked(
         # retried once at the re-resolved tip; any other failure is real and is never retried.
         failed = [n for n, r in results.items() if drift_only(r)]
         if failed:
-            git(root, "fetch", "origin", ref)
+            fetch_tip(
+                root, ref
+            )  # anonymous, as `run`; on a failure the cached tip stays
             tip = git(root, "rev-parse", f"origin/{ref}")
             # A sha-pinned (CI-verified) run only follows the new tip once CI verified it; otherwise the
             # re-dirty marker below makes the runner gate and sync it. `ci_state` reads the tip's push run once here
