@@ -315,34 +315,57 @@ except (OSError, subprocess.SubprocessError):
 _PLUGIN_BACKENDS = ("vfox:", "vfox-backend:", "asdf:")
 
 
-def _plugin_installs(name: str) -> tuple[str, str | None, list[str]]:
+def _plugin_installs(name: str) -> tuple[str, str | None, str | None, list[str]]:
     """Classify installs/<name>, the dir mise names after the same short name as plugins/<name>.
 
-    Returns (state, short, versions): "none" when nothing is installed there, "other" when the
+    Returns (state, short, full, versions): "none" when nothing is installed there, "other" when the
     backend is not plugin-based (core, aqua, ...; removing a plugin cannot strand it), "plugin" with
-    the short name and version entries, or "unknown" when entries exist but the backend cannot be read.
+    the names and version entries, or "unknown" when entries exist but the metadata is unreadable or
+    incomplete (no short or no full name): such an install is never guessed at.
     """
     tool_dir = installs_dir / name
     try:
         entries = sorted(p for p in tool_dir.iterdir() if p.name != ".mise.backend.toml")
     except FileNotFoundError:
-        return "none", None, []
+        return "none", None, None, []
     except OSError:
-        return "unknown", None, []
+        return "unknown", None, None, []
     if not entries:
-        return "none", None, []
+        return "none", None, None, []
     try:
         data = tomllib.loads((tool_dir / ".mise.backend.toml").read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
-        return "unknown", None, [p.name for p in entries]
+        return "unknown", None, None, [p.name for p in entries]
     short, full = data.get("short"), data.get("full")
-    if isinstance(full, str) and full and not full.startswith(_PLUGIN_BACKENDS):
-        return "other", None, []
-    if not isinstance(short, str) or not short or short.startswith("-"):
-        return "unknown", None, [p.name for p in entries]
+    if not isinstance(full, str) or not full or not isinstance(short, str) or not short or short.startswith("-"):
+        return "unknown", None, None, [p.name for p in entries]
+    if not full.startswith(_PLUGIN_BACKENDS):
+        return "other", None, None, []
     real_dir = tool_dir.resolve()
     versions = [p.name for p in entries if not (p.is_symlink() and p.resolve().parent == real_dir)]
-    return "plugin", short, versions or [p.name for p in entries]
+    return "plugin", short, full, versions or [p.name for p in entries]
+
+
+_prune_exclude_cache: list[set[str] | None] = []
+
+
+def _prune_exclude() -> set[str] | None:
+    """`prune.exclude` (tools `mise prune` never removes); None when it cannot be read."""
+    if not _prune_exclude_cache:
+        try:
+            out = subprocess.run(
+                ["mise", "-C", str(home), "settings", "get", "prune.exclude"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            value = json.loads(out.stdout) if out.returncode == 0 and out.stdout.strip() else None
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            value = None
+        ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
+        _prune_exclude_cache.append(set(value) if ok else None)
+    return _prune_exclude_cache[0]
 
 
 def uninstall_plugin_installs(name: str, why: str) -> bool:
@@ -351,14 +374,21 @@ def uninstall_plugin_installs(name: str, why: str) -> bool:
     Removing a plugin while its versions stay installed leaves an install mise cannot use, and
     `mise doctor` then fails with "plugin <name> is not installed" (#1055). True when nothing remains.
     """
-    state, short, versions = _plugin_installs(name)
+    state, short, full, versions = _plugin_installs(name)
     if state in ("none", "other"):
         return True
-    if state == "unknown" or short is None:
+    if state == "unknown" or short is None or full is None:
         print(f"SKIP  {why}: installs/{name} has entries but no readable plugin backend in .mise.backend.toml")
         return False
-    if short in used_tools:
+    if short in used_tools or full in used_tools:
         print(f"SKIP  {why}: {short} is still declared")
+        return False
+    excluded = _prune_exclude()
+    if excluded is None:
+        print(f"SKIP  {why}: could not read the prune.exclude setting")
+        return False
+    if short in excluded or full in excluded:
+        print(f"SKIP  {why}: {short} is in prune.exclude")
         return False
     try:
         # The whole tool dir is the candidate: its own alias links (latest, 595 -> 595.0.0) are not outside references.
@@ -414,7 +444,7 @@ if installs_dir.is_dir():
             continue
         if (plugins_dir / tool_dir.name).exists():
             continue
-        state, short, _ = _plugin_installs(tool_dir.name)
+        state, short, _, _ = _plugin_installs(tool_dir.name)
         if state != "plugin" or short is None or not short.startswith(("vfox:", "asdf:")) or short in used_tools:
             continue
         uninstall_plugin_installs(tool_dir.name, "install left without its plugin")

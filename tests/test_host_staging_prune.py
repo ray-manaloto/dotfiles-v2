@@ -839,6 +839,17 @@ def test_host_prune_never_strands_plugin_installs(
     nometa.mkdir(parents=True)
     (nometa / "1.0.0").symlink_to(tmp_path)
     (plugins / "asdf-acme").mkdir()
+    # Metadata without a full name: never guessed to be plugin-backed.
+    nofull = installs / "vfox-acme-vfox-nofull"
+    nofull.mkdir(parents=True)
+    (nofull / ".mise.backend.toml").write_text(
+        'short = "vfox:acme/vfox-nofull"\n', encoding="utf-8"
+    )
+    (nofull / "1.0.0").mkdir()
+    # Undeclared, plugin gone, but listed in prune.exclude: kept.
+    excluded = installs / "vfox-acme-vfox-excluded"
+    _backend_toml(excluded, "vfox:acme/vfox-excluded", "vfox:acme/vfox-excluded")
+    (excluded / "1.0.0").mkdir()
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -867,6 +878,7 @@ case " $* " in
   *" uninstall --all --yes vfox:acme/vfox-stale "*) {stale_uninstall} ;;
   *" uninstall --all --yes vfox:acme/vfox-demo "*) rm -rf "{orphan / "1.0.0"}" "{orphan / "latest"}" ;;
   *" doctor --json "*) printf '{{}}' ;;
+  *" settings get prune.exclude "*) printf '["vfox:acme/vfox-excluded"]\\n' ;;
   *) exit 0 ;;
 esac
 """,
@@ -923,6 +935,11 @@ esac
         in applied.stdout
     )
     assert (nometa / "1.0.0").is_symlink() and (plugins / "asdf-acme").is_dir()
+    assert (nofull / "1.0.0").is_dir() and "vfox:acme/vfox-nofull" not in calls
+    assert (
+        excluded / "1.0.0"
+    ).is_dir() and "vfox:acme/vfox-excluded is in prune.exclude" in applied.stdout
+    assert "uninstall --all --yes vfox:acme/vfox-excluded" not in calls
     if uninstall_fails:
         # Never the #1055 state: the plugin stays while its version does.
         assert (stale / "3.0.0").is_dir() and (
