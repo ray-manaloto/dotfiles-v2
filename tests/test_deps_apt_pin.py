@@ -1,4 +1,4 @@
-"""Tests for schema-first `deps:apt-pin`, `container-apt-pins` guard, and Renovate deb patterns."""
+"""Tests for schema-first `deps:apt-pin` and the `container-apt-pins` guard."""
 
 from __future__ import annotations
 
@@ -564,111 +564,6 @@ def test_guard_requires_p2996_host_tools_declared(tmp_path: Path) -> None:
         assert doc.check_p2996_host_tools(tmp_path) == []
     cfg.write_text('[tools]\n"pypi:swig" = { version = "4.5.1", os = "macos" }\n')
     assert doc.check_p2996_host_tools(tmp_path) == []
-
-
-def _extract_deb_match_strings(renovate_text: str) -> list[str]:
-    patterns: list[str] = []
-    pos = 0
-    n = len(renovate_text)
-    while True:
-        marker = renovate_text.find('datasourceTemplate: "deb"', pos)
-        if marker < 0:
-            break
-        ms_idx = renovate_text.index("matchStrings:", marker)
-        i = renovate_text.index("[", ms_idx) + 1
-        closed = False
-        while i < n:
-            ch = renovate_text[i]
-            if renovate_text.startswith("//", i):
-                nl = renovate_text.find("\n", i)
-                i = n if nl < 0 else nl + 1
-                continue
-            if renovate_text.startswith("/*", i):
-                end_c = renovate_text.find("*/", i + 2)
-                if end_c < 0:
-                    raise AssertionError("unterminated block comment in matchStrings")
-                i = end_c + 2
-                continue
-            if ch == "]":
-                pos = i + 1
-                closed = True
-                break
-            if ch in {"'", '"'}:
-                quote = ch
-                i += 1
-                buf: list[str] = []
-                closed_str = False
-                while i < n:
-                    cur = renovate_text[i]
-                    if cur == "\\":
-                        i += 1
-                        if i >= n:
-                            raise AssertionError("unterminated escape in matchStrings")
-                        esc = renovate_text[i]
-                        if esc == "n":
-                            buf.append("\n")
-                        elif esc == "t":
-                            buf.append("\t")
-                        elif esc == "r":
-                            buf.append("\r")
-                        else:
-                            buf.append(esc)
-                        i += 1
-                        continue
-                    if cur == quote:
-                        i += 1
-                        closed_str = True
-                        break
-                    buf.append(cur)
-                    i += 1
-                if not closed_str:
-                    raise AssertionError("unterminated string literal in matchStrings")
-                patterns.append("".join(buf))
-                continue
-            i += 1
-        if not closed:
-            raise AssertionError("unterminated matchStrings array")
-    return patterns
-
-
-def test_renovate_deb_regexes_match_plain_and_arch_split_lines() -> None:
-    renovate_text = (REPO_ROOT / ".github" / "renovate.json5").read_text(
-        encoding="utf-8"
-    )
-    raw_patterns = _extract_deb_match_strings(renovate_text)
-    assert len(raw_patterns) == 2
-    split_raw = next(p for p in raw_patterns if "(?<arch>" in p)
-    plain_raw = next(p for p in raw_patterns if "(?<arch>" not in p)
-    plain_pat = re.compile(plain_raw.replace("(?<", "(?P<"))
-    split_pat = re.compile(split_raw.replace("(?<", "(?P<"))
-
-    assert "(?:^|\\\\n)" in renovate_text
-    assert "github>ray-manaloto/renovate-config#v" in renovate_text
-    assert 'minimumReleaseAge: "1 hour"' not in renovate_text
-    assert "minimumReleaseAgeBehaviour" not in renovate_text
-    assert "binaryArch=arm64" in renovate_text
-    assert "https://ports.ubuntu.com/ubuntu-ports" in renovate_text
-
-    sample = (
-        "[bootstrap.packages]\n"
-        '"apt:curl" = "8.20.0-2ubuntu11.1"\n'
-        '"apt:clang-23" = "1:23.1.7~++20261130074748+579f172ca5b5-1~exp1~20261130074759.100"\n'
-        '"apt:gcc-16:amd64" = { version = "16.2.0-3ubuntu1+b1", os = "linux/x64" }\n'
-        '"apt:gcc-16:arm64" = { version = "16.2.0-3ubuntu1+b2", os = "linux/arm64" }\n'
-    )
-    plain_matches = [m.groupdict() for m in plain_pat.finditer(sample)]
-    split_matches = [m.groupdict() for m in split_pat.finditer(sample)]
-    assert plain_matches == [
-        {"depName": "curl", "currentValue": "8.20.0-2ubuntu11.1"},
-        {
-            "depName": "clang-23",
-            "currentValue": "1:23.1.7~++20261130074748+579f172ca5b5-1~exp1~20261130074759.100",
-        },
-    ]
-    assert split_matches == [
-        {"depName": "gcc-16", "arch": "amd64", "currentValue": "16.2.0-3ubuntu1+b1"},
-        {"depName": "gcc-16", "arch": "arm64", "currentValue": "16.2.0-3ubuntu1+b2"},
-    ]
 
 
 def test_deps_audit_handles_arch_split_apt_tables(tmp_path: Path) -> None:

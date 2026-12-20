@@ -1,6 +1,11 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # CUDA 12.9.1 redistributables for the LLVM 21-based p2996 OpenMP linker.
-# NVIDIA's redistrib_12.9.1.json supplies the component versions and digests.
+# NVIDIA's redistrib_12.9.1.json supplies the component versions and digests. The Dockerfile cuda-extract stage
+# installs them with `mise install --locked` from the sibling mise.lock (relock with `mise lock` here).
+
+[settings]
+lockfile = true
+lockfile_platforms = ["linux-x64"]
 
 [tools."http:cuda-nvcc"]
 version = "12.9.86"

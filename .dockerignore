@@ -4,6 +4,9 @@
 !docker/ubuntu/harness-auth-receipt
 !docker/ubuntu/guest-daemons
 !docker/ubuntu/cuda/mise.toml
+!docker/ubuntu/cuda/mise.lock
+!docker/ubuntu/llvm/mise.toml
+!docker/ubuntu/llvm/mise.lock
 !unix/home/.config/mise/**
 **/*.local.*
 **/__pycache__

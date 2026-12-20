@@ -13,11 +13,11 @@ strip_components = "1"
 
 [tools."http:tailscale"."platforms.linux-arm64"]
 checksum = "sha256:60f9338104b1fef6cb1a9bfc2343ada46af245f31ec725851df267b8fa4d987d"
-url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_arm64.tgz"
+url = "https://pkgs.tailscale.com/stable/tailscale_1.106.4_arm64.tgz"
 
 [tools."http:tailscale"."platforms.linux-x64"]
 checksum = "sha256:b2ed0c7b6109669d690ceef57e9112a0fc24f45c5cafacdc2ae999a91d1050f1"
-url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_amd64.tgz"
+url = "https://pkgs.tailscale.com/stable/tailscale_1.106.4_amd64.tgz"
 
 [[tools."npm:@tobilu/qmd"]]
 version = "2.9.0"
