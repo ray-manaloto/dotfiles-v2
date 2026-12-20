@@ -270,6 +270,10 @@ def test_host_prune_cleans_zsh_completions_and_reads_imported_fnox_secrets(
     zero_file.write_text("", encoding="utf-8")
     keep_file = zcomp / "_valid"
     keep_file.write_text("#compdef mise\n", encoding="utf-8")
+    # The retired shell-start generator's output and a full-size orphaned mktemp temp (#1131).
+    retired_files = [zcomp / "_mise", zcomp / "_fnox.N8fGzr"]
+    for retired in retired_files:
+        retired.write_text("#compdef x\n", encoding="utf-8")
 
     fnox_log = tmp_path / "fnox.log"
     _make_stub(
@@ -299,6 +303,9 @@ def test_host_prune_cleans_zsh_completions_and_reads_imported_fnox_secrets(
     assert f"WOULD REMOVE dead symlink: {dead_link}" in dry.stdout
     assert f"WOULD REMOVE zero-byte file: {zero_file}" in dry.stdout
     assert f"WOULD BACK UP & REMOVE untracked {config_local}" in dry.stdout
+    for retired in retired_files:
+        assert f"WOULD REMOVE retired zsh completion: {retired}" in dry.stdout
+        assert retired.is_file()
     assert dead_link.is_symlink()
     assert zero_file.exists()
     assert config_local.is_file()
@@ -320,6 +327,9 @@ def test_host_prune_cleans_zsh_completions_and_reads_imported_fnox_secrets(
         (fake_home / ".local" / "state" / "dotfiles-v2").glob("config.local.toml.bak.*")
     )
     assert "check --all --strict" in fnox_log.read_text(encoding="utf-8")
+    for retired in retired_files:
+        assert f"REMOVED retired zsh completion: {retired}" in app.stdout
+        assert not retired.exists()
     assert keep_file.is_file()
 
 

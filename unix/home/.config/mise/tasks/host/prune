@@ -99,7 +99,7 @@ fi
 # 3d. Disabled backend data directories (`conda-packages`, `dotnet-root`) when unused
 # 4. Retired stopped pitchfork entries
 # 5. Stale standalone binaries in ~/.local/bin/{uv,uvx,hermes,hermes-acp,hermes-agent}
-# 6. Dead symlinks in ~/.config/opencode/skills/ and ~/.claude/debug/latest
+# 6. Dead symlinks in ~/.config/opencode/skills/ and ~/.claude/debug/latest; retired generator files in ~/.cache/zsh/completions
 # 7. Unmanaged ~/.config/opencode/opencode.jsonc (backup before removal)
 # 8. Untracked unix/home/.config/mise/config.local.toml (only when migrated-env-only + fnox check --all --strict passes with CLOUDFLARE_ACCOUNT_ID)
 python3 - "${apply}" "${home_dir}" "${wrappers_dir}" "${plugins_dir}" "${fnox_cfg}" "${installs_dir}" "${lib_dir}" "${data_dir}" "${usage_allow_prune_skip:-false}" <<'PY'
@@ -616,11 +616,19 @@ claude_debug_latest = home / ".claude" / "debug" / "latest"
 if claude_debug_latest.is_symlink() and not claude_debug_latest.exists():
     dead_candidates.append(claude_debug_latest)
 zsh_completions = home / ".cache" / "zsh" / "completions"
+# Retired (#1131): the old .zshrc.d generator wrote _<tool> here through mktemp `_<tool>.XXXXXX` temps, and a shell
+# killed mid-refresh left the temp behind, empty or full, on fpath. mise's own stubs in site-functions replace it, so
+# every file that generator could write is a leftover, whatever its size.
+retired_zsh_comp = re.compile(r"_(?:mise|gh|hk|pitchfork|fnox)(?:\.[A-Za-z0-9]{6})?")
+retired_zsh_files: list[Path] = []
 if zsh_completions.is_dir():
     for entry in sorted(zsh_completions.iterdir()):
         if entry.is_symlink() and not entry.exists():
             dead_candidates.append(entry)
         elif entry.is_file() and not entry.is_symlink():
+            if retired_zsh_comp.fullmatch(entry.name):
+                retired_zsh_files.append(entry)
+                continue
             try:
                 if entry.stat().st_size == 0:
                     dead_candidates.append(entry)
@@ -644,6 +652,16 @@ for dead in dead_candidates:
         print(f"REMOVED {kind}: {dead}")
     else:
         print(f"WOULD REMOVE {kind}: {dead}")
+
+for retired in retired_zsh_files:
+    if apply:
+        retired.unlink()
+        print(f"REMOVED retired zsh completion: {retired}")
+    else:
+        print(f"WOULD REMOVE retired zsh completion: {retired}")
+if apply and zsh_completions.is_dir() and not any(zsh_completions.iterdir()):
+    zsh_completions.rmdir()
+    print(f"REMOVED empty retired directory: {zsh_completions}")
 
 # 7. Unmanaged ~/.config/opencode/opencode.jsonc (backup before removing; never overwrite existing backup)
 oc_dir = home / ".config" / "opencode"
