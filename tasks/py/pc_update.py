@@ -756,6 +756,35 @@ def restore(report: dict) -> bool:
     return restored
 
 
+TRIM_TIMEOUT_SECONDS = 20 * 60
+
+
+def trim_caches(report: dict) -> None:
+    """Cap the BuildKit cache before `omarchy update` takes its snapshot (#869, owner ruling 2026-12-20).
+
+    Runners are drained and containers stopped, so no build races the prune. `host:reclaim --scheduled --cap-now`
+    stays caches-only and prunes only a cache over the registry cap. Never fatal: the update runs either way.
+    Drop this step once the `pc-containerd-subvolume` doctor row is green (omarchy #23872 keeps Docker out of
+    the root snapshots).
+    """
+    rc, out = sh(
+        [
+            "mise",
+            "-C",
+            os.path.expanduser("~"),
+            "run",
+            "-q",
+            "host:reclaim",
+            "--scheduled",
+            "--cap-now",
+        ],
+        timeout=TRIM_TIMEOUT_SECONDS,
+        env={**os.environ, "MISE_YES": "1"},
+    )
+    tail = " | ".join(out.strip().splitlines()[-2:])
+    step(report, "trim-caches", "ok" if rc == 0 else "failed", f"rc={rc} {tail}"[:300])
+
+
 def run_update(report: dict) -> bool:
     fd = int(os.environ["OMARCHY_UPDATE_LOCK_FD"])
     env = {
@@ -972,6 +1001,7 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
             True,
         )
     if state["relevant"] or not reboot_owed:
+        trim_caches(report)
         updated = run_update(report)
     else:
         step(
@@ -1116,6 +1146,12 @@ def cmd_run(args) -> int:
             f" (a real run waits up to {args.drain_cap_minutes} min)",
         )
         stop_containers(report, True)
+        step(
+            report,
+            "trim-caches",
+            "would",
+            "host:reclaim --scheduled --cap-now before the update; skipped by --dry-run",
+        )
         step(
             report, "omarchy-update", "would", "omarchy update -y; skipped by --dry-run"
         )
