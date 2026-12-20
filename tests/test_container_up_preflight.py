@@ -195,6 +195,7 @@ if [ "${1:-}" = top ]; then
   fi
   [ "${DETACHED_AGENT:-false}" != true ] || printf '6 900 agy --effort max -i task\\n7 6 node mcp\\n'
   [ "${HERDR_PANE:-false}" != true ] || printf '8 5 /bin/zsh -l\\n9 8 claude\\n'
+  [ "${UNDER_MAIN:-false}" != true ] || printf '10 1 agy --effort max -i task\\n11 10 node mcp\\n'
   exit 0
 fi
 if [ "${1:-}" = stop ]; then rm -f "$PAUSED_STATE"; exit 0; fi
@@ -574,7 +575,8 @@ def _pending(env: dict[str, str], key: str) -> Path:
 @pytest.mark.parametrize("target", ["pc", "mac"])
 @pytest.mark.parametrize("allow", [False, True])
 @pytest.mark.parametrize(
-    "kind", ["ACTIVE_SESSIONS", "ACTIVE_EXECS", "DETACHED_AGENT", "HERDR_PANE"]
+    "kind",
+    ["ACTIVE_SESSIONS", "ACTIVE_EXECS", "DETACHED_AGENT", "HERDR_PANE", "UNDER_MAIN"],
 )
 def test_recreate_defers_for_a_guest_with_live_sessions(
     tmp_path: Path, target: str, allow: bool, kind: str
@@ -601,11 +603,15 @@ def test_recreate_defers_for_a_guest_with_live_sessions(
         assert (
             data["exec_sessions"] + data["ssh_logins"] + data["detached_sessions"] > 0
         )
-        if kind in {"DETACHED_AGENT", "HERDR_PANE"}:
+        expected = {
+            "DETACHED_AGENT": "detached 6",
+            "HERDR_PANE": "herdr pane 8",
+            # An agent left under tailscaled with no SSH login tree around it (an orphan of a closed login).
+            "UNDER_MAIN": "under the guest main 10",
+        }
+        if kind in expected:
             assert data["detached_sessions"] == 1
-            assert ("herdr pane 8" if kind == "HERDR_PANE" else "detached 6") in (
-                result.stderr
-            )
+            assert expected[kind] in result.stderr
 
 
 def test_recreate_fails_closed_when_the_main_process_is_unreadable(

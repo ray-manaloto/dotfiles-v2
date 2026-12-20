@@ -36,9 +36,9 @@ is restarted, so a lockstep install of a new binary changes nothing until
   separate `maintenance:mirror-retention` leaf (run by `maintenance:daily`, and
   by `agentsview:maintenance --mirrors`) moves a whole mirror unit with no file
   newer than `DOTFILES_MIRROR_RETENTION_DAYS` to the Trash via `gio trash`: a
-  retired remote host's mirror, a pc-hub Mac-copy project or day directory.
-  It never thins a live host mirror: agentsview re-fetches every file the
-  remote still lists.
+  retired remote host's mirror (one no longer in `[[remote_hosts]]`), a pc-hub
+  Mac-copy project or day directory. It never touches a configured host's
+  mirror: agentsview re-fetches every file the remote still lists.
 - While a running daemon owns the archive, `maintenance:agentsview-retention`
   never prunes or compacts (agentsview refuses a direct writer, a preview
   included, and has no prune through the daemon). It prints `BLOCKED`, a dry

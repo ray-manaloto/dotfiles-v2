@@ -76,6 +76,7 @@ if [ "$task" = container:up ]; then
     cp "$XDG_STATE_HOME/dotfiles-v2/inventory/buildx-mac.metadata.json" "$DOTFILES_LOCKSTEP_BUILD_METADATA"
     exit 17
   fi
+  [ -e "$FAKE_DIR/failed-up-$key" ] && exit 17
 fi
 case "$task" in *:up) exit 0 ;; esac
 printf '%s\n' "$$" > "$FAKE_DIR/pid-tmp-$key" && mv -f "$FAKE_DIR/pid-tmp-$key" "$FAKE_DIR/started-$key"
@@ -1916,6 +1917,35 @@ def test_a_stale_or_pending_proj_guest_goes_through_container_up(
     assert calls.index(up) < next(
         i for i, c in enumerate(calls) if "container:sync --project" in c
     ), "the recreate runs before the in-place sync"
+
+
+@pytest.mark.parametrize("cause", ["dirty", "behind"])
+def test_a_proj_guest_is_not_judged_from_a_checkout_that_cannot_build_the_synced_sha(
+    lk: Env, cause: str
+) -> None:
+    # Building from it would record a dirty or other revision, so the guest would look stale on every run.
+    lk.set_pin("2026.12.9")  # the inputs changed since the recorded build
+    _record_proj_build(lk, "proj-alpha", git(lk.root, "rev-parse", "HEAD~1"))
+    if cause == "dirty":
+        (lk.root / "untracked.txt").write_text("x", encoding="utf-8")
+    else:
+        git(lk.root, "checkout", "-q", "--detach", "HEAD~1")
+    proc = lk.run("run", FAKE_PROJ="proj-alpha")
+    assert not _proj_ups(lk), proc.stdout + proc.stderr
+    log = next((lk.state / "dotfiles-v2/lockstep/runs").glob("*/proj-alpha.log"))
+    assert "is not a clean" in log.read_text()
+
+
+def test_a_failed_proj_recreate_still_syncs_in_place_and_is_a_health_failure(
+    lk: Env,
+) -> None:
+    (lk.fake / "failed-up-proj-alpha").write_text("")
+    proc = lk.run("run", FAKE_PROJ="proj-alpha")  # no build record: stale
+    assert _proj_ups(lk), proc.stdout + proc.stderr
+    assert _proj_calls(lk)  # the in-place sync still ran
+    target = lk.last()["targets"]["proj-alpha"]
+    assert target["rc"] == 0, target
+    assert "container:up --project" in target["health"]["failed_steps"], target
 
 
 def test_an_unreadable_proj_image_is_left_alone(lk: Env) -> None:

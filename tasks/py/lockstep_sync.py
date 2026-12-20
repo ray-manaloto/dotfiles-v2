@@ -1169,6 +1169,7 @@ def cmd_target(args: argparse.Namespace) -> int:
     up_ran = False
     cleanup_rc = 0
     swap_deferred = False
+    proj_up_failed = False
     rc = 0
 
     with log_path.open("w", encoding="utf-8") as log:
@@ -1323,12 +1324,20 @@ def cmd_target(args: argparse.Namespace) -> int:
         if is_proj(args.name):
             # Owner ruling 2026-12-20: recreate an idle project guest once its image is stale. container:up's
             # session gate decides idle; a deferred one leaves pending-recreate-<name>.json for the next run.
-            stale, why = (
-                # A proj leaf gets no --sha (it syncs the checkout tip); expect_sha is this run's resolved sha.
-                proj_image_stale(root, args.name, expect_sha)
-                if args.ref == "main" and re.fullmatch(r"[a-f0-9]{40}", expect_sha)
-                else (False, "not a sync of a resolved main commit")
-            )
+            # A proj leaf gets no --sha (it syncs the checkout tip); expect_sha is this run's resolved sha.
+            # container:up builds from `root`, so only a clean checkout at that sha can make a current image:
+            # anything else would record a dirty or other revision and look stale again on every run.
+            if args.ref != "main" or not re.fullmatch(r"[a-f0-9]{40}", expect_sha):
+                stale, why = False, "not a sync of a resolved main commit"
+            elif git(root, "rev-parse", "HEAD") != expect_sha or git(
+                root, "status", "--porcelain", "--untracked-files=all"
+            ):
+                stale, why = (
+                    False,
+                    f"checkout is not a clean {expect_sha[:12]}; not checked",
+                )
+            else:
+                stale, why = proj_image_stale(root, args.name, expect_sha)
             log.write(
                 f"sync:all: {args.name} image {'stale' if stale else 'current'}: {why}"
                 f"{'; a recreate is pending' if has_pending else ''}\n"
@@ -1338,7 +1347,12 @@ def cmd_target(args: argparse.Namespace) -> int:
                     with run_slot(
                         run_dir, log, "project up", PROJ_UP_SLOTS, PROJ_UP_SLOT_WAIT_S
                     ):
-                        rc = up()
+                        # A failed recreate is a health failure: the guest still syncs in place, as before.
+                        proj_up_failed = up() != 0
+                    if proj_up_failed:
+                        log.write(
+                            f"sync:all: {args.name} container:up failed; the in-place sync continues\n"
+                        )
                 except TimeoutError as exc:
                     log.write(
                         f"sync:all: {args.name} recreate skipped this run: {exc}\n"
@@ -1487,6 +1501,8 @@ def cmd_target(args: argparse.Namespace) -> int:
                 )  # health.rc is never 0 here
         if cleanup_rc and health_ran:
             health_failed.append("image housekeeping")
+        if proj_up_failed and health_ran:
+            health_failed.append("container:up --project")
 
     health_rcs = [s["rc"] for s in steps[first_health_step:] if s["rc"]]
     result = {

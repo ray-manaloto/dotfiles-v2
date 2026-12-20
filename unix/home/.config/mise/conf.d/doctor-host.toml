@@ -157,19 +157,13 @@ timeout = "300s"
 # a unit that has gone DOTFILES_MIRROR_RETENTION_DAYS + 2 days without a newer file means that leaf is not running.
 # Only pc holds these mirrors; elsewhere the globs match nothing and the row passes. Skips repo-scoped runs and CI.
 [doctor.checks.mirror-retention]
-description = "No session-mirror unit (agentsview remote-mirrors host, pc-hub Mac copy) has gone DOTFILES_MIRROR_RETENTION_DAYS + 2 days without a newer file"
+description = "No session-mirror unit (a retired agentsview remote-mirrors host, a pc-hub Mac copy) has gone DOTFILES_MIRROR_RETENTION_DAYS + 2 days without a newer file"
 os = "linux"
 run = '''
 if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ] || [ "${container:-}" = docker ]; then echo "SKIP: host check"; exit 0; fi
 v="${DOTFILES_MIRROR_RETENTION_DAYS:-}"
 case "$v" in ''|*[!0-9]*|0*) echo "mirror-retention: DOTFILES_MIRROR_RETENTION_DAYS must be a positive integer (config.toml [env]), got '$v'" >&2; exit 1 ;; esac
-late=$((v + 2)) bad=""
-for u in "$HOME"/.agentsview/remote-mirrors/*/ "$HOME"/.local/state/pc-hub/mac-claude/projects/*/ "$HOME"/.local/state/pc-hub/mac-codex/sessions/*/*/*/; do
-  [ -d "$u" ] && [ ! -L "${u%/}" ] || continue
-  n=$(find "$u" -type f -newermt "-$late days" -print -quit 2>&1) || { echo "mirror-retention: cannot scan $u: $n" >&2; exit 1; }
-  [ -n "$n" ] || bad="$bad ${u%/}"
-done
-[ -z "$bad" ] || { echo "mirror-retention: no file newer than $late days in:$bad" >&2; exit 1; }
+mise run maintenance:mirror-retention --check --days "$((v + 2))"
 '''
 hint = "The mirror retention is not running: `mise run maintenance:mirror-retention` lists the units, `--apply` moves them to the Trash; check the maintenance-daily timer (docs/fleet-registry.md, Maintenance umbrella)."
 timeout = "120s"

@@ -199,7 +199,7 @@ Unattended jobs other than the lock-step sync (default `container:sync`, `env:do
 only the `dotfiles-v2` container. The lock-step sync runs `container:up --project ray-manaloto/<repo>` for a running
 guest whose recorded build is stale over the image inputs (owner ruling 2026-12-20: "only when no agent session is
 active"); its session gate defers a guest with a live exec, SSH login or process tree outside the guest services (a
-detached agent, a herdr pane), and the next sync retries. `container:up --project` keeps the volumes and recreates the
+detached agent, a herdr pane, a process left under the guest's tailscaled), and the next sync retries. `container:up --project` keeps the volumes and recreates the
 container only when its image or runtime settings changed; run it by hand to move a guest sooner. Agent state that
 survives a recreate is on the guest's volumes (`~/.claude`, `~/.codex`, `~/.zcode`, `~/.gemini/antigravity-cli`,
 `~/.local/share/opencode`, `~/.config/board`, Tailscale state, `/workspace`, `/project`, `/build`); the rest of the home

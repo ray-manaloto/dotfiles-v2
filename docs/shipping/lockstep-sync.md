@@ -19,7 +19,7 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   the guest's recorded build (`inventory/buildx-proj-<repo>.metadata.json`) is stale over the image inputs, or its
   recreate is pending, `container:up --project` runs first, one guest at a time: it recreates an idle guest on a fresh
   image and defers one with a live session (an exec, an SSH login, or a process tree outside the guest services such
-  as a detached agent or a herdr pane) to the next run (owner ruling 2026-12-20). Its volumes are never touched; one
+  as a detached agent, a herdr pane or a process left under the guest's tailscaled) to the next run (owner ruling 2026-12-20). Its volumes are never touched; one
   failing target never blocks the others, and a `pc` hold holds them too. `sync:all --targets proj-<repo>` runs one. When the mise pin changed since a target's last sync
   (the digest-pinned `FROM` line and both `min_version` lines), that target runs its `*:up` first.
   `container:sync` also moves a guest's mise forward to the pin in place with `sudo -n` (see `docs/project-containers.md`), so a project guest

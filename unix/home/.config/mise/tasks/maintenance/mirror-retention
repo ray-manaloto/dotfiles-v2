@@ -3,6 +3,7 @@
 #USAGE flag "--days <days>" help="Override DOTFILES_MIRROR_RETENTION_DAYS for this run"
 #USAGE flag "--dry-run" help="List the units that would move to the Trash (default)"
 #USAGE flag "--apply" help="Move them to the Trash with gio trash (never an unlink)"
+#USAGE flag "--check" help="Move nothing; exit 1 when any unit is past the retention (the doctor row)"
 set -euo pipefail
 
 # One setting (owner ruling 7, 2026-12-20: configurable, default 90 days): the global config.toml [env]
@@ -12,35 +13,64 @@ if [[ ! ${days} =~ ^[1-9][0-9]{0,4}$ ]] || ((10#${days} > 36500)); then
 	echo "maintenance:mirror-retention: retention must be an integer from 1 to 36500 days, got '${days}' (DOTFILES_MIRROR_RETENTION_DAYS in the global config.toml [env], or --days)" >&2
 	exit 2
 fi
-apply="false"
-if [[ ${usage_apply:-false} == "true" && ${usage_dry_run:-false} != "true" ]]; then
-	apply="true"
+apply="false" check="${usage_check:-false}" mode="dry run"
+if [[ ${check} == "true" ]]; then
+	mode="check"
+elif [[ ${usage_apply:-false} == "true" && ${usage_dry_run:-false} != "true" ]]; then
+	apply="true" mode="applied"
 fi
 
 # A unit is trashed whole, never file by file:
 # - remote-mirrors/<host>/: agentsview keeps an exact copy of each remote's session sources and fetches every file
-#   that is absent locally on the next sync (internal/remotesync/mirror.go), so only a host whose whole mirror went
-#   quiet (a retired host) can go. Old files of a live host come back within one sync interval; they shrink only
-#   when the remote itself drops them.
+#   that is absent locally on the next sync (internal/remotesync/mirror.go), so old files of a live host come back
+#   within one sync interval; they shrink only when the remote itself drops them. Only the mirror of a host no longer
+#   in config.toml [[remote_hosts]] (a retired host) can go; a configured host is never a unit, however quiet.
 # - pc-hub/mac-claude/projects/<project>/ and pc-hub/mac-codex/sessions/<y>/<m>/<d>/: a one-off copy of the Mac's
 #   sessions (2026-11-24) that nothing refreshes; the hub's agentsview reads them as `homes`, and its archive keeps a
 #   session whose source file is gone, so the archive retention stays the one that drops sessions.
-units=()
+# The mirror directory of each configured host: MirrorDir in internal/remotesync/mirror.go (sanitized host, "-",
+# the first 4 bytes of sha256(host) in hex). An unreadable config keeps every host mirror.
 shopt -s nullglob
-for dir in "${HOME}/.agentsview/remote-mirrors"/*/ \
+host_dirs=("${HOME}/.agentsview/remote-mirrors"/*/)
+configured=""
+config="${HOME}/.agentsview/config.toml"
+if ((${#host_dirs[@]} > 0)) && [[ -e ${config} ]] && ! configured="$(
+	python3 -I -B - "${config}" <<'PY'
+import hashlib, re, sys, tomllib
+
+with open(sys.argv[1], "rb") as f:
+    hosts = [h["host"] for h in tomllib.load(f).get("remote_hosts", []) if isinstance(h.get("host"), str)]
+for host in hosts:
+    name = "".join(c.lower() if "A" <= c <= "Z" else c for c in host)
+    name = re.sub(r"[^a-z0-9.-]", "_", name)[:40] or "host"
+    print(f"{name}-{hashlib.sha256(host.encode()).hexdigest()[:8]}")
+PY
+)"; then
+	echo "mirror-retention: cannot read the remote hosts in ${config}; keeping every host mirror" >&2
+	configured=$'\n*'
+	rc_config=1
+fi
+units=()
+for dir in ${host_dirs[@]+"${host_dirs[@]}"}; do
+	name="${dir%/}" name="${name##*/}"
+	# shellcheck disable=SC2053 # configured lines are exact names, or "*" (keep all) when the config is unreadable
+	while IFS= read -r c; do [[ -n ${c} && ${name} == ${c} ]] && continue 2; done <<<"${configured}"
+	[[ -d ${dir} && ! -L ${dir%/} ]] && units+=("${dir%/}")
+done
+for dir in \
 	"${HOME}/.local/state/pc-hub/mac-claude/projects"/*/ \
 	"${HOME}/.local/state/pc-hub/mac-codex/sessions"/*/*/*/; do
 	[[ -d ${dir} && ! -L ${dir%/} ]] && units+=("${dir%/}")
 done
 shopt -u nullglob
 if ((${#units[@]} == 0)); then
-	echo "SKIP: mirror-retention (no session mirrors on this host)"
-	exit 0
+	echo "SKIP: mirror-retention (no unconfigured session mirrors on this host)"
+	exit "${rc_config:-0}"
 fi
 
 tmp="$(mktemp)"
 trap 'rm -f "${tmp}"' EXIT
-stale=0 kept=0 rc=0
+stale=0 kept=0 rc="${rc_config:-0}"
 for unit in "${units[@]}"; do
 	if ! find "${unit}" -type f -newermt "-${days} days" -print -quit >"${tmp}" 2>/dev/null; then
 		echo "mirror-retention: cannot scan ${unit}; leaving it" >&2
@@ -52,7 +82,10 @@ for unit in "${units[@]}"; do
 		continue
 	fi
 	stale=$((stale + 1))
-	if [[ ${apply} != "true" ]]; then
+	if [[ ${check} == "true" ]]; then
+		echo "mirror-retention: ${unit} has no file newer than ${days} days" >&2
+		rc=1
+	elif [[ ${apply} != "true" ]]; then
 		echo "mirror-retention: would move ${unit} to the Trash"
 	elif ! command -v gio >/dev/null 2>&1; then
 		# Soft delete only (never rm on pc): without gio nothing is removed.
@@ -65,5 +98,5 @@ for unit in "${units[@]}"; do
 		rc=1
 	fi
 done
-echo "mirror-retention: ${stale} unit(s) with no file newer than ${days} days, ${kept} kept ($([[ ${apply} == "true" ]] && echo applied || echo dry run))"
+echo "mirror-retention: ${stale} unit(s) with no file newer than ${days} days, ${kept} kept (${mode})"
 exit "${rc}"

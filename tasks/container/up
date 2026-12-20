@@ -635,9 +635,14 @@ detached_sessions() {
 		END {
 			n = 0; what = ""
 			for (p in seen) {
-				t = p
-				while ((parent[t] in seen) && parent[t] != t) t = parent[t]
-				if (t == main) continue
+				t = p; c = p
+				while ((parent[t] in seen) && parent[t] != t) { c = t; t = parent[t] }
+				if (t == main) {
+					# An idle guest main (tailscaled) has no children; an SSH login tree is counted by the caller.
+					# Anything else under it (a process reparented to it, or one it started) is a session.
+					if (p != t && p == c && args[c] !~ /tailscaled be-child ssh/) { n++; what = what (what == "" ? "" : "; ") "under the guest main " p ": " substr(args[p], 1, 60) }
+					continue
+				}
 				if (args[t] ~ /(^|\/)herdr-core serve( |$)/) {
 					if (p != t && parent[p] == t) { n++; what = what (what == "" ? "" : "; ") "herdr pane " p ": " substr(args[p], 1, 60) }
 					continue

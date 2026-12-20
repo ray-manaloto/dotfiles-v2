@@ -275,6 +275,63 @@ def test_mirror_retention_trashes_whole_stale_units_and_keeps_live_ones(
     assert "2 unit(s) with no file newer than 30 days, 3 kept (applied)" in proc.stdout
 
 
+def test_mirror_retention_never_trashes_a_configured_host_however_quiet(
+    tmp_path: Path,
+) -> None:
+    # agentsview re-fetches every absent file of a configured host (MirrorDir: "mac" -> mac-348a629f).
+    env = _mirror_env(tmp_path)
+    home = Path(env["HOME"])
+    (home / ".agentsview").mkdir(parents=True)
+    (home / ".agentsview/config.toml").write_text(
+        '[[remote_hosts]]\nhost = "mac"\ntransport = "ssh"\n', encoding="utf-8"
+    )
+    _aged(home / ".agentsview/remote-mirrors/mac-348a629f/old/s.jsonl", 200)
+    retired = home / ".agentsview/remote-mirrors/old-box-0a1b2c3d"
+    _aged(retired / "s.jsonl", 200)
+    _fake_gio(env, 'printf "%s\\0" "$2" >>"${FAKE_LOG:?}.gio"')
+
+    proc = _run(MIRRORS, env, apply="true")
+    assert proc.returncode == 0, proc.stderr
+    trashed = Path(env["FAKE_LOG"] + ".gio").read_bytes().split(b"\0")[:-1]
+    assert trashed == [str(retired).encode()]
+
+
+def test_mirror_retention_keeps_every_host_mirror_when_the_config_is_unreadable(
+    tmp_path: Path,
+) -> None:
+    env = _mirror_env(tmp_path)
+    home = Path(env["HOME"])
+    (home / ".agentsview").mkdir(parents=True)
+    (home / ".agentsview/config.toml").write_text("[[remote_hosts]\n", encoding="utf-8")
+    _aged(home / ".agentsview/remote-mirrors/old-box-0a1b2c3d/s.jsonl", 200)
+    _fake_gio(env, 'printf "%s\\0" "$2" >>"${FAKE_LOG:?}.gio"')
+
+    proc = _run(MIRRORS, env, apply="true")
+    assert proc.returncode == 1
+    assert "keeping every host mirror" in proc.stderr
+    assert not Path(env["FAKE_LOG"] + ".gio").exists()
+
+
+def test_mirror_retention_check_fails_on_a_stale_unit_and_moves_nothing(
+    tmp_path: Path,
+) -> None:
+    env = _mirror_env(tmp_path)
+    hub = Path(env["HOME"]) / ".local/state/pc-hub"
+    _aged(hub / "mac-claude/projects/-Users-x-new/a.jsonl", 1)
+    ok = _run(MIRRORS, env, check="true")
+    assert ok.returncode == 0, ok.stderr
+    assert "0 unit(s)" in ok.stdout and "(check)" in ok.stdout
+
+    stale = hub / "mac-claude/projects/-Users-x-old"
+    _aged(stale / "a.jsonl", 40)
+    _fake_gio(env, 'printf "%s\\0" "$2" >>"${FAKE_LOG:?}.gio"')
+    red = _run(MIRRORS, env, check="true", apply="true")
+    assert red.returncode == 1
+    assert f"{stale} has no file newer than 30 days" in red.stderr
+    assert stale.is_dir()
+    assert not Path(env["FAKE_LOG"] + ".gio").exists()
+
+
 def test_mirror_retention_apply_uses_gio(tmp_path: Path) -> None:
     env = _mirror_env(tmp_path)
     _aged(Path(env["HOME"]) / ".agentsview/remote-mirrors/mac-dead/sessions.db", 40)
