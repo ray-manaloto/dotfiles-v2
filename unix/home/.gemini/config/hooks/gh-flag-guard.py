@@ -48,7 +48,23 @@ QUOTING = re.compile(r"[\"'\\]")
 ZSH_CODE = re.compile(r"\([^()\s]*e[:'\"]|\(\+\w|\$\{\([^)]*\)")
 GUARDED_NOUNS = {"pr", "issue", "discussion", "repo"}
 GH_VERBS = {"close", "comment", "create", "edit", "review"}
-READ_VERBS = {"list", "view", "field-list", "item-list"}
+# Verbs whose arguments only shape an API query or a local action (never published text).
+READ_ONLY_VERBS = {
+    "list",
+    "view",
+    "status",
+    "diff",
+    "checks",
+    "watch",
+    "verify",
+    "verify-asset",
+    "field-list",
+    "item-list",
+    "get",
+    "checkout",
+}
+# Commands that only read: search queries, the browser, api (its writes are ask rules), status.
+READ_ONLY_NOUNS = {"search", "browse", "api", "status", "co"}
 PUBLISH_VERBS = {"create", "comment", "edit", "review"}
 FILE_LONG = {"--body-file", "--recover", "--attach"}
 STRING_FLAGS = {
@@ -547,27 +563,22 @@ def _check_gh(args: list[Word], cwd: str, preceded: bool, via_xargs: bool) -> No
     publish = (
         noun in ("issue", "pr") and verb in PUBLISH_VERBS
     ) or noun == "discussion"
-    labels = noun in ("label", "project") and verb not in READ_VERBS
-    if publish or labels:
+    # Any verb that is not read-only can send an argument's text to GitHub (a comment, a title,
+    # a reason, a description), so a `$` parameter expansion could publish an environment
+    # secret. Only read-only verbs, whose values go into an API query, may expand one.
+    if noun not in READ_ONLY_NOUNS and verb not in READ_ONLY_VERBS:
         for tok in args:
             if (tok.dq_expand or tok.unquoted_expand) and _param_expansion(tok.src):
                 raise Refuse(
                     f"`gh {noun} {verb}` with a `$` parameter expansion ({tok.src!r}) could publish "
                     "a secret from the environment; write the literal text instead"
                 )
-    if labels:
-        return
     if not (close or publish or read_file):
         return
     what = f"`gh {noun} {verb}`"
     if via_xargs:
         raise Refuse(f"{what} fed by xargs can take extra flags from standard input")
-    if read_file:
-        exempt = {"-R", "--repo"}
-    elif close:
-        exempt = {"-c", "--comment", "-R", "--repo"}
-    else:
-        exempt = set(STRING_FLAGS)
+    exempt = {"-R", "--repo"} if read_file or close else set(STRING_FLAGS)
     if publish and verb != "review":
         exempt |= {"-a", "-r"}  # assignee/reviewer; on `pr review` they are booleans
     for k, tok in enumerate(args):

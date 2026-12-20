@@ -247,7 +247,24 @@ DENY = [
     'gh pr create --title t --body "$(echo x) $TOKEN"',
     'gh pr create --assignee "@me" --label "$L" --body x',
     'gh pr create --body "$(cat body.md)" --head "$BRANCH"',
-    'gh discussion list --category "$C"',
+    # lead re-review: every non-read-only verb refuses a $ parameter expansion
+    'gh issue close 1 --comment "$BOARD_TOKEN"',
+    "gh issue close 1 --comment $BOARD_TOKEN",
+    'gh pr close 1 -c "$BOARD_TOKEN"',
+    'gh pr reopen 1 --comment "$BOARD_TOKEN"',
+    'gh issue reopen 1 --comment "$BOARD_TOKEN"',
+    'gh pr lock 1 --reason "$R"',
+    'gh pr ready "$PR"',
+    'gh issue transfer 1 "$REPO"',
+    'gh issue pin "$N"',
+    'gh run rerun "$RUN_ID"',
+    'gh run cancel "$RUN_ID"',
+    'gh repo set-default "$REPO"',
+    'gh cache delete "$KEY"',
+    'gh ruleset check --repo "$R" main',
+    'gh pr close 1 -c "$(cat note.md)"',
+    # project writes
+    'gh project item-add 1 --owner o --url "$URL"',
 ]
 
 ALLOW = [
@@ -308,6 +325,18 @@ ALLOW = [
     'gh issue comment 1 --body "Fixes #12"',
     "gh label list --limit 5",
     'gh pr create --title t --body "costs \\$5"',
+    # read-only verbs may expand a parameter into an API query
+    'gh pr view "$PR" --json title',
+    'gh pr list --search "$Q"',
+    'gh search issues "$Q"',
+    'gh run view "$RUN_ID"',
+    'gh pr checks "$PR"',
+    'gh run watch "$RUN_ID" --interval 60',
+    'gh pr checkout "$BRANCH"',
+    'gh issue list --label "$L"',
+    'gh pr diff "$PR"',
+    # discussion list is read-only
+    'gh discussion list --category "$C"',
 ]
 
 
