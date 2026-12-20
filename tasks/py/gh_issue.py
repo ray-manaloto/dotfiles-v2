@@ -127,7 +127,14 @@ def private_regexes(path: str | None) -> list[re.Pattern[str]]:
             raise Refused(
                 "the private patterns file is readable by others; chmod 600 it"
             )
-        raw = os.read(fd, MAX_PATTERNS_BYTES + 1)
+        raw = b""
+        while (
+            len(raw) <= MAX_PATTERNS_BYTES
+        ):  # read to EOF: a short read must never drop patterns
+            chunk = os.read(fd, MAX_PATTERNS_BYTES + 1 - len(raw))
+            if not chunk:
+                break
+            raw += chunk
         if len(raw) > MAX_PATTERNS_BYTES:
             raise Refused(
                 f"the private patterns file is larger than {MAX_PATTERNS_BYTES} bytes"
@@ -177,18 +184,20 @@ def scan(
         )
         if lines:
             raise Refused(f"the {where} holds a private home path (line {lines[0]})")
-        plain = _plain(text)
-        # Whole part first, so a pattern spanning a line break (`a\s+b`) matches; then per line for `^`/`$` patterns.
-        hits = [
-            plain.count("\n", 0, m.start()) + 1
-            for rx in regexes
-            if (m := rx.search(plain))
-        ]
-        hits += [
-            number
-            for number, line in enumerate(plain.split("\n"), 1)
-            if any(rx.search(line) for rx in regexes)
-        ]
+        # The published spelling and its NFKC form without format characters, each searched whole (a pattern
+        # spanning a line break, `a\s+b`) and per line (`^`/`$` patterns).
+        hits = []
+        for form in dict.fromkeys((text, _plain(text))):
+            hits += [
+                form.count("\n", 0, m.start()) + 1
+                for rx in regexes
+                if (m := rx.search(form))
+            ]
+            hits += [
+                number
+                for number, line in enumerate(form.split("\n"), 1)
+                if any(rx.search(line) for rx in regexes)
+            ]
         if hits:
             raise Refused(
                 f"the {where} matches a private-name pattern (line {min(hits)})"

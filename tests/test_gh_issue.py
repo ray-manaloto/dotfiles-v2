@@ -134,6 +134,31 @@ def test_scan_refuses_without_printing_the_match(tmp_path, monkeypatch):
         _scan("x", broken, tmp_path)
 
 
+def test_short_reads_never_drop_patterns(tmp_path, monkeypatch):
+    path = _patterns(tmp_path, "first-name\nsecond-name\n")
+    real_read = os.read
+    monkeypatch.setattr(gi.os, "read", lambda fd, n: real_read(fd, min(n, 3)))
+    regexes = gi.private_regexes(path)
+    assert [rx.pattern for rx in regexes] == ["first-name", "second-name"]
+
+
+def test_a_pattern_matching_only_the_published_spelling_is_refused(tmp_path):
+    ligature = "\ufb01le-codename"  # NFKC turns the U+FB01 ligature into "fi"
+    regexes = gi.private_regexes(_patterns(tmp_path, ligature + "\n"))
+    assert not regexes[0].search(gi._plain(ligature))
+    with pytest.raises(
+        gi.Refused, match=r"the body matches a private-name pattern \(line 1\)"
+    ):
+        gi.scan(
+            [("body", f"see {ligature}")],
+            paths=[HOME.encode()],
+            regexes=regexes,
+            betterleaks="/bin/betterleaks",
+            env={},
+            run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0),
+        )
+
+
 def test_a_pattern_spanning_a_line_break_is_refused_at_its_first_line(tmp_path):
     regexes = gi.private_regexes(_patterns(tmp_path, "zebra\\s+falcon\n"))
     with pytest.raises(
