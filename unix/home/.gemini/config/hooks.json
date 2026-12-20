@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B ./hooks/agy-code-review-guard.py",
+            "command": "/usr/bin/python3 -I -B ./hooks/agy-code-review-guard.py",
             "timeout": 10
           }
         ]
@@ -15,7 +15,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python3 -I -B ./hooks/agy-code-review-guard.py --event stop",
+        "command": "/usr/bin/python3 -I -B ./hooks/agy-code-review-guard.py --event stop",
         "timeout": 10
       }
     ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B ./hooks/agy-hc-send-guard.py",
+            "command": "/usr/bin/python3 -I -B ./hooks/agy-hc-send-guard.py",
             "timeout": 10
           }
         ]
@@ -41,7 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B ./hooks/agy-interactive-questions.py --event pre-tool-use",
+            "command": "/usr/bin/python3 -I -B ./hooks/agy-interactive-questions.py --event pre-tool-use",
             "timeout": 10
           }
         ]
@@ -50,7 +50,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python3 -I -B ./hooks/agy-interactive-questions.py",
+        "command": "/usr/bin/python3 -I -B ./hooks/agy-interactive-questions.py",
         "timeout": 10
       }
     ]
@@ -62,7 +62,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B ./hooks/agy-pwf-guard.py",
+            "command": "/usr/bin/python3 -I -B ./hooks/agy-pwf-guard.py",
             "timeout": 10
           }
         ]
@@ -73,7 +73,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 -I -B ./hooks/agy-skill-cutoff.py --hook",
+        "command": "/usr/bin/python3 -I -B ./hooks/agy-skill-cutoff.py --hook",
         "timeout": 10
       }
     ]
@@ -85,7 +85,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B ./hooks/agy-dcg-guard.py",
+            "command": "/usr/bin/python3 -I -B ./hooks/agy-dcg-guard.py",
             "timeout": 10
           }
         ]
@@ -99,7 +99,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B ./hooks/heredoc-script-hint.py --harness agy",
+            "command": "/usr/bin/python3 -I -B ./hooks/heredoc-script-hint.py --harness agy",
             "timeout": 10
           }
         ]
@@ -110,14 +110,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 -I -B ./hooks/post-task-learn.py --session-start",
+        "command": "/usr/bin/python3 -I -B ./hooks/post-task-learn.py --session-start",
         "timeout": 10
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "python3 -I -B ./hooks/post-task-learn.py",
+        "command": "/usr/bin/python3 -I -B ./hooks/post-task-learn.py",
         "timeout": 10
       }
     ]
