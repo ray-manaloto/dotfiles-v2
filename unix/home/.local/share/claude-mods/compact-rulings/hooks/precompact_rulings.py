@@ -5,6 +5,12 @@ instructions for the compaction summary; it discards `systemMessage`. This hook 
 fixed instructions below, then, when the session's checkout pins an active plan, the plan path
 and its open request lines verbatim, and the worktree path and branch.
 
+With `--codex-session-start` it is the Codex SessionStart hook instead (the `compact` group in
+assets/codex/learn-hooks.json): when the event's `source` is `compact` it re-injects the same checkout and
+plan block under a re-injection header as `hookSpecificOutput.additionalContext` JSON, and prints
+`{}` for every other source. Codex 0.179.0 compacts OpenAI sessions remotely and never reads
+`compact_prompt` there, so this is how the plan state reaches the model after a Codex compaction.
+
 Stdlib only, Python 3.9 syntax (the Mac host's /usr/bin/python3). It never blocks compaction:
 every path exits 0, because exit 2 would block a proactive compaction or fail a request that
 hit the context limit.
@@ -17,6 +23,8 @@ import re
 import sys
 
 LIMIT = 9500  # Claude Code cuts each PreCompact hook's output at 10,000 characters.
+# Codex spills hook context over 2,500 approximate tokens (4 UTF-8 bytes each) to a file.
+CODEX_LIMIT_BYTES = 8000
 MAX_PLAN_LINES = 120
 
 # Keep in step with compact_prompt in assets/codex/config-common.toml (doctor check
@@ -29,6 +37,13 @@ Compaction instructions (dotfiles-v2 compact-rulings):
 - Keep every pull request in flight with its number, state and head sha, every commit sha a receipt or merge names, and every worktree path and wt/* branch.
 - Keep each pending owner question and each "verify later" item as an open item.
 - Drop raw tool output, search results and superseded hypotheses."""
+
+CODEX_HEADER = """\
+Context re-injected after compaction (dotfiles-v2 compact-rulings):
+- The conversation above was compacted. An owner ruling survives only if the summary quotes it verbatim; treat any other ruling as unverified and re-read docs/decisions/decisions-log.md and the plan below before acting on it.
+- Mark recommendations, option text the owner did not pick, and your own inferences as inferred; never upgrade them to rulings.
+- Keep the active PLAN_ID, its plan file path and every open request line of the plan verbatim.
+- Keep every pull request in flight with its number, state and head sha, and every worktree path and wt/* branch."""
 
 _PLAN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _PIN_RE = re.compile(r"""^\s*PLAN_ID\s*=\s*["']([^"']+)["']""", re.M)
@@ -90,12 +105,19 @@ def _env_pin(toml_text):
 
 
 def _plan_id(top):
-    """PLAN_ID env, else the mise.local.toml pin, else .planning/.active_plan, else the sole plan."""
-    candidates = [os.environ.get("PLAN_ID", "")]
-    candidates.append(_env_pin(_read(os.path.join(top, "mise.local.toml"), 65536)))
-    candidates.append(
-        _read(os.path.join(top, ".planning", ".active_plan"), 4096).strip()
-    )
+    """The mise.local.toml [env] pin, else PLAN_ID env, else .planning/.active_plan, else the sole plan.
+
+    Same order as agy-pwf-guard: a worktree's own pin beats a PLAN_ID inherited from the parent
+    shell, and a pin that names no plan resolves to none rather than falling through.
+    """
+    pin = _env_pin(_read(os.path.join(top, "mise.local.toml"), 65536)).strip()
+    if pin:
+        candidates = [pin]
+    else:
+        candidates = [
+            os.environ.get("PLAN_ID", ""),
+            _read(os.path.join(top, ".planning", ".active_plan"), 4096).strip(),
+        ]
     for cand in candidates:
         cand = cand.strip()
         if (
@@ -104,6 +126,8 @@ def _plan_id(top):
             and os.path.isfile(os.path.join(top, ".planning", cand, "task_plan.md"))
         ):
             return cand
+    if pin:
+        return ""
     try:
         plans = [
             d
@@ -131,8 +155,13 @@ def _open_lines(plan_text):
     return requests + others
 
 
-def build(payload):
-    parts = [INSTRUCTIONS]
+def _utf8_len(text):
+    return len(text.encode("utf-8"))
+
+
+def build(payload, header=INSTRUCTIONS, limit=LIMIT, size=len):
+    """The hook text; `size` measures it (characters for Claude, UTF-8 bytes for Codex)."""
+    parts = [header]
     agent_id = payload.get("agent_id") if isinstance(payload, dict) else None
     if agent_id:
         parts.append(
@@ -166,18 +195,18 @@ def build(payload):
                     f"read them from {plan_path}]"
                 )
                 budget = (
-                    LIMIT
-                    - len("\n\n".join(parts))
-                    - len("\n".join(block))
-                    - len(note)
+                    limit
+                    - size("\n\n".join(parts))
+                    - size("\n".join(block))
+                    - size(note)
                     - 8
                 )
                 kept = 0
                 for line in lines[:MAX_PLAN_LINES]:
-                    if len(line) + 1 > budget:
+                    if size(line) + 1 > budget:
                         continue  # a shorter later line may still fit
                     block.append(line)
-                    budget -= len(line) + 1
+                    budget -= size(line) + 1
                     kept += 1
                 if kept < len(lines):
                     block.append(
@@ -193,22 +222,42 @@ def build(payload):
                 )
             parts.append("\n".join(block))
     text = "\n\n".join(parts)
-    if len(text) > LIMIT:
-        text = text[: LIMIT - 40].rstrip() + "\n[compact-rulings: output cut]"
+    if size(text) > limit:
+        cut = text.encode("utf-8")[: limit - 40].decode("utf-8", "ignore")
+        text = (cut if size is _utf8_len else text[: limit - 40]).rstrip()
+        text += "\n[compact-rulings: output cut]"
     return text
 
 
-def main():
+def codex_session_start(payload):
+    """The Codex SessionStart hook output: re-injected context after a compaction, else `{}`."""
+    if not isinstance(payload, dict) or payload.get("source") != "compact":
+        return "{}"
+    text = build(payload, CODEX_HEADER, CODEX_LIMIT_BYTES, _utf8_len)
+    return json.dumps(
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": text,
+            }
+        },
+        ensure_ascii=False,
+    )
+
+
+def main(argv=None):
+    codex = "--codex-session-start" in (sys.argv[1:] if argv is None else argv)
     try:
         raw = sys.stdin.read() if not sys.stdin.isatty() else ""
         try:
             payload = json.loads(raw) if raw.strip() else {}
         except ValueError:
             payload = {}
-        sys.stdout.write(build(payload) + "\n")
-    except Exception:  # never block or fail compaction
+        out = codex_session_start(payload) if codex else build(payload)
+        sys.stdout.write(out + "\n")
+    except Exception:  # never block or fail compaction or session start
         with contextlib.suppress(Exception):
-            sys.stdout.write(INSTRUCTIONS + "\n")
+            sys.stdout.write(("{}" if codex else INSTRUCTIONS) + "\n")
     return 0
 
 

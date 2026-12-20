@@ -15,13 +15,13 @@ SCRIPT = (
 
 
 def run_hook(
-    payload: str, env_plan: str | None = None
+    payload: str, env_plan: str | None = None, *args: str
 ) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if k != "PLAN_ID"}
     if env_plan is not None:
         env["PLAN_ID"] = env_plan
     return subprocess.run(
-        [sys.executable, "-I", "-B", str(SCRIPT)],
+        [sys.executable, "-I", "-B", str(SCRIPT), *args],
         input=payload,
         capture_output=True,
         text=True,
@@ -73,9 +73,10 @@ def test_traversal_plan_id_is_ignored_and_bad_input_still_exits_zero(
     tmp_path: Path,
 ) -> None:
     top = make_worktree(tmp_path, "real", "- [ ] only plan\n")
+    (top / "mise.local.toml").unlink()
     proc = run_hook(json.dumps({"cwd": str(top)}), env_plan="../../etc")
     assert proc.returncode == 0
-    assert "PLAN_ID=real" in proc.stdout  # falls through to the mise.local.toml pin
+    assert "PLAN_ID=real" in proc.stdout  # falls through to the sole plan
     bad = run_hook("not json")
     assert bad.returncode == 0
     assert bad.stdout.startswith("Compaction instructions")
@@ -107,3 +108,49 @@ def test_hash_request_lines_stay_and_only_the_env_table_pin_counts(
     assert "#711 owner: use option B" in proc.stdout
     assert "- [ ] R-2 · later line" in proc.stdout
     assert "stale plan" not in proc.stdout
+
+
+def test_worktree_pin_beats_inherited_env_plan_id(tmp_path: Path) -> None:
+    """agy-pwf-guard order: the worktree's own pin wins, and a pin naming no plan resolves to none."""
+    top = make_worktree(tmp_path, "pinned", "- [ ] pinned item\n")
+    (top / ".planning/inherited").mkdir()
+    (top / ".planning/inherited/task_plan.md").write_text("- [ ] inherited item\n")
+    proc = run_hook(json.dumps({"cwd": str(top)}), env_plan="inherited")
+    assert "PLAN_ID=pinned" in proc.stdout
+    assert "inherited item" not in proc.stdout
+    (top / "mise.local.toml").write_text('[env]\nPLAN_ID = "gone"\n')
+    proc = run_hook(json.dumps({"cwd": str(top)}), env_plan="inherited")
+    assert proc.returncode == 0
+    assert "Active plan" not in proc.stdout
+
+
+def test_codex_session_start_reinjects_only_after_compaction(tmp_path: Path) -> None:
+    top = make_worktree(tmp_path, "demo", "## Open requests\n- [ ] R-5 · re-inject\n")
+    compact = {"hook_event_name": "SessionStart", "source": "compact", "cwd": str(top)}
+    proc = run_hook(json.dumps(compact), None, "--codex-session-start")
+    assert proc.returncode == 0
+    hso = json.loads(proc.stdout)["hookSpecificOutput"]
+    assert hso["hookEventName"] == "SessionStart"
+    ctx = hso["additionalContext"]
+    assert ctx.startswith(
+        "Context re-injected after compaction (dotfiles-v2 compact-rulings):"
+    )
+    assert "PLAN_ID=demo" in ctx
+    assert "- [ ] R-5 · re-inject" in ctx
+    for payload in (json.dumps({"source": "startup", "cwd": str(top)}), "not json"):
+        other = run_hook(payload, None, "--codex-session-start")
+        assert other.returncode == 0
+        assert other.stdout.strip() == "{}"
+    big = make_worktree(
+        tmp_path / "b",
+        "big",
+        "".join(f"- [ ] item {i} " + "\u00e9" * 200 + "\n" for i in range(400)),
+    )
+    out = run_hook(
+        json.dumps({**compact, "cwd": str(big)}), None, "--codex-session-start"
+    ).stdout
+    ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    assert (
+        len(ctx.encode("utf-8")) <= 8000
+    )  # Codex spills context past 2,500 tokens (~10,000 bytes)
+    assert "more open lines omitted" in ctx

@@ -11,6 +11,7 @@ Owner answers to section 7 (verbatim):
 - Codex: "Built-in default + compact_prompt"
 - Subagents: "Default window + a warning report (Recommended)"
 - opencode: "Leave the opencode default (Recommended)"
+- Codex follow-up, after the source check below: "Re-inject after compaction (Recommended)"
 
 These supersede parts of sections 6 and 7 below:
 
@@ -20,7 +21,17 @@ These supersede parts of sections 6 and 7 below:
   (codex `rust-v0.179.0`): `compact_prompt` is read only by local compaction (`core/src/compact.rs`).
   The built-in OpenAI provider defaults to `RemoteCompactionSupport::V2`
   (`model-provider/src/capabilities.rs`), and the remote path (`core/src/compact_remote_v2*.rs`)
-  never reads it. So on our provider the key is inert until Codex sends it remotely.
+  never reads it. So on our provider the key is inert until Codex sends it remotely; it stays for
+  local compaction.
+- **Codex re-inject.** A second SessionStart group in `assets/codex/learn-hooks.json` (matcher
+  `compact`) runs the mod's script with `--codex-session-start`. Codex queues that source after every
+  compaction install, remote V2 included (`core/src/session/mod.rs`), and runs it before the next
+  model request (`core/src/hook_runtime.rs`). The hook answers with
+  `hookSpecificOutput.additionalContext` (`hooks/schema/generated/session-start.command.output.schema.json`),
+  capped at 8,000 bytes because Codex spills context past 2,500 tokens to a file
+  (`hooks/src/output_spill.rs`; 4 bytes a token in `utils/string/src/truncate.rs`). It re-injects only what is on disk (checkout, branch, active plan
+  and open request lines); rulings that lived only in the conversation survive only if the remote
+  summary kept them. Codex skips compact SessionStart hooks in subagent threads.
 - **#810 check.** Built as doctor check `compaction-d149`. It does not fail on missing Codex
   profile values; it fails on any `model_auto_compact_token_limit`.
 - **Claude.** The PreCompact hook ships as the `compact-rulings` mod
@@ -29,9 +40,11 @@ These supersede parts of sections 6 and 7 below:
 - **Subagents.** No frontmatter window and no blocking. Warn-only doctor check
   `subagent-compaction-report` lists subagent transcripts that compacted or passed 400K in the
   last 7 days.
-- **planning-with-files.** The Codex marketplace pin moved to v3.34.2. Claude's user-scope
-  install moves through `mise run plugins:update --approve` (hook code changed, so the owner-review
-  gate applies).
+- **planning-with-files.** The Codex marketplace pin moved to v3.34.2 in
+  `assets/reviewer-plugins.json`. The installed copies move only after the changed hook code is
+  approved at the owner-review gate: `mise run plugins:update` prints each changed plugin's hook
+  diff and content hash and exits 3, and the reviewed hash is passed back with
+  `--approve <sha256>`. That approval is on hold for the lead's review of the hook diff.
 
 ## TL;DR
 
@@ -200,6 +213,9 @@ Upstream issues seen this pass (anthropics/claude-code, updated 2026-12-18/19):
 - **opencode** ([compaction](https://opencode.ai/docs/compaction)): `auto` (true), `background` (true), `keep.tokens` (15000), `buffer` ("15%", at least 16k); `agents.compaction.model`.
 
 ## 6. Recommended setup (exact keys)
+
+Superseded where the addendum above differs (Codex thresholds, the Codex summary path, the #810
+check). Kept as the research record.
 
 Principle: D149's thresholds stay. The work is making compactions lossless for owner rulings (#711), plus carrying out the two pending rulings.
 

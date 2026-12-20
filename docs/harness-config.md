@@ -78,11 +78,22 @@ Compaction (owner rulings 2026-12-19; D149 for Claude; research in
   `model_auto_compact_token_limit` is managed (<https://developers.openai.com/codex/config-reference>:
   "unset uses model defaults"). `compact_prompt` in `assets/codex/config-common.toml` repeats the
   Codex default prompt plus the same instructions. Codex 0.179.0 uses it only for local
-  compaction; the built-in OpenAI provider compacts remotely and does not send it.
+  compaction; the built-in OpenAI provider compacts remotely and does not send it, so it stays for
+  local compaction only. After every compaction ("Re-inject after compaction"), a second
+  SessionStart group in `assets/codex/learn-hooks.json` (matcher `compact`, after the learn group,
+  because a merge fragment replaces any array it declares) runs the mod's script with
+  `--codex-session-start`. It adds the checkout, branch, active plan path and open
+  request lines as `hookSpecificOutput.additionalContext` (at most 8,000 bytes, under Codex's
+  2,500-token spill limit) before the next model request. It can only re-inject what is on disk: a
+  ruling that lived only in the conversation survives a Codex compaction only if the remote
+  summary kept it, so the text points the model at `docs/decisions/decisions-log.md` and the plan.
+  Codex skips compact SessionStart hooks in subagent threads. `codex:hook-trust --repair` trusts
+  the hook like the dcg and learn hooks.
 - opencode keeps its default `buffer` ("Leave the opencode default").
 - The `compaction-d149` doctor check fails on any of the Claude keys above (managed or live), on a
   managed or live Codex `model_auto_compact_token_limit`, and on a `compact_prompt` that lost a
-  line of the mod's instructions; `compact-rulings-mod` checks the mod and its deployment.
+  line of the mod's instructions; `compact-rulings-mod` checks the mod, the Codex re-inject hook
+  (declaration, JSON output) and their deployment.
 
 OpenCode plugins are declared in opencode.json's v2 `plugins` array (for example
 `graphify-opencode@1.1.1`) and mirrored in `assets/reviewer-plugins.json`;

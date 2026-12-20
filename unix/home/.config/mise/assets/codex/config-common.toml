@@ -18,7 +18,9 @@ review_model = "gpt-6.2-sol"
 # (codex-rs/prompts/templates/compact/prompt.md) and adds the compact-rulings instructions, kept
 # line for line in step with the Claude mod (unix/home/.local/share/claude-mods/compact-rulings;
 # doctor check `compaction-d149`). Codex 0.179.0 reads it only for local compaction; the built-in
-# OpenAI provider compacts remotely (RemoteCompactionSupport::V2) and does not send it.
+# OpenAI provider compacts remotely (RemoteCompactionSupport::V2) and does not send it; there the
+# SessionStart compact hook in assets/codex/learn-hooks.json re-injects the plan state ("Re-inject
+# after compaction", 2026-12-19).
 compact_prompt = """
 You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.
 
