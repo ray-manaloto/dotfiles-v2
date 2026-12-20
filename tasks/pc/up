@@ -36,7 +36,7 @@ fi
 	printf '%s\n' "$gh_token"
 	cat <<'REMOTE'
 [[ $(uname -sm) == "Linux x86_64" ]]
-MISE_VER="2026.12.12"
+MISE_VER="2026.12.14"
 PACKSLIP_VER="v1.12.1"
 PACKSLIP_SHA256_LINUX_X64="e3a61ce3f786228f8b8918fb9ec58785ef4e6212370a57269b67e4788d6dfca5"
 PACKSLIP_MISE_PIN="ps1_nlhmwtfeufglxv5myvwvronk7a"
