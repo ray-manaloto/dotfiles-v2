@@ -147,7 +147,7 @@ that require owner review.
 - `github:kenn-io/agentsview` is held on the dashboard: the pc hub's AgentsView daemon
   runs the long embedding build, so a new release waits for the owner's go-ahead.
 - The `mise` group (the pin sites of mise, including `min_version` in `mise.toml` and the user-global config, the
-  `jdx/mise-action` version, `MISE_VER`, the `ghcr.io/jdx/mise` image) never automerges: a local `packageRules`
+  `jdx/mise-action` version, the `ghcr.io/jdx/mise` image) never automerges: a local `packageRules`
   entry sets `automerge: false` for `jdx/mise`, `jdxcode/mise` and `ghcr.io/jdx/mise`, which applies after the
   shared preset's group. A bump raises the mise floor on every host, so a host with an older binary refuses every
   mise call until mise is updated by hand, and a release can add a

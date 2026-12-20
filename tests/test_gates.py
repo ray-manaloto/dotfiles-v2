@@ -510,7 +510,7 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
             'min_version = "2026.11.14"\n', encoding="utf-8"
         )
         callers = {
-            "tasks/pc/up": 'packslip install x\nbash -s <"$d/tasks/host/mise-install"\n',
+            "tasks/pc/up": 'packslip install x\nbash -s -- "$f" <"$d/tasks/host/mise-install"\n',
             "tasks/vm/up": 'MISE_VER="2026.11.14"\n# tasks/host/mise-install\n',
         }
         task = root / "unix/home/.config/mise/tasks/host/mise-install"
@@ -535,11 +535,11 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
         )
         # A comment naming the task is not a call.
         assert any(
-            "tasks/vm/up does not run unix/home/.config/mise/tasks/host/mise-install"
+            "tasks/vm/up does not pipe unix/home/.config/mise/tasks/host/mise-install"
             in e
             for e in p_errs
         )
-        assert not any("tasks/pc/up does not run" in e for e in p_errs)
+        assert not any("tasks/pc/up does not pipe" in e for e in p_errs)
         assert any(
             ".github/workflows/ci.yml:1=2026.11.13 is below the floor" in e
             for e in p_errs

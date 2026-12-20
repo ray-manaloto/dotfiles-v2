@@ -4332,9 +4332,12 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
             )
             continue
         caller_text = re.sub(r"(?m)^\s*#.*$", "", caller.read_text(encoding="utf-8"))
-        if "tasks/host/mise-install" not in caller_text:
+        # The task must reach the remote as the script on stdin, with the floor as its first argument.
+        if not re.search(
+            r"bash -s -- \S+.*<\s*\S*tasks/host/mise-install", caller_text
+        ):
             errors.append(
-                f"mise-version-parity: {rel} does not run {MISE_INSTALL_TASK}"
+                f"mise-version-parity: {rel} does not pipe {MISE_INSTALL_TASK} as `bash -s -- <floor> < task`"
             )
         own = re.search(
             r"^[ \t]*(?:MISE_VER|PACKSLIP_[A-Z0-9_]+)=|packslip install",

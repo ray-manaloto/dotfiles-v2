@@ -19,13 +19,13 @@ fi
 }
 cd /
 if [[ -x $bin ]]; then
-	have="$("$bin" --version)"
+	have="$("$bin" --version </dev/null)"
 	have="${have%% *}"
 	if [[ $(printf '%s\n%s\n' "$floor" "$have" | sort -V | head -n 1) == "$floor" ]]; then
 		echo "host:mise-install: $bin $have is at or above the floor $floor"
 		exit 0
 	fi
-	exec sudo -H "$bin" self-update "$floor" --yes --no-plugins
+	exec sudo -H "$bin" self-update "$floor" --yes --no-plugins </dev/null
 fi
 curl -fsSL https://mise.run | sudo env MISE_INSTALL_PATH="$bin" MISE_VERSION="v$floor" MISE_INSTALL_HELP=0 sh
-"$bin" --version
+"$bin" --version </dev/null
