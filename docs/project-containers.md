@@ -352,6 +352,10 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
   registered `dotfiles-v2` and `proj-*` container on `pc` (`launcher`, `tools`, `gh_wrapper`, `gh`,
   `lease_repo`, non-bot `@users.noreply.github.com` `git user.email` `identity`, `settings`, `land`, mounted `lease_sidecar`, and
   assigned `gh-<repo>` write permissions in `unix/home/.config/fnox/agents.toml`).
+- **Review-thread replies:** a guest lead answers a review thread or comments on an issue in its own repository with
+  `~/.local/bin/dotfiles-sanctioned gh:reply --pr N --comment-id ID --body-file F` (or `--issue N`); the repository is
+  the checkout's `origin` (or `--repo ray-manaloto/<name>`), and the guest App-lease `gh` posts it. The end state is
+  `shipkit pr reply`.
 - **Merging:** PRs merge through `~/.local/bin/dotfiles-sanctioned --slot pr:finish --guest proj-<repo>` (merge, learn review and
   the project's `pr:land` in one step; docs/shipping/pr-finish.md) under the owner
   identity (`gh pr merge --match-head-commit <READY sha>`, plus `--author-email ...` on a branch without a merge queue); a GitHub App

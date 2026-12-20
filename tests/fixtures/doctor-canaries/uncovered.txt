@@ -43,7 +43,6 @@ host-dns
 host-gemini-sync
 host-hygiene
 host-option-a
-jouet-rules
 landed-plan-open-phases
 lockstep-sync
 main-checkout-on-main

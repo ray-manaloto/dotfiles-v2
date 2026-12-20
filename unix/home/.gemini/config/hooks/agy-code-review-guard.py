@@ -1605,7 +1605,7 @@ STAGE2_VERIFIERS = frozenset(
 STAGE2_VERIFIER_PAIRS = frozenset(
     {
         ("hk", "check"), ("hk", "validate"), ("mise", "doctor"), ("cargo", "test"), ("cargo", "clippy"),
-        ("go", "test"), ("go", "vet"), ("jouet", "test"), ("npm", "test"), ("uv", "pytest"),
+        ("go", "test"), ("go", "vet"), ("npm", "test"), ("uv", "pytest"),
     }
 )  # fmt: skip
 STAGE2_SCRIPT_LAST_SWALLOW_RE = re.compile(

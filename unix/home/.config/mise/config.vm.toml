@@ -22,7 +22,6 @@ dotfile_groups = [
   "gemini-hooks",
   "gemini-rules",
   "zsh",
-  "jouet-rules",
   "agents-skills",
   "claude-mods",
 ]
