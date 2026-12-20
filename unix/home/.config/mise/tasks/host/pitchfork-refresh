@@ -221,13 +221,28 @@ while :; do
 done
 echo "pitchfork-refresh: the supervisor answers on pitchfork ${have}"
 
-for id in ${leave}; do
-	# `run --boot` starts every boot_start daemon, including one that was stopping on request: stop it again.
-	case "$(daemon_status "${id}")" in
-	running | waiting) pitchfork stop "${id}" >/dev/null 2>&1 || true ;;
-	esac
-	echo "pitchfork-refresh:   ${id}: left stopped as requested ($(daemon_status "${id}"))"
-done
+# `run --boot` starts boot_start daemons asynchronously after the supervisor answers, including one that was stopping on
+# request. Under launchd, watch them for the settle time and stop any that come up; then each must be stopped.
+if [ -n "${leave}" ]; then
+	waited=0
+	while :; do
+		for id in ${leave}; do
+			case "$(daemon_status "${id}")" in
+			running | waiting | restarting) pitchfork stop "${id}" >/dev/null 2>&1 || true ;;
+			esac
+		done
+		[ "${managed}" = launchd ] && [ "${waited}" -lt "${settle}" ] || break
+		sleep 2
+		waited=$((waited + 2))
+	done
+	for id in ${leave}; do
+		st="$(daemon_status "${id}")"
+		case "${st}" in
+		running | waiting | restarting | stopping | '') fail "${id} was stopping on request but reports '${st:-unreadable}' after the restart; stop it with \"pitchfork stop ${id}\"" ;;
+		esac
+		echo "pitchfork-refresh:   ${id}: left stopped as requested (${st})"
+	done
+fi
 missing=""
 for id in ${keep}; do
 	# Under launchd, `run --boot` starts boot_start daemons itself; give it the settle time before starting one here.

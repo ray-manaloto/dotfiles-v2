@@ -1305,10 +1305,12 @@ def test_a_non_finite_step_timeout_falls_back_to_the_default(
 
 
 @pytest.mark.parametrize(
-    "ignores_term", [False, True], ids=["cleans-up", "ignores-term"]
+    ("shape", "cleaned"),
+    [("cleans-up", True), ("ignores-term", False), ("leader-exits-first", True)],
+    ids=["cleans-up", "ignores-term", "leader-exits-first"],
 )
 def test_a_stopped_step_gets_sigterm_before_sigkill(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ignores_term: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str, cleaned: bool
 ) -> None:
     import importlib.util
 
@@ -1317,14 +1319,24 @@ def test_a_stopped_step_gets_sigterm_before_sigkill(
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     marker = tmp_path / "cleaned-up"
-    handler = "" if ignores_term else f"touch {marker}; exit 143"
-    script = f"trap '{handler}' TERM; echo ready; while :; do sleep 0.1; done"
+    loop = "while :; do sleep 0.1; done"
+    if shape == "cleans-up":
+        script = f"trap 'touch {marker}; exit 143' TERM; {loop}"
+    elif shape == "ignores-term":
+        script = f"trap '' TERM; {loop}"
+    else:
+        # The leader exits at once; a group member (like the refresh under `mise run`) cleans up for a while longer.
+        script = (
+            f"bash -c \"trap 'sleep 1; touch {marker}; exit 143' TERM; {loop}\" & "
+            f"trap 'exit 143' TERM; {loop}"
+        )
     monkeypatch.setenv("DOTFILES_LOCKSTEP_STEP_TIMEOUT", "1")
-    monkeypatch.setattr(mod, "STEP_STOP_GRACE_S", 1)
+    monkeypatch.setattr(mod, "STEP_STOP_GRACE_S", 5)
     with (tmp_path / "log").open("w") as log:
         assert mod.run_step(["bash", "-c", script], log, tmp_path) == 124
-    # A step that traps TERM runs its cleanup; one that ignores it is still killed after the grace period.
-    assert marker.exists() is not ignores_term
+    # A step that traps TERM runs its cleanup, even in a group member that outlives the leader; one that ignores TERM
+    # is still killed after the grace period.
+    assert marker.exists() is cleaned
 
 
 def _load_lockstep():

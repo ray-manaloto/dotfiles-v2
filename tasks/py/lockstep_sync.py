@@ -621,10 +621,15 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
         return 127
 
     def kill(*_: object) -> None:
+        # Wait for the whole group, not only its leader: a step's cleanup (the refresh's EXIT trap) can outlive the
+        # `mise` process that started it. The step runs in its own session, so a parent that stops this target after
+        # its own shorter deadline (_stop_timeout_s) kills only the target; the step group keeps its full grace.
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGTERM)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=STEP_STOP_GRACE_S)
+        deadline = time.monotonic() + STEP_STOP_GRACE_S
+        while time.monotonic() < deadline and _pgid_alive(proc.pid):
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=0.1)
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
 
