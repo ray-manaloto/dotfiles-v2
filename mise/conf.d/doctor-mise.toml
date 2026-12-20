@@ -62,7 +62,7 @@ check = [sys.executable, "-I", "-B", "tasks/py/doctor_checks.py", "mise-doctor-c
 os.execve(sys.executable, check, env)
 PY
 '''
-hint = "Run `mise run doctor:explain mise-doctor-clean`. Check shell PATH for the JSON pass, the problems list of `mise -C ~ doctor` for the text pass, and dotfiles-sanctioned build_env for the launcher pass. A plugin reported missing for an undeclared install is cleaned by `mise run host:prune --apply`."
+hint = "Run `mise run doctor:explain mise-doctor-clean`. Check shell PATH for the JSON pass, the problems list of `mise -C ~ doctor` for the text pass, and dotfiles-sanctioned build_env for the launcher pass. For a plugin reported missing, check that nothing uses the leftover install, then remove it with `mise uninstall --all --yes <tool>` (see #1055)."
 
 [doctor.checks.mise-prune-health]
 description = "mise prune is unblocked (no stale uv receipts) and the prunable backlog stays bounded; live host only"
