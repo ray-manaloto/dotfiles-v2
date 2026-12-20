@@ -69,6 +69,23 @@ def label_names(raw: Sequence[str]) -> list[str]:
     return labels
 
 
+def caller_root(raw: str | None, home: str) -> None:
+    """The caller directory is a body root (gh_reply.body_roots), and the launcher falls back to the cwd outside a
+    checkout. Publishing a file needs a real checkout there: never /, the home directory or one of its parents."""
+    if not raw:
+        return
+    root = Path(raw).resolve()
+    account = Path(home).resolve()
+    if root == Path("/") or root == account or root in account.parents:
+        raise Refused(
+            "run gh:issue from a checkout: the caller directory is /, the home directory or above it"
+        )
+    if not (root / ".git").exists():
+        raise Refused(
+            "run gh:issue from a checkout: the caller directory is not a git top level"
+        )
+
+
 def home_paths(rendered: str | None) -> list[bytes]:
     """The privacy:scan patterns, kept as privacy:scan keeps them; none rendered refuses."""
     patterns = [
@@ -114,8 +131,14 @@ def private_regexes(path: str | None) -> list[re.Pattern[str]]:
     return regexes
 
 
+def _plain(text: str) -> str:
+    """NFKC with format characters (zero-width and the like) removed, so one cannot split a private name."""
+    folded = unicodedata.normalize("NFKC", text)
+    return "".join(ch for ch in folded if unicodedata.category(ch) != "Cf")
+
+
 def scan(
-    text: str,
+    parts: Sequence[tuple[str, str]],
     *,
     paths: list[bytes],
     regexes: list[re.Pattern[str]],
@@ -123,15 +146,20 @@ def scan(
     env: dict[str, str],
     run=subprocess.run,
 ) -> None:
-    """Refuse text that holds a private home path, matches a private-name regex, or that betterleaks flags."""
-    lines = privacy_scan.leaks(text.encode(), paths)
-    if lines:
-        raise Refused(f"the issue text holds a private home path (line {lines[0]})")
-    for number, line in enumerate(text.split("\n"), 1):
-        if any(rx.search(line) for rx in regexes):
-            raise Refused(
-                f"the issue text matches a private-name pattern (line {number})"
-            )
+    """Refuse when any part (title, a label, the body) holds a private home path or matches a private-name regex,
+    or when betterleaks flags the text. A refusal names the part and its line, never the match."""
+    for where, text in parts:
+        lines = privacy_scan.leaks(text.encode(), paths) or privacy_scan.leaks(
+            _plain(text).encode(), paths
+        )
+        if lines:
+            raise Refused(f"the {where} holds a private home path (line {lines[0]})")
+        for number, line in enumerate(_plain(text).split("\n"), 1):
+            if any(rx.search(line) for rx in regexes):
+                raise Refused(
+                    f"the {where} matches a private-name pattern (line {number})"
+                )
+    text = "\n".join(text for _, text in parts)
     try:
         with tempfile.TemporaryDirectory(prefix="gh-issue-scan-") as empty:
             proc = run(
@@ -198,14 +226,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         repo = gh_reply.repository(args.repo)
         title = title_text(args.title)
         labels = label_names(args.label)
+        base = rp._sanitized_env()
+        caller_root(os.environ.get("DOTFILES_CALLER_DIR"), base["HOME"])
         body = gh_reply.read_body(args.body_file)
         paths = home_paths(os.environ.get("PRIVATE_PATTERNS"))
         regexes = private_regexes(os.environ.get("PRIVATE_PATTERNS_FILE"))
         gh = rp._resolve_tool("gh", guest_lease=True)
         betterleaks = rp._resolve_tool("betterleaks")
-        base = rp._sanitized_env()
         scan(
-            "\n".join([title, *labels, body]),
+            [("title", title), *(("label", name) for name in labels), ("body", body)],
             paths=paths,
             regexes=regexes,
             betterleaks=betterleaks,

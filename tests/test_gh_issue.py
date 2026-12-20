@@ -83,9 +83,9 @@ def test_private_regexes_load_and_fail_closed(tmp_path):
         gi.private_regexes(_patterns(tmp_path, "ok\n(unclosed\n"))
 
 
-def _scan(text, run, tmp_path):
+def _scan(text, run, tmp_path, where="body"):
     return gi.scan(
-        text,
+        [("title", "T"), (where, text)] if where != "title" else [(where, text)],
         paths=[HOME.encode()],
         regexes=gi.private_regexes(_patterns(tmp_path, "zebra-falcon-[0-9]+\n")),
         betterleaks="/bin/betterleaks",
@@ -104,16 +104,25 @@ def test_scan_refuses_without_printing_the_match(tmp_path, monkeypatch):
 
     _scan("all fine", clean, tmp_path)
     ((cmd, kw),) = calls
-    assert cmd == ["/bin/betterleaks", "stdin"] and kw["input"] == "all fine"
+    assert cmd == ["/bin/betterleaks", "stdin"] and kw["input"] == "T\nall fine"
     assert kw["env"] == {"PATH": "/usr/bin"} and kw["timeout"] == gi.BETTERLEAKS_TIMEOUT
     assert not os.path.exists(kw["cwd"]), "betterleaks runs in a fresh, empty directory"
 
-    with pytest.raises(gi.Refused, match=r"private home path \(line 2\)") as exc:
+    with pytest.raises(
+        gi.Refused, match=r"the body holds a private home path \(line 2\)"
+    ) as exc:
         _scan(f"ok\nsee {HOME}/notes", clean, tmp_path)
     assert HOME not in str(exc.value)
-    with pytest.raises(gi.Refused, match=r"private-name pattern \(line 1\)") as exc:
-        _scan(f"about {NAME}", clean, tmp_path)
+    with pytest.raises(
+        gi.Refused, match=r"the label matches a private-name pattern \(line 1\)"
+    ) as exc:
+        _scan(f"about {NAME}", clean, tmp_path, where="label")
     assert NAME not in str(exc.value)
+    split = NAME[:3] + "\u200b" + NAME[3:]  # a zero-width space must not hide the name
+    with pytest.raises(
+        gi.Refused, match=r"the body matches a private-name pattern \(line 3\)"
+    ):
+        _scan(f"one\ntwo\n{split}", clean, tmp_path)
 
     with pytest.raises(gi.Refused, match="betterleaks flagged"):
         _scan("x", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1), tmp_path)
@@ -156,7 +165,21 @@ class _FakeRp:
         return {**env, "PATH": "/bin"}
 
 
+def test_caller_root_must_be_a_checkout_below_home(tmp_path):
+    home = tmp_path / "home"
+    checkout = home / "dev/repo"
+    (checkout / ".git").mkdir(parents=True)
+    gi.caller_root(None, str(home))
+    gi.caller_root(str(checkout), str(home))
+    for bad in ("/", str(home), str(tmp_path)):
+        with pytest.raises(gi.Refused, match="home directory or above"):
+            gi.caller_root(bad, str(home))
+    with pytest.raises(gi.Refused, match="not a git top level"):
+        gi.caller_root(str(home / "dev"), str(home))
+
+
 def _main_setup(tmp_path, monkeypatch, *, post=None):
+    (tmp_path / ".git").mkdir(exist_ok=True)
     body = tmp_path / "body.md"
     body.write_text("Body text.\n", encoding="utf-8")
     monkeypatch.setenv("PRIVATE_PATTERNS", HOME)
