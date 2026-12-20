@@ -171,7 +171,11 @@ def _aged(path: Path, days: int) -> None:
 
 
 def _mirror_env(tmp_path: Path) -> dict[str, str]:
-    return dict(_env(tmp_path), DOTFILES_MIRROR_RETENTION_DAYS="30")
+    env = dict(_env(tmp_path), DOTFILES_MIRROR_RETENTION_DAYS="30")
+    # An agentsview config with no remote hosts: every host mirror is of a retired host.
+    (Path(env["HOME"]) / ".agentsview").mkdir(parents=True, exist_ok=True)
+    (Path(env["HOME"]) / ".agentsview/config.toml").write_text("", encoding="utf-8")
+    return env
 
 
 def _fake_gio(env: dict[str, str], body: str) -> None:
@@ -281,7 +285,7 @@ def test_mirror_retention_never_trashes_a_configured_host_however_quiet(
     # agentsview re-fetches every absent file of a configured host (MirrorDir: "mac" -> mac-348a629f).
     env = _mirror_env(tmp_path)
     home = Path(env["HOME"])
-    (home / ".agentsview").mkdir(parents=True)
+    (home / ".agentsview").mkdir(parents=True, exist_ok=True)
     (home / ".agentsview/config.toml").write_text(
         '[[remote_hosts]]\nhost = "mac"\ntransport = "ssh"\n', encoding="utf-8"
     )
@@ -296,13 +300,19 @@ def test_mirror_retention_never_trashes_a_configured_host_however_quiet(
     assert trashed == [str(retired).encode()]
 
 
+@pytest.mark.parametrize("config", ["unreadable", "missing"])
 def test_mirror_retention_keeps_every_host_mirror_when_the_config_is_unreadable(
-    tmp_path: Path,
+    tmp_path: Path, config: str
 ) -> None:
     env = _mirror_env(tmp_path)
     home = Path(env["HOME"])
-    (home / ".agentsview").mkdir(parents=True)
-    (home / ".agentsview/config.toml").write_text("[[remote_hosts]\n", encoding="utf-8")
+    (home / ".agentsview").mkdir(parents=True, exist_ok=True)
+    if config == "missing":
+        (home / ".agentsview/config.toml").unlink()
+    else:
+        (home / ".agentsview/config.toml").write_text(
+            "[[remote_hosts]\n", encoding="utf-8"
+        )
     _aged(home / ".agentsview/remote-mirrors/old-box-0a1b2c3d/s.jsonl", 200)
     _fake_gio(env, 'printf "%s\\0" "$2" >>"${FAKE_LOG:?}.gio"')
 

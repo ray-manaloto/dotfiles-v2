@@ -29,12 +29,12 @@ fi
 #   sessions (2026-11-24) that nothing refreshes; the hub's agentsview reads them as `homes`, and its archive keeps a
 #   session whose source file is gone, so the archive retention stays the one that drops sessions.
 # The mirror directory of each configured host: MirrorDir in internal/remotesync/mirror.go (sanitized host, "-",
-# the first 4 bytes of sha256(host) in hex). An unreadable config keeps every host mirror.
+# the first 4 bytes of sha256(host) in hex). A missing or unreadable config keeps every host mirror.
 shopt -s nullglob
 host_dirs=("${HOME}/.agentsview/remote-mirrors"/*/)
 configured=""
 config="${HOME}/.agentsview/config.toml"
-if ((${#host_dirs[@]} > 0)) && [[ -e ${config} ]] && ! configured="$(
+if ((${#host_dirs[@]} > 0)) && ! configured="$(
 	python3 -I -B - "${config}" <<'PY'
 import hashlib, re, sys, tomllib
 
