@@ -213,13 +213,22 @@ require_project_volume() {
 }
 
 require_persistent_mounts() {
-	local policy_directory="$1" keys="$2" workspace="$3" desktop="$4" mounts
+	local policy_directory="$1" keys="$2" workspace="$3" desktop="$4" inspect mounts applied
 	shift 4
 	[[ ${guest_id:?} != none ]] || return 0
-	mounts="$("$@" container inspect --format '{{json .Mounts}}' "${guest_id}" |
+	inspect="$("$@" container inspect --format '{{json .Mounts}}' "${guest_id}")" || exit 1
+	_persistent_mounts_match() {
 		jq -r --arg name "${name}" --arg keys "${keys}" --arg workspace "${workspace}" --argjson desktop "${desktop}" \
-			--argjson project "$([[ -n ${project_repo} ]] && echo true || echo false)" --argjson extras "${guest_extra_mounts:-[]}" \
-			-f "${policy_directory:?}/persistent-mounts.jq")" || exit 1
+			--argjson project "$([[ -n ${project_repo} ]] && echo true || echo false)" --argjson extras "$1" \
+			-f "${policy_directory:?}/persistent-mounts.jq" <<<"${inspect}"
+	}
+	mounts="$(_persistent_mounts_match "${guest_extra_mounts:-[]}")" || exit 1
+	# A bind retired from guest-state.json: accepted only when container:up recorded it on this guest (guest-state.sh).
+	if [[ ${mounts} != true ]] &&
+		applied="$("$@" container inspect --format '{{json .Config.Labels}}' "${guest_id}" | guest_applied_binds)" &&
+		[[ ${applied} != '[]' ]]; then
+		mounts="$(_persistent_mounts_match "$(jq -cn --argjson a "${guest_extra_mounts:-[]}" --argjson b "${applied}" '$a + $b')")" || exit 1
+	fi
 	if [[ ${mounts} != true ]]; then
 		echo "project guest: unexpected persistent mounts on ${guest_id}; preserve its data and migrate it before replacement" >&2
 		exit 1

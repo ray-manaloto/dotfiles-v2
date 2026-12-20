@@ -777,6 +777,67 @@ def test_mise_lock_integrity_reads_env_lock_aube_sidecars(
     assert any("aube-lock.yaml referenced by mise.container.lock" in e for e in errs)
 
 
+def test_mise_lock_integrity_refuses_linked_env_sidecars_and_name_only_namespaces(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A link never stands in for an env-lock sidecar, and locks/mise.<x> is an env namespace only when its lock exists."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    real = mise_dir / "locks/npm-real/1.0.0"
+    real.mkdir(parents=True)
+    for fname in ("package.json", "aube-lock.yaml"):
+        (real / fname).write_text("{}\n", encoding="utf-8")
+        (real / fname).chmod(0o644)
+    (mise_dir / "config.toml").write_text(
+        '[settings]\nlockfile_platforms = ["macos-arm64"]\n', encoding="utf-8"
+    )
+    (mise_dir / "config.container.toml").write_text(
+        '[tools."npm:tool"]\nversion = "1.0.0"\n', encoding="utf-8"
+    )
+    (mise_dir / "mise.lock").write_text("", encoding="utf-8")
+    (mise_dir / "mise.lock").chmod(0o644)
+    env_lock = mise_dir / "mise.container.lock"
+    env_lock.write_text(
+        '[[tools."npm:tool"]]\nversion = "1.0.0"\n'
+        'aube = { path = "locks/mise.container/npm-tool/1.0.0", digest = "sha256:00" }\n',
+        encoding="utf-8",
+    )
+    env_lock.chmod(0o644)
+    pkg = mise_dir / "locks/mise.container/npm-tool"
+    pkg.mkdir(parents=True)
+    # A linked version directory pointing at another real sidecar in the repository.
+    (pkg / "1.0.0").symlink_to(real)
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("goes through a link" in e for e in errs), errs
+
+    # A real directory whose required files are links.
+    (pkg / "1.0.0").unlink()
+    (pkg / "1.0.0").mkdir()
+    for fname in ("package.json", "aube-lock.yaml"):
+        (pkg / "1.0.0" / fname).symlink_to(real / fname)
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("Missing or linked" in e and "package.json" in e for e in errs), errs
+
+    for fname in ("package.json", "aube-lock.yaml"):
+        (pkg / "1.0.0" / fname).unlink()
+        (pkg / "1.0.0" / fname).write_text("{}\n", encoding="utf-8")
+        (pkg / "1.0.0" / fname).chmod(0o644)
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert not any("mise.container" in e for e in errs), errs
+
+    # An unreferenced flat package named like an env namespace (npm:mise.example) is still an orphan.
+    flat = mise_dir / "locks/mise.example/1.0.0"
+    flat.mkdir(parents=True)
+    (flat / "package.json").write_text("{}\n", encoding="utf-8")
+    (flat / "package.json").chmod(0o644)
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any(
+        "Unreferenced npm lock directory" in e and e.endswith("mise.example/1.0.0")
+        for e in errs
+    ), errs
+
+
 def test_mise_lock_integrity_reads_flat_and_folder_global_fragments(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

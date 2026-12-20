@@ -54,7 +54,11 @@ at run time (it is never committed):
 The values reach a guest two ways: as container env (`docker exec`, the init process and the pitchfork supervisor it
 starts) and as `/etc/dotfiles-v2-guest/env.sh`, a read-only bind that `/etc/profile.d/dotfiles-v2-env.sh` sources for
 Tailscale SSH and other shells. `container:up` recreates a guest whose binds or env differ, and the persistent-mount
-policy accepts a guest with all of its guest-state binds or, before its first such recreate, none. On every container
+policy accepts a guest with all of its guest-state binds or, before its first such recreate, none. Each project guest
+records the binds it was created with in its `io.dotfiles-v2.guest-binds` label: a bind removed from the entry is still
+mounted on the old guest, and the policy accepts it (and `container:up` recreates the guest without it) only when that
+record lists it. A failed run puts back the old guest's `env.sh` from this run's `env.sh.prev.<attempt>` backup,
+whether or not the run stopped that guest, and refuses to publish over a backup an unfinished earlier run left. On every container
 start `start-tailscaled` runs `guest-daemons` in the background: it waits (bounded) for pitchfork and the guest's tools,
 registers each daemon config with `pitchfork config add` and runs `pitchfork start <daemon>`; the supervisor it starts
 inherits the container env. A missing daemon config is skipped, so the guest can land before the project's daemon does.

@@ -308,31 +308,48 @@ prepare_guest_state() {
 
 # Write the env file the guest's shells source (/etc/dotfiles-v2-guest/env.sh, a read-only bind) atomically. Called only
 # after the session gate has passed (or found the guest stopped), so a deferred recreate never changes the env file a
-# live guest reads. The previous file is kept as env.sh.prev so a rollback that restarts the old guest restores it
-# (restore_guest_env), keeping that guest's env file equal to its launch env.
+# live guest reads. The previous file is kept as env.sh.prev.<attempt> so a failed run restores it before the old guest
+# can start again (restore_guest_env in finish_project), keeping that guest's env file equal to its launch env.
+# The attempt is recorded before the ssh: an ssh that fails after the remote mv must still be rolled back. The backup
+# is named for this attempt and appears atomically before env.sh changes, so a restore never applies a backup an earlier
+# run left, and finds none when the remote script never ran. A backup left by an earlier run means that run was never
+# reconciled: publishing over it is refused.
 guest_env_dir=""
+guest_env_backup=""
 publish_guest_env() {
-	local ssh_host="$1" etc_dir env_file q
+	local ssh_host="$1" etc_dir env_file q b
 	[[ $(jq '.binds | length' <<<"${guest_state}") -gt 0 ]] || return 0
 	etc_dir="$(jq -r '.binds[] | select(.[1] == "/etc/dotfiles-v2-guest") | .[0]' <<<"${guest_state}")"
 	[[ ${etc_dir} == /* ]] || return 1
 	env_file="$(jq -r '"# Written by container:up from docker/ubuntu/guest-state.json; do not edit.",
 		(.env | to_entries[] | "export \(.key)=\(.value | @sh)")' <<<"${guest_state}")" || return 1
 	q="$(printf '%q' "${etc_dir}")"
-	printf '%s\n' "${env_file}" | ssh -o BatchMode=yes "${ssh_host}" \
-		"set -eu; umask 022; rm -f ${q}/env.sh.prev; if [ -e ${q}/env.sh ]; then cp -p ${q}/env.sh ${q}/env.sh.prev; fi; cat >${q}/env.sh.tmp; mv -f ${q}/env.sh.tmp ${q}/env.sh" || return 1
+	b="${q}/env.sh.prev.$$.${RANDOM}${RANDOM}"
 	guest_env_dir="${etc_dir}"
+	guest_env_backup="${b}"
+	printf '%s\n' "${env_file}" | ssh -o BatchMode=yes "${ssh_host}" \
+		"set -eu; umask 022; left=\$(find ${q} -maxdepth 1 -name 'env.sh.prev.*'); if [ -n \"\$left\" ]; then echo \"container:up: \$left is left by an earlier container:up that did not finish; if ${name} was started since, delete it, else move it back over env.sh\" >&2; exit 3; fi; rm -f ${q}/env.sh.prev; if [ -e ${q}/env.sh ]; then cp -p ${q}/env.sh ${q}/env.sh.prev-tmp; mv -f ${q}/env.sh.prev-tmp ${b}; fi; cat >${q}/env.sh.tmp; mv -f ${q}/env.sh.tmp ${q}/env.sh" || return 1
 }
 
-# Put back the env file publish_guest_env replaced (none before the first publish: the old guest had no bind to read it).
+# Put back the env file this run's publish_guest_env replaced (none before the first publish: the old guest had no bind
+# to read it). A no-op once restored or committed.
 restore_guest_env() {
 	[[ -n ${guest_env_dir:-} ]] || return 0
 	local q
 	q="$(printf '%q' "${guest_env_dir}")"
-	ssh -o BatchMode=yes "${host}" "set -eu; if [ -e ${q}/env.sh.prev ]; then mv -f ${q}/env.sh.prev ${q}/env.sh; fi" </dev/null || {
-		echo "could not restore ${guest_env_dir}/env.sh from env.sh.prev; restore it before starting ${name}" >&2
+	ssh -o BatchMode=yes "${host}" "set -eu; if [ -e ${guest_env_backup} ]; then mv -f ${guest_env_backup} ${q}/env.sh; fi" </dev/null || {
+		echo "could not restore ${guest_env_dir}/env.sh from ${guest_env_backup}; restore it before starting ${name}" >&2
 		return 1
 	}
+	guest_env_dir=""
+}
+
+# The replacement guest is live: keep the new env file and drop this run's backup.
+commit_guest_env() {
+	[[ -n ${guest_env_dir:-} ]] || return 0
+	guest_env_dir=""
+	ssh -o BatchMode=yes "${host}" "rm -f ${guest_env_backup}" </dev/null ||
+		echo "container:up: WARN could not delete ${guest_env_backup}; delete it before the next container:up" >&2
 }
 
 # Install the guest's own tools (lazy in config.container.toml, so no other guest carries them) and start its declared
@@ -366,7 +383,6 @@ workspace_before=""
 rollback_image=""
 restart_stopped_guest() {
 	[[ -n ${stopped_guest_id} ]] || return 0
-	restore_guest_env || return 1
 	"${pc_docker[@]}" start "${stopped_guest_id}" >/dev/null </dev/null || {
 		echo "could not restart ${name}; start it with: docker start ${stopped_guest_id}" >&2
 		return 1
@@ -405,7 +421,15 @@ finish_project() {
 			recovered=false
 		}
 	fi
-	if [[ ${recovered} == true ]]; then restart_stopped_guest || rc=1; else rc=1; fi
+	# The old guest is kept: put back its env file whether or not this run stopped it (a stopped guest started by hand
+	# later must read its own launch env), and start it again only once that has succeeded.
+	if [[ ${recovered} == true ]]; then
+		if restore_guest_env; then restart_stopped_guest || rc=1; else rc=1; fi
+	else
+		rc=1
+		[[ -z ${guest_env_dir:-} ]] ||
+			echo "container:up: ${guest_env_dir}/env.sh may hold this run's replacement; move ${guest_env_backup} back over it before starting ${name}" >&2
+	fi
 	release_project_lock || rc=1
 	cleanup_build_metadata || rc=1
 	rm -rf "${profile_tmp_dir:?}"
@@ -424,7 +448,7 @@ ensure_project_volumes() {
 }
 
 needs_recreate() {
-	local want_image="$1" hostname="$2" cuda="$3" is_pc="$4" image config runtime matches extras
+	local want_image="$1" hostname="$2" cuda="$3" is_pc="$4" image config runtime matches extras applied
 	shift 4
 	[[ ${guest_id} != none ]] || return 0
 	image="$("$@" container inspect --format '{{.Image}}' "${guest_id}")" || exit 1
@@ -442,7 +466,11 @@ needs_recreate() {
 	' <<<"${config}")" || exit 1
 	# Per-guest binds and env (docker/ubuntu/guest-state.json): an image-identical guest without them is recreated.
 	# A guest whose entry was removed still carries DOTFILES_GUEST_NAME: recreate it without the old binds and env.
-	if [[ $(jq '(.binds | length) + (.env | length)' <<<"${guest_state}") -eq 0 ]]; then
+	# A guest whose applied-binds record differs from the desired binds still carries a retired bind: recreate it.
+	applied="$(jq -c '.Labels' <<<"${config}" | guest_applied_binds)" || exit 1
+	if [[ $(jq -n --argjson a "${applied}" --argjson gs "${guest_state:-null}" '($a | sort) == ((($gs // {}).binds // []) | sort)') != true ]]; then
+		extras=false
+	elif [[ $(jq '(.binds | length) + (.env | length)' <<<"${guest_state}") -eq 0 ]]; then
 		extras="$(jq -r 'all((.Env // [])[]; startswith("DOTFILES_GUEST_NAME=") | not)' <<<"${config}")" || exit 1
 	else
 		extras="$("$@" container inspect --format '{{json .}}' "${guest_id}" | jq -r --argjson gs "${guest_state}" '
@@ -824,6 +852,8 @@ up_pc() {
 	if [[ -n ${project_repo} ]]; then
 		guest_state="$(guest_state_render "${remote_home}" "${guest_ports:-}")" || return 1
 		guest_extra_mounts="$(jq -c .binds <<<"${guest_state}")"
+		# The applied-binds record (guest_applied_binds): lets a later run retire one of these binds.
+		project_args+=(--label "io.dotfiles-v2.guest-binds=${guest_extra_mounts}")
 		prepare_guest_state "${host}" || return 1
 		local bind_src bind_dst bind_rw env_entry
 		while IFS=$'\t' read -r bind_src bind_dst bind_rw; do
@@ -973,6 +1003,7 @@ up_pc() {
 	candidate_id=""
 	previous_id=""
 	stopped_guest_id=""
+	commit_guest_env
 	if [[ ${old_id} != none ]]; then
 		"${pc_docker[@]}" rm "${old_id}" >/dev/null || return 1
 	fi

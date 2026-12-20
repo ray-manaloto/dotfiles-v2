@@ -6,6 +6,19 @@ guest_state='{"binds":[],"env":{},"mkdirs":[],"tools":[],"daemons":[]}'
 # shellcheck disable=SC2034
 guest_extra_mounts='[]'
 
+# container:up records the binds it gave a project guest in the io.dotfiles-v2.guest-binds label at creation. A bind
+# retired from guest-state.json is still mounted on that guest, so the mount policy accepts a bind the record lists
+# (it is host-backed and holds no writable-layer data) and needs_recreate replaces a guest whose record differs from the
+# desired binds. Reads the container's .Config.Labels JSON on stdin; prints the validated record ([] without a label) or
+# fails on a malformed one.
+guest_applied_binds() {
+	jq -ce '((. // {})["io.dotfiles-v2.guest-binds"] // "[]") | fromjson
+		| if type == "array" and all(.[]; type == "array" and length == 3
+				and (.[0] | type == "string" and startswith("/")) and (.[1] | type == "string" and startswith("/"))
+				and (.[2] | type == "boolean"))
+			then . else error("malformed io.dotfiles-v2.guest-binds label") end'
+}
+
 # Usage: guest_state_render <Docker host home> [<guest-ports.json entry>]. Reads ${root} and ${name}.
 guest_state_render() {
 	local home="$1" ports="${2:-}" listed

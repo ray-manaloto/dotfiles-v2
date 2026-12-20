@@ -391,6 +391,10 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                 f"Non-secret mise.lock has restrictive mode {oct(lock_mode)} (expected world-readable 0644)"
             )
 
+    # locks/mise.<env>/ holds an env lock's sidecars only while that lock exists; any other locks/ entry is a package.
+    env_lock_namespaces = {
+        p.name.removesuffix(".lock") for p in mise_cfg_root.glob("mise.*.lock")
+    }
     for env_lock in sorted(mise_cfg_root.glob("mise.*.lock")):
         env_mode = env_lock.stat().st_mode & 0o777
         if (env_mode & 0o044) != 0o044:
@@ -422,6 +426,20 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                                 f"{env_lock.name} missing aube.path for {tname}"
                             )
                         continue
+                    # The publisher (deps_bulk_sidecars) refuses a linked path component or file: so does this check,
+                    # before resolving, so a link never stands in for a referenced sidecar.
+                    linked = [
+                        str(Path(*Path(rel).parts[: i + 1]))
+                        for i in range(len(Path(rel).parts))
+                        if (
+                            mise_cfg_root / Path(*Path(rel).parts[: i + 1])
+                        ).is_symlink()
+                    ]
+                    if linked:
+                        errors.append(
+                            f"{env_lock.name} aube.path for {tname} goes through a link: {linked[0]!r}"
+                        )
+                        continue
                     env_aube = (mise_cfg_root / rel).resolve(strict=False)
                     if not env_aube.is_relative_to(resolved_root):
                         errors.append(
@@ -441,9 +459,10 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                         continue
                     referenced_aube_dirs.add(env_aube)
                     for required_file in ("package.json", "aube-lock.yaml"):
-                        if not (env_aube / required_file).is_file():
+                        required = env_aube / required_file
+                        if required.is_symlink() or not required.is_file():
                             errors.append(
-                                f"Missing {(env_aube / required_file).relative_to(resolved_root)} referenced by {env_lock.name}"
+                                f"Missing or linked {required.relative_to(resolved_root)} referenced by {env_lock.name}"
                             )
             for tname, tspec in env_cfg_tools.items():
                 if (
@@ -479,9 +498,7 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                 for top in sorted(locks_dir.iterdir())
                 if top.is_dir()
                 for nested in (
-                    sorted(top.iterdir())
-                    if re.fullmatch(r"mise\.[\w-]+", top.name)
-                    else [top]
+                    sorted(top.iterdir()) if top.name in env_lock_namespaces else [top]
                 )
             ]
             for pkg_dir in pkg_dirs:
