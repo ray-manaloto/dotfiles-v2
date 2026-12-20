@@ -201,6 +201,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         "pr_land_handoff.py",
         "betterleaks_cli.py",
         "pr_finish.py",
+        "main_checkout_ff.py",
         "pr_ship_receipts.py",
         "mise_host_floor.py",
         "deps_bulk_floor.py",
