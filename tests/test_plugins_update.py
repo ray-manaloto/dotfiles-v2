@@ -103,6 +103,7 @@ class FakeRunner:
         compare_status: str = "behind",
     ) -> None:
         self.after_runtime = after_runtime or {}
+        self.after_symlinks: dict[str, str] = {}
         self.compare_status = compare_status
         self.codex = codex
         self.claude = claude
@@ -168,6 +169,8 @@ class FakeRunner:
                 text,
             ) in self.after_runtime.items():  # what Claude writes at runtime
                 _write(self.after_path, rel, text)
+            for rel, target in self.after_symlinks.items():
+                (self.after_path / rel).symlink_to(target)
             self.updated = True
             return ok()
         if a[:3] == ["mise", "run", "-q"] and a[3] == "codex:plugin-update":
@@ -466,6 +469,39 @@ def test_claude_post_install_ignores_root_in_use_only(
         assert bad.rc == 1, name
         assert bad.results[0].errors[0].code.value == "ERR_POST_INSTALL_MISMATCH"
         assert r_bad.claude_disables(), name
+
+
+@pytest.mark.parametrize("shape", ["file", "symlink", "shipped_by_clone"])
+def test_claude_post_install_in_use_skip_needs_a_runtime_dir(
+    shape: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a real `.in_use/` directory the gated clone does not ship is skipped."""
+    real_call = FakeRunner.__call__
+
+    def patched(
+        self: FakeRunner, argv: Sequence[str]
+    ) -> subprocess.CompletedProcess[str]:
+        if shape == "symlink":
+            self.after_symlinks = {".in_use": "scripts"}
+        return real_call(self, argv)
+
+    monkeypatch.setattr(FakeRunner, "__call__", patched)
+    by_shape: dict[str, dict[str, str | bytes]] = {
+        "file": {".in_use": "not a dir"},
+        "symlink": {},
+        "shipped_by_clone": {".in_use/4242": "pid"},
+    }
+    runtime = by_shape[shape]
+    kw: dict[str, Any] = {"after_runtime": runtime}
+    if shape == "shipped_by_clone":
+        # The clone ships .in_use/x; the gate reviews it, so approve that diff first.
+        kw["extra"] = {".in_use/x": "shipped\n"}
+        first, _ = _run("claude", tmp_path / "gate", monkeypatch, **kw)
+        kw["approve"] = _digest(first)
+    resp, r = _run("claude", tmp_path / shape, monkeypatch, **kw)
+    assert resp.rc == 1, (shape, resp.results[0].notes[:1])
+    assert resp.results[0].errors[0].code.value == "ERR_POST_INSTALL_MISMATCH"
+    assert r.claude_disables(), shape
 
 
 def _installed_records(

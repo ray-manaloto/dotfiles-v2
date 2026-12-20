@@ -507,7 +507,19 @@ def _claude_gate_and_update(
         else:
             # Claude writes `.in_use/<pid>` into the new install within about a second, so skip
             # only that root runtime dir; `__pycache__` and everything else stay strict here.
-            after_tree = surface.read_tree(Path(after[1]), {_CLAUDE_IN_USE})
+            # The skip applies only to a real directory the gated snapshot does not ship.
+            in_use = Path(after[1]) / _CLAUDE_IN_USE
+            runtime_dir = (
+                not in_use.is_symlink()
+                and (in_use.is_dir() or not in_use.exists())
+                and not any(
+                    p == _CLAUDE_IN_USE or p.startswith(f"{_CLAUDE_IN_USE}/")
+                    for p in snapshot
+                )
+            )
+            after_tree = surface.read_tree(
+                Path(after[1]), {_CLAUDE_IN_USE} if runtime_dir else ()
+            )
             mism = surface.strict_diff(snapshot, after_tree)
             if mism:
                 problem = (
