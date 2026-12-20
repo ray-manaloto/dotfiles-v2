@@ -349,7 +349,8 @@ def plugin_keeps_installs(name: str) -> bool:
         full = tomllib.loads((tool_dir / ".mise.backend.toml").read_text(encoding="utf-8")).get("full")
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return True
-    return not (isinstance(full, str) and full and not full.startswith(_PLUGIN_BACKENDS))
+    # Released only for a backend-qualified non-plugin `full` (core:node, aqua:...); a bare name is unverified.
+    return not (isinstance(full, str) and ":" in full and not full.startswith(_PLUGIN_BACKENDS))
 
 
 for plugin in registered_plugins:

@@ -232,6 +232,7 @@ def test_find_orphaned_staging_dirs_and_host_hygiene(
     for name, full in (
         ("vfox-acme-vfox-held", "vfox:acme/vfox-held"),
         ("acme-tool", "aqua:acme/tool"),
+        ("bare-tool", "node"),
     ):
         (fx["data_dir"] / "plugins" / name).mkdir(parents=True)
         (fx["data_dir"] / "installs" / name / "1.0.0").mkdir(parents=True)
@@ -247,7 +248,13 @@ def test_find_orphaned_staging_dirs_and_host_hygiene(
         "versions remain in installs/vfox-acme-vfox-held"
         in plugin_errs["vfox-acme-vfox-held"]
     )
+    assert (
+        "`mise uninstall --all --yes vfox:acme/vfox-held`"
+        in plugin_errs["vfox-acme-vfox-held"]
+    )
     assert "versions remain" not in plugin_errs["acme-tool"]
+    assert "no readable backend" in plugin_errs["bare-tool"]
+    assert "mise uninstall" not in plugin_errs["bare-tool"]
 
 
 def test_find_orphaned_staging_dirs_fails_closed_on_probe_errors(
@@ -869,6 +876,9 @@ def test_host_prune_keeps_a_plugin_while_versions_remain(tmp_path: Path) -> None
     install(
         "vfox-acme-vfox-badutf", b'full = "\xff"\n', "1.0.0"
     )  # unreadable metadata: kept
+    install(
+        "vfox-acme-vfox-bare", b'full = "node"\n', "1.0.0"
+    )  # backend-less full: kept
     install("vfox-acme-vfox-empty", vfox)  # nothing installed: removed
     # Pruned down to residue (no version left): the orphan plugin dirs are removed.
     (install("vfox-acme-vfox-dsstore", None) / ".DS_Store").write_bytes(b"")
@@ -935,6 +945,7 @@ esac
         "vfox-acme-vfox-dir",
         "vfox-acme-vfox-nometa",
         "vfox-acme-vfox-badutf",
+        "vfox-acme-vfox-bare",
     ):
         assert (plugins / kept).is_dir() and (installs / kept / "1.0.0").is_dir(), kept
     assert not (plugins / "vfox-acme-vfox-empty").exists()

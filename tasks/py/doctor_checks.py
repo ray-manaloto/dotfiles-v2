@@ -1447,7 +1447,7 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
 
     def _held_by_versions(name: str) -> str:
         # Mirrors plugin_keeps_installs in host:prune (#1055): a plugin is kept while installs/<name> holds
-        # versions, unless .mise.backend.toml names a non-plugin backend; then --apply cannot clear it.
+        # versions, unless .mise.backend.toml names a backend-qualified non-plugin `full`; then --apply cannot clear it.
         tool_dir = data_dir / "installs" / name
         try:
             held = any(
@@ -1457,24 +1457,24 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
             held = False
         except OSError:
             held = True
-        if held:
-            try:
-                full = tomllib.loads(
-                    (tool_dir / ".mise.backend.toml").read_text(encoding="utf-8")
-                ).get("full")
-            except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-                full = None
-            if (
-                isinstance(full, str)
-                and full
-                and not full.startswith(("vfox:", "vfox-backend:", "asdf:"))
-            ):
-                held = False
+        if not held:
+            return ""
+        try:
+            full = tomllib.loads(
+                (tool_dir / ".mise.backend.toml").read_text(encoding="utf-8")
+            ).get("full")
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            full = None
+        if not isinstance(full, str) or ":" not in full:
+            return (
+                f" (versions remain in installs/{name} with no readable backend in .mise.backend.toml, so host:prune"
+                " keeps it: identify the tool's backend with `mise ls` and check nothing uses it before uninstalling)"
+            )
+        if not full.startswith(("vfox:", "vfox-backend:", "asdf:")):
+            return ""
         return (
             f" (versions remain in installs/{name}, so host:prune keeps it: check nothing uses them, then"
-            f" `mise uninstall --all --yes <full>` with <full> from installs/{name}/.mise.backend.toml)"
-            if held
-            else ""
+            f" `mise uninstall --all --yes {full}`)"
         )
 
     for plugin in reg_plugins:
