@@ -91,7 +91,13 @@ def _wait_for_lockstep_receipt(state: Path, timeout: float = 90.0) -> dict:
             finally:
                 os.close(fd)
         time.sleep(0.2)
-    raise AssertionError(f"no lock-step receipt under {state}")
+    log = state / "runner.log"
+    tail = (
+        log.read_text(encoding="utf-8")[-2000:] if log.exists() else "(no runner.log)"
+    )
+    raise AssertionError(
+        f"no lock-step receipt under {state}: {sorted(p.name for p in state.iterdir())}\n{tail}"
+    )
 
 
 def _copy_shipkit_hooks(dest_repo: Path) -> None:
@@ -140,7 +146,7 @@ def _copy_shipkit_hooks(dest_repo: Path) -> None:
         "plan-close",
     ],
 )
-def test_pr_land_requires_main_to_match_origin(tmp_path, case):
+def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
     ahead = case == "ahead"
     doctor_fails = case == "doctor-fails"
     dot_drift = case in {"dotfiles-drift", "self-resume"}
@@ -154,7 +160,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
         key: value for key, value in os.environ.items() if not key.startswith("GIT_")
     }
     env.update(
-        PATH=f"{bin_dir}{os.pathsep}{env['PATH']}",
+        PATH=os.pathsep.join((str(bin_dir), str(agent_free_ps), env["PATH"])),
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_GLOBAL=os.devnull,
         XDG_STATE_HOME=str(tmp_path / "state"),
@@ -530,6 +536,11 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         return
     if not ahead:
         # D20: a successful land triggers the all-target sync in the background, and it leaves a receipt for the merged sha.
+        # The trigger writes the state directory before the land returns, so its absence means the land never got
+        # there: report the land's own failure now instead of waiting for a receipt that cannot come.
+        assert lockstep_state.is_dir(), (
+            f"land triggered no lock-step sync (rc {result.returncode})\n{result.stdout}\n{result.stderr}"
+        )
         receipt = _wait_for_lockstep_receipt(lockstep_state)
         assert receipt["sha"] == merged and receipt["trigger"] == "land", receipt
         assert set(receipt["targets"]) == {"mac", "pc", "ctr-pc", "ctr-mac", "vm"}
@@ -621,14 +632,16 @@ exit 0
     ],
     ids=["uv-lock", "pyproject", "unrelated", "stale-from-earlier-pull", "sync-fails"],
 )
-def test_pr_land_syncs_stale_venv(tmp_path, changed, stamp, sync_fails, expect):
+def test_pr_land_syncs_stale_venv(
+    tmp_path, changed, stamp, sync_fails, expect, agent_free_ps
+):
     origin, main, feature, bin_dir = (
         tmp_path / n for n in ("origin", "main", "feature", "bin")
     )
     bin_dir.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(
-        PATH=f"{bin_dir}{os.pathsep}{env['PATH']}",
+        PATH=os.pathsep.join((str(bin_dir), str(agent_free_ps), env["PATH"])),
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_GLOBAL=os.devnull,
         XDG_STATE_HOME=str(tmp_path / "state"),
