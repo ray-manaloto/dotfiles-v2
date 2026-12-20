@@ -232,6 +232,22 @@ DENY = [
     # bot review: a leading flag shifts the noun and verb
     "gh --hostname github.com repo read-file README.md --output ~/.zshrc",
     "gh --hostname h pr close 1 -d",
+    # lead review: a $ parameter expansion can publish an environment secret
+    'gh issue comment 1 -R ray-manaloto/dotfiles-v2 --body "$BOARD_TOKEN"',
+    "gh issue comment 1 --body $BOARD_TOKEN",
+    'gh pr create --title "$CLAUDE_CODE_MESSAGING_TOKEN" --body x',
+    'gh pr create --title t --body "token: ${BOARD_TOKEN}"',
+    'gh pr comment 1 --body="$GH_TOKEN"',
+    'gh pr comment 1 --body "it\'s $GH_TOKEN"',
+    'gh label create x --description "$BOARD_TOKEN"',
+    "gh label create x --description $BOARD_TOKEN",
+    'gh label edit x -d "$TOKEN"',
+    'gh project create --owner o --title "$TOKEN"',
+    'gh discussion create --title t --body "$TOKEN"',
+    'gh pr create --title t --body "$(echo x) $TOKEN"',
+    'gh pr create --assignee "@me" --label "$L" --body x',
+    'gh pr create --body "$(cat body.md)" --head "$BRANCH"',
+    'gh discussion list --category "$C"',
 ]
 
 ALLOW = [
@@ -244,9 +260,6 @@ ALLOW = [
     "gh pr create --title 'Fix -d thing' --body 'see -F'",
     "ls -la && echo github",
     "gh api repos/o/r/pulls/1",
-    'gh pr create --assignee "@me" --label "$L" --body x',
-    'gh discussion list --category "$C"',
-    'gh pr create --body "$(cat body.md)" --head "$BRANCH"',
     "gh issue comment 1 --body-file ~/notes.md",
     "gh pr view 1 && cat <<'EOF'\nI don't mind\nEOF",
     "gh pr create --title '(experimental) x' --body y",
@@ -288,6 +301,13 @@ ALLOW = [
     # leading flags with no guarded verb
     "gh --version",
     "gh -R o/r pr view 1",
+    # lead review: literal $ text, substitutions and F-titles stay allowed
+    "gh issue comment 1 --body '$BOARD_TOKEN is the variable name'",
+    'gh pr comment 1 --body "$(cat body.md)"',
+    'gh pr create --title "Fix x" --body y',
+    'gh issue comment 1 --body "Fixes #12"',
+    "gh label list --limit 5",
+    'gh pr create --title t --body "costs \\$5"',
 ]
 
 

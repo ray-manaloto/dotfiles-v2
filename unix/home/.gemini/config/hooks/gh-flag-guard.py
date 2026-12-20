@@ -48,6 +48,7 @@ QUOTING = re.compile(r"[\"'\\]")
 ZSH_CODE = re.compile(r"\([^()\s]*e[:'\"]|\(\+\w|\$\{\([^)]*\)")
 GUARDED_NOUNS = {"pr", "issue", "discussion", "repo"}
 GH_VERBS = {"close", "comment", "create", "edit", "review"}
+READ_VERBS = {"list", "view", "field-list", "item-list"}
 PUBLISH_VERBS = {"create", "comment", "edit", "review"}
 FILE_LONG = {"--body-file", "--recover", "--attach"}
 STRING_FLAGS = {
@@ -109,8 +110,10 @@ class Word:
     __slots__ = (
         "dq_expand",
         "globby",
+        "pos",
         "quoted",
         "raw",
+        "src",
         "subs",
         "text",
         "tilde",
@@ -120,6 +123,8 @@ class Word:
     def __init__(self, text: str = "", quoted: bool = False) -> None:
         self.text = text
         self.quoted = quoted  # some part was quoted or escaped
+        self.pos = -1  # where the word starts in the command
+        self.src = ""  # the word as written, quotes included
         self.dq_expand = (
             False  # `$`/substitution inside double quotes: expanded, but one word
         )
@@ -256,6 +261,7 @@ def lex(command: str) -> list[object]:
         nonlocal w
         if w is None:
             w = Word()
+            w.pos = i
         return w
 
     heredocs: list[tuple[str, bool, bool]] = []  # (delimiter, quoted, strip tabs)
@@ -263,6 +269,8 @@ def lex(command: str) -> list[object]:
     def flush() -> None:
         nonlocal w
         if w is not None:
+            if w.pos >= 0:
+                w.src = s[w.pos : i]
             if "\x00" in w.text:
                 # bash ends only the $'..' string at NUL; zsh ends the whole argv string.
                 # Keep bash's reading for flag matching and treat the word as computed.
@@ -539,6 +547,16 @@ def _check_gh(args: list[Word], cwd: str, preceded: bool, via_xargs: bool) -> No
     publish = (
         noun in ("issue", "pr") and verb in PUBLISH_VERBS
     ) or noun == "discussion"
+    labels = noun in ("label", "project") and verb not in READ_VERBS
+    if publish or labels:
+        for tok in args:
+            if (tok.dq_expand or tok.unquoted_expand) and _param_expansion(tok.src):
+                raise Refuse(
+                    f"`gh {noun} {verb}` with a `$` parameter expansion ({tok.src!r}) could publish "
+                    "a secret from the environment; write the literal text instead"
+                )
+    if labels:
+        return
     if not (close or publish or read_file):
         return
     what = f"`gh {noun} {verb}`"
@@ -653,6 +671,49 @@ def _next_noun(words: list[Word], idx: int) -> str:
             continue
         return "" if w.dynamic else w.text
     return ""
+
+
+def _param_expansion(src: str) -> bool:
+    """Does the source of a word expand a `$` parameter outside `$(..)`/backticks (which reach the classifier)?"""
+    i = 0
+    in_dq = False
+    while i < len(src):
+        c = src[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == '"':
+            in_dq = not in_dq
+            i += 1
+            continue
+        if c == "'" and not in_dq:
+            end = src.find("'", i + 1)
+            i = len(src) if end < 0 else end + 1
+            continue
+        if c == "`":
+            end = src.find("`", i + 1)
+            i = len(src) if end < 0 else end + 1
+            continue
+        if src.startswith("$(", i):
+            try:
+                i = _balanced(src, i + 2, "(", ")")
+            except LexError:
+                return True
+            continue
+        if src.startswith("$'", i) and not in_dq:
+            end = i + 2
+            while end < len(src) and src[end] != "'":
+                end += 2 if src[end] == "\\" else 1
+            i = end + 1
+            continue
+        if (
+            c == "$"
+            and i + 1 < len(src)
+            and (src[i + 1] in "{@*#?$!-_" or src[i + 1].isalnum())
+        ):
+            return True
+        i += 1
+    return False
 
 
 def _could_be_gh(word: Word) -> bool:

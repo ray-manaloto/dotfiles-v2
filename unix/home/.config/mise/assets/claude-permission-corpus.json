@@ -964,8 +964,8 @@
     },
     {
       "command": "gh issue comment 1 -F secret.txt",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "Allowed by settings; the gh-flag-guard PreToolUse hook parses -F and denies a file outside the cwd, temp and scratch roots (the *-*F* ask globs over-matched titles like \"Fix x\")."
     },
     {
       "command": "gh issue comment 1 --body-file secret.txt",
@@ -979,18 +979,18 @@
     },
     {
       "command": "gh issue comment 1 -wF secret.txt",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "Allowed by settings; the gh-flag-guard PreToolUse hook parses -F and denies a file outside the cwd, temp and scratch roots (the *-*F* ask globs over-matched titles like \"Fix x\")."
     },
     {
       "command": "gh issue comment -Fsecret.txt 1",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "Allowed by settings; the gh-flag-guard PreToolUse hook parses -F and denies a file outside the cwd, temp and scratch roots (the *-*F* ask globs over-matched titles like \"Fix x\")."
     },
     {
       "command": "gh issue create --title t -F secret.txt",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "Allowed by settings; the gh-flag-guard PreToolUse hook parses -F and denies a file outside the cwd, temp and scratch roots (the *-*F* ask globs over-matched titles like \"Fix x\")."
     },
     {
       "command": "gh issue create --recover secret.json",
@@ -1004,13 +1004,13 @@
     },
     {
       "command": "gh pr comment 1 -F secret.txt",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "Allowed by settings; the gh-flag-guard PreToolUse hook parses -F and denies a file outside the cwd, temp and scratch roots (the *-*F* ask globs over-matched titles like \"Fix x\")."
     },
     {
       "command": "gh pr create --title t -dF secret.txt",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "Allowed by settings; the gh-flag-guard PreToolUse hook parses -F and denies a file outside the cwd, temp and scratch roots (the *-*F* ask globs over-matched titles like \"Fix x\")."
     },
     {
       "command": "gh pr create --recover secret.json",
@@ -1024,13 +1024,13 @@
     },
     {
       "command": "gh pr review 1 --comment -F secret.txt",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "Allowed by settings; the gh-flag-guard PreToolUse hook parses -F and denies a file outside the cwd, temp and scratch roots (the *-*F* ask globs over-matched titles like \"Fix x\")."
     },
     {
       "command": "gh discussion create -F secret.txt",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "Allowed by settings; the gh-flag-guard PreToolUse hook parses -F and denies a file outside the cwd, temp and scratch roots (the *-*F* ask globs over-matched titles like \"Fix x\")."
     },
     {
       "command": "gh pr -R o/r close 5 -d",
@@ -1102,6 +1102,16 @@
       "command": "gh repo read-file README.md",
       "verdict": "free",
       "reason": "`-o/--output --clobber` writes remote bytes to any path; not allowed (security review of #1059)."
+    },
+    {
+      "command": "gh pr create --title \"Fix x\" --body y",
+      "verdict": "allow",
+      "reason": "A title starting with F no longer asks (lead review of #1059)."
+    },
+    {
+      "command": "gh issue comment 1 --body \"Fixes #12\"",
+      "verdict": "allow",
+      "reason": "A body starting with F no longer asks (lead review of #1059)."
     }
   ],
   "known_gaps": [
