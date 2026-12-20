@@ -1,0 +1,32 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+# A project guest's host-backed state (docker/ubuntu/guest-state.json, written by container:up). Each check runs inside
+# the guest from any directory (user-global, so /project's doctor runs it too) and skips where
+# /etc/dotfiles-v2-guest/env.sh is absent: hosts, the VM, and guests with no guest-state entry.
+[doctor.checks.guest-state-binds]
+description = "In a project guest with guest-state binds, each store bind is a real, writable directory mounted at its own host path"
+os = "linux"
+run = '[ -r /etc/dotfiles-v2-guest/env.sh ] || [ -n "${DOTFILES_GUEST_STATE_DIR:-}" ] || { echo "SKIP: no per-guest state here"; exit 0; }; bash "$HOME/.config/mise/lib/guest-state-check.sh" binds'
+hint = "Recreate the guest so container:up adds its guest-state binds: `~/.local/bin/dotfiles-sanctioned container:project-up <repo>` (docs/project-containers.md, Host-backed guest state)."
+timeout = "30s"
+
+[doctor.checks.guest-state-dirs]
+description = "In a project guest with guest-state, KB_STATE and the other state variables point into a host bind that survives recreation"
+os = "linux"
+run = '[ -r /etc/dotfiles-v2-guest/env.sh ] || [ -n "${DOTFILES_GUEST_STATE_DIR:-}" ] || { echo "SKIP: no per-guest state here"; exit 0; }; bash "$HOME/.config/mise/lib/guest-state-check.sh" state'
+hint = "A state variable outside the bind or a stale shell env: recreate the guest with container:project-up, then open a new shell (docs/project-containers.md, Host-backed guest state)."
+timeout = "30s"
+
+[doctor.checks.guest-state-ignored]
+description = "In a project guest with store binds, mise ignores config files under every store root (MISE_IGNORED_CONFIG_PATHS and the effective setting)"
+os = "linux"
+run = '[ -r /etc/dotfiles-v2-guest/env.sh ] || [ -n "${DOTFILES_GUEST_STATE_DIR:-}" ] || { echo "SKIP: no per-guest state here"; exit 0; }; bash "$HOME/.config/mise/lib/guest-state-check.sh" ignored'
+hint = "MISE_IGNORED_CONFIG_PATHS comes from /etc/dotfiles-v2-guest/env.sh and the container env; a shell that clears it needs a new login, a guest without it needs container:project-up."
+timeout = "30s"
+
+[doctor.checks.guest-state-port]
+description = "In a project guest with reserved TCP ports, each port variable equals docker/ubuntu/guest-ports.json and any listener on it is bound to loopback only"
+os = "linux"
+run = '[ -r /etc/dotfiles-v2-guest/env.sh ] || [ -n "${DOTFILES_GUEST_STATE_DIR:-}" ] || { echo "SKIP: no per-guest state here"; exit 0; }; bash "$HOME/.config/mise/lib/guest-state-check.sh" port'
+hint = "Guests share pc's network: bind the service to 127.0.0.1 (never 0.0.0.0, which serves pc's LAN and tailnet addresses past the Caddy auth). A ledger change needs container:project-up to reach the guest env."
+timeout = "30s"

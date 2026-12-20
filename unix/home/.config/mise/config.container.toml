@@ -34,6 +34,16 @@ checksum_url = "https://pkgs.tailscale.com/stable/tailscale_{{ version }}_amd64.
 format = "tar.gz"
 strip_components = 1
 
+# qmd, the knowledge-base search index and its loopback HTTP hub, runs in proj-knowledge-base-v2 (owner, 2026-12-19:
+# "KB owns all; hub runs in its container"). Its install is about 900 MB of native modules (better-sqlite3, sqlite-vec,
+# node-llama-cpp), so it is lazy: no image layer and no other guest installs it; the first `qmd` call in a guest does.
+# Keep the version equal to pc-hub's QMD_VERSION while pc-hub still runs a hub (one SQLite schema).
+[tools."npm:@tobilu/qmd"]
+version = "2.9.0"
+lazy = true
+lazy_bins = ["qmd"]
+allow_builds = ["better-sqlite3"]
+
 # conf.d/roots.toml declares worktree_root under the dev root. In a container HOME is the image's writable layer, so that
 # path would vanish on recreate; the per-target value points the same variable at the persistent build volume
 # (`<name>-build` on /build, owned by dev). The env export DOTFILES_WORKTREE_ROOT follows it. The root is in no trust
@@ -269,14 +279,25 @@ owner = "dev"
 group = "dev"
 mode = "0755"
 
-# mise's fallback data dir. Containers keep every tool in /opt/mise (MISE_DATA_DIR), but a process
-# started with a stripped env (Codex launches plugin MCP servers with only HOME/PATH/USER/LANG...)
-# falls back here, sees no tools, and auto-installs a second toolset. Read-only and empty, such a
-# run fails loudly instead. The mise-fallback-dir doctor check keeps it that way.
-[bootstrap.directories."/home/dev/.local/share/mise"]
-owner = "dev"
-group = "dev"
-mode = "0555"
+# mise's fallback data dir (~/.local/share/mise) is a symlink to /opt/mise, made by docker/ubuntu/Dockerfile (bootstrap
+# cannot declare a symlink). A process started with a stripped env (shipkit's land hooks, Codex plugin MCP servers)
+# drops MISE_DATA_DIR and MISE_ENV; with the link and the system miserc below it resolves the same toolset and the same
+# `container` config instead of installing a second toolset or failing (cc97c7a49 made the dir 0555 to fail; dropping
+# MISE_ENV is why it could not simply point here then). The mise-fallback-dir doctor check keeps both true.
+[bootstrap.directories."/etc/mise"]
+owner = "root"
+group = "root"
+mode = "0755"
+
+[bootstrap.files."/etc/mise/miserc.toml"]
+content = """
+#:schema https://raw.githubusercontent.com/jdx/mise/HEAD/schema/miserc.json
+# Container guests: the environment set when MISE_ENV is not in the process env (config.container.toml).
+env = ["container"]
+"""
+owner = "root"
+group = "root"
+mode = "0644"
 
 [bootstrap.directories."/home/dev/.local/share/opencode"]
 owner = "dev"
