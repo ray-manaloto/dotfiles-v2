@@ -80,7 +80,8 @@ EX_LEAF_LOST = 70
 EX_BUSY = 75  # another lock-step sync or runner holds runner.lock
 EX_MOVED = 76  # `run --sha`: origin/<ref> moved after its CI was verified
 STEP_TIMEOUT_S = 3600
-STOP_TIMEOUT_S = 10.0
+# Long enough for a cancelled target to finish run_step's grace for its step (STEP_STOP_GRACE_S) and exit.
+STOP_TIMEOUT_S = 35.0
 KEEP_RECEIPTS = 30
 KEEP_RUNS = 10
 DEFAULT_MAX_MERGES = 3
@@ -622,11 +623,13 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
 
     def kill(*_: object) -> None:
         # Wait for the whole group, not only its leader: a step's cleanup (the refresh's EXIT trap) can outlive the
-        # `mise` process that started it. The step runs in its own session, so a parent that stops this target after
-        # its own shorter deadline (_stop_timeout_s) kills only the target; the step group keeps its full grace.
+        # `mise` process that started it.
+        # The grace ends before the parent's stop deadline (_stop_timeout_s), so this target always SIGKILLs its step
+        # itself: a target killed mid-grace would leave the step running in its own session with nothing to stop it.
+        grace = min(float(STEP_STOP_GRACE_S), max(0.0, _stop_timeout_s() - 1.0))
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGTERM)
-        deadline = time.monotonic() + STEP_STOP_GRACE_S
+        deadline = time.monotonic() + grace
         while time.monotonic() < deadline and _pgid_alive(proc.pid):
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=0.1)

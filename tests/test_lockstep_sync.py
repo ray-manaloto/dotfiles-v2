@@ -1339,6 +1339,60 @@ def test_a_stopped_step_gets_sigterm_before_sigkill(
     assert marker.exists() is cleaned
 
 
+def test_a_cancelled_target_kills_its_step_before_the_parent_deadline(
+    tmp_path: Path,
+) -> None:
+    # The runner cancels a target with SIGTERM and SIGKILLs the target's group after _stop_timeout_s. The step runs in
+    # its own session, so a target killed mid-grace would orphan it: the target must kill the step itself, in time.
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    pidfile = tmp_path / "step.pid"
+    target = tmp_path / "target.py"
+    target.write_text(
+        "import importlib.util, sys\n"
+        "from pathlib import Path\n"
+        f"spec = importlib.util.spec_from_file_location('ls_cancel', {str(LOCKSTEP)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        f"script = \"echo $$ > {pidfile}; trap '' TERM; while :; do sleep 0.1; done\"\n"
+        f"with open({str(tmp_path / 'log')!r}, 'w') as log:\n"
+        f"    mod.run_step(['bash', '-c', script], log, Path({str(tmp_path)!r}))\n"
+    )
+    stop_timeout = 3.0
+    env = {**os.environ, "DOTFILES_LOCKSTEP_STOP_TIMEOUT": str(stop_timeout)}
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-B", str(target)], env=env, start_new_session=True
+    )
+    deadline = time.monotonic() + 20
+    while not (pidfile.exists() and pidfile.read_text().strip()):
+        assert time.monotonic() < deadline, "the step never started"
+        time.sleep(0.05)
+    step = int(pidfile.read_text())
+    os.killpg(proc.pid, signal.SIGTERM)
+    try:
+        rc = proc.wait(timeout=stop_timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        rc = None
+    gone = False
+    for _ in range(20):
+        try:
+            os.kill(step, 0)
+        except ProcessLookupError:
+            gone = True
+            break
+        time.sleep(0.05)
+    if not gone:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(step, signal.SIGKILL)
+    assert rc == 143, "the target outlived the parent's stop deadline"
+    assert gone, "the cancelled target left its step running"
+
+
 def _load_lockstep():
     import importlib.util
 
