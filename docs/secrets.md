@@ -80,7 +80,9 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   Keychain.
 - `env.sh` also marks agy's onboarding cache (`~/.gemini/antigravity-cli/cache/onboarding.json`) complete,
   with the seeded login or the guest's own (`DOTFILES_AGY_GUEST_LOGIN=1`), so a guest agy shows neither the theme picker nor the pre-ticked "Terms of Service & Data Use"
-  screen (#1070). agy 1.6.1 has no setting or flag for either. The data-sharing answer is saved with the Google
+  screen (#1070). agy 1.6.1 has no setting or flag for either. It sets only the two flags, keeping every other
+  key, through `/usr/bin/python3`, and falls back to a fixed three-key file when that is missing; each shell
+  renames its own temp file into place. The data-sharing answer is saved with the Google
   account rather than in the guest (`/config` shows it as `Enable Telemetry`), so a guest keeps the account's
   choice instead of offering the ticked box again. Nothing in the guest sets or reads that value; it was off
   when this was checked on 2026-12-20. The user-level doctor check `agy-guest-onboarding` fails
