@@ -4015,8 +4015,8 @@ def check_git_index_locks(
             continue
         errors.append(
             f"git-index-locks: stale {lock} ({int(age)}s old, no process has it open); "
-            f"check `lsof {lock}` and that no git command runs in that worktree, "
-            f"then remove it: rm {lock}"
+            "`mise -C ~ run host:lock-reap` removes it once it is an hour old and no git process "
+            "runs in the repo (it also runs at the start of sync:all and pr:land)"
         )
     return errors
 

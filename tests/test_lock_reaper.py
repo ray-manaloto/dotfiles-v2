@@ -1,0 +1,206 @@
+"""Decision logic of the lock reaper (lib/lock_reaper.py) and the fail-closed lock-step runner probe (#1117)."""
+
+from __future__ import annotations
+
+import fcntl
+import importlib.util
+import os
+import subprocess
+import sys
+import time
+import types
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+LIB = REPO / "unix/home/.config/mise/lib"
+sys.path.insert(0, str(LIB))
+import lock_reaper as lr  # noqa: E402
+
+OLD = time.time() - 2 * 3600
+
+
+def _load_lockstep() -> types.ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "lockstep_sync_reaper", REPO / "tasks/py/lockstep_sync.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class FakeView(lr.ProcessView):
+    def __init__(self, cwds=(), holders=None, unknown: str = "") -> None:
+        super().__init__(linux=False)
+        self.cwds = list(cwds)
+        self.open = holders or {}
+        self.unknown = unknown
+
+    def git_cwds(self):
+        if self.unknown:
+            raise lr.Unknown(self.unknown)
+        return self.cwds
+
+    def holders(self, path):
+        return set(self.open.get(str(path), set()))
+
+
+def _repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "r"
+    subprocess.run(
+        ["git", "init", "-q", str(repo)], check=True, env=dict(os.environ, HK="0")
+    )
+    return repo
+
+
+def _lock(path: Path, mtime: float = OLD) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("", encoding="utf-8")
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+def test_git_lock_removed_only_when_old_unopened_and_no_git_runs(
+    tmp_path: Path, capsys
+) -> None:
+    repo = _repo(tmp_path)
+    git = repo / ".git"
+    stale = _lock(git / "index.lock")
+    ref = _lock(git / "refs/heads/wt/x.lock")
+    young = _lock(git / "HEAD.lock", time.time())
+    assert lr.reap_git("t", repo, FakeView(), 3600, check=False)
+    assert not stale.exists() and not ref.exists() and young.exists()
+    assert "REMOVED" in capsys.readouterr().out
+
+
+def test_git_lock_kept_while_git_runs_in_a_worktree_even_with_no_open_fd(
+    tmp_path: Path, capsys
+) -> None:
+    # `git commit -a` holds index.lock with no open descriptor while its pre-commit hook runs.
+    repo = _repo(tmp_path)
+    lock = _lock(repo / ".git/index.lock")
+    view = FakeView(cwds=[(4242, str(repo.resolve() / "sub"))])
+    lr.reap_git("t", repo, view, 3600, check=False)
+    assert lock.exists()
+    assert "KEPT" in (text := capsys.readouterr().out) and "git pid 4242" in text
+
+
+def test_git_lock_kept_when_open_or_process_view_unknown(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    lock = _lock(repo / ".git/index.lock")
+    lr.reap_git(
+        "t", repo, FakeView(holders={str(lock.resolve()): {7}}), 3600, check=False
+    )
+    assert lock.exists()
+    lr.reap_git("t", repo, FakeView(unknown="lsof is not installed"), 3600, check=False)
+    assert lock.exists()
+    lr.reap_git("t", repo, FakeView(), 3600, check=True)
+    assert lock.exists()
+
+
+def test_lsof_exit_one_with_stderr_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lr.shutil, "which", lambda _n: "/usr/sbin/lsof")
+    monkeypatch.setattr(
+        lr.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(
+            a, 1, stdout="", stderr="lsof: status error"
+        ),
+    )
+    with pytest.raises(lr.Unknown):
+        lr._lsof(["-t", "x"])
+    monkeypatch.setattr(
+        lr.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 1, stdout="", stderr=""),
+    )
+    assert lr._lsof(["-t", "x"]) == ""
+
+
+def _scratch(root: Path, name: str, mtime: float = OLD) -> Path:
+    d = root / name
+    d.mkdir(parents=True)
+    _lock(d / "proj-x.flock", mtime)
+    (d / "proj-x").symlink_to("TOKEN")
+    os.utime(d / "proj-x", (mtime, mtime), follow_symlinks=False)
+    os.utime(d, (mtime, mtime))
+    return d
+
+
+def test_scratch_dir_removed_when_every_flock_is_free(tmp_path: Path) -> None:
+    d = _scratch(tmp_path, "scratchdaemon-a")
+    assert lr.reap_project_locks("t", tmp_path, check=False)
+    assert not d.exists()
+
+
+def test_scratch_dir_kept_while_a_live_process_holds_its_flock(tmp_path: Path) -> None:
+    d = _scratch(tmp_path, "scratchdaemon-b")
+    fd = os.open(d / "proj-x.flock", os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        lr.reap_project_locks("t", tmp_path, check=False)
+        assert (d / "proj-x.flock").exists() and (d / "proj-x").is_symlink()
+    finally:
+        os.close(fd)
+
+
+def test_scratch_dir_kept_when_recent_or_holding_unknown_entries(
+    tmp_path: Path,
+) -> None:
+    recent = _scratch(tmp_path, "scratchdaemon-c", time.time())
+    odd = _scratch(tmp_path, "scratchdaemon-d")
+    (odd / "notes.txt").write_text("x", encoding="utf-8")
+    os.utime(odd / "notes.txt", (OLD, OLD))
+    os.utime(odd, (OLD, OLD))
+    lr.reap_project_locks("t", tmp_path, check=False)
+    assert recent.exists() and (odd / "proj-x").is_symlink()
+
+
+def test_real_daemon_marker_is_reported_never_removed(tmp_path: Path, capsys) -> None:
+    d = _scratch(tmp_path, "18b70c9c-real")
+    lr.reap_project_locks("t", tmp_path, check=False)
+    assert (d / "proj-x").is_symlink() and (d / "proj-x.flock").exists()
+    assert "KEPT RETAINED" in capsys.readouterr().out
+
+
+def test_runner_active_fails_closed_on_unreadable_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_lockstep()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    assert mod.runner_active() is False  # never ran: no lock file
+    state = mod.state_dir()
+    (state / "runner.lock").write_text("", encoding="utf-8")
+    assert mod.runner_active() is False
+    fd = os.open(state / "runner.lock", os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        assert mod.runner_active() is True
+    finally:
+        os.close(fd)
+
+    def denied(*_a, **_k):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(mod.os, "open", denied)
+    with pytest.raises(mod.RunnerStateUnknown):
+        mod.runner_active()
+    lines = mod.warn_lines(tmp_path)
+    assert any(
+        "cannot tell whether a lock-step runner is alive" in line for line in lines
+    )
+    assert not any("no runner is alive" in line for line in lines)
+
+
+def test_runner_log_rotates_past_the_cap(tmp_path: Path) -> None:
+    mod = _load_lockstep()
+    log = tmp_path / "runner.log"
+    log.write_bytes(b"x" * 11)
+    mod.rotate_runner_log(log, limit=10)
+    assert not log.exists() and (tmp_path / "runner.log.1").stat().st_size == 11
+    log.write_bytes(b"y")
+    mod.rotate_runner_log(log, limit=10)
+    assert log.exists()

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Daily maintenance umbrella: prune stale mise tools, apply agentsview retention and check the owner gh login"
+#MISE description="Daily maintenance umbrella: prune stale mise tools, apply agentsview retention, reap unheld locks and check the owner gh login"
 #USAGE flag "--dry-run" help="Preview both leaves (default)"
 #USAGE flag "--apply" help="Apply both leaves"
 #USAGE flag "--scheduled" help="Scheduled run: only in the configured local hour (DOTFILES_MAINTENANCE_HOUR, default 4) and on a fleet host"
@@ -61,6 +61,10 @@ rc=0
 # Every leaf runs and the exit aggregates: one broken leaf never hides the others' work.
 mise run host:prune ${mode[@]+"${mode[@]}"} || rc=1
 mise run maintenance:agentsview-retention ${mode[@]+"${mode[@]}"} || rc=1
+# Kernel-proven lock cleanup (host:lock-reap); previews with --check unless this run applies.
+reap=()
+[[ ${mode[*]-} == --apply ]] || reap=(--check)
+mise run host:lock-reap ${reap[@]+"${reap[@]}"} || rc=1
 # Read-only in every mode: a narrowed or expired owner login fails the run the day it happens (declared list: assets/gh-scopes.json).
 mise run gh:login-check || rc=1
 exit "${rc}"

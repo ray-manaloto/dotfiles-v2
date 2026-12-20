@@ -2705,12 +2705,29 @@ def gate_note(root: Path) -> tuple[bool, str]:
     return True, "gate:slot"
 
 
+RUNNER_LOG_MAX_BYTES = 8 * 1024 * 1024
+
+
+def rotate_runner_log(path: Path, limit: int = RUNNER_LOG_MAX_BYTES) -> None:
+    """Keep `runner.log` bounded: past `limit` bytes it becomes `runner.log.1` (replacing the older one). Called with
+    runner.lock held, so no live runner opens the file meanwhile; the per-run logs under runs/ keep the details."""
+    try:
+        if path.stat().st_size > limit:
+            os.replace(path, path.with_name(path.name + ".1"))
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        sys.stderr.write(f"sync:all: WARNING could not rotate {path}: {exc}\n")
+
+
 def _spawn_runner_with_fd(
     root: Path, ref: str, fd: int, require_ci: str | None = None
 ) -> bool:
     log = None
     try:
-        log = (state_dir() / "runner.log").open("a", encoding="utf-8")
+        path = state_dir() / "runner.log"
+        rotate_runner_log(path)
+        log = path.open("a", encoding="utf-8")
         subprocess.Popen(
             [
                 sys.executable,
@@ -2985,19 +3002,40 @@ def cmd_runner(args: argparse.Namespace) -> int:
 # --- status and doctor -----------------------------------------------------------------------------------
 
 
+class RunnerStateUnknown(OSError):
+    """`runner.lock` exists or may exist but cannot be probed: callers must not report "no runner is alive"."""
+
+
 def runner_active() -> bool:
+    """True while a lock-step runner holds `runner.lock`; False only when the kernel says nobody holds it or the lock
+    file does not exist (no sync ever started here). Any other error raises RunnerStateUnknown (fail closed)."""
     lock = state_dir(False) / "runner.lock"
     try:
-        fd = os.open(lock, os.O_RDWR)
-    except OSError:
+        fd = os.open(lock, os.O_RDONLY)
+    except FileNotFoundError:
         return False
+    except OSError as exc:
+        raise RunnerStateUnknown(
+            exc.errno, f"cannot open {lock}: {exc.strerror or exc}"
+        ) from exc
     try:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return False
     except BlockingIOError:
         return True
+    except OSError as exc:
+        raise RunnerStateUnknown(
+            exc.errno, f"cannot probe {lock}: {exc.strerror or exc}"
+        ) from exc
     finally:
         os.close(fd)
+
+
+def runner_unknown_line(exc: OSError) -> str:
+    return (
+        f"cannot tell whether a lock-step runner is alive ({exc.strerror or exc}); "
+        f"fix the permissions of {state_dir(False)}, then rerun"
+    )
 
 
 NO_SUCCESS_LINE = (
@@ -3038,7 +3076,12 @@ def warn_lines(root: Path, lag: list[str] | None = None) -> list[str]:
         lines.append(
             f"HELD {sorted(held)} via {source}; clear with `mise run sync:hold --off`"
         )
-    if (dirty_path().exists() or claimed_path().exists()) and not runner_active():
+    try:
+        active: bool | None = runner_active()
+    except RunnerStateUnknown as exc:
+        active = None
+        lines.append(runner_unknown_line(exc))
+    if active is False and (dirty_path().exists() or claimed_path().exists()):
         lines.append(
             "a lock-step sync is pending but no runner is alive; run `mise run sync:all`"
         )
@@ -3108,21 +3151,35 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if guest_signal():
         sys.stdout.write(f"lockstep-sync: not applicable (guest: {GUEST_OWNER_LINE})\n")
         return 0
-    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    if not (Path(base) / "dotfiles-v2" / "lockstep").is_dir():
+    # The same resolver the runner uses (state_dir), so the doctor and the runner always read one directory.
+    state = state_dir(False)
+    try:
+        os.stat(state)
+    except FileNotFoundError:
         sys.stdout.write(
             "lockstep-sync: not applicable (this host never ran sync:all)\n"
         )
         return 0
+    except OSError as exc:
+        sys.stderr.write(
+            f"FAIL  lockstep-sync: cannot read {state} ({exc.strerror or exc})\n"
+        )
+        return 1
     good = read_json(state_dir(False) / "last-success.json")
     lag = lag_lines(Path(args.root), good) if good else [NO_SUCCESS_LINE]
     lines = warn_lines(Path(args.root), lag)
     # The lag FAILS the check: a sync that keeps failing must stop the doctor, not scroll by as a WARN. Not while a
     # runner is live: env:doctor runs this check inside the run, and the success that clears the lag is recorded
     # only after every target's doctor, so failing then would make every recovery run fail itself.
-    failing = bool(lag) and not runner_active()
+    try:
+        active: bool | None = runner_active()
+        unknown = ""
+    except RunnerStateUnknown as exc:
+        active, unknown = None, runner_unknown_line(exc)
+    # Unknown fails closed: the doctor never reads an unprobeable runner.lock as "no runner".
+    failing = (bool(lag) and active is False) or active is None
     for line in lines:
-        level = "FAIL" if failing and line in lag else "WARN"
+        level = "FAIL" if failing and (line in lag or line == unknown) else "WARN"
         out = sys.stderr if level == "FAIL" else sys.stdout
         out.write(f"{level}  lockstep-sync: {line}\n")
     if not lines:
@@ -3174,8 +3231,11 @@ def held_crash_loop_lines(held: dict[str, str]) -> list[str]:
 
 def cmd_status(args: argparse.Namespace) -> int:
     state = state_dir(False)
-    if runner_active():
-        sys.stdout.write(f"RUNNING: {_format_runner_holder()}\n")
+    try:
+        if runner_active():
+            sys.stdout.write(f"RUNNING: {_format_runner_holder()}\n")
+    except RunnerStateUnknown as exc:
+        sys.stdout.write(f"RUNNER UNKNOWN: {runner_unknown_line(exc)}\n")
     for name in ("last", "last-success"):
         data = read_json(state / f"{name}.json")
         sys.stdout.write(f"--- {name} ---\n")

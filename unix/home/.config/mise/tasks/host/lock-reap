@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="Remove locks the kernel proves unheld (leases, stale git locks, lock-probe scratch dirs); keep and report the rest"
+#USAGE flag "--check" help="Report what would be removed; remove nothing"
+#USAGE flag "--repo <path>" help="Repo whose git locks are checked (default: DOTFILES_V2_ROOT)"
+# Thin shim over lib/lock_reaper.py (its docstring has the rules). `sync:all` and `pr:land` call the library at their
+# start and only warn when it fails; `maintenance:daily` runs this task.
+set -euo pipefail
+
+lib="$(cd "$(dirname "$0")/../../lib" && pwd)/lock_reaper.py"
+args=(--caller host:lock-reap)
+[[ ${usage_check:-false} == true ]] && args+=(--check)
+if [[ -n ${usage_repo:-} ]]; then
+	args+=(--repo "${usage_repo}")
+elif [[ -n ${DOTFILES_V2_ROOT:-} && -d ${DOTFILES_V2_ROOT} ]]; then
+	args+=(--repo "${DOTFILES_V2_ROOT}")
+fi
+exec python3 -I -B "${lib}" "${args[@]}"
