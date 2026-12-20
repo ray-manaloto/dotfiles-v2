@@ -29,6 +29,16 @@ OpenCode, and run it from a `mise bootstrap` lifecycle step. Add zero unit tests
 - Cutover: "Switch, then delete after a green sync (Recommended)". apm becomes the installer.
   `bootstrap:reviewer-plugins` and mise `[skills]` stay disabled but present until one green lock-step sync on every
   environment. A follow-up PR then deletes them.
+- Scope: "Every machine via sync (Recommended)". The work is developed and proven inside the pc container. After
+  merge, the lock-step sync runs the apm bootstrap step on the Mac host, pc, the VM and every container.
+- Child pins: "Small script on apm outdated JSON (Recommended)". The skills repo's hourly CI reads
+  `apm outdated --format json`. Version-tracked plugins move to the newest release tag; latest-commit plugins move to
+  the branch tip. It opens a PR, which auto-merges when no hook files changed. Never run `apm update` on commit pins.
+- Semver: "Copy hk-config's semantic-release (Recommended)". Pin bumps are `fix:` (patch), a new plugin is `feat:`
+  (minor), a removal is a breaking change (major).
+- Rollout: "Containers, then pc and VM, then Mac host (Recommended)". On the first sync after merge, the Mac host is
+  held (`sync:hold`) while the others run apm and the lead checks each harness listing against the end-state table.
+  Then the hold lifts and the Mac runs it, with the lead doing the live proof.
 - Where apm can't produce a real plugin for a harness: "Native CLI where apm falls short". Use `codex plugin` or
   agy's native plugin install for those plugins, and apm for everything else.
 - Earlier rulings that still apply:
@@ -80,7 +90,15 @@ OpenCode, and run it from a `mise bootstrap` lifecycle step. Add zero unit tests
 5. **Implement.**
    - Catalog: the full `apm.yml` (plugins, skills and MCP servers, exact commits) lives in `ray-manaloto/skills`,
      released as a semver tag on each green CI run. Make those changes through that repo's own lead or PR flow; never
-     commit to it from dotfiles-v2.
+     commit to it from dotfiles-v2. Write the skills-repo change as a handoff file and send it to the dotfiles-v2
+     lead with your report flow; the lead routes it to the skills repo. Order: the skills PR merges and releases its
+     first tag before this PR goes READY, and this PR pins that real tag. Until then, prove the install inside the pc
+     container against a commit pin of the skills PR branch.
+   - Skills repo releases: copy hk-config's semantic-release setup (via mise). A pin bump is `fix:` (patch), a new
+     plugin is `feat:` (minor), a removal is a breaking change (major).
+   - Skills repo child pins: a small hourly CI script reads `apm outdated --format json`, moves version-tracked
+     plugins to the newest release tag and latest-commit plugins to the branch tip, and opens a PR that auto-merges
+     when no hook files changed. It never runs `apm update` on commit pins.
    - Add `~/.apm/apm.yml` as a dotfiles asset that pins only `ray-manaloto/skills#vX.Y.Z`.
    - Add a mise bootstrap lifecycle step that runs `apm install -g` non-interactively.
    - Move MCP declarations out of the rendered Codex, OpenCode and agy templates into the apm catalog. Add a doctor
@@ -89,8 +107,14 @@ OpenCode, and run it from a `mise bootstrap` lifecycle step. Add zero unit tests
    - Remove undeclared agy plugins.
    - Copy plugin data at cutover.
    - Cutover: make apm the installer, and disable `bootstrap:reviewer-plugins` and mise `[skills]` without deleting
-     them. Deleting them is a follow-up PR after one green lock-step sync on every environment.
+     them. Deleting them is a follow-up PR after one green lock-step sync on every environment; the lead runs that
+     sync and queues the delete PR, so do not delete them in this PR.
    - Hourly bumps of the skills tag go through the mise upgrade-PR workflow (#1062).
+   - The bootstrap step runs on every machine (Mac host, pc, VM, every container) through the lock-step sync; build
+     and prove it only inside the pc container.
+   - Glossary: propose `GLOSSARY.md` entries for "plugin catalog" (the pinned set of plugins, skills and MCP servers
+     released as one skills-repo version) and "native-CLI fallback" (a plugin installed with a harness's own plugin
+     command because apm can't produce a working plugin for that harness).
 
 6. **Checks (no unit tests).**
    - Add a doctor check and an hk step that run `apm doctor` and `apm audit --ci`. `apm doctor` has no JSON output,
@@ -110,7 +134,14 @@ OpenCode, and run it from a `mise bootstrap` lifecycle step. Add zero unit tests
    - Codex's native code review at model astra, effort `persistent`.
    - The usual Stage 1 and Stage 2 from `task-agent-brief`.
 
-9. **Ship.** Ship to READY with `pr:ship` and stop. The lead merges.
+9. **Ship.** Ship to READY with `pr:ship` and stop. The lead merges. In the READY report, give the lead the rollout
+   plan below with the exact listing commands and the end-state table to check against.
+
+## After merge (the lead's rollout)
+
+On the first lock-step sync after merge, the lead holds the Mac host with `sync:hold`, lets the containers, pc and the
+VM run the apm step, and checks each harness listing against the end-state table. Then the lead lifts the hold, the
+Mac host runs it, and the lead does the Mac live proof.
 
 ## Rules
 
