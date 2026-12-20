@@ -115,13 +115,13 @@ jobs:
         with:
           persist-credentials: false
 
-      # An older mise ignores [upgrade_prs] and has no --group or --pr-rebase (jdx/mise#17206), so this pin is the
-      # job's floor. The repository min_version stays below it until every host runs 2026.12.14 (a 2026.12.12 host
-      # refuses a newer floor); see docs/deps/upgrade-prs.md "mise version".
+      # An older mise ignores [upgrade_prs] and has no --group or --pr-rebase (jdx/mise#17206): min_version refuses a
+      # cached older one. Both equal the repository floor (doctor mise-version-parity).
       - name: Set up mise
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: 2026.12.14
+          min_version: 2026.12.14
           cache: false
           install: false
 

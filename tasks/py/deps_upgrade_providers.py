@@ -161,11 +161,12 @@ def replace_once(text, pattern, replacement, what):
 
 
 # --- bootstrap-pins: the mise release and packslip (jdx, no cooldown; `run`) --------------------------------
-# The binary pins only. The floors (`min_version` in mise.toml and config.toml, the env:doctor floor) are never
-# moved here: a host still on the old release refuses a config whose floor is newer than itself, so a floor rises by
-# hand once every host runs the new release (the fleet move's second step).
+# The floor moves with the binary (owner ruling on #1047): min_version in mise.toml and config.toml, the env:doctor
+# floor and every mise-action `min_version` move together with the pins, in one never-auto-merged pull request.
 
 BOOTSTRAP_FILES = {
+    "floors": ["mise.toml", "unix/home/.config/mise/config.toml"],
+    "doctor": "tasks/env/doctor",
     "up": {"tasks/vm/up": "darwin-arm64", "tasks/pc/up": "linux-x64"},
     "images": ["docker/ubuntu/Dockerfile", "docker/apt-mirror/Dockerfile"],
     "runner": "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
@@ -187,7 +188,26 @@ def _forward(current, latest):
 
 
 def bootstrap_run(latest_mise, mise_image_digest, mise_hub_digest, packslip, files):
-    """Move every mise and packslip binary pin forward (never a floor). `packslip` = (tag, {asset_suffix: sha256})."""
+    """Move every mise and packslip pin forward. `packslip` = (tag, {asset_suffix: sha256})."""
+    for path in files["floors"]:
+        text = read(path)
+        current = need(r'^min_version = "([0-9.]+)"', text, re.M)
+        if _forward(current, latest_mise):
+            write(
+                path,
+                replace_once(
+                    text,
+                    r'^min_version = "[0-9.]+"',
+                    f'min_version = "{latest_mise}"',
+                    "floor",
+                ),
+            )
+    doctor = read(files["doctor"])
+    floors = set(re.findall(r'"(\d{4}\.\d+\.\d+)"', doctor))
+    for floor in floors:
+        if _forward(floor, latest_mise):
+            doctor = doctor.replace(f'"{floor}"', f'"{latest_mise}"')
+    write(files["doctor"], doctor)
     tag, shas = packslip
     for path, suffix in files["up"].items():
         text = read(path)
@@ -234,18 +254,26 @@ def bootstrap_run(latest_mise, mise_image_digest, mise_hub_digest, packslip, fil
                 "MISE_VERSION",
             ),
         )
-    action = re.compile(
-        r"(uses: jdx/mise-action@[^\n]+(?:\n\s+[A-Za-z_-]+:[^\n]*){0,8}?\n\s+version: )(\d{4}\.\d+\.\d+)"
-    )
+    # `version:` and `min_version:` of a jdx/mise-action step (mise-version-parity requires both), one pass each.
+    actions = [
+        re.compile(
+            r"(uses: jdx/mise-action@[^\n]+(?:\n\s+[A-Za-z_-]+:[^\n]*){0,8}?\n\s+"
+            + key
+            + r": )(\d{4}\.\d+\.\d+)"
+        )
+        for key in ("version", "min_version")
+    ]
     for path in files["workflows"]:
         text = read(path)
-        new = action.sub(
-            lambda m: (
-                m.group(1)
-                + (latest_mise if _forward(m.group(2), latest_mise) else m.group(2))
-            ),
-            text,
-        )
+        new = text
+        for action in actions:
+            new = action.sub(
+                lambda m: (
+                    m.group(1)
+                    + (latest_mise if _forward(m.group(2), latest_mise) else m.group(2))
+                ),
+                new,
+            )
         if new != text:
             write(path, new)
 

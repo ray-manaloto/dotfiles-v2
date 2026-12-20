@@ -16,7 +16,7 @@ Renovate and `deps:bulk` were removed when this replaced them (refs #1004). apt 
 | `tools` | Every tool in `unix/home/.config/mise` (base config and the `pc` and `container` overlays, their locks and `locks/` sidecars), Tailscale included, raising exact pins (`bump`) | scheduled | yes, unless a tool's major version moves |
 | `ollama` | `ollama` (pinned only in `config.pc.toml`) | scheduled | no: CI never installs it, so the pc proves it |
 | `held-hk`, `held-agentsview`, `held-hk-config`, `held-herdr-mods` | hk; agentsview; the `hk.pkl` hk-config commit; `HERDR_MODS_PIN` in `config.macos.toml` (private repository, read with its own App token) | dispatch only | no |
-| `mise` | the mise release and packslip at every binary pin site (`bootstrap-pins` provider); never the `min_version` floors, which rise by hand once every host runs the release | scheduled | no: a new floor needs a live proof on every environment (#858) |
+| `mise` | the mise release and packslip at every pin site, with the floors (`min_version` in the configs and on every mise-action step, the env:doctor floor), in one pull request (`bootstrap-pins` provider) | scheduled | no: a new floor needs a live proof on every environment (#858) |
 | `python` | `uv.lock` (`uv lock --upgrade`, mise's built-in `uv` provider) | scheduled | yes, unless a package's major version moves in `uv.lock` |
 | `npm` | `tasks/doctor/.deps` | scheduled | yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
 | `actions` | GitHub Actions in `.github/workflows` (arbitre, `actions.lock`) | scheduled | yes; a major opens its own pull request, never auto-merged |
@@ -76,10 +76,8 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   dispatch runs, in the `mise-upgrade` environment (deployment branches: `main`). The token requests contents,
   pull requests and Workflows write: the `actions`, `docker` and `mise` groups edit `.github/workflows/*`. A
   permission the installation lacks fails token creation (HTTP 422), and with it every group.
-- **mise version.** The mise-action step pins 2026.12.14: an older mise has no `--group` or `--pr-rebase` and
-  ignores `[upgrade_prs]`. The repository floor (`min_version` in `mise.toml`) stays 2026.12.11 until every host
-  runs 2026.12.14, because 2026.12.12 refuses a config whose floor is newer than itself; the floor rises with the
-  fleet move's second step.
+- **mise version.** The mise-action step sets `version` and `min_version` to 2026.12.14, the repository floor
+  (doctor `mise-version-parity`): an older mise has no `--group` or `--pr-rebase` and ignores `[upgrade_prs]`.
 - **No global config.** The `tools` group runs with `MISE_CONFIG_DIR` pointed at an empty directory: a config that
   is both global and the group's project config gives the group no tools. `MISE_ENV=pc,container` makes it install
   and lock every environment's tools.

@@ -1,7 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # ref: https://mise.jdx.dev/configuration.html
 
-min_version = "2026.12.11"
+min_version = "2026.12.14"
 
 # User/global developer tools live in unix/home/.config/mise/config.toml so
 # this project config never duplicates project-scoped .agents/.claude skills.
@@ -39,6 +39,9 @@ run = "bun install --frozen-lockfile --ignore-scripts"
 
 [deps.bootstrap-pins.upgrade]
 files = [
+  "mise.toml",
+  "unix/home/.config/mise/config.toml",
+  "tasks/env/doctor",
   "tasks/vm/up",
   "tasks/pc/up",
   "docker/ubuntu/Dockerfile",
@@ -140,8 +143,9 @@ minimum_release_age = "0s"
 herdr-mods = ["*"]
 minimum_release_age = "0s"
 
-# The mise release and packslip at every binary pin site (provisioning, images, mise-action); the floors rise by
-# hand once every host runs the release. Never auto-merged: a new release needs a live proof on every environment (#858).
+# The mise release and packslip at every pin site, floors included (provisioning, images, mise-action version and
+# min_version; the floor moves with the binary). Never auto-merged: a new floor makes an older host refuse every mise
+# call, so it needs a live proof on every environment first (#858).
 [upgrade_prs.groups.mise]
 bootstrap-pins = ["*"]
 minimum_release_age = "0s"

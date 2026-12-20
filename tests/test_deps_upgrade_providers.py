@@ -160,7 +160,7 @@ def bootstrap_tree(tmp_path, monkeypatch):
         "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile": f"ARG MISE_VERSION=2026.12.12@sha256:{'c' * 64}\n",
         ".github/workflows/ci.yml": (
             "      - uses: jdx/mise-action@deadbeef # v5\n        with:\n          version: 2026.12.12\n"
-            "          cache: false\n"
+            "          min_version: 2026.12.11\n          cache: false\n"
         ),
     }
     for path, text in files.items():
@@ -169,7 +169,7 @@ def bootstrap_tree(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_bootstrap_run_moves_every_binary_pin_and_no_floor(bootstrap_tree):
+def test_bootstrap_run_moves_every_mise_and_packslip_site(bootstrap_tree):
     files = dict(prov.BOOTSTRAP_FILES, workflows=prov.workflow_files())
     prov.bootstrap_run(
         "2026.12.14",
@@ -179,9 +179,8 @@ def test_bootstrap_run_moves_every_binary_pin_and_no_floor(bootstrap_tree):
         files,
     )
     read = lambda p: (bootstrap_tree / p).read_text()  # noqa: E731
-    # A host on the old release refuses a newer floor: floors stay until the fleet runs the new release.
-    assert read("mise.toml") == 'min_version = "2026.12.11"\n'
-    assert '"2026.12.11"' in read("tasks/env/doctor")
+    assert read("mise.toml") == 'min_version = "2026.12.14"\n'
+    assert '"2026.12.11"' not in read("tasks/env/doctor")
     assert 'MISE_VER="2026.12.14"' in read("tasks/vm/up")
     assert f'PACKSLIP_SHA256_MACOS_ARM64="{"d" * 64}"' in read("tasks/vm/up")
     assert f'PACKSLIP_SHA256_LINUX_X64="{"e" * 64}"' in read("tasks/pc/up")
@@ -191,8 +190,9 @@ def test_bootstrap_run_moves_every_binary_pin_and_no_floor(bootstrap_tree):
     assert f"ARG MISE_VERSION=2026.12.14@sha256:{D2}" in read(
         "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"
     )
-    assert "version: 2026.12.14\n          cache: false" in read(
-        ".github/workflows/ci.yml"
+    assert (
+        "version: 2026.12.14\n          min_version: 2026.12.14\n          cache: false"
+        in read(".github/workflows/ci.yml")
     )
 
 
