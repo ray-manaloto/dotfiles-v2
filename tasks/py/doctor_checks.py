@@ -4427,7 +4427,8 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
                 errors.append(f"mise-version-parity: missing min_version in {rel_toml}")
 
     # The floors (root mise.toml, the global config, env:doctor) must agree with each other, and every
-    # literal pin Renovate bumps (Dockerfile image, mise-action, prose) must be at or above the floor.
+    # literal pin (Dockerfile image, mise-action, prose; the `mise` upgrade group moves the binary pins) must be at
+    # or above the floor.
     if len(set(floors.values())) > 1:
         summary = ", ".join(f"{k}={v}" for k, v in sorted(floors.items()))
         errors.append(f"mise-version-parity: floor skew detected: {summary}")

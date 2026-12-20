@@ -6,6 +6,20 @@
 set -euo pipefail
 bin=/usr/local/bin/mise
 floor="${1:-}"
+cd /
+uid_of() { stat -c %u "$1" 2>/dev/null || stat -f %u "$1" 2>/dev/null || true; }
+# Every task runs this binary, so never run, accept or update one a non-root user could have replaced: the link and
+# what it resolves to must both be root-owned before anything below executes it (floor discovery included).
+# Refuse rather than delete; a human decides what the file is.
+if [[ -e $bin || -L $bin ]]; then
+	for path in "$bin" "$(readlink -f "$bin" 2>/dev/null || echo "$bin")"; do
+		owner="$(uid_of "$path")"
+		if [[ $owner != 0 ]]; then
+			echo "host:mise-install: refusing: $path is owned by uid ${owner:-unknown}, not root. Move it aside (sudo mv $bin $bin.untrusted) and run this again." >&2
+			exit 1
+		fi
+	done
+fi
 if [[ -z $floor && -x $bin ]]; then
 	# A mise below the config's min_version refuses to load it; the plain read below covers that case.
 	floor="$("$bin" config get --global min_version 2>/dev/null </dev/null || true)"
@@ -17,19 +31,6 @@ fi
 	echo "host:mise-install: no valid floor (min_version): '${floor}'" >&2
 	exit 1
 }
-cd /
-uid_of() { stat -c %u "$1" 2>/dev/null || stat -f %u "$1" 2>/dev/null || true; }
-# Every task runs this binary, so never accept or update one a non-root user could have replaced: the link and
-# what it resolves to must both be root-owned. Refuse rather than delete; a human decides what the file is.
-if [[ -e $bin || -L $bin ]]; then
-	for path in "$bin" "$(readlink -f "$bin" 2>/dev/null || echo "$bin")"; do
-		owner="$(uid_of "$path")"
-		if [[ $owner != 0 ]]; then
-			echo "host:mise-install: refusing: $path is owned by uid ${owner:-unknown}, not root. Move it aside (sudo mv $bin $bin.untrusted) and run this again." >&2
-			exit 1
-		fi
-	done
-fi
 have=""
 if [[ -x $bin ]]; then
 	# A binary that cannot report its version (truncated, wrong arch) is reinstalled below, not trusted.
