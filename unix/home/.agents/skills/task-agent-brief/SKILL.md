@@ -157,8 +157,12 @@ Done when `git merge-base --is-ancestor origin/main HEAD` exits 0 and receipts m
 For an upper layer, add `--base wt/<parent>` using the parent branch from Stage 1.
 End the PR body with the footer your lead supplies (Claude Code agents use
 `🤖 Generated with [Claude Code](https://claude.com/claude-code)`).
-Read every bot line comment `pr:ship` lists and fix the real ones (back through steps 3 to 5). After
-three pushes for one cause, stop and report to the lead.
+After each push run one batched fix round (`docs/shipping/review-and-receipts.md`): wait for every
+reviewer on that sha (pre-push Codex, the OpenAI advisory review, bots, Stage 1); fix every critical/high
+(P0/P1) and any medium the lead requires in one commit (back through steps 3 to 5, gates once); list the
+other reviewers' remaining P2/medium/low/nit findings in one follow-up issue instead of reshipping (Stage 1
+mediums are still fixed or rejected, as step 3 says). D110's two-round cap holds;
+at the cap, or after three pushes for one cause, stop and report to the lead.
 
 Done when `pr:ship` prints the READY line. Stop there: the lead or owner runs the merge, learn review and land in one step with
 `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).
