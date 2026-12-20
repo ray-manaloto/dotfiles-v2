@@ -267,3 +267,39 @@ def test_a_failed_notice_write_releases_the_marker(tmp_path):
         receipt("r1", "failed", 1, pc="failed"), state, lambda p: "sent"
     )
     assert out.startswith("not sent") and not (state / "notified" / "r1.json").exists()
+
+
+def test_only_the_rollout_verdict_gates_a_merge(tmp_path):
+    """A health-red target (doctor failing in a busy guest) never blocks; a rollout-red one does."""
+    green = receipt("r1", "ok", 1, **BASE_OK)
+    green["targets"]["mac"].update(
+        rc=0,
+        rollout={"status": "ok", "rc": 0, "failed_steps": []},
+        health={"status": "failed", "rc": 1, "failed_steps": ["env:doctor"]},
+    )
+    assert sr.gate("", "", seed(tmp_path / "a", green), False)[0]
+    red = receipt("r2", "failed", 2, **BASE_OK)
+    red["targets"]["vm"]["rollout"] = {
+        "status": "failed",
+        "rc": 1,
+        "failed_steps": ["rollout-verify"],
+    }
+    red["targets"]["vm"]["status"] = "failed"
+    v = sr.verdict(seed(tmp_path / "b", red), False)
+    assert v["kind"] == "red" and v["targets"] == ["vm"]
+
+
+def test_a_rollout_that_disagrees_with_status_is_never_proof(tmp_path):
+    """A hand-edited or partial result whose nested rollout says ok under a failed status fails closed."""
+    r = receipt("r3", "failed", 3, **BASE_OK)
+    r["targets"]["mac"].update(
+        status="failed", rollout={"status": "ok", "rc": 0, "failed_steps": []}
+    )
+    assert sr.failed_targets(r) == ["mac"]
+
+
+def test_a_malformed_rollout_is_never_proof() -> None:
+    for bad in (None, "ok", []):
+        r = receipt("r4", "ok", 4, **BASE_OK)
+        r["targets"]["mac"]["rollout"] = bad
+        assert sr.failed_targets(r) == ["mac"]
