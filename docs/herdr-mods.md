@@ -23,8 +23,10 @@ the installed copy drifts. Tracking issue: #892.
 ## How the panels get installed
 
 - The pin is one line, `HERDR_MODS_PIN` (repository and full commit), in
-  `unix/home/.config/mise/config.macos.toml`. Renovate may propose a bump; the
-  bump needs dashboard approval and is never merged automatically.
+  `unix/home/.config/mise/config.macos.toml`. The held `held-herdr-mods` group of
+  `mise upgrade --pr` moves it to the newest `main` commit when the workflow is
+  dispatched with that group ([deps/upgrade-prs.md](deps/upgrade-prs.md)); the
+  pull request is reviewed and never merged automatically.
 - `mise run bootstrap:herdr-mods` (part of `mise run bootstrap`, macOS host
   only) reads exactly that commit out of the local checkout at
   `<DOTFILES_REPOS_ROOT>/ray-manaloto/herdr-mods` with `git archive`. It never

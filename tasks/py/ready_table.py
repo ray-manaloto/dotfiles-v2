@@ -73,6 +73,7 @@ HEX40 = re.compile(r"^[0-9a-f]{40}$")
 INPUT_PATHS = (
     "tasks/cpp",
     "docker/ubuntu/Dockerfile",
+    "docker/ubuntu/llvm",  # the LLVM release (mise.toml) and its per-platform sha256 (mise.lock)
     "schemas/ready_table.schema.json",
     "unix/home/.config/mise/config.toml",
     "unix/home/.config/mise/config.container.toml",

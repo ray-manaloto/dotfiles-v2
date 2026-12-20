@@ -25,7 +25,7 @@
     "tokeneconomizer": "https://github.com/microsoft/TokenEconomizer.git"
   },
   "pinned": {
-    "$comment": "Hook-bearing marketplaces. Codex hook approvals hash the whole plugin, so an unpinned source re-prompts on every upstream commit. reviewer-plugins.json codex.marketplaces must name each one as owner/repo@<40-hex commit>; Renovate bumps it.",
+    "$comment": "Hook-bearing marketplaces. Codex hook approvals hash the whole plugin, so an unpinned source re-prompts on every upstream commit. reviewer-plugins.json codex.marketplaces must name each one as owner/repo@<40-hex commit>; the codex-marketplaces mise upgrade group bumps it (docs/deps/upgrade-prs.md).",
     "names": ["planning-with-files", "repowise", "tokeneconomizer"]
   },
   "import_item_types": [

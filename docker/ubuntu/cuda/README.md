@@ -21,7 +21,7 @@ LLVM 23 (`/usr/lib/llvm-23`). No package manager ships an NVPTX device runtime
 for LLVM 21-23, and the official release tarball omits `libomptarget`,
 `libLLVMOffload` and `libomptarget-nvptx.bc`, so the Dockerfile
 `offload-runtimes` stage builds only the runtimes from the matching
-`llvm-project-<version>` source (sha256 pinned as `LLVM_SRC_SHA256`) with the
+`llvm-project-<version>` source (`llvm-src` in `docker/ubuntu/llvm/mise.lock`) with the
 tarball's own clang, in two passes: the host side
 (`openmp;offload`, plugins `host;cuda`) and the `nvptx64-nvidia-cuda` device
 runtime. The result and the two linker wrappers the trimmed tarball excludes
