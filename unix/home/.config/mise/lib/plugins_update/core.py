@@ -664,7 +664,7 @@ def process_plugin(
         (
             "Codex",
             codex_same,
-            codex_installed_commit(tp, latest) if codex_same else None,
+            codex_installed_commit(tp, codex_ver) if codex_same and codex_ver else None,
         ),
         ("Claude", claude_same, claude_installed_commit(tp) if claude_same else None),
     ):
@@ -676,8 +676,9 @@ def process_plugin(
             )
         elif installed_sha != sha.lower():
             relation = _commit_relation(tp.repo, sha, installed_sha, runner)
-            if relation == "ahead":
+            if relation == "ahead" and label == "Claude":
                 # Claude installs the marketplace clone HEAD, which may be past the tag.
+                # Codex installs the pinned release commit, so any mismatch there is flagged.
                 notes.append(
                     f"{label}: installed commit {installed_sha[:12]} is ahead of release "
                     f"{tag} ({sha[:12]}); no reused version (informational)"

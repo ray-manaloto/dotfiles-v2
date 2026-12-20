@@ -32,8 +32,9 @@ Claude user scope.
    (Claude `installed_plugins.json` `gitCommitSha` for the user-scope entry, Codex
    `.codex-marketplace-install.json` `revision`) is compared with the release tag
    commit. When they differ, the GitHub compare API classifies the installed commit:
-   `ahead` of the release commit (Claude installs the clone HEAD, which is often past
-   the tag) is a note only. `behind`, `diverged` or an unresolved relation means
+   for Claude, `ahead` of the release commit (Claude installs the clone HEAD, which is
+   often past the tag) is a note only; Codex installs the pinned release commit, so any
+   Codex mismatch is flagged. `behind`, `diverged` or an unresolved relation means
    upstream reused the version for another tree (v3.34.2 pointed at `5aae0527`, then
    `3cc19dff`). The plugin is then reported as `version-reused`
    (exit 3) with a `gh api repos/<repo>/compare/<installed>...<release>` command, and is

@@ -525,10 +525,11 @@ def test_same_version_other_commit_is_reported_not_reinstalled(
 
 
 @pytest.mark.parametrize("harness", HARNESSES)
-def test_same_version_commit_ahead_of_release_is_only_a_note(
+def test_same_version_commit_ahead_of_release_is_a_note_for_claude_only(
     harness: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Claude records the marketplace clone HEAD, which is often past the release tag.
+    # Codex installs the pinned release commit, so a tag moved back still needs review.
     ahead = "d" * 40
     inst = _plugin(tmp_path / "inst", version="3.29.1")
     if harness == "claude":
@@ -539,6 +540,11 @@ def test_same_version_commit_ahead_of_release_is_only_a_note(
         r = FakeRunner(codex="3.29.1", compare_status="ahead")
     resp = run_update(TRACKED, apply=True, runner=r)
     res = resp.results[0]
+    if harness == "codex":
+        assert resp.rc == 3, res.notes
+        assert res.status is PluginsUpdateStatus.VERSION_REUSED
+        assert not r.codex_calls()
+        return
     assert resp.rc == 0, res.notes
     assert res.status is PluginsUpdateStatus.UP_TO_DATE
     assert any("is ahead of release" in n for n in res.notes), res.notes
