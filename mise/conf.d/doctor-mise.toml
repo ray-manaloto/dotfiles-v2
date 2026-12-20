@@ -31,7 +31,8 @@ hint = "Relock in an empty HOME whose .config/mise links to unix/home/.config/mi
 
 [doctor.checks.mise-doctor-clean]
 description = "Global mise doctor is clean in the current shell and the sanctioned launcher environment"
-# Three mise doctor passes. Each can take 45 s while a land's doctor overlaps the lock-step sync (MISE_DOCTOR_CALL_TIMEOUT).
+# Three mise doctor passes; one took 45 s while a land's doctor overlapped the lock-step sync. Each JSON call has its own
+# 90 s guard (MISE_DOCTOR_CALL_TIMEOUT), so a hang still ends here, bounded.
 timeout = "300s"
 run = '''
 python3 -I -B tasks/py/doctor_checks.py mise-doctor-clean || exit $?
@@ -63,7 +64,7 @@ check = [sys.executable, "-I", "-B", "tasks/py/doctor_checks.py", "mise-doctor-c
 os.execve(sys.executable, check, env)
 PY
 '''
-hint = "Run `mise run doctor:explain mise-doctor-clean`. Check shell PATH for the JSON pass, the problems list of `mise -C ~ doctor` for the text pass, and dotfiles-sanctioned build_env for the launcher pass. `timed out after 90 seconds` is the hang guard, not a doctor finding: rerun once the host is less busy. For a plugin reported missing, check that nothing uses the leftover install, then remove it with `mise uninstall --all --yes <full>`, where <full> is the `full` value in installs/<plugin>/.mise.backend.toml, never the registry short name, which can also remove a declared install of the same tool (see #1055)."
+hint = "Run `mise run doctor:explain mise-doctor-clean`. Check shell PATH for the JSON pass, the problems list of `mise -C ~ doctor` for the text pass, and dotfiles-sanctioned build_env for the launcher pass. A `timed out after N seconds` message (MISE_DOCTOR_CALL_TIMEOUT in tasks/py/doctor_checks.py) or a row timeout is the hang guard, not a doctor finding: rerun once the host is less busy. For a plugin reported missing, check that nothing uses the leftover install, then remove it with `mise uninstall --all --yes <full>`, where <full> is the `full` value in installs/<plugin>/.mise.backend.toml, never the registry short name, which can also remove a declared install of the same tool (see #1055)."
 
 [doctor.checks.mise-prune-health]
 description = "mise prune is unblocked (no stale uv receipts) and the prunable backlog stays bounded; live host only"
