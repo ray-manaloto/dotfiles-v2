@@ -6,7 +6,9 @@ Every dependency this repository pins is updated by `mise upgrade --pr` (mise 20
 on branch `mise/upgrade-<group>`. `tasks/py/mise_upgrade_policy.py` decides when each group runs and whether its
 pull request may merge itself. The `upgrade-prs-groups` doctor check fails when the two disagree.
 
-Renovate and `deps:bulk` were removed when this replaced them (refs #1004). apt pins stay with
+Renovate and `deps:bulk` were removed when this replaced them (refs #1004). `.github/renovate.json5` stays as
+`{"enabled": false}` only, because the org-wide Renovate App opens an onboarding pull request in a repository
+without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommended)"; doctor `renovate-disabled`). apt pins stay with
 `.github/workflows/apt-bump.yml` and `mise run deps:apt-pin` ([apt-pins.md](apt-pins.md)).
 
 ## Groups

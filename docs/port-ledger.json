@@ -195,7 +195,7 @@
       "status": "superseded",
       "location": "mise.toml",
       "slug": null,
-      "notes": "Superseded (2026-12-19, refs #1004): Renovate was removed, so there is no renovate.json5 to validate; mise validates [upgrade_prs] itself and the upgrade-prs-groups doctor check covers the policy.",
+      "notes": "Superseded (2026-12-19, refs #1004): Renovate was removed; .github/renovate.json5 holds only enabled: false (doctor renovate-disabled), so there is no Renovate policy to validate; mise validates [upgrade_prs] itself and the upgrade-prs-groups doctor check covers the policy.",
       "verified": "2026-12-19"
     },
     {

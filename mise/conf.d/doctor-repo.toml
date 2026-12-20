@@ -142,6 +142,12 @@ run = "python3 -I -B tasks/py/mise_upgrade_policy.py check mise.toml .github/wor
 timeout = "30s"
 hint = "Add the group to SCHEDULED, MONTHLY or HELD in tasks/py/mise_upgrade_policy.py (once), keep `mise` and every held group in NO_AUTOMERGE, and keep .github/workflows/mise-upgrade.yml calling the policy. Details: docs/deps/upgrade-prs.md."
 
+[doctor.checks.renovate-disabled]
+description = "Renovate stays off: .github/renovate.json5 holds only $schema and enabled = false (owner ruling 2026-12-20, \"Tiny config: enabled false (Recommended)\"); without the file the org-wide Renovate App opens an onboarding pull request"
+run = "jq -e '.enabled == false and ((keys - [\"$schema\", \"enabled\"]) | length == 0)' .github/renovate.json5 >/dev/null || { echo '.github/renovate.json5 must exist and hold only $schema and \"enabled\": false'; exit 1; }"
+timeout = "30s"
+hint = "Restore .github/renovate.json5 to {\"$schema\": \"https://docs.renovatebot.com/renovate-schema.json\", \"enabled\": false}. Dependency updates come from `mise upgrade --pr` (docs/deps/upgrade-prs.md)."
+
 [doctor.checks.mise-upgrade-no-pr-trigger]
 description = "The App-trusted mise-upgrade workflow has no pull_request or pull_request_target trigger: rebase boxes are honoured by its own scheduled runs (owner ruling 2026-12-19, \"Hourly run honors ticked boxes\"), so editing a pull request can never start a run with the App token"
 run = "if grep -vE '^[[:space:]]*#' .github/workflows/mise-upgrade.yml | grep -nE 'pull_request'; then echo 'mise-upgrade.yml names a pull_request trigger'; exit 1; fi"
