@@ -50,14 +50,17 @@ jobs:
                         | "\(.name // .context) \(.detailsUrl // .targetUrl)"]}
                   | select(.f | length > 0)
                   | "- #\(.n) `\(.b)`\n" + (.f | map("  - " + .) | join("\n"))' > failed.md
-          # The latest run whose upgrade job ran decides: an hourly run the cadence gate skipped (its run still ends
-          # success) or one a newer run replaced says nothing about the groups, so it neither raises nor clears it.
+          # The latest run whose upgrade job ran, or whose cadence gate failed (a bad MISE_UPGRADE_EVERY_HOURS stops
+          # every run), decides: an hourly run the gate skipped (its run still ends success) or one a newer run
+          # replaced says nothing about the groups, so it neither raises nor clears it.
           gh run list --workflow mise-upgrade.yml --branch main --status completed --limit 100 --json databaseId \
             --jq '.[].databaseId' > runs.txt
           while read -r run; do
             # shellcheck disable=SC2016 # jq variables, not shell
             job="$(gh run view "${run}" --json jobs,url \
-              --jq '.url as $u | .jobs[] | select(.name == "Open mise upgrade pull requests") | [.conclusion, $u] | @tsv' </dev/null)"
+              --jq '.url as $u | ([.jobs[] | select(.name == "Cadence" and .conclusion == "failure")] | .[0])
+                    // ([.jobs[] | select(.name == "Open mise upgrade pull requests")] | .[0])
+                    | select(. != null) | [.conclusion, $u] | @tsv' </dev/null)"
             conclusion="${job%%$'\t'*}"
             [[ -z "${job}" || "${conclusion}" == skipped || "${conclusion}" == cancelled ]] && continue
             if [[ "${conclusion}" != success ]]; then

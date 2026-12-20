@@ -86,7 +86,7 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
 - **Auto-merge.** On every run each open pull request of this App from this repository is decided again: armed
   with `gh pr merge --auto --squash` when the policy allows it, disarmed when a newer push brought a major update.
   Under the `main` merge queue the queue's own merge method applies. The policy reads the major versions from
-  both body tables (tools and provider dependencies) and from the `uv.lock` diff.
+  both body tables (tools and provider dependencies) and from the `uv.lock` diff. A pull request whose tip is not mise's own commit (`Mise-Upgrade-Branch` and `Mise-Upgrade-Tree` trailers) is never armed.
 - **Failures.** `mise-upgrade-report.yml` lists every open upgrade pull request whose checks failed, and a failed
   `mise-upgrade` run, in one tracking issue, `mise upgrade: failed checks`. It runs when CI finishes on a
   `mise/upgrade-*` branch and when `mise-upgrade` finishes. The fix lands on `main`; the next run rebuilds the

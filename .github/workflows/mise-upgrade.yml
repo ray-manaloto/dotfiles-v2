@@ -240,6 +240,17 @@ jobs:
             if [[ "${verdict}" == arm && "${UPGRADE}" != success && "${before}" != "${head}" ]]; then
               verdict="hold: the upgrade step ended ${UPGRADE} after moving this branch"
             fi
+            # Only mise's own tip counts: mise marks its commit with Mise-Upgrade-Branch (this branch) and
+            # Mise-Upgrade-Tree (the commit's own tree, so an amended commit fails). Someone else's commit on the
+            # branch, or an unreadable tip, holds it; mise then leaves the branch alone until its rebase box is ticked.
+            if [[ "${verdict}" == arm ]]; then
+              # shellcheck disable=SC2016 # jq variables, not shell
+              owned="$(BRANCH="${branch}" gh api "repos/${GITHUB_REPOSITORY}/commits/${head}" \
+                --jq '.commit.tree.sha as $t | .commit.message
+                      | (contains("Mise-Upgrade-Branch: " + env.BRANCH) and contains("Mise-Upgrade-Tree: " + $t))' \
+                </dev/null 2>/dev/null || true)"
+              [[ "${owned}" == true ]] || verdict="hold: the branch tip is not mise's own commit"
+            fi
             if [[ "${verdict}" == arm && "${armed}" == false ]]; then
               gh pr merge --auto --squash "${number}" </dev/null
             elif [[ "${verdict}" != arm && "${armed}" == true ]]; then
