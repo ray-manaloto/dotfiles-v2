@@ -38,6 +38,13 @@ fail() {
 	exit 1
 }
 
+# Set when the Mac or VM declares the launchd job (its plist exists). Then only that job may own the supervisor: never
+# `supervisor start --force`, and never a `pitchfork start` that would auto-start a detached one.
+declared=0
+if [ "$(uname -s)" = Darwin ] && [ -e "${HOME}/Library/LaunchAgents/${label}.plist" ]; then
+	declared=1
+fi
+
 # Any non-zero exit after a daemon was stopped (a `fail`, or a `set -e` abort) starts the long-running ones again, so a
 # failed refresh never leaves them down. The supervisor may still be the old one; the check stays red.
 on_exit() {
@@ -47,7 +54,13 @@ on_exit() {
 	# across exec, so a supervisor that a `pitchfork start` here auto-starts would ignore TERM for good.
 	trap ':' TERM INT HUP
 	[ -z "${errf}" ] || rm -f "${errf}"
-	if [ "${rc}" -ne 0 ] && [ "${stopped}" = 1 ] && [ -n "${keep}" ]; then
+	if [ "${rc}" -ne 0 ] && [ "${stopped}" = 1 ] && [ -n "${keep}" ] && [ "${declared}" = 1 ] &&
+		[ "$(pitchfork supervisor status --json 2>/dev/null | jq -r '.status // empty' 2>/dev/null || true)" != up ]; then
+		# A `pitchfork start` now would auto-start a detached supervisor in place of the launchd job (the 2026-12-11
+		# outage shape). Leave them stopped and name the repair.
+		echo "pitchfork-refresh: the launchd supervisor is down, so these stay stopped:${keep}" >&2
+		echo "pitchfork-refresh: run \"mise -C ~ bootstrap macos launchd-agents apply --yes\", then \"pitchfork start${keep}\"" >&2
+	elif [ "${rc}" -ne 0 ] && [ "${stopped}" = 1 ] && [ -n "${keep}" ]; then
 		echo "pitchfork-refresh: starting the long-running daemons this run stopped:${keep}" >&2
 		for id in ${keep}; do
 			if clean_env pitchfork start "${id}" >/dev/null 2>&1; then
@@ -178,7 +191,7 @@ if [ "${check}" = true ]; then
 fi
 # Checked before anything stops: never replace a declared launchd supervisor with a detached one (the 2026-12-11
 # outage), and fail without interrupting a daemon.
-if [ "$(uname -s)" = Darwin ] && [ -e "${HOME}/Library/LaunchAgents/${label}.plist" ] &&
+if [ "${declared}" = 1 ] &&
 	! launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then
 	fail "the launchd job ${label} is declared but launchctl cannot see it in gui/$(id -u); load it with \"mise -C ~ bootstrap macos launchd-agents apply --yes\" and rerun"
 fi
@@ -208,7 +221,7 @@ if [ "$(uname -s)" = Darwin ] && launchctl print "gui/$(id -u)/${label}" >/dev/n
 else
 	# The job was visible before the drain; if it vanished meanwhile (booted out), never fall through to a detached
 	# supervisor that replaces a declared launchd setup (the 2026-12-11 outage).
-	if [ "$(uname -s)" = Darwin ] && [ -e "${HOME}/Library/LaunchAgents/${label}.plist" ]; then
+	if [ "${declared}" = 1 ]; then
 		fail "the launchd job ${label} is declared but launchctl no longer sees it in gui/$(id -u); load it with \"mise -C ~ bootstrap macos launchd-agents apply --yes\" and rerun"
 	fi
 	managed=none
