@@ -117,6 +117,25 @@ terminal to verify the continuation prompt and check for a plugin-hook failure.
 Doctor, the hk pre-commit step `codex-hooks-live`, and post-merge check hook trust.
 Run `mise run codex:hook-probe --live` explicitly to replay configured hooks.
 
+Which declaration live hooks are judged against depends on where the check runs:
+
+- **Main checkout** (doctor, post-merge, the post-land sync): strict. Live `hooks.json` must equal the checkout's own
+  `assets/codex/{dcg,learn}-hooks.json`, so a merged hook that is not yet deployed fails until `mise dot apply` and
+  `--repair` run.
+- **Linked worktree** (pre-commit and `pr:ship-gates` on the shipping machine): live hooks are judged against the
+  deployed declaration, `~/.config/mise/assets/codex/{dcg,learn}-hooks.json`. Those are the files `[dotfiles]`
+  merges into `~/.codex/hooks.json`. On the Mac host they link into the main checkout. On guests they are the
+  bootstrapped copy, so a guest with no deployed global config fails with "run `mise dot apply`". The home comes from
+  the account database, not from `MISE_CONFIG_DIR`, `XDG_CONFIG_HOME` or `HOME`, so a branch `[env]` cannot swap in
+  a smaller declaration. Inherited `GIT_DIR`-style variables are ignored when telling a worktree from the main
+  checkout. Tampering or drift against the deployed declaration still fails. Hooks the branch adds, changes or removes are
+  printed as `declared, deploys after merge: ...` and `removed on this branch, stays live until merge: ...` lines;
+  they are info, not failures.
+- The doctor passes the deployed declaration with `codex:hook-trust --check --declared-dir <dir>`. The flag is
+  check-only and refused with `--repair` and `--stale-sessions`, so `--repair` always trusts the declaration bundled
+  with the library. A missing or unreadable declaration, or one that declares no hooks, is an error, never an
+  empty set. If git cannot tell a worktree from the main checkout, the check runs in the strict mode.
+
 Repair and plugin-update JSON include `restart_tabs` when the restart task reports its results. An empty array means it found no candidates. A restart failure preserves the original mutation details, adds `ERR_RESTART_FAILED`, and sets `rc` to the command exit status.
 
 ## hk version lockstep
