@@ -178,10 +178,10 @@ else rows=$(lsof -a -u "$(id -un)" -d cwd -Fpn 2>/dev/null | awk '/^p/ { p = sub
 # The callers of this doctor are not orphans: a headless pr:finish run from the task worktree keeps that removed worktree
 # as the cwd of every ancestor (shell, gate:slot, pr:finish, pr:land) while land-after runs this row (#1106). A walk that
 # stops early excludes fewer pids, so it errs towards a failure.
-anc=' '; p=$$; n=0
-while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && [ "$n" -lt 128 ]; do anc="$and$p "; p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); n=$((n + 1)); done
+callers=' '; p=$$; n=0
+while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && [ "$n" -lt 128 ]; do callers="$callers$p "; p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); n=$((n + 1)); done
 bad=$(printf '%s\n' "$rows" | while IFS="$tab" read -r pid cwd; do
-  case "$and" in (*" $pid "*) continue ;; esac
+  case "$callers" in (*" $pid "*) continue ;; esac
   case "$cwd" in ("$wt"/*) ;; (*) continue ;; esac
   [ ! -d "$cwd" ] || continue
   t=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' '); case "$t" in ("?"|"??") ;; (*) continue ;; esac
