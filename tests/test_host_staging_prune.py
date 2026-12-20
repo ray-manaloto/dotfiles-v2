@@ -1335,7 +1335,7 @@ case " $* " in
   *" ls --installed --json "*) printf '{{}}' ;;
   *" doctor --json "*) printf '{{}}' ;;
   *" cache prune "*) echo "failed to remove: Permission denied (os error 13)" >&2; exit 1 ;;
-  *" uninstall --dry-run python@3.10.0 "*) echo "mise python@3.10.0   remove ~/{free.relative_to(fx["home"])}" >&2 ;;
+  *" uninstall --dry-run python@3.10.0 "*) echo "mise python@3.10.0   remove ~/{free.relative_to(fx["home"])}, ~/.cache/mise/python/3.10.0" >&2 ;;
   # A fuzzy match (20.0 -> 20.1.0): the dry run names the kept install, so the real run must not happen.
   *" uninstall --dry-run node@20.0 "*) echo "mise node@20.1.0   remove {node_kept}" >&2 ;;
   *) exit 0 ;;

@@ -184,8 +184,10 @@ def uninstall_targets(mise, spec, env):
     if probe.returncode != 0:
         return None
     text = _ANSI.sub("", f"{probe.stdout}\n{probe.stderr}")
-    # mise shows paths under HOME as ~/...
-    return [home / match[2:] if match.startswith("~/") else Path(match) for match in _REMOVE_LINE.findall(text)]
+    # mise lists every path on one line, comma separated (install dir, then cache dir), and shows
+    # paths under HOME as ~/...: "remove ~/.local/share/mise/installs/x/1.2.3, ~/.cache/mise/x/1.2.3"
+    paths = [part.strip() for line in _REMOVE_LINE.findall(text) for part in line.split(", ")]
+    return [home / path[2:] if path.startswith("~/") else Path(path) for path in paths if path]
 
 
 def run_step(name, argv, **kwargs):
