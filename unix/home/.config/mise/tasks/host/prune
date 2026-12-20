@@ -286,9 +286,13 @@ def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str]]:
         for link in sorted(tracked_dir.iterdir()):
             try:
                 target = link.resolve(strict=True)
+                is_file = target.is_file()
+            except (FileNotFoundError, NotADirectoryError):
+                continue  # the project is gone, as `mise prune` also treats it
             except OSError:
+                unreadable_configs.append(link)  # cannot tell whether it still needs its tools
                 continue
-            if not target.is_file() or _is_ignored(target, ignored_prefixes):
+            if not is_file or _is_ignored(target, ignored_prefixes):
                 continue
             _collect_tools_from_toml(target, used_tools)
     return declared_wrappers, used_tools
