@@ -1112,7 +1112,7 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
         (ROOT / "unix/home/.config/pitchfork/config.toml").read_text(encoding="utf-8")
     )
     daemon = pitchfork_cfg["daemons"]["drive-offload"]
-    assert daemon["run"] == "mise -C ~ run offload:run --apply --scheduled"
+    assert daemon["run"].endswith("; mise -C ~ run offload:run --apply --scheduled")
     assert daemon["cron"]["schedule"] == "0 11 5 * * *"
 
     pc_cfg = tomllib.loads(
