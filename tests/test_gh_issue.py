@@ -202,21 +202,36 @@ class _FakeRp:
         return {**env, "PATH": "/bin"}
 
 
-def test_caller_root_must_be_a_checkout_below_home(tmp_path):
+def _origin(url, rc=0):
+    def run(cmd, **kw):
+        assert cmd[-3:] == ["remote", "get-url", "origin"]
+        return subprocess.CompletedProcess(cmd, rc, url + "\n", "")
+
+    return run
+
+
+def test_caller_root_must_be_a_ray_manaloto_checkout_below_home(tmp_path):
     home = tmp_path / "home"
     checkout = home / "dev/repo"
     (checkout / ".git").mkdir(parents=True)
     gi.caller_root(None, str(home))
-    gi.caller_root(str(checkout), str(home))
+    ours = _origin("https://github.com/ray-manaloto/dotfiles-v2.git")
+    gi.caller_root(str(checkout), str(home), run=ours)
     for bad in ("/", str(home), str(tmp_path)):
         with pytest.raises(gi.Refused, match="home directory or above"):
-            gi.caller_root(bad, str(home))
+            gi.caller_root(bad, str(home), run=ours)
     with pytest.raises(gi.Refused, match="not a git top level"):
-        gi.caller_root(str(home / "dev"), str(home))
+        gi.caller_root(str(home / "dev"), str(home), run=ours)
+    for run in (_origin("https://github.com/cli/cli.git"), _origin("", rc=2)):
+        with pytest.raises(
+            gi.Refused, match=r"origin is missing or not a github\.com/ray-manaloto"
+        ):
+            gi.caller_root(str(checkout), str(home), run=run)
 
 
 def _main_setup(tmp_path, monkeypatch, *, post=None):
-    (tmp_path / ".git").mkdir(exist_ok=True)
+    seen = []
+    monkeypatch.setattr(gi, "caller_root", lambda raw, home: seen.append(raw))
     body = tmp_path / "body.md"
     body.write_text("Body text.\n", encoding="utf-8")
     monkeypatch.setenv("PRIVATE_PATTERNS", HOME)

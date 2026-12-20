@@ -71,9 +71,10 @@ def label_names(raw: Sequence[str]) -> list[str]:
     return labels
 
 
-def caller_root(raw: str | None, home: str) -> None:
+def caller_root(raw: str | None, home: str, *, run=subprocess.run) -> None:
     """The caller directory is a body root (gh_reply.body_roots), and the launcher falls back to the cwd outside a
-    checkout. Publishing a file needs a real checkout there: never /, the home directory or one of its parents."""
+    checkout. It must be a git top level whose origin is a github.com/ray-manaloto repository (gh_reply's own
+    origin rule), never /, the home directory or one of its parents; otherwise only the temp roots would do."""
     if not raw:
         return
     root = Path(raw).resolve()
@@ -86,6 +87,13 @@ def caller_root(raw: str | None, home: str) -> None:
         raise Refused(
             "run gh:issue from a checkout: the caller directory is not a git top level"
         )
+    try:
+        gh_reply.repository(None, run=run, caller=str(root))
+    except Refused as exc:
+        raise Refused(
+            f"run gh:issue from a {gh_reply.OWNER} checkout: the caller directory's origin is missing or "
+            f"not a github.com/{gh_reply.OWNER} repository"
+        ) from exc
 
 
 def home_paths(rendered: str | None) -> list[bytes]:

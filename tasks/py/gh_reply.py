@@ -60,13 +60,19 @@ def _number(value: str | None, what: str) -> str:
     return value
 
 
-def repository(explicit: str | None, *, run=subprocess.run) -> str:
-    """`--repo` when given, else the caller checkout's origin; either way a `ray-manaloto/<name>` or Refused."""
+def repository(
+    explicit: str | None, *, run=subprocess.run, caller: str | None = None
+) -> str:
+    """`--repo` when given, else the caller checkout's origin; either way a `ray-manaloto/<name>` or Refused.
+
+    `caller` defaults to DOTFILES_CALLER_DIR; gh:issue passes it to check the checkout that serves as a body root.
+    """
     if explicit is not None:
         if not REPOSITORY.fullmatch(explicit):
             raise Refused(f"--repo must be {OWNER}/<name>, got {explicit!r}")
         return explicit
-    caller = os.environ.get("DOTFILES_CALLER_DIR", "")
+    if caller is None:
+        caller = os.environ.get("DOTFILES_CALLER_DIR", "")
     if not caller or not os.path.isdir(caller):
         raise Refused("no --repo and no caller checkout to read origin from")
     rp = _load_ref_publish()

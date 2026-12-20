@@ -117,7 +117,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    reads the body from a UTF-8 file of at most 32 KiB, calls `gh` by its resolved absolute path (the App-lease `gh` in a guest) and refuses everything
    else with exit 2. Its end state is `shipkit pr reply`.
    To file a follow-up issue, run `~/.local/bin/dotfiles-sanctioned gh:issue --title T --body-file F [--label L ...] [--repo ray-manaloto/<name>] [--dry-run]`
-   (issue #1004). It reuses `gh:reply`'s repository, body-path and size rules. It also refuses a title, label or body that holds a
+   (issue #1004). It reuses `gh:reply`'s repository, body-path and size rules, and the caller directory (a body root besides `/tmp`) must be
+   a git top level whose origin is a `ray-manaloto` repository. It also refuses a title, label or body that holds a
    privacy:scan home path, matches the owner's private-name regexes (`vars.private_patterns_file`, failing closed when the file is missing),
    or that betterleaks flags. It accepts only labels that already exist, and prints the new issue's URL. A raw `gh issue create --body-file`
    still asks the owner, because it would publish any local file unscanned.
