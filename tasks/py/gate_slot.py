@@ -1,7 +1,7 @@
-"""Run a heavy gate while holding one of three shared host slots (kernel flock, no daemon, no reaping).
+"""Run a heavy gate while holding one of the shared host slots (kernel flock, no daemon, no reaping).
 
-Lanes `s1`, `s2`, `s3` are three stable lock files `<dir>/s1.lock` .. `s3.lock`. Concurrency (the holder count, at most three) is
-the primary limit: any free lane admits a gate. The facade takes `flock(LOCK_EX | LOCK_NB)` on a lane file, makes that descriptor
+Lanes `s1` .. `s5` are stable lock files `<dir>/s1.lock` .. `s5.lock`. Concurrency (the holder count: at most five on macOS, one
+lane per two physical cores; at most three on Linux, one per two budgeted CPUs) is the primary limit: any free lane admits a gate. The facade takes `flock(LOCK_EX | LOCK_NB)` on a lane file, makes that descriptor
 inheritable and then `exec`s the gate command. No wrapper stays alive: the gate process itself holds the open file description,
 every child that inherits it keeps the lane busy, and the kernel frees the lane when the last holder exits or dies (SIGKILL included).
 
@@ -66,7 +66,8 @@ from functools import cache
 from pathlib import Path
 from typing import NoReturn
 
-LANES = ("s1", "s2", "s3")
+LANES = ("s1", "s2", "s3", "s4", "s5")
+LINUX_MAX_LANES = 3
 GRANT_FILE = "bypass-grants.jsonl"
 GRANT_TTL = 900
 MIN_REASON = 20
@@ -614,11 +615,30 @@ def write_label(fd: int, label: str, cmd: list[str]) -> None:
 
 
 def lane_limit() -> int:
-    return max(1, min(len(LANES), cpu_budget() // 2))
+    """One lane per two physical cores on macOS (efficiency cores included, up to five); Linux keeps three."""
+    if sys.platform == "darwin":
+        return max(1, min(len(LANES), mac_physical_cores() // 2))
+    return max(1, min(LINUX_MAX_LANES, cpu_budget() // 2))
+
+
+@cache
+def mac_physical_cores() -> int:
+    stub = env_float("DOTFILES_GATE_NCPU", None)
+    if stub:
+        return max(1, int(stub))
+    value = subprocess.run(
+        ["/usr/sbin/sysctl", "-n", "hw.physicalcpu"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if value.returncode == 0 and value.stdout.strip().isdigit():
+        return max(1, int(value.stdout))
+    die(EX_FAIL_CLOSED, "cannot measure physical CPU count with sysctl")
 
 
 def lanes() -> tuple[str, ...]:
-    """Admission lanes; `DOTFILES_GATE_LANE_COUNT` (1-3) narrows them (test hook, and a way to run one gate at a time)."""
+    """Admission lanes; `DOTFILES_GATE_LANE_COUNT` (1 to the host limit) narrows them (test hook, and a way to run one gate at a time)."""
     host_limit = lane_limit()
     count = env_float("DOTFILES_GATE_LANE_COUNT", float(host_limit))
     return LANES[: max(1, min(host_limit, int(count or 1)))]
@@ -918,7 +938,8 @@ def exec_gate(
         siblings = sum(
             lane_state(lane_path(base, other))[0] for other in LANES if other != lane
         )
-        workers = min(6 - 2 * siblings, max(1, budget // (siblings + 1)))
+        # Six, four or two workers for zero, one or two busy siblings; never below one when four or five lanes run.
+        workers = max(1, min(max(2, 6 - 2 * siblings), budget // (siblings + 1)))
     requested = env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "")
     if requested.isdecimal():
         # An oversized digit string exceeds the interpreter's int limit and keeps the computed cap.
