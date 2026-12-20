@@ -212,7 +212,7 @@
     {
       "command": "herdr-app do tab.new --space 1 --name t --folder /x",
       "verdict": "free",
-      "reason": "No rule allows herdr tab.new directly (owner decision 2026-12-06: sanctioned form, drop the tab.new allow); agent tabs open through dotfiles-sanctioned agents:launch."
+      "reason": "tab.new has no allow or deny rule (owner decision 2026-12-06 dropped its allow), so the auto-mode classifier reviews it: agents open owner-requested watched tabs this way; queued dotfiles-v2 streams use dotfiles-sanctioned agents:launch."
     },
     {
       "command": "~/.local/bin/dotfiles-sanctioned container:project-up knowledge-base-v2",

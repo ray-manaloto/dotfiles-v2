@@ -1,7 +1,6 @@
 # Global Agent Rules
 
-Portable user-level agent conventions managed by `dotfiles-v2` across macOS
-hosts, Linux containers, and macOS VMs.
+Portable user-level agent conventions managed by `dotfiles-v2` across macOS hosts, Linux containers, and macOS VMs.
 
 - **Agent communication:** Claude to Claude uses `SendMessage` (target names
   come from `ListAgents`; verify the peer is live first). For lead and shepherd
@@ -146,10 +145,11 @@ pass `--no-daemon` for watched Herdr Codex tabs, and use scoped
 whole-harness wrappers. Pass an initial prompt when opening a Claude tab (`--task` or final `--argv` element), verify
 delivery with `hc read <t>`. Pass the tab name to Claude as `--name <tab-name>` so `ListAgents` shows its delivery
 name. Use the tab name as the session title when the harness supports it. Close temporary tabs when finished and refer
-to terminals as `tab-name (id)`. Start queued streams only with `~/.local/bin/dotfiles-sanctioned agents:launch <slug>`
-and a project lead tab with `~/.local/bin/dotfiles-sanctioned container:project-lead-tab <repo>`
-(docs/agent-streams.md). Open every other watched tab yourself with `herdr-app do tab.new` (Claude's classifier reviews
-it); hand the owner a script only after a denial, and tell them it was denied.
+to terminals as `tab-name (id)`. Start queued dotfiles-v2 streams only with
+`~/.local/bin/dotfiles-sanctioned agents:launch <slug>` and another project's lead tab with
+`~/.local/bin/dotfiles-sanctioned container:project-lead-tab <repo>` (docs/agent-streams.md). Open every other watched
+tab yourself with `herdr-app do tab.new` (Claude's auto-mode classifier reviews it); hand the owner a script only after
+a real denial, and tell them it was denied.
 
 ## Environment credentials and Doppler
 

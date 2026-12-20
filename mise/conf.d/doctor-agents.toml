@@ -91,6 +91,40 @@ run = "python3 -I -B tasks/py/doctor_checks.py agents-config-links"
 timeout = "30s"
 hint = "Remove the dangling link (it points at a path that no longer exists); the canonical file is ~/.agents/AGENTS.md, managed by [dotfiles]. Details: `mise run doctor:explain agents-config-links`."
 
+# #1004: the old AGENTS.md sentence saying no permission rule covered a direct tab.new read as a ban, and a lead told
+# the owner it could not open herdr tabs. Fails on that wording in any tracked file (newlines joined, since rules are
+# wrapped); WARNs (exit 0) when a rendered rule file on this host still carries it, because the rendered copies refresh
+# only at pr:land. The patterns use [e]/[.] so this file never matches itself.
+[doctor.checks.herdr-tab-rule-wording]
+description = "Mixed severity: fails when a tracked file claims a rule forbids herdr tab.new or that agents may not open herdr session tabs, or when unix/home/.agents/AGENTS.md loses the open-it-yourself rule; warns when a rendered rule file on this host still carries the old wording"
+timeout = "30s"
+run = '''
+set -u
+pat='no (permission )?rul[e] allows[^.]{0,40}tab[.]new|can(no|.)t (open|create) (herdr )?(session )?tabs'
+bad=0
+for f in $(git grep -l -i -E 'tab[.]new|herdr' -- . ':!openwiki/'); do
+  if tr '\n' ' ' < "$f" | grep -Eiq "$pat"; then
+    echo "FAIL: herdr-tab-rule-wording: $f reads as a ban on opening herdr tabs" >&2
+    bad=1
+  fi
+done
+if [ "$bad" -ne 0 ]; then
+  echo "Agents open owner-requested watched tabs with herdr-app do tab.new (unix/home/.agents/AGENTS.md, ## Watched agents open as herdr-app tabs)" >&2
+  exit 1
+fi
+if ! grep -Fq 'Open every other watched' unix/home/.agents/AGENTS.md; then
+  echo "FAIL: herdr-tab-rule-wording: unix/home/.agents/AGENTS.md no longer tells agents to open other watched tabs with herdr-app do tab.new" >&2
+  exit 1
+fi
+for f in "$HOME/.agents/AGENTS.md" "$HOME/.codex/AGENTS.md" "$HOME/.zcode/AGENTS.md" "$HOME/.hermes/SOUL.md"; do
+  if [ -f "$f" ] && tr '\n' ' ' < "$f" | grep -Eiq "$pat"; then
+    echo "WARN: herdr-tab-rule-wording: rendered $f still carries the old tab.new wording; it refreshes at pr:land (mise dotfiles apply)"
+  fi
+done
+exit 0
+'''
+hint = "State the rule as unix/home/.agents/AGENTS.md does: open owner-requested watched tabs with herdr-app do tab.new (Claude's auto-mode classifier reviews it), queued dotfiles-v2 streams with dotfiles-sanctioned agents:launch, another project's lead with container:project-lead-tab, and hand the owner a script only after a real denial. Details: `mise run doctor:explain herdr-tab-rule-wording`."
+
 # Mixed severity like agent-tab-health: fails only on the repo fact (the managed Claude defaultMode that
 # agents:launch launches with is an allowed mode); live herdr tab findings are WARN lines (exit 0), so live state
 # never blocks a gate, and CI or repo scope skips them. Reads `foreground.cwd` and `foreground.argv` from
