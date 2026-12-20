@@ -1,0 +1,48 @@
+#!/bin/bash
+# Start the pitchfork daemons a project guest declares (docker/ubuntu/guest-state.json "daemons", which container:up
+# passes as DOTFILES_GUEST_DAEMONS="<config>|<dir>|<daemon> ..."). start-tailscaled runs this in the background on every
+# container start, so the supervisor inherits the container's launch environment (KB_QMD_PORT and the other guest-state
+# variables) and the daemons come back after a restart; container:up runs it again after bootstrap. Idempotent.
+# Usage: guest-daemons [<seconds to wait for pitchfork and the guest's tools>]
+set -u
+[ -n "${DOTFILES_GUEST_DAEMONS:-}" ] || exit 0
+wait_secs="${1:-1800}"
+deadline=$(($(date +%s) + wait_secs))
+log() { printf 'guest-daemons: %s\n' "$*" >&2; }
+# container:up installs the guest's tools (DOTFILES_GUEST_TOOLS) after bootstrap; a restart finds them installed. Wait
+# for them, bounded, rather than let a lazy shim install a large tool inside a daemon's ready timeout.
+ready() {
+	command -v pitchfork >/dev/null 2>&1 || return 1
+	local t
+	for t in ${DOTFILES_GUEST_TOOLS:-}; do
+		mise where "${t}" >/dev/null 2>&1 </dev/null || return 1
+	done
+}
+until ready; do
+	if [ "$(date +%s)" -ge "${deadline}" ]; then
+		log "pitchfork or a guest tool (${DOTFILES_GUEST_TOOLS:-none}) is missing after ${wait_secs}s; run container:up for this guest"
+		exit 1
+	fi
+	sleep 10
+done
+rc=0
+for entry in ${DOTFILES_GUEST_DAEMONS}; do
+	IFS='|' read -r config dir daemon <<<"${entry}"
+	if [ ! -f "${config}" ]; then
+		log "skip ${daemon}: ${config} does not exist yet"
+		continue
+	fi
+	# The registration lives in ~/.config/pitchfork/registry.toml, in the writable layer: add it again after a recreate.
+	if ! pitchfork config list --json </dev/null | grep -qF "\"${config}\""; then
+		pitchfork config add "${config}" --dir "${dir}" </dev/null || {
+			log "pitchfork config add ${config} failed"
+			rc=1
+			continue
+		}
+	fi
+	(cd "${dir}" && pitchfork start "${daemon}" </dev/null) || {
+		log "pitchfork start ${daemon} failed (pitchfork logs ${daemon})"
+		rc=1
+	}
+done
+exit "${rc}"

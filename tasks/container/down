@@ -36,6 +36,8 @@ root="$(git rev-parse --show-toplevel)"
 source "${root}/tasks/lib/pc-docker.sh"
 # shellcheck source=tasks/lib/project-lock.sh
 source "${root}/tasks/lib/project-lock.sh"
+# shellcheck source=tasks/lib/guest-state.sh
+source "${root}/tasks/lib/guest-state.sh"
 take_project_lock
 finish_teardown() {
 	local rc=$?
@@ -71,11 +73,25 @@ if [[ -n ${ids} ]]; then
 		exit 1
 	fi
 	keys="$(ssh -o BatchMode=yes "${host}" 'printf "%s/.local/state/agent-secrets" "$HOME"')" || exit 1
-	"${pc_docker[@]}" container inspect --format '{{json .Mounts}}' "${ids}" |
+	# The host-backed guest-state binds survive teardown on the host (docker/ubuntu/guest-state.json).
+	guest_extra_mounts="$(guest_state_render "${keys%/.local/state/agent-secrets}" | jq -c .binds)" || exit 1
+	mounts_json="$("${pc_docker[@]}" container inspect --format '{{json .Mounts}}' "${ids}")" || {
+		echo "container:down: could not inspect ${name}; guest retained" >&2
+		exit 1
+	}
+	mounts_ok() {
 		jq -e --arg name "${name}" --arg keys "${keys}/${name}" --arg workspace "" --argjson project true \
-			-f "${root}/docker/ubuntu/persistent-mounts.jq" >/dev/null || {
-			echo "unexpected persistent mounts; guest retained" >&2; exit 1
-		}
+			--argjson extras "$1" -f "${root}/docker/ubuntu/persistent-mounts.jq" <<<"${mounts_json}" >/dev/null
+	}
+	# A bind retired from guest-state.json is accepted only when container:up recorded it on this guest (guest-state.sh).
+	if ! mounts_ok "${guest_extra_mounts}" && {
+		! applied="$("${pc_docker[@]}" container inspect --format '{{json .Config.Labels}}' "${ids}" | guest_applied_binds)" ||
+			[[ ${applied} == '[]' ]] ||
+			! mounts_ok "$(jq -cn --argjson a "${guest_extra_mounts}" --argjson b "${applied}" '$a + $b')"
+	}; then
+		echo "unexpected persistent mounts; guest retained" >&2
+		exit 1
+	fi
 else
 	echo "container:down: no container ${name}"
 fi
