@@ -423,34 +423,6 @@
     },
     {
       "harness": "agy",
-      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"git\",\"push\"]'",
-      "claude": "deny",
-      "got": "free",
-      "reason": "Claude denys it by `Bash(herdr-app *git*push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
-    },
-    {
-      "harness": "codex",
-      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"git\",\"push\"]'",
-      "claude": "deny",
-      "got": "run",
-      "reason": "Claude denys it by `Bash(herdr-app *git*push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
-    },
-    {
-      "harness": "agy",
-      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"sh\",\"-c\",\"x --no-verify\"]'",
-      "claude": "deny",
-      "got": "free",
-      "reason": "Claude denys it by `Bash(herdr-app *--no-verify*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
-    },
-    {
-      "harness": "codex",
-      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"sh\",\"-c\",\"x --no-verify\"]'",
-      "claude": "deny",
-      "got": "run",
-      "reason": "Claude denys it by `Bash(herdr-app *--no-verify*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
-    },
-    {
-      "harness": "agy",
       "command": "env -u FOO git push",
       "claude": "deny",
       "got": "free",
@@ -616,20 +588,6 @@
       "claude": "deny",
       "got": "run",
       "reason": "Claude denys it by `Bash(git push *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
-    },
-    {
-      "harness": "agy",
-      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"git\", \"push\", \"origin\", \"main\"]'",
-      "claude": "deny",
-      "got": "free",
-      "reason": "Claude denys it by `Bash(herdr-app *git*push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
-    },
-    {
-      "harness": "codex",
-      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"git\", \"push\", \"origin\", \"main\"]'",
-      "claude": "deny",
-      "got": "run",
-      "reason": "Claude denys it by `Bash(herdr-app *git*push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
     },
     {
       "harness": "agy",

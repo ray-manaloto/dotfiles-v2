@@ -54,6 +54,28 @@ def _recovery_or_deny(cmd: str, reason: str) -> int:
     return _deny(reason)
 
 
+# The managed Claude denies `herdr-app *git*push*`, `herdr-app *"git"*"push"*` and `herdr-app *--no-verify*`:
+# a Herdr tab must not run a direct push or skip hooks. agy's command rules cannot express an inner wildcard, so
+# this hook holds the same rule and agy may allow the `herdr-app` prefix (lead ruling of 2026-12-20 on #1136).
+# The Codex PreToolUse hooks run this check with `--herdr-only --harness codex`.
+_HERDR = re.compile(r"(?:^|[\s;&|(`/])herdr-app(?=\s|$)")
+_HERDR_PUSH = re.compile(r"git.*push|--no-verify", re.DOTALL)
+
+
+def herdr_violation(cmd: str) -> str | None:
+    """Why `cmd` breaks the herdr-app push rule, or None. Quotes are ignored, as in the Claude rules."""
+    match = _HERDR.search(cmd)
+    if match is None:
+        return None
+    rest = cmd[match.end() :].replace('"', "").replace("'", "").replace("\\", "")
+    if _HERDR_PUSH.search(rest):
+        return (
+            "Blocked by agy-dcg-guard: a herdr-app command that runs `git push` or `--no-verify` "
+            "(ship through pr:ship; the same rule denies it in Claude)"
+        )
+    return None
+
+
 def _resolve_dcg_bin() -> str | None:
     mise_data = os.environ.get("MISE_DATA_DIR") or os.path.expanduser(
         "~/.local/share/mise"
@@ -70,7 +92,30 @@ def _resolve_dcg_bin() -> str | None:
     return None
 
 
+def _codex_main() -> int:
+    """`--herdr-only --harness codex`: the herdr rule alone, answered in the Codex PreToolUse format."""
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    cmd = _extract_command(payload) if isinstance(payload, dict) else None
+    reason = herdr_violation(cmd) if cmd else None
+    out: dict[str, Any] = {}
+    if reason:
+        out = {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
+        }
+    sys.stdout.write(json.dumps(out) + "\n")
+    return 0
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--herdr-only", "--harness", "codex"]:
+        return _codex_main()
     raw = sys.stdin.read()
     if not raw.strip():
         return _allow()
@@ -84,6 +129,10 @@ def main() -> int:
     cmd = _extract_command(payload)
     if not cmd:
         return _allow()
+
+    herdr = herdr_violation(cmd)
+    if herdr:
+        return _deny(herdr)
 
     dcg = _resolve_dcg_bin()
     if dcg is None:
@@ -149,4 +198,5 @@ def main() -> int:
     return _allow()
 
 
-raise SystemExit(main())
+if __name__ == "__main__":
+    raise SystemExit(main())

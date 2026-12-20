@@ -30,6 +30,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/agy-dcg-guard.py\"; in=$(cat); command -v python3 >/dev/null 2>&1 && PY=python3 || PY=/usr/bin/python3; if [ -f \"$HOOK\" ]; then printf \"%s\" \"$in\" | \"$PY\" -I -B \"$HOOK\" --herdr-only --harness codex; exit $?; fi; case \"$in\" in *herdr-app*) printf \"%s\\n\" \"{\\\"hookSpecificOutput\\\":{\\\"hookEventName\\\":\\\"PreToolUse\\\",\\\"permissionDecision\\\":\\\"deny\\\",\\\"permissionDecisionReason\\\":\\\"herdr guard unavailable: restore ~/.gemini/config/hooks/agy-dcg-guard.py (mise bootstrap) before running herdr-app\\\"}}\";; *) echo \"{}\";; esac'",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUse": [

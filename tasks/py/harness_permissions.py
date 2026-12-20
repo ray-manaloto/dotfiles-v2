@@ -118,7 +118,41 @@ AGY_ONLY_ALLOW = (
 
 # Claude ask rules whose carve-out the program itself enforces, so agy may still allow the broader rule.
 # The launcher refuses `:::` (unix/home/.local/bin/dotfiles-sanctioned, `Refused("`:::` would chain ...")`).
-AGY_ENFORCED_ELSEWHERE = frozenset({"Bash(~/.local/bin/dotfiles-sanctioned * ::: *)"})
+# The herdr-app push and --no-verify denies are held for agy (and Codex) by the herdr check in the PreToolUse hook
+# unix/home/.gemini/config/hooks/agy-dcg-guard.py (lead ruling of 2026-12-20 on #1136), which the models below apply.
+AGY_ENFORCED_ELSEWHERE = frozenset(
+    {
+        "Bash(~/.local/bin/dotfiles-sanctioned * ::: *)",
+        "Bash(herdr-app *git*push*)",
+        "Bash(herdr-app *git push*)",
+        'Bash(herdr-app *"git"*"push"*)',
+        "Bash(herdr-app *--no-verify*)",
+    }
+)
+HOOK = "unix/home/.gemini/config/hooks/agy-dcg-guard.py"
+
+
+@cache
+def _hook_module(path: Path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("agy_dcg_guard", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def herdr_violation(command: str) -> bool:
+    """The herdr rule of the agy and Codex PreToolUse hook, loaded from the hook itself (one copy of the rule).
+
+    The canonical hook lives in this script's checkout, so a canary tree without one still gets the rule."""
+    path = REPO / HOOK
+    if not path.is_file():
+        path = Path(__file__).resolve().parents[2] / HOOK
+    return _hook_module(path).herdr_violation(command) is not None
+
 
 # Claude denies on an environment-assignment prefix. agy strips a leading assignment before it matches, so it has no
 # form for these, and carving them out of the allows would drop every gh allow (the agy renderer before #1136 did not
@@ -491,7 +525,9 @@ def _strip_assignments(words: list[str]) -> list[str]:
 
 
 def agy_verdict(rules: dict[str, list[str]], command: str) -> str:
-    """deny / ask / allow / free (left to agy's own review) for one command line."""
+    """deny / ask / allow / free (left to agy's own review) for one command line, PreToolUse hook included."""
+    if herdr_violation(command):
+        return "deny"
     if any(marker in command for marker in _HIDDEN_EXEC):
         for rule in rules["deny"]:
             if rule.startswith("command(regex:") and re.search(
@@ -556,7 +592,9 @@ def _codex_segment(rules: list[tuple[list[object], str]], words: list[str]) -> s
 
 
 def codex_verdict(rules: list[tuple[list[object], str]], command: str) -> str:
-    """deny (a segment is forbidden or would prompt under approval never) or run."""
+    """deny (the herdr hook, or a segment forbidden or prompting under approval never) or run."""
+    if herdr_violation(command):
+        return "deny"
     for segment in cpc._split(command):
         if _codex_segment(rules, _argv(segment)) in ("forbidden", "prompt"):
             return "deny"

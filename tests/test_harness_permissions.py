@@ -167,3 +167,20 @@ def test_dump_matches_the_repo_hand_style() -> None:
         == '{\n  "a": ["x", "y"],\n  "b": {\n    "c": 1\n  }\n}\n'
     )
     assert hp._dump({"b": {"c": 1}}, inline_objects=True) == '{\n  "b": { "c": 1 }\n}\n'
+
+
+def test_herdr_allow_renders_because_the_hook_holds_the_push_rule() -> None:
+    perms = {
+        "allow": ["Bash(herdr-app *)", "Bash(hc *)"],
+        "ask": [],
+        "deny": ["Bash(herdr-app *git*push*)", "Bash(herdr-app *--no-verify*)"],
+    }
+    rules = hp.render_agy(perms)
+    assert "command(herdr-app)" in rules["allow"]
+    assert "command(hc)" in rules["allow"]
+    push = 'herdr-app do tab.new --argv \'["git","push"]\''
+    assert (
+        hp.agy_verdict(rules, push) == "deny"
+    )  # the PreToolUse hook, not a command rule
+    assert hp.agy_verdict(rules, "herdr-app do tab.new --argv '[\"codex\"]'") == "allow"
+    assert hp.codex_verdict([], push) == "deny"

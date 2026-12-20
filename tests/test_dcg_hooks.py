@@ -344,3 +344,83 @@ def test_agy_guard_recovery_path(
     )
     out = json.loads(proc.stdout.strip().splitlines()[-1])
     assert out["decision"] == decision, out
+
+
+HERDR_CASES = [
+    (
+        'herdr-app do tab.new --space 1 --name t --folder /x --argv \'["git","push"]\'',
+        "deny",
+    ),
+    (
+        "herdr-app do tab.new --space 1 --name t --folder /x --task 'git -C /x push origin main'",
+        "deny",
+    ),
+    (
+        'herdr-app do tab.new --space 1 --name t --folder /x --argv \'["sh","-c","git commit --no-verify"]\'',
+        "deny",
+    ),
+    ('/opt/bin/herdr-app do tab.new --argv \'["g""it","pu""sh"]\'', "deny"),
+    (
+        'herdr-app do tab.new --space 1 --name t --folder /x --argv \'["codex","--no-daemon","fix"]\'',
+        "allow",
+    ),
+    ("echo herdr-apps git push", "allow"),
+]
+
+
+@pytest.mark.parametrize(("command", "decision"), HERDR_CASES)
+def test_agy_guard_holds_the_herdr_push_rule(
+    tmp_path: Path, command: str, decision: str
+) -> None:
+    """#1136: agy allows the herdr-app prefix, so its hook denies what Claude's inner-wildcard herdr rules deny."""
+    _fake_dcg(tmp_path, 'cat >/dev/null\necho "{}"\n')  # a dcg that allows everything
+    payload = json.dumps(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": command}}}
+    )
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(AGY_GUARD)],
+        input=payload,
+        text=True,
+        capture_output=True,
+        env={
+            "HOME": str(tmp_path),
+            "PATH": "/usr/bin:/bin",
+            "MISE_DATA_DIR": str(tmp_path / ".local/share/mise"),
+        },
+        timeout=20,
+        check=False,
+    )
+    assert json.loads(proc.stdout.strip().splitlines()[-1])["decision"] == decision
+
+
+def _codex_herdr_command() -> str:
+    hooks = json.loads((ASSETS / "codex/dcg-hooks.json").read_text())["hooks"][
+        "PreToolUse"
+    ]
+    found = [
+        h["command"]
+        for e in hooks
+        for h in e["hooks"]
+        if "--herdr-only" in h["command"]
+    ]
+    assert len(found) == 1, found
+    return found[0]
+
+
+@pytest.mark.parametrize("installed", [True, False], ids=["hook", "hook-missing"])
+@pytest.mark.parametrize(("command", "decision"), HERDR_CASES)
+def test_codex_hook_holds_the_herdr_push_rule(
+    tmp_path: Path, installed: bool, command: str, decision: str
+) -> None:
+    """The Codex entry runs the same check; without the hook file it refuses every herdr-app line (fails closed)."""
+    if installed:
+        target = tmp_path / ".gemini/config/hooks/agy-dcg-guard.py"
+        target.parent.mkdir(parents=True)
+        target.write_text(AGY_GUARD.read_text())
+    proc = _run(_codex_herdr_command(), tmp_path, command)
+    out = json.loads(proc.stdout.strip() or "{}")
+    got = out.get("hookSpecificOutput", {}).get("permissionDecision", "allow")
+    if not installed and "herdr-app" in command:
+        assert got == "deny"
+    else:
+        assert got == decision
