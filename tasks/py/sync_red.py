@@ -37,9 +37,11 @@ def rollout_status(res: dict) -> object:
 
     Receipts from before the rollout/health split carry only `status`, which then was the whole verdict.
     """
-    rollout = res.get("rollout")
-    if res.get("status") == "held" or not isinstance(rollout, dict):
+    if res.get("status") == "held" or "rollout" not in res:
         return res.get("status")
+    rollout = res["rollout"]
+    if not isinstance(rollout, dict):  # present but malformed: never proof
+        return "failed"
     # The two are written together; a disagreement (a hand-edited or partial result) is never proof.
     if rollout.get("status") != res.get("status"):
         return "failed"

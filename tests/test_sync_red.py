@@ -296,3 +296,10 @@ def test_a_rollout_that_disagrees_with_status_is_never_proof(tmp_path):
         status="failed", rollout={"status": "ok", "rc": 0, "failed_steps": []}
     )
     assert sr.failed_targets(r) == ["mac"]
+
+
+def test_a_malformed_rollout_is_never_proof() -> None:
+    for bad in (None, "ok", []):
+        r = receipt("r4", "ok", 4, **BASE_OK)
+        r["targets"]["mac"]["rollout"] = bad
+        assert sr.failed_targets(r) == ["mac"]

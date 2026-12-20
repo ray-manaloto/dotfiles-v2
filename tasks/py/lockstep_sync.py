@@ -770,6 +770,7 @@ def rerun_check(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            errors="replace",  # undecodable check output never blocks the result
             start_new_session=True,
         )
     except OSError as exc:
