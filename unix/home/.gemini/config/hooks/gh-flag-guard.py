@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import sys
 import tempfile
 
@@ -45,7 +46,6 @@ GH_LOOSE = re.compile(r"(?:^|[^A-Za-z0-9_.-])g+h+(?:$|[^A-Za-z0-9_-])")
 GH_WORD = re.compile(r"(?:^|[^A-Za-z0-9_.-])gh(?:$|[^A-Za-z0-9_-])")
 QUOTING = re.compile(r"[\"'\\]")
 ZSH_CODE = re.compile(r"\([^()\s]*e[:'\"]|\(\+\w|\$\{\([^)]*\)")
-BRACE = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 GUARDED_NOUNS = {"pr", "issue", "discussion"}
 GH_VERBS = {"close", "comment", "create", "edit", "review"}
 PUBLISH_VERBS = {"create", "comment", "edit", "review"}
@@ -84,6 +84,15 @@ STRING_FLAGS = {
     "--remove-project",
 }
 MAX_DEPTH = 6
+# A gh command longer than this is refused rather than lexed (no Bash call needs it).
+MAX_GH_COMMAND = 16384
+# Seconds the guard may spend before it refuses a gh command (the hook timeout is 10 s, and a
+# timed-out hook is a non-blocking error, so the guard must answer first).
+TIME_BUDGET = 4
+
+
+class OutOfTime(BaseException):
+    """The time budget ran out (a BaseException so no handler for ordinary errors swallows it)."""
 
 
 class Refuse(Exception):
@@ -225,6 +234,15 @@ def _ansi_c(s: str, i: int) -> tuple[str, int]:
             out.append("\\" + n)
             i += 2
     raise LexError("unterminated ANSI-C quote")
+
+
+def _closes_brace_expansion(raw: str) -> bool:
+    """Does the `}` that ends raw close a `{a,b}` or `{1..3}` expansion? Linear: no regex backtracking."""
+    k = raw.rfind("{", 0, len(raw) - 1)
+    if k < 0:
+        return False
+    inner = raw[k + 1 : -1]
+    return "}" not in inner and ("," in inner or ".." in inner)
 
 
 def lex(command: str) -> list[object]:
@@ -413,7 +431,7 @@ def lex(command: str) -> list[object]:
         if c in "{},.":
             cur.raw += c
         cur.text += c
-        if BRACE.search(cur.raw):
+        if c == "}" and not cur.globby and _closes_brace_expansion(cur.raw):
             cur.globby = True
         i += 1
     flush()
@@ -785,11 +803,19 @@ def decide(payload: dict) -> dict:
         return {}
     raw_cwd = payload.get("cwd")
     cwd = raw_cwd if isinstance(raw_cwd, str) else os.getcwd()
+    if len(command) > MAX_GH_COMMAND and _mentions_gh(command):
+        return _deny(
+            f"a gh command longer than {MAX_GH_COMMAND} characters is not checked"
+        )
     try:
         check(command, cwd)
     except (Refuse, RecursionError) as exc:
         return _deny(str(exc) or type(exc).__name__)
     return {}
+
+
+def _out_of_time(signum: int, frame: object) -> None:
+    raise OutOfTime("guard time budget spent")
 
 
 def _raw_mentions_gh(raw: str) -> bool:
@@ -804,10 +830,20 @@ def _raw_mentions_gh(raw: str) -> bool:
 
 def main() -> int:
     raw = sys.stdin.buffer.read().decode("utf-8", "replace")
+    if hasattr(signal, "SIGALRM"):
+        signal.signal(signal.SIGALRM, _out_of_time)
+        signal.alarm(TIME_BUDGET)
     try:
         payload = json.loads(raw)
         out = decide(payload if isinstance(payload, dict) else {})
-    except Exception as exc:  # fail closed only for commands that mention gh
+        if hasattr(signal, "SIGALRM"):
+            signal.alarm(0)
+    except (
+        Exception,
+        OutOfTime,
+    ) as exc:  # fail closed only for commands that mention gh
+        if hasattr(signal, "SIGALRM"):
+            signal.alarm(0)
         out = (
             _deny(f"internal error ({type(exc).__name__}); refusing a gh command")
             if GH_WORD.search(_squash(raw)) or _raw_mentions_gh(raw)

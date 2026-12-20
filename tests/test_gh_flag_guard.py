@@ -274,3 +274,18 @@ def test_missing_guard_fails_closed_for_gh_only(env: dict) -> None:
     (Path(env["HOME"]) / ".gemini/config/hooks/gh-flag-guard.py").unlink()
     assert denied(run(env, "gh pr view 1"))
     assert run(env, "ls -la") == {}
+
+
+def test_unclosed_brace_run_answers_fast(env: dict) -> None:
+    # Round 6: an unclosed `{,,,,` run made the brace regex backtrack past the hook timeout.
+    import time
+
+    start = time.monotonic()
+    result = run(env, 'gh pr close 5 "-d" -c {' + "," * 4000)
+    assert denied(result), result
+    assert time.monotonic() - start < 5
+
+
+def test_oversized_gh_command_is_refused(env: dict) -> None:
+    assert denied(run(env, "gh pr view 1 --json " + "a" * 20000))
+    assert run(env, "echo " + "a" * 20000) == {}
