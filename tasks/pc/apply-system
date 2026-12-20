@@ -12,8 +12,8 @@
 # or its state unknown, 6 refused by the classifier (runner content without --allow-runner-change, or an
 # unknown resource), 7 a gha-slot ActiveEnterTimestamp moved, 8 drift remains after apply, 9 a bootstrap stage failed, 75 another
 # pc:sync/pc:apply-system holds the lock. Restarts are native mise: config.pc.toml declares `notify` on the files
-# whose units must reload (smartd, scrutiny, hw-watch and hw-heartbeat timers); mise records the reload before it
-# writes the file and makes it in the services stage, or on the next apply when that fails. Runner and cooling
+# whose units must reload (smartd, scrutiny, hw-watch and hw-heartbeat timers), and the apply runs files, services and
+# firewall in one `mise bootstrap` so the services step makes the reload the files step asked for. Runner and cooling
 # files declare no `notify`, so the apply never restarts them (doctor row pc-notify-set pins the set).
 set -euo pipefail
 
@@ -23,7 +23,7 @@ mode=preview
 allow="${usage_allow_runner_change:-false}"
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
 if [[ ${usage_dry_run:-false} == true ]]; then
-	echo "pc:apply-system dry-run ($host, $mode): lock, require a clean checkout on main contained in origin/main, print mise bootstrap plan and dry-run for files,services,firewall,linux-systemd-units, refuse runner/ufw changes unless --allow-runner-change and no slot busy, then (with --apply) mise bootstrap --only files then services,firewall and changed systemd user units (linux,pc) and let mise notify reload-or-restart the declared non-runner units; fail if any gha-slot ActiveEnterTimestamp moved"
+	echo "pc:apply-system dry-run ($host, $mode): lock, require a clean checkout on main contained in origin/main, print mise bootstrap plan and dry-run for files,services,firewall,linux-systemd-units, refuse runner/ufw changes unless --allow-runner-change and no slot busy, then (with --apply) one mise bootstrap --only files,services,firewall run and changed systemd user units (linux,pc) and let mise notify reload-or-restart the declared non-runner units; fail if any gha-slot ActiveEnterTimestamp moved"
 	exit 0
 fi
 taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -273,17 +273,16 @@ while IFS= read -r u; do
 done < <(sed -n 's/^CHANGE [^ ]* service:\(gha-slot@[^ ]*\)$/\1/p' "$lock_dir/apply-system.decision")
 
 apply_rc=0
-files_ok=1
-mise bootstrap --only files --yes </dev/null || {
-	apply_rc=$?
-	files_ok=0
-}
-if ((files_ok)); then
-	sudo -n systemctl daemon-reload </dev/null || apply_rc=$?
-	mise bootstrap --only services,firewall --yes </dev/null || apply_rc=$?
+# One run for files, services and firewall: a file's `notify` reaches its service only inside the run that wrote
+# the file (mise 2026.12.14 keeps no record across a separate `--only files` run; measured on pc 2026-12-20, fixed
+# upstream by jdx/mise#17235, unreleased). mise runs `systemctl daemon-reload` itself before any service change,
+# and stops before the services step when a file fails.
+if mise bootstrap --only files,services,firewall --yes </dev/null; then
 	if grep -q '^CHANGE [^ ]* linux-systemd-unit:' "$lock_dir/apply-system.decision"; then
 		mise bootstrap --only linux-systemd-units --yes </dev/null || apply_rc=$?
 	fi
+else
+	apply_rc=$?
 fi
 
 drained_before_restore=()
@@ -316,7 +315,7 @@ if ! slot_stamps_match "$slots_before" "$slots_after"; then
 	exit 7
 fi
 if ((apply_rc != 0)); then
-	echo "pc:apply-system: a bootstrap stage failed (rc $apply_rc); mise keeps any notified reload pending and makes it on the next --apply" >&2
+	echo "pc:apply-system: a bootstrap stage failed (rc $apply_rc); rerun --apply (a reload a failed run did not make is replayed only by a mise with jdx/mise#17235)" >&2
 	exit 9
 fi
 echo "gha-slot units kept their state: $(grep -c . <<<"$slots_after") slot(s)"

@@ -360,9 +360,9 @@ enabled = true
 # smartd alerts on media-error and error-log increases, critical warnings and temperature. Scrutiny keeps the
 # SMART history and listens on the tailnet address only. The upstream btrfs-scrub@.timer runs a monthly scrub of /
 # (instance "-" is the escaped path "/"). Each file below notifies the unit that reads it, so mise
-# reload-or-restarts smartd or scrutiny after a change (native `notify`, the default `on_change`); a reload that
-# fails stays pending in mise's state and the next apply makes it. No `restart_when`: neither unit has work a
-# restart interrupts.
+# reload-or-restarts smartd or scrutiny after a change (native `notify`, the default `on_change`) in the same
+# `mise bootstrap` run (pc:apply-system applies files and services together). No `restart_when`: neither unit has
+# work a restart interrupts.
 [bootstrap.files."/etc/disk-health.conf"]
 os = "linux"
 source = "assets/pc/disk-health.conf"

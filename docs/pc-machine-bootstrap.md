@@ -549,13 +549,15 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
    does not come back). Residual risk: `gha-slot` has no maintenance hook, so a job accepted between the final idle
    check and the stop completing is cancelled by the stop; it never runs beside the apply. A classifier
    crash or unknown exit code also refuses (exit 6).
-4. `--apply` runs `mise bootstrap --only files`, `daemon-reload`, then
-   `--only services,firewall`. When a user unit differs, the task then runs `--only linux-systemd-units`.
+4. `--apply` runs one `mise bootstrap --only files,services,firewall` (mise runs `daemon-reload` itself before any
+   service change). One run matters: a file's `notify` reaches its service only in the run that wrote the file, since
+   mise 2026.12.14 keeps no record across a separate `--only files` run (measured on pc; jdx/mise#17235 adds the
+   record, unreleased). When a user unit differs, the task then runs `--only linux-systemd-units`.
    This part acts on every declared user unit, so the runner guard checks all their names. Restarts are native mise
    `notify`: `/etc/smartd.conf`, `/etc/disk-health.conf` and the `scrutiny`, `hw-watch` and `hw-heartbeat` unit files
-   notify their own unit, which mise reload-or-restarts in its services stage. mise records each notified reload in its
-   state directory before it writes the file, `mise bootstrap plan` lists it as a `service` update (so the preview shows
-   it), and a reload that a failed stage did not make stays pending until the next apply makes it. No runner, fence,
+   notify their own unit, which mise reload-or-restarts in the services step of the same run; `mise bootstrap plan`
+   lists it as a `service` update, so the preview shows it. A run that fails after writing the file and before the
+   reload loses that reload until mise ships jdx/mise#17235 (then the next apply replays it). No runner, fence,
    firewall or cooling file declares `notify`, so the apply never restarts `gha-slot@*`, `gha-fence` or the cooling
    units; the `pc-notify-set` doctor row fails if that set changes.
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one

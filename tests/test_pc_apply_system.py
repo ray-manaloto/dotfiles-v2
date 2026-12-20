@@ -72,7 +72,7 @@ def test_up_only_installs_mise_and_delegates_to_sync() -> None:
 
 def test_apply_system_applies_only_system_parts() -> None:
     parts = only_parts(APPLY)
-    assert {"files"} in parts and {"services", "firewall"} in parts
+    assert {"files", "services", "firewall"} in parts
     for part in parts:
         assert part <= {"files", "services", "firewall", "linux-systemd-units"}
     assert "--force-dotfiles" not in APPLY.read_text()
@@ -130,6 +130,8 @@ def test_classify_disk_health_apply_is_safe(helper: ModuleType) -> None:
             res("file", "/usr/local/sbin/hw-watch", "update"),
             res("service", "smartd.service", "update"),
             res("service", "scrutiny.service", "unknown"),
+            res("service", "hw-watch.timer", "update"),
+            res("service", "hw-heartbeat.timer", "update"),
             res("package", "pacman:zsh", "update"),
             res("hook", "pre-dotfiles:1", "run"),
         ]
@@ -320,8 +322,7 @@ def run_apply(
   [ -f "$f" ] || f="{tmp_path}/plan$((n-1)).json"; echo $((n+1)) > "{tmp_path}/n"; cat "$f";;
 "bootstrap --only linux-systemd-units --yes") touch "{tmp_path}/units-applied"; echo "mise $*" >> "{calls}";;
 *--dry-run*) echo "would write file /etc/smartd.conf";;
-*"--only files"*) {"echo failing >&2; exit 1" if fail_files else ":"}; echo "mise $*" >> "{calls}";;
-*"--only services"*) {"touch '" + str(tmp_path) + "/slot-changed'" if move_slots else ":"}; {"touch '" + str(tmp_path) + "/toolchains-active'; echo 200 > '" + str(tmp_path) + "/toolchains-stamp'" if first_enable else ":"}; {"touch '" + str(tmp_path) + "/unexpected-active'; echo 200 > '" + str(tmp_path) + "/unexpected-stamp'" if unexpected_slot_start else ":"}; {"echo failing >&2; exit 1" if fail_services else ":"}; echo "mise $*" >> "{calls}";;
+*"--only files,services,firewall"*) echo "mise $*" >> "{calls}"; {"echo failing >&2; exit 1" if fail_files else ":"}; {"touch '" + str(tmp_path) + "/slot-changed'" if move_slots else ":"}; {"touch '" + str(tmp_path) + "/toolchains-active'; echo 200 > '" + str(tmp_path) + "/toolchains-stamp'" if first_enable else ":"}; {"touch '" + str(tmp_path) + "/unexpected-active'; echo 200 > '" + str(tmp_path) + "/unexpected-stamp'" if unexpected_slot_start else ":"}; {"echo failing >&2; exit 1" if fail_services else ":"};;
 *) echo "mise $*" >> "{calls}";;
 esac""",
     )
@@ -384,9 +385,7 @@ def test_apply_runs_the_staged_bootstrap_only(tmp_path: Path, host: Path) -> Non
     result, calls = run_apply(tmp_path)
     assert result.returncode == 0, result.stderr
     assert calls == [
-        "mise bootstrap --only files --yes",
-        "systemctl daemon-reload",
-        "mise bootstrap --only services,firewall --yes",
+        "mise bootstrap --only files,services,firewall --yes",
     ]
     assert "applied; plan is clean" in result.stdout
 
@@ -431,7 +430,7 @@ def test_runner_change_with_flag_and_idle_slots_applies_without_restarting_runne
     assert not [c for c in calls if "restart" in c]
     # Admission is closed by draining the slot units around the apply, and reopened afterwards.
     assert calls[0] == "systemctl stop gha-slot@glaze.service gha-slot@dotfiles.service"
-    assert calls.index("mise bootstrap --only files --yes") == 1
+    assert calls.index("mise bootstrap --only files,services,firewall --yes") == 1
     assert calls[-3] == "mise bootstrap --only linux-systemd-units --yes"
     assert calls[-2:] == [
         "systemctl start gha-slot@glaze.service",
@@ -697,7 +696,9 @@ def test_runner_apply_drains_slots_and_restores_them_when_a_stage_fails(
     starts = [i for i, c in enumerate(calls) if c.startswith("systemctl start ")]
     last_mise = max(i for i, c in enumerate(calls) if c.startswith("mise "))
     assert len(stops) == 1 and len(starts) == 2
-    assert max(stops) < calls.index("mise bootstrap --only files --yes")
+    assert max(stops) < calls.index(
+        "mise bootstrap --only files,services,firewall --yes"
+    )
     assert min(starts) > last_mise
 
 
