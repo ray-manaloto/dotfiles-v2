@@ -513,12 +513,13 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   }
   // A `mkdir` without -p whose exit status is tested (`if`/`while`/`until`, `!`, `&&`, `||`, also through docker exec
   // or ssh) decides ownership: a lock or a one-time marker. uutils mkdir 0.10.0 (Ubuntu 26.04) gave two winners, so
-  // those claims use bash noclobber (#1074). Scans every non-Markdown file rg sees, hidden trees included; a bare
-  // `mkdir lock` under `set -e` is out of its reach. The frozen pre-kernel gate-slot fixture is the old design on
+  // those claims use bash noclobber (#1074). Scans every non-Markdown file rg sees, hidden trees included. A bare
+  // `mkdir lock` under `set -e` and an `if` whose `mkdir` condition is on the next line are out of its reach; an
+  // `if` line counts only up to `then`/`do`. The frozen pre-kernel gate-slot fixture is the old design on
   // purpose. rg exits 1 when clean; any other status fails. Allow a reviewed line with `mkdir-lock-ok: <reason>`.
   ["mkdir-lock-lint"] = new Step {
     check =
-      #"rc=0; rg -n --pcre2 --hidden -g '!.git' -g '!*.md' -g '!tests/fixtures/gate-slot-mkdir-v1/**' -g '!openwiki/**' -e '^(?!.*mkdir-lock-ok)(?!\s*(?:#|//))(?:\s*(?:if|elif|while|until)\s.*|.*(?:!|&&|\|\|)\s*\(?\s*)(?<![\w./$-])(?:(?:/usr)?/bin/)?mkdir(?![\w.-])(?!(?:\s+(?:-[-\w=]*|["\x27]?[0-7]{3,4}["\x27]?))*\s+(?:-[a-zA-Z]*p[a-zA-Z]*|--parents)(?![\w-]))' -e '^(?!.*mkdir-lock-ok)(?!\s*(?:#|//)).*(?<![\w./$-])(?:(?:/usr)?/bin/)?mkdir(?![\w.-])(?!(?:\s+(?:-[-\w=]*|["\x27]?[0-7]{3,4}["\x27]?))*\s+(?:-[a-zA-Z]*p[a-zA-Z]*|--parents)(?![\w-]))[^;#|&]*(?:\|\||&&)' || rc=$?; [ "$rc" -ne 1 ] || exit 0; echo 'mkdir-lock-lint: a mkdir without -p decides ownership above (a lock or one-time marker). Claim it with bash noclobber, (set -C && : >"$f"), which is O_CREAT|O_EXCL: uutils mkdir 0.10.0 (Ubuntu 26.04) let two racing mkdirs both succeed (#1074). Allow a reviewed line with mkdir-lock-ok: <reason>' >&2; exit 1"#
+      #"rc=0; rg -n --pcre2 --hidden -g '!.git' -g '!*.md' -g '!tests/fixtures/gate-slot-mkdir-v1/**' -g '!openwiki/**' -e '^(?!.*mkdir-lock-ok)(?!\s*(?:#|//))(?:\s*(?:if|elif|while|until)\s(?:(?!\b(?:then|do)\b).)*|.*(?:!|&&|\|\|)\s*\(?\s*)(?<![\w./$-])(?:(?:/usr)?/bin/)?mkdir(?![\w.-])(?!(?:\s+(?:-[-\w=]*|["\x27]?[0-7]{3,4}["\x27]?))*\s+(?:-[a-zA-Z]*p[a-zA-Z]*|--parents)(?![\w-]))' -e '^(?!.*mkdir-lock-ok)(?!\s*(?:#|//)).*(?<![\w./$-])(?:(?:/usr)?/bin/)?mkdir(?![\w.-])(?!(?:\s+(?:-[-\w=]*|["\x27]?[0-7]{3,4}["\x27]?))*\s+(?:-[a-zA-Z]*p[a-zA-Z]*|--parents)(?![\w-]))(?:[^;#|&]|[0-9]?>&[0-9-]?|&>)*(?:\|\||&&)' || rc=$?; [ "$rc" -ne 1 ] || exit 0; echo 'mkdir-lock-lint: a mkdir without -p decides ownership above (a lock or one-time marker). Claim it with bash noclobber, (set -C && : >"$f"), which is O_CREAT|O_EXCL: uutils mkdir 0.10.0 (Ubuntu 26.04) let two racing mkdirs both succeed (#1074). Allow a reviewed line with mkdir-lock-ok: <reason>' >&2; exit 1"#
   }
   // Skill verification-altitude: every doctor check with a known-bad fixture under
   // tests/fixtures/doctor-canaries/ must fail on it (a check that cannot fail proves nothing), and each
