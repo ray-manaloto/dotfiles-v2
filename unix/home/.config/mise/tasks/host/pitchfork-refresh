@@ -30,6 +30,7 @@ keep=""    # long-running daemons this run stopped; restarted on success and on 
 stopped=0  # set once the first daemon is stopped
 oldpids="" # pids of the daemons this run stopped
 errf=""
+lock="" # this run's lock directory, removed on exit
 
 tilde() { case "$1" in "${HOME}"/*) printf '%s/%s' '~' "${1#"${HOME}"/}" ;; *) printf '%s' "$1" ;; esac; }
 
@@ -38,10 +39,12 @@ fail() {
 	exit 1
 }
 
-# Set when the Mac or VM declares the launchd job (its plist exists). Then only that job may own the supervisor: never
-# `supervisor start --force`, and never a `pitchfork start` that would auto-start a detached one.
+# Set when the Mac or VM declares the launchd job (its plist exists) or launchd has it loaded (a job loaded without the
+# plist still owns the supervisor). Then only that job may own the supervisor: never `supervisor start --force`, and
+# never a `pitchfork start` that would auto-start a detached one.
 declared=0
-if [ "$(uname -s)" = Darwin ] && [ -e "${HOME}/Library/LaunchAgents/${label}.plist" ]; then
+if [ "$(uname -s)" = Darwin ] && { [ -e "${HOME}/Library/LaunchAgents/${label}.plist" ] ||
+	launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; }; then
 	declared=1
 	# `pitchfork list` and `pitchfork start` auto-start a supervisor when none answers (pitchfork 2.39.0, measured: the
 	# drain's `list` would do it after a mid-drain bootout). Off for every call here; `list` then fails instead.
@@ -79,6 +82,8 @@ on_exit() {
 			fi
 		done
 	fi
+	# Released last, after the restore, so a second refresh never starts between this run's stop and its recovery.
+	[ -z "${lock}" ] || rm -rf "${lock}"
 	exit "${rc}"
 }
 trap on_exit EXIT
@@ -198,6 +203,44 @@ if [ "${check}" = true ]; then
 	echo 'pitchfork-refresh: run "mise -C ~ run host:pitchfork-refresh" (it prints the daemons a restart interrupts)' >&2
 	exit 1
 fi
+# One mutating refresh per supervisor: a second one (a manual run while the sync runs this task) could start a daemon
+# between this run's drain and its restart, or restart the supervisor while this run restores daemons. The lock sits in
+# the supervisor's own state dir (pitchfork's default: ~/.local/state on macOS, XDG_STATE_HOME on Linux), so each dev
+# container has its own. A lock whose holder pid is gone (a SIGKILLed run) is taken over; one with no pid yet belongs to
+# a run that is just starting, unless it is over a minute old.
+if [ "$(uname -s)" = Darwin ]; then
+	state_dir="${PITCHFORK_STATE_DIR:-${HOME}/.local/state/pitchfork}"
+else
+	state_dir="${PITCHFORK_STATE_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/pitchfork}"
+fi
+mkdir -p "${state_dir}" || fail "cannot create ${state_dir}"
+lockd="${state_dir}/refresh.lock"
+busy="another refresh is running on this supervisor; rerun after it ends (lock: $(tilde "${lockd}"))"
+if ! mkdir "${lockd}" 2>/dev/null; then
+	holder="$(cat "${lockd}/pid" 2>/dev/null || true)"
+	if [ -z "${holder}" ]; then
+		[ -n "$(find "${lockd}" -maxdepth 0 -mmin +1 2>/dev/null)" ] || fail "${busy}"
+	elif kill -0 "${holder}" 2>/dev/null; then
+		fail "${busy/another refresh/another refresh (pid ${holder})}"
+	fi
+	# Rename, not delete: of two runs taking over the same stale lock, only one rename succeeds.
+	mv "${lockd}" "${lockd}.stale.$$" 2>/dev/null || fail "${busy}"
+	rm -rf "${lockd}.stale.$$"
+	mkdir "${lockd}" 2>/dev/null || fail "${busy}"
+fi
+lock="${lockd}"
+echo "$$" >"${lock}/pid"
+if [ "$(cat "${lock}/pid" 2>/dev/null || true)" != "$$" ]; then
+	lock="" # not ours any more: leave it to its holder
+	fail "${busy}"
+fi
+# The other run may have refreshed while this one waited to probe.
+probe
+if [ "${sup_status}" = down ] || [ "${sup_version}" = "${have}" ]; then
+	echo "pitchfork-refresh: OK: the supervisor runs pitchfork ${have}, the installed CLI (refreshed by another run)"
+	exit 0
+fi
+
 # Checked before anything stops: never replace a declared launchd supervisor with a detached one (the 2026-12-11
 # outage), and fail without interrupting a daemon.
 if [ "${declared}" = 1 ] &&
