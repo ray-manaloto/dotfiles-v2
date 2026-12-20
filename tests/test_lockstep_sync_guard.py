@@ -527,3 +527,30 @@ def test_doctor_in_a_guest_ignores_a_leftover_marker(
     assert mod.cmd_doctor(argparse.Namespace(root=str(tmp_path))) == 0
     out = capsys.readouterr()
     assert "not applicable (guest" in out.out and out.err == ""
+
+
+def test_fetch_tip_fails_closed_unless_origin_is_truly_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No origin remote (key absent) has nothing to fetch; a git config read error or a failed fetch is an error."""
+    import subprocess
+
+    mod = _load_lockstep()
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    assert mod.fetch_tip(repo, "main") == ""  # no origin remote
+    with monkeypatch.context() as m:
+        m.setattr(mod.sync_watch, "public_url", lambda _root: "")
+        m.setattr(
+            mod.main_checkout_ff,
+            "_git",
+            lambda *_a, **_k: subprocess.CompletedProcess(
+                [], 1, "", "fatal: detected dubious ownership"
+            ),
+        )
+        assert "cannot read the origin URL" in mod.fetch_tip(repo, "main")
+    gone = tmp_path / "gone.git"
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", str(gone)], check=True
+    )
+    assert "failed" in mod.fetch_tip(repo, "main")  # unreachable origin

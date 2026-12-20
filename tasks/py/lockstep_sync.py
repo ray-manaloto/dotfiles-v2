@@ -193,6 +193,9 @@ def git(root: Path, *args: str) -> str | None:
             check=False,
             timeout=30,
             stdin=subprocess.DEVNULL,
+            # A `git status` probe of the main checkout never takes the optional index.lock, which would fail a commit
+            # or fast-forward the owner runs there meanwhile (as rollout_verify and main_checkout_ff).
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -1727,7 +1730,12 @@ def fetch_tip(root: Path, ref: str) -> str:
     except (OSError, subprocess.SubprocessError) as exc:
         return f"cannot read the origin URL: {exc}"
     if not url:
-        return ""  # no origin remote: the tracking ref is all there is to read
+        # `git config --get` exits 1 only when the key is absent: no origin remote, so the tracking ref is all there
+        # is to read. Any other failure is a read error, never taken as "no remote" (fail closed).
+        probe = main_checkout_ff._git(root, "config", "--get", "remote.origin.url")
+        if probe.returncode == 1 and not probe.stderr.strip():
+            return ""
+        return f"cannot read the origin URL (rc={probe.returncode}): {probe.stderr.strip()[-200:]}"
     return main_checkout_ff.fetch(root, ref, url=url)
 
 
@@ -2332,6 +2340,8 @@ def _cmd_run_locked(
                     moved_error = repair_floor_before_targets(
                         failed, held, root, tip
                     ) or move_main_checkout(root, ref, tip)
+                    if not moved_error:
+                        refresh_main_deps(root)
                 if moved_error:
                     sys.stderr.write(f"sync:all: drift retry: {moved_error}\n")
                     failed = [n for n in failed if n != "mac"]
