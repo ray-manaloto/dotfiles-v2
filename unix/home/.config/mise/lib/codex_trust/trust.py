@@ -647,26 +647,40 @@ def _declared_user_hooks(
             isinstance(declared, dict) and isinstance(declared.get("hooks"), dict)
         ):
             raise DeclaredHooksError(f"{assets / name} has no `hooks` object")
-        before = len(declared_hooks)
+        file_hooks: set[tuple[str, str | None, str, object, bool]] = set()
         groups = declared.get("hooks") if isinstance(declared, dict) else None
-        for event, entries in (groups or {}).items():
+        for event, entries in (groups if isinstance(groups, dict) else {}).items():
             event_name = event[:1].lower() + event[1:]  # PreToolUse -> preToolUse
             for entry in entries if isinstance(entries, list) else []:
-                matcher = entry.get("matcher") if isinstance(entry, dict) else None
-                for hook in entry.get("hooks", []) if isinstance(entry, dict) else []:
-                    if isinstance(hook, dict) and isinstance(hook.get("command"), str):
-                        declared_hooks.add(
-                            (
-                                event_name,
-                                matcher if isinstance(matcher, str) else None,
-                                hook["command"],
-                                hook.get("timeout", 600),  # Codex default
-                                bool(hook.get("async", False)),
+                if not isinstance(entry, dict):
+                    continue
+                matcher = entry.get("matcher")
+                handlers = entry.get("hooks")
+                for hook in handlers if isinstance(handlers, list) else []:
+                    if not (
+                        isinstance(hook, dict) and isinstance(hook.get("command"), str)
+                    ):
+                        continue
+                    timeout = hook.get("timeout", 600)  # Codex default
+                    if not isinstance(timeout, (int, float)):
+                        if strict:
+                            raise DeclaredHooksError(
+                                f"{assets / name}: a {event} hook has a non-numeric timeout"
                             )
+                        continue
+                    file_hooks.add(
+                        (
+                            event_name,
+                            matcher if isinstance(matcher, str) else None,
+                            hook["command"],
+                            timeout,
+                            bool(hook.get("async", False)),
                         )
-        if strict and len(declared_hooks) == before:
+                    )
+        if strict and not file_hooks:
             # Each deployed file must declare hooks: an emptied file would demote its live hooks to advisory.
             raise DeclaredHooksError(f"{assets / name} declares no Codex command hooks")
+        declared_hooks |= file_hooks
     return frozenset(declared_hooks)
 
 

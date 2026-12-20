@@ -1105,3 +1105,21 @@ def test_doctor_linked_worktree_detection_fails_strict(
     # An inherited GIT_DIR naming another repository must not turn the main checkout into a "worktree".
     monkeypatch.setenv("GIT_DIR", str(other / ".git"))
     assert doc._is_linked_worktree(main) is False
+
+
+def test_doctor_declared_hook_parser_never_crashes_on_malformed_entries(
+    tmp_path: Path,
+) -> None:
+    """Info lines come before the trust verdict, so a malformed declaration must not crash the gate."""
+    doc = _doctor_module()
+    (tmp_path / "dcg-hooks.json").write_text(
+        json.dumps({"hooks": {"Stop": [{"hooks": None}, {"hooks": 5}]}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "learn-hooks.json").write_text(
+        json.dumps(
+            {"hooks": {"Stop": [{"hooks": [{"command": "x", "timeout": {"s": 1}}]}]}}
+        ),
+        encoding="utf-8",
+    )
+    assert doc.codex_declared_hook_set(tmp_path) == set()

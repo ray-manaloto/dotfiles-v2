@@ -6018,17 +6018,24 @@ def codex_declared_hook_set(
                 if not isinstance(entry, dict):
                     continue
                 matcher = entry.get("matcher")
-                for hook in entry.get("hooks") or []:
-                    if isinstance(hook, dict) and isinstance(hook.get("command"), str):
-                        out.add(
-                            (
-                                event_name,
-                                matcher if isinstance(matcher, str) else None,
-                                hook["command"],
-                                hook.get("timeout", 600),
-                                bool(hook.get("async", False)),
-                            )
+                handlers = entry.get("hooks")
+                for hook in handlers if isinstance(handlers, list) else []:
+                    if not (
+                        isinstance(hook, dict) and isinstance(hook.get("command"), str)
+                    ):
+                        continue
+                    timeout = hook.get("timeout", 600)
+                    if not isinstance(timeout, (int, float)):
+                        continue  # the trust check reports it; the info lines never crash
+                    out.add(
+                        (
+                            event_name,
+                            matcher if isinstance(matcher, str) else None,
+                            hook["command"],
+                            timeout,
+                            bool(hook.get("async", False)),
                         )
+                    )
     return out
 
 

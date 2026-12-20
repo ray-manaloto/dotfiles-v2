@@ -1367,7 +1367,16 @@ def test_check_against_the_deployed_declaration_fails_on_live_tampering(
 
 
 @pytest.mark.parametrize(
-    "damage", ["missing", "unparsable", "empty", "one-file-emptied", "hooks-not-object"]
+    "damage",
+    [
+        "missing",
+        "unparsable",
+        "empty",
+        "one-file-emptied",
+        "hooks-not-object",
+        "nested-hooks-null",
+        "timeout-object",
+    ],
 )
 def test_an_unreadable_deployed_declaration_fails_closed(
     tmp_path: Path, damage: str
@@ -1390,9 +1399,19 @@ def test_an_unreadable_deployed_declaration_fails_closed(
         (deployed / "dcg-hooks.json").write_text(
             json.dumps({"hooks": {}}), encoding="utf-8"
         )
-    else:
+    elif damage == "hooks-not-object":
         (deployed / "dcg-hooks.json").write_text(
             json.dumps({"hooks": []}), encoding="utf-8"
+        )
+    elif damage == "nested-hooks-null":
+        # Must be a structured failure, never an uncaught TypeError.
+        (deployed / "dcg-hooks.json").write_text(
+            json.dumps({"hooks": {"Stop": [{"hooks": None}]}}), encoding="utf-8"
+        )
+    else:
+        bad = {"type": "command", "command": "x", "timeout": {"s": 1}}
+        (deployed / "dcg-hooks.json").write_text(
+            json.dumps({"hooks": {"Stop": [{"hooks": [bad]}]}}), encoding="utf-8"
         )
     client = _FakeRpcClient(config_path=home / "config.toml", hooks_rows=[])
     resp = inspect_hook_trust(
@@ -1424,3 +1443,15 @@ def test_declared_dir_is_check_only(
             main(["hook-trust", mode, "--declared-dir", str(tmp_path)])
         assert exited.value.code == 2
     assert "check-only" in capsys.readouterr().err
+
+
+def test_a_hook_declared_identically_in_both_deployed_files_is_not_an_empty_file(
+    tmp_path: Path,
+) -> None:
+    """Each file is judged on its own hooks, not on growth of the shared set."""
+    from codex_trust.trust import _declared_user_hooks
+
+    hook = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "same"}]}]}}
+    for name in ("dcg-hooks.json", "learn-hooks.json"):
+        (tmp_path / name).write_text(json.dumps(hook), encoding="utf-8")
+    assert _declared_user_hooks(tmp_path) == {("stop", None, "same", 600, False)}
