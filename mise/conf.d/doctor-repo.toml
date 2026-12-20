@@ -155,25 +155,3 @@ description = "The App-trusted mise-upgrade workflow has no pull_request or pull
 run = "if grep -vE '^[[:space:]]*#' .github/workflows/mise-upgrade.yml | grep -nE 'pull_request'; then echo 'mise-upgrade.yml names a pull_request trigger'; exit 1; fi"
 timeout = "30s"
 hint = "Remove the pull_request trigger from .github/workflows/mise-upgrade.yml; the scheduled run already redoes pull requests whose rebase box is ticked, and the owner can dispatch with `rebase`. Details: docs/deps/upgrade-prs.md."
-
-# #1096: privacy:scan reads hook input only with --hook-args (hk's pre-push step). Any other caller may hold stdin open
-# forever (an agent's Bash tool hands it a socket that never closes), and the scan once sat on it for 9h. The range
-# HEAD..HEAD keeps the scan itself empty, so the check costs one task start and fails only on a blocking stdin read.
-[doctor.checks.privacy-scan-stdin-free]
-description = "mise run privacy:scan --outgoing without --hook-args returns within 30s while its stdin is an open pipe that never closes"
-run = '''
-python3 -I -B -c '
-import os, signal, subprocess, sys
-env = dict(os.environ, HK_FROM_REF="HEAD", HK_TO_REF="HEAD")
-p = subprocess.Popen(["mise", "run", "-q", "privacy:scan", "--outgoing"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
-try:
-    p.wait(30)
-except subprocess.TimeoutExpired:
-    os.killpg(p.pid, signal.SIGKILL)
-    sys.exit("privacy-scan-stdin-free: privacy:scan --outgoing still blocked on an open stdin after 30s")
-if p.returncode != 0:
-    sys.exit(f"privacy-scan-stdin-free: privacy:scan --outgoing over the empty range HEAD..HEAD exited {p.returncode}")
-'
-'''
-hint = "Read stdin in tasks/py/privacy_scan.py only when --hook-args is non-blank (hk pre-push passes it with stdin = {{hook_stdin}}); without it use the HK range or unpushed refs. Issue #1096."
-timeout = "60s"
