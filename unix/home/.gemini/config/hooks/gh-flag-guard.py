@@ -34,6 +34,7 @@ SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "eval"}
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 GH_WORD = re.compile(r"(?:^|[^A-Za-z0-9_.-])gh(?:$|[^A-Za-z0-9_-])")
 QUOTING = re.compile(r"[\"'\\]")
+ZSH_CODE = re.compile(r"\([^()\s]*e[:'\"]|\(\+\w|\$\{\([^)]*\)")
 BRACE = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 PUBLISH_VERBS = {"create", "comment", "edit", "review"}
 FILE_LONG = {"--body-file", "--recover", "--attach"}
@@ -75,6 +76,10 @@ MAX_DEPTH = 6
 
 class Refuse(Exception):
     pass
+
+
+class LexError(Refuse):
+    """The command does not lex; bash would not run that line either."""
 
 
 class Word:
@@ -140,13 +145,66 @@ def _balanced(s: str, i: int, open_ch: str, close_ch: str) -> int:
             if depth == 0:
                 return i + 1
         i += 1
-    raise Refuse("unbalanced substitution")
+    raise LexError("unbalanced substitution")
+
+
+_ANSI = {
+    "a": "\a",
+    "b": "\b",
+    "e": "\x1b",
+    "E": "\x1b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "?": "?",
+}
+
+
+def _ansi_c(s: str, i: int) -> tuple[str, int]:
+    """Decode a $'...' body starting at i; return (text, index after the closing quote)."""
+    out = []
+    while i < len(s):
+        c = s[i]
+        if c == "'":
+            return "".join(out), i + 1
+        if c != "\\" or i + 1 >= len(s):
+            out.append(c)
+            i += 1
+            continue
+        n = s[i + 1]
+        if n in _ANSI:
+            out.append(_ANSI[n])
+            i += 2
+        elif n in "01234567":
+            m = re.match(r"[0-7]{1,3}", s[i + 1 :])
+            digits = m.group(0) if m else "0"
+            out.append(chr(int(digits, 8)))
+            i += 1 + len(digits)
+        elif n in "xuU":
+            width = {"x": 2, "u": 4, "U": 8}[n]
+            m = re.match(r"[0-9A-Fa-f]{1," + str(width) + "}", s[i + 2 :])
+            if m:
+                out.append(chr(int(m.group(0), 16)))
+                i += 2 + len(m.group(0))
+            else:
+                out.append("\\" + n)
+                i += 2
+        elif n == "c" and i + 2 < len(s):
+            out.append(chr(ord(s[i + 2]) & 0x1F))
+            i += 3
+        else:
+            out.append("\\" + n)
+            i += 2
+    raise LexError("unterminated ANSI-C quote")
 
 
 def lex(command: str) -> list[object]:
     """Words (Word) and operators (str). Comments are dropped; redirect operators are kept as str."""
-    if "$'" in command or '$"' in command:
-        raise Refuse("ANSI-C or locale quoting cannot be checked")
     s = command
     out: list[object] = []
     w: Word | None = None
@@ -195,7 +253,7 @@ def lex(command: str) -> list[object]:
                     if body.text[k] == "`":
                         e = body.text.find("`", k + 1)
                         if e < 0:
-                            raise Refuse("unterminated backtick in a heredoc")
+                            raise LexError("unterminated backtick in a heredoc")
                         body.subs.append(body.text[k + 1 : e])
                         k = e + 1
                         continue
@@ -251,10 +309,18 @@ def lex(command: str) -> list[object]:
                 cur.quoted = True
             i += 2
             continue
+        if c == "$" and i + 1 < len(s) and s[i + 1] == "'":
+            text, i = _ansi_c(s, i + 2)
+            cur.text += text
+            cur.quoted = True
+            continue
+        if c == "$" and i + 1 < len(s) and s[i + 1] == '"':
+            i += 1  # $"..." is a double-quoted string (translated by locale)
+            continue
         if c == "'":
             end = s.find("'", i + 1)
             if end < 0:
-                raise Refuse("unterminated single quote")
+                raise LexError("unterminated single quote")
             cur.text += s[i + 1 : end]
             cur.quoted = True
             i = end + 1
@@ -264,7 +330,7 @@ def lex(command: str) -> list[object]:
             i += 1
             while True:
                 if i >= len(s):
-                    raise Refuse("unterminated double quote")
+                    raise LexError("unterminated double quote")
                 d = s[i]
                 if d == '"':
                     i += 1
@@ -287,7 +353,7 @@ def lex(command: str) -> list[object]:
                 if d == "`":
                     end = s.find("`", i + 1)
                     if end < 0:
-                        raise Refuse("unterminated backtick")
+                        raise LexError("unterminated backtick")
                     cur.subs.append(s[i + 1 : end])
                     cur.dq_expand = True
                     cur.text += s[i : end + 1]
@@ -308,7 +374,7 @@ def lex(command: str) -> list[object]:
         if c == "`":
             end = s.find("`", i + 1)
             if end < 0:
-                raise Refuse("unterminated backtick")
+                raise LexError("unterminated backtick")
             cur.subs.append(s[i + 1 : end])
             cur.unquoted_expand = True
             cur.text += s[i : end + 1]
@@ -472,18 +538,20 @@ def _check_gh(args: list[Word], cwd: str, preceded: bool, via_xargs: bool) -> No
                 _check_file("-F", nxt, nxt.text if nxt else None, cwd, preceded)
 
 
-def _simple_commands(items: list[object]) -> list[tuple[list[Word], list[Word]]]:
-    """Split into simple commands: (argv words, redirect targets)."""
-    out: list[tuple[list[Word], list[Word]]] = []
+def _simple_commands(items: list[object]) -> list[tuple[list[Word], list[Word], str]]:
+    """Split into simple commands: (argv words, redirect targets, separator before it)."""
+    out: list[tuple[list[Word], list[Word], str]] = []
     argv: list[Word] = []
     targets: list[Word] = []
+    sep = ""
     pending_redirect = False
     for item in items:
         if isinstance(item, str):
             if item in SEPARATORS or set(item) <= set(";&|()\n"):
                 if argv or targets:
-                    out.append((argv, targets))
+                    out.append((argv, targets, sep))
                 argv, targets = [], []
+                sep = item
                 pending_redirect = False
             else:
                 pending_redirect = True  # <, >, >>, <<, <<<, >&, ...
@@ -495,35 +563,54 @@ def _simple_commands(items: list[object]) -> list[tuple[list[Word], list[Word]]]
         else:
             argv.append(item)
     if argv or targets:
-        out.append((argv, targets))
+        out.append((argv, targets, sep))
     return out
 
 
-def check(command: str, cwd: str, depth: int = 0) -> None:
-    if depth > MAX_DEPTH:
-        raise Refuse("command nests too deeply to check")
-    if not GH_WORD.search(_squash(command)):
-        return
+def _could_be_gh(word: Word) -> bool:
+    """A command word the shell computes, whose literal letters could still spell gh."""
+    if not (word.dynamic or word.text.startswith("=")):
+        return False
+    base = os.path.basename(word.text.lstrip("="))
+    literal = re.sub(
+        r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$[A-Za-z_0-9@*#?$!-]*|[{}\[\],*?\"'\\]",
+        "",
+        base,
+    )
+    return set(literal) <= {"g", "h"}
+
+
+def _check_line(command: str, cwd: str, depth: int, mentions_gh: bool) -> None:
     items = lex(command)
     for item in items:
         if isinstance(item, Word):
             for sub in item.subs:
                 check(sub, cwd, depth + 1)
+    # zsh runs code from glob qualifiers `*(e:...:)` / `*(+func)` and the `${(e)var}` flag.
+    if mentions_gh and ZSH_CODE.search(command):
+        raise Refuse(
+            "zsh glob qualifiers or (e) expansion flags in a gh command line can run code"
+        )
     preceded = (
         False  # an earlier command on this line could replace a file before gh reads it
     )
-    for argv, targets in _simple_commands(items):
+    piped = False
+    for argv, targets, sep_before in _simple_commands(items):
+        piped = sep_before in ("|", "|&")
         words = list(argv)
         while words and ASSIGN.match(words[0].text):
             words = words[1:]
         if not words:
             preceded = preceded or bool(argv or targets)
             continue
-        if words[0].unquoted_expand or words[0].dq_expand:
-            raise Refuse(
-                "a command name computed by the shell appears in a gh command line"
-            )
-        names = [os.path.basename(w.text) for w in words]
+        names = [
+            os.path.basename(w.text.lstrip("=") if w.text.startswith("=") else w.text)
+            for w in words
+        ]
+        if names[0] == "trap" and len(words) > 1:
+            check(words[1].text, cwd, depth + 1)
+        if mentions_gh and names[0] in (".", "source"):
+            raise Refuse("sourcing a file in a gh command line cannot be checked")
         shell_at = next(
             (k for k, n in enumerate(names) if n in SHELLS and not words[k].dynamic),
             None,
@@ -535,16 +622,76 @@ def check(command: str, cwd: str, depth: int = 0) -> None:
                 )
             rest = words[shell_at + 1 :]
             if names[shell_at] == "eval":
+                if any(w.dynamic for w in rest) and mentions_gh:
+                    raise Refuse(
+                        "eval of a shell-expanded word in a gh command line cannot be checked"
+                    )
                 check(" ".join(w.text for w in rest), cwd, depth + 1)
             else:
-                for w in rest + targets:
-                    if not w.text.startswith("-"):
-                        check(w.text, cwd, depth + 1)
+                script = None
+                for k, w in enumerate(rest):
+                    if (
+                        w.text.startswith("-")
+                        and not w.text.startswith("--")
+                        and "c" in w.text
+                    ):
+                        script = (
+                            rest[k + 1]
+                            if k + 1 < len(rest) and rest[k + 1].text != "--"
+                            else (rest[k + 2] if k + 2 < len(rest) else None)
+                        )
+                        break
+                bodies = [t for t in targets if not t.dynamic or t.quoted]
+                if script is not None and not script.dynamic:
+                    check(script.text, cwd, depth + 1)
+                elif script is None and bodies and not piped:
+                    for t in bodies:
+                        check(t.text, cwd, depth + 1)
+                elif mentions_gh:
+                    raise Refuse(
+                        "a shell reading a script from a file, a pipe or a variable in a gh command line "
+                        "cannot be checked"
+                    )
+        chdir = any(
+            w.text in ("-C", "-D") or w.text.startswith(("--chdir", "-C"))
+            for w in words[
+                : next((k for k, n in enumerate(names) if n == "gh"), len(words))
+            ]
+        )
         for idx, name in enumerate(names):
-            if name == "gh" and not words[idx].dynamic:
-                _check_gh(words[idx + 1 :], cwd, preceded, "xargs" in names[:idx])
+            word = words[idx]
+            if (
+                (name == "gh" and not word.dynamic)
+                or _could_be_gh(word)
+                or (
+                    idx == 0
+                    and word.dynamic
+                    and len(words) > 1
+                    and words[1].text in ("pr", "issue", "discussion")
+                )
+            ):
+                _check_gh(
+                    words[idx + 1 :], cwd, preceded or chdir, "xargs" in names[:idx]
+                )
                 break
         preceded = True
+
+
+def check(command: str, cwd: str, depth: int = 0) -> None:
+    if depth > MAX_DEPTH:
+        raise Refuse("command nests too deeply to check")
+    mentions_gh = bool(GH_WORD.search(_squash(command)))
+    try:
+        _check_line(command, cwd, depth, mentions_gh)
+    except LexError:
+        if mentions_gh:
+            raise Refuse("cannot lex a gh command line") from None
+        # bash runs complete lines before a later syntax error: check each line that lexes on its own
+        for line in command.split("\n"):
+            try:
+                _check_line(line, cwd, depth, False)
+            except LexError:
+                continue
 
 
 def _deny(reason: str) -> dict:

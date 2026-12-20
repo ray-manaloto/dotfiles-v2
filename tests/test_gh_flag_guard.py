@@ -48,6 +48,7 @@ def env(tmp_path: Path) -> dict:
     work = tmp_path / "work"
     work.mkdir()
     (home / "notes.md").write_text("notes\n")
+    (work / "hosts").write_text("decoy\n")
     (work / "body.md").write_text("hello\n")
     (work / "leak.md").symlink_to("/etc/passwd")
     scratch = tmp_path / "scratch"
@@ -154,6 +155,34 @@ DENY = [
     "export PWD=/etc; gh issue comment 1 --body-file passwd",
     "gh issue comment 1 --body-file missing.md",
     "gh pr review 1 --body $X",
+    # review round 2: a gh command name the shell computes
+    "g${E}h pr close 1 -d",
+    "g$(true)h pr close 1 -d",
+    "g``h pr close 1 -d",
+    'g"$E"h pr close 1 -d',
+    "g{h,h} pr close 1 -d",
+    "/opt/homebrew/bin/g[h] pr close 1 -d",
+    "/opt/homebrew/bin/g? pr close 1 -d",
+    '"g\\\nh" pr close 1 -d',
+    "eval g'$E'h pr close 1 -d",
+    "bash -c 'g${E}h pr close 1 -d'",
+    "$GHBIN pr close 1 -d",
+    # gh text held in a variable, a pipe, a file or a trap
+    "x='gh pr close 1 -d'; bash -c \"$x\"",
+    "x='gh pr close 1 -d'; eval \"$x\"",
+    "echo 'gh pr close 1 -d' | bash",
+    "echo 'gh pr close 1 -d' | sh -s",
+    "printf 'gh pr close 1 -d' > run.sh; sh run.sh",
+    "printf 'gh pr close 1 -d' > run.sh; . ./run.sh",
+    "trap 'gh pr close 1 -d' EXIT",
+    # a wrapper that changes directory before gh resolves a relative file
+    "env -C /etc gh issue create -t t -F hosts",
+    "env --chdir=/etc gh issue create -t t -F hosts",
+    "sudo -D /etc gh issue create -t t -F hosts",
+    # zsh: =cmd, glob qualifiers and the (e) flag run code
+    "=gh pr close 1 -d",
+    "ls *(e:'gh pr close 1 -d':)",
+    "x='$(gh pr close 1 -d)'; echo ${(e)x}",
 ]
 
 ALLOW = [
@@ -171,6 +200,8 @@ ALLOW = [
     'gh pr create --body "$(cat body.md)" --head "$BRANCH"',
     "gh issue comment 1 --body-file ~/notes.md",
     "gh pr view 1 && cat <<'EOF'\nI don't mind\nEOF",
+    "gh pr create --title '(experimental) x' --body y",
+    "gh pr view 1; echo $'tab\\there'",
 ]
 
 
