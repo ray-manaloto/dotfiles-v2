@@ -1,0 +1,91 @@
+"""Fast-forward the Mac main checkout to a fetched origin/<ref> commit, or say why it cannot (stdlib only).
+
+One copy of the rule `pr:finish` (`tasks/py/pr_finish.py`) and the lock-step sync (`tasks/py/lockstep_sync.py`) both
+apply before they move the main checkout: it must be on <ref>, clean, and its HEAD an ancestor of the target commit.
+Nothing here resets, stashes or checks out; a refusal leaves the checkout exactly as it was and names the reason.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+FETCH_TIMEOUT_S = 120
+
+
+def _git(
+    root: str | Path, *args: str, timeout: float = 60
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(root), "-c", "core.hooksPath=/dev/null", *args],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def fetch(root: str | Path, ref: str) -> str:
+    """Fetch origin/<ref> by name into its tracking ref; "" on success, else the reason."""
+    try:
+        done = _git(
+            root,
+            "fetch",
+            "-q",
+            "--no-tags",
+            "origin",
+            f"+refs/heads/{ref}:refs/remotes/origin/{ref}",
+            timeout=FETCH_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"git fetch origin {ref} failed: {exc}"
+    if done.returncode != 0:
+        return f"git fetch origin {ref} failed (rc={done.returncode}): {done.stderr.strip()[:300]}"
+    return ""
+
+
+def refusal(root: str | Path, ref: str, tip: str | None = None) -> str:
+    """Why the checkout at `root` cannot fast-forward to `tip` ("" when it can). Without `tip` only the branch and
+    cleanliness are checked (the half of `pr:finish`'s preflight that runs before its fetch)."""
+    branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
+    if branch.returncode != 0:
+        return f"cannot read the branch of the main checkout {root}: {branch.stderr.strip()[:200]}"
+    name = branch.stdout.strip()
+    if name != ref:
+        return (
+            f"the main checkout {root} is on {name}, not {ref}; it cannot fast-forward"
+        )
+    status = _git(root, "status", "--porcelain")
+    if status.returncode != 0:
+        return f"cannot read the status of the main checkout {root}: {status.stderr.strip()[:200]}"
+    dirty = status.stdout.strip()
+    if dirty:
+        return (
+            f"the main checkout {root} is not clean ({len(dirty.splitlines())} path(s))"
+        )
+    if tip is not None:
+        behind = _git(root, "merge-base", "--is-ancestor", "HEAD", tip)
+        if behind.returncode != 0:
+            return f"the main checkout {root} has commits origin/{ref} lacks; it cannot fast-forward"
+    return ""
+
+
+def fast_forward(root: str | Path, ref: str, tip: str) -> str:
+    """Move the checkout to commit `tip` with `git merge --ff-only`; "" when HEAD is `tip` afterwards, else why not.
+
+    A checkout already at `tip` is left alone before any other check, so an untracked file there never fails a no-op.
+    """
+    head = _git(root, "rev-parse", "HEAD").stdout.strip()
+    if head and head == tip:
+        return ""
+    reason = refusal(root, ref, tip)
+    if reason:
+        return reason
+    merged = _git(root, "merge", "--ff-only", "-q", tip)
+    if merged.returncode != 0:
+        return f"git merge --ff-only {tip[:12]} in {root} failed: {(merged.stderr or merged.stdout).strip()[:300]}"
+    after = _git(root, "rev-parse", "HEAD").stdout.strip()
+    if after != tip:
+        return f"the main checkout {root} is at {after[:12]} after the fast-forward, not {tip[:12]}"
+    return ""

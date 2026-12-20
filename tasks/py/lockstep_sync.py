@@ -68,6 +68,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import main_checkout_ff
 from image_inputs import copy_sources
 
 RECEIPT_VERSION = 1
@@ -1690,13 +1691,20 @@ def _stop_leaf_groups(procs: list[subprocess.Popen]) -> None:
         signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
 
-def repair_floor_before_targets(wanted: list[str], held: dict, root: Path) -> str:
-    """Check the host mise binary once before the targets start; returns an error text, "" when fine or skipped.
+def repair_floor_before_targets(
+    wanted: list[str], held: dict, root: Path, ref: str = "main", sha: str = ""
+) -> str:
+    """Make this host ready before the targets start; returns an error text, "" when fine or skipped.
 
     Every target (mac, pc, vm, ctr-*, proj-*) runs `mise -C ... run` on this host, in parallel with the mac target, so a
     binary below the floor would fail all of them with the same version error: the caller stops the run instead. The
     binary is moved only when the mac target runs (a hold also holds the binary update); otherwise a too-old binary
-    stops the run with the command for a person."""
+    stops the run with the command for a person.
+
+    When the mac target runs and `sha` is given, the main checkout is also fast-forwarded to it (#1073): a merge that no
+    `pr:land` followed (Renovate automerge, `mise upgrade --pr`) leaves it behind, and `container:up` and every
+    rollout-verify read its HEAD. The order is the one `pr:finish` uses: refuse early when it cannot fast-forward (not on
+    <ref>, dirty, or holding commits origin lacks), check the floor at the incoming sha, then move it."""
     runnable = [
         name
         for name in wanted
@@ -1705,20 +1713,38 @@ def repair_floor_before_targets(wanted: list[str], held: dict, root: Path) -> st
     if not runnable:
         return ""
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    main_root = Path(common).parent if common else root
+    before = git(main_root, "rev-parse", "HEAD") or ""
+    move = bool(sha) and "mac" in runnable and before != sha
+    if move:
+        reason = main_checkout_ff.refusal(main_root, ref, sha)
+        if reason:
+            return f"cannot fast-forward the main checkout to origin/{ref} {sha[:12]}: {reason}"[
+                :900
+            ]
     rc, text = run_floor_repair(
-        Path(common).parent if common else root, update="mac" in runnable
+        main_root, update="mac" in runnable, ref=sha if move else "HEAD"
     )
-    if rc == 0:
-        return ""
-    return f"host mise does not meet the checkout's min_version and was not moved (rc={rc}): {text}"[
-        :900
-    ]
+    if rc != 0:
+        return f"host mise does not meet the checkout's min_version and was not moved (rc={rc}): {text}"[
+            :900
+        ]
+    if move:
+        reason = main_checkout_ff.fast_forward(main_root, ref, sha)
+        if reason:
+            return f"cannot fast-forward the main checkout to origin/{ref} {sha[:12]}: {reason}"[
+                :900
+            ]
+        sys.stderr.write(
+            f"sync:all: fast-forwarded the main checkout {main_root} {before[:12]} -> {sha[:12]}\n"
+        )
+    return ""
 
 
 def run_floor_repair(
-    repo: Path, script: Path | None = None, update: bool = True
+    repo: Path, script: Path | None = None, update: bool = True, ref: str = "HEAD"
 ) -> tuple[int, str]:
-    """Run `mise_host_floor.py ensure` for the main checkout HEAD in its own process group; (rc, stderr tail).
+    """Run `mise_host_floor.py ensure` for `ref` (default the main checkout HEAD) in its own process group; (rc, stderr tail).
 
     Its own group, so a cancellation (SIGTERM raises SystemExit here) kills the self-update and anything it started
     instead of leaving them running after the runner lock is released. stderr goes to a file so a grandchild that
@@ -1734,7 +1760,7 @@ def run_floor_repair(
                 "--repo",
                 str(repo),
                 "--ref",
-                "HEAD",
+                ref,
                 *([] if update else ["--no-update"]),
             ],
             stdin=subprocess.DEVNULL,
@@ -2027,6 +2053,13 @@ def _cmd_run_locked(
     wanted: list[str],
 ) -> int:
     started = time.time_ns()
+    # Resolve the real tip, not a stale tracking ref: `sync:watch` sees a merge with `git ls-remote` only, and a merge no
+    # `pr:land` followed was never fetched here. A failed fetch keeps the tracking ref (the run still syncs what it has).
+    fetch_error = main_checkout_ff.fetch(root, ref)
+    if fetch_error:
+        sys.stderr.write(
+            f"sync:all: WARNING: {fetch_error}; using the cached origin/{ref}\n"
+        )
     sha = git(root, "rev-parse", f"origin/{ref}")
     if args.sha and sha and sha != args.sha:
         # The sha main CI verified is no longer the tip (a newer land moved it while this run queued): sync
@@ -2069,7 +2102,7 @@ def _cmd_run_locked(
         found, discovery_error = discover_proj()
         wanted += found
     wanted = list(dict.fromkeys(wanted))
-    repair_error = repair_floor_before_targets(wanted, held, root)
+    repair_error = repair_floor_before_targets(wanted, held, root, ref, sha)
     if repair_error:
         # Every target runs mise on this host and would fail on the same version error: stop before spawning any.
         receipt = make_receipt(
@@ -2197,6 +2230,12 @@ def _cmd_run_locked(
                 and tip != sha
                 and (not args.sha or ci_state(root, tip, ref)[0] == "success")
             ):
+                # The mac target syncs from the main checkout: move it (floor first) to the tip it is retried at, or
+                # keep its first attempt with the reason.
+                moved_error = repair_floor_before_targets(failed, held, root, ref, tip)
+                if moved_error:
+                    sys.stderr.write(f"sync:all: drift retry: {moved_error}\n")
+                    failed = [n for n in failed if n != "mac"]
                 for n in (
                     failed
                 ):  # keep the first attempt's output; the leaf rewrites <name>.log

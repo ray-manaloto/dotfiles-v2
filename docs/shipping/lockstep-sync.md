@@ -107,6 +107,14 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   going; a job that both events run is not waited for, because the merge_group run already passed that job on the same
   sha. A push run that goes red after the verdict does not change the receipt. A drift retry reads the new tip's push run once
   before retrying; the next sync run, which the moved tip always queues, writes that tip's verdict.
+- **Main checkout fast-forward (#1073):** a merge that no `pr:land` follows (Renovate automerge, the hourly
+  `mise upgrade --pr` auto-merge) leaves the Mac main checkout behind, and `container:up` and every rollout-verify read its
+  HEAD. `run` first fetches `origin/<ref>` by name (`sync:watch` only ran `git ls-remote`), then, when the `mac` target runs
+  (selected and not held) and the main checkout is not already at the sha, moves it with `git merge --ff-only <sha>`
+  before any target starts. It refuses, and the run fails closed before spawning a target with a receipt `error` naming the
+  reason, when the checkout is on another branch, is not clean, or holds commits `origin/<ref>` lacks. The order is
+  `pr:finish`'s: refuse early, check the host mise floor at the incoming sha, then move. The checks live once in
+  `tasks/py/main_checkout_ff.py`, shared with `pr:finish`. A drift retry moves the checkout to the retried tip the same way.
 - **Main CI gate:** otherwise only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded
   `success` is synced. Running, queued or missing: wait, coalescing to the newest sha. Cancelled by a newer merge: wait for
   the newer sha. Red or timed out (`DOTFILES_LOCKSTEP_CI_TIMEOUT`): write a `skipped` receipt and a loud warning, no sync.
@@ -149,7 +157,8 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   when `main` moved it appends a `dev.dotfiles-v2.main.changed` event (CloudEvents JSON: `data.sha`, `data.previous_sha`) and,
   unless that sha is already the last all-target success, calls `sync:all --trigger` (coalesced, CI-gated). The
   `sync-watch-fallback` cron (every 2 hours) also retriggers when the last success still differs from `main`, which retries a failed
-  run. `mise run sync:now` is the on-demand one-liner (`sync:watch --force`). `gh event listen` only streams pull-request
+  run. Latency for any merge to `main`, landed or not: the sync starts within 5 minutes, then waits for that sha's main CI;
+  a failed run is retried within 2 hours (event mode never retriggers a sha it already triggered). `mise run sync:now` is the on-demand one-liner (`sync:watch --force`). `gh event listen` only streams pull-request
   resources, so it cannot see a push to `main`; a GitHub webhook needs a public ingress and a secret (owner step, not done).
   Subscribe without touching the producer: `tail -F ~/.local/state/dotfiles-v2/events/events.jsonl`, or drop an executable in
   `~/.config/dotfiles-v2/hooks/dev.dotfiles-v2.main.changed.d/` (or `all.d/`); it gets the event JSON on stdin, a 30 s limit, and
