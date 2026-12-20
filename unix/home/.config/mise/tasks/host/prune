@@ -94,7 +94,7 @@ else
 fi
 
 # 2. Orphaned command-wrappers/bin/* not declared in [wrappers.*]
-# 3. Stale unconfigured mise plugins and orphaned dirs in ~/.local/share/mise/plugins/
+# 3. Stale unconfigured mise plugins and orphaned dirs in ~/.local/share/mise/plugins/ (kept while versions remain installed under them)
 # 3c. Inactive orphaned <tool>-<8-char> mise staging/install dirs (with LaunchAgents protection)
 # 3d. Disabled backend data directories (`conda-packages`, `dotnet-root`) when unused
 # 4. Retired stopped pitchfork entries
@@ -131,6 +131,7 @@ from mise_staging_prune import (
     prune_staging,
     install_reference_reasons,
 )
+from project_wrappers import config_wrappers, ownership
 
 mise_dir = home / ".config" / "mise"
 state_dir = Path(os.environ.get("MISE_STATE_DIR", str(home / ".local" / "state" / "mise")))
@@ -272,7 +273,18 @@ def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str]]:
                 continue
             if not target.is_file() or _is_ignored(target, ignored_prefixes):
                 continue
+            # A live tracked config of an owned project (a lead's project or worktree in use) owns its [wrappers];
+            # third-party, ignored and removed configs leave orphans (host-hygiene applies the same rule, #140).
             _collect_tools_from_toml(target, used_tools)
+            names = config_wrappers(target)  # git runs only for a config that declares [wrappers]
+            if not names:
+                continue
+            state = ownership(target)
+            if state == "unknown":
+                # Never delete on an undecided state: keep the wrappers of a config whose origin git cannot read.
+                print(f"SKIP  wrapper ownership unknown (git could not read the origin of {target}); keeping {sorted(names)}")
+            if state != "not-owned":
+                declared_wrappers.update(names)
     return declared_wrappers, used_tools
 
 
@@ -311,8 +323,41 @@ try:
 except (OSError, subprocess.SubprocessError):
     registered_plugins = []
 
+_PLUGIN_BACKENDS = ("vfox:", "vfox-backend:", "asdf:")
+
+
+def plugin_keeps_installs(name: str) -> bool:
+    """True when installs/<name> still holds versions a plugin named <name> may serve.
+
+    mise names a plugin dir and its tool's install dir after the same short name. Removing the plugin
+    while versions stay installed leaves installs mise cannot use, and `mise doctor` then fails with
+    "plugin <name> is not installed" (#1055). Only native `mise prune` removes versions; this keeps the
+    plugin until they are gone. An install whose metadata names a non-plugin backend (core, aqua, ...)
+    is not the plugin's; anything unreadable or incomplete counts as the plugin's.
+    """
+    tool_dir = installs_dir / name
+    try:
+        # A version is a visible entry that exists: not .DS_Store or legacy .mise.backend metadata, not a dangling link.
+        entries = [p for p in tool_dir.iterdir() if not p.name.startswith(".") and p.exists()]
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    if not entries:
+        return False
+    try:
+        full = tomllib.loads((tool_dir / ".mise.backend.toml").read_text(encoding="utf-8")).get("full")
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return True
+    # Released only for a backend-qualified non-plugin `full` (core:node, aqua:...); a bare name is unverified.
+    return not (isinstance(full, str) and ":" in full and not full.startswith(_PLUGIN_BACKENDS))
+
+
 for plugin in registered_plugins:
     if plugin in configured_plugin_tokens:
+        continue
+    if plugin_keeps_installs(plugin):
+        print(f"KEEP  stale mise plugin: {plugin} (versions remain in installs/{plugin}; it can go once they are uninstalled, by mise prune or by hand)")
         continue
     if apply:
         subprocess.run(["mise", "-C", str(home), "plugins", "uninstall", plugin], check=False)
@@ -323,6 +368,9 @@ for plugin in registered_plugins:
 if plugins_dir.is_dir():
     for pdir in sorted(plugins_dir.iterdir()):
         if pdir.name in configured_plugin_tokens:
+            continue
+        if plugin_keeps_installs(pdir.name):
+            print(f"KEEP  orphan plugin dir: {pdir} (versions remain in installs/{pdir.name}; it can go once they are uninstalled, by mise prune or by hand)")
             continue
         if apply:
             if pdir.is_symlink() or pdir.is_file():

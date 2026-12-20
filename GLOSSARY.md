@@ -50,6 +50,14 @@ _Avoid_: Allowed command, trusted task
 The automatic rollout of every merged change on `main` to every target, verified on each, with no manual step.
 _Avoid_: Deploy, mirror
 
+**Rollout verdict**:
+Whether a lock-step sync actually delivered the merged change to a target: the target runs the synced commit with its declared dotfiles and locked tools in place. A failed rollout verdict blocks further merges until it is fixed or deliberately overridden.
+_Avoid_: Sync status, deploy result
+
+**Health verdict**:
+Whether a target's own checks passed after a lock-step sync, judged separately from the rollout. It is shown wherever sync results are read but never blocks a merge, because a busy target can fail a check for reasons the merged change did not cause.
+_Avoid_: Doctor status, target status
+
 **Held target**:
 A target the lock-step sync skips on purpose while the rest proceeds, until the hold is cleared. Holding `pc` also holds the guests on it.
 _Avoid_: Paused target, frozen target

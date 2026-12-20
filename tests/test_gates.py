@@ -544,6 +544,19 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
             ".github/workflows/ci.yml:1=2026.11.13 is below the floor" in e
             for e in p_errs
         )
+        # mise-action's min_version is required and is a floor like min_version in the configs (#1047).
+        assert any(
+            "ci.yml:1 uses jdx/mise-action without `min_version:`" in e for e in p_errs
+        )
+        (root / ".github" / "workflows" / "ci.yml").write_text(
+            "      - uses: jdx/mise-action@abc  # v5\n        with:\n          version: 2026.11.14\n"
+            "          min_version: 2026.11.13\n",
+            encoding="utf-8",
+        )
+        assert any(
+            "floor skew detected" in e and "ci.yml:1 min_version=2026.11.13" in e
+            for e in doc_mod.check_mise_version_parity(root)
+        )
         # A missing task with callers present fails; it is never a skip.
         task.unlink()
         assert any(
