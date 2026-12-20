@@ -1228,3 +1228,10 @@ def test_strict_dotfiles_check_is_an_allowlist_and_fails_on_orphans(tmp_path) ->
     }
     proc = _land_dotfiles_strict(tmp_path / "orphan", orphan)
     assert proc.returncode == 1 and "~/.old=orphaned" in proc.stderr + proc.stdout
+    assert (
+        "dot apply --prune" in proc.stderr + proc.stdout
+    )  # dot apply alone never clears an orphan
+    stateless = {"files": [{"target": "~/.a"}], "edits": []}
+    assert (
+        _land_dotfiles_strict(tmp_path / "stateless", stateless).returncode == 1
+    )  # fail closed

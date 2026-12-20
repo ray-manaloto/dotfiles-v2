@@ -1329,6 +1329,9 @@ def cmd_target(args: argparse.Namespace) -> int:
             ) as exc:  # any health error must leave the rollout verdict intact
                 log.write(f"sync:all: health stopped by an error: {exc!r}\n")
                 health_failed.append(f"health error: {type(exc).__name__}")
+                steps.append(
+                    {"name": "health error", "rc": 1, "seconds": 0.0}
+                )  # health.rc is never 0 here
         if cleanup_rc and health_ran:
             health_failed.append("image housekeeping")
 

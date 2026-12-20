@@ -62,9 +62,14 @@ def label(e):
     return "%s (%s)" % (where, e["edit"]) if e.get("edit") else where
 def failing(e, states):
     st = e.get("state")
-    if strict:
-        return bool(st) and st not in HEALTHY
+    if strict:  # fail closed: a missing state is not a healthy one
+        return st not in HEALTHY
     return st in states
+def hint(names):
+    # dot apply never removes an orphan; only --prune does (it deletes the file, so the owner decides).
+    if any(n.endswith("=orphaned") or n.endswith("=orphaned_changed") for n in names):
+        return "; orphaned entries are files mise would remove: review them, then run mise -C ~ dot apply --prune"
+    return ""
 def named(es, states):
     return sorted("%s=%s" % (label(e), e.get("state")) for e in es if failing(e, states))
 try:
@@ -82,7 +87,7 @@ try:
         print("OK dotfiles already match the rendered sources")
         sys.exit(0)
     if not apply:
-        print("FAIL dotfiles differ from the rendered sources: %s" % ", ".join(before))
+        print("FAIL dotfiles differ from the rendered sources: %s%s" % (", ".join(before), hint(before)))
         sys.exit(1)
     p = sh("mise", "-C", home, "dot", "apply")
     if p.returncode:
@@ -90,7 +95,7 @@ try:
         sys.exit(1)
     after = named(entries(), FAIL_STATES)
     if after:
-        print("FAIL still differ after dot apply: %s" % ", ".join(after))
+        print("FAIL still differ after dot apply: %s%s" % (", ".join(after), hint(after)))
         sys.exit(1)
     print("APPLIED %d dotfile entries: %s" % (len(before), ", ".join(before)))
 except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
