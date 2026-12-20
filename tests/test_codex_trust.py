@@ -295,6 +295,14 @@ def test_inspect_and_repair_hook_trust_fixes_modified_unmigrated_and_orphans(
             CodexHookStatus.UNTRUSTED,
         ),
         ("learn-hooks.json", "Stop", 0, "stop", CodexHookStatus.MODIFIED),
+        # compact-rulings re-inject after a Codex compaction (owner 2026-12-19).
+        (
+            "learn-hooks.json",
+            "SessionStart",
+            1,
+            "sessionStart",
+            CodexHookStatus.UNTRUSTED,
+        ),
     ],
 )
 def test_check_fails_on_declared_user_hook_drift_and_repair_trusts_it(

@@ -63,8 +63,37 @@ It audits the file mise manages even when a command uses a temporary `CODEX_HOME
 Run it after applying the merge, since a missing file fails the check. Remove each temporary
 exception when its disposition is settled in [#970](https://github.com/ray-manaloto/dotfiles-v2/issues/970).
 
-Codex auto-compaction stays at its documented default: no `model_auto_compact_token_limit` is
-managed (<https://developers.openai.com/codex/config-reference>: "unset uses model defaults").
+Compaction (owner rulings 2026-12-19; D149 for Claude; research in
+`docs/research/2026-12-19-auto-compaction.md`):
+
+- Claude keeps its built-in window: no `autoCompactWindow`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
+  `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, `DISABLE_AUTO_COMPACT`, `DISABLE_COMPACT` or
+  `idleCompaction: false`. The `compact-rulings` mod
+  (`unix/home/.local/share/claude-mods/compact-rulings`, loaded through `CLAUDE_CODE_PLUGIN_DIRS`)
+  adds a PreCompact hook whose plain stdout tells the summary to keep owner rulings verbatim, the
+  active plan's open request lines, and PRs, shas and worktrees in flight. Subagents keep the
+  default window too; the warn-only `subagent-compaction-report` lists those that compacted or
+  passed 400K in the last 7 days so oversized tasks get split (#711).
+- Codex keeps its built-in per-model threshold ("Built-in default + compact_prompt"): no
+  `model_auto_compact_token_limit` is managed (<https://developers.openai.com/codex/config-reference>:
+  "unset uses model defaults"). `compact_prompt` in `assets/codex/config-common.toml` repeats the
+  Codex default prompt plus the same instructions. Codex 0.179.0 uses it only for local
+  compaction; the built-in OpenAI provider compacts remotely and does not send it, so it stays for
+  local compaction only. After every compaction ("Re-inject after compaction"), a second
+  SessionStart group in `assets/codex/learn-hooks.json` (matcher `compact`, after the learn group,
+  because a merge fragment replaces any array it declares) runs the mod's script with
+  `--codex-session-start`. It adds the checkout, branch, active plan path and open
+  request lines as `hookSpecificOutput.additionalContext` (at most 8,000 bytes, under Codex's
+  2,500-token spill limit) before the next model request. It can only re-inject what is on disk: a
+  ruling that lived only in the conversation survives a Codex compaction only if the remote
+  summary kept it, so the text points the model at `docs/decisions/decisions-log.md` and the plan.
+  Codex skips compact SessionStart hooks in subagent threads. `codex:hook-trust --repair` trusts
+  the hook like the dcg and learn hooks.
+- opencode keeps its default `buffer` ("Leave the opencode default").
+- The `compaction-d149` doctor check fails on any of the Claude keys above (managed or live), on a
+  managed or live Codex `model_auto_compact_token_limit`, and on a `compact_prompt` that lost a
+  line of the mod's instructions; `compact-rulings-mod` checks the mod, the Codex re-inject hook
+  (declaration, JSON output) and their deployment.
 
 OpenCode plugins are declared in opencode.json's v2 `plugins` array (for example
 `graphify-opencode@1.1.1`) and mirrored in `assets/reviewer-plugins.json`;
