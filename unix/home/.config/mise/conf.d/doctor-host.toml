@@ -152,3 +152,36 @@ description = "The running pitchfork supervisor runs the installed pitchfork ver
 run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else MISE_AUTO_INSTALL=0 mise -C ~ run -q host:pitchfork-refresh --check; fi'
 hint = "Run `mise -C ~ run host:pitchfork-refresh`: it prints the daemons it stops, restarts the supervisor through its launchd job (kickstart -k) or, for an auto-started one, `pitchfork supervisor start --force`, and fails unless the new one answers on the installed version. Never run `supervisor start --force` against the launchd-managed supervisor. The lock-step sync runs the refresh on every target."
 timeout = "300s"
+
+# #1096: an agent harness's Bash-tool timeout can return while the command runs on, and pr:land / worktree:rm then remove
+# the worktree under it (two scans sat 9h in removed worktrees). One rule everywhere: no process of this user keeps its
+# cwd in a removed directory under the worktree root. Mechanism per OS: /proc/<pid>/cwd on Linux (readlink appends
+# " (deleted)", so the reported path names no directory even when the worktree was recreated), lsof's cwd rows on macOS
+# (which print the old path); on both, a reported cwd that is not a directory is a removed one. Output names the
+# executable only (ps comm), never its arguments, which may carry credentials. Only processes with
+# no controlling terminal count: a harness's Bash-tool command has none, while a landed agent tab (its shell and harness
+# CLI) holds a pty and runs in that removed worktree until the tab is closed, which a lock-step sync right after the land
+# must not fail on.
+[doctor.checks.worktree-orphan-processes]
+description = "No process of this user without a controlling terminal has its working directory in a removed directory under the worktree root"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; exit 0; fi
+wt=$(mise -C ~ env -J | jq -r '.DOTFILES_WORKTREE_ROOT // ""'); [ -n "$wt" ] || { echo "worktree-orphan-processes: no worktree root" >&2; exit 1; }
+wt=$(cd "$wt" 2>/dev/null && pwd -P || printf '%s' "${wt%/}")
+tab=$(printf '\t')
+# Linux: only processes in this mount namespace; a guest sharing the host pid namespace also sees other guests' processes,
+# whose cwds do not exist here.
+if [ -d /proc/self ]; then mnt=$(readlink /proc/self/ns/mnt); rows=$(for p in /proc/[0-9]*; do [ -O "$p" ] || continue; [ "$(readlink "$p/ns/mnt" 2>/dev/null)" = "$mnt" ] || continue; c=$(readlink "$p/cwd" 2>/dev/null) || continue; printf '%s\t%s\n' "${p#/proc/}" "$c"; done)
+else rows=$(lsof -a -u "$(id -un)" -d cwd -Fpn 2>/dev/null | awk '/^p/ { p = substr($0, 2) } /^n/ { print p "\t" substr($0, 2) }'); fi
+# This shell always has a cwd, so no rows means the listing failed (lsof missing or refused): fail closed.
+[ -n "$rows" ] || { echo "worktree-orphan-processes: could not read any process working directory" >&2; exit 1; }
+bad=$(printf '%s\n' "$rows" | while IFS="$tab" read -r pid cwd; do
+  case "$cwd" in ("$wt"/*) ;; (*) continue ;; esac
+  [ ! -d "$cwd" ] || continue
+  t=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' '); case "$t" in ("?"|"??") ;; (*) continue ;; esac
+  ps -o pid=,etime=,comm= -p "$pid" 2>/dev/null
+done)
+[ -z "$bad" ] || { printf 'worktree-orphan-processes: process outlived its worktree: stop it by pid (pid, elapsed, executable):\n%s\n' "$bad" >&2; exit 1; }
+'''
+hint = "Each listed process runs in a worktree that pr:land or worktree:rm already removed: usually a command an agent's Bash tool timed out on, or a headless agent (claude -p, codex exec) that ran pr:land and has not exited yet. Stop it by pid: `kill <pid>`. The row runs on hosts, the VM and container guests alike; it fails closed when lsof (macOS) or /proc (Linux) lists nothing. Issue #1096."
+timeout = "30s"
