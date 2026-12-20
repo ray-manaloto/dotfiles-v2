@@ -1,0 +1,16 @@
+{
+  "description": "compact-rulings: plain-stdout PreCompact instructions (owner rulings verbatim, active plan open requests, PRs/shas/worktrees in flight)",
+  "hooks": {
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/hooks/precompact_rulings.py\""
+          }
+        ]
+      }
+    ]
+  }
+}

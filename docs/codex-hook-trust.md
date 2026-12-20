@@ -24,7 +24,7 @@ started earlier fail their hooks until restarted.
 - Orphaned plugin `[hooks.state]` entries are advisory findings (WARN, no error); `--repair` prunes them.
 - A user hook is repo-declared only when it comes from the user `hooks.json` and its event, matcher, command, timeout and
   async flag all equal a hook declared in `assets/codex/dcg-hooks.json` or `learn-hooks.json` (dcg, heredoc hint,
-  planning guard, learn). `--repair` trusts exactly those, once, on every environment, after the hooks file is rendered.
+  planning guard, learn, compact re-inject). `--repair` trusts exactly those, once, on every environment, after the hooks file is rendered.
   A declared hook that is missing from `hooks.json` or changed there fails the check; `mise dot apply` re-renders
   `hooks.json`, then run `--repair`. Any other user hook, and every project hooks file, stays unapproved for review in
   Codex `/hooks` and is only a warning.

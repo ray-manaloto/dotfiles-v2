@@ -1,0 +1,8 @@
+{
+  "name": "compact-rulings",
+  "version": "0.1.0",
+  "description": "PreCompact hook: tells the compaction summary to keep owner rulings verbatim, the active plan's open requests, and PRs, shas and worktrees in flight",
+  "author": {
+    "name": "ray-manaloto"
+  }
+}

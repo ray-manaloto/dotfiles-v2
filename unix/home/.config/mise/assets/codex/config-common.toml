@@ -12,6 +12,34 @@ model_reasoning_effort = "medium"
 plan_mode_reasoning_effort = "medium"
 # `/review` model (docs: defaults to the session model); keep reviews on sol, spare astra.
 review_model = "gpt-6.2-sol"
+# Compaction (owner ruling 2026-12-19, "Built-in default + compact_prompt"): no
+# model_auto_compact_token_limit, so Codex keeps its built-in per-model threshold. compact_prompt
+# replaces Codex's summarization prompt, so it repeats the 0.179.0 default
+# (codex-rs/prompts/templates/compact/prompt.md) and adds the compact-rulings instructions, kept
+# line for line in step with the Claude mod (unix/home/.local/share/claude-mods/compact-rulings;
+# doctor check `compaction-d149`). Codex 0.179.0 reads it only for local compaction; the built-in
+# OpenAI provider compacts remotely (RemoteCompactionSupport::V2) and does not send it; there the
+# SessionStart compact hook in assets/codex/learn-hooks.json re-injects the plan state ("Re-inject
+# after compaction", 2026-12-19).
+compact_prompt = """
+You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.
+
+Include:
+- Current progress and key decisions made
+- Important context, constraints, or user preferences
+- What remains to be done (clear next steps)
+- Any critical data, examples, or references needed to continue
+
+Be concise, structured, and focused on helping the next LLM seamlessly continue the work.
+
+Compaction instructions (dotfiles-v2 compact-rulings):
+- Copy every owner ruling and every owner answer to a question verbatim, in quotes, with its date, the option label chosen, and its D-id or issue number; never paraphrase, merge or drop one.
+- Mark recommendations, option text the owner did not pick, and your own inferences as inferred; never upgrade them to rulings.
+- Keep the active PLAN_ID, its plan file path and every open request line of the plan verbatim.
+- Keep every pull request in flight with its number, state and head sha, every commit sha a receipt or merge names, and every worktree path and wt/* branch.
+- Keep each pending owner question and each "verify later" item as an open item.
+- Drop raw tool output, search results and superseded hypotheses.
+"""
 
 [features]
 multi_agent_v2 = true
