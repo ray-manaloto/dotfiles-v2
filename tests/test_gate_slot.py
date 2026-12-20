@@ -146,14 +146,9 @@ def test_first_eligible_lane_is_s1(tmp_path: Path, load: float, lane: str) -> No
     assert res.stdout.split() == [f"{lane}.lock"]
 
 
-@pytest.mark.parametrize(
-    ("cores", "available_lanes", "workers"),
-    [("2", 1, 2), ("4", 2, 2), ("8", 3, 2), ("12", 3, 4)],
-)
-# On macOS one lane per two physical cores, up to five (the stub sets the core count); Linux keeps three.
-def test_hardware_worker_budget(
-    tmp_path: Path, cores: str, available_lanes: int, workers: int
-) -> None:
+@pytest.mark.parametrize("cores", ["2", "4", "8", "12"])
+# One lane per two cores: the stub is the Mac physical core count, or the Linux budget (half of nproc).
+def test_hardware_worker_budget(tmp_path: Path, cores: str) -> None:
     slots = tmp_path / "slots"
     env = {
         "DOTFILES_GATE_NCPU": cores,
@@ -161,10 +156,10 @@ def test_hardware_worker_budget(
         "DOTFILES_GATE_LANE_COUNT": "5",
     }
     ran = gate(slots, 130, "--", "printenv", "PYTEST_XDIST_AUTO_NUM_WORKERS", **env)
-    expected = min(6, int(cores)) if sys.platform == "darwin" else workers
-    assert ran.returncode == 0 and ran.stdout.strip() == str(expected)
-    if sys.platform == "darwin":
-        available_lanes = min(5, int(cores) // 2)
+    assert ran.returncode == 0 and ran.stdout.strip() == str(min(6, int(cores)))
+    available_lanes = min(
+        5, int(cores) // 2 if sys.platform == "darwin" else int(cores)
+    )
     assert gate(slots, 130, "--status", **env).stdout.count(": free") == available_lanes
 
 
@@ -172,8 +167,8 @@ def test_hardware_worker_budget(
     ("gated", "ncpus", "inherited", "expected"),
     [
         (False, "", None, "6"),
-        (True, "12", None, "6" if sys.platform == "darwin" else "4"),
-        (True, "8", None, "6" if sys.platform == "darwin" else "2"),
+        (True, "12", None, "6"),
+        (True, "8", None, "6"),
         (True, "12", "2", "2"),
     ],
 )
@@ -341,14 +336,12 @@ def test_lane_admission_is_by_holder_count_even_at_load_130(
 
 
 @pytest.mark.parametrize("free", [True, False])
-def test_host_lane_ceiling_is_five_on_macos_three_on_linux(
-    tmp_path: Path, free: bool
-) -> None:
-    """Ten stubbed cores allow five Mac lanes and three Linux lanes; the next gate waits."""
+def test_host_lane_ceiling_with_ten_stubbed_cores(tmp_path: Path, free: bool) -> None:
+    """Ten stubbed cores allow five Mac lanes and ten Linux lanes (a budget of ten is twenty threads); the next gate waits."""
     slots = tmp_path / "slots"
     slots.mkdir()
-    limit = 5 if sys.platform == "darwin" else 3
-    wide = {"DOTFILES_GATE_LANE_COUNT": "5"}
+    limit = 5 if sys.platform == "darwin" else 10
+    wide = {"DOTFILES_GATE_LANE_COUNT": "12"}
     assert f"; {limit} lanes)" in gate(slots, 5, "--status", **wide).stdout
     held = [f"s{n}" for n in range(1, limit + (0 if free else 1))]
     fds = [hold_lane(slots, lane) for lane in held]
@@ -503,16 +496,23 @@ def test_only_one_concurrent_waiter_can_consume_a_grant(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("siblings", "workers"), [(0, 6), (1, 4), (2, 2), (3, 2), (4, 2)]
+    ("cores", "siblings", "workers"),
+    [
+        ("10", 0, 6),
+        ("10", 1, 4),
+        ("10", 2, 2),
+        ("10", 3, 2),
+        ("10", 4, 2),
+        ("12", 11, 1),
+    ],
 )
-@pytest.mark.macos_host
-@pytest.mark.skipif(sys.platform != "darwin", reason="Mac capacity policy")
-def test_mac_sizes_new_suite_by_busy_siblings(
-    tmp_path: Path, siblings: int, workers: int
+def test_new_suite_sized_by_busy_siblings(
+    tmp_path: Path, cores: str, siblings: int, workers: int
 ) -> None:
+    """Both platforms: six, four or two workers, then the budget shared among busy lanes, never below one."""
     slots = tmp_path / "slots"
     slots.mkdir()
-    held = [hold_lane(slots, lane) for lane in ("s2", "s3", "s4", "s5")[:siblings]]
+    held = [hold_lane(slots, f"s{n}") for n in range(2, 2 + siblings)]
     try:
         result = gate(
             slots,
@@ -520,8 +520,8 @@ def test_mac_sizes_new_suite_by_busy_siblings(
             "--",
             "printenv",
             "PYTEST_XDIST_AUTO_NUM_WORKERS",
-            DOTFILES_GATE_NCPU="10",
-            DOTFILES_GATE_LANE_COUNT="5",
+            DOTFILES_GATE_NCPU=cores,
+            DOTFILES_GATE_LANE_COUNT="1",
             PYTEST_XDIST_AUTO_NUM_WORKERS="6",
         )
         assert result.returncode == 0 and result.stdout.strip() == str(workers)
@@ -1462,6 +1462,48 @@ def test_refused_grant_remains_usable(
     )
 
 
+@pytest.mark.parametrize(
+    ("platform", "cores", "lanes"),
+    [
+        ("linux", 12, 12),
+        ("linux", 20, 12),
+        ("linux", 2, 2),
+        ("linux", 1, 1),
+        ("darwin", 12, 5),
+        ("darwin", 4, 2),
+    ],
+)
+def test_lane_limit_is_one_lane_per_two_cores(
+    monkeypatch: pytest.MonkeyPatch, platform: str, cores: int, lanes: int
+) -> None:
+    """Linux budget = nproc // 2, so the 24-thread host gets twelve lanes; macOS caps at five physical-core pairs."""
+    mod = load_module("gate_slot")
+    monkeypatch.setattr(mod.sys, "platform", platform)
+    monkeypatch.setattr(mod, "cpu_budget", lambda: cores)
+    monkeypatch.setattr(mod, "mac_physical_cores", lambda: cores)
+    assert mod.lane_limit() == lanes
+
+
+def test_release_held_frees_only_a_valid_inherited_lane(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = load_module("gate_slot")
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    monkeypatch.setenv("DOTFILES_GATE_SLOTS_DIR", str(slots))
+    monkeypatch.delenv("DOTFILES_GATE_HELD", raising=False)
+    assert mod.release_held() is None
+    fd = hold_lane(slots, "s12")
+    try:
+        monkeypatch.setenv("DOTFILES_GATE_HELD", f"s12:{fd}")
+        assert busy(slots / "s12.lock")
+        assert mod.release_held() == "s12"
+        assert not busy(slots / "s12.lock")
+        assert mod.release_held() is None  # already released: never re-taken
+    finally:
+        os.close(fd)
+
+
 def test_linux_cpu_budget_ignores_openmp_limits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1495,9 +1537,7 @@ def test_oversized_worker_override_does_not_crash_the_gate(tmp_path: Path) -> No
         "PYTEST_XDIST_AUTO_NUM_WORKERS",
         **env,
     )
-    assert ran.returncode == 0 and ran.stdout.strip() == (
-        "6" if sys.platform == "darwin" else "2"
-    )
+    assert ran.returncode == 0 and ran.stdout.strip() == "6"
 
 
 def heavy_run(

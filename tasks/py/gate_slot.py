@@ -1,7 +1,7 @@
 """Run a heavy gate while holding one of the shared host slots (kernel flock, no daemon, no reaping).
 
-Lanes `s1` .. `s5` are stable lock files `<dir>/s1.lock` .. `s5.lock`. Concurrency (the holder count: at most five on macOS, one
-lane per two physical cores; at most three on Linux, one per two budgeted CPUs) is the primary limit: any free lane admits a gate. The facade takes `flock(LOCK_EX | LOCK_NB)` on a lane file, makes that descriptor
+Lanes `s1` .. `s12` are stable lock files `<dir>/s1.lock` .. `s12.lock`. Concurrency (the holder count: one lane per two
+cores, at most five on macOS and twelve on Linux) is the primary limit: any free lane admits a gate. The facade takes `flock(LOCK_EX | LOCK_NB)` on a lane file, makes that descriptor
 inheritable and then `exec`s the gate command. No wrapper stays alive: the gate process itself holds the open file description,
 every child that inherits it keeps the lane busy, and the kernel frees the lane when the last holder exits or dies (SIGKILL included).
 
@@ -66,8 +66,8 @@ from functools import cache
 from pathlib import Path
 from typing import NoReturn
 
-LANES = ("s1", "s2", "s3", "s4", "s5")
-LINUX_MAX_LANES = 3
+LANES = tuple(f"s{n}" for n in range(1, 13))
+MAC_MAX_LANES = 5
 GRANT_FILE = "bypass-grants.jsonl"
 GRANT_TTL = 900
 MIN_REASON = 20
@@ -615,10 +615,11 @@ def write_label(fd: int, label: str, cmd: list[str]) -> None:
 
 
 def lane_limit() -> int:
-    """One lane per two physical cores on macOS (efficiency cores included, up to five); Linux keeps three."""
+    """One lane per two cores: macOS physical cores (efficiency cores included, up to five); Linux `nproc`, which
+    is twice the CPU budget (up to twelve). Pressure signals, not this count, hold a gate back on a busy host."""
     if sys.platform == "darwin":
-        return max(1, min(len(LANES), mac_physical_cores() // 2))
-    return max(1, min(LINUX_MAX_LANES, cpu_budget() // 2))
+        return max(1, min(MAC_MAX_LANES, mac_physical_cores() // 2))
+    return max(1, min(len(LANES), cpu_budget()))
 
 
 @cache
@@ -789,6 +790,27 @@ def nested_fd(base: Path) -> tuple[str, int] | None:
     return lane, fd
 
 
+def release_held() -> str | None:
+    """Unlock the lane this process inherited (`DOTFILES_GATE_HELD`) and return its name, or None when there is none.
+
+    For a gate that has finished its local work and only waits on another machine. Unlocking the shared open file
+    description frees the lane for every holder; a nested call that inherits the stale marker re-acquires."""
+    if not os.environ.get(HELD_ENV):
+        return None
+    try:
+        held = nested_fd(lock_dir(create=False))
+    except SystemExit:  # a missing lock dir means no inherited lane
+        return None
+    if held is None:
+        return None
+    lane, fd = held
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        return None
+    return lane
+
+
 def holder_pids(path: Path) -> str | None:
     """Holder pids from lsof; None when lsof is missing or fails (--status says so, never silent)."""
     if shutil.which("lsof") is None:
@@ -933,13 +955,12 @@ def exec_gate(
     # Never trust an inherited value, including through a valid nested holder.
     env.pop(SHIP_HELD_ENV, None)
     budget = cpu_budget()
-    workers = budget // lane_limit()
-    if sys.platform == "darwin":
-        siblings = sum(
-            lane_state(lane_path(base, other))[0] for other in LANES if other != lane
-        )
-        # Six, four or two workers for zero, one or two busy siblings; never below one when four or five lanes run.
-        workers = max(1, min(max(2, 6 - 2 * siblings), budget // (siblings + 1)))
+    siblings = sum(
+        lane_state(lane_path(base, other))[0] for other in LANES if other != lane
+    )
+    # Six, four or two workers for zero, one or two busy siblings, then the budget shared among the busy lanes
+    # (never below one); pressure signals bound the remaining oversubscription.
+    workers = max(1, min(max(2, 6 - 2 * siblings), budget // (siblings + 1)))
     requested = env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "")
     if requested.isdecimal():
         # An oversized digit string exceeds the interpreter's int limit and keeps the computed cap.

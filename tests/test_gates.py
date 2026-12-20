@@ -6241,7 +6241,7 @@ def test_pr_ship_git_adapter_maps_signal_to_shell_exit_status(tmp_path) -> None:
     assert observed.read_text(encoding="ascii") == "143"
 
 
-@pytest.mark.parametrize("lane", ["s1", "s5"])
+@pytest.mark.parametrize("lane", ["s1", "s5", "s12"])
 def test_pr_ship_successful_noop_push_releases_lane(tmp_path, lane: str) -> None:
     """A successful up-to-date Git push is still the release boundary, on every lane."""
     ship_case = tmp_path / "ship"

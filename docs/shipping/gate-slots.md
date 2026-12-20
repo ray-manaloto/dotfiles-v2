@@ -7,20 +7,21 @@ Do not write per-agent wrapper scripts. `gate:slot` is a thin facade (`tasks/gat
 home-built mkdir slots, `heavy`, `nlock`, `pueue` and mise lock pools (all of which admit a replacement while an orphaned
 gate still runs after their launcher dies).
 
-- **Lanes:** `s1.lock` to `s5.lock` under `$DOTFILES_GATE_SLOTS_DIR` (default `~/dev/tmp/gate-slots`, outside any
+- **Lanes:** `s1.lock` to `s12.lock` under `$DOTFILES_GATE_SLOTS_DIR` (default `~/dev/tmp/gate-slots`, outside any
   checkout). The first gate creates the directory with mode 0700 on each host or guest. Status is read-only. Never unlink or
   recreate a lock file: the lock lives on the inode. Tests use a temp dir.
 - **Capacity:** the worker budget is the Mac performance cores (physical cores on Intel) or half of Linux
   `nproc`, leaving room for the hub, embedding and runners. macOS allows one lane per two physical cores
   (efficiency cores included), at least one and at most five: five on the 8P+4E Mac, two on the 4-vCPU Tart VM.
-  Linux allows one lane per two budgeted CPUs, at most three, and divides the budget by that limit. Pressure
-  signals, not the lane count, hold a gate back when the host is busy (owner ruling 2026-12-20, see the decisions
-  log). On the 8P+4E Mac a new suite starts with six, four or two workers when zero, one or two sibling lanes are
-  occupied, and at most two (one when four are, since the eight-core budget divided by five lanes is one) beyond
-  that; pressure signals bound the remaining oversubscription. Running suites retain
-  their startup budget. An explicit smaller `PYTEST_XDIST_AUTO_NUM_WORKERS` caps either calculation.
+  Linux allows one lane per two `nproc` threads (one per budgeted CPU), at most twelve. Pressure
+  signals, not the lane count, hold a gate back when the host is busy (owner ruling 2026-12-20, D159 in the
+  decisions log). On both platforms a new suite starts with six, four or two workers when zero, one or two sibling
+  lanes are occupied, and at most two beyond that, never more than the budget divided by the busy lanes and never
+  below one; pressure signals bound the remaining oversubscription. Running suites retain
+  their startup budget. An explicit smaller `PYTEST_XDIST_AUTO_NUM_WORKERS` caps the calculation.
   Outside a gate the project defaults to six workers.
-  On the 24-thread remote host it gives three with four workers each. The runner containers in the organization's
+  On the 24-thread remote host it gives twelve lanes; a lone suite gets six workers and twelve busy lanes get one or
+  two each, about 24 in all. The runner containers in the organization's
   shared group have separate CPU and memory quotas and no host lane mount. The current lint job runs on hosted Ubuntu. Host-side wrappers <!-- env-policy: ok gate lanes are a host resource, a mechanism -->
   coordinate local gates. Runner provisioning and routing follow the separate runner decision in issue #395.
 - **Admission:** the holder count is the primary limit. A free lane admits under the pressure limits (`flock(LOCK_EX | LOCK_NB)`).
@@ -57,7 +58,9 @@ gate still runs after their launcher dies).
   is still running keeps the lane busy for exactly as long as any inheriting descendant lives.
   A directly gated `pr:ship` holds the lane through local gates and the Git pre-push hook, then explicitly unlocks it on
   successful push. Other worktrees can use the lane during the remote CI wait. A ship nested inside another gate keeps
-  the outer command's lane for its usual lifetime.
+  the outer command's lane for its usual lifetime. A standalone gated `pr:ship-gates` on the default remote path
+  unlocks its lane once the Mac-local legs finish, since the remote legs only wait on the guest; under `pr:ship`
+  (`DOTFILES_GATE_KEEP_LANE=1`) the lane stays for the push.
 - **Disk guard (exit 73):** a gate never starts while the data volume is at or above the fleet registry's `disk_fail_percent`
   (95%), the threshold `fleet:status` and the `disk-pressure` doctor check use. Waiting frees nothing, so it refuses at once with the
   free GiB and the `host:reclaim` remediation; a lead grant does not waive it. `--status` shows the disk use. The
