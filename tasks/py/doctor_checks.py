@@ -8400,6 +8400,8 @@ def _mcp_plugin_declares_server(root: Path, harness: str) -> bool:
 def _mcp_live_plugins(home: Path, harness: str, names: set[str]) -> set[str]:
     if not names:
         return set()
+    if harness == "opencode":
+        return set(names)
     if harness == "claude":
         registry = home / ".claude/plugins/installed_plugins.json"
         if not registry.is_file():
