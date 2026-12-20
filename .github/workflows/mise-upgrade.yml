@@ -12,8 +12,8 @@ name: mise-upgrade
 on:
   schedule:
     # Hourly (owner ruling 2026-12-19); the gate job skips hours that are not a multiple of MISE_UPGRADE_EVERY_HOURS.
+    # The 00:07 UTC run on the 1st (hour 0 is always due) also runs the monthly groups.
     - cron: '7 * * * *'
-    - cron: '0 7 1 * *'
   workflow_dispatch:
     inputs:
       group:
@@ -27,15 +27,12 @@ on:
 
 permissions: {}
 
-# A running run is never cancelled, but GitHub keeps only one pending run per group and drops an older pending one.
-# So the hourly runs share one queue (a dropped hourly run is covered by the next), and the monthly run, group
-# dispatches and each rebase dispatch get their own queue, which an hourly run never displaces.
+# One queue for every run: only one run at a time moves branches and decides auto-merge, so no run re-arms a pull
+# request another run has disarmed before its push. A running run is never cancelled; GitHub keeps one pending run
+# and drops an older pending one, which the next hourly run covers (the monthly groups ride the 00:07 run on the
+# 1st, not a run of their own). A pending owner dispatch can be replaced the same way: dispatch it again.
 concurrency:
-  group: >-
-    ${{ github.workflow }}-${{ inputs.rebase && format('rebase-{0}', inputs.rebase)
-    || (github.event.schedule == '0 7 1 * *' && 'monthly')
-    || (github.event_name == 'workflow_dispatch' && 'dispatch')
-    || 'hourly' }}
+  group: ${{ github.workflow }}
   cancel-in-progress: false
 
 defaults:
@@ -44,7 +41,7 @@ defaults:
 
 jobs:
   # The cadence: repository variable MISE_UPGRADE_EVERY_HOURS (default 1) runs the hourly schedule only in UTC
-  # hours that are a multiple of it. The monthly schedule and dispatch always run.
+  # hours that are a multiple of it (hour 0 always is). Dispatch always runs.
   gate:
     name: Cadence
     if: ${{ github.repository == 'ray-manaloto/dotfiles-v2' && github.ref == 'refs/heads/main' }}
@@ -65,7 +62,7 @@ jobs:
             exit 1
           fi
           due=true
-          if [[ "${GITHUB_EVENT_NAME}" == schedule && "${SCHEDULE}" == '7 * * * *' ]] && (( 10#$(date -u +%H) % EVERY != 0 )); then
+          if [[ "${GITHUB_EVENT_NAME}" == schedule ]] && (( 10#$(date -u +%H) % EVERY != 0 )); then
             due=false
           fi
           echo "every ${EVERY}h: due=${due}"
@@ -161,6 +158,7 @@ jobs:
       # dispatch with `rebase` redoes that one pull request only. mise itself refuses an unticked box, a pull
       # request from another repository and a checkout that is not the latest main.
       - name: Open or update the upgrade pull requests
+        id: upgrade
         env:
           # No global config: the tools group reads unix/home/.config/mise as its own project config (a config
           # that is also the global one gives the group no tools).
@@ -196,11 +194,14 @@ jobs:
               fi
             done < "${RUNNER_TEMP}/prs.tsv"
           fi
-          case "${GITHUB_EVENT_NAME}:${SCHEDULE}" in
-            "schedule:0 7 1 * *") mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups monthly) ;;
-            schedule:*) mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups scheduled) ;;
-            *) mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups dispatch "${GROUP}") ;;
-          esac
+          if [[ "${GITHUB_EVENT_NAME}" == schedule ]]; then
+            mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups scheduled)
+            if [[ "$(date -u +%d%H)" == 0100 ]]; then
+              mapfile -t -O "${#groups[@]}" groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups monthly)
+            fi
+          else
+            mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups dispatch "${GROUP}")
+          fi
           [[ "${#groups[@]}" -gt 0 ]]
           mise upgrade --pr "${groups[@]}" || rc=1
           exit "${rc}"
@@ -212,12 +213,15 @@ jobs:
       # uv provider does not list in the body. Only this App's own pull requests from this repository count, and
       # every one is decided again on each run: mise force-pushes a branch when a newer update arrives, so a pull
       # request armed for a minor update is disarmed when it now carries a major one. The step before the groups
-      # already disarmed every armed one, so here `armed` is true only when that step failed.
+      # already disarmed every armed one, so here `armed` is true only when that step failed. After an upgrade step
+      # that did not succeed, a branch may hold a push whose body was never rewritten, so nothing is armed: the next
+      # successful run decides those pull requests again.
       - name: Arm or disarm auto-merge
         if: ${{ always() && steps.app.outputs.token != '' }}
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
+          UPGRADE: ${{ steps.upgrade.outcome }}
         run: |
           gh pr list --state open --limit 100 --json number,headRefName,body,autoMergeRequest,author,isCrossRepository \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
@@ -231,6 +235,9 @@ jobs:
               verdict="hold: cannot read the pull request diff"
             fi
             echo "#${number} ${branch} (armed=${armed}): ${verdict}"
+            if [[ "${verdict}" == arm && "${UPGRADE}" != success ]]; then
+              verdict="hold: the upgrade step ended ${UPGRADE}"
+            fi
             if [[ "${verdict}" == arm && "${armed}" == false ]]; then
               gh pr merge --auto --squash "${number}" </dev/null
             elif [[ "${verdict}" != arm && "${armed}" == true ]]; then

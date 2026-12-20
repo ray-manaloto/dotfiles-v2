@@ -39,9 +39,6 @@ run = "bun install --frozen-lockfile --ignore-scripts"
 
 [deps.bootstrap-pins.upgrade]
 files = [
-  "mise.toml",
-  "unix/home/.config/mise/config.toml",
-  "tasks/env/doctor",
   "tasks/vm/up",
   "tasks/pc/up",
   "docker/ubuntu/Dockerfile",

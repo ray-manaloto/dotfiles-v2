@@ -16,7 +16,7 @@ Renovate and `deps:bulk` were removed when this replaced them (refs #1004). apt 
 | `tools` | Every tool in `unix/home/.config/mise` (base config and the `pc` and `container` overlays, their locks and `locks/` sidecars), Tailscale included, raising exact pins (`bump`) | scheduled | yes, unless a tool's major version moves |
 | `ollama` | `ollama` (pinned only in `config.pc.toml`) | scheduled | no: CI never installs it, so the pc proves it |
 | `held-hk`, `held-agentsview`, `held-hk-config`, `held-herdr-mods` | hk; agentsview; the `hk.pkl` hk-config commit; `HERDR_MODS_PIN` in `config.macos.toml` (private repository, read with its own App token) | dispatch only | no |
-| `mise` | the mise release and packslip at every pin site (`bootstrap-pins` provider) | scheduled | no: a new floor needs a live proof on every environment (#858) |
+| `mise` | the mise release and packslip at every binary pin site (`bootstrap-pins` provider); never the `min_version` floors, which rise by hand once every host runs the release | scheduled | no: a new floor needs a live proof on every environment (#858) |
 | `python` | `uv.lock` (`uv lock --upgrade`, mise's built-in `uv` provider) | scheduled | yes, unless a package's major version moves in `uv.lock` |
 | `npm` | `tasks/doctor/.deps` | scheduled | yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
 | `actions` | GitHub Actions in `.github/workflows` (arbitre, `actions.lock`) | scheduled | yes; a major opens its own pull request, never auto-merged |
@@ -25,7 +25,7 @@ Renovate and `deps:bulk` were removed when this replaced them (refs #1004). apt 
 | `llvm-major` | the same, raising the `"23"` request | dispatch only | no: the Dockerfile's `/usr/lib/llvm-<major>` paths move by hand |
 | `gha-runner` | the pc runner image pins (`RUNNER_VERSION@digest`, `SCCACHE_VERSION`, `UV_VERSION`) | scheduled | yes; a major opens its own pull request |
 | `images` | the scrutiny unit and the mac-agent compose image (tag and digest) | scheduled | yes; a major opens its own pull request |
-| `codex-marketplaces` | the three commit-pinned Codex marketplaces in `reviewer-plugins.json` | monthly (1st) | no: every bump re-prompts Codex hook approval |
+| `codex-marketplaces` | the three commit-pinned Codex marketplaces in `reviewer-plugins.json` | monthly (1st, 00:07 UTC run) | no: every bump re-prompts Codex hook approval |
 
 Preview what each group would open: `MISE_EXPERIMENTAL=1 mise upgrade --pr --dry-run --json`. Run a held group
 by dispatching the workflow with `group` set to its name (a glob also works).
@@ -60,8 +60,10 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
 
 - **Cadence.** It runs hourly (cron `7 * * * *`; owner ruling 2026-12-19, "i want the dependency update to run
   hourly (make configurable)"). The repository variable `MISE_UPGRADE_EVERY_HOURS` (default `1`) thins it: the
-  `gate` job runs the groups only in UTC hours that are a multiple of it. `codex-marketplaces` runs on the 1st of
-  the month. "scheduled" in the table above means every run the gate lets through.
+  `gate` job runs the groups only in UTC hours that are a multiple of it. `codex-marketplaces` rides the 00:07 UTC
+  run on the 1st of the month (hour 0 is always due). "scheduled" in the table above means every run the gate lets
+  through. All runs share one concurrency queue, so only one run at a time moves branches and decides auto-merge;
+  a pending run is replaced by a newer one (a replaced owner dispatch needs dispatching again).
 - **Rebase boxes.** Every pull request mise opens ends with a rebase box. Each scheduled run first redoes, one
   `mise upgrade --pr --pr-rebase <number>` each, every open pull request of this App whose box is ticked, then
   runs the groups (owner ruling 2026-12-19, "Hourly run honors ticked boxes"). The owner can also dispatch the

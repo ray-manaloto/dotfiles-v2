@@ -50,11 +50,21 @@ jobs:
                         | "\(.name // .context) \(.detailsUrl // .targetUrl)"]}
                   | select(.f | length > 0)
                   | "- #\(.n) `\(.b)`\n" + (.f | map("  - " + .) | join("\n"))' > failed.md
-          # The latest run that did work: an hourly run the cadence gate skipped, or one a newer run replaced, says
-          # nothing about the groups, so it neither raises nor clears the failure.
-          gh run list --workflow mise-upgrade.yml --branch main --status completed --limit 50 --json conclusion,url \
-            --jq '[.[] | select(.conclusion != "skipped" and .conclusion != "cancelled")] | .[:1][] | select(.conclusion != "success")
-                  | "- the latest mise-upgrade run ended \(.conclusion): one or more groups opened no pull request (\(.url))"' >> failed.md
+          # The latest run whose upgrade job ran decides: an hourly run the cadence gate skipped (its run still ends
+          # success) or one a newer run replaced says nothing about the groups, so it neither raises nor clears it.
+          gh run list --workflow mise-upgrade.yml --branch main --status completed --limit 30 --json databaseId \
+            --jq '.[].databaseId' > runs.txt
+          while read -r run; do
+            # shellcheck disable=SC2016 # jq variables, not shell
+            job="$(gh run view "${run}" --json jobs,url \
+              --jq '.url as $u | .jobs[] | select(.name == "Open mise upgrade pull requests") | [.conclusion, $u] | @tsv' </dev/null)"
+            conclusion="${job%%$'\t'*}"
+            [[ -z "${job}" || "${conclusion}" == skipped || "${conclusion}" == cancelled ]] && continue
+            if [[ "${conclusion}" != success ]]; then
+              echo "- the latest mise-upgrade run ended ${conclusion}: one or more groups opened no pull request (${job#*$'\t'})" >> failed.md
+            fi
+            break
+          done < runs.txt
           issue="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
           if [[ -s failed.md ]]; then
             { echo "mise upgrade failures (report run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}):"; echo; cat failed.md; } > body.md
