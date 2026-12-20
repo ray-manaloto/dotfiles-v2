@@ -5941,6 +5941,79 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
+CODEX_DECLARED_HOOK_FILES = ("dcg-hooks.json", "learn-hooks.json")
+
+
+def _mise_global_config_dir() -> Path:
+    """mise's global config dir: $MISE_CONFIG_DIR, else $XDG_CONFIG_HOME/mise, else ~/.config/mise."""
+    explicit = (os.environ.get("MISE_CONFIG_DIR") or "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    xdg = (os.environ.get("XDG_CONFIG_HOME") or "").strip()
+    return (Path(xdg).expanduser() if xdg else Path.home() / ".config") / "mise"
+
+
+def _is_linked_worktree(repo_root: Path) -> bool:
+    """True only when git names a different main checkout; any git error answers False (the strict mode)."""
+    return _main_checkout_root(repo_root) != repo_root.resolve(strict=False)
+
+
+def codex_declared_hook_set(
+    assets: Path,
+) -> set[tuple[str, str | None, str, object, bool]] | None:
+    """The (eventName, matcher, command, timeout, async) hooks a Codex declaration dir names, or None if unreadable.
+
+    Mirrors `codex_trust.trust._declared_user_hooks` with the stdlib (the doctor runs on system Python).
+    """
+    out: set[tuple[str, str | None, str, object, bool]] = set()
+    for name in CODEX_DECLARED_HOOK_FILES:
+        try:
+            data = json.loads((assets / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        groups = data.get("hooks") if isinstance(data, dict) else None
+        for event, entries in (groups if isinstance(groups, dict) else {}).items():
+            event_name = event[:1].lower() + event[1:]
+            for entry in entries if isinstance(entries, list) else []:
+                if not isinstance(entry, dict):
+                    continue
+                matcher = entry.get("matcher")
+                for hook in entry.get("hooks") or []:
+                    if isinstance(hook, dict) and isinstance(hook.get("command"), str):
+                        out.add(
+                            (
+                                event_name,
+                                matcher if isinstance(matcher, str) else None,
+                                hook["command"],
+                                hook.get("timeout", 600),
+                                bool(hook.get("async", False)),
+                            )
+                        )
+    return out
+
+
+def codex_branch_hook_notes(branch_assets: Path, deployed_assets: Path) -> list[str]:
+    """Info lines for hooks this branch declares differently from the deployed declaration (none if identical)."""
+    branch = codex_declared_hook_set(branch_assets)
+    deployed = codex_declared_hook_set(deployed_assets)
+    if branch is None or deployed is None:
+        return []
+
+    def label(hook: tuple[str, str | None, str, object, bool]) -> str:
+        event, matcher, command, _timeout, _async = hook
+        return f"{event} {matcher or '-'} {command[:60]}"
+
+    notes = [
+        f"declared, deploys after merge: {label(h)}"
+        for h in sorted(branch - deployed, key=repr)
+    ]
+    notes += [
+        f"removed on this branch, stays live until merge: {label(h)}"
+        for h in sorted(deployed - branch, key=repr)
+    ]
+    return notes
+
+
 def _codex_trust_python(repo_root: Path) -> Path | None:
     """Return the locked venv python used to run the codex_trust CLI, or None."""
     venv_py = repo_root / ".venv" / "bin" / "python"
@@ -6044,10 +6117,19 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
         return [
             "codex-hook-trust: cannot verify hook trust, missing .venv/bin/python. Fix: run `uv sync` (or `mise run py-deps-fresh`) in the main checkout"
         ], ""
-    try:
-        proc = _run_codex_trust_cli(
-            repo_root, venv_py, ["hook-trust", "--check", "--json"], 25
+    # A linked worktree judges live hooks against the deployed declaration (the files `[dotfiles]` merges into
+    # hooks.json), so a branch that adds or changes a hook can commit; its delta is reported as info. The main
+    # checkout (doctor, post-merge, post-land sync) stays strict: live must equal its own declaration.
+    check_args = ["hook-trust", "--check", "--json"]
+    branch_notes: list[str] = []
+    if _is_linked_worktree(repo_root):
+        deployed = _mise_global_config_dir() / "assets" / "codex"
+        check_args += ["--declared-dir", str(deployed)]
+        branch_notes = codex_branch_hook_notes(
+            repo_root / "unix/home/.config/mise/assets/codex", deployed
         )
+    try:
+        proc = _run_codex_trust_cli(repo_root, venv_py, check_args, 25)
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
         return [f"codex-hook-trust: failed executing hook-trust --check: {exc}"], ""
     if not proc.stdout.strip():
@@ -6088,6 +6170,7 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
             "codex-hook-trust: response does not match the CodexTrustResponse schema"
         ], ""
     errors, warnings = codex_hook_trust_verdict(proc.returncode, data)
+    warnings = [*branch_notes, *warnings]
     rpc_failed = any(
         isinstance(e, dict) and e.get("code") == "ERR_RPC_FAILED"
         for e in data.get("errors") or []
@@ -6121,8 +6204,13 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
                 "fix: inspect `mise run codex:hook-trust --check --json` (docs/codex-hook-trust.md)"
             )
         return errors, "\n".join(warnings)
+    basis = (
+        " (worktree: live hooks match the deployed declaration)"
+        if "--declared-dir" in check_args
+        else ""
+    )
     return [], "\n".join(
-        ["enabled repo-managed and plugin hook trust passed", *warnings]
+        [f"enabled repo-managed and plugin hook trust passed{basis}", *warnings]
     )
 
 

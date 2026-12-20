@@ -996,3 +996,44 @@ def test_mutation_json_includes_final_restart_outcome(
     )
     if child_rc is None:
         assert "CODEX_HOME='sample home'" in report["errors"][0]["message"]
+
+
+def test_doctor_declared_hook_parser_matches_the_trust_library() -> None:
+    """The doctor's stdlib parser and codex_trust must agree on the declared set, or the info lines lie."""
+    from codex_trust.trust import _declared_user_hooks
+
+    doc = _doctor_module()
+    assets = REPO_ROOT / "unix/home/.config/mise/assets/codex"
+    assert doc.codex_declared_hook_set(assets) == set(_declared_user_hooks(assets))
+
+
+def test_doctor_reports_branch_hook_changes_as_info(tmp_path: Path) -> None:
+    doc = _doctor_module()
+
+    def declaration(root: Path, commands: list[str]) -> Path:
+        root.mkdir()
+        (root / "dcg-hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+        hooks = [{"hooks": [{"type": "command", "command": c}]} for c in commands]
+        (root / "learn-hooks.json").write_text(
+            json.dumps({"hooks": {"SessionStart": hooks}}), encoding="utf-8"
+        )
+        return root
+
+    branch = declaration(tmp_path / "branch", ["kept", "added"])
+    deployed = declaration(tmp_path / "deployed", ["kept", "dropped"])
+    assert doc.codex_branch_hook_notes(branch, deployed) == [
+        "declared, deploys after merge: sessionStart - added",
+        "removed on this branch, stays live until merge: sessionStart - dropped",
+    ]
+    assert doc.codex_branch_hook_notes(branch, branch) == []
+
+
+def test_doctor_linked_worktree_detection_fails_strict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A git error must select the strict main-checkout mode, never the deployed-declaration mode."""
+    doc = _doctor_module()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    assert doc._is_linked_worktree(tmp_path) is False  # not a git checkout: git fails
+    monkeypatch.setattr(doc, "_main_checkout_root", lambda _root: tmp_path / "main")
+    assert doc._is_linked_worktree(tmp_path / "wt") is True
