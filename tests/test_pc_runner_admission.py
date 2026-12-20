@@ -75,19 +75,18 @@ def test_toolchains_main_workflow_dispatch_is_admitted(
 ) -> None:
     result = run_hook(tmp_path, hook_environment)
     assert result.returncode == 0, result.stderr
-    assert (tmp_path / ".toolchains-job-admitted").is_dir()
-    # The host's idle-retirement claim uses the same atomic mkdir. Once the hook
+    assert (tmp_path / ".toolchains-job-admitted").is_file()
+    # The host's idle-retirement claim uses the same noclobber create. Once the hook
     # wins, retirement must observe the marker and keep waiting for the job.
-    claim = subprocess.run(
-        ["mkdir", str(tmp_path / ".toolchains-job-admitted")], check=False
-    )
+    m = tmp_path / ".toolchains-job-admitted"
+    claim = subprocess.run(["bash", "-c", 'set -C && : >"$1"', "-", m], check=False)
     assert claim.returncode != 0
 
 
 def test_idle_retirement_claim_prevents_a_late_job(
     tmp_path: Path, hook_environment: dict[str, str]
 ) -> None:
-    (tmp_path / ".toolchains-job-admitted").mkdir()
+    (tmp_path / ".toolchains-job-admitted").touch()
     result = run_hook(tmp_path, hook_environment)
     assert result.returncode == 1
     assert REFUSAL in result.stderr.splitlines()
@@ -143,7 +142,7 @@ docker() {{
     exec)
       [[ "$MODE" == legacy-timeout ]] && {{ printf '%s\\n' 'marker probe was unexpected' >&2; return 99; }}
       case "$3" in
-        mkdir) [[ "$MODE" == retirement-wins ]] && return 0 || return 1 ;;
+        bash) [[ "$MODE" == retirement-wins ]] && return 0 || return 1 ;;
         test) [[ "$MODE" == hook-wins ]] && return 0 || return 1 ;;
       esac ;;
     inspect) printf '%s\\n' 'true 0' ;;
