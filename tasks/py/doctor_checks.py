@@ -1107,14 +1107,20 @@ def _collect_host_tools_and_wrappers(
     declared_wrappers: set[str] = set()
     used_tools: set[str] = set()
 
-    def _collect(cfg_path: Path, *, collect_wrappers: bool = False) -> None:
+    def _collect(
+        cfg_path: Path, *, collect_wrappers: bool = False, owned_only: bool = False
+    ) -> None:
         if not cfg_path.is_file():
             return
         try:
             data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
         except (OSError, tomllib.TOMLDecodeError):  # fmt: skip
             return
-        if collect_wrappers and isinstance(data.get("wrappers"), dict):
+        if (
+            collect_wrappers
+            and isinstance(data.get("wrappers"), dict)
+            and (not owned_only or _project_wrappers().ownership(cfg_path) == "owned")
+        ):
             declared_wrappers.update(str(k) for k in data["wrappers"])
         if isinstance(data.get("tools"), dict):
             used_tools.update(str(k) for k in data["tools"])
@@ -1137,8 +1143,76 @@ def _collect_host_tools_and_wrappers(
                 continue
             if not target.is_file() or _is_ignored_path(target, ignored_prefixes):
                 continue
-            _collect(target)
+            # A live tracked config of an owned project (a lead's project or worktree still in use) owns its
+            # [wrappers]: declared state, not residue. Third-party, ignored and removed configs never count (#140).
+            _collect(target, collect_wrappers=True, owned_only=True)
     return declared_wrappers, used_tools
+
+
+def _project_wrappers() -> Any:
+    """The shared stdlib `project_wrappers` module (also used by host:prune)."""
+    lib_dir = str(Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib")
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
+    import project_wrappers
+
+    return project_wrappers
+
+
+def _orphan_wrapper_detail(wrapper: Path, mise_dir: Path, state_dir: Path) -> str:
+    """Name what created an orphan wrapper (#140): the ignored tracked configs that declare it, or none found."""
+    declarers: list[str] = []
+    gone = 0
+    ignored_prefixes = _load_ignored_prefixes(mise_dir)
+    tracked_dir = state_dir / "tracked-configs"
+    links = sorted(tracked_dir.iterdir()) if tracked_dir.is_dir() else []
+    for link in links:
+        try:
+            target = link.resolve(strict=True)
+        except OSError:
+            gone += 1
+            continue
+        if not target.is_file():
+            continue
+        try:
+            data = tomllib.loads(target.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):  # fmt: skip
+            continue
+        wrappers = data.get("wrappers")
+        if isinstance(wrappers, dict) and wrapper.name in wrappers:
+            pw = _project_wrappers()
+            if _is_ignored_path(target, ignored_prefixes):
+                why = "ignored by miserc ignored_config_paths"
+            else:
+                state, origin = pw.config_origin(target)
+                why = (
+                    "ownership-probe-failed: git could not read its origin"
+                    if state == pw.UNKNOWN
+                    else f"not an owned project: origin {pw.shown_origin(origin)}"
+                )
+            home = Path.home()
+            shown = (
+                f"~/{target.relative_to(home)}"
+                if target.is_relative_to(home)
+                else str(target)
+            )
+            declarers.append(f"{shown} ({why})")
+    try:
+        mtime = time.strftime(
+            "%Y-%m-%dT%H:%M:%S%z", time.localtime(wrapper.lstat().st_mtime)
+        )
+    except OSError:
+        mtime = "unknown"
+    source = (
+        f"declared by {', '.join(declarers)}"
+        if declarers
+        else "no tracked mise config declares it"
+        + (f" ({gone} tracked config link(s) point at removed files)" if gone else "")
+    )
+    return (
+        f"created {mtime}; {source}; fix: `mise run host:prune --apply` removes orphan wrappers. "
+        "Read third-party repos instead of running mise in them"
+    )
 
 
 def find_orphaned_mise_staging_dirs(
@@ -1229,6 +1303,20 @@ def _collect_installed_bin_names(installs_dir: Path) -> set[str]:
     return names
 
 
+# Per-probe limit inside host-hygiene. Measured under the sync's staggered load (two guest doctors at once, pc
+# load 19-46): `zsh -ic 'which vb && vb whoami'` took up to 8.9 s, every mise/pitchfork probe up to 1 s. A
+# timeout is still a failure, and its message names the limit it hit.
+HOST_HYGIENE_PROBE_TIMEOUT_S = 30
+
+
+def _hygiene_timeout(argv: Sequence[str], exc: subprocess.TimeoutExpired) -> str:
+    """A host-hygiene probe that hit its limit: a failure that says it timed out and after how long."""
+    return (
+        f"probe-timed-out: `{' '.join(argv)}` timed out after {exc.timeout:g}s "
+        "(limit HOST_HYGIENE_PROBE_TIMEOUT_S; host load?); the check could not verify this item"
+    )
+
+
 def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
     """Verify clean host shims, wrappers, plugins, pitchfork daemons, vb, local bins, opencode.jsonc, config.local.toml, and skills."""
     if _live_host_skipped():
@@ -1268,9 +1356,11 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
                     capture_output=True,
                     text=True,
                     stdin=subprocess.DEVNULL,
-                    timeout=10,
+                    timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
                     check=False,
                 )
+            except subprocess.TimeoutExpired as exc:
+                return _hygiene_timeout(["mise", "which", name], exc)
             except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
                 return f"broken-shim: {name} ({exc})"
             if proc.returncode != 0:
@@ -1294,12 +1384,14 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
         bin_paths_out = subprocess.check_output(
             ["mise", "-C", str(home), "bin-paths"],
             text=True,
-            timeout=10,
+            timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
         )
         for line in bin_paths_out.splitlines():
             p = line.strip()
             if p and "shims" not in Path(p).parts and not Path(p).is_dir():
                 errors.append(f"broken-global-bin-path: {p}")
+    except subprocess.TimeoutExpired as exc:
+        errors.append(_hygiene_timeout(["mise", "bin-paths"], exc))
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
         errors.append(f"mise-bin-paths-failed: {exc}")
 
@@ -1322,7 +1414,10 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
     if wrappers_dir.is_dir():
         for entry in sorted(wrappers_dir.iterdir()):
             if entry.name != ".DS_Store" and entry.name not in declared_wrappers:
-                errors.append(f"orphaned-command-wrapper: {entry}")
+                errors.append(
+                    f"orphaned-command-wrapper: {entry} "
+                    f"({_orphan_wrapper_detail(entry, host_mise_dir, state_dir)})"
+                )
 
     # 3. Stale unconfigured plugins
     configured_plugin_tokens: set[str] = set()
@@ -1340,10 +1435,13 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
             for line in subprocess.check_output(
                 ["mise", "-C", str(home), "plugins", "ls"],
                 text=True,
-                timeout=10,
+                timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
             ).splitlines()
             if line.strip()
         ]
+    except subprocess.TimeoutExpired as exc:
+        errors.append(_hygiene_timeout(["mise", "plugins", "ls"], exc))
+        reg_plugins = []
     except (OSError, subprocess.SubprocessError):  # fmt: skip
         reg_plugins = []
 
@@ -1363,9 +1461,12 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
             pf_raw = subprocess.check_output(
                 ["pitchfork", "list", "--json"],
                 text=True,
-                timeout=10,
+                timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
             )
             pf_list = json.loads(pf_raw)
+        except subprocess.TimeoutExpired as exc:
+            errors.append(_hygiene_timeout(["pitchfork", "list", "--json"], exc))
+            pf_list = []
         except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
             errors.append(
                 f"pitchfork-list: failed to query `pitchfork list --json`: {exc}"
@@ -1394,8 +1495,12 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
                 capture_output=True,
                 text=True,
                 stdin=subprocess.DEVNULL,
-                timeout=10,
+                timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
                 check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            errors.append(
+                _hygiene_timeout(["zsh", "-ic", "which vb && vb whoami"], exc)
             )
         except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
             errors.append(
@@ -1417,8 +1522,11 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
                 managed_bin = subprocess.check_output(
                     ["mise", "-C", str(home), "which", tool_bin],
                     text=True,
-                    timeout=10,
+                    timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
                 ).strip()
+            except subprocess.TimeoutExpired as exc:
+                errors.append(_hygiene_timeout(["mise", "which", tool_bin], exc))
+                continue
             except (OSError, subprocess.SubprocessError):  # fmt: skip
                 managed_bin = ""
             if not managed_bin or Path(managed_bin).resolve(
@@ -1518,9 +1626,12 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
         skills_raw = subprocess.check_output(
             ["mise", "-C", str(home), "skills", "ls", "--json"],
             text=True,
-            timeout=10,
+            timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
         )
         skills_list = json.loads(skills_raw)
+    except subprocess.TimeoutExpired as exc:
+        errors.append(_hygiene_timeout(["mise", "skills", "ls", "--json"], exc))
+        skills_list = []
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
         errors.append(f"skills-ls-failed: {exc}")
         skills_list = []
@@ -9639,7 +9750,13 @@ def check_plugin_load_health(
 # --- harness validation: version-dependent loader validators against this host's state ---
 CODEX_DOCTOR_TIMEOUT_S = 100
 AGY_PLUGIN_LIST_TIMEOUT_S = 60
-HARNESS_VALIDATE_TIMEOUT_S = 20
+# Per `claude plugin validate`. Measured under the sync's staggered load (two guest doctors at once, pc load
+# 19-46): claude-plugins-official took up to 29.7 s, every other marketplace under 3 s. A timeout still fails.
+HARNESS_VALIDATE_TIMEOUT_S = 90
+# Per `agy plugin validate`: under 1 s each in the same measurement (13 declared plugins).
+AGY_PLUGIN_VALIDATE_TIMEOUT_S = 30
+# The repo-scope skill validator runs in hk pre-push, where a timeout is a SKIP: keep it short.
+SKILL_VALIDATE_TIMEOUT_S = 20
 # Codex doctor categories that are advisory by policy: network/desktop/title/updates/system/git
 # warnings cover offline guests, terminal cosmetics and update nags. Everything else blocks.
 CODEX_DOCTOR_ADVISORY_CATEGORIES = frozenset(
@@ -9699,6 +9816,7 @@ def _harness_json(
     Returns (payload, failure, kind) with kind "timeout" or "error" when payload is None.
     Raw output is never returned: it can carry credentials or private paths.
     """
+    started = time.monotonic()
     try:
         proc = runner(
             list(argv),
@@ -9709,7 +9827,12 @@ def _harness_json(
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return None, f"timed out after {timeout:g}s (unverified)", "timeout"
+        elapsed = time.monotonic() - started
+        return (
+            None,
+            f"timed out after {elapsed:.1f}s (limit {timeout:g}s; host load?) (unverified)",
+            "timeout",
+        )
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
         return None, f"could not run ({type(exc).__name__})", "error"
     if not (proc.stdout or "").strip():
@@ -10055,7 +10178,7 @@ def check_agy_plugin_validate(
             out, failure, kind = _harness_json(
                 [binary, "plugin", "validate", str(path), "--strict", "--json"],
                 runner,
-                HARNESS_VALIDATE_TIMEOUT_S,
+                AGY_PLUGIN_VALIDATE_TIMEOUT_S,
             )
         if kind:
             errors.append(f"agy-plugin-validate: {name}: validate {failure}")
@@ -10333,7 +10456,7 @@ def check_skill_validate_claude(
     payload, failure, kind = _harness_json(
         [binary, "plugin", "validate", str(skills), "--strict", "--json"],
         runner,
-        HARNESS_VALIDATE_TIMEOUT_S,
+        SKILL_VALIDATE_TIMEOUT_S,
     )
     if kind == "timeout":
         return [], [], f"SKIP: claude plugin validate {failure}"
