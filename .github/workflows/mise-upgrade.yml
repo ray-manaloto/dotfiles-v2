@@ -140,6 +140,22 @@ jobs:
           MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
           for tool in uv arbitre; do dirname "$(mise -C unix/home/.config/mise which "${tool}")" >> "${GITHUB_PATH}"; done
 
+      # mise force-pushes a branch when a newer update arrives, and an App push leaves GitHub auto-merge armed. So
+      # every armed pull request of this App is disarmed before any branch moves; the last step re-arms the ones the
+      # policy still allows, after their new content is known. A pull request never merges content nobody decided on.
+      - name: Disarm auto-merge before the branches move
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
+        run: |
+          gh pr list --state open --limit 100 --json number,headRefName,autoMergeRequest,author,isCrossRepository \
+            --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
+                  | select(.author.login == env.APP_LOGIN) | select(.autoMergeRequest != null) | .number' > "${RUNNER_TEMP}/armed.txt"
+          while read -r number; do
+            echo "disarming #${number} until this run decides it again"
+            gh pr merge --disable-auto "${number}" </dev/null
+          done < "${RUNNER_TEMP}/armed.txt"
+
       # Rebase boxes (owner ruling 2026-12-19, "Hourly run honors ticked boxes"): every scheduled run redoes each of
       # this App's own pull requests whose box is ticked, one `--pr-rebase` run each, before the groups run. A
       # dispatch with `rebase` redoes that one pull request only. mise itself refuses an unticked box, a pull
@@ -195,7 +211,8 @@ jobs:
       # policy holds the groups and major updates a person merges; the diff carries uv.lock majors, which the
       # uv provider does not list in the body. Only this App's own pull requests from this repository count, and
       # every one is decided again on each run: mise force-pushes a branch when a newer update arrives, so a pull
-      # request armed for a minor update is disarmed when it now carries a major one.
+      # request armed for a minor update is disarmed when it now carries a major one. The step before the groups
+      # already disarmed every armed one, so here `armed` is true only when that step failed.
       - name: Arm or disarm auto-merge
         if: ${{ always() && steps.app.outputs.token != '' }}
         env:

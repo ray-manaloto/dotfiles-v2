@@ -46,12 +46,14 @@ jobs:
           gh pr list --state open --limit 100 --json number,headRefName,url,statusCheckRollup \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-"))
                   | {n: .number, b: .headRefName, u: .url,
-                    f: [.statusCheckRollup[]? | select((.conclusion // .state) == "FAILURE" or (.conclusion // .state) == "ERROR")
+                    f: [.statusCheckRollup[]? | select((.conclusion // .state) | IN("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"))
                         | "\(.name // .context) \(.detailsUrl // .targetUrl)"]}
                   | select(.f | length > 0)
                   | "- #\(.n) `\(.b)`\n" + (.f | map("  - " + .) | join("\n"))' > failed.md
-          gh run list --workflow mise-upgrade.yml --branch main --status completed --limit 1 --json conclusion,url \
-            --jq '.[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "cancelled")
+          # The latest run that did work: an hourly run the cadence gate skipped, or one a newer run replaced, says
+          # nothing about the groups, so it neither raises nor clears the failure.
+          gh run list --workflow mise-upgrade.yml --branch main --status completed --limit 50 --json conclusion,url \
+            --jq '[.[] | select(.conclusion != "skipped" and .conclusion != "cancelled")] | .[:1][] | select(.conclusion != "success")
                   | "- the latest mise-upgrade run ended \(.conclusion): one or more groups opened no pull request (\(.url))"' >> failed.md
           issue="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
           if [[ -s failed.md ]]; then
