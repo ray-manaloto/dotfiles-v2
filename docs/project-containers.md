@@ -73,7 +73,8 @@ Guests keep every tool in `/opt/mise` (`MISE_DATA_DIR`, image `ENV`, profile.d).
 from an allowlist (shipkit's land hooks, Codex plugin MCP servers) drops `MISE_DATA_DIR` and `MISE_ENV`. The image
 links mise's fallback data dir `~/.local/share/mise` to `/opt/mise`, and `/etc/mise/miserc.toml` selects
 `env = ["container"]`, so such a process resolves the same toolset and configuration. Images from before this keep an
-empty read-only fallback dir; there `tasks/pr/land-post` stops with the cause when `MISE_DATA_DIR` is still unset.
+empty read-only fallback dir; there `tasks/pr/land-post` uses `/opt/mise` when `MISE_DATA_DIR` is still unset (and
+stops with the cause anywhere the default data dir is not writable).
 `mise-fallback-dir` checks both.
 
 Container builds and guest bootstrap install the locked Tailscale release candidate.

@@ -13,11 +13,18 @@ if [[ -z ${MISE_DATA_DIR:-} && -x ${HOME}/.local/bin/shipkit-land-gh ]] &&
 fi
 # In a container guest (tools in /opt/mise) a mise call without MISE_DATA_DIR resolves ~/.local/share/mise: a symlink to
 # /opt/mise on current images, an empty read-only dir on older ones, where `MISE_YES=1 mise run` would try to install the
-# whole toolset there and fail deep in the run. Stop here with the cause instead.
-if [[ -z ${MISE_DATA_DIR:-} && -d /opt/mise/installs && "$(readlink -f "${HOME}/.local/share/mise" 2>/dev/null)" != /opt/mise ]]; then
-	echo "pr:land: ERROR: MISE_DATA_DIR is unset in this container guest and ~/.local/share/mise is not linked to /opt/mise;" \
-		"mise would install a second toolset. Run the land from a login shell, or recreate the guest (container:project-up)." >&2
-	exit 1
+# whole toolset there and fail deep in the run. Use the guest's toolset (the same /opt/mise/installs layout
+# shipkit-land-gh resolves); anywhere else, stop here with the cause when the default data dir cannot be written.
+if [[ -z ${MISE_DATA_DIR:-} ]]; then
+	mise_home_data="${XDG_DATA_HOME:-${HOME}/.local/share}/mise"
+	if [[ -d /opt/mise/installs && "$(readlink -f "${mise_home_data}" 2>/dev/null)" != /opt/mise ]]; then
+		echo "pr:land: MISE_DATA_DIR is unset in this container guest; using /opt/mise (recreate the guest to get the ~/.local/share/mise link)" >&2
+		export MISE_DATA_DIR=/opt/mise MISE_CACHE_DIR="${MISE_CACHE_DIR:-/opt/mise/cache}"
+	elif [[ -e ${mise_home_data} && ! -w ${mise_home_data} ]]; then
+		echo "pr:land: ERROR: MISE_DATA_DIR is unset and ${mise_home_data} is not writable; mise would fail installing tools." \
+			"Run the land from a login shell, or set MISE_DATA_DIR." >&2
+		exit 1
+	fi
 fi
 
 # 2. Close the landed plan's phases now: shipkit copies the plan into main only after this hook.
