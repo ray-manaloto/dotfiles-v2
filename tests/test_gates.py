@@ -746,6 +746,10 @@ def test_mise_lock_integrity_reads_env_lock_aube_sidecars(
         for e in errs
     )
 
+    env_lock.write_text('[[tools."npm:tool"]]\nversion = "1.0.0"\n', encoding="utf-8")
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("mise.container.lock missing aube.path for npm:tool" in e for e in errs)
+
     write_env_lock("locks/mise.container/npm-tool/1.0.0~abc")
     (sidecar / "aube-lock.yaml").unlink()
     errs = doc_mod.check_mise_lock_integrity(tmp_path)

@@ -6,9 +6,14 @@
 #   ignored  mise ignores config files under every store bind (MISE_IGNORED_CONFIG_PATHS and the effective setting)
 #   port     each reserved TCP port equals the guest-ports.json ledger and any listener on it is loopback-only
 # Anywhere without /etc/dotfiles-v2-guest/env.sh (hosts, the VM, guests with no guest-state entry) it skips.
-set -u
+set -u -o pipefail
 env_file=/etc/dotfiles-v2-guest/env.sh
 if [ ! -r "${env_file}" ]; then
+	# A guest launched with guest-state (DOTFILES_GUEST_STATE_DIR in its env) must have the file: fail, not skip.
+	if [ -n "${DOTFILES_GUEST_STATE_DIR:-}" ]; then
+		echo "${1:-guest-state}: ${env_file} is missing or unreadable in a guest launched with guest-state; run container:up for it" >&2
+		exit 1
+	fi
 	echo "SKIP: no per-guest state here (${env_file} absent)"
 	exit 0
 fi
@@ -51,6 +56,8 @@ state)
 		case "$(readlink -m -- "${val}")" in "$(readlink -m -- "${d}")"/*) ;; *) bad "state: ${v}=${val} resolves outside ${d} ($(readlink -m -- "${val}"))" ;; esac
 		parent="${val%/*}"
 		[ -d "${parent}" ] && [ -w "${parent}" ] || bad "state: ${parent} (for ${v}) is missing or not writable"
+		# A state directory itself must be writable too (a state file may not exist yet).
+		[ ! -e "${val}" ] || [ -w "${val}" ] || bad "state: ${val} (${v}) is not writable"
 	done
 	[ "${rc}" -ne 0 ] || echo "state: ${want[DOTFILES_GUEST_STATE_VARS]:-none} under the host bind ${d}"
 	;;
@@ -74,8 +81,15 @@ port)
 		[ "${want[${v}]:-}" = "${reserved}" ] || bad "port: ${env_file} has ${v}=${want[${v}]:-} but the ledger reserves ${reserved}"
 		# Guests have no ss: read the kernel's socket tables (shared with pc under --network host). Listening sockets
 		# (state 0A) on the port, with the local address in kernel hex: 127.x.x.x ends in 7F, ::1 is 0...01000000.
+		if [ ! -r /proc/net/tcp ] || [ ! -r /proc/net/tcp6 ]; then
+			bad "port: cannot read /proc/net/tcp or /proc/net/tcp6 to check listeners on ${v}=${reserved}"
+			continue
+		fi
 		listeners="$(awk -v p="$(printf '%04X' "${reserved}")" '$4 == "0A" { split($2, a, ":"); if (a[2] == p) print a[1] }' \
-			/proc/net/tcp /proc/net/tcp6 2>/dev/null | sort -u)"
+			/proc/net/tcp /proc/net/tcp6 | sort -u)" || {
+				bad "port: reading the socket tables failed for ${v}=${reserved}"
+				continue
+			}
 		if [ -z "${listeners}" ]; then
 			echo "port: ${v}=${reserved} matches the ledger; nothing listens on it yet"
 			continue

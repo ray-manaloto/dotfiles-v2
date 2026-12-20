@@ -414,6 +414,12 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                     aube_info = entry.get("aube") if isinstance(entry, dict) else None
                     rel = aube_info.get("path") if isinstance(aube_info, dict) else None
                     if not isinstance(rel, str) or not rel:
+                        if isinstance(entry, dict) and str(
+                            entry.get("backend", tname)
+                        ).startswith("npm:"):
+                            errors.append(
+                                f"{env_lock.name} missing aube.path for {tname}"
+                            )
                         continue
                     env_aube = (mise_cfg_root / rel).resolve(strict=False)
                     if not env_aube.is_relative_to(resolved_root):
