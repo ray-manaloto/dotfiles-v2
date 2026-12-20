@@ -30,16 +30,55 @@
         "seconds": { "type": "number", "minimum": 0 }
       }
     },
+    "LockstepVerdictStatus": {
+      "type": "string",
+      "description": "ok, failed, not-run (an earlier rollout step failed, so health never ran), or held.",
+      "enum": ["ok", "failed", "not-run", "held"]
+    },
+    "LockstepVerdict": {
+      "type": "object",
+      "description": "One of a target's two verdicts.",
+      "additionalProperties": false,
+      "required": ["status", "rc", "failed_steps"],
+      "properties": {
+        "status": { "$ref": "#/$defs/LockstepVerdictStatus" },
+        "rc": {
+          "type": ["integer", "null"],
+          "description": "First non-zero rc of this verdict's steps, 0 when they all passed, null when not run or held."
+        },
+        "failed_steps": {
+          "type": "array",
+          "description": "Names of this verdict's steps that failed.",
+          "items": { "type": "string" }
+        },
+        "failed_checks": {
+          "type": "array",
+          "description": "Health only: the `mise doctor project` checks that failed (their output is re-run into the leaf log).",
+          "items": { "type": "string" }
+        }
+      }
+    },
     "LockstepTargetResult": {
       "type": "object",
       "description": "Per-target result.",
       "additionalProperties": false,
       "required": ["status", "rc", "pin", "started", "finished"],
       "properties": {
-        "status": { "$ref": "#/$defs/LockstepTargetStatus" },
+        "status": {
+          "$ref": "#/$defs/LockstepTargetStatus",
+          "description": "The rollout verdict (the merge-blocking one): equals rollout.status when that is present."
+        },
         "rc": {
           "type": ["integer", "null"],
-          "description": "First non-zero step rc, 0 on success, null when held."
+          "description": "First non-zero rollout step rc, 0 on success, null when held."
+        },
+        "rollout": {
+          "$ref": "#/$defs/LockstepVerdict",
+          "description": "Rollout verdict: up, the sync steps and rollout-verify. Blocks merges (sync:red reads only this)."
+        },
+        "health": {
+          "$ref": "#/$defs/LockstepVerdict",
+          "description": "Health verdict: the doctors, staging prune and image housekeeping. Shown, never blocks a merge."
         },
         "pin": {
           "type": "string",
