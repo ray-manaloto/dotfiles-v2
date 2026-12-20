@@ -78,16 +78,8 @@ def test_toolchains_main_workflow_dispatch_is_admitted(
     assert (tmp_path / ".toolchains-job-admitted").is_file()
     # The host's idle-retirement claim uses the same noclobber create. Once the hook
     # wins, retirement must observe the marker and keep waiting for the job.
-    claim = subprocess.run(
-        [
-            "bash",
-            "-c",
-            'set -C && : >"$1"',
-            "-",
-            str(tmp_path / ".toolchains-job-admitted"),
-        ],
-        check=False,
-    )
+    m = tmp_path / ".toolchains-job-admitted"
+    claim = subprocess.run(["bash", "-c", 'set -C && : >"$1"', "-", m], check=False)
     assert claim.returncode != 0
 
 
