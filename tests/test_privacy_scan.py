@@ -119,6 +119,22 @@ def test_privacy_scan_modes(tmp_path: Path) -> None:
     git("update-ref", "-d", "refs/remotes/origin/private")
     # Standalone usage with no hook parameters retains the legacy unpushed-ref scan.
     assert scan(usage_outgoing="true").returncode == 1
+    # ...and never reads stdin: an agent's Bash tool hands it a socket that never closes (#1096).
+    held_open = subprocess.Popen(
+        [sys.executable, "-I", "-B", SCRIPT],
+        cwd=tmp_path,
+        env=env | {"usage_outgoing": "true"},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        assert held_open.wait(timeout=30) == 1
+    finally:
+        held_open.kill()
+        held_open.wait()
+        if held_open.stdin:
+            held_open.stdin.close()
     assert (
         scan(
             usage_outgoing="true",
