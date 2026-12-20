@@ -68,7 +68,6 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import build_cache_cleanup
 import main_checkout_ff
 import sync_watch
 from image_inputs import copy_sources
@@ -1125,6 +1124,9 @@ def cmd_target(args: argparse.Namespace) -> int:
 
         def clean_build() -> int:
             # #869 ruling 4 step 1: every engine that just built caps its cache and drops the image it replaced.
+            # Imported here: only a build needs it, and the land-time `trigger` must not depend on it.
+            import build_cache_cleanup
+
             pc = args.name == "ctr-pc"
 
             def fail(label: str) -> int:
