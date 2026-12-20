@@ -31,7 +31,8 @@ keep=""    # long-running daemons this run stopped; restarted on success and on 
 stopped=0  # set once the first daemon is stopped
 oldpids="" # pids of the daemons this run stopped
 errf=""
-lock="" # this run's lock directory, removed on exit
+lock=""  # this run's lock file, removed on exit
+guard="" # the takeover guard while this run holds it
 
 tilde() { case "$1" in "${HOME}"/*) printf '%s/%s' '~' "${1#"${HOME}"/}" ;; *) printf '%s' "$1" ;; esac; }
 
@@ -85,9 +86,10 @@ on_exit() {
 	fi
 	# Released last, after the restore, so a second refresh never starts between this run's stop and its recovery. Only
 	# while it is still this run's (its pid, or none yet if a signal came before the write).
+	[ -z "${guard}" ] || rm -f "${guard}"
 	if [ -n "${lock}" ]; then
-		owner="$(cat "${lock}/pid" 2>/dev/null || true)"
-		if [ "${owner}" = "$$" ] || [ -z "${owner}" ]; then rm -rf "${lock}"; fi
+		owner="$(cat "${lock}" 2>/dev/null || true)"
+		if [ "${owner}" = "$$" ] || [ -z "${owner}" ]; then rm -f "${lock}"; fi
 	fi
 	exit "${rc}"
 }
@@ -209,17 +211,22 @@ if [ "${check}" = true ]; then
 	exit 1
 fi
 # One mutating refresh per supervisor: a second one (a manual run while the sync runs this task) could start a daemon
-# between this run's drain and its restart, or restart the supervisor while this run restores daemons. The lock sits in
-# the supervisor's own state dir (pitchfork's default: ~/.local/state on macOS, XDG_STATE_HOME on Linux), so each dev
-# container has its own. A run that finds it held waits (up to DOTFILES_PITCHFORK_LOCK_WAIT_S, default 600 s), then
-# probes again: the holder has usually refreshed the supervisor by then.
+# between this run's drain and its restart, or restart the supervisor while this run restores daemons. The lock is a
+# file in the supervisor's own state dir (pitchfork's default: ~/.local/state on macOS, XDG_STATE_HOME on Linux), so
+# each dev container has its own. A run that finds it held waits (up to DOTFILES_PITCHFORK_LOCK_WAIT_S, default 600 s),
+# then probes again: the holder has usually refreshed the supervisor by then.
+# Created with bash's noclobber redirect (open O_CREAT|O_EXCL in bash itself), never `mkdir`: the uutils coreutils
+# mkdir in ubuntu 26.04 and later reports success to several concurrent callers (measured: 37 of 40 rounds).
 if [ "$(uname -s)" = Darwin ]; then
 	state_dir="${PITCHFORK_STATE_DIR:-${HOME}/.local/state/pitchfork}"
 else
 	state_dir="${PITCHFORK_STATE_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/pitchfork}"
 fi
 mkdir -p "${state_dir}" || fail "cannot create ${state_dir}"
-lockd="${state_dir}/refresh.lock"
+lockf="${state_dir}/refresh.lock"
+
+# Creates $1 exclusively, holding this run's pid; 1 when it exists.
+excl() { (set -C && echo "$$" >"$1") 2>/dev/null; }
 
 # A pid runs if kill -0 reaches it, or is refused for permission (it runs under another uid).
 alive() {
@@ -229,43 +236,46 @@ alive() {
 	return 1
 }
 
-# Returns 0 with lock set once this run holds the lock; 1 with holder set while another run holds it. A lock is stale
-# when its holder is gone (a SIGKILLed run), when it has no pid and is over a minute old (killed while starting), or
-# when it is over an hour old (its pid was reused; no refresh lasts that long).
+# Returns 0 (holder set) when the lock is stale: its holder is gone (a SIGKILLed run), it has no pid and is over a
+# minute old (killed between create and write), or it is over an hour old (its pid was reused; no refresh lasts that
+# long).
+stale_lock() {
+	holder="$(cat "${lockf}" 2>/dev/null || true)"
+	[ -e "${lockf}" ] || return 1
+	if [ -z "${holder}" ]; then
+		[ -n "$(find "${lockf}" -mmin +1 2>/dev/null)" ]
+	elif alive "${holder}"; then
+		[ -n "$(find "${lockf}" -mmin +60 2>/dev/null)" ]
+	fi
+}
+
+# Returns 0 with lock set once this run holds the lock; 1 with holder set while another run holds it. Only the owner's
+# release (its own pid) and a takeover remove the lock, and a takeover runs only under a second exclusive guard file
+# and re-checks staleness there, so two runs never both take over and a fresh lock is never removed.
 take_lock() {
 	holder=""
-	if mkdir "${lockd}" 2>/dev/null; then
-		lock="${lockd}" # set before the pid write, so a signal in between still releases it
-		echo "$$" >"${lock}/pid" || fail "cannot write $(tilde "${lock}")/pid"
+	if excl "${lockf}"; then
+		lock="${lockf}"
 		return 0
 	fi
-	holder="$(cat "${lockd}/pid" 2>/dev/null || true)"
-	if [ -z "${holder}" ]; then
-		[ -n "$(find "${lockd}" -maxdepth 0 -mmin +1 2>/dev/null)" ] || return 1
-	elif alive "${holder}" && [ -z "$(find "${lockd}" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
+	stale_lock || return 1
+	if ! excl "${lockf}.takeover"; then
+		# A guard left by a run killed inside it is cleared after a minute.
+		[ -z "$(find "${lockf}.takeover" -mmin +1 2>/dev/null)" ] || rm -f "${lockf}.takeover"
 		return 1
 	fi
-	# Take over by renaming to a name only this run uses, then check that what moved is the stale lock inspected above:
-	# another run may have taken it over and created a fresh one in between. That one goes back.
-	mv "${lockd}" "${lockd}.stale.$$" 2>/dev/null || return 1
-	if [ "$(cat "${lockd}.stale.$$/pid" 2>/dev/null || true)" != "${holder}" ]; then
-		holder="$(cat "${lockd}.stale.$$/pid" 2>/dev/null || true)"
-		[ -e "${lockd}" ] || mv "${lockd}.stale.$$" "${lockd}" 2>/dev/null || true
-		return 1
-	fi
-	rm -rf "${lockd}.stale.$$"
-	if mkdir "${lockd}" 2>/dev/null; then
-		lock="${lockd}"
-		echo "$$" >"${lock}/pid" || fail "cannot write $(tilde "${lock}")/pid"
-		return 0
-	fi
-	return 1
+	guard="${lockf}.takeover"
+	if stale_lock; then rm -f "${lockf}"; fi
+	if excl "${lockf}"; then lock="${lockf}"; fi
+	rm -f "${guard}"
+	guard=""
+	[ -n "${lock}" ]
 }
 
 waited=0
 until take_lock; do
 	[ "${waited}" -lt "${lock_wait}" ] ||
-		fail "another refresh${holder:+ (pid ${holder})} still holds $(tilde "${lockd}") after ${lock_wait}s; rerun once it ends"
+		fail "another refresh${holder:+ (pid ${holder})} still holds $(tilde "${lockf}") after ${lock_wait}s; rerun once it ends"
 	[ "${waited}" -gt 0 ] || echo "pitchfork-refresh: waiting for another refresh${holder:+ (pid ${holder})} to end"
 	sleep 2
 	waited=$((waited + 2))
