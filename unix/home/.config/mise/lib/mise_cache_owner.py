@@ -56,20 +56,49 @@ def cache_dir(mise: list[str], env: dict[str, str] | None = None) -> Path | None
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    lines = probe.stdout.strip().splitlines()
-    if probe.returncode != 0 or not lines or not os.path.isabs(lines[-1]):
+    return parse_cache_path(probe.returncode, probe.stdout)
+
+
+def parse_cache_path(rc: int, stdout: str) -> Path | None:
+    """The absolute path `mise cache path` printed last, or None on a failure or anything else."""
+    lines = stdout.strip().splitlines()
+    if rc != 0 or not lines or not os.path.isabs(lines[-1]):
         return None
     return Path(lines[-1])
 
 
 def foreign_note(root: Path, uid: int | None = None) -> str | None:
     """A one-line report of the entries under *root* another user owns, with the fix; None when there are none."""
-    found, _complete = foreign_entries(root, os.getuid() if uid is None else uid)
+    found, complete = foreign_entries(root, os.getuid() if uid is None else uid)
     if not found:
         return None
     shown = ", ".join(str(path) for path in found[:SHOWN])
     more = f" and {len(found) - SHOWN} more" if len(found) > SHOWN else ""
+    partial = "" if complete else "at least "
     return (
-        f"{len(found)} entries in {root} are owned by another user ({shown}{more}), so mise cache prune stops "
+        f"{partial}{len(found)} entries in {root} are owned by another user ({shown}{more}), so mise cache prune stops "
         f'on them; fix once (needs your password): sudo chown -R "$(id -un)" {shlex.quote(str(root))}'
     )
+
+
+def settle_prune_failure(
+    failures: list[str],
+    step: str,
+    output: str,
+    cache: Path | None,
+    uid: int | None = None,
+) -> str | None:
+    """After *step* failed with a Permission denied in *output*: when *cache* holds foreign-owned entries, drop
+    that step's failure and return the WARN note.
+
+    Returns None (and leaves *failures* alone) for any other failure, an unknown cache, no foreign entry, or when
+    the last recorded failure is not *step*'s, so every other cause still fails the run.
+    """
+    if not PERMISSION_DENIED.search(output) or cache is None:
+        return None
+    if not failures or not failures[-1].startswith(f"{step}:"):
+        return None
+    note = foreign_note(cache, uid)
+    if note:
+        failures.pop()
+    return note

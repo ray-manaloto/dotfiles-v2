@@ -130,7 +130,7 @@ allow_prune_skip = sys.argv[9] == "true"
 if lib_dir not in sys.path:
     sys.path.insert(0, lib_dir)
 
-from mise_cache_owner import cache_dir, foreign_note
+from mise_cache_owner import cache_dir, settle_prune_failure
 from mise_staging_prune import (
     _collect_launchagent_refs,
     _collect_ps_cmdlines,
@@ -191,10 +191,20 @@ def uninstall_targets(mise, spec, env):
     return [home / path[2:] if path.startswith("~/") else Path(path) for path in paths if path]
 
 
-def run_step(name, argv, **kwargs):
-    """Run one cleanup command; a failure is recorded and the later sections still run."""
+def run_step(name, argv, output=None, **kwargs):
+    """Run one cleanup command; a failure is recorded and the later sections still run.
+
+    With an *output* list, stdout and stderr are captured, echoed unchanged and appended to it.
+    """
     try:
-        rc = subprocess.run(argv, check=False, **kwargs).returncode
+        if output is None:
+            rc = subprocess.run(argv, check=False, **kwargs).returncode
+        else:
+            done = subprocess.run(argv, check=False, capture_output=True, text=True, **kwargs)
+            sys.stdout.write(done.stdout)
+            sys.stderr.write(done.stderr)
+            output.extend((done.stdout, done.stderr))
+            rc = done.returncode
     except (OSError, subprocess.SubprocessError) as exc:
         failures.append(f"{name}: {exc}")
         print(f"ERROR {name}: {exc}")
@@ -295,14 +305,16 @@ if apply:
                 print(f"ERROR mise uninstall {spec}: dry run would not remove exactly {install}; skipped")
                 continue
             run_step(f"mise uninstall {spec}", [*mise, "uninstall", "--yes", spec], env=env)
-    if not run_step("mise cache prune", ["mise", "-C", str(home), "cache", "prune"]):
-        # Entries another user (root, from a past mise run under sudo) owns stop the prune with EACCES. They are
-        # reported with their one-line fix instead of failing the run (#1118); doctor row mise-cache-writable
-        # keeps reporting them until the owner runs the fix.
-        cache = cache_dir(["mise", "-C", str(home)])
-        owned = foreign_note(cache) if cache is not None else None
-        if owned and failures and failures[-1].startswith("mise cache prune:"):
-            failures.pop()
+    # The output is captured (and echoed) so a Permission denied can be told apart from any other failure.
+    output = []
+    if not run_step("mise cache prune", ["mise", "-C", str(home), "cache", "prune"], output=output):
+        # Entries another user (root, from a past mise run under sudo) owns stop the prune with EACCES. Only that
+        # case is reported with its one-line fix instead of failing the run (#1118); doctor row mise-cache-writable
+        # keeps reporting them until the owner runs the fix. Any other failure still fails the run.
+        owned = settle_prune_failure(
+            failures, "mise cache prune", "\n".join(output), cache_dir(["mise", "-C", str(home)])
+        )
+        if owned:
             print(f"WARN  mise cache prune: {owned}")
         else:
             print(

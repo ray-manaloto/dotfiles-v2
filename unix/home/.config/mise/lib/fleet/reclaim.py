@@ -32,7 +32,6 @@ import re
 import shutil
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import orjson
 
@@ -856,10 +855,8 @@ def _cap_lock_fd() -> tuple[int | None, str]:
 def _foreign_mise_cache(runner: Runner) -> str | None:
     """The foreign-owned entries of the cache `mise cache path` names, as a note with the fix; None when none."""
     rc, out, _err = runner(["mise", "cache", "path"], 60)
-    lines = out.strip().splitlines()
-    if rc != 0 or not lines or not os.path.isabs(lines[-1]):
-        return None
-    return mise_cache_owner.foreign_note(Path(lines[-1]))
+    cache = mise_cache_owner.parse_cache_path(rc, out)
+    return mise_cache_owner.foreign_note(cache) if cache is not None else None
 
 
 def apply_actions(
