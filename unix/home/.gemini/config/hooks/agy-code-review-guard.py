@@ -2033,7 +2033,7 @@ def _pushed_paths(repo_root: Path, local_sha: str) -> list[str] | None:
 def _prepush_review_problems(
     common_dir: Path, remote_ref: str, tree_sha: str, reviewer: str = "codex"
 ) -> list[str]:
-    """The pushed tree needs a pre-push review receipt (tasks/py/prepush_review.py): reviewed with no P0/P1, or not reviewed with a reason.
+    """The pushed tree needs a pre-push review receipt (tasks/py/prepush_review.py): reviewed with no P0/P1, or not reviewed with a reason. An advisory Claude round may hold P0/P1.
 
     The receipt name matches prepush_review.receipt_name: `<hash>.json` for codex, `<reviewer>-<hash>.json` otherwise.
     """
@@ -2072,6 +2072,9 @@ def _prepush_review_problems(
         for f in last.get("findings") or []
         if isinstance(f, dict) and f.get("priority") in ("P0", "P1")
     ]
+    # An advisory round (prepush_review.REVIEWER_BLOCKS false) lists its P0/P1 without blocking. Codex is never advisory.
+    if last.get("advisory") is True and reviewer != "codex":
+        blocking = []
     if last.get("status") != "reviewed" or blocking:
         return [
             f"the {label} of tree {tree_sha[:7]} is not clean (open P0/P1 or an unusable receipt)"

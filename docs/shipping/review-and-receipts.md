@@ -220,7 +220,13 @@ review the same tree against one base: `--base`, else `.shipkit.toml` `[ship] ba
   - It pins the reviewer subagent to Opus 5.5 with `--settings`. A user-level `CLAUDE_CODE_SUBAGENT_MODEL` would otherwise pick
     the model.
   - It follows the repo-root `REVIEW.md` from origin's default branch (as of the last fetch), never the branch's own copy.
-  - Severities map to priorities: Important to P1 (blocks), Pre-existing to P2, Nit to P3. An off-list label still counts: critical or blocker maps to P0, high to P1, medium to P2 and low to P3.
+  - **Advisory (D160):** its findings are printed, written to its receipt and listed in the READY report, and they never
+    block the push. In the 2026-12-20 eval (34 PRs, 3 reviews each, level high, Opus 5.5) a healthy PR drew about 2 Important
+    comments per review and the reviewer caught about 5 of 25 known findings, with or without `REVIEW.md`, so blocking would
+    stop most clean pushes. The one switch is `REVIEWER_BLOCKS` in the script. A round that does not block is written with
+    `"advisory": true`, and the push gate accepts a P0/P1 only in such a Claude round. #1133 tracks growing the eval set and
+    measuring again before the switch is turned on.
+  - Severities map to priorities: Important to P1, Pre-existing to P2, Nit to P3. An off-list label still counts: critical or blocker maps to P0, high to P1, medium to P2 and low to P3.
   - `pr:ship` runs the pass for every agent: Claude, Codex and agy. It needs `claude` installed and signed in on the machine
     that ships. Where it is missing or signed out, the pass is `not reviewed` with that reason, as for Codex.
   - The level and model are `CLAUDE_LEVEL` and `CLAUDE_MODEL` in the script. The `review-md-eval` doctor check keeps the level
@@ -228,12 +234,12 @@ review the same tree against one base: `--base`, else `.shipkit.toml` `[ship] ba
 
 Each pass keeps its own receipt and round count. The rules below apply to each.
 
-- **The value is the list.** The step prints every finding and writes it to the receipt. Only a P0 or P1 blocks the push (exit 3);
+- **The value is the list.** The step prints every finding and writes it to the receipt. Only a Codex P0 or P1 blocks the push (exit 3);
   in the replay all 8 CI-class findings Codex matched were P2, so the block does not catch them. The task agent's READY report
   names the receipt path and the independent reader judges the P2s from it. The guard does not check P2 dispositions.
 - **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json` (Codex) and `claude-<branch hash>.json` (Claude), keyed to the
   tree and merge base (a message-only commit reuses it). Where the hk `review-receipts` step runs, a `pr:ship` push needs a receipt
-  for the pushed tree (reviewed with no P0/P1, or not reviewed with a reason) only when that ship ran the step: `tasks/pr/ship`
+  for the pushed tree (reviewed with no P0/P1, an advisory Claude round, or not reviewed with a reason) only when that ship ran the step: `tasks/pr/ship`
   exports `DOTFILES_PREPUSH_REVIEW=1` and `DOTFILES_PREPUSH_CLAUDE_REVIEW=1` after them, so a branch shipped by an older ship is not
   refused. Every exit that skips the review (unresolved
   base, empty diff, unreadable receipt) writes a `not reviewed` receipt. An unreadable receipt is replaced atomically and
@@ -246,6 +252,9 @@ Each pass keeps its own receipt and round count. The rules below apply to each.
   Important means here. A rule earns its place by a `/eval-builder` run (`claude code-review eval`) on the committed set in
   `.claude/code-review/eval/`. Tune on the tuning cases, judge by the held-out test totals, and keep a rule only when
   `show --compare` says it helped. Runs bill to the subscription (D8), so each run needs the owner's yes.
+  The first comparison (2026-12-20, two runs without the file and one with it) showed no gain beyond chance, so the current
+  rules are unproven. An `@` line may name only a plain file beside `REVIEW.md`: `/code-review` skips any other path, and the
+  `review-md-eval` doctor check fails on one.
 
 ## Enforcement
 

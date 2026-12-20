@@ -4,6 +4,7 @@
 Two reviewers, each with its own receipt: `codex` (one `codex review --base <sha>` pass) and `claude` (Claude Code's built-in
 `/code-review` through its `/review` alias, which a same-named user skill cannot shadow, on the merge base..HEAD range; it follows the
 REVIEW.md on origin's default branch). Claude severities map to priorities: important -> P1, pre-existing -> P2, nit -> P3.
+The Claude pass is advisory (REVIEWER_BLOCKS, D160): its findings are recorded and printed, and never block.
 
 Keeps a receipt keyed to the exact tree (a message-only commit does not void it). Only P0/P1 findings block
 (exit 3); P2/P3 are recorded and printed for the independent reader. At most MAX_ROUNDS
@@ -32,6 +33,10 @@ MAX_ROUNDS = 3
 CAP_TEXT = "unverified after the round cap: escalate to the lead"
 TIMEOUT_S = 600
 BLOCKING = ("P0", "P1")
+# The one switch: whether a reviewer's P0/P1 blocks the push (exit 3). Claude is advisory per D160: in the 2026-12-20 eval a
+# healthy PR drew about 2 Important comments per review, so blocking would stop most clean pushes. A round that does not
+# block is written with "advisory": true, which is what lets the push gate accept its P0/P1.
+REVIEWER_BLOCKS = {"codex": True, "claude": False}
 FINDING = re.compile(r"^[-*]?\s*\[(P[0-3])\]\s*(.+)$")
 # A finding header: optional bullet, number or bold marker, then the tag. Tags inside prose do not count.
 HEADER_TAG = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*(?:\*\*|__)?\[P[0-3]\]", re.M)
@@ -424,6 +429,8 @@ def main(argv: list[str] | None = None) -> int:
                 findings=found,
                 partial=partial,
             )
+            if not REVIEWER_BLOCKS[args.reviewer]:
+                rnd["advisory"] = True
         write_receipt(
             path, branch, [r for r in rounds if r.get("key") != key] + [rnd], unknown
         )
@@ -443,7 +450,17 @@ def main(argv: list[str] | None = None) -> int:
     for f in findings:
         say(f"  [{f['priority']}] {f['file']}:{f['line']} {f['title']}")
     say(f"{who}: receipt {path} (list every finding in the READY report)")
-    if any(f["priority"] in BLOCKING for f in findings):
+    open_blockers = sum(f["priority"] in BLOCKING for f in findings)
+    if (
+        open_blockers
+        and rnd.get("advisory") is True
+        and not REVIEWER_BLOCKS[args.reviewer]
+    ):
+        say(
+            f"{who}: ADVISORY: {open_blockers} P0/P1 finding(s) do not block the push; list them in the READY report"
+        )
+        return 0
+    if open_blockers:
         say(
             f"{who}: BLOCKED by P0/P1 findings: fix, commit and run pr:ship again (a new round)",
             err=True,

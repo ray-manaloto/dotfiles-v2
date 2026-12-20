@@ -16,6 +16,12 @@ incs=$(mktemp)
 trap 'rm -f "$incs"' EXIT
 sed -n 's/^@\([^[:space:]]*\)$/\1/p' REVIEW.md >"$incs"
 while IFS= read -r inc; do
+	case "$inc" in
+	*[!A-Za-z0-9._-]*)
+		echo "review-md-eval: REVIEW.md includes $inc; /code-review reads only a plain file name beside REVIEW.md" >&2
+		exit 1
+		;;
+	esac
 	test -f "$inc" || {
 		echo "review-md-eval: REVIEW.md includes a missing file: $inc" >&2
 		exit 1

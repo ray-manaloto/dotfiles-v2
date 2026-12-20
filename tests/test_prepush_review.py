@@ -492,16 +492,31 @@ def test_parse_claude_result_reads_the_json_list_the_line_form_and_none():
     )
 
 
-def test_claude_important_blocks_with_its_own_receipt_and_the_pinned_reviewer(
-    repo, tmp_path, capsys
+def test_claude_important_is_listed_without_blocking_and_blocks_once_the_switch_is_on(
+    repo, tmp_path, capsys, monkeypatch
 ):
     fake = fake_codex(tmp_path, [json.dumps(CLAUDE_P1)], name="fakeclaude")
-    assert claude_run(repo, fake) == 3
+    assert claude_run(repo, fake) == 0
     out = capsys.readouterr()
     assert (
-        "pr:review-prepush (claude): BLOCKED" in out.err
+        "pr:review-prepush (claude): ADVISORY: 1 P0/P1" in out.out
         and "[P1] a.py:1 Fails open" in out.out
+        and "BLOCKED" not in out.err
     )
+    receipt = next((repo / ".git" / "prepush-review").glob("claude-*.json"))
+    assert json.loads(receipt.read_text())["rounds"][-1]["advisory"] is True
+    # the one switch: with it on, the same round blocks, and a new tree is not written as advisory
+    monkeypatch.setitem(pr.REVIEWER_BLOCKS, "claude", True)
+    assert claude_run(repo, fake) == 3
+    assert "pr:review-prepush (claude): BLOCKED" in capsys.readouterr().err
+    edit(repo, "print(41)\n")
+    assert (
+        claude_run(
+            repo, fake_codex(tmp_path, [json.dumps(CLAUDE_P1)], name="fakeclaude")
+        )
+        == 3
+    )
+    assert "advisory" not in json.loads(receipt.read_text())["rounds"][-1]
     argv = (fake.parent / "argv").read_text()
     head, mb = git(repo, "rev-parse", "HEAD"), git(repo, "merge-base", "main", "HEAD")
     assert argv.startswith(
@@ -556,8 +571,18 @@ def test_push_gate_reads_the_claude_receipt_only_when_ship_ran_the_claude_pass(
         claude_run(
             repo, fake_codex(tmp_path, [json.dumps(CLAUDE_P1)], name="fakeclaude")
         )
-        == 3
+        == 0
     )
+    # an advisory Claude round with a P1 passes the gate; the same round without the flag, or under Codex's name, does not
+    assert guard._prepush_review_problems(common, ref, tree, "claude") == []
+    receipt = next((common / "prepush-review").glob("claude-*.json"))
+    data = json.loads(receipt.read_text())
+    codex_receipt = receipt.with_name(receipt.name[len("claude-") :])
+    codex_receipt.write_text(json.dumps(data))
+    assert "pre-push review" in guard._prepush_review_problems(common, ref, tree)[0]
+    codex_receipt.unlink()
+    del data["rounds"][-1]["advisory"]
+    receipt.write_text(json.dumps(data))
     assert (
         "claude review"
         in guard._prepush_review_problems(common, ref, tree, "claude")[0]
