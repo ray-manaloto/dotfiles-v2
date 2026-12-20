@@ -790,13 +790,13 @@
     },
     {
       "command": "gh pr edit 12 --body-file /tmp/body.md",
-      "verdict": "allow",
-      "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
     },
     {
       "command": "gh issue create --title t --body-file /tmp/b.md",
-      "verdict": "allow",
-      "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
     },
     {
       "command": "gh run rerun 123 --failed",
@@ -921,6 +921,138 @@
       "command": "gh issue develop 1 --name x",
       "verdict": "free",
       "reason": "Publishes a new remote branch, so the auto-mode check decides."
+    },
+    {
+      "command": "gh config get oauth_token -h github.com",
+      "verdict": "free",
+      "reason": "Prints the gh token, like gh auth token. Not allowed (security review of #1059); the auto-mode check decides."
+    },
+    {
+      "command": "gh config get git_protocol",
+      "verdict": "free",
+      "reason": "Not allowed (security review of #1059); the auto-mode check decides."
+    },
+    {
+      "command": "gh repo clone git@github.com:o/r.git dir -- -c core.sshCommand=x",
+      "verdict": "free",
+      "reason": "git passthrough runs local commands. Not allowed (security review of #1059); the auto-mode check decides."
+    },
+    {
+      "command": "gh repo clone o/r",
+      "verdict": "free",
+      "reason": "Not allowed (security review of #1059); the auto-mode check decides."
+    },
+    {
+      "command": "gh repo fork o/r --clone",
+      "verdict": "free",
+      "reason": "Creates a repo and publishes refs. Not allowed (security review of #1059); the auto-mode check decides."
+    },
+    {
+      "command": "gh repo fork o/r",
+      "verdict": "free",
+      "reason": "Not allowed (security review of #1059); the auto-mode check decides."
+    },
+    {
+      "command": "gh release download v1 -O x",
+      "verdict": "free",
+      "reason": "Can overwrite any local file. Not allowed (security review of #1059); the auto-mode check decides."
+    },
+    {
+      "command": "gh run download 123 -D x",
+      "verdict": "free",
+      "reason": "Can overwrite any local file. Not allowed (security review of #1059); the auto-mode check decides."
+    },
+    {
+      "command": "gh issue comment 1 -F secret.txt",
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+    },
+    {
+      "command": "gh issue comment 1 --body-file secret.txt",
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+    },
+    {
+      "command": "gh issue comment 1 --body-file=secret.txt",
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+    },
+    {
+      "command": "gh issue comment 1 -wF secret.txt",
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+    },
+    {
+      "command": "gh issue comment -Fsecret.txt 1",
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+    },
+    {
+      "command": "gh issue create --title t -F secret.txt",
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+    },
+    {
+      "command": "gh issue create --recover secret.json",
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+    },
+    {
+      "command": "gh issue edit 1 --body-file secret.txt",
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+    },
+    {
+      "command": "gh pr comment 1 -F secret.txt",
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+    },
+    {
+      "command": "gh pr create --title t -dF secret.txt",
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+    },
+    {
+      "command": "gh pr create --recover secret.json",
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+    },
+    {
+      "command": "gh pr edit 1 --body-file secret.txt",
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+    },
+    {
+      "command": "gh pr review 1 --comment -F secret.txt",
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+    },
+    {
+      "command": "gh discussion create -F secret.txt",
+      "verdict": "ask",
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+    },
+    {
+      "command": "gh pr -R o/r close 5 -d",
+      "verdict": "deny",
+      "reason": "Deletes the head branch."
+    },
+    {
+      "command": "gh pr -R o/r close 5 --delete-branch",
+      "verdict": "deny",
+      "reason": "Deletes the head branch."
+    },
+    {
+      "command": "gh pr comment 1 --body done",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh pr edit 12 --title t",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh issue create --title t --body b",
+      "verdict": "allow"
     }
   ],
   "known_gaps": [
