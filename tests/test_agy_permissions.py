@@ -50,6 +50,6 @@ def test_render_skips_carved_out_allows_and_lists_inner_wildcard_denies(
     assert "command(gh api repos/)" not in allow
     assert "command(gh secret)" in deny
     # Hidden-execution lines (`echo $(gh secret list)`) are matched whole against a whitespace-free regex.
-    assert r"command(regex:.*gh\s+secret.*)" in deny
-    assert r"command(regex:.*gh\s+api.*git/refs.*\s+-X.*)" in deny
+    assert r"command(regex:.*\bgh\s+secret.*)" in deny
+    assert r"command(regex:.*\bgh\s+api.*git/refs.*\s+-X.*)" in deny
     assert unexpressed == ["Bash(gh api*git/refs* -X*)"]

@@ -16,7 +16,7 @@ So:
 - deny, plain lines: a Claude deny whose only wildcard is a trailing `*` renders as `command(<prefix>)`, which
   denies more than Claude's exact form, never less.
 - deny, hidden-execution lines: every Claude gh deny also renders as one whitespace-free raw-line regex
-  (`command(regex:.*gh\s+secret.*)`), so `echo $(gh secret list)` is denied too.
+  (`command(regex:.*\bgh\s+secret.*)`, word-bounded so prose such as "through secret" in a heredoc does not match), so `echo $(gh secret list)` is denied too.
 - A Claude deny with an inner wildcard (`gh api*git/refs* -X*`), a leading flag (`gh -R o/r secret set`) or an
   environment prefix (`GH_HOST=x gh ...`) has no plain-line agy form. Those rules are listed by this task (also
   under `--check`), and on plain lines such a command is left to agy's own review: it is never allowed here.
@@ -142,7 +142,14 @@ def raw_line_regex(claude_rule: str) -> str | None:
         parts.append(re.sub(r"\s+", r"\\s+", escaped))
     return (
         "command(regex:"
-        + re.sub(r"(?<!\\)(\.\*)+", ".*", ".*" + ".*".join(parts) + ".*")
+        + re.sub(
+            r"(?<!\\)(\.\*)+",
+            ".*",
+            ".*"
+            + ("\\b" if re.match(r"\w", parts[0]) else "")
+            + ".*".join(parts)
+            + ".*",
+        )
         + ")"
     )
 
