@@ -14,8 +14,41 @@ import pytest
 from tasks_py_loader import load_module
 
 
+@pytest.fixture(autouse=True)
+def _no_staging_min_age(monkeypatch):
+    """Fixtures create staging dirs just now; the 15 min in-flight guard has its own test below."""
+    monkeypatch.setenv("DOTFILES_STAGING_MIN_AGE_S", "0")
+
+
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[1]
+
+
+def test_staging_dir_younger_than_min_age_is_kept_not_orphaned(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune as staging
+
+    monkeypatch.delenv("DOTFILES_STAGING_MIN_AGE_S")
+    installs = tmp_path / "installs"
+    fresh = installs / "cargo-abcdefgh"
+    old = installs / "ripgrep-abcdefgh"
+    for d in (fresh, old):
+        d.mkdir(parents=True)
+    stale = old.stat().st_mtime - staging.STAGING_MIN_AGE_S - 60
+    os.utime(old, (stale, stale))
+    monkeypatch.setattr(
+        staging, "_collect_mise_ls_install_refs", lambda _home: (set(), None)
+    )
+    monkeypatch.setattr(staging, "install_reference_reasons", lambda _i, _h, _c: {})
+    kept: dict[Path, str] = {}
+    orphans, errors = staging.find_orphaned_mise_staging_dirs(
+        installs, tmp_path, kept=kept
+    )
+    assert errors == []
+    assert orphans == [old]  # real residue still fails
+    assert "minimum age" in kept[fresh]
 
 
 def _write_exec(path: Path, body: str) -> None:
@@ -343,6 +376,7 @@ printf '%s\\n' '/bin/zsh -i' '{fx["proc_dir"]}/agentsview serve'
         "HOME": str(fx["home"]),
         "MISE_DATA_DIR": str(fx["data_dir"]),
         "MISE_STATE_DIR": str(fx["state_dir"]),
+        "DOTFILES_STAGING_MIN_AGE_S": "0",
     }
     prune_script = (
         _repo_root() / "unix" / "home" / ".config" / "mise" / "tasks" / "host" / "prune"
@@ -615,6 +649,7 @@ esac
         "HOME": str(home),
         "MISE_DATA_DIR": str(data),
         "MISE_STATE_DIR": str(home / ".local/state/mise"),
+        "DOTFILES_STAGING_MIN_AGE_S": "0",
     }
     prune_script = (
         _repo_root() / "unix" / "home" / ".config" / "mise" / "tasks" / "host" / "prune"
@@ -783,3 +818,242 @@ def test_harden_bins_and_integrity_skip_only_vcpkg_scratch(
     other_pkg.chmod(0o755)
     errs, _ = doc_mod.check_mise_binary_integrity(repo_root)
     assert any("npm-x" in e for e in errs), errs
+
+
+def test_host_hygiene_wrappers_from_live_tracked_configs_are_declared(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A lead's live project config owns its [wrappers]; an ignored config's wrapper is an orphan named by its config (#140)."""
+    doc_mod = load_module("doctor_checks")
+    home = tmp_path / "home"
+    mise_dir = home / ".config/mise"
+    tracked = tmp_path / "state/tracked-configs"
+    for d in (mise_dir, tracked, home / "proj", home / "thirdparty"):
+        d.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    (mise_dir / "config.toml").write_text('[wrappers.vb]\nrun = "vb"\n')
+    (mise_dir / "miserc.toml").write_text(
+        f'ignored_config_paths = ["{home / "thirdparty"}"]\n'
+    )
+    (home / "proj/mise.toml").write_text('[wrappers.cargo]\nrun = "cargo"\n')
+    (home / "thirdparty/mise.toml").write_text('[wrappers.gh]\nrun = "fnox"\n')
+    # #140's case: a live clone of someone else's repository is tracked but never owns a wrapper.
+    (home / "other").mkdir()
+    (home / "other/mise.toml").write_text('[wrappers.jq]\nrun = "jq"\n')
+    for repo, url in (
+        ("proj", "https://github.com/ray-manaloto/cpp-core.git"),
+        ("other", "https://github.com/thehumanworks/bootstrap.git"),
+    ):
+        subprocess.run(["git", "init", "-q", str(home / repo)], check=True)
+        subprocess.run(
+            ["git", "-C", str(home / repo), "remote", "add", "origin", url], check=True
+        )
+    (tracked / "d").symlink_to(home / "other/mise.toml")
+    (tracked / "a").symlink_to(home / "proj/mise.toml")
+    (tracked / "b").symlink_to(home / "thirdparty/mise.toml")
+    (tracked / "c").symlink_to(home / "removed/mise.toml")
+
+    declared, _ = doc_mod._collect_host_tools_and_wrappers(mise_dir, tmp_path / "state")
+    assert declared == {"vb", "cargo"}
+
+    wrapper = tmp_path / "gh"
+    wrapper.write_text("")
+    detail = doc_mod._orphan_wrapper_detail(wrapper, mise_dir, tmp_path / "state")
+    assert (
+        "declared by ~/thirdparty/mise.toml (ignored by miserc ignored_config_paths)"
+        in detail
+    )
+    other = tmp_path / "jouet"
+    other.write_text("")
+    detail = doc_mod._orphan_wrapper_detail(other, mise_dir, tmp_path / "state")
+    assert "no tracked mise config declares it (1 tracked config link(s)" in detail
+    assert "host:prune --apply" in detail
+    jq = tmp_path / "jq"
+    jq.write_text("")
+    detail = doc_mod._orphan_wrapper_detail(jq, mise_dir, tmp_path / "state")
+    assert (
+        "~/other/mise.toml (not an owned project: origin "
+        "https://github.com/thehumanworks/bootstrap.git)" in detail
+    )
+
+
+def test_host_hygiene_probe_timeout_fails_and_says_it_timed_out(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A probe that hits its limit is still a failure, and the message names the timeout, never a finding."""
+    doc_mod = load_module("doctor_checks")
+    home = tmp_path / "home"
+    (home / ".config/mise").mkdir(parents=True)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("MISE_STATE_DIR", str(tmp_path / "state"))
+
+    def fake_check_output(cmd, **kw):
+        if "bin-paths" in cmd:
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        return "[]" if "skills" in cmd else ""
+
+    monkeypatch.setattr(doc_mod.subprocess, "check_output", fake_check_output)
+    monkeypatch.setattr(doc_mod.shutil, "which", lambda _cmd: None)
+    errors, _ = doc_mod.check_host_hygiene(_repo_root())
+    timed_out = [e for e in errors if e.startswith("probe-timed-out:")]
+    assert len(timed_out) == 1 and "`mise bin-paths` timed out after" in timed_out[0]
+    assert not any(e.startswith("mise-bin-paths-failed") for e in errors)
+
+
+@pytest.mark.parametrize(
+    ("url", "state"),
+    [
+        ("https://github.com/ray-manaloto/cpp-core.git", "owned"),
+        ("git@github.com:ray-manaloto/cpp-core.git", "owned"),
+        ("ssh://git@github.com/Ray-Manaloto/cpp-core/", "owned"),
+        ("https://github.com/thehumanworks/bootstrap.git", "not-owned"),
+        (
+            "https://x-access-"
+            + "token:not-a-real-one@github.com/ray-manaloto/cpp-core.git",
+            "owned",
+        ),
+        ("https://github.com.evil.example/ray-manaloto/x.git", "not-owned"),
+    ],
+)
+def test_wrapper_ownership_reads_the_origin_remote(
+    tmp_path: Path, monkeypatch, url, state
+) -> None:
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import project_wrappers as pw
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "remote", "add", "origin", url], check=True
+    )
+    assert pw.ownership(tmp_path / "mise.toml") == state
+
+
+def test_wrapper_ownership_is_unknown_when_git_cannot_decide(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """An undecided probe is never `not-owned`: host:prune keeps the wrapper and host-hygiene names the probe."""
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import project_wrappers as pw
+
+    def timeout(*_a, **_k):
+        raise subprocess.TimeoutExpired("git", 30)
+
+    monkeypatch.setattr(pw.subprocess, "run", timeout)
+    assert pw.ownership(tmp_path / "mise.toml") == "unknown"
+    monkeypatch.setattr(
+        pw.subprocess,
+        "run",
+        lambda *_a, **_k: subprocess.CompletedProcess(
+            [], 128, "", "fatal: detected dubious ownership"
+        ),
+    )
+    assert pw.ownership(tmp_path / "mise.toml") == "unknown"
+    monkeypatch.setattr(
+        pw.subprocess,
+        "run",
+        lambda *_a, **_k: subprocess.CompletedProcess(
+            [], 128, "", "fatal: not a git repository"
+        ),
+    )
+    assert pw.ownership(tmp_path / "mise.toml") == "not-owned"
+
+
+def test_shown_origin_drops_credentials() -> None:
+    sys.path.insert(0, str(_repo_root() / "unix/home/.config/mise/lib"))
+    try:
+        import project_wrappers as pw
+    finally:
+        sys.path.pop(0)
+    token = "ghp" + "_notarealone"
+    assert (
+        pw.shown_origin(f"https://user:{token}@github.com/a/b.git")
+        == "https://github.com/a/b.git"
+    )
+    assert pw.shown_origin(None) == "none"
+    secret = "p" + "@ss/wd"
+    assert (
+        pw.shown_origin(f"https://u:{secret}@github.com/a/b.git")
+        == "https://github.com/a/b.git"
+    )
+    assert pw.shown_origin("git@github.com:a/b.git") == "github.com:a/b.git"
+
+
+def test_staging_dir_with_a_recent_nested_write_is_still_in_flight(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune as staging
+
+    monkeypatch.delenv("DOTFILES_STAGING_MIN_AGE_S")
+    cand = tmp_path / "installs/node-abcdefgh"
+    (cand / "lib/deep").mkdir(parents=True)
+    (cand / "lib/deep/file").write_text("x")
+    old = cand.stat().st_mtime - staging.STAGING_MIN_AGE_S - 60
+    for p in (cand, cand / "lib"):
+        os.utime(p, (old, old))
+    monkeypatch.setattr(
+        staging, "_collect_mise_ls_install_refs", lambda _h: (set(), None)
+    )
+    monkeypatch.setattr(staging, "install_reference_reasons", lambda _i, _h, _c: {})
+    kept: dict[Path, str] = {}
+    orphans, _ = staging.find_orphaned_mise_staging_dirs(
+        tmp_path / "installs", tmp_path, kept=kept
+    )
+    assert orphans == [] and cand in kept
+
+
+def test_wrapper_ownership_of_a_refused_checkout_is_unknown_not_third_party(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """git reads a safe.directory-refused checkout as no repository; that must never read as `not-owned`."""
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import project_wrappers as pw
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(tmp_path),
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/ray-manaloto/x.git",
+        ],
+        check=True,
+    )
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    # CI runners trust every directory (`safe.directory=*` in their global config); refuse as a real host would.
+    (tmp_path / "empty.gitconfig").write_text("")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "empty.gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    probe = subprocess.run(
+        ["git", "-C", str(tmp_path), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+    )
+    if probe.returncode == 0:
+        pytest.skip(
+            "this git does not refuse a foreign-owned checkout here; the stderr path is covered by the mock test"
+        )
+    assert pw.ownership(tmp_path / "mise.toml") == "unknown"
+
+
+def test_staging_age_skips_an_unreadable_entry(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune as staging
+
+    cand = tmp_path / "node-abcdefgh"
+    (cand / "locked").mkdir(parents=True)
+    (cand / "gone").write_text("x")
+    (cand / "locked").chmod(0)
+    try:
+        (
+            cand / "gone"
+        ).unlink()  # removed before the walk reaches it; the walk still returns
+        assert staging._newest_mtime(cand) >= cand.stat().st_mtime
+    finally:
+        (cand / "locked").chmod(0o700)
