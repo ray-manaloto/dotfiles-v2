@@ -12,13 +12,8 @@
   "entries": [
     {
       "name": "mise-version",
-      "define": "^MISE_VER=\"([^\"]+)\"",
-      "home": "MISE_VER in one installer script (#1054); FROM and mise-action version: lines stay for Renovate, kept equal by mise-version-parity"
-    },
-    {
-      "name": "mise-floor",
       "define": "^min_version = \"([^\"]+)\"",
-      "home": "min_version in one mise config; other readers use `mise config get min_version`"
+      "home": "min_version in the global mise config (#1054), read with `mise config get min_version`; the root mise.toml copy is kept equal by owner ruling"
     },
     {
       "name": "ts-proxy-port",

@@ -154,7 +154,7 @@ hint = "Keep the `mise` automerge:false packageRule in .github/renovate.json5 (d
 # holds the listed duplicates: flip doctor_mode to "fail" once they are gone. An unreadable data file, an entry matching no
 # line or capturing no value, and a git grep error exit 1 in either mode. Add a value: one entry, no code.
 [doctor.checks.single-source-literals]
-description = "Warn-only (doctor_mode in assets/single-source.json flips it to fail): each value listed in assets/single-source.json (mise version, mise floor, Tailscale proxy port, ...) is defined at one site and not repeated as a literal elsewhere"
+description = "Warn-only (doctor_mode in assets/single-source.json flips it to fail): each value listed in assets/single-source.json (mise version, Tailscale proxy port, ...) is defined at one site and not repeated as a literal elsewhere"
 run = '''
 cd "$(git rev-parse --show-toplevel)" || exit 1
 f=unix/home/.config/mise/assets/single-source.json
