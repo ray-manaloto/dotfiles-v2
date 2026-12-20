@@ -452,3 +452,115 @@ def test_the_unreadable_receipt_message_names_the_file_to_delete(
     assert run(repo, codex) == 0
     out = capsys.readouterr().out
     assert "a human may delete" in out and str(_receipt(repo)) in out
+
+
+# Claude /code-review pass (--reviewer claude): the real CLI prints one JSON result object; a fake stands in for it.
+CLAUDE_P1 = {
+    "is_error": False,
+    "local_command": "review",
+    "result": 'One bug.\n\n```json\n[{"file": "a.py", "line": 1, "summary": "Fails open", "failure_scenario": "x",'
+    ' "severity": "important"}, {"file": "a.py", "line": 2, "summary": "Name", "severity": "nit"}]\n```\n',
+}
+CLAUDE_CLEAN = {"is_error": False, "local_command": "review", "result": "(none)"}
+
+
+def claude_run(repo: Path, fake: Path) -> int:
+    return pr.main(
+        ["--repo", str(repo), "--reviewer", "claude", "--claude-bin", str(fake)]
+    )
+
+
+def test_parse_claude_result_reads_the_json_list_the_line_form_and_none():
+    found, bad = pr.parse_claude_result(CLAUDE_P1["result"])
+    assert [(f["priority"], f["file"], f["line"]) for f in found] == [
+        ("P1", "a.py", 1),
+        ("P3", "a.py", 2),
+    ]
+    assert bad == 0
+    assert pr.parse_claude_result("(none)") == ([], 0)
+    line = "tasks/x.py:9 — pre-existing — Old bug\n"
+    assert pr.parse_claude_result(line)[0][0]["priority"] == "P2"
+    # prose with no findings list is not a clean review; an unknown severity is counted as unparsed
+    assert pr.parse_claude_result("Looks fine to me.") == (None, 0)
+    assert pr.parse_claude_result('```json\n[{"severity": "blocker"}]\n```')[1] == 1
+
+
+def test_claude_important_blocks_with_its_own_receipt_and_the_pinned_reviewer(
+    repo, tmp_path, capsys
+):
+    fake = fake_codex(tmp_path, [json.dumps(CLAUDE_P1)], name="fakeclaude")
+    assert claude_run(repo, fake) == 3
+    out = capsys.readouterr()
+    assert (
+        "pr:review-prepush (claude): BLOCKED" in out.err
+        and "[P1] a.py:1 Fails open" in out.out
+    )
+    argv = (fake.parent / "argv").read_text()
+    head, mb = git(repo, "rev-parse", "HEAD"), git(repo, "merge-base", "main", "HEAD")
+    assert argv.startswith(
+        f"-p /review high {mb}..{head} --model claude-opus-5-5 --settings "
+    )
+    assert '"CLAUDE_CODE_SUBAGENT_MODEL": "claude-opus-5-5"' in argv
+    receipts = sorted(p.name for p in (repo / ".git" / "prepush-review").glob("*.json"))
+    assert len(receipts) == 1 and receipts[0].startswith("claude-")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "is_error": False,
+            "result": "Standards: 0 findings.",
+        },  # a same-named skill ran instead of the built-in
+        {"is_error": True, "local_command": "review", "result": "API Error"},
+        {
+            "is_error": False,
+            "local_command": "review",
+            "result": "I reviewed it and it is fine.",
+        },
+    ],
+)
+def test_claude_output_that_is_not_a_built_in_findings_list_is_not_reviewed(
+    repo, tmp_path, capsys, payload
+):
+    fake = fake_codex(tmp_path, [json.dumps(payload)], name="fakeclaude")
+    assert claude_run(repo, fake) == 0
+    assert "not reviewed" in capsys.readouterr().out
+    data = json.loads(
+        next((repo / ".git" / "prepush-review").glob("claude-*.json")).read_text()
+    )
+    assert (
+        data["rounds"][-1]["status"] == "not_reviewed"
+        and "round" not in data["rounds"][-1]
+    )
+
+
+def test_push_gate_reads_the_claude_receipt_only_when_ship_ran_the_claude_pass(
+    repo, tmp_path, monkeypatch
+):
+    guard = _guard()
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    common, ref = repo / ".git", "refs/heads/wt/demo"
+    assert (
+        "no pre-push claude review receipt"
+        in guard._prepush_review_problems(common, ref, tree, "claude")[0]
+    )
+    assert (
+        claude_run(
+            repo, fake_codex(tmp_path, [json.dumps(CLAUDE_P1)], name="fakeclaude")
+        )
+        == 3
+    )
+    assert (
+        "claude review"
+        in guard._prepush_review_problems(common, ref, tree, "claude")[0]
+    )
+    assert run(repo, fake_codex(tmp_path, [CLEAN])) == 0
+    monkeypatch.setenv("DOTFILES_PR_SHIP", "1")
+    monkeypatch.delenv("DOTFILES_OWNER_PUSH", raising=False)
+    monkeypatch.setenv("DOTFILES_PREPUSH_REVIEW", "1")
+    line = f"refs/heads/wt/demo {git(repo, 'rev-parse', 'HEAD')} refs/heads/wt/demo {'0' * 40}\n"
+    monkeypatch.delenv("DOTFILES_PREPUSH_CLAUDE_REVIEW", raising=False)
+    assert not any("claude review" in x for x in guard._check_push(repo, line)[1])
+    monkeypatch.setenv("DOTFILES_PREPUSH_CLAUDE_REVIEW", "1")
+    assert any("claude review" in x for x in guard._check_push(repo, line)[1])

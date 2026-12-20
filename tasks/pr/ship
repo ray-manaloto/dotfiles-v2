@@ -130,8 +130,23 @@ fi
 # Receipt gates (not skippable with --skip-local-gates): stale Stage 1/2 receipts after a merge,
 # and an empty plan Errors table despite review findings. See docs/pr-shipping-protocol.md.
 python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
-# Independent pre-push Codex review (docs/shipping/review-and-receipts.md): exit 3 = open P0/P1; unavailable or past the round cap = recorded, not blocking.
-python3 -I -B "${here}/../py/prepush_review.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit $?
+# Independent pre-push reviews (docs/shipping/review-and-receipts.md): Codex and Claude /code-review run in parallel, each with its own
+# receipt. Exit 3 = open P0/P1; unavailable or past the round cap = recorded, not blocking. Claude's output is buffered so the two
+# lists do not interleave.
+claude_review_log="$(mktemp)"
+python3 -I -B "${here}/../py/prepush_review.py" --repo . --reviewer claude ${base_args[@]+"${base_args[@]}"} </dev/null >"${claude_review_log}" 2>&1 &
+claude_review_pid=$!
+codex_review_rc=0
+python3 -I -B "${here}/../py/prepush_review.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || codex_review_rc=$?
+claude_review_rc=0
+wait "${claude_review_pid}" || claude_review_rc=$?
+cat "${claude_review_log}"
+rm -f "${claude_review_log}"
+if ((codex_review_rc == 3 || claude_review_rc == 3)); then
+	exit 3
+fi
+((codex_review_rc == 0)) || exit "${codex_review_rc}"
+((claude_review_rc == 0)) || exit "${claude_review_rc}"
 
 # Shipkit has no post-push callback. On a direct gate:slot-owned ship invocation,
 # resolve its one top-level push through a tiny Git adapter. The adapter restores PATH before
@@ -197,6 +212,7 @@ unset MISE_IGNORED_CONFIG_PATHS MISE_TRUSTED_CONFIG_PATHS
 unset UV_PYTHON PYTEST_XDIST_AUTO_NUM_WORKERS
 # The push gate requires the review receipt only when this ship ran the step above (an older ship from main cannot write one).
 export DOTFILES_PREPUSH_REVIEW=1
+export DOTFILES_PREPUSH_CLAUDE_REVIEW=1
 
 # shipkit shows only the head of a failed pre-push hook's stderr, which hid the cause of three refused pushes (#1003, #1004). When it
 # exits non-zero, print the failed hk steps (hk's own <git dir>/hk/output.log) and the failed doctor checks the pre-push doctor hook

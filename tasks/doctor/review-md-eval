@@ -1,0 +1,48 @@
+#!/bin/sh
+#MISE description="Fail when REVIEW.md is missing or over the /code-review limits, or the code-review eval measures another level than the pre-push Claude review"
+# Run from the repo root (doctor check review-md-eval). Limits: https://code.claude.com/docs/en/code-review-customize
+set -eu
+test -s REVIEW.md || {
+	echo "review-md-eval: REVIEW.md is missing or empty at the repo root" >&2
+	exit 1
+}
+includes=$(grep -c '^@[^[:space:]]' REVIEW.md || true)
+test "$includes" -le 8 || {
+	echo "review-md-eval: REVIEW.md has $includes @includes; /code-review reads at most 8" >&2
+	exit 1
+}
+total=$(wc -c <REVIEW.md)
+incs=$(mktemp)
+trap 'rm -f "$incs"' EXIT
+sed -n 's/^@\([^[:space:]]*\)$/\1/p' REVIEW.md >"$incs"
+while IFS= read -r inc; do
+	test -f "$inc" || {
+		echo "review-md-eval: REVIEW.md includes a missing file: $inc" >&2
+		exit 1
+	}
+	total=$((total + $(wc -c <"$inc")))
+done <"$incs"
+test "$total" -lt 150000 || {
+	echo "review-md-eval: REVIEW.md and its includes are $total bytes; keep them under 150000" >&2
+	exit 1
+}
+cfg=.claude/code-review/eval/config.yaml
+grep -q '^target: claude/code_review' "$cfg" || {
+	echo "review-md-eval: $cfg is missing or does not target claude/code_review" >&2
+	exit 1
+}
+if ! grep -q '^cases:' .claude/code-review/eval/cases.yaml || ! grep -q '^  - name: ' .claude/code-review/eval/cases.yaml; then
+	echo "review-md-eval: .claude/code-review/eval/cases.yaml has no cases" >&2
+	exit 1
+fi
+level=$(sed -n 's/^  level: \([a-z]*\).*/\1/p' "$cfg")
+step=$(sed -n 's/^CLAUDE_LEVEL = "\([a-z]*\)"$/\1/p' tasks/py/prepush_review.py)
+if [ -z "$level" ] || [ -z "$step" ]; then
+	echo "review-md-eval: cannot read review.level from $cfg or CLAUDE_LEVEL from tasks/py/prepush_review.py" >&2
+	exit 1
+fi
+test "$level" = "$step" || {
+	echo "review-md-eval: eval level $level differs from the pr:ship Claude pass level $step" >&2
+	exit 1
+}
+echo "review-md-eval: REVIEW.md ($total bytes with $includes includes); eval and pr:ship Claude pass both at level $level"

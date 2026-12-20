@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Independent pre-push review: one `codex review` pass against one resolved base, run by `pr:ship` before the push.
+"""Independent pre-push review: one reviewer pass against one resolved base, run by `pr:ship` before the push.
+
+Two reviewers, each with its own receipt: `codex` (one `codex review --base <sha>` pass) and `claude` (Claude Code's built-in
+`/code-review` through its `/review` alias, which a same-named user skill cannot shadow, on the merge base..HEAD range; it follows the
+REVIEW.md on origin's default branch). Claude severities map to priorities: important -> P1, pre-existing -> P2, nit -> P3.
 
 Keeps a receipt keyed to the exact tree (a message-only commit does not void it). Only P0/P1 findings block
 (exit 3); P2/P3 are recorded and printed for the independent reader. At most MAX_ROUNDS
@@ -33,6 +37,24 @@ FINDING = re.compile(r"^[-*]?\s*\[(P[0-3])\]\s*(.+)$")
 HEADER_TAG = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*(?:\*\*|__)?\[P[0-3]\]", re.M)
 NO_RESPONSE = "reviewer failed to output a response"
 WHERE = re.compile(r"^(.*?)\s+[—-]+\s+(\S+?):(\d+)(?:-\d+)?\s*$")
+# Claude /code-review: the reviewer pass pr:ship runs. Keep CLAUDE_LEVEL equal to `review.level` in
+# .claude/code-review/eval/config.yaml (doctor check review-md-eval), so the eval measures this exact reviewer.
+CLAUDE_MODEL = "claude-opus-5-5"
+CLAUDE_LEVEL = "high"
+CLAUDE_PRIORITY = {"important": "P1", "pre_existing": "P2", "nit": "P3"}
+JSON_FENCE = re.compile(r"```json[ \t]*\n(.*?)\n[ \t]*```", re.S)
+# The text form a low-effort review prints: `path:line — severity — summary`.
+CLAUDE_LINE = re.compile(
+    r"^\s*(?:[-*]\s*)?`?([^\s`]+?)`?:(\d+)\s+[—-]+\s+(important|pre[-_ ]existing|nit)\s+[—-]+\s+(.+)$",
+    re.I | re.M,
+)
+PREFIX = {"codex": "pr:review-prepush", "claude": "pr:review-prepush (claude)"}
+
+
+def receipt_name(branch: str, reviewer: str) -> str:
+    """One place for the receipt file name; agy-code-review-guard.py --check-push reads the same names."""
+    digest = hashlib.sha256(branch.encode()).hexdigest()[:12]
+    return f"{digest}.json" if reviewer == "codex" else f"{reviewer}-{digest}.json"
 
 
 def say(text: str, err: bool = False) -> None:
@@ -149,6 +171,121 @@ def run_codex(root: Path, base_sha: str, codex: str) -> tuple[str, str]:
     return proc.stdout, ""
 
 
+def claude_severity(value: Any) -> str:
+    return re.sub(r"[-\s]", "_", str(value).strip().lower())
+
+
+def parse_claude_result(text: str) -> tuple[list[dict] | None, int]:
+    """(findings, unparsed item count) from the review text, or (None, 0) when it holds no recognisable findings list.
+
+    The review prints a ```json list of {file, line, summary, severity} at medium and above, `path:line — severity — text`
+    lines at low, and `(none)` when it found nothing. Anything else is not a clean review.
+    """
+    stripped = text.strip()
+    if stripped == "(none)":
+        return [], 0
+    items = None
+    for block in reversed(JSON_FENCE.findall(text)):
+        try:
+            data = json.loads(block)
+        except ValueError:
+            continue
+        if isinstance(data, list):
+            items = data
+            break
+    if items is not None:
+        found, bad = [], 0
+        for item in items:
+            sev = (
+                claude_severity(item.get("severity")) if isinstance(item, dict) else ""
+            )
+            if sev not in CLAUDE_PRIORITY:
+                bad += 1
+                continue
+            try:
+                num = int(item.get("line") or 0)
+            except (TypeError, ValueError):
+                num = 0
+            path = str(item.get("file") or "")
+            found.append(
+                {
+                    "priority": CLAUDE_PRIORITY[sev],
+                    "file": "" if path.startswith("/") else path,
+                    "line": num,
+                    "title": str(item.get("summary") or "")[:300],
+                }
+            )
+        return found, bad
+    lines = CLAUDE_LINE.findall(text)
+    if lines:
+        return [
+            {
+                "priority": CLAUDE_PRIORITY[claude_severity(sev)],
+                "file": "" if path.startswith("/") else path,
+                "line": int(num),
+                "title": title.strip()[:300],
+            }
+            for path, num, sev, title in lines
+        ], 0
+    return None, 0
+
+
+def run_claude(
+    root: Path, merge_base: str, head: str, claude: str
+) -> tuple[list[dict], int, str, str]:
+    """(findings, unparsed count, "", raw text) or ([], 0, reason, raw text) when the reviewer is unavailable or unreadable."""
+    settings = json.dumps({"env": {"CLAUDE_CODE_SUBAGENT_MODEL": CLAUDE_MODEL}})
+    try:
+        proc = subprocess.run(
+            [
+                claude,
+                "-p",
+                f"/review {CLAUDE_LEVEL} {merge_base}..{head}",
+                "--model",
+                CLAUDE_MODEL,
+                # The review runs as a subagent: pin its model too, over any user-level CLAUDE_CODE_SUBAGENT_MODEL.
+                "--settings",
+                settings,
+                "--output-format",
+                "json",
+                "--no-session-persistence",
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT_S,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        return [], 0, "claude is not installed", ""
+    except subprocess.TimeoutExpired:
+        return [], 0, f"timeout after {TIMEOUT_S}s", ""
+    try:
+        out = json.loads(proc.stdout)
+    except ValueError:
+        out = None
+    if proc.returncode or not isinstance(out, dict) or out.get("is_error"):
+        low = (
+            proc.stderr + " " + str(out.get("result") if isinstance(out, dict) else "")
+        ).lower()
+        if re.search(r"not logged in|log ?in|sign.?in|unauthori[sz]ed|\b401\b", low):
+            return [], 0, "Claude is not signed in", ""
+        if re.search(r"usage limit|quota|rate.?limit|429|credits", low):
+            return [], 0, "Claude quota exhausted or rate limited", ""
+        if proc.returncode:
+            return [], 0, f"claude exited {proc.returncode}", ""
+        return [], 0, "claude returned no usable result", ""
+    text = str(out.get("result") or "")
+    if out.get("local_command") != "review":
+        # Only the built-in /code-review reports `local_command: review`; a skill or prompt run is not this review.
+        return [], 0, "the built-in /code-review did not run", text
+    found, bad = parse_claude_result(text)
+    if found is None:
+        return [], 0, "review text has no findings list", text
+    return found, bad, "", text
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--repo", default=".")
@@ -157,7 +294,14 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="branch the PR targets (default: .shipkit.toml base_branch, else main)",
     )
+    ap.add_argument(
+        "--reviewer",
+        choices=("codex", "claude"),
+        default="codex",
+        help="which reviewer runs; each keeps its own receipt",
+    )
     ap.add_argument("--codex-bin", default="codex", help="codex executable (tests)")
+    ap.add_argument("--claude-bin", default="claude", help="claude executable (tests)")
     args = ap.parse_args(argv)
     root = Path(
         git(Path(args.repo), "rev-parse", "--show-toplevel") or args.repo
@@ -173,11 +317,8 @@ def main(argv: list[str] | None = None) -> int:
     tree = git(root, "rev-parse", "HEAD^{tree}")
     branch = git(root, "branch", "--show-current") or "detached"
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    path = (
-        Path(common)
-        / "prepush-review"
-        / f"{hashlib.sha256(branch.encode()).hexdigest()[:12]}.json"
-    )
+    path = Path(common) / "prepush-review" / receipt_name(branch, args.reviewer)
+    who = PREFIX[args.reviewer]
     rounds, unknown = load_rounds(path)
     merge_base = git(root, "merge-base", base_sha, "HEAD") if base_sha else ""
     key = f"{tree}:{merge_base or 'none'}"
@@ -195,9 +336,7 @@ def main(argv: list[str] | None = None) -> int:
         write_receipt(
             path, branch, [r for r in rounds if r.get("key") != key] + [rec], unknown
         )
-        say(
-            f"pr:review-prepush: not reviewed: {reason} (not blocking; recorded in the receipt)"
-        )
+        say(f"{who}: not reviewed: {reason} (not blocking; recorded in the receipt)")
         return 0
 
     if not base_sha or not tree or not common:
@@ -206,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
         return not_reviewed("nothing to review (no change against the base)")
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         say(
-            "pr:review-prepush: tracked files have uncommitted changes; commit them first (Codex reads the worktree)",
+            f"{who}: tracked files have uncommitted changes; commit them first (Codex reads the worktree)",
             err=True,
         )
         return 2
@@ -235,21 +374,33 @@ def main(argv: list[str] | None = None) -> int:
                 [r for r in rounds if r.get("key") != key] + [rnd],
                 unknown,
             )
-            say(f"pr:review-prepush: ROUND CAP REACHED on {branch}: {CAP_TEXT}")
+            say(f"{who}: ROUND CAP REACHED on {branch}: {CAP_TEXT}")
             say(
-                f"pr:review-prepush: receipt {path} (the READY report must say 'round cap reached')"
+                f"{who}: receipt {path} (the READY report must say 'round cap reached')"
             )
             return 0
         t0 = time.monotonic()
-        text, why = run_codex(root, base_sha, args.codex_bin)
+        if args.reviewer == "claude":
+            head = git(root, "rev-parse", "HEAD")
+            found, unparsed, why, text = run_claude(
+                root, merge_base, head, args.claude_bin
+            )
+            partial = not why and unparsed > 0
+            if why and text:
+                raw = path.with_suffix(".raw.txt")
+                raw.parent.mkdir(parents=True, exist_ok=True)
+                raw.write_text(text, encoding="utf-8")
+                why = f"{why} (raw output: {raw})"
+        else:
+            text, why = run_codex(root, base_sha, args.codex_bin)
+            found = parse_findings(text, root) if not why else []
+            partial = not why and len(HEADER_TAG.findall(text)) > len(found)
         rnd = {
             "key": key,
             "tree": tree,
             "base": base_sha,
             "wall_seconds": round(time.monotonic() - t0, 1),
         }
-        found = parse_findings(text, root) if not why else []
-        partial = not why and len(HEADER_TAG.findall(text)) > len(found)
         # Partial parsing still blocks on a P0/P1 that was parsed; only "partial and nothing blocking" is not reviewed.
         if partial and not any(f["priority"] in BLOCKING for f in found):
             raw = path.with_suffix(".raw.txt")
@@ -270,12 +421,12 @@ def main(argv: list[str] | None = None) -> int:
         )
     if rnd["status"] == "not_reviewed":
         say(
-            f"pr:review-prepush: not reviewed: {rnd['reason']} (not blocking; recorded in the receipt)"
+            f"{who}: not reviewed: {rnd['reason']} (not blocking; recorded in the receipt)"
         )
         return 0
     findings = rnd["findings"]
     say(
-        f"pr:review-prepush: reviewed (round {rnd['round']}, {rnd['wall_seconds']}s): "
+        f"{who}: reviewed (round {rnd['round']}, {rnd['wall_seconds']}s): "
         + ", ".join(
             f"{sum(f['priority'] == p for f in findings)} {p}"
             for p in ("P0", "P1", "P2", "P3")
@@ -283,10 +434,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     for f in findings:
         say(f"  [{f['priority']}] {f['file']}:{f['line']} {f['title']}")
-    say(f"pr:review-prepush: receipt {path} (list every finding in the READY report)")
+    say(f"{who}: receipt {path} (list every finding in the READY report)")
     if any(f["priority"] in BLOCKING for f in findings):
         say(
-            "pr:review-prepush: BLOCKED by P0/P1 findings: fix, commit and run pr:ship again (a new round)",
+            f"{who}: BLOCKED by P0/P1 findings: fix, commit and run pr:ship again (a new round)",
             err=True,
         )
         return 3

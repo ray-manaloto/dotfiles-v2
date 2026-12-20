@@ -1,0 +1,5 @@
+cases:
+  - name: pr-1
+    base: a
+    head: b
+    expected_findings: []

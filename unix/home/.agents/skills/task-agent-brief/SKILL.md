@@ -160,6 +160,12 @@ End the PR body with the footer your lead supplies (Claude Code agents use
 Read every bot line comment `pr:ship` lists and fix the real ones (back through steps 3 to 5). After
 three pushes for one cause, stop and report to the lead.
 
+Before the push, `pr:ship` runs two pre-push reviews in parallel: Codex, and Claude `/code-review`, which follows the
+repo-root `REVIEW.md`. Every harness gets both, because `pr:ship` runs them. A P0/P1 (Claude: Important) exits 3 and blocks:
+fix it, commit, and go back through steps 3 to 5. List every P2/P3 from both receipts in the READY report.
+To catch them before Stage 1, run `mise run pr:review-prepush --reviewer claude` on your committed HEAD. A clean
+tree is not reviewed again at ship time. See "Pre-push review" in `docs/shipping/review-and-receipts.md`.
+
 Done when `pr:ship` prints the READY line. Stop there: the lead or owner runs the merge, learn review and land in one step with
 `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).
 

@@ -207,23 +207,45 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
      proof; only the last `&&`/`;` statement is judged, so an earlier failing check is not caught; the reviewer still reads
      the proof.
 
-## Pre-push Codex review
+## Pre-push review
 
-`tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) before the push: one `codex review --base <sha>`
-pass in the caller's own worktree (the base is `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main`).
+`tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) twice before the push, in parallel. Both passes
+review the same tree against one base: `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main`.
+
+- **Codex:** one `codex review --base <sha>` pass in the caller's own worktree.
+- **Claude (`--reviewer claude`):** one run of Claude Code's built-in `/code-review`:
+  `claude -p "/review high <merge base>..HEAD" --model claude-opus-5-5 --output-format json`.
+  - It calls the `/review` alias, because a user skill named `code-review` replaces `/code-review` but not its aliases. The step
+    accepts the output only when the CLI reports the built-in ran (`local_command: review`).
+  - It pins the reviewer subagent to Opus 5.5 with `--settings`. A user-level `CLAUDE_CODE_SUBAGENT_MODEL` would otherwise pick
+    the model.
+  - It follows the repo-root `REVIEW.md` from origin's default branch (as of the last fetch), never the branch's own copy.
+  - Severities map to priorities: Important to P1 (blocks), Pre-existing to P2, Nit to P3.
+  - `pr:ship` runs the pass for every agent: Claude, Codex and agy. It needs `claude` installed and signed in on the machine
+    that ships. Where it is missing or signed out, the pass is `not reviewed` with that reason, as for Codex.
+  - The level and model are `CLAUDE_LEVEL` and `CLAUDE_MODEL` in the script. The `review-md-eval` doctor check keeps the level
+    equal to `review.level` in `.claude/code-review/eval/config.yaml`, so `/eval-builder` measures the same reviewer.
+
+Each pass keeps its own receipt and round count. The rules below apply to each.
 
 - **The value is the list.** The step prints every finding and writes it to the receipt. Only a P0 or P1 blocks the push (exit 3);
   in the replay all 8 CI-class findings Codex matched were P2, so the block does not catch them. The task agent's READY report
   names the receipt path and the independent reader judges the P2s from it. The guard does not check P2 dispositions.
-- **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json`, keyed to the tree and merge base (a message-only commit
-  reuses it). Where the hk `review-receipts` step runs, a `pr:ship` push needs a receipt for the pushed tree (reviewed with no
-  P0/P1, or not reviewed with a reason) only when that ship ran the step: `tasks/pr/ship` exports `DOTFILES_PREPUSH_REVIEW=1`
-  after it, so a branch with this guard shipped by an older ship is not refused. Every exit that skips the review (unresolved
+- **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json` (Codex) and `claude-<branch hash>.json` (Claude), keyed to the
+  tree and merge base (a message-only commit reuses it). Where the hk `review-receipts` step runs, a `pr:ship` push needs a receipt
+  for the pushed tree (reviewed with no P0/P1, or not reviewed with a reason) only when that ship ran the step: `tasks/pr/ship`
+  exports `DOTFILES_PREPUSH_REVIEW=1` and `DOTFILES_PREPUSH_CLAUDE_REVIEW=1` after them, so a branch shipped by an older ship is not
+  refused. Every exit that skips the review (unresolved
   base, empty diff, unreadable receipt) writes a `not reviewed` receipt. An unreadable receipt is replaced atomically and
   marked `rounds_unknown`, which stops further review on that branch instead of reopening the rounds.
 - **Cap:** 3 reviewed rounds per branch. A later tree gets no review and does not block: the receipt is `cap-reached` ("unverified after the round cap: escalate to the lead"), the step prints it, and the READY report must say "round cap reached" with the receipt path. The lead's independent reader verifies the last fixes before merge.
 - **Unavailable** (Codex missing, not signed in, quota, 10-minute timeout, empty output, more finding headers than parsed findings and no parsed P0/P1; a parsed P0/P1 still blocks): `not reviewed: <reason>`, exit 0,
-  printed by `pr:ship`, retried next run, not counted as a round.
+  printed by `pr:ship`, retried next run, not counted as a round. For Claude the same applies to an `is_error` result, output
+  where the built-in review did not run, and review text with no findings list (the raw text is saved beside the receipt).
+- **REVIEW.md:** the repo-root `REVIEW.md` holds our recurring defect classes with concrete triggers, and it defines what
+  Important means here. A rule earns its place by a `/eval-builder` run (`claude code-review eval`) on the committed set in
+  `.claude/code-review/eval/`. Tune on the tuning cases, judge by the held-out test totals, and keep a rule only when
+  `show --compare` says it helped. Runs bill to the subscription (D8), so each run needs the owner's yes.
 
 ## Enforcement
 
