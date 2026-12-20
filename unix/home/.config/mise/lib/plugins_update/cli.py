@@ -86,8 +86,11 @@ def _build_app() -> cyclopts.App:
         approve: Annotated[str | None, cyclopts.Parameter(name="--approve")] = None,
     ) -> int:
         """Compare installed plugin versions with upstream releases and update when safe."""
+        applying = (
+            apply or approve is not None
+        )  # --approve applies, so it is logged too
         configure_logging(
-            jsonl_path=_log_path() if apply else None,
+            jsonl_path=_log_path() if applying else None,
             level=logging.WARNING if json_out else logging.INFO,
             file_level=logging.INFO,
             logger_name="plugins_update",
@@ -102,7 +105,7 @@ def _build_app() -> cyclopts.App:
             return RC_ERROR
         resp = run_update(
             load_tracked(tracked or DEFAULT_TRACKED),
-            apply=apply or approve is not None,
+            apply=applying,
             approve=approve,
             only=plugin,
         )

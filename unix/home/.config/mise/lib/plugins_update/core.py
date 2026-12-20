@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import tarfile
 import tempfile
 from collections.abc import Callable
@@ -41,6 +42,7 @@ RC_ERROR = 1
 RC_NEEDS_REVIEW = 3
 _MAX_TARBALL_BYTES = 200 * 1024 * 1024
 _CODEX_ARTIFACT = ".codex-marketplace-install.json"
+_CLAUDE_IN_USE = ".in_use"
 
 log = get_logger("plugins_update")
 
@@ -167,6 +169,44 @@ def _codex_cache_dir(tp: TrackedPlugin, version: str) -> Path:
     home = os.environ.get("CODEX_HOME", "").strip()
     base = Path(home).expanduser() if home else Path.home() / ".codex"
     return base / "plugins" / "cache" / tp.marketplace / tp.plugin / version
+
+
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _sha_or_none(raw: object) -> str | None:
+    text = raw.strip().lower() if isinstance(raw, str) else ""
+    return text if _SHA_RE.fullmatch(text) else None
+
+
+def codex_installed_commit(tp: TrackedPlugin, version: str) -> str | None:
+    """`revision` from the Codex install receipt of *version*, or None when unknown."""
+    receipt = _codex_cache_dir(tp, version) / _CODEX_ARTIFACT
+    try:
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return _sha_or_none(data.get("revision")) if isinstance(data, dict) else None
+
+
+def claude_installed_commit(tp: TrackedPlugin) -> str | None:
+    """`gitCommitSha` of the user-scope entry in Claude's `installed_plugins.json`, or None.
+
+    `claude plugin list --json` does not report the commit, so read Claude's own record.
+    """
+    raw = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    base = Path(raw).expanduser() if raw else Path.home() / ".claude"
+    try:
+        data = json.loads(
+            (base / "plugins" / "installed_plugins.json").read_text(encoding="utf-8")
+        )
+        entries = data["plugins"][f"{tp.plugin}@{tp.marketplace}"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    for ent in entries if isinstance(entries, list) else []:
+        if isinstance(ent, dict) and ent.get("scope") == "user":
+            return _sha_or_none(ent.get("gitCommitSha"))
+    return None
 
 
 def _gate_error(code: PluginsUpdateErrorCode, message: str) -> GateOutcome:
@@ -393,7 +433,7 @@ def _claude_gate_and_update(
                 )
         else:
             notes.append("could not read the marketplace clone HEAD (informational)")
-        old_tree = surface.read_tree(installed, {".in_use"}, runtime_pycache=True)
+        old_tree = surface.read_tree(installed, {_CLAUDE_IN_USE}, runtime_pycache=True)
         snapshot = surface.read_tree(source_dir)
     except LookupFailure as exc:
         return fail(
@@ -434,7 +474,10 @@ def _claude_gate_and_update(
         if after is None or not Path(after[1]).is_dir():
             problem = "Claude install path missing after update"
         else:
-            mism = surface.strict_diff(snapshot, surface.read_tree(Path(after[1])))
+            # Claude writes `.in_use/<pid>` into the new install within about a second, so skip
+            # only that root runtime dir; `__pycache__` and everything else stay strict here.
+            after_tree = surface.read_tree(Path(after[1]), {_CLAUDE_IN_USE})
+            mism = surface.strict_diff(snapshot, after_tree)
             if mism:
                 problem = (
                     "installed Claude tree differs from the gated clone snapshot: "
@@ -528,6 +571,16 @@ def process_plugin(
     try:
         codex_stale = codex_ver is not None and drift.version_lt(codex_ver, latest)
         claude_stale = claude_ver is not None and drift.version_lt(claude_ver, latest)
+        codex_same = (
+            codex_ver is not None
+            and not codex_stale
+            and not drift.version_lt(latest, codex_ver)
+        )
+        claude_same = (
+            claude_ver is not None
+            and not claude_stale
+            and not drift.version_lt(latest, claude_ver)
+        )
     except LookupFailure as exc:
         return PluginUpdateResult(
             **base,
@@ -574,10 +627,40 @@ def process_plugin(
         if rc_cmd:
             review_cmds.append(rc_cmd)
 
+    # Same version, different commit: upstream re-tagged the version onto another tree.
+    # Report it for owner review; never reinstall automatically.
+    for label, same, installed_sha in (
+        (
+            "Codex",
+            codex_same,
+            codex_installed_commit(tp, latest) if codex_same else None,
+        ),
+        ("Claude", claude_same, claude_installed_commit(tp) if claude_same else None),
+    ):
+        if not same:
+            continue
+        if installed_sha is None:
+            notes.append(
+                f"{label}: installed commit unknown; same-version commit check skipped"
+            )
+        elif installed_sha != sha.lower():
+            outcomes.append("reused")
+            notes.append(
+                f"{label}: installed {latest} is commit {installed_sha[:12]} but release "
+                f"{tag} now points at {sha[:12]}; upstream reused the version for a "
+                "different tree. Not reinstalled: review the change and reinstall manually."
+            )
+            review_cmds.append(
+                f"{label.lower()} compare: `gh api repos/{tp.repo}/compare/"
+                f"{installed_sha}...{sha} --jq '.files[].filename'`"
+            )
+
     if errors or "error" in outcomes:
         status = PluginsUpdateStatus.ERROR
     elif "review" in outcomes:
         status = PluginsUpdateStatus.NEEDS_REVIEW
+    elif "reused" in outcomes:
+        status = PluginsUpdateStatus.VERSION_REUSED
     elif not outcomes:
         status = PluginsUpdateStatus.UP_TO_DATE
     elif apply:
@@ -623,12 +706,20 @@ def run_update(
     returns: list[PluginsUpdateReturnEntry] = []
     if errors or PluginsUpdateStatus.ERROR in statuses:
         rc = RC_ERROR
-    elif PluginsUpdateStatus.NEEDS_REVIEW in statuses:
+    elif statuses & {
+        PluginsUpdateStatus.NEEDS_REVIEW,
+        PluginsUpdateStatus.VERSION_REUSED,
+    }:
         rc = RC_NEEDS_REVIEW
         returns.append(
             PluginsUpdateReturnEntry(
                 code=PluginsUpdateReturnCode.RET_NEEDS_REVIEW,
-                message="Plugin tree changed beyond version strings; owner review required.",
+                message=(
+                    "Plugin tree changed beyond version strings; owner review required."
+                    if PluginsUpdateStatus.NEEDS_REVIEW in statuses
+                    else "Upstream reused a released version for a different commit; "
+                    "owner review required."
+                ),
             )
         )
     else:

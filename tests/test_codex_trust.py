@@ -1115,6 +1115,39 @@ def test_managed_plugins_only_mixed_verified_and_tampered_keeps_error(
     assert other_key not in cfg["hooks"]["state"]
 
 
+def test_managed_repair_retrusts_a_reclone_that_only_rewrote_git(
+    tmp_path: Path,
+) -> None:
+    """Codex's bundle hash covers `.git/` (upstream plugin_fingerprint.rs), so a re-clone flips trust.
+
+    The managed repair must re-trust it: pin verification ignores the root `.git/`.
+    """
+    case = _setup_pinned_plugin_case(tmp_path)
+    git_dir = case["cache_root"] / ".git"
+    git_dir.mkdir()
+    (git_dir / "HEAD").write_text("a" * 40 + "\n", encoding="utf-8")
+    (git_dir / "index").write_bytes(b"first clone")
+    first = plugin_content_hash(case["cache_root"])
+    (git_dir / "index").write_bytes(b"second clone, same commit")
+    recloned = plugin_content_hash(case["cache_root"])
+    assert recloned != first  # matches upstream: .git is part of the bundle hash
+    case["row"]["currentHash"] = f"sha256:decl123/{recloned}"
+    resp = repair_hook_trust(
+        cwd=tmp_path,
+        codex_home=case["codex_home"],
+        client=case["client"],
+        managed_plugins_only=True,
+        manifest_path=case["manifest"],
+        stage_checkout_fn=case["stage_fn"],
+    )
+    assert resp.rc == 0, resp.errors
+    assert resp.repaired_keys == [case["hook_key"]]
+    state = tomllib.loads(case["cfg_path"].read_text(encoding="utf-8"))["hooks"][
+        "state"
+    ][case["hook_key"]]
+    assert state["trusted_content_hash"] == recloned
+
+
 def test_managed_plugins_only_skips_checkout_when_already_trusted(
     tmp_path: Path,
 ) -> None:
