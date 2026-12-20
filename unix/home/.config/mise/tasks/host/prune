@@ -659,7 +659,7 @@ for retired in retired_zsh_files:
         print(f"REMOVED retired zsh completion: {retired}")
     else:
         print(f"WOULD REMOVE retired zsh completion: {retired}")
-if apply and zsh_completions.is_dir() and not any(zsh_completions.iterdir()):
+if apply and zsh_completions.is_dir() and not zsh_completions.is_symlink() and not any(zsh_completions.iterdir()):
     zsh_completions.rmdir()
     print(f"REMOVED empty retired directory: {zsh_completions}")
 
