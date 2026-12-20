@@ -52,7 +52,7 @@ jobs:
                   | "- #\(.n) `\(.b)`\n" + (.f | map("  - " + .) | join("\n"))' > failed.md
           # The latest run whose upgrade job ran decides: an hourly run the cadence gate skipped (its run still ends
           # success) or one a newer run replaced says nothing about the groups, so it neither raises nor clears it.
-          gh run list --workflow mise-upgrade.yml --branch main --status completed --limit 30 --json databaseId \
+          gh run list --workflow mise-upgrade.yml --branch main --status completed --limit 100 --json databaseId \
             --jq '.[].databaseId' > runs.txt
           while read -r run; do
             # shellcheck disable=SC2016 # jq variables, not shell

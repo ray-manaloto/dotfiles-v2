@@ -137,7 +137,7 @@ run = '''python3 -I -B -c 'import re,sys,tomllib;k=[x for x in tomllib.load(open
 hint = "Add the key to the `unset UV_PYTHON ...` line in tasks/pr/ship (a project-scoped key must not reach the caller repo's gates), or move a key that every repo needs to the global mise config. Issue #909."
 
 [doctor.checks.upgrade-prs-groups]
-description = "Every [upgrade_prs] group in mise.toml has exactly one schedule in tasks/py/mise_upgrade_policy.py (scheduled, monthly or held), held groups and the mise group are never auto-merged (a mise bump raises min_version on every host and needs a live proof per environment first, #858), and the mise-upgrade workflow reads that policy"
+description = "Every [upgrade_prs] group in mise.toml has exactly one schedule in tasks/py/mise_upgrade_policy.py (scheduled, monthly or held), held groups and the mise group are never auto-merged (a mise release reaches every host's bootstrap and needs a live proof per environment first, #858), and the mise-upgrade workflow reads that policy"
 run = "python3 -I -B tasks/py/mise_upgrade_policy.py check mise.toml .github/workflows/mise-upgrade.yml"
 timeout = "30s"
 hint = "Add the group to SCHEDULED, MONTHLY or HELD in tasks/py/mise_upgrade_policy.py (once), keep `mise` and every held group in NO_AUTOMERGE, and keep .github/workflows/mise-upgrade.yml calling the policy. Details: docs/deps/upgrade-prs.md."

@@ -12,7 +12,7 @@ name: mise-upgrade
 on:
   schedule:
     # Hourly (owner ruling 2026-12-19); the gate job skips hours that are not a multiple of MISE_UPGRADE_EVERY_HOURS.
-    # The 00:07 UTC run on the 1st (hour 0 is always due) also runs the monthly groups.
+    # Every scheduled run on the 1st (UTC) also runs the monthly groups; mise keeps their pull request current.
     - cron: '7 * * * *'
   workflow_dispatch:
     inputs:
@@ -29,8 +29,8 @@ permissions: {}
 
 # One queue for every run: only one run at a time moves branches and decides auto-merge, so no run re-arms a pull
 # request another run has disarmed before its push. A running run is never cancelled; GitHub keeps one pending run
-# and drops an older pending one, which the next hourly run covers (the monthly groups ride the 00:07 run on the
-# 1st, not a run of their own). A pending owner dispatch can be replaced the same way: dispatch it again.
+# and drops an older pending one, which the next hourly run covers (the monthly groups run with every scheduled run
+# on the 1st). A pending owner dispatch can be replaced the same way: dispatch it again.
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
@@ -55,10 +55,9 @@ jobs:
         id: due
         env:
           EVERY: ${{ vars.MISE_UPGRADE_EVERY_HOURS || '1' }}
-          SCHEDULE: ${{ github.event.schedule }}
         run: |
-          if [[ ! "${EVERY}" =~ ^[1-9][0-9]*$ ]]; then
-            echo "MISE_UPGRADE_EVERY_HOURS must be a positive whole number of hours, not '${EVERY}'" >&2
+          if [[ ! "${EVERY}" =~ ^[1-9][0-9]*$ ]] || (( EVERY > 24 )); then
+            echo "MISE_UPGRADE_EVERY_HOURS must be a whole number of hours from 1 to 24, not '${EVERY}'" >&2
             exit 1
           fi
           due=true
@@ -145,9 +144,12 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
         run: |
-          gh pr list --state open --limit 100 --json number,headRefName,autoMergeRequest,author,isCrossRepository \
+          # heads.tsv: each pull request's head before this run, so the last step can tell which ones it moved.
+          gh pr list --state open --limit 100 --json number,headRefName,headRefOid,autoMergeRequest,author,isCrossRepository \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
-                  | select(.author.login == env.APP_LOGIN) | select(.autoMergeRequest != null) | .number' > "${RUNNER_TEMP}/armed.txt"
+                  | select(.author.login == env.APP_LOGIN) | [.number, .headRefOid, (.autoMergeRequest != null)] | @tsv' \
+            > "${RUNNER_TEMP}/heads.tsv"
+          awk -F '\t' '$3 == "true" { print $1 }' "${RUNNER_TEMP}/heads.tsv" > "${RUNNER_TEMP}/armed.txt"
           while read -r number; do
             echo "disarming #${number} until this run decides it again"
             gh pr merge --disable-auto "${number}" </dev/null
@@ -174,7 +176,6 @@ jobs:
           # Read-only lookups for the custom providers (mise strips GITHUB_TOKEN from them).
           DEPS_UPGRADE_READ_TOKEN: ${{ github.token }}
           DEPS_UPGRADE_HERDR_MODS_TOKEN: ${{ steps.herdr.outputs.token }}
-          SCHEDULE: ${{ github.event.schedule }}
           GROUP: ${{ inputs.group }}
           REBASE: ${{ inputs.rebase }}
         run: |
@@ -196,7 +197,7 @@ jobs:
           fi
           if [[ "${GITHUB_EVENT_NAME}" == schedule ]]; then
             mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups scheduled)
-            if [[ "$(date -u +%d%H)" == 0100 ]]; then
+            if [[ "$(date -u +%d)" == 01 ]]; then
               mapfile -t -O "${#groups[@]}" groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups monthly)
             fi
           else
@@ -214,8 +215,8 @@ jobs:
       # every one is decided again on each run: mise force-pushes a branch when a newer update arrives, so a pull
       # request armed for a minor update is disarmed when it now carries a major one. The step before the groups
       # already disarmed every armed one, so here `armed` is true only when that step failed. After an upgrade step
-      # that did not succeed, a branch may hold a push whose body was never rewritten, so nothing is armed: the next
-      # successful run decides those pull requests again.
+      # that did not succeed, a pull request this run moved (or one it never recorded) may hold a push whose body was
+      # never rewritten, so it is not armed; one whose head is unchanged is decided as usual.
       - name: Arm or disarm auto-merge
         if: ${{ always() && steps.app.outputs.token != '' }}
         env:
@@ -223,11 +224,11 @@ jobs:
           APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
           UPGRADE: ${{ steps.upgrade.outcome }}
         run: |
-          gh pr list --state open --limit 100 --json number,headRefName,body,autoMergeRequest,author,isCrossRepository \
+          gh pr list --state open --limit 100 --json number,headRefName,headRefOid,body,autoMergeRequest,author,isCrossRepository \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
                   | select(.author.login == env.APP_LOGIN)
-                  | [.number, .headRefName, (.autoMergeRequest != null), (.body | @base64)] | @tsv' |
-          while IFS=$'\t' read -r number branch armed body; do
+                  | [.number, .headRefName, (.autoMergeRequest != null), .headRefOid, (.body | @base64)] | @tsv' |
+          while IFS=$'\t' read -r number branch armed head body; do
             # No diff (over GitHub's size limit, or an API error) means no uv.lock evidence: hold.
             if gh pr diff "${number}" > "${RUNNER_TEMP}/pr.diff" </dev/null; then
               verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge "${branch}" "${RUNNER_TEMP}/pr.diff")"
@@ -235,8 +236,9 @@ jobs:
               verdict="hold: cannot read the pull request diff"
             fi
             echo "#${number} ${branch} (armed=${armed}): ${verdict}"
-            if [[ "${verdict}" == arm && "${UPGRADE}" != success ]]; then
-              verdict="hold: the upgrade step ended ${UPGRADE}"
+            before="$(awk -F '\t' -v n="${number}" '$1 == n { print $2 }' "${RUNNER_TEMP}/heads.tsv" 2>/dev/null || true)"
+            if [[ "${verdict}" == arm && "${UPGRADE}" != success && "${before}" != "${head}" ]]; then
+              verdict="hold: the upgrade step ended ${UPGRADE} after moving this branch"
             fi
             if [[ "${verdict}" == arm && "${armed}" == false ]]; then
               gh pr merge --auto --squash "${number}" </dev/null

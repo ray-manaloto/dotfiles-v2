@@ -34,7 +34,7 @@ def test_schedules_split_the_groups_and_dispatch_reaches_held_ones():
     [
         ("mise/upgrade-tools", TOOLS_BODY, "arm"),
         ("mise/upgrade-docker", "", "arm"),
-        ("mise/upgrade-mise", "", "hold: a new mise floor"),
+        ("mise/upgrade-mise", "", "hold: a new mise release"),
         ("mise/upgrade-held-hk", "", "hold: knowledge-base-v2"),
         (
             "mise/upgrade-actions--github-actions/actions-checkout",

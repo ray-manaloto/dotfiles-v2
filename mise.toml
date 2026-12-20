@@ -140,8 +140,8 @@ minimum_release_age = "0s"
 herdr-mods = ["*"]
 minimum_release_age = "0s"
 
-# The mise release and packslip at every pin site (floors, provisioning, images, mise-action). Never auto-merged:
-# a new floor makes an older host refuse every mise call (#858).
+# The mise release and packslip at every binary pin site (provisioning, images, mise-action); the floors rise by
+# hand once every host runs the release. Never auto-merged: a new release needs a live proof on every environment (#858).
 [upgrade_prs.groups.mise]
 bootstrap-pins = ["*"]
 minimum_release_age = "0s"
