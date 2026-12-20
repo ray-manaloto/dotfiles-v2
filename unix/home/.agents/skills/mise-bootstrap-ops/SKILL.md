@@ -40,12 +40,14 @@ metadata:
   linking, and source profile env scripts at line 1 of `~/.bashrc` above
   Ubuntu's interactive guard for non-login Tailscale SSH parity.
 
-## 3. Binary Verification (`packslip` & Digest-Pinned Docker)
+## 3. Binary Verification (signed `mise self-update` & Digest-Pinned Docker)
 
-- With pinned `jdx/packslip` (`PACKSLIP_VER` in `tasks/vm/up`), copy digest-pinned
-  `ghcr.io/jdx/mise` (version and digest in `docker/ubuntu/Dockerfile`) in Docker
-  and run `packslip install github.com/jdx/mise --version ... --pin <pin> --system --bin-dir /usr/local/bin --force`
-  on macOS.
+- Copy digest-pinned `ghcr.io/jdx/mise` (version and digest in
+  `docker/ubuntu/Dockerfile`) in Docker. Hosts (pc, VM, Mac) reach the floor
+  (`min_version` of the global config) with `host:mise-install`: jdx's `mise.run`
+  (`MISE_INSTALL_PATH=/usr/local/bin/mise MISE_VERSION=v<floor>`, SHA256-checked)
+  for a first install, then `sudo -H mise self-update <floor> --yes --no-plugins`,
+  which checks the release signature; it never downgrades.
 - `[hooks] postinstall` runs `bootstrap:skills` and `host:harden-bins` (`chmod a-w`
   on compiled Mach-O/ELF binaries inside `$MISE_DATA_DIR/installs` while leaving
   parent directories `0755` for `mise` upgrades/pruning), paired with
@@ -103,14 +105,14 @@ metadata:
   or `tailscale nc` times out, inspect `tailscale debug netmap | jq '.PacketFilter'`
   on both peers for `tag:dev-env` ACL rules.
 
-## 7. Phase 10-11 Lessons: `packslip --system`, Login Parity & Shim-Mode Doctor
+## 7. Phase 10-11 Lessons: System mise, Login Parity & Shim-Mode Doctor
 
-- **`packslip --system` directory ownership (`src/install_fs.rs:382`):** On macOS,
-  `packslip install ... --system --bin-dir /usr/local/bin` rejects non-root or
-  group/world-writable prefix directories. Normalize `/usr/local` and
-  `/usr/local/bin` to `root:wheel` (`0755`) via
-  `sudo install -d -o root -g wheel -m 0755 /usr/local/bin && sudo chown root:wheel /usr/local /usr/local/bin && sudo chmod 0755 /usr/local /usr/local/bin`
-  before invoking `packslip install ... --system` in `tasks/vm/up`.
+- **No packslip for the mise binary (#1044):** hosts install mise with jdx's `mise.run`
+  and move it with `sudo -H mise self-update <floor>` (`host:mise-install`). A
+  `packslip install ... --system --force` records one command link per package, so a
+  second install with another `--bin-dir` (even a scratch prefix) moves the live
+  `/usr/local/bin/mise` link away. Never probe an installer on a live machine; use a
+  throwaway pc container with every `XDG_*` pointed at scratch.
 - **Ubuntu container login vs non-login parity:** `config.container.toml`
   appends `. /etc/profile.d/dotfiles-v2-env.sh && . /etc/profile.d/agent-secrets.sh`
   to `~/.profile` (`position = "append"`) alongside prepending at line 1 of
@@ -146,7 +148,7 @@ metadata:
 - **Arrays replace, objects merge:** a `"<file>/<frag>" = { source, merge = true }`
   fragment deep-merges objects but replaces any array it declares. A fragment
   that sets `hooks.UserPromptSubmit` drops every live entry in that array, so
-  carry each existing entry (for example the `jouet` hook) in the fragment.
+  carry each existing entry (for example the user-only skill hint) in the fragment.
 
 - **`permissions` on a fragment applies only when it creates the file:** an
   existing target (agy writes a 0-byte, `0644` `mcp_config.json` on first
@@ -217,14 +219,13 @@ metadata:
 
 - `docker/ubuntu/Dockerfile` copies `mise` from the digest-pinned multi-arch
   `ghcr.io/jdx/mise` image on its first `FROM` line (official `mise` Docker
-  cookbook pattern; the version and digest are also pinned in `tasks/vm/up`,
-  `tasks/pc/up` and `mise.toml`, kept aligned by the `mise-version-parity`
-  doctor check), then runs a 2-phase `mise bootstrap` with BuildKit `apt` /
+  cookbook pattern; it must be at or above the floor, `min_version` in `mise.toml`
+  and the global config, which the `mise-version-parity` doctor check enforces), then runs a 2-phase `mise bootstrap` with BuildKit `apt` /
   `downloads-cas` (`download_cache = true`, `10GiB`) caches and optional
   `acu-trial` `ubuntu-cache` (`DOTFILES_APT_CACHE`, auto-probed on `pc:3142`
-  via `/healthz`). `tasks/vm/up` installs the same `mise` on macOS via pinned
-  `packslip` (`PACKSLIP_VER` and `PACKSLIP_MISE_PIN` in `tasks/vm/up`;
-  `mise-version-parity` covers the mise pin).
+  via `/healthz`). `pc:up` and `vm:up` pipe `host:mise-install` to their machine with
+  the floor, and it installs or moves forward to that `mise` (`mise-version-parity`
+  fails if a caller carries its own pin).
 - Phase 1a (`root`) runs `container-prune-ubuntu` (removes stock `ubuntu`
   1000:1000) then `container,linux` (creates `dev` 1000:1000, installs pinned
   `apt` packages, creates directories and `/etc/profile.d/*` files). Phase 1b
@@ -268,8 +269,9 @@ metadata:
   `conf.d/*.toml`) for additive `[task_config].includes`. Flat
   `conf.d/doctor-<topic>.toml` files carry only `[doctor.checks.*]` tables (global
   and project dirs both load them; probed when this rule was written).
-- Use only pinned standalone `mise` (`/usr/local/bin/mise` on VM/containers via
-  digest-pinned `ghcr.io/jdx/mise` or `packslip install`, `~/.local/bin/mise`
-  on host) instead of Homebrew `mise`; uninstall any base-image Homebrew `mise`
+- Use only standalone `mise` at the root-owned `/usr/local/bin/mise`
+  everywhere (digest-pinned `ghcr.io/jdx/mise` in images; `host:mise-install`,
+  run directly on the Mac and by `pc:up` and `vm:up`) instead of Homebrew `mise` or a
+  user-scope `~/.local/bin/mise` (doctor check `mise-sanctioned-path`); uninstall any base-image Homebrew `mise`
   formula (`brew uninstall --force mise`) so `/opt/homebrew/bin/mise` stays
   absent.

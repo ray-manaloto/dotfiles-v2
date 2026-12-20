@@ -79,12 +79,6 @@ depends = "py-deps-fresh"
 run = "uv lock --check --offline && uv pip check && uv sync --locked --offline --dry-run"
 hint = "Run `mise deps uv` and `uv lock` to reconcile pyproject.toml, uv.lock, and .venv. Details: `mise run doctor:explain uv-env-integrity`."
 
-[doctor.checks.jouet-rules]
-description = "All jouet rules and committed repository rules pass their fires/quiet examples"
-timeout = "60s"
-run = "python3 -I -B tasks/py/doctor_checks.py jouet-rules"
-hint = "Run `jouet rule test --all` and fix failing rule patterns or examples. Details: `mise run doctor:explain jouet-rules`."
-
 [doctor.checks.usage-lint]
 description = "All #USAGE task specifications pass `usage lint -W -q`"
 run = "python3 -I -B tasks/py/doctor_checks.py usage-lint"
@@ -116,22 +110,22 @@ sys.exit(1 if bad else 0)
 hint = "Start the run line (after any clean skip) with `command -v mise >/dev/null || . \"$HOME/.config/pitchfork/mise-missing.sh\" || exit 78`. Details: `mise run doctor:explain pitchfork-mise-guard`."
 
 [doctor.checks.mise-version-parity]
-description = "Pinned mise versions match across Dockerfile, tasks/vm/up, tasks/pc/up, env:doctor, CI workflows, AGENTS.md, and configs"
+description = "The mise floor (min_version) is the same in root mise.toml, the global config and env:doctor; every literal mise pin (Dockerfile image, CI jdx/mise-action version:, AGENTS.md, skill prose) is at or above it; pc:up and vm:up run host:mise-install and carry no pin of their own"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mise-version-parity"
-hint = "Keep mise version pins synchronized across Dockerfile, tasks/vm/up, tasks/pc/up (incl. PACKSLIP_MISE_PIN), tasks/env/doctor, .github/workflows jdx/mise-action version: and min_version: (min_version equals the config floors), mise.toml, config.toml, and AGENTS.md. Details: `mise run doctor:explain mise-version-parity`."
+hint = "Set min_version once in unix/home/.config/mise/config.toml and the same value in root mise.toml and tasks/env/doctor; keep every jdx/mise-action `min_version:` equal to the floor; raise any literal pin (Dockerfile, .github/workflows jdx/mise-action version:, AGENTS.md) that is below it; pc:up and vm:up pipe unix/home/.config/mise/tasks/host/mise-install and define no MISE_VER or PACKSLIP_*. Details: `mise run doctor:explain mise-version-parity`."
 
 [doctor.checks.mise-host-floor]
 description = "The mise binary running on this host is at or above the floor (min_version); live host only, skipped in repo scope. A binary below the floor cannot even start this doctor, so the pr:land and lock-step `ensure` step is the protection and this row is the drift report"
 timeout = "60s"
-run = '''sh tasks/py/host_check.sh sh -c 'pin=$(sed -n "s/^min_version = \"\(.*\)\"/\1/p" mise.toml); have=$(mise --version | cut -d" " -f1); test -n "$pin" && test "$(printf "%s\n%s\n" "$pin" "$have" | sort -V | head -n 1)" = "$pin" || { echo "mise-host-floor: mise $have, floor $pin. Below: run mise self-update $pin --yes. Ahead of the floor is fine; never downgrade." >&2; exit 1; }' '''
-hint = "Below the pin: run the printed `mise self-update <pin> --yes` from a human terminal. Ahead of the floor is fine: the floor rises in its own PR once every environment runs the binary. Details: `mise run doctor:explain mise-host-floor`."
+run = '''sh tasks/py/host_check.sh sh -c 'pin=$(sed -n "s/^min_version = \"\(.*\)\"/\1/p" mise.toml); have=$(mise --version | cut -d" " -f1); test -n "$pin" && test "$(printf "%s\n%s\n" "$pin" "$have" | sort -V | head -n 1)" = "$pin" || { echo "mise-host-floor: mise $have, floor $pin. Below: run bash ~/.config/mise/tasks/host/mise-install $pin (sudo mise self-update to the floor; pc:up, vm:up and container:sync do the same for their machines). Ahead of the floor is fine; never downgrade." >&2; exit 1; }' '''
+hint = "Below the floor: run `bash ~/.config/mise/tasks/host/mise-install <floor>` from a human terminal (plain bash, so it works even when mise refuses a newer min_version; it runs `sudo mise self-update <floor>` and asks for the sudo password). Ahead of the floor is fine: the floor rises in its own PR once every environment runs the binary. Details: `mise run doctor:explain mise-host-floor`."
 
-[doctor.checks.packslip-mise-pin]
-description = "PACKSLIP_MISE_PIN in tasks/vm/up and tasks/pc/up is the signer of the pinned mise release (verified with the pinned packslip; warns and skips when offline locally, fails when skipped in CI)"
-run = "python3 -I -B tasks/py/doctor_checks.py packslip-mise-pin"
-timeout = "120s"
-hint = "Re-derive the pin with `packslip pin <packslip.sigstore.json of the mise release>` and set PACKSLIP_MISE_PIN in tasks/vm/up and tasks/pc/up. Details: `mise run doctor:explain packslip-mise-pin`."
+[doctor.checks.mise-sanctioned-path]
+description = "Bare `mise` resolves to /usr/local/bin/mise, which (and whose resolved target) is root-owned, and no user-scope ~/.local/bin/mise is left to shadow it (~/.local/bin is first on PATH); live host only, skipped in repo scope and in CI, whose mise comes from jdx/mise-action"
+timeout = "30s"
+run = '''sh tasks/py/host_check.sh sh -c 'want=/usr/local/bin/mise; h=$HOME; if test "${DOTFILES_DOCTOR_CANARY:-}" = 1; then PATH="$PWD/bin:$PATH"; h=$PWD/home; elif test -n "${CI:-}"; then echo "SKIP mise-sanctioned-path: CI runs the mise jdx/mise-action installs"; exit 0; fi; got=$(command -v mise || true); bad=0; if test "$got" != "$want"; then echo "mise-sanctioned-path: mise resolves to ${got:-nothing}, not $want. Install it with bash ~/.config/mise/tasks/host/mise-install (pc:up and vm:up send the same task; images copy the same mise)." >&2; bad=1; else r=$(readlink -f "$want" 2>/dev/null || true); test "$r" = "$want" && r=; for p in "$want" $r; do u=$(stat -c %u "$p" 2>/dev/null || stat -f %u "$p" 2>/dev/null); if test "$u" != 0; then echo "mise-sanctioned-path: $p is owned by uid ${u:-unknown}, not root; a non-root user could replace the mise every task runs. Reinstall as root with bash ~/.config/mise/tasks/host/mise-install after moving it aside." >&2; bad=1; fi; done; fi; if test -e "$h/.local/bin/mise" || test -L "$h/.local/bin/mise"; then echo "mise-sanctioned-path: a user-scope ~/.local/bin/mise is left over and shadows $want; remove it and its packslip user state." >&2; bad=1; fi; exit $bad' '''
+hint = "Run `bash ~/.config/mise/tasks/host/mise-install` (sudo) so /usr/local/bin/mise exists, then remove the user-scope ~/.local/bin/mise (and any packslip user state that installed it). Details: `mise run doctor:explain mise-sanctioned-path`."
 
 [doctor.checks.config-hygiene]
 description = "mise configs and programs.json pass canonical registry, prerelease, wrapper, and [dotfiles] traversal hygiene checks"

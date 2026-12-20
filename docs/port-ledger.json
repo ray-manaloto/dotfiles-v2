@@ -167,7 +167,7 @@
       "status": "pending",
       "location": null,
       "slug": "pin-parity",
-      "notes": "Wave 1. docs/test-inventory.md promises pin-parity; only packslip-mise-pin and mise-version-parity exist.",
+      "notes": "Wave 1. docs/test-inventory.md promises pin-parity; only mise-version-parity exists.",
       "verified": "2026-11-30"
     },
     {
@@ -606,7 +606,7 @@
     },
     {
       "id": "gap-hook-hardening",
-      "feature": "Cross-harness hook hardening (jouet PreToolUse, py39-compat, repeat-mcp-error-guard)",
+      "feature": "Cross-harness hook hardening (py39-compat, repeat-mcp-error-guard)",
       "source": {
         "repo": "dotfiles-v2",
         "path": "agy-workflow-gap slug cross-harness-hook-hardening",

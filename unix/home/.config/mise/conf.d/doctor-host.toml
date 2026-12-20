@@ -18,10 +18,10 @@ hint = "Run `mise run disk:check` for the details. Preview what can go with `mis
 timeout = "60s"
 
 [doctor.checks.mise-fallback-dir]
-description = "In containers, mise's fallback data dir is empty and read-only"
+description = "In containers, mise's fallback data dir resolves to /opt/mise and /etc/mise/miserc.toml selects the container env (an image from before that keeps the empty read-only dir)"
 os = "linux"
-run = '[ "${container:-}" != "docker" ] || [ "${MISE_DATA_DIR:-}" != "/opt/mise" ] || { d="$HOME/.local/share/mise"; [ -d "$d" ] && [ "$(stat -c %a "$d")" = 555 ] && [ -z "$(ls -A "$d")" ] && awk "/^\\[/ { s = (\$0 == \"[plugins.\\\"codex@repowise\\\".mcp_servers.repowise]\") } s && /^enabled *= *false/ { f = 1 } END { exit !f }" "$HOME/.codex/config.toml"; }'
-hint = "Something ran mise without MISE_DATA_DIR (/opt/mise) and started a second toolset in ~/.local/share/mise, or the dir lost its 0555 mode. Rename the whole dir aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`), then rerun `mise bootstrap` for the container; the repowise plugin MCP server must stay disabled (assets/codex/config-container.toml)."
+run = '[ "${container:-}" != "docker" ] || [ "${MISE_DATA_DIR:-}" != "/opt/mise" ] || { d="$HOME/.local/share/mise"; { { [ -L "$d" ] && [ "$(readlink -f "$d")" = /opt/mise ] && grep -Eq "^env *= *\[\"container\"\]" /etc/mise/miserc.toml; } || { [ ! -L "$d" ] && [ -d "$d" ] && [ "$(stat -c %a "$d")" = 555 ] && [ -z "$(ls -A "$d")" ] && echo "mise-fallback-dir: legacy read-only fallback dir; a recreate links it to /opt/mise"; }; } && awk "/^\\[/ { s = (\$0 == \"[plugins.\\\"codex@repowise\\\".mcp_servers.repowise]\") } s && /^enabled *= *false/ { f = 1 } END { exit !f }" "$HOME/.codex/config.toml"; }'
+hint = "~/.local/share/mise must be the image's symlink to /opt/mise with /etc/mise/miserc.toml selecting env [\"container\"] (docker/ubuntu/Dockerfile, config.container.toml), so a launcher that drops MISE_DATA_DIR and MISE_ENV uses the same toolset. A real directory there means something built a second toolset: rename it aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`) and recreate the guest. The repowise plugin MCP server stays disabled (assets/codex/config-container.toml)."
 
 # `skills.auto_sync` links a tool's skill into ~/.agents/skills after every install, for whichever data dir ran it. A
 # probe with a scratch MISE_DATA_DIR but the real HOME repoints the links into the scratch dir (2026-12-19), and

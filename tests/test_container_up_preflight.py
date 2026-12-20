@@ -60,12 +60,12 @@ def _harness(
 # in several write calls, and the concurrent mac and pc daemons would interleave them.
 log_line() {
   tries=0
-  until mkdir "$DOCKER_LOG.lock" 2>/dev/null; do
+  until (set -C && : >"$DOCKER_LOG.lock") 2>/dev/null; do
     tries=$((tries + 1))
     [ "$tries" -lt 100000 ] || { echo 'fake docker: stale docker.log lock' >&2; exit 97; }
   done
   printf '%s\\t%s\\n' "$1" "$2" >>"$DOCKER_LOG"
-  rmdir "$DOCKER_LOG.lock"
+  rm -f "$DOCKER_LOG.lock"
 }
 log_line "${DOCKER_HOST:-desktop}" "$*"
 if [ "${1:-}" = --context ] && [ "${2:-}" = desktop-linux ]; then shift 2; fi
@@ -166,11 +166,11 @@ if [ "${1:-}" = unpause ]; then
 fi
 if [ "${1:-}" = rm ]; then
   # Like Docker, removing a container that is already gone fails. Exactly one
-  # caller can claim an ID because mkdir is atomic: no lock, sleep or retry.
+  # caller can claim an ID because a noclobber create is atomic: no lock, sleep or retry.
   [ -f "$SINGLETON_STATE" ] || exit 1
   IFS='|' read -r rm_id _ <"$SINGLETON_STATE"
   [ "$rm_id" = "${3:-}" ] || exit 1
-  mkdir "${SINGLETON_STATE}.claimed.${rm_id}" 2>/dev/null || exit 1
+  (set -C && : >"${SINGLETON_STATE}.claimed.${rm_id}") 2>/dev/null || exit 1
   tmp_state="${SINGLETON_STATE}.tmp.$$"
   printf 'none|false|false|\\n' >"$tmp_state"
   mv -f "$tmp_state" "$SINGLETON_STATE"
@@ -378,7 +378,10 @@ def test_queued_mac_build_refuses_a_moved_checkout(tmp_path: Path, moved: bool) 
         "docker/ubuntu/apt-mirror-image.sh",
         "docker/ubuntu/guest-ports.jq",
         "docker/ubuntu/guest-ports.json",
+        "docker/ubuntu/guest-state.jq",
+        "docker/ubuntu/guest-state.json",
         "tasks/lib/apt-cache.sh",
+        "tasks/lib/guest-state.sh",
         "tasks/lib/guest-run-flags.sh",
         "tasks/lib/pc-docker.sh",
         "tasks/lib/project-lock.sh",

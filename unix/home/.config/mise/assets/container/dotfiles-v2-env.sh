@@ -45,6 +45,12 @@ done
 unset _df_p _df_new _df_old
 unset -f _df_prepend_path
 export PATH
+# Per-guest host-backed state, ports and daemons (docker/ubuntu/guest-state.json). container:up passes the same values
+# to the container; this file carries them to Tailscale SSH and other shells that do not inherit its launch env.
+if [ -r /etc/dotfiles-v2-guest/env.sh ]; then
+	# shellcheck source=/dev/null
+	. /etc/dotfiles-v2-guest/env.sh
+fi
 if [ -r "${HOME}/.config/board/env.sh" ]; then
 	# shellcheck source=/dev/null
 	. "${HOME}/.config/board/env.sh"

@@ -78,6 +78,15 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   (0600 in a 0700 folder) only when the guest has none or the seed changed, so agy keeps refreshing
   its own copy. The VM sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so agy does not move it into the
   Keychain.
+- `env.sh` also marks agy's onboarding cache (`~/.gemini/antigravity-cli/cache/onboarding.json`) complete,
+  with the seeded login or the guest's own (`DOTFILES_AGY_GUEST_LOGIN=1`), so a guest agy shows neither the theme picker nor the pre-ticked "Terms of Service & Data Use"
+  screen (#1070). agy 1.6.1 has no setting or flag for either. It sets only the two flags, keeping every other
+  key, through `/usr/bin/python3`, and falls back to a fixed three-key file when that is missing; each shell
+  renames its own temp file into place. The data-sharing answer is saved with the Google
+  account rather than in the guest (`/config` shows it as `Enable Telemetry`), so a guest keeps the account's
+  choice instead of offering the ticked box again. Nothing in the guest sets or reads that value; it was off
+  when this was checked on 2026-12-20. The user-level doctor check `agy-guest-onboarding` fails
+  wherever an agent-secrets folder is mounted and the cache does not mark onboarding complete.
 
 The seeded agy login is a consumer OAuth login: use it for humans and deterministic scripts only.
 Agent-driven agy runs need a Gemini API key (google-antigravity/antigravity-cli#1493).
@@ -110,7 +119,7 @@ of commands such as `printf`, `echo`, `git grep` and `git commit -m` as data, so
 alone is not caught (it does nothing unless the script then runs). Other spellings, such as a
 command substitution holding the directory or an interpreter other than a shell, are not covered.
 The rules are deliberately broad: a bare `./set` or `bash set` is blocked in any project, and so is
-any command line (`sed`, `awk`, `jouet commit --message`, ...) that contains the word `usage_owner`;
+any command line (`sed`, `awk`, `grep`, ...) that contains the word `usage_owner`;
 write that word into commit text through a file. Any `secret:` task or task glob with `--owner`
 (`mise run 'secret:*' --owner`, `secret:s?t`, `secret:delete`) is blocked. Splitting the word itself
 with quotes or backslashes (`usage_own""er`) and shell options that take a value

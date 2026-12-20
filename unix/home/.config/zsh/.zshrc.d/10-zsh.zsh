@@ -9,10 +9,9 @@ setopt HIST_IGNORE_DUPS HIST_IGNORE_SPACE SHARE_HISTORY
 
 # Activate mise before refreshing zsh completions so `whence -p` checks real installed
 # binary mtimes rather than symlinked shims.
+# Every environment installs the root-owned /usr/local/bin/mise (doctor check mise-sanctioned-path).
 _mise_bin="$(whence -p mise 2>/dev/null || true)"
-if [[ -z $_mise_bin && -x "$HOME/.local/bin/mise" ]]; then
-	_mise_bin="$HOME/.local/bin/mise"
-elif [[ -z $_mise_bin && -x /usr/local/bin/mise ]]; then
+if [[ -z $_mise_bin && -x /usr/local/bin/mise ]]; then
 	_mise_bin="/usr/local/bin/mise"
 fi
 if [[ -n $_mise_bin && -x $_mise_bin ]]; then

@@ -78,7 +78,6 @@ hadolint = "2.17.0"
 # hk 2.18.0 satisfies every project hk.pkl: knowledge-base-v2 (min_hk_version 2.17.0), cpp-core, shipkit and hk-config validate under it (#1004).
 hk = { version = "2.18.0", workflow = "release.yml", minimum_release_age = "0s" }
 hyperfine = "2.0.0"
-jouet = { version = "0.0.6", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 jq = "1.8.2"
 kingfisher = "2.23.0"
 lychee = "0.24.2"
@@ -280,12 +279,6 @@ exclude = [".DS_Store"]
 [dotfile_groups.zsh]
 root = ".config/zsh"
 target = "~/.config/zsh"
-mode = "symlink-each"
-exclude = [".DS_Store"]
-
-[dotfile_groups.jouet-rules]
-root = ".config/jouet/rules"
-target = "~/.config/jouet/rules"
 mode = "symlink-each"
 exclude = [".DS_Store"]
 
@@ -543,6 +536,18 @@ mkdir -p ~/.gemini/config
 # One atomic exclusive create (noclobber: open O_EXCL), never check-then-truncate: it fails, leaving a file or
 # symlink agy wrote in the meantime untouched.
 ( umask 077; set -C; : > ~/.gemini/config/mcp_config.json ) 2>/dev/null || true
+# Retire the jouet-rules dotfile group (jouet is deprecated, owner 2026-12-19): remove only the links it deployed.
+if [ -d ~/.config/jouet/rules ]; then
+  for f in ~/.config/jouet/rules/*; do
+    [ -L "$f" ] || continue
+    case "$(readlink "$f" 2>/dev/null || true)" in
+      # Only the links mise dotfiles made (symlink-each targets inside the repo checkout).
+      */unix/home/.config/mise/../../.config/jouet/rules/*) rm -f "$f" ;;
+    esac
+  done
+  rmdir ~/.config/jouet/rules 2>/dev/null || true
+  rmdir ~/.config/jouet 2>/dev/null || true
+fi
 # Retire legacy ~/.gemini/GEMINI.md symlinks (only recognized legacy links; never delete user regular files).
 if [ -L ~/.gemini/GEMINI.md ]; then
   _gem_md_raw="$(readlink ~/.gemini/GEMINI.md 2>/dev/null || true)"

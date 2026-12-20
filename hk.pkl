@@ -297,14 +297,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check =
       #"rc=0; for f in {{ files }}; do if [ -f "$f" ] && grep -q '^#USAGE ' "$f"; then usage lint -W -q "$f" || rc=1; fi; done; exit $rc"#
   }
-  ["jouet-rules"] = new Step {
-    glob =
-      List(
-        "unix/home/.config/jouet/rules/**/*.toml",
-        "unix/home/.config/jouet/rules/**/*.luau",
-      )
-    check = "python3 -I -B tasks/py/doctor_checks.py jouet-rules"
-  }
   ["pc-runner-config"] = new Step {
     glob =
       List(
@@ -403,6 +395,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "docker/ubuntu/Dockerfile",
         "tasks/vm/up",
         "tasks/pc/up",
+        "unix/home/.config/mise/tasks/host/mise-install",
         "tasks/env/doctor",
         ".github/workflows/*.yml",
         ".github/workflows/*.yaml",
@@ -510,6 +503,16 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "**/*.zsh",
       )
     check = "python3 -I -B tasks/py/swallowed_lookup_lint.py {{ files }}"
+  }
+  // A `mkdir` without -p whose exit status is tested (`if`/`while`/`until`, `!`, `&&`, `||`, also through docker exec
+  // or ssh) decides ownership: a lock or a one-time marker. uutils mkdir 0.10.0 (Ubuntu 26.04) gave two winners, so
+  // those claims use bash noclobber (#1074). Scans every non-Markdown file rg sees, hidden trees included. A bare
+  // `mkdir lock` under `set -e` and an `if` whose `mkdir` condition is on the next line are out of its reach; an
+  // `if` line counts only up to `then`/`do`. The frozen pre-kernel gate-slot fixture is the old design on
+  // purpose. rg exits 1 when clean; any other status fails. Allow a reviewed line with `mkdir-lock-ok: <reason>`.
+  ["mkdir-lock-lint"] = new Step {
+    check =
+      #"rc=0; rg -n --pcre2 --hidden -g '!.git' -g '!*.md' -g '!tests/fixtures/gate-slot-mkdir-v1/**' -g '!openwiki/**' -e '^(?!.*mkdir-lock-ok)(?!\s*(?:#|//))(?:\s*(?:if|elif|while|until)\s(?:(?!\b(?:then|do)\b).)*|.*(?:!|&&|\|\|)\s*\(?\s*)(?<![\w./$-])(?:(?:/usr)?/bin/)?mkdir(?![\w.-])(?!(?:\s+(?:-[-\w=]*|["\x27]?[0-7]{3,4}["\x27]?))*\s+(?:-[a-zA-Z]*p[a-zA-Z]*|--parents)(?![\w-]))' -e '^(?!.*mkdir-lock-ok)(?!\s*(?:#|//)).*(?<![\w./$-])(?:(?:/usr)?/bin/)?mkdir(?![\w.-])(?!(?:\s+(?:-[-\w=]*|["\x27]?[0-7]{3,4}["\x27]?))*\s+(?:-[a-zA-Z]*p[a-zA-Z]*|--parents)(?![\w-]))(?:[^;#|&]|[0-9]?>&[0-9-]?|&>)*(?:\|\||&&)' || rc=$?; [ "$rc" -ne 1 ] || exit 0; echo 'mkdir-lock-lint: a mkdir without -p decides ownership above (a lock or one-time marker). Claim it with bash noclobber, (set -C && : >"$f"), which is O_CREAT|O_EXCL: uutils mkdir 0.10.0 (Ubuntu 26.04) let two racing mkdirs both succeed (#1074). Allow a reviewed line with mkdir-lock-ok: <reason>' >&2; exit 1"#
   }
   // Skill verification-altitude: every doctor check with a known-bad fixture under
   // tests/fixtures/doctor-canaries/ must fail on it (a check that cannot fail proves nothing), and each
@@ -1004,6 +1007,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["no-installs-clobber"] = fastSteps["no-installs-clobber"]
   // Files in the pushed range only (hk pre-push selection), like ruff/ty; the pytest tree test is the whole-tree backstop.
   ["swallowed-lookup-lint"] = fastSteps["swallowed-lookup-lint"]
+  ["mkdir-lock-lint"] = fastSteps["mkdir-lock-lint"]
   ["check-canaries"] = fastSteps["check-canaries"]
   // #844: net added lines under tests/, tasks/py/doctor_checks.py or the doctor canaries need a `Verification-Justification:`
   // commit trailer. Pre-push only: it reads the pushed commits against origin/main (not the staged tree), so pre-commit
@@ -1036,7 +1040,6 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["hk"] = fastSteps["hk"]
   ["no-project-tools"] = fastSteps["no-project-tools"]
   ["usage-lint"] = fastSteps["usage-lint"]
-  ["jouet-rules"] = fastSteps["jouet-rules"]
   ["pitchfork-config"] = fastSteps["pitchfork-config"]
   ["pc-runner-config"] = fastSteps["pc-runner-config"]
   ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]

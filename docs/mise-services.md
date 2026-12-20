@@ -69,7 +69,8 @@ Two details matter:
 
 - **PATH:** launchd gives agents a bare `PATH`. Without one that contains mise, every pitchfork
   daemon whose `run` calls `mise` exits 127. The agent sets `PATH` itself, and `/usr/bin/env`
-  resolves `mise` through it: `~/.local/bin` on the host, `/usr/local/bin` on the VM.
+  resolves `mise` through it: `/usr/local/bin/mise` on every Mac host and VM. `~/.local/bin` stays in that
+  `PATH` for other user tools, and a leftover `~/.local/bin/mise` there is reported by `mise-sanctioned-path`.
 - **`--force`:** the supervisor runs with `--force`, so it replaces any supervisor that a shell
   started earlier. Daemons with `boot_start = true` come back on their own.
 
@@ -118,9 +119,9 @@ The guard needs a running supervisor. The `dev.mise.pitchfork-supervisor` Launch
 
 | Machine | mise location | Restore |
 |---|---|---|
-| Mac host | `~/.local/bin/mise` (pinned standalone) | No repo task yet; codifying one is option B of the 2026-12-19 packslip incident follow-up. Until then the owner reinstalls the pinned standalone mise (`MISE_VER` in `tasks/vm/up`) at `~/.local/bin/mise` by hand. |
-| VM | `/usr/local/bin/mise` (`packslip --system`) | From the Mac host: `mise run vm:up` (pinned `PACKSLIP_VER`, `PACKSLIP_MISE_PIN`, `MISE_VER`). |
-| pc | `/usr/local/bin/mise` (`packslip --system`) | From the Mac host: `mise run pc:up`. pc declares no pitchfork job (only the supervisor `supervisor.auto_start` starts); its systemd units call `/usr/local/bin/mise` directly and fail visibly in `systemctl --user --failed`. |
+| Mac host | `/usr/local/bin/mise` (root-owned) | `bash ~/.config/mise/tasks/host/mise-install`: plain bash that needs no mise. It reads the floor (`min_version`) from the global config and runs jdx's installer, `curl -fsSL https://mise.run \| sudo env MISE_INSTALL_PATH=/usr/local/bin/mise MISE_VERSION=v<floor> sh`. While mise still works, `mise run host:mise-install` moves it forward with `sudo -H mise self-update <floor> --yes --no-plugins` (signature-checked) and never downgrades. |
+| VM | `/usr/local/bin/mise` (root-owned) | From the Mac host: `mise run vm:up` (pipes `host:mise-install` to the VM with the floor). |
+| pc | `/usr/local/bin/mise` (root-owned) | From the Mac host: `mise run pc:up` (pipes `host:mise-install` to pc with the floor). pc declares no pitchfork job (only the supervisor `supervisor.auto_start` starts); its systemd units call `/usr/local/bin/mise` directly and fail visibly in `systemctl --user --failed`. |
 | Container | `/usr/local/bin/mise` (image layer) | Rebuild: `mise run container:up`. |
 
 After the restore, `pitchfork logs <daemon>` shows the next tick running normally.

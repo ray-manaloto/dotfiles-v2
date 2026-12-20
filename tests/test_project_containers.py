@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from test_container_up_preflight import (
@@ -1426,6 +1427,8 @@ def test_project_reuse_keeps_rollback_through_setup(
         "start_existing_container",
         "finish_project",
         "restart_stopped_guest",
+        "restore_guest_env",
+        "commit_guest_env",
         "stop_paused_guest",
         "release_pause",
     )
@@ -1464,6 +1467,10 @@ def test_project_reuse_keeps_rollback_through_setup(
                 echo restore >>calls
             }
             ensure_tailscale_container() { :; }
+            ensure_guest_services() { :; }
+            guest_state_render() { echo '{"binds":[],"env":{},"mkdirs":[],"tools":[],"daemons":[]}'; }
+            prepare_guest_state() { :; }
+            publish_guest_env() { :; }
             run_phase2_bootstrap() { :; }
             ensure_project_checkout() { [[ $OUTCOME == success ]]; }
             docker_stub() {
@@ -1508,6 +1515,7 @@ def test_candidate_cleanup_restores_workspace_after_stop(
             "set -euo pipefail",
             _function_source("finish_project"),
             _function_source("restart_stopped_guest"),
+            _function_source("restore_guest_env"),
             """
             name=proj-fixture candidate_id=candidate stopped_guest_id=original
             reused_guest_id= previous_id= workspace_before=prior
@@ -1565,6 +1573,7 @@ printf '%s\\n' "$*" >>"$CALLS"
             'name=proj-cpp-core; host=pc; export PATH="$TOOLS:$PATH"',
             (REPO_ROOT / "tasks/lib/pc-docker.sh").read_text(),
             _function_source("restart_stopped_guest"),
+            _function_source("restore_guest_env"),
             'stopped_guest_id=""',
             "trap restart_stopped_guest EXIT",
             # A refusal or error after the stop: the function returns 1 and the run exits.
@@ -1972,3 +1981,254 @@ def test_project_up_pins_to_the_export_commit_and_refuses_other_roots(
     )
     bad = run(tmp_path, "usage_dry_run")
     assert bad.returncode == 2 and "not a commit-named trusted export" in bad.stderr
+
+
+def _project_guest_mounts(extra_binds: list[list[Any]]) -> list[dict[str, Any]]:
+    mounts: list[dict[str, Any]] = [
+        {"Type": "volume", "Name": f"proj-kb-{s}", "Destination": d, "RW": True}
+        for s, d in (
+            ("board", "/home/dev/.config/board"),
+            ("build", "/build"),
+            ("claude", "/home/dev/.claude"),
+            ("codex", "/home/dev/.codex"),
+            ("opencode", "/home/dev/.local/share/opencode"),
+            ("zcode", "/home/dev/.zcode"),
+            ("tailscale", "/home/dev/.local/state/tailscale"),
+            ("workspace", "/workspace"),
+            ("project", "/project"),
+            ("agy", "/home/dev/.gemini/antigravity-cli"),
+        )
+    ]
+    mounts.append(
+        {
+            "Type": "bind",
+            "Source": "/keys",
+            "Destination": "/run/agent-secrets",
+            "RW": False,
+        }
+    )
+    mounts += [
+        {"Type": "bind", "Source": s, "Destination": d, "RW": rw}
+        for s, d, rw in extra_binds
+    ]
+    return mounts
+
+
+@pytest.mark.parametrize(
+    ("label", "accepted"),
+    [(None, False), ("[]", False), ("retired", True), ("not json", False)],
+)
+def test_mount_preflight_accepts_a_retired_bind_only_from_the_applied_record(
+    tmp_path: Path, label: str | None, accepted: bool
+) -> None:
+    """Retiring a guest-state bind: the old guest still mounts it, and only its creation record vouches for it."""
+    kept = [
+        "/h/.local/state/dotfiles-v2/guests/proj-kb/state",
+        "/home/dev/.local/state/guest-state",
+        True,
+    ]
+    retired = ["/h/dev/kb.noindex", "/h/dev/kb.noindex", True]
+    labels: dict[str, str] = {}
+    if label == "retired":
+        labels["io.dotfiles-v2.guest-binds"] = json.dumps([kept, retired])
+    elif label is not None:
+        labels["io.dotfiles-v2.guest-binds"] = label
+    (tmp_path / "mounts.json").write_text(
+        json.dumps(_project_guest_mounts([kept, retired]))
+    )
+    (tmp_path / "labels.json").write_text(json.dumps(labels))
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            (REPO_ROOT / "tasks/lib/guest-state.sh").read_text(),
+            _function_source("require_persistent_mounts"),
+            f"""
+            name=proj-kb project_repo=fixture/kb guest_id=abc
+            guest_extra_mounts='{json.dumps([kept])}'
+            docker_stub() {{
+                case "$4" in
+                    '{{{{json .Mounts}}}}') cat {tmp_path}/mounts.json ;;
+                    '{{{{json .Config.Labels}}}}') cat {tmp_path}/labels.json ;;
+                    *) exit 9 ;;
+                esac
+            }}
+            require_persistent_mounts {REPO_ROOT}/docker/ubuntu /keys "" false docker_stub
+            echo accepted
+            """,
+        ]
+    )
+    res = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=False
+    )
+    assert (res.returncode == 0) == accepted, res.stderr
+    if not accepted:
+        assert "unexpected persistent mounts" in res.stderr
+
+
+@pytest.mark.parametrize(
+    ("applied", "recreate"),
+    [("desired", False), ("retired", True), (None, True)],
+)
+def test_needs_recreate_replaces_a_guest_whose_applied_binds_differ(
+    tmp_path: Path, applied: str | None, recreate: bool
+) -> None:
+    """A guest that still carries a retired bind (desired binds a strict subset) is recreated."""
+    from test_container_sync_fanout import _guest_inspect
+
+    kept = ["/h/state", "/home/dev/.local/state/guest-state", True]
+    retired = ["/h/dev/kb.noindex", "/h/dev/kb.noindex", True]
+    hostconfig = _guest_inspect(pc=True)["HostConfig"]
+    hostconfig["ExtraHosts"] = ["proj-kb-pc:127.0.1.1"]
+    labels = {}
+    if applied == "desired":
+        labels["io.dotfiles-v2.guest-binds"] = json.dumps([kept])
+    elif applied == "retired":
+        labels["io.dotfiles-v2.guest-binds"] = json.dumps([kept, retired])
+    env = [
+        "MISE_ENV=container",
+        "DOTFILES_TS_UDP_PORT=41700",
+        "DOTFILES_TS_PROXY_PORT=10550",
+        "DOTFILES_GUEST_NAME=proj-kb",
+    ]
+    (tmp_path / "hostconfig.json").write_text(json.dumps(hostconfig))
+    (tmp_path / "config.json").write_text(
+        json.dumps({"Hostname": "proj-kb-pc", "Env": env, "Labels": labels})
+    )
+    (tmp_path / "full.json").write_text(
+        json.dumps(
+            {
+                "Config": {"Env": env},
+                "Mounts": [
+                    {"Type": "bind", "Source": s, "Destination": d, "RW": rw}
+                    for s, d, rw in [kept, retired]
+                ],
+            }
+        )
+    )
+    guest_state = {"binds": [kept], "env": {}, "mkdirs": [], "tools": [], "daemons": []}
+    script = "\n".join(
+        [
+            (REPO_ROOT / "tasks/lib/guest-state.sh").read_text(),
+            _function_source("needs_recreate"),
+            f"""
+            root={REPO_ROOT} guest_id=abc ts_udp_port=41700 ts_proxy_port=10550
+            guest_state='{json.dumps(guest_state)}'
+            docker_stub() {{
+                case "$4" in
+                    '{{{{.Image}}}}') echo sha256:want ;;
+                    '{{{{json .HostConfig}}}}') cat {tmp_path}/hostconfig.json ;;
+                    '{{{{json .Config}}}}') cat {tmp_path}/config.json ;;
+                    '{{{{json .}}}}') cat {tmp_path}/full.json ;;
+                    *) exit 9 ;;
+                esac
+            }}
+            needs_recreate sha256:want proj-kb-pc false true docker_stub
+            """,
+        ]
+    )
+    res = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=False
+    )
+    assert res.returncode == (0 if recreate else 1), res.stderr
+
+
+def _env_publish_script(tmp_path: Path, body: str) -> subprocess.CompletedProcess[str]:
+    """publish/restore/commit_guest_env and finish_project with an ssh that runs the remote command locally.
+
+    SSH_FAIL_AFTER=1 runs the remote command and then reports 255, as a connection lost after the remote mv does.
+    The remote command runs under zsh when present: pc's login shell, whose nomatch option fails an unmatched glob.
+    """
+    remote_shell = shutil.which("zsh") or "bash"
+    etc = tmp_path / "etc"
+    etc.mkdir(exist_ok=True)
+    guest_state = {
+        "binds": [[str(etc), "/etc/dotfiles-v2-guest", False]],
+        "env": {"QMD_PORT": "8181"},
+        "mkdirs": [],
+        "tools": [],
+        "daemons": [],
+    }
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            *map(
+                _function_source,
+                (
+                    "publish_guest_env",
+                    "restore_guest_env",
+                    "commit_guest_env",
+                    "restart_stopped_guest",
+                    "finish_project",
+                ),
+            ),
+            f"""
+            guest_env_dir= guest_env_backup= name=proj-kb host=pc
+            guest_state='{json.dumps(guest_state)}'
+            ssh() {{ shift 3; {remote_shell} -c "$1"; local rc=$?; if [[ ${{SSH_FAIL_AFTER:-0}} == 1 ]]; then return 255; fi; return $rc; }}
+            pc_docker=(docker_stub)
+            docker_stub() {{ echo "$*" >>{tmp_path}/calls; }}
+            release_pause() {{ :; }}
+            project_lock_quiesce() {{ :; }}
+            release_project_lock() {{ :; }}
+            cleanup_build_metadata() {{ :; }}
+            profile_tmp_dir={tmp_path}/profile
+            previous_id= candidate_id= reused_guest_id= workspace_before= stopped_guest_id=
+            {body}
+            """,
+        ]
+    )
+    return subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=False
+    )
+
+
+def test_env_publish_rolls_back_after_an_ambiguous_ssh_failure(tmp_path: Path) -> None:
+    """The remote mv ran, then ssh reported failure: the old guest still gets its own env file back."""
+    (tmp_path / "etc").mkdir()
+    (tmp_path / "etc/env.sh").write_text("old\n")
+    res = _env_publish_script(
+        tmp_path,
+        "trap finish_project EXIT\nSSH_FAIL_AFTER=1 publish_guest_env pc || exit 1",
+    )
+    assert res.returncode == 1, res.stderr
+    assert (tmp_path / "etc/env.sh").read_text() == "old\n"
+    assert not list((tmp_path / "etc").glob("env.sh.prev*"))
+
+
+def test_env_publish_never_applies_an_earlier_runs_backup(tmp_path: Path) -> None:
+    """A backup an earlier run left never blocks a publish, and this run's rollback restores its own backup, not it."""
+    (tmp_path / "etc").mkdir()
+    (tmp_path / "etc/env.sh").write_text("current\n")
+    (tmp_path / "etc/env.sh.prev.1.2").write_text("stale\n")
+    res = _env_publish_script(
+        tmp_path, "trap finish_project EXIT\npublish_guest_env pc\nexit 1"
+    )
+    assert res.returncode == 1, res.stderr
+    assert (tmp_path / "etc/env.sh").read_text() == "current\n"
+    assert not list((tmp_path / "etc").glob("env.sh.prev*"))
+
+
+def test_env_publish_restores_an_already_stopped_old_guest(tmp_path: Path) -> None:
+    """The old guest was stopped before the run (stopped_guest_id empty): a failed candidate still restores env.sh."""
+    (tmp_path / "etc").mkdir()
+    (tmp_path / "etc/env.sh").write_text("old\n")
+    res = _env_publish_script(
+        tmp_path,
+        "trap finish_project EXIT\npublish_guest_env pc\n"
+        '[[ $(cat "${guest_env_dir}/env.sh") == *QMD_PORT* ]]\nexit 1',
+    )
+    assert res.returncode == 1, res.stderr
+    assert (tmp_path / "etc/env.sh").read_text() == "old\n"
+    assert not (tmp_path / "calls").exists()  # nothing to restart
+
+
+def test_env_publish_keeps_the_new_env_after_success(tmp_path: Path) -> None:
+    (tmp_path / "etc").mkdir()
+    (tmp_path / "etc/env.sh").write_text("old\n")
+    res = _env_publish_script(
+        tmp_path,
+        "trap finish_project EXIT\npublish_guest_env pc\ncommit_guest_env\nexit 0",
+    )
+    assert res.returncode == 0, res.stderr
+    assert "QMD_PORT='8181'" in (tmp_path / "etc/env.sh").read_text()
+    assert not list((tmp_path / "etc").glob("env.sh.prev*"))
