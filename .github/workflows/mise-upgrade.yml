@@ -116,7 +116,8 @@ jobs:
           persist-credentials: false
 
       # An older mise ignores [upgrade_prs] and has no --group or --pr-rebase (jdx/mise#17206): min_version refuses a
-      # cached older one. Both equal the repository floor (doctor mise-version-parity).
+      # cached older one. `version` is the pin the mise group moves; `min_version` is the repository floor (doctor
+      # mise-version-parity), raised only by hand (docs/deps/upgrade-prs.md "Raising the mise floor").
       - name: Set up mise
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
@@ -187,12 +188,10 @@ jobs:
         run: |
           # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs it.
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          # mise refuses --pr-rebase on a checkout that is not the latest main, and this run may have waited in the
-          # queue while main moved: start from the latest main.
+          # mise refuses --pr-rebase on a checkout that is not the latest main (it checks the tip itself), and this
+          # run may have waited in the queue while main moved: start from the latest main.
           git fetch --quiet --no-tags --depth=1 origin main
           git reset --quiet --hard FETCH_HEAD
-          latest="$(git ls-remote origin refs/heads/main | cut -f1)"
-          [[ "$(git rev-parse HEAD)" == "${latest}" ]] || { echo "the checkout is not the latest main (${latest})" >&2; exit 1; }
           if [[ -n "${REBASE}" ]]; then
             [[ "${REBASE}" =~ ^[1-9][0-9]*$ ]] || { echo "rebase must be a pull request number, not '${REBASE}'" >&2; exit 1; }
             exec mise upgrade --pr --pr-rebase "${REBASE}"
