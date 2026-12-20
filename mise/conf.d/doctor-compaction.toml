@@ -172,9 +172,10 @@ if live and not errors:
     if not entries:
         errors.append(f"live {settings}: CLAUDE_CODE_PLUGIN_DIRS does not load compact-rulings; run `mise dot apply`")
     for entry in entries:
-        deployed = Path(entry) / "hooks/precompact_rulings.py"
-        if not deployed.is_file() or deployed.read_bytes() != script.read_bytes():
-            errors.append(f"live {deployed}: missing or differs from {script}; run `mise dot apply`")
+        for part in (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/precompact_rulings.py"):
+            deployed = Path(entry) / part
+            if not deployed.is_file() or deployed.read_bytes() != (mod / part).read_bytes():
+                errors.append(f"live {deployed}: missing or differs from {rel}/{part}; run `mise dot apply`")
 if errors:
     print("\n".join(f"compact-rulings-mod: {e}" for e in errors), file=sys.stderr)
     sys.exit(1)
@@ -216,7 +217,9 @@ for path in root.glob("*/*/subagents/*.jsonl"):
         scanned += 1
         peak, comps = 0, []
         with path.open("rb") as f:
-            for line in f:
+            for n, line in enumerate(f):
+                if n % 2000 == 0 and time.time() > deadline:
+                    break
                 if b'"compactMetadata"' in line:
                     m = pre_rx.search(line)
                     comps.append(int(m.group(1)) if m else 0)
@@ -229,13 +232,15 @@ for path in root.glob("*/*/subagents/*.jsonl"):
                 meta = {}
             meta = meta if isinstance(meta, dict) else {}
             hits.append((max(comps + [peak]), path.parts[-4].split("-github-")[-1][:40], path.parts[-3][:8],
-                         str(meta.get("agentType", "?")), str(meta.get("description", ""))[:50], len(comps), peak))
+                         str(meta.get("agentType", "?")), str(meta.get("description", ""))[:50], len(comps), peak,
+                         max(comps, default=0)))
     except OSError:
         continue
 hits.sort(reverse=True)
 print(f"subagent-compaction-report: {scanned} subagent transcripts touched in {DAYS} days; {len(hits)} compacted or passed {LIMIT} tokens")
-for size, proj, sess, kind, desc, n, peak in hits[:SHOW]:
-    print(f"  WARN {proj} session {sess} {kind} {desc!r}: compactions={n} peak_context={peak}")
+for size, proj, sess, kind, desc, n, peak, pre in hits[:SHOW]:
+    flag = " OVER-400K" if size > LIMIT else ""
+    print(f"  WARN {proj} session {sess} {kind} {desc!r}: compactions={n} max_pre_compact={pre} peak_context={peak}{flag}")
 if len(hits) > SHOW:
     print(f"  ... {len(hits) - SHOW} more")
 if hits:

@@ -89,3 +89,21 @@ def test_output_stays_under_the_10000_character_cap(tmp_path: Path) -> None:
     assert len(proc.stdout) < 10000
     assert "more open lines omitted" in proc.stdout
     assert proc.stdout.rstrip().endswith("task_plan.md]")
+
+
+def test_hash_request_lines_stay_and_only_the_env_table_pin_counts(
+    tmp_path: Path,
+) -> None:
+    plan = "## Open requests\n#711 owner: use option B\n- [ ] R-2 · later line\n"
+    top = make_worktree(tmp_path, "new", plan)
+    (top / ".planning/old").mkdir()
+    (top / ".planning/old/task_plan.md").write_text("- [ ] stale plan\n")
+    (top / "mise.local.toml").write_text(
+        '[tools]\nPLAN_ID = "old"\n\n[env]\nPLAN_ID = "new"\n'
+    )
+    proc = run_hook(json.dumps({"cwd": str(top)}))
+    assert proc.returncode == 0
+    assert "PLAN_ID=new" in proc.stdout
+    assert "#711 owner: use option B" in proc.stdout
+    assert "- [ ] R-2 · later line" in proc.stdout
+    assert "stale plan" not in proc.stdout

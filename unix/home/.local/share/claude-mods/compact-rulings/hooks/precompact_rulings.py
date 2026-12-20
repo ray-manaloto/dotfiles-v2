@@ -33,6 +33,11 @@ Compaction instructions (dotfiles-v2 compact-rulings):
 _PLAN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _PIN_RE = re.compile(r"""^\s*PLAN_ID\s*=\s*["']([^"']+)["']""", re.M)
 _OPEN_RE = re.compile(r"^\s*[-*]\s+\[ \]\s+")
+_HEADING_RE = re.compile(
+    r"^#{1,6}\s"
+)  # a Markdown heading, not a "#711 ..." request line
+_TABLE_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$", re.M)
+PLAN_READ_LIMIT = 200000
 
 
 def _read(path, limit=200000):
@@ -71,11 +76,23 @@ def _branch(top):
     return head[:12]
 
 
+def _env_pin(toml_text):
+    """PLAN_ID assigned inside the [env] table of mise.local.toml (no tomllib on 3.9)."""
+    tables = list(_TABLE_RE.finditer(toml_text))
+    for i, table in enumerate(tables):
+        if table.group(1).strip() != "env":
+            continue
+        end = tables[i + 1].start() if i + 1 < len(tables) else len(toml_text)
+        m = _PIN_RE.search(toml_text, table.end(), end)
+        if m:
+            return m.group(1)
+    return ""
+
+
 def _plan_id(top):
     """PLAN_ID env, else the mise.local.toml pin, else .planning/.active_plan, else the sole plan."""
     candidates = [os.environ.get("PLAN_ID", "")]
-    m = _PIN_RE.search(_read(os.path.join(top, "mise.local.toml"), 65536))
-    candidates.append(m.group(1) if m else "")
+    candidates.append(_env_pin(_read(os.path.join(top, "mise.local.toml"), 65536)))
     candidates.append(
         _read(os.path.join(top, ".planning", ".active_plan"), 4096).strip()
     )
@@ -104,7 +121,7 @@ def _open_lines(plan_text):
     requests, others = [], []
     in_requests = False
     for line in plan_text.splitlines():
-        if line.startswith("#"):
+        if _HEADING_RE.match(line):
             in_requests = line.lstrip("#").strip().lower() == "open requests"
             continue
         if in_requests and line.strip():
@@ -136,15 +153,29 @@ def build(payload):
         plan_id = _plan_id(top)
         if plan_id:
             plan_path = os.path.join(top, ".planning", plan_id, "task_plan.md")
-            lines = _open_lines(_read(plan_path))
+            plan_text = _read(plan_path, PLAN_READ_LIMIT + 1)
+            truncated = len(plan_text) > PLAN_READ_LIMIT
+            if truncated:  # drop the partial last line rather than emit it as verbatim
+                plan_text = plan_text[:PLAN_READ_LIMIT].rsplit("\n", 1)[0]
+            lines = _open_lines(plan_text)
             block = [f"Active plan: PLAN_ID={plan_id} ({plan_path})"]
             if lines:
                 block.append("Open request lines (keep every line verbatim):")
-                budget = LIMIT - len("\n\n".join(parts)) - len("\n".join(block)) - 200
+                note = (
+                    f"[compact-rulings: {len(lines)} more open lines omitted; "
+                    f"read them from {plan_path}]"
+                )
+                budget = (
+                    LIMIT
+                    - len("\n\n".join(parts))
+                    - len("\n".join(block))
+                    - len(note)
+                    - 8
+                )
                 kept = 0
                 for line in lines[:MAX_PLAN_LINES]:
                     if len(line) + 1 > budget:
-                        break
+                        continue  # a shorter later line may still fit
                     block.append(line)
                     budget -= len(line) + 1
                     kept += 1
@@ -155,6 +186,11 @@ def build(payload):
                     )
             else:
                 block.append("The plan has no open request lines.")
+            if truncated:
+                block.append(
+                    f"[compact-rulings: the plan is over {PLAN_READ_LIMIT} characters; "
+                    f"read {plan_path} for open requests past that point]"
+                )
             parts.append("\n".join(block))
     text = "\n\n".join(parts)
     if len(text) > LIMIT:
