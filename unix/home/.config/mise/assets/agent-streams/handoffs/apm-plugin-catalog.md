@@ -13,6 +13,7 @@ OpenCode, and run it from a `mise bootstrap` lifecycle step. Add zero unit tests
 
 - "apm should be able to implement everything we need / it should be able to do all of this as a mise bootstrap
   lifecycle event w zero unit tests"
+- Isolation: "agy should do all its work on a pc container so all its changes are isolated".
 - If apm writes Claude settings directly and takes over `~/.agents/skills`: "apm owns them; amend both rules
   (Recommended)". This amends "plugins only through the `claude plugin` CLI" and mise `[skills]` ownership of
   `~/.agents/skills`. Record the amendment as a new row in `docs/decisions/decisions-log.md`.
@@ -81,7 +82,10 @@ OpenCode, and run it from a `mise bootstrap` lifecycle step. Add zero unit tests
 
 ## Rules
 
-Follow `task-agent-brief`. Work only in this worktree. Never push except through `pr:ship`. The repository is
+Run all work inside the pc `dotfiles-v2` container (the guest checkout, with a `worktree:new` worktree created inside
+the guest). Never edit, probe or install on the Mac host. Live proofs that need Mac host state are handed to the lead.
+
+Follow `task-agent-brief`. Work only in that guest worktree. Never push except through `pr:ship`. The repository is
 public: commit no secrets, private hostnames or home paths. Ask the owner only what research can't settle, using
 the harness question tool.
 
