@@ -355,7 +355,20 @@ def _check_pre_push_hooks(run: Runner, top: str) -> None:
         and fields[0] in {"global", "system"}
         and fields[1] == MANAGED_PRE_PUSH_HOOK
     ]
-    if listed.returncode != 0 or not managed:
+    if listed.returncode != 0:
+        # A git without config-based hooks rejects `hook list` (usage error 129); name the git in use so the
+        # refusal does not read as a disabled hook.
+        version = (
+            run(["git", "--version"], check=False).stdout.strip()
+            or "git of unknown version"
+        )
+        reason = (listed.stderr.strip().splitlines() or ["no output"])[0]
+        raise Refused(
+            f"cannot confirm the managed pre-push hook {MANAGED_PRE_PUSH_HOOK!r}: "
+            f"`git hook list --show-scope pre-push` exited {listed.returncode} under {version} ({reason}); "
+            "proof:publish needs a git that lists config-based hooks and the dotfiles-v2 global git hooks"
+        )
+    if not managed:
         raise Refused(
             f"the managed pre-push hook {MANAGED_PRE_PUSH_HOOK!r} is not enabled (`git hook list pre-push`); "
             "proof:publish pushes only with it on (restore the dotfiles-v2 global git hooks)"

@@ -246,9 +246,7 @@ def test_publish_refuses_multiple_push_urls() -> None:
 @pytest.mark.parametrize(
     "listed",
     [
-        (1, "", "warning: no hooks found for event 'pre-push'"),
         (0, "global\tdisabled\thk-pre-push\n", ""),
-        (129, "", "usage: git hook run"),
         # Some other pre-push hook does not stand in for the managed one.
         (0, "global\tgh-doctor-pre-push\nhook from hookdir\n", ""),
         (0, "global\tdisabled\thk-pre-push\nglobal\tgh-doctor-pre-push\n", ""),
@@ -260,6 +258,30 @@ def test_publish_refuses_without_the_managed_pre_push_hook(listed) -> None:
         rp.Refused, match="managed pre-push hook 'hk-pre-push' is not enabled"
     ):
         rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+@pytest.mark.parametrize(
+    ("listed", "reason"),
+    [
+        (
+            (129, "", "usage: git hook run [--ignore-missing] <hook-name>\n"),
+            "usage: git hook run",
+        ),
+        (
+            (1, "", "warning: no hooks found for event 'pre-push'"),
+            "warning: no hooks found",
+        ),
+    ],
+)
+def test_publish_names_the_git_version_when_hook_list_fails(listed, reason) -> None:
+    answers = _publish_answers(
+        **{"hook list": listed, "--version": (0, "git version 2.35.1\n", "")}
+    )
+    with pytest.raises(rp.Refused) as refused:
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+    message = str(refused.value)
+    assert f"exited {listed[0]} under git version 2.35.1 ({reason}" in message
+    assert "is not enabled" not in message
 
 
 def test_publish_compares_ci_trees_against_the_fetched_default_tip() -> None:
