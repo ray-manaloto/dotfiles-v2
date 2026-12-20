@@ -88,11 +88,12 @@ done
 paths=()
 for r in "${roots[@]}"; do add_unique paths "${r}"; done
 # Guests keep shared scratch and exchange folders on the /build volume. agy trusts exact folders only, so
-# /build and each folder directly in it are listed for agy (Codex and Claude Code key trust on repos).
+# /build and each real folder directly in it (never a symlink out of /build) are listed for agy (Codex and Claude
+# Code key trust on repos).
 if [[ -d /build ]]; then
 	add_unique paths /build
 	for d in /build/*/; do
-		[[ -d ${d} ]] && add_unique paths "${d%/}"
+		[[ -L ${d%/} || ! -d ${d} ]] || add_unique paths "${d%/}"
 	done
 fi
 

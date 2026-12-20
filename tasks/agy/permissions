@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
 # MISE description="Render agy's gh permission rules from the managed Claude permissions into the agy settings asset (--check: fail on drift)"
 # USAGE flag "--check" help="Change nothing; exit 1 when the asset differs from what the Claude rules render"
-"""Render agy's `permissions.allow` and `permissions.deny` from one source: the managed Claude rules (D103 parity).
+r"""Render agy's `permissions.allow` and `permissions.deny` from one source: the managed Claude rules (D103 parity).
 
-Source: `permissions` in `assets/claude/settings-common.json`. The gh (and `GH_HOST`) rules that agy can express
-are rendered as agy `command(<prefix>)` rules into `assets/gemini/antigravity-settings.json`.
+Source: `permissions` in `assets/claude/settings-common.json`. The gh (and `GH_HOST`) rules are rendered as agy
+`command(...)` rules into `assets/gemini/antigravity-settings.json`.
 
-agy 1.6.1 matches `command(...)` deny and ask rules by literal prefix only: a `*` is literal, and `regex:` is
-honoured on allow rules alone (probed live in a pc guest, 2026-12-20). So:
-- deny: a Claude deny rule renders when its only wildcard is a trailing `*`. A rule with an inner wildcard
-  (`gh api*git/refs* -X*`) has no agy form and is listed by this task. A literal prefix denies more than
-  Claude's exact form, never less.
-- allow: a Claude allow rule renders only when no Claude ask or deny rule could carve a command out of it
-  (`gh pr view *` renders; `gh api repos/*` does not, because `gh api * -X*` asks). agy cannot express the
-  carve-out, so such a command is left to agy's own review instead of being allowed.
-- ask: not rendered. Claude's gh asks become prompts, which stall a guest agent; agy reviews those commands
-  itself in auto mode. The Mac host keeps its own live ask list (a declared ask array would replace it).
+How agy 1.6.1 matches `command(...)` (its permissions doc, probed live in a pc guest on 2026-12-20):
+- A plain target is a whole-token prefix: `command(gh co)` does not match `gh config list`, and a `*` is literal.
+- `regex:` targets are matched token by token (`.*` stays inside one token); in ask rules they never fired.
+- A line with `$(...)`, backticks, `<(...)` or another hidden-execution form turns prefix matching off: a plain
+  prefix deny no longer applies, and a `regex:` rule is matched against the whole raw line instead.
+- An environment assignment in front of a command (`GH_HOST=x gh ...`) is stripped before matching.
+So:
+- deny, plain lines: a Claude deny whose only wildcard is a trailing `*` renders as `command(<prefix>)`, which
+  denies more than Claude's exact form, never less.
+- deny, hidden-execution lines: every Claude gh deny also renders as one whitespace-free raw-line regex
+  (`command(regex:.*gh\s+secret.*)`), so `echo $(gh secret list)` is denied too.
+- A Claude deny with an inner wildcard (`gh api*git/refs* -X*`), a leading flag (`gh -R o/r secret set`) or an
+  environment prefix (`GH_HOST=x gh ...`) has no plain-line agy form. Those rules are listed by this task (also
+  under `--check`), and on plain lines such a command is left to agy's own review: it is never allowed here.
+- allow: a Claude allow renders only when no Claude ask or deny rule could carve a command out of it
+  (`gh pr view *` renders; `gh api repos/*` does not, because `gh api * -X*` asks).
+- ask: not rendered. A declared ask array would replace the Mac host's live ask list.
 
 AGY_ONLY_DENY and AGY_ONLY_ALLOW carry rules that Claude enforces another way (its autoMode `hard_deny`
 prose) or that the Mac host's agy already had before they were declared here.
@@ -121,6 +128,25 @@ def agy_prefix(claude_rule: str) -> str | None:
     return body
 
 
+_REGEX_META = set("\\.^$|?*+()[]{}")
+
+
+def raw_line_regex(claude_rule: str) -> str | None:
+    """A Claude `Bash(...)` glob as one whitespace-free agy regex that matches it anywhere in a raw line."""
+    pattern = _body(claude_rule)
+    if pattern is None:
+        return None
+    parts = []
+    for piece in pattern.split("*"):
+        escaped = "".join("\\" + c if c in _REGEX_META else c for c in piece)
+        parts.append(re.sub(r"\s+", r"\\s+", escaped))
+    return (
+        "command(regex:"
+        + re.sub(r"(?<!\\)(\.\*)+", ".*", ".*" + ".*".join(parts) + ".*")
+        + ")"
+    )
+
+
 def literal_head(claude_rule: str) -> str:
     """The literal text before a Claude rule's first wildcard."""
     return (_body(claude_rule) or "").split("*", 1)[0].rstrip()
@@ -136,10 +162,18 @@ def render() -> tuple[list[str], list[str], list[str]]:
     unexpressed: list[str] = []
     for rule in gh["deny"]:
         prefix = agy_prefix(rule)
-        if prefix is None:
+        if (
+            prefix is None
+            or prefix.startswith(("-", "GH_HOST", "* "))
+            or "=" in prefix.split()[0]
+        ):
             unexpressed.append(rule)
-        elif f"command({prefix})" not in deny:
+        if prefix is not None and f"command({prefix})" not in deny:
             deny.append(f"command({prefix})")
+    for rule in gh["deny"]:
+        regex = raw_line_regex(rule)
+        if regex is not None and regex not in deny:
+            deny.append(regex)
     heads = [h for h in (literal_head(r) for r in gh["ask"] + gh["deny"]) if h]
     allow: list[str] = list(AGY_ONLY_ALLOW)
     for rule in gh["allow"]:
@@ -174,14 +208,23 @@ def main() -> int:
         sys.stdout.write(
             f"agy:permissions: {len(allow)} allow and {len(deny)} deny rules match the Claude source\n"
         )
+        _report_unexpressed(unexpressed)
         return 0
     AGY.write_text(text, encoding="utf-8")
     sys.stdout.write(
         f"agy:permissions: wrote {len(allow)} allow and {len(deny)} deny rules to {AGY.relative_to(REPO)}\n"
     )
-    for rule in unexpressed:
-        sys.stdout.write(f"  no agy deny form (inner wildcard): {rule}\n")
+    _report_unexpressed(unexpressed)
     return 0
+
+
+def _report_unexpressed(unexpressed: list[str]) -> None:
+    sys.stdout.write(
+        f"agy:permissions: {len(unexpressed)} Claude gh deny rules have no plain-line agy form "
+        "(denied on hidden-execution lines only; otherwise left to agy's review):\n"
+    )
+    for rule in unexpressed:
+        sys.stdout.write(f"  {rule}\n")
 
 
 if __name__ == "__main__":
