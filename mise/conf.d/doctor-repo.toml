@@ -144,7 +144,9 @@ hint = "Add the group to SCHEDULED, MONTHLY or HELD in tasks/py/mise_upgrade_pol
 
 [doctor.checks.renovate-disabled]
 description = "Renovate stays off: .github/renovate.json5 holds only $schema and enabled = false (owner ruling 2026-12-20, \"Tiny config: enabled false (Recommended)\"); without the file the org-wide Renovate App opens an onboarding pull request"
-run = "jq -e '.enabled == false and ((keys - [\"$schema\", \"enabled\"]) | length == 0)' .github/renovate.json5 >/dev/null || { echo '.github/renovate.json5 must exist and hold only $schema and \"enabled\": false'; exit 1; }"
+# JSON5 (the formatter unquotes keys and adds a trailing comma), so compare the file with quotes, whitespace and a
+# trailing comma removed against the one allowed content.
+run = "test \"$(tr -d ' \\t\\n\\r\\042' < .github/renovate.json5 2>/dev/null | sed 's/,}$/}/')\" = '{$schema:https://docs.renovatebot.com/renovate-schema.json,enabled:false}' || { echo '.github/renovate.json5 must exist and hold only $schema and enabled: false'; exit 1; }"
 timeout = "30s"
 hint = "Restore .github/renovate.json5 to {\"$schema\": \"https://docs.renovatebot.com/renovate-schema.json\", \"enabled\": false}. Dependency updates come from `mise upgrade --pr` (docs/deps/upgrade-prs.md)."
 
