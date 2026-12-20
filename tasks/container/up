@@ -481,7 +481,7 @@ settled_docker=()
 release_pause() {
 	# A crash-looping guest whose restarts were turned off for removal (settle_restart_backoff) that was
 	# then not removed gets its own restart policy back.
-	if [[ -n ${settled_guest_id} ]]; then
+	if [[ -n ${settled_guest_id:-} ]]; then
 		"${settled_docker[@]}" update --restart="${settled_policy}" "${settled_guest_id}" >/dev/null 2>&1 </dev/null ||
 			echo "container:up: WARN could not restore restart policy ${settled_policy} on ${settled_guest_id}; run: docker update --restart=${settled_policy} ${settled_guest_id}" >&2
 		settled_guest_id=""
@@ -522,6 +522,7 @@ count_sessions() {
 # (observed on pc), so the state is read until Restarting clears. Every read is one inspect so the fields
 # agree. The guest's own restart policy is put back unless it settled down for removal.
 restart_settle_tries="${DOTFILES_RESTART_SETTLE_TRIES:-45}"
+[[ ${restart_settle_tries} =~ ^[1-9][0-9]*$ ]] || restart_settle_tries=45
 settle_restart_backoff() {
 	local container_id="$1"
 	shift
@@ -677,7 +678,16 @@ stop_paused_guest() {
 		release_pause
 		return 1
 	}
-	paused_guest_id="" settled_guest_id=""
+	paused_guest_id=""
+	# The project path keeps the stopped guest (reuse, or restart on failure): give a settled crash-looping
+	# guest its restart policy back now. A manually stopped container is not started by `update`.
+	if [[ -n ${settled_guest_id:-} ]]; then
+		"$@" update --restart="${settled_policy}" "${id}" >/dev/null || {
+			echo "container:up: WARN could not restore restart policy ${settled_policy} on ${id}; run: docker update --restart=${settled_policy} ${id}" >&2
+			return 1
+		}
+		settled_guest_id=""
+	fi
 }
 
 # Optional command run after every check passed and before the old guest is removed (#1051): the guest

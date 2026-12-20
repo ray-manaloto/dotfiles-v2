@@ -1818,6 +1818,24 @@ def test_project_recreate_whose_replacement_fails_is_not_success(
     assert "rm existing-container-id" not in records
 
 
+def test_a_crash_looping_project_guest_gets_its_restart_policy_back_when_kept(
+    tmp_path: Path,
+) -> None:
+    # #1051: restarts are turned off to settle the loop; the project path keeps the stopped old guest
+    # and restarts it when the replacement fails, so its policy must be back before that start.
+    env, log = _harness(tmp_path)
+    guest = _live_project_guest(env, tmp_path, RESTARTING="true")
+    _with_replacement_that_starts(guest, "create")
+    result = _run_up(guest, target="pc", project="ray-manaloto/cpp-core")
+    assert result.returncode != 0
+    records = [args for _, args in _records(log)]
+    no = records.index("update --restart=no existing-container-id")
+    back = records.index("update --restart=unless-stopped existing-container-id")
+    assert no < back < len(records) - 1, records
+    assert records[-1] == "start existing-container-id", records
+    assert "rm existing-container-id" not in records
+
+
 def test_project_idle_guest_is_paused_before_it_is_stopped(tmp_path: Path) -> None:
     env, log = _harness(tmp_path)
     guest = _live_project_guest(env, tmp_path)
