@@ -221,13 +221,13 @@ guest with `mise run doctor:guest-identity-env`.
 A mise bump alone does not need a recreate or end a session: when the guest's `mise` is older than the `min_version` floor of the
 checkout being synced (the Dockerfile `FROM ghcr.io/jdx/mise` tag, the installed version, may be newer than the floor; the sync
 brings the guest to the floor, not to the tag), `container:sync`
-runs `sudo -n mise self-update <floor> --yes --no-plugins` inside the guest (the guest has passwordless sudo and a root-owned
+runs `sudo -n env HOME=/root MISE_YES=1 mise self-update <floor> --yes --no-plugins` inside the guest (the guest has passwordless sudo and a root-owned
 `/usr/local/bin/mise`), re-reads `mise --version`, and continues only when it equals the floor. A running task keeps its old
 binary (the swap is a rename). A guest at or above the floor is never touched. If the update fails the sync exits 5 with
 mise's output and the usual `container:up` rebuild hint. `mise self-update` verifies the release signature before it replaces the binary. For a `--project` guest the update runs in the preflight, before the
 workspace moves; the default pc and Mac guests run it after `checkout_workspace`, so a failed update there leaves the checkout already moved. The sync rollback does not restore the mise binary: a later failure leaves the newer mise in place, which is
 the intended forward-only state. This covers the dotfiles guests and `--project` guests; the pc
-host, the VM and the Mac reach the floor with `host:mise-install` (`mise.run` for a first install, `sudo mise self-update`
+host, the VM and the Mac reach the floor with `host:mise-install` (`mise.run` for a first install, `sudo -H mise self-update`
 otherwise; `pc:up` and `vm:up` pipe it to their machine). Lock-step still runs `container:up` for
 `ctr-pc` and `ctr-mac` when the Dockerfile `FROM` line changes (a changed image); when live sessions defer that recreate, the
 in-place sync is what brings the guest's mise forward. The `guest-mise-not-below-pin` doctor row reports any

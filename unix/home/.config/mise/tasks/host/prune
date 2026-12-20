@@ -130,6 +130,7 @@ allow_prune_skip = sys.argv[9] == "true"
 if lib_dir not in sys.path:
     sys.path.insert(0, lib_dir)
 
+from mise_cache_owner import cache_dir, foreign_note
 from mise_staging_prune import (
     _collect_launchagent_refs,
     _collect_ps_cmdlines,
@@ -295,10 +296,19 @@ if apply:
                 continue
             run_step(f"mise uninstall {spec}", [*mise, "uninstall", "--yes", spec], env=env)
     if not run_step("mise cache prune", ["mise", "-C", str(home), "cache", "prune"]):
-        print(
-            "HINT  mise cache prune: a 'Permission denied' above means entries in the mise cache are not yours "
-            "(doctor row mise-cache-writable prints the one-line `sudo chown -R` fix)"
-        )
+        # Entries another user (root, from a past mise run under sudo) owns stop the prune with EACCES. They are
+        # reported with their one-line fix instead of failing the run (#1118); doctor row mise-cache-writable
+        # keeps reporting them until the owner runs the fix.
+        cache = cache_dir(["mise", "-C", str(home)])
+        owned = foreign_note(cache) if cache is not None else None
+        if owned and failures and failures[-1].startswith("mise cache prune:"):
+            failures.pop()
+            print(f"WARN  mise cache prune: {owned}")
+        else:
+            print(
+                "HINT  mise cache prune: a 'Permission denied' above means entries in the mise cache are not yours "
+                "(doctor row mise-cache-writable prints the one-line `sudo chown -R` fix)"
+            )
     run_step("mise reshim", ["mise", "-C", str(home), "reshim", "--force"])
 
 

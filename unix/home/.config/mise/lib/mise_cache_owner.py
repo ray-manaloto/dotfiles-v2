@@ -1,0 +1,75 @@
+"""Find mise cache entries this user cannot prune because another user (root) owns them (#1118).
+
+macOS sudo keeps the caller's HOME, so mise run through sudo (directly or via a shimmed tool) writes root-owned entries into
+the user's mise cache, and `mise cache prune` then stops on the first one with EACCES. Cleanup jobs call
+`foreign_note` after such a failure: it names the entries and the one-line fix instead of failing the whole run.
+The doctor row mise-cache-writable reports the same state on every doctor run.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import subprocess
+from pathlib import Path
+
+PERMISSION_DENIED = re.compile(r"Permission denied|os error 13")
+SHOWN = 3
+
+
+def foreign_entries(root: Path, uid: int) -> tuple[list[Path], bool]:
+    """Every entry under *root* (itself included) not owned by *uid*, and whether the whole tree was read."""
+    found: list[Path] = []
+    complete = True
+
+    def unreadable(_exc: OSError) -> None:
+        nonlocal complete
+        complete = False
+
+    try:
+        if root.lstat().st_uid != uid:
+            found.append(root)
+    except OSError:
+        return found, False
+    for parent, dirs, files in os.walk(root, onerror=unreadable):
+        for name in (*dirs, *files):
+            path = Path(parent, name)
+            try:
+                if path.lstat().st_uid != uid:
+                    found.append(path)
+            except OSError:
+                complete = False
+    return found, complete
+
+
+def cache_dir(mise: list[str], env: dict[str, str] | None = None) -> Path | None:
+    """The cache directory this mise resolves (`mise cache path`), or None when it cannot say."""
+    try:
+        probe = subprocess.run(
+            [*mise, "cache", "path"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = probe.stdout.strip().splitlines()
+    if probe.returncode != 0 or not lines or not os.path.isabs(lines[-1]):
+        return None
+    return Path(lines[-1])
+
+
+def foreign_note(root: Path, uid: int | None = None) -> str | None:
+    """A one-line report of the entries under *root* another user owns, with the fix; None when there are none."""
+    found, _complete = foreign_entries(root, os.getuid() if uid is None else uid)
+    if not found:
+        return None
+    shown = ", ".join(str(path) for path in found[:SHOWN])
+    more = f" and {len(found) - SHOWN} more" if len(found) > SHOWN else ""
+    return (
+        f"{len(found)} entries in {root} are owned by another user ({shown}{more}), so mise cache prune stops "
+        f'on them; fix once (needs your password): sudo chown -R "$(id -un)" {shlex.quote(str(root))}'
+    )
