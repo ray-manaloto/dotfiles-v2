@@ -3090,6 +3090,48 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 1 if failing else 0
 
 
+def held_crash_loop_lines(held: dict[str, str]) -> list[str]:
+    """A held container target whose guest is crash-looping, read with `docker inspect` (no exec).
+
+    A hold skips the target, so nothing else looks at it: the Mac guest crash-looped for three days under a
+    hold (#1051). Only `sync:all --status` probes (it may ssh to pc); the doctor's guest-mise-not-below-pin row
+    covers each Docker host itself. An unreadable state says so instead of reading as healthy.
+    """
+    lines: list[str] = []
+    for name in ("ctr-mac", "ctr-pc"):
+        if name not in held:
+            continue
+        out = probe(
+            [
+                *docker_target(name),
+                "container",
+                "inspect",
+                "--format",
+                "{{.State.Restarting}} {{.RestartCount}} {{.State.Status}}",
+                CTR_NAME,
+            ]
+        )
+        parts = (out or "").split()
+        if (
+            len(parts) != 3
+            or parts[0] not in ("true", "false")
+            or not parts[1].isdigit()
+        ):
+            lines.append(
+                f"held {name}: could not read the {CTR_NAME} guest's restart state (docker unreachable or no guest)"
+            )
+            continue
+        if parts[0] == "true":
+            target = name.removeprefix("ctr-")
+            # The same Docker target the probe used, so the logs come from this guest, not the local default.
+            logs = shlex.join([*docker_target(name), "logs", CTR_NAME])
+            lines.append(
+                f"held {name} is CRASH-LOOPING (status {parts[2]}, RestartCount {parts[1]}): the hold hides it; "
+                f"read `{logs}`, then `mise run container:up --target {target}`"
+            )
+    return lines
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     state = state_dir(False)
     if runner_active():
@@ -3112,6 +3154,9 @@ def cmd_status(args: argparse.Namespace) -> int:
         for w in str(data.get("ci_gate", "")).split("WARNING: ")[1:]:
             sys.stdout.write(f"  WARNING: {w.strip()}\n")
     warn_last(Path(args.root), sys.stdout)
+    if not guest_signal():
+        for line in held_crash_loop_lines(held_targets()[0]):
+            sys.stdout.write(f"sync:all: WARNING {line}\n")
     return 0
 
 

@@ -1696,6 +1696,38 @@ def test_status_lists_a_deferred_project_recreate_with_a_manual_hint(
     assert "lock-step run retries it" not in line
 
 
+@pytest.mark.parametrize(
+    ("answer", "expect"),
+    [
+        (
+            "true 5925 restarting",
+            "held ctr-mac is CRASH-LOOPING (status restarting, RestartCount 5925)",
+        ),
+        (None, "held ctr-mac: could not read"),
+        ("false 0 running", None),
+    ],
+)
+def test_status_flags_a_held_guest_that_is_crash_looping(
+    monkeypatch: pytest.MonkeyPatch, answer: str | None, expect: str | None
+) -> None:
+    # #1051: a hold skipped ctr-mac while its guest crash-looped for three days; status must say so.
+    mod = _load_lockstep()
+    probed: list[list[str]] = []
+    monkeypatch.setattr(mod, "probe", lambda argv: probed.append(argv) or answer)
+    lines = mod.held_crash_loop_lines({"ctr-mac": "hold file", "pc": "hold file"})
+    assert len(probed) == 1 and probed[0][-1] == "dotfiles-v2"
+    assert "--context" in probed[0] and "desktop-linux" in probed[0]
+    if expect is None:
+        assert lines == []
+    else:
+        (line,) = lines
+        assert expect in line
+        if "CRASH-LOOPING" in line:
+            # The logs command names the same Docker target as the probe, not the local default context.
+            assert "docker --context desktop-linux logs dotfiles-v2" in line
+    assert mod.held_crash_loop_lines({}) == [] and len(probed) == 1
+
+
 def test_status_tolerates_a_malformed_pending_recreate(lk: Env) -> None:
     pending = lk.state / "dotfiles-v2/lockstep/pending-recreate-mac.json"
     pending.parent.mkdir(parents=True, exist_ok=True)
