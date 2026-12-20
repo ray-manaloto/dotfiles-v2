@@ -47,11 +47,18 @@ The drift check governs Claude first; G32-4 adds these files to `assets/harness-
 
 | Harness | Live file | Rendered from |
 | --- | --- | --- |
-| Codex | `~/.codex/config.toml`, `hooks.json`, profiles, agents, rules | `assets/codex/**` (merge and copy entries in `config.toml`) |
-| agy | `~/.gemini/antigravity-cli/settings.json`, `~/.gemini/config/{mcp_config.json,hooks.json,AGENTS.md}` | `assets/gemini/**` (its `permissions` rendered from the Claude rules by `mise run agy:permissions`, checked by `agy-permissions-parity`), `unix/home/.gemini/config/` |
-| OpenCode | `~/.config/opencode/{opencode.json,AGENTS.md}` | `unix/home/.config/opencode/` |
+| Codex | `~/.codex/config.toml`, `hooks.json`, profiles, agents, rules | `assets/codex/**` (merge and copy entries in `config.toml`); `unix/home/.codex/rules/parity.rules` rendered by `mise run agents:permissions` |
+| agy | `~/.gemini/antigravity-cli/settings.json`, `~/.gemini/config/{mcp_config.json,hooks.json,AGENTS.md}` | `assets/gemini/**` (its `permissions` rendered by `mise run agents:permissions`), `unix/home/.gemini/config/` |
+| OpenCode | `~/.config/opencode/{opencode.json,AGENTS.md}` | `unix/home/.config/opencode/` (`permissions` and `policies` in `opencode.json` rendered by `mise run agents:permissions`) |
 | Hermes | `~/.hermes/config.yaml`, `~/.hermes/SOUL.md` | `assets/hermes/mcp-browse.yaml`, the `SOUL.md` block in `config.toml` |
 | zcode | `~/.zcode/AGENTS.md` | `assets/agents/zcode-AGENTS.md.tera` |
+
+Permissions have one source for every harness (D161, #1136): `permissions` in
+`assets/claude/settings-common.json`. `mise run agents:permissions` renders it into agy, Codex and OpenCode;
+a Claude ask becomes a deny in Codex and OpenCode, which run unattended. The doctor row
+`harness-permission-parity` replays the permission corpus against every harness's committed rules (Codex
+cross-checked with `codex execpolicy check`) and fails on drift or on a difference that
+`assets/harness-permission-parity.json` does not declare.
 
 The Codex common merge sets `approval_policy = "never"` and `sandbox_mode = "danger-full-access"`
 on every target (D153). Unprofiled commands can write without a prompt or filesystem sandbox.

@@ -125,3 +125,9 @@ if [ "$rc" -eq 0 ]; then
 fi
 '''
 hint = "Reword the lines above to 'admission is resource-based: `mise run gate:slot --status --json`'; the owner retired every agent, tab and stream count cap (D152). Historical records live in docs/decisions/."
+
+[doctor.checks.harness-permission-parity]
+description = "Every agent harness answers the permission corpus the way Claude does: agy, Codex and OpenCode rules are rendered from the managed Claude rules and differ only where a declared gap says the harness has no native form (#1136, D103)"
+timeout = "120s"
+run = "python3 -I -B tasks/py/harness_permissions.py --check --root ."
+hint = "Change permissions only in unix/home/.config/mise/assets/claude/settings-common.json, run `mise run agents:permissions`, and commit the rendered agy settings asset, unix/home/.codex/rules/parity.rules and unix/home/.config/opencode/opencode.json. For a new gap, review `mise run agents:permissions --print-gaps` and declare it with a reason in unix/home/.config/mise/assets/harness-permission-parity.json."

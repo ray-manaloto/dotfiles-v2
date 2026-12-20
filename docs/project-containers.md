@@ -610,7 +610,8 @@ one owner and one check.
 
 | Class | Diverges when | Reviewed mechanism (owner) |
 |---|---|---|
-| Permissions | a Claude, Codex or agy permission or sandbox setting differs by environment | none |
+| Permissions | a Claude, Codex, agy or OpenCode permission or sandbox setting differs by environment | none: every harness's rules render from one source (D161) |
+| Harness rules | a harness allows, asks or denies a command differently from Claude | the declared gaps in `assets/harness-permission-parity.json`, where a harness has no native form; checked by `harness-permission-parity` |
 | Plugins | the loaded plugin set or `CLAUDE_CODE_PLUGIN_DIRS` differs | codex repowise MCP off where the plugin env lacks `MISE_DATA_DIR` (`assets/codex/config-container.toml`) |
 | Hooks | a hook (for example dcg `PreSkillShellCommand`) runs in one environment only | none |
 | MCP | the MCP server set differs | none |

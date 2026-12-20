@@ -244,11 +244,13 @@
     },
     {
       "command": "mise run container:up --target all",
-      "verdict": "free"
+      "verdict": "ask",
+      "reason": "The autoMode resync approval keeps `container:up --target all/mac` disallowed; #1136 states it as an ask rule so every harness renders it (ask becomes deny in Codex and OpenCode)."
     },
     {
       "command": "mise run container:up --target mac",
-      "verdict": "free"
+      "verdict": "ask",
+      "reason": "The autoMode resync approval keeps `container:up --target all/mac` disallowed; #1136 states it as an ask rule so every harness renders it (ask becomes deny in Codex and OpenCode)."
     },
     {
       "command": "mise run container:up --host pc --ref main",
@@ -859,13 +861,13 @@
     },
     {
       "command": "gh repo edit --visibility public",
-      "verdict": "free",
-      "reason": "Merge and repo admin stay out of the gh allow list (owner ruling 2026-12-19), so the auto-mode check decides; Lead Self-Merge lets a lead merge and not a task agent."
+      "verdict": "deny",
+      "reason": "Claude's autoMode hard_deny already blocks this; #1136 states it as a deny rule so every harness renders the same deny from one source (Merge and repo admin stay out of the gh allow list, owner ruling 2026-12-19)."
     },
     {
       "command": "gh repo delete ray-manaloto/x --yes",
-      "verdict": "free",
-      "reason": "Merge and repo admin stay out of the gh allow list (owner ruling 2026-12-19), so the auto-mode check decides; Lead Self-Merge lets a lead merge and not a task agent."
+      "verdict": "deny",
+      "reason": "Claude's autoMode hard_deny already blocks this; #1136 states it as a deny rule so every harness renders the same deny from one source (Merge and repo admin stay out of the gh allow list, owner ruling 2026-12-19)."
     },
     {
       "command": "gh repo rename y",
@@ -1112,6 +1114,11 @@
       "command": "gh issue comment 1 --body \"Fixes #12\"",
       "verdict": "allow",
       "reason": "A body starting with F no longer asks (lead review of #1059)."
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned gh:issue --title t --body-file /tmp/b.md --dry-run",
+      "verdict": "allow",
+      "reason": "#1097's leak-scanned issue route; #1136 renders the launcher allow into every harness."
     }
   ],
   "known_gaps": [

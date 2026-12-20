@@ -410,6 +410,7 @@ exclude = ["*"]
 # Codex ignores symlinked .rules entries (`exec_policy.rs`), so deploy with mode = "copy".
 "~/.codex/rules/guards.rules" = { mode = "copy", permissions = "0600" }
 "~/.codex/rules/workflow.rules" = { mode = "copy", permissions = "0600" }
+"~/.codex/rules/parity.rules" = { mode = "copy", permissions = "0600" }
 "~/.codex/sol.config.toml" = { source = "assets/codex/profiles/sol.config.toml", mode = "copy", permissions = "0600" }
 "~/.gemini/antigravity-cli/settings.json/common" = { source = "assets/gemini/antigravity-settings.json", merge = true, permissions = "0600" }
 "~/.gemini/config/AGENTS.md" = { source = "~/.agents/AGENTS.md", main_checkout = true, depends = [

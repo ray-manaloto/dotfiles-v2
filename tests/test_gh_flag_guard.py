@@ -184,6 +184,12 @@ DENY = [
     "=gh pr close 1 -d",
     "ls *(e:'gh pr close 1 -d':)",
     "x='$(gh pr close 1 -d)'; echo ${(e)x}",
+    # #1136: single-quoted text is exempt from the zsh scan, but code in an (e) flag inside double
+    # quotes, a quoted qualifier, or a single-quoted body that a shell or eval runs is still refused
+    "x='$(gh pr close 1 -d)'; echo \"${(e)x}\"",
+    "zsh -c 'ls *(e:\"gh pr close 1 -d\":)'",
+    "eval 'ls *(e:\"gh pr close 1 -d\":)'",
+    "ls *(e'gh pr close 1 -d')",
     # round 3: a lex error hiding a disguised gh; ANSI-C text fed to a shell
     'echo "$(echo ")")"; g${E}h pr close -d 1',
     "echo $'\\x67h pr close -d 1' | bash",
@@ -280,6 +286,9 @@ ALLOW = [
     "gh issue comment 1 --body-file ~/notes.md",
     "gh pr view 1 && cat <<'EOF'\nI don't mind\nEOF",
     "gh pr create --title '(experimental) x' --body y",
+    # #1136: prose inside single quotes is never zsh code
+    "gh issue comment 1 --body 'retention runs daily (maintenance:mirror-retention task)'",
+    "gh pr comment 1 --body 'see (e:x) and (+y) here'",
     "gh pr view 1; echo $'tab\\there'",
     # round 3: computed command words that are not followed by a gh noun
     "echo $a $b",

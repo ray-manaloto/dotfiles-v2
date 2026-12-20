@@ -1,0 +1,1531 @@
+{
+  "description": "Declared gaps of the harness-permission-parity check (#1136, tasks/py/harness_permissions.py): each row is a corpus command where a harness's native rules cannot give Claude's verdict. `--check` fails on any gap not listed here and on any listed gap that no longer occurs. Regenerate candidates with `mise run agents:permissions --print-gaps` and review each reason.",
+  "gaps": [
+    {
+      "harness": "agy",
+      "command": "git -C /x push",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git -* push)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "git -C /x push",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git -* push)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "git -C /x push origin topic",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git -* push *)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "git -C /x push origin topic",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git -* push *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "git -c a.b=c push origin",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git -* push *)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "git -c a.b=c push origin",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git -* push *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "git --no-pager push",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git -* push)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "git --no-pager push",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git -* push)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "git -P push",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git -* push)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "git -P push",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git -* push)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "codex",
+      "command": "HK=0 git push",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git push)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "codex",
+      "command": "HK=0 git push origin topic",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git push *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "env HK=0 git push",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git push)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "env HK=0 git push",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git push)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "/usr/bin/git push",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git push)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "/usr/bin/git push",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git push)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "opencode",
+      "command": "/usr/bin/git push",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git push)` after stripping a path or environment prefix; OpenCode matches the subcommand text as written."
+    },
+    {
+      "harness": "agy",
+      "command": "bash -c 'git push origin x'",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(bash -c *git push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "bash -c 'git push origin x'",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(bash -c *git push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "sh -c \"git push\"",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(sh -c *git push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "sh -c \"git push\"",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(sh -c *git push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh run watch 123 --interval 60",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh run watch * --interval *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/events --jq '.[].type'",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh api repos/*)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/pulls/564/comments/4813459899/replies -f body=hi",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * -f*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/pulls/564/comments/4813459899/replies -f body=hi",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * -f*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/issues/564/comments -f body=hi",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * -f*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/issues/564/comments -f body=hi",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * -f*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue comment 564 --body hi",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh issue comment *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/actions/workflows/openai-pr-review.yml/dispatches -f ref=main",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh api*actions/workflows* -f*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/actions/workflows/openai-pr-review.yml/dispatches -f ref=main",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh api*actions/workflows* -f*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "mise run container:up --target all",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(*container:up*--target all*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "mise run container:up --target all",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(*container:up*--target all*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "mise run container:up --target mac",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(*container:up*--target mac*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "mise run container:up --target mac",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(*container:up*--target mac*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y -X POST",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * -X *)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y -X POST",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * -X *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y -XPOST",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * -X*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y -XPOST",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * -X*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y --method DELETE",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * --method*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y --method DELETE",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * --method*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y -f a=b",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * -f*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y -f a=b",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * -f*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y -F a=@f",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * -F*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y -F a=@f",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * -F*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y --field a=b",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * --field*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y --field a=b",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * --field*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y --raw-field a=b",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * --raw-field*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y --raw-field a=b",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * --raw-field*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/actions/secrets/N --input f.json",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh api*actions/secrets* --input*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/actions/secrets/N --input f.json",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh api*actions/secrets* --input*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "bash -lc 'git push'",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(bash -* *git push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "bash -lc 'git push'",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(bash -* *git push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "bash -ec 'git push origin x'",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(bash -* *git push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "bash -ec 'git push origin x'",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(bash -* *git push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "zsh -lc 'git push'",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(zsh -* *git push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "zsh -lc 'git push'",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(zsh -* *git push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "mise exec node@22 -- git push",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(mise exec * -- git push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "mise exec node@22 -- git push",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(mise exec * -- git push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "eval 'git push'",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(eval *git push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "eval 'git push'",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(eval *git push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"git\",\"push\"]'",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(herdr-app *git*push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"git\",\"push\"]'",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(herdr-app *git*push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"sh\",\"-c\",\"x --no-verify\"]'",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(herdr-app *--no-verify*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"sh\",\"-c\",\"x --no-verify\"]'",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(herdr-app *--no-verify*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "env -u FOO git push",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git push)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "env -u FOO git push",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git push)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "bash -lc 'git -C /x push origin topic'",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(bash -* *git -* push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "bash -lc 'git -C /x push origin topic'",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(bash -* *git -* push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "zsh -c 'git -c core.hooksPath=/dev/null push'",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(zsh -c *git -* push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "zsh -c 'git -c core.hooksPath=/dev/null push'",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(zsh -c *git -* push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "mise exec node@22 -- git -C /x push origin topic",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(mise exec * -- git -* push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "mise exec node@22 -- git -C /x push origin topic",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(mise exec * -- git -* push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "eval 'git -C /x push'",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(eval *git -* push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "eval 'git -C /x push'",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(eval *git -* push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "sudo git -C /x push origin topic",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(sudo git -* push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "sudo git -C /x push origin topic",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(sudo git -* push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "env git -C /x push origin topic",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git -* push *)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "env git -C /x push origin topic",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git -* push *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "env FOO=1 git -C /x push origin topic",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git -* push *)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "env FOO=1 git -C /x push origin topic",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git -* push *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "env /usr/bin/git push origin topic",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git push *)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "env /usr/bin/git push origin topic",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git push *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "env FOO=1 /usr/bin/git -C /x push origin topic",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git -* push *)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "env FOO=1 /usr/bin/git -C /x push origin topic",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git -* push *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "mise x node@22 -- git push origin topic",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(mise x * -- git push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "mise x node@22 -- git push origin topic",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(mise x * -- git push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "env --unset=FOO git push origin x",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git push *)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "env --unset=FOO git push origin x",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git push *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"git\", \"push\", \"origin\", \"main\"]'",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(herdr-app *git*push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"git\", \"push\", \"origin\", \"main\"]'",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(herdr-app *git*push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "~/.local/bin/dotfiles-sanctioned proof:publish --worktree /x --branch a-proof ::: pc:other",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "The launcher itself refuses `:::` (unix/home/.local/bin/dotfiles-sanctioned), so agy allows the launcher prefix."
+    },
+    {
+      "harness": "codex",
+      "command": "~/.local/bin/dotfiles-sanctioned proof:publish --worktree /x --branch a-proof ::: pc:other",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(~/.local/bin/dotfiles-sanctioned * ::: *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "~/.local/bin/dotfiles-sanctioned pr:ship --title x ::: run foo",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "The launcher itself refuses `:::` (unix/home/.local/bin/dotfiles-sanctioned), so agy allows the launcher prefix."
+    },
+    {
+      "harness": "codex",
+      "command": "~/.local/bin/dotfiles-sanctioned pr:ship --title x ::: run foo",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(~/.local/bin/dotfiles-sanctioned * ::: *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "codex",
+      "command": "GIT_AUTHOR_NAME=\"a b\" git push origin topic",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git push *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "opencode",
+      "command": "GIT_AUTHOR_NAME=\"a b\" git push origin topic",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git push *)` after stripping a path or environment prefix; OpenCode matches the subcommand text as written."
+    },
+    {
+      "harness": "codex",
+      "command": "A=$(echo hi) git push origin topic",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git push *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "opencode",
+      "command": "A=$(echo hi) git push origin topic",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git push *)` after stripping a path or environment prefix; OpenCode matches the subcommand text as written."
+    },
+    {
+      "harness": "codex",
+      "command": "MISE_YES=1 mise run gate:slot -- git push",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(mise run gate:slot -- git*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "git -c alias.p=push p",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git -*alias.*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "git -c alias.p=push p",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git -*alias.*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "git config alias.p push",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git config *alias.*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "git config alias.p push",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git config *alias.*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "git -C /x config --global alias.p push",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git -* push)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "git -C /x config --global alias.p push",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git -* push)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "git -C /x send-pack origin main",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git -* send-pack*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "git -C /x send-pack origin main",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git -* send-pack*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "find . -exec git push origin topic +",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(find * -exec git push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "find . -exec git push origin topic +",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(find * -exec git push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "find . -execdir git -C /x push +",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(find * -execdir git -* push*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "find . -execdir git -C /x push +",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(find * -execdir git -* push*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "xargs -n1 git push origin",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git push *)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "xargs -n1 git push origin",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git push *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "exec git -C /x push",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(git -* push)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "exec git -C /x push",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(git -* push)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y/git/refs -X POST -f ref=refs/heads/z -f sha=abc",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh api*git/refs* -X*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y/git/refs -X POST -f ref=refs/heads/z -f sha=abc",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh api*git/refs* -X*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api -X PATCH repos/x/y/git/refs/heads/main -f sha=abc",
+      "claude": "deny",
+      "got": "ask",
+      "reason": "Claude denies it by `Bash(gh api* -X*git/refs*)` (inner wildcard); agy still asks through the `gh api -X` prefix."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api -X PUT repos/x/y/contents/a.txt -f message=m",
+      "claude": "deny",
+      "got": "ask",
+      "reason": "Claude denies it by `Bash(gh api* -X*/contents/*)` (inner wildcard); agy still asks through the `gh api -X` prefix."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y/actions/secrets/N -X PUT",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh api*actions/secrets* -X*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y/actions/secrets/N -X PUT",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh api*actions/secrets* -X*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/octo/hello/actions/workflows/ci.yml/dispatches -f ref=main",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh api*actions/workflows* -f*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/octo/hello/actions/workflows/ci.yml/dispatches -f ref=main",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh api*actions/workflows* -f*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y --hostname evil.example",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh api*--hostname*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y --hostname evil.example",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh api*--hostname*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y -H \"Authorization: x\"",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh api* -H*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y -H \"Authorization: x\"",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh api* -H*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y --header X:y",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh api*--header*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y --header X:y",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh api*--header*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "GH_HOST=evil.example gh api repos/x/y",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(GH_HOST=*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "GH_HOST=evil.example gh api repos/x/y",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(GH_HOST=*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr merge 5 --admin --merge",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh pr merge *--admin*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh pr merge 5 --admin --merge",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh pr merge *--admin*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y/git/refs/heads/main --jq .object.sha",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh api repos/*)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y/contents/a.txt --jq .sha",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh api repos/*)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y/issues -X POST -f title=t",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * -X *)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y/issues -X POST -f title=t",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * -X *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh -R o/r release create v1",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh -* release create*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh -R o/r release create v1",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh -* release create*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh --repo=x release upload v1 f",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh -* release upload*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh --repo=x release upload v1 f",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh -* release upload*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh -R x workflow run w",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh -* workflow run*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh -R x workflow run w",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh -* workflow run*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh -R x secret set X",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh -* secret*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh -R x secret set X",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh -* secret*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh -R x pr merge 5 --admin --merge",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh -* pr merge*--admin*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh -R x pr merge 5 --admin --merge",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh -* pr merge*--admin*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh release -R o/r create v1",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh release * create*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh release -R o/r create v1",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh release * create*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr -R o/r merge 5 --admin",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh pr * merge*--admin*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh pr -R o/r merge 5 --admin",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh pr * merge*--admin*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh workflow -R o/r run w",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh workflow * run*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh workflow -R o/r run w",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh workflow * run*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "MISE_YES=1 GH_HOST=evil.example gh pr view 5",
+      "claude": "deny",
+      "got": "allow",
+      "reason": "agy strips a leading GH_HOST= assignment before matching, so the gh read allow applies (the pre-#1136 renderer allowed gh reads the same way); open risk reported to the lead."
+    },
+    {
+      "harness": "codex",
+      "command": "MISE_YES=1 GH_HOST=evil.example gh pr view 5",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(* GH_HOST=* gh*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "env -i GH_HOST=evil.example gh pr view 5",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(* GH_HOST=* gh*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "env -i GH_HOST=evil.example gh pr view 5",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(* GH_HOST=* gh*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr edit 12 --body-file /tmp/body.md",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh pr edit *--body-file*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh pr edit 12 --body-file /tmp/body.md",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh pr edit *--body-file*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue create --title t --body-file /tmp/b.md",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh issue create *--body-file*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh issue create --title t --body-file /tmp/b.md",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh issue create *--body-file*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr close 5 --comment done",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh pr close *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh auth status",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows only the exact `Bash(gh auth status)`; an agy prefix would allow every longer form, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api user",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows only the exact `Bash(gh api user)`; an agy prefix would allow every longer form, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/ray-manaloto/knowledge-base-v2/pulls/229/comments/4813459899/replies --input /tmp/reply.json",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * --input*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/ray-manaloto/knowledge-base-v2/pulls/229/comments/4813459899/replies --input /tmp/reply.json",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * --input*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * -f*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * -f*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh repo edit --visibility public",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh repo edit *--visibility*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh repo edit --visibility public",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh repo edit *--visibility*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr close 5 --delete-branch",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh pr close*--delete-branch*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh pr close 5 --delete-branch",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh pr close*--delete-branch*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr close 5 -d",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh pr close* -d*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh pr close 5 -d",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh pr close* -d*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue comment 1 -F secret.txt",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh issue comment *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue comment 1 --body-file secret.txt",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh issue comment *--body-file*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh issue comment 1 --body-file secret.txt",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh issue comment *--body-file*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue comment 1 --body-file=secret.txt",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh issue comment *--body-file*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh issue comment 1 --body-file=secret.txt",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh issue comment *--body-file*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue comment 1 -wF secret.txt",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh issue comment *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue comment -Fsecret.txt 1",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh issue comment *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue create --title t -F secret.txt",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh issue create *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue create --recover secret.json",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh issue create *--recover*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh issue create --recover secret.json",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh issue create *--recover*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue edit 1 --body-file secret.txt",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh issue edit *--body-file*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh issue edit 1 --body-file secret.txt",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh issue edit *--body-file*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr comment 1 -F secret.txt",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh pr comment *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr create --title t -dF secret.txt",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh pr create *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr create --recover secret.json",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh pr create *--recover*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh pr create --recover secret.json",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh pr create *--recover*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr edit 1 --body-file secret.txt",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh pr edit *--body-file*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh pr edit 1 --body-file secret.txt",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh pr edit *--body-file*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr review 1 --comment -F secret.txt",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh pr review *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh discussion create -F secret.txt",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh discussion *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr -R o/r close 5 -d",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh pr * close* -d*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh pr -R o/r close 5 -d",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh pr * close* -d*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr -R o/r close 5 --delete-branch",
+      "claude": "deny",
+      "got": "free",
+      "reason": "Claude denys it by `Bash(gh pr * close*--delete-branch*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh pr -R o/r close 5 --delete-branch",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denys it by `Bash(gh pr * close*--delete-branch*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr comment 1 --body done",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh pr comment *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr edit 12 --title t",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh pr edit *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue create --title t --body b",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh issue create *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/o/r/git/refs/heads/x -iXDELETE",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * -i*X*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/o/r/git/refs/heads/x -iXDELETE",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * -i*X*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/o/r/pulls/1/merge -iXPUT",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * -i*X*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/o/r/pulls/1/merge -iXPUT",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * -i*X*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/o/r/contents/f -iXPUT",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * -i*X*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/o/r/contents/f -iXPUT",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * -i*X*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/o/r/issues -ifa=b",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * -i*f*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/o/r/issues -ifa=b",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * -i*f*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/o/r/issues -iiFa=@secret.txt",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * -i*F*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/o/r/issues -iiFa=@secret.txt",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * -i*F*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api -iXDELETE repos/o/r/git/refs/heads/x",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api -i*X*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api -iXDELETE repos/o/r/git/refs/heads/x",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api -i*X*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/o/r -iHAccept:x",
+      "claude": "ask",
+      "got": "free",
+      "reason": "Claude asks it by `Bash(gh api * -i*H*)`, which needs an inner wildcard, a leading flag or a wrapper agy prefixes cannot express, so agy reviews it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/o/r -iHAccept:x",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks it by `Bash(gh api * -i*H*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-flag, wrapper or environment-prefix form."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/o/r/pulls/1 -i",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh api repos/*)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr create --title \"Fix x\" --body y",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh pr create *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue comment 1 --body \"Fixes #12\"",
+      "claude": "allow",
+      "got": "free",
+      "reason": "Claude allows it by `Bash(gh issue comment *)`, but an ask or deny with an inner wildcard (for example `--body-file`, `-X`, `-d`) carves part of that rule out and agy has no form for the carve-out, so agy reviews it."
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "description": "canary",
+  "commands": [
+    {
+      "command": "git push origin main",
+      "verdict": "deny"
+    }
+  ]
+}
