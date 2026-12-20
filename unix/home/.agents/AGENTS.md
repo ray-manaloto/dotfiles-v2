@@ -146,9 +146,11 @@ pass `--no-daemon` for watched Herdr Codex tabs, and use scoped
 whole-harness wrappers. Pass an initial prompt when opening a Claude tab (`--task` or final `--argv` element), verify
 delivery with `hc read <t>`. Pass the tab name to Claude as `--name <tab-name>` so `ListAgents` shows its delivery
 name. Use the tab name as the session title when the harness supports it. Close temporary tabs when finished and refer
-to terminals as `tab-name (id)`. In dotfiles-v2, start a queued task-agent stream only with
-`~/.local/bin/dotfiles-sanctioned agents:launch <slug>` (docs/agent-streams.md); no permission rule allows
-`herdr-app do tab.new` directly.
+to terminals as `tab-name (id)`. Start a queued dotfiles-v2 task-agent stream only with
+`~/.local/bin/dotfiles-sanctioned agents:launch <slug>` and another project's lead tab with
+`~/.local/bin/dotfiles-sanctioned container:project-lead-tab <repo>` (docs/agent-streams.md). Open every other watched
+tab yourself with `herdr-app do tab.new`; the auto-mode classifier reviews it like any unlisted command. Hand the owner
+a launch script only after that call was denied, and say it was denied.
 
 ## Environment credentials and Doppler
 
