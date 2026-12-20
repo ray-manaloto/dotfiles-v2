@@ -129,6 +129,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
           printf '0\\n'; exit 0 ;;
         '{{index .Config.Labels "io.dotfiles-v2.cuda"}}') printf '%s\\n' "$singleton_cuda"; exit 0 ;;
         '{{.State.Paused}}') [ "${ALREADY_PAUSED:-false}" = true ] && printf 'true\\n' || printf 'false\\n'; exit 0 ;;
+        '{{.State.Pid}}') [ "${MAINPID_FAIL:-false}" = true ] && exit 1; printf '1\\n'; exit 0 ;;
         # Restart backoff as sampled on pc: Running=true, Restarting=true, Pid 0, and docker top/exec/pause refused.
         # After `update --restart=no` Docker runs the one scheduled restart, then the guest stays exited (also
         # observed on pc); RESTART_COMES_UP models a guest that comes up and stays up instead.
@@ -186,10 +187,14 @@ fi
 if [ "${1:-}" = top ]; then
   # Like Docker, a ps column list without pid is an error.
   case "$*" in *pid*) ;; *) echo "Error response from daemon: Couldn't find PID field in ps output" >&2; exit 1 ;; esac
-  printf 'PID COMMAND\\n1 sleep\\n'
+  # The guest's services as sampled on pc: tailscaled is the main process; the supervisor, its daemon and the herdr
+  # server hang off the runtime shim (pid 900, outside the guest).
+  printf 'PID PPID COMMAND\\n1 900 tailscaled --tun=userspace-networking\\n3 900 /opt/mise/installs/pitchfork/2.39.0/pitchfork supervisor run\\n4 3 node daemon\\n5 900 /home/dev/.local/bin/herdr-core serve\\n'
   if [ "${ACTIVE_SESSIONS:-false}" = true ] || { [ -e "$PAUSED_STATE" ] && [ "${SSH_APPEARS_ON_PAUSE:-false}" = true ]; }; then
-    printf '2 tailscaled be-child ssh --login-shell=/bin/bash\\n'
+    printf '2 1 tailscaled be-child ssh --login-shell=/bin/bash\\n'
   fi
+  [ "${DETACHED_AGENT:-false}" != true ] || printf '6 900 agy --effort max -i task\\n7 6 node mcp\\n'
+  [ "${HERDR_PANE:-false}" != true ] || printf '8 5 /bin/zsh -l\\n9 8 claude\\n'
   exit 0
 fi
 if [ "${1:-}" = stop ]; then rm -f "$PAUSED_STATE"; exit 0; fi
@@ -568,12 +573,15 @@ def _pending(env: dict[str, str], key: str) -> Path:
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
 @pytest.mark.parametrize("allow", [False, True])
-@pytest.mark.parametrize("kind", ["ACTIVE_SESSIONS", "ACTIVE_EXECS"])
+@pytest.mark.parametrize(
+    "kind", ["ACTIVE_SESSIONS", "ACTIVE_EXECS", "DETACHED_AGENT", "HERDR_PANE"]
+)
 def test_recreate_defers_for_a_guest_with_live_sessions(
     tmp_path: Path, target: str, allow: bool, kind: str
 ) -> None:
     env, log = _harness(tmp_path)
-    # A bare docker exec shows only in .ExecIDs; an SSH login only in docker top.
+    # A bare docker exec shows only in .ExecIDs; an SSH login only in docker top; an agent that outlived its exec and
+    # a pane of the guest's herdr server only as a process tree outside the guest services.
     extra = {"SIMULATE_EXISTING": "true", kind: "true"}
     if allow:
         extra["usage_allow_active_sessions"] = "true"
@@ -590,7 +598,24 @@ def test_recreate_defers_for_a_guest_with_live_sessions(
         assert not removed
         data = json.loads(marker.read_text(encoding="utf-8"))
         assert data["key"] == target
-        assert data["exec_sessions"] + data["ssh_logins"] > 0
+        assert (
+            data["exec_sessions"] + data["ssh_logins"] + data["detached_sessions"] > 0
+        )
+        if kind in {"DETACHED_AGENT", "HERDR_PANE"}:
+            assert data["detached_sessions"] == 1
+            assert ("herdr pane 8" if kind == "HERDR_PANE" else "detached 6") in (
+                result.stderr
+            )
+
+
+def test_recreate_fails_closed_when_the_main_process_is_unreadable(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run("pc", {**env, "SIMULATE_EXISTING": "true", "MAINPID_FAIL": "true"})
+    assert result.returncode != 0
+    assert "detached sessions cannot be ruled out" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
 
 
 def test_a_pending_recreate_completes_on_a_later_idle_run(tmp_path: Path) -> None:

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-#MISE description="Daily maintenance umbrella: prune stale mise tools, apply agentsview retention and check the owner gh login"
-#USAGE flag "--dry-run" help="Preview both leaves (default)"
-#USAGE flag "--apply" help="Apply both leaves"
+#MISE description="Daily maintenance umbrella: prune stale mise tools, apply agentsview and session-mirror retention and check the owner gh login"
+#USAGE flag "--dry-run" help="Preview every leaf (default)"
+#USAGE flag "--apply" help="Apply every leaf"
 #USAGE flag "--scheduled" help="Scheduled run: only in the configured local hour (DOTFILES_MAINTENANCE_HOUR, default 4) and on a fleet host"
 set -euo pipefail
 
@@ -49,8 +49,8 @@ fi
 
 mode=()
 # --dry-run is explicit and wins over the applying defaults: with --scheduled or --apply it
-# still previews both leaves. host:prune previews by default (it only has --apply), and
-# maintenance:agentsview-retention defaults to --dry-run, so no leaf flag is needed here.
+# still previews every leaf. host:prune previews by default (it only has --apply), and
+# the maintenance:* leaves default to --dry-run, so no leaf flag is needed here.
 if [[ ${usage_dry_run:-false} == "true" ]]; then
 	mode=()
 elif [[ ${usage_apply:-false} == "true" || ${usage_scheduled:-false} == "true" ]]; then
@@ -61,6 +61,8 @@ rc=0
 # Every leaf runs and the exit aggregates: one broken leaf never hides the others' work.
 mise run host:prune ${mode[@]+"${mode[@]}"} || rc=1
 mise run maintenance:agentsview-retention ${mode[@]+"${mode[@]}"} || rc=1
+# Its own leaf: the archive leaf above exits early while a daemon owns the archive (#1004), and mirrors are files.
+mise run maintenance:mirror-retention ${mode[@]+"${mode[@]}"} || rc=1
 # Read-only in every mode: a narrowed or expired owner login fails the run the day it happens (declared list: assets/gh-scopes.json).
 mise run gh:login-check || rc=1
 exit "${rc}"

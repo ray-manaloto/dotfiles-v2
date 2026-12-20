@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+#MISE description="Move session-mirror units with no file newer than DOTFILES_MIRROR_RETENTION_DAYS to the Trash (agentsview remote-mirrors hosts, pc-hub Mac copies)"
+#USAGE flag "--days <days>" help="Override DOTFILES_MIRROR_RETENTION_DAYS for this run"
+#USAGE flag "--dry-run" help="List the units that would move to the Trash (default)"
+#USAGE flag "--apply" help="Move them to the Trash with gio trash (never an unlink)"
+set -euo pipefail
+
+# One setting (owner ruling 7, 2026-12-20: configurable, default 90 days): the global config.toml [env]
+# declares DOTFILES_MIRROR_RETENTION_DAYS; the doctor row mirror-retention reads the same key.
+days="${usage_days:-${DOTFILES_MIRROR_RETENTION_DAYS:-}}"
+if [[ ! ${days} =~ ^[1-9][0-9]{0,4}$ ]] || ((10#${days} > 36500)); then
+	echo "maintenance:mirror-retention: retention must be an integer from 1 to 36500 days, got '${days}' (DOTFILES_MIRROR_RETENTION_DAYS in the global config.toml [env], or --days)" >&2
+	exit 2
+fi
+apply="false"
+if [[ ${usage_apply:-false} == "true" && ${usage_dry_run:-false} != "true" ]]; then
+	apply="true"
+fi
+
+# A unit is trashed whole, never file by file:
+# - remote-mirrors/<host>/: agentsview keeps an exact copy of each remote's session sources and fetches every file
+#   that is absent locally on the next sync (internal/remotesync/mirror.go), so only a host whose whole mirror went
+#   quiet (a retired host) can go. Old files of a live host come back within one sync interval; they shrink only
+#   when the remote itself drops them.
+# - pc-hub/mac-claude/projects/<project>/ and pc-hub/mac-codex/sessions/<y>/<m>/<d>/: a one-off copy of the Mac's
+#   sessions (2026-11-24) that nothing refreshes; the hub's agentsview reads them as `homes`, and its archive keeps a
+#   session whose source file is gone, so the archive retention stays the one that drops sessions.
+units=()
+shopt -s nullglob
+for dir in "${HOME}/.agentsview/remote-mirrors"/*/ \
+	"${HOME}/.local/state/pc-hub/mac-claude/projects"/*/ \
+	"${HOME}/.local/state/pc-hub/mac-codex/sessions"/*/*/*/; do
+	[[ -d ${dir} && ! -L ${dir%/} ]] && units+=("${dir%/}")
+done
+shopt -u nullglob
+if ((${#units[@]} == 0)); then
+	echo "SKIP: mirror-retention (no session mirrors on this host)"
+	exit 0
+fi
+
+tmp="$(mktemp)"
+trap 'rm -f "${tmp}"' EXIT
+stale=0 kept=0 rc=0
+for unit in "${units[@]}"; do
+	if ! find "${unit}" -type f -newermt "-${days} days" -print -quit >"${tmp}" 2>/dev/null; then
+		echo "mirror-retention: cannot scan ${unit}; leaving it" >&2
+		rc=1
+		continue
+	fi
+	if [[ -s ${tmp} ]]; then
+		kept=$((kept + 1))
+		continue
+	fi
+	stale=$((stale + 1))
+	if [[ ${apply} != "true" ]]; then
+		echo "mirror-retention: would move ${unit} to the Trash"
+	elif ! command -v gio >/dev/null 2>&1; then
+		# Soft delete only (never rm on pc): without gio nothing is removed.
+		echo "mirror-retention: gio is unavailable, so ${unit} was not moved" >&2
+		rc=1
+	elif gio trash "${unit}"; then # an absolute path under $HOME, never an option
+		echo "mirror-retention: moved ${unit} to the Trash"
+	else
+		echo "mirror-retention: could not move ${unit} to the Trash" >&2
+		rc=1
+	fi
+done
+echo "mirror-retention: ${stale} unit(s) with no file newer than ${days} days, ${kept} kept ($([[ ${apply} == "true" ]] && echo applied || echo dry run))"
+exit "${rc}"

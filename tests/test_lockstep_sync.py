@@ -1778,15 +1778,13 @@ def test_status_reports_a_deferred_recreate_with_its_age(
     assert "recreate deferred: pc pending 2h05m (3 live sessions" in line
 
 
-def test_status_lists_a_deferred_project_recreate_with_a_manual_hint(
+def test_status_lists_a_deferred_project_recreate_as_retried_by_lock_step(
     lk: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Lock-step does not retry project guests (accepted), so status must say who does.
+    # Owner ruling 2026-12-20: lock-step recreates an idle stale project guest, so it retries a deferred one.
     (line,) = _status_lines(lk, monkeypatch, "proj-cpp-core", 300, 1)
     assert "recreate deferred: proj-cpp-core pending 5m" in line
-    assert "lock-step does not retry project guests" in line
-    assert "container:up --project <owner>/<repo>" in line
-    assert "lock-step run retries it" not in line
+    assert "the next lock-step run retries it" in line
 
 
 @pytest.mark.parametrize(
@@ -1853,10 +1851,78 @@ def test_running_proj_guests_are_synced_in_place_concurrently(lk: Env) -> None:
     assert any(
         "--project ray-manaloto/alpha --target pc --ref main" in c for c in syncs
     )
-    assert not any("container:up --project" in c for c in lk.calls())  # never recreated
+    # No build record yet: each guest is stale and goes through container:up (its session gate decides).
+    ups = [c for c in lk.calls() if "container:up --project" in c]
+    assert len(ups) == 2
+    assert any("--project ray-manaloto/alpha --target pc --ref main" in c for c in ups)
     exec_calls = (lk.fake / "docker_exec").read_text(encoding="utf-8")
     assert "exec -w /workspace proj-alpha mise doctor project" in exec_calls
     assert lk.last("last-success")["run_id"] == receipt["run_id"]
+
+
+def _record_proj_build(lk: Env, name: str, revision: str) -> None:
+    """The metadata container:up --project writes after a bring-up, for the fake's running image."""
+    inventory = lk.state / "dotfiles-v2/inventory"
+    inventory.mkdir(parents=True, exist_ok=True)
+    args = {"vcs:revision": revision}
+    (inventory / f"buildx-{name}.metadata.json").write_text(
+        json.dumps(
+            {
+                "containerimage.digest": "sha256:" + "1" * 64,
+                "buildx.build.provenance": {
+                    "invocation": {"parameters": {"root": {"request": {"args": args}}}}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _proj_ups(lk: Env) -> list[str]:
+    return [c for c in lk.calls() if "container:up --project" in c]
+
+
+def test_a_proj_guest_built_from_the_current_inputs_is_not_recreated(lk: Env) -> None:
+    _record_proj_build(lk, "proj-alpha", git(lk.root, "rev-parse", "HEAD"))
+    proc = lk.run("run", FAKE_PROJ="proj-alpha")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not _proj_ups(lk)
+    log = next((lk.state / "dotfiles-v2/lockstep/runs").glob("*/proj-alpha.log"))
+    assert "proj-alpha image current: image inputs unchanged" in log.read_text()
+
+
+@pytest.mark.parametrize("cause", ["inputs", "dirty", "other-image", "pending"])
+def test_a_stale_or_pending_proj_guest_goes_through_container_up(
+    lk: Env, cause: str
+) -> None:
+    head = git(lk.root, "rev-parse", "HEAD")
+    _record_proj_build(lk, "proj-alpha", head + ("-dirty" if cause == "dirty" else ""))
+    extra: dict[str, str] = {}
+    if cause == "inputs":
+        lk.set_pin(
+            "2026.12.9"
+        )  # a new commit that changes the Dockerfile, an image input
+    if cause == "other-image":
+        extra["FAKE_CONTAINER_IMAGE"] = "sha256:" + "2" * 64
+    if cause == "pending":
+        pending = lk.state / "dotfiles-v2/lockstep/pending-recreate-proj-alpha.json"
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        pending.write_text('{"key": "proj-alpha", "since_unix": 1}', encoding="utf-8")
+    proc = lk.run("run", FAKE_PROJ="proj-alpha", **extra)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (up,) = _proj_ups(lk)
+    assert "--project ray-manaloto/alpha --target pc --ref main" in up
+    calls = lk.calls()
+    assert calls.index(up) < next(
+        i for i, c in enumerate(calls) if "container:sync --project" in c
+    ), "the recreate runs before the in-place sync"
+
+
+def test_an_unreadable_proj_image_is_left_alone(lk: Env) -> None:
+    proc = lk.run("run", FAKE_PROJ="proj-alpha", FAKE_CONTAINER_IMAGE="unreadable")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not _proj_ups(lk)
+    assert _proj_calls(lk)  # still synced in place
 
 
 def test_one_failing_proj_guest_does_not_block_the_others(lk: Env) -> None:

@@ -195,10 +195,15 @@ Confirm that the helper has stopped and verify the workspace revision and local 
 before resuming a paused guest. Release the reported lock only after confirming its
 owner token still matches and recovery is complete.
 
-Unattended jobs (default `container:sync`, `env:doctor`, the lock-step sync, harness upgrades) address only the
-`dotfiles-v2` container, so they never recreate or change a project guest. Re-run
-`container:up --project ray-manaloto/<repo>` by hand to move a guest to a newer dotfiles-v2 commit; it keeps the
-volumes and recreates the container only when its image or runtime settings changed. The fleet
+Unattended jobs other than the lock-step sync (default `container:sync`, `env:doctor`, harness upgrades) address
+only the `dotfiles-v2` container. The lock-step sync runs `container:up --project ray-manaloto/<repo>` for a running
+guest whose recorded build is stale over the image inputs (owner ruling 2026-12-20: "only when no agent session is
+active"); its session gate defers a guest with a live exec, SSH login or process tree outside the guest services (a
+detached agent, a herdr pane), and the next sync retries. `container:up --project` keeps the volumes and recreates the
+container only when its image or runtime settings changed; run it by hand to move a guest sooner. Agent state that
+survives a recreate is on the guest's volumes (`~/.claude`, `~/.codex`, `~/.zcode`, `~/.gemini/antigravity-cli`,
+`~/.local/share/opencode`, `~/.config/board`, Tailscale state, `/workspace`, `/project`, `/build`); the rest of the home
+directory is the image's or bootstrap's and is rebuilt. The fleet
 registry declares `proj-*` containers and volumes, so `host:reclaim` leaves them alone.
 
 ### Git identity and VCPKG_ROOT in every shell

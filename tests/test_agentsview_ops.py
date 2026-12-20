@@ -13,6 +13,7 @@ REPO = Path(__file__).resolve().parents[1]
 STATUS = REPO / "unix/home/.config/mise/tasks/agentsview/status"
 UPGRADE = REPO / "unix/home/.config/mise/tasks/agentsview/upgrade"
 MAINTENANCE = REPO / "unix/home/.config/mise/tasks/agentsview/maintenance"
+MIRRORS = REPO / "unix/home/.config/mise/tasks/maintenance/mirror-retention"
 SHELL = "/bin/bash" if Path("/bin/bash").exists() else "bash"
 
 FAKE_AGENTSVIEW = """#!/usr/bin/env bash
@@ -161,20 +162,49 @@ def test_maintenance_apply_stops_then_restarts_the_daemon(tmp_path: Path) -> Non
     assert stop < prune < start, calls
 
 
-def test_maintenance_prunes_a_stale_mirror_only_with_the_flag(tmp_path: Path) -> None:
+def _aged(path: Path, days: int) -> None:
+    """Create `path` as a file last modified `days` days ago."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x", encoding="utf-8")
+    ago = days * 24 * 3600
+    os.utime(path, (path.stat().st_atime - ago, path.stat().st_mtime - ago))
+
+
+def _mirror_env(tmp_path: Path) -> dict[str, str]:
+    return dict(_env(tmp_path), DOTFILES_MIRROR_RETENTION_DAYS="30")
+
+
+def _fake_gio(env: dict[str, str], body: str) -> None:
+    gio = Path(env["PATH"].split(os.pathsep)[0]) / "gio"
+    gio.write_text("#!/usr/bin/env bash\n" + body + "\n", encoding="utf-8")
+    gio.chmod(0o755)
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_maintenance_runs_the_mirror_leaf_only_with_the_flag(
+    tmp_path: Path, apply: bool
+) -> None:
     env = _env(tmp_path)
-    mirror = Path(env["HOME"]) / ".agentsview/remote-mirrors/mac-dead"
-    mirror.mkdir(parents=True)
-    old = mirror / "sessions.db"
-    old.write_text("x", encoding="utf-8")
-    stale = 40 * 24 * 3600
-    os.utime(old, (old.stat().st_atime - stale, old.stat().st_mtime - stale))
-
-    without = _run(MAINTENANCE, env)
+    flags = {"apply": "true"} if apply else {}
+    without = _run(MAINTENANCE, env, **flags)
     assert without.returncode == 0, without.stderr
-    assert "mac-dead" not in without.stdout
+    assert not any("mirror-retention" in c for c in _calls(env))
 
-    preview = _run(MAINTENANCE, env, mirrors="true")
+    with_flag = _run(MAINTENANCE, env, mirrors="true", **flags)
+    assert with_flag.returncode == 0, with_flag.stderr
+    (leaf,) = [c for c in _calls(env) if "mirror-retention" in c]
+    assert leaf.endswith(
+        "run maintenance:mirror-retention " + ("--apply" if apply else "--dry-run")
+    )
+
+
+def test_mirror_retention_previews_a_stale_host_mirror_by_default(
+    tmp_path: Path,
+) -> None:
+    env = _mirror_env(tmp_path)
+    mirror = Path(env["HOME"]) / ".agentsview/remote-mirrors/mac-dead"
+    _aged(mirror / "sessions.db", 40)
+    preview = _run(MIRRORS, env)
     assert preview.returncode == 0, preview.stderr
     assert "would move" in preview.stdout
     assert "mac-dead" in preview.stdout
@@ -197,46 +227,75 @@ def test_maintenance_sets_no_daemon_for_the_retention_run(tmp_path: Path) -> Non
     assert retention.startswith("NO_DAEMON=1")
 
 
-def test_maintenance_rejects_a_bad_mirror_days(tmp_path: Path) -> None:
-    env = _env(tmp_path)
-    proc = _run(MAINTENANCE, env, mirror_days="soon")
+@pytest.mark.parametrize("days", ["", "soon", "0", "36501"])
+def test_mirror_retention_refuses_a_missing_or_bad_setting(
+    tmp_path: Path, days: str
+) -> None:
+    env = dict(_env(tmp_path), DOTFILES_MIRROR_RETENTION_DAYS=days)
+    proc = _run(MIRRORS, env)
     assert proc.returncode == 2
-    assert "--mirror-days must be a positive integer" in proc.stderr
+    assert "DOTFILES_MIRROR_RETENTION_DAYS" in proc.stderr
 
 
-def test_maintenance_mirrors_apply_uses_gio(tmp_path: Path) -> None:
-    env = _env(tmp_path)
-    mirror = Path(env["HOME"]) / ".agentsview/remote-mirrors/mac-dead"
-    mirror.mkdir(parents=True)
-    old = mirror / "sessions.db"
-    old.write_text("x", encoding="utf-8")
-    stale = 40 * 24 * 3600
-    os.utime(old, (old.stat().st_atime - stale, old.stat().st_mtime - stale))
-    fake_gio = Path(env["PATH"].split(os.pathsep)[0]) / "gio"
-    fake_gio.write_text(
-        '#!/usr/bin/env bash\nprintf " %q" "$@" >>"${FAKE_LOG:?}"\nprintf "\\n" >>"${FAKE_LOG:?}"\n',
-        encoding="utf-8",
+def test_mirror_retention_skips_a_host_without_mirrors(tmp_path: Path) -> None:
+    proc = _run(MIRRORS, _mirror_env(tmp_path), apply="true")
+    assert proc.returncode == 0, proc.stderr
+    assert "SKIP: mirror-retention" in proc.stdout
+
+
+def test_mirror_retention_trashes_whole_stale_units_and_keeps_live_ones(
+    tmp_path: Path,
+) -> None:
+    env = _mirror_env(tmp_path)
+    home = Path(env["HOME"])
+    hub = home / ".local/state/pc-hub"
+    stale_project = hub / "mac-claude/projects/-Users-x-old"
+    _aged(stale_project / "a.jsonl", 40)
+    _aged(stale_project / "a/subagents/b.jsonl", 45)
+    live_project = hub / "mac-claude/projects/-Users-x-new"
+    _aged(live_project / "old.jsonl", 40)
+    _aged(live_project / "fresh.jsonl", 2)  # one recent file keeps the whole project
+    stale_day = hub / "mac-codex/sessions/2026/09/01"
+    _aged(stale_day / "rollout-1.jsonl", 100)
+    live_day = hub / "mac-codex/sessions/2026/12/19"
+    _aged(live_day / "rollout-2.jsonl", 1)
+    live_host = home / ".agentsview/remote-mirrors/mac-live"
+    _aged(
+        live_host / "old/session.jsonl", 200
+    )  # a live host mirror is never thinned file by file
+    _aged(live_host / "new/session.jsonl", 0)
+    _fake_gio(env, 'printf "%s\\0" "$2" >>"${FAKE_LOG:?}.gio"')
+
+    proc = _run(MIRRORS, env, apply="true")
+    assert proc.returncode == 0, proc.stderr
+    trashed = Path(env["FAKE_LOG"] + ".gio").read_bytes().split(b"\0")[:-1]
+    assert sorted(trashed) == sorted(
+        [str(stale_project).encode(), str(stale_day).encode()]
     )
-    fake_gio.chmod(0o755)
-    proc = _run(MAINTENANCE, env, mirrors="true", apply="true")
+    assert "2 unit(s) with no file newer than 30 days, 3 kept (applied)" in proc.stdout
+
+
+def test_mirror_retention_apply_uses_gio(tmp_path: Path) -> None:
+    env = _mirror_env(tmp_path)
+    _aged(Path(env["HOME"]) / ".agentsview/remote-mirrors/mac-dead/sessions.db", 40)
+    _fake_gio(
+        env, 'printf " %q" "$@" >>"${FAKE_LOG:?}"; printf "\\n" >>"${FAKE_LOG:?}"'
+    )
+    proc = _run(MIRRORS, env, apply="true")
     assert proc.returncode == 0, proc.stderr
     assert any("trash" in call and "mac-dead" in call for call in _calls(env))
     assert "moved" in proc.stdout
 
 
-def test_maintenance_mirrors_apply_without_gio_fails_closed(tmp_path: Path) -> None:
-    env = _env(tmp_path)
+def test_mirror_retention_apply_without_gio_fails_closed(tmp_path: Path) -> None:
+    env = _mirror_env(tmp_path)
     mirror = Path(env["HOME"]) / ".agentsview/remote-mirrors/mac-dead"
-    mirror.mkdir(parents=True)
-    old = mirror / "sessions.db"
-    old.write_text("x", encoding="utf-8")
-    stale = 40 * 24 * 3600
-    os.utime(old, (old.stat().st_atime - stale, old.stat().st_mtime - stale))
+    _aged(mirror / "sessions.db", 40)
     if shutil.which("gio", path=env["PATH"]):
         pytest.skip(
             "gio is installed here; the missing-gio branch needs a host without it"
         )
-    proc = _run(MAINTENANCE, env, mirrors="true", apply="true")
+    proc = _run(MIRRORS, env, apply="true")
     assert proc.returncode == 1
     assert "gio is unavailable" in proc.stderr
     assert mirror.is_dir()
@@ -352,39 +411,25 @@ def test_upgrade_does_not_treat_a_truncated_suffix_as_equal(tmp_path: Path) -> N
     assert "out of sync" in proc.stderr
 
 
-def test_maintenance_trashes_a_mirror_whose_name_has_a_newline(tmp_path: Path) -> None:
-    env = _env(tmp_path)
+def test_mirror_retention_trashes_a_mirror_whose_name_has_a_newline(
+    tmp_path: Path,
+) -> None:
+    env = _mirror_env(tmp_path)
     mirror = Path(env["HOME"]) / ".agentsview/remote-mirrors/mac\ndead"
-    mirror.mkdir(parents=True)
-    old = mirror / "sessions.db"
-    old.write_text("x", encoding="utf-8")
-    stale = 40 * 24 * 3600
-    os.utime(old, (old.stat().st_atime - stale, old.stat().st_mtime - stale))
-    fake_gio = Path(env["PATH"].split(os.pathsep)[0]) / "gio"
+    _aged(mirror / "sessions.db", 40)
     # NUL-delimited: the mirror path itself contains a newline.
-    fake_gio.write_text(
-        '#!/usr/bin/env bash\nprintf "%s\\0" "$2" >>"${FAKE_LOG:?}.gio"\n',
-        encoding="utf-8",
-    )
-    fake_gio.chmod(0o755)
-    proc = _run(MAINTENANCE, env, mirrors="true", apply="true")
+    _fake_gio(env, 'printf "%s\\0" "$2" >>"${FAKE_LOG:?}.gio"')
+    proc = _run(MIRRORS, env, apply="true")
     assert proc.returncode == 0, proc.stderr
     recorded = Path(env["FAKE_LOG"] + ".gio").read_bytes().split(b"\0")
     assert str(mirror).encode() in recorded, recorded
 
 
-def test_maintenance_reports_a_failed_gio_trash(tmp_path: Path) -> None:
-    env = _env(tmp_path)
-    mirror = Path(env["HOME"]) / ".agentsview/remote-mirrors/mac-dead"
-    mirror.mkdir(parents=True)
-    old = mirror / "sessions.db"
-    old.write_text("x", encoding="utf-8")
-    stale = 40 * 24 * 3600
-    os.utime(old, (old.stat().st_atime - stale, old.stat().st_mtime - stale))
-    fake_gio = Path(env["PATH"].split(os.pathsep)[0]) / "gio"
-    fake_gio.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
-    fake_gio.chmod(0o755)
-    proc = _run(MAINTENANCE, env, mirrors="true", apply="true")
+def test_mirror_retention_reports_a_failed_gio_trash(tmp_path: Path) -> None:
+    env = _mirror_env(tmp_path)
+    _aged(Path(env["HOME"]) / ".agentsview/remote-mirrors/mac-dead/sessions.db", 40)
+    _fake_gio(env, "exit 1")
+    proc = _run(MIRRORS, env, apply="true")
     assert proc.returncode == 1
     assert "could not move" in proc.stderr
     assert "moved" not in proc.stdout

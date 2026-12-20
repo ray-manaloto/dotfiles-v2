@@ -152,3 +152,24 @@ description = "The running pitchfork supervisor runs the installed pitchfork ver
 run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else MISE_AUTO_INSTALL=0 mise -C ~ run -q host:pitchfork-refresh --check; fi'
 hint = "Run `mise -C ~ run host:pitchfork-refresh`: it prints the daemons it stops, restarts the supervisor through its launchd job (kickstart -k) or, for an auto-started one, `pitchfork supervisor start --force`, and fails unless the new one answers on the installed version. Never run `supervisor start --force` against the launchd-managed supervisor. The lock-step sync runs the refresh on every target."
 timeout = "300s"
+
+# Session-mirror retention (owner ruling 7, 2026-12-20; maintenance:mirror-retention, run daily by maintenance:daily):
+# a unit that has gone DOTFILES_MIRROR_RETENTION_DAYS + 2 days without a newer file means that leaf is not running.
+# Only pc holds these mirrors; elsewhere the globs match nothing and the row passes. Skips repo-scoped runs and CI.
+[doctor.checks.mirror-retention]
+description = "No session-mirror unit (agentsview remote-mirrors host, pc-hub Mac copy) has gone DOTFILES_MIRROR_RETENTION_DAYS + 2 days without a newer file"
+os = "linux"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ] || [ "${container:-}" = docker ]; then echo "SKIP: host check"; exit 0; fi
+v="${DOTFILES_MIRROR_RETENTION_DAYS:-}"
+case "$v" in ''|*[!0-9]*|0*) echo "mirror-retention: DOTFILES_MIRROR_RETENTION_DAYS must be a positive integer (config.toml [env]), got '$v'" >&2; exit 1 ;; esac
+late=$((v + 2)) bad=""
+for u in "$HOME"/.agentsview/remote-mirrors/*/ "$HOME"/.local/state/pc-hub/mac-claude/projects/*/ "$HOME"/.local/state/pc-hub/mac-codex/sessions/*/*/*/; do
+  [ -d "$u" ] && [ ! -L "${u%/}" ] || continue
+  n=$(find "$u" -type f -newermt "-$late days" -print -quit 2>&1) || { echo "mirror-retention: cannot scan $u: $n" >&2; exit 1; }
+  [ -n "$n" ] || bad="$bad ${u%/}"
+done
+[ -z "$bad" ] || { echo "mirror-retention: no file newer than $late days in:$bad" >&2; exit 1; }
+'''
+hint = "The mirror retention is not running: `mise run maintenance:mirror-retention` lists the units, `--apply` moves them to the Trash; check the maintenance-daily timer (docs/fleet-registry.md, Maintenance umbrella)."
+timeout = "120s"

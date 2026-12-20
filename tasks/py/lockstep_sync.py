@@ -27,8 +27,10 @@ five per-target doctors is `env:doctor --target all`, and a held pc is never tou
 mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
 vm (`vm:sync`).
 proj-<repo> (a dynamic class: every running `proj-*` guest on pc, discovered per run and synced in place with
-`container:sync --project`, then `mise doctor project` inside it; never recreated, volumes never touched; one failing
-guest never blocks the others; a pc hold holds them). A run is `ok` when its only non-ok targets are held (receipt
+`container:sync --project`, then `mise doctor project` inside it; one failing guest never blocks the others; a pc hold
+holds them). A guest whose recorded build is stale over the image inputs, or whose recreate is pending, first gets
+`container:up --project`, one at a time: it recreates an idle guest on a fresh image (volumes kept) and defers one
+with a live session to the next run (owner ruling 2026-12-20, "only when no agent session is active"). A run is `ok` when its only non-ok targets are held (receipt
 `held`); a target that failed only on the doctor's drift row because origin/<ref> moved is retried once at the new tip.
 
 Each target gets two verdicts (docs/shipping/lockstep-sync.md): rollout (up, the sync steps, then `rollout-verify`:
@@ -75,8 +77,13 @@ from image_inputs import copy_sources
 RECEIPT_VERSION = 1
 TARGETS = ("mac", "pc", "ctr-pc", "ctr-mac", "vm")
 # Project guests (`proj-<repo>` on pc, docs/project-containers.md) are a dynamic target class: discovered at
-# run time, synced in place with `container:sync --project`, never recreated and never given volumes to lose.
+# run time, synced in place with `container:sync --project`, and recreated by `container:up --project` only when
+# their image is stale and no session is live (its session gate); their volumes are never touched.
 PROJ_RE = re.compile(r"^proj-[a-z0-9][a-z0-9-]*$")
+# One project-guest `container:up` at a time: each builds on pc and briefly stops its guest.
+PROJ_UP_SLOTS = 1
+# A guest that waits longer for that slot skips the recreate this run; its staleness keeps for the next one.
+PROJ_UP_SLOT_WAIT_S = 2 * 3600
 PROJ_OWNER = "ray-manaloto"
 DEFAULT_HOLD = (
     "pc",
@@ -381,6 +388,11 @@ def pending_recreates() -> dict[str, dict[str, Any]]:
     return found
 
 
+def pending_key(name: str) -> str | None:
+    """The key container:up gives a deferred recreate of this target (pending-recreate-<key>.json)."""
+    return PENDING_KEYS.get(name) or (name if is_proj(name) else None)
+
+
 def format_age(seconds: float) -> str:
     seconds = max(0, int(seconds))
     if seconds < 3600:
@@ -507,11 +519,20 @@ def target_plan(
         },
     }
     if is_proj(name):
-        # In place only: no `up` (a guest with a live agent is never recreated and its volumes are never
-        # touched). container:sync pauses/unpauses the guest and holds its own project lock.
+        # `up` runs only for a stale or pending guest (cmd_target); container:up's session gate defers a guest
+        # with a live session and never touches its volumes. container:sync pauses/unpauses the guest and holds
+        # its own project lock.
         repo = name.removeprefix("proj-")
         plans[name] = {
-            "up": None,
+            "up": [
+                "container:up",
+                "--project",
+                f"{PROJ_OWNER}/{repo}",
+                "--target",
+                "pc",
+                "--ref",
+                ref,
+            ],
             "sync": [
                 (
                     "container:sync",
@@ -743,15 +764,13 @@ def run_step(argv: list[str], log, cwd: Path, stdout=None) -> int:
 
 
 @contextlib.contextmanager
-def guest_doctor_slot(run_dir: Path, log):
-    """Hold one of GUEST_DOCTOR_SLOTS flock slots shared by this run's leaves (owner: two guest doctors at once)."""
-    slots = [
-        run_dir / f".guest-doctor-slot-{i}.lock" for i in range(GUEST_DOCTOR_SLOTS)
-    ]
+def run_slot(run_dir: Path, log, kind: str, count: int, wait_s: float):
+    """Hold one of `count` flock slots of `kind` shared by this run's leaves (separate processes)."""
+    slots = [run_dir / f".{kind.replace(' ', '-')}-slot-{i}.lock" for i in range(count)]
     started = time.monotonic()
     waited = False
     delay = 0.25  # backs off to 5 s: a long wait for a slot is a sleep, not a busy poll
-    while time.monotonic() - started < GUEST_DOCTOR_SLOT_WAIT_S:
+    while time.monotonic() - started < wait_s:
         for path in slots:
             fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
             try:
@@ -761,7 +780,7 @@ def guest_doctor_slot(run_dir: Path, log):
                 continue
             if waited:
                 log.write(
-                    f"sync:all: guest doctor slot free after {time.monotonic() - started:.0f}s\n"
+                    f"sync:all: {kind} slot free after {time.monotonic() - started:.0f}s\n"
                 )
             try:
                 yield
@@ -771,13 +790,71 @@ def guest_doctor_slot(run_dir: Path, log):
             return
         if not waited:
             log.write(
-                f"sync:all: waiting for a guest doctor slot (at most {GUEST_DOCTOR_SLOTS} run at once)\n"
+                f"sync:all: waiting for a {kind} slot (at most {count} run at once)\n"
             )
             log.flush()
             waited = True
         time.sleep(delay)
         delay = min(delay * 2, 5.0)
-    raise TimeoutError(f"no guest doctor slot after {GUEST_DOCTOR_SLOT_WAIT_S}s")
+    raise TimeoutError(f"no {kind} slot after {wait_s:.0f}s")
+
+
+def guest_doctor_slot(run_dir: Path, log):
+    """Owner: at most GUEST_DOCTOR_SLOTS guest doctors at once."""
+    return run_slot(
+        run_dir, log, "guest doctor", GUEST_DOCTOR_SLOTS, GUEST_DOCTOR_SLOT_WAIT_S
+    )
+
+
+def proj_image_stale(root: Path, name: str, sha: str) -> tuple[bool, str]:
+    """Whether project guest `name` runs an image older than the image inputs at `sha`, and why.
+
+    The evidence is the build metadata `container:up --project` writes after a successful bring-up
+    (`inventory/buildx-<name>.metadata.json`): the running image must be that build, and the image inputs
+    (`image_inputs`, the same set the ctr-* build skip reads) must not differ between its `vcs:revision` and
+    `sha`. A guest with no readable record, a dirty build or a revision git cannot diff is stale: the
+    recreate it costs is gated on live sessions anyway. A guest whose image cannot be read is left alone.
+    """
+    live = probe(
+        [
+            *pc_docker(),
+            "container",
+            "inspect",
+            "--format",
+            '{{.State.Running}}|{{.Image}}|{{index .Config.Labels "io.dotfiles-v2.project"}}',
+            name,
+        ]
+    )
+    parts = (live or "").split("|")
+    image = parts[1] if len(parts) == 3 else ""
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+        return False, "cannot read the running image; left as it is"
+    meta = read_json(
+        state_dir(False).parent / "inventory" / f"buildx-{name}.metadata.json"
+    )
+    if not meta:
+        return True, "no build record for this guest"
+    if image not in {
+        meta.get("containerimage.digest"),
+        meta.get("containerimage.config.digest"),
+    }:
+        return True, "the running image is not the recorded build"
+    try:
+        old = meta["buildx.build.provenance"]["invocation"]["parameters"]["root"][
+            "request"
+        ]["args"]["vcs:revision"]
+    except (KeyError, TypeError):
+        return True, "the build record names no revision"
+    if not isinstance(old, str) or not re.fullmatch(r"[a-f0-9]{40}", old):
+        return True, f"the recorded build is not a clean commit ({old!r})"
+    dockerfile = "docker/ubuntu/Dockerfile"
+    recipe = git(root, "show", f"{sha}:{dockerfile}")
+    paths = image_inputs(recipe, dockerfile) if recipe else None
+    if paths is None:
+        return True, "cannot list the image inputs"
+    if git(root, "diff", "--quiet", old, sha, "--", *paths) == "":
+        return False, f"image inputs unchanged since the recorded build of {old[:12]}"
+    return True, f"image inputs changed since the recorded build of {old[:12]}"
 
 
 def failed_doctor_checks(report: Path) -> list[str] | None:
@@ -1163,6 +1240,9 @@ def cmd_target(args: argparse.Namespace) -> int:
             argv = plan["up"]
             if engine:
                 argv = ["env", "BUILDX_GIT_CHECK_DIRTY=1", *argv]
+            if is_proj(args.name):
+                # The build records the commit it came from, or `<sha>-dirty`: proj_image_stale reads it.
+                argv = ["env", "BUILDX_GIT_CHECK_DIRTY=1", *argv]
             if args.name == "ctr-mac" and args.sha:
                 argv.insert(1, f"DOTFILES_LOCKSTEP_EXPECTED_SHA={args.sha}")
             attempt_meta = run_dir / "mac-build.metadata.json"
@@ -1239,8 +1319,38 @@ def cmd_target(args: argparse.Namespace) -> int:
 
         prior = read_json(record_path) or {}
         # A recreate deferred for live sessions must retry, even when the image inputs are unchanged.
-        has_pending = PENDING_KEYS.get(args.name) in pending_recreates()
-        if (
+        has_pending = pending_key(args.name) in pending_recreates()
+        if is_proj(args.name):
+            # Owner ruling 2026-12-20: recreate an idle project guest once its image is stale. container:up's
+            # session gate decides idle; a deferred one leaves pending-recreate-<name>.json for the next run.
+            stale, why = (
+                # A proj leaf gets no --sha (it syncs the checkout tip); expect_sha is this run's resolved sha.
+                proj_image_stale(root, args.name, expect_sha)
+                if args.ref == "main" and re.fullmatch(r"[a-f0-9]{40}", expect_sha)
+                else (False, "not a sync of a resolved main commit")
+            )
+            log.write(
+                f"sync:all: {args.name} image {'stale' if stale else 'current'}: {why}"
+                f"{'; a recreate is pending' if has_pending else ''}\n"
+            )
+            if stale or has_pending:
+                try:
+                    with run_slot(
+                        run_dir, log, "project up", PROJ_UP_SLOTS, PROJ_UP_SLOT_WAIT_S
+                    ):
+                        rc = up()
+                except TimeoutError as exc:
+                    log.write(
+                        f"sync:all: {args.name} recreate skipped this run: {exc}\n"
+                    )
+                    steps.append(
+                        {
+                            "name": "up skipped: no project up slot",
+                            "rc": 0,
+                            "seconds": 0,
+                        }
+                    )
+        elif (
             clean_main
             and not has_pending
             and not prior.get("up_failed")
@@ -3045,19 +3155,18 @@ def warn_lines(root: Path, lag: list[str] | None = None) -> list[str]:
     now = time.time()
     for key, data in pending_recreates().items():
         try:
-            sessions = int(data.get("exec_sessions") or 0) + int(
-                data.get("ssh_logins") or 0
+            # An exec-started process tree shows in both exec_sessions and detached_sessions (container:up).
+            sessions = int(data.get("ssh_logins") or 0) + max(
+                int(data.get("exec_sessions") or 0),
+                int(data.get("detached_sessions") or 0),
             )
             since = float(data.get("since_unix") or now)
         except (TypeError, ValueError):
             sessions, since = 0, now
-        if key in PENDING_KEYS.values():
+        if key in PENDING_KEYS.values() or is_proj(key):
             retry = "the next lock-step run retries it once no session is live"
         else:
-            retry = (
-                "lock-step does not retry project guests: re-run "
-                "`mise run container:up --project <owner>/<repo>` once no session is live"
-            )
+            retry = "re-run its `mise run container:up` once no session is live"
         lines.append(
             f"recreate deferred: {key} pending {format_age(now - since)} "
             f"({sessions} live sessions at the last attempt); {retry}, "

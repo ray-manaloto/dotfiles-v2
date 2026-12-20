@@ -129,7 +129,14 @@ closed when the native prune probe is blocked (a stale uv receipt), so the sched
 break instead of skipping it; `mise run host:prune --allow-prune-skip` restores the old exit 0 for
 provisioning paths (`vm:up`, `vm:sync`). The agentsview leaf runs only the real binary (never the
 `session` hub wrapper), never touches `remote-mirrors`, and skips when the daemon is incompatible
-or the archive needs the writable daemon upgrade.
+or the archive needs the writable daemon upgrade. A third leaf, `maintenance:mirror-retention`, moves session-mirror
+units with no file newer than `DOTFILES_MIRROR_RETENTION_DAYS` (`config.toml` `[env]`, default 90; owner ruling
+2026-12-20) to the Trash with `gio trash`: an agentsview `remote-mirrors/<host>` whose whole mirror went quiet, and a
+project or day directory of the one-off pc-hub Mac copies (`~/.local/state/pc-hub/mac-claude/projects/*`,
+`mac-codex/sessions/<y>/<m>/<d>`). It never thins a live host mirror file by file: agentsview fetches every file the
+remote still lists on the next sync. It does not wait for the archive leaf's #1004 deferral, which covers only the
+daemon-owned `sessions.db`; the archive keeps a session whose source file is gone. The host doctor row
+`mirror-retention` fails when a unit has gone that many days plus 2 without a newer file.
 
 **Activation.** The routine landing sync does not install these. After this lands, the pitchfork
 daemon is picked up by `host:services` on the Mac and the VM, and the pc units need
