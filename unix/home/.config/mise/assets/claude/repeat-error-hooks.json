@@ -12,26 +12,6 @@
         ]
       },
       {
-        "matcher": "Bash|Read",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh -c 'jouet --version >/dev/null 2>&1 || exit 0; exec jouet hook claude post-tool-use'",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Edit|Write|MultiEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh -c 'jouet --version >/dev/null 2>&1 || exit 0; exec jouet hook claude post-edit'",
-            "timeout": 10
-          }
-        ]
-      },
-      {
         "matcher": "mcp__.*",
         "hooks": [
           {
@@ -42,18 +22,7 @@
         ]
       }
     ],
-    "PostToolUseFailure": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh -c 'jouet --version >/dev/null 2>&1 || exit 0; exec jouet hook claude post-tool-use-failure'",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
+    "PostToolUseFailure": [],
     "SubagentStart": [
       {
         "matcher": "*",
@@ -62,15 +31,6 @@
             "type": "command",
             "command": "sh -c 'B=\"$HOME/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp\"; [ -x \"$B\" ] || exit 0; exec \"$B\" hook-augment'",
             "timeout": 5
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh -c 'jouet --version >/dev/null 2>&1 || exit 0; exec jouet hook claude subagent-start'",
-            "timeout": 10
           }
         ]
       }

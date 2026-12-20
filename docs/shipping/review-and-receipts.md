@@ -195,7 +195,7 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         +e` with no later `exit`; or `bash <script>` / `./<script>` whose source has no active `set -e`, no
         `exit <non-zero>` / `|| exit` / `return <non-zero>` and ends in `exit 0`/`true`/`:`/`echo`/`printf`.
      2. *Accepted as is*: a recognised verifier as the last `&&`/`;` segment (`pytest`, `python -m pytest`, `unittest`,
-        `ruff`, `ty`, `shellcheck`, `hk check`, `mise doctor`, `cargo test`, `go test`, `jouet test`, `test`, `grep`,
+        `ruff`, `ty`, `shellcheck`, `hk check`, `mise doctor`, `cargo test`, `go test`, `test`, `grep`,
         `diff`, ...; `uv run`/`env`/`python -m` prefixes are peeled), or a script with a failure channel.
      3. *Everything else* (`python3 tool.py`, `mise run x`, a script with no failure channel but a propagating last
         command) needs `--red-run "<cmd>"`: the same check against a known-bad input. It runs first, must exit

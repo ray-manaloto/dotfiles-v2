@@ -46,6 +46,9 @@ import tomllib
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import main_checkout_ff
+
 OWNER_EMAIL = "1428022+sortakool@users.noreply.github.com"
 # The repository this script runs from: the verified export under `dotfiles-sanctioned`, else the checkout already
 # running this code. Every nested task resolves from here (hk step sanctioned-pinned-mise).
@@ -801,7 +804,8 @@ def bot_comment_gate(args, issue_comments: list, review_comments: list) -> None:
             args,
             f"{len(open_ones)} bot comment(s) not addressed: {listing}. Fix or reply to "
             "them (reply with `~/.local/bin/dotfiles-sanctioned gh:reply --pr N --comment-id ID --body-file F` "
-            "or `--issue N --body-file F`; see docs/shipping/pr-finish.md), then re-run with "
+            "or `--issue N --body-file F`, adding `--repo ray-manaloto/<name>` outside that repository's checkout; "
+            "see docs/shipping/pr-finish.md), then re-run with "
             "--ack-comments <id,...> for each one you triaged",
         )
     elif pending:
@@ -1334,56 +1338,21 @@ def main_root_of_cwd() -> str:
 
 
 def main_checkout_preflight(args, main_root: str) -> None:
-    """The Mac main checkout must be able to fast-forward after the merge: on main and clean."""
-    branch = run(["git", "-C", main_root, "rev-parse", "--abbrev-ref", "HEAD"]).strip()
-    if branch != "main":
-        soft_fail(
-            args,
-            f"the main checkout {main_root} is on {branch}, not main; it cannot fast-forward",
-        )
-    dirty = run(["git", "-C", main_root, "status", "--porcelain"]).strip()
-    if dirty:
-        soft_fail(
-            args,
-            f"the main checkout {main_root} is not clean ({len(dirty.splitlines())} path(s))",
-        )
+    """The Mac main checkout must be able to fast-forward after the merge: on main and clean (main_checkout_ff)."""
+    reason = main_checkout_ff.refusal(main_root, "main")
+    if reason:
+        soft_fail(args, reason)
     if args.dry_run:
         say(
             "dry run: not fetching origin/main; the Mac fast-forward is checked against it in a real run"
         )
         return
-    run(
-        [
-            "git",
-            "-C",
-            main_root,
-            "-c",
-            "core.hooksPath=/dev/null",
-            "fetch",
-            "-q",
-            "--no-tags",
-            "origin",
-            "+refs/heads/main:refs/remotes/origin/main",
-        ]
-    )
-    behind = subprocess.run(
-        [
-            "git",
-            "-C",
-            main_root,
-            "merge-base",
-            "--is-ancestor",
-            "HEAD",
-            "refs/remotes/origin/main",
-        ],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-    )
-    if behind.returncode != 0:
-        soft_fail(
-            args,
-            f"the main checkout {main_root} has commits origin/main lacks; it cannot fast-forward",
-        )
+    failed = main_checkout_ff.fetch(main_root, "main")
+    if failed:
+        raise Fail(failed)
+    reason = main_checkout_ff.refusal(main_root, "main", "refs/remotes/origin/main")
+    if reason:
+        soft_fail(args, reason)
 
 
 def refresh_uv(args, main_root: str, env: dict) -> None:
@@ -1463,10 +1432,10 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
     if not args.dry_run:
         # The preflight ran before the gates and the floor step can take minutes: the checkout must still be main and clean
         # immediately before it moves.
-        now = run([*git, "rev-parse", "--abbrev-ref", "HEAD"]).strip()
-        if now != "main" or run([*git, "status", "--porcelain"]).strip():
+        reason = main_checkout_ff.refusal(main_root, "main")
+        if reason:
             raise Fail(
-                f"the main checkout changed during the finish (on {now}, or dirty); fast-forward it by hand"
+                f"the main checkout changed during the finish ({reason}); fast-forward it by hand"
             )
     run_step(
         args,

@@ -212,6 +212,8 @@ bootstrap_phase2() {
 slug_repo="ray-manaloto/dotfiles-v2"
 # shellcheck source=tasks/lib/project-workspace.sh
 source "${root}/tasks/lib/project-workspace.sh"
+# shellcheck source=tasks/lib/guest-state.sh
+source "${root}/tasks/lib/guest-state.sh"
 ref="$(resolve_ref)"
 sha="${usage_sha:-}"
 if [[ -n ${sha} && ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
@@ -341,6 +343,8 @@ sync_project() {
 	check_runtime "${guest_id}" "${pc_docker[@]}"
 	remote_home="$(ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"
 	[[ ${remote_home} == /* ]]
+	guest_extra_mounts="$(guest_state_render "${remote_home}" | jq -c .binds)"
+	[[ -n ${guest_extra_mounts} ]]
 	cp "${policy_dir}/persistent-mounts.jq" "${policy_copy_dir}/persistent-mounts.jq"
 	require_persistent_mounts "${policy_copy_dir}" "${remote_home}/.local/state/agent-secrets/${name}" "" false "${pc_docker[@]}"
 	for volume in "${project_volumes[@]}"; do

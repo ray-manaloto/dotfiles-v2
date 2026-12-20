@@ -9,6 +9,9 @@ printf '%s\n' "${DOTFILES_TS_PROXY_PORT:?}" >/run/tailscale/proxy-port.tmp
 /usr/bin/mv -f /run/tailscale/proxy-port.tmp /run/tailscale/proxy-port
 # Re-validate the harness logins on every start (background, bounded, never blocks; it may run mise and fail).
 /usr/local/bin/harness-auth-receipt /workspace || true
+# Start the guest's declared pitchfork daemons (background, bounded; a no-op for guests that declare none). It may run
+# mise, so it stays a background child: its failure never reaches PID 1.
+/usr/local/bin/guest-daemons &
 exec /usr/local/libexec/dotfiles-v2/tailscaled --tun=userspace-networking \
 	--statedir=/home/dev/.local/state/tailscale --socket=/var/run/tailscale/tailscaled.sock \
 	--port="${DOTFILES_TS_UDP_PORT:?}" --socks5-server="127.0.0.1:${DOTFILES_TS_PROXY_PORT}" \

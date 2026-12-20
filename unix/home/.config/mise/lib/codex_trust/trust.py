@@ -623,7 +623,7 @@ _NON_COMMAND_HANDLER_TYPES = frozenset({"prompt", "agent"})
 def _declared_user_hooks(
     assets_dir: Path | None = None,
 ) -> frozenset[tuple[str, str | None, str, object, bool]]:
-    """Every (Codex eventName, matcher, command) declared for the shared hooks.json (dcg, heredoc hint, planning guard, learn).
+    """Every (Codex eventName, matcher, command) declared for the shared hooks.json (dcg, heredoc hint, planning guard, learn, compact re-inject).
 
     With no `assets_dir` this reads the `assets/codex` next to this library. An explicit `assets_dir` (the
     deployed declaration a worktree check compares with) fails closed: a missing or unparsable file, or any

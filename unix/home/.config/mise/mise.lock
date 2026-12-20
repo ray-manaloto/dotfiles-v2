@@ -1024,29 +1024,6 @@ checksum_source = "mise-versions"
 url = "https://github.com/sharkdp/hyperfine/releases/download/v2.0.0/hyperfine-v2.0.0-aarch64-apple-darwin.tar.gz"
 url_api = "https://api.github.com/repos/sharkdp/hyperfine/releases/assets/619831330"
 
-[[tools.jouet]]
-version = "0.0.6"
-backend = "packslip:github.com/jdx/jouet"
-specifiers = ["0.0.6"]
-
-[tools.jouet."platforms.linux-arm64"]
-checksum = "sha256:c67106c06966be251cf89f126c5936d33aeb4f73c84f7c491f20c50f743a5e69"
-url = "https://github.com/jdx/jouet/releases/download/v0.0.6/jouet-aarch64-unknown-linux-gnu.tar.gz"
-signer = "sigstore-oidc:https://github.com/jdx/jouet/.github/workflows/release.yml"
-repository_ids = { repository = "1439826753" }
-
-[tools.jouet."platforms.linux-x64"]
-checksum = "sha256:04e96a5cbc086c34faa3c19cfb2d677dcae5e5722d24c187133500fb0bfdb515"
-url = "https://github.com/jdx/jouet/releases/download/v0.0.6/jouet-x86_64-unknown-linux-gnu.tar.gz"
-signer = "sigstore-oidc:https://github.com/jdx/jouet/.github/workflows/release.yml"
-repository_ids = { repository = "1439826753" }
-
-[tools.jouet."platforms.macos-arm64"]
-checksum = "sha256:3514bb9bbe7588f4b739372a6e1078479f74a30f76bf4b2205a8e156792c61cc"
-url = "https://github.com/jdx/jouet/releases/download/v0.0.6/jouet-aarch64-apple-darwin.tar.gz"
-signer = "sigstore-oidc:https://github.com/jdx/jouet/.github/workflows/release.yml"
-repository_ids = { repository = "1439826753" }
-
 [[tools.jq]]
 version = "1.8.2"
 backend = "aqua:jqlang/jq"

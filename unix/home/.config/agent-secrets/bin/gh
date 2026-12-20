@@ -38,7 +38,8 @@ else
 			fi
 			_as_state=${XDG_STATE_HOME:-${HOME}/.local/state}/agent-secrets
 			_as_marker=${_as_state}/gh-legacy-warned
-			if (umask 077 && mkdir -p "${_as_state}" && mkdir "${_as_marker}") 2>/dev/null || [ ! -d "${_as_marker}" ]; then
+			# Warn once: noclobber creation is atomic where uutils mkdir 0.10.0 was not (#1074); -e keeps an older directory marker.
+			if (umask 077 && mkdir -p "${_as_state}" && set -C && : >"${_as_marker}") 2>/dev/null || [ ! -e "${_as_marker}" ]; then
 				echo "gh: using the legacy raw GitHub lease; refresh the host writer" >&2
 			fi
 		fi

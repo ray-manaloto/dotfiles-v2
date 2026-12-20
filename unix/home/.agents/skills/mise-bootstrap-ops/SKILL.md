@@ -146,7 +146,7 @@ metadata:
 - **Arrays replace, objects merge:** a `"<file>/<frag>" = { source, merge = true }`
   fragment deep-merges objects but replaces any array it declares. A fragment
   that sets `hooks.UserPromptSubmit` drops every live entry in that array, so
-  carry each existing entry (for example the `jouet` hook) in the fragment.
+  carry each existing entry (for example the user-only skill hint) in the fragment.
 
 - **`permissions` on a fragment applies only when it creates the file:** an
   existing target (agy writes a 0-byte, `0644` `mcp_config.json` on first

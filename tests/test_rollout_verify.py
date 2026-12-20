@@ -60,6 +60,15 @@ def test_missing_tool_rows_are_counted_without_the_header() -> None:
     assert rv.count_missing("node 24.1.0 (missing)\n") == 1
 
 
+def test_lazy_tool_rows_are_not_counted() -> None:
+    # mise 2026.12.14 lists an uninstalled lazy tool in `ls --missing` as `<version> (lazy)`.
+    lazy = (
+        "npm:@tobilu/qmd  2.9.0 (lazy)  ~/.config/mise/config.container.toml  2.9.0\n"
+    )
+    assert rv.count_missing(lazy) == 0
+    assert rv.count_missing(lazy + "jq  2.0 (missing)  /home/lazy/x  2.0\n") == 1
+
+
 def test_a_modified_tracked_file_fails_the_head_check(tmp_path: Path) -> None:
     import subprocess
 

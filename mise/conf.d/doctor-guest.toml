@@ -17,6 +17,18 @@ description = "Check development guest names and UDP and loopback proxy port res
 run = "jq -e --arg guest '' -f docker/ubuntu/guest-ports.jq docker/ubuntu/guest-ports.json"
 timeout = "30s"
 
+[doctor.checks.guest-state-ledger]
+description = "docker/ubuntu/guest-state.json is valid and renders for every guest it names: each has a guest-ports.json reservation and every {PORT} it uses is reserved there"
+run = '''
+jq -e --arg guest '' --arg home '' --argjson ports null -f docker/ubuntu/guest-state.jq docker/ubuntu/guest-state.json >/dev/null || exit 1
+for g in $(jq -r '.[].guest' docker/ubuntu/guest-state.json); do
+  p="$(jq -ce --arg guest "$g" -f docker/ubuntu/guest-ports.jq docker/ubuntu/guest-ports.json)" || exit 1
+  jq -e --arg guest "$g" --arg home /home/doctor --argjson ports "$p" -f docker/ubuntu/guest-state.jq docker/ubuntu/guest-state.json >/dev/null || exit 1
+done
+'''
+hint = "Fix the entry jq names on stderr: a guest needs its guest-ports.json reservation, and a {NAME} in env needs that guest's tcp reservation (docs/project-containers.md, Host-backed guest state)."
+timeout = "30s"
+
 [doctor.checks.guest-ship-gh-preflight]
 description = "In a guest with a lease mount, the sanctioned pr:ship resolves the GitHub App lease shim, authenticates, and serves git credentials (wrapper, task, gh auth, credential helper; no push)"
 timeout = "200s"

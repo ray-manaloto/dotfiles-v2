@@ -391,6 +391,10 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                 f"Non-secret mise.lock has restrictive mode {oct(lock_mode)} (expected world-readable 0644)"
             )
 
+    # locks/mise.<env>/ holds an env lock's sidecars only while that lock exists; any other locks/ entry is a package.
+    env_lock_namespaces = {
+        p.name.removesuffix(".lock") for p in mise_cfg_root.glob("mise.*.lock")
+    }
     for env_lock in sorted(mise_cfg_root.glob("mise.*.lock")):
         env_mode = env_lock.stat().st_mode & 0o777
         if (env_mode & 0o044) != 0o044:
@@ -409,6 +413,57 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                 "tools", {}
             )
             env_lock_tools = env_lock_data.get("tools", {})
+            # npm tools in an env lock keep their aube sidecars under locks/mise.<env>/<tool>/<version>.
+            for tname, entries in env_lock_tools.items():
+                for entry in entries if isinstance(entries, list) else []:
+                    aube_info = entry.get("aube") if isinstance(entry, dict) else None
+                    rel = aube_info.get("path") if isinstance(aube_info, dict) else None
+                    if not isinstance(rel, str) or not rel:
+                        if isinstance(entry, dict) and str(
+                            entry.get("backend", tname)
+                        ).startswith("npm:"):
+                            errors.append(
+                                f"{env_lock.name} missing aube.path for {tname}"
+                            )
+                        continue
+                    # Refuse a linked path component or file before resolving, so a link never stands in for a
+                    # referenced sidecar.
+                    linked = [
+                        str(Path(*Path(rel).parts[: i + 1]))
+                        for i in range(len(Path(rel).parts))
+                        if (
+                            mise_cfg_root / Path(*Path(rel).parts[: i + 1])
+                        ).is_symlink()
+                    ]
+                    if linked:
+                        errors.append(
+                            f"{env_lock.name} aube.path for {tname} goes through a link: {linked[0]!r}"
+                        )
+                        continue
+                    env_aube = (mise_cfg_root / rel).resolve(strict=False)
+                    if not env_aube.is_relative_to(resolved_root):
+                        errors.append(
+                            f"{env_lock.name} aube.path escapes repository root for {tname}: {rel!r}"
+                        )
+                        continue
+                    rel_parts = Path(rel).parts
+                    if (
+                        len(rel_parts) != 4
+                        or any(part in {"", ".", ".."} for part in rel_parts)
+                        or rel_parts[0] != "locks"
+                        or rel_parts[1] != env_lock.name.removesuffix(".lock")
+                    ):
+                        errors.append(
+                            f"{env_lock.name} aube.path for {tname} must be locks/{env_lock.name.removesuffix('.lock')}/<tool>/<version>: {rel!r}"
+                        )
+                        continue
+                    referenced_aube_dirs.add(env_aube)
+                    for required_file in ("package.json", "aube-lock.yaml"):
+                        required = env_aube / required_file
+                        if required.is_symlink() or not required.is_file():
+                            errors.append(
+                                f"Missing or linked {required.relative_to(resolved_root)} referenced by {env_lock.name}"
+                            )
             for tname, tspec in env_cfg_tools.items():
                 if (
                     not isinstance(env_lock_tools.get(tname), list)
@@ -437,7 +492,16 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                         f"{file_path.resolve(strict=False).relative_to(resolved_root)}"
                     )
         if not npm_lock_unresolved:
-            for pkg_dir in sorted(locks_dir.iterdir()):
+            # locks/<tool>/<version> for mise.lock; locks/mise.<env>/<tool>/<version> for an env lock.
+            pkg_dirs = [
+                nested
+                for top in sorted(locks_dir.iterdir())
+                if top.is_dir()
+                for nested in (
+                    sorted(top.iterdir()) if top.name in env_lock_namespaces else [top]
+                )
+            ]
+            for pkg_dir in pkg_dirs:
                 if not pkg_dir.is_dir():
                     continue
                 for ver_dir in sorted(pkg_dir.iterdir()):
@@ -941,6 +1005,12 @@ def _strip_git_core_from_path(path_value: str, git_exec_path: str = "") -> str:
     return os.pathsep.join(kept)
 
 
+# Hang guard for the `mise -C ~ env/doctor --json` calls of mise-doctor-clean, not a speed limit. Idle they take ~3 s;
+# after a land, the land-after doctor overlaps the Mac lock-step doctor and a container build, and one call took 45 s
+# (load ~100). The former 15 s limit turned that into a false failure on #1065's land.
+MISE_DOCTOR_CALL_TIMEOUT = 90
+
+
 def _mise_env_path_entries(env: Mapping[str, str], home: Path) -> frozenset[str]:
     """PATH entries mise itself adds (`[env]._.path`, tool bins, wrappers), from `mise env --json` on a bare PATH."""
     mise_bin = shutil.which("mise", path=env.get("PATH"))
@@ -956,7 +1026,7 @@ def _mise_env_path_entries(env: Mapping[str, str], home: Path) -> frozenset[str]
             text=True,
             env=probe_env,
             stdin=subprocess.DEVNULL,
-            timeout=15,
+            timeout=MISE_DOCTOR_CALL_TIMEOUT,
             check=False,
         )
         data = json.loads(proc.stdout) if proc.returncode == 0 else {}
@@ -1048,7 +1118,7 @@ def check_mise_doctor_clean(repo_root: Path | None = None) -> tuple[list[str], s
             text=True,
             env=env,
             stdin=subprocess.DEVNULL,
-            timeout=15,
+            timeout=MISE_DOCTOR_CALL_TIMEOUT,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
@@ -1706,55 +1776,6 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
         errors,
         "host hygiene, shims, wrappers, plugins, daemons, vb, local bins, zsh completions, and skills parity verified",
     )
-
-
-def check_jouet_rules(repo_root: Path) -> list[str]:
-    """Run `jouet rule test` on committed repo rules and `--all`."""
-    errors: list[str] = []
-    rules_dir = repo_root / "unix" / "home" / ".config" / "jouet" / "rules"
-    if rules_dir.is_dir():
-        for rule_file in sorted(
-            p
-            for p in rules_dir.rglob("*")
-            if p.suffix in {".toml", ".luau"} and p.is_file()
-        ):
-            try:
-                proc = subprocess.run(
-                    ["jouet", "rule", "test", str(rule_file)],
-                    capture_output=True,
-                    text=True,
-                    stdin=subprocess.DEVNULL,
-                    timeout=15,
-                    check=False,
-                )
-            except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
-                errors.append(
-                    f"jouet-rules: {rule_file.relative_to(repo_root)} failed: {exc}"
-                )
-                continue
-            if proc.returncode != 0:
-                errors.append(
-                    f"jouet-rules: {rule_file.relative_to(repo_root)} failed: "
-                    f"{proc.stderr.strip() or proc.stdout.strip()}"
-                )
-    try:
-        all_proc = subprocess.run(
-            ["jouet", "rule", "test", "--all"],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=30,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
-        errors.append(f"jouet-rules: `jouet rule test --all` failed: {exc}")
-    else:
-        if all_proc.returncode != 0:
-            errors.append(
-                f"jouet-rules: `jouet rule test --all` failed: "
-                f"{all_proc.stderr.strip() or all_proc.stdout.strip()}"
-            )
-    return errors
 
 
 def check_mise_prune_health(repo_root: Path) -> tuple[list[str], list[str], str]:
@@ -12380,7 +12401,6 @@ def main(argv: list[str] | None = None) -> int:
     p_base.add_argument("--check", action="store_true")
     sub.add_parser("python-ca-bundle")
     sub.add_parser("mise-outdated-coverage")
-    sub.add_parser("jouet-rules")
     sub.add_parser("usage-lint")
     sub.add_parser("mise-prune-health")
     sub.add_parser("pitchfork-config")
@@ -12471,10 +12491,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "host-hygiene":
         errs, msg = check_host_hygiene(repo_root)
         return _report("host-hygiene", errs, msg)
-    if args.cmd == "jouet-rules":
-        return _report(
-            "jouet-rules", check_jouet_rules(repo_root), "all jouet rules passed"
-        )
     if args.cmd == "usage-lint":
         return _report(
             "usage-lint", check_usage_lint(repo_root), "all #USAGE tasks valid"

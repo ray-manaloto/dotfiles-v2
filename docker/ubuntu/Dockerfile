@@ -269,6 +269,11 @@ ENV DOTFILES_TS_UDP_PORT=0 DOTFILES_TS_PROXY_PORT=1055
 ENV VCPKG_ROOT=/opt/mise/installs/github-microsoft-vcpkg-tool/latest
 COPY --chmod=0755 docker/ubuntu/start-tailscaled /usr/local/bin/start-tailscaled
 COPY --chmod=0755 docker/ubuntu/harness-auth-receipt /usr/local/bin/harness-auth-receipt
+COPY --chmod=0755 docker/ubuntu/guest-daemons /usr/local/bin/guest-daemons
+# mise's fallback data dir resolves to the real one, so a launcher that drops MISE_DATA_DIR (shipkit's land hooks, Codex
+# plugin MCP servers) uses the same toolset; /etc/mise/miserc.toml (config.container.toml) restores MISE_ENV=container.
+RUN if [ -d /home/dev/.local/share/mise ] && [ ! -L /home/dev/.local/share/mise ]; then rmdir /home/dev/.local/share/mise; fi \
+    && ln -sfn /opt/mise /home/dev/.local/share/mise
 CMD ["/usr/local/bin/start-tailscaled"]
 
 # Only --target pc-cuda resolves these linux-x64 archives. Copy out the tools

@@ -52,7 +52,7 @@ case "$task" in
   container:sync|container:up)
     if [ "$1" = --target ]; then key="ctr-$2"; elif [ "$1" = --project ]; then key="proj-${2#*/}"; fi ;;
   env:doctor)
-    if [ -e "$FAKE_DIR/drift-$2" ] && mkdir "$FAKE_DIR/drifted-$2" 2>/dev/null; then
+    if [ -e "$FAKE_DIR/drift-$2" ] && (set -C && : >"$FAKE_DIR/drifted-$2") 2>/dev/null; then
       echo "FAIL  $2  drift: checkout is main@abc1234, origin/main is def5678; run it"
       exit 1
     fi
@@ -88,8 +88,8 @@ if [ -n "$FAKE_HANDSHAKE" ]; then
   [ "$n" -ge "$FAKE_HANDSHAKE" ] || { echo "no siblings started ($key)" >&2; exit 99; }
 fi
 while [ -e "$FAKE_DIR/block" ]; do sleep 0.05; done
-[ -d "$FAKE_DIR/advanced" ] && [ -e "$FAKE_DIR/rc-after-$key" ] && exit "$(cat "$FAKE_DIR/rc-after-$key")"
-if [ -e "$FAKE_DIR/advance" ] && mkdir "$FAKE_DIR/advanced" 2>/dev/null; then
+[ -e "$FAKE_DIR/advanced" ] && [ -e "$FAKE_DIR/rc-after-$key" ] && exit "$(cat "$FAKE_DIR/rc-after-$key")"
+if [ -e "$FAKE_DIR/advance" ] && (set -C && : >"$FAKE_DIR/advanced") 2>/dev/null; then
   tip=$(cat "$FAKE_DIR/advance")
   printf 'update HEAD %s\\nupdate refs/remotes/origin/main %s\\n' "$tip" "$tip" |
     git -C "$FAKE_ROOT" update-ref --stdin || exit 1
@@ -1241,7 +1241,7 @@ def test_hold_shim_default_covers_pc_and_ctr_pc() -> None:
     assert 'default="pc"' not in shim and "usage_targets:-pc" not in shim
 
 
-def test_an_unpushed_mac_checkout_head_fails_rollout_but_is_never_regated(
+def test_an_unpushed_mac_checkout_head_fails_the_mac_target_but_is_never_regated(
     lk: Env,
 ) -> None:
     verified = git(lk.root, "rev-parse", "origin/main")
@@ -1254,17 +1254,17 @@ def test_an_unpushed_mac_checkout_head_fails_rollout_but_is_never_regated(
         "-qm",
         "local only",
     )
-    assert git(lk.root, "rev-parse", "HEAD") != verified
-    # rollout-verify: the Mac renders from its main checkout, whose HEAD is neither the synced sha nor a pushed
-    # descendant of it, so the Mac rollout fails (merge-blocking) and names the reason.
+    local = git(lk.root, "rev-parse", "HEAD")
+    assert local != verified
+    # The Mac renders from its main checkout, whose HEAD holds a commit origin lacks: it cannot fast-forward (#1073),
+    # so the mac target fails with the reason, the other targets still sync, and the checkout is left as it was.
     proc = lk.run("run", "--sha", verified)
     assert proc.returncode == 1
     receipt = lk.last()
     assert receipt["status"] == "failed"
-    assert receipt["synced_sha"] == git(lk.root, "rev-parse", "HEAD")
-    assert receipt["targets"]["mac"]["rollout"]["failed_steps"] == ["rollout-verify"]
-    assert receipt["targets"]["mac"]["health"]["status"] == "not-run"
-    assert "FAIL rollout-verify head: checkout HEAD" in proc.stdout
+    assert "has commits origin/main lacks" in receipt["targets"]["mac"]["error"]
+    assert receipt["targets"]["pc"]["status"] == "ok"
+    assert git(lk.root, "rev-parse", "HEAD") == local
     assert not (
         lk.state / "dotfiles-v2/lockstep/dirty"
     ).exists()  # no endless resync loop
@@ -2816,7 +2816,7 @@ def test_the_floor_is_checked_when_any_target_runs_and_updated_only_with_the_mac
     monkeypatch.setattr(
         ls,
         "run_floor_repair",
-        lambda _repo, update=True: seen.append(update) or (1, "x"),
+        lambda _repo, update=True, ref="HEAD": seen.append(update) or (1, "x"),
     )
     err = ls.repair_floor_before_targets(wanted, held, tmp_path)
     assert seen == calls
