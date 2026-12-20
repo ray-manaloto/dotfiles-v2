@@ -15,6 +15,7 @@ import cyclopts
 import orjson
 from cyclopts.exceptions import CycloptsError
 
+from dotfiles_py.generated.plugins_update_schema import PluginsUpdateStatus
 from dotfiles_py.logging import configure_logging, get_logger
 from plugins_update.core import (
     RC_ERROR,
@@ -29,6 +30,7 @@ DEFAULT_TRACKED = (
     Path(__file__).resolve().parents[2] / "assets" / "plugins-tracked.json"
 )
 _NOTIFY_TEXT = "Plugin hook change needs review: run `mise run plugins:update`."
+_NOTIFY_REUSED = "Upstream reused a plugin version for another commit: run `mise run plugins:update`."
 
 
 def _log_path() -> Path:
@@ -116,7 +118,10 @@ def _build_app() -> cyclopts.App:
         else:
             sys.stdout.write(format_summary(resp))
         if resp.rc == RC_NEEDS_REVIEW and scheduled:
-            _notify(_NOTIFY_TEXT)
+            reused_only = all(
+                r.status is not PluginsUpdateStatus.NEEDS_REVIEW for r in resp.results
+            )
+            _notify(_NOTIFY_REUSED if reused_only else _NOTIFY_TEXT)
             return RC_OK  # keep the daemon healthy; the notification and log carry the signal
         if resp.rc == RC_ERROR and scheduled:
             reason = next(

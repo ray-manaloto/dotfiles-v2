@@ -209,6 +209,37 @@ def claude_installed_commit(tp: TrackedPlugin) -> str | None:
     return None
 
 
+def _commit_relation(
+    repo: str, release_sha: str, installed_sha: str, runner: Runner
+) -> str | None:
+    """GitHub compare status of *installed_sha* against *release_sha*, or None when unknown.
+
+    `ahead` means the installed commit descends from the release commit; `behind`,
+    `diverged` (and `identical`) come back as-is. Unknown fails closed in the caller.
+    """
+    try:
+        proc = runner(
+            [
+                "gh",
+                "api",
+                f"repos/{repo}/compare/{release_sha}...{installed_sha}",
+                "--jq",
+                ".status",
+            ]
+        )
+    except LookupFailure:
+        return None
+    status = proc.stdout.strip()
+    if proc.returncode != 0 or status not in {
+        "ahead",
+        "behind",
+        "diverged",
+        "identical",
+    }:
+        return None
+    return status
+
+
 def _gate_error(code: PluginsUpdateErrorCode, message: str) -> GateOutcome:
     return "error", [], [_err(code, message)], None, {}
 
@@ -644,7 +675,20 @@ def process_plugin(
                 f"{label}: installed commit unknown; same-version commit check skipped"
             )
         elif installed_sha != sha.lower():
+            relation = _commit_relation(tp.repo, sha, installed_sha, runner)
+            if relation == "ahead":
+                # Claude installs the marketplace clone HEAD, which may be past the tag.
+                notes.append(
+                    f"{label}: installed commit {installed_sha[:12]} is ahead of release "
+                    f"{tag} ({sha[:12]}); no reused version (informational)"
+                )
+                continue
             outcomes.append("reused")
+            if relation is None:
+                notes.append(
+                    f"{label}: could not resolve how {installed_sha[:12]} relates to "
+                    f"{sha[:12]}; treating it as a reused version"
+                )
             notes.append(
                 f"{label}: installed {latest} is commit {installed_sha[:12]} but release "
                 f"{tag} now points at {sha[:12]}; upstream reused the version for a "

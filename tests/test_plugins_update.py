@@ -100,8 +100,10 @@ class FakeRunner:
         gh_fail: bool = False,
         tag: str = "v3.29.1",
         after_runtime: dict[str, str | bytes] | None = None,
+        compare_status: str = "behind",
     ) -> None:
         self.after_runtime = after_runtime or {}
+        self.compare_status = compare_status
         self.codex = codex
         self.claude = claude
         self.install_path = install_path
@@ -126,6 +128,10 @@ class FakeRunner:
         if a[0] == "gh":
             if self.gh_fail:
                 raise drift.LookupFailure("gh not found on PATH", "ERR_TOOL_MISSING")
+            if "/compare/" in a[2]:
+                if self.compare_status == "fail":
+                    return ok("", 1)
+                return ok(self.compare_status + "\n")
             return ok(self.tag + "\n" if "releases/latest" in a[2] else SHA + "\n")
         if a[0] == "git":
             return ok(CLONE_HEAD + "\n" if "rev-parse" in a else "")
@@ -491,17 +497,20 @@ def _installed_records(
 
 
 @pytest.mark.parametrize("harness", HARNESSES)
+@pytest.mark.parametrize("relation", ["behind", "diverged", "fail"])
 def test_same_version_other_commit_is_reported_not_reinstalled(
-    harness: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    harness: str, relation: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     other = "c" * 40  # upstream re-tagged the same version onto another commit
     inst = _plugin(tmp_path / "inst", version="3.29.1")
     if harness == "claude":
         _installed_records(monkeypatch, tmp_path, claude_sha=other)
-        r = FakeRunner(claude="3.29.1", install_path=inst, clone=inst)
+        r = FakeRunner(
+            claude="3.29.1", install_path=inst, clone=inst, compare_status=relation
+        )
     else:
         _installed_records(monkeypatch, tmp_path, codex_revision=other)
-        r = FakeRunner(codex="3.29.1")
+        r = FakeRunner(codex="3.29.1", compare_status=relation)
     resp = run_update(TRACKED, apply=True, runner=r)
     res = resp.results[0]
     assert resp.rc == 3, res.notes
@@ -513,6 +522,29 @@ def test_same_version_other_commit_is_reported_not_reinstalled(
     assert not any(
         c[:4] == ["claude", "plugin", "marketplace", "update"] for c in r.calls
     )
+
+
+@pytest.mark.parametrize("harness", HARNESSES)
+def test_same_version_commit_ahead_of_release_is_only_a_note(
+    harness: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Claude records the marketplace clone HEAD, which is often past the release tag.
+    ahead = "d" * 40
+    inst = _plugin(tmp_path / "inst", version="3.29.1")
+    if harness == "claude":
+        _installed_records(monkeypatch, tmp_path, claude_sha=ahead)
+        r = FakeRunner(claude="3.29.1", install_path=inst, compare_status="ahead")
+    else:
+        _installed_records(monkeypatch, tmp_path, codex_revision=ahead)
+        r = FakeRunner(codex="3.29.1", compare_status="ahead")
+    resp = run_update(TRACKED, apply=True, runner=r)
+    res = resp.results[0]
+    assert resp.rc == 0, res.notes
+    assert res.status is PluginsUpdateStatus.UP_TO_DATE
+    assert any("is ahead of release" in n for n in res.notes), res.notes
+    assert [c for c in r.calls if "/compare/" in " ".join(c)] == [
+        ["gh", "api", f"repos/o/pwf/compare/{SHA}...{ahead}", "--jq", ".status"]
+    ]
 
 
 @pytest.mark.parametrize("harness", HARNESSES)
@@ -579,6 +611,49 @@ def test_approve_and_apply_runs_are_logged(
     assert applies == [True, True, False]
     assert paths[0] is not None and paths[1] is not None, paths
     assert paths[2] is None
+
+
+@pytest.mark.parametrize(
+    ("statuses", "expected"),
+    [
+        (["version-reused"], "reused a plugin version"),
+        (["version-reused", "needs-review"], "hook change needs review"),
+    ],
+)
+def test_scheduled_notification_names_the_cause(
+    statuses: list[str], expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import plugins_update.cli as cli
+    from dotfiles_py.generated.plugins_update_schema import PluginUpdateResult
+    from dotfiles_py.time_ns import now_ns_pair
+
+    sent: list[str] = []
+
+    def fake_run(_tracked: Any, **_kw: Any) -> PluginsUpdateResponse:
+        ts, ns = now_ns_pair()
+        return PluginsUpdateResponse(
+            command="plugins:update",
+            rc=3,
+            apply=True,
+            results=[
+                PluginUpdateResult(plugin=f"p{i}", marketplace="m", status=s)
+                for i, s in enumerate(statuses)
+            ],
+            timestamp=ts,
+            timestamp_unix_ns=ns,
+            errors=[],
+            returns=[],
+        )
+
+    monkeypatch.setattr(cli, "configure_logging", lambda **_kw: None)
+    monkeypatch.setattr(cli, "run_update", fake_run)
+    monkeypatch.setattr(cli, "load_tracked", lambda _p: TRACKED)
+    monkeypatch.setattr(cli, "_is_mac_host", lambda: True)
+    monkeypatch.setattr(cli, "_notify", sent.append)
+    with pytest.raises(SystemExit) as done:
+        cli.main(["--apply", "--scheduled"])
+    assert done.value.code == 0
+    assert len(sent) == 1 and expected in sent[0], sent
 
 
 def test_codex_post_install_mismatch_is_loud_error(

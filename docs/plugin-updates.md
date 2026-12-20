@@ -31,8 +31,11 @@ Claude user scope.
 4. When an installed version equals the latest release, its installed commit
    (Claude `installed_plugins.json` `gitCommitSha` for the user-scope entry, Codex
    `.codex-marketplace-install.json` `revision`) is compared with the release tag
-   commit. A difference means upstream reused the version for another tree (v3.34.2
-   pointed at `5aae0527`, then `3cc19dff`). The plugin is reported as `version-reused`
+   commit. When they differ, the GitHub compare API classifies the installed commit:
+   `ahead` of the release commit (Claude installs the clone HEAD, which is often past
+   the tag) is a note only. `behind`, `diverged` or an unresolved relation means
+   upstream reused the version for another tree (v3.34.2 pointed at `5aae0527`, then
+   `3cc19dff`). The plugin is then reported as `version-reused`
    (exit 3) with a `gh api repos/<repo>/compare/<installed>...<release>` command, and is
    never reinstalled automatically. An unknown installed commit is a note only. The
    release tag commit is used rather than the marketplace clone HEAD, which moves with
