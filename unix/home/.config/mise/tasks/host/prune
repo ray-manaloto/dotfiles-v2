@@ -94,7 +94,8 @@ else
 fi
 
 # 2. Orphaned command-wrappers/bin/* not declared in [wrappers.*]
-# 3. Stale unconfigured mise plugins and orphaned dirs in ~/.local/share/mise/plugins/
+# 3. Stale unconfigured mise plugins and orphaned dirs in ~/.local/share/mise/plugins/ (their installed versions first)
+# 3a. Undeclared vfox:/asdf: installs whose plugin is already gone
 # 3c. Inactive orphaned <tool>-<8-char> mise staging/install dirs (with LaunchAgents protection)
 # 3d. Disabled backend data directories (`conda-packages`, `dotnet-root`) when unused
 # 4. Retired stopped pitchfork entries
@@ -311,8 +312,69 @@ try:
 except (OSError, subprocess.SubprocessError):
     registered_plugins = []
 
+_PLUGIN_BACKENDS = ("vfox:", "vfox-backend:", "asdf:")
+
+
+def _plugin_installs(name: str) -> tuple[str | None, list[Path]]:
+    """Short name and version dirs under installs/<name> when a plugin named <name> serves them.
+
+    Plugin and install dirs share the name mise derives from the tool's short name; an install whose
+    backend is not plugin-based (core, aqua, ...) is not stranded by removing a plugin, so it is skipped.
+    """
+    tool_dir = installs_dir / name
+    meta = tool_dir / ".mise.backend.toml"
+    if not meta.is_file():
+        return None, []
+    try:
+        data = tomllib.loads(meta.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        data = {}
+    short, full = data.get("short"), data.get("full")
+    if isinstance(full, str) and full and not full.startswith(_PLUGIN_BACKENDS):
+        return None, []
+    versions = sorted(p for p in tool_dir.iterdir() if p.is_dir() and not p.is_symlink())
+    return (short if isinstance(short, str) and short and not short.startswith("-") else None), versions
+
+
+def uninstall_plugin_installs(name: str, why: str) -> bool:
+    """Uninstall the tool versions installed under plugin <name> first.
+
+    Removing a plugin while its versions stay installed leaves an install mise cannot use, and
+    `mise doctor` then fails with "plugin <name> is not installed" (#1055). True when nothing remains.
+    """
+    short, versions = _plugin_installs(name)
+    if not versions:
+        return True
+    if short is None:
+        print(f"SKIP  {why}: installs/{name} has no readable short name in .mise.backend.toml")
+        return False
+    if short in used_tools:
+        print(f"SKIP  {why}: {short} is still declared")
+        return False
+    if not apply:
+        print(f"WOULD UNINSTALL {why}: {short} ({', '.join(v.name for v in versions)})")
+        return True
+    try:
+        # The whole tool dir is the candidate: its own alias links (latest, 595 -> 595.0.0) are not outside references.
+        if touches_kept([{"install_path": str(installs_dir / name)}]):
+            print(f"SKIP  {why}: reference check protected {short}")
+            return False
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError) as exc:
+        print(f"SKIP  {why}: {exc}")
+        return False
+    res = subprocess.run(["mise", "-C", str(home), "uninstall", "--all", "--yes", short], check=False)
+    if res.returncode != 0 or _plugin_installs(name)[1]:
+        print(f"SKIP  {why}: `mise uninstall --all --yes {short}` left installs/{name} in place (exit {res.returncode})")
+        return False
+    print(f"UNINSTALLED {why}: {short}")
+    return True
+
+
 for plugin in registered_plugins:
     if plugin in configured_plugin_tokens:
+        continue
+    if not uninstall_plugin_installs(plugin, f"versions of stale plugin {plugin}"):
+        print(f"KEEP  stale mise plugin: {plugin} (its installed versions remain)")
         continue
     if apply:
         subprocess.run(["mise", "-C", str(home), "plugins", "uninstall", plugin], check=False)
@@ -324,6 +386,9 @@ if plugins_dir.is_dir():
     for pdir in sorted(plugins_dir.iterdir()):
         if pdir.name in configured_plugin_tokens:
             continue
+        if not uninstall_plugin_installs(pdir.name, f"versions of orphan plugin dir {pdir.name}"):
+            print(f"KEEP  orphan plugin dir: {pdir} (its installed versions remain)")
+            continue
         if apply:
             if pdir.is_symlink() or pdir.is_file():
                 pdir.unlink()
@@ -332,6 +397,18 @@ if plugins_dir.is_dir():
             print(f"REMOVED orphan plugin dir: {pdir}")
         else:
             print(f"WOULD REMOVE orphan plugin dir: {pdir}")
+
+# 3a. Plugin-backed installs an earlier run left without their plugin (vfox:jdx/vfox-gcloud@595.0.0, #1055)
+if installs_dir.is_dir():
+    for tool_dir in sorted(installs_dir.iterdir()):
+        if not tool_dir.is_dir() or tool_dir.name in configured_plugin_tokens:
+            continue
+        if (plugins_dir / tool_dir.name).exists():
+            continue
+        short, _ = _plugin_installs(tool_dir.name)
+        if short is None or not short.startswith(("vfox:", "asdf:")) or short in used_tools:
+            continue
+        uninstall_plugin_installs(tool_dir.name, "install left without its plugin")
 
 # 3b. Unused mismatched-backend tools flagged by `mise doctor --json` (e.g. legacy vfox:jdx/vfox-1password)
 _MISMATCH_WARN_RE = re.compile(
