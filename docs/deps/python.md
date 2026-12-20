@@ -20,3 +20,10 @@ CI loads no global python tool, and uv treats an empty `UV_PYTHON` as unset.
 `[env]` stop uv from downloading its own interpreters (`~/.local/share/uv/python`, 468 MB on the
 Mac host). They land only after the dotfiles-v2 trial is green and ty/hermes are verified under
 them; uninstalling unreferenced uv pythons is a separate owner step.
+
+## Dependency versions
+
+`pyproject.toml` declares lower bounds (`name>=x.y.z`), and `uv.lock` holds the exact versions, uv's pattern for
+an application. `uv sync --locked` (`mise deps uv`) installs exactly what the lock says. The `python` group of
+`mise upgrade --pr` refreshes the lock with `uv lock --upgrade` ([upgrade-prs.md](upgrade-prs.md)); raise a lower
+bound by hand only when the code needs a newer release.

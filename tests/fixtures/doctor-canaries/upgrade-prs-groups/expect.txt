@@ -1,0 +1,1 @@
+upgrade-prs-groups: extra: in mise.toml but in no schedule list

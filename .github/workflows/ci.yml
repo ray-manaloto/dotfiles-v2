@@ -174,7 +174,7 @@ jobs:
         # private-paths scans for the machine's own $HOME and $USER paths.
         # On the runner those patterns describe the runner account.
         # GITHUB_TOKEN is exported to the whole hk suite (steps share this run's env):
-        # pinact and renovate-config-validator use it, and anonymous calls share
+        # pinact uses it, and anonymous calls share
         # 60 requests/hour on a hosted runner IP.
         env:
           GITHUB_TOKEN: ${{ github.token }}

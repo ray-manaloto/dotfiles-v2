@@ -35,6 +35,7 @@ local const rrUpstream = List("unix/home/.config/mise/assets/pc/rr-5.9.0/zen_wor
 local const miseConfigGlobs =
   List(
     "docker/ubuntu/cuda/mise.toml",
+    "docker/ubuntu/llvm/mise.toml",
     "mise.toml",
     "mise.*.toml",
     "mise/**/mise.toml",
@@ -174,6 +175,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         glob =
           List(
             "docker/ubuntu/cuda/mise.toml",
+            "docker/ubuntu/llvm/mise.toml",
             "unix/home/.config/mise/config.toml",
             "unix/home/.config/mise/config.*.toml",
             "unix/home/.config/mise/conf.d/*.toml",
@@ -686,7 +688,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       List(
         "unix/home/.config/mise/config.pc.toml",
         "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
-        ".github/renovate.json5",
+        "mise.toml",
         "tasks/py/pc_update.py",
         "tasks/py/doctor_checks.py",
       )
@@ -861,12 +863,6 @@ local const pluginLoadHealthOnChange: Step = (pluginLoadHealth) {
 local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {
   ["pytest"] = pytestStep
   ["plugin-load-health"] = pluginLoadHealth
-  // Resolving the shared preset needs network and the renovate npm tool, so this runs in `hk check`
-  // (CI `check --all`) rather than at pre-commit; pre-push excludes it (see prePushExcluded).
-  ["renovate-config-validator"] = new Step {
-    glob = List(".github/renovate.json5")
-    check = "renovate-config-validator --strict --no-global .github/renovate.json5"
-  }
 }
 
 // Pre-push parity (ledger prop-bdba92335bfb, prop-9d843b8f9c5b). pre-push does not inherit fastSteps, so a
@@ -912,8 +908,6 @@ local const prePushExcluded: Mapping<String, String> = new {
   ["zizmor"] =
     "workflow security lint: pre-commit gates it and CI check --all re-runs it before merge"
   ["hadolint"] = "Dockerfile lint: pre-commit gates it and CI check --all re-runs it"
-  ["renovate-config-validator"] =
-    "resolves the shared preset from GitHub (network) and needs the renovate npm tool: check-only, and CI check --all gates it"
 }
 
 // Members of each excluded Group (leaf names). Keep in step with the group: adding a sub-step fails parity
