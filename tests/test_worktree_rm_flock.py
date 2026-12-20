@@ -48,7 +48,7 @@ def _git(*args: str, cwd: Path, env: dict[str, str]) -> str:
 
 
 @pytest.fixture
-def gated(tmp_path: Path) -> dict:
+def gated(tmp_path: Path, agent_free_ps: Path) -> dict:
     """A main repo plus a merged sibling worktree, clean, with one agent tab working in it."""
     shipkit = os.environ.get("DOTFILES_SHIPKIT_BIN")
     if not shipkit:
@@ -95,7 +95,7 @@ def gated(tmp_path: Path) -> dict:
     hc_state = tmp_path / "hc-state"
     hc_state.mkdir()
     env.update(
-        PATH=f"{bin_dir}{os.pathsep}{env.get('PATH', '')}",
+        PATH=os.pathsep.join((str(bin_dir), str(agent_free_ps), env.get("PATH", ""))),
         HOME=str(tmp_path / "home"),
         XDG_STATE_HOME=str(tmp_path / "state"),
         FAKE_HC_STATE=str(hc_state),

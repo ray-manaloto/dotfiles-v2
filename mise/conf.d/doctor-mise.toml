@@ -109,7 +109,7 @@ hint = "Start the run line (after any clean skip) with `command -v mise >/dev/nu
 description = "Pinned mise versions match across Dockerfile, tasks/vm/up, tasks/pc/up, env:doctor, CI workflows, AGENTS.md, and configs"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mise-version-parity"
-hint = "Keep mise version pins synchronized across Dockerfile, tasks/vm/up, tasks/pc/up (incl. PACKSLIP_MISE_PIN), tasks/env/doctor, .github/workflows jdx/mise-action version:, mise.toml, config.toml, and AGENTS.md. Details: `mise run doctor:explain mise-version-parity`."
+hint = "Keep mise version pins synchronized across Dockerfile, tasks/vm/up, tasks/pc/up (incl. PACKSLIP_MISE_PIN), tasks/env/doctor, .github/workflows jdx/mise-action version: and min_version: (min_version equals the config floors), mise.toml, config.toml, and AGENTS.md. Details: `mise run doctor:explain mise-version-parity`."
 
 [doctor.checks.mise-host-floor]
 description = "The mise binary running on this host is at or above the floor (min_version); live host only, skipped in repo scope. A binary below the floor cannot even start this doctor, so the pr:land and lock-step `ensure` step is the protection and this row is the drift report"

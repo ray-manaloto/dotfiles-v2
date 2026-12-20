@@ -36,9 +36,12 @@ REMOTE_URL = re.compile(
 )
 SHA = re.compile(r"[0-9a-f]{40}")
 GITHUB_HOST = "github.com"
+# Repo-scoped (local, worktree, command) keys that could redirect the push credential or turn the hooks off.
+# `remote.origin.url` is not here: every clone sets it locally, so publish validates its value instead
+# (`_check_origin_urls`). `hook.` covers `hook.<name>.enabled=false` and a repo-scoped replacement hook.
 SCOPED_CONFIG = re.compile(
-    r"^(credential\.|core\.sshcommand$|core\.hookspath$|http\.|https\.|url\.|include\.|includeif\.|"
-    r"remote\.origin\.(proxy|pushurl|url|receivepack)$)"
+    r"^(credential\.|core\.sshcommand$|core\.hookspath$|http\.|https\.|url\.|include\.|includeif\.|hook\.|"
+    r"remote\.origin\.(proxy|pushurl|receivepack)$)"
 )
 # The credential-bearing subprocess environment is built from scratch: only these names pass through, so no
 # loader (LD_*, DYLD_*), interpreter (PYTHON*, NODE_OPTIONS, NODE_PATH, PERL5*, RUBY*), shell (BASH_ENV, ENV),
@@ -295,7 +298,86 @@ def _github_pattern_matches(pattern: str, branch: str) -> bool:
         ) from exc
 
 
-def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
+def _check_origin_urls(run: Runner, top: str, repo: str) -> None:
+    """Every configured `remote.origin.url` value, as written (no insteadOf rewrite), names `repo` on github.com."""
+    lines = [
+        line
+        for line in run(
+            [
+                "git",
+                "-C",
+                top,
+                "config",
+                "--show-scope",
+                "--get-all",
+                "remote.origin.url",
+            ],
+            check=False,
+        ).stdout.splitlines()
+        if line.strip()
+    ]
+    if not lines:
+        raise Refused(
+            "origin has no configured url; proof:publish pushes only to a github.com/ray-manaloto origin"
+        )
+    for line in lines:
+        scope, _, value = line.partition("\t")
+        match = REMOTE_URL.fullmatch(value.strip())
+        if not match or match.group(1) != repo:
+            # Name only what the URL points at: a written URL can carry a credential in its userinfo.
+            target = (
+                f"github.com/{match.group(1)}"
+                if match
+                else "a URL outside github.com/ray-manaloto"
+            )
+            raise Refused(
+                f"{scope} git config sets remote.origin.url to {target}, not {repo}; "
+                "proof:publish refuses a redirected origin"
+            )
+
+
+# The managed pre-push hook: the global `[hook "hk-pre-push"]` that dotfiles-v2 declares in the user mise config
+# (it runs `hk run pre-push`, which holds the review-receipt, betterleaks and private-path steps).
+MANAGED_PRE_PUSH_HOOK = "hk-pre-push"
+
+
+def _check_pre_push_hooks(run: Runner, top: str) -> None:
+    """The managed pre-push hook is configured and enabled. Repo-scoped `hook.*` keys are refused earlier, so the
+    hook comes from global or system config and the repository cannot disable or replace it."""
+    listed = run(
+        ["git", "-C", top, "hook", "list", "--show-scope", "pre-push"], check=False
+    )
+    # Lines read `<scope>\t<name>`, `<scope>\tdisabled\t<name>` or `hook from hookdir`.
+    managed = [
+        fields
+        for fields in (line.split("\t") for line in listed.stdout.splitlines())
+        if len(fields) == 2
+        and fields[0] in {"global", "system"}
+        and fields[1] == MANAGED_PRE_PUSH_HOOK
+    ]
+    if listed.returncode != 0:
+        # A git without config-based hooks rejects `hook list` (usage error 129); name the git in use so the
+        # refusal does not read as a disabled hook.
+        version = (
+            run(["git", "--version"], check=False).stdout.strip()
+            or "git of unknown version"
+        )
+        reason = (listed.stderr.strip().splitlines() or ["no output"])[0]
+        raise Refused(
+            f"cannot confirm the managed pre-push hook {MANAGED_PRE_PUSH_HOOK!r}: "
+            f"`git hook list --show-scope pre-push` exited {listed.returncode} under {version} ({reason}); "
+            "proof:publish needs a git that lists config-based hooks and the dotfiles-v2 global git hooks"
+        )
+    if not managed:
+        raise Refused(
+            f"the managed pre-push hook {MANAGED_PRE_PUSH_HOOK!r} is not enabled (`git hook list pre-push`); "
+            "proof:publish pushes only with it on (restore the dotfiles-v2 global git hooks)"
+        )
+
+
+def publish(
+    worktree: str, branch: str, *, run: Runner = _run, dry_run: bool = False
+) -> str:
     env = _sanitized_env()
     runner = run
 
@@ -492,17 +574,10 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
                 f"{scope} git config sets {key!r}; it could redirect the push credential or skip the hooks. "
                 "Remove it (global config is fine)"
             )
-    hook = Path(
-        run(
-            ["git", "-C", top, "rev-parse", "--git-path", "hooks/pre-push"]
-        ).stdout.strip()
-    )
-    if not hook.is_absolute():
-        hook = Path(top) / hook
-    if not (hook.is_file() and os.access(hook, os.X_OK)):
-        raise Refused(
-            f"no executable pre-push hook at {hook}; proof:publish keeps the hooks on (run `hk install`)"
-        )
+    _check_origin_urls(run, top, repo)
+    _check_pre_push_hooks(run, top)
+    if dry_run:
+        return f"proof:publish: dry run, every check passed; would push {repo} {branch} -> {head[:12]}"
     # Hooks stay on: this is the plain push every contributor runs; the agent never runs it directly.
     # --no-follow-tags keeps push.followTags from publishing tags outside release:tag.
     run(
@@ -659,6 +734,11 @@ def main(argv: list[str] | None = None) -> int:
     pub = sub.add_parser("publish")
     pub.add_argument("--worktree", required=True)
     pub.add_argument("--branch", required=True)
+    pub.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="run every check, then stop before the push",
+    )
     tg = sub.add_parser("tag")
     tg.add_argument("--repo", required=True, help="allowlisted key, e.g. shipkit")
     tg.add_argument("--tag", required=True)
@@ -668,7 +748,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.cmd == "publish":
-            message = publish(args.worktree, args.branch)
+            message = publish(args.worktree, args.branch, dry_run=args.dry_run)
         else:
             message = tag(args.repo, args.tag, args.sha)
     except Refused as exc:
