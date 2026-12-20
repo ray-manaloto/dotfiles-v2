@@ -326,7 +326,7 @@ publish_guest_env() {
 
 # Put back the env file publish_guest_env replaced (none before the first publish: the old guest had no bind to read it).
 restore_guest_env() {
-	[[ -n ${guest_env_dir} ]] || return 0
+	[[ -n ${guest_env_dir:-} ]] || return 0
 	local q
 	q="$(printf '%q' "${guest_env_dir}")"
 	ssh -o BatchMode=yes "${host}" "set -eu; if [ -e ${q}/env.sh.prev ]; then mv -f ${q}/env.sh.prev ${q}/env.sh; fi" </dev/null || {

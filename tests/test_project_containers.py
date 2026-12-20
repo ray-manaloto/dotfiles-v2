@@ -1426,6 +1426,7 @@ def test_project_reuse_keeps_rollback_through_setup(
         "start_existing_container",
         "finish_project",
         "restart_stopped_guest",
+        "restore_guest_env",
         "stop_paused_guest",
         "release_pause",
     )
@@ -1512,6 +1513,7 @@ def test_candidate_cleanup_restores_workspace_after_stop(
             "set -euo pipefail",
             _function_source("finish_project"),
             _function_source("restart_stopped_guest"),
+            _function_source("restore_guest_env"),
             """
             name=proj-fixture candidate_id=candidate stopped_guest_id=original
             reused_guest_id= previous_id= workspace_before=prior
@@ -1569,6 +1571,7 @@ printf '%s\\n' "$*" >>"$CALLS"
             'name=proj-cpp-core; host=pc; export PATH="$TOOLS:$PATH"',
             (REPO_ROOT / "tasks/lib/pc-docker.sh").read_text(),
             _function_source("restart_stopped_guest"),
+            _function_source("restore_guest_env"),
             'stopped_guest_id=""',
             "trap restart_stopped_guest EXIT",
             # A refusal or error after the stop: the function returns 1 and the run exits.
