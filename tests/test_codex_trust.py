@@ -1384,6 +1384,7 @@ def test_check_against_the_deployed_declaration_fails_on_live_tampering(
         "sibling-timeout-bool",
         "sibling-async-not-bool",
         "sibling-unknown-type",
+        "sibling-type-not-string",
         "sibling-event-not-list",
     ],
 )
@@ -1437,6 +1438,7 @@ def test_an_unreadable_deployed_declaration_fails_closed(
             "sibling-timeout-bool": {"hooks": [{**cmd, "timeout": True}]},
             "sibling-async-not-bool": {"hooks": [{**cmd, "async": "yes"}]},
             "sibling-unknown-type": {"hooks": [{**cmd, "type": "Command"}]},
+            "sibling-type-not-string": {"hooks": [{**cmd, "type": []}]},
         }.get(damage)
         if damage == "sibling-event-not-list":
             data["hooks"]["Stop"] = {"hooks": [cmd]}
@@ -1505,3 +1507,23 @@ def test_prompt_and_agent_handlers_are_not_declared_command_hooks(
             json.dumps({"hooks": {"Stop": [entry]}}), encoding="utf-8"
         )
     assert _declared_user_hooks(tmp_path) == {("stop", None, "keep", 600, False)}
+
+
+def test_lenient_bundled_declaration_skips_a_non_string_handler_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bundled (lenient) path skips a corrupt handler type instead of crashing on an unhashable value."""
+    from codex_trust import trust
+
+    codex = tmp_path / "assets" / "codex"
+    codex.mkdir(parents=True)
+    entry = {
+        "hooks": [{"type": [], "command": "bad"}, {"type": "command", "command": "ok"}]
+    }
+    for name in ("dcg-hooks.json", "learn-hooks.json"):
+        (codex / name).write_text(
+            json.dumps({"hooks": {"Stop": [entry]}}), encoding="utf-8"
+        )
+    fake_lib = tmp_path / "lib" / "codex_trust" / "trust.py"
+    monkeypatch.setattr(trust, "__file__", str(fake_lib))
+    assert trust._declared_user_hooks() == {("stop", None, "ok", 600, False)}

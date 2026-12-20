@@ -677,10 +677,12 @@ def _declared_user_hooks(
                     if not isinstance(hook, dict) and malformed(f"{event} hook"):
                         continue
                     handler_type = hook.get("type", "command")
-                    if handler_type in _NON_COMMAND_HANDLER_TYPES:
+                    if isinstance(handler_type, str) and (
+                        handler_type in _NON_COMMAND_HANDLER_TYPES
+                    ):
                         continue  # a prompt/agent handler is never a declared command hook
                     if handler_type != "command" and malformed(f"{event} handler type"):
-                        continue
+                        continue  # includes a non-string type (never hashed)
                     command = hook.get("command")
                     timeout = hook.get("timeout", 600)  # Codex default
                     is_async = hook.get("async", False)
