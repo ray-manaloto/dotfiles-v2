@@ -149,8 +149,8 @@ name. Use the tab name as the session title when the harness supports it. Close 
 to terminals as `tab-name (id)`. Start a queued dotfiles-v2 task-agent stream only with
 `~/.local/bin/dotfiles-sanctioned agents:launch <slug>` and another project's lead tab with
 `~/.local/bin/dotfiles-sanctioned container:project-lead-tab <repo>` (docs/agent-streams.md). Open every other watched
-tab yourself with `herdr-app do tab.new`; the auto-mode classifier reviews it like any unlisted command. Hand the owner
-a launch script only after that call was denied, and say it was denied.
+tab yourself with `herdr-app do tab.new` (in Claude, auto mode's classifier reviews it like any unlisted command).
+Hand the owner a launch script only after that call was denied, and say it was denied.
 
 ## Environment credentials and Doppler
 
