@@ -344,7 +344,7 @@ for plugin in registered_plugins:
     if plugin in configured_plugin_tokens:
         continue
     if plugin_keeps_installs(plugin):
-        print(f"KEEP  stale mise plugin: {plugin} (versions remain in installs/{plugin}; native mise prune removes them first)")
+        print(f"KEEP  stale mise plugin: {plugin} (versions remain in installs/{plugin}; it can go once they are uninstalled, by mise prune or by hand)")
         continue
     if apply:
         subprocess.run(["mise", "-C", str(home), "plugins", "uninstall", plugin], check=False)
@@ -357,7 +357,7 @@ if plugins_dir.is_dir():
         if pdir.name in configured_plugin_tokens:
             continue
         if plugin_keeps_installs(pdir.name):
-            print(f"KEEP  orphan plugin dir: {pdir} (versions remain in installs/{pdir.name})")
+            print(f"KEEP  orphan plugin dir: {pdir} (versions remain in installs/{pdir.name}; it can go once they are uninstalled, by mise prune or by hand)")
             continue
         if apply:
             if pdir.is_symlink() or pdir.is_file():

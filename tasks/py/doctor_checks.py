@@ -1347,15 +1347,33 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
     except (OSError, subprocess.SubprocessError):  # fmt: skip
         reg_plugins = []
 
+    def _held_by_versions(name: str) -> str:
+        # host:prune keeps a plugin while installs/<name> holds versions (#1055), so --apply cannot clear it.
+        try:
+            held = any(
+                not e.name.startswith(".") and e.exists()
+                for e in (data_dir / "installs" / name).iterdir()
+            )
+        except OSError:
+            return ""
+        return (
+            f" (versions remain in installs/{name}, so host:prune keeps it: check nothing uses them, then"
+            f" `mise uninstall --all --yes <full>` with <full> from installs/{name}/.mise.backend.toml)"
+            if held
+            else ""
+        )
+
     for plugin in reg_plugins:
         if plugin not in configured_plugin_tokens:
-            errors.append(f"stale-mise-plugin: {plugin}")
+            errors.append(f"stale-mise-plugin: {plugin}{_held_by_versions(plugin)}")
 
     plugins_dir = data_dir / "plugins"
     if plugins_dir.is_dir():
         for pdir in sorted(plugins_dir.iterdir()):
             if pdir.name != ".DS_Store" and pdir.name not in configured_plugin_tokens:
-                errors.append(f"orphaned-plugin-dir: {pdir}")
+                errors.append(
+                    f"orphaned-plugin-dir: {pdir}{_held_by_versions(pdir.name)}"
+                )
 
     # 4. Retired stopped pitchfork daemons
     if shutil.which("pitchfork"):
