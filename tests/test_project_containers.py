@@ -924,6 +924,13 @@ esac
         assert patterns.read_text() == "fixture-one\nfixture-two\n"
         assert patterns.stat().st_mode & 0o777 == 0o600
         assert "fixture-one" not in result.stdout + result.stderr
+        user = subprocess.run(
+            ["id", "-un"], text=True, capture_output=True, check=True
+        ).stdout.strip()
+        # privacy:scan in the guest refuses the serving host's own paths (#1115).
+        assert (guest / "private-paths").read_text() == (
+            f"{tmp_path}\n/Users/{user}/\n/home/{user}/\n"
+        )
     else:
         # A missing value fails the guest's run, so the timer reports it.
         assert result.returncode == 1

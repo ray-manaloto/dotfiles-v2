@@ -1,4 +1,4 @@
-"""The privacy:scan gate: this machine's private paths in tracked files, given files or outgoing commits."""
+"""The privacy:scan gate: the owner's private paths in tracked files, given files or outgoing commits."""
 
 # Ported from cpp-standard's MIT-licensed repotools privacy-scan at 6eec09e9.
 
@@ -14,8 +14,19 @@ import push_leak_scan
 HINT = "privacy:scan: replace each host path with ~ or a {{ env.HOME }} template"
 # Short values (a CI runner's HOME, say) would match ordinary text; only real paths are kept.
 SHORTEST = 8
-# The task always renders /Users/<user>/, 8 characters even for an empty user; a direct call may not.
-EMPTY = "privacy:scan: no patterns rendered"
+EMPTY = (
+    "privacy:scan: no private path known here: this account's home is public and no host private-paths"
+    " was delivered; on the host serving this guest run `mise run agents:secrets-write --only <guest> --force`"
+)
+# The account every container guest runs as (the docker/ubuntu image user, uid 1000). Its home is public by design:
+# Dockerfiles, docs and guest config name it in tracked files, so it is never a private path (#1115).
+PUBLIC_ACCOUNTS = ("dev",)
+# Where agents:secrets-write delivers the serving host's own private paths into a guest: the container bind and the
+# VM's VirtioFS share. A guest's account home is not the owner's, so these carry the paths it must refuse.
+DELIVERED = (
+    Path("/run/agent-secrets/private-paths"),
+    Path("/Volumes/My Shared Files/agent-secrets/private-paths"),
+)
 GITLINK = b"160000 "
 
 
@@ -29,6 +40,38 @@ def leaks(data: bytes, patterns: list[bytes]) -> list[int]:
         number
         for number, line in enumerate(data.split(b"\n"), 1)
         if any(p in line for p in patterns)
+    ]
+
+
+def public_or_unnamed(pattern: str) -> bool:
+    """A home of a public image account, or one rendered from an empty user name (/Users//)."""
+    for root in ("/home/", "/Users/"):
+        if pattern.startswith(root):
+            account = pattern[len(root) :].rstrip("/")
+            return not account or account in PUBLIC_ACCOUNTS
+    return False
+
+
+def private_patterns(
+    pattern_text: str, delivered: tuple[Path, ...] | None = None
+) -> list[bytes]:
+    """This account's rendered paths plus the host paths delivered to a guest, without public or unnamed homes.
+
+    A delivered file that exists but cannot be read stops the scan: a guest must not pass on fewer paths.
+    """
+    lines = pattern_text.split("\n")
+    for path in DELIVERED if delivered is None else delivered:
+        try:
+            lines.extend(path.read_text(encoding="utf-8").splitlines())
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeDecodeError) as error:
+            sys.stderr.write("privacy:scan: cannot read delivered host private-paths\n")
+            raise SystemExit(2) from error
+    return [
+        line.encode()
+        for line in dict.fromkeys(lines)
+        if len(line) >= SHORTEST and not public_or_unnamed(line)
     ]
 
 
@@ -156,9 +199,7 @@ def privacy_scan(
     hook_args: str = "",
 ) -> None:
     """Report private paths in selected files or commits named by Git's pre-push input."""
-    patterns = [
-        line.encode() for line in pattern_text.split("\n") if len(line) >= SHORTEST
-    ]
+    patterns = private_patterns(pattern_text)
     if not patterns:
         sys.stderr.write(EMPTY + "\n")
         raise SystemExit(2)

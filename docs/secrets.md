@@ -20,7 +20,9 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   (`mise doctor project`) and compares them with the installation and the App (`mise run doctor:online`). A strict, rule-less `[proxy]` keeps the file inert under `fnox proxy run`.
 - **Writer:** `mise run agents:secrets-write` fills every registered folder under
   `~/.local/state/agent-secrets/<guest>/` with `gh-token`, `gh-token.env`, `claude-oauth-token`, `agy-oauth-token`,
-  `git-identity` and `private-patterns` (0600, atomic). After each mint it records the requested permissions in
+  `git-identity`, `private-patterns` and `private-paths` (0600, atomic). `private-paths` holds the host account's
+  home, `/Users/<user>/` and `/home/<user>/`: a guest's own home is the public image account, so its `privacy:scan`
+  refuses these host paths instead and exits 2 when no file is delivered (#1115). After each mint it records the requested permissions in
   `gh-token.permissions.json` (not secret; fnox does not return the token's own permissions object).
   `doctor:online` compares that file with the declared set, then reads issues, Actions runs, check runs and commit statuses with the guest's own token. The writer skips a guest when both GitHub files match and are under 30 minutes old.
   `--out <dir>` writes elsewhere for side-by-side checks.
