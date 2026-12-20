@@ -627,20 +627,25 @@ if [ -f "${_cl_set}" ] && [ ! -L "${_cl_set}" ] && command -v jq >/dev/null 2>&1
     jq "${_cl_jq}" "${_cl_set}" >"${_cl_new}" &&
     mv "${_cl_new}" "${_cl_set}" || rm -f "${_cl_new:-}"
 fi
-# Transition ~/.config/opencode/opencode.json from a checkout symlink to a regular 0600 file
+# Transition ~/.config/opencode/opencode.json from a legacy checkout symlink to a regular 0600 file
 # before mise dot apply merges fragments into it (prevents apm from writing into dotfiles-v2).
-# Handle both live symlinks (preserve contents) and dangling symlinks (after pull deletes the file).
+# Normalize the link target (containers link via .../unix/home/.config/mise/../../.config/opencode/opencode.json),
+# unlink only genuinely dangling legacy links, and fail closed on any error or non-file target.
 if [ -L ~/.config/opencode/opencode.json ]; then
-  _oc_tgt="$(readlink ~/.config/opencode/opencode.json 2>/dev/null || true)"
-  case "${_oc_tgt}" in
-    *"dotfiles-v2"*|*"/unix/home/.config/opencode/opencode.json"*)
-      if [ -f ~/.config/opencode/opencode.json ]; then
-        _oc_tmp="$(mktemp ~/.config/opencode/opencode.json.XXXXXX)" &&
-          cp -L ~/.config/opencode/opencode.json "${_oc_tmp}" &&
+  _oc_path="${HOME}/.config/opencode/opencode.json"
+  _oc_norm="$(python3 -c 'import os,sys; p=sys.argv[1]; t=os.readlink(p); t=t if os.path.isabs(t) else os.path.join(os.path.dirname(p),t); print(os.path.normpath(t))' "${_oc_path}")" || exit 1
+  case "${_oc_norm}" in
+    */unix/home/.config/opencode/opencode.json)
+      if [ -f "${_oc_path}" ]; then
+        _oc_tmp="$(mktemp "${_oc_path}.XXXXXX")" || exit 1
+        cp -L "${_oc_path}" "${_oc_tmp}" &&
           chmod 0600 "${_oc_tmp}" &&
-          mv "${_oc_tmp}" ~/.config/opencode/opencode.json || rm -f "${_oc_tmp:-}"
+          mv "${_oc_tmp}" "${_oc_path}" || { rm -f "${_oc_tmp:-}"; exit 1; }
+      elif [ ! -e "${_oc_path}" ]; then
+        rm -f "${_oc_path}" || exit 1
       else
-        rm -f ~/.config/opencode/opencode.json
+        echo "ERROR: ${_oc_path} is a legacy symlink pointing to a non-regular file (${_oc_norm}); fix manually" >&2
+        exit 1
       fi ;;
   esac
 fi

@@ -486,7 +486,7 @@ def commits(provider):
 
 APM_CATALOG_FILE = "unix/home/.config/mise/assets/apm/apm.yml"
 APM_CATALOG_REPO = "ray-manaloto/skills"
-APM_CATALOG_PATTERN = r"(ray-manaloto/skills/catalog#)v(\d+\.\d+\.\d+)\b"
+APM_CATALOG_PATTERN = r"(ray-manaloto/skills/catalog#)v(\d+\.\d+\.\d+)(?=\s|$)"
 
 
 def apm_catalog_plan(text, latest):

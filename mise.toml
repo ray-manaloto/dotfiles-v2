@@ -200,7 +200,7 @@ breaking = "separate"
 [upgrade_prs.groups.codex-marketplaces]
 codex-marketplaces = ["*"]
 
-# Moves the pinned ray-manaloto/skills/catalog semver tag in unix/home/.config/mise/assets/apm/apm.yml (own repo, no cooldown).
+# Moves the pinned ray-manaloto/skills/catalog semver tag in unix/home/.config/mise/assets/apm/apm.yml (owner repo, no age wait).
 [upgrade_prs.groups.apm-catalog]
 apm-catalog = ["*"]
 minimum_release_age = "0s"

@@ -8938,6 +8938,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
         (".claude.json", "claude"),
         (".claude/settings.json", "claude"),
         (".codex/config.toml", "codex"),
+        (".config/opencode/opencode.json", "opencode"),
         (".gemini/config/mcp_config.json", "agy"),
         (".zcode/cli/setting.json", "zcode"),
     ):
