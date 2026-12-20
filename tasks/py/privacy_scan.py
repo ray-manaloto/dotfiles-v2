@@ -268,12 +268,18 @@ def privacy_scan(
 
 if __name__ == "__main__":
     outgoing = bool(os.environ.get("usage_outgoing"))  # noqa: SIM112 - mise flag
+    hook_args = os.environ.get("usage_hook_args", "")  # noqa: SIM112 - mise argument
+    # Only hk's pre-push step passes --hook-args, and it writes the push records to the
+    # step's stdin and closes it. Any other caller (an agent's Bash tool, a pipe) may hold
+    # stdin open forever (#1096), so without hook args stdin is never read.
     privacy_scan(
         os.environ["PRIVATE_PATTERNS"],
         os.environ.get("usage_file", ""),  # noqa: SIM112 - mise argument
         outgoing=outgoing,
         pre_push=(
-            sys.stdin.buffer.read() if outgoing and not sys.stdin.isatty() else b""
+            sys.stdin.buffer.read()
+            if outgoing and hook_args.strip() and not sys.stdin.isatty()
+            else b""
         ),
-        hook_args=os.environ.get("usage_hook_args", ""),  # noqa: SIM112 - mise argument
+        hook_args=hook_args,
     )

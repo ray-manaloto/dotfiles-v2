@@ -56,9 +56,7 @@ def is_direct_push(args: list[str]) -> bool:
 
 
 def release_inherited_lane() -> bool:
-    match = re.fullmatch(
-        r"(s1|s2|s3):([0-9]+)", os.environ.get("DOTFILES_GATE_HELD", "")
-    )
+    match = re.fullmatch(r"(s[1-5]):([0-9]+)", os.environ.get("DOTFILES_GATE_HELD", ""))
     if match is None:
         return False
 

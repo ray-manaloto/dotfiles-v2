@@ -3145,7 +3145,7 @@ def _check_hooks_json(path: Path) -> None:
             raise AssertionError(
                 f"SessionStart handler must pass --session-start, got: {cmd!r}"
             )
-        if cmd.startswith("/") or "/Users/" in cmd:
+        if cmd.removeprefix("/usr/bin/python3 ").startswith("/") or "/Users/" in cmd:
             raise AssertionError(
                 f"hook command must be portable relative path, got: {cmd!r}"
             )

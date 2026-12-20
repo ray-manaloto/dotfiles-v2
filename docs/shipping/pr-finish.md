@@ -58,8 +58,9 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `disabled_manually` or `disabled_inactivity` (such a check can never start), and a required check with no check run on the head
    after the waits is reported as `NOT STARTED`, distinct from a failed one. No sleep loops; if event streams are unavailable it falls back to a 60 s re-read.
 
-5. **Bot sweep**: read every bot line comment once; fix real findings by going back to step 2. At most three pushes for one
-   cause; after that, report to the owner.
+5. **Bot sweep**: read every bot line comment once and handle them in
+   [one batched fix round](review-and-receipts.md#one-batched-fix-round-per-push) (back to step 2 for that commit).
+   At most three pushes for one cause; after that, report to the owner.
 
 6. **Merge** (the lead's step, the same for every task agent in every environment, D103): a task agent stops when `pr:ship` prints READY. After READY the lead re-runs `hk check --all` on that exact head with a clean tree, then
    <!-- merge-form: queue -->

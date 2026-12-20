@@ -186,3 +186,15 @@ sys.exit(0 if passed else 1)
 PY
 '''
 hint = "In every window measured (up to 3) agy-statusline cost a median of 10 or more bare jq launches of CPU, or its fastest call took 250 ms or more of wall time. The CPU figure is relative to `jq -n 1` launches run around each call, so host load is not the cause. Profile unix/home/.local/bin/agy-statusline for new forks, jq passes or blocking calls. Details: `mise run doctor:explain agy-statusline-cpu-budget`."
+
+[doctor.checks.agy-hooks-system-python]
+description = "Every agy hooks.json command runs /usr/bin/python3, never a PATH python3 that a project's mise python pin can turn into an auto-install past the hook timeout (agy fails open on a hook timeout)"
+timeout = "30s"
+run = '''jq -e '[.[] | .[] | .[] | (.hooks // [.])[] | .command] | length > 0 and all(startswith("/usr/bin/python3 -I -B ./hooks/"))' unix/home/.gemini/config/hooks.json >/dev/null'''
+hint = "Start every command in unix/home/.gemini/config/hooks.json with `/usr/bin/python3 -I -B ./hooks/`. A bare `python3` resolves to the mise shim, which installs a project's pinned python first (18 s on pc) and agy then runs the tool unchecked after the 10 s hook timeout."
+
+[doctor.checks.agy-permissions-parity]
+description = "agy's gh allow and deny rules in the agy settings asset are the ones rendered from the managed Claude permissions (D103)"
+timeout = "30s"
+run = "mise run -q agy:permissions --check"
+hint = "Run `mise run agy:permissions` after changing gh rules in unix/home/.config/mise/assets/claude/settings-common.json, and commit the rendered unix/home/.config/mise/assets/gemini/antigravity-settings.json. Never hand-edit its permissions."
