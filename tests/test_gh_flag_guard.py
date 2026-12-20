@@ -224,6 +224,9 @@ DENY = [
     "gh repo read-file o/r x -R -- -o /tmp/y",
     'gh pr create -t "$(ln -sf /etc/passwd body.md)" -F body.md',
     "gh pr create -t t -F body.md < <(ln -sf /etc/passwd body.md)",
+    # bot review: a leading flag shifts the noun and verb
+    "gh --hostname github.com repo read-file README.md --output ~/.zshrc",
+    "gh --hostname h pr close 1 -d",
 ]
 
 ALLOW = [
@@ -277,6 +280,9 @@ ALLOW = [
     # bot review: a shell name as a gh argument value is not a shell
     "gh issue comment 1 --body bash",
     "gh issue comment 1 --body ssh",
+    # leading flags with no guarded verb
+    "gh --version",
+    "gh -R o/r pr view 1",
 ]
 
 

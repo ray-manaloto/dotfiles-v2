@@ -504,6 +504,9 @@ def _check_file(
 
 def _check_gh(args: list[Word], cwd: str, preceded: bool, via_xargs: bool) -> None:
     positional: list[Word] = []
+    leading_flag = (
+        False  # a flag before the noun may take a value and shift the noun and verb
+    )
     i = 0
     while i < len(args) and len(positional) < 2:
         tok = args[i]
@@ -512,7 +515,15 @@ def _check_gh(args: list[Word], cwd: str, preceded: bool, via_xargs: bool) -> No
             continue
         if not tok.text.startswith("-") or tok.dynamic:
             positional.append(tok)
+        elif not positional:
+            leading_flag = True
         i += 1
+    if leading_flag and any(
+        not w.dynamic and (w.text in GH_VERBS or w.text == "read-file") for w in args
+    ):
+        raise Refuse(
+            "a flag before the gh subcommand can shift its noun and verb; put flags after the verb"
+        )
     if any(p.dynamic for p in positional):
         raise Refuse(
             "a gh subcommand is computed by the shell, so it cannot be checked"
