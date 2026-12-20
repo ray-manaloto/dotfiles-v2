@@ -235,6 +235,27 @@
       "verdict": "deny"
     },
     {
+      "command": "hc run 'gh secret set X'",
+      "verdict": "deny"
+    },
+    {
+      "command": "hc exec gh repo delete o/r --yes",
+      "verdict": "deny"
+    },
+    {
+      "command": "hc exec gh repo edit o/r --visibility public",
+      "verdict": "deny"
+    },
+    {
+      "command": "herdr-app do pane.run --pane p 'gh secret set X'",
+      "verdict": "deny"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name w --folder /x --argv '[\"codex\",\"--no-daemon\",\"Load task-agent-brief and read .planning/p/brief.md\"]'",
+      "verdict": "allow",
+      "reason": "Pass the brief as a file path: an inline brief that names git push or --no-verify matches the wrapper denies."
+    },
+    {
       "command": "~/.local/bin/dotfiles-sanctioned container:project-up knowledge-base-v2",
       "verdict": "allow"
     },

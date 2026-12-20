@@ -2,8 +2,8 @@
 
 One stream is one task agent working in its own `wt/<slug>` worktree. Any agent may open an agent tab itself with any
 `herdr-app` or `hc` command, with `--folder` set to a `mise run worktree:new` worktree; the managed Claude settings
-allow `Bash(herdr-app *)` and `Bash(hc *)` outright (owner ruling 2026-12-20, D161). The launcher is an optional
-helper that starts a queued stream with one command and checks it:
+allow `Bash(herdr-app *)` and `Bash(hc *)` and carry a matching `autoMode.allow` entry (owner ruling 2026-12-20,
+D161). The launcher is an optional helper that starts a queued stream with one command and checks it:
 
 ```sh
 ~/.local/bin/dotfiles-sanctioned agents:launch <slug>                           # launch

@@ -1,6 +1,7 @@
 # Global Agent Rules
 
-Portable user-level agent conventions managed by `dotfiles-v2` across macOS hosts, Linux containers, and macOS VMs.
+Portable user-level agent conventions managed by `dotfiles-v2` across macOS
+hosts, Linux containers, and macOS VMs.
 
 - **Agent communication:** Claude to Claude uses `SendMessage` (target names
   come from `ListAgents`; verify the peer is live first). For lead and shepherd
@@ -146,8 +147,8 @@ whole-harness wrappers. Pass an initial prompt when opening a Claude tab (`--tas
 delivery with `hc read <t>`. Pass the tab name to Claude as `--name <tab-name>` so `ListAgents` shows its delivery
 name. Use the tab name as the session title when the harness supports it. Close temporary tabs when finished and refer
 to terminals as `tab-name (id)`. Any agent may run any `herdr-app` or `hc` command, including opening watched agent
-tabs, with `--folder` set to a `mise run worktree:new` worktree; dotfiles-v2's
-`~/.local/bin/dotfiles-sanctioned agents:launch <slug>` (docs/agent-streams.md) is an optional helper.
+tabs, with `--folder` set to a `mise run worktree:new` worktree; pass a long brief as a file path (inline text naming
+`git push` or `--no-verify` hits the push guards). `dotfiles-sanctioned agents:launch <slug>` is an optional helper.
 
 ## Environment credentials and Doppler
 
