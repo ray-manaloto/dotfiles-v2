@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import platform
+import pwd
 import re
 import shlex
 import shutil
@@ -2379,11 +2380,11 @@ def _run_instructions(body: str) -> list[str]:
     return runs
 
 
-# Renovate-managed values are masked before hashing, so a routine bump does not trip
+# Bot-managed values are masked before hashing, so a routine bump does not trip
 # apt-mirror-pin's review gate: a mise CalVer (`version: YYYY.N.N` in a jdx/mise-action step)
 # and an action's commit SHA with its version comment (D154). Every other byte stays pinned.
-# Renovate cannot recompute this digest (it is no datasource value, and the Mend-hosted app
-# runs no postUpgradeTasks).
+# The `mise upgrade --pr` groups (the mise group and the actions group) move those values and
+# cannot recompute this digest, which is no version a provider resolves.
 # Match the reviewed step layout only. Nested run text and unrelated inputs stay pinned.
 _ACTION_PIN = re.compile(
     r"^(        uses: [A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@)[0-9a-f]{40}(?: # v[0-9]+(?:\.[0-9]+)*)?$"
@@ -2391,7 +2392,7 @@ _ACTION_PIN = re.compile(
 
 
 def _normalized_digest(text: str) -> str:
-    """sha256 of *text* without comment/blank lines, trailing space and Renovate pins."""
+    """sha256 of *text* without comment/blank lines, trailing space and bot-managed pins."""
     lines = []
     for ln in text.splitlines():
         if not ln.strip() or ln.lstrip().startswith("#"):
@@ -4442,186 +4443,6 @@ def check_packslip_mise_pin(
     return errors, warnings
 
 
-def _json5_without_comments(text: str) -> str:
-    """Drop // and /* */ comments while keeping string literals (renovate.json5 is JSON5)."""
-    out: list[str] = []
-    i, n = 0, len(text)
-    quote: str | None = None
-    while i < n:
-        ch = text[i]
-        if quote is not None:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if ch == quote:
-                quote = None
-            i += 1
-            continue
-        if ch in "\"'":
-            quote = ch
-            out.append(ch)
-            i += 1
-            continue
-        if text.startswith("//", i):
-            end = text.find("\n", i)
-            i = n if end < 0 else end
-            continue
-        if text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            i = n if end < 0 else end + 2
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _renovate_ignore_paths(text: str) -> list[str] | None:
-    """The strings of renovate.json5's top-level ignorePaths array, or None when absent.
-
-    Renovate honours only the repo-scoped key, and JSON5 keeps the last duplicate, so the last
-    depth-1 occurrence wins; a packageRule-scoped or commented key must not be read. Both the
-    bare and the quoted key spelling are valid JSON5.
-    """
-    code = _json5_without_comments(text)
-    bare_key = re.compile(r"ignorePaths\s*:\s*\[")
-    after_key = re.compile(r"\s*:\s*\[")
-    depth = 0
-    starts: list[int] = []
-    i = 0
-    while i < len(code):
-        ch = code[i]
-        if ch in "\"'":
-            end = i + 1
-            while end < len(code):
-                if code[end] == "\\":
-                    end += 2
-                    continue
-                if code[end] == ch:
-                    break
-                end += 1
-            token = code[i + 1 : end]
-            match = after_key.match(code, end + 1) if token == "ignorePaths" else None
-            if depth == 1 and match is not None:
-                starts.append(match.end())
-                depth += 1
-                i = match.end()
-                continue
-            i = end + 1
-            continue
-        if ch in "{[":
-            depth += 1
-        elif ch in "}]":
-            depth -= 1
-        elif (
-            depth == 1
-            and code.startswith("ignorePaths", i)
-            and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] in "_-"))
-        ):
-            match = bare_key.match(code, i)
-            if match is not None:
-                starts.append(match.end())
-                depth += 1
-                i = match.end()
-                continue
-        i += 1
-    if not starts:
-        return None
-    start = starts[-1]
-    depth = 1
-    in_str = False
-    esc = False
-    end = start
-    while end < len(code):
-        ch = code[end]
-        if in_str:
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == '"':
-                in_str = False
-        elif ch == '"':
-            in_str = True
-        elif ch == "[":
-            depth += 1
-        elif ch == "]":
-            depth -= 1
-            if depth == 0:
-                break
-        end += 1
-    return re.findall(r"""["']([^"']+)["']""", code[start:end])
-
-
-def _renovate_glob_match(path: str, pattern: str) -> bool:
-    """Match a repo-relative path against a Renovate (minimatch) glob.
-
-    `*` matches within one path segment only; `**` matches zero or more whole segments.
-    """
-    segments = path.split("/")
-    parts = pattern.split("/")
-
-    def match(pi: int, si: int) -> bool:
-        while pi < len(parts):
-            if parts[pi] == "**":
-                return any(match(pi + 1, k) for k in range(si, len(segments) + 1))
-            if si >= len(segments) or not fnmatch.fnmatchcase(segments[si], parts[pi]):
-                return False
-            pi += 1
-            si += 1
-        return si == len(segments)
-
-    return match(0, 0)
-
-
-def _renovate_ignores(path: str, patterns: list[str]) -> bool:
-    """Mirror Renovate's ignore: a pattern ignores by plain substring or by minimatch glob."""
-    return any(
-        path.find(pattern) >= 0 or _renovate_glob_match(path, pattern)
-        for pattern in patterns
-    )
-
-
-def check_renovate_canary_ignores(repo_root: Path) -> list[str]:
-    """Renovate never manages a doctor canary.
-
-    Each tree under tests/fixtures/doctor-canaries/ is a known-bad repo that the canary runner
-    (hk step check-canaries) feeds to a check, so a dependency bot rewriting one would rewrite the
-    very fact the canary asserts. The shared Renovate preset deliberately disables
-    :ignoreModulesAndTests, and ignorePaths does not merge upstream, so .github/renovate.json5's
-    own ignorePaths list is the repo's whole policy and must cover every canary.
-    """
-    label = "renovate-canary-ignores"
-    renovate = repo_root / ".github" / "renovate.json5"
-    canaries = repo_root / "tests" / "fixtures" / "doctor-canaries"
-    if not renovate.is_file():
-        return [f"{label}: .github/renovate.json5 is missing"]
-    if not canaries.is_dir():
-        return [f"{label}: tests/fixtures/doctor-canaries is missing"]
-    patterns = _renovate_ignore_paths(renovate.read_text(encoding="utf-8"))
-    if patterns is None:
-        return [f"{label}: .github/renovate.json5 has no ignorePaths"]
-    errors: list[str] = []
-    for tree in sorted(p for p in canaries.iterdir() if p.is_dir()):
-        if not any(p.is_file() for p in (tree / "tree").rglob("*")):
-            # A missing or misnamed tree/ would otherwise pass silently.
-            errors.append(
-                f"{label}: tests/fixtures/doctor-canaries/{tree.name}/tree has no files"
-            )
-            continue
-        # Every committed file must be ignored, not one representative sample: a pattern like
-        # .../canary/**/*.yml would otherwise leave the tree's non-YAML files managed.
-        for path in sorted(p for p in (tree / "tree").rglob("*") if p.is_file()):
-            rel = path.relative_to(repo_root).as_posix()
-            if not _renovate_ignores(rel, patterns):
-                errors.append(
-                    f"{label}: {rel} is not covered by ignorePaths"
-                    f" ({', '.join(patterns) or 'empty'})"
-                )
-    return errors
-
-
 def check_mise_version_parity(repo_root: Path) -> list[str]:
     """Verify pinned mise versions match across Dockerfile, vm:up, pc:up, env:doctor, CI workflows, AGENTS.md, and configs."""
     errors: list[str] = []
@@ -6098,6 +5919,116 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
+CODEX_DECLARED_HOOK_FILES = ("dcg-hooks.json", "learn-hooks.json")
+
+
+def _deployed_codex_declaration_dir() -> Path:
+    """The deployed Codex hook declaration: `assets/codex` in the account's ~/.config/mise.
+
+    That is the global config dir `[dotfiles]` merges into ~/.codex/hooks.json from. It is taken from the passwd
+    home, never from MISE_CONFIG_DIR, XDG_CONFIG_HOME or HOME: a branch `[env]` or an untracked mise.local.toml can
+    set those without a reviewable diff, and a smaller declaration would weaken the check.
+    """
+    return (
+        Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config" / "mise" / "assets" / "codex"
+    )
+
+
+_GIT_LOCATION_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+
+
+def _is_linked_worktree(repo_root: Path) -> bool:
+    """True only when git names a different main checkout; any git error answers False (the strict mode).
+
+    Git location variables are dropped so an inherited GIT_DIR cannot make a main checkout look like a worktree.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_ENV}
+    try:
+        common_raw = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=5,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):  # fmt: skip
+        return False
+    if not common_raw:
+        return False
+    common = Path(common_raw)
+    if not common.is_absolute():
+        common = repo_root / common
+    common = common.resolve(strict=False)
+    return common.name == ".git" and common.parent != repo_root.resolve(strict=False)
+
+
+def codex_declared_hook_set(
+    assets: Path,
+) -> set[tuple[str, str | None, str, object, bool]] | None:
+    """The (eventName, matcher, command, timeout, async) hooks a Codex declaration dir names, or None if unreadable.
+
+    Mirrors `codex_trust.trust._declared_user_hooks` with the stdlib (the doctor runs on system Python).
+    """
+    out: set[tuple[str, str | None, str, object, bool]] = set()
+    for name in CODEX_DECLARED_HOOK_FILES:
+        try:
+            data = json.loads((assets / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        groups = data.get("hooks") if isinstance(data, dict) else None
+        for event, entries in (groups if isinstance(groups, dict) else {}).items():
+            event_name = event[:1].lower() + event[1:]
+            for entry in entries if isinstance(entries, list) else []:
+                if not isinstance(entry, dict):
+                    continue
+                matcher = entry.get("matcher")
+                handlers = entry.get("hooks")
+                if matcher is not None and not isinstance(matcher, str):
+                    continue
+                for hook in handlers if isinstance(handlers, list) else []:
+                    # Same shape rules as the library; malformed hooks are skipped (the trust check reports them).
+                    if (
+                        not isinstance(hook, dict)
+                        or hook.get("type", "command") != "command"
+                    ):
+                        continue
+                    command = hook.get("command")
+                    timeout = hook.get("timeout", 600)
+                    is_async = hook.get("async", False)
+                    if (
+                        not isinstance(command, str)
+                        or isinstance(timeout, bool)
+                        or not isinstance(timeout, (int, float))
+                        or not isinstance(is_async, bool)
+                    ):
+                        continue
+                    out.add((event_name, matcher, command, timeout, is_async))
+    return out
+
+
+def codex_branch_hook_notes(branch_assets: Path, deployed_assets: Path) -> list[str]:
+    """Info lines for hooks this branch declares differently from the deployed declaration (none if identical)."""
+    branch = codex_declared_hook_set(branch_assets)
+    deployed = codex_declared_hook_set(deployed_assets)
+    if branch is None or deployed is None:
+        return []
+
+    def label(hook: tuple[str, str | None, str, object, bool]) -> str:
+        event, matcher, command, _timeout, _async = hook
+        return f"{event} {matcher or '-'} {command[:60]}"
+
+    notes = [
+        f"declared, deploys after merge: {label(h)}"
+        for h in sorted(branch - deployed, key=repr)
+    ]
+    notes += [
+        f"removed on this branch, stays live until merge: {label(h)}"
+        for h in sorted(deployed - branch, key=repr)
+    ]
+    return notes
+
+
 def _codex_trust_python(repo_root: Path) -> Path | None:
     """Return the locked venv python used to run the codex_trust CLI, or None."""
     venv_py = repo_root / ".venv" / "bin" / "python"
@@ -6201,10 +6132,19 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
         return [
             "codex-hook-trust: cannot verify hook trust, missing .venv/bin/python. Fix: run `uv sync` (or `mise run py-deps-fresh`) in the main checkout"
         ], ""
-    try:
-        proc = _run_codex_trust_cli(
-            repo_root, venv_py, ["hook-trust", "--check", "--json"], 25
+    # A linked worktree judges live hooks against the deployed declaration (the files `[dotfiles]` merges into
+    # hooks.json), so a branch that adds or changes a hook can commit; its delta is reported as info. The main
+    # checkout (doctor, post-merge, post-land sync) stays strict: live must equal its own declaration.
+    check_args = ["hook-trust", "--check", "--json"]
+    branch_notes: list[str] = []
+    if _is_linked_worktree(repo_root):
+        deployed = _deployed_codex_declaration_dir()
+        check_args += ["--declared-dir", str(deployed)]
+        branch_notes = codex_branch_hook_notes(
+            repo_root / "unix/home/.config/mise/assets/codex", deployed
         )
+    try:
+        proc = _run_codex_trust_cli(repo_root, venv_py, check_args, 25)
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
         return [f"codex-hook-trust: failed executing hook-trust --check: {exc}"], ""
     if not proc.stdout.strip():
@@ -6245,6 +6185,7 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
             "codex-hook-trust: response does not match the CodexTrustResponse schema"
         ], ""
     errors, warnings = codex_hook_trust_verdict(proc.returncode, data)
+    warnings = [*branch_notes, *warnings]
     rpc_failed = any(
         isinstance(e, dict) and e.get("code") == "ERR_RPC_FAILED"
         for e in data.get("errors") or []
@@ -6278,8 +6219,13 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
                 "fix: inspect `mise run codex:hook-trust --check --json` (docs/codex-hook-trust.md)"
             )
         return errors, "\n".join(warnings)
+    basis = (
+        " (worktree: live hooks match the deployed declaration)"
+        if "--declared-dir" in check_args
+        else ""
+    )
     return [], "\n".join(
-        ["enabled repo-managed and plugin hook trust passed", *warnings]
+        [f"enabled repo-managed and plugin hook trust passed{basis}", *warnings]
     )
 
 
@@ -11190,12 +11136,10 @@ def parse_outdated_stderr(stderr: str) -> tuple[list[str], list[str]]:
     return no_source, [t for t in unchecked if t not in no_source]
 
 
-# Tracked outside `mise outdated`: Tailscale's release-candidate track has no version listing mise can
-# read; deps:audit and Renovate follow it (docs/deps/renovate.md).
-# Manual-bump http: tools with no latest-version source: tailscale (release-candidate
-# track) and webclaw (a new upstream tag is not installable until this repo's
-# webclaw-browser-release workflow publishes its +browser artifact).
-OUTDATED_UNLISTED_HTTP_TOOLS = frozenset({"http:tailscale", "http:webclaw"})
+# Manual-bump http: tools with no latest-version source: webclaw (a new upstream tag is
+# not installable until this repo's webclaw-browser-release workflow publishes its
+# +browser artifact). tailscale lists its versions from the stable track's JSON index.
+OUTDATED_UNLISTED_HTTP_TOOLS = frozenset({"http:webclaw"})
 
 
 def find_http_tools_without_version_source(config: Mapping[str, Any]) -> list[str]:
@@ -11683,15 +11627,6 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             errors.append(
                 "cpp26-core: Dockerfile org.opencontainers.image.base.digest label missing or mismatches final FROM digest"
             )
-        for arch_var in ("LLVM_SHA256_AMD64", "LLVM_SHA256_ARM64"):
-            if not re.search(rf"^ARG {arch_var}=[a-f0-9]{{64}}$", df_txt, re.MULTILINE):
-                errors.append(
-                    f"cpp26-core: Dockerfile {arch_var} must be a 64-hex sha256"
-                )
-        if not re.search(r"^ARG LLVM_SRC_SHA256=[a-f0-9]{64}$", df_txt, re.MULTILINE):
-            errors.append(
-                "cpp26-core: Dockerfile LLVM_SRC_SHA256 must be a 64-hex sha256"
-            )
         for needle in (
             "AS offload-runtimes",
             "FROM llvm-tarball AS offload-runtimes",
@@ -11701,10 +11636,7 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "-DLLVM_DEFAULT_TARGET_TRIPLE=nvptx64-nvidia-cuda",
             "unresolved shared libraries in the offload runtimes:",
             "AS llvm-tarball",
-            "LLVM_SHA256_AMD64=",
-            "LLVM_SHA256_ARM64=",
-            "sha256sum -c -",
-            ".tar.zst",
+            "COPY docker/ubuntu/llvm/mise.toml docker/ubuntu/llvm/mise.lock /opt/llvm/",
             "COPY --from=llvm-tarball /out/ /",
             "/out/etc/ld.so.conf.d/llvm-23.conf",
             "RUN ldconfig",
@@ -11871,7 +11803,7 @@ def _load_pc_update_module(repo_root: Path) -> ModuleType:
 
 
 def _pc_update_declared(repo_root: Path) -> list[str]:
-    """Committed facts: the three timers and units, the tracked runner Dockerfile and its Renovate coverage."""
+    """Committed facts: the three timers and units, the tracked runner Dockerfile and its upgrade provider."""
     label = "pc-updates-current"
     path = repo_root / "unix/home/.config/mise/config.pc.toml"
     try:
@@ -11896,19 +11828,11 @@ def _pc_update_declared(repo_root: Path) -> list[str]:
             errors.append(
                 f"{label}: {unit}-timer needs an on_calendar schedule in {path.name}"
             )
-    dockerfile = repo_root / "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"
-    renovate = repo_root / ".github/renovate.json5"
+    runner_rel = "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"
+    dockerfile = repo_root / runner_rel
     if not dockerfile.is_file():
         errors.append(
-            f"{label}: unix/home/.config/mise/assets/pc/gha-runner.Dockerfile is not tracked; "
-            "the runner image pins escape Renovate and deps:bulk"
-        )
-    elif not re.search(
-        r"gha-runner\\+\.Dockerfile",
-        renovate.read_text(encoding="utf-8") if renovate.is_file() else "",
-    ):
-        errors.append(
-            f"{label}: .github/renovate.json5 has no manager for gha-runner.Dockerfile"
+            f"{label}: {runner_rel} is not tracked; the runner image pins escape the mise upgrade groups"
         )
     return errors
 
@@ -12440,7 +12364,6 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("claude-marketplace-validate")
     sub.add_parser("skill-validate-claude")
     sub.add_parser("pc-updates-current")
-    sub.add_parser("renovate-canary-ignores")
     sub.add_parser("pc-cdi-userns-proc")
     sub.add_parser("ship-protocol")
     p_base = sub.add_parser(
@@ -12823,12 +12746,6 @@ def main(argv: list[str] | None = None) -> int:
             "pc-updates-current",
             check_pc_updates_current(repo_root),
             "update timers declared, runner Dockerfile tracked, no relevant update pending past one window plus grace",
-        )
-    if args.cmd == "renovate-canary-ignores":
-        return _report(
-            "renovate-canary-ignores",
-            check_renovate_canary_ignores(repo_root),
-            "every doctor canary is outside Renovate's reach",
         )
     if args.cmd == "codex-catalog-warmer":
         return _report(

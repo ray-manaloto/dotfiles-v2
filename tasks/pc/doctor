@@ -14,7 +14,7 @@ taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=tasks/lib/pc-host.sh
 source "$taskdir/../lib/pc-host.sh"
 result=0
-# The expected mise version is the one pc:up installs (single source: MISE_VER in tasks/pc/up, bumped by Renovate).
+# The expected mise version is the one pc:up installs (single source: MISE_VER in tasks/pc/up, bumped by the mise upgrade group).
 expected_mise=$(sed -n 's/^MISE_VER="\([0-9][0-9.]*\)"$/\1/p' "$taskdir/up")
 if [[ ! $expected_mise =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]]; then
 	echo "pc:doctor: cannot read MISE_VER from tasks/pc/up" >&2

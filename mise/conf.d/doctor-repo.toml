@@ -96,12 +96,6 @@ run = "python3 -I -B tasks/py/doctor_checks.py stale-workaround"
 timeout = "30s"
 hint = "Remove the listed workaround and its watched-issues.json entry. Refresh states with `mise run deps:watch --write`. Details: `mise run doctor:explain stale-workaround`."
 
-[doctor.checks.renovate-canary-ignores]
-description = "Renovate never manages a doctor canary: every tree under tests/fixtures/doctor-canaries/ is covered by an ignorePaths pattern in .github/renovate.json5 (a canary is a known-bad repo, so a bot bump would rewrite the fact it asserts)"
-run = "python3 -I -B tasks/py/doctor_checks.py renovate-canary-ignores"
-timeout = "60s"
-hint = "Add the canary tree's path to `ignorePaths` in `.github/renovate.json5` (the shared preset deliberately disables `:ignoreModulesAndTests`, and ignorePaths does not merge upstream). Details: `mise run doctor:explain renovate-canary-ignores`."
-
 [doctor.checks.actions-audit]
 description = "Warn-only: weekly GitHub Actions snapshot freshness and hygiene findings"
 run = "mise run -q gh:actions-audit --check"
@@ -142,8 +136,22 @@ timeout = "30s"
 run = '''python3 -I -B -c 'import re,sys,tomllib;k=[x for x in tomllib.load(open("mise.toml","rb")).get("env",{}) if not x.startswith("_")];s=open("tasks/pr/ship").read();m=[x for x in k if not re.search("^unset (.* )?"+re.escape(x)+"( |$)",s,re.M)];sys.exit(print("mise.toml [env] keys not unset in tasks/pr/ship:",m or "no keys found") or 1) if m or not k else 0''''
 hint = "Add the key to the `unset UV_PYTHON ...` line in tasks/pr/ship (a project-scoped key must not reach the caller repo's gates), or move a key that every repo needs to the global mise config. Issue #909."
 
-[doctor.checks.renovate-mise-no-automerge]
-description = "Renovate never merges the mise group by itself: a packageRules entry in .github/renovate.json5 names jdx/mise, jdxcode/mise and ghcr.io/jdx/mise with automerge: false (a mise bump raises min_version on every host; it needs a live proof per environment first, #858)"
-run = '''python3 -I -B -c 'import re,sys;s=re.sub(r"(?m)^\s*//.*$","",re.sub(r"/\*.*?\*/","",open(".github/renovate.json5").read(),flags=re.S));ok=[b for b in re.findall(r"\{[^{}]*\}",s) if len(re.findall(r"(?m)^\s*automerge:",b))==1 and re.search(r"(?m)^\s*automerge:\s*false\s*,?\s*(//.*)?$",b) and all(n in b for n in ("\"jdx/mise\"","\"jdxcode/mise\"","\"ghcr.io/jdx/mise\"")) and "\"!" not in b and not re.search(r"(?m)^\s*(match(?!PackageNames\b)|exclude|enabled)\w*\s*:",b)];sys.exit(0 if ok else print("renovate.json5: no un-narrowed automerge:false rule for jdx/mise, jdxcode/mise and ghcr.io/jdx/mise") or 1)' '''
+[doctor.checks.upgrade-prs-groups]
+description = "Every [upgrade_prs] group in mise.toml has exactly one schedule in tasks/py/mise_upgrade_policy.py (scheduled, monthly or held), held groups and the mise group are never auto-merged (a mise release reaches every host's bootstrap and needs a live proof per environment first, #858), and the mise-upgrade workflow reads that policy"
+run = "python3 -I -B tasks/py/mise_upgrade_policy.py check mise.toml .github/workflows/mise-upgrade.yml"
 timeout = "30s"
-hint = "Keep the `mise` automerge:false packageRule in .github/renovate.json5 (docs/deps/renovate.md, mise bumps)."
+hint = "Add the group to SCHEDULED, MONTHLY or HELD in tasks/py/mise_upgrade_policy.py (once), keep `mise` and every held group in NO_AUTOMERGE, and keep .github/workflows/mise-upgrade.yml calling the policy. Details: docs/deps/upgrade-prs.md."
+
+[doctor.checks.renovate-disabled]
+description = "Renovate stays off: .github/renovate.json5 holds only $schema and enabled = false (owner ruling 2026-12-20, \"Tiny config: enabled false (Recommended)\"); without the file the org-wide Renovate App opens an onboarding pull request"
+# JSON5 (the formatter unquotes keys and adds a trailing comma), so compare the file with quotes, whitespace and a
+# trailing comma removed against the one allowed content.
+run = "test \"$(tr -d ' \\t\\n\\r\\042' < .github/renovate.json5 2>/dev/null | sed 's/,}$/}/')\" = '{$schema:https://docs.renovatebot.com/renovate-schema.json,enabled:false}' || { echo '.github/renovate.json5 must exist and hold only $schema and enabled: false'; exit 1; }"
+timeout = "30s"
+hint = "Restore .github/renovate.json5 to {\"$schema\": \"https://docs.renovatebot.com/renovate-schema.json\", \"enabled\": false}. Dependency updates come from `mise upgrade --pr` (docs/deps/upgrade-prs.md)."
+
+[doctor.checks.mise-upgrade-no-pr-trigger]
+description = "The App-trusted mise-upgrade workflow has no pull_request or pull_request_target trigger: rebase boxes are honoured by its own scheduled runs (owner ruling 2026-12-19, \"Hourly run honors ticked boxes\"), so editing a pull request can never start a run with the App token"
+run = "if grep -vE '^[[:space:]]*#' .github/workflows/mise-upgrade.yml | grep -nE 'pull_request'; then echo 'mise-upgrade.yml names a pull_request trigger'; exit 1; fi"
+timeout = "30s"
+hint = "Remove the pull_request trigger from .github/workflows/mise-upgrade.yml; the scheduled run already redoes pull requests whose rebase box is ticked, and the owner can dispatch with `rebase`. Details: docs/deps/upgrade-prs.md."

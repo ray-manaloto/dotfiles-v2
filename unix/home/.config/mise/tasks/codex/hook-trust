@@ -7,6 +7,7 @@
 #USAGE flag "--json" help="Emit CodexTrustResponse JSON"
 #USAGE flag "--cwd <path>" help="Working directory passed to Codex hooks/list"
 #USAGE flag "--codex-home <path>" help="Override CODEX_HOME"
+# usage-parity-ok: --declared-dir doctor-only: the codex-hook-trust check passes it in a linked worktree (docs/codex-hook-trust.md, Wiring)
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
