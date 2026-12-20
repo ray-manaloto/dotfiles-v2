@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import platform
+import pwd
 import re
 import shlex
 import shutil
@@ -1492,15 +1493,49 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
     except (OSError, subprocess.SubprocessError):  # fmt: skip
         reg_plugins = []
 
+    def _held_by_versions(name: str) -> str:
+        # Mirrors plugin_keeps_installs in host:prune (#1055): a plugin is kept while installs/<name> holds
+        # versions, unless .mise.backend.toml names a backend-qualified non-plugin `full`; then --apply cannot clear it.
+        tool_dir = data_dir / "installs" / name
+        try:
+            held = any(
+                not e.name.startswith(".") and e.exists() for e in tool_dir.iterdir()
+            )
+        except FileNotFoundError:
+            held = False
+        except OSError:
+            held = True
+        if not held:
+            return ""
+        try:
+            full = tomllib.loads(
+                (tool_dir / ".mise.backend.toml").read_text(encoding="utf-8")
+            ).get("full")
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            full = None
+        if not isinstance(full, str) or ":" not in full:
+            return (
+                f" (versions remain in installs/{name} with no readable backend in .mise.backend.toml, so host:prune"
+                " keeps it: identify the tool's backend with `mise ls` and check nothing uses it before uninstalling)"
+            )
+        if not full.startswith(("vfox:", "vfox-backend:", "asdf:")):
+            return ""
+        return (
+            f" (versions remain in installs/{name}, so host:prune keeps it: check nothing uses them, then"
+            f" `mise uninstall --all --yes {full}`)"
+        )
+
     for plugin in reg_plugins:
         if plugin not in configured_plugin_tokens:
-            errors.append(f"stale-mise-plugin: {plugin}")
+            errors.append(f"stale-mise-plugin: {plugin}{_held_by_versions(plugin)}")
 
     plugins_dir = data_dir / "plugins"
     if plugins_dir.is_dir():
         for pdir in sorted(plugins_dir.iterdir()):
             if pdir.name != ".DS_Store" and pdir.name not in configured_plugin_tokens:
-                errors.append(f"orphaned-plugin-dir: {pdir}")
+                errors.append(
+                    f"orphaned-plugin-dir: {pdir}{_held_by_versions(pdir.name)}"
+                )
 
     # 4. Retired stopped pitchfork daemons
     if shutil.which("pitchfork"):
@@ -6111,6 +6146,116 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
+CODEX_DECLARED_HOOK_FILES = ("dcg-hooks.json", "learn-hooks.json")
+
+
+def _deployed_codex_declaration_dir() -> Path:
+    """The deployed Codex hook declaration: `assets/codex` in the account's ~/.config/mise.
+
+    That is the global config dir `[dotfiles]` merges into ~/.codex/hooks.json from. It is taken from the passwd
+    home, never from MISE_CONFIG_DIR, XDG_CONFIG_HOME or HOME: a branch `[env]` or an untracked mise.local.toml can
+    set those without a reviewable diff, and a smaller declaration would weaken the check.
+    """
+    return (
+        Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config" / "mise" / "assets" / "codex"
+    )
+
+
+_GIT_LOCATION_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+
+
+def _is_linked_worktree(repo_root: Path) -> bool:
+    """True only when git names a different main checkout; any git error answers False (the strict mode).
+
+    Git location variables are dropped so an inherited GIT_DIR cannot make a main checkout look like a worktree.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_ENV}
+    try:
+        common_raw = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=5,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):  # fmt: skip
+        return False
+    if not common_raw:
+        return False
+    common = Path(common_raw)
+    if not common.is_absolute():
+        common = repo_root / common
+    common = common.resolve(strict=False)
+    return common.name == ".git" and common.parent != repo_root.resolve(strict=False)
+
+
+def codex_declared_hook_set(
+    assets: Path,
+) -> set[tuple[str, str | None, str, object, bool]] | None:
+    """The (eventName, matcher, command, timeout, async) hooks a Codex declaration dir names, or None if unreadable.
+
+    Mirrors `codex_trust.trust._declared_user_hooks` with the stdlib (the doctor runs on system Python).
+    """
+    out: set[tuple[str, str | None, str, object, bool]] = set()
+    for name in CODEX_DECLARED_HOOK_FILES:
+        try:
+            data = json.loads((assets / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        groups = data.get("hooks") if isinstance(data, dict) else None
+        for event, entries in (groups if isinstance(groups, dict) else {}).items():
+            event_name = event[:1].lower() + event[1:]
+            for entry in entries if isinstance(entries, list) else []:
+                if not isinstance(entry, dict):
+                    continue
+                matcher = entry.get("matcher")
+                handlers = entry.get("hooks")
+                if matcher is not None and not isinstance(matcher, str):
+                    continue
+                for hook in handlers if isinstance(handlers, list) else []:
+                    # Same shape rules as the library; malformed hooks are skipped (the trust check reports them).
+                    if (
+                        not isinstance(hook, dict)
+                        or hook.get("type", "command") != "command"
+                    ):
+                        continue
+                    command = hook.get("command")
+                    timeout = hook.get("timeout", 600)
+                    is_async = hook.get("async", False)
+                    if (
+                        not isinstance(command, str)
+                        or isinstance(timeout, bool)
+                        or not isinstance(timeout, (int, float))
+                        or not isinstance(is_async, bool)
+                    ):
+                        continue
+                    out.add((event_name, matcher, command, timeout, is_async))
+    return out
+
+
+def codex_branch_hook_notes(branch_assets: Path, deployed_assets: Path) -> list[str]:
+    """Info lines for hooks this branch declares differently from the deployed declaration (none if identical)."""
+    branch = codex_declared_hook_set(branch_assets)
+    deployed = codex_declared_hook_set(deployed_assets)
+    if branch is None or deployed is None:
+        return []
+
+    def label(hook: tuple[str, str | None, str, object, bool]) -> str:
+        event, matcher, command, _timeout, _async = hook
+        return f"{event} {matcher or '-'} {command[:60]}"
+
+    notes = [
+        f"declared, deploys after merge: {label(h)}"
+        for h in sorted(branch - deployed, key=repr)
+    ]
+    notes += [
+        f"removed on this branch, stays live until merge: {label(h)}"
+        for h in sorted(deployed - branch, key=repr)
+    ]
+    return notes
+
+
 def _codex_trust_python(repo_root: Path) -> Path | None:
     """Return the locked venv python used to run the codex_trust CLI, or None."""
     venv_py = repo_root / ".venv" / "bin" / "python"
@@ -6214,10 +6359,19 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
         return [
             "codex-hook-trust: cannot verify hook trust, missing .venv/bin/python. Fix: run `uv sync` (or `mise run py-deps-fresh`) in the main checkout"
         ], ""
-    try:
-        proc = _run_codex_trust_cli(
-            repo_root, venv_py, ["hook-trust", "--check", "--json"], 25
+    # A linked worktree judges live hooks against the deployed declaration (the files `[dotfiles]` merges into
+    # hooks.json), so a branch that adds or changes a hook can commit; its delta is reported as info. The main
+    # checkout (doctor, post-merge, post-land sync) stays strict: live must equal its own declaration.
+    check_args = ["hook-trust", "--check", "--json"]
+    branch_notes: list[str] = []
+    if _is_linked_worktree(repo_root):
+        deployed = _deployed_codex_declaration_dir()
+        check_args += ["--declared-dir", str(deployed)]
+        branch_notes = codex_branch_hook_notes(
+            repo_root / "unix/home/.config/mise/assets/codex", deployed
         )
+    try:
+        proc = _run_codex_trust_cli(repo_root, venv_py, check_args, 25)
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
         return [f"codex-hook-trust: failed executing hook-trust --check: {exc}"], ""
     if not proc.stdout.strip():
@@ -6258,6 +6412,7 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
             "codex-hook-trust: response does not match the CodexTrustResponse schema"
         ], ""
     errors, warnings = codex_hook_trust_verdict(proc.returncode, data)
+    warnings = [*branch_notes, *warnings]
     rpc_failed = any(
         isinstance(e, dict) and e.get("code") == "ERR_RPC_FAILED"
         for e in data.get("errors") or []
@@ -6291,8 +6446,13 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
                 "fix: inspect `mise run codex:hook-trust --check --json` (docs/codex-hook-trust.md)"
             )
         return errors, "\n".join(warnings)
+    basis = (
+        " (worktree: live hooks match the deployed declaration)"
+        if "--declared-dir" in check_args
+        else ""
+    )
     return [], "\n".join(
-        ["enabled repo-managed and plugin hook trust passed", *warnings]
+        [f"enabled repo-managed and plugin hook trust passed{basis}", *warnings]
     )
 
 
