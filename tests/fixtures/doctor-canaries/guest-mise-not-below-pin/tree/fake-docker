@@ -16,10 +16,12 @@ exec)
 	echo "2026.12.6 linux-x64"
 	;;
 inspect)
-	case "$4" in
-	proj-crashloop) echo 'true|5|2026-12-20T06:15:51.750015895Z' ;;
-	proj-justup) echo "false|412|$(date -u +%Y-%m-%dT%H:%M:%S).000000000Z" ;;
-	*) echo 'false|0|2026-12-19T01:00:00.000000000Z' ;;
+	# docker inspect JSON, trimmed to the fields the row reads (State.Restarting, State.StartedAt, RestartCount).
+	case "$2" in
+	proj-crashloop) r=true n=5 st=2026-12-20T06:15:51.750015895Z ;;
+	proj-justup) r=false n=412 st="$(date -u +%Y-%m-%dT%H:%M:%S).000000000Z" ;;
+	*) r=false n=0 st=2026-12-19T01:00:00.000000000Z ;;
 	esac
+	printf '[{"State": {"Status": "running", "Restarting": %s, "StartedAt": "%s", "FinishedAt": "0001-01-01T00:00:00Z"}, "RestartCount": %s}]\n' "$r" "$st" "$n"
 	;;
 esac
