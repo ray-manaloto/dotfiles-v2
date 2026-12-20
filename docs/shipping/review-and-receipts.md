@@ -184,6 +184,15 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         The `verification-altitude-reviewer` agent (Stage 1, read-only) is the owner of this item: its findings
         must be addressed or explained, a deletion outside a staged reduction series is refused, and the Tier A
         set of the project's reduction plan is never dropped.
+      **Single source (`single_source`).** The block carries a top-level `single_source: {"result", "note"}` object
+        (`~/.agents/review-standards.md`, "Values defined once"). `result` is `defined-once` (every version pin, path,
+        port, URL or name the change adds or changes is defined once, in mise `[env]`, `[vars]` or a template, and
+        every other site reads it), `defined-once-outside-mise` (one site that cannot read mise, such as a Dockerfile
+        `FROM`; `note` names it and why) or `no-value-change`; `note` names each value and its defining site.
+        `--print-template` emits `TODO` for both, and the guard refuses a `TODO` or another `result`. A report with no
+        `single_source` records with a warning until the in-flight queue drains, then is refused (#1057). The
+        warn-only `single-source-literals` doctor check lists known duplicates from `assets/single-source.json`
+        (one entry per value: a regex for its defining line, never the value).
 
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
 --summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a

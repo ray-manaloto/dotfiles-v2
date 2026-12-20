@@ -147,3 +147,36 @@ description = "Renovate never merges the mise group by itself: a packageRules en
 run = '''python3 -I -B -c 'import re,sys;s=re.sub(r"(?m)^\s*//.*$","",re.sub(r"/\*.*?\*/","",open(".github/renovate.json5").read(),flags=re.S));ok=[b for b in re.findall(r"\{[^{}]*\}",s) if len(re.findall(r"(?m)^\s*automerge:",b))==1 and re.search(r"(?m)^\s*automerge:\s*false\s*,?\s*(//.*)?$",b) and all(n in b for n in ("\"jdx/mise\"","\"jdxcode/mise\"","\"ghcr.io/jdx/mise\"")) and "\"!" not in b and not re.search(r"(?m)^\s*(match(?!PackageNames\b)|exclude|enabled)\w*\s*:",b)];sys.exit(0 if ok else print("renovate.json5: no un-narrowed automerge:false rule for jdx/mise, jdxcode/mise and ghcr.io/jdx/mise") or 1)' '''
 timeout = "30s"
 hint = "Keep the `mise` automerge:false packageRule in .github/renovate.json5 (docs/deps/renovate.md, mise bumps)."
+
+# Single source of truth (#1057, refs #1004). Data-driven: each entry in assets/single-source.json names a regex for the one
+# line that defines a value (never the value itself); the check reports a second defining file and every other tracked file
+# holding the value as a literal (git grep -F -w; exclude lists prose, fixtures and generated files). Warn-only while main
+# holds the listed duplicates: flip doctor_mode to "fail" once they are gone. An unreadable data file, an entry matching no
+# line or capturing no value, and a git grep error exit 1 in either mode. Add a value: one entry, no code.
+[doctor.checks.single-source-literals]
+description = "Warn-only (doctor_mode in assets/single-source.json flips it to fail): each value listed in assets/single-source.json (mise version, Tailscale proxy port, ...) is defined at one site and not repeated as a literal elsewhere"
+run = '''
+cd "$(git rev-parse --show-toplevel)" || exit 1
+f=unix/home/.config/mise/assets/single-source.json
+mode=$(jq -er '.doctor_mode | select(. == "warn" or . == "fail")' "$f") && n=$(jq -er '.entries | length | select(. > 0)' "$f") && ex=$(jq -er '[.exclude[] | ":(exclude)" + .] | join(" ")' "$f") || { echo "single-source-literals: cannot read doctor_mode, entries and exclude from $f" >&2; exit 1; }
+w=0; i=0
+while [ "$i" -lt "$n" ]; do
+  name=$(jq -er ".entries[$i].name" "$f") && re=$(jq -er ".entries[$i].define" "$f") && home=$(jq -er ".entries[$i].home" "$f") || { echo "single-source-literals: entry $i of $f is incomplete" >&2; exit 1; }
+  i=$((i + 1))
+  defs=$(git grep -l -E -e "$re" -- . $ex); [ $? -le 1 ] || { echo "single-source-literals: $name: git grep failed" >&2; exit 1; }
+  [ -n "$defs" ] || { echo "single-source-literals: $name: no tracked line matches define '$re'; fix the entry in $f" >&2; exit 1; }
+  vals=$(git grep -h -E -e "$re" -- . $ex | jq -Rr --arg re "$re" 'match($re).captures[0].string // empty' | sort -u) || { echo "single-source-literals: $name: cannot extract the value" >&2; exit 1; }
+  [ -n "$vals" ] || { echo "single-source-literals: $name: define '$re' captures no value" >&2; exit 1; }
+  [ "$(printf '%s\n' "$defs" | wc -l)" -eq 1 ] || { echo "WARN single-source-literals: $name defined at several sites: $(echo $defs) (home: $home)"; w=1; }
+  for v in $vals; do
+    lit=$(git grep -l -F -w -e "$v" -- . $ex); [ $? -le 1 ] || { echo "single-source-literals: $name: git grep failed" >&2; exit 1; }
+    lit=$(printf '%s\n' "$lit" | grep -vxF -e "$defs" | grep .)
+    [ -z "$lit" ] || { echo "WARN single-source-literals: $name value $v also literal in: $(echo $lit) (home: $home)"; w=1; }
+  done
+done
+[ "$w" -eq 0 ] && { echo "single-source-literals: $n values, each defined once"; exit 0; }
+[ "$mode" = warn ] || { echo "single-source-literals: duplicates above (doctor_mode fail in $f)" >&2; exit 1; }
+echo "single-source-literals: warn-only (doctor_mode warn in $f); see the WARN lines"
+'''
+timeout = "60s"
+hint = "Warn-only rows exit 0, so mise hides their lines: run `mise run doctor:explain single-source-literals`. Define the value once (mise [env], [vars] or a template) and read it everywhere else; see the Values defined once section of review-standards.md."

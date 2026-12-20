@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/single_source.schema.json",
+  "title": "SingleSource",
+  "type": "object",
+  "description": "unix/home/.config/mise/assets/single-source.json: the values the single-source-literals doctor check watches. Each entry names how to find the one line that defines a value, never the value itself, so a bump edits one site only.",
+  "additionalProperties": false,
+  "required": ["$schema", "doctor_mode", "exclude", "entries"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "doctor_mode": {
+      "type": "string",
+      "description": "warn prints a WARN line per duplicate and passes; fail also exits 1. Flip to fail once the listed duplicates are gone (#1057).",
+      "enum": ["warn", "fail"]
+    },
+    "exclude": {
+      "type": "array",
+      "description": "git pathspecs (no spaces) left out of every search: prose, fixtures, generated snapshots and lockfiles.",
+      "maxItems": 50,
+      "items": {
+        "type": "string",
+        "pattern": "^[^\\s:]+$"
+      }
+    },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": {
+        "$ref": "#/$defs/Entry"
+      }
+    }
+  },
+  "$defs": {
+    "Entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "define", "home"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "define": {
+          "type": "string",
+          "description": "A POSIX extended regex (also valid for jq's Oniguruma) matching the defining line, with exactly one capture group around the value. Every tracked file outside `exclude` with a matching line is a definition; more than one is reported.",
+          "minLength": 3,
+          "maxLength": 300
+        },
+        "home": {
+          "type": "string",
+          "description": "Where the value should live: a mise [env] key, a [vars] entry, a template, or one site outside mise with the reason. Printed in the WARN line.",
+          "minLength": 1,
+          "maxLength": 300
+        }
+      }
+    }
+  }
+}

@@ -52,6 +52,15 @@ it resolves the executable before narrowing, or proves the narrowed `PATH` still
 - Unbounded lists (refs, file names, records) reach a subprocess through stdin or a file, never argv,
   where they can hit `E2BIG`. (#69)
 
+## Values defined once
+
+Every version pin, path, port, URL or name the diff adds or changes is defined at one site, preferably a mise
+`[env]` key, a `[vars]` entry or a template (`{{ vars.x }}`, `{{ env.X }}`), and every other site reads it.
+A site that cannot read mise (a Dockerfile `FROM`, a `jdx/mise-action` `version:`, a script that runs before mise
+exists) may hold the one definition, or a copy held equal by a parity check; say which. Report a second literal
+copy as a finding naming both sites, and fill the Stage 1 `single_source` line. The `single-source-literals`
+doctor check lists the known duplicates (data: `assets/single-source.json`; add a value there as one entry).
+
 ## Relaxed validation lists what it now accepts
 
 When a diff loosens a parser, schema, validator or guard (accepts empty input, skips a check, widens a

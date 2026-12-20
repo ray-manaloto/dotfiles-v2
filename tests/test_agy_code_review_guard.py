@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from stage1_research import ALTITUDE as ALTITUDE_
 from stage1_research import ROUTES as ROUTES_
+from stage1_research import SINGLE_SOURCE as SINGLE_SOURCE_
 from stage1_research import research as stage1_research
 
 NS_TS_RE = re.compile(r"^[0-9]{8}T[0-9]{6}\.[0-9]{9}(?:Z|[+-][0-9]{4})$")
@@ -898,6 +899,7 @@ def _block(head: str, *rounds: list[dict[str, Any]], **over: Any) -> dict[str, A
         "reviewer": "independent",
         "research": _research(),
         "verification_altitude": dict(ALTITUDE_),
+        "single_source": dict(SINGLE_SOURCE_),
         "rounds": [
             {"round": idx, "findings": findings}
             for idx, findings in enumerate(rounds, 1)
@@ -1298,6 +1300,7 @@ def test_stage1_the_migration_command_writes_a_report_that_records(repo: Path) -
     data = json.loads(text[start:end])
     data["research"] = _research()
     data["verification_altitude"] = dict(ALTITUDE_)
+    data["single_source"] = dict(SINGLE_SOURCE_)
     report.write_text(text[:start] + json.dumps(data) + text[end:], encoding="utf-8")
     recorded = _cli(
         repo, "--record", "--review-report", printed.group(2), "--summary", "s"
@@ -1324,6 +1327,12 @@ def test_stage1_print_template_to_stdout_is_a_valid_block(repo: Path) -> None:
     data["research"] = _research()
     assert data["verification_altitude"] == {"result": "TODO", "note": "TODO"}
     data["verification_altitude"] = dict(ALTITUDE_)
+    assert data["single_source"] == {"result": "TODO", "note": "TODO"}
+    with pytest.raises(
+        RuntimeError, match=r"single_source: result, note still the TODO"
+    ):
+        guard._check_findings_block("t.md", json.dumps(data), head)
+    data["single_source"] = dict(SINGLE_SOURCE_)
     assert guard._check_findings_block("t.md", json.dumps(data), head)["open"] == 0
     assert _cli(repo, "--print-template", "--head", "abc").returncode == 1
 
@@ -1357,6 +1366,36 @@ def test_stage1_verification_altitude_is_required_and_checked(
     data["verification_altitude"] = altitude
     with pytest.raises(RuntimeError, match=match):
         _record(_load_guard(), repo, _report(data))
+
+
+@pytest.mark.parametrize(
+    ("single_source", "match"),
+    [
+        (
+            {"result": "TODO", "note": "TODO"},
+            r"single_source: result, note still the TODO",
+        ),
+        ({"result": "hardcoded", "note": "x"}, r"single_source\.result"),
+        ({"result": "defined-once", "note": ""}, r"single_source\.note"),
+    ],
+)
+def test_stage1_single_source_is_checked(
+    repo: Path, single_source: Any, match: str
+) -> None:
+    data = _block(_head(repo), [])
+    data["single_source"] = single_source
+    with pytest.raises(RuntimeError, match=match):
+        _record(_load_guard(), repo, _report(data))
+
+
+def test_stage1_missing_single_source_warns_until_required(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Phase 1 of the rollout (#1057): in-flight reports without the line still record, with a warning.
+    data = _block(_head(repo), [])
+    del data["single_source"]
+    _record(_load_guard(), repo, _report(data))
+    assert "single_source: missing (becomes required" in capsys.readouterr().err
 
 
 def test_stage1_missing_verification_altitude_is_refused(

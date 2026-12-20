@@ -17,6 +17,7 @@ ROUTES = (
 
 
 ALTITUDE = {"result": "no-verification-change", "note": "guard fixture"}
+SINGLE_SOURCE = {"result": "no-value-change", "note": "guard fixture"}
 
 
 def research(**overrides: dict[str, Any]) -> list[dict[str, Any]]:

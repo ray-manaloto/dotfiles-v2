@@ -44,6 +44,33 @@ class VerificationAltitude(BaseModel):
 
 class Result1(StrEnum):
     """
+    defined-once: every new or changed value is defined once, in mise [env], [vars] or a template, and every other site reads it. defined-once-outside-mise: a value is defined once at a site that cannot read mise (a Dockerfile FROM, a jdx/mise-action version:, a script that runs before mise exists); note names the site and the reason, and any copy is held equal by a check. no-value-change: the change adds or changes no version pin, path, port, URL or name.
+    """
+
+    DEFINED_ONCE = "defined-once"
+    DEFINED_ONCE_OUTSIDE_MISE = "defined-once-outside-mise"
+    NO_VALUE_CHANGE = "no-value-change"
+
+
+class SingleSource(BaseModel):
+    """
+    The machine-checked single-source line (review-standards: Values defined once): where each version pin, path, port, URL or name the change adds or changes is defined. `note` names each value and its one defining site (a mise [env] key, a [vars] entry or a template), or says why the change touches none; `TODO` placeholders are refused.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    result: Result1
+    """
+    defined-once: every new or changed value is defined once, in mise [env], [vars] or a template, and every other site reads it. defined-once-outside-mise: a value is defined once at a site that cannot read mise (a Dockerfile FROM, a jdx/mise-action version:, a script that runs before mise exists); note names the site and the reason, and any copy is held equal by a check. no-value-change: the change adds or changes no version pin, path, port, URL or name.
+    """
+    note: Annotated[StrictStr, Field(max_length=1000, min_length=1)]
+
+
+class Result2(StrEnum):
+    """
     used: the route informed the work. no-hit: ran, found nothing relevant. failed: the route errored (note names the error and remediation). not-applicable: the route cannot bear on this change (note says why).
     """
 
@@ -67,7 +94,7 @@ class ResearchEntry(BaseModel):
     """
     What was searched or read. Required (non-empty) when result is used, no-hit or failed.
     """
-    result: Result1
+    result: Result2
     """
     used: the route informed the work. no-hit: ran, found nothing relevant. failed: the route errored (note names the error and remediation). not-applicable: the route cannot bear on this change (note says why).
     """
@@ -303,6 +330,7 @@ class Stage1Findings(BaseModel):
     The research gate, machine-checked: one entry per route (the eight canonical routes local, history, openwiki, ctx7, exa, firecrawl, last30days, github must each appear exactly once; extra routes are allowed). At least one of the eight canonical routes must be `used`. used, no-hit and failed need a `query`; failed and not-applicable need a `note`; `TODO` placeholders are refused.
     """
     verification_altitude: VerificationAltitude | None = None
+    single_source: SingleSource | None = None
     rounds: Annotated[list[Round], Field(max_length=200, min_length=1)]
     """
     One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.
