@@ -157,3 +157,10 @@ Bump hk, the `hk-config` SHA and the regenerated
 - The restart cutoff moved to a per-home file, and the old global marker is not read. After upgrading, restart all Codex sessions that predate your last trust change.
 - The probe points `CLAUDE_PROJECT_DIR` at a scratch directory, so user hooks that call `$CLAUDE_PROJECT_DIR/...` scripts report a missing binary in the probe even when they pass inside a real Claude session.
 - `hook-trust` refuses to detect or prune orphans when `hooks/list` returns no scope entry or reports discovery errors.
+- Codex's `codex-plugin-bundle-v1` content hash covers `.git/` in the installed plugin directory. Upstream
+  skips only `__pycache__`, `.venv`, `*.pyc` and `*.egg-info`
+  ([plugin_fingerprint.rs](https://github.com/openai/codex/blob/2bf2bdf82c33f4c66ba3f0767b8e4b6a933aac40/codex-rs/hooks/src/engine/plugin_fingerprint.rs#L37-L47),
+  unchanged at `rust-v0.179.0`), and `plugin_content_hash` mirrors it. A re-clone or reinstall of the same commit
+  rewrites `.git/` (packs, index, logs), so it changes the bundle hash and flips the plugin's hooks to `modified`.
+  `codex:hook-trust --repair --managed-plugins-only` handles this: pin verification compares the installed tree
+  with the pinned checkout without the root `.git/`, then trusts the new hash Codex reports.
