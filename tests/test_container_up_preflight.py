@@ -191,13 +191,15 @@ if [ "${1:-}" = top ]; then
   case "$*" in *pid*) ;; *) echo "Error response from daemon: Couldn't find PID field in ps output" >&2; exit 1 ;; esac
   # The guest's services as sampled on pc: tailscaled is the main process; the supervisor, its daemon and the herdr
   # server hang off the runtime shim (pid 900, outside the guest).
-  printf 'PID PPID COMMAND\\n1 900 tailscaled --tun=userspace-networking\\n3 900 /opt/mise/installs/pitchfork/2.39.0/pitchfork supervisor run\\n4 3 node daemon\\n5 900 /home/dev/.local/bin/herdr-core serve\\n'
+  # Tailscale's per-login monitor (be-child ssh-monitor) also hangs off the main process (sampled on pc).
+  printf 'PID PPID COMMAND\\n1 900 tailscaled --tun=userspace-networking\\n13 1 /usr/local/libexec/dotfiles-v2/tailscaled be-child ssh-monitor --uid=1000\\n3 900 /opt/mise/installs/pitchfork/2.39.0/pitchfork supervisor run\\n4 3 node daemon\\n5 900 /home/dev/.local/bin/herdr-core serve\\n'
   if [ "${ACTIVE_SESSIONS:-false}" = true ] || { [ -e "$PAUSED_STATE" ] && [ "${SSH_APPEARS_ON_PAUSE:-false}" = true ]; }; then
     printf '2 1 tailscaled be-child ssh --login-shell=/bin/bash\\n'
   fi
   [ "${DETACHED_AGENT:-false}" != true ] || printf '6 900 agy --effort max -i task\\n7 6 node mcp\\n'
   [ "${HERDR_PANE:-false}" != true ] || printf '8 5 /bin/zsh -l\\n9 8 claude\\n'
   [ "${UNDER_MAIN:-false}" != true ] || printf '10 1 agy --effort max -i task\\n11 10 node mcp\\n'
+  [ "${PROMPT_NAMES_SERVICE:-false}" != true ] || printf '12 900 agy -i explain /usr/local/bin/opencode serve --service\\n'
   exit 0
 fi
 if [ "${1:-}" = stop ]; then rm -f "$PAUSED_STATE"; exit 0; fi
@@ -578,7 +580,14 @@ def _pending(env: dict[str, str], key: str) -> Path:
 @pytest.mark.parametrize("allow", [False, True])
 @pytest.mark.parametrize(
     "kind",
-    ["ACTIVE_SESSIONS", "ACTIVE_EXECS", "DETACHED_AGENT", "HERDR_PANE", "UNDER_MAIN"],
+    [
+        "ACTIVE_SESSIONS",
+        "ACTIVE_EXECS",
+        "DETACHED_AGENT",
+        "HERDR_PANE",
+        "UNDER_MAIN",
+        "PROMPT_NAMES_SERVICE",
+    ],
 )
 def test_recreate_defers_for_a_guest_with_live_sessions(
     tmp_path: Path, target: str, allow: bool, kind: str
@@ -610,6 +619,8 @@ def test_recreate_defers_for_a_guest_with_live_sessions(
             "HERDR_PANE": "herdr pane 8: zsh",
             # An agent left under tailscaled with no SSH login tree around it (an orphan of a closed login).
             "UNDER_MAIN": "under the guest main 10: agy",
+            # A service name inside an agent's arguments is not that service.
+            "PROMPT_NAMES_SERVICE": "detached 12: agy",
         }
         if kind in expected:
             assert data["detached_sessions"] == 1
