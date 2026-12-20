@@ -8,7 +8,7 @@
 if [ -r "$HOME/.config/dotfiles-v2/vm-env.sh" ]; then
 	mise_restore="from the Mac host run 'mise run vm:up' (reinstalls the pinned mise into /usr/local/bin with packslip)"
 else
-	mise_restore="Mac host: with a GitHub token in GH_TOKEN, run 'sudo --preserve-env=GH_TOKEN /bin/bash ~/.config/mise/assets/mise-install.sh' (reinstalls the pinned mise into /usr/local/bin with packslip; see 'When mise is missing' in docs/mise-services.md)"
+	mise_restore="Mac host: run 'GH_TOKEN=\"\$(gh auth token)\" sudo --preserve-env=GH_TOKEN /bin/bash ~/.config/mise/assets/mise-install.sh' (any GitHub token works in GH_TOKEN; it reinstalls the pinned mise into /usr/local/bin with packslip; see 'When mise is missing' in docs/mise-services.md)"
 fi
 echo "mise-missing: 'mise' is not on PATH ($PATH), so this scheduled job stops (exit 78). Restore: $mise_restore" >&2
 exit 78

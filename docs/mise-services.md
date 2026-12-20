@@ -69,7 +69,8 @@ Two details matter:
 
 - **PATH:** launchd gives agents a bare `PATH`. Without one that contains mise, every pitchfork
   daemon whose `run` calls `mise` exits 127. The agent sets `PATH` itself, and `/usr/bin/env`
-  resolves `mise` through it: `~/.local/bin` on the host, `/usr/local/bin` on the VM.
+  resolves `mise` through it: `/usr/local/bin/mise` on every Mac host and VM. `~/.local/bin` stays in that
+  `PATH` for other user tools, and a leftover `~/.local/bin/mise` there is reported by `mise-sanctioned-path`.
 - **`--force`:** the supervisor runs with `--force`, so it replaces any supervisor that a shell
   started earlier. Daemons with `boot_start = true` come back on their own.
 
@@ -88,7 +89,7 @@ The guard needs a running supervisor. The `dev.mise.pitchfork-supervisor` Launch
 
 | Machine | mise location | Restore |
 |---|---|---|
-| Mac host | `/usr/local/bin/mise` (`packslip --system`) | The shared installer, which needs no mise: with a GitHub token in `GH_TOKEN`, run `sudo --preserve-env=GH_TOKEN /bin/bash ~/.config/mise/assets/mise-install.sh`. While mise still works, `mise run host:mise-install` does the same. |
+| Mac host | `/usr/local/bin/mise` (`packslip --system`) | The shared installer, which needs no mise: `GH_TOKEN="$(gh auth token)" sudo --preserve-env=GH_TOKEN /bin/bash ~/.config/mise/assets/mise-install.sh` (any GitHub token works in `GH_TOKEN`). While mise still works, `mise run host:mise-install` does the same. |
 | VM | `/usr/local/bin/mise` (`packslip --system`) | From the Mac host: `mise run vm:up` (the shared installer holds the pins `PACKSLIP_VER`, `PACKSLIP_MISE_PIN` and `MISE_VER`). |
 | pc | `/usr/local/bin/mise` (`packslip --system`) | From the Mac host: `mise run pc:up`. pc runs no pitchfork; its systemd units call `/usr/local/bin/mise` directly and fail visibly in `systemctl --user --failed`. |
 | Container | `/usr/local/bin/mise` (image layer) | Rebuild: `mise run container:up`. |
