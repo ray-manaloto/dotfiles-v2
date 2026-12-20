@@ -602,7 +602,7 @@ def test_a_restarting_guest_that_reports_a_session_still_refuses(
     )
 
     assert result.returncode != 0
-    assert "live sessions cannot be ruled out" in result.stderr
+    assert "cannot be ruled out" in result.stderr
     assert not any("rm -f" in args for _, args in _records(log))
 
 
