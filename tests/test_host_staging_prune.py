@@ -814,6 +814,12 @@ def test_host_prune_keeps_a_plugin_while_versions_remain(tmp_path: Path) -> None
         "vfox-acme-vfox-badutf", b'full = "\xff"\n', "1.0.0"
     )  # unreadable metadata: kept
     install("vfox-acme-vfox-empty", vfox)  # nothing installed: removed
+    # Pruned down to residue (no version left): the orphan plugin dirs are removed.
+    (install("vfox-acme-vfox-dsstore", None) / ".DS_Store").write_bytes(b"")
+    (install("vfox-acme-vfox-legacy", vfox) / ".mise.backend").write_text(
+        "vfox:acme/vfox-legacy\n"
+    )
+    (install("vfox-acme-vfox-dangling", vfox) / "latest").symlink_to("./9.9.9")
     install(
         "node", b'short = "node"\nfull = "core:node"\n', "24.0.0"
     )  # not the plugin's: removed
@@ -876,5 +882,11 @@ esac
     ):
         assert (plugins / kept).is_dir() and (installs / kept / "1.0.0").is_dir(), kept
     assert not (plugins / "vfox-acme-vfox-empty").exists()
+    for residue in (
+        "vfox-acme-vfox-dsstore",
+        "vfox-acme-vfox-legacy",
+        "vfox-acme-vfox-dangling",
+    ):
+        assert not (plugins / residue).exists(), applied.stdout
     assert not (plugins / "node").exists() and (installs / "node" / "24.0.0").is_dir()
     assert " uninstall --all" not in calls

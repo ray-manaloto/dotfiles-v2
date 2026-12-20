@@ -325,7 +325,8 @@ def plugin_keeps_installs(name: str) -> bool:
     """
     tool_dir = installs_dir / name
     try:
-        entries = [p for p in tool_dir.iterdir() if p.name != ".mise.backend.toml"]
+        # A version is a visible entry that exists: not .DS_Store or legacy .mise.backend metadata, not a dangling link.
+        entries = [p for p in tool_dir.iterdir() if not p.name.startswith(".") and p.exists()]
     except FileNotFoundError:
         return False
     except OSError:
