@@ -522,8 +522,12 @@ and desktop alerts and the weekly heartbeat are unavailable.
 
 `pc:sync` bootstraps only `dotfiles,tools,task`, and `pc:up` installs mise and then runs `pc:sync`.
 Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
-`linux-systemd-units`), so a merged change to pc's system files does not reach the host by itself;
-`mise run pc:doctor` reports it as `pc resources differ` with the command to run.
+`linux-systemd-units`). The nightly `pc:update --scheduled` window applies them (D156, see
+[pc updates](#pc-updates)): it runs `pc:apply-system --apply --allow-runner-change --unattended`, so a
+merged change to pc's system files reaches the host the next night without a manual step. Until then, and for
+the content the nightly run holds (firewall content without a check, a slot not declared running, a slot table with an
+undeclared live slot, a user systemd unit), `mise run pc:doctor` reports the drift as
+`pc resources differ` with the command to run.
 
 After syncing the merged D46 change, the owner can install and load the pc development
 sysctls with `mise run pc:apply-system --apply --allow-runner-change && ssh -t pc sudo sysctl -p /etc/sysctl.d/90-dotfiles-dev.conf`.
@@ -534,9 +538,11 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
 1. It takes the `pc-sync.lock` flock, requires a clean checkout on `main` whose HEAD is contained in
    `origin/main`, requires `~/.config/mise` linked to that checkout, and exits 4 when pc is offline.
    It never advances the checkout; run `pc:sync` first to pick up a merged change.
+
 2. It prints `mise bootstrap plan` classified (`CHANGE`, `RUNNER`, `MANUAL`, `REFUSE`, `RESTART`) plus
    user-unit drift from `mise bootstrap linux systemd-units status --json` and the
    `--only files,services,firewall,linux-systemd-units --dry-run` output. Without `--apply` it stops here.
+
 3. Only an allowlist of resources applies without a flag (smartd, scrutiny, disk-health, the hw-watch
    and hw-heartbeat units, the agents-secrets service and timer, the btrfs scrub timer, the cooling scripts; cooling services need the flag). Every other file, directory,
    service or firewall resource (`gha-slot*`, `gha-fence*`, `/etc/gha-runner/*`, `/etc/ufw/*`,
@@ -549,6 +555,7 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
    does not come back). Residual risk: `gha-slot` has no maintenance hook, so a job accepted between the final idle
    check and the stop completing is cancelled by the stop; it never runs beside the apply. A classifier
    crash or unknown exit code also refuses (exit 6).
+
 4. `--apply` runs `mise bootstrap --only files`, `daemon-reload`, then
    `--only services,firewall`. When a user unit differs, the task then runs `--only linux-systemd-units`.
    This part acts on every declared user unit, so the runner guard checks all their names. Files do not notify services, so the task itself runs
@@ -556,9 +563,68 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
    (`smartd`, `scrutiny`, the `hw-watch` and `hw-heartbeat` timers), even when a later stage failed (exit 9). Restarts are queued in
    `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
    queued, the next `--apply` retries them (even on a clean plan) and drops each entry only when its restart
-   succeeds. It never restarts `gha-fence` or the cooling units.
+   succeeds. It never restarts the cooling units, and `gha-fence` or `ufw` only under `--unattended` or from
+   a restart that such a run left queued (item 7).
+
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
+
+6. `--unattended` (what the nightly run passes) refuses the whole run with exit 6 and one line per held resource:
+   - `FIREWALL` when firewall content the run has no check for would change: a `firewall` resource, or a file
+     or service whose name carries `ufw`, `fence`, `netguard`, `iptables`, `nftables` or `firewall` and is
+     not one of the seven below.
+   - `HELD` for a `gha-slot@*` service whose declared state is not `running`. The task starts every slot it
+     drained again, so stopping a slot stays the operator's procedure (explicit stop first, step 8 of the
+     slot rollback above).
+   - `HELD` for `/etc/gha-runner/runner.json` when the live file names a slot the declared file does not
+     (a qualification candidate added with `gha-slot slot add`, which the apply would remove), or when the
+     two slot tables cannot be compared. The run holds the lock `gha-slot slot add` takes (a lock on the
+     runner config directory) from that comparison until it exits, so a candidate cannot be added in between;
+     while `gha-slot` holds it the run exits 75 and the next slot tries again.
+   - `SELF` for any user systemd unit (`linux-systemd-unit`) that would change. The nightly run is itself
+     one of these units and the units stage has no name filter, so applying them from inside the run could
+     stop the run half way. Apply them by hand with `pc:apply-system --apply --allow-runner-change`.
+
+   The by-hand apply runs without `--unattended`, so it does not hold a slot change: when a `HELD` line is
+   printed with a `FIREWALL` or `SELF` line, finish the slot procedure first (the task prints the by-hand
+   command only when no slot is held).
+
+   Bootstrap applies by part and has no per-file filter, so one held resource holds the other changes of that
+   night too. Without the flag the task behaves as before.
+
+7. `--unattended` applies the declared firewall content (D157): `/etc/ufw/before.rules`,
+   `/etc/ufw/after.rules`, `/etc/gha-runner/fence.rules`, `/etc/gha-runner/fence6.rules`,
+   `/etc/systemd/system/gha-fence.service`, and the `ufw` and `gha-fence.service` services. Each prints an
+   `FWAPPLY` line. A manual run without the flag does neither of the two steps below for a change of its own: it writes the
+   files unchecked and restarts neither unit, as before.
+   - **Check before anything changes.** With `--apply`, before a slot is stopped or a file is written, the
+     task parses all four declared rule files (`CHECK` lines) with `sudo -n iptables-restore --test --noflush`
+     (`ip6tables-restore` for `fence6.rules`). The tool builds the ruleset and commits nothing. One rejected
+     file ends the run with exit 6 and `firewall check failed`; nothing is applied. The check catches what
+     the tool cannot parse (an unknown option, a bad port or address). It does not catch a rule that names a
+     chain missing at load time, and it cannot tell a valid rule that blocks Tailscale or SSH. Measured on
+     pc on 2026-12-19 (iptables 1.8.13, nf_tables): the four declared files parse with exit 0 under
+     `sudo -n`, a copy with an unknown option or a bad port is rejected with exit 2, a copy with a rule for
+     a chain that does not exist passes, and the loaded ruleset is the same before and after.
+   - **Restart after the files stage.** A changed rule file or fence unit file queues `ufw.service` or
+     `gha-fence.service` in the same restart queue as the other units: restarted only when it was active
+     before, while the slots are still drained, and kept queued until a restart succeeds. A later `--apply`
+     that finds one of the two still queued (the plan may be clean by then) runs the four checks and the
+     slot drain again before it retries the restart, defers with exit 5 while a slot is busy, and refuses
+     (exit 6) without `--allow-runner-change`; this is the one case in which a manual apply restarts them.
+     The fence unit file itself has no check: a unit that fails to start leaves the rules loaded before.
+   - **A failed restart** ends the task with exit 9 after the slots are started again. `gha-fence` loads each
+     table in one `iptables-restore` commit and has no stop action, so a load that fails leaves the rules
+     that were loaded before. `ufw.service` has no reload: a restart runs `ufw-init stop`, which removes
+     ufw's chains and sets the built-in policies to ACCEPT, and then `ufw-init start`, which sets the default
+     policies again (input and forward DROP on pc) and loads `before.rules`, the user rules and `after.rules`
+     one file after another, reporting an error after loading what it could. A file that fails there
+     leaves ufw partly loaded, possibly with input dropped and the accept rules of `before.rules` missing,
+     until someone restarts it with a good file. There is no rollback: the earlier file content is not kept
+     by the task, and no test of a failed ufw start has been run on pc.
+
+On the pc host itself (`MISE_ENV` holds `pc`) the task runs its payload directly instead of over `ssh pc`,
+which does not resolve from pc.
 
 ## pc updates
 
@@ -571,14 +637,81 @@ This replaces the earlier rule that upgrading pc needs owner approval each time.
 |---|---|
 | `mise run pc:update --detect` | Hourly detector (`pc-update-detect.timer`). Runs `checkupdates` on a temporary database, keeps the relevant classes (kernel, firmware and drivers; container runtime and tailscale; mise and jdx tooling; Omarchy), checks `arch-audit`, Omarchy tags and the `actions/runner` release, and writes `~/.local/state/dotfiles-v2/pc-update/detect.json`. |
 | `mise run pc:update --plan` | Runs the detector (refreshing `detect.json`) and prints what a run would do. Stops and restarts nothing. |
-| `mise run pc:update --dry-run` | The same preflight and a report of what would be drained and stopped. Takes Omarchy's lock and refreshes `detect.json`, but stops nothing, writes no run state and sends no notice. |
-| `mise run pc:update` | The update: take Omarchy's lock, drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly and list any that had a live agent, run `omarchy update -y` (never `pacman`), reboot only when the reboot marker or a kernel mismatch says so, then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
-| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active. |
+| `mise run pc:update --dry-run` | The same preflight and a report of what would be applied, rebuilt, drained and stopped: a `system-files` step (the `pc:apply-system` preview: `nothing to apply` or the changes it would apply) and a `runner-image` step (`current` or the rebuild it would do). Takes Omarchy's lock and refreshes `detect.json`, but applies nothing, builds nothing, stops nothing, writes no run state and sends no notice. |
+| `mise run pc:update` | The update: take Omarchy's lock, apply declared system files and rebuild a stale runner image (below), drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly and list any that had a live agent, run `omarchy update -y` (never `pacman`), reboot only when the reboot marker or a kernel mismatch says so, then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
+| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update, declared system-file drift or a stale runner image is pending, and it defers when a runner job is active. |
 | `/usr/local/sbin/hw-notify` | Carries the report to the owner (via `sudo -n`). |
 | doctor `pc-updates-current` | Red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours. Skipped in repo scope and when pc is unreachable. |
 
-The schedules are mise-declared systemd user timers <!-- env-policy: ok the supervisor that runs pitchfork cron exists only on the Mac host and VM, a mechanism --> like `host-reclaim` and `harness-upgrade`. Apply them with
-`mise run pc:apply-system --apply` (add `--allow-runner-change` for the runner Dockerfile).
+The schedules are mise-declared systemd user timers <!-- env-policy: ok the supervisor that runs pitchfork cron exists only on the Mac host and VM, a mechanism --> like `host-reclaim` and `harness-upgrade`. The nightly
+window does not apply a change to them: it holds it (the `SELF` line under
+[Applying system files](#applying-system-files)) and tells the owner; `mise run pc:apply-system --apply`
+(add `--allow-runner-change` for runner content) applies one.
+
+### System files and the runner image in the window (D156)
+
+Every run (`--scheduled`, manual and `--dry-run`) first previews declared system files with
+`pc:apply-system --allow-runner-change --unattended` and reads the runner image record. Both are
+non-mutating and run before any slot is touched.
+
+- **System files.** When the preview shows changes, the run applies them with the same task and `--apply`,
+  inside Omarchy's update lock. `pc:apply-system` keeps its own guards: it refuses while a slot runs a job,
+  stops the idle slots for the apply and starts them again. `pc:update` does not drain first, because the
+  declared slot services are `running` and a slot it had stopped would itself read as drift. Exit 3, 5 or 75
+  from the task (checkout not a clean `main`, busy slot, sync lock held) defers to the next 30-minute slot
+  without a failure backoff. An answer the helper does not recognise is never read as a clean host: a failed
+  apply is a failed run (one notice, then the 20-hour backoff), while a preview that cannot be read on a night
+  with no update pending waits for the next slot, so one network blip does not hold a real update back.
+  A blocker that stays for three consecutive slots (exit 3, an unreadable preview, an unreadable image
+  state) is told to the owner once (`system-stuck.json` keeps the streak).
+- **Declared firewall content is applied (D157).** The ufw rule files, the gha-fence rules and unit, and
+  the two services are parsed first, applied, and `ufw` or `gha-fence` is restarted onto a changed file
+  (item 7 of [Applying system files](#applying-system-files) says what the check covers and what a failed
+  restart leaves). The report names the restarted units and says that firewall content was among the
+  changes. A rejected rule file or a failed restart is a failed run: one notice, then the 20-hour backoff.
+  That run stops there: no slot or container is stopped and no `omarchy update` or reboot follows, because
+  a boot would start ufw from the same file. The same holds for an apply that timed out with firewall
+  content in it, and on every later night while a restart of `ufw` or `gha-fence` is still queued (the
+  task prints `FWAPPLY queue:firewall-restart` first thing) and that night's run did not get it through:
+  a failed preview or apply ends the run as failed, a busy slot or a hold waits for the next slot, and
+  no OS update runs either way. A hold does not clear by itself, so held content next to a queued firewall
+  restart keeps OS updates stopped until the owner resolves the hold; the hold notice names the held
+  resources and does not say that OS updates wait, too.
+  Residual risk: a rule file that parses and still blocks the tailnet takes pc off the network with nobody
+  watching, and the notice may not get out; the run does not test reachability.
+- **Other firewall content is held.** A `firewall` resource or a firewall file or unit outside that list
+  has no check, so `--unattended` makes the task refuse the night's apply, including the other changes of
+  that night. The owner gets one notice per distinct set of held resources saying so, and `pc:doctor` stays
+  red until `mise run pc:apply-system --apply --allow-runner-change` is run by hand (after the slot
+  procedure, when a slot change is held the same night).
+- **Two runner slot changes are held the same way.** A `gha-slot@*` service not declared `running` (the
+  task would start the slot again after its drain, and the next slot would apply again), and a runner config
+  on pc with a slot the declaration lacks (a temporary qualification candidate, which the declared file would
+  overwrite). Both stay the operator's documented procedures.
+- **User systemd units are held, too** (the `SELF` line above), with the by-hand apply as the remedy, under
+  the same condition.
+- **An apply that leaves a slot stopped ends the run.** Exit 7 from the task (a drained slot did not start
+  again, or a slot restarted under it) is a failed run that stops no further slot or container and runs no
+  `omarchy update`.
+- **A held sync lock defers the whole run.** When `pc:apply-system` answers 75 (another `pc:sync` or
+  `pc:apply-system`, or a `gha-slot` config edit, holds its lock), the run stops no slot or container and runs
+  no `omarchy update` under it; the next slot tries again.
+- **A timed-out apply is waited for.** The apply runs in its own process group. After 30 minutes the group
+  gets SIGTERM (the task's exit trap starts the drained slots again) and the run waits up to 10 more minutes
+  for every child to end. If something still runs, the run stops there with a failure notice: no slot or
+  container is stopped and no `omarchy update` runs under a live apply.
+- **Runner image.** Before this change nothing rebuilt `local/gha-runner` after its Dockerfile changed: the
+  only builder is the manual `sudo gha-slot build` (`docker build -t <image> -f /etc/gha-runner/Dockerfile`).
+  The run now rebuilds when `~/.local/state/dotfiles-v2/pc-update/runner-image.json` does not name the sha256
+  of the Dockerfile on pc and the current image id; the record is written only after a successful build, so a
+  failed build, a hand-applied Dockerfile and the first run all rebuild. Build first, swap after:
+  `docker build -t` moves the tag only on success, so a failed build leaves the old image and the running
+  slots as they were. After a successful build the run drains the idle slots and starts them again so they
+  take the new image (a busy slot takes it at its next job).
+- **Scope of a system-only night.** With no relevant update and no reboot owed, a scheduled run stops no
+  container and runs no `omarchy update`.
+- **Report.** The owner's notice ends with `system files: ...; runner image: ...` (what was applied and
+  rebuilt, `nothing to apply`, or why a step was held or failed). A tick that changes nothing stays silent.
 
 `/etc/gha-runner/Dockerfile` is tracked at `unix/home/.config/mise/assets/pc/gha-runner.Dockerfile`
 and Renovate bumps its `RUNNER_VERSION`, `MISE_VERSION`, `SCCACHE_VERSION` and `UV_VERSION`

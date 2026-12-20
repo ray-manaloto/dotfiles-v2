@@ -5,12 +5,13 @@
 #USAGE flag "--dry-run" help="Describe the task without connecting"
 #USAGE flag "--apply" help="Apply after the preview; without it the task only previews"
 #USAGE flag "--allow-runner-change" help="Permit gha-slot, gha-fence, ufw or firewall content to change (refused while any slot runs a job or is unmatched; active slot units are stopped for the apply and started again, never restarted by the task otherwise)"
+#USAGE flag "--unattended" help="For the nightly pc:update: refuse the whole run (exit 6, FIREWALL, HELD or SELF lines) when a user systemd unit would change, when firewall content other than the declared ufw and gha-fence files and services would change (those are parsed with ip[6]tables-restore --test first, applied, and ufw or the gha-fence restarted onto a changed file), when a gha-slot service is not declared running, or when the runner config on pc has a slot that is not declared"
 # pc:sync applies only `dotfiles,tools,task`; pc:up only installs mise and runs pc:sync. This is the one
 # path that applies the `files`, `services` and `firewall` parts, from the checkout pc:sync maintains
 # (same lock, clean tree, on main, HEAD contained in origin/main; the checkout is never advanced here).
 # Exit codes: 3 refused by the clean-tree or monotonic guard, 4 target offline, 5 a runner slot is busy
-# or its state unknown, 6 refused by the classifier (runner content without --allow-runner-change, or an
-# unknown resource), 7 a gha-slot ActiveEnterTimestamp moved, 8 drift remains after apply, 9 a bootstrap stage failed, 75 another
+# or its state unknown, 6 refused by the classifier (runner content without --allow-runner-change, content
+# that --unattended holds for the owner, or an unknown resource), 7 a gha-slot ActiveEnterTimestamp moved, 8 drift remains after apply, 9 a bootstrap stage failed, 75 another
 # pc:sync/pc:apply-system holds the lock. Restarts: mise files do not notify services, so after the apply the
 # task runs `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
 # (smartd, scrutiny, hw-watch and hw-heartbeat timers). Runner units and cooling units are never restarted.
@@ -20,27 +21,51 @@ host="${usage_host:-pc}"
 mode=preview
 [[ ${usage_apply:-false} == true ]] && mode=apply
 allow="${usage_allow_runner_change:-false}"
+unattended="${usage_unattended:-false}"
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
 if [[ ${usage_dry_run:-false} == true ]]; then
 	echo "pc:apply-system dry-run ($host, $mode): lock, require a clean checkout on main contained in origin/main, print mise bootstrap plan and dry-run for files,services,firewall,linux-systemd-units, refuse runner/ufw changes unless --allow-runner-change and no slot busy, then (with --apply) mise bootstrap --only files then services,firewall and changed systemd user units (linux,pc) and reload-or-restart only the changed non-runner units; fail if any gha-slot ActiveEnterTimestamp moved"
 	exit 0
 fi
 taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=tasks/lib/pc-host.sh
+source "$taskdir/../lib/pc-host.sh"
 helper_b64=$(base64 <"$taskdir/../py/pc_system_apply.py" | tr -d '\n')
-if ! ssh "${ssh_opts[@]}" -- "$host" true </dev/null >/dev/null 2>&1; then
+# On the pc host itself (the nightly pc:update runs there) the payload runs directly: `ssh pc` does not
+# resolve from pc. Every other caller keeps the ssh path and its options.
+on_host=false
+if [[ $host == pc ]] && pc_on_host; then on_host=true; fi
+if [[ $on_host == false ]] && ! ssh "${ssh_opts[@]}" -- "$host" true </dev/null >/dev/null 2>&1; then
 	echo "pc:apply-system: ${host} is offline (ssh connect failed); nothing applied" >&2
 	exit 4
 fi
-ssh "${ssh_opts[@]}" -- "$host" /bin/bash -euo pipefail -s -- "$mode" "$allow" "$helper_b64" <<'REMOTE'
+on_target() {
+	if [[ $on_host == true ]]; then
+		pc_run "$host" "$@"
+	else
+		ssh "${ssh_opts[@]}" -- "$host" "$@"
+	fi
+}
+on_target /bin/bash -euo pipefail -s -- "$mode" "$allow" "$helper_b64" "$unattended" <<'REMOTE'
 mode=${1:?}
 allow=${2:?}
 helper_b64=${3:?}
+unattended=${4:-false}
 lock_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2"
 mkdir -p "$lock_dir"
 exec 9>"$lock_dir/pc-sync.lock"
 if ! flock -n 9; then
 	echo "pc:apply-system: another sync holds $lock_dir/pc-sync.lock" >&2
 	exit 75
+fi
+# A firewall restart still queued from an earlier unattended run (it failed, or the run was cut after the
+# files stage) is retried by an apply on a plan that may be clean. The FWAPPLY line tells the caller that
+# firewall content is in play although the plan no longer says so; it is printed first, so every later
+# exit of this task (a dirty checkout, an unreadable plan, a busy slot) still carries it.
+fw_queued=0
+if grep -qxE 'ufw\.service|gha-fence\.service' "$lock_dir/apply-system.pending-restarts" 2>/dev/null; then
+	fw_queued=1
+	echo "FWAPPLY queue:firewall-restart (retry of a restart queued by an earlier run)"
 fi
 case ":$PATH:" in
 *:/usr/local/bin:*) ;;
@@ -83,6 +108,30 @@ plan_json="$lock_dir/apply-system.plan.json"
 units_json="$lock_dir/apply-system.units.json"
 classify_flags=()
 [[ $allow == true ]] && classify_flags+=(--allow-runner-change)
+if [[ $unattended == true ]]; then
+	# The classifier holds a runner config whose live copy has a slot the declaration lacks (a qualification
+	# candidate added with `gha-slot slot add`). The live file is root-only: hand over its slot names alone.
+	# An unreadable file leaves the list empty, which the classifier reads as "cannot compare" and holds.
+	live_slots="$lock_dir/apply-system.live-slots.json"
+	runner_config="${PC_APPLY_RUNNER_CONFIG:-/etc/gha-runner/runner.json}"
+	# `gha-slot slot add` edits the runner config under a lock on its directory (lock_conf in gha-slot).
+	# Hold the same lock from this read until the task exits, so a candidate cannot be added between the
+	# comparison and the files stage: one committed first is seen and held, a later one waits for this run.
+	# The braces keep 2>/dev/null off the shell itself: on a bare `exec` it would silence the whole task.
+	if { exec 8<"$(dirname -- "$runner_config")"; } 2>/dev/null; then
+		if ! flock -n 8; then
+			echo "pc:apply-system: gha-slot is editing the runner config; try again" >&2
+			exit 75
+		fi
+	else
+		echo "pc:apply-system: cannot open the runner config directory to lock it; nothing applied" >&2
+		exit 6
+	fi
+	# A `slots` that is not a table (an array has keys, too) fails here and is held like an unreadable file.
+	sudo -n jq -c '.slots | if type == "object" then keys else error("no slot table") end' \
+		"$runner_config" </dev/null >"$live_slots" 2>/dev/null || : >"$live_slots"
+	classify_flags+=(--unattended "--live-slots=$live_slots" "--declared-runner=$target/assets/pc/runner.json")
+fi
 
 plan() {
 	# `plan -J` prints the report even when a resource is unknown; the classifier refuses what it cannot read.
@@ -207,7 +256,9 @@ restore_slots() {
 on_exit() {
 	local rc=$?
 	trap - EXIT
-	if ((${#drained[@]})); then restore_slots || { ((rc)) || rc=7; }; fi
+	# A slot that did not start again is exit 7 whatever the run was ending with: 5 (busy) or 75 (lock)
+	# would read as "try again later" while a slot stays stopped.
+	if ((${#drained[@]})); then restore_slots || rc=7; fi
 	exit "$rc"
 }
 trap on_exit EXIT
@@ -257,7 +308,36 @@ if [[ $mode != apply ]]; then
 	echo "pc:apply-system: preview only; rerun with --apply to apply the changes above"
 	exit 0
 fi
-if grep -q '^RUNNER ' "$lock_dir/apply-system.decision"; then
+# Firewall content of an unattended run (D157): parse every declared rule file with the restore tool's own
+# --test mode (it builds the ruleset and commits nothing) before a slot is stopped or a file is written.
+# This catches what the tool cannot parse (a bad option, port or address); it does not catch a rule that
+# names a chain missing at load time, nor a valid rule that blocks the wrong traffic.
+# A queued firewall restart (fw_queued above) gets the same checks and the same drain as the change
+# itself, and is never retried without the runner flag.
+if ((fw_queued)) && [[ $allow != true ]]; then
+	echo "pc:apply-system: a firewall restart is queued from an earlier unattended run; rerun with --allow-runner-change (the idle slots are stopped for it)" >&2
+	exit 6
+fi
+checks=$(sed -n 's/^CHECK //p' "$lock_dir/apply-system.decision")
+if ((fw_queued)) && [[ -z $checks ]]; then
+	checks=$'iptables-restore fence.rules\nip6tables-restore fence6.rules\niptables-restore ufw-before.rules\niptables-restore ufw-after.rules'
+fi
+while read -r tool asset; do
+	[[ -n $tool ]] || continue
+	case "$tool $asset" in
+	"iptables-restore fence.rules" | "ip6tables-restore fence6.rules" | "iptables-restore ufw-before.rules" | "iptables-restore ufw-after.rules") ;;
+	*)
+		echo "pc:apply-system: unknown firewall check; nothing applied" >&2
+		exit 6
+		;;
+	esac
+	if ! sudo -n "$tool" --test --noflush <"$target/assets/pc/$asset"; then
+		echo "pc:apply-system: firewall check failed: $tool --test rejects the declared $asset; nothing applied" >&2
+		exit 6
+	fi
+	echo "firewall check: the declared $asset parses ($tool --test)"
+done <<<"$checks"
+if grep -q '^RUNNER ' "$lock_dir/apply-system.decision" || ((fw_queued)); then
 	echo "--- runner slots (recheck right before applying) ---"
 	check_slots_settled
 	if ((slots_busy)); then
