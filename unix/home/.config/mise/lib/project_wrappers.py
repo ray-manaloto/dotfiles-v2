@@ -21,7 +21,8 @@ from pathlib import Path
 
 PROJECT_OWNER = "ray-manaloto"
 _OWNED_ORIGIN = re.compile(
-    rf"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/){PROJECT_OWNER}/[^/]+?(?:\.git)?/?$",
+    # Matched against shown_origin(), which drops userinfo (git@, tokens), so the forms carry no user part.
+    rf"^(?:https://github\.com/|github\.com:|ssh://github\.com/){PROJECT_OWNER}/[^/]+?(?:\.git)?/?$",
     re.IGNORECASE,
 )
 OWNED, NOT_OWNED, UNKNOWN = "owned", "not-owned", "unknown"
@@ -65,7 +66,8 @@ def config_origin(config: Path) -> tuple[str, str | None]:
         return UNKNOWN, None
     url = proc.stdout.strip()
     if proc.returncode == 0 and url:
-        return (OWNED if _OWNED_ORIGIN.fullmatch(url) else NOT_OWNED), url
+        # Match without any credentials the URL embeds (https://<token>@github.com/ray-manaloto/x is still owned).
+        return (OWNED if _OWNED_ORIGIN.fullmatch(shown_origin(url)) else NOT_OWNED), url
     if (
         proc.returncode == 1 and not proc.stderr.strip()
     ):  # a confirmed checkout with no origin remote

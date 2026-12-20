@@ -910,6 +910,11 @@ def test_host_hygiene_probe_timeout_fails_and_says_it_timed_out(
         ("git@github.com:ray-manaloto/cpp-core.git", "owned"),
         ("ssh://git@github.com/Ray-Manaloto/cpp-core/", "owned"),
         ("https://github.com/thehumanworks/bootstrap.git", "not-owned"),
+        (
+            "https://x-access-"
+            + "token:not-a-real-one@github.com/ray-manaloto/cpp-core.git",
+            "owned",
+        ),
         ("https://github.com.evil.example/ray-manaloto/x.git", "not-owned"),
     ],
 )

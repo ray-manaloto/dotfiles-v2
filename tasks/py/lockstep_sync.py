@@ -790,9 +790,11 @@ def rerun_check(
     ) as exc:  # a timeout, or the leaf being stopped: take the whole group down
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
+        partial, _ = proc.communicate()
         if not isinstance(exc, subprocess.TimeoutExpired):
             raise
+        for line in (partial or "").splitlines():  # what it printed before it hung
+            log.write(f"rerun| {line}\n")
         log.write(f"rerun| timed out after {timeout:.0f}s\n")
         return 124
     finally:
