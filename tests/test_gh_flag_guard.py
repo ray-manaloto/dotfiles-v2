@@ -47,6 +47,7 @@ def env(tmp_path: Path) -> dict:
     (hooks / "gh-flag-guard.py").symlink_to(GUARD)
     work = tmp_path / "work"
     work.mkdir()
+    (home / "notes.md").write_text("notes\n")
     (work / "body.md").write_text("hello\n")
     (work / "leak.md").symlink_to("/etc/passwd")
     scratch = tmp_path / "scratch"
@@ -120,6 +121,39 @@ DENY = [
     "gh pr review 1 -c -F /etc/passwd",
     "gh pr close 1 -c bye -d",
     "gh pr -R o/r close 1 --delete-branch",
+    # second review: brace expansion, ~+/~- forms, wrapper option values, continuations
+    "gh pr close 1 {-d,}",
+    "gh pr close 1 --delete-bran{ch,}",
+    "gh issue comment 1 --body-fil{e,} /etc/passwd",
+    "gh issue comment 1 --body-fil{e,}=/etc/passwd",
+    'gh issue comment 1 --body-""file ~+/' + "../" * 24 + "etc/passwd",
+    "gh issue create -t t --attach ~-/x",
+    'env -u FOO gh pr close 1 -"d"',
+    'nice -n 5 gh pr close 1 -"d"',
+    'timeout -k 1 5 gh pr close 1 -"d"',
+    'xargs -n 1 gh pr close -"d"',
+    'gh pr close 1 \\\n-"d"',
+    "gh pr close 1 --delete-\\\nbranch",
+    "gh 2>/dev/null pr close 1 -d",
+    # command position that is not a plain word
+    "{ gh pr close 1 -d; }",
+    "! gh pr close 1 -d",
+    "if true; then gh pr close 1 -d; fi",
+    "eval gh pr close 1 \"'-d'\"",
+    "bash -c -- 'gh pr close 1 -d'",
+    "bash -s <<< 'gh pr close 1 -d'",
+    "sh <<'X'\ngh pr close 1 '-d'\nX",
+    "cat <<EOF\n$(gh pr close 1 '-d')\nEOF",
+    "$(echo gh) pr close 1 -d",
+    "g=gh; $g pr close 1 -d",
+    "c=close; gh pr $c 1 -d",
+    "echo 'gh pr close 1 -d' | xargs -I{} sh -c '{}'",
+    # file flags: =path, races and moved working directories, missing files, word splitting
+    "gh issue comment 1 -F=/etc/passwd",
+    "ln -sf /etc/passwd ok2.md && gh issue comment 1 --body-file ok2.md",
+    "export PWD=/etc; gh issue comment 1 --body-file passwd",
+    "gh issue comment 1 --body-file missing.md",
+    "gh pr review 1 --body $X",
 ]
 
 ALLOW = [
@@ -132,6 +166,11 @@ ALLOW = [
     "gh pr create --title 'Fix -d thing' --body 'see -F'",
     "ls -la && echo github",
     "gh api repos/o/r/pulls/1",
+    'gh pr create --assignee "@me" --label "$L" --body x',
+    'gh discussion list --category "$C"',
+    'gh pr create --body "$(cat body.md)" --head "$BRANCH"',
+    "gh issue comment 1 --body-file ~/notes.md",
+    "gh pr view 1 && cat <<'EOF'\nI don't mind\nEOF",
 ]
 
 
