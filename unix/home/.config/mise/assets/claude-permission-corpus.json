@@ -1053,6 +1053,45 @@
     {
       "command": "gh issue create --title t --body b",
       "verdict": "allow"
+    },
+    {
+      "command": "gh api repos/o/r/git/refs/heads/x -iXDELETE",
+      "verdict": "ask",
+      "reason": "A bundled write flag after -i (gh api's only boolean short flag) is still a write; asked (security review of #1059)."
+    },
+    {
+      "command": "gh api repos/o/r/pulls/1/merge -iXPUT",
+      "verdict": "ask",
+      "reason": "A bundled write flag after -i (gh api's only boolean short flag) is still a write; asked (security review of #1059)."
+    },
+    {
+      "command": "gh api repos/o/r/contents/f -iXPUT",
+      "verdict": "ask",
+      "reason": "A bundled write flag after -i (gh api's only boolean short flag) is still a write; asked (security review of #1059)."
+    },
+    {
+      "command": "gh api repos/o/r/issues -ifa=b",
+      "verdict": "ask",
+      "reason": "A bundled write flag after -i (gh api's only boolean short flag) is still a write; asked (security review of #1059)."
+    },
+    {
+      "command": "gh api repos/o/r/issues -iiFa=@secret.txt",
+      "verdict": "ask",
+      "reason": "A bundled write flag after -i (gh api's only boolean short flag) is still a write; asked (security review of #1059)."
+    },
+    {
+      "command": "gh api -iXDELETE repos/o/r/git/refs/heads/x",
+      "verdict": "ask",
+      "reason": "A bundled write flag after -i (gh api's only boolean short flag) is still a write; asked (security review of #1059)."
+    },
+    {
+      "command": "gh api repos/o/r -iHAccept:x",
+      "verdict": "ask",
+      "reason": "A bundled write flag after -i (gh api's only boolean short flag) is still a write; asked (security review of #1059)."
+    },
+    {
+      "command": "gh api repos/o/r/pulls/1 -i",
+      "verdict": "allow"
     }
   ],
   "known_gaps": [
