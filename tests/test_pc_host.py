@@ -27,7 +27,7 @@ def offline_env(tmp_path: Path) -> dict[str, str]:
         # ssh drains stdin so the piped token and script writer never gets SIGPIPE.
         # mise answers `config get` with a fixed floor so pc:up has one to send.
         tail = (
-            "cat >/dev/null\n"
+            'case "$*" in *"uname -sm") echo "Linux x86_64"; exit 0;; esac\ncat >/dev/null\n'
             if command == "ssh"
             else '[ "$1" = config ] && echo 2026.1.1\nexit 0\n'
         )
@@ -214,6 +214,7 @@ def test_upgrade_requires_opt_in(opt_in: bool, offline_env: dict[str, str]) -> N
         c for c in calls.read_text().splitlines() if not c.startswith("config get")
     ]
     expected = [
+        "-n -o BatchMode=yes -- fixture uname -sm",
         "-o BatchMode=yes -- fixture /bin/bash -s -- 2026.1.1",
         "run pc:sync --host fixture",
     ]

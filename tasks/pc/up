@@ -28,6 +28,12 @@ fi
 # host:mise-install is the one install/forward step on every machine; pc gets it with the floor (min_version of the
 # global mise config) as $1, because the remote has no mise config yet.
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# pc is an x86_64 Linux host; never provision a root mise for another platform by a mistyped --host.
+platform="$(ssh -n -o BatchMode=yes -- "$host" uname -sm)"
+if [[ $platform != "Linux x86_64" ]]; then
+	echo "pc:up: $host reports '$platform', not 'Linux x86_64'; nothing was changed" >&2
+	exit 1
+fi
 floor="$(mise config get --file "$here/../../unix/home/.config/mise/config.toml" min_version)"
 ssh -o BatchMode=yes -- "$host" "/bin/bash -s -- $(printf '%q' "$floor")" <"$here/../../unix/home/.config/mise/tasks/host/mise-install"
 exec mise run pc:sync --host "$host"
