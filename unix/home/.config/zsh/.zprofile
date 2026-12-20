@@ -15,7 +15,7 @@ if ((! $+commands[mise])); then
 	elif [[ -r "$HOME/.config/dotfiles-v2/pc-env.sh" ]]; then
 		_mise_restore="from the Mac host run 'mise run pc:up'"
 	else
-		_mise_restore="Mac host: no repo task yet; reinstall the pinned standalone mise at ~/.local/bin/mise"
+		_mise_restore="Mac host: with a GitHub token in GH_TOKEN, run 'sudo --preserve-env=GH_TOKEN /bin/bash ~/.config/mise/assets/mise-install.sh'"
 	fi
 	print -u2 -r -- "warning: 'mise' is not on PATH; mise tools, tasks and any scheduled jobs fail until it is restored. Restore: ${_mise_restore} (dotfiles-v2 docs/mise-services.md \"When mise is missing\")."
 	unset _mise_restore

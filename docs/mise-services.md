@@ -88,8 +88,8 @@ The guard needs a running supervisor. The `dev.mise.pitchfork-supervisor` Launch
 
 | Machine | mise location | Restore |
 |---|---|---|
-| Mac host | `~/.local/bin/mise` (pinned standalone) | No repo task yet; codifying one is option B of the 2026-12-19 packslip incident follow-up. Until then the owner reinstalls the pinned standalone mise (`MISE_VER` in `tasks/vm/up`) at `~/.local/bin/mise` by hand. |
-| VM | `/usr/local/bin/mise` (`packslip --system`) | From the Mac host: `mise run vm:up` (pinned `PACKSLIP_VER`, `PACKSLIP_MISE_PIN`, `MISE_VER`). |
+| Mac host | `/usr/local/bin/mise` (`packslip --system`) | The shared installer, which needs no mise: with a GitHub token in `GH_TOKEN`, run `sudo --preserve-env=GH_TOKEN /bin/bash ~/.config/mise/assets/mise-install.sh`. While mise still works, `mise run host:mise-install` does the same. |
+| VM | `/usr/local/bin/mise` (`packslip --system`) | From the Mac host: `mise run vm:up` (the shared installer holds the pins `PACKSLIP_VER`, `PACKSLIP_MISE_PIN` and `MISE_VER`). |
 | pc | `/usr/local/bin/mise` (`packslip --system`) | From the Mac host: `mise run pc:up`. pc runs no pitchfork; its systemd units call `/usr/local/bin/mise` directly and fail visibly in `systemctl --user --failed`. |
 | Container | `/usr/local/bin/mise` (image layer) | Rebuild: `mise run container:up`. |
 
