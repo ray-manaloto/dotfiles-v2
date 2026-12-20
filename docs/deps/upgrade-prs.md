@@ -79,10 +79,11 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
 - **mise version.** The mise-action step sets `version` (moved by the `mise` group) and `min_version` (the
   repository floor, doctor `mise-version-parity`): an older mise has no `--group` or `--pr-rebase` and ignores
   `[upgrade_prs]`.
-- **Credentials.** The OIDC request variables (which mint a fresh App token through the federation) are unset in
-  every run step after the App token step. `MISE_NO_HOOKS` stops config-level hooks only: a tool's own install code
-  (npm install scripts, a pypi sdist build) still runs in the upgrade step, where `GITHUB_TOKEN` and `GH_TOKEN`
-  hold the App token mise needs to push. Keeping the token from tool installs is an open owner decision (#1062).
+- **Credentials (open, owner decision, #1062).** Tool install code (npm install scripts, a pypi sdist build) runs in
+  the upgrade step, where `GITHUB_TOKEN` and `GH_TOKEN` hold the App token mise needs to push; `MISE_NO_HOOKS`
+  stops config-level hooks only. Every run step re-runs itself through `env -u` without the OIDC request pair,
+  which keeps it out of the step's processes, `/proc/<pid>/environ` included, but the runner process above the
+  step still holds it. Only a job without `id-token: write` keeps tool installs from minting a fresh App token.
 - **No global config.** The `tools` group runs with `MISE_CONFIG_DIR` pointed at an empty directory: a config that
   is both global and the group's project config gives the group no tools. `MISE_ENV=pc,container` makes it install
   and lock every environment's tools.

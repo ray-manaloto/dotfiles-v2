@@ -133,8 +133,13 @@ jobs:
           MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
           MISE_GITHUB_TOKEN: ${{ github.token }}
         run: |
-          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs it.
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs
+          # it. Re-run this script without it (`unset` would leave it in this shell's /proc/<pid>/environ, readable by
+          # tool install code as the same user). Partial: the runner process above this step still holds it; only a
+          # job without id-token: write closes that (open, PR #1062).
+          if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
+            exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
+          fi
           mise trust --all
           MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
           for tool in uv arbitre; do dirname "$(mise -C unix/home/.config/mise which "${tool}")" >> "${GITHUB_PATH}"; done
@@ -147,8 +152,13 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
         run: |
-          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs it.
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs
+          # it. Re-run this script without it (`unset` would leave it in this shell's /proc/<pid>/environ, readable by
+          # tool install code as the same user). Partial: the runner process above this step still holds it; only a
+          # job without id-token: write closes that (open, PR #1062).
+          if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
+            exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
+          fi
           # heads.tsv: each pull request's head before this run, so the last step can tell which ones it moved.
           gh pr list --state open --limit 100 --json number,headRefName,headRefOid,autoMergeRequest,author,isCrossRepository \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
@@ -175,7 +185,7 @@ jobs:
           MISE_ENV: pc,container
           # Stops config-level hooks (enter, postinstall in mise.toml) only. A tool's own install code (npm install
           # scripts, a pypi sdist build) still runs in this step and sees GITHUB_TOKEN and GH_TOKEN, which mise needs
-          # to push; the OIDC request pair is unset below. Keeping the App token from tool installs is open (PR #1062).
+          # to push. Keeping the App token and the OIDC request pair from tool installs is open (PR #1062).
           MISE_NO_HOOKS: 1
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -186,8 +196,13 @@ jobs:
           GROUP: ${{ inputs.group }}
           REBASE: ${{ inputs.rebase }}
         run: |
-          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs it.
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs
+          # it. Re-run this script without it (`unset` would leave it in this shell's /proc/<pid>/environ, readable by
+          # tool install code as the same user). Partial: the runner process above this step still holds it; only a
+          # job without id-token: write closes that (open, PR #1062).
+          if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
+            exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
+          fi
           # mise refuses --pr-rebase on a checkout that is not the latest main (it checks the tip itself), and this
           # run may have waited in the queue while main moved: start from the latest main.
           git fetch --quiet --no-tags --depth=1 origin main
@@ -222,8 +237,9 @@ jobs:
 
       # GitHub auto-merge: the pull request merges through the merge queue once the required checks pass. --merge is
       # the repository's merge method (pr:finish); under a merge queue gh only warns about the flag and the queue's own
-      # method applies, and without one gh refuses a non-interactive merge that names no method. Arming names the head
-      # it decided on (--match-head-commit), so a later push is not merged under this decision. The
+      # method applies, and without one gh refuses a non-interactive merge that names no method. --match-head-commit
+      # closes only the race between listing a pull request and arming it; a push after arming keeps auto-merge
+      # until the next run decides again. The
       # policy holds the groups and major updates a person merges; the diff carries uv.lock majors, which the
       # uv provider does not list in the body. Only this App's own pull requests from this repository count, and
       # every one is decided again on each run: mise force-pushes a branch when a newer update arrives, so a pull
@@ -238,8 +254,13 @@ jobs:
           APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
           UPGRADE: ${{ steps.upgrade.outcome }}
         run: |
-          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs it.
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs
+          # it. Re-run this script without it (`unset` would leave it in this shell's /proc/<pid>/environ, readable by
+          # tool install code as the same user). Partial: the runner process above this step still holds it; only a
+          # job without id-token: write closes that (open, PR #1062).
+          if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
+            exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
+          fi
           gh pr list --state open --limit 100 --json number,headRefName,headRefOid,body,autoMergeRequest,author,isCrossRepository \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
                   | select(.author.login == env.APP_LOGIN)
