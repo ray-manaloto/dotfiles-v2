@@ -850,6 +850,27 @@ def test_host_prune_never_strands_plugin_installs(
     excluded = installs / "vfox-acme-vfox-excluded"
     _backend_toml(excluded, "vfox:acme/vfox-excluded", "vfox:acme/vfox-excluded")
     (excluded / "1.0.0").mkdir()
+    # Required by a tracked asdf-style project (.tool-versions): kept.
+    tracked = installs / "vfox-acme-vfox-tracked"
+    _backend_toml(tracked, "vfox:acme/vfox-tracked", "vfox:acme/vfox-tracked")
+    (tracked / "1.0.0").mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".tool-versions").write_text(
+        "vfox:acme/vfox-tracked 1.0.0\n", encoding="utf-8"
+    )
+    tracked_dir = home / ".local/state/mise/tracked-configs"
+    tracked_dir.mkdir(parents=True)
+    (tracked_dir / "proj").symlink_to(project / ".tool-versions")
+    # Metadata that is not UTF-8: unknown, kept, and the run goes on.
+    badutf = installs / "vfox-acme-vfox-badutf"
+    badutf.mkdir(parents=True)
+    (badutf / ".mise.backend.toml").write_bytes(b'short = "\xff"\n')
+    (badutf / "1.0.0").mkdir()
+    # A version linked to a physical dir elsewhere: references to that dir are not checked, so kept.
+    linked = installs / "vfox-acme-vfox-linked"
+    _backend_toml(linked, "vfox:acme/vfox-linked", "vfox:acme/vfox-linked")
+    (linked / "1.0.0").symlink_to(project)
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -940,6 +961,9 @@ esac
         excluded / "1.0.0"
     ).is_dir() and "vfox:acme/vfox-excluded is in prune.exclude" in applied.stdout
     assert "uninstall --all --yes vfox:acme/vfox-excluded" not in calls
+    for kept_dir in (tracked, badutf, linked):
+        assert (kept_dir / "1.0.0").exists(), kept_dir
+        assert f"vfox:acme/{kept_dir.name.removeprefix('vfox-acme-')}" not in calls
     if uninstall_fails:
         # Never the #1055 state: the plugin stays while its version does.
         assert (stale / "3.0.0").is_dir() and (

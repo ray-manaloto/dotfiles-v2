@@ -236,12 +236,29 @@ def _is_ignored(path: Path, ignored_prefixes: tuple[Path, ...]) -> bool:
     return any(resolved == prefix or prefix in resolved.parents for prefix in ignored_prefixes)
 
 
+# Configs whose tools could not be read: plugin-install uninstalls refuse to run while any exist.
+unreadable_configs: list[Path] = []
+
+
 def _collect_tools_from_toml(cfg_path: Path, used_tools: set[str], declared_wrappers: set[str] | None = None) -> None:
     if not cfg_path.is_file():
         return
+    if cfg_path.name.endswith(".tool-versions"):
+        # asdf-style tracked project: "<tool> <version>..." lines name tools that still need their installs.
+        try:
+            lines = cfg_path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            unreadable_configs.append(cfg_path)
+            return
+        for line in lines:
+            fields = line.split("#", 1)[0].split()
+            if len(fields) >= 2:
+                used_tools.add(fields[0])
+        return
     try:
         data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        unreadable_configs.append(cfg_path)
         return
     if declared_wrappers is not None:
         wrappers = data.get("wrappers")
@@ -334,15 +351,24 @@ def _plugin_installs(name: str) -> tuple[str, str | None, str | None, list[str]]
         return "none", None, None, []
     try:
         data = tomllib.loads((tool_dir / ".mise.backend.toml").read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return "unknown", None, None, [p.name for p in entries]
     short, full = data.get("short"), data.get("full")
     if not isinstance(full, str) or not full or not isinstance(short, str) or not short or short.startswith("-"):
         return "unknown", None, None, [p.name for p in entries]
     if not full.startswith(_PLUGIN_BACKENDS):
         return "other", None, None, []
+    if tool_dir.is_symlink():
+        return "unknown", None, None, [p.name for p in entries]
     real_dir = tool_dir.resolve()
-    versions = [p.name for p in entries if not (p.is_symlink() and p.resolve().parent == real_dir)]
+    versions = []
+    for p in entries:
+        if p.is_symlink():
+            if p.resolve().parent == real_dir:
+                continue  # an alias such as latest -> ./1.0.0
+            # A version linked to a physical dir elsewhere: references to it are not checked here, so keep it.
+            return "unknown", None, None, [p.name for p in entries]
+        versions.append(p.name)
     return "plugin", short, full, versions or [p.name for p in entries]
 
 
@@ -382,6 +408,9 @@ def uninstall_plugin_installs(name: str, why: str) -> bool:
         return False
     if short in used_tools or full in used_tools:
         print(f"SKIP  {why}: {short} is still declared")
+        return False
+    if unreadable_configs:
+        print(f"SKIP  {why}: {len(unreadable_configs)} config(s) could not be read, e.g. {unreadable_configs[0]}")
         return False
     excluded = _prune_exclude()
     if excluded is None:
