@@ -1091,6 +1091,7 @@ WRAPPED_HOST_DOCTOR_CHECKS = (
     "fleet-drift",
     "drive-quota",
     "mise-host-floor",
+    "mise-sanctioned-path",
     "guest-mise-not-below-pin",
 )
 # Python checks that mix committed-file assertions with live-host probes: they skip

@@ -204,10 +204,14 @@ def monit(
 
 
 def rendered_monitrc(home: Path) -> str | None:
-    """The monitrc `mise bootstrap files` writes: the declared content with the one template variable, HOME."""
+    """The monitrc `mise bootstrap files` writes: the declared content with its template variables, HOME and
+    mise_bin (the mise that renders it: the one on PATH, else the sanctioned /usr/local/bin/mise)."""
     cfg = tomllib.loads((MISE_DIR / "config.macos.toml").read_text())
     content = cfg["bootstrap"]["files"]["~/.config/monit/monitrc"]["content"]
-    out = content.replace("{{ env.HOME }}", str(home))
+    mise_bin = shutil.which("mise") or "/usr/local/bin/mise"
+    out = content.replace("{{ env.HOME }}", str(home)).replace(
+        "{{ mise_bin }}", mise_bin
+    )
     return None if "{{" in out else out
 
 

@@ -25,8 +25,13 @@ def offline_env(tmp_path: Path) -> dict[str, str]:
     for command in ("ssh", "mise"):
         stub = tmp_path / command
         # ssh drains stdin so the piped token and script writer never gets SIGPIPE.
-        drain = "cat >/dev/null\n" if command == "ssh" else ""
-        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$PC_CALLS"\n' + drain)
+        # mise answers `config get` with a fixed floor so pc:up has one to send.
+        tail = (
+            'case "$*" in *"uname -sm") echo "Linux x86_64"; exit 0;; esac\ncat >/dev/null\n'
+            if command == "ssh"
+            else '[ "$1" = config ] && echo 2026.1.1\nexit 0\n'
+        )
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$PC_CALLS"\n' + tail)
         stub.chmod(0o755)
     return {
         **os.environ,
@@ -197,7 +202,6 @@ def test_qualify_once_propagates_sudo_failure(tmp_path: Path) -> None:
 @pytest.mark.parametrize("opt_in", [False, True])
 def test_upgrade_requires_opt_in(opt_in: bool, offline_env: dict[str, str]) -> None:
     offline_env["usage_upgrade_omarchy"] = "true"
-    offline_env["GH_TOKEN"] = "fixture-token"  # the install branch needs a token line
     args = [TASKS / "up", "--host", "fixture"]
     if opt_in:
         args.append("--upgrade-omarchy")
@@ -206,10 +210,12 @@ def test_upgrade_requires_opt_in(opt_in: bool, offline_env: dict[str, str]) -> N
     assert ("omarchy update -y" in output) == opt_in
     assert not calls.exists()
     subprocess.run(args, env=offline_env, check=True)
-    commands = calls.read_text().splitlines()
+    commands = [
+        c for c in calls.read_text().splitlines() if not c.startswith("config get")
+    ]
     expected = [
-        "-o BatchMode=yes -- fixture /bin/bash -c 'IFS= read -r GH_TOKEN || exit 1;"
-        " export GH_TOKEN; exec /bin/bash -euo pipefail -s'",
+        "-n -o BatchMode=yes -- fixture uname -sm",
+        "-o BatchMode=yes -- fixture /bin/bash -s -- 2026.1.1",
         "run pc:sync --host fixture",
     ]
     if opt_in:
@@ -1369,6 +1375,10 @@ def _doctor_tree(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
     for name in ("doctor", "up"):
         shutil.copy(TASKS / name, tree / "pc" / name)
     shutil.copy(ROOT / "tasks/lib/pc-host.sh", tree / "lib/pc-host.sh")
+    # pc:doctor reads its minimum mise (min_version) from the global config, two levels above tasks/pc.
+    config = tmp_path / "tree/unix/home/.config/mise/config.toml"
+    config.parent.mkdir(parents=True)
+    shutil.copy(ROOT / "unix/home/.config/mise/config.toml", config)
     (tree / "py/pc_stack_doctor.py").write_text('print("LOCAL-PAYLOAD-RAN")\n')
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

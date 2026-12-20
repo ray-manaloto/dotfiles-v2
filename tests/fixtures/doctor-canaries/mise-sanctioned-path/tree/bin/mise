@@ -1,0 +1,3 @@
+#!/bin/sh
+# A user-scope mise ahead of /usr/local/bin on PATH (the Dec 3 shadow).
+echo "2026.12.14 linux-x64"

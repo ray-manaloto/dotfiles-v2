@@ -42,14 +42,6 @@ def test_releases_filters_drafts_prereleases_and_tags_and_sorts_numerically():
     assert [version for version, _ in found] == ["23.1.9", "23.1.8"]
 
 
-def test_asset_digest_requires_a_sha256_digest():
-    release = {"tag_name": "v1", "assets": [{"name": "a", "digest": None}]}
-    with pytest.raises(RuntimeError, match="no sha256"):
-        prov.asset_digest(release, "a")
-    with pytest.raises(RuntimeError, match="no asset b"):
-        prov.asset_digest(release, "b")
-
-
 RUNNER_TEXT = (
     f"ARG RUNNER_VERSION=2.339.1@sha256:{'a' * 64}\n"
     f"ARG MISE_VERSION=2026.12.12@sha256:{'b' * 64}\n"
@@ -153,8 +145,6 @@ def bootstrap_tree(tmp_path, monkeypatch):
         "mise.toml": 'min_version = "2026.12.11"\n',
         "unix/home/.config/mise/config.toml": 'min_version = "2026.12.11"\n',
         "tasks/env/doctor": 'local mise_floor="2026.12.11"\ntest "2026.12.11" = "2026.12.11"\n',
-        "tasks/vm/up": f'MISE_VER="2026.12.12"\nPACKSLIP_VER="v1.12.1"\nPACKSLIP_SHA256_MACOS_ARM64="{"a" * 64}"\n',
-        "tasks/pc/up": f'MISE_VER="2026.12.12"\nPACKSLIP_VER="v1.12.1"\nPACKSLIP_SHA256_LINUX_X64="{"b" * 64}"\n',
         "docker/ubuntu/Dockerfile": f"FROM ghcr.io/jdx/mise:2026.12.12@sha256:{'c' * 64} AS mise\n",
         "docker/apt-mirror/Dockerfile": f"FROM ghcr.io/jdx/mise:2026.12.12@sha256:{'c' * 64} AS mise\n",
         "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile": f"ARG MISE_VERSION=2026.12.12@sha256:{'c' * 64}\n",
@@ -175,7 +165,6 @@ def test_bootstrap_run_moves_every_binary_pin_and_no_floor(bootstrap_tree):
         "2026.12.14",
         D1,
         D2,
-        ("v1.13.0", {"darwin-arm64": "d" * 64, "linux-x64": "e" * 64}),
         files,
     )
     read = lambda p: (bootstrap_tree / p).read_text()  # noqa: E731
@@ -183,9 +172,6 @@ def test_bootstrap_run_moves_every_binary_pin_and_no_floor(bootstrap_tree):
     assert read("mise.toml") == 'min_version = "2026.12.11"\n'
     assert read("unix/home/.config/mise/config.toml") == 'min_version = "2026.12.11"\n'
     assert "2026.12.14" not in read("tasks/env/doctor")
-    assert 'MISE_VER="2026.12.14"' in read("tasks/vm/up")
-    assert f'PACKSLIP_SHA256_MACOS_ARM64="{"d" * 64}"' in read("tasks/vm/up")
-    assert f'PACKSLIP_SHA256_LINUX_X64="{"e" * 64}"' in read("tasks/pc/up")
     assert f"ghcr.io/jdx/mise:2026.12.14@sha256:{D1}" in read(
         "docker/ubuntu/Dockerfile"
     )
@@ -202,13 +188,12 @@ def test_bootstrap_run_never_moves_a_pin_backwards(bootstrap_tree):
     files = dict(prov.BOOTSTRAP_FILES, workflows=prov.workflow_files())
     before = {
         p: (bootstrap_tree / p).read_text()
-        for p in ["tasks/vm/up", "docker/ubuntu/Dockerfile", "mise.toml"]
+        for p in ["docker/ubuntu/Dockerfile", "mise.toml"]
     }
     prov.bootstrap_run(
         "2026.12.10",
         D1,
         D2,
-        ("v1.12.0", {"darwin-arm64": "d" * 64, "linux-x64": "e" * 64}),
         files,
     )
     assert {p: (bootstrap_tree / p).read_text() for p in before} == before

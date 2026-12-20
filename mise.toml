@@ -39,8 +39,6 @@ run = "bun install --frozen-lockfile --ignore-scripts"
 
 [deps.bootstrap-pins.upgrade]
 files = [
-  "tasks/vm/up",
-  "tasks/pc/up",
   "docker/ubuntu/Dockerfile",
   "docker/apt-mirror/Dockerfile",
   "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
@@ -140,9 +138,9 @@ minimum_release_age = "0s"
 herdr-mods = ["*"]
 minimum_release_age = "0s"
 
-# The mise release and packslip at every binary pin site (provisioning, images, mise-action `version`), never a
-# floor: a floor rises in its own pull request once the fleet runs the release (docs/deps/upgrade-prs.md). Never
-# auto-merged: a new release needs a live proof on every environment (#858).
+# The mise release at every binary pin site (images, the pc runner, mise-action `version`), never a floor: a floor
+# rises in its own pull request once the fleet runs the release (docs/deps/upgrade-prs.md); the machines install the
+# floor with host:mise-install. Never auto-merged: a new release needs a live proof on every environment (#858).
 [upgrade_prs.groups.mise]
 bootstrap-pins = ["*"]
 minimum_release_age = "0s"
