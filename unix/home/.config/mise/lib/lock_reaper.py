@@ -473,6 +473,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.git_lock_age >= 60:
         ap.error("--git-lock-age must be at least 60 seconds")
     caller = args.caller
+    if os.environ.get("DOTFILES_LOCK_REAPER") == "0":
+        out(caller, "skipped (DOTFILES_LOCK_REAPER=0)")
+        return 0
     try:
         lock_fd = flock_exec.acquire("lock-reaper", 0)
     except OSError as exc:

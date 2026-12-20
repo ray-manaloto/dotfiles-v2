@@ -2142,11 +2142,12 @@ LOCK_REAPER_TIMEOUT_S = 90
 
 
 def reap_locks(root: Path) -> None:
-    """Kernel-proven lock cleanup (owner ruling 2026-12-20, #1117): before every foreground `run`, and in every
-    `trigger` (sync:all, pr:land's trigger and the sync-watch cron) once the runner is started, on the lead host; a
-    guest never gets here. Any failure only warns: the sync continues."""
+    """Kernel-proven lock cleanup (owner ruling 2026-12-20, #1117) before a sync starts git: at the start of every
+    foreground `run` and of every background runner (started by sync:all --trigger, pr:land and the sync-watch cron),
+    on the lead host; a guest never gets here. Any failure only warns: the sync continues."""
     reaper = root / "unix/home/.config/mise/lib/lock_reaper.py"
-    if not reaper.is_file():
+    # DOTFILES_LOCK_REAPER=0 turns it off (the test suite does, so a test runner never reaps the real checkout).
+    if os.environ.get("DOTFILES_LOCK_REAPER") == "0" or not reaper.is_file():
         return
     try:
         rc = subprocess.run(
@@ -2822,7 +2823,6 @@ def cmd_trigger(args: argparse.Namespace) -> int:
         sys.stdout.write(
             "sync:all: a lock-step sync is running; exactly one more will run against latest main when it ends\n"
         )
-        reap_locks(Path(args.root))
         return 0
     runner_meta_path().unlink(missing_ok=True)
     ok = False
@@ -2835,8 +2835,6 @@ def cmd_trigger(args: argparse.Namespace) -> int:
             f"sync:all: lock-step sync started in the background (log: {state / 'runner.log'}, "
             "status: mise run sync:all --status)\n"
         )
-    # After the dirty marker and the runner spawn, so a slow reaper never delays or fails the trigger itself.
-    reap_locks(Path(args.root))
     return 0
 
 
@@ -2978,6 +2976,8 @@ def cmd_runner(args: argparse.Namespace) -> int:
     fd = args.lock_fd
     root = Path(args.root)
     recover_claim()
+    # In the detached runner, before its first sync starts git: the trigger itself stays fast.
+    reap_locks(root)
     signal.signal(
         signal.SIGTERM, lambda *_: sys.exit(143)
     )  # run finally to unlink runner.json and terminate child run

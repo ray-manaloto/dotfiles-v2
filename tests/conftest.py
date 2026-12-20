@@ -221,6 +221,8 @@ def _isolated_home(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local" / "state"))
+    # lockstep_sync.reap_locks would otherwise reap git locks in the real checkout the test runs from.
+    monkeypatch.setenv("DOTFILES_LOCK_REAPER", "0")
     # These would point a test back at the real config, state, or harness homes.
     for var in (
         "XDG_DATA_HOME",
