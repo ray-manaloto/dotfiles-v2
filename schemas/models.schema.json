@@ -27,9 +27,7 @@
       "required": ["model"],
       "properties": {
         "model": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$" },
-        "effort": {
-          "enum": ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
-        }
+        "effort": { "enum": ["minimal", "low", "medium", "high", "xhigh"] }
       }
     }
   }

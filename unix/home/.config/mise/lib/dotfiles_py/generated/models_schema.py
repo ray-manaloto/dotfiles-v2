@@ -12,9 +12,6 @@ class Effort(Enum):
     MEDIUM = "medium"
     HIGH = "high"
     XHIGH = "xhigh"
-    MAX = "max"
-    ULTRA = "ultra"
-    PERSISTENT = "persistent"
 
 
 class Role(BaseModel):

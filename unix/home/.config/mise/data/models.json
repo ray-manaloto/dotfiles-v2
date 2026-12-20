@@ -4,6 +4,6 @@
     "default": { "model": "gpt-6.2-sol", "effort": "medium" },
     "review": { "model": "gpt-6.2-sol" },
     "subagent": { "model": "gpt-6-luna" },
-    "astra": { "model": "gpt-6.3-astra", "effort": "persistent" }
+    "astra": { "model": "gpt-6.3-astra", "effort": "medium" }
   }
 }
