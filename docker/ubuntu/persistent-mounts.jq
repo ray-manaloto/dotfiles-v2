@@ -25,4 +25,8 @@ def bind($src; $dst; $rw): ["bind", $src, $dst, $rw];
                elif .Type == "bind" and $ARGS.named.desktop == true and (.Source | startswith("/host_mnt/"))
                then (.Source | ltrimstr("/host_mnt"))
                else .Source end), .Destination, .RW])
-| (map(select(.[0] != "bind" or (.[1:] as $b | any($extras[]; . == $b) | not))) | sort == ($expected | sort))
+| map(select(.[0] != "bind" or (.[1:] as $b | any($extras[]; . == $b) | not))) | sort
+# The dotfiles-v2 guest gained its agy volume later: one created before that keeps agy state in its
+# writable layer, so it is accepted without the volume until its next recreate adds it.
+| . == ($expected | sort)
+  or ($project | not) and . == ([$expected[], volume("agy"; "/home/dev/.gemini/antigravity-cli")] | sort)

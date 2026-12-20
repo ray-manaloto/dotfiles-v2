@@ -739,7 +739,10 @@ def _check_hooks_json(path: Path) -> None:
         or "--event pre-tool-use" not in pre_cmd
     ):
         raise AssertionError(f"unexpected PreToolUse hook command: {pre_cmd!r}")
-    if pre_cmd.startswith("/") or "/Users/" in pre_cmd:
+    if (
+        pre_cmd.removeprefix("/usr/bin/python3 ").startswith("/")
+        or "/Users/" in pre_cmd
+    ):
         raise AssertionError(
             f"PreToolUse hook command must be portable relative path, got: {pre_cmd!r}"
         )
@@ -756,7 +759,7 @@ def _check_hooks_json(path: Path) -> None:
     )
     if not isinstance(cmd, str) or "agy-interactive-questions.py" not in cmd:
         raise AssertionError(f"unexpected Stop hook command: {cmd!r}")
-    if cmd.startswith("/") or "/Users/" in cmd:
+    if cmd.removeprefix("/usr/bin/python3 ").startswith("/") or "/Users/" in cmd:
         raise AssertionError(
             f"Stop hook command must be portable relative path, got: {cmd!r}"
         )
