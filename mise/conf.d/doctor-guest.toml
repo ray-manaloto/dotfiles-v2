@@ -18,7 +18,7 @@ run = "jq -e --arg guest '' -f docker/ubuntu/guest-ports.jq docker/ubuntu/guest-
 timeout = "30s"
 
 [doctor.checks.guest-state-ledger]
-description = "docker/ubuntu/guest-state.json is valid and renders for every guest it names: each has a guest-ports.json reservation and every {PORT} it uses is reserved there"
+description = "docker/ubuntu/guest-state.json is valid and renders for every guest it names: each has a guest-ports.json reservation, every {PORT} it uses is reserved there, and no tcp name reuses an env, state or renderer-owned name (MISE_IGNORED_CONFIG_PATHS, DOTFILES_GUEST_*)"
 run = '''
 jq -e --arg guest '' --arg home '' --argjson ports null -f docker/ubuntu/guest-state.jq docker/ubuntu/guest-state.json >/dev/null || exit 1
 for g in $(jq -r '.[].guest' docker/ubuntu/guest-state.json); do
@@ -26,7 +26,7 @@ for g in $(jq -r '.[].guest' docker/ubuntu/guest-state.json); do
   jq -e --arg guest "$g" --arg home /home/doctor --argjson ports "$p" -f docker/ubuntu/guest-state.jq docker/ubuntu/guest-state.json >/dev/null || exit 1
 done
 '''
-hint = "Fix the entry jq names on stderr: a guest needs its guest-ports.json reservation, and a {NAME} in env needs that guest's tcp reservation (docs/project-containers.md, Host-backed guest state)."
+hint = "Fix the entry jq names on stderr: a guest needs its guest-ports.json reservation, a {NAME} in env needs that guest's tcp reservation, and a tcp name must not reuse an env, state or renderer-owned name (docs/project-containers.md, Host-backed guest state)."
 timeout = "30s"
 
 [doctor.checks.guest-ship-gh-preflight]

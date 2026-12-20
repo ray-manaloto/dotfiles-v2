@@ -10,6 +10,8 @@ def rel: type == "string" and test("\\A[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\\z") a
 def envname: test("\\A[A-Z_][A-Z0-9_]*\\z");
 def abs: type == "string" and test("\\A/[A-Za-z0-9._/-]+\\z") and (split("/") | all(. != ".."));
 def strmap(f): type == "object" and (to_entries | all(.key | envname) and all(.[]; .value | f));
+# The env names render() sets itself: no declared env, state or guest-ports.json tcp name may reuse one.
+def renderer_owned: . == "MISE_IGNORED_CONFIG_PATHS" or startswith("DOTFILES_GUEST_");
 def valid:
   type == "array"
   and all(.[];
@@ -27,7 +29,7 @@ def valid:
     # Names render into one env: no name twice, none of the names render() sets itself.
     and ([(.env // {}), (.state_dirs // {}), (.state_files // {})] | map(keys[]) as $names
       | ($names | length) == ($names | unique | length)
-      and all($names[]; . != "MISE_IGNORED_CONFIG_PATHS" and (startswith("DOTFILES_GUEST_") | not))))
+      and all($names[]; renderer_owned | not)))
   and ((map(.guest) | length) == (map(.guest) | unique | length));
 
 def render($guest; $home; $ports):
@@ -38,8 +40,8 @@ def render($guest; $home; $ports):
       | (($ports // {}).tcp // {}) as $tcp
       | [($e.home_binds // [])[] | $home + "/" + .] as $binds
       | ([($e.state_dirs // {}), ($e.state_files // {})] | add) as $state
-      | ([$tcp | keys[] | select(. as $k | (($state | has($k)) or (($e.env // {}) | has($k))))]) as $clash
-      | if ($clash | length) > 0 then error("guest-state: \($guest) reuses the guest-ports.json tcp name(s) \($clash | join(", ")) in env or state") else . end
+      | ([$tcp | keys[] | select(. as $k | (($state | has($k)) or (($e.env // {}) | has($k)) or ($k | renderer_owned)))]) as $clash
+      | if ($clash | length) > 0 then error("guest-state: \($guest) reuses the guest-ports.json tcp name(s) \($clash | join(", ")), which env, state or guest-state.jq itself (MISE_IGNORED_CONFIG_PATHS, DOTFILES_GUEST_*) already sets") else . end
       | {
           binds: ([[$host_root + "/state", guest_state_dir, true], [$host_root + "/etc", guest_etc_dir, false]]
             + [$binds[] | [., ., true]]),

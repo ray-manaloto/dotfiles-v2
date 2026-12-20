@@ -51,6 +51,10 @@ at run time (it is never committed):
 | `tools` | tools declared `lazy` in `config.container.toml`, installed by `container:up` for the guests that list them <!-- env-policy: ok per-guest install is a mechanism --> |
 | `daemons` | pitchfork daemons (`config`, `dir`, `daemon`) started at every container start |
 
+Every `env`, `state_dirs`, `state_files` and guest-ports.json `tcp` name lands in one env, so none may repeat another
+or reuse a name the renderer sets itself (`MISE_IGNORED_CONFIG_PATHS`, `DOTFILES_GUEST_*`); `container:up` and the
+`guest-state-ledger` doctor check refuse the entry.
+
 The values reach a guest two ways: as container env (`docker exec`, the init process and the pitchfork supervisor it
 starts) and as `/etc/dotfiles-v2-guest/env.sh`, a read-only bind that `/etc/profile.d/dotfiles-v2-env.sh` sources for
 Tailscale SSH and other shells. `container:up` recreates a guest whose binds or env differ, and the persistent-mount
