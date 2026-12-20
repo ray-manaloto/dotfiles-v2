@@ -203,6 +203,19 @@ DENY = [
     "script -c 'gh pr close 1 -d' /dev/null",
     "tmux new-session 'gh pr close 1 -d'",
     "python3 -c \"import os; os.system('gh pr close 1 -d')\"",
+    # gh repo read-file writes a local file only with -o/--output/--clobber
+    "gh repo read-file o/r .zshrc -o ~/.zshrc",
+    "gh repo read-file o/r x --output ~/.zshrc",
+    "gh repo read-file o/r x --output=/tmp/y",
+    "gh repo read-file o/r x -o=/tmp/y",
+    "gh repo read-file o/r x -o/tmp/y",
+    "gh repo read-file o/r x '-o' /tmp/y",
+    "gh repo read-file o/r x -\\o /tmp/y",
+    'gh repo read-file o/r x --out""put /tmp/y',
+    "gh repo read-file o/r x --clobber",
+    "gh -R o/r repo read-file x -o /tmp/y",
+    "G=gh; $G repo read-file o/r x -o /tmp/y",
+    "gh repo read-file o/r x $FLAGS",
 ]
 
 ALLOW = [
@@ -250,6 +263,10 @@ ALLOW = [
     "bash $HOME/pr/run.sh",
     'eval "$(cat pr.txt)"',
     "python3 -c 'print(\"gh\")'",
+    # gh repo read-file writes a local file only with -o/--output/--clobber
+    "gh repo read-file o/r README.md",
+    "gh repo read-file o/r README.md > /tmp/readme.md",
+    "gh repo read-file o/r README.md -- -o",
 ]
 
 

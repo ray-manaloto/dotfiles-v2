@@ -46,7 +46,7 @@ GH_LOOSE = re.compile(r"(?:^|[^A-Za-z0-9_.-])g+h+(?:$|[^A-Za-z0-9_-])")
 GH_WORD = re.compile(r"(?:^|[^A-Za-z0-9_.-])gh(?:$|[^A-Za-z0-9_-])")
 QUOTING = re.compile(r"[\"'\\]")
 ZSH_CODE = re.compile(r"\([^()\s]*e[:'\"]|\(\+\w|\$\{\([^)]*\)")
-GUARDED_NOUNS = {"pr", "issue", "discussion"}
+GUARDED_NOUNS = {"pr", "issue", "discussion", "repo"}
 GH_VERBS = {"close", "comment", "create", "edit", "review"}
 PUBLISH_VERBS = {"create", "comment", "edit", "review"}
 FILE_LONG = {"--body-file", "--recover", "--attach"}
@@ -519,15 +519,21 @@ def _check_gh(args: list[Word], cwd: str, preceded: bool, via_xargs: bool) -> No
         return
     noun, verb = positional[0].text, positional[1].text
     close = noun == "pr" and verb == "close"
+    read_file = noun == "repo" and verb == "read-file"
     publish = (
         noun in ("issue", "pr") and verb in PUBLISH_VERBS
     ) or noun == "discussion"
-    if not (close or publish):
+    if not (close or publish or read_file):
         return
     what = f"`gh {noun} {verb}`"
     if via_xargs:
         raise Refuse(f"{what} fed by xargs can take extra flags from standard input")
-    exempt = {"-c", "--comment", "-R", "--repo"} if close else set(STRING_FLAGS)
+    if read_file:
+        exempt = {"-R", "--repo"}
+    elif close:
+        exempt = {"-c", "--comment", "-R", "--repo"}
+    else:
+        exempt = set(STRING_FLAGS)
     if publish and verb != "review":
         exempt |= {"-a", "-r"}  # assignee/reviewer; on `pr review` they are booleans
     for k, tok in enumerate(args):
@@ -543,6 +549,21 @@ def _check_gh(args: list[Word], cwd: str, preceded: bool, via_xargs: bool) -> No
             raise Refuse(
                 f"{what} has a word the shell expands ({tok.text!r}), which could become a flag"
             )
+
+    if read_file:
+        for tok in args:
+            if tok.text == "--":
+                break
+            if tok.text.partition("=")[0] in ("--output", "--clobber") or (
+                tok.text.startswith("-")
+                and not tok.text.startswith("--")
+                and "o" in tok.text[1:]
+            ):
+                raise Refuse(
+                    "`gh repo read-file` with `-o`/`--output`/`--clobber` writes remote bytes to a local "
+                    "file; read it to standard output instead"
+                )
+        return
 
     if close:
         for tok in args:
