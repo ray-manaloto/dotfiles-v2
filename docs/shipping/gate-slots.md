@@ -7,13 +7,17 @@ Do not write per-agent wrapper scripts. `gate:slot` is a thin facade (`tasks/gat
 home-built mkdir slots, `heavy`, `nlock`, `pueue` and mise lock pools (all of which admit a replacement while an orphaned
 gate still runs after their launcher dies).
 
-- **Lanes:** `s1.lock`, `s2.lock`, `s3.lock` under `$DOTFILES_GATE_SLOTS_DIR` (default `~/dev/tmp/gate-slots`, outside any
+- **Lanes:** `s1.lock` to `s5.lock` under `$DOTFILES_GATE_SLOTS_DIR` (default `~/dev/tmp/gate-slots`, outside any
   checkout). The first gate creates the directory with mode 0700 on each host or guest. Status is read-only. Never unlink or
   recreate a lock file: the lock lives on the inode. Tests use a temp dir.
-- **Capacity:** the gate measures Mac performance cores (physical cores on Intel) or reserves half of Linux
-  `nproc` for gates, leaving room for the hub, embedding and runners. Allow one lane per two budgeted CPUs,
-  at least one and at most three. Linux divides the budget by the host lane limit. On the 8P+4E Mac a new suite
-  starts with six, four or two workers when zero, one or two sibling lanes are occupied. Running suites retain
+- **Capacity:** the worker budget is the Mac performance cores (physical cores on Intel) or half of Linux
+  `nproc`, leaving room for the hub, embedding and runners. macOS allows one lane per two physical cores
+  (efficiency cores included), at least one and at most five: five on the 8P+4E Mac, two on the 4-vCPU Tart VM.
+  Linux allows one lane per two budgeted CPUs, at most three, and divides the budget by that limit. Pressure
+  signals, not the lane count, hold a gate back when the host is busy (owner ruling 2026-12-20, see the decisions
+  log). On the 8P+4E Mac a new suite starts with six, four or two workers when zero, one or two sibling lanes are
+  occupied, and at most two (one when four are, since the eight-core budget divided by five lanes is one) beyond
+  that; pressure signals bound the remaining oversubscription. Running suites retain
   their startup budget. An explicit smaller `PYTEST_XDIST_AUTO_NUM_WORKERS` caps either calculation.
   Outside a gate the project defaults to six workers.
   On the 24-thread remote host it gives three with four workers each. The runner containers in the organization's

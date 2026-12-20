@@ -47,6 +47,8 @@ def env_for(slots: Path, load: float | str = 5, **extra: str) -> dict[str, str]:
         DOTFILES_GATE_NCPU="10",
         DOTFILES_GATE_DISK_USED="10",
         DOTFILES_GATE_TEST_HOOKS="1",
+        # Most cases were written for three lanes; the host-limit tests pass a wider count.
+        DOTFILES_GATE_LANE_COUNT="3",
     )
     if str(load) == "45":  # historical: load 45 meant only s1 was eligible
         env["DOTFILES_GATE_LANE_COUNT"] = "1"
@@ -148,14 +150,21 @@ def test_first_eligible_lane_is_s1(tmp_path: Path, load: float, lane: str) -> No
     ("cores", "available_lanes", "workers"),
     [("2", 1, 2), ("4", 2, 2), ("8", 3, 2), ("12", 3, 4)],
 )
+# On macOS one lane per two physical cores, up to five (the stub sets the core count); Linux keeps three.
 def test_hardware_worker_budget(
     tmp_path: Path, cores: str, available_lanes: int, workers: int
 ) -> None:
     slots = tmp_path / "slots"
-    env = {"DOTFILES_GATE_NCPU": cores, "PYTEST_XDIST_AUTO_NUM_WORKERS": "100"}
+    env = {
+        "DOTFILES_GATE_NCPU": cores,
+        "PYTEST_XDIST_AUTO_NUM_WORKERS": "100",
+        "DOTFILES_GATE_LANE_COUNT": "5",
+    }
     ran = gate(slots, 130, "--", "printenv", "PYTEST_XDIST_AUTO_NUM_WORKERS", **env)
     expected = min(6, int(cores)) if sys.platform == "darwin" else workers
     assert ran.returncode == 0 and ran.stdout.strip() == str(expected)
+    if sys.platform == "darwin":
+        available_lanes = min(5, int(cores) // 2)
     assert gate(slots, 130, "--status", **env).stdout.count(": free") == available_lanes
 
 
@@ -331,6 +340,27 @@ def test_lane_admission_is_by_holder_count_even_at_load_130(
             os.close(fd)
 
 
+@pytest.mark.parametrize("free", [True, False])
+def test_host_lane_ceiling_is_five_on_macos_three_on_linux(
+    tmp_path: Path, free: bool
+) -> None:
+    """Ten stubbed cores allow five Mac lanes and three Linux lanes; the next gate waits."""
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    limit = 5 if sys.platform == "darwin" else 3
+    wide = {"DOTFILES_GATE_LANE_COUNT": "5"}
+    assert f"; {limit} lanes)" in gate(slots, 5, "--status", **wide).stdout
+    held = [f"s{n}" for n in range(1, limit + (0 if free else 1))]
+    fds = [hold_lane(slots, lane) for lane in held]
+    try:
+        res = gate(slots, 5, "--timeout", "0", "--", "true", **wide)
+        assert res.returncode == (0 if free else 75)
+        assert free or "all lanes busy" in res.stderr
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
 @pytest.mark.parametrize(
     ("extra", "needle"),
     [
@@ -472,7 +502,9 @@ def test_only_one_concurrent_waiter_can_consume_a_grant(tmp_path: Path) -> None:
     assert len(records) == 2 and "consumed_at" in json.loads(records[-1])
 
 
-@pytest.mark.parametrize(("siblings", "workers"), [(0, 6), (1, 4), (2, 2)])
+@pytest.mark.parametrize(
+    ("siblings", "workers"), [(0, 6), (1, 4), (2, 2), (3, 2), (4, 2)]
+)
 @pytest.mark.macos_host
 @pytest.mark.skipif(sys.platform != "darwin", reason="Mac capacity policy")
 def test_mac_sizes_new_suite_by_busy_siblings(
@@ -480,7 +512,7 @@ def test_mac_sizes_new_suite_by_busy_siblings(
 ) -> None:
     slots = tmp_path / "slots"
     slots.mkdir()
-    held = [hold_lane(slots, lane) for lane in ("s2", "s3")[:siblings]]
+    held = [hold_lane(slots, lane) for lane in ("s2", "s3", "s4", "s5")[:siblings]]
     try:
         result = gate(
             slots,
@@ -488,7 +520,8 @@ def test_mac_sizes_new_suite_by_busy_siblings(
             "--",
             "printenv",
             "PYTEST_XDIST_AUTO_NUM_WORKERS",
-            DOTFILES_GATE_NCPU="8",
+            DOTFILES_GATE_NCPU="10",
+            DOTFILES_GATE_LANE_COUNT="5",
             PYTEST_XDIST_AUTO_NUM_WORKERS="6",
         )
         assert result.returncode == 0 and result.stdout.strip() == str(workers)
