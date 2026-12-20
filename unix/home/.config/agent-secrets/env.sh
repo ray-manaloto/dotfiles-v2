@@ -44,6 +44,18 @@ for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 				mv -f "${_as_agy}/.antigravity-oauth-token.tmp" "${_as_agy}/antigravity-oauth-token" &&
 				printf '%s\n' "${_as_sum}" >"${_as_agy}/.agy-seed.sha256") || true
 		fi
+		# agy shows a theme picker and a pre-ticked "Terms of Service & Data Use" screen until its onboarding cache
+		# marks onboarding complete; no setting or flag covers it (agy 1.6.1, #1070). The data-sharing answer is
+		# saved with the Google account, so the guest keeps the account's choice and never offers the ticked box
+		# (owner ruling: data sharing off). agy writes the file all-false on a fresh launch: rewrite it until both
+		# flags are true, then leave it alone. The agy-guest-onboarding doctor check reports a guest that is not.
+		_as_ob="${_as_agy}/cache/onboarding.json"
+		if ! grep -Eq '"onboardingComplete": *true' "${_as_ob}" 2>/dev/null ||
+			! grep -Eq '"consumerOnboardingComplete": *true' "${_as_ob}" 2>/dev/null; then
+			(umask 077 && mkdir -p "${_as_agy}/cache" &&
+				printf '%s\n' '{"consumerOnboardingComplete": true, "enterpriseOnboardingComplete": false, "onboardingComplete": true}' >"${_as_ob}.tmp" &&
+				mv -f "${_as_ob}.tmp" "${_as_ob}") || true
+		fi
 		# macOS guests (the VM) would otherwise use the Keychain, and a Keychain save deletes the file.
 		case "${_as_dir}" in /Volumes/*)
 			AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
@@ -60,7 +72,7 @@ for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 			(umask 077 && mkdir -p "${HOME}/.config/agents" && ln -s "${_as_dir}/private-patterns" "${_as_pp}") 2>/dev/null || true
 		fi
 	fi
-	unset _as_dir _as_agy _as_sum _as_bin _as_rest _as_pp
+	unset _as_dir _as_agy _as_sum _as_ob _as_bin _as_rest _as_pp
 	return 0
 done
-unset _as_dir _as_agy _as_sum _as_bin _as_rest _as_pp
+unset _as_dir _as_agy _as_sum _as_ob _as_bin _as_rest _as_pp
