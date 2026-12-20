@@ -4985,7 +4985,7 @@ def test_mise_outdated_coverage_flags_unchecked_tools() -> None:
         "tools": {
             "http:gcloud": {"version": "594.0.1"},
             "http:ok": {"version_list_url": "https://example.test/v.json"},
-            "http:tailscale": {"version": "1.106.3"},
+            "http:webclaw": {"version": "0.6.2"},
             "uv": "0.13.12",
         }
     }
@@ -6403,7 +6403,7 @@ def _env_fresh_repo(tmp_path, container_lock: str):
 
 
 def test_mise_lock_fresh_detects_a_stale_env_lock(tmp_path) -> None:
-    """A Renovate bump of a container-only pin leaves mise.container.lock stale; mise.lock alone cannot show it."""
+    """A bump of a container-only pin leaves mise.container.lock stale; mise.lock alone cannot show it."""
     doc_mod = _load_task_module("doctor_checks")
     fake = _fake_mise(tmp_path, _ENV_FAKE_MISE)
     repo = _env_fresh_repo(tmp_path, 'tailscale = "1.104.6"\n')
@@ -6431,119 +6431,6 @@ def test_mise_lock_envs_come_from_the_config_files(tmp_path) -> None:
     (mise_dir / "mise.pc.lock").write_text("", encoding="utf-8")
     # container declares tools, pc has only a committed lock, linux declares neither.
     assert doc_mod.mise_lock_envs(mise_dir) == ["container", "pc"]
-
-
-def test_relock_covers_every_committed_env_lock() -> None:
-    """The relock loop must cover each committed mise.<env>.lock, and publish must allow committing it."""
-    doc_mod = _load_task_module("doctor_checks")
-    root = Path(__file__).resolve().parents[1]
-    mise_dir = root / "unix" / "home" / ".config" / "mise"
-    locks = sorted(
-        p.name[len("mise.") : -len(".lock")] for p in mise_dir.glob("mise.*.lock")
-    )
-    assert locks, "expected committed env locks (container, pc)"
-    assert set(locks) <= set(doc_mod.mise_lock_envs(mise_dir))
-    relock = (root / ".github/workflows/renovate-relock.yml").read_text(
-        encoding="utf-8"
-    )
-    assert "doctor_checks.py mise-lock-envs" in relock
-    assert 'MISE_ENV="${env}"' in relock
-    # doctor_checks.py needs the repo's Python (>= 3.15 syntax); the runner's system python3 cannot parse it, and a
-    # process substitution would swallow that failure, so the helper runs through uv into a variable that must be non-empty.
-    assert (
-        "uv run --no-project --python '>=3.15' python -I -B tasks/py/doctor_checks.py mise-lock-envs"
-        in relock
-    )
-    assert 'envs="$(' in relock
-    assert '[[ -z "${envs}" ]]' in relock
-    assert "< <(" not in relock
-    assert (
-        "MISE_GLOBAL_CONFIG_FILE=" not in relock.split("Run the isolated relock", 1)[1]
-    )
-    publish = (root / ".github/workflows/renovate-relock-publish.yml").read_text(
-        encoding="utf-8"
-    )
-    pattern = re.search(r"grep -Evq '([^']+)'", publish)
-    assert pattern
-    allow = re.compile(pattern.group(1))
-    prefix = "unix/home/.config/mise/"
-    for name in ["mise.lock", *(f"mise.{e}.lock" for e in locks)]:
-        assert allow.search(prefix + name), name
-    for bad in (
-        ".github/workflows/ci.yml",
-        prefix + "config.container.toml",
-        prefix + "mise.container.toml",
-        prefix + "mise..lock",
-        prefix + "mise.a/b.lock",
-        prefix + "sub/mise.container.lock",
-        prefix + "mise.container.lock.bak",
-    ):
-        assert not allow.search(bad), bad
-
-
-def test_relock_publish_guard_masks_only_the_mise_version(tmp_path: Path) -> None:
-    """The publish guard runs the real step against fixtures: a mise bump passes, any other edit blocks."""
-    root = Path(__file__).resolve().parents[1]
-    publish = (root / ".github/workflows/renovate-relock-publish.yml").read_text(
-        encoding="utf-8"
-    )
-    step = publish.split("id: trusted\n", 1)[1].split("\n      - name:", 1)[0]
-    body = step.split("        run: |\n", 1)[1]
-    script = "\n".join(ln[10:] for ln in body.splitlines())
-    relock = (root / ".github/workflows/renovate-relock.yml").read_text(
-        encoding="utf-8"
-    )
-    pin = re.search(r"^          version: [0-9]{4}\.[0-9]+\.[0-9]+$", relock, re.M)
-    assert pin is not None
-    sha = re.search(r"uses: jdx/mise-action@([0-9a-f]{40})", relock)
-    assert sha is not None
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "gh").write_text('#!/bin/sh\ncat "$FAKE_DEFAULT"\n', encoding="utf-8")
-    (bin_dir / "gh").chmod(0o755)
-
-    def same(branch_text: str) -> bool:
-        work = tmp_path / f"w{abs(hash(branch_text))}"
-        wf = work / ".github/workflows"
-        wf.mkdir(parents=True)
-        (work / "default.yml").write_text(relock, encoding="utf-8")
-        (wf / "renovate-relock.yml").write_text(branch_text, encoding="utf-8")
-        out = work / "out"
-        env = {
-            **os.environ,
-            "PATH": f"{bin_dir}:{os.environ['PATH']}",
-            "FAKE_DEFAULT": str(work / "default.yml"),
-            "RUNNER_TEMP": str(work),
-            "GITHUB_OUTPUT": str(out),
-            "GITHUB_STEP_SUMMARY": str(work / "summary"),
-            "GITHUB_REPOSITORY": "o/r",
-            "DEFAULT_BRANCH": "main",
-            "BRANCH": "renovate/mise",
-        }
-        proc = subprocess.run(
-            ["bash", "-c", script],
-            cwd=work,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
-        assert proc.returncode == 0, proc.stderr
-        return "same=true" in out.read_text(encoding="utf-8")
-
-    assert same(relock)
-    assert same(relock.replace(pin.group(0), "          version: 2099.1.1"))
-    for bad in (
-        relock.replace(pin.group(0), "          version: latest"),
-        relock.replace(sha.group(1), "f" * 40),
-        relock.replace("jdx/mise-action@", "evil/mise-action@"),
-        relock.replace(pin.group(0), "          version: <mise-calver>"),
-        relock.replace("runs-on:", "# x\n    runs-on:", 1),
-        relock + "# trailing change\n",
-    ):
-        assert not same(bad)
 
 
 def _shipkit_resolution_env(tmp_path, override: str | None) -> dict[str, str]:

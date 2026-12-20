@@ -8,7 +8,7 @@ Used by `deps:audit` (real `latest_version`) and by `harness_watch.py` (the dail
 * opencode `https://opencode.ai/update/api/latest/cli/npm` (JSON `version`)
 * agy      the Antigravity CLI auto-updater manifest for this platform (JSON `version`)
 
-zcode has no native installer (mise manages it and Renovate covers it), so it is not listed here.
+zcode has no native installer (mise manages it and the mise upgrade tools group covers it), so it is not listed here.
 """
 
 from __future__ import annotations
