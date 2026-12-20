@@ -938,6 +938,12 @@ def _strip_git_core_from_path(path_value: str, git_exec_path: str = "") -> str:
     return os.pathsep.join(kept)
 
 
+# Hang guard for the `mise -C ~ env/doctor --json` calls of mise-doctor-clean, not a speed limit. Idle they take ~3 s;
+# after a land, the land-after doctor overlaps the Mac lock-step doctor and a container build, and one call took 45 s
+# (load ~100). The former 15 s limit turned that into a false failure on #1065's land.
+MISE_DOCTOR_CALL_TIMEOUT = 90
+
+
 def _mise_env_path_entries(env: Mapping[str, str], home: Path) -> frozenset[str]:
     """PATH entries mise itself adds (`[env]._.path`, tool bins, wrappers), from `mise env --json` on a bare PATH."""
     mise_bin = shutil.which("mise", path=env.get("PATH"))
@@ -953,7 +959,7 @@ def _mise_env_path_entries(env: Mapping[str, str], home: Path) -> frozenset[str]
             text=True,
             env=probe_env,
             stdin=subprocess.DEVNULL,
-            timeout=15,
+            timeout=MISE_DOCTOR_CALL_TIMEOUT,
             check=False,
         )
         data = json.loads(proc.stdout) if proc.returncode == 0 else {}
@@ -1045,7 +1051,7 @@ def check_mise_doctor_clean(repo_root: Path | None = None) -> tuple[list[str], s
             text=True,
             env=env,
             stdin=subprocess.DEVNULL,
-            timeout=15,
+            timeout=MISE_DOCTOR_CALL_TIMEOUT,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
