@@ -3,24 +3,24 @@
 lockfile_version = 5
 
 [[tools.ollama]]
-version = "0.40.21"
+version = "0.40.25"
 backend = "aqua:ollama/ollama"
-specifiers = ["0.40.21"]
+specifiers = ["0.40.25"]
 
 [tools.ollama."platforms.linux-arm64"]
-checksum = "sha256:3c1ea88ea926ff2996ded5d2062a4fca3cccde198b2b3997603b10d121a8be67"
+checksum = "sha256:cdc2e8b70f6550fc42979eafc2dc1b8d1d2ed9343f430660696bb0a81027c373"
 checksum_source = "mise-versions"
-url = "https://github.com/ollama/ollama/releases/download/v0.40.21/ollama-linux-arm64.tar.zst"
-url_api = "https://api.github.com/repos/ollama/ollama/releases/assets/830550415"
+url = "https://github.com/ollama/ollama/releases/download/v0.40.25/ollama-linux-arm64.tar.zst"
+url_api = "https://api.github.com/repos/ollama/ollama/releases/assets/907660523"
 
 [tools.ollama."platforms.linux-x64"]
-checksum = "sha256:cd138f8e33433ad7d5c227859e7dc04f6333e69fb1ad1729da5d972602064d7b"
+checksum = "sha256:48dae470e2cf4a5d42d36dcf8a9364facef4bd277bf2a7a5e7518a9991d4ef99"
 checksum_source = "mise-versions"
-url = "https://github.com/ollama/ollama/releases/download/v0.40.21/ollama-linux-amd64.tar.zst"
-url_api = "https://api.github.com/repos/ollama/ollama/releases/assets/830550325"
+url = "https://github.com/ollama/ollama/releases/download/v0.40.25/ollama-linux-amd64.tar.zst"
+url_api = "https://api.github.com/repos/ollama/ollama/releases/assets/907660336"
 
 [tools.ollama."platforms.macos-arm64"]
-checksum = "sha256:f6eb3742fafa6ed9bfe337ddcb8047a4fc369bb75f4eb4097761624e19c012ac"
+checksum = "sha256:156f23311c9c6fe4c103f9f8dcbb9333856993d670991ab77205cfe23eadd988"
 checksum_source = "mise-versions"
-url = "https://github.com/ollama/ollama/releases/download/v0.40.21/ollama-darwin.tgz"
-url_api = "https://api.github.com/repos/ollama/ollama/releases/assets/830550182"
+url = "https://github.com/ollama/ollama/releases/download/v0.40.25/ollama-darwin.tgz"
+url_api = "https://api.github.com/repos/ollama/ollama/releases/assets/907660179"
