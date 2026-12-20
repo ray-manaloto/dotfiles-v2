@@ -101,9 +101,20 @@ timeout = "30s"
 run = '''
 set -u
 pat='no (permission )?rul[e] allows[^.]{0,40}tab[.]new|can(no|.)t (open|create) (herdr )?(session )?tabs'
+# Fail closed: AGENTS.md always matches, so an empty list or a git grep error is itself a failure.
+if ! files=$(git grep -l -i -E 'tab[.]new|herdr' -- . ':!openwiki/') || [ -z "$files" ]; then
+  echo "FAIL: herdr-tab-rule-wording: git grep found no tracked file to scan" >&2
+  exit 1
+fi
 bad=0
-for f in $(git grep -l -i -E 'tab[.]new|herdr' -- . ':!openwiki/'); do
-  if tr '\n' ' ' < "$f" | grep -Eiq "$pat"; then
+set -f
+IFS='
+'
+for f in $files; do
+  if ! [ -f "$f" ]; then
+    echo "FAIL: herdr-tab-rule-wording: cannot read $f" >&2
+    bad=1
+  elif tr '\n' ' ' < "$f" | grep -Eiq "$pat"; then
     echo "FAIL: herdr-tab-rule-wording: $f reads as a ban on opening herdr tabs" >&2
     bad=1
   fi
@@ -112,7 +123,7 @@ if [ "$bad" -ne 0 ]; then
   echo "Agents open owner-requested watched tabs with herdr-app do tab.new (unix/home/.agents/AGENTS.md, ## Watched agents open as herdr-app tabs)" >&2
   exit 1
 fi
-if ! grep -Fq 'Open every other watched' unix/home/.agents/AGENTS.md; then
+if ! tr '\n' ' ' < unix/home/.agents/AGENTS.md | grep -Fq 'Open every other watched tab yourself with `herdr-app do tab.new`'; then
   echo "FAIL: herdr-tab-rule-wording: unix/home/.agents/AGENTS.md no longer tells agents to open other watched tabs with herdr-app do tab.new" >&2
   exit 1
 fi
