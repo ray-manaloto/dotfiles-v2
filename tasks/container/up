@@ -694,15 +694,12 @@ require_build_context_matches_ref() {
 	workspace_sha="${local_sha}"
 }
 
-# Pin the workspace checkout to the commit the guard verified (fails closed if
-# that commit is gone from origin); with --allow-drift, follow origin/<ref>.
-pin_workspace_cmd() {
-	local dir="$1"
-	if [[ -n ${workspace_sha} ]]; then
-		printf "git -C '%s' -c core.hooksPath=/dev/null checkout -q -B '%s' '%s'" "${dir}" "${ref}" "${workspace_sha}"
-	else
-		printf 'true'
-	fi
+# A shell command that proves, without writing, that `checkout -B <ref> <sha>` in <dir> will succeed: the commit
+# exists and no local change would be overwritten (read-tree -n runs checkout's two-tree merge check). The
+# guest checkout moves only after the old guest is removed, so a checkout that would fail must refuse first.
+checkout_precheck_cmd() {
+	printf "git -C '%s' cat-file -e '%s^{commit}' && git -C '%s' read-tree -n -m -u HEAD '%s' || { echo 'container:up: %s cannot check out %s (missing commit or local changes would be overwritten); fix it before recreating' >&2; exit 1; }" \
+		"$1" "$2" "$1" "$2" "$1" "$2"
 }
 
 ref="$(resolve_ref)"
@@ -801,17 +798,17 @@ up_pc() {
 	chmod 0644 "${meta_tmp}"
 	rm -f "${iid_tmp}"
 
-	local remote_checkout_cmd="true"
+	local remote_checkout_cmd="true" remote_precheck_cmd="true"
 	if [[ -z ${project_repo} ]]; then
 		# Fetch now; check out only after the session gate (or on the reuse path), so a refused or deferred
 		# recreate never moves the running guest's checkout (#1051). FETCH_HEAD is pinned to its commit here.
 		local remote_target
 		remote_target="$(ssh -o BatchMode=yes "${host}" \
 			"mkdir -p '${remote_home}/dev/containers' && if [ -d '${remote_dir}/.git' ]; then git -C '${remote_dir}' -c core.hooksPath=/dev/null fetch -q origin '${ref}' && git -C '${remote_dir}' rev-parse --verify 'FETCH_HEAD^{commit}'; else git -c core.hooksPath=/dev/null clone -q -b '${ref}' '${repo_url}' '${remote_dir}'; fi")"
+		remote_target="${workspace_sha:-${remote_target}}"
 		if [[ -n ${remote_target} ]]; then
-			remote_checkout_cmd="git -C '${remote_dir}' -c core.hooksPath=/dev/null checkout -q -B '${ref}' '${remote_target}' && $(pin_workspace_cmd "${remote_dir}")"
-		else
-			remote_checkout_cmd="$(pin_workspace_cmd "${remote_dir}")"
+			remote_checkout_cmd="git -C '${remote_dir}' -c core.hooksPath=/dev/null checkout -q -B '${ref}' '${remote_target}'"
+			remote_precheck_cmd="$(checkout_precheck_cmd "${remote_dir}" "${remote_target}")"
 		fi
 		project_args+=(-v "${remote_dir}:/workspace")
 	fi
@@ -841,6 +838,8 @@ up_pc() {
 				launch_name="${name}-candidate-${profile_tmp_dir##*.}"
 			fi
 		else
+			# The checkout runs after the old guest is gone, so prove first (no writes) that it will succeed.
+			ssh -o BatchMode=yes "${host}" "${remote_precheck_cmd}" || return 1
 			remove_container_for_recreate "${existing_snapshot}" "${pc_docker[@]}" || {
 				[[ $? -eq 10 ]] && return 0
 				return 1
@@ -1021,6 +1020,10 @@ up_mac() {
 
 	if needs_recreate "${want_image}" "${ts_hostname}" false false env -u DOCKER_HOST docker --context desktop-linux; then
 		preflight_image "${want_image}" false mac env -u DOCKER_HOST docker --context desktop-linux || return 1
+		# The checkout runs after the old guest is gone, so prove first (no writes) that it will succeed.
+		if [[ -n ${checkout_target} ]]; then
+			bash -c "$(checkout_precheck_cmd "${local_dir}" "${checkout_target}")" || return 1
+		fi
 		remove_container_for_recreate "${existing_snapshot}" env -u DOCKER_HOST docker --context desktop-linux || {
 			[[ $? -eq 10 ]] && return 0
 			return 1

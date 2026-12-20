@@ -215,6 +215,8 @@ case "$*" in
   *agents:register*) printf '%s' "$KEYS" ;;
   *'printf "%s" "$HOME"'*) printf '/tmp/pc-home' ;;
   *'test -s'*) exit 0 ;;
+  *read-tree*) [ "${READ_TREE_FAIL:-false}" != true ] || exit 1 ;;
+  *FETCH_HEAD*) echo eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee ;;
 esac
 exit 0
 """,
@@ -226,7 +228,13 @@ exit 0
     _write_executable(
         tools / "git",
         f"""#!/bin/sh
-if [ "${{1:-}}" = -C ] && [ "${{2:-}}" = "$HOME/dev/containers/dotfiles-v2" ]; then exit 0; fi
+if [ "${{1:-}}" = -C ] && [ "${{2:-}}" = "$HOME/dev/containers/dotfiles-v2" ]; then
+  case "$*" in
+    *read-tree*) [ "${{READ_TREE_FAIL:-false}}" != true ] || exit 128 ;;
+    *rev-parse*FETCH_HEAD*) echo {"e" * 40} ;;
+  esac
+  exit 0
+fi
 exec {real_git} "$@"
 """,
     )
@@ -603,6 +611,21 @@ def test_a_restarting_guest_that_reports_a_session_still_refuses(
 
     assert result.returncode != 0
     assert "cannot be ruled out" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_a_checkout_that_would_fail_refuses_before_the_guest_is_removed(
+    tmp_path: Path, target: str
+) -> None:
+    # The guest checkout moves after the old guest is removed (#1051), so a checkout that local
+    # changes would block must refuse while the old guest still runs.
+    env, log = _harness(tmp_path)
+    result = _run(
+        target, {**env, "SIMULATE_EXISTING": "true", "READ_TREE_FAIL": "true"}
+    )
+
+    assert result.returncode != 0
     assert not any("rm -f" in args for _, args in _records(log))
 
 
