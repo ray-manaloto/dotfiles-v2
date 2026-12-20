@@ -133,8 +133,23 @@ def _worktree_refs() -> Iterator[tuple[Path, Path]]:
                 yield cfg, target
 
 
+def _uninspectable_names(pid: Path, comm: str) -> tuple[str, ...]:
+    """Names an uninspectable process may run under: its comm and its argv[0] (path or basename)."""
+    try:
+        argv0 = pid.joinpath("cmdline").read_bytes().split(b"\0", 1)[0]
+    except (FileNotFoundError, PermissionError):
+        argv0 = b""
+    names = [comm]
+    text = os.fsdecode(argv0).strip()
+    # A rewritten process title ("sshd-session: dev@pts/1") is not a program path.
+    if text and not any(char.isspace() for char in text):
+        names.append(text)
+        names.append(text.rsplit("/", 1)[-1])
+    return tuple(dict.fromkeys(name for name in names if name))
+
+
 def _linux_process_refs(
-    proc: Path, uninspectable: list[tuple[str, str]] | None = None
+    proc: Path, uninspectable: list[tuple[str, tuple[str, ...]]] | None = None
 ) -> Iterator[tuple[str, Path]]:
     for number in _live_pids():
         pid = proc / number
@@ -149,8 +164,9 @@ def _linux_process_refs(
             except PermissionError:
                 # A non-dumpable own-UID process (sshd-session, systemd --user, a setcap btop) hides cwd
                 # and exe from its own user; failing the whole scan on it skipped every pc prune (2026-12).
-                # Its comm name stays readable: the caller keeps any candidate holding an executable of
-                # that name, so an uninspectable process never frees an install it may run from.
+                # Its comm and cmdline stay readable: the caller keeps any candidate holding a file of
+                # that name at any depth, or containing its absolute argv[0], so an uninspectable
+                # process never frees an install it may run from.
                 if uninspectable is None:
                     raise
                 try:
@@ -163,20 +179,27 @@ def _linux_process_refs(
                     raise ValueError(
                         f"PID {number}: unreadable cwd/exe and an empty comm"
                     ) from None
-                uninspectable.append((f"PID {number}", comm))
+                uninspectable.append((f"PID {number}", _uninspectable_names(pid, comm)))
                 break
             yield f"PID {pid.name} {field}", target
 
 
-def _holds_executable_named(install: Path, comm: str) -> bool:
-    """Whether an install has a top-level or bin/ entry whose name starts like comm (15-char kernel name)."""
-    for directory in (install, install / "bin"):
-        try:
-            with os.scandir(directory) as entries:
-                if any(entry.name[:15] == comm for entry in entries):
-                    return True
-        except (FileNotFoundError, NotADirectoryError):
-            continue
+def _may_run_from(install: Path, names: tuple[str, ...]) -> bool:
+    """Whether an uninspectable process may run from install: its absolute argv[0] lies inside it,
+    or an executable file at any depth is named like its comm (15 kernel chars) or argv[0] basename."""
+    roots = {str(install), os.path.realpath(install)}
+    for name in names:
+        if name.startswith("/") and any(
+            name == root or name.startswith(root + "/") for root in roots
+        ):
+            return True
+    plain = {name for name in names if "/" not in name}
+    for dirpath, _dirnames, filenames in os.walk(install):
+        for entry in filenames:
+            if (entry in plain or entry[:15] in plain) and os.access(
+                os.path.join(dirpath, entry), os.X_OK
+            ):
+                return True
     return False
 
 
@@ -288,7 +311,7 @@ def install_reference_reasons(
             if root == installs and _is_version_alias(installs, source):
                 continue
             record_link(source, target)
-    uninspectable: list[tuple[str, str]] = []
+    uninspectable: list[tuple[str, tuple[str, ...]]] = []
     if sys.platform == "darwin":
         processes = _mac_process_refs()
     elif sys.platform.startswith("linux"):
@@ -297,12 +320,12 @@ def install_reference_reasons(
         raise ValueError(f"unsupported process scan on {sys.platform}")
     for process, target in processes:
         record(process, target)
-    for process, comm in uninspectable:
+    for process, names in uninspectable:
         for candidate in by_path.values():
-            if _holds_executable_named(candidate, comm):
+            if _may_run_from(candidate, names):
                 reasons.setdefault(
                     candidate,
-                    f"{process} (cwd/exe unreadable; runs a program named {comm})",
+                    f"{process} (cwd/exe unreadable; may run {names[0]} from here)",
                 )
     ps_lines, ps_err = _collect_ps_cmdlines()
     if ps_lines is None:

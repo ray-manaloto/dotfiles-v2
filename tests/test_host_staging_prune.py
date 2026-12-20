@@ -558,14 +558,31 @@ def test_kernel_process_paths(tmp_path, monkeypatch, platform):
 
 
 @pytest.mark.parametrize(
-    ("same_uid", "comm", "orphaned"),
-    [(False, "", True), (True, "sshd-session", True), (True, "aube", False)],
+    ("same_uid", "comm", "argv0", "nested", "orphaned"),
+    [
+        (False, "", "", False, True),
+        (True, "sshd-session", "sshd-session: dev [priv]", False, True),
+        (True, "aube", "", False, False),
+        # comm renamed by the process, but argv[0] points into the candidate
+        (True, "renamed", "{orphan}/aube", False, False),
+        # comm names a nested binary (<install>/libexec/bin/<name>)
+        (True, "nested-tool", "", True, False),
+    ],
 )
-def test_process_permission_scope(tmp_path, monkeypatch, same_uid, comm, orphaned):
+def test_process_permission_scope(
+    tmp_path, monkeypatch, same_uid, comm, argv0, nested, orphaned
+):
     monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
     import mise_staging_prune as staging
 
     fx = _setup_mise_fixture(tmp_path)
+    (fx["orphan_dir"] / "aube").chmod(0o755)
+    if nested:
+        tool = fx["orphan_dir"] / "libexec/bin/nested-tool"
+        tool.parent.mkdir(parents=True)
+        tool.write_text("", encoding="utf-8")
+        tool.chmod(0o755)
+    argv0 = argv0.replace("{orphan}", str(fx["orphan_dir"]))
     uid = os.getuid()
     rows = f"101 {uid} S\n102 {uid if same_uid else uid + 1} S\n"
 
@@ -585,21 +602,30 @@ def test_process_permission_scope(tmp_path, monkeypatch, same_uid, comm, orphane
             return Path("/bin/sh")
         return original(path)
 
+    original_read_bytes = Path.read_bytes
+
     def read_text(path, *args, **kwargs):
         if path == Path("/proc/102/comm"):
             return f"{comm}\n"
         return original_read_text(path, *args, **kwargs)
+
+    def read_bytes(path):
+        if path == Path("/proc/102/cmdline"):
+            return argv0.encode() + b"\0--flag\0"
+        return original_read_bytes(path)
 
     monkeypatch.setattr(staging.sys, "platform", "linux")
     monkeypatch.setattr(staging, "_worktree_refs", lambda: iter(()))
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(Path, "readlink", readlink)
     monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
     orphans, errors = staging.find_orphaned_mise_staging_dirs(
         fx["installs_dir"], fx["home"]
     )
     # A non-dumpable own-UID process (pc's sshd-session) hides its cwd/exe: it never fails the scan,
-    # and it keeps only a candidate that holds an executable named like its comm (`aube` here).
+    # and it keeps only a candidate it may run from: a file at any depth named like its comm or
+    # argv[0] basename, or an absolute argv[0] inside the candidate.
     assert errors == []
     assert (fx["orphan_dir"] in orphans) is orphaned
 

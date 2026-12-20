@@ -528,11 +528,12 @@ if isinstance(doc_warnings, list):
             print(f"WOULD UNINSTALL unused mismatched-backend tool: {tool_name} ({backend})")
 
 if apply and uninstalled_mismatch:
-    subprocess.run(["mise", "-C", str(home), "reshim", "--force"], check=False)
+    run_step("mise reshim --force", ["mise", "-C", str(home), "reshim", "--force"])
 
 # 3c. Inactive orphaned <tool>-<8-char> mise staging/install dirs
 print(f"Process cwd/executable scan covers UID {os.getuid()}. Other UIDs are out of scope.")
-prune_staging(installs_dir, home, apply)
+if prune_staging(installs_dir, home, apply):
+    failures.append("staging prune: reference or removal errors (see above)")
 
 # 3d. Disabled backend data directories (`conda-packages`, `dotnet-root`) when disabled and unreferenced
 def _load_enabled_backends() -> set[str] | None:
