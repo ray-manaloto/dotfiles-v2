@@ -49,7 +49,7 @@ re-add a rule the preset covers; change the preset instead.
 | `pyproject.toml` / `uv.lock` | built-in `pep621` |
 | hk package and `hk-config` preset URLs in `hk.pkl` | preset regex manager (`v` tags) and the `git-refs` manager here (commit pins) |
 | `mise` version pins (`min_version` in mise configs) | preset `jsonata` manager |
-| `mise` version pins (`MISE_VER` and the per-platform `PACKSLIP_VER` blocks in `unix/home/.config/mise/assets/mise-install.sh`, `mise-action`, `env:doctor`, `AGENTS.md`, skill prose) | regex managers here; they use the `jdx/mise` and `ghcr.io/jdx/mise` packages, so the preset's one `mise` group covers them |
+| `mise` version pins (`mise-action`, `env:doctor`, `AGENTS.md`, skill prose) | regex managers here; they use the `jdx/mise` and `ghcr.io/jdx/mise` packages, so the preset's one `mise` group covers them |
 | apt pins `"apt:<pkg>" = "<version>"` in `config.container*.toml` | regex manager with the `deb` datasource |
 
 For GHCR Docker pins, `deps:bulk` reads the registry tag inventory and uses the
@@ -94,10 +94,10 @@ host mise with the proposed checkout's root `mise.toml` `min_version`. If mise
 rejects `mise run deps:bulk` before the task starts, invoke the task script
 directly with the same options, for example `tasks/deps/bulk --dry-run`. It
 prints the required version and stops before discovery when the host version
-is too old. Every environment runs the root-owned `/usr/local/bin/mise`, which
-refuses a plain `mise self-update`, so move it forward with the installer that
-owns it: `mise run host:mise-install` (asks for the sudo password; installs the
-`MISE_VER` pin from `unix/home/.config/mise/assets/mise-install.sh`), `pc:up`,
+is too old. Every environment runs the root-owned `/usr/local/bin/mise`, so
+move it forward as root: `mise run host:mise-install` (runs
+`sudo -H mise self-update <floor> --yes --no-plugins`, where the floor is
+`min_version` of the global config; asks for the sudo password), `pc:up`,
 `vm:up`, or `container:sync` in a guest. Then retry through `mise run deps:bulk`.
 
 Never approve all items on the Dependency Dashboard. Use `deps:bulk` to make a
@@ -225,23 +225,19 @@ that require owner review.
   dry run (which exercised `github-releases`, `github-tags`, `git-refs`, `docker` and
   `github-release-attachments`, but not `deb`, whose Ubuntu lookups are disabled), every
   datasource this repo uses that lacks timestamps is in that list, so none freezes.
-- The mise version is pinned in many files. The shared installer
-  `unix/home/.config/mise/assets/mise-install.sh` holds the only `MISE_VER`,
-  `PACKSLIP_VER` and `PACKSLIP_MISE_PIN`; `pc:up`, `vm:up` and `host:mise-install`
-  run it and carry no pin (`mise-version-parity` fails on one). `tasks/pc/doctor`
-  derives its minimum from that `MISE_VER` with `is-at-least` (a mise ahead of the
-  pin is healthy: never downgrade), and `mise-version-parity` rejects a hardcoded
-  version there. `PACKSLIP_MISE_PIN` is a publisher identity that Renovate cannot bump;
-  it stays valid across mise releases, and the `packslip-mise-pin` check fails the
-  `mise` PR if a release stops matching it.
+- The machines install the floor: `min_version` in
+  `unix/home/.config/mise/config.toml` (root `mise.toml` holds the same value and
+  `mise-version-parity` fails when they differ). `host:mise-install`, which `pc:up`
+  and `vm:up` pipe to their machine, reads it and installs or moves forward to it
+  (jdx's `mise.run` for a first install, a signature-checked `mise self-update`
+  otherwise); neither caller carries a pin. `tasks/pc/doctor` reads the floor with
+  `mise config get` and compares with `is-at-least` (a mise ahead of the floor is
+  healthy: never downgrade). The remaining literal pins (Dockerfile image,
+  `mise-action`, prose) must be at or above the floor.
 - Docker and compose digest and minor bumps merge on green CI. The `Image Build`
   check builds `docker/ubuntu/Dockerfile` (linux/amd64 and linux/arm64, GHA
   BuildKit cache) and runs `docker compose config` on every compose file.
   It skips the pc-only apt cache, so it does not exercise `DOTFILES_APT_CACHE`.
-- `PACKSLIP_MISE_PIN` is enforced by the `packslip-mise-pin` doctor check, which
-  verifies the pin against the pinned mise release's packslip bundle using the
-  pinned packslip binary. It warns and skips when the network is unavailable;
-  CI has the network, so the `mise` group PR cannot merge with a stale pin.
 - A new `ray-manaloto/renovate-config` release is itself an automerged update, so
   it can change this policy without a human step.
 

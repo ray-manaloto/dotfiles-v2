@@ -15,7 +15,7 @@ if ((! $+commands[mise])); then
 	elif [[ -r "$HOME/.config/dotfiles-v2/pc-env.sh" ]]; then
 		_mise_restore="from the Mac host run 'mise run pc:up'"
 	else
-		_mise_restore="Mac host: run 'GH_TOKEN=\"\$(gh auth token)\" sudo --preserve-env=GH_TOKEN /bin/bash ~/.config/mise/assets/mise-install.sh' (any GitHub token works in GH_TOKEN)"
+		_mise_restore="Mac host: run 'bash ~/.config/mise/tasks/host/mise-install' (plain bash; asks for the sudo password)"
 	fi
 	print -u2 -r -- "warning: 'mise' is not on PATH; mise tools, tasks and any scheduled jobs fail until it is restored. Restore: ${_mise_restore} (dotfiles-v2 docs/mise-services.md \"When mise is missing\")."
 	unset _mise_restore

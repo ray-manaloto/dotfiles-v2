@@ -51,38 +51,6 @@
     },
     {
       customType: "regex",
-      description: "Updates MISE_VER in the shared mise installer (pc:up, vm:up and host:mise-install run it)",
-      managerFilePatterns: ["/^unix\\/home\\/\\.config\\/mise\\/assets\\/mise-install\\.sh$/"],
-      datasourceTemplate: "github-releases",
-      depNameTemplate: "mise",
-      packageNameTemplate: "jdx/mise",
-      extractVersionTemplate: "^v(?<version>.+)$",
-      matchStrings: ['MISE_VER="(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"'],
-    },
-    {
-      customType: "regex",
-      description: "Updates the darwin-arm64 PACKSLIP_VER and PACKSLIP_SHA256_MACOS_ARM64 block of the shared mise installer",
-      managerFilePatterns: ["/^unix\\/home\\/\\.config\\/mise\\/assets\\/mise-install\\.sh$/"],
-      datasourceTemplate: "github-release-attachments",
-      depNameTemplate: "packslip",
-      packageNameTemplate: "jdx/packslip",
-      matchStrings: [
-        'PACKSLIP_VER="(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)"\\n[ \\t]*PACKSLIP_SHA256_MACOS_ARM64="(?<currentDigest>[a-f0-9]{64})"',
-      ],
-    },
-    {
-      customType: "regex",
-      description: "Updates the linux-x64 PACKSLIP_VER and PACKSLIP_SHA256_LINUX_X64 block of the shared mise installer",
-      managerFilePatterns: ["/^unix\\/home\\/\\.config\\/mise\\/assets\\/mise-install\\.sh$/"],
-      datasourceTemplate: "github-release-attachments",
-      depNameTemplate: "packslip",
-      packageNameTemplate: "jdx/packslip",
-      matchStrings: [
-        'PACKSLIP_VER="(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)"\\n[ \\t]*PACKSLIP_SHA256_LINUX_X64="(?<currentDigest>[a-f0-9]{64})"',
-      ],
-    },
-    {
-      customType: "regex",
       description: "Updates the mise version pinned in jdx/mise-action steps",
       managerFilePatterns: ["/^\\.github\\/workflows\\/[^/]+\\.ya?ml$/"],
       datasourceTemplate: "github-releases",
@@ -274,7 +242,7 @@
       automerge: false,
     },
     {
-      description: "The mise group (every pin site the shared preset's `mise` group collects: min_version floors, jdx/mise-action version, MISE_VER, the ghcr.io/jdx/mise image) is never automerged. A bump raises the mise floor on every host: a host with an older binary refuses every mise call until mise is updated by hand, and a release can add a deprecation warning that turns the mise-doctor-clean check red; required CI runs neither (#858 merged itself that way). A human-directed merge follows a live proof on every environment. Renovate still opens and updates the PR. Local rules apply after the preset, so this wins over the preset's group.",
+      description: "The mise group (every pin site the shared preset's `mise` group collects: min_version floors, jdx/mise-action version, the ghcr.io/jdx/mise image) is never automerged. A bump raises the mise floor on every host: a host with an older binary refuses every mise call until mise is updated by hand, and a release can add a deprecation warning that turns the mise-doctor-clean check red; required CI runs neither (#858 merged itself that way). A human-directed merge follows a live proof on every environment. Renovate still opens and updates the PR. Local rules apply after the preset, so this wins over the preset's group.",
       matchPackageNames: ["jdx/mise", "jdxcode/mise", "ghcr.io/jdx/mise"],
       automerge: false,
     },

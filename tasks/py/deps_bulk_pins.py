@@ -419,9 +419,7 @@ def _target_pin(site, new, metadata):
 
 def _digest_key(site):
     if site["kind"] == "github-release-attachments":
-        # One file (the shared mise installer) holds both platform blocks; the digest's variable names the asset.
-        matched = site["match"].group(0)
-        return "darwin-arm64" if "MACOS_ARM64" in matched else "linux-x64"
+        return "darwin-arm64" if site["location"] == "tasks/vm/up" else "linux-x64"
     return "digest"
 
 

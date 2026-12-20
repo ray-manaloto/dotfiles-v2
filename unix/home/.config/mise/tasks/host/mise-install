@@ -1,39 +1,29 @@
 #!/usr/bin/env bash
-#MISE description="Install the pinned standalone mise on this machine as root-owned /usr/local/bin/mise (packslip --system, the same shared installer pc:up and vm:up run); asks for the sudo password; never downgrades"
-#USAGE flag "--check" help="Only report whether /usr/local/bin/mise is below the pin (exit 10); no sudo, no network"
-# Owner ruling (#1044): "System install, same as pc/VM (Recommended)". The pins live only in
-# assets/mise-install.sh; Renovate bumps them there. Must run on macOS /bin/bash 3.2.
+#MISE description="Install or move forward the system mise at /usr/local/bin/mise to the floor (min_version): mise.run for a first install, otherwise a signature-checked mise self-update; never downgrades"
+#USAGE arg "[floor]" help="Version to reach (default: min_version of the global mise config)"
+# Plain bash with no mise needed: pc:up and vm:up pipe this file to the remote host with the floor as $1, and a
+# machine whose mise is gone runs it directly: bash ~/.config/mise/tasks/host/mise-install
 set -euo pipefail
-
-installer="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../assets" && pwd)/mise-install.sh"
-if [[ ! -r ${installer} ]]; then
-	echo "host:mise-install: missing ${installer}" >&2
+bin=/usr/local/bin/mise
+floor="${1:-}"
+if [[ -z $floor && -x $bin ]]; then
+	floor="$("$bin" config get --global min_version)"
+elif [[ -z $floor ]]; then
+	floor="$(sed -n 's/^min_version = "\(.*\)"$/\1/p' "${XDG_CONFIG_HOME:-$HOME/.config}/mise/config.toml")"
+fi
+[[ $floor =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || {
+	echo "host:mise-install: no valid floor (min_version): '${floor}'" >&2
 	exit 1
-fi
-
-note_leftover() {
-	if [[ -e "${HOME}/.local/bin/mise" || -L "${HOME}/.local/bin/mise" ]]; then
-		echo "host:mise-install: a user-scope ~/.local/bin/mise still shadows /usr/local/bin/mise (~/.local/bin is first on PATH); remove it and its packslip user state (doctor check mise-sanctioned-path)" >&2
-	fi
 }
-
-rc=0
-/bin/bash "${installer}" --check || rc=$?
-if [[ ${usage_check:-false} == true ]]; then
-	note_leftover
-	exit "${rc}"
+cd /
+if [[ -x $bin ]]; then
+	have="$("$bin" --version)"
+	have="${have%% *}"
+	if [[ $(printf '%s\n%s\n' "$floor" "$have" | sort -V | head -n 1) == "$floor" ]]; then
+		echo "host:mise-install: $bin $have is at or above the floor $floor"
+		exit 0
+	fi
+	exec sudo -H "$bin" self-update "$floor" --yes --no-plugins
 fi
-if ((rc == 0)); then
-	note_leftover
-	exit 0
-fi
-((rc == 10)) || exit "${rc}"
-
-# packslip needs a GitHub token (anonymous api.github.com calls share 60/h); it travels in the environment.
-token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-# lookup-ok: an empty token is refused by the installer before any download
-[[ -n ${token} ]] || token="$(gh auth token 2>/dev/null)" || token=""
-# The installer switches to root's HOME and drops XDG_* itself (macOS sudo keeps the caller's HOME).
-GH_TOKEN="${token}" sudo --preserve-env=GH_TOKEN /bin/bash "${installer}"
-unset token
-note_leftover
+curl -fsSL https://mise.run | sudo env MISE_INSTALL_PATH="$bin" MISE_VERSION="v$floor" MISE_INSTALL_HELP=0 sh
+"$bin" --version

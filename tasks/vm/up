@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Provision, bootstrap, and verify dotfiles-v2-macos Tart VM via packslip, mise bootstrap, and non-root LaunchAgent Tailscale SSH"
+#MISE description="Provision, bootstrap, and verify dotfiles-v2-macos Tart VM via host:mise-install (mise.run / self-update), mise bootstrap, and non-root LaunchAgent Tailscale SSH"
 #MISE secrets=["TAILSCALE_API_KEY"]
 #USAGE flag "--ref <ref>" help="Git branch or ref to check out in VM (default: current branch)"
 set -euo pipefail
@@ -10,8 +10,6 @@ BASE_IMAGE="ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fba
 REPO_URL="https://github.com/ray-manaloto/dotfiles-v2.git"
 SLUG_REPO="ray-manaloto/dotfiles-v2"
 root="$(git rev-parse --show-toplevel)"
-# The shared installer holds the only mise/packslip pins and never downgrades (pc:up and host:mise-install run it too).
-installer="${root}/unix/home/.config/mise/assets/mise-install.sh"
 
 resolve_ref() {
 	local r="${usage_ref:-}"
@@ -26,18 +24,6 @@ resolve_ref() {
 		exit 1
 	fi
 	printf '%s' "${r}"
-}
-
-# packslip reads GH_TOKEN, else GITHUB_TOKEN (jdx/packslip docs/bootstrap.md); anonymous calls hit the 60/h
-# api.github.com limit on the shared egress IP. The token reaches the guest via stdin, never argv or logs.
-github_token() {
-	local t="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-	if [[ -z ${t} ]]; then
-		# lookup-ok: an empty result is sent as an empty line; the install branch fails closed
-		t="$(gh auth token 2>/dev/null)" || t=""
-	fi
-	# A missing token is an empty line: only the guest packslip install branch fails closed.
-	printf '%s' "${t}"
 }
 
 mint_tailscale_authkey() {
@@ -88,7 +74,6 @@ if [[ ! -s "${keys}/claude-oauth-token" ]]; then
 fi
 
 ref="$(resolve_ref)"
-gh_token="$(github_token)"
 
 if ! tart list --quiet | grep -Fx "${VM_NAME}" >/dev/null; then
 	echo "Cloning ${BASE_IMAGE} -> ${VM_NAME}"
@@ -132,8 +117,7 @@ if ! tart exec "${VM_NAME}" true >/dev/null 2>&1; then
 	fi
 fi
 
-# Remove Homebrew drift before running the native installers, then install the pinned mise. Line 1 of the
-# installer's stdin is the GitHub token (read into GH_TOKEN by the guest wrapper); the rest is the script.
+# Remove Homebrew drift before running the native installers.
 tart exec -i "${VM_NAME}" /bin/bash -euo pipefail -s <<'GUEST'
 if [[ -x /opt/homebrew/bin/brew ]] && /opt/homebrew/bin/brew list --versions mise >/dev/null 2>&1; then
   /opt/homebrew/bin/brew uninstall --force mise
@@ -156,11 +140,10 @@ if [[ -e /opt/homebrew/bin/codex ]]; then
   exit 1
 fi
 GUEST
-{
-	printf '%s\n' "${gh_token}"
-	cat -- "${installer}"
-} | tart exec -i "${VM_NAME}" /bin/bash -c 'IFS= read -r GH_TOKEN || exit 1; export GH_TOKEN; exec sudo -n --preserve-env=GH_TOKEN /bin/bash -s'
-unset gh_token
+# host:mise-install is the one install/forward step on every machine; the guest gets the floor (min_version of the
+# global mise config) as $1, because it has no mise config yet.
+floor="$(mise config get --file "${root}/unix/home/.config/mise/config.toml" min_version)"
+tart exec -i "${VM_NAME}" /bin/bash -s -- "${floor}" <"${root}/unix/home/.config/mise/tasks/host/mise-install"
 
 tart exec -i "${VM_NAME}" env REPO_URL="${REPO_URL}" REF="${ref}" /bin/bash -euo pipefail <<'GUEST'
 mkdir -p "${HOME}/dev"

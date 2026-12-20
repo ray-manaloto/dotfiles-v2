@@ -224,10 +224,6 @@ def _audit_mise_binary(repo_root: Path, *, offline: bool) -> list[AuditItem]:
     root_toml = repo_root / "mise.toml"
     global_toml = repo_root / "unix" / "home" / ".config" / "mise" / "config.toml"
     dockerfile = repo_root / "docker" / "ubuntu" / "Dockerfile"
-    # The shared mise installer holds the only MISE_VER and packslip signer pin.
-    installer = (
-        repo_root / "unix" / "home" / ".config" / "mise" / "assets" / "mise-install.sh"
-    )
     env_doctor = repo_root / "tasks" / "env" / "doctor"
 
     for rel, path in (
@@ -256,19 +252,6 @@ def _audit_mise_binary(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         if m:
             versions["docker/ubuntu/Dockerfile"] = m.group(1)
             docker_digest = m.group(2)
-
-    packslip_pin: str | None = None
-    if installer.is_file():
-        try:
-            vm_txt = installer.read_text(encoding="utf-8")
-        except OSError:
-            vm_txt = ""
-        mv_m = re.search(r'^MISE_VER="([0-9]+\.[0-9]+\.[0-9]+)"', vm_txt, re.M)
-        if mv_m:
-            versions["unix/home/.config/mise/assets/mise-install.sh"] = mv_m.group(1)
-        pin_m = re.search(r'(?:--pin\s+|PACKSLIP_MISE_PIN=")(ps1_[a-z0-9]+)', vm_txt)
-        if pin_m:
-            packslip_pin = pin_m.group(1)
 
     if env_doctor.is_file():
         try:
@@ -321,26 +304,18 @@ def _audit_mise_binary(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         )
     elif offline:
         status = DepsAuditStatus.CURRENT if cur_ver else DepsAuditStatus.UNKNOWN
-        note = (
-            f"offline parity ok; docker_digest={docker_digest or '-'} "
-            f"packslip_pin={packslip_pin or '-'}"
-        )
+        note = f"offline parity ok; docker_digest={docker_digest or '-'}"
     elif latest_ver is None:
         status = DepsAuditStatus.UNKNOWN
         note = (
-            f"upstream mise release lookup failed; docker_digest={docker_digest or '-'} "
-            f"packslip_pin={packslip_pin or '-'}"
+            f"upstream mise release lookup failed; docker_digest={docker_digest or '-'}"
         )
     elif cur_ver and latest_ver != cur_ver:
         status = DepsAuditStatus.OUTDATED
-        note = (
-            f"docker_digest={docker_digest or '-'} packslip_pin={packslip_pin or '-'}"
-        )
+        note = f"docker_digest={docker_digest or '-'}"
     else:
         status = DepsAuditStatus.CURRENT if cur_ver else DepsAuditStatus.UNKNOWN
-        note = (
-            f"docker_digest={docker_digest or '-'} packslip_pin={packslip_pin or '-'}"
-        )
+        note = f"docker_digest={docker_digest or '-'}"
 
     items.append(
         AuditItem(

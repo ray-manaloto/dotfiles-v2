@@ -1209,15 +1209,15 @@ def test_a_refused_gate_is_a_loud_failed_receipt(lk: Env) -> None:
     )
 
 
-def test_a_packslip_pin_bump_triggers_up_for_the_vm(lk: Env) -> None:
-    installer = lk.root / "unix/home/.config/mise/assets/mise-install.sh"
-    installer.parent.mkdir(parents=True)
-    installer.write_text('\tPACKSLIP_VER="v1"\n')
-    git(lk.root, "add", "unix/home/.config/mise/assets/mise-install.sh")
-    git(lk.root, "commit", "-q", "-m", "installer")
+def test_a_mise_pin_bump_triggers_up_for_the_vm(lk: Env) -> None:
+    dockerfile = lk.root / "docker/ubuntu/Dockerfile"
+    dockerfile.parent.mkdir(parents=True, exist_ok=True)
+    dockerfile.write_text("FROM ghcr.io/jdx/mise:2026.1.1@sha256:a AS mise\n")
+    git(lk.root, "add", "docker/ubuntu/Dockerfile")
+    git(lk.root, "commit", "-q", "-m", "image")
     git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
     assert lk.run("run").returncode == 0
-    installer.write_text('\tPACKSLIP_VER="v2"\n')
+    dockerfile.write_text("FROM ghcr.io/jdx/mise:2026.1.2@sha256:b AS mise\n")
     git(lk.root, "commit", "-q", "-a", "-m", "bump")
     git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
     before = len(lk.calls())

@@ -14,11 +14,11 @@ taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=tasks/lib/pc-host.sh
 source "$taskdir/../lib/pc-host.sh"
 result=0
-# The minimum mise is the pin pc:up installs (single source: MISE_VER in the shared installer
-# unix/home/.config/mise/assets/mise-install.sh, bumped by Renovate). Ahead of it is fine: never downgrade.
-expected_mise=$(sed -n 's/^MISE_VER="\([0-9][0-9.]*\)"$/\1/p' "$taskdir/../../unix/home/.config/mise/assets/mise-install.sh")
+# The minimum mise is the floor pc:up installs: min_version of the global mise config (the single source).
+# Ahead of it is fine: never downgrade.
+expected_mise=$(mise config get --file "$taskdir/../../unix/home/.config/mise/config.toml" min_version)
 if [[ ! $expected_mise =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]]; then
-	echo "pc:doctor: cannot read MISE_VER from unix/home/.config/mise/assets/mise-install.sh" >&2
+	echo "pc:doctor: cannot read min_version from unix/home/.config/mise/config.toml" >&2
 	exit 1
 fi
 # local-python-ok: the payload runs on the pc host (locally there, over ssh elsewhere), never on this machine's mise python

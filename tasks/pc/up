@@ -15,29 +15,19 @@ upgrade="${usage_upgrade_omarchy:-false}"
 omarchy_channel=rc
 omarchy_upgrade="export OMARCHY_PATH=/usr/share/omarchy; [[ \$(omarchy-channel-current) == $omarchy_channel ]] || omarchy-channel-set $omarchy_channel; omarchy update -y"
 if [[ ${usage_dry_run:-false} == true ]]; then
-	echo "pc:up dry-run ($host): install pinned mise via packslip and run pc:sync"
+	echo "pc:up dry-run ($host): bring /usr/local/bin/mise to the floor (host:mise-install) and run pc:sync"
 	if [[ $upgrade == true ]]; then
 		echo "Requested Omarchy channel $omarchy_channel and update: $omarchy_upgrade"
 	fi
 	exit 0
 fi
 
-# packslip reads GH_TOKEN, else GITHUB_TOKEN (jdx/packslip docs/bootstrap.md); anonymous calls hit the 60/h
-# api.github.com limit. Line 1 of stdin is the token (read into GH_TOKEN by the remote wrapper), never argv.
-gh_token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-# lookup-ok: an empty result is sent as an empty line; the install branch fails closed
-[[ -n $gh_token ]] || gh_token="$(gh auth token 2>/dev/null)" || gh_token=""
-# A missing token is an empty line: only the packslip install branch below fails closed.
-
 if [[ $upgrade == true ]]; then
 	ssh -n -o BatchMode=yes -- "$host" "$omarchy_upgrade"
 fi
-# The shared installer holds the only mise/packslip pins and never downgrades; it runs as root on pc.
-installer="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../../unix/home/.config/mise/assets/mise-install.sh"
-[[ -r $installer ]]
-{
-	printf '%s\n' "$gh_token"
-	cat -- "$installer"
-} | ssh -o BatchMode=yes -- "$host" "/bin/bash -c 'IFS= read -r GH_TOKEN || exit 1; export GH_TOKEN; exec sudo -n --preserve-env=GH_TOKEN /bin/bash -s'"
-unset gh_token
+# host:mise-install is the one install/forward step on every machine; pc gets it with the floor (min_version of the
+# global mise config) as $1, because the remote has no mise config yet.
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+floor="$(mise config get --file "$here/../../unix/home/.config/mise/config.toml" min_version)"
+ssh -o BatchMode=yes -- "$host" "/bin/bash -s -- $(printf '%q' "$floor")" <"$here/../../unix/home/.config/mise/tasks/host/mise-install"
 exec mise run pc:sync --host "$host"

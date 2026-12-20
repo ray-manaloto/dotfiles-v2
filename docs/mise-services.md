@@ -89,9 +89,9 @@ The guard needs a running supervisor. The `dev.mise.pitchfork-supervisor` Launch
 
 | Machine | mise location | Restore |
 |---|---|---|
-| Mac host | `/usr/local/bin/mise` (`packslip --system`) | The shared installer, which needs no mise: `GH_TOKEN="$(gh auth token)" sudo --preserve-env=GH_TOKEN /bin/bash ~/.config/mise/assets/mise-install.sh` (any GitHub token works in `GH_TOKEN`). While mise still works, `mise run host:mise-install` does the same. |
-| VM | `/usr/local/bin/mise` (`packslip --system`) | From the Mac host: `mise run vm:up` (the shared installer holds the pins `PACKSLIP_VER`, `PACKSLIP_MISE_PIN` and `MISE_VER`). |
-| pc | `/usr/local/bin/mise` (`packslip --system`) | From the Mac host: `mise run pc:up`. pc runs no pitchfork; its systemd units call `/usr/local/bin/mise` directly and fail visibly in `systemctl --user --failed`. |
+| Mac host | `/usr/local/bin/mise` (root-owned) | `bash ~/.config/mise/tasks/host/mise-install`: plain bash that needs no mise. It reads the floor (`min_version`) from the global config and runs jdx's installer, `curl -fsSL https://mise.run \| sudo env MISE_INSTALL_PATH=/usr/local/bin/mise MISE_VERSION=v<floor> sh`. While mise still works, `mise run host:mise-install` moves it forward with `sudo -H mise self-update <floor> --yes --no-plugins` (signature-checked) and never downgrades. |
+| VM | `/usr/local/bin/mise` (root-owned) | From the Mac host: `mise run vm:up` (pipes `host:mise-install` to the VM with the floor). |
+| pc | `/usr/local/bin/mise` (root-owned) | From the Mac host: `mise run pc:up` (pipes `host:mise-install` to pc with the floor). pc runs no pitchfork; its systemd units call `/usr/local/bin/mise` directly and fail visibly in `systemctl --user --failed`. |
 | Container | `/usr/local/bin/mise` (image layer) | Rebuild: `mise run container:up`. |
 
 After the restore, `pitchfork logs <daemon>` shows the next tick running normally.

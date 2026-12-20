@@ -493,29 +493,29 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
             'min_version = "2026.11.16"\n', encoding="utf-8"
         )
         v_errs = doc_mod.check_mise_version_parity(root)
-        assert any("floor above the installed pin" in e for e in v_errs)
-        # A floor below the installed pin is valid: the floor trails the binary.
+        assert any(
+            "docker/ubuntu/Dockerfile=2026.11.14 is below the floor (min_version) 2026.11.16"
+            in e
+            for e in v_errs
+        )
+        # A literal pin ahead of the floor is valid: the floor trails the binary.
         (root / "mise.toml").write_text(
             'min_version = "2026.11.12"\n', encoding="utf-8"
         )
         assert doc_mod.check_mise_version_parity(root) == []
 
-        # mise-version-parity also covers the shared installer, its callers, CI mise-action pins and packslip
+        # pc:up and vm:up must pipe host:mise-install and carry no pin or installer of their own;
+        # a CI mise-action pin below the floor is reported.
         (root / "mise.toml").write_text(
             'min_version = "2026.11.14"\n', encoding="utf-8"
         )
-        installer = root / "unix/home/.config/mise/assets/mise-install.sh"
-        installer.parent.mkdir(parents=True)
-        installer.write_text(
-            'MISE_VER="2026.11.14"\nPACKSLIP_MISE_PIN="ps1_aaaa"\n'
-            '\tPACKSLIP_VER="v1.1.0"\n\tPACKSLIP_VER="v1.2.0"\n',
-            encoding="utf-8",
-        )
         callers = {
-            "tasks/pc/up": 'cat "$d/mise-install.sh"\n',
-            "tasks/vm/up": 'MISE_VER="2026.11.14"\ncat "$d/mise-install.sh"\n',
-            "unix/home/.config/mise/tasks/host/mise-install": "# mise-install.sh\n",
+            "tasks/pc/up": 'packslip install x\nbash -s <"$d/tasks/host/mise-install"\n',
+            "tasks/vm/up": 'MISE_VER="2026.11.14"\n# tasks/host/mise-install\n',
         }
+        task = root / "unix/home/.config/mise/tasks/host/mise-install"
+        task.parent.mkdir(parents=True)
+        task.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
         for rel, body in callers.items():
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text(body, encoding="utf-8")
@@ -525,23 +525,33 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
             encoding="utf-8",
         )
         p_errs = doc_mod.check_mise_version_parity(root)
-        assert any("PACKSLIP_VER must be one version" in e for e in p_errs)
-        assert any("tasks/vm/up carries its own pin (MISE_VER=)" in e for e in p_errs)
-        # A comment naming the installer is not a call.
         assert any(
-            "host/mise-install does not run the shared installer" in e for e in p_errs
+            "tasks/vm/up carries its own mise pin or installer (MISE_VER=)" in e
+            for e in p_errs
         )
-        assert any(".github/workflows/ci.yml:1=2026.11.13" in e for e in p_errs)
-        installer.write_text('PACKSLIP_MISE_PIN="ps1_aaaa"\n', encoding="utf-8")
         assert any(
-            "missing MISE_VER in unix/home/.config/mise/assets/mise-install.sh" in e
-            for e in doc_mod.check_mise_version_parity(root)
+            "tasks/pc/up carries its own mise pin or installer (packslip install)" in e
+            for e in p_errs
+        )
+        # A comment naming the task is not a call.
+        assert any(
+            "tasks/vm/up does not run unix/home/.config/mise/tasks/host/mise-install"
+            in e
+            for e in p_errs
+        )
+        assert not any("tasks/pc/up does not run" in e for e in p_errs)
+        assert any(
+            ".github/workflows/ci.yml:1=2026.11.13 is below the floor" in e
+            for e in p_errs
         )
         for rel in (*callers, ".github/workflows/ci.yml"):
             (root / rel).unlink()
+        assert any(
+            "tasks/pc/up is gone" in e for e in doc_mod.check_mise_version_parity(root)
+        )
         shutil.rmtree(root / "unix")
 
-        # pc:doctor must derive the minimum mise from the installer, and the skill prose is a pin site.
+        # pc:doctor must derive the minimum mise from the floor, and the skill prose is a pin site.
         (root / "tasks" / "pc" / "doctor").write_text(
             "[[ $(mise --version) == 2026.11.14\\ * ]]\n", encoding="utf-8"
         )
@@ -549,21 +559,21 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
             "tasks/pc/doctor hardcodes a mise version" in e
             for e in doc_mod.check_mise_version_parity(root)
         )
+        derive = 'expected=$(mise config get --file "$d/config.toml" min_version)\n'
         # Exporting EXPECTED_MISE_VER without comparing it is not enough.
         (root / "tasks" / "pc" / "doctor").write_text(
-            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$v\"\nexpected=$(sed MISE_VER= mise-install.sh)\n",
+            derive + "printf 'export EXPECTED_MISE_VER=%q\\n' \"$expected\"\n",
             encoding="utf-8",
         )
         must = "must check `mise --version` is at least EXPECTED_MISE_VER"
         assert any(must in e for e in doc_mod.check_mise_version_parity(root))
-        # A comment, an exact-equality compare (it would flag a pc ahead of the pin) or a missing
+        # A comment, an exact-equality compare (it would flag a pc ahead of the floor) or a missing
         # derivation must not satisfy the gate.
         for body in (
             '# is-at-least "$EXPECTED_MISE_VER" "$(mise --version)"\n'
             "# printf 'export EXPECTED_MISE_VER=%q\\n' x\n"
-            "# expected=$(sed MISE_VER= mise-install.sh)\n",
-            "expected=$(sed -n 's/^MISE_VER=//p' mise-install.sh)\n"
-            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$expected\"\n"
+            "# " + derive,
+            derive + "printf 'export EXPECTED_MISE_VER=%q\\n' \"$expected\"\n"
             '[[ $(mise --version) == "${EXPECTED_MISE_VER:?}"\\ * ]]\n',
             "printf 'export EXPECTED_MISE_VER=%q\\n' \"$x\"\n"
             'is-at-least "${EXPECTED_MISE_VER:?}" "${$(mise --version)%% *}"\n',
@@ -571,8 +581,7 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
             (root / "tasks" / "pc" / "doctor").write_text(body, encoding="utf-8")
             assert any(must in e for e in doc_mod.check_mise_version_parity(root))
         (root / "tasks" / "pc" / "doctor").write_text(
-            "expected=$(sed -n 's/^MISE_VER=//p' mise-install.sh)\n"
-            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$expected\"\n"
+            derive + "printf 'export EXPECTED_MISE_VER=%q\\n' \"$expected\"\n"
             'is-at-least "${EXPECTED_MISE_VER:?}" "${$(mise --version)%% *}"\n',
             encoding="utf-8",
         )
@@ -2438,21 +2447,6 @@ def test_mise_doctor_clean_strips_mise_env_path_entries(monkeypatch) -> None:
         assert all("env" not in cmd for cmd, _ in calls)
         # The doctor run uses the resolved mise binary, so stripping its dir cannot lose it.
         assert calls[-1][0][0] == str(fake_mise)
-
-
-def test_mise_installer_normalizes_usr_local_bin_ownership_for_packslip() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    installer = (repo_root / "unix/home/.config/mise/assets/mise-install.sh").read_text(
-        encoding="utf-8"
-    )
-    install_idx = installer.index('"${tmp_dir}/packslip" install github.com/jdx/mise')
-    # The installer runs as root, so the normalisation needs no sudo of its own.
-    for snippet in (
-        "install -d -o root -g wheel -m 0755 /usr/local/bin",
-        "chown root:wheel /usr/local /usr/local/bin",
-        "chmod 0755 /usr/local /usr/local/bin",
-    ):
-        assert installer.index(snippet) < install_idx
 
 
 def test_doctor_checks_registry_aliases_and_container_lock_and_daemon_health(

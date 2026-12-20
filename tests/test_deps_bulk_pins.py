@@ -129,7 +129,7 @@ def _repo_with_real_mise_pin_sites(tmp_path, monkeypatch):
         for site in source_sites
         if site["name"] == "mise"
         and site["kind"] == "github-releases"
-        and site["location"] == "unix/home/.config/mise/assets/mise-install.sh"
+        and site["location"] == ".github/workflows/health.yml"
     ]
     docker_sites = [
         site
@@ -196,6 +196,9 @@ def test_real_mise_pin_group_resolves_release_and_registry_independently(
                 }
             ]
             if path.startswith("repos/jdx/mise/releases?")
+            # The workflow site carries the `uses: jdx/mise-action@` line too; no newer action here.
+            else []
+            if path.startswith("repos/jdx/mise-action/releases?")
             else pytest.fail(f"unexpected GitHub request: {path}")
         ),
     )
@@ -210,12 +213,12 @@ def test_real_mise_pin_group_resolves_release_and_registry_independently(
         lambda image: resolved_images.append(image) or new_digest,
     )
 
-    (row,) = pins.discover(root)
+    (row,) = [r for r in pins.discover(root) if r["name"] == "mise"]
 
     assert row["name"] == "mise"
     assert row["owned_paths"] == [
+        ".github/workflows/health.yml",
         "docker/ubuntu/Dockerfile",
-        "unix/home/.config/mise/assets/mise-install.sh",
     ]
     assert row["new_pin"] == release_version
     assert registry_images == ["ghcr.io/jdx/mise"]
@@ -232,8 +235,8 @@ def test_real_mise_pin_group_resolves_release_and_registry_independently(
 
     dockerfile = (root / "docker/ubuntu/Dockerfile").read_text()
     assert f"ghcr.io/jdx/mise:{release_version}@{new_digest}" in dockerfile
-    installer = root / "unix/home/.config/mise/assets/mise-install.sh"
-    assert f'MISE_VER="{release_version}"' in installer.read_text()
+    workflow = (root / ".github/workflows/health.yml").read_text()
+    assert f"version: {release_version}" in workflow
 
 
 def test_pin_discovery_ignores_ambient_git_repository_and_index_overrides(
