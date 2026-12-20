@@ -573,6 +573,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/ref_publish.py",
         "tasks/py/gh_dispatch.py",
         "tasks/py/gh_reply.py",
+        "tasks/py/gh_issue.py",
         "tasks/py/pr_ship_receipts.py",
         "tasks/py/gate_slot.py",
         "unix/home/.config/mise/tasks/learn/*",

@@ -74,7 +74,7 @@ human-supervised interactive sessions) on the committed diff — launched detach
 independent Stage 1 and step 4 local gates, never after READY, before
 `~/.local/bin/dotfiles-sanctioned --slot pr:ship`. Fix confirmed critical/high findings before
 merge; mediums are lead judgment (fix now or follow-up issue); low/nit get a follow-up issue
-only. Advisory only like free GHA bots (`D3`/`D24`) — never alters Section 3's Stage 1 `Done`
+only (file issues with `~/.local/bin/dotfiles-sanctioned gh:issue --title T --body-file F`). Advisory only like free GHA bots (`D3`/`D24`) — never alters Section 3's Stage 1 `Done`
 criterion or `D110`'s 2-round cap, never feeds Stage 1/2 machine receipts, and fails open on
 retirement, HTTP 429, or 15m timeout (recorded in `stage1.md` prose). The ship push waits for
 the Pass 2 verdict or the timeout-logged skip, never past the 900s budget.

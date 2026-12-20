@@ -48,7 +48,10 @@ hosts, Linux containers, and macOS VMs.
   paths. Never enable `set -x` / `bash -x` or print environment variables in
   shells where tokens or credentials are loaded. Build fake secrets in test
   fixtures from concatenated pieces (`"not" + "-a-real-one"`, split token
-  prefixes) so `betterleaks` passes without an allowlist entry.
+  prefixes) so `betterleaks` passes without an allowlist entry. File issues
+  in `ray-manaloto` repos with `~/.local/bin/dotfiles-sanctioned gh:issue
+  --title T --body-file F` (body in your worktree or `/tmp`; leak-scanned, no
+  prompt), never raw `gh issue create --body-file`, which asks the owner.
 - **dcg blocks:** On a block, switch to the safer form (a literal absolute
   redirect path, or a multi-line probe script written to a file with the editor's
   write tool) or ask the owner to approve; never reword the same command.

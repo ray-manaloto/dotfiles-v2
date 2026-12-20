@@ -171,6 +171,13 @@ def read_body(path: str) -> str:
 def post(
     api_path: str, body: str, *, gh: str, env: dict[str, str]
 ) -> subprocess.CompletedProcess:
+    return api_post(api_path, {"body": body}, gh=gh, env=env)
+
+
+def api_post(
+    api_path: str, payload: dict, *, gh: str, env: dict[str, str]
+) -> subprocess.CompletedProcess:
+    """POST `payload` as JSON on stdin to github.com (gh:reply and gh:issue): no argument is built from it."""
     cmd = [
         gh,
         "api",
@@ -186,7 +193,7 @@ def post(
     ]
     return subprocess.run(
         cmd,
-        input=json.dumps({"body": body}),
+        input=json.dumps(payload),
         capture_output=True,
         text=True,
         check=False,

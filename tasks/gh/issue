@@ -1,0 +1,16 @@
+#!/usr/bin/env -S usage exec bash
+# shellcheck shell=bash
+#MISE description="Open one issue in a ray-manaloto repository, body from a size-capped file, after home-path, private-name and betterleaks scans; refuses everything else with exit 2"
+#MISE env={PRIVATE_PATTERNS = "{{ vars.private_paths }}", PRIVATE_PATTERNS_FILE = "{{ vars.private_patterns_file }}"}
+#USAGE flag "--title <title>" required=#true help="Issue title (one line, at most 256 characters)"
+#USAGE flag "--body-file <path>" required=#true help="UTF-8 text file with the issue body (at most 32 KiB), in the caller worktree or a temp directory"
+#USAGE flag "--label <name>" var=#true help="An existing label of the repository (repeatable, at most 10)"
+#USAGE flag "--repo <owner/name>" help="ray-manaloto/<name> to open the issue in (default: the caller checkout's origin; other owners are refused)"
+#USAGE flag "--dry-run" help="Run every check, print the request, and post nothing"
+set -euo pipefail
+
+# The sanctioned way for an agent, on any machine or guest, to file an issue in any ray-manaloto repository. Run it
+# as `~/.local/bin/dotfiles-sanctioned gh:issue ...`; a raw `gh issue create --body-file` asks the owner. Arguments
+# are validated in Python.
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+exec python3 -I -B "${root}/tasks/py/gh_issue.py" "$@"

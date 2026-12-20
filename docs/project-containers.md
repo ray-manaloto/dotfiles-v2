@@ -361,6 +361,9 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
   `~/.local/bin/dotfiles-sanctioned gh:reply --pr N --comment-id ID --body-file F` (or `--issue N`); the repository is
   the checkout's `origin` (or `--repo ray-manaloto/<name>`), and the guest App-lease `gh` posts it. The end state is
   `shipkit pr reply`.
+- **Filing issues:** a guest agent opens an issue with `~/.local/bin/dotfiles-sanctioned gh:issue --title T --body-file F`
+  (same repository and body rules, plus home-path, private-name and betterleaks refusals; docs/shipping/pr-finish.md).
+  It fails closed without `~/.config/agents/private-patterns.txt` (doctor check `agent-private-patterns`).
 - **Merging:** PRs merge through `~/.local/bin/dotfiles-sanctioned --slot pr:finish --guest proj-<repo>` (merge, learn review and
   the project's `pr:land` in one step; docs/shipping/pr-finish.md) under the owner
   identity (`gh pr merge --match-head-commit <READY sha>`, plus `--author-email ...` on a branch without a merge queue); a GitHub App

@@ -116,6 +116,11 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    checkout's `origin` or `--repo ray-manaloto/<name>` (any other owner is refused), so guest project leads use it for their own repositories too. It
    reads the body from a UTF-8 file of at most 32 KiB, calls `gh` by its resolved absolute path (the App-lease `gh` in a guest) and refuses everything
    else with exit 2. Its end state is `shipkit pr reply`.
+   To file a follow-up issue, run `~/.local/bin/dotfiles-sanctioned gh:issue --title T --body-file F [--label L ...] [--repo ray-manaloto/<name>] [--dry-run]`
+   (issue #1004). It reuses `gh:reply`'s repository, body-path and size rules. It also refuses a title, label or body that holds a
+   privacy:scan home path, matches the owner's private-name regexes (`vars.private_patterns_file`, failing closed when the file is missing),
+   or that betterleaks flags. It accepts only labels that already exist, and prints the new issue's URL. A raw `gh issue create --body-file`
+   still asks the owner, because it would publish any local file unscanned.
    If a dispatched review fails transiently, retry the same run with `gh run rerun <run-id>` and repeat `pr:finish` for that head.
    A queued or in-progress review has no override. The gate refuses open critical/high/medium
    or untriaged findings unless `--allow-openai-findings --openai-review-reason "<20+ chars>"`, and refuses a failed or missing run unless
@@ -254,13 +259,13 @@ Guest ledgers are not aggregated on the Mac, as before; a guest `pr:land` runs t
 
 ## Pinned sanctioned tasks
 
-`pr:ship`, `pr:finish`, `proof:publish`, `release:tag`, `gh:dispatch` and `gh:reply` publish refs, dispatch workflows or post comments without a
+`pr:ship`, `pr:finish`, `proof:publish`, `release:tag`, `gh:dispatch`, `gh:reply` and `gh:issue` publish refs, dispatch workflows, post comments or open issues without a
 prompt, so the code and allowlists they run must not come from the caller's worktree (under plain `mise run` an agent
 could edit `tasks/py/gh_dispatch.py` or `gh-dispatch-allowlist.json` first and widen what runs unprompted; issue 568).
 The only prompt-free allow rule is `Bash(~/.local/bin/dotfiles-sanctioned *)`:
 
 ```text
-~/.local/bin/dotfiles-sanctioned [--slot] <pr:ship|pr:finish|proof:publish|release:tag|gh:dispatch|gh:reply> <task flags>
+~/.local/bin/dotfiles-sanctioned [--slot] <pr:ship|pr:finish|proof:publish|release:tag|gh:dispatch|gh:reply|gh:issue> <task flags>
 ```
 
 `--slot` wraps `pr:ship` or `pr:finish` in `gate:slot` (the replacement for the old gate:slot wrapper form).

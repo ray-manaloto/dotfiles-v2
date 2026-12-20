@@ -1,0 +1,267 @@
+"""gh:issue opens one issue in one ray-manaloto repository after leak scans that fail closed, and refuses the rest with exit 2."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+_PATH = Path(__file__).resolve().parents[1] / "tasks/py/gh_issue.py"
+_spec = importlib.util.spec_from_file_location("gh_issue", _PATH)
+assert _spec and _spec.loader
+gi = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = gi
+_spec.loader.exec_module(gi)
+
+# Fakes built from pieces so the repository's own leak gates do not match them.
+HOME = "/home/" + "someone-else"
+NAME = "zebra" + "-falcon-91"
+
+
+@pytest.fixture(autouse=True)
+def _caller_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOTFILES_CALLER_DIR", str(tmp_path))
+
+
+def _patterns(tmp_path: Path, text: str, mode: int = 0o600) -> str:
+    path = tmp_path / "pp.txt"
+    path.write_text(text, encoding="utf-8")
+    path.chmod(mode)
+    return str(path)
+
+
+def test_title_rules():
+    assert gi.title_text("  Fix the gate  ") == "Fix the gate"
+    for bad, why in [
+        ("   ", "empty"),
+        ("x" * 257, "longer"),
+        ("two\nlines", "control"),
+        ("zero\u200bwidth", "control or format"),
+    ]:
+        with pytest.raises(gi.Refused, match=why):
+            gi.title_text(bad)
+
+
+def test_label_rules():
+    assert gi.label_names(["bug", "good first issue", "bug"]) == [
+        "bug",
+        "good first issue",
+    ]
+    with pytest.raises(gi.Refused, match="at most"):
+        gi.label_names([f"l{i}" for i in range(11)])
+    for bad in ["-x", "a\nb", "x" * 51, ""]:
+        with pytest.raises(gi.Refused, match="plain label"):
+            gi.label_names([bad])
+
+
+def test_home_paths_keep_privacy_scan_lengths_and_refuse_when_unrendered():
+    assert gi.home_paths(f"{HOME}\n/Users//\nshort") == [HOME.encode(), b"/Users//"]
+    for rendered in (None, "", "short\n"):
+        with pytest.raises(gi.Refused, match="not rendered"):
+            gi.home_paths(rendered)
+
+
+def test_private_regexes_load_and_fail_closed(tmp_path):
+    regexes = gi.private_regexes(
+        _patterns(tmp_path, f"# comment\n\n{NAME[:5]}-falcon-[0-9]+\n")
+    )
+    assert len(regexes) == 1 and regexes[0].search(NAME.upper())
+    with pytest.raises(gi.Refused, match="not rendered"):
+        gi.private_regexes(None)
+    with pytest.raises(gi.Refused, match="cannot read"):
+        gi.private_regexes(str(tmp_path / "missing.txt"))
+    with pytest.raises(gi.Refused, match="readable by others"):
+        gi.private_regexes(_patterns(tmp_path, "x+\n", 0o644))
+    with pytest.raises(gi.Refused, match="holds no pattern"):
+        gi.private_regexes(_patterns(tmp_path, "# only\n\n"))
+    with pytest.raises(gi.Refused, match=r"line 2 .* not a valid regex"):
+        gi.private_regexes(_patterns(tmp_path, "ok\n(unclosed\n"))
+
+
+def _scan(text, run, tmp_path):
+    return gi.scan(
+        text,
+        paths=[HOME.encode()],
+        regexes=gi.private_regexes(_patterns(tmp_path, "zebra-falcon-[0-9]+\n")),
+        betterleaks="/bin/betterleaks",
+        env={"PATH": "/usr/bin"},
+        run=run,
+    )
+
+
+def test_scan_refuses_without_printing_the_match(tmp_path, monkeypatch):
+    monkeypatch.setattr(gi.betterleaks_cli, "stdin_scan", lambda b: [b, "stdin"])
+    calls = []
+
+    def clean(cmd, **kw):
+        calls.append((cmd, kw))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    _scan("all fine", clean, tmp_path)
+    ((cmd, kw),) = calls
+    assert cmd == ["/bin/betterleaks", "stdin"] and kw["input"] == "all fine"
+    assert kw["env"] == {"PATH": "/usr/bin"} and kw["timeout"] == gi.BETTERLEAKS_TIMEOUT
+    assert not os.path.exists(kw["cwd"]), "betterleaks runs in a fresh, empty directory"
+
+    with pytest.raises(gi.Refused, match=r"private home path \(line 2\)") as exc:
+        _scan(f"ok\nsee {HOME}/notes", clean, tmp_path)
+    assert HOME not in str(exc.value)
+    with pytest.raises(gi.Refused, match=r"private-name pattern \(line 1\)") as exc:
+        _scan(f"about {NAME}", clean, tmp_path)
+    assert NAME not in str(exc.value)
+
+    with pytest.raises(gi.Refused, match="betterleaks flagged"):
+        _scan("x", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1), tmp_path)
+
+    def broken(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    with pytest.raises(gi.Refused, match="could not scan"):
+        _scan("x", broken, tmp_path)
+
+
+def test_missing_labels_is_a_read_only_lookup_per_label():
+    seen = []
+
+    def run(cmd, **kw):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0 if cmd[-1].endswith("/bug") else 1)
+
+    assert gi.missing_labels(
+        "ray-manaloto/x", ["bug", "good first"], gh="/gh", env={}, run=run
+    ) == ["good first"]
+    assert seen[1][-1] == "repos/ray-manaloto/x/labels/good%20first"
+    assert all("-X" not in c and "--input" not in c for c in seen)
+
+
+class _FakeRp:
+    class Refused(Exception):
+        pass
+
+    @staticmethod
+    def _resolve_tool(name, guest_lease=False):
+        return f"/bin/{name}"
+
+    @staticmethod
+    def _sanitized_env():
+        return {"HOME": "/h"}
+
+    @staticmethod
+    def _tool_env(env, tool):
+        return {**env, "PATH": "/bin"}
+
+
+def _main_setup(tmp_path, monkeypatch, *, post=None):
+    body = tmp_path / "body.md"
+    body.write_text("Body text.\n", encoding="utf-8")
+    monkeypatch.setenv("PRIVATE_PATTERNS", HOME)
+    monkeypatch.setenv(
+        "PRIVATE_PATTERNS_FILE", _patterns(tmp_path, "zebra-falcon-[0-9]+\n")
+    )
+    monkeypatch.setattr(gi.gh_reply, "_load_ref_publish", lambda: _FakeRp)
+    monkeypatch.setattr(gi, "scan", lambda text, **kw: None)
+    monkeypatch.setattr(gi, "missing_labels", lambda repo, labels, **kw: [])
+    if post:
+        monkeypatch.setattr(gi.gh_reply, "api_post", post)
+    return str(body)
+
+
+def test_main_creates_the_issue_and_prints_its_url(tmp_path, monkeypatch, capsys):
+    sent = {}
+
+    def post(path, payload, *, gh, env):
+        sent.update(path=path, payload=payload, gh=gh)
+        return subprocess.CompletedProcess(
+            [],
+            0,
+            json.dumps({"html_url": "https://github.com/ray-manaloto/x/issues/7"}),
+            "",
+        )
+
+    body = _main_setup(tmp_path, monkeypatch, post=post)
+    rc = gi.main(
+        [
+            "--repo",
+            "ray-manaloto/x",
+            "--title",
+            "T",
+            "--label",
+            "bug",
+            "--body-file",
+            body,
+        ]
+    )
+    assert rc == 0
+    assert (
+        capsys.readouterr().out
+        == "created: https://github.com/ray-manaloto/x/issues/7\n"
+    )
+    assert sent == {
+        "path": "repos/ray-manaloto/x/issues",
+        "payload": {"title": "T", "body": "Body text.\n", "labels": ["bug"]},
+        "gh": "/bin/gh",
+    }
+
+
+def test_main_without_a_returned_url_fails(tmp_path, monkeypatch):
+    body = _main_setup(
+        tmp_path,
+        monkeypatch,
+        post=lambda *a, **k: subprocess.CompletedProcess([], 0, "{}", ""),
+    )
+    assert (
+        gi.main(["--repo", "ray-manaloto/x", "--title", "T", "--body-file", body]) == 1
+    )
+
+
+def test_dry_run_checks_everything_and_posts_nothing(tmp_path, monkeypatch, capsys):
+    def no_post(*_a, **_k):
+        raise AssertionError("dry run must not post")
+
+    body = _main_setup(tmp_path, monkeypatch, post=no_post)
+    assert (
+        gi.main(
+            [
+                "--repo",
+                "ray-manaloto/x",
+                "--title",
+                "T",
+                "--body-file",
+                body,
+                "--dry-run",
+            ]
+        )
+        == 0
+    )
+    assert "leak scans passed" in capsys.readouterr().out
+
+
+def test_main_refuses_with_exit_2(tmp_path, monkeypatch, capsys):
+    body = _main_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(gi, "missing_labels", lambda repo, labels, **kw: ["nope"])
+    assert (
+        gi.main(
+            [
+                "--repo",
+                "ray-manaloto/x",
+                "--title",
+                "T",
+                "--label",
+                "nope",
+                "--body-file",
+                body,
+            ]
+        )
+        == 2
+    )
+    assert "has no label 'nope'" in capsys.readouterr().err
+    monkeypatch.delenv("PRIVATE_PATTERNS_FILE")
+    assert (
+        gi.main(["--repo", "ray-manaloto/x", "--title", "T", "--body-file", body]) == 2
+    )
+    assert gi.main(["--repo", "octo/x", "--title", "T", "--body-file", body]) == 2
