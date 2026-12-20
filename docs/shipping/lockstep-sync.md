@@ -124,8 +124,9 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   The merge is never killed mid-write: a SIGTERM or Ctrl-C (a pitchfork restart, a lease kill) waits for it to finish,
   then stops the run, so no stale `index.lock` or half-written tree is left. A stale `index.lock` found later is named in
   the refusal.
-- **Lock reaper:** every foreground lock-step `run` and every `trigger` (`sync:all`, `pr:land`'s trigger and the
-  `sync-watch` cron; never `--status`, never in a guest) and `pr:land` first run `unix/home/.config/mise/lib/lock_reaper.py`, and `maintenance:daily` runs it as `host:lock-reap` (owner ruling
+- **Lock reaper:** `unix/home/.config/mise/lib/lock_reaper.py` runs before every foreground lock-step `run`, in every
+  `trigger` (`sync:all`, `pr:land`'s trigger and the `sync-watch` cron) once the runner is started (never `--status`,
+  never in a guest), and at the start of `pr:land`, and `maintenance:daily` runs it as `host:lock-reap` (owner ruling
   2026-12-20, #1117). It removes only what the kernel proves unheld: `lease sweep`; a git `index.lock`, `HEAD.lock`,
   `ORIG_HEAD.lock`, `packed-refs.lock` or `refs/**/*.lock` older than an hour that no process has open while no git
   process runs in that repo (kept whenever the process view is incomplete: `/proc` with `hidepid`, or a git pid that

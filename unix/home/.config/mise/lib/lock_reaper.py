@@ -195,6 +195,8 @@ class ProcessView:
         # lsof run by this user does not see other users' processes: a git pid that ps lists and lsof could not place
         # (another user's, or one that started between the two calls) makes the view incomplete, so nothing is removed.
         unseen = everyone - {p for p, _ in rows} - set(_ps_git_pids_gone(everyone))
+        # `lsof -c git` matches every command starting with "git" (github-mcp-server, gitstatusd): keep real git only.
+        rows = [(p, c) for p, c in rows if p in everyone]
         if unseen:
             raise Unknown(f"cannot read the cwd of git pid(s) {sorted(unseen)}")
         return rows

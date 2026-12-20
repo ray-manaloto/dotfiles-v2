@@ -2138,13 +2138,13 @@ def refresh_ready_receipts(
     return outcome
 
 
-LOCK_REAPER_TIMEOUT_S = 300
+LOCK_REAPER_TIMEOUT_S = 90
 
 
 def reap_locks(root: Path) -> None:
-    """Kernel-proven lock cleanup before a sync (owner ruling 2026-12-20, #1117): every foreground `run` and every
-    `trigger` (sync:all, pr:land's trigger and the sync-watch cron) on the lead host; a guest never gets here. Any
-    failure only warns: the sync continues."""
+    """Kernel-proven lock cleanup (owner ruling 2026-12-20, #1117): before every foreground `run`, and in every
+    `trigger` (sync:all, pr:land's trigger and the sync-watch cron) once the runner is started, on the lead host; a
+    guest never gets here. Any failure only warns: the sync continues."""
     reaper = root / "unix/home/.config/mise/lib/lock_reaper.py"
     if not reaper.is_file():
         return
@@ -2806,7 +2806,6 @@ def cmd_trigger(args: argparse.Namespace) -> int:
         # Before any state is written: no dirty marker, no runner.lock, no sync warnings.
         sys.stdout.write(f"sync:all: {GUEST_OWNER_LINE}\n")
         return 0
-    reap_locks(Path(args.root))
     state = state_dir()
     tmp = state / f".dirty.{os.getpid()}"
     tmp.write_text(
@@ -2823,6 +2822,7 @@ def cmd_trigger(args: argparse.Namespace) -> int:
         sys.stdout.write(
             "sync:all: a lock-step sync is running; exactly one more will run against latest main when it ends\n"
         )
+        reap_locks(Path(args.root))
         return 0
     runner_meta_path().unlink(missing_ok=True)
     ok = False
@@ -2835,6 +2835,8 @@ def cmd_trigger(args: argparse.Namespace) -> int:
             f"sync:all: lock-step sync started in the background (log: {state / 'runner.log'}, "
             "status: mise run sync:all --status)\n"
         )
+    # After the dirty marker and the runner spawn, so a slow reaper never delays or fails the trigger itself.
+    reap_locks(Path(args.root))
     return 0
 
 

@@ -215,7 +215,8 @@ def test_macos_view_is_unknown_when_ps_lists_a_git_pid_lsof_cannot_place(
     monkeypatch.setattr(lr, "_lsof", lambda _a: "")
     with pytest.raises(lr.Unknown):
         lr.ProcessView(linux=False).git_cwds()
-    monkeypatch.setattr(lr, "_lsof", lambda _a: f"p{me}\nn/somewhere\n")
+    # A non-git command that lsof -c git also matches (github-mcp-server) is not a git process.
+    monkeypatch.setattr(lr, "_lsof", lambda _a: f"p{me}\nn/somewhere\np1\nn/repo\n")
     assert lr.ProcessView(linux=False).git_cwds() == [(me, "/somewhere")]
 
 
