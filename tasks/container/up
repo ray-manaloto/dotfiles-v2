@@ -1154,12 +1154,21 @@ up_pc() {
 	previous_id=""
 	stopped_guest_id=""
 	commit_guest_env
+	local old_image=""
 	if [[ ${old_id} != none ]]; then
+		old_image="$("${pc_docker[@]}" inspect --format '{{.Image}}' "${old_id}" 2>/dev/null)" || old_image=""
 		"${pc_docker[@]}" rm "${old_id}" >/dev/null || return 1
 	fi
 	mv -f "${meta_tmp}" "${meta_file}" || return 1
 	meta_tmp=""
 	clear_pending_recreate
+	if [[ -n ${project_repo} ]]; then
+		# #869: cap pc's build cache at the registry value and drop the image this rebuild replaced (the lock-step
+		# sync does the same for the dotfiles-v2 guest). From the tree this script runs from; never fails the bring-up.
+		python3 -I -B "$(cd "$(dirname "${BASH_SOURCE[0]}")/../py" && pwd)/build_cache_cleanup.py" --host pc \
+			--previous "${old_image}" -- "${pc_docker[@]}" </dev/null ||
+			echo "container:up: WARN post-build cache cleanup failed (see above); the hourly host:reclaim retries" >&2
+	fi
 	if [[ -n ${project_repo} ]]; then
 		# A recreated guest has new Tailscale SSH host keys: refresh the operator's known_hosts entry, verified
 		# against the guest itself. Without a recreate a changed key is refused. Never fails the bring-up.

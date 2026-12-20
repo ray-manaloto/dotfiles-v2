@@ -68,6 +68,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_cache_cleanup
 import main_checkout_ff
 import sync_watch
 from image_inputs import copy_sources
@@ -1122,40 +1123,48 @@ def cmd_target(args: argparse.Namespace) -> int:
             and git(root, "status", "--porcelain", "--untracked-files=all") == ""
         )
 
-        def clean_mac_build() -> int:
-            code = step(
-                "prune build cache",
-                [*engine, "buildx", "prune", "--force", "--max-used-space", "20gb"],
-            )
-            if (
-                code
-                or swap_deferred  # the old guest still runs the previous image
-                or not previous
-                or not re.fullmatch(r"sha256:[a-f0-9]{64}", previous)
-            ):
-                return code
-            dangling = probe(
-                [
-                    *engine,
-                    "image",
-                    "ls",
-                    "--filter",
-                    "dangling=true",
-                    "--no-trunc",
-                    "--quiet",
-                ]
-            )
-            if dangling is None:
-                log.write("sync:all: cannot list dangling images after Mac build\n")
-                steps.append(
-                    {"name": "inspect superseded image", "rc": 1, "seconds": 0}
-                )
+        def clean_build() -> int:
+            # #869 ruling 4 step 1: every engine that just built caps its cache and drops the image it replaced.
+            pc = args.name == "ctr-pc"
+
+            def fail(label: str) -> int:
+                steps.append({"name": label, "rc": 1, "seconds": 0})
                 return 1
-            if previous in dangling.splitlines():
-                return step(
-                    "remove superseded image", [*engine, "image", "rm", previous]
+
+            def cleanup_probe(argv: list[str]) -> str | None:
+                try:
+                    return subprocess.check_output(
+                        argv,
+                        text=True,
+                        stderr=subprocess.DEVNULL,
+                        stdin=subprocess.DEVNULL,
+                        timeout=build_cache_cleanup.DU_TIMEOUT_S,
+                    ).strip()
+                except (OSError, subprocess.SubprocessError):
+                    return None
+
+            try:
+                cap = (
+                    build_cache_cleanup.registry_cap_gb(root)
+                    if pc
+                    else build_cache_cleanup.MAC_CAP_GB
                 )
-            return 0
+            except ValueError as exc:
+                log.write(f"sync:all: {exc}\n")
+                return fail("prune build cache")
+            return build_cache_cleanup.clean_after_build(
+                engine,
+                cap_gb=cap,
+                keep_cachemounts=pc,
+                skip_when_in_use=pc,
+                previous=previous,
+                keep_previous=swap_deferred  # the old guest still runs the previous image
+                or PENDING_KEYS[args.name] in pending_recreates(),
+                run=step,
+                probe=cleanup_probe,
+                log=log.write,
+                fail=fail,
+            )
 
         def up() -> int:
             nonlocal up_ran, cleanup_rc, swap_deferred
@@ -1233,8 +1242,8 @@ def cmd_target(args: argparse.Namespace) -> int:
                     log.write(
                         "sync:all: WARN build not recorded: image or metadata does not attest this build\n"
                     )
-            if not code and args.name == "ctr-mac":
-                cleanup_rc = clean_mac_build()
+            if not code and engine:
+                cleanup_rc = clean_build()
             return code
 
         prior = read_json(record_path) or {}
