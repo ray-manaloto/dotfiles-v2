@@ -748,7 +748,7 @@ def failed_doctor_checks(report: Path) -> list[str] | None:
         c["name"]
         for c in checks
         if isinstance(c, dict)
-        and c.get("status") == "fail"
+        and c.get("status") in ("fail", "error")
         and isinstance(c.get("name"), str)
     )
 
@@ -776,6 +776,13 @@ def rerun_check(
     except OSError as exc:
         log.write(f"rerun| cannot start: {exc}\n")
         return 127
+
+    def _stopped(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    old = signal.signal(
+        signal.SIGTERM, _stopped
+    )  # a stopped leaf takes the re-run's group down too
     try:
         out, _ = proc.communicate(timeout=timeout)
     except (
@@ -788,6 +795,8 @@ def rerun_check(
             raise
         log.write(f"rerun| timed out after {timeout:.0f}s\n")
         return 124
+    finally:
+        signal.signal(signal.SIGTERM, old)
     for line in out.splitlines():
         log.write(f"rerun| {line}\n")
     note = (

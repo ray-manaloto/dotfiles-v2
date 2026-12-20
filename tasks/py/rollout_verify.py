@@ -2,7 +2,7 @@
 """Lock-step rollout verify: prove one target now runs the synced commit (stdlib only; runs inside the target).
 
 Three checks, each printed as one OK/FAIL line; exit 1 when any fails:
-  1. the dotfiles-v2 checkout HEAD equals the synced sha;
+  1. the dotfiles-v2 checkout HEAD equals the synced sha and no tracked file is modified;
   2. dotfiles are in sync, strictly (`tasks/pr/land-dotfiles --check --strict`: nothing differs, is missing,
      or has a missing source);
   3. tools match the lock (`mise ls --missing` lists nothing, so every locked tool version is installed).
@@ -44,6 +44,20 @@ def check_head(root: Path, sha: str) -> tuple[bool, str]:
     head = proc.stdout.strip()
     if proc.returncode or not head:
         return False, f"cannot read checkout HEAD: {_tail(proc)}"
+    # A tracked file changed in place means the target does not run the synced content, whatever HEAD says.
+    dirty = _run(
+        ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"]
+    )
+    if dirty.returncode:
+        return False, f"cannot read checkout status: {_tail(dirty)}"
+    changed = dirty.stdout.splitlines()
+    if changed:
+        shown = ", ".join(line[3:] for line in changed[:5])
+        more = f" and {len(changed) - 5} more" if len(changed) > 5 else ""
+        return (
+            False,
+            f"checkout has {len(changed)} modified tracked file(s): {shown}{more}",
+        )
     if head == sha:
         return True, f"checkout HEAD is the synced sha {sha[:12]}"
     # pc:sync and vm:sync stay put (never rewind) when an earlier `up` already moved the checkout past the pin on

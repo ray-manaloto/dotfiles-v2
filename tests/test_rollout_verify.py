@@ -58,3 +58,36 @@ def test_missing_tool_rows_are_counted_without_the_header() -> None:
     assert rv.count_missing("Tool  Version  Source\n") == 0
     assert rv.count_missing("Tool Version\nnode 24.1.0 ~/.config/mise\n\nuv 0.9\n") == 2
     assert rv.count_missing("node 24.1.0 (missing)\n") == 1
+
+
+def test_a_modified_tracked_file_fails_the_head_check(tmp_path: Path) -> None:
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "f.txt").write_text("a\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "f.txt"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(tmp_path),
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-qm",
+            "c",
+        ],
+        check=True,
+    )
+    sha = subprocess.run(
+        ["git", "-C", str(tmp_path), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    (tmp_path / "untracked.txt").write_text("x")  # untracked files never fail it
+    assert rv.check_head(tmp_path, sha)[0]
+    (tmp_path / "f.txt").write_text("b\n")
+    ok, detail = rv.check_head(tmp_path, sha)
+    assert not ok and "1 modified tracked file(s): f.txt" in detail
