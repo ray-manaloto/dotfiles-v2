@@ -12,6 +12,7 @@ from __future__ import annotations
 import inspect
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import types
@@ -81,14 +82,56 @@ def _real_tool_dirs(
 _REAL_TOOL_DIRS = _real_tool_dirs()
 
 
+# Names shipkit's live-agent scan treats as agents (shipkit `is_managed_agent`), plus the Claude native
+# installer's version-named executable (Linux `ps` prints e.g. `2.1.353`), which the scan inspects via /proc.
+_AGENT_PS_FILTER = (
+    r'{ n = $NF; sub(".*/", "", n) } '
+    r"n !~ /^(claude|claude-code|codex|agy|antigravity|opencode)$/ && n !~ /^[0-9][^ ]*\.[^ ]*$/"
+)
+
+
+def _install_agent_free_ps(bin_dir: Path) -> None:
+    """Put a `ps` in `bin_dir` that hides agent-named processes from shipkit's live-agent scan.
+
+    The scan lists every process in the machine (`ps -A`) and reads /proc/<pid>/cwd of each agent-named one.
+    Under the gate, that table is shared with every other xdist worker and gate: their short-lived
+    `claude`/`codex` stubs exit between the listing and the read, and the scan refuses with "cannot inspect
+    cwd for PID ..." (shipkit#42). A fixture's own worktree never holds a native agent process (its occupants
+    come from the fake `hc`), so the hidden lines carry no signal for these tests; every other line is the
+    real `ps` output, so caller-ancestry checks still see the real process tree.
+    """
+    real = shutil.which("ps")
+    if not real:
+        pytest.fail("no ps on PATH")
+    if Path(real).parent == bin_dir:
+        pytest.fail(f"{bin_dir} already holds a ps")
+    ps = bin_dir / "ps"
+    ps.write_text(
+        "#!/bin/bash\nset -o pipefail\n"
+        f"{shlex.quote(real)} \"$@\" | awk '{_AGENT_PS_FILTER}'\n",
+        encoding="utf-8",
+    )
+    ps.chmod(0o755)
+
+
+@pytest.fixture
+def agent_free_ps(tmp_path) -> Path:
+    """A directory to put first on a shipkit fixture's PATH; see `_install_agent_free_ps`."""
+    bin_dir = tmp_path / "agent-free-ps"
+    bin_dir.mkdir()
+    _install_agent_free_ps(bin_dir)
+    return bin_dir
+
+
 @pytest.fixture
 def empty_herdr_inventory(tmp_path, monkeypatch):
-    """Isolate disposable worktree-removal fixtures from live Herdr sessions."""
+    """Isolate disposable worktree-removal fixtures from live Herdr sessions and other agents' processes."""
     bin_dir = tmp_path / "herdr-tools"
     bin_dir.mkdir()
     hc = bin_dir / "hc"
     hc.write_text("#!/bin/sh\n[ \"$1 $2\" = 'ls --json' ] || exit 1\necho '[]'\n")
     hc.chmod(0o755)
+    _install_agent_free_ps(bin_dir)
     monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
 
 
