@@ -103,6 +103,28 @@ bootstrap). Measured on 2026-12-19 with a throwaway launchd job:
   and `pitchfork stop` gives up after its 27 s IPC timeout while the supervisor keeps stopping the daemon, so the task
   waits on the daemon's status rather than the CLI's exit status.
 
+## When mise is missing
+
+If the `mise` binary disappears (the 2026-12-19 incident: a user-scope `packslip install` moved it and deleted
+`~/.local/bin/mise`), pitchfork runs each `run` line under plain `sh` without mise. Every line that needs mise carries,
+before its first mise call, `command -v mise >/dev/null || . "$HOME/.config/pitchfork/mise-missing.sh" || exit 78`. The helper prints the
+restore for the machine and exits 78, so `pitchfork logs <daemon>` names the cause instead of `sh: mise: command not
+found` every 5 minutes. Each zsh login shell also warns on stderr (`.zprofile`). Doctor cannot report a missing mise, because doctor runs
+through mise; the `pitchfork-mise-guard` check keeps the guard on every run line that mentions mise or fnox.
+
+The guard needs a running supervisor. The `dev.mise.pitchfork-supervisor` LaunchAgent itself starts through
+`/usr/bin/env mise exec pitchfork`, so after a reboot without mise no job runs at all and the only trace is
+`env: mise: No such file or directory` in `~/Library/Logs/pitchfork-supervisor.log`.
+
+| Machine | mise location | Restore |
+|---|---|---|
+| Mac host | `~/.local/bin/mise` (pinned standalone) | No repo task yet; codifying one is option B of the 2026-12-19 packslip incident follow-up. Until then the owner reinstalls the pinned standalone mise (`MISE_VER` in `tasks/vm/up`) at `~/.local/bin/mise` by hand. |
+| VM | `/usr/local/bin/mise` (`packslip --system`) | From the Mac host: `mise run vm:up` (pinned `PACKSLIP_VER`, `PACKSLIP_MISE_PIN`, `MISE_VER`). |
+| pc | `/usr/local/bin/mise` (`packslip --system`) | From the Mac host: `mise run pc:up`. pc declares no pitchfork job (only the supervisor `supervisor.auto_start` starts); its systemd units call `/usr/local/bin/mise` directly and fail visibly in `systemctl --user --failed`. |
+| Container | `/usr/local/bin/mise` (image layer) | Rebuild: `mise run container:up`. |
+
+After the restore, `pitchfork logs <daemon>` shows the next tick running normally.
+
 ## Not managed by mise
 
 | Unit or job | Why it stays outside mise |
