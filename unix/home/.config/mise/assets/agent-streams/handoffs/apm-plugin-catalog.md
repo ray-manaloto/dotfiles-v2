@@ -84,6 +84,8 @@ OpenCode, and run it from a `mise bootstrap` lifecycle step. Add zero unit tests
 
 Run all work inside the pc `dotfiles-v2` container (the guest checkout, with a `worktree:new` worktree created inside
 the guest). Never edit, probe or install on the Mac host. Live proofs that need Mac host state are handed to the lead.
+The Mac worktree the launcher opened is only the launch anchor: make no edits there, ship from the guest worktree with
+`pr:ship`, and name both worktrees in your report so the lead can land them.
 
 Follow `task-agent-brief`. Work only in that guest worktree. Never push except through `pr:ship`. The repository is
 public: commit no secrets, private hostnames or home paths. Ask the owner only what research can't settle, using
