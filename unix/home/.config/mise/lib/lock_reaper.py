@@ -11,6 +11,9 @@ Each leaf removes a lock only on positive proof that nothing holds it, and keeps
   `refs/**/*.lock` in a repo's common dir and its linked worktrees. Removed only when older than --git-lock-age, no
   process has it open, and no git process runs with its working directory in that repo. An empty `lsof` alone is not
   proof: git closes `index.lock` while the pre-commit hook of `git commit -a` runs, so the git process is the holder.
+  Assumption: the git process is visible in this pid namespace and runs with its cwd inside the repo (a worktree or
+  the common dir); a git started elsewhere with --git-dir, or in another container sharing a bind mount, is not seen.
+  The one-hour floor is what covers those.
 * project locks (#891, #1004): `scratchdaemon-*` directories left by lock probes are removed when every `*.flock` in
   them is free (taken exclusively and held across the unlinks), nothing in them changed for an hour, and they hold
   only lock files and marker symlinks. A RETAINED marker of a real daemon is never removed: it is written exactly when
@@ -218,6 +221,7 @@ def reap_git(
             )
         return True
     now = time.time()
+    ok = True
     for lock in locks:
         try:
             st = lock.stat()
@@ -250,9 +254,14 @@ def reap_git(
         if (again.st_ino, again.st_mtime_ns) != (st.st_ino, st.st_mtime_ns):
             out(caller, f"KEPT {lock}: it changed while being checked")
             continue
-        lock.unlink()
+        try:
+            lock.unlink()
+        except OSError as exc:
+            out(caller, f"FAILED {lock}: {exc}")
+            ok = False
+            continue
         out(caller, f"REMOVED {lock}: {why}")
-    return True
+    return ok
 
 
 # --- project locks ----------------------------------------------------------------------------------------
@@ -324,9 +333,13 @@ def reap_project_locks(caller: str, root: Path, check: bool) -> bool:
             out(caller, f"project locks in {daemon}: cannot list ({exc})")
             continue
         for marker in markers:
+            try:
+                owner = os.readlink(marker)
+            except OSError:
+                continue  # removed meanwhile
             out(
                 caller,
-                f"KEPT RETAINED {marker} (owner {os.readlink(marker)}): a retained project lock means the guest "
+                f"KEPT RETAINED {marker} (owner {owner}): a retained project lock means the guest "
                 f"state is unverified; verify the helper, workspace and guest, then on this host: unlink {marker}",
             )
     return True
