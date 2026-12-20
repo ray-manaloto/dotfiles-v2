@@ -32,10 +32,12 @@ import tempfile
 SEPARATORS = {";", "&", "|", "&&", "||", "|&", ";;", "(", ")", "\n"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "eval"}
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+GH_LOOSE = re.compile(r"(?:^|[^A-Za-z0-9_.-])g+h+(?:$|[^A-Za-z0-9_-])")
 GH_WORD = re.compile(r"(?:^|[^A-Za-z0-9_.-])gh(?:$|[^A-Za-z0-9_-])")
 QUOTING = re.compile(r"[\"'\\]")
 ZSH_CODE = re.compile(r"\([^()\s]*e[:'\"]|\(\+\w|\$\{\([^)]*\)")
 BRACE = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+GUARDED_NOUNS = {"pr", "issue", "discussion"}
 PUBLISH_VERBS = {"create", "comment", "edit", "review"}
 FILE_LONG = {"--body-file", "--recover", "--attach"}
 STRING_FLAGS = {
@@ -137,6 +139,18 @@ def _balanced(s: str, i: int, open_ch: str, close_ch: str) -> int:
         if c == "'":
             end = s.find("'", i + 1)
             i = len(s) if end < 0 else end + 1
+            continue
+        if c == '"':
+            j = i + 1
+            while j < len(s) and s[j] != '"':
+                if s[j] == "\\":
+                    j += 2
+                    continue
+                if s[j : j + 2] == "$(":
+                    j = _balanced(s, j + 2, "(", ")")
+                    continue
+                j += 1
+            i = j + 1
             continue
         if c == open_ch:
             depth += 1
@@ -567,6 +581,21 @@ def _simple_commands(items: list[object]) -> list[tuple[list[Word], list[Word], 
     return out
 
 
+def _next_noun(words: list[Word], idx: int) -> str:
+    """The first literal positional word after words[idx], skipping -R/--repo and its value."""
+    k = idx + 1
+    while k < len(words):
+        w = words[k]
+        if w.text in ("-R", "--repo"):
+            k += 2
+            continue
+        if w.text.startswith("-") and not w.dynamic:
+            k += 1
+            continue
+        return "" if w.dynamic else w.text
+    return ""
+
+
 def _could_be_gh(word: Word) -> bool:
     """A command word the shell computes, whose literal letters could still spell gh."""
     if not (word.dynamic or word.text.startswith("=")):
@@ -660,15 +689,8 @@ def _check_line(command: str, cwd: str, depth: int, mentions_gh: bool) -> None:
         )
         for idx, name in enumerate(names):
             word = words[idx]
-            if (
-                (name == "gh" and not word.dynamic)
-                or _could_be_gh(word)
-                or (
-                    idx == 0
-                    and word.dynamic
-                    and len(words) > 1
-                    and words[1].text in ("pr", "issue", "discussion")
-                )
+            if (name == "gh" and not word.dynamic) or (
+                _could_be_gh(word) and _next_noun(words, idx) in GUARDED_NOUNS
             ):
                 _check_gh(
                     words[idx + 1 :], cwd, preceded or chdir, "xargs" in names[:idx]
@@ -677,10 +699,24 @@ def _check_line(command: str, cwd: str, depth: int, mentions_gh: bool) -> None:
         preceded = True
 
 
+def _mentions_gh(command: str) -> bool:
+    """Could this text name gh once the shell expands it? Loose on purpose: a hit only makes checks stricter."""
+    text = re.sub(
+        r"\$'((?:[^'\\]|\\.)*)'",
+        lambda m: _ansi_c(m.group(0), 2)[0],
+        command,
+    )
+    strip = r"[\"'\\$\[\]{}?*,]"
+    # Once with expansions dropped (g${E}h, g$(true)h -> gh), once with them kept ($(gh ...)).
+    joined = re.sub(strip, "", re.sub(r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`", "", text))
+    kept = re.sub(strip, " ", text)
+    return bool(GH_LOOSE.search(joined) or GH_LOOSE.search(kept))
+
+
 def check(command: str, cwd: str, depth: int = 0) -> None:
     if depth > MAX_DEPTH:
         raise Refuse("command nests too deeply to check")
-    mentions_gh = bool(GH_WORD.search(_squash(command)))
+    mentions_gh = _mentions_gh(command)
     try:
         _check_line(command, cwd, depth, mentions_gh)
     except LexError:

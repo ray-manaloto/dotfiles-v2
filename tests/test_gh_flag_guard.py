@@ -183,6 +183,13 @@ DENY = [
     "=gh pr close 1 -d",
     "ls *(e:'gh pr close 1 -d':)",
     "x='$(gh pr close 1 -d)'; echo ${(e)x}",
+    # round 3: a lex error hiding a disguised gh; ANSI-C text fed to a shell
+    'echo "$(echo ")")"; g${E}h pr close -d 1',
+    "echo $'\\x67h pr close -d 1' | bash",
+    "x=$'\\x67h pr close -d 1'; eval \"$x\"",
+    "x=$'\\x67h pr close -d 1'; bash -c \"$x\"",
+    "$G pr close 1 -d",
+    '"$G" -R o/r pr close 1 -d',
 ]
 
 ALLOW = [
@@ -202,6 +209,14 @@ ALLOW = [
     "gh pr view 1 && cat <<'EOF'\nI don't mind\nEOF",
     "gh pr create --title '(experimental) x' --body y",
     "gh pr view 1; echo $'tab\\there'",
+    # round 3: computed command words that are not followed by a gh noun
+    "echo $a $b",
+    'cp "$src" "$dst"',
+    "git diff $base $head",
+    "[ $a = $b ] && echo same",
+    "$CC $CFLAGS foo.c",
+    '"$PYTHON" "$SCRIPT" "$ARG"',
+    'echo "$(echo ")")"',
 ]
 
 
