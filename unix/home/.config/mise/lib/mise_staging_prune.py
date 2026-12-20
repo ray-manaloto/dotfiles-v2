@@ -141,9 +141,10 @@ def _uninspectable_names(pid: Path, comm: str) -> tuple[str, ...]:
         argv0 = b""
     names = [comm]
     text = os.fsdecode(argv0).strip()
-    # A rewritten process title ("sshd-session: dev@pts/1") is not a program path.
+    if text.startswith("/"):
+        names.append(os.path.normpath(text))
+    # A rewritten process title ("sshd-session: dev@pts/1") is not a program name.
     if text and not any(char.isspace() for char in text):
-        names.append(text)
         names.append(text.rsplit("/", 1)[-1])
     return tuple(dict.fromkeys(name for name in names if name))
 
@@ -170,7 +171,7 @@ def _linux_process_refs(
                 if uninspectable is None:
                     raise
                 try:
-                    comm = (pid / "comm").read_text(encoding="utf-8").strip()
+                    comm = os.fsdecode((pid / "comm").read_bytes()).strip()
                 except FileNotFoundError:
                     if number in _live_pids():
                         raise
@@ -184,23 +185,33 @@ def _linux_process_refs(
             yield f"PID {pid.name} {field}", target
 
 
-def _may_run_from(install: Path, names: tuple[str, ...]) -> bool:
+def _executable_names(install: Path) -> set[str] | None:
+    """Names of executable files at any depth in install, or None when part of the tree is unreadable."""
+    failed: list[OSError] = []
+    names: set[str] = set()
+    for dirpath, _dirnames, filenames in os.walk(install, onerror=failed.append):
+        for entry in filenames:
+            if os.access(os.path.join(dirpath, entry), os.X_OK):
+                names.add(entry)
+    return None if failed else names
+
+
+def _may_run_from(
+    install: Path, names: tuple[str, ...], executables: set[str] | None
+) -> bool:
     """Whether an uninspectable process may run from install: its absolute argv[0] lies inside it,
-    or an executable file at any depth is named like its comm (15 kernel chars) or argv[0] basename."""
+    an executable at any depth is named like its comm (15 kernel chars) or argv[0] basename, or
+    the tree could not be read in full (fail closed)."""
     roots = {str(install), os.path.realpath(install)}
     for name in names:
         if name.startswith("/") and any(
             name == root or name.startswith(root + "/") for root in roots
         ):
             return True
+    if executables is None:
+        return True
     plain = {name for name in names if "/" not in name}
-    for dirpath, _dirnames, filenames in os.walk(install):
-        for entry in filenames:
-            if (entry in plain or entry[:15] in plain) and os.access(
-                os.path.join(dirpath, entry), os.X_OK
-            ):
-                return True
-    return False
+    return any(entry in plain or entry[:15] in plain for entry in executables)
 
 
 def _live_pids() -> set[str]:
@@ -320,9 +331,12 @@ def install_reference_reasons(
         raise ValueError(f"unsupported process scan on {sys.platform}")
     for process, target in processes:
         record(process, target)
+    executables: dict[Path, set[str] | None] = {}
     for process, names in uninspectable:
         for candidate in by_path.values():
-            if _may_run_from(candidate, names):
+            if candidate not in executables:
+                executables[candidate] = _executable_names(candidate)
+            if _may_run_from(candidate, names, executables[candidate]):
                 reasons.setdefault(
                     candidate,
                     f"{process} (cwd/exe unreadable; may run {names[0]} from here)",

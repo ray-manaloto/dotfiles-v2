@@ -593,7 +593,6 @@ def test_process_permission_scope(
         return subprocess.CompletedProcess(cmd, 0, output, "")
 
     original = Path.readlink
-    original_read_text = Path.read_text
 
     def readlink(path):
         if path.parent == Path("/proc/102"):
@@ -604,12 +603,9 @@ def test_process_permission_scope(
 
     original_read_bytes = Path.read_bytes
 
-    def read_text(path, *args, **kwargs):
-        if path == Path("/proc/102/comm"):
-            return f"{comm}\n"
-        return original_read_text(path, *args, **kwargs)
-
     def read_bytes(path):
+        if path == Path("/proc/102/comm"):
+            return f"{comm}\n".encode()
         if path == Path("/proc/102/cmdline"):
             return argv0.encode() + b"\0--flag\0"
         return original_read_bytes(path)
@@ -618,7 +614,6 @@ def test_process_permission_scope(
     monkeypatch.setattr(staging, "_worktree_refs", lambda: iter(()))
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(Path, "readlink", readlink)
-    monkeypatch.setattr(Path, "read_text", read_text)
     monkeypatch.setattr(Path, "read_bytes", read_bytes)
     orphans, errors = staging.find_orphaned_mise_staging_dirs(
         fx["installs_dir"], fx["home"]
@@ -628,6 +623,24 @@ def test_process_permission_scope(
     # argv[0] basename, or an absolute argv[0] inside the candidate.
     assert errors == []
     assert (fx["orphan_dir"] in orphans) is orphaned
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads mode-000 directories")
+def test_uninspectable_match_fails_closed_on_unreadable_tree(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune as staging
+
+    install = tmp_path / "tool/1.0.0"
+    hidden = install / "libexec"
+    hidden.mkdir(parents=True)
+    hidden.chmod(0)
+    try:
+        # An unreadable subtree may hold the program; keep the install rather than guess.
+        executables = staging._executable_names(install)
+        assert executables is None
+        assert staging._may_run_from(install, ("btop",), executables)
+    finally:
+        hidden.chmod(0o755)
 
 
 @pytest.mark.parametrize("protected_version", [False, True])
