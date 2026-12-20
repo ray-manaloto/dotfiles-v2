@@ -624,8 +624,8 @@ def _declared_user_hooks(
     """Every (Codex eventName, matcher, command) declared for the shared hooks.json (dcg, heredoc hint, planning guard, learn).
 
     With no `assets_dir` this reads the `assets/codex` next to this library. An explicit `assets_dir` (the
-    deployed declaration a worktree check compares with) fails closed: a missing or unparsable file, or a
-    declaration with no hooks, raises `DeclaredHooksError` instead of yielding an empty set that enforces nothing.
+    deployed declaration a worktree check compares with) fails closed: a missing or unparsable file, or any
+    file that declares no hooks, raises `DeclaredHooksError` instead of yielding an empty set that enforces nothing.
     """
     strict = assets_dir is not None
     assets = (
@@ -643,8 +643,11 @@ def _declared_user_hooks(
                     f"cannot read the declared hooks {assets / name}: {type(exc).__name__}"
                 ) from exc
             continue
-        if strict and not isinstance(declared, dict):
-            raise DeclaredHooksError(f"{assets / name} is not a JSON object")
+        if strict and not (
+            isinstance(declared, dict) and isinstance(declared.get("hooks"), dict)
+        ):
+            raise DeclaredHooksError(f"{assets / name} has no `hooks` object")
+        before = len(declared_hooks)
         groups = declared.get("hooks") if isinstance(declared, dict) else None
         for event, entries in (groups or {}).items():
             event_name = event[:1].lower() + event[1:]  # PreToolUse -> preToolUse
@@ -661,8 +664,9 @@ def _declared_user_hooks(
                                 bool(hook.get("async", False)),
                             )
                         )
-    if strict and not declared_hooks:
-        raise DeclaredHooksError(f"{assets} declares no Codex command hooks")
+        if strict and len(declared_hooks) == before:
+            # Each deployed file must declare hooks: an emptied file would demote its live hooks to advisory.
+            raise DeclaredHooksError(f"{assets / name} declares no Codex command hooks")
     return frozenset(declared_hooks)
 
 

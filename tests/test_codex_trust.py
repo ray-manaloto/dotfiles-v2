@@ -1269,7 +1269,13 @@ def test_declared_hook_missing_from_the_user_hooks_file_fails_the_check(
 def _deployed_declaration(root: Path, command: str = "deployed-stop-hook") -> Path:
     """A deployed `assets/codex` declaring exactly one Stop hook (dcg-hooks.json empty)."""
     root.mkdir(parents=True)
-    (root / "dcg-hooks.json").write_text(json.dumps({"hooks": {}}), encoding="utf-8")
+    guard = {
+        "matcher": "Bash",
+        "hooks": [{"type": "command", "command": "deployed-guard"}],
+    }
+    (root / "dcg-hooks.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [guard]}}), encoding="utf-8"
+    )
     (root / "learn-hooks.json").write_text(
         json.dumps(
             {
@@ -1317,7 +1323,16 @@ def test_check_against_the_deployed_declaration_ignores_unmerged_branch_hooks(
     deployed = _deployed_declaration(tmp_path / "deployed")
     client = _FakeRpcClient(
         config_path=home / "config.toml",
-        hooks_rows=[_live_user_row(home, "deployed-stop-hook")],
+        hooks_rows=[
+            _live_user_row(home, "deployed-stop-hook"),
+            {
+                **_live_user_row(home, "deployed-guard"),
+                "key": f"{home.resolve() / 'hooks.json'}:pre_tool_use:0:0",
+                "eventName": "preToolUse",
+                "matcher": "Bash",
+                "timeoutSec": 600,
+            },
+        ],
     )
     ok = inspect_hook_trust(
         cwd=tmp_path, codex_home=home, client=client, declared_dir=deployed
@@ -1351,7 +1366,9 @@ def test_check_against_the_deployed_declaration_fails_on_live_tampering(
     )
 
 
-@pytest.mark.parametrize("damage", ["missing", "unparsable", "empty"])
+@pytest.mark.parametrize(
+    "damage", ["missing", "unparsable", "empty", "one-file-emptied", "hooks-not-object"]
+)
 def test_an_unreadable_deployed_declaration_fails_closed(
     tmp_path: Path, damage: str
 ) -> None:
@@ -1365,9 +1382,17 @@ def test_an_unreadable_deployed_declaration_fails_closed(
         (deployed / "learn-hooks.json").unlink()
     elif damage == "unparsable":
         (deployed / "learn-hooks.json").write_text("{", encoding="utf-8")
-    else:
-        (deployed / "learn-hooks.json").write_text(
+    elif damage == "empty":
+        for name in ("dcg-hooks.json", "learn-hooks.json"):
+            (deployed / name).write_text(json.dumps({"hooks": {}}), encoding="utf-8")
+    elif damage == "one-file-emptied":
+        # learn-hooks.json still declares a hook; an emptied dcg file would demote its live hooks to advisory.
+        (deployed / "dcg-hooks.json").write_text(
             json.dumps({"hooks": {}}), encoding="utf-8"
+        )
+    else:
+        (deployed / "dcg-hooks.json").write_text(
+            json.dumps({"hooks": []}), encoding="utf-8"
         )
     client = _FakeRpcClient(config_path=home / "config.toml", hooks_rows=[])
     resp = inspect_hook_trust(
