@@ -616,6 +616,8 @@ class DeclaredHooksError(Exception):
 
 
 _DECLARED_HOOK_FILES = ("dcg-hooks.json", "learn-hooks.json")
+# Codex handler types that are not command hooks (`_hook_identity` gives them an empty command).
+_NON_COMMAND_HANDLER_TYPES = frozenset({"prompt", "agent"})
 
 
 def _declared_user_hooks(
@@ -674,8 +676,11 @@ def _declared_user_hooks(
                 for hook in handlers:
                     if not isinstance(hook, dict) and malformed(f"{event} hook"):
                         continue
-                    if hook.get("type", "command") != "command":
-                        continue  # a non-command handler (prompt) is never a declared command hook
+                    handler_type = hook.get("type", "command")
+                    if handler_type in _NON_COMMAND_HANDLER_TYPES:
+                        continue  # a prompt/agent handler is never a declared command hook
+                    if handler_type != "command" and malformed(f"{event} handler type"):
+                        continue
                     command = hook.get("command")
                     timeout = hook.get("timeout", 600)  # Codex default
                     is_async = hook.get("async", False)

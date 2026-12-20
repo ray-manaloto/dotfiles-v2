@@ -1378,6 +1378,13 @@ def test_check_against_the_deployed_declaration_fails_on_live_tampering(
         "timeout-object",
         "sibling-command-not-string",
         "sibling-entry-not-dict",
+        "sibling-matcher-not-string",
+        "sibling-hooks-not-list",
+        "sibling-handler-not-dict",
+        "sibling-timeout-bool",
+        "sibling-async-not-bool",
+        "sibling-unknown-type",
+        "sibling-event-not-list",
     ],
 )
 def test_an_unreadable_deployed_declaration_fails_closed(
@@ -1418,12 +1425,23 @@ def test_an_unreadable_deployed_declaration_fails_closed(
     else:
         # A valid hook stays, but a malformed sibling must not be skipped: its live copy would become advisory.
         data = json.loads((deployed / "dcg-hooks.json").read_text(encoding="utf-8"))
-        sibling = (
-            {"hooks": [{"type": "command", "command": 5}]}
-            if damage == "sibling-command-not-string"
-            else "not-an-entry"
-        )
-        data["hooks"]["PreToolUse"].append(sibling)
+        cmd = {"type": "command", "command": "x"}
+        sibling = {
+            "sibling-command-not-string": {
+                "hooks": [{"type": "command", "command": 5}]
+            },
+            "sibling-entry-not-dict": "not-an-entry",
+            "sibling-matcher-not-string": {"matcher": 7, "hooks": [cmd]},
+            "sibling-hooks-not-list": {"hooks": cmd},
+            "sibling-handler-not-dict": {"hooks": ["x"]},
+            "sibling-timeout-bool": {"hooks": [{**cmd, "timeout": True}]},
+            "sibling-async-not-bool": {"hooks": [{**cmd, "async": "yes"}]},
+            "sibling-unknown-type": {"hooks": [{**cmd, "type": "Command"}]},
+        }.get(damage)
+        if damage == "sibling-event-not-list":
+            data["hooks"]["Stop"] = {"hooks": [cmd]}
+        else:
+            data["hooks"]["PreToolUse"].append(sibling)
         (deployed / "dcg-hooks.json").write_text(json.dumps(data), encoding="utf-8")
     client = _FakeRpcClient(config_path=home / "config.toml", hooks_rows=[])
     resp = inspect_hook_trust(
@@ -1467,3 +1485,23 @@ def test_a_hook_declared_identically_in_both_deployed_files_is_not_an_empty_file
     for name in ("dcg-hooks.json", "learn-hooks.json"):
         (tmp_path / name).write_text(json.dumps(hook), encoding="utf-8")
     assert _declared_user_hooks(tmp_path) == {("stop", None, "same", 600, False)}
+
+
+def test_prompt_and_agent_handlers_are_not_declared_command_hooks(
+    tmp_path: Path,
+) -> None:
+    """Known non-command handler types are skipped, never treated as malformed, in strict mode."""
+    from codex_trust.trust import _declared_user_hooks
+
+    entry = {
+        "hooks": [
+            {"type": "command", "command": "keep"},
+            {"type": "prompt", "prompt": "p"},
+            {"type": "agent", "command": "agent-thing"},
+        ]
+    }
+    for name in ("dcg-hooks.json", "learn-hooks.json"):
+        (tmp_path / name).write_text(
+            json.dumps({"hooks": {"Stop": [entry]}}), encoding="utf-8"
+        )
+    assert _declared_user_hooks(tmp_path) == {("stop", None, "keep", 600, False)}
