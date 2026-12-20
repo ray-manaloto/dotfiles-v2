@@ -121,14 +121,6 @@
       "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pc-unattended-boot.md"
     },
     {
-      "slug": "deps-bulk-mise-pins",
-      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/deps-bulk-mise-pins.md"
-    },
-    {
-      "slug": "deps-bulk-publish-error",
-      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/deps-bulk-publish-error.md"
-    },
-    {
       "slug": "guest-ship-route",
       "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/guest-ship-route.md"
     },

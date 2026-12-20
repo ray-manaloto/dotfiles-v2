@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/jdx/arbitre/main/schema/arbitre-config.json
+# arbitre (the hk `arbitre` step) reads this file. Only durable ignores live here; the profile comes from hk.pkl.
+ignores:
+  - rule: missing-action-input
+    uses: actions/create-github-app-token
+    file: .github/workflows/mise-upgrade.yml
+    reason: >-
+      arbitre 3.1.0 checks this action against its v3 metadata, where private-key is required; the pinned v3.5.0
+      action.yml makes it optional, and client-id without it is the keyless OIDC exchange the job uses.

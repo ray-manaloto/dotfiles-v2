@@ -13,19 +13,24 @@ tailscale = "http:tailscale"
 ] }
 
 # Keep the explicit backend in the tool key; lock checks match that identity.
+# The stable track's JSON index lists only a version whose tarballs are published (TarballsVersion), so the
+# mise upgrade `tools` group never proposes a GitHub tag without Linux archives (v1.106.7 was macOS/Android only).
+# Keep the version at or above 1.104.4 (Tailworm TS-2026-014).
 [tools."http:tailscale"]
 version = "1.106.4"
 os = ["linux"]
+version_list_url = "https://pkgs.tailscale.com/stable/?mode=json"
+version_json_path = ".TarballsVersion"
 
 [tools."http:tailscale".platforms.linux-arm64]
-url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_arm64.tgz"
-checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_arm64.tgz.sha256"
+url = "https://pkgs.tailscale.com/stable/tailscale_{{ version }}_arm64.tgz"
+checksum_url = "https://pkgs.tailscale.com/stable/tailscale_{{ version }}_arm64.tgz.sha256"
 format = "tar.gz"
 strip_components = 1
 
 [tools."http:tailscale".platforms.linux-x64]
-url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_amd64.tgz"
-checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_amd64.tgz.sha256"
+url = "https://pkgs.tailscale.com/stable/tailscale_{{ version }}_amd64.tgz"
+checksum_url = "https://pkgs.tailscale.com/stable/tailscale_{{ version }}_amd64.tgz.sha256"
 format = "tar.gz"
 strip_components = 1
 
