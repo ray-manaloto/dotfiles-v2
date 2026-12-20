@@ -92,11 +92,16 @@ try:
         if norm in (expected, expected_real) or os.path.realpath(norm) == expected_real:
             return oc_path, norm
         return None, ""
+    def has_oc_merge(entries_list):
+        return any(
+            e.get("path") == "~/.config/opencode/opencode.json" and e.get("edit")
+            for e in entries_list
+        )
     es = entries()
     for w in sorted("%s=%s" % (label(e), e.get("state")) for e in es if e.get("state") == "source_missing"):
         print("WARN dotfile source missing (dot apply cannot fix it): %s" % w)
     before = named(es, FAIL_STATES)
-    oc_link, oc_norm = legacy_oc_symlink(home, main_root)
+    oc_link, oc_norm = legacy_oc_symlink(home, main_root) if has_oc_merge(es) else (None, "")
     if oc_link is not None:
         before = sorted(set(before) | {"~/.config/opencode/opencode.json=legacy_symlink"})
     if not before:
@@ -126,8 +131,9 @@ try:
     if p.returncode:
         print("FAIL dot apply failed (rc %d): %s" % (p.returncode, (p.stderr or p.stdout).strip()[-300:]))
         sys.exit(1)
-    after = named(entries(), FAIL_STATES)
-    still_link, _ = legacy_oc_symlink(home, main_root)
+    after_es = entries()
+    after = named(after_es, FAIL_STATES)
+    still_link, _ = legacy_oc_symlink(home, main_root) if has_oc_merge(after_es) else (None, "")
     if still_link is not None:
         after = sorted(set(after) | {"~/.config/opencode/opencode.json=legacy_symlink"})
     if after:

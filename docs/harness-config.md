@@ -43,7 +43,7 @@ documented `used_percentage` as given.
 
 ## Other harnesses
 
-The drift check governs Claude first; G32-4 adds these files to `assets/harness-config.json`.
+The drift check governs Claude and OpenCode; G32-4 adds the remaining files to `assets/harness-config.json`.
 
 | Harness | Live file | Rendered from |
 | --- | --- | --- |
