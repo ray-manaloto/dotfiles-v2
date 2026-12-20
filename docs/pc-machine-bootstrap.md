@@ -577,7 +577,7 @@ This replaces the earlier rule that upgrading pc needs owner approval each time.
 | `/usr/local/sbin/hw-notify` | Carries the report to the owner (via `sudo -n`). |
 | doctor `pc-updates-current` | Red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours. Skipped in repo scope and when pc is unreachable. |
 
-The schedules are mise-declared systemd user timers <!-- env-policy: ok the supervisor that runs pitchfork cron exists only on the Mac host and VM, a mechanism --> like `host-reclaim` and `harness-upgrade`. Apply them with
+The schedules are mise-declared systemd user timers <!-- env-policy: ok only the Mac host and VM declare the launchd job that keeps a pitchfork supervisor running, a mechanism --> like `host-reclaim` and `harness-upgrade`. Apply them with
 `mise run pc:apply-system --apply` (add `--allow-runner-change` for the runner Dockerfile).
 
 `/etc/gha-runner/Dockerfile` is tracked at `unix/home/.config/mise/assets/pc/gha-runner.Dockerfile`

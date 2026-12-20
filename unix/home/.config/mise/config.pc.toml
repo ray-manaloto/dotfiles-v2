@@ -426,7 +426,7 @@ on_unit_active_sec = "10min"
 unit = "agents-secrets"
 
 # Daily disk reclaim with built-in prune tools, per the fleet registry (docs/fleet-registry.md). pc has
-# no pitchfork supervisor, so a systemd user timer runs it; `--scheduled` never removes volumes. The
+# no service-managed pitchfork supervisor (only one `supervisor.auto_start` starts on demand), so a systemd user timer runs it; `--scheduled` never removes volumes. The
 # size cap stays off here (no --enforce-cap): pc builds run from another HOME or inside dev containers
 # and share no docker-build lock with this timer's reclaim, so the cap could evict warm layers mid-build.
 [bootstrap.linux.systemd.units.host-reclaim]
@@ -461,8 +461,8 @@ description = "Trigger the maintenance umbrella hourly (it runs at DOTFILES_MAIN
 on_calendar = "*-*-* *:00:00"
 unit = "maintenance-daily"
 
-# Automatic pc updates (D121-D125, docs/pc-machine-bootstrap.md "pc updates"). pc has no pitchfork supervisor, so
-# systemd user timers run the three steps: an hourly relevance detector, a nightly-window runner (02:00-05:30; it
+# Automatic pc updates (D121-D125, docs/pc-machine-bootstrap.md "pc updates"). pc has no service-managed pitchfork
+# supervisor (only one `supervisor.auto_start` starts on demand), so systemd user timers run the three steps: an hourly relevance detector, a nightly-window runner (02:00-05:30; it
 # defers while a runner job is active and does nothing unless a relevant update is pending), and a boot-time resume
 # that finishes a run interrupted by its own reboot. All three call `mise run pc:update`, which wraps
 # `omarchy update -y` and never calls pacman.
@@ -520,7 +520,7 @@ on_boot_sec = "45min"
 on_unit_active_sec = "1d"
 unit = "drive-offload"
 
-# Daily harness upgrade (docs/harness-upgrades.md). pc has no pitchfork supervisor, so a systemd user timer runs it; only the Mac host announces releases.
+# Daily harness upgrade (docs/harness-upgrades.md). pc has no service-managed pitchfork supervisor (only one `supervisor.auto_start` starts on demand), so a systemd user timer runs it; only the Mac host announces releases.
 [bootstrap.linux.systemd.units.harness-upgrade]
 description = "Upgrade claude, codex, opencode and agy to latest (bootstrap:upgrade --scheduled)"
 type = "oneshot"

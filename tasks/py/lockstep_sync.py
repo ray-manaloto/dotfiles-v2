@@ -442,6 +442,24 @@ def target_plan(
                         str(main_root),
                     ],
                 ),
+                # Restart the pitchfork supervisor only when it runs another pitchfork than the installed one (this target
+                # runs no `mise bootstrap`, so the post-tools hook the other targets use never fires here). After the
+                # dotfiles apply (the pitchfork config), before codex-hook-trust, whose verdict must not skip it (a failed
+                # refresh skips codex-hook-trust instead; the target is red either way, and the refresh is a no-op when
+                # the versions match). It stops supervised daemons first and kickstarts the launchd job; this runner is in
+                # its own session, so it survives even when a sync-watch cron run started it (measured 2026-12-19,
+                # docs/mise-services.md).
+                (
+                    "pitchfork-supervisor",
+                    [
+                        "mise",
+                        "-C",
+                        str(Path.home()),
+                        "run",
+                        "-q",
+                        "host:pitchfork-refresh",
+                    ],
+                ),
                 # Trust is recorded only after the apply above renders hooks.json (land-after repairs before it).
                 (
                     "codex-hook-trust",
@@ -656,10 +674,17 @@ def target_plan(
     return plan
 
 
-def run_step(argv: list[str], log, cwd: Path, stdout=None) -> int:
-    """Run one step in its own process group; a timeout or SIGTERM kills the whole group.
+# A stopped step gets this long after SIGTERM to clean up before SIGKILL. The pitchfork refresh needs a few seconds
+# to start the daemons it stopped again.
+STEP_STOP_GRACE_S = 30
 
-    Output goes to the leaf log; with `stdout`, standard output goes there instead (a JSON report).
+
+def run_step(argv: list[str], log, cwd: Path, stdout=None) -> int:
+    """Run one step in its own process group; a timeout or SIGTERM stops the whole group.
+
+    The group gets SIGTERM first and SIGKILL only after STEP_STOP_GRACE_S, so a step can run its own cleanup (the
+    pitchfork refresh starts the daemons it stopped again from its EXIT trap). Output goes to the leaf log; with
+    `stdout`, standard output goes there instead (a JSON report).
     """
     log.write(f"$ {shlex.join(argv)}\n")
     log.flush()
@@ -686,11 +711,26 @@ def run_step(argv: list[str], log, cwd: Path, stdout=None) -> int:
         log.write(f"sync:all: cannot start step: {exc}\n")
         return 127
 
-    def kill(*_: object) -> None:
+    def kill(grace: float = float(STEP_STOP_GRACE_S)) -> None:
+        # Wait for the whole group, not only its leader: a step's cleanup (the refresh's EXIT trap) can outlive the
+        # `mise` process that started it.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGTERM)
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline and _pgid_alive(proc.pid):
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=0.1)
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
 
-    old = signal.signal(signal.SIGTERM, lambda *_: (kill(), sys.exit(143)))
+    def cancel(*_: object) -> None:
+        # A cancel ends the grace before the parent's stop deadline (_stop_timeout_s, 10 s by default, so 9 s here),
+        # so this target always SIGKILLs its step itself: a target killed mid-grace would leave the step running in its
+        # own session. The pitchfork refresh restarts its stopped daemons well within that.
+        kill(min(float(STEP_STOP_GRACE_S), max(0.0, _stop_timeout_s() - 1.0)))
+        sys.exit(143)
+
+    old = signal.signal(signal.SIGTERM, cancel)
     try:
         return proc.wait(timeout=step_timeout)
     except subprocess.TimeoutExpired:

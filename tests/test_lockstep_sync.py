@@ -1323,6 +1323,99 @@ def test_a_non_finite_step_timeout_falls_back_to_the_default(
     assert seen and seen[0] == float(mod.STEP_TIMEOUT_S)
 
 
+@pytest.mark.parametrize(
+    ("shape", "cleaned"),
+    [("cleans-up", True), ("ignores-term", False), ("leader-exits-first", True)],
+    ids=["cleans-up", "ignores-term", "leader-exits-first"],
+)
+def test_a_stopped_step_gets_sigterm_before_sigkill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str, cleaned: bool
+) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_under_test", LOCKSTEP)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    marker = tmp_path / "cleaned-up"
+    loop = "while :; do sleep 0.1; done"
+    if shape == "cleans-up":
+        script = f"trap 'touch {marker}; exit 143' TERM; {loop}"
+    elif shape == "ignores-term":
+        script = f"trap '' TERM; {loop}"
+    else:
+        # The leader exits at once; a group member (like the refresh under `mise run`) cleans up for a while longer.
+        script = (
+            f"bash -c \"trap 'sleep 1; touch {marker}; exit 143' TERM; {loop}\" & "
+            f"trap 'exit 143' TERM; {loop}"
+        )
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_STEP_TIMEOUT", "1")
+    monkeypatch.setattr(mod, "STEP_STOP_GRACE_S", 5)
+    with (tmp_path / "log").open("w") as log:
+        assert mod.run_step(["bash", "-c", script], log, tmp_path) == 124
+    # A step that traps TERM runs its cleanup, even in a group member that outlives the leader; one that ignores TERM
+    # is still killed after the grace period.
+    assert marker.exists() is cleaned
+
+
+def test_a_cancelled_target_kills_its_step_before_the_parent_deadline(
+    tmp_path: Path,
+) -> None:
+    # The runner cancels a target with SIGTERM and SIGKILLs the target's group after _stop_timeout_s. The step runs in
+    # its own session, so a target killed mid-grace would orphan it: the target must kill the step itself, in time.
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    pidfile = tmp_path / "step.pid"
+    target = tmp_path / "target.py"
+    target.write_text(
+        "import importlib.util, sys\n"
+        "from pathlib import Path\n"
+        f"spec = importlib.util.spec_from_file_location('ls_cancel', {str(LOCKSTEP)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        f"script = \"echo $$ > {pidfile}; trap '' TERM; while :; do sleep 0.1; done\"\n"
+        f"with open({str(tmp_path / 'log')!r}, 'w') as log:\n"
+        f"    mod.run_step(['bash', '-c', script], log, Path({str(tmp_path)!r}))\n"
+    )
+    stop_timeout = 6.0
+    env = {**os.environ, "DOTFILES_LOCKSTEP_STOP_TIMEOUT": str(stop_timeout)}
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-B", str(target)], env=env, start_new_session=True
+    )
+    step = 0
+    try:
+        deadline = time.monotonic() + 20
+        while not (pidfile.exists() and pidfile.read_text().strip()):
+            assert time.monotonic() < deadline, "the step never started"
+            time.sleep(0.05)
+        step = int(pidfile.read_text())
+        os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            rc = proc.wait(timeout=stop_timeout)
+        except subprocess.TimeoutExpired:
+            rc = None
+        gone = False
+        for _ in range(20):
+            try:
+                os.kill(step, 0)
+            except ProcessLookupError:
+                gone = True
+                break
+            time.sleep(0.05)
+    finally:
+        # Never leave the target or its TERM-ignoring step behind, whatever failed.
+        for pgid in (proc.pid, step):
+            if pgid > 0:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(pgid, signal.SIGKILL)
+        proc.wait()
+    assert rc == 143, "the target outlived the parent's stop deadline"
+    assert gone, "the cancelled target left its step running"
+
+
 def _load_lockstep():
     import importlib.util
 
