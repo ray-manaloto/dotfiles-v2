@@ -21,7 +21,7 @@ firebase = "npm:firebase-tools"
 age = "1.4.0"
 agent-browser = "0.45.1"
 arbitre = { version = "3.1.0", minimum_release_age = "0s" }
-aube = { version = "2.12.1", workflow = [
+aube = { version = "2.13.0", workflow = [
   "release-plz.yml@refs/heads/main",
   "release.yml@refs/heads/main",
 ], minimum_release_age = "0s" }
@@ -40,7 +40,7 @@ doctl = "2.19.0"
 editorconfig-checker = "4.1.0"
 fd = "10.5.2"
 firebase = "16.0.1"
-fnox = { version = "1.53.0", workflow = "release.yml", minimum_release_age = "0s" }
+fnox = { version = "v1.54.0", workflow = "release.yml", minimum_release_age = "0s" }
 fzf = "0.76.0"
 # webclaw installs the prebuilt browser artifact published by
 # .github/workflows/webclaw-browser-release.yml: upstream release assets are plain
@@ -93,10 +93,10 @@ node = "26.15.1"
 "npm:apify-cli" = "1.15.0"
 "npm:ctx7" = { version = "0.13.6", minimum_release_age = "0s" }
 "npm:firecrawl-cli" = { version = "1.32.0", minimum_release_age = "0s" }
-"npm:openwiki" = { version = "0.10.0", allow_builds = [
+"npm:openwiki" = { version = "0.10.1", allow_builds = [
   "better-sqlite3",
 ], minimum_release_age = "0s" }
-"npm:renovate" = { version = "45.43.2", trust_policy_excludes = [
+"npm:renovate" = { version = "45.44.4", trust_policy_excludes = [
   "@yarnpkg/libzip@3.2.2",
 ] }
 "npm:skills" = { version = "1.11.0", minimum_release_age = "0s" }
@@ -138,13 +138,13 @@ rumdl = "v0.4.2"
 # mise sets RUSTUP_TOOLCHAIN from this pin, overriding a project's rust-toolchain.toml
 # host-wide (project [tools] rust still wins); profile minimal = rustc+rust-std+cargo.
 rust = { version = "1.100.1", profile = "minimal" }
-sccache = "0.21.0"
+sccache = "0.22.0"
 shellcheck = "0.12.0"
 shfmt = "3.15.0"
-starship = "1.28.0"
+starship = "1.28.1"
 syft = "1.58.0"
 tart = { version = "2.43.0", os = ["macos"] }
-tombi = "1.12.0"
+tombi = "1.12.1"
 ty = "1.5.0"
 typos = "1.53.0"
 usage = { version = "7.6.1", workflow = "publish-cli.yml", minimum_release_age = "0s" }
