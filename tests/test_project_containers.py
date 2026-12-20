@@ -1467,6 +1467,7 @@ def test_project_reuse_keeps_rollback_through_setup(
             ensure_guest_services() { :; }
             guest_state_render() { echo '{"binds":[],"env":{},"mkdirs":[],"tools":[],"daemons":[]}'; }
             prepare_guest_state() { :; }
+            publish_guest_env() { :; }
             run_phase2_bootstrap() { :; }
             ensure_project_checkout() { [[ $OUTCOME == success ]]; }
             docker_stub() {

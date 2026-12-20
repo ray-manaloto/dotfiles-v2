@@ -290,15 +290,11 @@ ensure_project_checkout() {
 }
 
 # Per-guest host-backed state (docker/ubuntu/guest-state.json): create the host directories (a home bind must be a real
-# directory, never a symlink) and write the env file the guest's login shells source (/etc/dotfiles-v2-guest/env.sh, a
-# read-only bind). Runs before the guest starts, so a recreate finds them in place.
+# directory, never a symlink). Runs before the build; it only adds empty directories, so a refused recreate changes
+# nothing a running guest reads.
 prepare_guest_state() {
-	local ssh_host="$1" etc_dir env_file script dir src
+	local ssh_host="$1" script dir src
 	[[ $(jq '.binds | length' <<<"${guest_state}") -gt 0 ]] || return 0
-	etc_dir="$(jq -r '.binds[] | select(.[1] == "/etc/dotfiles-v2-guest") | .[0]' <<<"${guest_state}")"
-	[[ ${etc_dir} == /* ]] || return 1
-	env_file="$(jq -r '"# Written by container:up from docker/ubuntu/guest-state.json; do not edit.",
-		(.env | to_entries[] | "export \(.key)=\(.value | @sh)")' <<<"${guest_state}")" || return 1
 	script="set -eu; umask 022"
 	while IFS= read -r dir; do
 		script+="; mkdir -p -- $(printf '%q' "${dir}")"
@@ -307,8 +303,21 @@ prepare_guest_state() {
 		src="$(printf '%q' "${src}")"
 		script+="; if [ -L ${src} ] || [ ! -d ${src} ]; then echo container:up: the guest-state bind ${src} must be a real directory, not a symlink >&2; exit 1; fi"
 	done < <(jq -r '.binds[] | select(.[0] == .[1]) | .[0]' <<<"${guest_state}")
-	script+="; cat >$(printf '%q' "${etc_dir}/env.sh.tmp"); mv -f $(printf '%q' "${etc_dir}/env.sh.tmp") $(printf '%q' "${etc_dir}/env.sh")"
-	printf '%s\n' "${env_file}" | ssh -o BatchMode=yes "${ssh_host}" "${script}"
+	ssh -o BatchMode=yes "${ssh_host}" "${script}"
+}
+
+# Write the env file the guest's shells source (/etc/dotfiles-v2-guest/env.sh, a read-only bind) atomically. Called only
+# after the session gate has passed (or found the guest stopped), so a deferred recreate never changes the env file a
+# live guest reads.
+publish_guest_env() {
+	local ssh_host="$1" etc_dir env_file
+	[[ $(jq '.binds | length' <<<"${guest_state}") -gt 0 ]] || return 0
+	etc_dir="$(jq -r '.binds[] | select(.[1] == "/etc/dotfiles-v2-guest") | .[0]' <<<"${guest_state}")"
+	[[ ${etc_dir} == /* ]] || return 1
+	env_file="$(jq -r '"# Written by container:up from docker/ubuntu/guest-state.json; do not edit.",
+		(.env | to_entries[] | "export \(.key)=\(.value | @sh)")' <<<"${guest_state}")" || return 1
+	printf '%s\n' "${env_file}" | ssh -o BatchMode=yes "${ssh_host}" \
+		"set -eu; umask 022; cat >$(printf '%q' "${etc_dir}/env.sh.tmp"); mv -f $(printf '%q' "${etc_dir}/env.sh.tmp") $(printf '%q' "${etc_dir}/env.sh")"
 }
 
 # Install the guest's own tools (lazy in config.container.toml, so no other guest carries them) and start its declared
@@ -866,6 +875,7 @@ up_pc() {
 				stop_paused_guest "${old_id}" "${pc_docker[@]}" || return 1
 				existing_snapshot="${old_id}|${old_cuda}|false"
 			fi
+			publish_guest_env "${host}" || return 1
 			launch=(create)
 			if [[ ${old_id} != none ]]; then
 				launch_name="${name}-candidate-${profile_tmp_dir##*.}"
@@ -918,6 +928,7 @@ up_pc() {
 				stop_paused_guest "${guest_id}" "${pc_docker[@]}" || return 1
 				existing_snapshot="${guest_id}|${previous_cuda}|false"
 			fi
+			publish_guest_env "${host}" || return 1
 			remember_workspace "${want_image}" || return 1
 			sync_project_workspace apply "${want_image}" "${pc_docker[@]}" || return 1
 		fi

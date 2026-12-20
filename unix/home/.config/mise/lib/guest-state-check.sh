@@ -19,9 +19,14 @@ if [ ! -r "${env_file}" ]; then
 fi
 # The launch env and the file must agree: compare after reading the file into a subshell.
 declare -A want=()
+env_dump="$(env -i bash -c '. "$1" && env' bash "${env_file}")" || {
+	echo "${1:-guest-state}: sourcing ${env_file} failed" >&2
+	exit 1
+}
 while IFS='=' read -r key value; do
+	case "${key}" in PWD | SHLVL | _ | '') continue ;; esac
 	want["${key}"]="${value}"
-done < <(env -i bash -c '. "$1" && env' bash "${env_file}" | grep -v -E '^(PWD|SHLVL|_)=')
+done <<<"${env_dump}"
 rc=0
 bad() {
 	echo "$*" >&2

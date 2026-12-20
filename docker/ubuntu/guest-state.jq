@@ -54,6 +54,7 @@ def render($guest; $home; $ports):
                 DOTFILES_GUEST_STATE_DIR: guest_state_dir,
                 DOTFILES_GUEST_STATE_VARS: ($state | keys | join(" ")),
                 DOTFILES_GUEST_TCP_VARS: ($tcp | keys | join(" ")),
+                DOTFILES_GUEST_ENV_VARS: (($e.env // {}) | keys | join(" ")),
                 DOTFILES_GUEST_TOOLS: (($e.tools // []) | join(" ")),
                 DOTFILES_GUEST_DAEMONS: (($e.daemons // []) | map(.config + "|" + .dir + "|" + .daemon) | join(" "))
               }),
