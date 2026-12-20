@@ -25,6 +25,8 @@ It finds:
   a `ray-manaloto` or `sortakool` repo.
 - **Worktrees:** every git worktree of those repos, wherever it lives, that is not on an
   `agent/*` branch (outside the roots, a detached worktree is skipped too).
+- **Scratch folders (agy only):** `/build`, when that folder exists, and each folder directly in it (shared exchange
+  folders such as `/build/apm-catalog`), because agy trusts exact folders only.
 
 What it writes:
 

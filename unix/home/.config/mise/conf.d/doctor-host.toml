@@ -190,7 +190,13 @@ if [ -d /proc/self ]; then mnt=$(readlink /proc/self/ns/mnt); rows=$(for p in /p
 else rows=$(lsof -a -u "$(id -un)" -d cwd -Fpn 2>/dev/null | awk '/^p/ { p = substr($0, 2) } /^n/ { print p "\t" substr($0, 2) }'); fi
 # This shell always has a cwd, so no rows means the listing failed (lsof missing or refused): fail closed.
 [ -n "$rows" ] || { echo "worktree-orphan-processes: could not read any process working directory" >&2; exit 1; }
+# The callers of this doctor are not orphans: a headless pr:finish run from the task worktree keeps that removed worktree
+# as the cwd of every ancestor (shell, gate:slot, pr:finish, pr:land) while land-after runs this row (#1106). A walk that
+# stops early excludes fewer pids, so it errs towards a failure.
+callers=' '; p=$$; n=0
+while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && [ "$n" -lt 128 ]; do callers="$callers$p "; p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); n=$((n + 1)); done
 bad=$(printf '%s\n' "$rows" | while IFS="$tab" read -r pid cwd; do
+  case "$callers" in (*" $pid "*) continue ;; esac
   case "$cwd" in ("$wt"/*) ;; (*) continue ;; esac
   [ ! -d "$cwd" ] || continue
   t=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' '); case "$t" in ("?"|"??") ;; (*) continue ;; esac
@@ -198,5 +204,5 @@ bad=$(printf '%s\n' "$rows" | while IFS="$tab" read -r pid cwd; do
 done)
 [ -z "$bad" ] || { printf 'worktree-orphan-processes: process outlived its worktree: stop it by pid (pid, elapsed, executable):\n%s\n' "$bad" >&2; exit 1; }
 '''
-hint = "Each listed process runs in a worktree that pr:land or worktree:rm already removed: usually a command an agent's Bash tool timed out on, or a headless agent (claude -p, codex exec) that ran pr:land and has not exited yet. Stop it by pid: `kill <pid>`. The row runs on hosts, the VM and container guests alike; it fails closed when lsof (macOS) or /proc (Linux) lists nothing. Issue #1096."
+hint = "Each listed process runs in a worktree that pr:land or worktree:rm already removed: usually a command an agent's Bash tool timed out on, or a headless agent (claude -p, codex exec) that ran pr:land and has not exited yet (the caller chain of the doctor itself, such as the pr:land that runs it, is never listed). Stop it by pid: `kill <pid>`. The row runs on hosts, the VM and container guests alike; it fails closed when lsof (macOS) or /proc (Linux) lists nothing. Issues #1096, #1106."
 timeout = "30s"
