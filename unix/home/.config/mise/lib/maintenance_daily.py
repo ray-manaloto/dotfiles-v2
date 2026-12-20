@@ -165,7 +165,8 @@ def gate(
     """Whether a scheduled run is due now, with the reason."""
     applied = [r for r in records if r.get("mode") == "apply"]
     successes = [r["timestamp_unix_ns"] for r in applied if r.get("outcome") == "ok"]
-    if successes:
+    last_failed = bool(applied) and applied[-1].get("outcome") != "ok"
+    if successes and not last_failed:
         last_ok = max(successes)
         slot = last_slot_ns(now_ns, preferred_hour)
         if last_ok >= slot:
@@ -178,7 +179,9 @@ def gate(
                 False,
                 f"last success {_hours(now_ns - last_ok)} ago (< {min_age_hours}h)",
             )
-    if applied and applied[-1].get("outcome") != "ok":
+    if last_failed:
+        # The latest applying run failed (even after a success in this slot, e.g. a manual --apply): the
+        # doctor row is red, so retry once the backoff has passed rather than wait for the next slot.
         last_try = applied[-1]["timestamp_unix_ns"]
         if now_ns - last_try < retry_after_hours * NS_PER_HOUR:
             return False, (

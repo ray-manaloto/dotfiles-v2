@@ -72,6 +72,9 @@ def _rec(
             _at(10, 13),
             True,
         ),  # a preview is not a success
+        # A failed manual --apply after this slot's success retries after the backoff, not at the next slot.
+        ([_rec(_at(10, 4)), _rec(_at(10, 5), "failed")], _at(10, 8), False),
+        ([_rec(_at(10, 4)), _rec(_at(10, 5), "failed")], _at(10, 12), True),
     ],
 )
 def test_gate(records: list, now: int, due: bool) -> None:
