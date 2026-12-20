@@ -47,8 +47,8 @@ hosts, Linux containers, and macOS VMs.
   host") or `/Users/...` home paths. Never enable `set -x` / `bash -x` or print
   env vars in shells holding credentials. Build test fake secrets from pieces
   (`"not" + "-a-real-one"`, split token prefixes) so `betterleaks` passes
-  unallowlisted. File issues via `~/.local/bin/dotfiles-sanctioned gh:issue`
-  (leak-scanned, no prompt), never raw `gh issue create --body-file`.
+  unallowlisted. File `ray-manaloto` issues via `~/.local/bin/dotfiles-sanctioned
+  gh:issue` (leak-scanned, no prompt); raw `gh issue create` asks the owner.
 - **dcg blocks:** On a block, switch to the safer form (a literal absolute
   redirect path, or a multi-line probe script written to a file with the editor's
   write tool) or ask the owner to approve; never reword the same command.

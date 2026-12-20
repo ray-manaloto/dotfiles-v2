@@ -134,6 +134,21 @@ def test_scan_refuses_without_printing_the_match(tmp_path, monkeypatch):
         _scan("x", broken, tmp_path)
 
 
+def test_a_pattern_spanning_a_line_break_is_refused_at_its_first_line(tmp_path):
+    regexes = gi.private_regexes(_patterns(tmp_path, "zebra\\s+falcon\n"))
+    with pytest.raises(
+        gi.Refused, match=r"the body matches a private-name pattern \(line 2\)"
+    ):
+        gi.scan(
+            [("body", "intro\nthe zebra\nfalcon here")],
+            paths=[HOME.encode()],
+            regexes=regexes,
+            betterleaks="/bin/betterleaks",
+            env={},
+            run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0),
+        )
+
+
 def test_missing_labels_is_a_read_only_lookup_per_label():
     seen = []
 

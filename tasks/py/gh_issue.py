@@ -169,11 +169,22 @@ def scan(
         )
         if lines:
             raise Refused(f"the {where} holds a private home path (line {lines[0]})")
-        for number, line in enumerate(_plain(text).split("\n"), 1):
-            if any(rx.search(line) for rx in regexes):
-                raise Refused(
-                    f"the {where} matches a private-name pattern (line {number})"
-                )
+        plain = _plain(text)
+        # Whole part first, so a pattern spanning a line break (`a\s+b`) matches; then per line for `^`/`$` patterns.
+        hits = [
+            plain.count("\n", 0, m.start()) + 1
+            for rx in regexes
+            if (m := rx.search(plain))
+        ]
+        hits += [
+            number
+            for number, line in enumerate(plain.split("\n"), 1)
+            if any(rx.search(line) for rx in regexes)
+        ]
+        if hits:
+            raise Refused(
+                f"the {where} matches a private-name pattern (line {min(hits)})"
+            )
     text = "\n".join(text for _, text in parts)
     try:
         with tempfile.TemporaryDirectory(prefix="gh-issue-scan-") as empty:
