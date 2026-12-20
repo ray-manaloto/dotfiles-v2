@@ -8,7 +8,9 @@ Streamed to pc over ssh, stdlib only. Reads a plan report and decides what a sys
 * exit 11: refused (runner-affecting change without --allow-runner-change, or a resource whose
   state is unknown and is not created by the same plan)
 
-Output lines are `CHANGE`, `RUNNER`, `MANUAL`, `REFUSE` and `RESTART <unit>`; the task greps them.
+Output lines are `CHANGE`, `RUNNER`, `MANUAL` and `REFUSE`; the task greps them. Restarts after a file change
+are native: config.pc.toml declares `notify` on the files whose units must reload, and the plan lists such a unit
+as a `service` update, classified like any other service.
 """
 
 import json
@@ -48,16 +50,6 @@ SAFE_SERVICES = frozenset(
 )
 # config.pc.toml: "Keep cooling restarts explicit"; the task never restarts these.
 COOLING_MARKERS = ("h1-pump-full", "h1-radfan-curve")
-# Changed file -> units that keep running with the old content until restarted. Files do not notify
-# services in mise (no `notify` declared), so the task restarts exactly these when they were already
-# active. Oneshot services and scripts are picked up by their next run and are not listed.
-RESTART_MAP = {
-    "/etc/smartd.conf": ("smartd.service",),
-    "/etc/disk-health.conf": ("scrutiny.service",),
-    "/etc/systemd/system/scrutiny.service": ("scrutiny.service",),
-    "/etc/systemd/system/hw-watch.timer": ("hw-watch.timer",),
-    "/etc/systemd/system/hw-heartbeat.timer": ("hw-heartbeat.timer",),
-}
 SYSTEM_UNIT_DIR = "/etc/systemd/system/"
 # User-scope systemd units pc:apply-system may create or change (config.pc.toml).
 USER_SYSTEMD_UNITS = frozenset(
@@ -128,7 +120,6 @@ def decide(plan: dict, allow_runner: bool) -> tuple[int, list[str]]:
     ]
     lines: list[str] = []
     refused = False
-    restarts: list[str] = []
     runner = False
     for r in pending:
         kind, name, action = r["id"]["kind"], r["id"]["name"], r["action"]
@@ -148,10 +139,6 @@ def decide(plan: dict, allow_runner: bool) -> tuple[int, list[str]]:
             lines.append(
                 f"MANUAL {kind}:{name} changed; cooling units are not restarted by the apply"
             )
-        if kind == "file":
-            for unit in RESTART_MAP.get(name, ()):
-                if unit not in restarts:
-                    restarts.append(unit)
     if runner and not allow_runner:
         refused = True
         lines.append(
@@ -159,7 +146,6 @@ def decide(plan: dict, allow_runner: bool) -> tuple[int, list[str]]:
         )
     if refused:
         return 11, lines
-    lines.extend(f"RESTART {unit}" for unit in restarts)
     return (10 if pending else 0), lines
 
 

@@ -102,3 +102,33 @@ description = "pc is current (D121-D125): the pc-update timers and the tracked r
 run = "python3 -I -B tasks/py/doctor_checks.py pc-updates-current"
 timeout = "60s"
 hint = "Run `mise run pc:update --plan` to see what is pending, `mise run pc:update` to update now, or `mise run pc:apply-system --apply` when the detector never ran. Details: `mise run doctor:explain pc-updates-current`."
+
+[doctor.checks.pc-notify-set]
+description = "pc restarts after a file change are native mise `notify` (D160): across every mise config only the five disk-health and hw timer files notify, each its own unit, so cooling, runner, fence and firewall units are never restarted by an apply"
+timeout = "30s"
+run = '''
+python3 -I -B -c '
+import sys, tomllib
+from pathlib import Path
+want = {
+    "/etc/smartd.conf": ["smartd.service"],
+    "/etc/disk-health.conf": ["scrutiny.service"],
+    "/etc/systemd/system/scrutiny.service": ["scrutiny.service"],
+    "/etc/systemd/system/hw-watch.timer": ["hw-watch.timer"],
+    "/etc/systemd/system/hw-heartbeat.timer": ["hw-heartbeat.timer"],
+}
+got = {}
+for path in sorted(Path("unix/home/.config/mise").rglob("*.toml")):
+    boot = tomllib.loads(path.read_text(encoding="utf-8")).get("bootstrap", {})
+    for section in ("files", "directories"):
+        for target, entry in (boot.get(section) or {}).items():
+            if isinstance(entry, dict) and "notify" in entry:
+                got[target] = entry["notify"]
+if got != want:
+    extra = {k: v for k, v in got.items() if want.get(k) != v}
+    missing = sorted(set(want) - set(got))
+    sys.exit(f"notify set differs: unexpected or changed {extra}, missing {missing}")
+print(f"{len(got)} notify declarations match the restart set")
+'
+'''
+hint = "Only /etc/smartd.conf, /etc/disk-health.conf and the scrutiny, hw-watch and hw-heartbeat unit files may declare `notify`, each naming its own unit. A cooling or runner unit gets no `notify`: restart it by hand after draining. Details: `mise run doctor:explain pc-notify-set`."

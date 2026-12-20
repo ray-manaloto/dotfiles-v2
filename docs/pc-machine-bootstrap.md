@@ -551,12 +551,13 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
    crash or unknown exit code also refuses (exit 6).
 4. `--apply` runs `mise bootstrap --only files`, `daemon-reload`, then
    `--only services,firewall`. When a user unit differs, the task then runs `--only linux-systemd-units`.
-   This part acts on every declared user unit, so the runner guard checks all their names. Files do not notify services, so the task itself runs
-   `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
-   (`smartd`, `scrutiny`, the `hw-watch` and `hw-heartbeat` timers), even when a later stage failed (exit 9). Restarts are queued in
-   `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
-   queued, the next `--apply` retries them (even on a clean plan) and drops each entry only when its restart
-   succeeds. It never restarts `gha-fence` or the cooling units.
+   This part acts on every declared user unit, so the runner guard checks all their names. Restarts are native mise
+   `notify`: `/etc/smartd.conf`, `/etc/disk-health.conf` and the `scrutiny`, `hw-watch` and `hw-heartbeat` unit files
+   notify their own unit, which mise reload-or-restarts in its services stage. mise records each notified reload in its
+   state directory before it writes the file, `mise bootstrap plan` lists it as a `service` update (so the preview shows
+   it), and a reload that a failed stage did not make stays pending until the next apply makes it. No runner, fence,
+   firewall or cooling file declares `notify`, so the apply never restarts `gha-slot@*`, `gha-fence` or the cooling
+   units; the `pc-notify-set` doctor row fails if that set changes.
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
 
@@ -630,5 +631,5 @@ If `media_errors` grows (the `nvme-media-errors` line of `pc:doctor` fails, `hw-
    needs a second look before accepting it: only then raise `NVME_MEDIA_ERRORS_BASELINE`
    in `disk-health.conf` in a reviewed change.
 
-`mise run pc:apply-system --apply` deploys these files and reload-or-restarts `smartd` or `scrutiny`
-when it was already active and its file changed (see "Applying system files").
+`mise run pc:apply-system --apply` deploys these files, and their native `notify` reload-or-restarts `smartd` or
+`scrutiny` after a change (see "Applying system files").
