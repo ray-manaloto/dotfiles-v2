@@ -195,6 +195,27 @@ def test_find_orphaned_staging_dirs_and_host_hygiene(
     ):
         assert not any(str(protected) in e for e in hygiene_errs)
 
+    # An orphan plugin dir names the #1055 remedy only when host:prune keeps it (plugin-backed versions remain).
+    for name, full in (
+        ("vfox-acme-vfox-held", "vfox:acme/vfox-held"),
+        ("acme-tool", "aqua:acme/tool"),
+    ):
+        (fx["data_dir"] / "plugins" / name).mkdir(parents=True)
+        (fx["data_dir"] / "installs" / name / "1.0.0").mkdir(parents=True)
+        (fx["data_dir"] / "installs" / name / ".mise.backend.toml").write_text(
+            f'short = "{full}"\nfull = "{full}"\n', encoding="utf-8"
+        )
+    plugin_errs = {
+        e.split("/plugins/")[-1].split(" ")[0]: e
+        for e in doc_mod.check_host_hygiene(_repo_root())[0]
+        if e.startswith("orphaned-plugin-dir:")
+    }
+    assert (
+        "versions remain in installs/vfox-acme-vfox-held"
+        in plugin_errs["vfox-acme-vfox-held"]
+    )
+    assert "versions remain" not in plugin_errs["acme-tool"]
+
 
 def test_find_orphaned_staging_dirs_fails_closed_on_probe_errors(
     tmp_path: Path, monkeypatch, isolated_processes

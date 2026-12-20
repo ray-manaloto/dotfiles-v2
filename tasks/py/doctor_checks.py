@@ -1348,14 +1348,30 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
         reg_plugins = []
 
     def _held_by_versions(name: str) -> str:
-        # host:prune keeps a plugin while installs/<name> holds versions (#1055), so --apply cannot clear it.
+        # Mirrors plugin_keeps_installs in host:prune (#1055): a plugin is kept while installs/<name> holds
+        # versions, unless .mise.backend.toml names a non-plugin backend; then --apply cannot clear it.
+        tool_dir = data_dir / "installs" / name
         try:
             held = any(
-                not e.name.startswith(".") and e.exists()
-                for e in (data_dir / "installs" / name).iterdir()
+                not e.name.startswith(".") and e.exists() for e in tool_dir.iterdir()
             )
+        except FileNotFoundError:
+            held = False
         except OSError:
-            return ""
+            held = True
+        if held:
+            try:
+                full = tomllib.loads(
+                    (tool_dir / ".mise.backend.toml").read_text(encoding="utf-8")
+                ).get("full")
+            except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+                full = None
+            if (
+                isinstance(full, str)
+                and full
+                and not full.startswith(("vfox:", "vfox-backend:", "asdf:"))
+            ):
+                held = False
         return (
             f" (versions remain in installs/{name}, so host:prune keeps it: check nothing uses them, then"
             f" `mise uninstall --all --yes <full>` with <full> from installs/{name}/.mise.backend.toml)"
