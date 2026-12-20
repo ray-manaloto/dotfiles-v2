@@ -60,13 +60,19 @@ def _number(value: str | None, what: str) -> str:
     return value
 
 
-def repository(explicit: str | None, *, run=subprocess.run) -> str:
-    """`--repo` when given, else the caller checkout's origin; either way a `ray-manaloto/<name>` or Refused."""
+def repository(
+    explicit: str | None, *, run=subprocess.run, caller: str | None = None
+) -> str:
+    """`--repo` when given, else the caller checkout's origin; either way a `ray-manaloto/<name>` or Refused.
+
+    `caller` defaults to DOTFILES_CALLER_DIR; gh:issue passes it to check the checkout that serves as a body root.
+    """
     if explicit is not None:
         if not REPOSITORY.fullmatch(explicit):
             raise Refused(f"--repo must be {OWNER}/<name>, got {explicit!r}")
         return explicit
-    caller = os.environ.get("DOTFILES_CALLER_DIR", "")
+    if caller is None:
+        caller = os.environ.get("DOTFILES_CALLER_DIR", "")
     if not caller or not os.path.isdir(caller):
         raise Refused("no --repo and no caller checkout to read origin from")
     rp = _load_ref_publish()
@@ -171,6 +177,13 @@ def read_body(path: str) -> str:
 def post(
     api_path: str, body: str, *, gh: str, env: dict[str, str]
 ) -> subprocess.CompletedProcess:
+    return api_post(api_path, {"body": body}, gh=gh, env=env)
+
+
+def api_post(
+    api_path: str, payload: dict, *, gh: str, env: dict[str, str]
+) -> subprocess.CompletedProcess:
+    """POST `payload` as JSON on stdin to github.com (gh:reply and gh:issue): no argument is built from it."""
     cmd = [
         gh,
         "api",
@@ -186,7 +199,7 @@ def post(
     ]
     return subprocess.run(
         cmd,
-        input=json.dumps({"body": body}),
+        input=json.dumps(payload),
         capture_output=True,
         text=True,
         check=False,

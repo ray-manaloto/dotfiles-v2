@@ -190,6 +190,10 @@
       "verdict": "allow"
     },
     {
+      "command": "~/.local/bin/dotfiles-sanctioned gh:issue --title t --label bug --body-file /tmp/issue.md",
+      "verdict": "allow"
+    },
+    {
       "command": "gh api repos/ray-manaloto/dotfiles-v2/pulls/564/comments/4813459899/replies -f body=hi",
       "verdict": "ask"
     },
@@ -779,6 +783,11 @@
       "reason": "The sanctioned tasks resolve their code and allowlists from the caller's worktree under `mise run`, so only the pinned dotfiles-sanctioned launcher is allowed (D93 follow-up, issue 568)."
     },
     {
+      "command": "MISE_YES=1 mise run gh:issue --title t --body-file /tmp/issue.md",
+      "verdict": "free",
+      "reason": "The sanctioned tasks resolve their code and allowlists from the caller's worktree under `mise run`, so only the pinned dotfiles-sanctioned launcher is allowed (D93 follow-up, issue 568)."
+    },
+    {
       "command": "/tmp/x/dotfiles-sanctioned gh:dispatch --workflow ci.yml",
       "verdict": "free",
       "reason": "The allow rule names the managed launcher path exactly, so a path-qualified lookalike (basename match) prompts."
@@ -796,7 +805,7 @@
     {
       "command": "gh issue create --title t --body-file /tmp/b.md",
       "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059). Agents file issues with the leak-scanned dotfiles-sanctioned gh:issue (#1004)."
     },
     {
       "command": "gh run rerun 123 --failed",

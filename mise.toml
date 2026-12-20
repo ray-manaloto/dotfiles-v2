@@ -17,6 +17,9 @@ UV_PYTHON = { value = "{% if tools.python is defined %}{{ tools.python.path }}{%
 [vars]
 private_home = "{{ env.HOME }}"
 private_user = "{{ env.USER | default(value='') }}"
+# The home paths privacy:scan and gh:issue refuse, and the owner's private-name regexes gh:issue refuses (#1004).
+private_paths = "{{ vars.private_home }}\n/Users/{{ vars.private_user }}/\n/home/{{ vars.private_user }}/"
+private_patterns_file = "{{ vars.private_home }}/.config/agents/private-patterns.txt"
 
 [settings]
 exec_auto_install = false
@@ -273,7 +276,7 @@ run = "python3 -I -B tasks/py/doctor_bootstrap_skills.py"
 
 [tasks."privacy:scan"]
 description = "Refuse private paths in tracked files, given files, or outgoing commits"
-env = { PRIVATE_PATTERNS = "{{ vars.private_home }}\n/Users/{{ vars.private_user }}/\n/home/{{ vars.private_user }}/" }
+env = { PRIVATE_PATTERNS = "{{ vars.private_paths }}" }
 usage = '''
 flag "--outgoing" help="Scan outgoing commits; without hook input use HK range or unpushed refs"
 flag "--hook-args <hook_args>" help="Pre-push remote name and URL (passed by hk with hook stdin); stdin is read only with this flag"

@@ -174,7 +174,7 @@ _resolved: dict[str, str] = {}
 def _resolve_tool(name: str, *, guest_lease: bool = False) -> str:
     """Absolute path of a credential-bearing tool, from the mise install tree, never from the inherited PATH.
 
-    `guest_lease` (gh:reply and gh:dispatch only) lets a guest with a lease mount use the lease shim. A caller that
+    `guest_lease` (gh:reply, gh:issue and gh:dispatch only) lets a guest with a lease mount use the lease shim. A caller that
     mints a more privileged token (release:tag) never sets it: the shim is writable by the guest agent.
     """
     home = _sanitized_env()["HOME"]
