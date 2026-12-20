@@ -42,6 +42,14 @@ WHERE = re.compile(r"^(.*?)\s+[—-]+\s+(\S+?):(\d+)(?:-\d+)?\s*$")
 CLAUDE_MODEL = "claude-opus-5-5"
 CLAUDE_LEVEL = "high"
 CLAUDE_PRIORITY = {"important": "P1", "pre_existing": "P2", "nit": "P3"}
+# Labels outside the documented three: a blocker-like one still blocks rather than voiding the whole list.
+CLAUDE_PRIORITY |= {
+    "critical": "P0",
+    "blocker": "P0",
+    "high": "P1",
+    "medium": "P2",
+    "low": "P3",
+}
 JSON_FENCE = re.compile(r"```json[ \t]*\n(.*?)\n[ \t]*```", re.S)
 # The text form a low-effort review prints: `path:line — severity — summary`.
 CLAUDE_LINE = re.compile(
@@ -345,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
         return not_reviewed("nothing to review (no change against the base)")
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         say(
-            f"{who}: tracked files have uncommitted changes; commit them first (Codex reads the worktree)",
+            f"{who}: tracked files have uncommitted changes; commit them first (the review must see the tree being pushed)",
             err=True,
         )
         return 2

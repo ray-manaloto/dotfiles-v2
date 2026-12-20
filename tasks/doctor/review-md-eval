@@ -11,7 +11,7 @@ test "$includes" -le 8 || {
 	echo "review-md-eval: REVIEW.md has $includes @includes; /code-review reads at most 8" >&2
 	exit 1
 }
-total=$(wc -c <REVIEW.md)
+total=$(wc -c <REVIEW.md | tr -d ' ')
 incs=$(mktemp)
 trap 'rm -f "$incs"' EXIT
 sed -n 's/^@\([^[:space:]]*\)$/\1/p' REVIEW.md >"$incs"

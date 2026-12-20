@@ -220,7 +220,7 @@ review the same tree against one base: `--base`, else `.shipkit.toml` `[ship] ba
   - It pins the reviewer subagent to Opus 5.5 with `--settings`. A user-level `CLAUDE_CODE_SUBAGENT_MODEL` would otherwise pick
     the model.
   - It follows the repo-root `REVIEW.md` from origin's default branch (as of the last fetch), never the branch's own copy.
-  - Severities map to priorities: Important to P1 (blocks), Pre-existing to P2, Nit to P3.
+  - Severities map to priorities: Important to P1 (blocks), Pre-existing to P2, Nit to P3. An off-list label still counts: critical or blocker maps to P0, high to P1, medium to P2 and low to P3.
   - `pr:ship` runs the pass for every agent: Claude, Codex and agy. It needs `claude` installed and signed in on the machine
     that ships. Where it is missing or signed out, the pass is `not reviewed` with that reason, as for Codex.
   - The level and model are `CLAUDE_LEVEL` and `CLAUDE_MODEL` in the script. The `review-md-eval` doctor check keeps the level

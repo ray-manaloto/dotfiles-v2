@@ -482,7 +482,14 @@ def test_parse_claude_result_reads_the_json_list_the_line_form_and_none():
     assert pr.parse_claude_result(line)[0][0]["priority"] == "P2"
     # prose with no findings list is not a clean review; an unknown severity is counted as unparsed
     assert pr.parse_claude_result("Looks fine to me.") == (None, 0)
-    assert pr.parse_claude_result('```json\n[{"severity": "blocker"}]\n```')[1] == 1
+    assert pr.parse_claude_result('```json\n[{"severity": "urgent"}]\n```')[1] == 1
+    # an off-list blocker label still blocks instead of voiding the list
+    assert (
+        pr.parse_claude_result('```json\n[{"severity": "critical"}]\n```')[0][0][
+            "priority"
+        ]
+        == "P0"
+    )
 
 
 def test_claude_important_blocks_with_its_own_receipt_and_the_pinned_reviewer(

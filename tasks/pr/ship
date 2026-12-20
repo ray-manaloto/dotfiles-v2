@@ -136,12 +136,17 @@ python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${bas
 claude_review_log="$(mktemp)"
 python3 -I -B "${here}/../py/prepush_review.py" --repo . --reviewer claude ${base_args[@]+"${base_args[@]}"} </dev/null >"${claude_review_log}" 2>&1 &
 claude_review_pid=$!
+# Stop the billed background pass and drop its log if ship ends early (a background job ignores SIGINT); cleared after wait.
+trap 'kill "${claude_review_pid}" 2>/dev/null || true; rm -f "${claude_review_log}"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 codex_review_rc=0
 python3 -I -B "${here}/../py/prepush_review.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || codex_review_rc=$?
 claude_review_rc=0
 wait "${claude_review_pid}" || claude_review_rc=$?
 cat "${claude_review_log}"
 rm -f "${claude_review_log}"
+trap - EXIT INT TERM
 if ((codex_review_rc == 3 || claude_review_rc == 3)); then
 	exit 3
 fi
