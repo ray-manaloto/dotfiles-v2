@@ -78,13 +78,13 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   (0600 in a 0700 folder) only when the guest has none or the seed changed, so agy keeps refreshing
   its own copy. The VM sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so agy does not move it into the
   Keychain.
-- With that seed, `env.sh` also marks agy's onboarding cache (`~/.gemini/antigravity-cli/cache/onboarding.json`)
-  complete, so a guest agy shows neither the theme picker nor the pre-ticked "Terms of Service & Data Use"
+- `env.sh` also marks agy's onboarding cache (`~/.gemini/antigravity-cli/cache/onboarding.json`) complete,
+  with the seeded login or the guest's own (`DOTFILES_AGY_GUEST_LOGIN=1`), so a guest agy shows neither the theme picker nor the pre-ticked "Terms of Service & Data Use"
   screen (#1070). agy 1.6.1 has no setting or flag for either. The data-sharing answer is saved with the Google
   account rather than in the guest (`/config` shows it as `Enable Telemetry`), so a guest keeps the account's
   choice instead of offering the ticked box again. Nothing in the guest sets or reads that value; it was off
   when this was checked on 2026-12-20. The user-level doctor check `agy-guest-onboarding` fails
-  wherever the agy seed is mounted and the cache does not mark onboarding complete.
+  wherever an agent-secrets folder is mounted and the cache does not mark onboarding complete.
 
 The seeded agy login is a consumer OAuth login: use it for humans and deterministic scripts only.
 Agent-driven agy runs need a Gemini API key (google-antigravity/antigravity-cli#1493).
