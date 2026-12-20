@@ -130,10 +130,16 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
         '{{index .Config.Labels "io.dotfiles-v2.cuda"}}') printf '%s\\n' "$singleton_cuda"; exit 0 ;;
         '{{.State.Paused}}') [ "${ALREADY_PAUSED:-false}" = true ] && printf 'true\\n' || printf 'false\\n'; exit 0 ;;
         # Restart backoff as sampled on pc: Running=true, Restarting=true, Pid 0, and docker top/exec/pause refused.
-        '{{.State.Restarting}}|{{.State.Pid}}|{{len .ExecIDs}}')
-          if [ "${RESTARTING:-false}" = true ]; then printf 'true|%s|%s\\n' "${RESTART_PID:-0}" "${RESTART_EXECS:-0}"
-          else printf 'false|4242|0\\n'; fi
+        # After `update --restart=no` Docker runs the one scheduled restart, then the guest stays exited (also
+        # observed on pc); RESTART_COMES_UP models a guest that comes up and stays up instead.
+        '{{.State.Restarting}}|{{.State.Running}}|{{.State.Pid}}|{{len .ExecIDs}}')
+          if [ "${RESTARTING:-false}" != true ]; then printf 'false|true|4242|0\\n'
+          elif [ ! -e "$RESTART_UPDATED" ]; then printf 'true|true|%s|%s\\n' "${RESTART_PID:-0}" "${RESTART_EXECS:-0}"
+          elif [ "${RESTART_NEVER_SETTLES:-false}" = true ]; then printf 'true|true|0|0\\n'
+          elif [ "${RESTART_COMES_UP:-false}" = true ]; then printf 'false|true|4242|0\\n'
+          else printf 'false|false|0|0\\n'; fi
           exit 0 ;;
+        '{{.HostConfig.RestartPolicy.Name}}') printf 'unless-stopped\\n'; exit 0 ;;
         '{{.State.Running}}')
           printf '%s\\n' "$singleton_running"
           # The snapshot is complete only after its last read.
@@ -147,8 +153,12 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
   fi
   exit 1
 fi
+if [ "${1:-}" = update ]; then
+  case " $* " in *' --restart=no '*) : >"$RESTART_UPDATED" ;; esac
+  exit 0
+fi
 if [ "${1:-}" = top ] || [ "${1:-}" = pause ]; then
-  if [ "${RESTARTING:-false}" = true ]; then
+  if [ "${RESTARTING:-false}" = true ] && { [ ! -e "$RESTART_UPDATED" ] || [ "${RESTART_COMES_UP:-false}" != true ]; }; then
     echo "Error response from daemon: Container ${3:-${2:-}} is restarting, wait until the container is running" >&2; exit 1
   fi
 fi
@@ -215,7 +225,7 @@ case "$*" in
   *agents:register*) printf '%s' "$KEYS" ;;
   *'printf "%s" "$HOME"'*) printf '/tmp/pc-home' ;;
   *'test -s'*) exit 0 ;;
-  *read-tree*) [ "${READ_TREE_FAIL:-false}" != true ] || exit 1 ;;
+  *'checkout -q -B'*) [ "${CHECKOUT_FAIL:-false}" != true ] || exit 128 ;;
   *FETCH_HEAD*) echo eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee ;;
 esac
 exit 0
@@ -230,7 +240,7 @@ exit 0
         f"""#!/bin/sh
 if [ "${{1:-}}" = -C ] && [ "${{2:-}}" = "$HOME/dev/containers/dotfiles-v2" ]; then
   case "$*" in
-    *read-tree*) [ "${{READ_TREE_FAIL:-false}}" != true ] || exit 128 ;;
+    *'checkout -q -B'*) [ "${{CHECKOUT_FAIL:-false}}" != true ] || exit 128 ;;
     *rev-parse*FETCH_HEAD*) echo {"e" * 40} ;;
   esac
   exit 0
@@ -254,6 +264,8 @@ exec {real_git} "$@"
         "STANDARD_SNAPSHOT_DONE": str(standard_snapshot_done),
         "SINGLETON_STATE": str(singleton_state),
         "PAUSED_STATE": str(tmp_path / "paused-state"),
+        "RESTART_UPDATED": str(tmp_path / "restart-updated"),
+        "DOTFILES_RESTART_SETTLE_TRIES": "2",
         "KEYS": str(keys),
         "PC_IMAGE_ID": PC_IMAGE_ID,
         "PC_STANDARD_IMAGE_ID": PC_STANDARD_IMAGE_ID,
@@ -583,8 +595,9 @@ def test_recreate_fails_closed_when_the_session_query_fails(tmp_path: Path) -> N
 def test_a_crash_looping_guest_with_no_sessions_is_replaced(
     tmp_path: Path, target: str
 ) -> None:
-    # #1051: a guest in restart backoff reports Running=true and the daemon refuses `docker top`;
-    # with Pid 0 and no exec session there is nothing to keep, so the recreate proceeds.
+    # #1051: a guest in restart backoff reports Running=true and the daemon refuses `docker top`.
+    # With restarts turned off it stays down (no process, no exec), so nothing can be lost and the
+    # recreate proceeds. Restarts are stopped before anything is removed.
     env, log = _harness(tmp_path)
     result = _run(target, {**env, "SIMULATE_EXISTING": "true", "RESTARTING": "true"})
 
@@ -592,10 +605,59 @@ def test_a_crash_looping_guest_with_no_sessions_is_replaced(
     assert any("rm -f existing-container-id" in args for args in commands), (
         result.stderr
     )
-    assert not any(args.startswith(("top ", "pause ")) for args in commands)
-    assert "is crash-looping" in result.stderr
+    # The mac daemon's lines carry a leading `--context desktop-linux`.
+    verbs = [a.removeprefix("--context desktop-linux ") for a in commands]
+    update = next(i for i, a in enumerate(verbs) if a.startswith("update --restart=no"))
+    assert update < next(i for i, a in enumerate(verbs) if a.startswith("rm -f"))
+    assert not any(a.startswith(("top ", "pause ")) for a in verbs)
+    assert "stayed down" in result.stderr
     assert "cannot be ruled out" not in result.stderr
     assert not _pending(env, target).exists()
+
+
+def test_a_crash_looping_guest_that_comes_back_up_goes_through_the_session_checks(
+    tmp_path: Path,
+) -> None:
+    # The P1 race: the guest recovers between the read and the removal. It now comes up and stays up,
+    # so its restart policy is restored and the normal pause-and-count gate finds the session.
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc",
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "RESTARTING": "true",
+            "RESTART_COMES_UP": "true",
+            "ACTIVE_EXECS": "true",
+        },
+    )
+
+    commands = [args for _, args in _records(log)]
+    assert result.returncode == 0, result.stderr
+    assert "WARN recreate deferred: " in result.stderr
+    assert not any("rm -f" in args for args in commands)
+    assert any(a.startswith("update --restart=unless-stopped") for a in commands)
+
+
+def test_a_guest_that_keeps_restarting_with_restarts_off_refuses(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc",
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "RESTARTING": "true",
+            "RESTART_NEVER_SETTLES": "true",
+        },
+    )
+
+    commands = [args for _, args in _records(log)]
+    assert result.returncode != 0
+    assert "still restarting" in result.stderr
+    assert not any("rm -f" in args for args in commands)
+    assert any(a.startswith("update --restart=unless-stopped") for a in commands)
 
 
 @pytest.mark.parametrize(
@@ -615,18 +677,42 @@ def test_a_restarting_guest_that_reports_a_session_still_refuses(
 
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
-def test_a_checkout_that_would_fail_refuses_before_the_guest_is_removed(
-    tmp_path: Path, target: str
-) -> None:
-    # The guest checkout moves after the old guest is removed (#1051), so a checkout that local
-    # changes would block must refuse while the old guest still runs.
+def test_a_failed_checkout_keeps_the_old_guest(tmp_path: Path, target: str) -> None:
+    # #1051: the guest checkout moves only after every gate passed and before the old guest is
+    # removed, so a checkout that fails (local changes, branch checked out elsewhere) keeps it.
     env, log = _harness(tmp_path)
-    result = _run(
-        target, {**env, "SIMULATE_EXISTING": "true", "READ_TREE_FAIL": "true"}
-    )
+    result = _run(target, {**env, "SIMULATE_EXISTING": "true", "CHECKOUT_FAIL": "true"})
 
     assert result.returncode != 0
+    assert "kept the existing" in result.stderr
     assert not any("rm -f" in args for _, args in _records(log))
+
+
+def test_a_kept_crash_looping_guest_gets_its_restart_policy_back(
+    tmp_path: Path,
+) -> None:
+    # Restarts were turned off to settle the guest; when it is then not removed, they come back.
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc",
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "RESTARTING": "true",
+            "CHECKOUT_FAIL": "true",
+        },
+    )
+
+    commands = [args for _, args in _records(log)]
+    assert result.returncode != 0
+    assert not any("rm -f" in args for args in commands)
+    no = next(i for i, a in enumerate(commands) if a.startswith("update --restart=no"))
+    back = [
+        i
+        for i, a in enumerate(commands)
+        if a.startswith("update --restart=unless-stopped")
+    ]
+    assert back and back[0] > no, result.stderr
 
 
 def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) -> None:

@@ -154,7 +154,7 @@ def test_recreate_protects_legacy_codex_state(
                 case "$4" in
                     '{{.Id}}') printf '%s\n' existing ;;
                     *io.dotfiles-v2.cuda*) printf '\n' ;;
-                    *State.Restarting*) printf 'false|4242|0\n' ;;
+                    *State.Restarting*) printf 'false|true|4242|0\n' ;;
                     *State.Paused*) printf 'false\n' ;;
                     *State.Running*) printf 'true\n' ;;
                     *ExecIDs*) printf '0\n' ;;

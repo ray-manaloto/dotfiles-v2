@@ -473,9 +473,19 @@ live_ssh=0
 pending_key=""
 paused_guest_id=""
 paused_docker=()
+settled_guest_id=""
+settled_policy=""
+settled_docker=()
 # Thaw the guest (two tries). The id is forgotten only once the unpause worked, so a later call or
 # the EXIT trap tries again.
 release_pause() {
+	# A crash-looping guest whose restarts were turned off for removal (settle_restart_backoff) that was
+	# then not removed gets its own restart policy back.
+	if [[ -n ${settled_guest_id} ]]; then
+		"${settled_docker[@]}" update --restart="${settled_policy}" "${settled_guest_id}" >/dev/null 2>&1 </dev/null ||
+			echo "container:up: WARN could not restore restart policy ${settled_policy} on ${settled_guest_id}; run: docker update --restart=${settled_policy} ${settled_guest_id}" >&2
+		settled_guest_id=""
+	fi
 	[[ -n ${paused_guest_id} ]] || return 0
 	for _ in 1 2; do
 		if "${paused_docker[@]}" unpause "${paused_guest_id}" >/dev/null 2>&1 </dev/null; then
@@ -506,6 +516,60 @@ count_sessions() {
 	[[ ${procs:-0} =~ ^[0-9]+$ ]] || procs=0
 }
 
+# Settle a guest in restart backoff. Status 0: not restarting (or it came up and stayed up), so the caller's
+# normal checks apply. Status 3: it is down for good with no process and no exec session, so nothing can be
+# lost. Status 1: refuse. Docker still runs the one restart already scheduled after `update --restart=no`
+# (observed on pc), so the state is read until Restarting clears. Every read is one inspect so the fields
+# agree. The guest's own restart policy is put back unless it settled down for removal.
+restart_settle_tries="${DOTFILES_RESTART_SETTLE_TRIES:-45}"
+settle_restart_backoff() {
+	local container_id="$1"
+	shift
+	local -a dcmd=("$@")
+	local state="" restarting running pid execs policy try
+	read_restart_state() {
+		state="$("${dcmd[@]}" container inspect --format '{{.State.Restarting}}|{{.State.Running}}|{{.State.Pid}}|{{len .ExecIDs}}' "${container_id}")" || return 1
+		IFS='|' read -r restarting running pid execs <<<"${state}"
+		[[ ${restarting} =~ ^(true|false)$ && ${running} =~ ^(true|false)$ && ${pid} =~ ^[0-9]+$ && ${execs} =~ ^[0-9]+$ ]]
+	}
+	read_restart_state || {
+		echo "container:up: WARN refusing to recreate ${name}: unreadable restart state '${state}', so live sessions cannot be ruled out." >&2
+		return 1
+	}
+	[[ ${restarting} == true ]] || return 0
+	if [[ ${pid} != 0 || ${execs} != 0 ]]; then
+		echo "container:up: WARN refusing to recreate ${name}: it is restarting but reports pid ${pid} and ${execs} exec sessions, so live sessions cannot be ruled out." >&2
+		return 1
+	fi
+	policy="$("${dcmd[@]}" container inspect --format '{{.HostConfig.RestartPolicy.Name}}' "${container_id}")" || policy=""
+	if [[ ! ${policy} =~ ^[a-z-]+$ ]]; then
+		echo "container:up: WARN refusing to recreate ${name}: could not read its restart policy." >&2
+		return 1
+	fi
+	"${dcmd[@]}" update --restart=no "${container_id}" >/dev/null || {
+		echo "container:up: WARN refusing to recreate ${name}: could not stop its restart loop (docker update --restart=no)." >&2
+		return 1
+	}
+	for ((try = 0; try < restart_settle_tries; try++)); do
+		if read_restart_state && [[ ${restarting} == false ]]; then
+			if [[ ${running} == false && ${execs} == 0 ]]; then
+				echo "container:up: ${name} was crash-looping; with restarts off it stayed down (no process, 0 exec sessions): replacing it" >&2
+				settled_guest_id="${container_id}" settled_policy="${policy}" settled_docker=("${dcmd[@]}")
+				return 3
+			fi
+			# It came up and stayed up: give its policy back and let the normal session checks decide.
+			"${dcmd[@]}" update --restart="${policy}" "${container_id}" >/dev/null ||
+				echo "container:up: WARN could not restore restart policy ${policy} on ${name}; run: docker update --restart=${policy} ${container_id}" >&2
+			return 0
+		fi
+		sleep 2
+	done
+	"${dcmd[@]}" update --restart="${policy}" "${container_id}" >/dev/null ||
+		echo "container:up: WARN could not restore restart policy ${policy} on ${name}; run: docker update --restart=${policy} ${container_id}" >&2
+	echo "container:up: WARN refusing to recreate ${name}: it is still restarting after restarts were turned off, so live sessions cannot be ruled out." >&2
+	return 1
+}
+
 require_no_active_sessions() {
 	local container_id="$1"
 	shift
@@ -519,27 +583,16 @@ require_no_active_sessions() {
 	# A stopped guest has no sessions to kill.
 	[[ ${running} == "true" ]] || return 0
 	# Docker reports Running=true for a guest in restart backoff (a crash loop), and refuses `docker top`,
-	# `exec` and `pause` on it, so the checks below could never pass (#1051). One read, so the fields agree:
-	# restarting with no process (Pid 0) and no exec session has nothing to kill. Anything else unreadable or
-	# inconsistent refuses.
-	local restart_state restarting state_pid state_execs
-	restart_state="$("${dcmd[@]}" container inspect --format '{{.State.Restarting}}|{{.State.Pid}}|{{len .ExecIDs}}' "${container_id}")" || {
-		echo "container:up: WARN refusing to recreate ${name}: could not read whether it is restarting, so live sessions cannot be ruled out." >&2
-		return 1
-	}
-	IFS='|' read -r restarting state_pid state_execs <<<"${restart_state}"
-	if [[ ! ${restarting} =~ ^(true|false)$ || ! ${state_pid} =~ ^[0-9]+$ || ! ${state_execs} =~ ^[0-9]+$ ]]; then
-		echo "container:up: WARN refusing to recreate ${name}: unreadable restart state '${restart_state}', so live sessions cannot be ruled out." >&2
-		return 1
-	fi
-	if [[ ${restarting} == "true" ]]; then
-		if [[ ${state_pid} == 0 && ${state_execs} == 0 ]]; then
-			echo "container:up: ${name} is crash-looping (restarting, no process, 0 exec sessions): no live session to keep; replacing it" >&2
-			return 0
-		fi
-		echo "container:up: WARN refusing to recreate ${name}: it is restarting but reports pid ${state_pid} and ${state_execs} exec sessions, so live sessions cannot be ruled out." >&2
-		return 1
-	fi
+	# `exec` and `pause` on it, so the checks below could never pass (#1051). Settle it first: with restarts
+	# turned off the guest either stays down (no session can exist, proceed) or comes up and stays up (the
+	# normal pause-and-count path below then protects any session).
+	local settle_rc=0
+	settle_restart_backoff "${container_id}" "${dcmd[@]}" || settle_rc=$?
+	case "${settle_rc}" in
+	0) ;;
+	3) return 0 ;;
+	*) return 1 ;;
+	esac
 	# A guest an earlier run left frozen (SIGKILL, failed unpause) still reports Running=true.
 	paused="$("${dcmd[@]}" container inspect --format '{{.State.Paused}}' "${container_id}")" || {
 		echo "container:up: WARN refusing to recreate ${name}: could not read whether it is paused, so live sessions cannot be ruled out." >&2
@@ -624,7 +677,17 @@ stop_paused_guest() {
 		release_pause
 		return 1
 	}
-	paused_guest_id=""
+	paused_guest_id="" settled_guest_id=""
+}
+
+# Optional command run after every check passed and before the old guest is removed (#1051): the guest
+# checkout moves here, so a checkout that fails keeps the old guest (unpaused) instead of leaving none.
+pre_remove_cmd=()
+run_pre_remove() {
+	((${#pre_remove_cmd[@]})) || return 0
+	"${pre_remove_cmd[@]}" && return 0
+	echo "container:up: WARN the guest checkout failed (output above); kept the existing ${name} guest" >&2
+	return 1
 }
 
 remove_container_for_recreate() {
@@ -635,7 +698,8 @@ remove_container_for_recreate() {
 	IFS='|' read -r expected_id _ _ <<<"${expected}"
 	require_unchanged_container "${expected}" "${dcmd[@]}" || return 1
 	if [[ ${expected_id} == none ]]; then
-		return 0
+		run_pre_remove
+		return
 	fi
 	container_id="${expected_id}"
 	session_gate "${container_id}" "${dcmd[@]}" || return $?
@@ -651,12 +715,16 @@ remove_container_for_recreate() {
 		printf '/path/to/private-backup/\n' >&2
 		return 1
 	fi
+	run_pre_remove || {
+		release_pause
+		return 1
+	}
 	"${dcmd[@]}" rm -f "${container_id}" >/dev/null || {
 		release_pause
 		return 1
 	}
-	# The guest is gone: nothing is left to unpause.
-	paused_guest_id=""
+	# The guest is gone: nothing is left to unpause or give its restart policy back.
+	paused_guest_id="" settled_guest_id=""
 }
 
 # The image is built from the local tree (${root}) but Phase 2 bootstraps the
@@ -692,14 +760,6 @@ require_build_context_matches_ref() {
 	fi
 	# Check out exactly this commit in /workspace, even if '${ref}' moves during the build.
 	workspace_sha="${local_sha}"
-}
-
-# A shell command that proves, without writing, that `checkout -B <ref> <sha>` in <dir> will succeed: the commit
-# exists and no local change would be overwritten (read-tree -n runs checkout's two-tree merge check). The
-# guest checkout moves only after the old guest is removed, so a checkout that would fail must refuse first.
-checkout_precheck_cmd() {
-	printf "git -C '%s' cat-file -e '%s^{commit}' && git -C '%s' read-tree -n -m -u HEAD '%s' || { echo 'container:up: %s cannot check out %s (missing commit or local changes would be overwritten); fix it before recreating' >&2; exit 1; }" \
-		"$1" "$2" "$1" "$2" "$1" "$2"
 }
 
 ref="$(resolve_ref)"
@@ -798,7 +858,7 @@ up_pc() {
 	chmod 0644 "${meta_tmp}"
 	rm -f "${iid_tmp}"
 
-	local remote_checkout_cmd="true" remote_precheck_cmd="true"
+	local remote_checkout_cmd="true"
 	if [[ -z ${project_repo} ]]; then
 		# Fetch now; check out only after the session gate (or on the reuse path), so a refused or deferred
 		# recreate never moves the running guest's checkout (#1051). FETCH_HEAD is pinned to its commit here.
@@ -808,7 +868,6 @@ up_pc() {
 		remote_target="${workspace_sha:-${remote_target}}"
 		if [[ -n ${remote_target} ]]; then
 			remote_checkout_cmd="git -C '${remote_dir}' -c core.hooksPath=/dev/null checkout -q -B '${ref}' '${remote_target}'"
-			remote_precheck_cmd="$(checkout_precheck_cmd "${remote_dir}" "${remote_target}")"
 		fi
 		project_args+=(-v "${remote_dir}:/workspace")
 	fi
@@ -838,13 +897,11 @@ up_pc() {
 				launch_name="${name}-candidate-${profile_tmp_dir##*.}"
 			fi
 		else
-			# The checkout runs after the old guest is gone, so prove first (no writes) that it will succeed.
-			ssh -o BatchMode=yes "${host}" "${remote_precheck_cmd}" || return 1
+			pre_remove_cmd=(ssh -o BatchMode=yes "${host}" "${remote_checkout_cmd}")
 			remove_container_for_recreate "${existing_snapshot}" "${pc_docker[@]}" || {
 				[[ $? -eq 10 ]] && return 0
 				return 1
 			}
-			ssh -o BatchMode=yes "${host}" "${remote_checkout_cmd}" || return 1
 		fi
 		guest_id="$("${pc_docker[@]}" "${launch[@]}" \
 			"${guest_flags[@]}" \
@@ -1020,15 +1077,11 @@ up_mac() {
 
 	if needs_recreate "${want_image}" "${ts_hostname}" false false env -u DOCKER_HOST docker --context desktop-linux; then
 		preflight_image "${want_image}" false mac env -u DOCKER_HOST docker --context desktop-linux || return 1
-		# The checkout runs after the old guest is gone, so prove first (no writes) that it will succeed.
-		if [[ -n ${checkout_target} ]]; then
-			bash -c "$(checkout_precheck_cmd "${local_dir}" "${checkout_target}")" || return 1
-		fi
+		pre_remove_cmd=(apply_local_checkout "${local_dir}" "${checkout_target}")
 		remove_container_for_recreate "${existing_snapshot}" env -u DOCKER_HOST docker --context desktop-linux || {
 			[[ $? -eq 10 ]] && return 0
 			return 1
 		}
-		apply_local_checkout "${local_dir}" "${checkout_target}" || return 1
 		guest_id="$(env -u DOCKER_HOST docker --context desktop-linux run -d \
 			"${guest_flags[@]}" \
 			--name "${name}" \
