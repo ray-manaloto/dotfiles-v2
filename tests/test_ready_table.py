@@ -1404,3 +1404,46 @@ def test_pc_probes_run_locally_only_on_the_pc_host(
     assert ("ssh" not in argv) is local
     assert ("ssh://pc" not in engine) is local
     assert rt.ls.pc_docker() == engine
+
+
+def test_sync_verdicts_are_shown_but_never_change_ready():
+    receipt = {
+        "run_id": "r9",
+        "targets": {
+            "proj-a": {
+                "status": "ok",
+                "rollout": {"status": "ok", "rc": 0, "failed_steps": []},
+                "health": {
+                    "status": "failed",
+                    "rc": 1,
+                    "failed_steps": ["mise doctor project"],
+                    "failed_checks": ["host-hygiene"],
+                },
+            },
+            "mac": {"status": "ok", "rc": 0},  # a receipt from before the split
+        },
+    }
+    assert rt.sync_verdicts(receipt, "proj-a") == {
+        "rollout": "ok",
+        "health": "failed",
+        "run_id": "r9",
+        "detail": "host-hygiene",
+    }
+    assert rt.sync_verdicts(receipt, "mac")["health"] == "unknown"
+    assert rt.sync_verdicts(receipt, "vm") is None
+    green = {"state": "ok", "detail": "", "receipt_age_seconds": None}
+    row = {
+        "target": "proj-a",
+        "kind": "project",
+        **{c: green for c in rt.CONDITIONS},
+        "ready": True,
+        "sync": rt.sync_verdicts(receipt, "proj-a"),
+    }
+    text = rt.render(
+        {
+            "targets": [row],
+            "summary": {"targets": 1, "ready_targets": 1, "red_cells": 0},
+        }
+    )
+    assert "ok/failed" in text and "1/1 targets ready" in text
+    assert "proj-a sync health: failed in run r9 - host-hygiene" in text

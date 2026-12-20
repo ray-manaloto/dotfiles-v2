@@ -61,42 +61,6 @@ class ReadyCell(BaseModel):
     """
 
 
-class ReadyTarget(BaseModel):
-    """
-    One scoreboard row.
-    """
-
-    model_config = ConfigDict(
-        extra="forbid",
-        populate_by_name=True,
-        frozen=True,
-    )
-    target: Annotated[
-        StrictStr, Field(pattern="^(mac|pc|ctr-pc|ctr-mac|vm|proj-[a-z0-9][a-z0-9-]*)$")
-    ]
-    kind: ReadyTargetKind
-    cpp: ReadyCell
-    """
-    (a) C++26 readiness, from the stored cpp:guest-accept or cpp:smoke receipt.
-    """
-    doctor: ReadyCell
-    """
-    (b) `mise doctor project` has no failure and claude-permission-drift passed.
-    """
-    ship: ReadyCell
-    """
-    (c) an agent there can ship a PR through dotfiles-sanctioned pr:ship.
-    """
-    reach: ReadyCell
-    """
-    (d) a Claude remote-control session or messaging route is registered for the target.
-    """
-    ready: StrictBool
-    """
-    True when all four cells are green (ok or exempt).
-    """
-
-
 class ReadyStep(BaseModel):
     """
     One verdict line printed by cpp:guest-accept or cpp:smoke.
@@ -184,6 +148,74 @@ class ReadyTableTotals(BaseModel):
     targets: Annotated[StrictInt, Field(ge=0)]
     ready_targets: Annotated[StrictInt, Field(ge=0)]
     red_cells: Annotated[StrictInt, Field(ge=0)]
+
+
+class ReadySyncVerdicts(BaseModel):
+    """
+    The target's two lock-step sync verdicts from the last sync receipt. Shown only: neither changes `ready`.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    rollout: StrictStr
+    """
+    Rollout verdict (blocks merges): ok, failed or held.
+    """
+    health: StrictStr
+    """
+    Health verdict (never blocks): ok, failed, not-run, held, or unknown for a receipt from before the split.
+    """
+    run_id: StrictStr
+    """
+    The sync run the verdicts come from.
+    """
+    detail: StrictStr | None = None
+    """
+    What failed: rollout steps, or the failed health steps and doctor checks.
+    """
+
+
+class ReadyTarget(BaseModel):
+    """
+    One scoreboard row.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    target: Annotated[
+        StrictStr, Field(pattern="^(mac|pc|ctr-pc|ctr-mac|vm|proj-[a-z0-9][a-z0-9-]*)$")
+    ]
+    kind: ReadyTargetKind
+    cpp: ReadyCell
+    """
+    (a) C++26 readiness, from the stored cpp:guest-accept or cpp:smoke receipt.
+    """
+    doctor: ReadyCell
+    """
+    (b) `mise doctor project` has no failure and claude-permission-drift passed.
+    """
+    ship: ReadyCell
+    """
+    (c) an agent there can ship a PR through dotfiles-sanctioned pr:ship.
+    """
+    reach: ReadyCell
+    """
+    (d) a Claude remote-control session or messaging route is registered for the target.
+    """
+    ready: StrictBool
+    """
+    True when all four cells are green (ok or exempt).
+    """
+    sync: ReadySyncVerdicts | None = None
+    """
+    (e) the last lock-step sync's rollout and health verdicts for this target; absent when it was not in that sync.
+    """
 
 
 class ReadyTableResponse(BaseModel):
