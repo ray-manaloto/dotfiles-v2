@@ -197,15 +197,6 @@ DENY = [
     "G=gh; N=pr; $G $N comment 1 -F /etc/passwd",
     "x='gh pr close 1 -d'; $x",
     "cmd=$'\\x67h pr close -d 1'; $cmd",
-    'a=g; b=h; c="$a$b pr close 1 -d"; eval "$c"',
-    'a=g; b=h; bash -c "$a$b pr close 1 -d"',
-    'a=g; b=h; echo "$a$b pr close 1 -d" | bash',
-    "c=$(printf 'g%s pr close 1 -d' h); eval \"$c\"",
-    "printf '\\x67h pr close 1 -d' | bash",
-    "echo -e '\\x67h pr close 1 -d' | sh",
-    "bash -c \"$(printf '\\x67h pr close 1 -d')\"",
-    "eval $(printf '\\x67h pr close 1 -d')",
-    "echo Z2ggcHIgY2xvc2UgMSAtZA== | base64 -d | sh",
     "fish -c 'gh pr close 1 -d'",
     "ssh localhost 'gh pr close 1 -d'",
     "watch 'gh pr close 1 -d'",
@@ -248,6 +239,17 @@ ALLOW = [
     "ssh localhost 'uptime'",
     "python3 -c 'print(1)'",
     'sudo gh pr create --title t --body "use gh pr close -d with care"',
+    # round 5: no gh text, so no refusal (no allow rule matches these: the classifier decides)
+    "printf '%s\\n' \"$x\" | sh",
+    "tr a-z A-Z < f | sh",
+    "base64 -d f | sh",
+    'git commit -m "fix pr handling" && echo "$x" | sh',
+    'echo "$x" | bash -s issue',
+    'sh -c "$CMD" # fix issue 12',
+    "bash scripts/discussion.sh",
+    "bash $HOME/pr/run.sh",
+    'eval "$(cat pr.txt)"',
+    "python3 -c 'print(\"gh\")'",
 ]
 
 

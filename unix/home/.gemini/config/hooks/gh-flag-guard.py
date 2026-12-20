@@ -35,12 +35,11 @@ SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "eval"}
 STRING_RUNNERS = {"ssh", "watch", "script", "tmux", "screen", "su", "runuser"}
 # Interpreters whose code could run gh: a gh mention in their arguments is refused.
 INTERPRETERS = {"python", "python3", "perl", "ruby", "node", "osascript", "php", "lua"}
-# Text that suggests a script assembled to hide gh: a guarded noun word, or a decoder.
-SUSPECT = re.compile(
-    r"(?:^|[^A-Za-z0-9_-])(?:pr|issue|discussion)(?:$|[^A-Za-z0-9_-])"
-    r"|\b(?:printf|base64|xxd|od|rev|tr|openssl|perl|python3?|ruby|node)\b"
-    r"|\becho\s+-\w*e"
-)
+# A word that is exactly a guarded noun (after a computed command word, it could be gh's).
+# Scripts hidden from this guard entirely (no gh text: a decoder piped into a shell, a script
+# file, interpreter code) match no allow rule, so the auto-mode classifier still decides them.
+NOUN_WORD = re.compile(r"^(?:pr|issue|discussion)$")
+NOUN_IN_TEXT = re.compile(r"\b(?:pr|issue|discussion)\b")
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 GH_LOOSE = re.compile(r"(?:^|[^A-Za-z0-9_.-])g+h+(?:$|[^A-Za-z0-9_-])")
 GH_WORD = re.compile(r"(?:^|[^A-Za-z0-9_.-])gh(?:$|[^A-Za-z0-9_-])")
@@ -622,7 +621,6 @@ def _could_be_gh(word: Word) -> bool:
 
 def _check_line(command: str, cwd: str, depth: int, mentions_gh: bool) -> None:
     items = lex(command)
-    suspect = mentions_gh or bool(SUSPECT.search(_decode_ansi(command)))
     for item in items:
         if isinstance(item, Word):
             for sub in item.subs:
@@ -663,7 +661,7 @@ def _check_line(command: str, cwd: str, depth: int, mentions_gh: bool) -> None:
                 )
             rest = words[shell_at + 1 :]
             if names[shell_at] == "eval":
-                if any(w.dynamic for w in rest) and suspect:
+                if any(w.dynamic for w in rest) and mentions_gh:
                     raise Refuse(
                         "eval of a shell-expanded word that could build a gh command cannot be checked"
                     )
@@ -688,7 +686,7 @@ def _check_line(command: str, cwd: str, depth: int, mentions_gh: bool) -> None:
                 elif script is None and bodies and not piped:
                     for t in bodies:
                         check(t.text, cwd, depth + 1)
-                elif suspect:
+                elif mentions_gh:
                     raise Refuse(
                         "a shell reading a script from a file, a pipe or a variable that could hold a gh "
                         "command cannot be checked"
@@ -703,7 +701,8 @@ def _check_line(command: str, cwd: str, depth: int, mentions_gh: bool) -> None:
                             )
                         check(w.text, cwd, depth + 1)
             elif n in INTERPRETERS and any(
-                _mentions_gh(w.text) for w in words[k + 1 :]
+                _mentions_gh(w.text) and NOUN_IN_TEXT.search(w.text)
+                for w in words[k + 1 :]
             ):
                 raise Refuse(f"`{n}` code that mentions gh cannot be checked")
         chdir = any(
@@ -718,7 +717,7 @@ def _check_line(command: str, cwd: str, depth: int, mentions_gh: bool) -> None:
             if noun == "" and (
                 (mentions_gh and all(w.dynamic for w in words[idx + 1 :]))
                 or any(
-                    SUSPECT.search(w.raw) or w.text in GH_VERBS
+                    NOUN_WORD.match(w.text) or w.text in GH_VERBS
                     for w in words[idx + 1 :]
                 )
             ):
@@ -796,7 +795,7 @@ def decide(payload: dict) -> dict:
 def _raw_mentions_gh(raw: str) -> bool:
     try:
         command = json.loads(raw)["tool_input"]["command"]
-        return _mentions_gh(command) or bool(SUSPECT.search(command))
+        return _mentions_gh(command)
     except Exception:
         return (
             True  # cannot tell: the wrapper only calls us for gh-looking input anyway
