@@ -572,8 +572,10 @@ settle_restart_backoff() {
 	# Armed before restarts are turned off, so any later exit (EXIT trap -> release_pause) restores them.
 	settled_guest_id="${container_id}" settled_policy="${policy}" settled_docker=("${dcmd[@]}")
 	"${dcmd[@]}" update --restart=no "${container_id}" >/dev/null || {
-		settled_guest_id=""
-		echo "container:up: WARN refusing to recreate ${name}: could not stop its restart loop (docker update --restart=no)." >&2
+		# The daemon may have applied it anyway (a failure reported over ssh after the change), so the record
+		# stays armed and the restore (idempotent) runs now; a failed restore is retried by the EXIT trap.
+		echo "container:up: WARN refusing to recreate ${name}: docker update --restart=no reported a failure; restoring restart policy ${policy} in case it was applied." >&2
+		restore_settled_guest || true
 		return 1
 	}
 	for ((try = 0; try < restart_settle_tries; try++)); do

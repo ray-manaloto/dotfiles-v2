@@ -171,7 +171,11 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
   exit 1
 fi
 if [ "${1:-}" = update ]; then
-  case " $* " in *' --restart=no '*) : >"$RESTART_UPDATED" ;; esac
+  case " $* " in *' --restart=no '*)
+    : >"$RESTART_UPDATED"
+    # The daemon applied the change but the client reports a failure (e.g. the ssh transport dropped).
+    [ "${UPDATE_NO_APPLIES_THEN_FAILS:-false}" != true ] || exit 1 ;;
+  esac
   exit 0
 fi
 if [ "${1:-}" = top ] || [ "${1:-}" = pause ]; then
@@ -735,6 +739,31 @@ def test_a_kept_crash_looping_guest_gets_its_exact_policy_back_and_runs_again(
     back = verbs.index(f"update --restart={spec} existing-container-id")
     start = verbs.index("start existing-container-id")
     assert no < back < start, (verbs, result.stderr)
+
+
+def test_an_update_that_applies_then_reports_failure_still_restores_the_policy(
+    tmp_path: Path,
+) -> None:
+    # Over an ssh DOCKER_HOST the daemon can apply `--restart=no` and the client still exit 1; the record
+    # stays armed, so the guest never keeps `no`.
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc",
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "RESTARTING": "true",
+            "UPDATE_NO_APPLIES_THEN_FAILS": "true",
+            "RESTART_POLICY": "on-failure|5",
+        },
+    )
+
+    verbs = [a for _, a in _records(log)]
+    assert result.returncode != 0
+    assert not any(a.startswith("rm ") for a in verbs)
+    no = verbs.index("update --restart=no existing-container-id")
+    back = verbs.index("update --restart=on-failure:5 existing-container-id")
+    assert no < back, (verbs, result.stderr)
 
 
 def test_a_run_killed_while_settling_restores_the_restart_policy(
