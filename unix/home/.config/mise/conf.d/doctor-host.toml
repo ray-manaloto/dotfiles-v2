@@ -152,3 +152,35 @@ description = "The running pitchfork supervisor runs the installed pitchfork ver
 run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else MISE_AUTO_INSTALL=0 mise -C ~ run -q host:pitchfork-refresh --check; fi'
 hint = "Run `mise -C ~ run host:pitchfork-refresh`: it prints the daemons it stops, restarts the supervisor through its launchd job (kickstart -k) or, for an auto-started one, `pitchfork supervisor start --force`, and fails unless the new one answers on the installed version. Never run `supervisor start --force` against the launchd-managed supervisor. The lock-step sync runs the refresh on every target."
 timeout = "300s"
+
+# Scheduled maintenance must never fail or do nothing silently (#872; owner ruling 2026-12-20: "Red: blocks land").
+# maintenance:daily and host:reclaim each append one JSONL record per run under ~/.local/state/dotfiles-v2/; this row
+# reads them on every fleet host (Mac, pc, VM alike) and skips where no schedule runs (dev containers, repo scope, CI).
+[doctor.checks.maintenance-last-run]
+description = "On a fleet host, the last applying maintenance:daily and host:reclaim runs succeeded and are under 26h old"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else MISE_AUTO_INSTALL=0 mise -C ~ run -q maintenance:daily --check; fi'
+hint = "The message names the failed step and its fix. Re-run with `mise run maintenance:daily --apply` (records the run) or `mise run host:reclaim --apply`; a stale run means the hourly trigger is not firing (pitchfork global/maintenance-daily on Mac and VM, the dev.mise.maintenance-daily timer on pc). Details: `mise run doctor:explain maintenance-last-run`."
+timeout = "60s"
+
+# A root-owned entry in the mise cache (inferred: a past `sudo mise` run) makes `mise cache prune` fail, which failed
+# host:prune and host:reclaim every night on the Mac (2026-12). mise resolves its cache from XDG_CACHE_HOME in a shell
+# but from the OS default under launchd/pitchfork, so the row checks both directories.
+[doctor.checks.mise-cache-writable]
+description = "Every entry in the mise cache directories (mise cache path and the OS default) is owned by this user"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; exit 0; fi
+case "$(uname -s)" in Darwin) os_default="$HOME/Library/Caches/mise" ;; *) os_default="${XDG_CACHE_HOME:-$HOME/.cache}/mise" ;; esac
+resolved=$(MISE_AUTO_INSTALL=0 mise cache path 2>/dev/null) || resolved=
+uid=$(id -u); bad=0
+for d in $(printf '%s\n%s\n%s\n' "${MISE_CACHE_DIR:-}" "$resolved" "$os_default" | awk 'NF && !seen[$0]++'); do
+  [ -d "$d" ] || continue
+  n=$(find "$d" ! -user "$uid" 2>/dev/null | wc -l | tr -d ' ')
+  [ "$n" -eq 0 ] && continue
+  first=$(find "$d" ! -user "$uid" 2>/dev/null | head -1)
+  echo "mise-cache-writable: $n entries in $d are not owned by $(id -un) (first: $first); fix (needs your password): sudo chown -R \"\$(id -un)\" \"$d\"" >&2
+  bad=1
+done
+exit "$bad"
+'''
+hint = "Run the one-line `sudo chown -R \"$(id -un)\" <dir>` the message prints (macOS: ~/Library/Caches/mise; Linux: ~/.cache/mise); it needs the owner's password. Never run mise with sudo. Details: `mise run doctor:explain mise-cache-writable`."
+timeout = "60s"

@@ -144,6 +144,11 @@ def _linux_process_refs(proc: Path) -> Iterator[tuple[str, Path]]:
                 if number in _live_pids():
                     raise
                 break
+            except PermissionError:
+                # A non-dumpable own-UID process (sshd-session after its privilege drop) hides cwd and
+                # exe from its own user. Failing the whole scan on it skipped every pc prune (2026-12).
+                # Count it as no reference here; its command line is still matched below (ps scan).
+                continue
             yield f"PID {pid.name} {field}", target
 
 
@@ -206,6 +211,21 @@ def _mac_process_refs() -> Iterator[tuple[str, Path]]:
         )
 
 
+def _is_version_alias(installs: Path, link: Path) -> bool:
+    """mise's own version-prefix link: installs/<tool>/<prefix> pointing at a sibling version dir.
+
+    mise writes `installs/tombi/1.11 -> ./1.11.4` (and `latest`) for every install and rewrites or
+    drops them itself, so they are never an outside reference that should keep the version.
+    """
+    if link.parent.parent != installs:
+        return False
+    try:
+        destination = link.readlink()
+    except OSError:
+        return False
+    return Path(os.path.normpath(link.parent / destination)).parent == link.parent
+
+
 def install_reference_reasons(
     installs: Path, home: Path, candidates: list[Path]
 ) -> dict[Path, str]:
@@ -233,6 +253,8 @@ def install_reference_reasons(
         record_link(source, target, hint)
     for root in (home / ".local/bin", installs.parent / "shims", installs):
         for source, target in _link_refs(root):
+            if root == installs and _is_version_alias(installs, source):
+                continue
             record_link(source, target)
     if sys.platform == "darwin":
         processes = _mac_process_refs()

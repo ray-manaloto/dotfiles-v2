@@ -82,9 +82,13 @@ for link in sorted(tracked_dir.iterdir()):
             print(f"WOULD UNTRACK ignored config: {link.name} -> {target}")
 PY
 
+configs_failed=false
 # 1. mise prune --configs, mise prune (enabled + disabled backends), cache prune, and mise reshim --force
 if [[ ${apply} == "true" ]]; then
-	mise -C "${home_dir}" prune --configs --yes
+	if ! mise -C "${home_dir}" prune --configs --yes; then
+		echo "ERROR mise prune --configs failed; the other sections still run" >&2
+		configs_failed=true
+	fi
 else
 	mise -C "${home_dir}" prune --configs --dry-run
 	mise -C "${home_dir}" prune --dry-run
@@ -102,7 +106,8 @@ fi
 # 6. Dead symlinks in ~/.config/opencode/skills/ and ~/.claude/debug/latest
 # 7. Unmanaged ~/.config/opencode/opencode.jsonc (backup before removal)
 # 8. Untracked unix/home/.config/mise/config.local.toml (only when migrated-env-only + fnox check --all --strict passes with CLOUDFLARE_ACCOUNT_ID)
-python3 - "${apply}" "${home_dir}" "${wrappers_dir}" "${plugins_dir}" "${fnox_cfg}" "${installs_dir}" "${lib_dir}" "${data_dir}" "${usage_allow_prune_skip:-false}" <<'PY'
+py_rc=0
+python3 - "${apply}" "${home_dir}" "${wrappers_dir}" "${plugins_dir}" "${fnox_cfg}" "${installs_dir}" "${lib_dir}" "${data_dir}" "${usage_allow_prune_skip:-false}" <<'PY' || py_rc=$?
 import json
 import os
 import re
@@ -139,7 +144,8 @@ resolved_mise_dir = mise_dir.resolve(strict=False)
 ts_tag = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
 
 
-def touches_kept(rows):
+def kept_installs(rows):
+    """The candidate install paths something outside mise still references (printed as KEEP)."""
     candidates = []
     for row in rows:
         raw = row["install_path"]
@@ -147,13 +153,34 @@ def touches_kept(rows):
             raise ValueError("invalid mise install_path")
         candidates.append(Path(raw))
     if not candidates:
-        return False
+        return set()
     kept = install_reference_reasons(installs_dir, home, candidates)
     for install, reference in kept.items():
         print(f"KEEP  installation: {install} (referenced by {reference})")
-    return bool(kept)
+    return set(kept)
 
 
+def touches_kept(rows):
+    return bool(kept_installs(rows))
+
+
+def run_step(name, argv, **kwargs):
+    """Run one cleanup command; a failure is recorded and the later sections still run."""
+    try:
+        rc = subprocess.run(argv, check=False, **kwargs).returncode
+    except (OSError, subprocess.SubprocessError) as exc:
+        failures.append(f"{name}: {exc}")
+        print(f"ERROR {name}: {exc}")
+        return False
+    if rc != 0:
+        failures.append(f"{name}: exit {rc}")
+        print(f"ERROR {name}: exit {rc}")
+        return False
+    return True
+
+
+# Every failed step is collected here and reported at the end, after every independent section ran.
+failures: list[str] = []
 prune_blocked: list[str] = []
 if apply:
     for env in (os.environ, {**os.environ, "MISE_ENABLE_BACKENDS": ""}):
@@ -201,16 +228,40 @@ if apply:
         if not candidates:
             continue
         try:
-            if touches_kept(candidates):
-                print("SKIP  native tool prune: prunable versions include a kept installation")
-                continue
+            kept = kept_installs(candidates)
+            # Per candidate: a kept installation protects only itself. A tool with nothing kept goes
+            # through native `mise prune <tool>`; a tool with some versions kept loses only the others.
+            whole: list[str] = []
+            partial: list[str] = []
+            for tool, rows in sorted(tools.items()):
+                if not rows or tool.startswith("-"):
+                    continue
+                free = [row for row in rows if Path(row["install_path"]) not in kept]
+                if len(free) == len(rows):
+                    whole.append(tool)
+                    continue
+                for row in free:
+                    version = row["version"]
+                    if not isinstance(version, str) or not version or version.startswith("-"):
+                        raise ValueError(f"invalid mise version for {tool}")
+                    partial.append(f"{tool}@{version}")
         except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError) as exc:
-            # The reference check could not run: prune nothing, but the run itself is still clean.
-            print(f"SKIP  native tool prune: {exc}")
+            # The reference check could not run: prune nothing, and the run fails rather than pass as clean.
+            print(f"ERROR native tool prune: reference check failed: {exc}")
+            blocked = f"reference check failed: {exc}"
+            if blocked not in prune_blocked:
+                prune_blocked.append(blocked)
             continue
-        subprocess.run([*mise, "prune", "--yes"], env=env, check=True)
-    subprocess.run(["mise", "-C", str(home), "cache", "prune"], check=True)
-    subprocess.run(["mise", "-C", str(home), "reshim", "--force"], check=True)
+        if whole:
+            run_step("mise prune", [*mise, "prune", "--yes", *whole], env=env)
+        for spec in partial:
+            run_step(f"mise uninstall {spec}", [*mise, "uninstall", "--yes", spec], env=env)
+    if not run_step("mise cache prune", ["mise", "-C", str(home), "cache", "prune"]):
+        print(
+            "HINT  mise cache prune: a 'Permission denied' above means entries in the mise cache are not yours "
+            "(doctor row mise-cache-writable prints the one-line `sudo chown -R` fix)"
+        )
+    run_step("mise reshim", ["mise", "-C", str(home), "reshim", "--force"])
 
 
 def _load_ignored_prefixes() -> tuple[Path, ...]:
@@ -750,15 +801,25 @@ if config_local.is_file():
     elif in_worktree and not is_tracked:
         print(f"SKIP  {config_local}: migrated-env-only={only_migrated_env}, has_cf_id={has_cf_id}, fnox_ok={fnox_ok}")
 
-# The native prune failure is reported last, after every independent cleanup section ran.
+# Failures are reported last, after every independent cleanup section ran.
+for failure in failures:
+    print(f"FAILED {failure}", file=sys.stderr)
 if prune_blocked and not allow_prune_skip:
     for blocked in prune_blocked:
         print(f"BLOCKED native tool prune: {blocked}", file=sys.stderr)
     print(
-        "host:prune: mise prune is blocked; repair the stale receipts above "
-        "(`mise uninstall --all --yes <tool>@<version>` then `mise install <tool>@<version>`) "
+        "host:prune: mise prune is blocked; fix the cause above (a stale receipt: "
+        "`mise uninstall --all --yes <tool>@<version>` then `mise install <tool>@<version>`) "
         "or pass --allow-prune-skip",
         file=sys.stderr,
     )
     raise SystemExit(1)
+if failures:
+    print(f"host:prune: {len(failures)} step(s) failed; every other section ran", file=sys.stderr)
+    raise SystemExit(1)
 PY
+if [[ ${configs_failed} == "true" ]]; then
+	echo "FAILED mise prune --configs" >&2
+	((py_rc)) || py_rc=1
+fi
+exit "${py_rc}"

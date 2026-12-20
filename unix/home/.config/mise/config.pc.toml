@@ -444,9 +444,9 @@ on_boot_sec = "30min"
 on_unit_active_sec = "1d"
 unit = "host-reclaim"
 
-# Daily maintenance umbrella at DOTFILES_MAINTENANCE_HOUR (default 4 = 04:00 local): host:prune --apply
-# plus agentsview retention. The timer fires hourly and the task gates on the hour, so one config key
-# controls the Mac pitchfork cron and this timer alike.
+# Daily maintenance umbrella, preferring DOTFILES_MAINTENANCE_HOUR (default 4 = 04:00 local): host:prune --apply
+# plus agentsview retention. The timer fires hourly and the task runs only when due (last success 20h+ old and
+# before the latest slot; a lock makes the duplicate pitchfork trigger a no-op).
 [bootstrap.linux.systemd.units.maintenance-daily]
 description = "Daily maintenance umbrella (maintenance:daily --scheduled)"
 type = "oneshot"
@@ -457,7 +457,7 @@ start = false
 wanted_by = []
 
 [bootstrap.linux.systemd.units.maintenance-daily-timer]
-description = "Trigger the maintenance umbrella hourly (it runs at DOTFILES_MAINTENANCE_HOUR, default 04:00)"
+description = "Trigger the maintenance umbrella hourly (it runs once a day when due, preferring DOTFILES_MAINTENANCE_HOUR)"
 on_calendar = "*-*-* *:00:00"
 unit = "maintenance-daily"
 
