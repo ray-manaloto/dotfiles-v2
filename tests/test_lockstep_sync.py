@@ -52,7 +52,7 @@ case "$task" in
   container:sync|container:up)
     if [ "$1" = --target ]; then key="ctr-$2"; elif [ "$1" = --project ]; then key="proj-${2#*/}"; fi ;;
   env:doctor)
-    if [ -e "$FAKE_DIR/drift-$2" ] && mkdir "$FAKE_DIR/drifted-$2" 2>/dev/null; then
+    if [ -e "$FAKE_DIR/drift-$2" ] && (set -C && : >"$FAKE_DIR/drifted-$2") 2>/dev/null; then
       echo "FAIL  $2  drift: checkout is main@abc1234, origin/main is def5678; run it"
       exit 1
     fi
@@ -88,8 +88,8 @@ if [ -n "$FAKE_HANDSHAKE" ]; then
   [ "$n" -ge "$FAKE_HANDSHAKE" ] || { echo "no siblings started ($key)" >&2; exit 99; }
 fi
 while [ -e "$FAKE_DIR/block" ]; do sleep 0.05; done
-[ -d "$FAKE_DIR/advanced" ] && [ -e "$FAKE_DIR/rc-after-$key" ] && exit "$(cat "$FAKE_DIR/rc-after-$key")"
-if [ -e "$FAKE_DIR/advance" ] && mkdir "$FAKE_DIR/advanced" 2>/dev/null; then
+[ -e "$FAKE_DIR/advanced" ] && [ -e "$FAKE_DIR/rc-after-$key" ] && exit "$(cat "$FAKE_DIR/rc-after-$key")"
+if [ -e "$FAKE_DIR/advance" ] && (set -C && : >"$FAKE_DIR/advanced") 2>/dev/null; then
   tip=$(cat "$FAKE_DIR/advance")
   printf 'update HEAD %s\\nupdate refs/remotes/origin/main %s\\n' "$tip" "$tip" |
     git -C "$FAKE_ROOT" update-ref --stdin || exit 1

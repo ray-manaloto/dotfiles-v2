@@ -397,10 +397,12 @@ wait_for_runner() {
   if [[ "$SLOT" != toolchains ]]; then
     die "runner for $SLOT did not receive a job within ${MAXMIN} minutes"
   fi
-  if docker exec "$cid" mkdir /home/runner/.toolchains-job-admitted; then
+  # Idle retirement and the admission hook race to create the marker; noclobber (O_CREAT|O_EXCL) gives one winner,
+  # where uutils mkdir 0.10.0 could give two (#1074). -e also accepts a directory marker from a pre-#1074 hook.
+  if docker exec "$cid" bash -c 'set -C && : >/home/runner/.toolchains-job-admitted'; then
     die "toolchains runner remained idle for ${MAXMIN} minutes; no qualification job ran"
   fi
-  if ! docker exec "$cid" test -d /home/runner/.toolchains-job-admitted; then
+  if ! docker exec "$cid" test -e /home/runner/.toolchains-job-admitted; then
     local state
     state=$(docker inspect -f '{{.State.Running}} {{.State.ExitCode}}' "$cid" 2>/dev/null) ||
       die "cannot inspect the timed-out toolchains runner"
