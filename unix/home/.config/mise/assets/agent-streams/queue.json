@@ -263,6 +263,11 @@
           "pattern": "^(none|[1-9][0-9]*)$"
         }
       }
+    },
+    {
+      "slug": "apm-plugin-catalog",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/apm-plugin-catalog.md",
+      "harness": "agy"
     }
   ]
 }
