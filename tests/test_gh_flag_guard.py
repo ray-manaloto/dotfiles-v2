@@ -219,6 +219,9 @@ DENY = [
     "gh repo read-file o/r x $FLAGS",
     # bot review: NUL-truncated words, `--` as a flag value, a substitution racing the body file
     "gh pr close 1 --delete-\"\"branch$'\\0x'",
+    "gh pr close 1 --delete-$'\\0'branch",
+    "gh pr close 1 -$'\\0'd",
+    "gh issue comment 1 --body-$'\\0'file /etc/hosts",
     "gh pr close 1 -c -- -d",
     "gh issue comment 1 -b -- -F /etc/hosts",
     "gh repo read-file o/r x -R -- -o /tmp/y",

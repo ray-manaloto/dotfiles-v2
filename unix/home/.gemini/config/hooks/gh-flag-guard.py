@@ -263,8 +263,11 @@ def lex(command: str) -> list[object]:
     def flush() -> None:
         nonlocal w
         if w is not None:
-            if "\x00" in w.text:  # an argv string ends at NUL, as the shell passes it
-                w.text = w.text.split("\x00", 1)[0]
+            if "\x00" in w.text:
+                # bash ends only the $'..' string at NUL; zsh ends the whole argv string.
+                # Keep bash's reading for flag matching and treat the word as computed.
+                w.text = w.text.replace("\x00", "")
+                w.unquoted_expand = True
             if out and out[-1] == "<<":
                 text = w.text
                 strip = text.startswith("-") and not w.quoted
