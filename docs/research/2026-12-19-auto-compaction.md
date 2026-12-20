@@ -43,8 +43,10 @@ These supersede parts of sections 6 and 7 below:
 - **planning-with-files.** The Codex marketplace pin moved to v3.34.2 in
   `assets/reviewer-plugins.json`. The installed copies move only after the changed hook code is
   approved at the owner-review gate: `mise run plugins:update` prints each changed plugin's hook
-  diff and content hash and exits 3, and the reviewed hash is passed back with
-  `--approve <sha256>`. That approval is on hold for the lead's review of the hook diff.
+  diff and content hash and exits 3; after review, run
+  `mise run plugins:update --plugin planning-with-files --approve <sha256>` with the reviewed hash
+  (`--approve` requires `--plugin`). The owner approved both hashes ("Yes, approve both
+  (Recommended)"); the lead runs the approve step after merge.
 
 ## TL;DR
 
