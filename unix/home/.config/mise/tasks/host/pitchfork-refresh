@@ -43,10 +43,14 @@ fail() {
 declared=0
 if [ "$(uname -s)" = Darwin ] && [ -e "${HOME}/Library/LaunchAgents/${label}.plist" ]; then
 	declared=1
+	# `pitchfork list` and `pitchfork start` auto-start a supervisor when none answers (pitchfork 2.39.0, measured: the
+	# drain's `list` would do it after a mid-drain bootout). Off for every call here; `list` then fails instead.
+	export PITCHFORK_SUPERVISOR_AUTO_START=false
 fi
 
-# Any non-zero exit after a daemon was stopped (a `fail`, or a `set -e` abort) starts the long-running ones again, so a
-# failed refresh never leaves them down. The supervisor may still be the old one; the check stays red.
+# Any non-zero exit after a daemon was stopped (a `fail`, or a `set -e` abort) starts the long-running ones again. The
+# supervisor may still be the old one; the check stays red. The one exception: a declared launchd job whose supervisor
+# is down. Starting them then needs a supervisor launchd does not own, so they stay stopped and the repair is printed.
 on_exit() {
 	rc=$?
 	# A second signal to this shell must not abandon the restore loop (a group-wide one still ends the `pitchfork start`
@@ -55,11 +59,16 @@ on_exit() {
 	trap ':' TERM INT HUP
 	[ -z "${errf}" ] || rm -f "${errf}"
 	if [ "${rc}" -ne 0 ] && [ "${stopped}" = 1 ] && [ -n "${keep}" ] && [ "${declared}" = 1 ] &&
-		[ "$(pitchfork supervisor status --json 2>/dev/null | jq -r '.status // empty' 2>/dev/null || true)" != up ]; then
-		# A `pitchfork start` now would auto-start a detached supervisor in place of the launchd job (the 2026-12-11
-		# outage shape). Leave them stopped and name the repair.
+		[ "$(clean_env pitchfork supervisor status --json 2>/dev/null | jq -r '.status // empty' 2>/dev/null || true)" != up ]; then
+		# A `pitchfork start` now would need a detached supervisor in place of the launchd job (the 2026-12-11 outage
+		# shape). Leave them stopped and name the repair: load the job if launchd lost it, else restart it.
 		echo "pitchfork-refresh: the launchd supervisor is down, so these stay stopped:${keep}" >&2
-		echo "pitchfork-refresh: run \"mise -C ~ bootstrap macos launchd-agents apply --yes\", then \"pitchfork start${keep}\"" >&2
+		if launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then
+			repair="launchctl kickstart -k gui/$(id -u)/${label}"
+		else
+			repair="mise -C ~ bootstrap macos launchd-agents apply --yes"
+		fi
+		echo "pitchfork-refresh: run \"${repair}\", then \"pitchfork start${keep}\"" >&2
 	elif [ "${rc}" -ne 0 ] && [ "${stopped}" = 1 ] && [ -n "${keep}" ]; then
 		echo "pitchfork-refresh: starting the long-running daemons this run stopped:${keep}" >&2
 		for id in ${keep}; do
