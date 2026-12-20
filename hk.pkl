@@ -694,7 +694,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check = "python3 -I -B tasks/py/doctor_checks.py codex-catalog-warmer"
   }
   // Live host (skipped in CI / DOTFILES_DOCTOR_SCOPE=repo): when anything that feeds Codex hooks changes, re-check
-  // hook trust and report stale-session pids.
+  // hook trust and report stale-session pids. In a linked worktree live hooks are judged against the deployed
+  // declaration, so a branch adding a hook can commit (docs/codex-hook-trust.md, Wiring).
   ["codex-hooks-live"] = new Step {
     glob =
       List(

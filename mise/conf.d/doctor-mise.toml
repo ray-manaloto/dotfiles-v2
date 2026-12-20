@@ -37,6 +37,14 @@ python3 -I -B tasks/py/doctor_checks.py mise-doctor-clean || exit $?
 if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-}" = repo ]; then
   exit 0
 fi
+# `mise doctor --json` exits 0 and omits some problems the text form reports with exit 1
+# (seen: "plugin vfox-jdx-vfox-gcloud is not installed", #1055), so the text exit status decides too.
+echo "mise-doctor-clean: checking the exit status of text-form mise -C ~ doctor"
+if ! text_out=$(mise -C "$HOME" doctor </dev/null 2>&1); then
+  printf '%s\n' "$text_out" | grep -E -A80 '^[0-9]+ problems? found:' || printf '%s\n' "$text_out" | tail -n 40
+  echo "mise-doctor-clean: text-form mise -C ~ doctor exited non-zero"
+  exit 1
+fi
 echo "mise-doctor-clean: checking dotfiles-sanctioned build_env"
 python3 -I -B - <<'PY'
 import os
@@ -54,7 +62,7 @@ check = [sys.executable, "-I", "-B", "tasks/py/doctor_checks.py", "mise-doctor-c
 os.execve(sys.executable, check, env)
 PY
 '''
-hint = "Run `mise run doctor:explain mise-doctor-clean`. Check shell PATH for the first pass and dotfiles-sanctioned build_env for the second."
+hint = "Run `mise run doctor:explain mise-doctor-clean`. Check shell PATH for the JSON pass, the problems list of `mise -C ~ doctor` for the text pass, and dotfiles-sanctioned build_env for the launcher pass. For a plugin reported missing, check that nothing uses the leftover install, then remove it with `mise uninstall --all --yes <full>`, where <full> is the `full` value in installs/<plugin>/.mise.backend.toml, never the registry short name, which can also remove a declared install of the same tool (see #1055)."
 
 [doctor.checks.mise-prune-health]
 description = "mise prune is unblocked (no stale uv receipts) and the prunable backlog stays bounded; live host only"
@@ -109,7 +117,7 @@ hint = "Start the run line (after any clean skip) with `command -v mise >/dev/nu
 description = "Pinned mise versions match across Dockerfile, tasks/vm/up, tasks/pc/up, env:doctor, CI workflows, AGENTS.md, and configs"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mise-version-parity"
-hint = "Keep mise version pins synchronized across Dockerfile, tasks/vm/up, tasks/pc/up (incl. PACKSLIP_MISE_PIN), tasks/env/doctor, .github/workflows jdx/mise-action version:, mise.toml, config.toml, and AGENTS.md. Details: `mise run doctor:explain mise-version-parity`."
+hint = "Keep mise version pins synchronized across Dockerfile, tasks/vm/up, tasks/pc/up (incl. PACKSLIP_MISE_PIN), tasks/env/doctor, .github/workflows jdx/mise-action version: and min_version: (min_version equals the config floors), mise.toml, config.toml, and AGENTS.md. Details: `mise run doctor:explain mise-version-parity`."
 
 [doctor.checks.mise-host-floor]
 description = "The mise binary running on this host is at or above the floor (min_version); live host only, skipped in repo scope. A binary below the floor cannot even start this doctor, so the pr:land and lock-step `ensure` step is the protection and this row is the drift report"

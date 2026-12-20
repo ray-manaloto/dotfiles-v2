@@ -71,6 +71,10 @@
         "ready": {
           "type": "boolean",
           "description": "True when all four cells are green (ok or exempt)."
+        },
+        "sync": {
+          "$ref": "#/$defs/ReadySyncVerdicts",
+          "description": "(e) the last lock-step sync's rollout and health verdicts for this target; absent when it was not in that sync."
         }
       }
     },
@@ -229,6 +233,30 @@
           "items": {
             "$ref": "common/envelope.schema.json#/$defs/ReturnEntry"
           }
+        }
+      }
+    },
+    "ReadySyncVerdicts": {
+      "type": "object",
+      "description": "The target's two lock-step sync verdicts from the last sync receipt. Shown only: neither changes `ready`.",
+      "additionalProperties": false,
+      "required": ["rollout", "health", "run_id"],
+      "properties": {
+        "rollout": {
+          "type": "string",
+          "description": "Rollout verdict (blocks merges): ok, failed or held."
+        },
+        "health": {
+          "type": "string",
+          "description": "Health verdict (never blocks): ok, failed, not-run, held, or unknown for a receipt from before the split."
+        },
+        "run_id": {
+          "type": "string",
+          "description": "The sync run the verdicts come from."
+        },
+        "detail": {
+          "type": "string",
+          "description": "What failed: rollout steps, or the failed health steps and doctor checks."
         }
       }
     }
