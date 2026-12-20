@@ -63,8 +63,8 @@ enforced by an `hk` step or a `mise` doctor check.
   block). Install the official `agentsview-finding-history` skill via
   `agentsview skills install --harness agents`, and mirror
   `mise skills sync --global --prune` (`aube`, `communique`, `flint`, `fnox`,
-  `hk-configure`, `hk-debug`, `pitchfork`, `usage`) into `~/.claude/skills/` via
-  `bootstrap:skills`.
+  `hk-configure`, `hk-debug`, `mbx`, `mise`, `packslip`, `pitchfork`, `usage`) into
+  `~/.claude/skills/` via `bootstrap:skills`.
 - **Hooks & checks:** Add a doctor check to its topic file `mise/conf.d/doctor-<topic>.toml`
   (never root `mise.toml`; a user-global check goes in
   `unix/home/.config/mise/conf.d/doctor-<topic>.toml`, never its `config.toml`; a name defined twice is silently overridden, so the

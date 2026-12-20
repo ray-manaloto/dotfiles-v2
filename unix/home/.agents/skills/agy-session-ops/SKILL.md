@@ -34,7 +34,12 @@ metadata:
 4. Verify after resume: run a blocked/allowed check such as `fnox --version` for
    `settings.json` and a live research query via scoped `fnox -c ~/.config/fnox/research.toml -P research --no-defaults proxy run` when Doppler tokens are needed.
 
-5. Restart the Mac host's `agy remote-control` daemon (for example onto a new
+5. Launch agy without `--effort`: the managed model is `Orchestrator (Neon)`,
+   which rejects it (`--effort is not supported for the current model`, then
+   ignored). To pick a level, pass `--model <id>` from `agy models` (for
+   example `gemini-4-neon-xhigh`); xhigh is the highest level agy offers.
+
+6. Restart the Mac host's `agy remote-control` daemon (for example onto a new
    agy binary) only through the guard, then confirm it:
 
    ```sh

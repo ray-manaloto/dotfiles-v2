@@ -195,7 +195,7 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         +e` with no later `exit`; or `bash <script>` / `./<script>` whose source has no active `set -e`, no
         `exit <non-zero>` / `|| exit` / `return <non-zero>` and ends in `exit 0`/`true`/`:`/`echo`/`printf`.
      2. *Accepted as is*: a recognised verifier as the last `&&`/`;` segment (`pytest`, `python -m pytest`, `unittest`,
-        `ruff`, `ty`, `shellcheck`, `hk check`, `mise doctor`, `cargo test`, `go test`, `jouet test`, `test`, `grep`,
+        `ruff`, `ty`, `shellcheck`, `hk check`, `mise doctor`, `cargo test`, `go test`, `test`, `grep`,
         `diff`, ...; `uv run`/`env`/`python -m` prefixes are peeled), or a script with a failure channel.
      3. *Everything else* (`python3 tool.py`, `mise run x`, a script with no failure channel but a propagating last
         command) needs `--red-run "<cmd>"`: the same check against a known-bad input. It runs first, must exit
@@ -206,6 +206,20 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
      The classification is a heuristic on the command text (quotes and comments are masked) and one script file, not a
      proof; only the last `&&`/`;` statement is judged, so an earlier failing check is not caught; the reviewer still reads
      the proof.
+
+## One batched fix round per push
+
+Each push draws findings from four or five reviewers, and every fix push re-runs the full gates (D159). After a push:
+
+1. Wait for every reviewer that runs on that sha: the pre-push Codex review, the OpenAI advisory review, the bots and
+   Stage 1.
+2. Fix every critical or high (P0/P1) finding, and any medium the lead requires, in one commit.
+3. Re-run the gates once and ship that commit.
+4. List the remaining P2, medium, low and nit findings from the other reviewers in one follow-up issue (`gh:issue`
+   once #1097 lands it, else `gh issue create --title ... --body ...`) instead of shipping again for them.
+
+Stage 1 is unchanged: its critical, high and medium findings are still fixed or rejected before `--record`. D110's
+two-round cap still holds: at the cap, stop and report to the lead.
 
 ## Pre-push Codex review
 

@@ -58,8 +58,9 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `disabled_manually` or `disabled_inactivity` (such a check can never start), and a required check with no check run on the head
    after the waits is reported as `NOT STARTED`, distinct from a failed one. No sleep loops; if event streams are unavailable it falls back to a 60 s re-read.
 
-5. **Bot sweep**: read every bot line comment once; fix real findings by going back to step 2. At most three pushes for one
-   cause; after that, report to the owner.
+5. **Bot sweep**: read every bot line comment once and handle them in
+   [one batched fix round](review-and-receipts.md#one-batched-fix-round-per-push) (back to step 2 for that commit).
+   At most three pushes for one cause; after that, report to the owner.
 
 6. **Merge** (the lead's step, the same for every task agent in every environment, D103): a task agent stops when `pr:ship` prints READY. After READY the lead re-runs `hk check --all` on that exact head with a clean tree, then
    <!-- merge-form: queue -->
@@ -112,9 +113,10 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    The push-triggered run is the normal path and nobody dispatches it; dispatch is only a fallback (a head with no run, or a same-head run that was cancelled, for example by a dispatch). Agents cannot run raw `gh workflow run`; use `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=N`;
    it dispatches only workflows and inputs in `gh-dispatch-allowlist.json` (repository and `main` ref pinned) and refuses anything else with exit 2.
    To answer a bot comment that `--ack-comments` would otherwise just acknowledge, reply with `~/.local/bin/dotfiles-sanctioned gh:reply --pr N --comment-id ID --body-file F`
-   (a review-thread reply) or `... gh:reply --issue N --body-file F` (an issue or PR comment). It posts only to those two endpoints in `ray-manaloto/dotfiles-v2`,
-   reads the body from a UTF-8 file of at most 32 KiB, calls `gh` by its resolved absolute path and refuses everything else with exit 2. Raw `gh api ... -f` and
-   `gh issue comment` still prompt the owner.
+   (a review-thread reply) or `... gh:reply --issue N --body-file F` (an issue or PR comment). It posts only to those two endpoints, in the caller
+   checkout's `origin` or `--repo ray-manaloto/<name>` (any other owner is refused), so guest project leads use it for their own repositories too. It
+   reads the body from a UTF-8 file of at most 32 KiB, calls `gh` by its resolved absolute path (the App-lease `gh` in a guest) and refuses everything
+   else with exit 2. Its end state is `shipkit pr reply`.
    If a dispatched review fails transiently, retry the same run with `gh run rerun <run-id>` and repeat `pr:finish` for that head.
    A queued or in-progress review has no override. The gate refuses open critical/high/medium
    or untriaged findings unless `--allow-openai-findings --openai-review-reason "<20+ chars>"`, and refuses a failed or missing run unless

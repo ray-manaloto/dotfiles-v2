@@ -440,14 +440,21 @@ def inspect_hook_trust(
     codex_home: Path | None = None,
     client: Any = None,
     ps_runner: PsRunner | None = None,
+    declared_dir: Path | None = None,
 ) -> CodexTrustResponse:
-    """Audit enabled user hooks and plugin trust via native `hooks/list` RPC."""
+    """Audit enabled user hooks and plugin trust via native `hooks/list` RPC.
+
+    `declared_dir` judges the user hooks against another declaration directory (a linked worktree passes the
+    deployed `assets/codex`, so a branch's unmerged hook change is not a failure). It exists only on this
+    read-only path: `repair_hook_trust` always trusts exactly the declaration next to this library.
+    """
     return _run_hook_trust(
         repair=False,
         cwd=cwd or Path.cwd(),
         codex_home=codex_home,
         client=client,
         ps_runner=ps_runner,
+        declared_dir=declared_dir,
     )
 
 
@@ -570,7 +577,10 @@ def _record_change(reason: str, home: Path | None) -> CodexTrustErrorEntry | Non
 
 
 def _is_repo_managed_user_hook(
-    row: dict[str, Any], codex_home: Path, source_path: str
+    row: dict[str, Any],
+    codex_home: Path,
+    source_path: str,
+    declared: frozenset[tuple[str, str | None, str, object, bool]] | None = None,
 ) -> bool:
     """True for a hook in the user hooks.json whose command is exactly one the repo declares (dcg, heredoc hint, planning guard, learn)."""
     if row.get("source") != "user":
@@ -584,7 +594,9 @@ def _is_repo_managed_user_hook(
         return False
     if not same:
         return False
-    return _hook_identity(row) in _declared_user_hooks()
+    return _hook_identity(row) in (
+        _declared_user_hooks() if declared is None else declared
+    )
 
 
 def _hook_identity(row: dict[str, Any]) -> tuple[str, str | None, str, object, bool]:
@@ -599,31 +611,101 @@ def _hook_identity(row: dict[str, Any]) -> tuple[str, str | None, str, object, b
     )
 
 
-def _declared_user_hooks() -> frozenset[tuple[str, str | None, str, object, bool]]:
-    """Every (Codex eventName, matcher, command) the repo declares for the shared hooks.json (dcg, heredoc hint, planning guard, learn)."""
-    assets = Path(__file__).resolve().parents[2] / "assets" / "codex"
+class DeclaredHooksError(Exception):
+    """A declaration directory named explicitly (the deployed one) is missing, unreadable or declares nothing."""
+
+
+_DECLARED_HOOK_FILES = ("dcg-hooks.json", "learn-hooks.json")
+# Codex handler types that are not command hooks (`_hook_identity` gives them an empty command).
+_NON_COMMAND_HANDLER_TYPES = frozenset({"prompt", "agent"})
+
+
+def _declared_user_hooks(
+    assets_dir: Path | None = None,
+) -> frozenset[tuple[str, str | None, str, object, bool]]:
+    """Every (Codex eventName, matcher, command) declared for the shared hooks.json (dcg, heredoc hint, planning guard, learn, compact re-inject).
+
+    With no `assets_dir` this reads the `assets/codex` next to this library. An explicit `assets_dir` (the
+    deployed declaration a worktree check compares with) fails closed: a missing or unparsable file, or any
+    file that declares no hooks, raises `DeclaredHooksError` instead of yielding an empty set that enforces nothing.
+    """
+    strict = assets_dir is not None
+    assets = (
+        assets_dir
+        if assets_dir is not None
+        else Path(__file__).resolve().parents[2] / "assets" / "codex"
+    )
     declared_hooks: set[tuple[str, str | None, str, object, bool]] = set()
-    for name in ("dcg-hooks.json", "learn-hooks.json"):
+    for name in _DECLARED_HOOK_FILES:
         try:
             declared = orjson.loads((assets / name).read_bytes())
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            if strict:
+                raise DeclaredHooksError(
+                    f"cannot read the declared hooks {assets / name}: {type(exc).__name__}"
+                ) from exc
             continue
+        if strict and not (
+            isinstance(declared, dict) and isinstance(declared.get("hooks"), dict)
+        ):
+            raise DeclaredHooksError(f"{assets / name} has no `hooks` object")
+        file_hooks: set[tuple[str, str | None, str, object, bool]] = set()
         groups = declared.get("hooks") if isinstance(declared, dict) else None
-        for event, entries in (groups or {}).items():
+
+        def malformed(where: str, *, _name: str = name) -> bool:
+            """Strict: any malformed shape fails closed (a skipped entry would demote its live hook to advisory)."""
+            if strict:
+                raise DeclaredHooksError(f"{assets / _name}: malformed {where}")
+            return True
+
+        for event, entries in (groups if isinstance(groups, dict) else {}).items():
             event_name = event[:1].lower() + event[1:]  # PreToolUse -> preToolUse
-            for entry in entries if isinstance(entries, list) else []:
-                matcher = entry.get("matcher") if isinstance(entry, dict) else None
-                for hook in entry.get("hooks", []) if isinstance(entry, dict) else []:
-                    if isinstance(hook, dict) and isinstance(hook.get("command"), str):
-                        declared_hooks.add(
-                            (
-                                event_name,
-                                matcher if isinstance(matcher, str) else None,
-                                hook["command"],
-                                hook.get("timeout", 600),  # Codex default
-                                bool(hook.get("async", False)),
-                            )
+            if not isinstance(entries, list) and malformed(f"{event} (not a list)"):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict) and malformed(f"{event} entry"):
+                    continue
+                matcher = entry.get("matcher")
+                handlers = entry.get("hooks")
+                if (matcher is not None and not isinstance(matcher, str)) and malformed(
+                    f"{event} matcher"
+                ):
+                    continue
+                if not isinstance(handlers, list) and malformed(f"{event} entry hooks"):
+                    continue
+                for hook in handlers:
+                    if not isinstance(hook, dict) and malformed(f"{event} hook"):
+                        continue
+                    handler_type = hook.get("type", "command")
+                    if isinstance(handler_type, str) and (
+                        handler_type in _NON_COMMAND_HANDLER_TYPES
+                    ):
+                        continue  # a prompt/agent handler is never a declared command hook
+                    if handler_type != "command" and malformed(f"{event} handler type"):
+                        continue  # includes a non-string type (never hashed)
+                    command = hook.get("command")
+                    timeout = hook.get("timeout", 600)  # Codex default
+                    is_async = hook.get("async", False)
+                    if (
+                        not isinstance(command, str)
+                        or isinstance(timeout, bool)
+                        or not isinstance(timeout, (int, float))
+                        or not isinstance(is_async, bool)
+                    ) and malformed(f"{event} command hook"):
+                        continue
+                    file_hooks.add(
+                        (
+                            event_name,
+                            matcher if isinstance(matcher, str) else None,
+                            command,
+                            timeout,
+                            is_async,
                         )
+                    )
+        if strict and not file_hooks:
+            # Each deployed file must declare hooks: an emptied file would demote its live hooks to advisory.
+            raise DeclaredHooksError(f"{assets / name} declares no Codex command hooks")
+        declared_hooks |= file_hooks
     return frozenset(declared_hooks)
 
 
@@ -806,11 +888,35 @@ def _run_hook_trust(
     managed_plugins_only: bool = False,
     manifest_path: Path | None = None,
     stage_checkout_fn: Callable[[str, str, Path, str], tuple[Path, str]] | None = None,
+    declared_dir: Path | None = None,
 ) -> CodexTrustResponse:
+    if repair and declared_dir is not None:
+        raise ValueError(
+            "declared_dir is check-only; repair trusts the bundled declaration"
+        )
     ts, ns = now_ns_pair()
     resolved_home = (codex_home or default_codex_home()).resolve(strict=False)
     resolved_cwd = cwd.resolve(strict=False)
     config_path = resolved_home / "config.toml"
+    try:
+        declared_set = _declared_user_hooks(declared_dir)
+    except DeclaredHooksError as exc:
+        return CodexTrustResponse(
+            command=CodexTrustCommand.HOOK_TRUST,
+            rc=1,
+            codex_home=str(resolved_home),
+            cwd=str(resolved_cwd),
+            applied=False,
+            timestamp=ts,
+            timestamp_unix_ns=ns,
+            errors=[
+                CodexTrustErrorEntry(
+                    code=CodexTrustErrorCode.ERR_IO_FAILURE,
+                    message=f"{exc}. Fix: run `mise dot apply` to deploy the hook declaration",
+                )
+            ],
+            returns=[CodexTrustReturnEntry(code=CodexTrustReturnCode.RET_FAILED)],
+        )
 
     errors: list[CodexTrustErrorEntry] = []
     returns: list[CodexTrustReturnEntry] = []
@@ -929,7 +1035,9 @@ def _run_hook_trust(
                 and row.get("enabled")
                 and current_hash
                 and trust_status in {"modified", "untrusted"}
-                and _is_repo_managed_user_hook(row, resolved_home, source_path)
+                and _is_repo_managed_user_hook(
+                    row, resolved_home, source_path, declared_set
+                )
             ):
                 # Codex records a user hook's trust as its own current hash (no content hash).
                 upserts[key] = (current_hash, None)
@@ -944,7 +1052,7 @@ def _run_hook_trust(
                         issue=f"review the {source or 'unknown'} hook source in Codex /hooks",
                         current_hash=current_hash or None,
                         advisory=not _is_repo_managed_user_hook(
-                            row, resolved_home, source_path
+                            row, resolved_home, source_path, declared_set
                         ),
                     )
                 )
@@ -1070,11 +1178,11 @@ def _run_hook_trust(
             for row in live_hooks
             if isinstance(row, dict)
             and _is_repo_managed_user_hook(
-                row, resolved_home, str(row.get("sourcePath") or "")
+                row, resolved_home, str(row.get("sourcePath") or ""), declared_set
             )
         }
         for event_name, matcher, command, _timeout, _async in sorted(
-            _declared_user_hooks() - live_declared, key=repr
+            declared_set - live_declared, key=repr
         ):
             findings.append(
                 CodexHookFinding(

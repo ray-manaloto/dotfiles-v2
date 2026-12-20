@@ -8,7 +8,7 @@
 SCCACHE_DIR = { default = "{{ xdg_cache_home }}/sccache" }
 HERMES_TUI_DIR = "{{ env.HOME }}/.local/share/hermes-cli.noindex/tui"
 # The Herdr panels (and layouts/main-stats.json) installed by `mise run bootstrap:herdr-mods` and verified by the
-# herdr-mods-drift doctor check: <owner>/<repo>@<full commit>. The one place this pin is declared; Renovate bumps it.
+# herdr-mods-drift doctor check: <owner>/<repo>@<full commit>. The one place this pin is declared; bumped by a reviewed PR (docs/deps/upgrade-prs.md).
 HERDR_MODS_PIN = "ray-manaloto/herdr-mods@ebee8aa4d576e0f4aef69b3f4b71e14f9cd1fcc0"
 HOMEBREW_PREFIX = "{{ system_brew_prefix }}"
 # python.org framework builds (/usr/local/bin/python3) ship an empty openssl dir, so TLS fails with
@@ -47,8 +47,8 @@ builtin = "history-watch"
 
 # The pitchfork supervisor runs at login so cron daemons (plugins-update, host-reclaim, drive-offload) work without an
 # interactive shell. Boards are hosted only on pc (dev.mise.vercel-board via hub:up in ray-manaloto/pc-hub). launchd gives agents a bare PATH, so set
-# one that finds mise on the host (~/.local/bin) and in the VM (/usr/local/bin); /usr/bin/env
-# resolves `mise` through it. `--force` takes over a supervisor a shell started earlier.
+# one that finds the system mise (/usr/local/bin, on the host and in the VM; ~/.local/bin stays for other user tools,
+# and the mise-sanctioned-path check reports a leftover ~/.local/bin/mise); /usr/bin/env resolves `mise` through it. `--force` takes over a supervisor a shell started earlier.
 [bootstrap.macos.launchd.agents.pitchfork-supervisor]
 program = "/usr/bin/env"
 args = [
@@ -125,17 +125,17 @@ set httpd unixsocket {{ env.HOME }}/.local/state/monit/monit.sock permission 060
     allow localhost
 
 check filesystem data with path /System/Volumes/Data
-    if space usage >= 85 % then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
+    if space usage >= 85 % then exec "{{ mise_bin }} run --skip-tools monit:alert"
         repeat every 240 cycles
-    if space usage >= 95 % then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
+    if space usage >= 95 % then exec "{{ mise_bin }} run --skip-tools monit:alert"
         repeat every 60 cycles
-    if space usage >= 95 % then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools disk:snapshot"
+    if space usage >= 95 % then exec "{{ mise_bin }} run --skip-tools disk:snapshot"
         repeat every 30 cycles
-    if space free < 150 GB then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
+    if space free < 150 GB then exec "{{ mise_bin }} run --skip-tools monit:alert"
         repeat every 240 cycles
-    if space free < 100 GB then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
+    if space free < 100 GB then exec "{{ mise_bin }} run --skip-tools monit:alert"
         repeat every 240 cycles
-    if space free < 100 GB then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools disk:snapshot"
+    if space free < 100 GB then exec "{{ mise_bin }} run --skip-tools disk:snapshot"
         repeat every 30 cycles
 
 # One line a minute of free space and the processes that wrote most; a 20 GiB drop since the last line starts
@@ -145,14 +145,14 @@ check filesystem data with path /System/Volumes/Data
 # 12 cores) or any other status above 1 says the host is overloaded, not that the disk is filling: it goes to
 # monit:probe-slow, a differently titled warning recorded in probe-slow.json and posted at most once per 3.5 hours.
 check program disk-log with path "{{ env.HOME }}/.config/mise/tasks/disk/log" with timeout 90 seconds
-    if status == 1 then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
+    if status == 1 then exec "{{ mise_bin }} run --skip-tools monit:alert"
         repeat every 240 cycles
-    if status > 1 then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:probe-slow"
+    if status > 1 then exec "{{ mise_bin }} run --skip-tools monit:probe-slow"
         repeat every 240 cycles
 
 # Swap lives on the data volume: on 2026-12-02 it held 40 GB while the disk was full.
 check system $HOST
-    if swap usage > 25% for 5 cycles then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
+    if swap usage > 25% for 5 cycles then exec "{{ mise_bin }} run --skip-tools monit:alert"
         repeat every 240 cycles
 """
 

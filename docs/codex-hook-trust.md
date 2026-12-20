@@ -24,7 +24,7 @@ started earlier fail their hooks until restarted.
 - Orphaned plugin `[hooks.state]` entries are advisory findings (WARN, no error); `--repair` prunes them.
 - A user hook is repo-declared only when it comes from the user `hooks.json` and its event, matcher, command, timeout and
   async flag all equal a hook declared in `assets/codex/dcg-hooks.json` or `learn-hooks.json` (dcg, heredoc hint,
-  planning guard, learn). `--repair` trusts exactly those, once, on every environment, after the hooks file is rendered.
+  planning guard, learn, compact re-inject). `--repair` trusts exactly those, once, on every environment, after the hooks file is rendered.
   A declared hook that is missing from `hooks.json` or changed there fails the check; `mise dot apply` re-renders
   `hooks.json`, then run `--repair`. Any other user hook, and every project hooks file, stays unapproved for review in
   Codex `/hooks` and is only a warning.
@@ -117,6 +117,25 @@ terminal to verify the continuation prompt and check for a plugin-hook failure.
 Doctor, the hk pre-commit step `codex-hooks-live`, and post-merge check hook trust.
 Run `mise run codex:hook-probe --live` explicitly to replay configured hooks.
 
+Which declaration live hooks are judged against depends on where the check runs:
+
+- **Main checkout** (doctor, post-merge, the post-land sync): strict. Live `hooks.json` must equal the checkout's own
+  `assets/codex/{dcg,learn}-hooks.json`, so a merged hook that is not yet deployed fails until `mise dot apply` and
+  `--repair` run.
+- **Linked worktree** (pre-commit and `pr:ship-gates` on the shipping machine): live hooks are judged against the
+  deployed declaration, `~/.config/mise/assets/codex/{dcg,learn}-hooks.json`. Those are the files `[dotfiles]`
+  merges into `~/.codex/hooks.json`. On the Mac host they link into the main checkout. On guests they are the
+  bootstrapped copy, so a guest with no deployed global config fails with "run `mise dot apply`". The home comes from
+  the account database, not from `MISE_CONFIG_DIR`, `XDG_CONFIG_HOME` or `HOME`, so a branch `[env]` cannot swap in
+  a smaller declaration. Inherited `GIT_DIR`-style variables are ignored when telling a worktree from the main
+  checkout. Tampering or drift against the deployed declaration still fails. Hooks the branch adds, changes or removes are
+  printed as `declared, deploys after merge: ...` and `removed on this branch, stays live until merge: ...` lines;
+  they are info, not failures.
+- The doctor passes the deployed declaration with `codex:hook-trust --check --declared-dir <dir>`. The flag is
+  check-only and refused with `--repair` and `--stale-sessions`, so `--repair` always trusts the declaration bundled
+  with the library. A missing or unreadable declaration, or one that declares no hooks, is an error, never an
+  empty set. If git cannot tell a worktree from the main checkout, the check runs in the strict mode.
+
 Repair and plugin-update JSON include `restart_tabs` when the restart task reports its results. An empty array means it found no candidates. A restart failure preserves the original mutation details, adds `ERR_RESTART_FAILED`, and sets `rc` to the command exit status.
 
 ## hk version lockstep
@@ -138,3 +157,10 @@ Bump hk, the `hk-config` SHA and the regenerated
 - The restart cutoff moved to a per-home file, and the old global marker is not read. After upgrading, restart all Codex sessions that predate your last trust change.
 - The probe points `CLAUDE_PROJECT_DIR` at a scratch directory, so user hooks that call `$CLAUDE_PROJECT_DIR/...` scripts report a missing binary in the probe even when they pass inside a real Claude session.
 - `hook-trust` refuses to detect or prune orphans when `hooks/list` returns no scope entry or reports discovery errors.
+- Codex's `codex-plugin-bundle-v1` content hash covers `.git/` in the installed plugin directory. Upstream
+  skips only `__pycache__`, `.venv`, `*.pyc` and `*.egg-info`
+  ([plugin_fingerprint.rs](https://github.com/openai/codex/blob/2bf2bdf82c33f4c66ba3f0767b8e4b6a933aac40/codex-rs/hooks/src/engine/plugin_fingerprint.rs#L37-L47),
+  unchanged at `rust-v0.179.0`), and `plugin_content_hash` mirrors it. A re-clone or reinstall of the same commit
+  rewrites `.git/` (packs, index, logs), so it changes the bundle hash and flips the plugin's hooks to `modified`.
+  `codex:hook-trust --repair --managed-plugins-only` handles this: pin verification compares the installed tree
+  with the pinned checkout without the root `.git/`, then trusts the new hash Codex reports.

@@ -42,11 +42,15 @@ guest_rc_login_missing_rc=42
 # exits ${guest_rc_login_missing_rc} (42) only for a parsed JSON verdict showing no eligible login.
 # Any other exit (1 transport/shell failure, 3 empty/unexpected JSON, 5 parse error, 127 missing
 # binary, signal exit) is a probe failure and must never be mistaken for logged out.
+# jq runs from / because a guest's jq is a mise shim and the guest shell starts in the project checkout: a
+# project mise.toml whose min_version is above the guest's mise makes every shim exit 1 there
+# (proj-hk-config, 2026-12-19). jq's stderr is passed through so a jq that cannot run names its reason; the
+# filter itself writes nothing, and a jq parse error names a position, never the content.
 guest_rc_login_probe() {
 	local jq_filter
 	jq_filter='if length == 1 and (.[0] | type == "object" and (.loggedIn | type) == "boolean") then .[0] as $s | if $rc == 0 and $s.loggedIn == true and $s.authMethod == "claude.ai" and $s.apiProvider == "firstParty" then true elif $s.loggedIn == false then (null | halt_error(42)) elif $rc == 0 and $s.loggedIn == true and (($s.authMethod == "none" or $s.authMethod == "oauth_token" or $s.authMethod == "api_key" or $s.authMethod == "api_key_helper" or $s.authMethod == "third_party") or ($s.authMethod == "claude.ai" and ($s.apiProvider == "bedrock" or $s.apiProvider == "vertex" or $s.apiProvider == "foundry" or $s.apiProvider == "anthropicAws" or $s.apiProvider == "anthropicGoogleCloud" or $s.apiProvider == "mantle" or $s.apiProvider == "gateway"))) then (null | halt_error(42)) else (null | halt_error(3)) end else (null | halt_error(3)) end'
 	# shellcheck disable=SC2016
-	printf '{ rc=0; out="$(%s %s auth status 2>/dev/null)" || rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ] || { [ "$rc" -eq 42 ] && exit 3 || exit "$rc"; }; printf "%%s" "$out" | jq -se --argjson rc "$rc" '\''%s'\'' >/dev/null 2>&1; }' \
+	printf '{ rc=0; out="$(%s %s auth status 2>/dev/null)" || rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ] || { [ "$rc" -eq 42 ] && exit 3 || exit "$rc"; }; printf "%%s" "$out" | (cd / && jq -se --argjson rc "$rc" '\''%s'\'') >/dev/null; }' \
 		"${guest_rc_unset_env}" "${guest_rc_bin}" "${jq_filter}"
 }
 

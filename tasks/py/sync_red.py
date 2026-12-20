@@ -32,6 +32,22 @@ REVERT_HINT = (
 )
 
 
+def rollout_status(res: dict) -> object:
+    """A target's rollout verdict, the only one that blocks a merge; its health verdict is never read here.
+
+    Receipts from before the rollout/health split carry only `status`, which then was the whole verdict.
+    """
+    if res.get("status") == "held" or "rollout" not in res:
+        return res.get("status")
+    rollout = res["rollout"]
+    if not isinstance(rollout, dict):  # present but malformed: never proof
+        return "failed"
+    # The two are written together; a disagreement (a hand-edited or partial result) is never proof.
+    if rollout.get("status") != res.get("status"):
+        return "failed"
+    return rollout.get("status")
+
+
 def failed_targets(receipt: dict) -> list[str]:
     targets = receipt.get("targets")
     if not isinstance(targets, dict):
@@ -39,7 +55,7 @@ def failed_targets(receipt: dict) -> list[str]:
     return sorted(
         n
         for n, r in targets.items()
-        if isinstance(r, dict) and r.get("status") == "failed"
+        if isinstance(r, dict) and rollout_status(r) == "failed"
     )
 
 
@@ -154,7 +170,7 @@ def _result(row: dict, head: str | None) -> dict:
         return {"kind": "not-proven", "detail": f"{summary} is {status}, {FULL_SYNC}"}
 
     missing = set(lockstep_sync.TARGETS) - targets.keys()
-    invalid = {n for n, r in targets.items() if r.get("status") not in ("ok", "held")}
+    invalid = {n for n, r in targets.items() if rollout_status(r) not in ("ok", "held")}
     if missing or invalid:
         names = ", ".join(sorted(missing | invalid))
         return {

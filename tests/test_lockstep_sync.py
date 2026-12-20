@@ -52,7 +52,7 @@ case "$task" in
   container:sync|container:up)
     if [ "$1" = --target ]; then key="ctr-$2"; elif [ "$1" = --project ]; then key="proj-${2#*/}"; fi ;;
   env:doctor)
-    if [ -e "$FAKE_DIR/drift-$2" ] && mkdir "$FAKE_DIR/drifted-$2" 2>/dev/null; then
+    if [ -e "$FAKE_DIR/drift-$2" ] && (set -C && : >"$FAKE_DIR/drifted-$2") 2>/dev/null; then
       echo "FAIL  $2  drift: checkout is main@abc1234, origin/main is def5678; run it"
       exit 1
     fi
@@ -88,7 +88,8 @@ if [ -n "$FAKE_HANDSHAKE" ]; then
   [ "$n" -ge "$FAKE_HANDSHAKE" ] || { echo "no siblings started ($key)" >&2; exit 99; }
 fi
 while [ -e "$FAKE_DIR/block" ]; do sleep 0.05; done
-if [ -e "$FAKE_DIR/advance" ] && mkdir "$FAKE_DIR/advanced" 2>/dev/null; then
+[ -e "$FAKE_DIR/advanced" ] && [ -e "$FAKE_DIR/rc-after-$key" ] && exit "$(cat "$FAKE_DIR/rc-after-$key")"
+if [ -e "$FAKE_DIR/advance" ] && (set -C && : >"$FAKE_DIR/advanced") 2>/dev/null; then
   tip=$(cat "$FAKE_DIR/advance")
   printf 'update HEAD %s\\nupdate refs/remotes/origin/main %s\\n' "$tip" "$tip" |
     git -C "$FAKE_ROOT" update-ref --stdin || exit 1
@@ -165,12 +166,13 @@ class Env:
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
         for name, body in {
-            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
+            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
             + "1" * 64
             + '}}|false" ;; *"image rm"*) exit "${FAKE_RM_RC:-0}" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
             + '}" ;; *"buildx prune"*) exit "${FAKE_PRUNE_RC:-0}" ;; esac',
             "ssh": 'echo "hostname pc"',
+            "tart": 'echo "$*" >> "$FAKE_DIR/tart_exec"; exit "${FAKE_VERIFY_RC:-0}"',
             "curl": "exit 1",
         }.items():
             executable = bindir / name
@@ -489,7 +491,11 @@ def test_non_main_sync_only_does_not_build(lk: Env) -> None:
     )
     for result in lk.last()["targets"].values():
         assert not result["up_ran"]
-        assert [s["name"] for s in result["steps"]] == ["container:sync", "env:doctor"]
+        assert [s["name"] for s in result["steps"]] == [
+            "container:sync",
+            "rollout-verify",
+            "env:doctor",
+        ]
 
 
 def test_dirty_build_revision_cannot_authorize_reuse_after_restore(lk: Env) -> None:
@@ -536,13 +542,18 @@ def test_lockstep_build_record_requires_own_image_and_running_container(
 
 
 def test_mac_cleanup_failure_still_syncs_and_verifies(lk: Env) -> None:
-    assert lk.run("run", "--targets", "ctr-mac", FAKE_PRUNE_RC="9").returncode == 1
+    # Image housekeeping is health: it shows red but never fails the rollout (or blocks a merge).
+    assert lk.run("run", "--targets", "ctr-mac", FAKE_PRUNE_RC="9").returncode == 0
     result = lk.last()["targets"]["ctr-mac"]
-    assert result["rc"] == 9
+    assert (result["status"], result["rc"]) == ("ok", 0)
+    assert result["rollout"] == {"status": "ok", "rc": 0, "failed_steps": []}
+    assert result["health"]["status"] == "failed"
+    assert result["health"]["failed_steps"] == ["image housekeeping"]
     assert [(step["name"], step["rc"]) for step in result["steps"]] == [
         ("up", 0),
         ("prune build cache", 9),
         ("container:sync", 0),
+        ("rollout-verify", 0),
         ("env:doctor", 0),
     ]
 
@@ -1209,14 +1220,15 @@ def test_a_refused_gate_is_a_loud_failed_receipt(lk: Env) -> None:
     )
 
 
-def test_a_packslip_pin_bump_triggers_up_for_the_vm(lk: Env) -> None:
-    (lk.root / "tasks/vm").mkdir(parents=True)
-    (lk.root / "tasks/vm/up").write_text('PACKSLIP_VER="v1"\n')
-    git(lk.root, "add", "tasks/vm/up")
-    git(lk.root, "commit", "-q", "-m", "vm up")
+def test_a_mise_pin_bump_triggers_up_for_the_vm(lk: Env) -> None:
+    dockerfile = lk.root / "docker/ubuntu/Dockerfile"
+    dockerfile.parent.mkdir(parents=True, exist_ok=True)
+    dockerfile.write_text("FROM ghcr.io/jdx/mise:2026.1.1@sha256:a AS mise\n")
+    git(lk.root, "add", "docker/ubuntu/Dockerfile")
+    git(lk.root, "commit", "-q", "-m", "image")
     git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
     assert lk.run("run").returncode == 0
-    (lk.root / "tasks/vm/up").write_text('PACKSLIP_VER="v2"\n')
+    dockerfile.write_text("FROM ghcr.io/jdx/mise:2026.1.2@sha256:b AS mise\n")
     git(lk.root, "commit", "-q", "-a", "-m", "bump")
     git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
     before = len(lk.calls())
@@ -1230,7 +1242,7 @@ def test_hold_shim_default_covers_pc_and_ctr_pc() -> None:
     assert 'default="pc"' not in shim and "usage_targets:-pc" not in shim
 
 
-def test_a_checkout_head_that_differs_from_origin_is_noted_but_never_regated(
+def test_an_unpushed_mac_checkout_head_fails_the_mac_target_but_is_never_regated(
     lk: Env,
 ) -> None:
     verified = git(lk.root, "rev-parse", "origin/main")
@@ -1243,10 +1255,17 @@ def test_a_checkout_head_that_differs_from_origin_is_noted_but_never_regated(
         "-qm",
         "local only",
     )
-    assert git(lk.root, "rev-parse", "HEAD") != verified
-    assert lk.run("run", "--sha", verified).returncode == 0
+    local = git(lk.root, "rev-parse", "HEAD")
+    assert local != verified
+    # The Mac renders from its main checkout, whose HEAD holds a commit origin lacks: it cannot fast-forward (#1073),
+    # so the mac target fails with the reason, the other targets still sync, and the checkout is left as it was.
+    proc = lk.run("run", "--sha", verified)
+    assert proc.returncode == 1
     receipt = lk.last()
-    assert receipt["status"] == "synced-unverified"
+    assert receipt["status"] == "failed"
+    assert "has commits origin/main lacks" in receipt["targets"]["mac"]["error"]
+    assert receipt["targets"]["pc"]["status"] == "ok"
+    assert git(lk.root, "rev-parse", "HEAD") == local
     assert not (
         lk.state / "dotfiles-v2/lockstep/dirty"
     ).exists()  # no endless resync loop
@@ -1302,6 +1321,99 @@ def test_a_non_finite_step_timeout_falls_back_to_the_default(
     with (tmp_path / "log").open("w") as log:
         assert mod.run_step(["true"], log, tmp_path) == 0
     assert seen and seen[0] == float(mod.STEP_TIMEOUT_S)
+
+
+@pytest.mark.parametrize(
+    ("shape", "cleaned"),
+    [("cleans-up", True), ("ignores-term", False), ("leader-exits-first", True)],
+    ids=["cleans-up", "ignores-term", "leader-exits-first"],
+)
+def test_a_stopped_step_gets_sigterm_before_sigkill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str, cleaned: bool
+) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_under_test", LOCKSTEP)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    marker = tmp_path / "cleaned-up"
+    loop = "while :; do sleep 0.1; done"
+    if shape == "cleans-up":
+        script = f"trap 'touch {marker}; exit 143' TERM; {loop}"
+    elif shape == "ignores-term":
+        script = f"trap '' TERM; {loop}"
+    else:
+        # The leader exits at once; a group member (like the refresh under `mise run`) cleans up for a while longer.
+        script = (
+            f"bash -c \"trap 'sleep 1; touch {marker}; exit 143' TERM; {loop}\" & "
+            f"trap 'exit 143' TERM; {loop}"
+        )
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_STEP_TIMEOUT", "1")
+    monkeypatch.setattr(mod, "STEP_STOP_GRACE_S", 5)
+    with (tmp_path / "log").open("w") as log:
+        assert mod.run_step(["bash", "-c", script], log, tmp_path) == 124
+    # A step that traps TERM runs its cleanup, even in a group member that outlives the leader; one that ignores TERM
+    # is still killed after the grace period.
+    assert marker.exists() is cleaned
+
+
+def test_a_cancelled_target_kills_its_step_before_the_parent_deadline(
+    tmp_path: Path,
+) -> None:
+    # The runner cancels a target with SIGTERM and SIGKILLs the target's group after _stop_timeout_s. The step runs in
+    # its own session, so a target killed mid-grace would orphan it: the target must kill the step itself, in time.
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    pidfile = tmp_path / "step.pid"
+    target = tmp_path / "target.py"
+    target.write_text(
+        "import importlib.util, sys\n"
+        "from pathlib import Path\n"
+        f"spec = importlib.util.spec_from_file_location('ls_cancel', {str(LOCKSTEP)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        f"script = \"echo $$ > {pidfile}; trap '' TERM; while :; do sleep 0.1; done\"\n"
+        f"with open({str(tmp_path / 'log')!r}, 'w') as log:\n"
+        f"    mod.run_step(['bash', '-c', script], log, Path({str(tmp_path)!r}))\n"
+    )
+    stop_timeout = 6.0
+    env = {**os.environ, "DOTFILES_LOCKSTEP_STOP_TIMEOUT": str(stop_timeout)}
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-B", str(target)], env=env, start_new_session=True
+    )
+    step = 0
+    try:
+        deadline = time.monotonic() + 20
+        while not (pidfile.exists() and pidfile.read_text().strip()):
+            assert time.monotonic() < deadline, "the step never started"
+            time.sleep(0.05)
+        step = int(pidfile.read_text())
+        os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            rc = proc.wait(timeout=stop_timeout)
+        except subprocess.TimeoutExpired:
+            rc = None
+        gone = False
+        for _ in range(20):
+            try:
+                os.kill(step, 0)
+            except ProcessLookupError:
+                gone = True
+                break
+            time.sleep(0.05)
+    finally:
+        # Never leave the target or its TERM-ignoring step behind, whatever failed.
+        for pgid in (proc.pid, step):
+            if pgid > 0:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(pgid, signal.SIGKILL)
+        proc.wait()
+    assert rc == 143, "the target outlived the parent's stop deadline"
+    assert gone, "the cancelled target left its step running"
 
 
 def _load_lockstep():
@@ -1677,6 +1789,38 @@ def test_status_lists_a_deferred_project_recreate_with_a_manual_hint(
     assert "lock-step run retries it" not in line
 
 
+@pytest.mark.parametrize(
+    ("answer", "expect"),
+    [
+        (
+            "true 5925 restarting",
+            "held ctr-mac is CRASH-LOOPING (status restarting, RestartCount 5925)",
+        ),
+        (None, "held ctr-mac: could not read"),
+        ("false 0 running", None),
+    ],
+)
+def test_status_flags_a_held_guest_that_is_crash_looping(
+    monkeypatch: pytest.MonkeyPatch, answer: str | None, expect: str | None
+) -> None:
+    # #1051: a hold skipped ctr-mac while its guest crash-looped for three days; status must say so.
+    mod = _load_lockstep()
+    probed: list[list[str]] = []
+    monkeypatch.setattr(mod, "probe", lambda argv: probed.append(argv) or answer)
+    lines = mod.held_crash_loop_lines({"ctr-mac": "hold file", "pc": "hold file"})
+    assert len(probed) == 1 and probed[0][-1] == "dotfiles-v2"
+    assert "--context" in probed[0] and "desktop-linux" in probed[0]
+    if expect is None:
+        assert lines == []
+    else:
+        (line,) = lines
+        assert expect in line
+        if "CRASH-LOOPING" in line:
+            # The logs command names the same Docker target as the probe, not the local default context.
+            assert "docker --context desktop-linux logs dotfiles-v2" in line
+    assert mod.held_crash_loop_lines({}) == [] and len(probed) == 1
+
+
 def test_status_tolerates_a_malformed_pending_recreate(lk: Env) -> None:
     pending = lk.state / "dotfiles-v2/lockstep/pending-recreate-mac.json"
     pending.parent.mkdir(parents=True, exist_ok=True)
@@ -1789,6 +1933,26 @@ def test_a_drift_only_failure_is_retried_once_at_the_re_resolved_tip(lk: Env) ->
     syncs = [c for c in lk.calls() if c.endswith("pc:sync") or " pc:sync" in c]
     assert len(syncs) == 2  # exactly one retry
     assert list((lk.state / "dotfiles-v2/lockstep/runs").glob("*/pc.first.log"))
+
+
+def test_a_drift_retry_that_fails_rollout_keeps_the_first_rollout(lk: Env) -> None:
+    """Drift is health-only: a retry that fails rollout never turns a rollout-green target red."""
+    git(lk.root, "commit", "-q", "--allow-empty", "-m", "landed mid-sync")
+    new = git(lk.root, "rev-parse", "HEAD")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+    (lk.fake / "advance").write_text(new)
+    (lk.fake / "drift-pc-host").write_text("")
+    (lk.fake / "rc-after-pc").write_text("3")  # only the retry's pc:sync fails
+    proc = lk.run("run", "--targets", "pc")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    pc = lk.last()["targets"]["pc"]
+    assert pc["status"] == "ok" and pc["rollout"]["status"] == "ok"
+    assert (
+        "the retry failed rollout" in pc["retried"]
+        and "kept the first attempt" in pc["retried"]
+    )
+    assert pc["log"].endswith("pc.first.log")
+    assert sum(" pc:sync" in c for c in lk.calls()) == 2
 
 
 def test_a_real_failure_is_never_retried(lk: Env) -> None:
@@ -1946,7 +2110,11 @@ def test_ctr_mac_deferred_swap_records_build_and_reuses_without_rebuilding(
     assert lk.run("run", "--targets", "ctr-mac", FAKE_IMAGE=new_image).returncode == 0
     mac = lk.last()["targets"]["ctr-mac"]
     assert not mac["up_ran"]
-    assert [s["name"] for s in mac["steps"]][1:] == ["container:sync", "env:doctor"]
+    assert [s["name"] for s in mac["steps"]][1:] == [
+        "container:sync",
+        "rollout-verify",
+        "env:doctor",
+    ]
     assert (lk.fake / "mac-builds").read_text(encoding="utf-8").split() == [
         "build",
         "reuse",
@@ -2742,8 +2910,156 @@ def test_the_floor_is_checked_when_any_target_runs_and_updated_only_with_the_mac
     monkeypatch.setattr(
         ls,
         "run_floor_repair",
-        lambda _repo, update=True: seen.append(update) or (1, "x"),
+        lambda _repo, update=True, ref="HEAD": seen.append(update) or (1, "x"),
     )
     err = ls.repair_floor_before_targets(wanted, held, tmp_path)
     assert seen == calls
     assert bool(err) == bool(calls)
+
+
+def _doctor_report(lk: Env, failed: list[str]) -> str:
+    report = lk.tmp / "doctor.json"
+    checks = [{"name": "fine", "status": "pass"}] + [
+        {"name": n, "status": "fail", "message": "Command exited with exit status: 1"}
+        for n in failed
+    ]
+    report.write_text(json.dumps({"errors": [], "checks": checks}), encoding="utf-8")
+    return str(report)
+
+
+def test_a_red_guest_doctor_is_health_only_and_its_checks_are_rerun_into_the_log(
+    lk: Env,
+) -> None:
+    proc = lk.run(
+        "run",
+        FAKE_PROJ="proj-alpha",
+        FAKE_EXEC_RC="1",
+        FAKE_DOCTOR_JSON=_doctor_report(lk, ["host-hygiene"]),
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr  # health never fails the run
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    assert receipt["status"] == "ok"
+    alpha = receipt["targets"]["proj-alpha"]
+    assert alpha["rollout"] == {"status": "ok", "rc": 0, "failed_steps": []}
+    assert alpha["health"] == {
+        "status": "failed",
+        "rc": 1,
+        "failed_steps": ["mise doctor project"],
+        "failed_checks": ["host-hygiene"],
+    }
+    log = Path(alpha["log"]).read_text(encoding="utf-8")
+    assert "failed checks: host-hygiene" in log
+    # #946: the failing check's own output reaches the log, prefixed so it never reads as a doctor FAIL row.
+    assert "rerun| FAIL  explained: the check output" in log
+    assert "doctor:explain host-hygiene" in (lk.fake / "docker_exec").read_text()
+    assert not [ln for ln in log.splitlines() if ln.startswith("FAIL ")]
+    assert "proj-alpha  rollout=ok health=FAILED (host-hygiene)" in proc.stdout
+    status = lk.run("status")
+    assert "rollout=ok health=FAILED (host-hygiene)" in status.stdout
+
+
+def test_a_failed_rollout_verify_fails_the_rollout_and_skips_health(lk: Env) -> None:
+    proc = lk.run("run", "--targets", "ctr-pc", FAKE_VERIFY_RC="1")
+    assert proc.returncode == 1
+    result = lk.last()["targets"]["ctr-pc"]
+    assert result["status"] == "failed"
+    assert result["rollout"] == {
+        "status": "failed",
+        "rc": 1,
+        "failed_steps": ["rollout-verify"],
+    }
+    assert result["health"]["status"] == "not-run"
+    verify = (lk.fake / "docker_exec").read_text(encoding="utf-8")
+    sha = git(lk.root, "rev-parse", "origin/main")
+    assert (
+        f"exec -w /workspace dotfiles-v2 python3 -I -B tasks/py/rollout_verify.py "
+        f"--root /workspace --sha {sha}" in verify
+    )
+
+
+def test_vm_rollout_verify_runs_in_the_guest_with_the_resolved_sha(lk: Env) -> None:
+    assert lk.run("run", "--targets", "vm").returncode == 0
+    call = (lk.fake / "tart_exec").read_text(encoding="utf-8")
+    assert call.startswith("exec dotfiles-v2-macos /bin/bash -lc ")
+    assert git(lk.root, "rev-parse", "origin/main") in call
+
+
+def test_at_most_two_guest_doctors_run_at_once(lk: Env) -> None:
+    proc = lk.run(
+        "run",
+        "--targets",
+        "proj-a,proj-b,proj-c,proj-d",
+        FAKE_DOCTOR_HOLD="1",
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    counts = [
+        int(n)
+        for n in (lk.fake / "doctor-concurrency").read_text().split()
+        if n.strip()
+    ]
+    assert len(counts) == 4 and max(counts) <= 2, counts
+    assert "waiting for a guest doctor slot" in proc.stdout
+
+
+def test_a_timed_out_rerun_kills_its_whole_process_group(tmp_path: Path) -> None:
+    """A hung `doctor:explain` re-run is killed with every child it started, not only the direct child."""
+    import importlib.util
+    import io
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_rerun", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    pidfile = tmp_path / "child.pid"
+    log = io.StringIO()
+    t0 = time.monotonic()
+    rc = ls.rerun_check(
+        ["bash", "-c", f"sleep 60 & echo $! > {pidfile}; wait"],
+        log,
+        tmp_path,
+        timeout=1,
+    )
+    assert rc == 124 and time.monotonic() - t0 < 20
+    assert "rerun| timed out after 1s" in log.getvalue()
+    child = int(pidfile.read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        # A killed child that its new parent has not reaped yet is a zombie: it is dead.
+        stat = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(child)], capture_output=True, text=True
+        ).stdout
+        if stat.strip().startswith("Z"):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("the re-run's background child survived the timeout")
+
+
+def test_a_rerun_whose_detached_child_keeps_stdout_open_does_not_hang(
+    tmp_path: Path,
+) -> None:
+    """The re-run reads a temp file, not a pipe, so a descendant in its own session cannot hold the leaf."""
+    import importlib.util
+    import io
+
+    spec = importlib.util.spec_from_file_location(
+        "lockstep_sync_rerun_detached", LOCKSTEP
+    )
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    log = io.StringIO()
+    script = (
+        "import subprocess, sys; "
+        "subprocess.Popen(['sleep', '30'], start_new_session=True); "
+        "print('FAIL  the real cause'); sys.exit(1)"
+    )
+    t0 = time.monotonic()
+    rc = ls.rerun_check([sys.executable, "-c", script], log, tmp_path, timeout=20)
+    assert rc == 1 and time.monotonic() - t0 < 10
+    assert "rerun| FAIL  the real cause" in log.getvalue()

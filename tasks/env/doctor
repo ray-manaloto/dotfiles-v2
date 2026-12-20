@@ -170,14 +170,17 @@ PROBE
 # Warn-only: one WARN row per guest shell kind whose PATH repeats an entry or carries a literal,
 # unexpanded `~` entry. An empty probe result, a shell that printed no PATH or timed out, and a
 # guest without `timeout` are each a WARN that names what could not be read.
-# Count missing-tool rows in `mise ls --missing` output: non-empty lines that are not the header.
+# Count missing-tool rows in `mise ls --missing` output: non-empty lines that are not the header. A lazy tool
+# (`lazy = true`, installed on first use, e.g. a project guest's qmd) is listed as `<version> (lazy)` even though
+# nothing is wrong (mise ls has no lazy exemption, and --json carries no lazy field), so its rows do not count. The
+# same filter is in tasks/pc/host-verify and the VM leg below; they run piped over ssh and cannot source a library.
 # A here-string adds a trailing newline, so empty output must not count as one blank row.
 count_missing_tools() {
 	local out="$1"
 	[[ -z ${out} ]] && {
 		echo 0; return
 	}
-	grep -v -c -e '^Tool[[:space:]]' -e '^[[:space:]]*$' <<<"${out}" || true
+	grep -v -c -e '^Tool[[:space:]]' -e '^[[:space:]]*$' -e '[[:space:]](lazy)\([[:space:]]\|$\)' <<<"${out}" || true
 }
 
 path_rows() {
@@ -355,7 +358,7 @@ check_container() {
 	fi
 
 	mise_ver="$("${dcmd[@]}" exec "${name}" mise --version | awk '{print $1}')"
-	local mise_floor="2026.12.11"
+	local mise_floor="2026.12.14"
 	if ! version_ge "${mise_ver}" "${mise_floor}"; then
 		fail_row "${label}" "mise=${mise_ver} (< ${mise_floor})"
 		return
@@ -444,7 +447,7 @@ for entry in entries:
 if isinstance(dot_data, dict):
     assert not (dot_data.get("orphaned") or []), f"orphaned dotfiles: {dot_data.get('orphaned')}"
 PY
-for _sk in agy-session-ops aube communique flint fnox hk-configure hk-debug mise-bootstrap-ops pitchfork post-task-learn pwf-status usage vercel-board; do
+for _sk in agy-session-ops aube communique flint fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board; do
 	test -f "/home/dev/.agents/skills/${_sk}/SKILL.md"
 	test -f "/home/dev/.claude/skills/${_sk}/SKILL.md"
 done
@@ -579,7 +582,7 @@ if [[ -e /opt/homebrew/bin/codex || -L /opt/homebrew/bin/codex ]]; then
   exit 1
 fi
 mv="$(/usr/local/bin/mise --version | awk '{print $1}')"
-test "$(printf '%s\n%s\n' "2026.12.11" "${mv}" | sort -V | head -n 1)" = "2026.12.11"
+test "$(printf '%s\n%s\n' "2026.12.14" "${mv}" | sort -V | head -n 1)" = "2026.12.14"
 test -L "${HOME}/.config/mise"
 link="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/.config/mise")"
 want="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.config/mise")"
@@ -593,7 +596,7 @@ test "${link_oc_agents}" = "${want_oc_agents}"
 miss_out="$(mise -C "${HOME}/dev/dotfiles-v2" ls --missing)"
 miss=0
 if [[ -n ${miss_out} ]]; then
-  miss="$(grep -v -c -e '^Tool[[:space:]]' -e '^[[:space:]]*$' <<<"${miss_out}" || true)"
+  miss="$(grep -v -c -e '^Tool[[:space:]]' -e '^[[:space:]]*$' -e '[[:space:]](lazy)\([[:space:]]\|$\)' <<<"${miss_out}" || true)"
 fi
 test "${miss}" -eq 0
 if ! doctor_out="$(mise -C "${HOME}/dev/dotfiles-v2" doctor project 2>&1)"; then
@@ -643,7 +646,7 @@ for entry in entries:
 if isinstance(dot_data, dict):
     assert not (dot_data.get("orphaned") or []), f"orphaned dotfiles: {dot_data.get('orphaned')}"
 PY
-for _sk in agy-session-ops aube communique flint fnox hk-configure hk-debug mise-bootstrap-ops pitchfork post-task-learn pwf-status usage vercel-board; do
+for _sk in agy-session-ops aube communique flint fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board; do
   test -f "${HOME}/.agents/skills/${_sk}/SKILL.md"
   test -f "${HOME}/.claude/skills/${_sk}/SKILL.md"
 done

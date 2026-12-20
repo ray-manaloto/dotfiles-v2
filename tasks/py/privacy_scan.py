@@ -1,4 +1,4 @@
-"""The privacy:scan gate: this machine's private paths in tracked files, given files or outgoing commits."""
+"""The privacy:scan gate: the owner's private paths in tracked files, given files or outgoing commits."""
 
 # Ported from cpp-standard's MIT-licensed repotools privacy-scan at 6eec09e9.
 
@@ -14,8 +14,19 @@ import push_leak_scan
 HINT = "privacy:scan: replace each host path with ~ or a {{ env.HOME }} template"
 # Short values (a CI runner's HOME, say) would match ordinary text; only real paths are kept.
 SHORTEST = 8
-# The task always renders /Users/<user>/, 8 characters even for an empty user; a direct call may not.
-EMPTY = "privacy:scan: no patterns rendered"
+EMPTY = (
+    "privacy:scan: no private path known here: this account's home is public and no host private-paths"
+    " was delivered; on the host serving this guest run `mise run agents:secrets-write --only <guest> --force`"
+)
+# The account every container guest runs as (the docker/ubuntu image user, uid 1000). In a guest its home is public
+# by design: Dockerfiles, docs and guest config name it in tracked files (#1115).
+PUBLIC_ACCOUNTS = ("dev",)
+# Where agents:secrets-write delivers the serving host's own private paths into a guest: the container bind and the
+# VM's VirtioFS share. A guest's account home is not the owner's, so these carry the paths it must refuse.
+DELIVERED = (
+    Path("/run/agent-secrets/private-paths"),
+    Path("/Volumes/My Shared Files/agent-secrets/private-paths"),
+)
 GITLINK = b"160000 "
 
 
@@ -29,6 +40,45 @@ def leaks(data: bytes, patterns: list[bytes]) -> list[int]:
         number
         for number, line in enumerate(data.split(b"\n"), 1)
         if any(p in line for p in patterns)
+    ]
+
+
+def home_account(pattern: str) -> str | None:
+    """The account a /home/<a> or /Users/<a> pattern names ('' when rendered from an empty user), else None."""
+    for root in ("/home/", "/Users/"):
+        if pattern.startswith(root):
+            return pattern[len(root) :].rstrip("/")
+    return None
+
+
+def private_patterns(
+    pattern_text: str, delivered: tuple[Path, ...] | None = None
+) -> list[bytes]:
+    """This account's rendered paths plus the host paths delivered to a guest.
+
+    Only a guest, a machine with a mounted agent-secrets folder, treats the image account's home as public; any
+    other machine keeps its own home whatever the account is called. A delivered file that exists but cannot be
+    read stops the scan: a guest must not pass on fewer paths.
+    """
+    sources = DELIVERED if delivered is None else delivered
+    guest = any(path.parent.is_dir() for path in sources)
+    lines = [
+        line
+        for line in pattern_text.split("\n")
+        if not (guest and home_account(line) in PUBLIC_ACCOUNTS)
+    ]
+    for path in sources:
+        try:
+            lines.extend(path.read_text(encoding="utf-8").splitlines())
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeDecodeError) as error:
+            sys.stderr.write("privacy:scan: cannot read delivered host private-paths\n")
+            raise SystemExit(2) from error
+    return [
+        line.encode()
+        for line in dict.fromkeys(lines)
+        if len(line) >= SHORTEST and home_account(line) != ""
     ]
 
 
@@ -156,9 +206,7 @@ def privacy_scan(
     hook_args: str = "",
 ) -> None:
     """Report private paths in selected files or commits named by Git's pre-push input."""
-    patterns = [
-        line.encode() for line in pattern_text.split("\n") if len(line) >= SHORTEST
-    ]
+    patterns = private_patterns(pattern_text)
     if not patterns:
         sys.stderr.write(EMPTY + "\n")
         raise SystemExit(2)
@@ -268,12 +316,18 @@ def privacy_scan(
 
 if __name__ == "__main__":
     outgoing = bool(os.environ.get("usage_outgoing"))  # noqa: SIM112 - mise flag
+    hook_args = os.environ.get("usage_hook_args", "")  # noqa: SIM112 - mise argument
+    # Only hk's pre-push step passes --hook-args, and it writes the push records to the
+    # step's stdin and closes it. Any other caller (an agent's Bash tool, a pipe) may hold
+    # stdin open forever (#1096), so without hook args stdin is never read.
     privacy_scan(
         os.environ["PRIVATE_PATTERNS"],
         os.environ.get("usage_file", ""),  # noqa: SIM112 - mise argument
         outgoing=outgoing,
         pre_push=(
-            sys.stdin.buffer.read() if outgoing and not sys.stdin.isatty() else b""
+            sys.stdin.buffer.read()
+            if outgoing and hook_args.strip() and not sys.stdin.isatty()
+            else b""
         ),
-        hook_args=os.environ.get("usage_hook_args", ""),  # noqa: SIM112 - mise argument
+        hook_args=hook_args,
     )

@@ -30,6 +30,8 @@ root="$(git rev-parse --show-toplevel)"
 source "${root}/tasks/lib/project-workspace.sh"
 # shellcheck source=tasks/lib/apt-cache.sh
 source "${root}/tasks/lib/apt-cache.sh"
+# shellcheck source=tasks/lib/guest-state.sh
+source "${root}/tasks/lib/guest-state.sh"
 tag="${usage_tag:-}"
 if [[ -z ${tag} ]]; then
 	tag="dotfiles-v2:dev"
@@ -254,10 +256,12 @@ run_phase2_bootstrap() {
 			echo "container:up: fix the configured SCCACHE_DIR path in the build volume (the volume is kept)" >&2
 			exit 1
 		fi
+		# deps first: codex:hook-trust runs from /workspace/.venv, and a fresh checkout has none (uv --offline then
+		# fails on an empty cache), so a new guest came up with the declared hooks untrusted.
+		MISE_YES=1 mise -C /workspace deps
 		# Trust managed pinned plugin hooks and the repo-declared user hooks (D37, D103) so codex-hook-trust passes.
 		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null ||
 			echo "WARN  codex:hook-trust --repair --managed-plugins-only failed in the guest; run it by hand (docs/codex-hook-trust.md)" >&2
-		MISE_YES=1 mise -C /workspace deps
 	' bash "${repo_url}" "${rollback}"
 }
 
@@ -285,6 +289,86 @@ ensure_project_checkout() {
 		fi
 	' bash "${project_repo}" </dev/null
 	check_project_checkout "${dcmd[@]}"
+}
+
+# Per-guest host-backed state (docker/ubuntu/guest-state.json): create the host directories (a home bind must be a real
+# directory, never a symlink). Runs before the build; it only adds empty directories, so a refused recreate changes
+# nothing a running guest reads.
+prepare_guest_state() {
+	local ssh_host="$1" script dir src
+	[[ $(jq '.binds | length' <<<"${guest_state}") -gt 0 ]] || return 0
+	script="set -eu; umask 022"
+	while IFS= read -r dir; do
+		script+="; mkdir -p -- $(printf '%q' "${dir}")"
+	done < <(jq -r '.mkdirs[]' <<<"${guest_state}")
+	while IFS= read -r src; do
+		src="$(printf '%q' "${src}")"
+		script+="; if [ -L ${src} ] || [ ! -d ${src} ]; then echo container:up: the guest-state bind ${src} must be a real directory, not a symlink >&2; exit 1; fi"
+	done < <(jq -r '.binds[] | select(.[0] == .[1]) | .[0]' <<<"${guest_state}")
+	ssh -o BatchMode=yes "${ssh_host}" "${script}"
+}
+
+# Write the env file the guest's shells source (/etc/dotfiles-v2-guest/env.sh, a read-only bind) atomically. Called only
+# after the session gate has passed (or found the guest stopped), so a deferred recreate never changes the env file a
+# live guest reads. The previous file is kept as env.sh.prev.<attempt> so a failed run restores it before the old guest
+# can start again (restore_guest_env in finish_project), keeping that guest's env file equal to its launch env.
+# The attempt is recorded before the ssh: an ssh that fails after the remote mv must still be rolled back. The backup
+# is named for this attempt and appears atomically before env.sh changes, so a restore never applies a backup an earlier
+# run left, and finds none when the remote script never ran. A backup an earlier run left (its commit or restore could not
+# reach pc, and it said so) is deleted, never applied: refusing on it would block every later run of a green guest.
+guest_env_dir=""
+guest_env_backup=""
+publish_guest_env() {
+	local ssh_host="$1" etc_dir env_file q b
+	[[ $(jq '.binds | length' <<<"${guest_state}") -gt 0 ]] || return 0
+	etc_dir="$(jq -r '.binds[] | select(.[1] == "/etc/dotfiles-v2-guest") | .[0]' <<<"${guest_state}")"
+	[[ ${etc_dir} == /* ]] || return 1
+	env_file="$(jq -r '"# Written by container:up from docker/ubuntu/guest-state.json; do not edit.",
+		(.env | to_entries[] | "export \(.key)=\(.value | @sh)")' <<<"${guest_state}")" || return 1
+	q="$(printf '%q' "${etc_dir}")"
+	b="${q}/env.sh.prev.$$.${RANDOM}${RANDOM}"
+	guest_env_dir="${etc_dir}"
+	guest_env_backup="${b}"
+	printf '%s\n' "${env_file}" | ssh -o BatchMode=yes "${ssh_host}" \
+		"set -eu; umask 022; find ${q} -maxdepth 1 -name 'env.sh.prev.*' -exec rm -f {} +; rm -f ${q}/env.sh.prev; if [ -e ${q}/env.sh ]; then cp -p ${q}/env.sh ${q}/env.sh.prev-tmp; mv -f ${q}/env.sh.prev-tmp ${b}; fi; cat >${q}/env.sh.tmp; mv -f ${q}/env.sh.tmp ${q}/env.sh" || return 1
+}
+
+# Put back the env file this run's publish_guest_env replaced (none before the first publish: the old guest had no bind
+# to read it). A no-op once restored or committed.
+restore_guest_env() {
+	[[ -n ${guest_env_dir:-} ]] || return 0
+	local q
+	q="$(printf '%q' "${guest_env_dir}")"
+	ssh -o BatchMode=yes "${host}" "set -eu; if [ -e ${guest_env_backup} ]; then mv -f ${guest_env_backup} ${q}/env.sh; fi" </dev/null || {
+		echo "could not restore ${guest_env_dir}/env.sh from ${guest_env_backup}; restore it before starting ${name}" >&2
+		return 1
+	}
+	guest_env_dir=""
+}
+
+# The replacement guest is live: keep the new env file and drop this run's backup.
+commit_guest_env() {
+	[[ -n ${guest_env_dir:-} ]] || return 0
+	guest_env_dir=""
+	ssh -o BatchMode=yes "${host}" "rm -f ${guest_env_backup}" </dev/null ||
+		echo "container:up: WARN could not delete ${guest_env_backup} (the next container:up deletes it)" >&2
+}
+
+# Install the guest's own tools (lazy in config.container.toml, so no other guest carries them) and start its declared
+# pitchfork daemons. A daemon that fails to start warns: the project owns its daemon config.
+ensure_guest_services() {
+	local -a dcmd=("$@") tools=()
+	local t
+	while IFS= read -r t; do [[ -n ${t} ]] && tools+=("${t}"); done < <(jq -r '.tools[]' <<<"${guest_state}")
+	if ((${#tools[@]})); then
+		"${dcmd[@]}" exec -w /home/dev -e MISE_LOCKED=1 "${guest_id:?}" mise install "${tools[@]}" </dev/null || {
+			echo "container:up: could not install ${tools[*]} in ${name}" >&2
+			return 1
+		}
+	fi
+	[[ $(jq '.daemons | length' <<<"${guest_state}") -gt 0 ]] || return 0
+	"${dcmd[@]}" exec "${guest_id:?}" /usr/local/bin/guest-daemons 60 </dev/null ||
+		echo "container:up: WARN ${name}'s declared pitchfork daemons did not all start (see above; pitchfork logs <daemon> in the guest)" >&2
 }
 
 # Project guests own their container and volumes through the io.dotfiles-v2.project label, so a
@@ -339,7 +423,15 @@ finish_project() {
 			recovered=false
 		}
 	fi
-	if [[ ${recovered} == true ]]; then restart_stopped_guest || rc=1; else rc=1; fi
+	# The old guest is kept: put back its env file whether or not this run stopped it (a stopped guest started by hand
+	# later must read its own launch env), and start it again only once that has succeeded.
+	if [[ ${recovered} == true ]]; then
+		if restore_guest_env; then restart_stopped_guest || rc=1; else rc=1; fi
+	else
+		rc=1
+		[[ -z ${guest_env_dir:-} ]] ||
+			echo "container:up: ${guest_env_dir}/env.sh may hold this run's replacement; move ${guest_env_backup} back over it before starting ${name}" >&2
+	fi
 	release_project_lock || rc=1
 	cleanup_build_metadata || rc=1
 	rm -rf "${profile_tmp_dir:?}"
@@ -358,7 +450,7 @@ ensure_project_volumes() {
 }
 
 needs_recreate() {
-	local want_image="$1" hostname="$2" cuda="$3" is_pc="$4" image config runtime matches
+	local want_image="$1" hostname="$2" cuda="$3" is_pc="$4" image config runtime matches extras applied
 	shift 4
 	[[ ${guest_id} != none ]] || return 0
 	image="$("$@" container inspect --format '{{.Image}}' "${guest_id}")" || exit 1
@@ -374,7 +466,23 @@ needs_recreate() {
 		.Hostname == $hostname and
 		(.Env | index("MISE_ENV=container") != null and index($udp) != null and index($proxy) != null)
 	' <<<"${config}")" || exit 1
-	[[ ${runtime} != true || ${matches} != true ]]
+	# Per-guest binds and env (docker/ubuntu/guest-state.json): an image-identical guest without them is recreated.
+	# A guest whose entry was removed still carries DOTFILES_GUEST_NAME: recreate it without the old binds and env.
+	# A guest whose applied-binds record differs from the desired binds still carries a retired bind: recreate it.
+	applied="$(jq -c '.Labels' <<<"${config}" | guest_applied_binds)" || exit 1
+	if [[ $(jq -n --argjson a "${applied}" --argjson gs "${guest_state:-null}" '($a | sort) == ((($gs // {}).binds // []) | sort)') != true ]]; then
+		extras=false
+	elif [[ $(jq '(.binds | length) + (.env | length)' <<<"${guest_state}") -eq 0 ]]; then
+		extras="$(jq -r 'all((.Env // [])[]; startswith("DOTFILES_GUEST_NAME=") | not)' <<<"${config}")" || exit 1
+	else
+		extras="$("$@" container inspect --format '{{json .}}' "${guest_id}" | jq -r --argjson gs "${guest_state}" '
+		[(.Mounts // [])[] | select(.Type == "bind") | [.Source, .Destination, .RW]] as $m
+		| (.Config.Env // []) as $e
+		| all($gs.binds[]; . as $b | any($m[]; . == $b))
+		and all($gs.env | to_entries[]; "\(.key)=\(.value)" as $kv | any($e[]; . == $kv))
+	')" || exit 1
+	fi
+	[[ ${runtime} != true || ${matches} != true || ${extras} != true ]]
 }
 
 # Capture the singleton identity and selection before building. A concurrent
@@ -471,9 +579,36 @@ live_ssh=0
 pending_key=""
 paused_guest_id=""
 paused_docker=()
+settled_guest_id=""
+settled_policy=""
+settled_docker=()
 # Thaw the guest (two tries). The id is forgotten only once the unpause worked, so a later call or
 # the EXIT trap tries again.
+# Give a guest whose restarts settle_restart_backoff turned off its exact policy back (on-failure:N keeps
+# N). With "start", a guest that is down is started again: it was running (in restart backoff) before
+# the settle, so a kept guest returns to the state it was found in. The record is cleared only once the
+# restore (and start) succeeded, so the EXIT trap retries a failed one.
+restore_settled_guest() {
+	local mode="${1:-}" running
+	[[ -n ${settled_guest_id:-} ]] || return 0
+	if ! "${settled_docker[@]}" update --restart="${settled_policy}" "${settled_guest_id}" >/dev/null 2>&1 </dev/null; then
+		echo "container:up: WARN could not restore restart policy ${settled_policy} on ${settled_guest_id}; run: docker update --restart=${settled_policy} ${settled_guest_id}" >&2
+		return 1
+	fi
+	if [[ ${mode} == start ]]; then
+		running="$("${settled_docker[@]}" container inspect --format '{{.State.Running}}' "${settled_guest_id}" 2>/dev/null </dev/null)" || running=""
+		if [[ ${running} != true ]] && ! "${settled_docker[@]}" start "${settled_guest_id}" >/dev/null 2>&1 </dev/null; then
+			echo "container:up: WARN restored restart policy ${settled_policy} on ${settled_guest_id} but could not start it again; run: docker start ${settled_guest_id}" >&2
+			return 1
+		fi
+	fi
+	settled_guest_id=""
+}
+
 release_pause() {
+	# A crash-looping guest whose restarts were turned off for removal (settle_restart_backoff) that was
+	# then not removed gets its own restart policy back and runs again.
+	restore_settled_guest start || true
 	[[ -n ${paused_guest_id} ]] || return 0
 	for _ in 1 2; do
 		if "${paused_docker[@]}" unpause "${paused_guest_id}" >/dev/null 2>&1 </dev/null; then
@@ -504,6 +639,69 @@ count_sessions() {
 	[[ ${procs:-0} =~ ^[0-9]+$ ]] || procs=0
 }
 
+# Settle a guest in restart backoff. Status 0: not restarting (or it came up and stayed up), so the caller's
+# normal checks apply. Status 3: it is down for good with no process and no exec session, so nothing can be
+# lost. Status 1: refuse. Docker still runs the one restart already scheduled after `update --restart=no`
+# (observed on pc), so the state is read until Restarting clears. Every read is one inspect so the fields
+# agree. The guest's own restart policy is put back unless it settled down for removal.
+restart_settle_tries="${DOTFILES_RESTART_SETTLE_TRIES:-45}"
+[[ ${restart_settle_tries} =~ ^[1-9][0-9]*$ ]] || restart_settle_tries=45
+settle_restart_backoff() {
+	local container_id="$1"
+	shift
+	local -a dcmd=("$@")
+	local state="" restarting running pid execs policy try
+	read_restart_state() {
+		state="$("${dcmd[@]}" container inspect --format '{{.State.Restarting}}|{{.State.Running}}|{{.State.Pid}}|{{len .ExecIDs}}' "${container_id}")" || return 1
+		IFS='|' read -r restarting running pid execs <<<"${state}"
+		[[ ${restarting} =~ ^(true|false)$ && ${running} =~ ^(true|false)$ && ${pid} =~ ^[0-9]+$ && ${execs} =~ ^[0-9]+$ ]]
+	}
+	read_restart_state || {
+		echo "container:up: WARN refusing to recreate ${name}: unreadable restart state '${state}', so live sessions cannot be ruled out." >&2
+		return 1
+	}
+	[[ ${restarting} == true ]] || return 0
+	if [[ ${pid} != 0 || ${execs} != 0 ]]; then
+		echo "container:up: WARN refusing to recreate ${name}: it is restarting but reports pid ${pid} and ${execs} exec sessions, so live sessions cannot be ruled out." >&2
+		return 1
+	fi
+	local policy_name retries
+	policy="$("${dcmd[@]}" container inspect --format '{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.RestartPolicy.MaximumRetryCount}}' "${container_id}")" || policy=""
+	IFS='|' read -r policy_name retries <<<"${policy}"
+	if [[ ! ${policy_name} =~ ^(no|always|unless-stopped|on-failure)?$ || ! ${retries} =~ ^[0-9]+$ ]]; then
+		echo "container:up: WARN refusing to recreate ${name}: could not read its restart policy ('${policy}')." >&2
+		return 1
+	fi
+	# The exact policy `docker update --restart` takes back: on-failure keeps its retry limit.
+	policy="${policy_name:-no}"
+	[[ ${policy} != on-failure || ${retries} == 0 ]] || policy="on-failure:${retries}"
+	# Armed before restarts are turned off, so any later exit (EXIT trap -> release_pause) restores them.
+	settled_guest_id="${container_id}" settled_policy="${policy}" settled_docker=("${dcmd[@]}")
+	"${dcmd[@]}" update --restart=no "${container_id}" >/dev/null || {
+		# The daemon may have applied it anyway (a failure reported over ssh after the change), so the record
+		# stays armed and the restore (idempotent) runs now; a failed restore is retried by the EXIT trap.
+		echo "container:up: WARN refusing to recreate ${name}: docker update --restart=no reported a failure; restoring restart policy ${policy} in case it was applied." >&2
+		restore_settled_guest start || true
+		return 1
+	}
+	for ((try = 0; try < restart_settle_tries; try++)); do
+		if read_restart_state && [[ ${restarting} == false ]]; then
+			if [[ ${running} == false && ${execs} == 0 ]]; then
+				echo "container:up: ${name} was crash-looping; with restarts off it stayed down (no process, 0 exec sessions): replacing it" >&2
+				# Still armed: removal clears it; any refusal or failure before that restores and restarts it.
+				return 3
+			fi
+			# It came up and stayed up: give its policy back and let the normal session checks decide.
+			restore_settled_guest start || return 1
+			return 0
+		fi
+		sleep 2
+	done
+	restore_settled_guest start || true
+	echo "container:up: WARN refusing to recreate ${name}: it is still restarting after restarts were turned off, so live sessions cannot be ruled out." >&2
+	return 1
+}
+
 require_no_active_sessions() {
 	local container_id="$1"
 	shift
@@ -516,6 +714,17 @@ require_no_active_sessions() {
 	}
 	# A stopped guest has no sessions to kill.
 	[[ ${running} == "true" ]] || return 0
+	# Docker reports Running=true for a guest in restart backoff (a crash loop), and refuses `docker top`,
+	# `exec` and `pause` on it, so the checks below could never pass (#1051). Settle it first: with restarts
+	# turned off the guest either stays down (no session can exist, proceed) or comes up and stays up (the
+	# normal pause-and-count path below then protects any session).
+	local settle_rc=0
+	settle_restart_backoff "${container_id}" "${dcmd[@]}" || settle_rc=$?
+	case "${settle_rc}" in
+	0) ;;
+	3) return 0 ;;
+	*) return 1 ;;
+	esac
 	# A guest an earlier run left frozen (SIGKILL, failed unpause) still reports Running=true.
 	paused="$("${dcmd[@]}" container inspect --format '{{.State.Paused}}' "${container_id}")" || {
 		echo "container:up: WARN refusing to recreate ${name}: could not read whether it is paused, so live sessions cannot be ruled out." >&2
@@ -601,6 +810,40 @@ stop_paused_guest() {
 		return 1
 	}
 	paused_guest_id=""
+	# The project path keeps the stopped guest and starts it itself (reuse, or restart_stopped_guest on
+	# failure): give a settled crash-looping guest its policy back now, without starting it. A manually
+	# stopped container is not started by `update`.
+	restore_settled_guest
+}
+
+# Optional command run after every check passed and before the old guest is removed (#1051): the guest
+# checkout moves here, so a checkout that fails keeps the old guest (unpaused) instead of leaving none.
+pre_remove_cmd=()
+run_pre_remove() {
+	((${#pre_remove_cmd[@]})) || return 0
+	"${pre_remove_cmd[@]}" && return 0
+	echo "container:up: WARN the guest checkout failed (output above); kept the existing ${name} guest" >&2
+	return 1
+}
+
+# The command that puts the guest checkout back where it was before run_pre_remove moved it; run when
+# the old guest is kept after all (docker rm -f failed), so it never resumes over the new checkout.
+rollback_cmd=()
+# Prints a shell command restoring <dir> to <head> on <branch> (detached when no branch); prints nothing
+# without a head (a fresh clone has nothing to go back to).
+checkout_restore_cmd() {
+	[[ $2 =~ ^[0-9a-f]{40}$ ]] || return 0
+	if [[ -n $3 ]]; then
+		printf "git -C '%s' -c core.hooksPath=/dev/null checkout -q -B '%s' '%s'" "$1" "$3" "$2"
+	else
+		printf "git -C '%s' -c core.hooksPath=/dev/null checkout -q --detach '%s'" "$1" "$2"
+	fi
+}
+run_rollback() {
+	((${#rollback_cmd[@]})) || return 0
+	"${rollback_cmd[@]}" && return 0
+	echo "container:up: WARN could not put the ${name} guest checkout back (output above); the kept guest now sees the new checkout" >&2
+	return 1
 }
 
 remove_container_for_recreate() {
@@ -611,7 +854,8 @@ remove_container_for_recreate() {
 	IFS='|' read -r expected_id _ _ <<<"${expected}"
 	require_unchanged_container "${expected}" "${dcmd[@]}" || return 1
 	if [[ ${expected_id} == none ]]; then
-		return 0
+		run_pre_remove
+		return
 	fi
 	container_id="${expected_id}"
 	session_gate "${container_id}" "${dcmd[@]}" || return $?
@@ -627,12 +871,18 @@ remove_container_for_recreate() {
 		printf '/path/to/private-backup/\n' >&2
 		return 1
 	fi
-	"${dcmd[@]}" rm -f "${container_id}" >/dev/null || {
+	run_pre_remove || {
 		release_pause
 		return 1
 	}
-	# The guest is gone: nothing is left to unpause.
-	paused_guest_id=""
+	"${dcmd[@]}" rm -f "${container_id}" >/dev/null || {
+		# The old guest stays: put its checkout back before it resumes.
+		run_rollback || true
+		release_pause
+		return 1
+	}
+	# The guest is gone: nothing is left to unpause or give its restart policy back.
+	paused_guest_id="" settled_guest_id=""
 }
 
 # The image is built from the local tree (${root}) but Phase 2 bootstraps the
@@ -668,17 +918,6 @@ require_build_context_matches_ref() {
 	fi
 	# Check out exactly this commit in /workspace, even if '${ref}' moves during the build.
 	workspace_sha="${local_sha}"
-}
-
-# Pin the workspace checkout to the commit the guard verified (fails closed if
-# that commit is gone from origin); with --allow-drift, follow origin/<ref>.
-pin_workspace_cmd() {
-	local dir="$1"
-	if [[ -n ${workspace_sha} ]]; then
-		printf "git -C '%s' -c core.hooksPath=/dev/null checkout -q -B '%s' '%s'" "${dir}" "${ref}" "${workspace_sha}"
-	else
-		printf 'true'
-	fi
 }
 
 ref="$(resolve_ref)"
@@ -722,7 +961,8 @@ up_pc() {
 		project_args=(-v "${name}-build:/build" -v "${name}-board:/home/dev/.config/board"
 			-v "${name}-claude:/home/dev/.claude" -v "${name}-codex:/home/dev/.codex"
 			-v "${name}-opencode:/home/dev/.local/share/opencode" -v "${name}-zcode:/home/dev/.zcode"
-			-v "${name}-tailscale:/home/dev/.local/state/tailscale")
+			-v "${name}-tailscale:/home/dev/.local/state/tailscale"
+			--mount "type=volume,src=${name}-agy,dst=/home/dev/.gemini/antigravity-cli,volume-nocopy")
 	fi
 	local cuda="${usage_cuda:-false}"
 	if [[ -n ${project_repo} ]]; then
@@ -743,6 +983,21 @@ up_pc() {
 	fi
 	remote_home="$(ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"
 	remote_dir="${remote_home}/dev/containers/${name}"
+	if [[ -n ${project_repo} ]]; then
+		guest_state="$(guest_state_render "${remote_home}" "${guest_ports:-}")" || return 1
+		guest_extra_mounts="$(jq -c .binds <<<"${guest_state}")"
+		# The applied-binds record (guest_applied_binds): lets a later run retire one of these binds.
+		project_args+=(--label "io.dotfiles-v2.guest-binds=${guest_extra_mounts}")
+		prepare_guest_state "${host}" || return 1
+		local bind_src bind_dst bind_rw env_entry
+		while IFS=$'\t' read -r bind_src bind_dst bind_rw; do
+			[[ -n ${bind_src} ]] || continue
+			project_args+=(--mount "type=bind,src=${bind_src},dst=${bind_dst}$([[ ${bind_rw} == true ]] || printf ',readonly')")
+		done < <(jq -r '.binds[] | @tsv' <<<"${guest_state}")
+		while IFS= read -r env_entry; do
+			[[ -n ${env_entry} ]] && project_args+=(-e "${env_entry}")
+		done < <(jq -r '.env | to_entries[] | "\(.key)=\(.value)"' <<<"${guest_state}")
+	fi
 
 	keys="$(ssh -o BatchMode=yes "${host}" "cd && MISE_YES=1 /usr/local/bin/mise run -q agents:register '${name}' '${slug_repo}'")" || {
 		echo "agents:register failed on ${host} for ${name}" >&2
@@ -777,9 +1032,17 @@ up_pc() {
 	chmod 0644 "${meta_tmp}"
 	rm -f "${iid_tmp}"
 
+	local remote_checkout_cmd="true"
 	if [[ -z ${project_repo} ]]; then
-		ssh -o BatchMode=yes "${host}" \
-			"mkdir -p '${remote_home}/dev/containers' && if [ -d '${remote_dir}/.git' ]; then git -C '${remote_dir}' -c core.hooksPath=/dev/null fetch -q origin '${ref}' && git -C '${remote_dir}' -c core.hooksPath=/dev/null checkout -q -B '${ref}' FETCH_HEAD; else git -c core.hooksPath=/dev/null clone -q -b '${ref}' '${repo_url}' '${remote_dir}'; fi && $(pin_workspace_cmd "${remote_dir}")"
+		# Fetch now; check out only after the session gate (or on the reuse path), so a refused or deferred
+		# recreate never moves the running guest's checkout (#1051). FETCH_HEAD is pinned to its commit here.
+		local remote_target
+		remote_target="$(ssh -o BatchMode=yes "${host}" \
+			"mkdir -p '${remote_home}/dev/containers' && if [ -d '${remote_dir}/.git' ]; then git -C '${remote_dir}' -c core.hooksPath=/dev/null fetch -q origin '${ref}' && git -C '${remote_dir}' rev-parse --verify 'FETCH_HEAD^{commit}'; else git -c core.hooksPath=/dev/null clone -q -b '${ref}' '${repo_url}' '${remote_dir}'; fi")"
+		remote_target="${workspace_sha:-${remote_target}}"
+		if [[ -n ${remote_target} ]]; then
+			remote_checkout_cmd="git -C '${remote_dir}' -c core.hooksPath=/dev/null checkout -q -B '${ref}' '${remote_target}'"
+		fi
 		project_args+=(-v "${remote_dir}:/workspace")
 	fi
 
@@ -803,11 +1066,18 @@ up_pc() {
 				stop_paused_guest "${old_id}" "${pc_docker[@]}" || return 1
 				existing_snapshot="${old_id}|${old_cuda}|false"
 			fi
+			publish_guest_env "${host}" || return 1
 			launch=(create)
 			if [[ ${old_id} != none ]]; then
 				launch_name="${name}-candidate-${profile_tmp_dir##*.}"
 			fi
 		else
+			local remote_state remote_head remote_branch remote_restore
+			remote_state="$(ssh -o BatchMode=yes "${host}" "printf '%s|%s' \"\$(git -C '${remote_dir}' rev-parse -q --verify HEAD)\" \"\$(git -C '${remote_dir}' symbolic-ref -q --short HEAD)\"")" || remote_state=""
+			IFS='|' read -r remote_head remote_branch <<<"${remote_state}"
+			remote_restore="$(checkout_restore_cmd "${remote_dir}" "${remote_head}" "${remote_branch}")"
+			[[ -z ${remote_restore} ]] || rollback_cmd=(ssh -o BatchMode=yes "${host}" "${remote_restore}")
+			pre_remove_cmd=(ssh -o BatchMode=yes "${host}" "${remote_checkout_cmd}")
 			remove_container_for_recreate "${existing_snapshot}" "${pc_docker[@]}" || {
 				[[ $? -eq 10 ]] && return 0
 				return 1
@@ -855,19 +1125,24 @@ up_pc() {
 				stop_paused_guest "${guest_id}" "${pc_docker[@]}" || return 1
 				existing_snapshot="${guest_id}|${previous_cuda}|false"
 			fi
+			publish_guest_env "${host}" || return 1
 			remember_workspace "${want_image}" || return 1
 			sync_project_workspace apply "${want_image}" "${pc_docker[@]}" || return 1
+		else
+			# Same image: its mise already meets this tree's floor, so the running guest can take the new checkout.
+			ssh -o BatchMode=yes "${host}" "${remote_checkout_cmd}" || return 1
 		fi
 		start_existing_container "${existing_snapshot}" "${pc_docker[@]}" || return 1
 	fi
 
-	if [[ -n ${project_repo} ]]; then
-		"${pc_docker[@]}" exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${guest_id}" \
-			/bin/sh -ec 'chown dev:dev /home/dev/.gemini/antigravity-cli && chmod 700 /home/dev/.gemini/antigravity-cli' || return 1
-	fi
+	# A new agy volume mounts root-owned (volume-nocopy); hand it to dev. A guest created before the dotfiles-v2
+	# guest had the volume may lack the folder: nothing to hand over then.
+	"${pc_docker[@]}" exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${guest_id}" \
+		/bin/sh -ec 'd=/home/dev/.gemini/antigravity-cli; [ ! -d "$d" ] || { chown dev:dev "$d" && chmod 700 "$d"; }' || return 1
 	ensure_tailscale_container "${ts_hostname}" "${pc_docker[@]}"
 	run_phase2_bootstrap "${pc_docker[@]}"
 	ensure_project_checkout "${pc_docker[@]}"
+	ensure_guest_services "${pc_docker[@]}" || return 1
 	[[ "$("${pc_docker[@]}" inspect --format '{{.State.Running}}' "${guest_id}")" == true ]] || return 1
 	if [[ ${old_id} != none ]]; then
 		"${pc_docker[@]}" rename "${old_id}" "${launch_name}-previous" || return 1
@@ -879,12 +1154,22 @@ up_pc() {
 	candidate_id=""
 	previous_id=""
 	stopped_guest_id=""
+	commit_guest_env
+	local old_image=""
 	if [[ ${old_id} != none ]]; then
+		old_image="$("${pc_docker[@]}" inspect --format '{{.Image}}' "${old_id}" 2>/dev/null)" || old_image=""
 		"${pc_docker[@]}" rm "${old_id}" >/dev/null || return 1
 	fi
 	mv -f "${meta_tmp}" "${meta_file}" || return 1
 	meta_tmp=""
 	clear_pending_recreate
+	if [[ -n ${project_repo} ]]; then
+		# #869: cap pc's build cache at the registry value and drop the image this rebuild replaced (the lock-step
+		# sync does the same for the dotfiles-v2 guest). From the tree this script runs from; never fails the bring-up.
+		python3 -I -B "$(cd "$(dirname "${BASH_SOURCE[0]}")/../py" && pwd)/build_cache_cleanup.py" --host pc \
+			--previous "${old_image}" -- "${pc_docker[@]}" </dev/null ||
+			echo "container:up: WARN post-build cache cleanup failed (see above); the hourly host:reclaim retries" >&2
+	fi
 	if [[ -n ${project_repo} ]]; then
 		# A recreated guest has new Tailscale SSH host keys: refresh the operator's known_hosts entry, verified
 		# against the guest itself. Without a recreate a changed key is refused. Never fails the bring-up.
@@ -905,6 +1190,12 @@ require_lockstep_checkout() {
 		echo "container:up: checkout moved after lockstep selected ${expected}; refusing Mac deployment" >&2
 		return 1
 	fi
+}
+
+# Move the Mac guest checkout to the fetched commit; an empty target keeps a fresh clone where it is.
+apply_local_checkout() {
+	[[ -n $2 ]] || return 0
+	git -C "$1" -c core.hooksPath=/dev/null checkout -q -B "${ref}" "$2"
 }
 
 up_mac() {
@@ -932,16 +1223,18 @@ up_mac() {
 	guest_id="${existing_snapshot%%|*}"
 	require_persistent_mounts "${root}/docker/ubuntu" "${keys}" "${local_dir}" true env -u DOCKER_HOST docker --context desktop-linux || return 1
 	mkdir -p "${HOME}/dev/containers"
+	# Fetch now, check out only once the guest may change (#1051): the image builds from ${root}, and the
+	# running guest reads this checkout, so moving it before the build or the session gate can refuse left a
+	# newer mise floor under an older guest.
+	local checkout_target=""
 	if [[ -d "${local_dir}/.git" ]]; then
 		git -C "${local_dir}" -c core.hooksPath=/dev/null fetch -q origin "${ref}"
 		# FETCH_HEAD (not origin/<ref>) so --ref <tag> works on an existing checkout too.
-		git -C "${local_dir}" -c core.hooksPath=/dev/null checkout -q -B "${ref}" FETCH_HEAD
+		checkout_target="$(git -C "${local_dir}" rev-parse --verify 'FETCH_HEAD^{commit}')"
 	else
 		git -c core.hooksPath=/dev/null clone -q -b "${ref}" "${repo_url}" "${local_dir}"
 	fi
-	if [[ -n ${workspace_sha} ]]; then
-		git -C "${local_dir}" -c core.hooksPath=/dev/null checkout -q -B "${ref}" "${workspace_sha}"
-	fi
+	[[ -z ${workspace_sha} ]] || checkout_target="${workspace_sha}"
 
 	mkdir -p "${inventory_state_dir}"
 	meta_file="${inventory_state_dir}/buildx-mac.metadata.json"
@@ -976,6 +1269,12 @@ up_mac() {
 
 	if needs_recreate "${want_image}" "${ts_hostname}" false false env -u DOCKER_HOST docker --context desktop-linux; then
 		preflight_image "${want_image}" false mac env -u DOCKER_HOST docker --context desktop-linux || return 1
+		local local_head local_branch local_restore
+		local_head="$(git -C "${local_dir}" rev-parse -q --verify HEAD)" || local_head=""
+		local_branch="$(git -C "${local_dir}" symbolic-ref -q --short HEAD)" || local_branch=""
+		local_restore="$(checkout_restore_cmd "${local_dir}" "${local_head}" "${local_branch}")"
+		[[ -z ${local_restore} ]] || rollback_cmd=(bash -c "${local_restore}")
+		pre_remove_cmd=(apply_local_checkout "${local_dir}" "${checkout_target}")
 		remove_container_for_recreate "${existing_snapshot}" env -u DOCKER_HOST docker --context desktop-linux || {
 			[[ $? -eq 10 ]] && return 0
 			return 1
@@ -996,11 +1295,16 @@ up_mac() {
 			-v "${name}-opencode:/home/dev/.local/share/opencode" \
 			-v "${name}-zcode:/home/dev/.zcode" \
 			-v "${name}-tailscale:/home/dev/.local/state/tailscale" \
+			--mount "type=volume,src=${name}-agy,dst=/home/dev/.gemini/antigravity-cli,volume-nocopy" \
 			"${want_image}")" || return 1
 	else
+		# Same image: its mise already meets this tree's floor, so the running guest can take the new checkout.
+		apply_local_checkout "${local_dir}" "${checkout_target}" || return 1
 		start_existing_container "${existing_snapshot}" env -u DOCKER_HOST docker --context desktop-linux || return 1
 	fi
 
+	env -u DOCKER_HOST docker --context desktop-linux exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${guest_id}" \
+		/bin/sh -ec 'd=/home/dev/.gemini/antigravity-cli; [ ! -d "$d" ] || { chown dev:dev "$d" && chmod 700 "$d"; }' || return 1
 	ensure_tailscale_container "${ts_hostname}" env -u DOCKER_HOST docker --context desktop-linux
 	run_phase2_bootstrap env -u DOCKER_HOST docker --context desktop-linux
 	[[ "$(env -u DOCKER_HOST docker --context desktop-linux inspect --format '{{.State.Running}}' "${guest_id}")" == true ]] || return 1

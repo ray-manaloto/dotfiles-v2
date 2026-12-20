@@ -102,6 +102,15 @@ def test_verify_fails_on_a_missing_global_tool(env: dict[str, str]) -> None:
     assert "tool missing: github:ray-manaloto/shipkit" in res.stderr
 
 
+def test_verify_ignores_a_lazy_tool(env: dict[str, str]) -> None:
+    Path(env["FAKE_DIR"], "missing").write_text(
+        "npm:@tobilu/qmd  2.9.0 (lazy)  ~/.config/mise/config.container.toml  2.9.0\n",
+        encoding="utf-8",
+    )
+    res = _run(["bash", str(VERIFY)], env)
+    assert res.returncode == 0, res.stderr
+
+
 def test_pc_sync_reports_ok_only_when_the_host_is_fully_deployed(
     env: dict[str, str],
 ) -> None:

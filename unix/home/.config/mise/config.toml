@@ -1,10 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # ref: https://mise.jdx.dev/configuration.html
 
-min_version = "2026.12.11"
-
-[tool_config]
-locked = true
+min_version = "2026.12.14"
 
 [tool_alias]
 chrome-headless-shell = "http:chrome-headless-shell"
@@ -50,7 +47,7 @@ fzf = "0.76.0"
 # crawl/batch silently degrade to HTTP-only. Building it once here (with the Chrome runtime libs
 # in config.container.toml for guests) removes the per-environment webclaw build and its
 # clang/libclang need.
-# MANUAL BUMP: Renovate does not manage `http:` tools (the release URL is not a datasource), so
+# MANUAL BUMP: `http:` tools without a version list are excluded from the mise upgrade groups, so
 # dispatch the workflow for the new upstream tag, then update `version` (every URL is
 # {{ version }}-templated) and relock all three locks. webclaw is AGPL-3.0-only; its release
 # notes carry the source offer.
@@ -65,7 +62,7 @@ fzf = "0.76.0"
 "github:Dicklesworthstone/destructive_command_guard" = { version = "0.18.1", bin = "dcg", platforms = { macos-arm64 = { asset_pattern = "dcg-aarch64-apple-darwin.tar.xz" }, linux-arm64 = { asset_pattern = "dcg-aarch64-unknown-linux-gnu.tar.xz" }, linux-x64 = { asset_pattern = "dcg-x86_64-unknown-linux-musl.tar.xz" } } }
 "github:agent-sh/agnix" = { version = "0.66.2", minimum_release_age = "0s" }
 # gh extensions: mise owns the pinned binary; the postinstall hook links it into gh's extension dir with a pinned
-# manifest (what `gh extension install --pin` writes), so `gh extension upgrade` leaves it alone and Renovate bumps
+# manifest (what `gh extension install --pin` writes), so `gh extension upgrade` leaves it alone and `mise upgrade --pr` bumps
 # the version here. Releases ship bare per-platform binaries, so each platform names its asset and the exe is renamed.
 "github:github/gh-actions-lock" = { version = "0.5.1", rename_exe = "gh-actions-lock", platforms = { macos-arm64 = { asset_pattern = "darwin-arm64" }, linux-arm64 = { asset_pattern = "linux-arm64" }, linux-x64 = { asset_pattern = "linux-amd64" } }, postinstall = { when = "always", run = '''n=gh-actions-lock; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
 "github:github/gh-stack" = { version = "0.3.0", rename_exe = "gh-stack", platforms = { macos-arm64 = { asset_pattern = "darwin-arm64" }, linux-arm64 = { asset_pattern = "linux-arm64" }, linux-x64 = { asset_pattern = "linux-amd64" } }, postinstall = { when = "always", run = '''n=gh-stack; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
@@ -81,10 +78,11 @@ hadolint = "2.17.0"
 # hk 2.18.0 satisfies every project hk.pkl: knowledge-base-v2 (min_hk_version 2.17.0), cpp-core, shipkit and hk-config validate under it (#1004).
 hk = { version = "2.18.0", workflow = "release.yml", minimum_release_age = "0s" }
 hyperfine = "2.0.0"
-jouet = { version = "0.0.6", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 jq = "1.8.2"
 kingfisher = "2.23.0"
 lychee = "0.24.2"
+# mbx and packslip are declared for their skills (mise skills sync installs every jdx tool's skills/).
+mbx = { version = "2.4.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 mold = { version = "3.0.0", os = ["linux"] }
 ninja = "1.13.2"
 node = "26.15.1"
@@ -96,15 +94,13 @@ node = "26.15.1"
 "npm:openwiki" = { version = "0.10.0", allow_builds = [
   "better-sqlite3",
 ], minimum_release_age = "0s" }
-"npm:renovate" = { version = "45.43.2", trust_policy_excludes = [
-  "@yarnpkg/libzip@3.2.2",
-] }
 "npm:skills" = { version = "1.11.0", minimum_release_age = "0s" }
 "npm:typescript" = "7.1.2"
 "npm:zcode-app-cli" = { version = "4.2.1-55", prerelease = true, minimum_release_age = "0s" }
 osv-scanner = "2.8.0"
 oxfmt = "0.83.0"
 oxlint = "1.98.0"
+packslip = { version = "1.12.1", minimum_release_age = "0s" }
 # Pin Linux builds in config.container.toml, where the image provides the required libxml2.so.16.
 "packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "21.20261103.0", workflow = "publish.yml@refs/heads/main", os = [
   "macos/arm64",
@@ -286,12 +282,6 @@ target = "~/.config/zsh"
 mode = "symlink-each"
 exclude = [".DS_Store"]
 
-[dotfile_groups.jouet-rules]
-root = ".config/jouet/rules"
-target = "~/.config/jouet/rules"
-mode = "symlink-each"
-exclude = [".DS_Store"]
-
 # Claude Code mods loaded through CLAUDE_CODE_PLUGIN_DIRS (assets/claude/env-common.json.tera).
 [dotfile_groups.claude-mods]
 root = ".local/share/claude-mods"
@@ -381,6 +371,7 @@ exclude = ["*"]
 "~/.config/opencode/agents/savant.md" = { main_checkout = true }
 "~/.config/pitchfork/config.toml" = { main_checkout = true }
 "~/.config/pitchfork/opencode-password.sh" = { main_checkout = true }
+"~/.config/pitchfork/mise-missing.sh" = { main_checkout = true }
 "~/.config/starship.toml" = { main_checkout = true }
 "~/.config/zsh/.zshenv" = { source = "~/.zshenv", main_checkout = true, depends = [
   "~/.zshenv",
@@ -497,6 +488,16 @@ exclude = ["*"]
 "~/.zcode/cli/setting.json" = { main_checkout = true }
 "~/.zshenv" = { main_checkout = true }
 
+# After `mise bootstrap` installs tools (the pc, VM and container lock-step syncs run `--only dotfiles,tools,task`),
+# restart the pitchfork supervisor only if it runs another pitchfork than the one now installed. mise reloads the launchd
+# agent only when its plist changes, and an auto-started supervisor never restarts itself. A failed refresh fails the
+# bootstrap on purpose. The Mac host sync runs no bootstrap and calls the same task as its own step (docs/mise-services.md).
+[bootstrap.hooks.post-tools]
+description = "Restart the pitchfork supervisor if it runs an older pitchfork (host:pitchfork-refresh)"
+# The hook's PATH need not contain mise (vm:sync and pc:sync call it by absolute path), so name the running binary and
+# put its directory on PATH for the task too.
+run = 'PATH="$(dirname "{{ mise_bin }}"):$PATH" "{{ mise_bin }}" -C "$HOME" run -q host:pitchfork-refresh </dev/null'
+
 [bootstrap.hooks.pre-dotfiles]
 run = '''
 if [ -z "${CI:-}" ] && [ "${DOTFILES_ALLOW_WORKTREE_DOTFILES:-}" != "1" ] && command -v git >/dev/null 2>&1; then
@@ -535,6 +536,18 @@ mkdir -p ~/.gemini/config
 # One atomic exclusive create (noclobber: open O_EXCL), never check-then-truncate: it fails, leaving a file or
 # symlink agy wrote in the meantime untouched.
 ( umask 077; set -C; : > ~/.gemini/config/mcp_config.json ) 2>/dev/null || true
+# Retire the jouet-rules dotfile group (jouet is deprecated, owner 2026-12-19): remove only the links it deployed.
+if [ -d ~/.config/jouet/rules ]; then
+  for f in ~/.config/jouet/rules/*; do
+    [ -L "$f" ] || continue
+    case "$(readlink "$f" 2>/dev/null || true)" in
+      # Only the links mise dotfiles made (symlink-each targets inside the repo checkout).
+      */unix/home/.config/mise/../../.config/jouet/rules/*) rm -f "$f" ;;
+    esac
+  done
+  rmdir ~/.config/jouet/rules 2>/dev/null || true
+  rmdir ~/.config/jouet 2>/dev/null || true
+fi
 # Retire legacy ~/.gemini/GEMINI.md symlinks (only recognized legacy links; never delete user regular files).
 if [ -L ~/.gemini/GEMINI.md ]; then
   _gem_md_raw="$(readlink ~/.gemini/GEMINI.md 2>/dev/null || true)"
@@ -698,7 +711,7 @@ depends = [
 ]
 
 [settings]
-# mise is pinned (Renovate, deps:watch, parity checks); the "newer mise available" nag only turns `mise doctor` red.
+# mise is pinned (the mise upgrade group, deps:watch, parity checks); the "newer mise available" nag only turns `mise doctor` red.
 disable_update_warning = true
 # ~/.local/bin wrappers (see [wrappers]) own these names; a mise shim would be shadowed and trip `mise doctor`.
 # Containers also exclude the clang-p2996 names: see shims.exclude in config.container.toml, which replaces this

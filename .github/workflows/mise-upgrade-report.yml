@@ -1,0 +1,79 @@
+# A mise upgrade pull request whose checks failed, or a failed mise-upgrade run, is reported in one tracking
+# issue, which the dotfiles-v2 shepherd picks up; the fix lands on main and the next run rebuilds the branch from it
+# (docs/deps/upgrade-prs.md). Runs when CI finishes on a mise/upgrade-* branch or when mise-upgrade finishes, so
+# the issue reflects the current results instead of the previous run's. Kept apart from mise-upgrade.yml, whose
+# App federation policy trusts only schedule and dispatch runs of that file.
+name: mise-upgrade-report
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] No checkout, no artifacts and no payload fields: it reads PR and run state from the API with a job token.
+    workflows: [CI, mise-upgrade]
+    types: [completed]
+    branches: [main, mise/upgrade-**]
+
+permissions: {}
+
+# The latest state wins: a newer report replaces a pending one.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  report-failures:
+    name: Report failed checks
+    # CI on main also matches the branch filter (needed for mise-upgrade's runs); only its upgrade-branch runs count.
+    if: ${{ github.repository == 'ray-manaloto/dotfiles-v2' && (github.event.workflow_run.name == 'mise-upgrade' || startsWith(github.event.workflow_run.head_branch, 'mise/upgrade-')) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # reads the latest mise-upgrade run
+      issues: write # opens, edits and closes the one tracking issue
+      pull-requests: read # lists the mise pull requests
+      checks: read # reads their check results
+      statuses: read # and their commit-status contexts
+    steps:
+      - name: Report failed checks on mise pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: 'mise upgrade: failed checks'
+        run: |
+          # shellcheck disable=SC2016 # jq string interpolation and Markdown backticks, not shell
+          # Only the mise-upgrade App's own pull requests from this repository (a fork's branch name is its author's text).
+          gh pr list --state open --limit 100 --app ray-manaloto-mise-upgrade --json number,headRefName,url,statusCheckRollup,isCrossRepository \
+            --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
+                  | {n: .number, b: .headRefName, u: .url,
+                    f: [.statusCheckRollup[]? | select((.conclusion // .state) | IN("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"))
+                        | "\(.name // .context) \(.detailsUrl // .targetUrl)"]}
+                  | select(.f | length > 0)
+                  | "- #\(.n) `\(.b)`\n" + (.f | map("  - " + .) | join("\n"))' > failed.md
+          # The latest run whose upgrade job ran, or whose cadence gate failed (a bad MISE_UPGRADE_EVERY_HOURS stops
+          # every run), decides: an hourly run the gate skipped (its run still ends success) or one a newer run
+          # replaced says nothing about the groups, so it neither raises nor clears it.
+          gh run list --workflow mise-upgrade.yml --branch main --status completed --limit 100 --json databaseId \
+            --jq '.[].databaseId' > runs.txt
+          while read -r run; do
+            # shellcheck disable=SC2016 # jq variables, not shell
+            job="$(gh run view "${run}" --json jobs,url \
+              --jq '.url as $u | ([.jobs[] | select(.name == "Cadence" and .conclusion == "failure")] | .[0])
+                    // ([.jobs[] | select(.name == "Open mise upgrade pull requests")] | .[0])
+                    | select(. != null) | [.conclusion, $u] | @tsv' </dev/null)"
+            conclusion="${job%%$'\t'*}"
+            [[ -z "${job}" || "${conclusion}" == skipped || "${conclusion}" == cancelled ]] && continue
+            if [[ "${conclusion}" != success ]]; then
+              echo "- the latest mise-upgrade run ended ${conclusion}: one or more groups opened no pull request (${job#*$'\t'})" >> failed.md
+            fi
+            break
+          done < runs.txt
+          # Only the issue this workflow opened (author github-actions), not one anybody titled the same.
+          issue="$(gh issue list --state open --app github-actions --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
+          if [[ -s failed.md ]]; then
+            { echo "mise upgrade failures (report run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}):"; echo; cat failed.md; } > body.md
+            if [[ -n "${issue}" ]]; then gh issue edit "${issue}" --body-file body.md; else gh issue create --title "${TITLE}" --body-file body.md; fi
+          elif [[ -n "${issue}" ]]; then
+            gh issue close "${issue}" --comment "The latest mise-upgrade run passed and no open mise upgrade pull request has a failed check."
+          fi

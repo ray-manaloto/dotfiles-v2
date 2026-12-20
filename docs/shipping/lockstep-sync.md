@@ -18,7 +18,7 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   `container:sync --project ray-manaloto/<repo> --target pc --ref main` in place, then `mise doctor project` inside the guest. It
   is never recreated (no `up`) and its volumes are never touched; one failing target never blocks the others, and a `pc`
   hold holds them too. `sync:all --targets proj-<repo>` runs one. When the mise pin changed since a target's last sync
-  (the digest-pinned `FROM` line, both `min_version` lines and the `PACKSLIP_*` pins), that target runs its `*:up` first.
+  (the digest-pinned `FROM` line and both `min_version` lines), that target runs its `*:up` first.
   `container:sync` also moves a guest's mise forward to the pin in place with `sudo -n` (see `docs/project-containers.md`), so a project guest
   that is older only in mise needs no rebuild.
   Container sync also checks the live development container against the runtime settings for the selected revision. Drift triggers one guarded
@@ -41,6 +41,36 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   guest is briefly off the tailnet; `docker stop` of a paused guest is not delayed (measured: about 1s).
   Pass `--allow-active-sessions` to kill live sessions on purpose (no pause, no count).
   Exit is fail-closed: a target that left no result counts as failed.
+- **Rollout and health verdicts (owner decision 2026-12-19, "option 1"):** each target's result in `<target>.json` and
+  the receipt carries two verdicts (see GLOSSARY.md).
+  - **Rollout** (blocks merges): `*:up` when it runs, the sync steps above, then `rollout-verify`
+    (`tasks/py/rollout_verify.py`, run inside the target). It checks three things:
+    - the dotfiles-v2 checkout HEAD is the synced sha, or a pushed descendant of it when `pc:sync` or `vm:sync` stayed put past the pin;
+    - `land-dotfiles --check --strict` passes: every entry is in a healthy state (an allowlist) and nothing is orphaned;
+    - `mise ls --missing` lists no locked tool.
+
+    The target's `status` and `rc` are the rollout verdict. The receipt status, `last-success`, `sync:red` and the leaf's exit code read only rollout.
+
+  - **Health** (shown, never blocks): the Mac staging prune, the host `mise doctor project` steps, `env:doctor` or
+    the guest `mise doctor project`, and Mac image housekeeping. It runs only after the rollout passes (`not-run`
+    otherwise). A target that is red only on health stays `ok`.
+
+  - `sync:all --status`, the run summary and `ready:table` (column `(e) sync rollout/health`, plus a "Why not
+    green" line) show both verdicts and name the failed steps or doctor checks. A red health verdict does not change READY.
+
+  - At most two guest `mise doctor project` runs go at once (flock slots in the run directory), so a sync does not
+    load `pc` with every guest doctor together; their sync steps stay concurrent. A doctor that waits 30 minutes
+    for a slot is a health failure (`no guest doctor slot`), never an endless wait.
+
+  - The doctors run with `--json`. After the slot is released, each failed check (up to 8, 180 s in all per target)
+    is re-run once through `doctor:explain`, and its full output is appended to the leaf log as `rerun|` lines
+    (#946). A pass on the re-run is logged as flaky and does not turn health green.
+
+  - Drift (origin moved mid-sync) is a health row. Its one retry never replaces a rollout that passed at the verified
+    sha: a retry that fails rollout keeps the first attempt and names the failed retry in `retried`.
+
+  - `rollout-verify` accepts a pushed descendant of `origin/main` only; on a run with `--ref` other than `main` a
+    stayed-put checkout fails it (`sync:red` reads `main` runs only).
 - **Image builds:** on `main`, a container target runs `container:up` (a full image build) only when its image
   inputs changed since the recorded build (`build-ctr-<t>.json`); otherwise the log says `build skipped` and only
   `container:sync` runs. `docker/ubuntu/Dockerfile` phase 1b copies an explicit file list rather than the whole
@@ -77,6 +107,23 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   going; a job that both events run is not waited for, because the merge_group run already passed that job on the same
   sha. A push run that goes red after the verdict does not change the receipt. A drift retry reads the new tip's push run once
   before retrying; the next sync run, which the moved tip always queues, writes that tip's verdict.
+- **Main checkout fast-forward (#1073):** a merge that no `pr:land` follows (Renovate automerge, the hourly
+  `mise upgrade --pr` auto-merge) leaves the Mac main checkout behind, and `container:up` and every rollout-verify read its
+  HEAD. The runner's CI gate and `run` fetch `origin/<ref>` by name first, anonymously over https as `sync:watch` reads it
+  (the pitchfork runner has no ssh agent; `sync:watch` only ran `git ls-remote`, so the tracking ref can be stale). A
+  failed fetch fails closed: the CI gate takes no verdict and keeps polling (a timeout names the fetch failure), and
+  `run` stops with a receipt `error` naming it. Then, when the `mac` target runs
+  (selected and not held) and the main checkout is not already at the sha, moves it with `git merge --ff-only <sha>`
+  before any target starts. It refuses when the checkout is on another branch, is not clean, or holds commits
+  `origin/<ref>` lacks: the `mac` target then fails with that reason as its `error` (the run is `failed`) and the checkout
+  is left as it was, while pc, the VM and the guests, which do not read it, still sync; a `merge --ff-only` that fails at
+  move time does the same. The order is `pr:finish`'s: refuse early, check the host mise floor at the incoming sha, move,
+  then `mise deps uv` and `mise deps bun` (warn-only, as `pr:finish`; on every sync the `mac` target runs, so a failed
+  refresh is retried). The checks live once in
+  `tasks/py/main_checkout_ff.py`, shared with `pr:finish`. A drift retry moves the checkout to the retried tip the same way.
+  The merge is never killed mid-write: a SIGTERM or Ctrl-C (a pitchfork restart, a lease kill) waits for it to finish,
+  then stops the run, so no stale `index.lock` or half-written tree is left. A stale `index.lock` found later is named in
+  the refusal.
 - **Main CI gate:** otherwise only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded
   `success` is synced. Running, queued or missing: wait, coalescing to the newest sha. Cancelled by a newer merge: wait for
   the newer sha. Red or timed out (`DOTFILES_LOCKSTEP_CI_TIMEOUT`): write a `skipped` receipt and a loud warning, no sync.
@@ -89,7 +136,7 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   each: the leaf checks out exactly that commit (it must be an ancestor of `origin/<ref>`, else the leaf fails closed; a checkout already past it, e.g. after `*:up`, stays put), even
   when `origin` has moved on; without `--sha` they track the branch tip as before. Status `synced-unverified` is the
   defensive path: the main checkout the `mac` target syncs from is not at the verified sha (`synced_sha` names it; receipt
-  note only). A target whose only failure is the doctor's `drift: checkout is ...` row (origin/<ref> moved while it
+  note only). A target whose rollout passed and whose only health failure is the doctor's `drift: checkout is ...` row (origin/<ref> moved while it
   synced) is re-resolved and retried once at the new tip (a sha-pinned run only follows a tip whose main CI is green;
   otherwise the dirty marker below covers it); any other failure is never retried. A moved `origin/<ref>` just re-dirties the marker so the runner CI-gates and syncs the newer tip. Read it with
   `mise run sync:all --status`.
@@ -98,7 +145,8 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   warnings stop), the receipt lists `held`, and `HELD` is reported. A run where every target is held is `partial`.
   `--off` clears it. A bare `touch <state>/hold` or `DOTFILES_LOCKSTEP_HOLD=1` does the same.
 - **Merge proof (#939, #963).** `mise run sync:red` checks the latest full sync of `main` against the live remote head.
-  Only `ok` with every fixed target and every discovered project guest `ok` or explicitly `held` passes. The verdict lists holds.
+  Only `ok` with every fixed target and every discovered project guest `ok` or explicitly `held` passes; it reads each
+  target's rollout verdict only, so a red health verdict never blocks a merge. The verdict lists holds.
   A failure pages the lead once per run (marker `notified/<run_id>.json` in the state directory). Recovering from red
   always costs a full sync. A successful `--targets` run skips project discovery and cannot clear a failure, even if it lists all five fixed targets.
   A newer `partial` or `synced-unverified` run blocks even with explicit targets. Run `mise run sync:all` from the up-to-date main checkout.
@@ -118,7 +166,8 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   when `main` moved it appends a `dev.dotfiles-v2.main.changed` event (CloudEvents JSON: `data.sha`, `data.previous_sha`) and,
   unless that sha is already the last all-target success, calls `sync:all --trigger` (coalesced, CI-gated). The
   `sync-watch-fallback` cron (every 2 hours) also retriggers when the last success still differs from `main`, which retries a failed
-  run. `mise run sync:now` is the on-demand one-liner (`sync:watch --force`). `gh event listen` only streams pull-request
+  run. Latency for any merge to `main`, landed or not: the sync starts within 5 minutes, then waits for that sha's main CI;
+  a failed run is retried within 2 hours (event mode never retriggers a sha it already triggered). `mise run sync:now` is the on-demand one-liner (`sync:watch --force`). `gh event listen` only streams pull-request
   resources, so it cannot see a push to `main`; a GitHub webhook needs a public ingress and a secret (owner step, not done).
   Subscribe without touching the producer: `tail -F ~/.local/state/dotfiles-v2/events/events.jsonl`, or drop an executable in
   `~/.config/dotfiles-v2/hooks/dev.dotfiles-v2.main.changed.d/` (or `all.d/`); it gets the event JSON on stdin, a 30 s limit, and
@@ -126,5 +175,5 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
 
 ## Known limits (follow-up)
 
-Remote target HEADs are not probed (the pinned leaf is trusted, `synced_sha` is run-level); a manual
-`sync:all` pins nothing and takes neither the runner lock nor a gate slot.
+A manual `sync:all` pins nothing and takes neither the runner lock nor a gate slot; its `rollout-verify` still checks
+each target against the sha the run resolved.

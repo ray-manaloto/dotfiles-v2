@@ -660,7 +660,8 @@ def _needs_recreate(tmp_path: Path, hostconfig: dict[str, Any], env: list[str]) 
         "esac\n",
     )
     script = (
-        f"root={REPO_ROOT}\nguest_id=abc\nts_udp_port=41700\nts_proxy_port=10550\n{body}\n"
+        f"root={REPO_ROOT}\nguest_id=abc\nts_udp_port=41700\nts_proxy_port=10550\n"
+        f". {REPO_ROOT}/tasks/lib/guest-state.sh\n{body}\n"
         f"needs_recreate sha256:want dotfiles-v2-pc false true {fake}\n"
     )
     return subprocess.run(["bash", "-c", script], check=False).returncode
