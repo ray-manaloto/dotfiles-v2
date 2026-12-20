@@ -613,7 +613,7 @@ fi
 # window, so no per-model value was in effect and nothing effective is lost; the pin is removed in the same run, so this
 # fires at most once per host, and a window saved later with /autocompact is never touched. In that run every modelSettings
 # entry loses an autoCompactWindow at a pinned value (200000, 400000, 500000); other values and other keys stay.
-# The same pass retires the advisor and the top-level effortLevel (the model-policy D-row that supersedes D148): the
+# The same pass retires the advisor and the top-level effortLevel (D161, which supersedes D148): the
 # advisor turns off 2027-01-05 and the owner dropped it, and Claude Code ignores a top-level effortLevel in user settings
 # for the 5.x models (modelSettings holds the per-model levels). Each goes only at the value this repo pinned
 # (advisorModel "fable", effortLevel "medium"); any other value stays and the claude-model-routing check reports it.

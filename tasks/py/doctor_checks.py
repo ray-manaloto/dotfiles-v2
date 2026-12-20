@@ -8215,7 +8215,7 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
-# Owner rulings of 2026-12-19 (the D-row that supersedes D148): Opus/medium by default, Fable on demand, no advisor,
+# Owner rulings of 2026-12-19 (D161, which supersedes D148): Opus/medium by default, Fable on demand, no advisor,
 # subagents default to Opus. None means the key must be absent. The managed fragment carries the whole policy; the live
 # file is held only to the keys no in-session pick writes, because `/model` and `/effort` save `model` and
 # `modelSettings` to user settings (settings-reference.md#modelsettings) and a `/model fable` session is allowed.

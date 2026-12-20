@@ -43,7 +43,7 @@ documented `used_percentage` as given.
 
 ### Choosing a model
 
-`assets/claude/settings-common.json` sets the defaults, and the `claude-model-routing` doctor check enforces them:
+`assets/claude/settings-common.json` sets the defaults (D161), and the `claude-model-routing` doctor check enforces them:
 
 - `model: opus`, at `medium` effort. Each model's level lives in `modelSettings` (Opus, Sonnet and Fable at
   `medium`). Claude Code ignores a top-level `effortLevel` in user settings for the 5.x models
