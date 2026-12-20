@@ -206,6 +206,11 @@ if [ "$(uname -s)" = Darwin ] && launchctl print "gui/$(id -u)/${label}" >/dev/n
 	echo "pitchfork-refresh: supervisor ${sup_version} -> ${have} through the launchd job: launchctl kickstart -k gui/$(id -u)/${label}"
 	launchctl kickstart -k "gui/$(id -u)/${label}" || fail "launchctl kickstart -k gui/$(id -u)/${label} failed"
 else
+	# The job was visible before the drain; if it vanished meanwhile (booted out), never fall through to a detached
+	# supervisor that replaces a declared launchd setup (the 2026-12-11 outage).
+	if [ "$(uname -s)" = Darwin ] && [ -e "${HOME}/Library/LaunchAgents/${label}.plist" ]; then
+		fail "the launchd job ${label} is declared but launchctl no longer sees it in gui/$(id -u); load it with \"mise -C ~ bootstrap macos launchd-agents apply --yes\" and rerun"
+	fi
 	managed=none
 	echo "pitchfork-refresh: supervisor ${sup_version} -> ${have} (auto-started, no service manager): pitchfork supervisor start --force"
 	clean_env pitchfork supervisor start --force || fail "pitchfork supervisor start --force failed"
