@@ -123,9 +123,12 @@ Which declaration live hooks are judged against depends on where the check runs:
   `assets/codex/{dcg,learn}-hooks.json`, so a merged hook that is not yet deployed fails until `mise dot apply` and
   `--repair` run.
 - **Linked worktree** (pre-commit and `pr:ship-gates` on the shipping machine): live hooks are judged against the
-  deployed declaration, `assets/codex/{dcg,learn}-hooks.json` under mise's global config dir (`$MISE_CONFIG_DIR`,
-  else `$XDG_CONFIG_HOME/mise`, else `~/.config/mise`). Those are the files `[dotfiles]` merges into
-  `~/.codex/hooks.json`. Tampering or drift against them still fails. Hooks the branch adds, changes or removes are
+  deployed declaration, `~/.config/mise/assets/codex/{dcg,learn}-hooks.json`. Those are the files `[dotfiles]`
+  merges into `~/.codex/hooks.json`. On the Mac host they link into the main checkout. On guests they are the
+  bootstrapped copy, so a guest with no deployed global config fails with "run `mise dot apply`". The home comes from
+  the account database, not from `MISE_CONFIG_DIR`, `XDG_CONFIG_HOME` or `HOME`, so a branch `[env]` cannot swap in
+  a smaller declaration. Inherited `GIT_DIR`-style variables are ignored when telling a worktree from the main
+  checkout. Tampering or drift against the deployed declaration still fails. Hooks the branch adds, changes or removes are
   printed as `declared, deploys after merge: ...` and `removed on this branch, stays live until merge: ...` lines;
   they are info, not failures.
 - The doctor passes the deployed declaration with `codex:hook-trust --check --declared-dir <dir>`. The flag is

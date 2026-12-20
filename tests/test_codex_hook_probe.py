@@ -998,13 +998,56 @@ def test_mutation_json_includes_final_restart_outcome(
         assert "CODEX_HOME='sample home'" in report["errors"][0]["message"]
 
 
-def test_doctor_declared_hook_parser_matches_the_trust_library() -> None:
-    """The doctor's stdlib parser and codex_trust must agree on the declared set, or the info lines lie."""
+def test_doctor_declared_hook_parser_matches_the_trust_library(tmp_path: Path) -> None:
+    """The doctor's stdlib parser and codex_trust must agree on every field, or the info lines lie."""
     from codex_trust.trust import _declared_user_hooks
 
     doc = _doctor_module()
-    assets = REPO_ROOT / "unix/home/.config/mise/assets/codex"
-    assert doc.codex_declared_hook_set(assets) == set(_declared_user_hooks(assets))
+    (tmp_path / "dcg-hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "Bash|apply_patch",
+                            "hooks": [
+                                {"type": "command", "command": "guard", "timeout": 5},
+                                {"type": "prompt", "prompt": "not a command"},
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "learn-hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "Stop": [
+                        {
+                            "hooks": [
+                                {"type": "command", "command": "learn", "async": True}
+                            ]
+                        }
+                    ],
+                    "SessionStart": [
+                        "not-a-group",
+                        {"matcher": 7, "hooks": [{"command": "start"}]},
+                    ],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    parsed = doc.codex_declared_hook_set(tmp_path)
+    assert parsed == set(_declared_user_hooks(tmp_path))
+    assert parsed == {
+        ("preToolUse", "Bash|apply_patch", "guard", 5, False),
+        ("stop", None, "learn", 600, True),
+        ("sessionStart", None, "start", 600, False),
+    }
 
 
 def test_doctor_reports_branch_hook_changes_as_info(tmp_path: Path) -> None:
@@ -1031,9 +1074,34 @@ def test_doctor_reports_branch_hook_changes_as_info(tmp_path: Path) -> None:
 def test_doctor_linked_worktree_detection_fails_strict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A git error must select the strict main-checkout mode, never the deployed-declaration mode."""
+    """Only a real linked worktree selects the deployed declaration; git errors and GIT_DIR stay strict."""
+    import subprocess
+
     doc = _doctor_module()
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     assert doc._is_linked_worktree(tmp_path) is False  # not a git checkout: git fails
-    monkeypatch.setattr(doc, "_main_checkout_root", lambda _root: tmp_path / "main")
-    assert doc._is_linked_worktree(tmp_path / "wt") is True
+
+    main, wt, other = tmp_path / "main", tmp_path / "wt", tmp_path / "other"
+    git = [
+        "git",
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ]
+    for repo in (main, other):
+        subprocess.run([*git, "init", "-q", str(repo)], check=True)
+        subprocess.run(
+            [*git, "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "x"],
+            check=True,
+        )
+    subprocess.run(
+        [*git, "-C", str(main), "worktree", "add", "-q", str(wt)], check=True
+    )
+    assert doc._is_linked_worktree(wt) is True
+    assert doc._is_linked_worktree(main) is False
+    # An inherited GIT_DIR naming another repository must not turn the main checkout into a "worktree".
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    assert doc._is_linked_worktree(main) is False

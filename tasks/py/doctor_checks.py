@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import platform
+import pwd
 import re
 import shlex
 import shutil
@@ -5944,18 +5945,45 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
 CODEX_DECLARED_HOOK_FILES = ("dcg-hooks.json", "learn-hooks.json")
 
 
-def _mise_global_config_dir() -> Path:
-    """mise's global config dir: $MISE_CONFIG_DIR, else $XDG_CONFIG_HOME/mise, else ~/.config/mise."""
-    explicit = (os.environ.get("MISE_CONFIG_DIR") or "").strip()
-    if explicit:
-        return Path(explicit).expanduser()
-    xdg = (os.environ.get("XDG_CONFIG_HOME") or "").strip()
-    return (Path(xdg).expanduser() if xdg else Path.home() / ".config") / "mise"
+def _deployed_codex_declaration_dir() -> Path:
+    """The deployed Codex hook declaration: `assets/codex` in the account's ~/.config/mise.
+
+    That is the global config dir `[dotfiles]` merges into ~/.codex/hooks.json from. It is taken from the passwd
+    home, never from MISE_CONFIG_DIR, XDG_CONFIG_HOME or HOME: a branch `[env]` or an untracked mise.local.toml can
+    set those without a reviewable diff, and a smaller declaration would weaken the check.
+    """
+    return (
+        Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config" / "mise" / "assets" / "codex"
+    )
+
+
+_GIT_LOCATION_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 
 
 def _is_linked_worktree(repo_root: Path) -> bool:
-    """True only when git names a different main checkout; any git error answers False (the strict mode)."""
-    return _main_checkout_root(repo_root) != repo_root.resolve(strict=False)
+    """True only when git names a different main checkout; any git error answers False (the strict mode).
+
+    Git location variables are dropped so an inherited GIT_DIR cannot make a main checkout look like a worktree.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_ENV}
+    try:
+        common_raw = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=5,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):  # fmt: skip
+        return False
+    if not common_raw:
+        return False
+    common = Path(common_raw)
+    if not common.is_absolute():
+        common = repo_root / common
+    common = common.resolve(strict=False)
+    return common.name == ".git" and common.parent != repo_root.resolve(strict=False)
 
 
 def codex_declared_hook_set(
@@ -6123,7 +6151,7 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
     check_args = ["hook-trust", "--check", "--json"]
     branch_notes: list[str] = []
     if _is_linked_worktree(repo_root):
-        deployed = _mise_global_config_dir() / "assets" / "codex"
+        deployed = _deployed_codex_declaration_dir()
         check_args += ["--declared-dir", str(deployed)]
         branch_notes = codex_branch_hook_notes(
             repo_root / "unix/home/.config/mise/assets/codex", deployed
