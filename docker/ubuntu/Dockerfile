@@ -233,6 +233,16 @@ RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,ui
     && touch /tmp/phase1b/.phase1b-staging \
     && CARGO_TARGET_DIR=/home/dev/.cargo/target MISE_AUTO_INSTALL=0 MISE_CONFIG_DIR=/tmp/phase1b MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1b mise -E container,linux run container:phase1b
 
+# PID 1 never runs mise (#1051): start-tailscaled execs this root-owned copy, not the /opt/mise/shims/tailscaled
+# shim, which loads the bind-mounted /workspace config and dies when the image's mise is below its min_version.
+# A copy, not a link: an in-guest prune or tailscale bump can remove the versioned install directory. The image
+# owns the daemon version; a rebuild updates it.
+USER 0:0
+RUN src="$(readlink -f /opt/mise/installs/http-tailscale/latest)/tailscaled" \
+    && install -D -m 0755 -o root -g root "${src}" /usr/local/libexec/dotfiles-v2/tailscaled \
+    && /usr/local/libexec/dotfiles-v2/tailscaled --version
+USER 1000:1000
+
 WORKDIR /workspace
 ENV DOTFILES_TS_UDP_PORT=0 DOTFILES_TS_PROXY_PORT=1055
 # After the bootstrap layers so this ENV never invalidates their cache; the profile.d file sets the same value.

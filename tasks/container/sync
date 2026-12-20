@@ -200,10 +200,12 @@ bootstrap_phase2() {
 			echo "container:sync: fix the configured SCCACHE_DIR path in the build volume (the volume is kept)" >&2
 			exit 1
 		fi
+		# deps first: codex:hook-trust runs from /workspace/.venv, and a fresh checkout has none (uv --offline then
+		# fails on an empty cache), so a new guest came up with the declared hooks untrusted.
+		MISE_YES=1 mise -C /workspace deps
 		# Trust managed pinned plugin hooks and the repo-declared user hooks (D37, D103) so codex-hook-trust passes.
 		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null ||
 			echo "WARN  codex:hook-trust --repair --managed-plugins-only failed in the guest; run it by hand (docs/codex-hook-trust.md)" >&2
-		MISE_YES=1 mise -C /workspace deps
 	' bash "${repo_url}" "${expect_sha}" "${rollback}" "--target ${target} --host ${host}${project_repo:+ --project ${project_repo}}" "${floor_only:-false}" "${project_lock_owner:-none}"
 }
 
@@ -218,8 +220,10 @@ if [[ -n ${sha} && ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
 fi
 # The same function runs on the Docker host for both targets. Resolve a moving
 # ref once, and compare its policy blob before changing the mounted checkout.
+# A 4th argument `resolve` prints the selected revision and leaves the checkout alone; `show` prints only that
+# revision's mise config (the floor preflight input), also without moving the checkout.
 checkout_workspace() {
-	local ref="$1" requested_sha="$2" policy_blob="$3"
+	local ref="$1" requested_sha="$2" policy_blob="$3" mode="${4:-apply}"
 	local dir="${HOME}/dev/containers/dotfiles-v2" revision target_blob
 	git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin "${ref}" || return 1
 	if [[ -n ${requested_sha} ]] && ! git -C "${dir}" merge-base --is-ancestor "${requested_sha}" "origin/${ref}"; then
@@ -231,7 +235,11 @@ checkout_workspace() {
 		echo "container:sync: selected revision ${revision} has a different or missing guest runtime policy; run sync from that revision" >&2
 		return 1
 	fi
-	git -C "${dir}" -c core.hooksPath=/dev/null checkout -q -B "${ref}" "${revision}" || return 1
+	if [[ ${mode} == show ]]; then
+		git -C "${dir}" show "${revision}:unix/home/.config/mise/config.toml" || return 1
+		return 0
+	fi
+	[[ ${mode} == resolve ]] || git -C "${dir}" -c core.hooksPath=/dev/null checkout -q -B "${ref}" "${revision}" || return 1
 	printf '%s\n' "${revision}"
 }
 
@@ -242,9 +250,26 @@ sync_clients() {
 	fi
 }
 
+# checkout_workspace on the Docker host of this target: local for mac, over ssh on pc.
+workspace_op() {
+	if [[ ${target} == mac ]]; then
+		checkout_workspace "$@"
+	else
+		printf '%s\n' "$(declare -f checkout_workspace)" 'checkout_workspace "$@"' |
+			ssh -o BatchMode=yes "${host}" "bash -se -- '$1' '$2' '$3' '${4:-apply}'"
+	fi
+}
+
+# Every check that can refuse runs before /workspace moves (#1051): the runtime and /build checks, then the
+# guest mise floor preflight against the selected revision's config (it self-updates the guest mise in place).
+# Moving the checkout first left a newer floor under an older guest when a later step failed.
 bootstrap_default_guest() {
-	local head_sha="$1" cid
-	shift
+	local revision head_sha cid rc=0
+	revision="$(workspace_op "${ref}" "${sha}" "${policy_blob}" resolve | tail -n1)"
+	[[ ${revision} =~ ^[0-9a-f]{40}$ ]] || {
+		echo "container:sync: could not determine the selected revision" >&2
+		return 1
+	}
 	cid="$("$@" container inspect --format '{{.Id}}' "${name}")" || return 1
 	check_runtime "${cid}" "$@" || return $?
 	# The compiler cache lives on the guest's own build volume (project guests get the same check
@@ -256,6 +281,18 @@ bootstrap_default_guest() {
 		echo "run mise run container:up --target ${target} --host ${host}" >&2
 		return 5
 	fi
+	workspace_op "${ref}" "${revision}" "${policy_blob}" show |
+		floor_only=true bootstrap_phase2 "${revision}" "${cid}" "$@" || rc=$?
+	if ((rc)); then
+		echo "container:sync: guest mise preflight for ${revision} failed (rc=${rc}); /workspace was not moved" >&2
+		if ((rc == 5)); then echo "run mise run container:up --target ${target} --host ${host}" >&2; fi
+		return "${rc}"
+	fi
+	head_sha="$(workspace_op "${ref}" "${revision}" "${policy_blob}" | tail -n1)"
+	[[ ${head_sha} == "${revision}" ]] || {
+		echo "container:sync: could not check out ${revision}" >&2
+		return 1
+	}
 	floor_only=false bootstrap_phase2 "${head_sha}" "${cid}" "$@"
 }
 
@@ -491,30 +528,16 @@ finish_project_sync() {
 }
 
 sync_pc() {
-	local head_sha
-	head_sha="$(printf '%s\n' "$(declare -f checkout_workspace)" 'checkout_workspace "$@"' |
-		ssh -o BatchMode=yes "${host}" "bash -se -- '${ref}' '${sha}' '${policy_blob}'" | tail -n1)"
-	[[ ${head_sha} =~ ^[0-9a-f]{40}$ ]] || {
-		echo "container:sync: could not determine the checked-out revision" >&2
-		exit 1
-	}
-	bootstrap_default_guest "${head_sha}" env "DOCKER_HOST=ssh://${host}" docker
+	bootstrap_default_guest env "DOCKER_HOST=ssh://${host}" docker
 	sync_clients pc
 }
 
 sync_mac() {
-	local head_sha
 	if [[ "$(uname -s)" != "Darwin" ]]; then
 		echo "mac Docker Desktop target must run on macOS" >&2
 		exit 1
 	fi
-
-	head_sha="$(checkout_workspace "${ref}" "${sha}" "${policy_blob}")"
-	[[ ${head_sha} =~ ^[0-9a-f]{40}$ ]] || {
-		echo "container:sync: could not determine the checked-out revision" >&2
-		exit 1
-	}
-	bootstrap_default_guest "${head_sha}" env -u DOCKER_HOST docker --context desktop-linux
+	bootstrap_default_guest env -u DOCKER_HOST docker --context desktop-linux
 	sync_clients mac
 }
 

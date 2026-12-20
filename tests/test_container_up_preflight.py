@@ -129,6 +129,11 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
           printf '0\\n'; exit 0 ;;
         '{{index .Config.Labels "io.dotfiles-v2.cuda"}}') printf '%s\\n' "$singleton_cuda"; exit 0 ;;
         '{{.State.Paused}}') [ "${ALREADY_PAUSED:-false}" = true ] && printf 'true\\n' || printf 'false\\n'; exit 0 ;;
+        # Restart backoff as sampled on pc: Running=true, Restarting=true, Pid 0, and docker top/exec/pause refused.
+        '{{.State.Restarting}}|{{.State.Pid}}|{{len .ExecIDs}}')
+          if [ "${RESTARTING:-false}" = true ]; then printf 'true|%s|%s\\n' "${RESTART_PID:-0}" "${RESTART_EXECS:-0}"
+          else printf 'false|4242|0\\n'; fi
+          exit 0 ;;
         '{{.State.Running}}')
           printf '%s\\n' "$singleton_running"
           # The snapshot is complete only after its last read.
@@ -141,6 +146,11 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
     fi
   fi
   exit 1
+fi
+if [ "${1:-}" = top ] || [ "${1:-}" = pause ]; then
+  if [ "${RESTARTING:-false}" = true ]; then
+    echo "Error response from daemon: Container ${3:-${2:-}} is restarting, wait until the container is running" >&2; exit 1
+  fi
 fi
 if [ "${1:-}" = top ]; then
   # Like Docker, a ps column list without pid is an error.
@@ -559,6 +569,41 @@ def test_recreate_fails_closed_when_the_session_query_fails(tmp_path: Path) -> N
     assert "WARN" in result.stderr
     assert not any("rm -f" in args for _, args in _records(log))
     assert not _pending(env, "pc").exists()
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_a_crash_looping_guest_with_no_sessions_is_replaced(
+    tmp_path: Path, target: str
+) -> None:
+    # #1051: a guest in restart backoff reports Running=true and the daemon refuses `docker top`;
+    # with Pid 0 and no exec session there is nothing to keep, so the recreate proceeds.
+    env, log = _harness(tmp_path)
+    result = _run(target, {**env, "SIMULATE_EXISTING": "true", "RESTARTING": "true"})
+
+    commands = [args for _, args in _records(log)]
+    assert any("rm -f existing-container-id" in args for args in commands), (
+        result.stderr
+    )
+    assert not any(args.startswith(("top ", "pause ")) for args in commands)
+    assert "is crash-looping" in result.stderr
+    assert "cannot be ruled out" not in result.stderr
+    assert not _pending(env, target).exists()
+
+
+@pytest.mark.parametrize(
+    "extra", [{"RESTART_EXECS": "1"}, {"RESTART_PID": "77"}], ids=["exec", "pid"]
+)
+def test_a_restarting_guest_that_reports_a_session_still_refuses(
+    tmp_path: Path, extra: dict[str, str]
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc", {**env, "SIMULATE_EXISTING": "true", "RESTARTING": "true", **extra}
+    )
+
+    assert result.returncode != 0
+    assert "live sessions cannot be ruled out" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
 
 
 def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) -> None:

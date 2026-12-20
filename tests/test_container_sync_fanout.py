@@ -49,6 +49,8 @@ t=mac
 [ -n "${DOCKER_HOST:-}" ] && t=pc
 other=pc
 [ "$t" = pc ] && other=mac
+# The floor preflight (`exec -i`) feeds the selected revision's mise config on stdin; read it like the guest does.
+case " $* " in *" exec -i "*) cat >/dev/null ;; esac
 echo "$*" | head -n1 >> "$FAKE_DIR/exec-$t"
 echo $$ > "$FAKE_DIR/pid-$t"
 : > "$FAKE_DIR/started-$t"
@@ -196,7 +198,18 @@ class Rig:
         shutil.copyfile(
             policy_dir / "host-equivalent.jq", seed / "docker/ubuntu/host-equivalent.jq"
         )
-        _git("add", "f", "docker/ubuntu/host-equivalent.jq", cwd=seed)
+        # The floor preflight reads the selected revision's mise config before the checkout moves (#1051).
+        (seed / "unix/home/.config/mise").mkdir(parents=True)
+        (seed / "unix/home/.config/mise/config.toml").write_text(
+            'min_version = "2026.1.1"\n'
+        )
+        _git(
+            "add",
+            "f",
+            "docker/ubuntu/host-equivalent.jq",
+            "unix/home/.config/mise/config.toml",
+            cwd=seed,
+        )
         _git(
             "-c",
             "user.name=t",
@@ -395,9 +408,10 @@ def test_all_runs_both_targets_concurrently_with_native_grouped_output(
     assert pc_idx and mac_idx
     assert "=== container:sync [pc] (rc=0) ===" in out.splitlines()
     assert "=== container:sync [mac] (rc=0) ===" in out.splitlines()
-    # no recursion: exactly one exec per target, with the forwarded ref
-    assert len((rig.dir / "exec-pc").read_text().splitlines()) == 1
-    assert len((rig.dir / "exec-mac").read_text().splitlines()) == 1
+    # no recursion: per target exactly the floor preflight (exec -i, before the checkout moves) then one main phase
+    for t in ("pc", "mac"):
+        execs = (rig.dir / f"exec-{t}").read_text().splitlines()
+        assert [" exec -i " in f" {e}" for e in execs] == [True, False], execs
 
 
 def test_each_targets_output_stays_grouped_in_label_order(rig: Rig) -> None:

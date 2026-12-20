@@ -1,2 +1,10 @@
 #!/bin/sh
-case "$1" in ps) echo '{"Names":"dotfiles-v2","State":"running","Status":"Up 2 hours"}' ;; exec) echo "2026.12.6 linux-x64" ;; esac
+# A guest below the pin, plus a crash-looping one exec cannot reach (State and RestartCount as docker inspect prints them).
+case "$1" in
+ps)
+	echo '{"Names":"dotfiles-v2","State":"running","Status":"Up 2 hours"}'
+	echo '{"Names":"proj-crashloop","State":"restarting","Status":"Restarting (1) 3 seconds ago"}'
+	;;
+exec) echo "2026.12.6 linux-x64" ;;
+inspect) printf '%s\n' '[{"State": {"Status": "restarting", "Running": true, "Restarting": true, "Pid": 0}, "RestartCount": 5}]' ;;
+esac
