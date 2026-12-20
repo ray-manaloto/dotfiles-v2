@@ -350,6 +350,16 @@ def _reclaim_problems(
             and r.get("target") == target
         ]
         if not reports:
+            # A run that failed before any target report (only errors[]) is a failed run, never skipped
+            # in favour of an older success.
+            errors = [e for e in response.get("errors") or [] if isinstance(e, dict)]
+            if not response.get("reports") and errors:
+                when = record.get("timestamp") or "an unknown time"
+                return [
+                    f"host:reclaim run at {when} failed before reporting ({e.get('code')}: {e.get('message')}); "
+                    f"fix: {RECLAIM_FIX}"
+                    for e in errors
+                ]
             continue
         ns = record.get("timestamp_unix_ns")
         if not isinstance(ns, int):

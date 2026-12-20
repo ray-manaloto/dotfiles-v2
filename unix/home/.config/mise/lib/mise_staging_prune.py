@@ -133,7 +133,9 @@ def _worktree_refs() -> Iterator[tuple[Path, Path]]:
                 yield cfg, target
 
 
-def _linux_process_refs(proc: Path) -> Iterator[tuple[str, Path]]:
+def _linux_process_refs(
+    proc: Path, uninspectable: list[tuple[str, str]] | None = None
+) -> Iterator[tuple[str, Path]]:
     for number in _live_pids():
         pid = proc / number
         for field in ("cwd", "exe"):
@@ -145,11 +147,37 @@ def _linux_process_refs(proc: Path) -> Iterator[tuple[str, Path]]:
                     raise
                 break
             except PermissionError:
-                # A non-dumpable own-UID process (sshd-session after its privilege drop) hides cwd and
-                # exe from its own user. Failing the whole scan on it skipped every pc prune (2026-12).
-                # Count it as no reference here; its command line is still matched below (ps scan).
-                continue
+                # A non-dumpable own-UID process (sshd-session, systemd --user, a setcap btop) hides cwd
+                # and exe from its own user; failing the whole scan on it skipped every pc prune (2026-12).
+                # Its comm name stays readable: the caller keeps any candidate holding an executable of
+                # that name, so an uninspectable process never frees an install it may run from.
+                if uninspectable is None:
+                    raise
+                try:
+                    comm = (pid / "comm").read_text(encoding="utf-8").strip()
+                except FileNotFoundError:
+                    if number in _live_pids():
+                        raise
+                    break
+                if not comm:
+                    raise ValueError(
+                        f"PID {number}: unreadable cwd/exe and an empty comm"
+                    ) from None
+                uninspectable.append((f"PID {number}", comm))
+                break
             yield f"PID {pid.name} {field}", target
+
+
+def _holds_executable_named(install: Path, comm: str) -> bool:
+    """Whether an install has a top-level or bin/ entry whose name starts like comm (15-char kernel name)."""
+    for directory in (install, install / "bin"):
+        try:
+            with os.scandir(directory) as entries:
+                if any(entry.name[:15] == comm for entry in entries):
+                    return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+    return False
 
 
 def _live_pids() -> set[str]:
@@ -212,10 +240,11 @@ def _mac_process_refs() -> Iterator[tuple[str, Path]]:
 
 
 def _is_version_alias(installs: Path, link: Path) -> bool:
-    """mise's own version-prefix link: installs/<tool>/<prefix> pointing at a sibling version dir.
+    """mise's own runtime link: installs/<tool>/<prefix> -> ./<prefix>.<rest> or installs/<tool>/latest.
 
-    mise writes `installs/tombi/1.11 -> ./1.11.4` (and `latest`) for every install and rewrites or
-    drops them itself, so they are never an outside reference that should keep the version.
+    mise writes `installs/tombi/1.11 -> ./1.11.4`, `1 -> ./1.11.4` and `latest` for every install and
+    rewrites or drops them itself, so they never keep a version. Any other link, even a sibling one a
+    person made (`installs/tombi/pinned -> ./1.11.4`), still counts as a reference.
     """
     if link.parent.parent != installs:
         return False
@@ -223,7 +252,10 @@ def _is_version_alias(installs: Path, link: Path) -> bool:
         destination = link.readlink()
     except OSError:
         return False
-    return Path(os.path.normpath(link.parent / destination)).parent == link.parent
+    target = Path(os.path.normpath(link.parent / destination))
+    if target.parent != link.parent:
+        return False
+    return link.name == "latest" or target.name.startswith(f"{link.name}.")
 
 
 def install_reference_reasons(
@@ -256,14 +288,22 @@ def install_reference_reasons(
             if root == installs and _is_version_alias(installs, source):
                 continue
             record_link(source, target)
+    uninspectable: list[tuple[str, str]] = []
     if sys.platform == "darwin":
         processes = _mac_process_refs()
     elif sys.platform.startswith("linux"):
-        processes = _linux_process_refs(Path("/proc"))
+        processes = _linux_process_refs(Path("/proc"), uninspectable)
     else:
         raise ValueError(f"unsupported process scan on {sys.platform}")
     for process, target in processes:
         record(process, target)
+    for process, comm in uninspectable:
+        for candidate in by_path.values():
+            if _holds_executable_named(candidate, comm):
+                reasons.setdefault(
+                    candidate,
+                    f"{process} (cwd/exe unreadable; runs a program named {comm})",
+                )
     ps_lines, ps_err = _collect_ps_cmdlines()
     if ps_lines is None:
         raise ValueError(ps_err)

@@ -171,14 +171,20 @@ run = '''
 if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; exit 0; fi
 case "$(uname -s)" in Darwin) os_default="$HOME/Library/Caches/mise" ;; *) os_default="${XDG_CACHE_HOME:-$HOME/.cache}/mise" ;; esac
 resolved=$(MISE_AUTO_INSTALL=0 mise cache path 2>/dev/null) || resolved=
-uid=$(id -u); bad=0
-for d in $(printf '%s\n%s\n%s\n' "${MISE_CACHE_DIR:-}" "$resolved" "$os_default" | awk 'NF && !seen[$0]++'); do
-  [ -d "$d" ] || continue
-  n=$(find "$d" ! -user "$uid" 2>/dev/null | wc -l | tr -d ' ')
-  [ "$n" -eq 0 ] && continue
-  first=$(find "$d" ! -user "$uid" 2>/dev/null | head -1)
-  echo "mise-cache-writable: $n entries in $d are not owned by $(id -un) (first: $first); fix (needs your password): sudo chown -R \"\$(id -un)\" \"$d\"" >&2
-  bad=1
+uid=$(id -u); user=$(id -un); bad=0; seen=
+for d in "${MISE_CACHE_DIR:-}" "$resolved" "$os_default"; do
+  [ -n "$d" ] && [ -d "$d" ] || continue
+  case "|$seen|" in *"|$d|"*) continue ;; esac
+  seen="$seen|$d"
+  list=$(find "$d" ! -user "$uid" 2>/dev/null); rc=$?
+  n=$(printf '%s' "$list" | grep -c .)
+  if [ "$n" -gt 0 ]; then
+    echo "mise-cache-writable: $n entries in $d are not owned by $user (first: $(printf '%s\n' "$list" | head -1)); fix (needs your password): sudo chown -R \"\$(id -un)\" \"$d\"" >&2
+    bad=1
+  elif [ "$rc" -ne 0 ]; then
+    echo "mise-cache-writable: find could not read all of $d (exit $rc), so ownership is unproven; inspect with: find \"$d\" ! -user \"$user\"" >&2
+    bad=1
+  fi
 done
 exit "$bad"
 '''

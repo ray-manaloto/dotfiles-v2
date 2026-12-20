@@ -164,6 +164,30 @@ def touches_kept(rows):
     return bool(kept_installs(rows))
 
 
+_REMOVE_LINE = re.compile(r"\bremove ((?:~|/).+?)\s*$", re.MULTILINE)
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def uninstall_targets(mise, spec, env):
+    """The paths `mise uninstall --dry-run <spec>` would remove, or None when the dry run fails."""
+    try:
+        probe = subprocess.run(
+            [*mise, "uninstall", "--dry-run", spec],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if probe.returncode != 0:
+        return None
+    text = _ANSI.sub("", f"{probe.stdout}\n{probe.stderr}")
+    # mise shows paths under HOME as ~/...
+    return [home / match[2:] if match.startswith("~/") else Path(match) for match in _REMOVE_LINE.findall(text)]
+
+
 def run_step(name, argv, **kwargs):
     """Run one cleanup command; a failure is recorded and the later sections still run."""
     try:
@@ -232,7 +256,7 @@ if apply:
             # Per candidate: a kept installation protects only itself. A tool with nothing kept goes
             # through native `mise prune <tool>`; a tool with some versions kept loses only the others.
             whole: list[str] = []
-            partial: list[str] = []
+            partial: list[tuple[str, Path]] = []
             for tool, rows in sorted(tools.items()):
                 if not rows or tool.startswith("-"):
                     continue
@@ -244,7 +268,7 @@ if apply:
                     version = row["version"]
                     if not isinstance(version, str) or not version or version.startswith("-"):
                         raise ValueError(f"invalid mise version for {tool}")
-                    partial.append(f"{tool}@{version}")
+                    partial.append((f"{tool}@{version}", Path(row["install_path"])))
         except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError) as exc:
             # The reference check could not run: prune nothing, and the run fails rather than pass as clean.
             print(f"ERROR native tool prune: reference check failed: {exc}")
@@ -254,7 +278,19 @@ if apply:
             continue
         if whole:
             run_step("mise prune", [*mise, "prune", "--yes", *whole], env=env)
-        for spec in partial:
+        for spec, install in partial:
+            # `mise uninstall tool@1.2` falls back to a fuzzy match (1.2.3) when 1.2 is gone, so the
+            # dry run must name exactly this install, and no other version dir, before the real run.
+            removes = uninstall_targets(mise, spec, env)
+            real = Path(os.path.realpath(install))
+            real_installs = Path(os.path.realpath(installs_dir))
+            removed = [Path(os.path.realpath(path)) for path in removes or []]
+            if not removes or real not in removed or any(
+                path != real and path.is_relative_to(real_installs) for path in removed
+            ):
+                failures.append(f"mise uninstall {spec}: dry run would not remove exactly {install} ({removes})")
+                print(f"ERROR mise uninstall {spec}: dry run would not remove exactly {install}; skipped")
+                continue
             run_step(f"mise uninstall {spec}", [*mise, "uninstall", "--yes", spec], env=env)
     if not run_step("mise cache prune", ["mise", "-C", str(home), "cache", "prune"]):
         print(

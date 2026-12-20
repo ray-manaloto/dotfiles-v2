@@ -174,6 +174,36 @@ def test_check_fails_on_a_missing_or_stale_record(tmp_path: Path, capsys) -> Non
     assert "no applying host:reclaim run for vm" in capsys.readouterr().err
 
 
+def test_check_surfaces_a_reclaim_run_that_failed_before_any_report(
+    tmp_path: Path, capsys
+) -> None:
+    log = _write(tmp_path / "m.jsonl", json.dumps(_rec(_at(10, 4))))
+    errored = json.dumps(
+        {
+            "timestamp": md.stamp(_at(10, 9)),
+            "timestamp_unix_ns": _at(10, 9),
+            "response": {
+                "reports": [],
+                "errors": [
+                    {"code": "ERR_COMMAND_FAILED", "message": "registry unreadable"}
+                ],
+            },
+        }
+    )
+    reclaim = _write(
+        tmp_path / "r.jsonl",
+        _reclaim_line(
+            _at(10, 4, 41), "mac", [{"source": "npm_cache", "status": "applied"}]
+        ),
+        errored,
+    )
+    assert md.check(log, reclaim, "mac", now_ns=_at(10, 13)) == 1
+    assert (
+        "failed before reporting (ERR_COMMAND_FAILED: registry unreadable)"
+        in capsys.readouterr().err
+    )
+
+
 def test_lines_backwards_reads_across_chunks(tmp_path: Path) -> None:
     path = _write(tmp_path / "f", *(f"line{i}" for i in range(50)))
     assert [b.decode() for b in md._lines_backwards(path, chunk=7)] == [

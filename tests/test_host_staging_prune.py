@@ -557,8 +557,11 @@ def test_kernel_process_paths(tmp_path, monkeypatch, platform):
     assert {target for _, target in paths} == {cwd, exe}
 
 
-@pytest.mark.parametrize("same_uid", [False, True])
-def test_process_permission_scope(tmp_path, monkeypatch, same_uid):
+@pytest.mark.parametrize(
+    ("same_uid", "comm", "orphaned"),
+    [(False, "", True), (True, "sshd-session", True), (True, "aube", False)],
+)
+def test_process_permission_scope(tmp_path, monkeypatch, same_uid, comm, orphaned):
     monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
     import mise_staging_prune as staging
 
@@ -573,6 +576,7 @@ def test_process_permission_scope(tmp_path, monkeypatch, same_uid):
         return subprocess.CompletedProcess(cmd, 0, output, "")
 
     original = Path.readlink
+    original_read_text = Path.read_text
 
     def readlink(path):
         if path.parent == Path("/proc/102"):
@@ -581,17 +585,23 @@ def test_process_permission_scope(tmp_path, monkeypatch, same_uid):
             return Path("/bin/sh")
         return original(path)
 
+    def read_text(path, *args, **kwargs):
+        if path == Path("/proc/102/comm"):
+            return f"{comm}\n"
+        return original_read_text(path, *args, **kwargs)
+
     monkeypatch.setattr(staging.sys, "platform", "linux")
     monkeypatch.setattr(staging, "_worktree_refs", lambda: iter(()))
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(Path, "readlink", readlink)
+    monkeypatch.setattr(Path, "read_text", read_text)
     orphans, errors = staging.find_orphaned_mise_staging_dirs(
         fx["installs_dir"], fx["home"]
     )
-    # A non-dumpable own-UID process (pc's sshd-session) hides its cwd/exe: it is no reference,
-    # never a failed scan that skips the whole prune.
+    # A non-dumpable own-UID process (pc's sshd-session) hides its cwd/exe: it never fails the scan,
+    # and it keeps only a candidate that holds an executable named like its comm (`aube` here).
     assert errors == []
-    assert fx["orphan_dir"] in orphans
+    assert (fx["orphan_dir"] in orphans) is orphaned
 
 
 @pytest.mark.parametrize("protected_version", [False, True])
@@ -1212,6 +1222,9 @@ def test_mise_version_alias_is_not_a_reference(tmp_path: Path, monkeypatch) -> N
     (tombi / "1.11.4").mkdir(parents=True)
     (tombi / "1.11").symlink_to("./1.11.4")
     (tombi / "latest").symlink_to("./1.11.4")
+    # A sibling link a person made (not a version prefix) is a real reference.
+    (installs / "taplo" / "1.0.0").mkdir(parents=True)
+    (installs / "taplo" / "pinned").symlink_to("./1.0.0")
     python = installs / "python" / "3.12.1"
     python.mkdir(parents=True)
     pipx = installs / "pipx-tool" / "1.0" / "venv"
@@ -1228,9 +1241,20 @@ def test_mise_version_alias_is_not_a_reference(tmp_path: Path, monkeypatch) -> N
     monkeypatch.setattr(staging, "_collect_ps_cmdlines", lambda: ([], None))
     monkeypatch.setattr(staging, "_collect_launchagent_refs", lambda _h: ([], None))
     kept = staging.install_reference_reasons(
-        installs, home, [tombi / "1.11.4", python, installs / "age-7newbu5w"]
+        installs,
+        home,
+        [
+            tombi / "1.11.4",
+            python,
+            installs / "age-7newbu5w",
+            installs / "taplo" / "1.0.0",
+        ],
     )
-    assert set(kept) == {python, installs / "age-7newbu5w"}
+    assert set(kept) == {
+        python,
+        installs / "age-7newbu5w",
+        installs / "taplo" / "1.0.0",
+    }
 
 
 def test_host_prune_prunes_per_candidate_and_runs_every_section(tmp_path: Path) -> None:
@@ -1242,12 +1266,15 @@ def test_host_prune_prunes_per_candidate_and_runs_every_section(tmp_path: Path) 
     kept = installs / "python" / "3.11.0"
     free = installs / "python" / "3.10.0"
     alias_only = installs / "tombi" / "1.11.4"
-    for path in (kept, free, alias_only):
+    node_kept = installs / "node" / "20.1.0"
+    node_free = installs / "node" / "20.0"
+    for path in (kept, free, alias_only, node_kept, node_free):
         path.mkdir(parents=True)
     (installs / "tombi" / "1.11").symlink_to("./1.11.4")
     local_bin = fx["home"] / ".local" / "bin"
     local_bin.mkdir(parents=True)
     (local_bin / "python3.11").symlink_to(kept)
+    (local_bin / "node20").symlink_to(node_kept)
     calls = tmp_path / "mise.calls"
     prunable = {
         "python": [
@@ -1255,6 +1282,10 @@ def test_host_prune_prunes_per_candidate_and_runs_every_section(tmp_path: Path) 
             {"version": "3.10.0", "install_path": str(free)},
         ],
         "tombi": [{"version": "1.11.4", "install_path": str(alias_only)}],
+        "node": [
+            {"version": "20.1.0", "install_path": str(node_kept)},
+            {"version": "20.0", "install_path": str(node_free)},
+        ],
     }
     _write_exec(
         bin_dir / "mise",
@@ -1265,6 +1296,9 @@ case " $* " in
   *" ls --installed --json "*) printf '{{}}' ;;
   *" doctor --json "*) printf '{{}}' ;;
   *" cache prune "*) echo "failed to remove: Permission denied (os error 13)" >&2; exit 1 ;;
+  *" uninstall --dry-run python@3.10.0 "*) echo "mise python@3.10.0   remove ~/{free.relative_to(fx["home"])}" >&2 ;;
+  # A fuzzy match (20.0 -> 20.1.0): the dry run names the kept install, so the real run must not happen.
+  *" uninstall --dry-run node@20.0 "*) echo "mise node@20.1.0   remove {node_kept}" >&2 ;;
   *) exit 0 ;;
 esac
 """,
@@ -1307,6 +1341,8 @@ printf '%s\\n' '/bin/zsh -i'
         "python@3.11.0" in line or line.endswith("prune --yes python") for line in lines
     ), lines
     assert f"KEEP  installation: {kept}" in proc.stdout
+    assert not any(line.endswith("uninstall --yes node@20.0") for line in lines), lines
+    assert "mise uninstall node@20.0: dry run would not remove exactly" in proc.stderr
     assert "FAILED mise cache prune: exit 1" in proc.stderr
     # Sections after the cache prune still ran: reshim and the staging prune.
     assert any(line.endswith("reshim --force") for line in lines), lines
