@@ -2196,17 +2196,16 @@ def test_env_publish_rolls_back_after_an_ambiguous_ssh_failure(tmp_path: Path) -
 
 
 def test_env_publish_never_applies_an_earlier_runs_backup(tmp_path: Path) -> None:
-    """A backup an unfinished earlier run left is refused, and this run's rollback does not apply it."""
+    """A backup an earlier run left never blocks a publish, and this run's rollback restores its own backup, not it."""
     (tmp_path / "etc").mkdir()
     (tmp_path / "etc/env.sh").write_text("current\n")
     (tmp_path / "etc/env.sh.prev.1.2").write_text("stale\n")
     res = _env_publish_script(
-        tmp_path, "trap finish_project EXIT\npublish_guest_env pc || exit 1"
+        tmp_path, "trap finish_project EXIT\npublish_guest_env pc\nexit 1"
     )
-    assert res.returncode == 1
-    assert "left by an earlier container:up" in res.stderr
+    assert res.returncode == 1, res.stderr
     assert (tmp_path / "etc/env.sh").read_text() == "current\n"
-    assert (tmp_path / "etc/env.sh.prev.1.2").read_text() == "stale\n"
+    assert not list((tmp_path / "etc").glob("env.sh.prev*"))
 
 
 def test_env_publish_restores_an_already_stopped_old_guest(tmp_path: Path) -> None:
