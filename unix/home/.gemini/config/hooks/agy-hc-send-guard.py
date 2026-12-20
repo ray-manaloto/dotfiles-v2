@@ -379,7 +379,7 @@ def _check_hooks_json(path: Path) -> None:
     cmd = inner[0].get("command", "") if isinstance(inner[0], dict) else ""
     if not isinstance(cmd, str) or "agy-hc-send-guard.py" not in cmd:
         raise AssertionError(f"unexpected hook command: {cmd!r}")
-    if cmd.startswith("/") or "/Users/" in cmd:
+    if cmd.removeprefix("/usr/bin/python3 ").startswith("/") or "/Users/" in cmd:
         raise AssertionError(
             f"hook command must be portable relative path, got: {cmd!r}"
         )
