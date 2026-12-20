@@ -263,6 +263,8 @@ def lex(command: str) -> list[object]:
     def flush() -> None:
         nonlocal w
         if w is not None:
+            if "\x00" in w.text:  # an argv string ends at NUL, as the shell passes it
+                w.text = w.text.split("\x00", 1)[0]
             if out and out[-1] == "<<":
                 text = w.text
                 strip = text.startswith("-") and not w.quoted
@@ -552,8 +554,6 @@ def _check_gh(args: list[Word], cwd: str, preceded: bool, via_xargs: bool) -> No
 
     if read_file:
         for tok in args:
-            if tok.text == "--":
-                break
             if tok.text.partition("=")[0] in ("--output", "--clobber") or (
                 tok.text.startswith("-")
                 and not tok.text.startswith("--")
@@ -567,8 +567,6 @@ def _check_gh(args: list[Word], cwd: str, preceded: bool, via_xargs: bool) -> No
 
     if close:
         for tok in args:
-            if tok.text == "--":
-                break
             if tok.text.partition("=")[0] == "--delete-branch" or (
                 tok.text.startswith("-")
                 and not tok.text.startswith("--")
@@ -581,8 +579,6 @@ def _check_gh(args: list[Word], cwd: str, preceded: bool, via_xargs: bool) -> No
 
     for k, tok in enumerate(args):
         nxt = args[k + 1] if k + 1 < len(args) else None
-        if tok.text == "--":
-            break
         name, eq, val = tok.text.partition("=")
         if name in FILE_LONG:
             if eq:
@@ -689,8 +685,13 @@ def _check_line(command: str, cwd: str, depth: int, mentions_gh: bool) -> None:
             check(words[1].text, cwd, depth + 1)
         if mentions_gh and names[0] in (".", "source"):
             raise Refuse("sourcing a file in a gh command line cannot be checked")
+        gh_at = next((k for k, n in enumerate(names) if n == "gh"), len(names))
         shell_at = next(
-            (k for k, n in enumerate(names) if n in SHELLS and not words[k].dynamic),
+            (
+                k
+                for k, n in enumerate(names[:gh_at])
+                if n in SHELLS and not words[k].dynamic
+            ),
             None,
         )
         if shell_at is not None:
@@ -730,7 +731,7 @@ def _check_line(command: str, cwd: str, depth: int, mentions_gh: bool) -> None:
                         "a shell reading a script from a file, a pipe or a variable that could hold a gh "
                         "command cannot be checked"
                     )
-        for k, n in enumerate(names):
+        for k, n in enumerate(names[:gh_at]):
             if n in STRING_RUNNERS and not words[k].dynamic:
                 for w in words[k + 1 :]:
                     if _mentions_gh(w.text):
@@ -764,8 +765,12 @@ def _check_line(command: str, cwd: str, depth: int, mentions_gh: bool) -> None:
                     "a computed command with a computed or missing subcommand could run gh with any flags"
                 )
             if (name == "gh" and not word.dynamic) or noun in GUARDED_NOUNS:
+                subst = any(w.subs for w in list(argv) + list(targets))
                 _check_gh(
-                    words[idx + 1 :], cwd, preceded or chdir, "xargs" in names[:idx]
+                    words[idx + 1 :],
+                    cwd,
+                    preceded or chdir or subst,
+                    "xargs" in names[:idx],
                 )
                 break
         preceded = True

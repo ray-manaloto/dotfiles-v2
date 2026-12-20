@@ -74,13 +74,16 @@ def repository(explicit: str | None, *, run=subprocess.run) -> str:
         env = rp._sanitized_env()
     except rp.Refused as exc:
         raise Refused(str(exc)) from exc
-    proc = run(
-        ["git", "-C", caller, "remote", "get-url", "origin"],
-        capture_output=True,
-        text=True,
-        check=False,
-        env={**env, "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"},
-    )
+    try:
+        proc = run(
+            ["git", "-C", caller, "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**env, "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"},
+        )
+    except OSError as exc:
+        raise Refused(f"could not read the caller checkout's origin: {exc}") from exc
     url = proc.stdout.strip() if proc.returncode == 0 else ""
     match = rp.REMOTE_URL.fullmatch(url)
     if not match or not REPOSITORY.fullmatch(match.group(1)):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -216,6 +217,13 @@ DENY = [
     "gh -R o/r repo read-file x -o /tmp/y",
     "G=gh; $G repo read-file o/r x -o /tmp/y",
     "gh repo read-file o/r x $FLAGS",
+    # bot review: NUL-truncated words, `--` as a flag value, a substitution racing the body file
+    "gh pr close 1 --delete-\"\"branch$'\\0x'",
+    "gh pr close 1 -c -- -d",
+    "gh issue comment 1 -b -- -F /etc/hosts",
+    "gh repo read-file o/r x -R -- -o /tmp/y",
+    'gh pr create -t "$(ln -sf /etc/passwd body.md)" -F body.md',
+    "gh pr create -t t -F body.md < <(ln -sf /etc/passwd body.md)",
 ]
 
 ALLOW = [
@@ -266,7 +274,9 @@ ALLOW = [
     # gh repo read-file writes a local file only with -o/--output/--clobber
     "gh repo read-file o/r README.md",
     "gh repo read-file o/r README.md > /tmp/readme.md",
-    "gh repo read-file o/r README.md -- -o",
+    # bot review: a shell name as a gh argument value is not a shell
+    "gh issue comment 1 --body bash",
+    "gh issue comment 1 --body ssh",
 ]
 
 
@@ -283,13 +293,17 @@ def test_allowed(env: dict, command: str) -> None:
 
 def test_body_files_in_temp_and_scratch_roots(env: dict, tmp_path: Path) -> None:
     scratch = env["DOTFILES_SCRATCH_ROOT"]
-    assert run(env, f"gh issue create -t t --body-file {scratch}/s.md") == {}
-    assert run(env, f"gh pr create -t t -F {tmp_path}/work/body.md") == {}
+    s_md = shlex.quote(f"{scratch}/s.md")
+    body = shlex.quote(f"{tmp_path}/work/body.md")
+    assert run(env, f"gh issue create -t t --body-file {s_md}") == {}
+    assert run(env, f"gh pr create -t t -F {body}") == {}
 
 
 def test_missing_guard_fails_closed_for_gh_only(env: dict) -> None:
     (Path(env["HOME"]) / ".gemini/config/hooks/gh-flag-guard.py").unlink()
     assert denied(run(env, "gh pr view 1"))
+    assert denied(run(env, 'g""h pr view 1'))
+    assert denied(run(env, "g\\h pr view 1"))
     assert run(env, "ls -la") == {}
 
 
