@@ -39,6 +39,10 @@ Report findings with severity (critical/high/medium/low/nit) and exact file:line
    task, proven by one red and one green run in the PR body.
 6. **Live vs static**: a live end-state claim asserted by a unit test instead of a
    live gate task or deep doctor row.
+7. **Values defined once** (`~/.agents/review-standards.md`): a version pin, path, port,
+   URL or name the diff adds or changes as a second literal copy instead of reading its
+   one definition (mise `[env]`, `[vars]` or a template), and a `single_source` line
+   that is missing, TODO or contradicts the diff. Name both sites.
 
 You have no shell: the caller supplies the diff, the head sha, and the gate/check
 results as input. Read repository files with read/grep/glob to verify every finding

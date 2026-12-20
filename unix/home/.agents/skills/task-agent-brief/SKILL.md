@@ -60,6 +60,9 @@ Required in every harness: run the `verification-altitude-reviewer` read-only on
 the repo path ending `opencode/agents/verification-altitude-reviewer.md` as its instructions (OpenCode runs the agent
 natively on a free model; Claude, Codex and agy run a read-only subagent with that file; no per-harness copies).
 Record its verdict in `verification_altitude.note` (`verification-altitude-reviewer: ok` or `n findings`, each addressed).
+Fill `single_source` too: name each version pin, path, port, URL or name the diff adds or changes and its one defining
+site (mise `[env]`, `[vars]` or a template; review-standards "Values defined once"), and add a recurring value to
+`assets/single-source.json` so the `single-source-literals` doctor check watches it.
 **Verification budget (#844).** A check of live or repo state is a `run =` shell line in `[doctor.checks.*]`, an hk builtin or a short shell task. New lines under `tests/`, `tasks/py/doctor_checks.py` or `tests/fixtures/doctor-canaries/` need a written justification that the change tests logic in our own code (a `Verification-Justification: <reason>` commit trailer; the `verification-budget` pre-push step fails on net growth without one). Put that line in the last paragraph of the commit message, directly next to `Co-Authored-By:` with no blank line between them: git parses trailers only from the final paragraph, so a line in an earlier paragraph is ignored and the step fails (the failure now names such a line). Proof for a state check is one red and one green run pasted in the PR body.
 
 Batch review fixes into one push. Loop: commit, review that exact sha, fix every critical, high, and medium
@@ -110,7 +113,7 @@ any later commit moves HEAD, so return to step 3 and redo steps 4 and 5.
   `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template --head <committed sha> --review-report <path>`
   and fill it. The template, `schemas/stage1_findings.schema.json` and the Stage 1
   section of `docs/shipping/review-and-receipts.md` define every field; read those, not memory. The `research` array must list
-  all eight routes (`local`, `history`, `openwiki`, `ctx7`, `exa`, `firecrawl`, `last30days`, `github`); the template emits them with `TODO`. Fill `verification_altitude` per the `verification-altitude` skill.
+  all eight routes (`local`, `history`, `openwiki`, `ctx7`, `exa`, `firecrawl`, `last30days`, `github`); the template emits them with `TODO`. Fill `verification_altitude` per the `verification-altitude` skill and `single_source` per step 3.
 - `head` is the exact committed sha under review, so commit before each round.
 - For any degraded last30days source, run `last30days-browser-fallback`. Mark the source
   error in the last30days note and add a `browser-<tool>` entry with visits and outcomes.

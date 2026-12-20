@@ -1,0 +1,29 @@
+{
+  "$schema": "../../../../../schemas/single_source.schema.json",
+  "doctor_mode": "warn",
+  "exclude": [
+    "*.md",
+    "openwiki",
+    "inventory",
+    "tests",
+    "*.lock",
+    "unix/home/.config/mise/assets/single-source.json"
+  ],
+  "entries": [
+    {
+      "name": "mise-version",
+      "define": "^MISE_VER=\"([^\"]+)\"",
+      "home": "MISE_VER in one installer script (#1054); FROM and mise-action version: lines stay for Renovate, kept equal by mise-version-parity"
+    },
+    {
+      "name": "mise-floor",
+      "define": "^min_version = \"([^\"]+)\"",
+      "home": "min_version in one mise config; other readers use `mise config get min_version`"
+    },
+    {
+      "name": "ts-proxy-port",
+      "define": "DOTFILES_TS_PROXY_PORT=([0-9]+)",
+      "home": "DOTFILES_TS_PROXY_PORT, read as ${DOTFILES_TS_PROXY_PORT} or {{ env.DOTFILES_TS_PROXY_PORT }}"
+    }
+  ]
+}

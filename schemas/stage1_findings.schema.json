@@ -32,6 +32,9 @@
     "verification_altitude": {
       "$ref": "#/$defs/VerificationAltitude"
     },
+    "single_source": {
+      "$ref": "#/$defs/SingleSource"
+    },
     "rounds": {
       "type": "array",
       "description": "One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.",
@@ -59,6 +62,24 @@
             "reduction-step",
             "no-verification-change"
           ]
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      }
+    },
+    "SingleSource": {
+      "type": "object",
+      "description": "The machine-checked single-source line (review-standards: Values defined once): where each version pin, path, port, URL or name the change adds or changes is defined. `note` names each value and its one defining site (a mise [env] key, a [vars] entry or a template), or says why the change touches none; `TODO` placeholders are refused.",
+      "additionalProperties": false,
+      "required": ["result", "note"],
+      "properties": {
+        "result": {
+          "type": "string",
+          "description": "defined-once: every new or changed value is defined once, in mise [env], [vars] or a template, and every other site reads it. defined-once-outside-mise: a value is defined once at a site that cannot read mise (a Dockerfile FROM, a jdx/mise-action version:, a script that runs before mise exists); note names the site and the reason, and any copy is held equal by a check. no-value-change: the change adds or changes no version pin, path, port, URL or name.",
+          "enum": ["defined-once", "defined-once-outside-mise", "no-value-change"]
         },
         "note": {
           "type": "string",
