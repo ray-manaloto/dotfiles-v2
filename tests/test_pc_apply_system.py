@@ -639,6 +639,19 @@ def test_unlisted_resources_need_the_flag(
     assert code == 10
 
 
+def test_a_failed_apply_names_the_notified_units_to_reload(
+    tmp_path: Path, host: Path
+) -> None:
+    """mise 2026.12.14 drops a notified reload the failed run did not make (#1134): name it for a manual reload."""
+    result, _ = run_apply(tmp_path, fail_services=True)
+    assert result.returncode == 9
+    assert (
+        "reload it by hand: sudo systemctl reload-or-restart smartd.service"
+        in result.stderr
+    )
+    assert "reload-or-restart scrutiny.service" in result.stderr
+
+
 def test_first_install_of_a_protected_unit_needs_only_the_flag(
     helper: ModuleType,
 ) -> None:

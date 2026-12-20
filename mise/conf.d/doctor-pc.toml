@@ -118,15 +118,20 @@ want = {
     "/etc/systemd/system/hw-heartbeat.timer": ["hw-heartbeat.timer"],
 }
 got = {}
+dupes = []
 def walk(node, key):
     if isinstance(node, dict):
         if "notify" in node:
+            if key in got:
+                dupes.append(key)
             got[key] = node["notify"]
         for k, v in node.items():
             walk(v, k)
 paths = [*Path("unix/home/.config/mise").rglob("*.toml"), *Path("mise").rglob("*.toml"), Path("mise.toml")]
 for path in sorted(p for p in paths if p.is_file()):
     walk(tomllib.loads(path.read_text(encoding="utf-8")).get("bootstrap", {}), "")
+if dupes:
+    sys.exit(f"notify declared more than once for: {dupes}")
 if got != want:
     extra = {k: v for k, v in got.items() if want.get(k) != v}
     missing = sorted(set(want) - set(got))

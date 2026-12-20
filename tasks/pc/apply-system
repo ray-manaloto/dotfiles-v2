@@ -277,12 +277,9 @@ apply_rc=0
 # the file (mise 2026.12.14 keeps no record across a separate `--only files` run; measured on pc 2026-12-20, fixed
 # upstream by jdx/mise#17235, unreleased). mise runs `systemctl daemon-reload` itself before any service change,
 # and stops before the services step when a file fails.
-if mise bootstrap --only files,services,firewall --yes </dev/null; then
-	if grep -q '^CHANGE [^ ]* linux-systemd-unit:' "$lock_dir/apply-system.decision"; then
-		mise bootstrap --only linux-systemd-units --yes </dev/null || apply_rc=$?
-	fi
-else
-	apply_rc=$?
+mise bootstrap --only files,services,firewall --yes </dev/null || apply_rc=$?
+if grep -q '^CHANGE [^ ]* linux-systemd-unit:' "$lock_dir/apply-system.decision"; then
+	mise bootstrap --only linux-systemd-units --yes </dev/null || apply_rc=$?
 fi
 
 drained_before_restore=()
@@ -315,7 +312,13 @@ if ! slot_stamps_match "$slots_before" "$slots_after"; then
 	exit 7
 fi
 if ((apply_rc != 0)); then
-	echo "pc:apply-system: a bootstrap stage failed (rc $apply_rc); rerun --apply (a reload a failed run did not make is replayed only by a mise with jdx/mise#17235)" >&2
+	echo "pc:apply-system: a bootstrap stage failed (rc $apply_rc); rerun --apply" >&2
+	# mise 2026.12.14 keeps no record of a notified reload the failed run did not make (jdx/mise#17235, #1134), and a
+	# rerun on a clean plan does nothing, so name the units this plan notified for a reload by hand.
+	notified=$(sed -n -E 's/^CHANGE [^ ]* service:(smartd\.service|scrutiny\.service|hw-watch\.timer|hw-heartbeat\.timer)$/\1/p' "$lock_dir/apply-system.decision")
+	for u in $notified; do
+		echo "pc:apply-system: if its file was written, reload it by hand: sudo systemctl reload-or-restart $u" >&2
+	done
 	exit 9
 fi
 echo "gha-slot units kept their state: $(grep -c . <<<"$slots_after") slot(s)"
