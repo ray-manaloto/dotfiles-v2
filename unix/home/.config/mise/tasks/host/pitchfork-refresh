@@ -22,6 +22,7 @@ check="${usage_check:-false}"
 label="${DOTFILES_PITCHFORK_LAUNCHD_LABEL:-dev.mise.pitchfork-supervisor}"
 settle="${DOTFILES_PITCHFORK_SETTLE_S:-60}"
 stop_wait="${DOTFILES_PITCHFORK_STOP_WAIT_S:-180}"
+lock_wait="${DOTFILES_PITCHFORK_LOCK_WAIT_S:-600}"
 export PITCHFORK_LOG=info # the version warning is a WARN line; a quieter inherited level would hide it
 mismatch_re='differs from supervisor version|Supervisor is running an older version'
 
@@ -82,8 +83,12 @@ on_exit() {
 			fi
 		done
 	fi
-	# Released last, after the restore, so a second refresh never starts between this run's stop and its recovery.
-	[ -z "${lock}" ] || rm -rf "${lock}"
+	# Released last, after the restore, so a second refresh never starts between this run's stop and its recovery. Only
+	# while it is still this run's (its pid, or none yet if a signal came before the write).
+	if [ -n "${lock}" ]; then
+		owner="$(cat "${lock}/pid" 2>/dev/null || true)"
+		if [ "${owner}" = "$$" ] || [ -z "${owner}" ]; then rm -rf "${lock}"; fi
+	fi
 	exit "${rc}"
 }
 trap on_exit EXIT
@@ -206,8 +211,8 @@ fi
 # One mutating refresh per supervisor: a second one (a manual run while the sync runs this task) could start a daemon
 # between this run's drain and its restart, or restart the supervisor while this run restores daemons. The lock sits in
 # the supervisor's own state dir (pitchfork's default: ~/.local/state on macOS, XDG_STATE_HOME on Linux), so each dev
-# container has its own. A lock whose holder pid is gone (a SIGKILLed run) is taken over; one with no pid yet belongs to
-# a run that is just starting, unless it is over a minute old.
+# container has its own. A run that finds it held waits (up to DOTFILES_PITCHFORK_LOCK_WAIT_S, default 600 s), then
+# probes again: the holder has usually refreshed the supervisor by then.
 if [ "$(uname -s)" = Darwin ]; then
 	state_dir="${PITCHFORK_STATE_DIR:-${HOME}/.local/state/pitchfork}"
 else
@@ -215,28 +220,63 @@ else
 fi
 mkdir -p "${state_dir}" || fail "cannot create ${state_dir}"
 lockd="${state_dir}/refresh.lock"
-busy="another refresh is running on this supervisor; rerun after it ends (lock: $(tilde "${lockd}"))"
-if ! mkdir "${lockd}" 2>/dev/null; then
+
+# A pid runs if kill -0 reaches it, or is refused for permission (it runs under another uid).
+alive() {
+	local err
+	err="$(kill -0 "$1" 2>&1)" && return 0
+	case "${err}" in *"not permitted"*) return 0 ;; esac
+	return 1
+}
+
+# Returns 0 with lock set once this run holds the lock; 1 with holder set while another run holds it. A lock is stale
+# when its holder is gone (a SIGKILLed run), when it has no pid and is over a minute old (killed while starting), or
+# when it is over an hour old (its pid was reused; no refresh lasts that long).
+take_lock() {
+	holder=""
+	if mkdir "${lockd}" 2>/dev/null; then
+		lock="${lockd}" # set before the pid write, so a signal in between still releases it
+		echo "$$" >"${lock}/pid" || fail "cannot write $(tilde "${lock}")/pid"
+		return 0
+	fi
 	holder="$(cat "${lockd}/pid" 2>/dev/null || true)"
 	if [ -z "${holder}" ]; then
-		[ -n "$(find "${lockd}" -maxdepth 0 -mmin +1 2>/dev/null)" ] || fail "${busy}"
-	elif kill -0 "${holder}" 2>/dev/null; then
-		fail "${busy/another refresh/another refresh (pid ${holder})}"
+		[ -n "$(find "${lockd}" -maxdepth 0 -mmin +1 2>/dev/null)" ] || return 1
+	elif alive "${holder}" && [ -z "$(find "${lockd}" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
+		return 1
 	fi
-	# Rename, not delete: of two runs taking over the same stale lock, only one rename succeeds.
-	mv "${lockd}" "${lockd}.stale.$$" 2>/dev/null || fail "${busy}"
+	# Take over by renaming to a name only this run uses, then check that what moved is the stale lock inspected above:
+	# another run may have taken it over and created a fresh one in between. That one goes back.
+	mv "${lockd}" "${lockd}.stale.$$" 2>/dev/null || return 1
+	if [ "$(cat "${lockd}.stale.$$/pid" 2>/dev/null || true)" != "${holder}" ]; then
+		holder="$(cat "${lockd}.stale.$$/pid" 2>/dev/null || true)"
+		[ -e "${lockd}" ] || mv "${lockd}.stale.$$" "${lockd}" 2>/dev/null || true
+		return 1
+	fi
 	rm -rf "${lockd}.stale.$$"
-	mkdir "${lockd}" 2>/dev/null || fail "${busy}"
-fi
-lock="${lockd}"
-echo "$$" >"${lock}/pid"
-if [ "$(cat "${lock}/pid" 2>/dev/null || true)" != "$$" ]; then
-	lock="" # not ours any more: leave it to its holder
-	fail "${busy}"
-fi
-# The other run may have refreshed while this one waited to probe.
+	if mkdir "${lockd}" 2>/dev/null; then
+		lock="${lockd}"
+		echo "$$" >"${lock}/pid" || fail "cannot write $(tilde "${lock}")/pid"
+		return 0
+	fi
+	return 1
+}
+
+waited=0
+until take_lock; do
+	[ "${waited}" -lt "${lock_wait}" ] ||
+		fail "another refresh${holder:+ (pid ${holder})} still holds $(tilde "${lockd}") after ${lock_wait}s; rerun once it ends"
+	[ "${waited}" -gt 0 ] || echo "pitchfork-refresh: waiting for another refresh${holder:+ (pid ${holder})} to end"
+	sleep 2
+	waited=$((waited + 2))
+done
+# The other run may have refreshed while this one waited.
 probe
-if [ "${sup_status}" = down ] || [ "${sup_version}" = "${have}" ]; then
+if [ "${sup_status}" = down ]; then
+	echo "pitchfork-refresh: OK: no pitchfork supervisor runs here now; the next one starts from pitchfork ${have}"
+	exit 0
+fi
+if [ "${sup_version}" = "${have}" ]; then
 	echo "pitchfork-refresh: OK: the supervisor runs pitchfork ${have}, the installed CLI (refreshed by another run)"
 	exit 0
 fi
