@@ -201,6 +201,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         "pr_land_handoff.py",
         "betterleaks_cli.py",
         "pr_finish.py",
+        "main_checkout_ff.py",
         "pr_ship_receipts.py",
         "mise_host_floor.py",
         "deps_bulk_floor.py",
@@ -213,7 +214,12 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         (LAND.parents[1] / "py/doctor_checks.py").read_bytes()
     )
     (origin / "tasks/env/quota").write_text("#!/bin/sh\n", encoding="utf-8")
-    for module in ("lockstep_sync.py", "image_inputs.py"):
+    for module in (
+        "lockstep_sync.py",
+        "image_inputs.py",
+        "sync_watch.py",
+        "event_source.py",
+    ):
         (origin / "tasks/py" / module).write_bytes(
             (LAND.parents[1] / "py" / module).read_bytes()
         )
