@@ -569,5 +569,5 @@ unit = "harness-upgrade"
 ] }
 # pc schedules host:reclaim with systemd only: render the shared pitchfork config without its host-reclaim daemon
 # (the tera block in that file; #869). Every other host keeps the main-checkout symlink from config.toml.
-"~/.config/pitchfork/config.toml" = { source = "~/.config/pitchfork/config.toml", mode = "template" }
+"~/.config/pitchfork/config.toml" = { mode = "template" }
 "~/.profile/dotfiles-v2" = { line = '[ -r "${HOME}/.config/dotfiles-v2/pc-env.sh" ] && . "${HOME}/.config/dotfiles-v2/pc-env.sh"', position = "append" }
