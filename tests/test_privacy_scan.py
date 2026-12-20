@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[1] / "tasks/py/privacy_scan.py"
 GIT_ENV_KEYS = (
     "GIT_DIR",
@@ -119,6 +121,22 @@ def test_privacy_scan_modes(tmp_path: Path) -> None:
     git("update-ref", "-d", "refs/remotes/origin/private")
     # Standalone usage with no hook parameters retains the legacy unpushed-ref scan.
     assert scan(usage_outgoing="true").returncode == 1
+    # ...and never reads stdin: an agent's Bash tool hands it a socket that never closes (#1096).
+    held_open = subprocess.Popen(
+        [sys.executable, "-I", "-B", SCRIPT],
+        cwd=tmp_path,
+        env=env | {"usage_outgoing": "true"},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        assert held_open.wait(timeout=30) == 1
+    finally:
+        held_open.kill()
+        held_open.wait()
+        if held_open.stdin:
+            held_open.stdin.close()
     assert (
         scan(
             usage_outgoing="true",
@@ -438,3 +456,75 @@ def test_mise_task_passes_prepush_stdin_and_remote_to_scanner(tmp_path: Path) ->
     env["HK_FROM_REF"] = head
     env["HK_TO_REF"] = head
     assert task(b"", hook_args=False).returncode == 0
+
+
+def test_guest_patterns_drop_public_home_and_read_delivered_host_paths(
+    tmp_path: Path,
+) -> None:
+    """A guest's image account home is public; the host paths delivered to it are what it refuses (#1115)."""
+    from tasks_py_loader import load_module
+
+    scan = load_module("privacy_scan")
+    guest = "/home/dev\n/Users//\n/home//"
+    missing = tmp_path / "missing"
+    # Nothing real is left: the caller exits 2 rather than scan for nothing.
+    assert scan.private_patterns(guest, (missing,)) == []
+    assert scan.private_patterns("/home/dev\n/Users/dev/\n/home/dev/", (missing,)) == []
+    # Without an agent-secrets mount the machine is a host: an account named dev keeps its own home.
+    assert scan.private_patterns(
+        "/home/dev\n/Users//", (tmp_path / "no-mount/private-paths",)
+    ) == [b"/home/dev"]
+    delivered = tmp_path / "private-paths"
+    delivered.write_text("/home/fixture-owner\n/Users/fixture-owner/\n/home//\n")
+    assert scan.private_patterns(guest, (missing, delivered)) == [
+        b"/home/fixture-owner",
+        b"/Users/fixture-owner/",
+    ]
+    # A host account keeps its own paths, including one that only starts like the image account.
+    host = "/home/developer\n/Users/developer/\n/home/developer/"
+    assert scan.private_patterns(host, (missing,)) == [
+        b"/home/developer",
+        b"/Users/developer/",
+        b"/home/developer/",
+    ]
+    # A delivered file that exists but cannot be read stops the scan.
+    delivered.chmod(0)
+    try:
+        if os.access(delivered, os.R_OK):
+            pytest.skip("root reads a mode-0 file")
+        with pytest.raises(SystemExit) as stop:
+            scan.private_patterns(guest, (delivered,))
+        assert stop.value.code == 2
+    finally:
+        delivered.chmod(0o600)
+
+
+def test_guest_scan_refuses_delivered_host_path_and_passes_public_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End to end through the scanner: /home/dev text passes, the delivered host path fails, no source exits 2."""
+    from tasks_py_loader import load_module
+
+    scan = load_module("privacy_scan")
+    env = isolated_env()
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True)
+    (tmp_path / "public").write_text("/home/dev/.config/mise/config.toml\n")
+    (tmp_path / "private").write_text("see /home/fixture-owner/notes\n")
+    subprocess.run(
+        ["git", "add", "public", "private"], cwd=tmp_path, env=env, check=True
+    )
+    delivered = tmp_path / "private-paths"
+    delivered.write_text("/home/fixture-owner\n")
+    monkeypatch.chdir(tmp_path)
+    for key in GIT_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(scan, "DELIVERED", (delivered,))
+    scan.privacy_scan("/home/dev\n/Users//", "public", outgoing=False)
+    with pytest.raises(SystemExit) as refused:
+        scan.privacy_scan("/home/dev\n/Users//", "private", outgoing=False)
+    assert refused.value.code == 1
+    # A guest with no private path fails closed instead of scanning for nothing.
+    monkeypatch.setattr(scan, "DELIVERED", (tmp_path / "missing",))
+    with pytest.raises(SystemExit) as empty:
+        scan.privacy_scan("/home/dev\n/Users//", "public", outgoing=False)
+    assert empty.value.code == 2

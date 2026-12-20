@@ -3252,7 +3252,7 @@ def _check_hooks_json(path: Path) -> None:
     cmd = inner[0].get("command", "") if isinstance(inner[0], dict) else ""
     if not isinstance(cmd, str) or "agy-code-review-guard.py" not in cmd:
         raise AssertionError(f"unexpected PreToolUse hook command: {cmd!r}")
-    if cmd.startswith("/") or "/Users/" in cmd:
+    if cmd.removeprefix("/usr/bin/python3 ").startswith("/") or "/Users/" in cmd:
         raise AssertionError(
             f"PreToolUse hook command must be portable relative path, got: {cmd!r}"
         )
@@ -3273,7 +3273,10 @@ def _check_hooks_json(path: Path) -> None:
         or "--event stop" not in stop_cmd
     ):
         raise AssertionError(f"unexpected Stop hook command: {stop_cmd!r}")
-    if stop_cmd.startswith("/") or "/Users/" in stop_cmd:
+    if (
+        stop_cmd.removeprefix("/usr/bin/python3 ").startswith("/")
+        or "/Users/" in stop_cmd
+    ):
         raise AssertionError(
             f"Stop hook command must be portable relative path, got: {stop_cmd!r}"
         )

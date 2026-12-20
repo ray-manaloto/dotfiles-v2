@@ -276,7 +276,7 @@ description = "Refuse private paths in tracked files, given files, or outgoing c
 env = { PRIVATE_PATTERNS = "{{ vars.private_home }}\n/Users/{{ vars.private_user }}/\n/home/{{ vars.private_user }}/" }
 usage = '''
 flag "--outgoing" help="Scan outgoing commits; without hook input use HK range or unpushed refs"
-flag "--hook-args <hook_args>" help="Pre-push remote name and URL (passed by hk with hook stdin)"
+flag "--hook-args <hook_args>" help="Pre-push remote name and URL (passed by hk with hook stdin); stdin is read only with this flag"
 arg "[file]" var=#true help="Files to scan; default every tracked file"
 '''
 run = "python3 -I -B tasks/py/privacy_scan.py"
