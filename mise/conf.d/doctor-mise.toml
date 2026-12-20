@@ -88,6 +88,23 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py pitchfork-config"
 hint = "Validate `unix/home/.config/pitchfork/config.toml` with `pitchfork daemons --json`. Details: `mise run doctor:explain pitchfork-config`."
 
+# A lost mise must stop each pitchfork job with exit 78 and the restore hint (docs/mise-services.md "When mise is
+# missing"); doctor itself cannot see a missing mise, so this row keeps the guard on every run line that needs it.
+[doctor.checks.pitchfork-mise-guard]
+description = "Every pitchfork run line that mentions mise or fnox carries the mise-missing guard"
+timeout = "30s"
+run = '''
+python3 -I -B -c '
+import sys, tomllib
+guard = "command -v mise >/dev/null || . \"$HOME/.config/pitchfork/mise-missing.sh\" || exit 78"
+daemons = tomllib.load(open("unix/home/.config/pitchfork/config.toml", "rb"))["daemons"]
+bad = [n for n, d in daemons.items() if any(w in d["run"] for w in ("mise", "fnox")) and guard not in d["run"]]
+print("FAIL: unguarded pitchfork run lines: " + ", ".join(bad) if bad else "OK: %d daemons checked" % len(daemons))
+sys.exit(1 if bad else 0)
+'
+'''
+hint = "Start the run line (after any clean skip) with `command -v mise >/dev/null || . \"$HOME/.config/pitchfork/mise-missing.sh\" || exit 78`. Details: `mise run doctor:explain pitchfork-mise-guard`."
+
 [doctor.checks.mise-version-parity]
 description = "Pinned mise versions match across Dockerfile, the shared installer (assets/mise-install.sh, run by pc:up, vm:up and host:mise-install, which carry no pin of their own), env:doctor, CI workflows, AGENTS.md, and configs"
 timeout = "60s"
