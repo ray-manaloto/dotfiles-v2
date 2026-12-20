@@ -215,10 +215,11 @@ Each push draws findings from four or five reviewers, and every fix push re-runs
    Stage 1.
 2. Fix every critical or high (P0/P1) finding, and any medium the lead requires, in one commit.
 3. Re-run the gates once and ship that commit.
-4. List the remaining P2, medium, low and nit findings in one follow-up issue (`gh:issue` once it exists, else
-   `gh issue create --body`) instead of shipping again for them.
+4. List the remaining P2, medium, low and nit findings from the other reviewers in one follow-up issue (`gh:issue`
+   once #1097 lands it, else `gh issue create --title ... --body ...`) instead of shipping again for them.
 
-The Stage 1 receipt rules above are unchanged, and D110's two-round cap still holds: at the cap, stop and report to the lead.
+Stage 1 is unchanged: its critical, high and medium findings are still fixed or rejected before `--record`. D110's
+two-round cap still holds: at the cap, stop and report to the lead.
 
 ## Pre-push Codex review
 

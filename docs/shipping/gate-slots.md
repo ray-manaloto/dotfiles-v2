@@ -16,7 +16,8 @@ gate still runs after their launcher dies).
   Linux allows one lane per two budgeted CPUs, at most three, and divides the budget by that limit. Pressure
   signals, not the lane count, hold a gate back when the host is busy (owner ruling 2026-12-20, see the decisions
   log). On the 8P+4E Mac a new suite starts with six, four or two workers when zero, one or two sibling lanes are
-  occupied, and two when three or four are. Running suites retain
+  occupied, and at most two (one when four are, since the eight-core budget divided by five lanes is one) beyond
+  that; pressure signals bound the remaining oversubscription. Running suites retain
   their startup budget. An explicit smaller `PYTEST_XDIST_AUTO_NUM_WORKERS` caps either calculation.
   Outside a gate the project defaults to six workers.
   On the 24-thread remote host it gives three with four workers each. The runner containers in the organization's

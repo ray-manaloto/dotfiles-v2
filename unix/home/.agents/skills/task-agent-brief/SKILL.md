@@ -160,7 +160,8 @@ End the PR body with the footer your lead supplies (Claude Code agents use
 After each push run one batched fix round (`docs/shipping/review-and-receipts.md`): wait for every
 reviewer on that sha (pre-push Codex, the OpenAI advisory review, bots, Stage 1); fix every critical/high
 (P0/P1) and any medium the lead requires in one commit (back through steps 3 to 5, gates once); list the
-other P2/medium/low/nit findings in one follow-up issue instead of reshipping. D110's two-round cap holds;
+other reviewers' remaining P2/medium/low/nit findings in one follow-up issue instead of reshipping (Stage 1
+mediums are still fixed or rejected, as step 3 says). D110's two-round cap holds;
 at the cap, or after three pushes for one cause, stop and report to the lead.
 
 Done when `pr:ship` prints the READY line. Stop there: the lead or owner runs the merge, learn review and land in one step with

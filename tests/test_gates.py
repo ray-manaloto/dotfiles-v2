@@ -6241,13 +6241,14 @@ def test_pr_ship_git_adapter_maps_signal_to_shell_exit_status(tmp_path) -> None:
     assert observed.read_text(encoding="ascii") == "143"
 
 
-def test_pr_ship_successful_noop_push_releases_lane(tmp_path) -> None:
-    """A successful up-to-date Git push is still the release boundary."""
+@pytest.mark.parametrize("lane", ["s1", "s5"])
+def test_pr_ship_successful_noop_push_releases_lane(tmp_path, lane: str) -> None:
+    """A successful up-to-date Git push is still the release boundary, on every lane."""
     ship_case = tmp_path / "ship"
     ship_case.mkdir()
     slots = tmp_path / "dev" / "tmp" / "gate-slots"
     slots.mkdir(parents=True)
-    lock_path = slots / "s1.lock"
+    lock_path = slots / f"{lane}.lock"
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     cmd, env = _pr_ship_sandbox(
@@ -6262,7 +6263,7 @@ def test_pr_ship_successful_noop_push_releases_lane(tmp_path) -> None:
     env.update(
         {
             "DOTFILES_GATE_SHIP_HELD": "1",
-            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_HELD": f"{lane}:{fd}",
             "DOTFILES_GATE_SLOTS_DIR": "",
             "HOME": str(tmp_path),
             "usage_max_waits": "1",
@@ -6280,7 +6281,7 @@ def test_pr_ship_successful_noop_push_releases_lane(tmp_path) -> None:
             check=False,
         )
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert _lane_is_free(slots / "s1.lock")
+        assert _lane_is_free(lock_path)
     finally:
         os.close(fd)
 
