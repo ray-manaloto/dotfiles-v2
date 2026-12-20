@@ -72,17 +72,6 @@ def releases(repo, pattern, fetch=github):
     return sorted(found, key=lambda item: version_key(item[0]), reverse=True)
 
 
-def asset_digest(release, name):
-    """sha256 hex of a release asset from the API's `digest` field."""
-    for asset in release.get("assets", []):
-        if asset.get("name") == name:
-            digest = asset.get("digest") or ""
-            if digest.startswith("sha256:") and len(digest) == 71:
-                return digest[7:]
-            raise RuntimeError(f"{name} has no sha256 digest in the release API")
-    raise RuntimeError(f"release {release.get('tag_name')} has no asset {name}")
-
-
 def ghcr_token(repo):
     return http_json(f"https://ghcr.io/token?scope=repository:{repo}:pull")["token"]
 
@@ -160,20 +149,16 @@ def replace_once(text, pattern, replacement, what):
     return new
 
 
-# --- bootstrap-pins: the mise release and packslip (jdx, no cooldown; `run`) --------------------------------
+# --- bootstrap-pins: the mise release (jdx, no cooldown; `run`) --------------------------------------------
 # The binary pins only, never a floor (`min_version` in mise.toml and config.toml, the env:doctor floor, a mise-action
 # `min_version`). The run's own mise reloads the checkout after this provider writes it (upgrade_pr.rs Config::reset
 # -> validate_versions), so a floor above the running mise kills the group; and a host still on the old release
 # refuses a newer floor. A floor rises in its own pull request once the fleet runs the release (docs/deps/upgrade-prs.md).
+# The machines (pc, the VM, the Mac) carry no pin: host:mise-install installs the floor there (#1044).
 
 BOOTSTRAP_FILES = {
-    "up": {"tasks/vm/up": "darwin-arm64", "tasks/pc/up": "linux-x64"},
     "images": ["docker/ubuntu/Dockerfile", "docker/apt-mirror/Dockerfile"],
     "runner": "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
-}
-_SHA_NAME = {
-    "darwin-arm64": "PACKSLIP_SHA256_MACOS_ARM64",
-    "linux-x64": "PACKSLIP_SHA256_LINUX_X64",
 }
 
 
@@ -187,29 +172,8 @@ def _forward(current, latest):
     return version_key(latest) > version_key(current)
 
 
-def bootstrap_run(latest_mise, mise_image_digest, mise_hub_digest, packslip, files):
-    """Move every mise and packslip binary pin forward (never a floor). `packslip` = (tag, {asset_suffix: sha256})."""
-    tag, shas = packslip
-    for path, suffix in files["up"].items():
-        text = read(path)
-        current = need(r'^MISE_VER="([0-9.]+)"', text, re.M)
-        if _forward(current, latest_mise):
-            text = replace_once(
-                text, r'^MISE_VER="[0-9.]+"', f'MISE_VER="{latest_mise}"', "MISE_VER"
-            )
-        current_ps = need(r'^PACKSLIP_VER="v([0-9.]+)"', text, re.M)
-        if _forward(current_ps, tag.lstrip("v")):
-            text = replace_once(
-                text,
-                r'^PACKSLIP_VER="v[0-9.]+"',
-                f'PACKSLIP_VER="{tag}"',
-                "PACKSLIP_VER",
-            )
-            name = _SHA_NAME[suffix]
-            text = replace_once(
-                text, rf'^{name}="[0-9a-f]{{64}}"', f'{name}="{shas[suffix]}"', name
-            )
-        write(path, text)
+def bootstrap_run(latest_mise, mise_image_digest, mise_hub_digest, files):
+    """Move every mise binary pin forward (never a floor)."""
     image = r"ghcr\.io/jdx/mise:(\d{4}\.\d+\.\d+)@sha256:[0-9a-f]{64}"
     for path in files["images"]:
         text = read(path)
@@ -257,17 +221,11 @@ def bootstrap(mode, _request_body):
         raise SystemExit("bootstrap-pins is a `run` provider")
     _, mise = releases("jdx/mise", r"v(\d{4}\.\d+\.\d+)")[0]
     latest = mise["tag_name"][1:]
-    packslip_tag, packslip_release = releases("jdx/packslip", r"(v\d+\.\d+\.\d+)")[0]
-    shas = {
-        suffix: asset_digest(packslip_release, f"packslip-{packslip_tag}-{suffix}")
-        for suffix in _SHA_NAME
-    }
     files = dict(BOOTSTRAP_FILES, workflows=workflow_files())
     bootstrap_run(
         latest,
         ghcr_digest("jdx/mise", latest),
         hub_digest("jdxcode/mise", latest),
-        (packslip_tag, shas),
         files,
     )
 

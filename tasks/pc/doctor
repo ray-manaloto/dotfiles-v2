@@ -14,10 +14,11 @@ taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=tasks/lib/pc-host.sh
 source "$taskdir/../lib/pc-host.sh"
 result=0
-# The expected mise version is the one pc:up installs (single source: MISE_VER in tasks/pc/up, bumped by the mise upgrade group).
-expected_mise=$(sed -n 's/^MISE_VER="\([0-9][0-9.]*\)"$/\1/p' "$taskdir/up")
+# The minimum mise is the floor pc:up installs: min_version of the global mise config (the single source).
+# Ahead of it is fine: never downgrade.
+expected_mise=$(mise config get --file "$taskdir/../../unix/home/.config/mise/config.toml" min_version)
 if [[ ! $expected_mise =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]]; then
-	echo "pc:doctor: cannot read MISE_VER from tasks/pc/up" >&2
+	echo "pc:doctor: cannot read min_version from unix/home/.config/mise/config.toml" >&2
 	exit 1
 fi
 # local-python-ok: the payload runs on the pc host (locally there, over ssh elsewhere), never on this machine's mise python
@@ -34,7 +35,8 @@ cd "$HOME"
 env -u MISE_ENV -u ZDOTDIR -u MISE_SYSTEM_CONFIG_DIR zsh -l -e -s <<'ZSH'
 [[ $MISE_ENV == linux,pc && $ZDOTDIR == "$HOME/.config/zsh" && $MISE_SYSTEM_CONFIG_DIR == /nonexistent ]]
 [[ $(command -v mise) -ef /usr/local/bin/mise ]]
-[[ $(mise --version) == "${EXPECTED_MISE_VER:?}"\ * ]]
+autoload -Uz is-at-least
+is-at-least "${EXPECTED_MISE_VER:?}" "${$(mise --version)%% *}"
 [[ $(mise settings get upgrade.auto_prune) == true ]]
 [[ $(mise settings get upgrade.prune_after) == 24h ]]
 version=$(/usr/bin/tailscale version)

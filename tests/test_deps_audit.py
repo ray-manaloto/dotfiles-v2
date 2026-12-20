@@ -28,7 +28,6 @@ def test_deps_audit_offline_covers_cross_os_configs_and_detects_skew(
     mise_dir.mkdir(parents=True)
     docker_dir = tmp_path / "docker" / "ubuntu"
     docker_dir.mkdir(parents=True)
-    (tmp_path / "tasks" / "vm").mkdir(parents=True)
 
     (tmp_path / "mise.toml").write_text(
         'min_version = "2026.11.14"\n', encoding="utf-8"
@@ -46,10 +45,6 @@ def test_deps_audit_offline_covers_cross_os_configs_and_detects_skew(
         "FROM --platform=linux/arm64 ghcr.io/jdx/mise:2026.11.14@sha256:deadbeef AS mise\n"
         "FROM scratch\n"
         "FROM ubuntu:26.10@sha256:cafebabe AS runtime\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "tasks" / "vm" / "up").write_text(
-        'MISE_VER="2026.11.14"\npackslip install --pin ps1_abc123\n',
         encoding="utf-8",
     )
     (tmp_path / "hk.pkl").write_text(
@@ -344,7 +339,6 @@ def test_deps_audit_online_handles_unknowns_prereleases_pep440_tailscale_and_kb(
     mise_dir.mkdir(parents=True)
     docker_dir = tmp_path / "docker" / "ubuntu"
     docker_dir.mkdir(parents=True)
-    (tmp_path / "tasks" / "vm").mkdir(parents=True)
     (tmp_path / "tasks" / "env").mkdir(parents=True)
     (tmp_path / ".github" / "workflows").mkdir(parents=True)
 
@@ -361,10 +355,6 @@ def test_deps_audit_online_handles_unknowns_prereleases_pep440_tailscale_and_kb(
     )
     (docker_dir / "Dockerfile").write_text(
         "FROM --platform=linux/arm64 ghcr.io/jdx/mise:2026.11.14@sha256:aaaa\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "tasks" / "vm" / "up").write_text(
-        'MISE_VER="2026.11.14"\nPACKSLIP_MISE_PIN="ps1_xyz"\n',
         encoding="utf-8",
     )
     (tmp_path / "tasks" / "env" / "doctor").write_text(

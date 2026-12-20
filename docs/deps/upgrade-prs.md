@@ -18,7 +18,7 @@ without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommen
 | `tools` | Every tool in `unix/home/.config/mise` (base config and the `pc` and `container` overlays, their locks and `locks/` sidecars), Tailscale included, raising exact pins (`bump`) | scheduled | yes, unless a tool's major version moves |
 | `ollama` | `ollama` (pinned only in `config.pc.toml`) | scheduled | no: CI never installs it, so the pc proves it |
 | `held-hk`, `held-agentsview`, `held-hk-config`, `held-herdr-mods` | hk; agentsview; the `hk.pkl` hk-config commit; `HERDR_MODS_PIN` in `config.macos.toml` (private repository, read with its own App token) | dispatch only | no |
-| `mise` | the mise release and packslip at every binary pin site, never a floor (`bootstrap-pins` provider; floors: see "Raising the mise floor") | scheduled | no: a new floor needs a live proof on every environment (#858) |
+| `mise` | the mise release at every binary pin site (images, the pc runner, mise-action `version`), never a floor (`bootstrap-pins` provider; the machines install the floor: see "Raising the mise floor") | scheduled | no: a new floor needs a live proof on every environment (#858) |
 | `python` | `uv.lock` (`uv lock --upgrade`, mise's built-in `uv` provider) | scheduled | yes, unless a package's major version moves in `uv.lock` |
 | `npm` | `tasks/doctor/.deps` | scheduled | yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
 | `actions` | GitHub Actions in `.github/workflows` (arbitre, `actions.lock`) | scheduled | yes; a major opens its own pull request, never auto-merged |
@@ -138,6 +138,13 @@ in that pull request, for two reasons:
   so the group could never open its pull request.
 - A host that still runs the old release refuses every mise command under a newer floor.
 
-The lead raises a floor by hand in its own pull request, after the `mise` group's pull request has merged and
-`mise run env:doctor --target all` shows every environment on the new release (pc, the Mac, the VM, the pc gate
-guest). `mise-version-parity` fails until every floor site agrees.
+The machines (pc, the Mac, the VM) carry no binary pin: every one runs the root-owned `/usr/local/bin/mise`, and
+`host:mise-install` (`unix/home/.config/mise/tasks/host/mise-install`, plain bash) installs or moves it forward to a
+version, the floor by default, with jdx's `mise.run` for a first install and a signature-checked
+`sudo -H mise self-update <version> --yes --no-plugins` otherwise; it never downgrades. `pc:up` and `vm:up` pipe it to
+their machine with the floor. Containers get the release from the image pin the `mise` group moves.
+
+The lead raises a floor by hand in its own pull request, after the `mise` group's pull request has merged and every
+machine runs the new release: run `bash ~/.config/mise/tasks/host/mise-install <version>` on the Mac and the same
+script with that version on pc and the VM, then check that `mise run env:doctor --target all` shows every environment
+on it (pc, the Mac, the VM, the pc gate guest). `mise-version-parity` fails until every floor site agrees.

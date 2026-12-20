@@ -6,9 +6,9 @@
 # no mise and no external commands beyond the shell. Restore steps: docs/mise-services.md
 # "When mise is missing".
 if [ -r "$HOME/.config/dotfiles-v2/vm-env.sh" ]; then
-	mise_restore="from the Mac host run 'mise run vm:up' (reinstalls the pinned mise into /usr/local/bin with packslip)"
+	mise_restore="from the Mac host run 'mise run vm:up' (host:mise-install puts the floor mise back at /usr/local/bin/mise)"
 else
-	mise_restore="Mac host: no repo task yet; follow 'When mise is missing' in docs/mise-services.md of the dotfiles-v2 checkout to put the pinned standalone mise back at ~/.local/bin/mise"
+	mise_restore="Mac host: run 'bash ~/.config/mise/tasks/host/mise-install' from a terminal (plain bash, asks for the sudo password; it installs the floor mise at /usr/local/bin/mise with jdx's mise.run; see 'When mise is missing' in docs/mise-services.md)"
 fi
 echo "mise-missing: 'mise' is not on PATH ($PATH), so this scheduled job stops (exit 78). Restore: $mise_restore" >&2
 exit 78
