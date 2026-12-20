@@ -2161,7 +2161,7 @@ _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PA
 # workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
 # of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
 _APT_MIRROR_WORKFLOW_SHA256 = (
-    "0c1b5dc1813a8a864df9164f9cfbf2d8b69426506258fa230e03ac2ee205b1e1"
+    "ef0ab8642e0d7da9aedd1ed6803e0270ff649f028230ccf60164d8c3f0f52dd7"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
     "a4beef33201145d58f79795434f3d749cbb762d162003e27e1dc4ea9d98a2b83"
@@ -4071,11 +4071,13 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
 
 
-def _mise_action_with_version(lines: list[str], uses_idx: int) -> str | None:
-    """Return `with.version` of the workflow step whose `uses:` is on `uses_idx`.
+def _mise_action_with_version(
+    lines: list[str], uses_idx: int, key: str = "version"
+) -> str | None:
+    """Return `with.<key>` (default `version`) of the workflow step whose `uses:` is on `uses_idx`.
 
     Keys of a step mapping may come in any order, so this reads the whole step
-    block and only accepts `version:` directly under that step's `with:`.
+    block and only accepts `<key>:` directly under that step's `with:`.
     """
     start = uses_idx
     while start >= 0 and not re.match(r"^\s*-\s", lines[start]):
@@ -4106,7 +4108,9 @@ def _mise_action_with_version(lines: list[str], uses_idx: int) -> str | None:
             child_indent = child_indent or _indent(child)
             if _indent(child) != child_indent:
                 continue
-            m = re.match(r"^\s*version:\s*['\"]?([0-9]{4}\.[0-9]+\.[0-9]+)", child)
+            m = re.match(
+                rf"^\s*{re.escape(key)}:\s*['\"]?([0-9]{{4}}\.[0-9]+\.[0-9]+)", child
+            )
             if m:
                 return m.group(1)
     return None
@@ -4541,6 +4545,14 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
                 else:
                     errors.append(
                         f"mise-version-parity: {rel} uses jdx/mise-action without a pinned `version:`"
+                    )
+                # mise-action's own floor (jdx/mise#17206): it must equal the config floors below.
+                floor = _mise_action_with_version(lines, idx, "min_version")
+                if floor:
+                    floors[f"{rel} min_version"] = floor
+                else:
+                    errors.append(
+                        f"mise-version-parity: {rel} uses jdx/mise-action without `min_version:`"
                     )
 
     agents_md = repo_root / "AGENTS.md"
