@@ -441,14 +441,17 @@ needs_recreate() {
 		(.Env | index("MISE_ENV=container") != null and index($udp) != null and index($proxy) != null)
 	' <<<"${config}")" || exit 1
 	# Per-guest binds and env (docker/ubuntu/guest-state.json): an image-identical guest without them is recreated.
-	extras=true
-	[[ $(jq '(.binds | length) + (.env | length)' <<<"${guest_state}") -eq 0 ]] ||
+	# A guest whose entry was removed still carries DOTFILES_GUEST_NAME: recreate it without the old binds and env.
+	if [[ $(jq '(.binds | length) + (.env | length)' <<<"${guest_state}") -eq 0 ]]; then
+		extras="$(jq -r 'all((.Env // [])[]; startswith("DOTFILES_GUEST_NAME=") | not)' <<<"${config}")" || exit 1
+	else
 		extras="$("$@" container inspect --format '{{json .}}' "${guest_id}" | jq -r --argjson gs "${guest_state}" '
 		[(.Mounts // [])[] | select(.Type == "bind") | [.Source, .Destination, .RW]] as $m
 		| (.Config.Env // []) as $e
 		| all($gs.binds[]; . as $b | any($m[]; . == $b))
 		and all($gs.env | to_entries[]; "\(.key)=\(.value)" as $kv | any($e[]; . == $kv))
 	')" || exit 1
+	fi
 	[[ ${runtime} != true || ${matches} != true || ${extras} != true ]]
 }
 
