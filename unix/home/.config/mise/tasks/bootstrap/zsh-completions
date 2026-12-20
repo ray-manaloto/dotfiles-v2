@@ -27,7 +27,17 @@ if [[ ${usage_check:-false} == true ]]; then
 fi
 # The image build (phase1b) runs this task before the user config exists: skip it like bootstrap:worktree-root.
 [[ ${MISE_CONFIG_DIR:-} == /tmp/phase1b ]] && exit 0
-mise completion zsh --install >/dev/null
+# mise prints an "add this to .zshrc" fpath hint on every install (-q does not silence it); 10-zsh.zsh already does
+# that, so its output is shown only when an install fails.
+install_stub() {
+	local out
+	if ! out="$(mise completion zsh "$@" --install 2>&1)"; then
+		printf '%s\n' "${out}" >&2
+		return 1
+	fi
+}
+install_stub
 for tool in "${tools[@]}"; do
-	mise completion zsh --tool "${tool}" --install >/dev/null
+	install_stub --tool "${tool}"
 done
+echo "bootstrap:zsh-completions: mise stubs for mise ${tools[*]} in ${XDG_DATA_HOME:-${HOME}/.local/share}/zsh/site-functions"
