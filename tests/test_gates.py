@@ -511,7 +511,7 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
         )
         callers = {
             "tasks/pc/up": 'packslip install x\nbash -s -- "$f" <"$d/tasks/host/mise-install"\n',
-            "tasks/vm/up": 'MISE_VER="2026.11.14"\n# tasks/host/mise-install\n',
+            "tasks/vm/up": 'export MISE_VER="2026.11.14"\n# tasks/host/mise-install\n',
         }
         task = root / "unix/home/.config/mise/tasks/host/mise-install"
         task.parent.mkdir(parents=True)
@@ -526,7 +526,7 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
         )
         p_errs = doc_mod.check_mise_version_parity(root)
         assert any(
-            "tasks/vm/up carries its own mise pin or installer (MISE_VER=)" in e
+            "tasks/vm/up carries its own mise pin or installer (export MISE_VER=)" in e
             for e in p_errs
         )
         assert any(

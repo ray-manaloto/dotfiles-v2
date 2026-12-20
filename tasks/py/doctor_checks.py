@@ -4340,7 +4340,7 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
                 f"mise-version-parity: {rel} does not pipe {MISE_INSTALL_TASK} as `bash -s -- <floor> < task`"
             )
         own = re.search(
-            r"^[ \t]*(?:MISE_VER|PACKSLIP_[A-Z0-9_]+)=|packslip install",
+            r"^[ \t]*(?:(?:export|local|declare|typeset|readonly)[ \t]+(?:-[a-zA-Z]+[ \t]+)*)?(?:MISE_VER|PACKSLIP_[A-Z0-9_]+)=|packslip install",
             caller_text,
             re.MULTILINE,
         )
