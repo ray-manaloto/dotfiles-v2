@@ -7,6 +7,7 @@ Nothing here resets, stashes or checks out; a refusal leaves the checkout exactl
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -21,6 +22,8 @@ def _git(
     try:
         return subprocess.run(
             argv,
+            # Read-only probes of a checkout others commit to never take git's optional index.lock (as rollout_verify).
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,

@@ -1692,19 +1692,15 @@ def _stop_leaf_groups(procs: list[subprocess.Popen]) -> None:
 
 
 def repair_floor_before_targets(
-    wanted: list[str], held: dict, root: Path, ref: str = "main", sha: str = ""
+    wanted: list[str], held: dict, root: Path, floor_ref: str = "HEAD"
 ) -> str:
-    """Make this host ready before the targets start; returns an error text, "" when fine or skipped.
+    """Check the host mise binary once before the targets start; returns an error text, "" when fine or skipped.
 
     Every target (mac, pc, vm, ctr-*, proj-*) runs `mise -C ... run` on this host, in parallel with the mac target, so a
     binary below the floor would fail all of them with the same version error: the caller stops the run instead. The
     binary is moved only when the mac target runs (a hold also holds the binary update); otherwise a too-old binary
-    stops the run with the command for a person.
-
-    When the mac target runs and `sha` is given, the main checkout is also fast-forwarded to it (#1073): a merge that no
-    `pr:land` followed (Renovate automerge, `mise upgrade --pr`) leaves it behind, and `container:up` and every
-    rollout-verify read its HEAD. The order is the one `pr:finish` uses: refuse early when it cannot fast-forward (not on
-    <ref>, dirty, or holding commits origin lacks), check the floor at the incoming sha, then move it."""
+    stops the run with the command for a person. `floor_ref` is the incoming sha when the main checkout is about to be
+    fast-forwarded to it (the order `pr:finish` uses, #1004 B3), else its HEAD."""
     runnable = [
         name
         for name in wanted
@@ -1712,54 +1708,81 @@ def repair_floor_before_targets(
     ]
     if not runnable:
         return ""
-    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    main_root = Path(common).parent if common else root
-    before = git(main_root, "rev-parse", "HEAD") or ""
-    move = bool(sha) and "mac" in runnable and before != sha
-    if move:
-        reason = main_checkout_ff.refusal(main_root, ref, sha)
-        if reason:
-            return f"cannot fast-forward the main checkout to origin/{ref} {sha[:12]}: {reason}"[
-                :900
-            ]
     rc, text = run_floor_repair(
-        main_root, update="mac" in runnable, ref=sha if move else "HEAD"
+        main_checkout(root), update="mac" in runnable, ref=floor_ref
     )
-    if rc != 0:
-        return f"host mise does not meet the checkout's min_version and was not moved (rc={rc}): {text}"[
+    if rc == 0:
+        return ""
+    return f"host mise does not meet the checkout's min_version and was not moved (rc={rc}): {text}"[
+        :900
+    ]
+
+
+def main_checkout(root: Path) -> Path:
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(common).parent if common else root
+
+
+def main_checkout_plan(
+    wanted: list[str], held: dict, root: Path, ref: str, sha: str
+) -> tuple[bool, str]:
+    """(move, refusal) for the main checkout this run (#1073).
+
+    A merge that no `pr:land` followed (Renovate automerge, `mise upgrade --pr`) leaves the Mac main checkout behind,
+    and `container:up` and every rollout-verify read its HEAD. It moves only when the mac target runs (selected, not
+    held) and is behind `sha`. `refusal` names why it cannot (not on <ref>, dirty, or holding commits origin lacks): the
+    caller fails only the mac target with it, because pc, the VM and the guests do not read the Mac checkout."""
+    if not sha or "mac" not in wanted or held.get("mac"):
+        return False, ""
+    top = main_checkout(root)
+    if (git(top, "rev-parse", "HEAD") or "") == sha:
+        return False, ""
+    reason = main_checkout_ff.refusal(top, ref, sha)
+    if reason:
+        return (
+            False,
+            f"main checkout not fast-forwarded to origin/{ref} {sha[:12]}: {reason}"[
+                :900
+            ],
+        )
+    return True, ""
+
+
+def move_main_checkout(root: Path, ref: str, sha: str) -> str:
+    """Fast-forward the main checkout to `sha`, then refresh its Python and Bun dependencies as `pr:finish` does
+    (bounded, warn-only); returns the refusal text ("" when moved). Never raises."""
+    top = main_checkout(root)
+    before = git(top, "rev-parse", "HEAD") or ""
+    reason = main_checkout_ff.fast_forward(top, ref, sha)
+    if reason:
+        return f"main checkout not fast-forwarded to origin/{ref} {sha[:12]}: {reason}"[
             :900
         ]
-    if move:
-        reason = main_checkout_ff.fast_forward(main_root, ref, sha)
-        if reason:
-            return f"cannot fast-forward the main checkout to origin/{ref} {sha[:12]}: {reason}"[
-                :900
-            ]
-        sys.stderr.write(
-            f"sync:all: fast-forwarded the main checkout {main_root} {before[:12]} -> {sha[:12]}\n"
-        )
-    return ""
-
-
-def main_checkout_refusal(
-    wanted: list[str], held: dict, root: Path, ref: str, sha: str
-) -> str:
-    """Why the main checkout cannot be fast-forwarded to `sha` for this run ("" when it can, or need not move).
-
-    The caller fails only the mac target with this reason and syncs the rest (#1073): pc, the VM and the guests do not
-    read the Mac checkout, so a dirty or diverged one must not hold them back."""
-    if not sha or "mac" not in wanted or held.get("mac"):
-        return ""
-    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    main_root = Path(common).parent if common else root
-    if (git(main_root, "rev-parse", "HEAD") or "") == sha:
-        return ""
-    reason = main_checkout_ff.refusal(main_root, ref, sha)
-    return (
-        f"main checkout not fast-forwarded to origin/{ref} {sha[:12]}: {reason}"[:900]
-        if reason
-        else ""
+    sys.stderr.write(
+        f"sync:all: fast-forwarded the main checkout {top} {before[:12]} -> {sha[:12]}\n"
     )
+    for provider in ("uv", "bun"):
+        try:
+            done = subprocess.run(
+                ["mise", "-C", str(top), "deps", provider],
+                cwd=top,
+                env={**os.environ, "MISE_YES": "1"},
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+            failed = done.returncode != 0
+            detail = (done.stderr or done.stdout).strip()[-300:]
+        except (OSError, subprocess.SubprocessError) as exc:
+            failed, detail = True, str(exc)
+        if failed:
+            sys.stderr.write(
+                f"sync:all: WARNING: mise deps {provider} after the fast-forward failed ({detail}); "
+                f"run `mise deps {provider}` in {top}\n"
+            )
+    return ""
 
 
 def run_floor_repair(
@@ -2075,7 +2098,8 @@ def _cmd_run_locked(
 ) -> int:
     started = time.time_ns()
     # Resolve the real tip, not a stale tracking ref: `sync:watch` sees a merge with `git ls-remote` only, and a merge no
-    # `pr:land` followed was never fetched here. A failed fetch keeps the tracking ref (the run still syncs what it has).
+    # `pr:land` followed was never fetched here. A failed fetch keeps the cached tip and says so: that run then syncs an
+    # older commit, and `sync:red` (live remote head) never counts it as current.
     fetch_error = main_checkout_ff.fetch(root, ref)
     if fetch_error:
         sys.stderr.write(
@@ -2124,11 +2148,9 @@ def _cmd_run_locked(
         wanted += found
     wanted = list(dict.fromkeys(wanted))
     # A checkout that cannot fast-forward fails the mac target alone, with the reason; the rest still sync (#1073).
-    ff_refused = main_checkout_refusal(wanted, held, root, ref, sha)
-    if ff_refused:
-        sys.stderr.write(f"sync:all: {ff_refused}\n")
+    move, ff_refused = main_checkout_plan(wanted, held, root, ref, sha)
     repair_error = repair_floor_before_targets(
-        wanted, held, root, ref, "" if ff_refused else sha
+        wanted, held, root, sha if move else "HEAD"
     )
     if repair_error:
         # Every target runs mise on this host and would fail on the same version error: stop before spawning any.
@@ -2145,6 +2167,11 @@ def _cmd_run_locked(
         )
         publish_receipt(receipt)
         die(receipt["error"])
+
+    if move:
+        ff_refused = move_main_checkout(root, ref, sha)
+    if ff_refused:
+        sys.stderr.write(f"sync:all: {ff_refused}\n")
 
     def hold_reason(name: str) -> str | None:
         return held.get(name) or (held.get("pc") if is_proj(name) else None)
@@ -2271,7 +2298,13 @@ def _cmd_run_locked(
             ):
                 # The mac target syncs from the main checkout: move it (floor first) to the tip it is retried at, or
                 # keep its first attempt with the reason.
-                moved_error = repair_floor_before_targets(failed, held, root, ref, tip)
+                retry_move, moved_error = main_checkout_plan(
+                    failed, held, root, ref, tip
+                )
+                if retry_move:
+                    moved_error = repair_floor_before_targets(
+                        failed, held, root, tip
+                    ) or move_main_checkout(root, ref, tip)
                 if moved_error:
                     sys.stderr.write(f"sync:all: drift retry: {moved_error}\n")
                     failed = [n for n in failed if n != "mac"]
@@ -2541,6 +2574,9 @@ def ci_wait(root: Path, ref: str, watch_dirty: bool) -> tuple[str, str, str]:
             watch_dirty and read_dirty() is not None
         ):  # the claimed marker is gone: anything here is newer
             return "superseded", sha, "a newer land arrived while waiting for CI"
+        # sync:watch sees a merge with `git ls-remote` only: fetch so the gate reads the real tip, not a stale
+        # tracking ref (a red stale sha would otherwise skip the new tip). A failed fetch is retried next poll.
+        main_checkout_ff.fetch(root, ref)
         sha = git(root, "rev-parse", f"origin/{ref}") or "unknown"
         state, detail = (
             ci_state(root, sha, ref)
