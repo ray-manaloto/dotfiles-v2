@@ -660,7 +660,8 @@ count_sessions() {
 	local container_id="$1" top_out main_pid counted
 	shift
 	local -a dcmd=("$@")
-	execs="$("${dcmd[@]}" container inspect --format '{{len .ExecIDs}}' "${container_id}")" || {
+	# Docker prints ExecIDs as null (and `len` fails on it) once a guest has no exec records: the idle case.
+	execs="$("${dcmd[@]}" container inspect --format '{{if .ExecIDs}}{{len .ExecIDs}}{{else}}0{{end}}' "${container_id}")" || {
 		echo "container:up: WARN refusing to recreate ${name}: could not list its exec sessions, so live sessions cannot be ruled out." >&2
 		return 1
 	}
@@ -699,7 +700,7 @@ settle_restart_backoff() {
 	local -a dcmd=("$@")
 	local state="" restarting running pid execs policy try
 	read_restart_state() {
-		state="$("${dcmd[@]}" container inspect --format '{{.State.Restarting}}|{{.State.Running}}|{{.State.Pid}}|{{len .ExecIDs}}' "${container_id}")" || return 1
+		state="$("${dcmd[@]}" container inspect --format '{{.State.Restarting}}|{{.State.Running}}|{{.State.Pid}}|{{if .ExecIDs}}{{len .ExecIDs}}{{else}}0{{end}}' "${container_id}")" || return 1
 		IFS='|' read -r restarting running pid execs <<<"${state}"
 		[[ ${restarting} =~ ^(true|false)$ && ${running} =~ ^(true|false)$ && ${pid} =~ ^[0-9]+$ && ${execs} =~ ^[0-9]+$ ]]
 	}

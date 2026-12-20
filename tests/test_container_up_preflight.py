@@ -112,7 +112,9 @@ if [ "${1:-}" = container ] && [ "${2:-}" = ls ]; then
   exit 0
 fi
 if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
-  if [ "${ACTIVE_EXECS:-false}" = true ] && [ "${4:-}" = '{{len .ExecIDs}}' ]; then printf '2\\n'; exit 0; fi
+  # Like Docker 29: a guest with no exec records has ExecIDs null, and len on it is a template error.
+  case "${4:-}" in '{{len .ExecIDs}}'|*'|{{len .ExecIDs}}') [ "${ACTIVE_EXECS:-false}" = true ] || { echo 'template: error calling len: len of nil pointer' >&2; exit 1; } ;; esac
+  if [ "${ACTIVE_EXECS:-false}" = true ] && [ "${4:-}" = '{{if .ExecIDs}}{{len .ExecIDs}}{{else}}0{{end}}' ]; then printf '2\\n'; exit 0; fi
   if [ "${SIMULATE_EXISTING:-false}" = true ] && [ -f "$SINGLETON_STATE" ]; then
     IFS='|' read -r singleton_id singleton_cuda singleton_running singleton_image <"$SINGLETON_STATE"
     if [ "$singleton_id" != none ]; then
@@ -120,7 +122,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
         '{{json .Mounts}}') printf '%s\\n' "$FIXTURE_MOUNTS"; exit 0 ;;
         '{{.Image}}') printf '%s\\n' "$singleton_image"; exit 0 ;;
         '{{.Id}}') printf '%s\\n' "$singleton_id"; exit 0 ;;
-        '{{len .ExecIDs}}')
+        '{{if .ExecIDs}}{{len .ExecIDs}}{{else}}0{{end}}')
           [ "${EXECIDS_FAIL:-false}" = true ] && exit 1
           if [ -e "$PAUSED_STATE" ]; then
             [ "${PAUSED_QUERY_FAIL:-false}" = true ] && exit 1
@@ -133,7 +135,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
         # Restart backoff as sampled on pc: Running=true, Restarting=true, Pid 0, and docker top/exec/pause refused.
         # After `update --restart=no` Docker runs the one scheduled restart, then the guest stays exited (also
         # observed on pc); RESTART_COMES_UP models a guest that comes up and stays up instead.
-        '{{.State.Restarting}}|{{.State.Running}}|{{.State.Pid}}|{{len .ExecIDs}}')
+        '{{.State.Restarting}}|{{.State.Running}}|{{.State.Pid}}|{{if .ExecIDs}}{{len .ExecIDs}}{{else}}0{{end}}')
           if [ "${RESTARTING:-false}" != true ]; then printf 'false|true|4242|0\\n'
           elif [ ! -e "$RESTART_UPDATED" ]; then printf 'true|true|%s|%s\\n' "${RESTART_PID:-0}" "${RESTART_EXECS:-0}"
           elif [ "${DIE_MID_SETTLE:-false}" = true ]; then
