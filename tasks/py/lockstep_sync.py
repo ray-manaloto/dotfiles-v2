@@ -69,6 +69,7 @@ from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import main_checkout_ff
+import sync_watch
 from image_inputs import copy_sources
 
 RECEIPT_VERSION = 1
@@ -1718,6 +1719,16 @@ def repair_floor_before_targets(
     ]
 
 
+def fetch_tip(root: Path, ref: str) -> str:
+    """Fetch origin/<ref> the way a scheduled run can: anonymously over https (the pitchfork runner has no ssh agent;
+    the repo is public), as `sync:watch` reads it. "" on success, else the reason."""
+    try:
+        url = sync_watch.public_url(root)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"cannot read the origin URL: {exc}"
+    return main_checkout_ff.fetch(root, ref, url=url)
+
+
 def main_checkout(root: Path) -> Path:
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     return Path(common).parent if common else root
@@ -1762,21 +1773,28 @@ def move_main_checkout(root: Path, ref: str, sha: str) -> str:
         f"sync:all: fast-forwarded the main checkout {top} {before[:12]} -> {sha[:12]}\n"
     )
     for provider in ("uv", "bun"):
-        try:
-            done = subprocess.run(
-                ["mise", "-C", str(top), "deps", provider],
-                cwd=top,
-                env={**os.environ, "MISE_YES": "1"},
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=300,
-                check=False,
-            )
-            failed = done.returncode != 0
-            detail = (done.stderr or done.stdout).strip()[-300:]
-        except (OSError, subprocess.SubprocessError) as exc:
-            failed, detail = True, str(exc)
+        # Its own process group, stopped in `finally`, so a cancelled run never leaves an installer behind.
+        proc = None
+        with tempfile.TemporaryFile("w+") as out:
+            try:
+                proc = subprocess.Popen(
+                    ["mise", "-C", str(top), "deps", provider],
+                    cwd=top,
+                    env={**os.environ, "MISE_YES": "1"},
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+                failed = proc.wait(timeout=300) != 0
+            except (OSError, subprocess.SubprocessError) as exc:
+                failed = True
+                out.write(f"\n{exc}")
+            finally:
+                if proc is not None:
+                    _stop_leaf_groups([proc])
+            out.seek(0)
+            detail = out.read().strip()[-300:]
         if failed:
             sys.stderr.write(
                 f"sync:all: WARNING: mise deps {provider} after the fast-forward failed ({detail}); "
@@ -2100,7 +2118,7 @@ def _cmd_run_locked(
     # Resolve the real tip, not a stale tracking ref: `sync:watch` sees a merge with `git ls-remote` only, and a merge no
     # `pr:land` followed was never fetched here. A failed fetch keeps the cached tip and says so: that run then syncs an
     # older commit, and `sync:red` (live remote head) never counts it as current.
-    fetch_error = main_checkout_ff.fetch(root, ref)
+    fetch_error = fetch_tip(root, ref)
     if fetch_error:
         sys.stderr.write(
             f"sync:all: WARNING: {fetch_error}; using the cached origin/{ref}\n"
@@ -2575,8 +2593,14 @@ def ci_wait(root: Path, ref: str, watch_dirty: bool) -> tuple[str, str, str]:
         ):  # the claimed marker is gone: anything here is newer
             return "superseded", sha, "a newer land arrived while waiting for CI"
         # sync:watch sees a merge with `git ls-remote` only: fetch so the gate reads the real tip, not a stale
-        # tracking ref (a red stale sha would otherwise skip the new tip). A failed fetch is retried next poll.
-        main_checkout_ff.fetch(root, ref)
+        # tracking ref (a red stale sha would otherwise skip the new tip). A failed fetch is retried next poll and
+        # named in any skip verdict, so a verdict on a stale tip says so.
+        fetch_error = fetch_tip(root, ref)
+        stale = (
+            f"; the fetch of origin/{ref} failed, so this tip may be stale ({fetch_error})"
+            if fetch_error
+            else ""
+        )
         sha = git(root, "rev-parse", f"origin/{ref}") or "unknown"
         state, detail = (
             ci_state(root, sha, ref)
@@ -2586,12 +2610,12 @@ def ci_wait(root: Path, ref: str, watch_dirty: bool) -> tuple[str, str, str]:
         if state == "success":
             return "go", sha, detail
         if state == "red":
-            return "skip", sha, f"main CI red at {sha[:12]}: {detail}"
+            return "skip", sha, f"main CI red at {sha[:12]}: {detail}{stale}"
         if time.monotonic() >= deadline:
             return (
                 "skip",
                 sha,
-                f"main CI not green at {sha[:12]} before the wait timed out ({state}: {detail})",
+                f"main CI not green at {sha[:12]} before the wait timed out ({state}: {detail}){stale}",
             )
         time.sleep(poll)
 

@@ -15,7 +15,7 @@ FETCH_TIMEOUT_S = 120
 
 
 def _git(
-    root: str | Path, *args: str, timeout: float = 60
+    root: str | Path, *args: str, timeout: float = 60, env: dict | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Run git; a timeout or a missing git comes back as a failed result (rc 1, the error as stderr), never raised."""
     argv = ["git", "-C", str(root), "-c", "core.hooksPath=/dev/null", *args]
@@ -23,7 +23,7 @@ def _git(
         return subprocess.run(
             argv,
             # Read-only probes of a checkout others commit to never take git's optional index.lock (as rollout_verify).
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", **(env or {})},
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -34,16 +34,29 @@ def _git(
         return subprocess.CompletedProcess(argv, 1, "", f"git {args[0]} failed: {exc}")
 
 
-def fetch(root: str | Path, ref: str) -> str:
-    """Fetch origin/<ref> by name into its tracking ref; "" on success, else the reason."""
+def fetch(root: str | Path, ref: str, url: str = "") -> str:
+    """Fetch origin/<ref> by name into its tracking ref; "" on success, else the reason.
+
+    With `url` (a scheduled run: no ssh agent, no credential helper), fetch anonymously from that URL with no global
+    or system git config, as `sync_watch.remote_sha` reads the public repo."""
+    anon = (
+        {
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_SYSTEM": os.devnull,
+        }
+        if url
+        else None
+    )
     done = _git(
         root,
         "fetch",
         "-q",
         "--no-tags",
-        "origin",
+        url or "origin",
         f"+refs/heads/{ref}:refs/remotes/origin/{ref}",
         timeout=FETCH_TIMEOUT_S,
+        env=anon,
     )
     if done.returncode != 0:
         return f"git fetch origin {ref} failed (rc={done.returncode}): {done.stderr.strip()[:300]}"
