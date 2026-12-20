@@ -6019,23 +6019,26 @@ def codex_declared_hook_set(
                     continue
                 matcher = entry.get("matcher")
                 handlers = entry.get("hooks")
+                if matcher is not None and not isinstance(matcher, str):
+                    continue
                 for hook in handlers if isinstance(handlers, list) else []:
-                    if not (
-                        isinstance(hook, dict) and isinstance(hook.get("command"), str)
+                    # Same shape rules as the library; malformed hooks are skipped (the trust check reports them).
+                    if (
+                        not isinstance(hook, dict)
+                        or hook.get("type", "command") != "command"
                     ):
                         continue
+                    command = hook.get("command")
                     timeout = hook.get("timeout", 600)
-                    if not isinstance(timeout, (int, float)):
-                        continue  # the trust check reports it; the info lines never crash
-                    out.add(
-                        (
-                            event_name,
-                            matcher if isinstance(matcher, str) else None,
-                            hook["command"],
-                            timeout,
-                            bool(hook.get("async", False)),
-                        )
-                    )
+                    is_async = hook.get("async", False)
+                    if (
+                        not isinstance(command, str)
+                        or isinstance(timeout, bool)
+                        or not isinstance(timeout, (int, float))
+                        or not isinstance(is_async, bool)
+                    ):
+                        continue
+                    out.add((event_name, matcher, command, timeout, is_async))
     return out
 
 

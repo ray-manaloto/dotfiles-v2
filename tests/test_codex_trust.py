@@ -1376,6 +1376,8 @@ def test_check_against_the_deployed_declaration_fails_on_live_tampering(
         "hooks-not-object",
         "nested-hooks-null",
         "timeout-object",
+        "sibling-command-not-string",
+        "sibling-entry-not-dict",
     ],
 )
 def test_an_unreadable_deployed_declaration_fails_closed(
@@ -1408,11 +1410,21 @@ def test_an_unreadable_deployed_declaration_fails_closed(
         (deployed / "dcg-hooks.json").write_text(
             json.dumps({"hooks": {"Stop": [{"hooks": None}]}}), encoding="utf-8"
         )
-    else:
+    elif damage == "timeout-object":
         bad = {"type": "command", "command": "x", "timeout": {"s": 1}}
         (deployed / "dcg-hooks.json").write_text(
             json.dumps({"hooks": {"Stop": [{"hooks": [bad]}]}}), encoding="utf-8"
         )
+    else:
+        # A valid hook stays, but a malformed sibling must not be skipped: its live copy would become advisory.
+        data = json.loads((deployed / "dcg-hooks.json").read_text(encoding="utf-8"))
+        sibling = (
+            {"hooks": [{"type": "command", "command": 5}]}
+            if damage == "sibling-command-not-string"
+            else "not-an-entry"
+        )
+        data["hooks"]["PreToolUse"].append(sibling)
+        (deployed / "dcg-hooks.json").write_text(json.dumps(data), encoding="utf-8")
     client = _FakeRpcClient(config_path=home / "config.toml", hooks_rows=[])
     resp = inspect_hook_trust(
         cwd=tmp_path, codex_home=home, client=client, declared_dir=deployed

@@ -1033,8 +1033,7 @@ def test_doctor_declared_hook_parser_matches_the_trust_library(tmp_path: Path) -
                         }
                     ],
                     "SessionStart": [
-                        "not-a-group",
-                        {"matcher": 7, "hooks": [{"command": "start"}]},
+                        {"hooks": [{"command": "start"}]},
                     ],
                 }
             }
@@ -1042,7 +1041,9 @@ def test_doctor_declared_hook_parser_matches_the_trust_library(tmp_path: Path) -
         encoding="utf-8",
     )
     parsed = doc.codex_declared_hook_set(tmp_path)
-    assert parsed == set(_declared_user_hooks(tmp_path))
+    assert parsed == set(
+        _declared_user_hooks(tmp_path)
+    )  # well-formed: strict and lenient agree
     assert parsed == {
         ("preToolUse", "Bash|apply_patch", "guard", 5, False),
         ("stop", None, "learn", 600, True),

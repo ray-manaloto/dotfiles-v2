@@ -649,32 +649,50 @@ def _declared_user_hooks(
             raise DeclaredHooksError(f"{assets / name} has no `hooks` object")
         file_hooks: set[tuple[str, str | None, str, object, bool]] = set()
         groups = declared.get("hooks") if isinstance(declared, dict) else None
+
+        def malformed(where: str, *, _name: str = name) -> bool:
+            """Strict: any malformed shape fails closed (a skipped entry would demote its live hook to advisory)."""
+            if strict:
+                raise DeclaredHooksError(f"{assets / _name}: malformed {where}")
+            return True
+
         for event, entries in (groups if isinstance(groups, dict) else {}).items():
             event_name = event[:1].lower() + event[1:]  # PreToolUse -> preToolUse
-            for entry in entries if isinstance(entries, list) else []:
-                if not isinstance(entry, dict):
+            if not isinstance(entries, list) and malformed(f"{event} (not a list)"):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict) and malformed(f"{event} entry"):
                     continue
                 matcher = entry.get("matcher")
                 handlers = entry.get("hooks")
-                for hook in handlers if isinstance(handlers, list) else []:
-                    if not (
-                        isinstance(hook, dict) and isinstance(hook.get("command"), str)
-                    ):
+                if (matcher is not None and not isinstance(matcher, str)) and malformed(
+                    f"{event} matcher"
+                ):
+                    continue
+                if not isinstance(handlers, list) and malformed(f"{event} entry hooks"):
+                    continue
+                for hook in handlers:
+                    if not isinstance(hook, dict) and malformed(f"{event} hook"):
                         continue
+                    if hook.get("type", "command") != "command":
+                        continue  # a non-command handler (prompt) is never a declared command hook
+                    command = hook.get("command")
                     timeout = hook.get("timeout", 600)  # Codex default
-                    if not isinstance(timeout, (int, float)):
-                        if strict:
-                            raise DeclaredHooksError(
-                                f"{assets / name}: a {event} hook has a non-numeric timeout"
-                            )
+                    is_async = hook.get("async", False)
+                    if (
+                        not isinstance(command, str)
+                        or isinstance(timeout, bool)
+                        or not isinstance(timeout, (int, float))
+                        or not isinstance(is_async, bool)
+                    ) and malformed(f"{event} command hook"):
                         continue
                     file_hooks.add(
                         (
                             event_name,
                             matcher if isinstance(matcher, str) else None,
-                            hook["command"],
+                            command,
                             timeout,
-                            bool(hook.get("async", False)),
+                            is_async,
                         )
                     )
         if strict and not file_hooks:
