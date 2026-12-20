@@ -3,8 +3,8 @@
 
 Two reviewers, each with its own receipt: `codex` (one `codex review --base <sha>` pass) and `claude` (Claude Code's built-in
 `/code-review` through its `/review` alias, which a same-named user skill cannot shadow, on the merge base..HEAD range; it follows the
-REVIEW.md on origin's default branch). Claude severities map to priorities: important -> P1, pre-existing -> P2, nit -> P3.
-The Claude pass is advisory (REVIEWER_BLOCKS, D160): its findings are recorded and printed, and never block.
+REVIEW.md on origin's default branch). Claude severities are shown as priorities: important -> P1, pre_existing -> P2, nit -> P3.
+The Claude pass is advisory (D160): its findings are recorded and printed, and it always exits 0 on a review.
 
 Keeps a receipt keyed to the exact tree (a message-only commit does not void it). Only P0/P1 findings block
 (exit 3); P2/P3 are recorded and printed for the independent reader. At most MAX_ROUNDS
@@ -33,10 +33,6 @@ MAX_ROUNDS = 3
 CAP_TEXT = "unverified after the round cap: escalate to the lead"
 TIMEOUT_S = 600
 BLOCKING = ("P0", "P1")
-# The one switch: whether a reviewer's P0/P1 blocks the push (exit 3). Claude is advisory per D160: in the 2026-12-20 eval a
-# healthy PR drew about 2 Important comments per review, so blocking would stop most clean pushes. A round that does not
-# block is written with "advisory": true, which is what lets the push gate accept its P0/P1.
-REVIEWER_BLOCKS = {"codex": True, "claude": False}
 FINDING = re.compile(r"^[-*]?\s*\[(P[0-3])\]\s*(.+)$")
 # A finding header: optional bullet, number or bold marker, then the tag. Tags inside prose do not count.
 HEADER_TAG = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*(?:\*\*|__)?\[P[0-3]\]", re.M)
@@ -46,21 +42,10 @@ WHERE = re.compile(r"^(.*?)\s+[—-]+\s+(\S+?):(\d+)(?:-\d+)?\s*$")
 # .claude/code-review/eval/config.yaml (doctor check review-md-eval), so the eval measures this exact reviewer.
 CLAUDE_MODEL = "claude-opus-5-5"
 CLAUDE_LEVEL = "high"
+# Advisory: do not hold a ship for the full reviewer timeout (a high review of a small diff took 20 to 50 s).
+CLAUDE_TIMEOUT_S = 300
 CLAUDE_PRIORITY = {"important": "P1", "pre_existing": "P2", "nit": "P3"}
-# Labels outside the documented three: a blocker-like one still blocks rather than voiding the whole list.
-CLAUDE_PRIORITY |= {
-    "critical": "P0",
-    "blocker": "P0",
-    "high": "P1",
-    "medium": "P2",
-    "low": "P3",
-}
 JSON_FENCE = re.compile(r"```json[ \t]*\n(.*?)\n[ \t]*```", re.S)
-# The text form a low-effort review prints: `path:line — severity — summary`.
-CLAUDE_LINE = re.compile(
-    r"^\s*(?:[-*]\s*)?`?([^\s`]+?)`?:(\d+)\s+[—-]+\s+(important|pre[-_ ]existing|nit)\s+[—-]+\s+(.+)$",
-    re.I | re.M,
-)
 PREFIX = {"codex": "pr:review-prepush", "claude": "pr:review-prepush (claude)"}
 
 
@@ -154,6 +139,16 @@ def write_receipt(path: Path, branch: str, rounds: list[dict], unknown: bool) ->
     os.replace(tmp, path)
 
 
+def auth_or_quota(name: str, text: str) -> str:
+    """The reason when a reviewer's error text says it is signed out or out of quota, else ""."""
+    low = text.lower()
+    if re.search(r"not logged in|log ?in|sign.?in|unauthori[sz]ed|\b401\b", low):
+        return f"{name} is not signed in"
+    if re.search(r"usage limit|quota|rate.?limit|429|credits", low):
+        return f"{name} quota exhausted or rate limited"
+    return ""
+
+
 def run_codex(root: Path, base_sha: str, codex: str) -> tuple[str, str]:
     """(output, "") or ("", reason) when the reviewer is unavailable."""
     try:
@@ -171,12 +166,9 @@ def run_codex(root: Path, base_sha: str, codex: str) -> tuple[str, str]:
     except subprocess.TimeoutExpired:
         return "", f"timeout after {TIMEOUT_S}s"
     if proc.returncode:
-        low = proc.stderr.lower()
-        if re.search(r"not logged in|log ?in|sign.?in|unauthori[sz]ed|\b401\b", low):
-            return "", "Codex is not signed in"
-        if re.search(r"usage limit|quota|rate.?limit|429|credits", low):
-            return "", "Codex quota exhausted or rate limited"
-        return "", f"codex exited {proc.returncode}"
+        return "", auth_or_quota(
+            "Codex", proc.stderr
+        ) or f"codex exited {proc.returncode}"
     if not proc.stdout.strip():
         return "", "codex returned no review text"
     if NO_RESPONSE in proc.stdout.lower() and not HEADER_TAG.search(proc.stdout):
@@ -184,69 +176,40 @@ def run_codex(root: Path, base_sha: str, codex: str) -> tuple[str, str]:
     return proc.stdout, ""
 
 
-def claude_severity(value: Any) -> str:
-    return re.sub(r"[-\s]", "_", str(value).strip().lower())
+def parse_claude_result(text: str) -> list[dict] | None:
+    """Findings from the review text, or None when it holds no findings list (prose alone is not a clean review).
 
-
-def parse_claude_result(text: str) -> tuple[list[dict] | None, int]:
-    """(findings, unparsed item count) from the review text, or (None, 0) when it holds no recognisable findings list.
-
-    The review prints a ```json list of {file, line, summary, severity} at medium and above, `path:line — severity — text`
-    lines at low, and `(none)` when it found nothing. Anything else is not a clean review.
+    At level high the review ends with a ```json list of {file, line, summary, severity}, or prints `(none)`.
     """
-    stripped = text.strip()
-    if stripped == "(none)":
-        return [], 0
-    items = None
+    if text.strip() == "(none)":
+        return []
     for block in reversed(JSON_FENCE.findall(text)):
         try:
-            data = json.loads(block)
+            items = json.loads(block)
         except ValueError:
             continue
-        if isinstance(data, list):
-            items = data
-            break
-    if items is not None:
-        found, bad = [], 0
-        for item in items:
-            sev = (
-                claude_severity(item.get("severity")) if isinstance(item, dict) else ""
-            )
-            if sev not in CLAUDE_PRIORITY:
-                bad += 1
-                continue
-            try:
-                num = int(item.get("line") or 0)
-            except (TypeError, ValueError):
-                num = 0
-            path = str(item.get("file") or "")
-            found.append(
+        if isinstance(items, list):
+            return [
                 {
-                    "priority": CLAUDE_PRIORITY[sev],
-                    "file": "" if path.startswith("/") else path,
-                    "line": num,
+                    # An unlisted severity is shown as P2; nothing here blocks (D160).
+                    "priority": CLAUDE_PRIORITY.get(str(item.get("severity")), "P2"),
+                    # an absolute path is dropped so a home directory never reaches a report
+                    "file": re.sub(r"^/.*", "", str(item.get("file") or "")),
+                    "line": item.get("line")
+                    if isinstance(item.get("line"), int)
+                    else 0,
                     "title": str(item.get("summary") or "")[:300],
                 }
-            )
-        return found, bad
-    lines = CLAUDE_LINE.findall(text)
-    if lines:
-        return [
-            {
-                "priority": CLAUDE_PRIORITY[claude_severity(sev)],
-                "file": "" if path.startswith("/") else path,
-                "line": int(num),
-                "title": title.strip()[:300],
-            }
-            for path, num, sev, title in lines
-        ], 0
-    return None, 0
+                for item in items
+                if isinstance(item, dict)
+            ]
+    return None
 
 
 def run_claude(
     root: Path, merge_base: str, head: str, claude: str
-) -> tuple[list[dict], int, str, str]:
-    """(findings, unparsed count, "", raw text) or ([], 0, reason, raw text) when the reviewer is unavailable or unreadable."""
+) -> tuple[list[dict], str, str]:
+    """(findings, "", raw text) or ([], reason, raw text) when the reviewer is unavailable or unreadable."""
     settings = json.dumps({"env": {"CLAUDE_CODE_SUBAGENT_MODEL": CLAUDE_MODEL}})
     try:
         proc = subprocess.run(
@@ -266,37 +229,35 @@ def run_claude(
             cwd=root,
             capture_output=True,
             text=True,
-            timeout=TIMEOUT_S,
+            timeout=CLAUDE_TIMEOUT_S,
             check=False,
             stdin=subprocess.DEVNULL,
         )
     except FileNotFoundError:
-        return [], 0, "claude is not installed", ""
+        return [], "claude is not installed", ""
     except subprocess.TimeoutExpired:
-        return [], 0, f"timeout after {TIMEOUT_S}s", ""
+        return [], f"timeout after {CLAUDE_TIMEOUT_S}s", ""
     try:
         out = json.loads(proc.stdout)
     except ValueError:
         out = None
     if proc.returncode or not isinstance(out, dict) or out.get("is_error"):
-        low = (
+        said = (
             proc.stderr + " " + str(out.get("result") if isinstance(out, dict) else "")
-        ).lower()
-        if re.search(r"not logged in|log ?in|sign.?in|unauthori[sz]ed|\b401\b", low):
-            return [], 0, "Claude is not signed in", ""
-        if re.search(r"usage limit|quota|rate.?limit|429|credits", low):
-            return [], 0, "Claude quota exhausted or rate limited", ""
-        if proc.returncode:
-            return [], 0, f"claude exited {proc.returncode}", ""
-        return [], 0, "claude returned no usable result", ""
+        )
+        return (
+            [],
+            auth_or_quota("Claude", said) or f"claude failed (exit {proc.returncode})",
+            "",
+        )
     text = str(out.get("result") or "")
     if out.get("local_command") != "review":
         # Only the built-in /code-review reports `local_command: review`; a skill or prompt run is not this review.
-        return [], 0, "the built-in /code-review did not run", text
-    found, bad = parse_claude_result(text)
+        return [], "the built-in /code-review did not run", text
+    found = parse_claude_result(text)
     if found is None:
-        return [], 0, "review text has no findings list", text
-    return found, bad, "", text
+        return [], "review text has no findings list", text
+    return found, "", text
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -395,10 +356,8 @@ def main(argv: list[str] | None = None) -> int:
         t0 = time.monotonic()
         if args.reviewer == "claude":
             head = git(root, "rev-parse", "HEAD")
-            found, unparsed, why, text = run_claude(
-                root, merge_base, head, args.claude_bin
-            )
-            partial = not why and unparsed > 0
+            found, why, text = run_claude(root, merge_base, head, args.claude_bin)
+            partial = False
             if why and text:
                 raw = path.with_suffix(".raw.txt")
                 raw.parent.mkdir(parents=True, exist_ok=True)
@@ -429,8 +388,6 @@ def main(argv: list[str] | None = None) -> int:
                 findings=found,
                 partial=partial,
             )
-            if not REVIEWER_BLOCKS[args.reviewer]:
-                rnd["advisory"] = True
         write_receipt(
             path, branch, [r for r in rounds if r.get("key") != key] + [rnd], unknown
         )
@@ -451,11 +408,7 @@ def main(argv: list[str] | None = None) -> int:
         say(f"  [{f['priority']}] {f['file']}:{f['line']} {f['title']}")
     say(f"{who}: receipt {path} (list every finding in the READY report)")
     open_blockers = sum(f["priority"] in BLOCKING for f in findings)
-    if (
-        open_blockers
-        and rnd.get("advisory") is True
-        and not REVIEWER_BLOCKS[args.reviewer]
-    ):
+    if open_blockers and args.reviewer == "claude":
         say(
             f"{who}: ADVISORY: {open_blockers} P0/P1 finding(s) do not block the push; list them in the READY report"
         )

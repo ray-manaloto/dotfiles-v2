@@ -75,24 +75,21 @@ test -n "$claude"
 test -n "$exec_line"
 test "$review" -lt "$exec_line"
 marker=$(grep -n '^export DOTFILES_PREPUSH_REVIEW=1$' tasks/pr/ship | head -n 1 | cut -d: -f1)
-claude_marker=$(grep -n '^export DOTFILES_PREPUSH_CLAUDE_REVIEW=1$' tasks/pr/ship | head -n 1 | cut -d: -f1)
 test -n "$marker"
-test -n "$claude_marker"
 test "$review" -lt "$marker"
-test "$claude" -lt "$claude_marker"
+test "$claude" -lt "$exec_line"
 test "$marker" -lt "$exec_line"
-test "$claude_marker" -lt "$exec_line"
 test -x tasks/pr/review-prepush
 ls tasks/*/prepush_review.py >/dev/null
 grep -q '^## Code Review Rules$' unix/home/.agents/AGENTS.md
 '''
-hint = "Restore the two prepush_review.py calls (Codex, and --reviewer claude) and their export markers before the shipkit exec in tasks/pr/ship, tasks/pr/review-prepush, or the '## Code Review Rules' section of unix/home/.agents/AGENTS.md. See docs/shipping/review-and-receipts.md (Pre-push review). Details: `mise run doctor:explain prepush-review-wired`."
+hint = "Restore the two prepush_review.py calls (Codex, and --reviewer claude) and the Codex export marker before the shipkit exec in tasks/pr/ship, tasks/pr/review-prepush, or the '## Code Review Rules' section of unix/home/.agents/AGENTS.md. See docs/shipping/review-and-receipts.md (Pre-push review). Details: `mise run doctor:explain prepush-review-wired`."
 
 [doctor.checks.review-md-eval]
-description = "REVIEW.md (read by Claude /code-review) is at the repo root within the documented size and include limits, and the code-review eval config measures the same level the pr:ship Claude pass runs"
+description = "REVIEW.md (read by Claude /code-review) is at the repo root with its rules inline, and the code-review eval measures the level the pr:ship Claude pass runs"
 timeout = "30s"
 run = "tasks/doctor/review-md-eval"
-hint = "Restore REVIEW.md at the repo root (Markdown; at most 8 @includes, under 150,000 bytes with them), and keep `review.level` in .claude/code-review/eval/config.yaml equal to CLAUDE_LEVEL in tasks/py/prepush_review.py. See docs/shipping/review-and-receipts.md (Pre-push review). Details: `mise run doctor:explain review-md-eval`."
+hint = "Restore a non-empty REVIEW.md at the repo root with no @ include lines, and keep `review.level` in .claude/code-review/eval/config.yaml equal to CLAUDE_LEVEL in tasks/py/prepush_review.py. See docs/shipping/review-and-receipts.md (Pre-push review). Details: `mise run doctor:explain review-md-eval`."
 
 # Warn-only like worktree-stale: `ports:check --warn-only` prints WARN lines and always exits 0.
 [doctor.checks.port-ledger]

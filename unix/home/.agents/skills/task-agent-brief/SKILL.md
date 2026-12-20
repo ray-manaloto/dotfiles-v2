@@ -169,8 +169,7 @@ repo-root `REVIEW.md`. Every harness gets both, because `pr:ship` runs them. A C
 fix it, commit, and go back through steps 3 to 5. The Claude pass is advisory (D160) and never blocks. Fix a Claude finding
 you confirm at its `path:line` in the same batched fix round; never reship for a Claude finding alone. List every Claude
 finding and every Codex P2/P3 from the receipts in the READY report.
-To see the Claude list before Stage 1, run `mise run pr:review-prepush --reviewer claude` on your committed HEAD. A clean
-tree is not reviewed again at ship time. See "Pre-push review" in `docs/shipping/review-and-receipts.md`.
+A clean tree is not reviewed again at ship time. See "Pre-push review" in `docs/shipping/review-and-receipts.md`.
 
 Done when `pr:ship` prints the READY line. Stop there: the lead or owner runs the merge, learn review and land in one step with
 `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).

@@ -1,1 +1,1 @@
-review-md-eval: eval level high differs from the pr:ship Claude pass level medium
+review-md-eval: eval level 'high' is not CLAUDE_LEVEL in tasks/py/prepush_review.py

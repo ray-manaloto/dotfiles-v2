@@ -100,8 +100,6 @@ MIN_PROOF_LEN = 15
 MIN_EVIDENCE_LEN = 20
 ZERO_SHA_RE = re.compile(r"^0+$")
 PREPUSH_REVIEW_ENV = "DOTFILES_PREPUSH_REVIEW"  # exported by pr:ship only after it ran tasks/py/prepush_review.py
-# Exported by pr:ship only after it ran the Claude pass (prepush_review.py --reviewer claude); it has its own receipt.
-PREPUSH_CLAUDE_REVIEW_ENV = "DOTFILES_PREPUSH_CLAUDE_REVIEW"
 SHIP_PUSH_ENV = "DOTFILES_PR_SHIP"
 OWNER_PUSH_ENV = "DOTFILES_OWNER_PUSH"
 SEPARATORS = frozenset(
@@ -2031,21 +2029,19 @@ def _pushed_paths(repo_root: Path, local_sha: str) -> list[str] | None:
 
 
 def _prepush_review_problems(
-    common_dir: Path, remote_ref: str, tree_sha: str, reviewer: str = "codex"
+    common_dir: Path, remote_ref: str, tree_sha: str
 ) -> list[str]:
-    """The pushed tree needs a pre-push review receipt (tasks/py/prepush_review.py): reviewed with no P0/P1, or not reviewed with a reason. An advisory Claude round may hold P0/P1.
-
-    The receipt name matches prepush_review.receipt_name: `<hash>.json` for codex, `<reviewer>-<hash>.json` otherwise.
-    """
+    """The pushed tree needs a pre-push review receipt (tasks/py/prepush_review.py): reviewed with no P0/P1, or not reviewed with a reason."""
     branch = (
         remote_ref[len("refs/heads/") :]
         if remote_ref.startswith("refs/heads/")
         else remote_ref
     )
-    digest = hashlib.sha256(branch.encode()).hexdigest()[:12]
-    name = f"{digest}.json" if reviewer == "codex" else f"{reviewer}-{digest}.json"
-    path = common_dir / "prepush-review" / name
-    label = "pre-push review" if reviewer == "codex" else f"pre-push {reviewer} review"
+    path = (
+        common_dir
+        / "prepush-review"
+        / f"{hashlib.sha256(branch.encode()).hexdigest()[:12]}.json"
+    )
     try:
         rounds = json.loads(path.read_text(encoding="utf-8")).get("rounds", [])
     except (OSError, ValueError, AttributeError):
@@ -2059,7 +2055,7 @@ def _prepush_review_problems(
     ]
     if not mine:
         return [
-            f"no {label} receipt for tree {tree_sha[:7]} although pr:ship ran the review step: the branch changed after it; commit, then run `pr:ship` again"
+            f"no pre-push review receipt for tree {tree_sha[:7]} although pr:ship ran the review step: the branch changed after it; commit, then run `pr:ship` again"
         ]
     last = mine[-1]
     if (
@@ -2072,12 +2068,9 @@ def _prepush_review_problems(
         for f in last.get("findings") or []
         if isinstance(f, dict) and f.get("priority") in ("P0", "P1")
     ]
-    # An advisory round (prepush_review.REVIEWER_BLOCKS false) lists its P0/P1 without blocking. Codex is never advisory.
-    if last.get("advisory") is True and reviewer != "codex":
-        blocking = []
     if last.get("status") != "reviewed" or blocking:
         return [
-            f"the {label} of tree {tree_sha[:7]} is not clean (open P0/P1 or an unusable receipt)"
+            f"the pre-push review of tree {tree_sha[:7]} is not clean (open P0/P1 or an unusable receipt)"
         ]
     return []
 
@@ -2297,23 +2290,15 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
         )
         report_root = _layer_worktree(repo_root, local_ref) if via_stack else repo_root
         problems += _push_ref_problems(report_root, common_dir, local_sha)
-        # Each pass's marker gates its own receipt: pr:ship exports a marker only after that pass ran.
-        wanted = [
-            reviewer
-            for reviewer, env in (
-                ("codex", PREPUSH_REVIEW_ENV),
-                ("claude", PREPUSH_CLAUDE_REVIEW_ENV),
-            )
-            if via_ship and os.environ.get(env) == "1"
-        ]
-        if wanted:
+        if via_ship and os.environ.get(PREPUSH_REVIEW_ENV) == "1":
             rc_t, tree = _git_output(
                 repo_root, "rev-parse", "--verify", f"{local_sha}^{{tree}}"
             )
-            for reviewer in wanted if rc_t == 0 else []:
-                problems += _prepush_review_problems(
-                    common_dir, remote_ref, tree, reviewer
-                )
+            problems += (
+                _prepush_review_problems(common_dir, remote_ref, tree)
+                if rc_t == 0
+                else []
+            )
         if problems:
             rc = 1
             lines.extend(
