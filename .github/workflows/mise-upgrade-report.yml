@@ -43,8 +43,9 @@ jobs:
           TITLE: 'mise upgrade: failed checks'
         run: |
           # shellcheck disable=SC2016 # jq string interpolation and Markdown backticks, not shell
-          gh pr list --state open --limit 100 --json number,headRefName,url,statusCheckRollup \
-            --jq '.[] | select(.headRefName | startswith("mise/upgrade-"))
+          # Only the mise-upgrade App's own pull requests from this repository (a fork's branch name is its author's text).
+          gh pr list --state open --limit 100 --app ray-manaloto-mise-upgrade --json number,headRefName,url,statusCheckRollup,isCrossRepository \
+            --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
                   | {n: .number, b: .headRefName, u: .url,
                     f: [.statusCheckRollup[]? | select((.conclusion // .state) | IN("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"))
                         | "\(.name // .context) \(.detailsUrl // .targetUrl)"]}
@@ -68,7 +69,8 @@ jobs:
             fi
             break
           done < runs.txt
-          issue="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
+          # Only the issue this workflow opened (author github-actions), not one anybody titled the same.
+          issue="$(gh issue list --state open --app github-actions --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
           if [[ -s failed.md ]]; then
             { echo "mise upgrade failures (report run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}):"; echo; cat failed.md; } > body.md
             if [[ -n "${issue}" ]]; then gh issue edit "${issue}" --body-file body.md; else gh issue create --title "${TITLE}" --body-file body.md; fi

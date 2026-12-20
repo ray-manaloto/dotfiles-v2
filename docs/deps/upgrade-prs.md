@@ -16,7 +16,7 @@ Renovate and `deps:bulk` were removed when this replaced them (refs #1004). apt 
 | `tools` | Every tool in `unix/home/.config/mise` (base config and the `pc` and `container` overlays, their locks and `locks/` sidecars), Tailscale included, raising exact pins (`bump`) | scheduled | yes, unless a tool's major version moves |
 | `ollama` | `ollama` (pinned only in `config.pc.toml`) | scheduled | no: CI never installs it, so the pc proves it |
 | `held-hk`, `held-agentsview`, `held-hk-config`, `held-herdr-mods` | hk; agentsview; the `hk.pkl` hk-config commit; `HERDR_MODS_PIN` in `config.macos.toml` (private repository, read with its own App token) | dispatch only | no |
-| `mise` | the mise release and packslip at every pin site, with the floors (`min_version` in the configs and on every mise-action step, the env:doctor floor), in one pull request (`bootstrap-pins` provider) | scheduled | no: a new floor needs a live proof on every environment (#858) |
+| `mise` | the mise release and packslip at every binary pin site, never a floor (`bootstrap-pins` provider; floors: see "Raising the mise floor") | scheduled | no: a new floor needs a live proof on every environment (#858) |
 | `python` | `uv.lock` (`uv lock --upgrade`, mise's built-in `uv` provider) | scheduled | yes, unless a package's major version moves in `uv.lock` |
 | `npm` | `tasks/doctor/.deps` | scheduled | yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
 | `actions` | GitHub Actions in `.github/workflows` (arbitre, `actions.lock`) | scheduled | yes; a major opens its own pull request, never auto-merged |
@@ -76,15 +76,22 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   dispatch runs, in the `mise-upgrade` environment (deployment branches: `main`). The token requests contents,
   pull requests and Workflows write: the `actions`, `docker` and `mise` groups edit `.github/workflows/*`. A
   permission the installation lacks fails token creation (HTTP 422), and with it every group.
-- **mise version.** The mise-action step sets `version` and `min_version` to 2026.12.14, the repository floor
-  (doctor `mise-version-parity`): an older mise has no `--group` or `--pr-rebase` and ignores `[upgrade_prs]`.
+- **mise version.** The mise-action step sets `version` (moved by the `mise` group) and `min_version` (the
+  repository floor, doctor `mise-version-parity`): an older mise has no `--group` or `--pr-rebase` and ignores
+  `[upgrade_prs]`.
+- **Credentials.** The OIDC request variables (which mint a fresh App token through the federation) are unset in
+  every run step after the App token step. `MISE_NO_HOOKS` stops config-level hooks only: a tool's own install code
+  (npm install scripts, a pypi sdist build) still runs in the upgrade step, where `GITHUB_TOKEN` and `GH_TOKEN`
+  hold the App token mise needs to push. Keeping the token from tool installs is an open owner decision (#1062).
 - **No global config.** The `tools` group runs with `MISE_CONFIG_DIR` pointed at an empty directory: a config that
   is both global and the group's project config gives the group no tools. `MISE_ENV=pc,container` makes it install
   and lock every environment's tools.
 - **Auto-merge.** On every run each open pull request of this App from this repository is decided again: armed
-  with `gh pr merge --auto --squash` when the policy allows it, disarmed when a newer push brought a major update.
-  Under the `main` merge queue the queue's own merge method applies. The policy reads the major versions from
-  both body tables (tools and provider dependencies) and from the `uv.lock` diff. A pull request whose tip is not mise's own commit (`Mise-Upgrade-Branch` and `Mise-Upgrade-Tree` trailers) is never armed.
+  with `gh pr merge --auto --merge --match-head-commit <head>` when the policy allows it, disarmed when a newer
+  push brought a major update. Under the `main` merge queue the queue's own merge method applies. The policy reads
+  the major versions from both body tables (tools and provider dependencies) and from the `uv.lock` diff. A pull
+  request whose tip is not mise's own commit (one parent, and the `Mise-Upgrade-Branch` and `Mise-Upgrade-Tree`
+  trailer lines, as mise's own check) is never armed.
 - **Failures.** `mise-upgrade-report.yml` lists every open upgrade pull request whose checks failed, and a failed
   `mise-upgrade` run, in one tracking issue, `mise upgrade: failed checks`. It runs when CI finishes on a
   `mise/upgrade-*` branch and when `mise-upgrade` finishes. The fix lands on `main`; the next run rebuilds the
@@ -92,6 +99,8 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   is deleted, or its rebase box is ticked.
 - The herdr-mods read token is best effort. The App is not installed on `herdr-mods`, so `held-herdr-mods`
   reads the private repository unauthenticated, and fails, until that is decided; every other group still runs.
+- **Rebase boxes.** Each run first resets its checkout to the latest `main` (mise refuses `--pr-rebase` on any
+  other commit), then redoes every pull request of this App whose box is ticked.
 - **Checks instead of `verify` tasks.** No group runs a mise `verify` task (owner ruling 2026-12-19). Each pull
   request is checked by CI, the hk steps and `mise doctor project`, including `image-mise-locks` (the image's
   LLVM and CUDA locks pass a locked install on their platforms) and `mise-install-locked` (every install site in
@@ -115,3 +124,17 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
    pull requests are held). Check the pull request it opens: author, body table, CI starts.
 
 3. Then let the schedule run.
+
+## Raising the mise floor
+
+The `mise` group moves only binary pins. A floor (`min_version` in `mise.toml` and
+`unix/home/.config/mise/config.toml`, the floor in `tasks/env/doctor`, every mise-action `min_version`) never moves
+in that pull request, for two reasons:
+
+- `mise upgrade --pr` reloads the checkout after a provider writes it, and refuses a floor above the running mise,
+  so the group could never open its pull request.
+- A host that still runs the old release refuses every mise command under a newer floor.
+
+The lead raises a floor by hand in its own pull request, after the `mise` group's pull request has merged and
+`mise run env:doctor --target all` shows every environment on the new release (pc, the Mac, the VM, the pc gate
+guest). `mise-version-parity` fails until every floor site agrees.

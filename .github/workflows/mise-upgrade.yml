@@ -132,6 +132,8 @@ jobs:
           MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
           MISE_GITHUB_TOKEN: ${{ github.token }}
         run: |
+          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs it.
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           mise trust --all
           MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
           for tool in uv arbitre; do dirname "$(mise -C unix/home/.config/mise which "${tool}")" >> "${GITHUB_PATH}"; done
@@ -144,6 +146,8 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
         run: |
+          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs it.
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           # heads.tsv: each pull request's head before this run, so the last step can tell which ones it moved.
           gh pr list --state open --limit 100 --json number,headRefName,headRefOid,autoMergeRequest,author,isCrossRepository \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
@@ -168,7 +172,9 @@ jobs:
           MISE_EXPERIMENTAL: 1
           # Install and lock every environment's tools: the base config plus the pc and container overlays.
           MISE_ENV: pc,container
-          # No enter or postinstall hooks run with the token present.
+          # Stops config-level hooks (enter, postinstall in mise.toml) only. A tool's own install code (npm install
+          # scripts, a pypi sdist build) still runs in this step and sees GITHUB_TOKEN and GH_TOKEN, which mise needs
+          # to push; the OIDC request pair is unset below. Keeping the App token from tool installs is open (PR #1062).
           MISE_NO_HOOKS: 1
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -179,6 +185,14 @@ jobs:
           GROUP: ${{ inputs.group }}
           REBASE: ${{ inputs.rebase }}
         run: |
+          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs it.
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          # mise refuses --pr-rebase on a checkout that is not the latest main, and this run may have waited in the
+          # queue while main moved: start from the latest main.
+          git fetch --quiet --no-tags --depth=1 origin main
+          git reset --quiet --hard FETCH_HEAD
+          latest="$(git ls-remote origin refs/heads/main | cut -f1)"
+          [[ "$(git rev-parse HEAD)" == "${latest}" ]] || { echo "the checkout is not the latest main (${latest})" >&2; exit 1; }
           if [[ -n "${REBASE}" ]]; then
             [[ "${REBASE}" =~ ^[1-9][0-9]*$ ]] || { echo "rebase must be a pull request number, not '${REBASE}'" >&2; exit 1; }
             exec mise upgrade --pr --pr-rebase "${REBASE}"
@@ -207,9 +221,10 @@ jobs:
           mise upgrade --pr "${groups[@]}" || rc=1
           exit "${rc}"
 
-      # GitHub auto-merge: the pull request merges through the merge queue once the required checks pass. The
-      # owner's uniform-squash ruling names --squash; under a merge queue gh only warns about the flag and the
-      # queue's own method applies, and without one gh refuses a non-interactive merge that names no method. The
+      # GitHub auto-merge: the pull request merges through the merge queue once the required checks pass. --merge is
+      # the repository's merge method (pr:finish); under a merge queue gh only warns about the flag and the queue's own
+      # method applies, and without one gh refuses a non-interactive merge that names no method. Arming names the head
+      # it decided on (--match-head-commit), so a later push is not merged under this decision. The
       # policy holds the groups and major updates a person merges; the diff carries uv.lock majors, which the
       # uv provider does not list in the body. Only this App's own pull requests from this repository count, and
       # every one is decided again on each run: mise force-pushes a branch when a newer update arrives, so a pull
@@ -224,6 +239,8 @@ jobs:
           APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
           UPGRADE: ${{ steps.upgrade.outcome }}
         run: |
+          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs it.
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           gh pr list --state open --limit 100 --json number,headRefName,headRefOid,body,autoMergeRequest,author,isCrossRepository \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
                   | select(.author.login == env.APP_LOGIN)
@@ -240,19 +257,22 @@ jobs:
             if [[ "${verdict}" == arm && "${UPGRADE}" != success && "${before}" != "${head}" ]]; then
               verdict="hold: the upgrade step ended ${UPGRADE} after moving this branch"
             fi
-            # Only mise's own tip counts: mise marks its commit with Mise-Upgrade-Branch (this branch) and
-            # Mise-Upgrade-Tree (the commit's own tree, so an amended commit fails). Someone else's commit on the
-            # branch, or an unreadable tip, holds it; mise then leaves the branch alone until its rebase box is ticked.
+            # Only mise's own tip counts, decided as mise's made_by_mise does: one parent, and a message line equal to
+            # Mise-Upgrade-Branch: <this branch> and one equal to Mise-Upgrade-Tree: <the commit's own tree> (so an
+            # amended commit fails). Someone else's commit on the branch, or an unreadable tip, holds it; mise then
+            # leaves the branch alone until its rebase box is ticked.
             if [[ "${verdict}" == arm ]]; then
               # shellcheck disable=SC2016 # jq variables, not shell
               owned="$(BRANCH="${branch}" gh api "repos/${GITHUB_REPOSITORY}/commits/${head}" \
-                --jq '.commit.tree.sha as $t | .commit.message
-                      | (contains("Mise-Upgrade-Branch: " + env.BRANCH) and contains("Mise-Upgrade-Tree: " + $t))' \
+                --jq '.commit.tree.sha as $t | (.commit.message | split("\n") | map(sub("\\s+$"; ""))) as $l
+                      | (.parents | length) == 1
+                        and any($l[]; . == "Mise-Upgrade-Branch: " + env.BRANCH)
+                        and any($l[]; . == "Mise-Upgrade-Tree: " + $t)' \
                 </dev/null 2>/dev/null || true)"
               [[ "${owned}" == true ]] || verdict="hold: the branch tip is not mise's own commit"
             fi
             if [[ "${verdict}" == arm && "${armed}" == false ]]; then
-              gh pr merge --auto --squash "${number}" </dev/null
+              gh pr merge --auto --merge --match-head-commit "${head}" "${number}" </dev/null
             elif [[ "${verdict}" != arm && "${armed}" == true ]]; then
               gh pr merge --disable-auto "${number}" </dev/null
             fi
