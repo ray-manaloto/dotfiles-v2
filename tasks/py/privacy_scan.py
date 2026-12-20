@@ -18,8 +18,8 @@ EMPTY = (
     "privacy:scan: no private path known here: this account's home is public and no host private-paths"
     " was delivered; on the host serving this guest run `mise run agents:secrets-write --only <guest> --force`"
 )
-# The account every container guest runs as (the docker/ubuntu image user, uid 1000). Its home is public by design:
-# Dockerfiles, docs and guest config name it in tracked files, so it is never a private path (#1115).
+# The account every container guest runs as (the docker/ubuntu image user, uid 1000). In a guest its home is public
+# by design: Dockerfiles, docs and guest config name it in tracked files (#1115).
 PUBLIC_ACCOUNTS = ("dev",)
 # Where agents:secrets-write delivers the serving host's own private paths into a guest: the container bind and the
 # VM's VirtioFS share. A guest's account home is not the owner's, so these carry the paths it must refuse.
@@ -43,24 +43,31 @@ def leaks(data: bytes, patterns: list[bytes]) -> list[int]:
     ]
 
 
-def public_or_unnamed(pattern: str) -> bool:
-    """A home of a public image account, or one rendered from an empty user name (/Users//)."""
+def home_account(pattern: str) -> str | None:
+    """The account a /home/<a> or /Users/<a> pattern names ('' when rendered from an empty user), else None."""
     for root in ("/home/", "/Users/"):
         if pattern.startswith(root):
-            account = pattern[len(root) :].rstrip("/")
-            return not account or account in PUBLIC_ACCOUNTS
-    return False
+            return pattern[len(root) :].rstrip("/")
+    return None
 
 
 def private_patterns(
     pattern_text: str, delivered: tuple[Path, ...] | None = None
 ) -> list[bytes]:
-    """This account's rendered paths plus the host paths delivered to a guest, without public or unnamed homes.
+    """This account's rendered paths plus the host paths delivered to a guest.
 
-    A delivered file that exists but cannot be read stops the scan: a guest must not pass on fewer paths.
+    Only a guest, a machine with a mounted agent-secrets folder, treats the image account's home as public; any
+    other machine keeps its own home whatever the account is called. A delivered file that exists but cannot be
+    read stops the scan: a guest must not pass on fewer paths.
     """
-    lines = pattern_text.split("\n")
-    for path in DELIVERED if delivered is None else delivered:
+    sources = DELIVERED if delivered is None else delivered
+    guest = any(path.parent.is_dir() for path in sources)
+    lines = [
+        line
+        for line in pattern_text.split("\n")
+        if not (guest and home_account(line) in PUBLIC_ACCOUNTS)
+    ]
+    for path in sources:
         try:
             lines.extend(path.read_text(encoding="utf-8").splitlines())
         except FileNotFoundError:
@@ -71,7 +78,7 @@ def private_patterns(
     return [
         line.encode()
         for line in dict.fromkeys(lines)
-        if len(line) >= SHORTEST and not public_or_unnamed(line)
+        if len(line) >= SHORTEST and home_account(line) != ""
     ]
 
 

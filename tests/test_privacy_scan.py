@@ -469,16 +469,20 @@ def test_guest_patterns_drop_public_home_and_read_delivered_host_paths(
     missing = tmp_path / "missing"
     # Nothing real is left: the caller exits 2 rather than scan for nothing.
     assert scan.private_patterns(guest, (missing,)) == []
-    assert scan.private_patterns("/home/dev\n/Users/dev/\n/home/dev/", ()) == []
+    assert scan.private_patterns("/home/dev\n/Users/dev/\n/home/dev/", (missing,)) == []
+    # Without an agent-secrets mount the machine is a host: an account named dev keeps its own home.
+    assert scan.private_patterns(
+        "/home/dev\n/Users//", (tmp_path / "no-mount/private-paths",)
+    ) == [b"/home/dev"]
     delivered = tmp_path / "private-paths"
-    delivered.write_text("/home/fixture-owner\n/Users/fixture-owner/\n/home/dev/\n")
+    delivered.write_text("/home/fixture-owner\n/Users/fixture-owner/\n/home//\n")
     assert scan.private_patterns(guest, (missing, delivered)) == [
         b"/home/fixture-owner",
         b"/Users/fixture-owner/",
     ]
     # A host account keeps its own paths, including one that only starts like the image account.
     host = "/home/developer\n/Users/developer/\n/home/developer/"
-    assert scan.private_patterns(host, ()) == [
+    assert scan.private_patterns(host, (missing,)) == [
         b"/home/developer",
         b"/Users/developer/",
         b"/home/developer/",
@@ -487,7 +491,7 @@ def test_guest_patterns_drop_public_home_and_read_delivered_host_paths(
     delivered.chmod(0)
     try:
         if os.access(delivered, os.R_OK):
-            return  # root reads it anyway
+            pytest.skip("root reads a mode-0 file")
         with pytest.raises(SystemExit) as stop:
             scan.private_patterns(guest, (delivered,))
         assert stop.value.code == 2
@@ -520,7 +524,7 @@ def test_guest_scan_refuses_delivered_host_path_and_passes_public_home(
         scan.privacy_scan("/home/dev\n/Users//", "private", outgoing=False)
     assert refused.value.code == 1
     # A guest with no private path fails closed instead of scanning for nothing.
-    monkeypatch.setattr(scan, "DELIVERED", ())
+    monkeypatch.setattr(scan, "DELIVERED", (tmp_path / "missing",))
     with pytest.raises(SystemExit) as empty:
         scan.privacy_scan("/home/dev\n/Users//", "public", outgoing=False)
     assert empty.value.code == 2
