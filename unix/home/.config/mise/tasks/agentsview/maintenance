@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-#MISE description="Daemon-aware AgentsView maintenance: 90-day archive prune + compact, optional stale remote-mirror prune"
+#MISE description="Daemon-aware AgentsView maintenance: 90-day archive prune + compact, optional session-mirror retention"
 #USAGE flag "--days <days>" default="90" help="Retention cutoff for sessions"
-#USAGE flag "--mirrors" help="Also soft-delete remote-mirror host copies with no file newer than --mirror-days"
-#USAGE flag "--mirror-days <days>" default="30" help="Age that makes a remote-mirror copy stale"
+#USAGE flag "--mirrors" help="Also run maintenance:mirror-retention (DOTFILES_MIRROR_RETENTION_DAYS) in the same mode"
 #USAGE flag "--dry-run" help="Preview the prune, the compaction and the mirror candidates (default)"
 #USAGE flag "--apply" help="Stop the owning daemon, prune, restart it"
 set -euo pipefail
@@ -12,13 +11,10 @@ script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 source "${script_dir}/../../lib/agentsview-bin.sh"
 
 days="${usage_days:-90}"
-mirror_days="${usage_mirror_days:-30}"
-for pair in "days:${days}" "mirror-days:${mirror_days}"; do
-	[[ ${pair#*:} =~ ^[1-9][0-9]*$ ]] || {
-		echo "agentsview:maintenance: --${pair%%:*} must be a positive integer, got '${pair#*:}'" >&2
-		exit 2
-	}
-done
+[[ ${days} =~ ^[1-9][0-9]*$ ]] || {
+	echo "agentsview:maintenance: --days must be a positive integer, got '${days}'" >&2
+	exit 2
+}
 apply="false"
 if [[ ${usage_apply:-false} == "true" && ${usage_dry_run:-false} != "true" ]]; then
 	apply="true"
@@ -26,40 +22,6 @@ fi
 bin="$(agentsview_bin)" || {
 	echo "agentsview: not installed"
 	exit 0
-}
-
-# Iterates directory entries directly (no command-substitution round trip), so a mirror
-# directory whose name contains a newline is trashed as the exact path that was scanned.
-prune_mirrors() {
-	local dir tmp found="false" rc=0
-	tmp="$(mktemp)"
-	for dir in "${HOME}/.agentsview/remote-mirrors"/*/; do
-		[[ -d ${dir} ]] || continue
-		if ! find "${dir}" -type f -newermt "-${mirror_days} days" >"${tmp}" 2>/dev/null; then
-			echo "mirrors: cannot scan ${dir}; leaving it" >&2
-			continue
-		fi
-		[[ -s ${tmp} ]] && continue
-		found="true"
-		if [[ ${apply} != "true" ]]; then
-			echo "mirrors: would move ${dir%/} to the Trash"
-		elif command -v gio >/dev/null 2>&1; then
-			# The caller uses `prune_mirrors || ...`, which suspends errexit here.
-			if gio trash "${dir%/}"; then
-				echo "mirrors: moved ${dir%/} to the Trash"
-			else
-				echo "mirrors: could not move ${dir%/} to the Trash" >&2
-				rc=1
-			fi
-		else
-			# Soft delete only: never fall back to an unlink.
-			echo "mirrors: gio is unavailable, so ${dir%/} was not deleted" >&2
-			rc=1
-		fi
-	done
-	rm -f "${tmp}"
-	[[ ${found} == "true" ]] || echo "mirrors: no remote-mirror copy is stale (older than ${mirror_days} days)"
-	return "${rc}"
 }
 
 archive_before="$(du -sh "${HOME}/.agentsview" 2>/dev/null | cut -f1 || true)"
@@ -128,7 +90,12 @@ fi
 
 mirror_failed="false"
 if [[ ${usage_mirrors:-false} == "true" ]]; then
-	prune_mirrors || mirror_failed="true"
+	# One mirror policy: the maintenance:daily leaf, with its single retention setting.
+	if [[ ${apply} == "true" ]]; then
+		mise run maintenance:mirror-retention --apply || mirror_failed="true"
+	else
+		mise run maintenance:mirror-retention --dry-run || mirror_failed="true"
+	fi
 fi
 
 if [[ ${apply} == "true" ]]; then

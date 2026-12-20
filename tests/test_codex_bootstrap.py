@@ -158,11 +158,12 @@ def test_recreate_protects_legacy_codex_state(
                     *State.Paused*) printf 'false\n' ;;
                     *State.Running*) printf 'true\n' ;;
                     *ExecIDs*) printf '0\n' ;;
+                    *State.Pid*) printf '1\n' ;;
                     *) printf '%s\n' "$CODEX_VOLUME" ;;
                 esac
                 ;;
             'top '*)
-                printf 'PID COMMAND\n1 sleep\n'
+                printf 'PID PPID COMMAND\n1 900 sleep\n'
                 ;;
             'pause '*|'unpause '*)
                 ;;

@@ -576,6 +576,8 @@ read_build_image_id() {
 # stopped; release_pause runs on every failure return and in the EXIT traps.
 live_execs=0
 live_ssh=0
+live_detached=0
+live_detached_what=""
 pending_key=""
 paused_guest_id=""
 paused_docker=()
@@ -620,21 +622,71 @@ release_pause() {
 	return 1
 }
 
-# Sets the caller's execs and procs; status 1 when either cannot be read.
+# A process tree outside the guest's own services counts as a live session (fail closed): an agent that outlived the
+# exec that started it (`docker exec -d`, nohup, setsid) stays a child of the runtime shim, and a pane of the guest's
+# herdr server is a child of `herdr-core serve`; neither shows in .ExecIDs (a running exec shows in both). Input:
+# `docker top -eo pid,ppid,args` on stdin and the guest's main pid (tailscaled, whose subtree holds the SSH logins
+# counted apart). Prints "<count>|<what>". The guest services: the main process, the pitchfork supervisor, the herdr
+# server and the opencode service.
+detached_sessions() {
+	awk -v main="$1" '
+		function cmd(a) { sub(/ .*/, "", a); sub(/.*\//, "", a); return a }
+		NR == 1 { next }
+		{ pid = $1; parent[pid] = $2; $1 = ""; $2 = ""; sub(/^ +/, ""); args[pid] = $0; seen[pid] = 1 }
+		END {
+			n = 0; what = ""
+			for (p in seen) {
+				t = p; c = p
+				while ((parent[t] in seen) && parent[t] != t) { c = t; t = parent[t] }
+				if (t == main) {
+					# An idle guest main (tailscaled) has no children; an SSH login tree is counted by the caller.
+					# Anything else under it (a process reparented to it, or one it started) is a session.
+					# Every service match is anchored at argv[0]: an agent whose prompt names a service still counts.
+					if (p != t && p == c && args[c] !~ /^([^ ]*\/)?tailscaled be-child ssh(-monitor)?( |$)/) { n++; what = what (what == "" ? "" : "; ") "under the guest main " p ": " cmd(args[p]) }
+					continue
+				}
+				if (args[t] ~ /^([^ ]*\/)?herdr-core serve( |$)/) {
+					if (p != t && parent[p] == t) { n++; what = what (what == "" ? "" : "; ") "herdr pane " p ": " cmd(args[p]) }
+					continue
+				}
+				# Guest services, restarted by the recreate. OpenCode sessions live inside `opencode serve` itself, so
+				# no process tree shows them: only the Mac ctr runs it, and lock-step recreates only proj-* guests, none
+				# of which run it (lead ruling on #1120). Querying the OpenCode session API first is a follow-up.
+				if (args[t] ~ /^([^ ]*\/)?pitchfork supervisor run( |$)/ || args[t] ~ /^([^ ]*\/)?opencode serve --service( |$)/) continue
+				if (p == t) { n++; what = what (what == "" ? "" : "; ") "detached " p ": " cmd(args[p]) }
+			}
+			print n "|" what
+		}'
+}
+
+# Sets the caller's execs, procs, detached and detached_what; status 1 when any cannot be read.
 count_sessions() {
-	local container_id="$1" top_out
+	local container_id="$1" top_out main_pid counted
 	shift
 	local -a dcmd=("$@")
-	execs="$("${dcmd[@]}" container inspect --format '{{len .ExecIDs}}' "${container_id}")" || {
+	# Docker prints ExecIDs as null (and `len` fails on it) once a guest has no exec records: the idle case.
+	execs="$("${dcmd[@]}" container inspect --format '{{if .ExecIDs}}{{len .ExecIDs}}{{else}}0{{end}}' "${container_id}")" || {
 		echo "container:up: WARN refusing to recreate ${name}: could not list its exec sessions, so live sessions cannot be ruled out." >&2
 		return 1
 	}
+	main_pid="$("${dcmd[@]}" container inspect --format '{{.State.Pid}}' "${container_id}")" || main_pid=""
+	if [[ ! ${main_pid} =~ ^[1-9][0-9]*$ ]]; then
+		echo "container:up: WARN refusing to recreate ${name}: could not read its main process, so detached sessions cannot be ruled out." >&2
+		return 1
+	fi
 	# docker top rejects a column list without pid ("Couldn't find PID field in ps output").
-	top_out="$("${dcmd[@]}" top "${container_id}" -eo pid,args)" || {
+	top_out="$("${dcmd[@]}" top "${container_id}" -eo pid,ppid,args)" || {
 		echo "container:up: WARN refusing to recreate ${name}: could not list its processes, so live SSH logins cannot be ruled out." >&2
 		return 1
 	}
 	procs="$(grep -c 'tailscaled be-child ssh --login-shell' <<<"${top_out}" || true)"
+	counted="$(detached_sessions "${main_pid}" <<<"${top_out}")" || counted=""
+	detached="${counted%%|*}"
+	detached_what="${counted#*|}"
+	if [[ ! ${detached} =~ ^[0-9]+$ ]]; then
+		echo "container:up: WARN refusing to recreate ${name}: could not classify its processes, so detached sessions cannot be ruled out." >&2
+		return 1
+	fi
 	[[ ${execs:-0} =~ ^[0-9]+$ ]] || execs=0
 	[[ ${procs:-0} =~ ^[0-9]+$ ]] || procs=0
 }
@@ -652,7 +704,7 @@ settle_restart_backoff() {
 	local -a dcmd=("$@")
 	local state="" restarting running pid execs policy try
 	read_restart_state() {
-		state="$("${dcmd[@]}" container inspect --format '{{.State.Restarting}}|{{.State.Running}}|{{.State.Pid}}|{{len .ExecIDs}}' "${container_id}")" || return 1
+		state="$("${dcmd[@]}" container inspect --format '{{.State.Restarting}}|{{.State.Running}}|{{.State.Pid}}|{{if .ExecIDs}}{{len .ExecIDs}}{{else}}0{{end}}' "${container_id}")" || return 1
 		IFS='|' read -r restarting running pid execs <<<"${state}"
 		[[ ${restarting} =~ ^(true|false)$ && ${running} =~ ^(true|false)$ && ${pid} =~ ^[0-9]+$ && ${execs} =~ ^[0-9]+$ ]]
 	}
@@ -706,7 +758,7 @@ require_no_active_sessions() {
 	local container_id="$1"
 	shift
 	local -a dcmd=("$@")
-	local running paused execs=0 procs=0
+	local running paused execs=0 procs=0 detached=0 detached_what=""
 	[[ ${usage_allow_active_sessions:-false} != "true" ]] || return 0
 	running="$("${dcmd[@]}" container inspect --format '{{.State.Running}}' "${container_id}")" || {
 		echo "container:up: WARN refusing to recreate ${name}: could not read its state, so live sessions cannot be ruled out." >&2
@@ -735,9 +787,11 @@ require_no_active_sessions() {
 		return 1
 	fi
 	count_sessions "${container_id}" "${dcmd[@]}" || return 1
-	if ((execs > 0 || procs > 0)); then
+	if ((execs > 0 || procs > 0 || detached > 0)); then
 		live_execs="${execs}"
 		live_ssh="${procs}"
+		live_detached="${detached}"
+		live_detached_what="${detached_what}"
 		return 10
 	fi
 	# Idle: block new sessions, then look again before anything is destroyed. Record the pause first:
@@ -753,9 +807,11 @@ require_no_active_sessions() {
 		release_pause
 		return 1
 	}
-	if ((execs > 0 || procs > 0)); then
+	if ((execs > 0 || procs > 0 || detached > 0)); then
 		live_execs="${execs}"
 		live_ssh="${procs}"
+		live_detached="${detached}"
+		live_detached_what="${detached_what}"
 		# Still frozen if the unpause failed (warned; the EXIT trap retries): the deferral is recorded anyway.
 		release_pause || true
 		return 10
@@ -776,10 +832,11 @@ defer_recreate() {
 	[[ ! -f ${file} ]] || since="$(sed -n 's/.*"since_unix": *\([0-9][0-9]*\).*/\1/p' "${file}" | head -n 1)"
 	[[ -n ${since} ]] || since="$(date +%s)"
 	tmp="$(mktemp "${dir}/.pending-recreate.XXXXXX")"
-	printf '{"key": "%s", "since_unix": %s, "updated_unix": %s, "exec_sessions": %s, "ssh_logins": %s, "image": "%s"}\n' \
-		"${pending_key:-${name}}" "${since}" "$(date +%s)" "${live_execs}" "${live_ssh}" "${want_image:-unknown}" >"${tmp}"
+	printf '{"key": "%s", "since_unix": %s, "updated_unix": %s, "exec_sessions": %s, "ssh_logins": %s, "detached_sessions": %s, "image": "%s"}\n' \
+		"${pending_key:-${name}}" "${since}" "$(date +%s)" "${live_execs}" "${live_ssh}" "${live_detached}" "${want_image:-unknown}" >"${tmp}"
 	mv -f "${tmp}" "${file}"
-	echo "container:up: WARN recreate deferred: $((live_execs + live_ssh)) live sessions (${live_execs} exec, ${live_ssh} SSH) in ${name}; the new image is built and the guest keeps running." >&2
+	echo "container:up: WARN recreate deferred: live sessions in ${name} (${live_execs} exec, ${live_ssh} SSH, ${live_detached} process trees outside the guest services); the new image is built and the guest keeps running." >&2
+	[[ -z ${live_detached_what} ]] || echo "container:up: process trees: ${live_detached_what}" >&2
 	echo "container:up: run container:sync to apply ${ref:-the ref} in place; the next lock-step run retries the recreate once no session is live (--allow-active-sessions forces it now)." >&2
 }
 

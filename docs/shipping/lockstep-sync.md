@@ -15,9 +15,12 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   The Mac first runs `host:prune --staging-only --apply` so newly unreferenced staging directories need not wait
   for scheduled maintenance. The pc profile excludes disabled tools and lead-only sync history from its checks. Every running `proj-<repo>` guest on `pc` is a further
   target (`proj-<repo>`, discovered per run with `docker ps`; an unreadable listing fails the run closed): it runs
-  `container:sync --project ray-manaloto/<repo> --target pc --ref main` in place, then `mise doctor project` inside the guest. It
-  is never recreated (no `up`) and its volumes are never touched; one failing target never blocks the others, and a `pc`
-  hold holds them too. `sync:all --targets proj-<repo>` runs one. When the mise pin changed since a target's last sync
+  `container:sync --project ray-manaloto/<repo> --target pc --ref main` in place, then `mise doctor project` inside the guest. When
+  the guest's recorded build (`inventory/buildx-proj-<repo>.metadata.json`) is stale over the image inputs, or its
+  recreate is pending, `container:up --project` runs first, one guest at a time: it recreates an idle guest on a fresh
+  image and defers one with a live session (an exec, an SSH login, or a process tree outside the guest services such
+  as a detached agent, a herdr pane or a process left under the guest's tailscaled) to the next run (owner ruling 2026-12-20). Its volumes are never touched; one
+  failing target never blocks the others, and a `pc` hold holds them too. `sync:all --targets proj-<repo>` runs one. When the mise pin changed since a target's last sync
   (the digest-pinned `FROM` line and both `min_version` lines), that target runs its `*:up` first.
   `container:sync` also moves a guest's mise forward to the pin in place with `sudo -n` (see `docs/project-containers.md`), so a project guest
   that is older only in mise needs no rebuild.

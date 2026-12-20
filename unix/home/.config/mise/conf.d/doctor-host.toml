@@ -153,6 +153,21 @@ run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then 
 hint = "Run `mise -C ~ run host:pitchfork-refresh`: it prints the daemons it stops, restarts the supervisor through its launchd job (kickstart -k) or, for an auto-started one, `pitchfork supervisor start --force`, and fails unless the new one answers on the installed version. Never run `supervisor start --force` against the launchd-managed supervisor. The lock-step sync runs the refresh on every target."
 timeout = "300s"
 
+# Session-mirror retention (owner ruling 7, 2026-12-20; maintenance:mirror-retention, run daily by maintenance:daily):
+# a unit that has gone DOTFILES_MIRROR_RETENTION_DAYS + 2 days without a newer file means that leaf is not running.
+# Only pc holds these mirrors; elsewhere the globs match nothing and the row passes. Skips repo-scoped runs and CI.
+[doctor.checks.mirror-retention]
+description = "No session-mirror unit (a retired agentsview remote-mirrors host, a pc-hub Mac copy) has gone DOTFILES_MIRROR_RETENTION_DAYS + 2 days without a newer file"
+os = "linux"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ] || [ "${container:-}" = docker ]; then echo "SKIP: host check"; exit 0; fi
+v="${DOTFILES_MIRROR_RETENTION_DAYS:-}"
+case "$v" in ''|*[!0-9]*|0*) echo "mirror-retention: DOTFILES_MIRROR_RETENTION_DAYS must be a positive integer (config.toml [env]), got '$v'" >&2; exit 1 ;; esac
+mise run maintenance:mirror-retention --check --days "$((v + 2))"
+'''
+hint = "The mirror retention is not running: `mise run maintenance:mirror-retention` lists the units, `--apply` moves them to the Trash; check the maintenance-daily timer (docs/fleet-registry.md, Maintenance umbrella)."
+timeout = "120s"
+
 # #1096: an agent harness's Bash-tool timeout can return while the command runs on, and pr:land / worktree:rm then remove
 # the worktree under it (two scans sat 9h in removed worktrees). One rule everywhere: no process of this user keeps its
 # cwd in a removed directory under the worktree root. Mechanism per OS: /proc/<pid>/cwd on Linux (readlink appends
