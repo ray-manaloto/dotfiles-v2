@@ -129,6 +129,25 @@ owner = "root"
 group = "root"
 mode = "0644"
 
+# Docker daemon config (#869, owner ruling 2026-12-20): the live keys (bridge, DNS, CDI, log rotation, nvidia
+# runtime) verbatim, plus declared BuildKit GC. Reserve 30GB sits above one dev-size record so GC never drops the
+# build it just made, max 80GB is fleet-registry build_cache_max_used_gb, min-free 100GB matches monit's floor
+# (keys: moby docker-v29.10.1 daemon/config/builder.go). Runner-affecting, so pc:apply-system needs
+# --allow-runner-change; dockerd reads it only at start, so the restart is a separate, drained step. The live row
+# buildkit-gc-policy compares `docker buildx inspect` with this file.
+[bootstrap.directories."/etc/docker"]
+os = "linux"
+owner = "root"
+group = "root"
+mode = "0755"
+
+[bootstrap.files."/etc/docker/daemon.json"]
+os = "linux"
+source = "assets/pc/docker-daemon.json"
+owner = "root"
+group = "root"
+mode = "0644"
+
 [bootstrap.files."/etc/systemd/system/acu-trial.service"]
 os = "linux"
 source = "assets/pc/acu-trial.service"
@@ -425,23 +444,25 @@ on_boot_sec = "30s"
 on_unit_active_sec = "10min"
 unit = "agents-secrets"
 
-# Daily disk reclaim with built-in prune tools, per the fleet registry (docs/fleet-registry.md). pc has
-# no service-managed pitchfork supervisor (only one `supervisor.auto_start` starts on demand), so a systemd user timer runs it; `--scheduled` never removes volumes. The
-# size cap stays off here (no --enforce-cap): pc builds run from another HOME or inside dev containers
-# and share no docker-build lock with this timer's reclaim, so the cap could evict warm layers mid-build.
+# Hourly level-gated disk reclaim with built-in prune tools, per the fleet registry (docs/fleet-registry.md).
+# systemd is pc's only scheduler: the pitchfork config pc renders leaves host-reclaim out (#869, owner ruling
+# 2026-12-20). `--scheduled` stays caches-only and never removes volumes. `--enforce-cap` applies the BuildKit size
+# cap only at or above disk_warn_percent with the cache over the cap, so most hours are a cheap check. pc builds
+# share no docker-build lock with this timer, so a cap can cost a running build warmth (never correctness).
 [bootstrap.linux.systemd.units.host-reclaim]
-description = "Reclaim disk with built-in prune tools (host:reclaim --scheduled)"
+description = "Reclaim disk with built-in prune tools (host:reclaim --scheduled --enforce-cap)"
 type = "oneshot"
-exec_start = "/usr/local/bin/mise run host:reclaim --scheduled"
+exec_start = "/usr/local/bin/mise run host:reclaim --scheduled --enforce-cap"
 working_directory = "~"
 environment = { PATH = "/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
 start = false
 wanted_by = []
 
 [bootstrap.linux.systemd.units.host-reclaim-timer]
-description = "Run host:reclaim once a day"
-on_boot_sec = "30min"
-on_unit_active_sec = "1d"
+description = "Run host:reclaim every hour"
+on_calendar = "*-*-* *:37:00"
+persistent = true
+randomized_delay_sec = "5min"
 unit = "host-reclaim"
 
 # Daily maintenance umbrella at DOTFILES_MAINTENANCE_HOUR (default 4 = 04:00 local): host:prune --apply
@@ -546,4 +567,7 @@ unit = "harness-upgrade"
 "~/.config/fnox/config.toml" = { source = "~/.config/fnox/config.pc.toml", main_checkout = true, depends = [
   "~/.config/fnox/config.pc.toml",
 ] }
+# pc schedules host:reclaim with systemd only: render the shared pitchfork config without its host-reclaim daemon
+# (the tera block in that file; #869). Every other host keeps the main-checkout symlink from config.toml.
+"~/.config/pitchfork/config.toml" = { mode = "template" }
 "~/.profile/dotfiles-v2" = { line = '[ -r "${HOME}/.config/dotfiles-v2/pc-env.sh" ] && . "${HOME}/.config/dotfiles-v2/pc-env.sh"', position = "append" }

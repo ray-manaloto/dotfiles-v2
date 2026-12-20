@@ -27,9 +27,11 @@ if [[ ${2:-} != --doctor-only ]]; then
 		(cd "${HOME}" && mise -C "${HOME}" run -q bootstrap:zsh-completions </dev/null) ||
 			echo "pr:land: WARNING: bootstrap:zsh-completions failed; run 'mise run bootstrap:zsh-completions'" >&2
 
-		if [[ $(uname -s) == Darwin && ! -f ${HOME}/.config/dotfiles-v2/vm-env.sh ]]; then
-			mise -C "${main_root}" run host:prune --staging-only --apply </dev/null || echo "pr:land: WARNING: staging prune failed; checking live state" >&2
-		fi
+		# Every OS and guest (#869, owner ruling 2026-12-20; the Darwin-only gate from #975 fixed a Mac host-hygiene
+		# failure and had no Linux reason). The landed worktree's config is gone, so forget it and every other missing
+		# tracked config now: the daily `mise prune` can then drop versions only that worktree pinned.
+		mise -C "${main_root}" run host:prune --staging-only --apply </dev/null || echo "pr:land: WARNING: staging prune failed; checking live state" >&2
+		(cd "${HOME}" && mise prune --configs --yes </dev/null) || echo "pr:land: WARNING: 'mise prune --configs' failed; run it by hand" >&2
 	fi
 
 	# D20: sync every target lock-step to the merged main. Detached, coalesced (one more run at most while one is going) and

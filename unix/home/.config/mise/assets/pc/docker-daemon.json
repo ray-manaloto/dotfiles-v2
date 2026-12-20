@@ -1,0 +1,26 @@
+{
+  "bip": "172.17.0.1/16",
+  "builder": {
+    "gc": {
+      "enabled": true,
+      "defaultReservedSpace": "30GB",
+      "defaultMaxUsedSpace": "80GB",
+      "defaultMinFreeSpace": "100GB"
+    }
+  },
+  "dns": ["172.17.0.1"],
+  "features": {
+    "cdi": true
+  },
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-file": "5",
+    "max-size": "10m"
+  },
+  "runtimes": {
+    "nvidia": {
+      "args": [],
+      "path": "nvidia-container-runtime"
+    }
+  }
+}

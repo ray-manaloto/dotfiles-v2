@@ -388,6 +388,7 @@ def _scheduled_cap_gate(
     runner: core.Runner,
     retention: FleetRetention,
     usage: Callable | None,
+    cap_now: bool = False,
 ) -> Callable[[reclaim.ReclaimAction], str | None]:
     """Re-decide the scheduled BuildKit cap right before it runs: the earlier prunes may have
     freed enough disk (or the cache may have shrunk) that the cap is no longer warranted."""
@@ -397,8 +398,12 @@ def _scheduled_cap_gate(
         try:
             disk = core.read_disk(target, runner, retention, **kw)
         except RuntimeError:
-            return "size cap skipped: disk use unknown"
-        reason, _cache_bytes = reclaim.cap_decision(target, runner, retention, disk)
+            if not cap_now:
+                return "size cap skipped: disk use unknown"
+            disk = None
+        reason, _cache_bytes = reclaim.cap_decision(
+            target, runner, retention, disk, any_level=cap_now
+        )
         return reason
 
     return gate
@@ -413,6 +418,7 @@ def run_local_leaf(
     include_volumes: bool,
     scheduled: bool = False,
     enforce_cap: bool = False,
+    cap_now: bool = False,
     usage: Callable | None = None,
 ) -> tuple[HostReclaimTargetReport, list[FleetErrorEntry]]:
     errors: list[FleetErrorEntry] = []
@@ -434,6 +440,7 @@ def run_local_leaf(
             scheduled=scheduled,
             disk=before,
             enforce_cap=enforce_cap,
+            cap_now=cap_now,
         )
     except RuntimeError as exc:
         errors.append(
@@ -447,7 +454,9 @@ def run_local_leaf(
             return core.read_disk(target, runner, registry.retention, **kw).free_bytes
 
         cap_gate = (
-            _scheduled_cap_gate(target, runner, registry.retention, usage)
+            _scheduled_cap_gate(
+                target, runner, registry.retention, usage, cap_now=cap_now
+            )
             if scheduled and enforce_cap
             else None
         )
@@ -544,6 +553,7 @@ def collect_reclaim(
     include_volumes: bool,
     scheduled: bool = False,
     enforce_cap: bool = False,
+    cap_now: bool = False,
     ssh_host: str = "pc",
     usage: Callable | None = None,
 ) -> HostReclaimResponse:
@@ -565,6 +575,7 @@ def collect_reclaim(
                 include_volumes=include_volumes,
                 scheduled=scheduled,
                 enforce_cap=enforce_cap,
+                cap_now=cap_now,
                 usage=usage,
             )
             return [report], errors
@@ -657,6 +668,7 @@ def reclaim_cmd(
     apply: bool = False,
     scheduled: bool = False,
     enforce_cap: bool = False,
+    cap_now: bool = False,
     include_volumes: bool = False,
     json_out: Annotated[bool, cyclopts.Parameter(name="--json", negative="")] = False,
     registry: Path | None = None,
@@ -668,11 +680,12 @@ def reclaim_cmd(
         level=logging.WARNING,
         file_level=logging.INFO,
     )
-    if enforce_cap and not scheduled:
-        sys.stderr.write(
-            "host:reclaim: --enforce-cap needs --scheduled (an interactive --apply already enforces the cap)\n"
-        )
-        return 2
+    for flag, given in (("--enforce-cap", enforce_cap), ("--cap-now", cap_now)):
+        if given and not scheduled:
+            sys.stderr.write(
+                f"host:reclaim: {flag} needs --scheduled (an interactive --apply already enforces the cap)\n"
+            )
+            return 2
     if scheduled and include_volumes:
         sys.stderr.write(
             "host:reclaim: --scheduled never removes volumes; drop --include-volumes\n"
@@ -730,7 +743,8 @@ def reclaim_cmd(
         apply=apply or scheduled,
         include_volumes=include_volumes,
         scheduled=scheduled,
-        enforce_cap=enforce_cap,
+        enforce_cap=enforce_cap or cap_now,
+        cap_now=cap_now,
         ssh_host=host,
     )
     get_logger("fleet.reclaim").info("host_reclaim", response=resp)
