@@ -46,7 +46,7 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   - **Rollout** (blocks merges): `*:up` when it runs, the sync steps above, then `rollout-verify`
     (`tasks/py/rollout_verify.py`, run inside the target). It checks three things:
     - the dotfiles-v2 checkout HEAD is the synced sha, or a pushed descendant of it when `pc:sync` or `vm:sync` stayed put past the pin;
-    - `land-dotfiles --check --strict` passes;
+    - `land-dotfiles --check --strict` passes: every entry is in a healthy state (an allowlist) and nothing is orphaned;
     - `mise ls --missing` lists no locked tool.
 
     The target's `status` and `rc` are the rollout verdict. The receipt status, `last-success`, `sync:red` and the leaf's exit code read only rollout.

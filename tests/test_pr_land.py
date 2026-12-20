@@ -1164,3 +1164,54 @@ def test_shipkit_land_gh_passes_no_daemon_to_fnox(
             "view",
         ]
     ]
+
+
+def _land_dotfiles_strict(tmp_path, status: dict) -> subprocess.CompletedProcess:
+    """Run `land-dotfiles --check --strict` against a fake `mise dot status`; nothing real is read or applied."""
+    main, home, bin_dir = tmp_path / "main", tmp_path / "home", tmp_path / "bin"
+    for d in (main / "unix/home/.config/mise", home / ".config", bin_dir):
+        d.mkdir(parents=True)
+    (home / ".config/mise").symlink_to(main / "unix/home/.config/mise")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(
+        HOME=str(home),
+        PATH=f"{bin_dir}{os.pathsep}{env['PATH']}",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        STATUS_JSON=str(tmp_path / "status.json"),
+    )
+    subprocess.run(["git", "init", "-q", "-b", "main", str(main)], check=True, env=env)
+    (tmp_path / "status.json").write_text(json.dumps(status), encoding="utf-8")
+    shim = bin_dir / "mise"
+    shim.write_text('#!/bin/sh\ncat "$STATUS_JSON"\n')
+    shim.chmod(0o755)
+    return subprocess.run(
+        ["bash", str(LAND.parent / "land-dotfiles"), "--check", "--strict", str(main)],
+        capture_output=True,
+        text=True,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
+
+
+def test_strict_dotfiles_check_is_an_allowlist_and_fails_on_orphans(tmp_path) -> None:
+    """A rollout-blocking strict check passes only known-healthy states; an unknown state or an orphan fails."""
+    ok = {
+        "files": [
+            {"target": "~/.a", "state": "applied"},
+            {"target": "~/.b", "state": "absent"},
+        ],
+        "edits": [],
+    }
+    assert _land_dotfiles_strict(tmp_path / "ok", ok).returncode == 0
+    unknown = {"files": [{"target": "~/.a", "state": "would_remove"}], "edits": []}
+    proc = _land_dotfiles_strict(tmp_path / "unknown", unknown)
+    assert proc.returncode == 1 and "~/.a=would_remove" in proc.stderr + proc.stdout
+    orphan = {
+        "files": [{"target": "~/.a", "state": "applied"}],
+        "edits": [],
+        "orphaned": [{"target": "~/.old"}],
+    }
+    proc = _land_dotfiles_strict(tmp_path / "orphan", orphan)
+    assert proc.returncode == 1 and "~/.old=orphaned" in proc.stderr + proc.stdout

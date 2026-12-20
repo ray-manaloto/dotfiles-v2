@@ -2903,6 +2903,37 @@ def test_a_timed_out_rerun_kills_its_whole_process_group(tmp_path: Path) -> None
             os.kill(child, 0)
         except ProcessLookupError:
             break
+        # A killed child that its new parent has not reaped yet is a zombie: it is dead.
+        stat = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(child)], capture_output=True, text=True
+        ).stdout
+        if stat.strip().startswith("Z"):
+            break
         time.sleep(0.05)
     else:
         raise AssertionError("the re-run's background child survived the timeout")
+
+
+def test_a_rerun_whose_detached_child_keeps_stdout_open_does_not_hang(
+    tmp_path: Path,
+) -> None:
+    """The re-run reads a temp file, not a pipe, so a descendant in its own session cannot hold the leaf."""
+    import importlib.util
+    import io
+
+    spec = importlib.util.spec_from_file_location(
+        "lockstep_sync_rerun_detached", LOCKSTEP
+    )
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    log = io.StringIO()
+    script = (
+        "import subprocess, sys; "
+        "subprocess.Popen(['sleep', '30'], start_new_session=True); "
+        "print('FAIL  the real cause'); sys.exit(1)"
+    )
+    t0 = time.monotonic()
+    rc = ls.rerun_check([sys.executable, "-c", script], log, tmp_path, timeout=20)
+    assert rc == 1 and time.monotonic() - t0 < 10
+    assert "rerun| FAIL  the real cause" in log.getvalue()

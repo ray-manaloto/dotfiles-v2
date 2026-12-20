@@ -707,6 +707,7 @@ def guest_doctor_slot(run_dir: Path, log):
     ]
     started = time.monotonic()
     waited = False
+    delay = 0.25  # backs off to 5 s: a long wait for a slot is a sleep, not a busy poll
     while time.monotonic() - started < GUEST_DOCTOR_SLOT_WAIT_S:
         for path in slots:
             fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -731,7 +732,8 @@ def guest_doctor_slot(run_dir: Path, log):
             )
             log.flush()
             waited = True
-        time.sleep(0.5)
+        time.sleep(delay)
+        delay = min(delay * 2, 5.0)
     raise TimeoutError(f"no guest doctor slot after {GUEST_DOCTOR_SLOT_WAIT_S}s")
 
 
@@ -759,48 +761,51 @@ def rerun_check(
     """Re-run one failing check once and append its real output to the log, every line prefixed `rerun| ` (#946).
 
     The prefix keeps a re-run line from reading as a doctor `FAIL ` row. A pass here never turns health green.
+    Output goes to a temp file, never a pipe: a detached descendant holding a pipe open would hang the read.
     """
     log.write(f"rerun| $ {shlex.join(argv)}\n")
     log.flush()
-    try:
-        proc = subprocess.Popen(
-            argv,
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",  # undecodable check output never blocks the result
-            start_new_session=True,
-        )
-    except OSError as exc:
-        log.write(f"rerun| cannot start: {exc}\n")
-        return 127
+    with tempfile.TemporaryFile() as buf:
+        try:
+            proc = subprocess.Popen(
+                argv,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=buf,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            log.write(f"rerun| cannot start: {exc}\n")
+            return 127
 
-    def _stopped(signum, _frame):
-        raise SystemExit(128 + signum)
+        def _stopped(signum, _frame):
+            raise SystemExit(128 + signum)
 
-    old = signal.signal(
-        signal.SIGTERM, _stopped
-    )  # a stopped leaf takes the re-run's group down too
-    try:
-        out, _ = proc.communicate(timeout=timeout)
-    except (
-        BaseException
-    ) as exc:  # a timeout, or the leaf being stopped: take the whole group down
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        partial, _ = proc.communicate()
-        if not isinstance(exc, subprocess.TimeoutExpired):
-            raise
-        for line in (partial or "").splitlines():  # what it printed before it hung
-            log.write(f"rerun| {line}\n")
+        # A stopped leaf takes the re-run's group down too.
+        old = signal.signal(signal.SIGTERM, _stopped)
+        timed_out = False
+        try:
+            proc.wait(timeout=timeout)
+        except BaseException as exc:  # a timeout, or the leaf being stopped
+            # The leader may have exited already: macOS then answers killpg with EPERM (run_step suppresses it too).
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=5)
+            if not isinstance(exc, subprocess.TimeoutExpired):
+                raise
+            timed_out = True
+        finally:
+            signal.signal(signal.SIGTERM, old)
+        buf.seek(0)
+        # Undecodable check output never blocks the result.
+        lines = buf.read().decode("utf-8", errors="replace").splitlines()
+    for line in lines:  # on a timeout: what it printed before it hung
+        log.write(f"rerun| {line}\n")
+    if timed_out:
         log.write(f"rerun| timed out after {timeout:.0f}s\n")
         return 124
-    finally:
-        signal.signal(signal.SIGTERM, old)
-    for line in out.splitlines():
-        log.write(f"rerun| {line}\n")
     note = (
         " (passed on the re-run: flaky, for example under load)"
         if proc.returncode == 0
@@ -1305,15 +1310,25 @@ def cmd_target(args: argparse.Namespace) -> int:
                         f"rerun| {len(names) - RERUN_CAP} more failed checks not re-run (cap {RERUN_CAP})\n"
                     )
 
-            if "prune" in plan and step(*plan["prune"]):
-                health_failed.append(plan["prune"][0])
-            if "project" in plan:
-                doctor("mise doctor project", plan["project"], slot=False)
-            label, argv = plan["doctor"]
-            if label == "mise doctor project":
-                doctor(label, argv, slot=True)  # a project guest: at most two at once
-            elif step(label, argv):
-                health_failed.append(label)
+            # Health never changes the rollout verdict: an error here is a health failure, and the result is
+            # still written below.
+            try:
+                if "prune" in plan and step(*plan["prune"]):
+                    health_failed.append(plan["prune"][0])
+                if "project" in plan:
+                    doctor("mise doctor project", plan["project"], slot=False)
+                label, argv = plan["doctor"]
+                if label == "mise doctor project":
+                    doctor(
+                        label, argv, slot=True
+                    )  # a project guest: at most two at once
+                elif step(label, argv):
+                    health_failed.append(label)
+            except (
+                Exception
+            ) as exc:  # any health error must leave the rollout verdict intact
+                log.write(f"sync:all: health stopped by an error: {exc!r}\n")
+                health_failed.append(f"health error: {type(exc).__name__}")
         if cleanup_rc and health_ran:
             health_failed.append("image housekeeping")
 
