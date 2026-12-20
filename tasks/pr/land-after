@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 main_root="$1"
+# Callers (pr:finish, the Herdr handoff) can start this from the worktree the land just removed: run every child here,
+# including the detached lock-step runner, from the main checkout so none of them is left in a removed directory (#1106).
+cd "${main_root}"
 if [[ ${2:-} != --doctor-only ]]; then
 	# shipkit fast-forwarded main on its own fetch: if that tip carries a higher min_version than pr:land checked, move the
 	# binary now, before the first mise call below (#1004 B3). `mise --version` still answers on a refused host.
