@@ -571,3 +571,6 @@ def test_push_gate_reads_the_claude_receipt_only_when_ship_ran_the_claude_pass(
     assert not any("claude review" in x for x in guard._check_push(repo, line)[1])
     monkeypatch.setenv("DOTFILES_PREPUSH_CLAUDE_REVIEW", "1")
     assert any("claude review" in x for x in guard._check_push(repo, line)[1])
+    # the Claude marker gates its receipt on its own, without the Codex marker
+    monkeypatch.delenv("DOTFILES_PREPUSH_REVIEW")
+    assert any("claude review" in x for x in guard._check_push(repo, line)[1])

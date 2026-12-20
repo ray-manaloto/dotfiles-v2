@@ -2294,18 +2294,22 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
         )
         report_root = _layer_worktree(repo_root, local_ref) if via_stack else repo_root
         problems += _push_ref_problems(report_root, common_dir, local_sha)
-        if via_ship and os.environ.get(PREPUSH_REVIEW_ENV) == "1":
+        # Each pass's marker gates its own receipt: pr:ship exports a marker only after that pass ran.
+        wanted = [
+            reviewer
+            for reviewer, env in (
+                ("codex", PREPUSH_REVIEW_ENV),
+                ("claude", PREPUSH_CLAUDE_REVIEW_ENV),
+            )
+            if via_ship and os.environ.get(env) == "1"
+        ]
+        if wanted:
             rc_t, tree = _git_output(
                 repo_root, "rev-parse", "--verify", f"{local_sha}^{{tree}}"
             )
-            problems += (
-                _prepush_review_problems(common_dir, remote_ref, tree)
-                if rc_t == 0
-                else []
-            )
-            if rc_t == 0 and os.environ.get(PREPUSH_CLAUDE_REVIEW_ENV) == "1":
+            for reviewer in wanted if rc_t == 0 else []:
                 problems += _prepush_review_problems(
-                    common_dir, remote_ref, tree, "claude"
+                    common_dir, remote_ref, tree, reviewer
                 )
         if problems:
             rc = 1
