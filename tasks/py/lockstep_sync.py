@@ -621,12 +621,9 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
         log.write(f"sync:all: cannot start step: {exc}\n")
         return 127
 
-    def kill(*_: object) -> None:
+    def kill(grace: float = float(STEP_STOP_GRACE_S)) -> None:
         # Wait for the whole group, not only its leader: a step's cleanup (the refresh's EXIT trap) can outlive the
         # `mise` process that started it.
-        # The grace ends before the parent's stop deadline (_stop_timeout_s), so this target always SIGKILLs its step
-        # itself: a target killed mid-grace would leave the step running in its own session with nothing to stop it.
-        grace = min(float(STEP_STOP_GRACE_S), max(0.0, _stop_timeout_s() - 1.0))
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGTERM)
         deadline = time.monotonic() + grace
@@ -636,7 +633,13 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
 
-    old = signal.signal(signal.SIGTERM, lambda *_: (kill(), sys.exit(143)))
+    def cancel(*_: object) -> None:
+        # A cancel ends the grace before the parent's stop deadline (_stop_timeout_s), so this target always SIGKILLs
+        # its step itself: a target killed mid-grace would leave the step running in its own session.
+        kill(min(float(STEP_STOP_GRACE_S), max(0.0, _stop_timeout_s() - 1.0)))
+        sys.exit(143)
+
+    old = signal.signal(signal.SIGTERM, cancel)
     try:
         return proc.wait(timeout=step_timeout)
     except subprocess.TimeoutExpired:

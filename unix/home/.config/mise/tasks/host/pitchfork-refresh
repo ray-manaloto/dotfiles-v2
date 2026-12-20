@@ -42,8 +42,9 @@ fail() {
 # failed refresh never leaves them down. The supervisor may still be the old one; the check stays red.
 on_exit() {
 	rc=$?
-	# A second Ctrl-C or TERM must not abandon the restore loop. A no-op handler, not `trap ''`: an ignored signal stays
-	# ignored across exec, so a supervisor that a `pitchfork start` here auto-starts would ignore TERM for good.
+	# A second signal to this shell must not abandon the restore loop (a group-wide one still ends the `pitchfork start`
+	# it is running; that daemon is then reported). A no-op handler, not `trap ''`: an ignored signal stays ignored
+	# across exec, so a supervisor that a `pitchfork start` here auto-starts would ignore TERM for good.
 	trap ':' TERM INT HUP
 	[ -z "${errf}" ] || rm -f "${errf}"
 	if [ "${rc}" -ne 0 ] && [ "${stopped}" = 1 ] && [ -n "${keep}" ]; then

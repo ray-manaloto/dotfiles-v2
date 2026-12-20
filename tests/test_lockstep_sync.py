@@ -1361,34 +1361,38 @@ def test_a_cancelled_target_kills_its_step_before_the_parent_deadline(
         f"with open({str(tmp_path / 'log')!r}, 'w') as log:\n"
         f"    mod.run_step(['bash', '-c', script], log, Path({str(tmp_path)!r}))\n"
     )
-    stop_timeout = 3.0
+    stop_timeout = 6.0
     env = {**os.environ, "DOTFILES_LOCKSTEP_STOP_TIMEOUT": str(stop_timeout)}
     proc = subprocess.Popen(
         [sys.executable, "-I", "-B", str(target)], env=env, start_new_session=True
     )
-    deadline = time.monotonic() + 20
-    while not (pidfile.exists() and pidfile.read_text().strip()):
-        assert time.monotonic() < deadline, "the step never started"
-        time.sleep(0.05)
-    step = int(pidfile.read_text())
-    os.killpg(proc.pid, signal.SIGTERM)
+    step = 0
     try:
-        rc = proc.wait(timeout=stop_timeout)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
-        rc = None
-    gone = False
-    for _ in range(20):
+        deadline = time.monotonic() + 20
+        while not (pidfile.exists() and pidfile.read_text().strip()):
+            assert time.monotonic() < deadline, "the step never started"
+            time.sleep(0.05)
+        step = int(pidfile.read_text())
+        os.killpg(proc.pid, signal.SIGTERM)
         try:
-            os.kill(step, 0)
-        except ProcessLookupError:
-            gone = True
-            break
-        time.sleep(0.05)
-    if not gone:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(step, signal.SIGKILL)
+            rc = proc.wait(timeout=stop_timeout)
+        except subprocess.TimeoutExpired:
+            rc = None
+        gone = False
+        for _ in range(20):
+            try:
+                os.kill(step, 0)
+            except ProcessLookupError:
+                gone = True
+                break
+            time.sleep(0.05)
+    finally:
+        # Never leave the target or its TERM-ignoring step behind, whatever failed.
+        for pgid in (proc.pid, step):
+            if pgid > 0:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(pgid, signal.SIGKILL)
+        proc.wait()
     assert rc == 143, "the target outlived the parent's stop deadline"
     assert gone, "the cancelled target left its step running"
 
