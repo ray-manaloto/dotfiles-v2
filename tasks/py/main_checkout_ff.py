@@ -16,30 +16,32 @@ FETCH_TIMEOUT_S = 120
 def _git(
     root: str | Path, *args: str, timeout: float = 60
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-C", str(root), "-c", "core.hooksPath=/dev/null", *args],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
+    """Run git; a timeout or a missing git comes back as a failed result (rc 1, the error as stderr), never raised."""
+    argv = ["git", "-C", str(root), "-c", "core.hooksPath=/dev/null", *args]
+    try:
+        return subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(argv, 1, "", f"git {args[0]} failed: {exc}")
 
 
 def fetch(root: str | Path, ref: str) -> str:
     """Fetch origin/<ref> by name into its tracking ref; "" on success, else the reason."""
-    try:
-        done = _git(
-            root,
-            "fetch",
-            "-q",
-            "--no-tags",
-            "origin",
-            f"+refs/heads/{ref}:refs/remotes/origin/{ref}",
-            timeout=FETCH_TIMEOUT_S,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return f"git fetch origin {ref} failed: {exc}"
+    done = _git(
+        root,
+        "fetch",
+        "-q",
+        "--no-tags",
+        "origin",
+        f"+refs/heads/{ref}:refs/remotes/origin/{ref}",
+        timeout=FETCH_TIMEOUT_S,
+    )
     if done.returncode != 0:
         return f"git fetch origin {ref} failed (rc={done.returncode}): {done.stderr.strip()[:300]}"
     return ""

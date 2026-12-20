@@ -1741,6 +1741,27 @@ def repair_floor_before_targets(
     return ""
 
 
+def main_checkout_refusal(
+    wanted: list[str], held: dict, root: Path, ref: str, sha: str
+) -> str:
+    """Why the main checkout cannot be fast-forwarded to `sha` for this run ("" when it can, or need not move).
+
+    The caller fails only the mac target with this reason and syncs the rest (#1073): pc, the VM and the guests do not
+    read the Mac checkout, so a dirty or diverged one must not hold them back."""
+    if not sha or "mac" not in wanted or held.get("mac"):
+        return ""
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    main_root = Path(common).parent if common else root
+    if (git(main_root, "rev-parse", "HEAD") or "") == sha:
+        return ""
+    reason = main_checkout_ff.refusal(main_root, ref, sha)
+    return (
+        f"main checkout not fast-forwarded to origin/{ref} {sha[:12]}: {reason}"[:900]
+        if reason
+        else ""
+    )
+
+
 def run_floor_repair(
     repo: Path, script: Path | None = None, update: bool = True, ref: str = "HEAD"
 ) -> tuple[int, str]:
@@ -2102,7 +2123,13 @@ def _cmd_run_locked(
         found, discovery_error = discover_proj()
         wanted += found
     wanted = list(dict.fromkeys(wanted))
-    repair_error = repair_floor_before_targets(wanted, held, root, ref, sha)
+    # A checkout that cannot fast-forward fails the mac target alone, with the reason; the rest still sync (#1073).
+    ff_refused = main_checkout_refusal(wanted, held, root, ref, sha)
+    if ff_refused:
+        sys.stderr.write(f"sync:all: {ff_refused}\n")
+    repair_error = repair_floor_before_targets(
+        wanted, held, root, ref, "" if ff_refused else sha
+    )
     if repair_error:
         # Every target runs mise on this host and would fail on the same version error: stop before spawning any.
         receipt = make_receipt(
@@ -2210,6 +2237,18 @@ def _cmd_run_locked(
                     "pin": pin,
                     "started": ns_stamp(),
                     "finished": ns_stamp(),
+                }
+                continue
+            if name == "mac" and ff_refused:
+                results[name] = {
+                    "status": "failed",
+                    "rc": 1,
+                    "pin": pin,
+                    "started": ns_stamp(),
+                    "finished": ns_stamp(),
+                    "steps": [],
+                    "log": str(run_dir / f"{name}.log"),
+                    "error": ff_refused[-500:],
                 }
                 continue
             procs[name] = spawn(name, args.sha)

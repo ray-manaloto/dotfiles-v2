@@ -111,8 +111,9 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   `mise upgrade --pr` auto-merge) leaves the Mac main checkout behind, and `container:up` and every rollout-verify read its
   HEAD. `run` first fetches `origin/<ref>` by name (`sync:watch` only ran `git ls-remote`), then, when the `mac` target runs
   (selected and not held) and the main checkout is not already at the sha, moves it with `git merge --ff-only <sha>`
-  before any target starts. It refuses, and the run fails closed before spawning a target with a receipt `error` naming the
-  reason, when the checkout is on another branch, is not clean, or holds commits `origin/<ref>` lacks. The order is
+  before any target starts. It refuses when the checkout is on another branch, is not clean, or holds commits
+  `origin/<ref>` lacks: the `mac` target then fails with that reason as its `error` (the run is `failed`) and the checkout
+  is left as it was, while pc, the VM and the guests, which do not read it, still sync. The order is
   `pr:finish`'s: refuse early, check the host mise floor at the incoming sha, then move. The checks live once in
   `tasks/py/main_checkout_ff.py`, shared with `pr:finish`. A drift retry moves the checkout to the retried tip the same way.
 - **Main CI gate:** otherwise only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded

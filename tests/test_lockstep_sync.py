@@ -1241,7 +1241,7 @@ def test_hold_shim_default_covers_pc_and_ctr_pc() -> None:
     assert 'default="pc"' not in shim and "usage_targets:-pc" not in shim
 
 
-def test_an_unpushed_mac_checkout_head_fails_the_run_but_is_never_regated(
+def test_an_unpushed_mac_checkout_head_fails_the_mac_target_but_is_never_regated(
     lk: Env,
 ) -> None:
     verified = git(lk.root, "rev-parse", "origin/main")
@@ -1257,12 +1257,13 @@ def test_an_unpushed_mac_checkout_head_fails_the_run_but_is_never_regated(
     local = git(lk.root, "rev-parse", "HEAD")
     assert local != verified
     # The Mac renders from its main checkout, whose HEAD holds a commit origin lacks: it cannot fast-forward (#1073),
-    # so the run stops before any target with the reason, and the checkout is left as it was.
+    # so the mac target fails with the reason, the other targets still sync, and the checkout is left as it was.
     proc = lk.run("run", "--sha", verified)
     assert proc.returncode == 1
     receipt = lk.last()
     assert receipt["status"] == "failed"
-    assert "has commits origin/main lacks" in receipt["error"]
+    assert "has commits origin/main lacks" in receipt["targets"]["mac"]["error"]
+    assert receipt["targets"]["pc"]["status"] == "ok"
     assert git(lk.root, "rev-parse", "HEAD") == local
     assert not (
         lk.state / "dotfiles-v2/lockstep/dirty"
