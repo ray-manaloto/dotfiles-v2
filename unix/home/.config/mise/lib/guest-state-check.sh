@@ -68,9 +68,11 @@ state)
 	;;
 ignored)
 	effective="$(mise settings get ignored_config_paths 2>/dev/null </dev/null)" || bad "ignored: mise settings get ignored_config_paths failed"
+	# Whole-entry match: the setting prints as a list (["/a", "/b"] or one path per line); split it once.
+	entries="$(tr -s '[],"'"'"' \t' '\n' <<<"${effective:-}")"
 	for b in "${binds[@]}"; do
 		case ":${MISE_IGNORED_CONFIG_PATHS:-}:" in *":${b}:"*) ;; *) bad "ignored: MISE_IGNORED_CONFIG_PATHS does not list ${b}" ;; esac
-		grep -qF "${b}" <<<"${effective}" || bad "ignored: mise's effective ignored_config_paths does not list ${b}"
+		grep -qxF -- "${b}" <<<"${entries}" || bad "ignored: mise's effective ignored_config_paths does not list ${b}"
 	done
 	[ "${rc}" -ne 0 ] || echo "ignored: mise ignores config under ${binds[*]:-none}"
 	;;
@@ -85,7 +87,8 @@ port)
 		[ "${!v:-}" = "${reserved}" ] || bad "port: ${v} is '${!v:-}' here but the ledger reserves ${reserved}"
 		[ "${want[${v}]:-}" = "${reserved}" ] || bad "port: ${env_file} has ${v}=${want[${v}]:-} but the ledger reserves ${reserved}"
 		# Guests have no ss: read the kernel's socket tables (shared with pc under --network host). Listening sockets
-		# (state 0A) on the port, with the local address in kernel hex: 127.x.x.x ends in 7F, ::1 is 0...01000000.
+		# (state 0A) on the port, with the local address in kernel hex: 127.x.x.x ends in 7F, ::1 is 0...01000000, and
+		# IPv4-mapped ::ffff:127.x.x.x is 0000000000000000FFFF0000 followed by the IPv4 word.
 		if [ ! -r /proc/net/tcp ] || [ ! -r /proc/net/tcp6 ]; then
 			bad "port: cannot read /proc/net/tcp or /proc/net/tcp6 to check listeners on ${v}=${reserved}"
 			continue
@@ -100,7 +103,7 @@ port)
 			continue
 		fi
 		while IFS= read -r l; do
-			case "${l}" in ??????7F | 00000000000000000000000001000000) ;; *) bad "port: a socket listens on ${v}=${reserved} beyond loopback (kernel address ${l}); bind 127.0.0.1 only" ;; esac
+			case "${l}" in ??????7F | 00000000000000000000000001000000 | 0000000000000000FFFF0000??????7F) ;; *) bad "port: a socket listens on ${v}=${reserved} beyond loopback (kernel address ${l}); bind 127.0.0.1 only" ;; esac
 		done <<<"${listeners}"
 		[ "${rc}" -ne 0 ] || echo "port: ${v}=${reserved} matches the ledger and listens on loopback only"
 	done

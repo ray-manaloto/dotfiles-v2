@@ -38,6 +38,8 @@ def render($guest; $home; $ports):
       | (($ports // {}).tcp // {}) as $tcp
       | [($e.home_binds // [])[] | $home + "/" + .] as $binds
       | ([($e.state_dirs // {}), ($e.state_files // {})] | add) as $state
+      | ([$tcp | keys[] | select(. as $k | (($state | has($k)) or (($e.env // {}) | has($k))))]) as $clash
+      | if ($clash | length) > 0 then error("guest-state: \($guest) reuses the guest-ports.json tcp name(s) \($clash | join(", ")) in env or state") else . end
       | {
           binds: ([[$host_root + "/state", guest_state_dir, true], [$host_root + "/etc", guest_etc_dir, false]]
             + [$binds[] | [., ., true]]),

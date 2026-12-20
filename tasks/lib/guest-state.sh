@@ -9,7 +9,9 @@ guest_extra_mounts='[]'
 # Usage: guest_state_render <Docker host home> [<guest-ports.json entry>]. Reads ${root} and ${name}.
 guest_state_render() {
 	local home="$1" ports="${2:-}" listed
-	# A guest without an entry needs no port lookup: render the empty state. A missing or malformed file fails.
+	# A guest without an entry needs no port lookup: render the empty state. A missing or malformed file fails, so
+	# validate it first (guest-state.jq with an empty guest only validates).
+	jq -e --arg guest "" --arg home "" -f "${root:?}/docker/ubuntu/guest-state.jq" "${root}/docker/ubuntu/guest-state.json" >/dev/null || return 1
 	listed="$(jq -r --arg guest "${name:?}" 'any(.[]; .guest == $guest)' "${root:?}/docker/ubuntu/guest-state.json")" || return 1
 	if [[ ${listed} == false ]]; then
 		printf '%s\n' "${guest_state}"

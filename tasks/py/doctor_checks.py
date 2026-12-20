@@ -427,6 +427,16 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                             f"{env_lock.name} aube.path escapes repository root for {tname}: {rel!r}"
                         )
                         continue
+                    rel_parts = Path(rel).parts
+                    if (
+                        len(rel_parts) != 4
+                        or rel_parts[0] != "locks"
+                        or rel_parts[1] != env_lock.name.removesuffix(".lock")
+                    ):
+                        errors.append(
+                            f"{env_lock.name} aube.path for {tname} must be locks/{env_lock.name.removesuffix('.lock')}/<tool>/<version>: {rel!r}"
+                        )
+                        continue
                     referenced_aube_dirs.add(env_aube)
                     for required_file in ("package.json", "aube-lock.yaml"):
                         if not (env_aube / required_file).is_file():
