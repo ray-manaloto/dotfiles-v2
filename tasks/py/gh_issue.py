@@ -25,6 +25,7 @@ import contextlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,7 @@ MAX_TITLE = 256
 MAX_LABELS = 10
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._:/+-]{0,49}")
 BETTERLEAKS_TIMEOUT = 60
+MAX_PATTERNS_BYTES = 64 * 1024
 
 
 def title_text(raw: str) -> str:
@@ -106,17 +108,30 @@ def private_regexes(path: str | None) -> list[re.Pattern[str]]:
         raise Refused(
             "PRIVATE_PATTERNS_FILE is not rendered; run through dotfiles-sanctioned gh:issue"
         )
+    fd = -1
     try:
-        if os.stat(path).st_mode & 0o077:
+        # Non-blocking, then checked on the open descriptor: a FIFO or device in its place refuses, never hangs.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise Refused("the private patterns file is not a regular file")
+        if info.st_mode & 0o077:
             raise Refused(
                 "the private patterns file is readable by others; chmod 600 it"
             )
-        with open(path, encoding="utf-8") as fh:
-            lines = fh.read().splitlines()
+        raw = os.read(fd, MAX_PATTERNS_BYTES + 1)
+        if len(raw) > MAX_PATTERNS_BYTES:
+            raise Refused(
+                f"the private patterns file is larger than {MAX_PATTERNS_BYTES} bytes"
+            )
+        lines = raw.decode("utf-8").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
         raise Refused(
             f"cannot read the private patterns file ({type(exc).__name__}); doctor check agent-private-patterns"
         ) from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
     regexes = []
     for number, line in enumerate(lines, 1):
         if line.strip() and not line.lstrip().startswith("#"):
@@ -201,8 +216,13 @@ def missing_labels(
             check=False,
             env=env,
         )  # fmt: skip
-        if proc.returncode != 0:
-            missing.append(name)
+        if proc.returncode == 0:
+            continue
+        if "(HTTP 404)" not in proc.stderr:
+            raise Refused(
+                f"could not look up label {name!r} in {repo} (gh exit {proc.returncode})"
+            )
+        missing.append(name)
     return missing
 
 

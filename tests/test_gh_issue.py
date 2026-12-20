@@ -139,13 +139,35 @@ def test_missing_labels_is_a_read_only_lookup_per_label():
 
     def run(cmd, **kw):
         seen.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0 if cmd[-1].endswith("/bug") else 1)
+        ok = cmd[-1].endswith("/bug")
+        return subprocess.CompletedProcess(
+            cmd, 0 if ok else 1, "", "" if ok else "gh: Not Found (HTTP 404)"
+        )
 
     assert gi.missing_labels(
         "ray-manaloto/x", ["bug", "good first"], gh="/gh", env={}, run=run
     ) == ["good first"]
     assert seen[1][-1] == "repos/ray-manaloto/x/labels/good%20first"
     assert all("-X" not in c and "--input" not in c for c in seen)
+
+
+def test_a_failed_label_lookup_is_not_reported_as_a_missing_label():
+    def run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 1, "", "gh: Bad credentials (HTTP 401)")
+
+    with pytest.raises(gi.Refused, match="could not look up label 'bug'"):
+        gi.missing_labels("ray-manaloto/x", ["bug"], gh="/gh", env={}, run=run)
+
+
+def test_a_fifo_patterns_file_refuses_instead_of_blocking(tmp_path):
+    fifo = tmp_path / "pp.fifo"
+    os.mkfifo(fifo, 0o600)
+    with pytest.raises(gi.Refused, match="not a regular file"):
+        gi.private_regexes(str(fifo))
+    with pytest.raises(gi.Refused, match="larger than"):
+        gi.private_regexes(
+            _patterns(tmp_path, "x\n" * (gi.MAX_PATTERNS_BYTES // 2 + 1))
+        )
 
 
 class _FakeRp:
