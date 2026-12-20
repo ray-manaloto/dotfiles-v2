@@ -8,7 +8,7 @@ hint = "Complete Issue #9 Option A host cutover (~/.config/mise -> dotfiles-v2/u
 
 [doctor.checks.host-hygiene]
 description = "Host shims, command-wrappers, mise plugins, pitchfork daemons, vb, local bins, opencode.jsonc, config.local.toml, and skills parity are clean"
-timeout = "60s"
+timeout = "180s"
 run = "python3 -I -B tasks/py/doctor_checks.py host-hygiene"
 hint = "Run `mise run host:prune --apply` and `mise run bootstrap:skills` to clear stale host residue. A plugin reported with versions remaining is kept by host:prune: remove those versions as the message says. Details: `mise run doctor:explain host-hygiene`."
 

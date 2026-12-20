@@ -578,7 +578,16 @@ def held_cells(reason: str) -> dict[str, dict[str, Any]]:
 
 def render(response: dict[str, Any]) -> str:
     rows = [
-        ("TARGET", "KIND", "(a) cpp26", "(b) doctor", "(c) ship", "(d) reach", "READY")
+        (
+            "TARGET",
+            "KIND",
+            "(a) cpp26",
+            "(b) doctor",
+            "(c) ship",
+            "(d) reach",
+            "READY",
+            "(e) sync rollout/health",
+        )
     ]
     for t in response["targets"]:
         cells = []
@@ -587,7 +596,11 @@ def render(response: dict[str, Any]) -> str:
             cells.append(
                 t[c]["state"] + (f" ({age // 60}m)" if age is not None else "")
             )
-        rows.append((t["target"], t["kind"], *cells, "yes" if t["ready"] else "no"))
+        sync = t.get("sync")
+        verdict = f"{sync['rollout']}/{sync['health']}" if sync else "-"
+        rows.append(
+            (t["target"], t["kind"], *cells, "yes" if t["ready"] else "no", verdict)
+        )
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     lines = [
         "  ".join(v.ljust(widths[i]) for i, v in enumerate(r)).rstrip() for r in rows
@@ -597,6 +610,15 @@ def render(response: dict[str, Any]) -> str:
         for t in response["targets"]
         for c in CONDITIONS
         if not is_green(t[c])
+    ]
+    # Sync verdicts are shown, not scored: a red health verdict never changes READY (only rollout blocks merges).
+    reasons += [
+        f"  {t['target']} sync {key}: {t['sync'][key]} in run {t['sync']['run_id']}"
+        + (f" - {t['sync']['detail']}" if t["sync"].get("detail") else "")
+        for t in response["targets"]
+        if t.get("sync")
+        for key in ("rollout", "health")
+        if t["sync"][key] in ("failed", "not-run")
     ]
     s = response["summary"]
     lines += [
@@ -1019,10 +1041,35 @@ def runtime_ready_cell(name: str) -> dict[str, Any]:
     return cell("not_yet", f"{name}: runtime-ready probe not built (D120 follow-up)")
 
 
+def sync_verdicts(receipt: dict[str, Any] | None, name: str) -> dict[str, Any] | None:
+    """This target's rollout and health verdicts in the last lock-step receipt (display only, never `ready`)."""
+    targets = (receipt or {}).get("targets")
+    res = targets.get(name) if isinstance(targets, dict) else None
+    if not isinstance(res, dict):
+        return None
+    out: dict[str, Any] = {
+        "rollout": str((res.get("rollout") or {}).get("status") or res.get("status")),
+        "health": str(
+            (res.get("health") or {}).get("status")
+            or ("held" if res.get("status") == "held" else "unknown")
+        ),
+        "run_id": str((receipt or {}).get("run_id") or ""),
+    }
+    health = res.get("health") or {}
+    failed = [
+        *((res.get("rollout") or {}).get("failed_steps") or []),
+        *(health.get("failed_checks") or health.get("failed_steps") or []),
+    ]
+    if failed:
+        out["detail"] = ", ".join(str(x) for x in failed)
+    return out
+
+
 def build_response(
     probed: list[Probed], root: Path, errors: list[dict[str, Any]]
 ) -> dict[str, Any]:
     now = time.time_ns()
+    last_sync = ls.read_json(ls.state_dir(False) / "last.json")
     targets: list[dict[str, Any]] = [
         {
             "target": p.name,
@@ -1032,6 +1079,10 @@ def build_response(
         }
         for p in probed
     ]
+    for row in targets:
+        verdicts = sync_verdicts(last_sync, row["target"])
+        if verdicts:
+            row["sync"] = verdicts
     red = sum(1 for t in targets for c in CONDITIONS if not is_green(t[c]))
     ready = sum(1 for t in targets if t["ready"])
     all_ready = bool(targets) and ready == len(targets) and not errors

@@ -647,6 +647,19 @@ def test_skill_validate_timeout_is_a_visible_skip(tmp_path: Path) -> None:
     assert message.startswith("SKIP:")
 
 
+def test_harness_json_timeout_names_elapsed_time_and_limit() -> None:
+    doctor = _doctor()
+
+    def runner(*_args: Any, **kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired("claude", kwargs["timeout"])
+
+    payload, failure, kind = doctor._harness_json(
+        ["claude", "plugin", "validate"], runner, doctor.HARNESS_VALIDATE_TIMEOUT_S
+    )
+    assert (payload, kind) == (None, "timeout")
+    assert f"limit {doctor.HARNESS_VALIDATE_TIMEOUT_S:g}s" in failure
+
+
 def test_skill_validate_errors_still_fail(tmp_path: Path) -> None:
     payload = _claude(
         success=False,
