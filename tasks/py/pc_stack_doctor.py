@@ -136,7 +136,6 @@ REVIEWER_CLAUDE_PLUGINS = (
     "repowise@repowise",
     "skills@ray-manaloto-skills",
     "tokeneconomizer@tokeneconomizer",
-    "typescript-native-lsp@dotfiles",
 )
 MISE = "/usr/local/bin/mise"
 # pc:sync applies only dotfiles, tools and task; declared files, services and firewall need this task.

@@ -2850,7 +2850,7 @@ def check_experiential_model_available(
     label = "experiential-model-available"
     errors: list[str] = []
     warnings: list[str] = []
-    opencode_rel = "unix/home/.config/opencode/opencode.json"
+    opencode_rel = "unix/home/.config/mise/assets/opencode/common.json"
     opencode_path = repo_root / opencode_rel
     if not opencode_path.is_file():
         errors.append(f"{label}: missing {opencode_rel}")
@@ -8915,7 +8915,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
             scan(path, path.relative_to(repo_root).as_posix(), "claude")
     for rel, harness in (
         (".config/mise/assets/codex/config-common.toml", "codex"),
-        (".config/opencode/opencode.json", "opencode"),
+        (".config/mise/assets/opencode/common.json", "opencode"),
         (".gemini/config/mcp_config.json", "agy"),
         (".claude.json", "claude"),
         (".zcode/cli/setting.json", "zcode"),
@@ -9068,7 +9068,7 @@ def check_reviewer_plugins(repo_root: Path) -> tuple[list[str], str]:
             errors.append(
                 f"reviewer-plugins: connected MCP {mcp} has no matching Claude plugin"
             )
-    oc_path = repo_root / "unix/home/.config/opencode/opencode.json"
+    oc_path = repo_root / "unix/home/.config/mise/assets/opencode/common.json"
     try:
         oc = json.loads(oc_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:

@@ -484,6 +484,53 @@ def commits(provider):
     return handler
 
 
+APM_CATALOG_FILE = "unix/home/.config/mise/assets/apm/apm.yml"
+APM_CATALOG_REPO = "ray-manaloto/skills"
+APM_CATALOG_PATTERN = r"(ray-manaloto/skills/catalog#)v(\d+\.\d+\.\d+)\b"
+
+
+def apm_catalog_plan(text, latest):
+    """latest: (version, published_at) for the newest published skills release."""
+    current = set(m.group(2) for m in re.finditer(APM_CATALOG_PATTERN, text))
+    if len(current) != 1:
+        raise RuntimeError(
+            f"{APM_CATALOG_FILE}: expected one pinned tag of {APM_CATALOG_REPO}/catalog, found {sorted(current)}"
+        )
+    (pin,) = current
+    version, published = latest
+    if version_key(version) > version_key(pin):
+        return [_change(APM_CATALOG_FILE, APM_CATALOG_REPO, pin, version, published)]
+    return []
+
+
+def apm_catalog_apply(text, changes):
+    for change in changes:
+        if change["name"] != APM_CATALOG_REPO:
+            continue
+        to = change["to"]
+        text = replace_once(
+            text,
+            APM_CATALOG_PATTERN,
+            lambda m, to=to: m.group(1) + f"v{to}",
+            f"{APM_CATALOG_REPO}/catalog tag",
+        )
+    return text
+
+
+def apm_catalog(mode, request):
+    text = read(APM_CATALOG_FILE)
+    if mode == "plan":
+        found = releases(APM_CATALOG_REPO, r"v(\d+\.\d+\.\d+)")
+        if not found:
+            raise RuntimeError(
+                f"no published vX.Y.Z release found for {APM_CATALOG_REPO}"
+            )
+        version, release = found[0]
+        return apm_catalog_plan(text, (version, release["published_at"]))
+    write(APM_CATALOG_FILE, apm_catalog_apply(text, request["changes"]))
+    return None
+
+
 PROVIDERS = {
     "bootstrap-pins": bootstrap,
     "gha-runner": runner,
@@ -491,6 +538,7 @@ PROVIDERS = {
     "codex-marketplaces": commits("codex-marketplaces"),
     "hk-config": commits("hk-config"),
     "herdr-mods": commits("herdr-mods"),
+    "apm-catalog": apm_catalog,
 }
 
 
