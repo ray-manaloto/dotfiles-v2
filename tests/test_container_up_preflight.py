@@ -135,12 +135,29 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
         '{{.State.Restarting}}|{{.State.Running}}|{{.State.Pid}}|{{len .ExecIDs}}')
           if [ "${RESTARTING:-false}" != true ]; then printf 'false|true|4242|0\\n'
           elif [ ! -e "$RESTART_UPDATED" ]; then printf 'true|true|%s|%s\\n' "${RESTART_PID:-0}" "${RESTART_EXECS:-0}"
+          elif [ "${DIE_MID_SETTLE:-false}" = true ]; then
+            # container:up is killed (TERM) while it polls with restarts off: signal its top-level shell
+            # (command substitutions are forked copies with the same argv).
+            p=$PPID top=
+            for _ in 1 2 3 4; do
+              case "$(ps -o args= -p "$p" 2>/dev/null)" in *tasks/container/up*) top=$p ;; esac
+              p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); [ -n "$p" ] || break
+            done
+            [ -n "$top" ] && kill -TERM "$top"
+            printf 'true|true|0|0\\n'
           elif [ "${RESTART_NEVER_SETTLES:-false}" = true ]; then printf 'true|true|0|0\\n'
           elif [ "${RESTART_COMES_UP:-false}" = true ]; then printf 'false|true|4242|0\\n'
           else printf 'false|false|0|0\\n'; fi
           exit 0 ;;
-        '{{.HostConfig.RestartPolicy.Name}}') printf 'unless-stopped\\n'; exit 0 ;;
+        '{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.RestartPolicy.MaximumRetryCount}}')
+          printf '%s\\n' "${RESTART_POLICY:-unless-stopped|0}"; exit 0 ;;
+        # The name alone, as the first settle version read it (keeps red runs on that version comparable).
+        '{{.HostConfig.RestartPolicy.Name}}') p="${RESTART_POLICY:-unless-stopped|0}"; printf '%s\\n' "${p%%|*}"; exit 0 ;;
         '{{.State.Running}}')
+          # A guest settled down with restarts off reads as stopped from then on.
+          if [ "${RESTARTING:-false}" = true ] && [ -e "$RESTART_UPDATED" ] && [ "${RESTART_COMES_UP:-false}" != true ]; then
+            printf 'false\\n'; exit 0
+          fi
           printf '%s\\n' "$singleton_running"
           # The snapshot is complete only after its last read.
           if [ -n "${DOCKER_HOST:-}" ] && [ "${RACE_ROLE:-}" = standard ]; then : >"$STANDARD_SNAPSHOT_DONE"; fi
@@ -688,10 +705,43 @@ def test_a_failed_checkout_keeps_the_old_guest(tmp_path: Path, target: str) -> N
     assert not any("rm -f" in args for _, args in _records(log))
 
 
-def test_a_kept_crash_looping_guest_gets_its_restart_policy_back(
+@pytest.mark.parametrize(
+    ("policy", "spec"),
+    [("unless-stopped|0", "unless-stopped"), ("on-failure|5", "on-failure:5")],
+)
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_a_kept_crash_looping_guest_gets_its_exact_policy_back_and_runs_again(
+    tmp_path: Path, target: str, policy: str, spec: str
+) -> None:
+    # Restarts were turned off to settle the guest; when it is then not removed (here the checkout
+    # fails), its exact policy comes back (on-failure keeps its retry limit) and it is started again,
+    # since it was running (in restart backoff) when found.
+    env, log = _harness(tmp_path)
+    result = _run(
+        target,
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "RESTARTING": "true",
+            "CHECKOUT_FAIL": "true",
+            "RESTART_POLICY": policy,
+        },
+    )
+
+    verbs = [a.removeprefix("--context desktop-linux ") for _, a in _records(log)]
+    assert result.returncode != 0
+    assert not any(a.startswith("rm ") for a in verbs)
+    no = verbs.index("update --restart=no existing-container-id")
+    back = verbs.index(f"update --restart={spec} existing-container-id")
+    start = verbs.index("start existing-container-id")
+    assert no < back < start, (verbs, result.stderr)
+
+
+def test_a_run_killed_while_settling_restores_the_restart_policy(
     tmp_path: Path,
 ) -> None:
-    # Restarts were turned off to settle the guest; when it is then not removed, they come back.
+    # The restore is armed before restarts go off, so a TERM during the polling loop (EXIT trap)
+    # still gives the guest its policy back and starts it again.
     env, log = _harness(tmp_path)
     result = _run(
         "pc",
@@ -699,20 +749,17 @@ def test_a_kept_crash_looping_guest_gets_its_restart_policy_back(
             **env,
             "SIMULATE_EXISTING": "true",
             "RESTARTING": "true",
-            "CHECKOUT_FAIL": "true",
+            "DIE_MID_SETTLE": "true",
+            "RESTART_POLICY": "on-failure|5",
         },
     )
 
-    commands = [args for _, args in _records(log)]
+    verbs = [a for _, a in _records(log)]
     assert result.returncode != 0
-    assert not any("rm -f" in args for args in commands)
-    no = next(i for i, a in enumerate(commands) if a.startswith("update --restart=no"))
-    back = [
-        i
-        for i, a in enumerate(commands)
-        if a.startswith("update --restart=unless-stopped")
-    ]
-    assert back and back[0] > no, result.stderr
+    assert not any(a.startswith("rm ") for a in verbs)
+    no = verbs.index("update --restart=no existing-container-id")
+    back = verbs.index("update --restart=on-failure:5 existing-container-id")
+    assert no < back, (verbs, result.stderr)
 
 
 def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) -> None:

@@ -1,10 +1,25 @@
 #!/bin/sh
-# A guest below the pin, plus a crash-looping one exec cannot reach (State and RestartCount as docker inspect prints them).
+# A guest below the pin, a crash-looping one in restart backoff, and one that docker ps shows as
+# running but that started seconds ago after many restarts (docker inspect fields, no exec).
 case "$1" in
 ps)
 	echo '{"Names":"dotfiles-v2","State":"running","Status":"Up 2 hours"}'
 	echo '{"Names":"proj-crashloop","State":"restarting","Status":"Restarting (1) 3 seconds ago"}'
+	echo '{"Names":"proj-justup","State":"running","Status":"Up 1 second (health: starting)"}'
 	;;
-exec) echo "2026.12.6 linux-x64" ;;
-inspect) printf '%s\n' '[{"State": {"Status": "restarting", "Running": true, "Restarting": true, "Pid": 0}, "RestartCount": 5}]' ;;
+exec)
+	case "$2" in
+	proj-*)
+		echo "fake-docker: exec reached a crash-looping guest" >&2; exit 1
+		;;
+	esac
+	echo "2026.12.6 linux-x64"
+	;;
+inspect)
+	case "$4" in
+	proj-crashloop) echo 'true|5|2026-12-20T06:15:51.750015895Z' ;;
+	proj-justup) echo "false|412|$(date -u +%Y-%m-%dT%H:%M:%S).000000000Z" ;;
+	*) echo 'false|0|2026-12-19T01:00:00.000000000Z' ;;
+	esac
+	;;
 esac

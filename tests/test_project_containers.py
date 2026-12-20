@@ -1427,6 +1427,7 @@ def test_project_reuse_keeps_rollback_through_setup(
         "finish_project",
         "restart_stopped_guest",
         "stop_paused_guest",
+        "restore_settled_guest",
         "release_pause",
     )
     script = "\n".join(

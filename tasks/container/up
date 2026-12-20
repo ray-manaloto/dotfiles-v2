@@ -478,14 +478,31 @@ settled_policy=""
 settled_docker=()
 # Thaw the guest (two tries). The id is forgotten only once the unpause worked, so a later call or
 # the EXIT trap tries again.
+# Give a guest whose restarts settle_restart_backoff turned off its exact policy back (on-failure:N keeps
+# N). With "start", a guest that is down is started again: it was running (in restart backoff) before
+# the settle, so a kept guest returns to the state it was found in. The record is cleared only once the
+# restore (and start) succeeded, so the EXIT trap retries a failed one.
+restore_settled_guest() {
+	local mode="${1:-}" running
+	[[ -n ${settled_guest_id:-} ]] || return 0
+	if ! "${settled_docker[@]}" update --restart="${settled_policy}" "${settled_guest_id}" >/dev/null 2>&1 </dev/null; then
+		echo "container:up: WARN could not restore restart policy ${settled_policy} on ${settled_guest_id}; run: docker update --restart=${settled_policy} ${settled_guest_id}" >&2
+		return 1
+	fi
+	if [[ ${mode} == start ]]; then
+		running="$("${settled_docker[@]}" container inspect --format '{{.State.Running}}' "${settled_guest_id}" 2>/dev/null </dev/null)" || running=""
+		if [[ ${running} != true ]] && ! "${settled_docker[@]}" start "${settled_guest_id}" >/dev/null 2>&1 </dev/null; then
+			echo "container:up: WARN restored restart policy ${settled_policy} on ${settled_guest_id} but could not start it again; run: docker start ${settled_guest_id}" >&2
+			return 1
+		fi
+	fi
+	settled_guest_id=""
+}
+
 release_pause() {
 	# A crash-looping guest whose restarts were turned off for removal (settle_restart_backoff) that was
-	# then not removed gets its own restart policy back.
-	if [[ -n ${settled_guest_id:-} ]]; then
-		"${settled_docker[@]}" update --restart="${settled_policy}" "${settled_guest_id}" >/dev/null 2>&1 </dev/null ||
-			echo "container:up: WARN could not restore restart policy ${settled_policy} on ${settled_guest_id}; run: docker update --restart=${settled_policy} ${settled_guest_id}" >&2
-		settled_guest_id=""
-	fi
+	# then not removed gets its own restart policy back and runs again.
+	restore_settled_guest start || true
 	[[ -n ${paused_guest_id} ]] || return 0
 	for _ in 1 2; do
 		if "${paused_docker[@]}" unpause "${paused_guest_id}" >/dev/null 2>&1 </dev/null; then
@@ -542,12 +559,20 @@ settle_restart_backoff() {
 		echo "container:up: WARN refusing to recreate ${name}: it is restarting but reports pid ${pid} and ${execs} exec sessions, so live sessions cannot be ruled out." >&2
 		return 1
 	fi
-	policy="$("${dcmd[@]}" container inspect --format '{{.HostConfig.RestartPolicy.Name}}' "${container_id}")" || policy=""
-	if [[ ! ${policy} =~ ^[a-z-]+$ ]]; then
-		echo "container:up: WARN refusing to recreate ${name}: could not read its restart policy." >&2
+	local policy_name retries
+	policy="$("${dcmd[@]}" container inspect --format '{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.RestartPolicy.MaximumRetryCount}}' "${container_id}")" || policy=""
+	IFS='|' read -r policy_name retries <<<"${policy}"
+	if [[ ! ${policy_name} =~ ^(no|always|unless-stopped|on-failure)?$ || ! ${retries} =~ ^[0-9]+$ ]]; then
+		echo "container:up: WARN refusing to recreate ${name}: could not read its restart policy ('${policy}')." >&2
 		return 1
 	fi
+	# The exact policy `docker update --restart` takes back: on-failure keeps its retry limit.
+	policy="${policy_name:-no}"
+	[[ ${policy} != on-failure || ${retries} == 0 ]] || policy="on-failure:${retries}"
+	# Armed before restarts are turned off, so any later exit (EXIT trap -> release_pause) restores them.
+	settled_guest_id="${container_id}" settled_policy="${policy}" settled_docker=("${dcmd[@]}")
 	"${dcmd[@]}" update --restart=no "${container_id}" >/dev/null || {
+		settled_guest_id=""
 		echo "container:up: WARN refusing to recreate ${name}: could not stop its restart loop (docker update --restart=no)." >&2
 		return 1
 	}
@@ -555,18 +580,16 @@ settle_restart_backoff() {
 		if read_restart_state && [[ ${restarting} == false ]]; then
 			if [[ ${running} == false && ${execs} == 0 ]]; then
 				echo "container:up: ${name} was crash-looping; with restarts off it stayed down (no process, 0 exec sessions): replacing it" >&2
-				settled_guest_id="${container_id}" settled_policy="${policy}" settled_docker=("${dcmd[@]}")
+				# Still armed: removal clears it; any refusal or failure before that restores and restarts it.
 				return 3
 			fi
 			# It came up and stayed up: give its policy back and let the normal session checks decide.
-			"${dcmd[@]}" update --restart="${policy}" "${container_id}" >/dev/null ||
-				echo "container:up: WARN could not restore restart policy ${policy} on ${name}; run: docker update --restart=${policy} ${container_id}" >&2
+			restore_settled_guest || return 1
 			return 0
 		fi
 		sleep 2
 	done
-	"${dcmd[@]}" update --restart="${policy}" "${container_id}" >/dev/null ||
-		echo "container:up: WARN could not restore restart policy ${policy} on ${name}; run: docker update --restart=${policy} ${container_id}" >&2
+	restore_settled_guest || true
 	echo "container:up: WARN refusing to recreate ${name}: it is still restarting after restarts were turned off, so live sessions cannot be ruled out." >&2
 	return 1
 }
@@ -679,15 +702,10 @@ stop_paused_guest() {
 		return 1
 	}
 	paused_guest_id=""
-	# The project path keeps the stopped guest (reuse, or restart on failure): give a settled crash-looping
-	# guest its restart policy back now. A manually stopped container is not started by `update`.
-	if [[ -n ${settled_guest_id:-} ]]; then
-		"$@" update --restart="${settled_policy}" "${id}" >/dev/null || {
-			echo "container:up: WARN could not restore restart policy ${settled_policy} on ${id}; run: docker update --restart=${settled_policy} ${id}" >&2
-			return 1
-		}
-		settled_guest_id=""
-	fi
+	# The project path keeps the stopped guest and starts it itself (reuse, or restart_stopped_guest on
+	# failure): give a settled crash-looping guest its policy back now, without starting it. A manually
+	# stopped container is not started by `update`.
+	restore_settled_guest
 }
 
 # Optional command run after every check passed and before the old guest is removed (#1051): the guest

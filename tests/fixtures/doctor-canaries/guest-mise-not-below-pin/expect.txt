@@ -1,1 +1,1 @@
-guest-mise-not-below-pin: proj-crashloop is crash-looping (restarting=true, RestartCount=5)
+guest-mise-not-below-pin: proj-justup is crash-looping (restarting=false, RestartCount=412
