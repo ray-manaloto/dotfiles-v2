@@ -1092,6 +1092,16 @@
     {
       "command": "gh api repos/o/r/pulls/1 -i",
       "verdict": "allow"
+    },
+    {
+      "command": "gh repo read-file README.md -o x --clobber",
+      "verdict": "free",
+      "reason": "`-o/--output --clobber` writes remote bytes to any path; not allowed (security review of #1059)."
+    },
+    {
+      "command": "gh repo read-file README.md",
+      "verdict": "free",
+      "reason": "`-o/--output --clobber` writes remote bytes to any path; not allowed (security review of #1059)."
     }
   ],
   "known_gaps": [

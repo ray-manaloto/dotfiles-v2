@@ -171,7 +171,6 @@
       "Bash(gh repo license *)",
       "Bash(gh repo list *)",
       "Bash(gh repo read-dir *)",
-      "Bash(gh repo read-file *)",
       "Bash(gh repo set-default *)",
       "Bash(gh repo view *)",
       "Bash(gh issue close *)",

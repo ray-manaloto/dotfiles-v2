@@ -22,6 +22,16 @@
         ]
       },
       {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh -c 'DENY=\"{\\\"hookSpecificOutput\\\":{\\\"hookEventName\\\":\\\"PreToolUse\\\",\\\"permissionDecision\\\":\\\"deny\\\",\\\"permissionDecisionReason\\\":\\\"gh-flag-guard unavailable or failed: refusing a gh command until the guard is installed (mise dot apply).\\\"}}\"; HOOK=\"$HOME/.gemini/config/hooks/gh-flag-guard.py\"; in=$(cat); command -v python3 >/dev/null 2>&1 && PY=python3 || PY=/usr/bin/python3; if [ -f \"$HOOK\" ] && OUT=$(printf \"%s\" \"$in\" | \"$PY\" -I -B \"$HOOK\" 2>/dev/null) && [ -n \"$OUT\" ]; then printf \"%s\\n\" \"$OUT\"; exit 0; fi; case \"$in\" in *gh*) printf \"%s\\n\" \"$DENY\"; exit 0;; esac; echo \"{}\"'",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "Edit|Write|MultiEdit|NotebookEdit",
         "hooks": [
           {
