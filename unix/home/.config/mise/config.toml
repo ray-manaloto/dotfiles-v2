@@ -528,8 +528,8 @@ if [ -z "${CI:-}" ] && [ "${DOTFILES_ALLOW_WORKTREE_DOTFILES:-}" != "1" ] && com
     fi
   done
 fi
-if [ -L ~/.claude/skills ]; then rm -f ~/.claude/skills; fi
-mkdir -p ~/.agents/skills ~/.claude/skills
+# Only bootstrap:skills may migrate the Claude root, after checking its inventory.
+mkdir -p ~/.agents/skills
 # Seed agy's MCP file (what agy itself writes on first sign-in: 0-byte) at 0600 so the permissions-only
 # [dotfiles] entry for it finds its target on a fresh guest; mise applies whole-file entries before the merge
 # edits that would create it, and warns "does not exist; permissions not set" otherwise.

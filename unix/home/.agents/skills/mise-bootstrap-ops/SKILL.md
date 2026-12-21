@@ -89,10 +89,11 @@ metadata:
 
 ## 6. Global Skills Sync, Lockfiles & Tailscale PacketFilter
 
-- Keep `~/.claude/skills` a real directory (remove any symlink first) and
-  assert `claude_dir.resolve() != agents_dir.resolve()` inside `bootstrap:skills`
-  before `mise skills sync --global --prune` so `../../.agents/skills/<name>`
-  links never self-loop.
+- Let `bootstrap:skills` validate the shared root and enabled plugin inventory
+  before `mise skills sync --global --prune`. It migrates only the legacy Claude
+  root link to the shared directory. Keep other links intact. Compute mirror
+  targets relative to the effective Claude skills directory and omit built-ins
+  and enabled user plugin commands.
 - Run `MISE_CONFIG_DIR="$PWD" mise lock --global && chmod 0644 mise.lock` inside
   the managed `.config/mise/` directory so `linux-x64`, `linux-arm64`, and `macos-arm64`
   remain locked (`mise skills sync --global` cannot be combined with `--dir`).

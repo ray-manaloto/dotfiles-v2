@@ -6504,12 +6504,12 @@ def check_agy_rc_health(
     return [], "agy-rc-health: Antigravity Remote Control daemon and token healthy"
 
 
-def _gemini_legacy_skills() -> ModuleType:
-    """Load the legacy-mirror predicate shared with `host:sync-gemini`."""
+def _skill_module(name: str) -> ModuleType:
+    """Load a skill policy shared with host:sync-gemini."""
     lib_dir = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
     sys.path.insert(0, str(lib_dir))
     try:
-        return importlib.import_module("gemini_legacy_skills")
+        return importlib.import_module(name)
     finally:
         sys.path.remove(str(lib_dir))
 
@@ -6565,8 +6565,12 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
 
     agents_skills = home / ".agents" / "skills"
     gemini_skills = home / ".gemini" / "config" / "skills"
-    claude_skills = home / ".claude" / "skills"
-    for legacy in _gemini_legacy_skills().legacy_entries(gemini_skills, agents_skills):
+    try:
+        _skill_module("claude_mirrors").reconcile(home)
+    except (ValueError, OSError) as exc:
+        errors.append(f"skills-6harness-parity: {exc}")
+    gemini = _skill_module("gemini_legacy_skills")
+    for legacy in gemini.legacy_entries(gemini_skills, agents_skills):
         errors.append(
             f"skills-6harness-parity: legacy {legacy} still present; agy reads {agents_skills} natively (run `mise run host:sync-gemini`)"
         )
@@ -6576,34 +6580,12 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
             errors.append(
                 "skills-6harness-parity: ~/.agents/skills/agentsview-finding-history must be a real agentsview-managed dir (run `mise run bootstrap:skills`)"
             )
-        if not (claude_skills / "agentsview-finding-history").is_symlink():
-            errors.append(
-                "skills-6harness-parity: ~/.claude/skills/agentsview-finding-history must symlink to ../../.agents/skills/agentsview-finding-history"
-            )
     for skill in required_skills:
         host_req = agents_skills / skill
         if not (host_req / "SKILL.md").is_file():
             errors.append(
                 f"skills-6harness-parity: missing canonical host skill ~/.agents/skills/{skill}/SKILL.md (run `mise run bootstrap:skills`)"
             )
-    if agents_skills.is_dir():
-        for skill_entry in sorted(agents_skills.iterdir()):
-            if not (skill_entry / "SKILL.md").is_file():
-                continue
-            claude_target = claude_skills / skill_entry.name
-            if claude_target.is_symlink():
-                if claude_target.resolve(strict=False) != skill_entry.resolve(
-                    strict=False
-                ):
-                    errors.append(
-                        f"skills-6harness-parity: ~/.claude/skills/{skill_entry.name} symlink mismatch against {skill_entry}"
-                    )
-            elif not (
-                claude_target.is_dir() and (claude_target / "SKILL.md").is_file()
-            ):
-                errors.append(
-                    f"skills-6harness-parity: ~/.claude/skills/{skill_entry.name} missing/invalid against {skill_entry}"
-                )
     zcode_skills = home / ".zcode" / "skills"
     if zcode_skills.is_symlink():
         if zcode_skills.resolve(strict=False) == agents_skills.resolve(strict=False):

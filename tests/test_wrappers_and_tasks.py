@@ -56,6 +56,10 @@ def test_sync_gemini_reads_positive_global_conf_d_declarations(
         REPO_ROOT / "unix/home/.config/mise/lib/gemini_legacy_skills.py",
         mise_lib / "gemini_legacy_skills.py",
     )
+    shutil.copy2(REPO_ROOT / "unix/home/.config/mise/lib/claude_mirrors.py", mise_lib)
+    commands = Path("assets/claude/builtin-commands.txt")
+    (mise_dir / commands.parent).mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "unix/home/.config/mise" / commands, mise_dir / commands)
     gemini_config = repo / "unix/home/.gemini/config"
     gemini_config.mkdir(parents=True)
     (gemini_config / "hooks.json").write_text("{}\n", encoding="utf-8")
@@ -1029,6 +1033,15 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
     claude_av_dir.symlink_to("../../.agents/skills/agentsview-finding-history")
     clean_errs, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
     assert clean_errs == []
+
+    # A malformed skills object must stop reconciliation before removing any link.
+    lock = fake_home / ".agents/.skill-lock.json"
+    for invalid in ({}, {"skills": None}, {"skills": []}, {"skills": "bad"}):
+        lock.write_text(json.dumps(invalid))
+        errors, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
+        assert any("skills must be an object" in e for e in errors)
+    lock.write_text('{"skills":{"local":{}}}')
+    assert not doc_mod.check_skills_6harness_parity(REPO_ROOT)[0]
 
     # Missing canonical required skill on host fails 6-harness parity.
     saved_req = (fake_home / ".agents" / "skills" / "pwf-status").resolve()
