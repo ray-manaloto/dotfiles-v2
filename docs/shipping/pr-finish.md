@@ -190,9 +190,14 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 
 ## Finishing a PR shipped from a guest
 
-A task agent in a guest (the lock-step target names `vm`, `ctr-pc`, or `ctr-mac`, or a project guest `proj-<repo>` below) ships to READY there, so its plan, Stage 1/2 and review
-receipts, learn ledger and branch live in the guest's worktree and git dir. A guest never holds the merge credential, so the lead finishes from the Mac <!-- env-policy: ok the guest transport is a mechanism, not a rule -->
-with the same command plus the guest's name:
+The task agent ships to READY and stops. In the task worktree the lead runs the step 6
+`pr:finish` command directly. The sanctioned launcher selects the mounted `gh` wrapper.
+It reads the repository's rotating GitHub App lease on each call, so GitHub authenticates
+the request as `ray-manaloto-agents[bot]` (D147, D160). The merge author email is separate
+from authentication. The [lease checks](../secrets.md) include `gh-pr-finish-auth` in the ready table.
+
+For a worktree on another machine, add `--guest` to read the plan, receipts, learn ledger
+and branch through the guest transport. The caller's `gh` still makes the merge request.
 
 ```text
 ~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <READY sha> --guest <vm|ctr-pc|ctr-mac> (--proposals <file.json> | --no-new-proposals --reason <text>) [--dry-run]
@@ -216,7 +221,7 @@ the bot-comment and OpenAI gates, the merge queue wait and every refusal are tho
 | Tooling | `mise tasks ls`, `mise which shipkit` in the guest's main checkout, whose task definitions the guest steps use | `pr:land`, `learn:record-review` (plus `learn:propose`, `learn:mark` when used) and `shipkit` exist, found before the merge |
 | Main checkouts | the guest's and the Mac's: branch, tracked changes, and the Mac's `origin` | `main` and clean, so the guest land and the fast-forward below can run; the Mac checkout is of the PR's repository |
 
-**Writes, after the Mac merge, in order:** `learn:propose`, `learn:record-review` and `learn:mark` run in the guest with the task directory set to the verified
+**Writes after a remote merge, in order:** `learn:propose`, `learn:record-review` and `learn:mark` run in the guest with the task directory set to the verified
 worktree and the task definitions taken from the guest's main checkout (`mise -C <guest main> run`, `DOTFILES_CALLER_DIR=<worktree>`), as the sanctioned
 launcher pins them on the Mac, so a PR cannot change the steps that finish it. `shipkit pr land` reads the guest's own ledger, so the review is recorded there. <!-- env-policy: ok the guest transport is a mechanism, not a rule -->
 `pr:land --pr N` then runs the same way (worktree and `wt/*` branch removed, guest main fast-forwarded, its post-land hooks). The Mac confirms the branch is
@@ -224,10 +229,10 @@ gone and the merge commit is on the guest's `main`, fetches `origin/main`, requi
 (`merge --ff-only`, never a reset; commits only on the Mac's main stop it) and runs `tasks/pr/land-dotfiles --apply` then `tasks/pr/land-after` (host trust,
 lock-step sync trigger, dotfiles check). The Mac's `.venv` and roadmap post-land steps are not run; lock-step sync covers the targets.
 
-**Project guests (`--guest proj-<repo>`).** A task agent in a project container on pc (`container:up --project ray-manaloto/<repo>`) ships a PR of that
-repository; the same command finishes it, from any directory (the name designates `ray-manaloto/<repo>`, a `--repo` that differs is refused, and
-`container:shell` refuses a `/project` whose origin is another repository). The merge stays on the Mac under the owner identity. Decisions, each for a
-dotfiles-v2-only assumption:
+**Project guests.** Run `pr:finish` in the PR's linked worktree of `/project` without `--guest`.
+The lease registration, checkout origin, PR repository, branch and READY head must agree.
+For remote access, `--guest proj-<repo>` selects `ray-manaloto/<repo>` through `container:shell`.
+Both routes reject a conflicting `--repo` and use the project's own checks and land task.
 
 | dotfiles-v2 step | Project guest |
 |---|---|

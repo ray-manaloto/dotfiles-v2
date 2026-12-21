@@ -361,10 +361,10 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
   `~/.local/bin/dotfiles-sanctioned gh:reply --pr N --comment-id ID --body-file F` (or `--issue N`); the repository is
   the checkout's `origin` (or `--repo ray-manaloto/<name>`), and the guest App-lease `gh` posts it. The end state is
   `shipkit pr reply`.
-- **Merging:** PRs merge through `~/.local/bin/dotfiles-sanctioned --slot pr:finish --guest proj-<repo>` (merge, learn review and
-  the project's `pr:land` in one step; docs/shipping/pr-finish.md) under the owner
-  identity (`gh pr merge --match-head-commit <READY sha>`, plus `--author-email ...` on a branch without a merge queue); a GitHub App
-  installation token cannot author a merge commit (`GraphQL: Invalid email address (mergePullRequest)`).
+- **Merging:** The lead runs `dotfiles-sanctioned --slot pr:finish` in the PR's linked worktree to merge,
+  record the learn review and run the project's `pr:land`. The mounted App lease authenticates the merge request.
+  The owner noreply address supplies `--author-email` only on branches without a merge queue.
+  For a remote worktree add `--guest proj-<repo>` (see [Finishing a PR](shipping/pr-finish.md)).
 
 ## First-run trust and onboarding in a guest
 
@@ -528,7 +528,8 @@ mise run cpp:guest-accept --project ray-manaloto/agent-pipelines --preset projec
 
 `mise run ready:table` (`--json` for the `ReadyTableResponse`) shows, for mac, pc, vm, ctr-pc, ctr-mac and every running
 `proj-<repo>` guest, four conditions from live read-only probes: (a) D45 C++26 readiness, (b) `mise doctor project` has
-no failure and `claude-permission-drift` passes, (c) an agent can ship through `dotfiles-sanctioned pr:ship`
+no failure, `claude-permission-drift` passes and each guest passes `gh-pr-finish-auth` with its GitHub App lease,
+(c) an agent can ship through `dotfiles-sanctioned pr:ship`
 (launcher, mise, git, the credential route, and for guests the G32-0 `guest-ship-route` check), (d) a Claude
 remote-control session is registered. It exits 1 unless every cell is green. The deep `guest-ship-route` doctor check behind (c) runs by default; `--no-deep` skips it and guest (c) cells then read `missing`. A repo with no
 `/project/CMakePresets.json` reads `exempt` for (a). A target without a `/project` (see GLOSSARY) reads (a) from

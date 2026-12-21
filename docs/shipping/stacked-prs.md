@@ -97,7 +97,7 @@ against a real GitHub remote, never faked locally.
   `--base wt/<parent>`) and stops; it never merges, never runs
   `gh stack merge`, and never requests auto-merge. The lead merges with
   `pr:finish --base wt/<parent>` and the usual head, learn and comment
-  arguments, under the owner identity. Finish checks the expected base and
+  arguments. Finish checks the expected base and
   the configured CI jobs; the privileged OpenAI review workflow runs only
   on main-targeting PRs.
 - Finishing into a parent retains the worktree and defers land. After the

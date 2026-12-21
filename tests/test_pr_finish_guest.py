@@ -213,6 +213,80 @@ def test_guest_dry_run_reads_the_guest_and_changes_nothing(tmp_path):
     assert (f.wt / ".planning/PID/task_plan.md").exists()
 
 
+def local_project(tmp_path, monkeypatch):
+    f, _ = guest_fx(tmp_path)
+    repo = "ray-manaloto/skills"
+    git(f.main, "remote", "set-url", "origin", f"https://github.com/{repo}.git")
+    f.put("repo.json", {"nameWithOwner": repo, "isPrivate": True})
+    registration = tmp_path / "repo"
+    registration.write_text(repo + "\n")
+    monkeypatch.setattr(pf, "PROJECT_ROOT", f.main)
+    monkeypatch.setattr(pf, "PROJECT_REGISTRATION", registration)
+    monkeypatch.chdir(f.wt)
+    env = env_for(f)
+    for name in ("PATH", "PLAN_ID", "HK", "XDG_STATE_HOME", "PR_FINISH_RETRY_DELAY_S"):
+        monkeypatch.setenv(name, env[name])
+    monkeypatch.setenv("MISE_IGNORED_CONFIG_PATHS", str(f.wt))
+    return f
+
+
+def test_local_project_finishes_with_project_checks_and_land(tmp_path, monkeypatch):
+    f = local_project(tmp_path, monkeypatch)
+    gh = f.bin / "gh"
+    gh.write_text(
+        gh.read_text().replace(
+            '  "pr checks"*)',
+            '  "pr checks"*--required) echo "no required checks reported" >&2; exit 1 ;;\n  "pr checks"*)',
+        )
+    )
+    (f.fx / "main-shipkit.toml").write_text('[ship]\nrequired_checks = ["CI"]\n')
+    assert pf.main(["--pr", "9", "--sha", f.sha, *NO_NEW]) == 0
+    log = f.log()
+    assert "container:shell" not in log and "land-dotfiles" not in log
+    assert "contents/.shipkit.toml?ref=main" in log
+    assert (
+        log.index("gh pr merge 9")
+        < log.index("run learn:record-review")
+        < log.index("mise run pr:land")
+    )
+    assert not f.wt.exists()
+
+
+def test_local_project_binds_registration_and_caller(tmp_path, monkeypatch, capsys):
+    f = local_project(tmp_path, monkeypatch)
+    args = ["--pr", "9", "--sha", f.sha, *NO_NEW]
+    assert pf.main([*args, "--repo", "ray-manaloto/other"]) == 1
+    assert "not --repo" in capsys.readouterr().err
+    git(
+        f.main,
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.com/ray-manaloto/other.git",
+    )
+    assert pf.main(args) == 1
+    assert "refusing a foreign checkout" in capsys.readouterr().err
+    git(
+        f.main,
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.com/ray-manaloto/skills.git",
+    )
+    monkeypatch.chdir(f.main)
+    assert pf.main(args) == 1
+    assert "worktree" in capsys.readouterr().err
+    pf.PROJECT_REGISTRATION.write_text("ray-manaloto/dotfiles-v2\n")
+    assert pf.main(args) == 1
+    assert "invalid project App lease registration" in capsys.readouterr().err
+    pf.PROJECT_REGISTRATION.unlink()
+    assert pf.main(args) == 1
+    assert (
+        "missing or invalid project App lease registration" in capsys.readouterr().err
+    )
+    assert "pr merge" not in f.log()
+
+
 def test_guest_real_run_merges_then_records_and_lands_in_the_guest_then_the_main_checkout(
     tmp_path,
 ):
