@@ -647,12 +647,13 @@ OLD = "b" * 40
             ["remove m", f"add o/r@{SHA}"],
             None,
         ),
-        # pinned add fails after remove: roll back to the previous ref
+        # pinned add fails twice (one retry) after remove: roll back to the previous ref
         (
             f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{OLD}"\n',
-            [1, 0],
+            [1, 1, 0],
             [
                 "remove m",
+                f"add o/r@{SHA}",
                 f"add o/r@{SHA}",
                 f"add https://github.com/o/r.git --ref {OLD}",
             ],
@@ -661,9 +662,10 @@ OLD = "b" * 40
         # re-pointing a fork fails: roll back to the fork, not the pinned repo
         (
             f'[marketplaces.m]\nsource = "https://github.com/fork/r.git"\nref = "{OLD}"\n',
-            [1, 0],
+            [1, 1, 0],
             [
                 "remove m",
+                f"add o/r@{SHA}",
                 f"add o/r@{SHA}",
                 f"add https://github.com/fork/r.git --ref {OLD}",
             ],
@@ -672,8 +674,13 @@ OLD = "b" * 40
         # ssh registration: rollback keeps ssh
         (
             f'[marketplaces.m]\nsource = "git@github.com:o/r.git"\nref = "{OLD}"\n',
-            [1, 0],
-            ["remove m", f"add o/r@{SHA}", f"add git@github.com:o/r.git --ref {OLD}"],
+            [1, 1, 0],
+            [
+                "remove m",
+                f"add o/r@{SHA}",
+                f"add o/r@{SHA}",
+                f"add git@github.com:o/r.git --ref {OLD}",
+            ],
             "rolled back",
         ),
         # listed by codex but no source in config.toml: fail closed, never remove
@@ -700,6 +707,7 @@ def test_sync_codex_repoints_pinned_marketplace(
     monkeypatch, tmp_path, config, add_rcs, expect_calls, expect_fail
 ) -> None:
     lib = _lib()
+    monkeypatch.setattr(lib, "RETRY_DELAY_S", 0)
     (tmp_path / ".codex").mkdir()
     (tmp_path / ".codex/config.toml").write_text(config, encoding="utf-8")
     monkeypatch.delenv("CODEX_HOME", raising=False)

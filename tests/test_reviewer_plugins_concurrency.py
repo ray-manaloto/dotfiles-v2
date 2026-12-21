@@ -223,3 +223,49 @@ def test_sync_repairs_serially_after_a_concurrent_pass(monkeypatch, tmp_path) ->
         passes.clear()
         lib.sync({"claude": SPEC}, tmp_path)
         assert [p[0] for p in passes] == ["first"]
+
+
+def test_a_failed_add_is_retried_once_and_logs_each_attempt(monkeypatch) -> None:
+    """#1212: one bounded retry, and the FAIL line carries rc, elapsed seconds and the error's first lines."""
+    lib = _lib()
+    monkeypatch.setattr(lib, "RETRY_DELAY_S", 0)
+    outs = iter([(1, "fatal: clone timed out\nhint: x\nmore\nlast"), (0, "ok")])
+    calls: list[list[str]] = []
+
+    def run(argv, **_kw):
+        calls.append(argv)
+        return next(outs)
+
+    monkeypatch.setattr(lib, "_run", run)
+    rc, _out, line = lib._run_retried("claude marketplace add o/r", ["claude", "add"])
+    assert rc == 0 and len(calls) == 2
+    assert line.startswith(
+        "claude marketplace add o/r: rc=0 (retried; attempt 1: rc=1 after "
+    )
+    assert "fatal: clone timed out | hint: x | more" in line and "last" not in line
+
+    outs = iter([(1, "boom one"), (128, "boom two")])
+    rc, _out, line = lib._run_retried(
+        "claude plugin install p@m", ["claude", "install"]
+    )
+    assert rc == 128 and line.startswith(lib.FAIL)
+    assert "attempt 1: rc=1 after" in line and "boom one" in line
+    assert "attempt 2: rc=128 after" in line and "boom two" in line
+
+
+def test_retry_if_false_stops_after_one_attempt(monkeypatch) -> None:
+    lib = _lib()
+    monkeypatch.setattr(lib, "RETRY_DELAY_S", 0)
+    calls: list[list[str]] = []
+
+    def run(argv, **_kw):
+        calls.append(argv)
+        return 1, "authentication required"
+
+    monkeypatch.setattr(lib, "_run", run)
+    rc, _out, line = lib._run_retried(
+        "codex plugin add p@m",
+        ["codex"],
+        retry_if=lambda o: "authentication required" not in o,
+    )
+    assert rc == 1 and len(calls) == 1 and "attempt 2" not in line

@@ -254,6 +254,49 @@ def _result(label: str, rc: int, out: str) -> str:
     return f"{FAIL}{label}: rc={rc} {tail}".rstrip()
 
 
+RETRY_DELAY_S = 10.0
+
+
+def _head(out: str, lines: int = 3) -> str:
+    """The first lines of a CLI's error output, joined on one line and bounded."""
+    return " | ".join(
+        ln.strip() for ln in out.strip().splitlines()[:lines] if ln.strip()
+    )[:400]
+
+
+def _run_retried(
+    label: str,
+    argv: list[str],
+    timeout: int = 180,
+    env: dict[str, str] | None = None,
+    retry_if: Callable[[str], bool] = lambda _out: True,
+) -> tuple[int, str, str]:
+    """Run an add or install; a failure gets one bounded retry (#1212: a clone that failed under a busy
+    network). Returns (rc, output, line): the log line names each failed attempt's rc, elapsed seconds and
+    the first lines of its error output, so a failure is diagnosable from the log alone."""
+    attempts: list[str] = []
+    for n in (1, 2):
+        start = time.monotonic()
+        kwargs: dict[str, Any] = {}
+        if timeout != 180:
+            kwargs["timeout"] = timeout
+        if env:
+            kwargs["env"] = env
+        rc, out = _run(argv, **kwargs)
+        took = time.monotonic() - start
+        if rc == 0:
+            break
+        attempts.append(f"attempt {n}: rc={rc} after {took:.1f}s: {_head(out)}")
+        if n == 2 or not retry_if(out):
+            break
+        time.sleep(RETRY_DELAY_S)
+    if rc == 0:
+        line = f"{label}: rc=0" + (f" (retried; {attempts[0]})" if attempts else "")
+    else:
+        line = f"{FAIL}{label}: rc={rc}; " + "; ".join(attempts)
+    return rc, out, line
+
+
 def sync_failed(log: list[str]) -> bool:
     return any(ln.startswith((FAIL, "MANUAL")) for ln in log)
 
@@ -781,12 +824,18 @@ def _sync_claude(
         if name not in mps:
 
             def add(src: str = src) -> list[str]:
-                rc, out = _run(
-                    [claude, "plugin", "marketplace", "add", src],
-                    timeout=MARKETPLACE_ADD_TIMEOUT_S,
-                    env={CLAUDE_GIT_TIMEOUT_ENV: str(MARKETPLACE_ADD_TIMEOUT_S * 1000)},
-                )
-                return [_result(f"claude marketplace add {src}", rc, out)]
+                return [
+                    _run_retried(
+                        f"claude marketplace add {src}",
+                        [claude, "plugin", "marketplace", "add", src],
+                        timeout=MARKETPLACE_ADD_TIMEOUT_S,
+                        env={
+                            CLAUDE_GIT_TIMEOUT_ENV: str(
+                                MARKETPLACE_ADD_TIMEOUT_S * 1000
+                            )
+                        },
+                    )[2]
+                ]
 
             groups.setdefault(name, []).append((f"mp:{name}", add))
             mp_keys.append(f"mp:{name}")
@@ -795,8 +844,12 @@ def _sync_claude(
         if pid not in plugins and _applies(spec, pid, host):
 
             def install(pid: str = pid) -> list[str]:
-                rc, out = _run([claude, "plugin", "install", pid])
-                return [_result(f"claude plugin install {pid}", rc, out)]
+                return [
+                    _run_retried(
+                        f"claude plugin install {pid}",
+                        [claude, "plugin", "install", pid],
+                    )[2]
+                ]
 
             groups.setdefault(pid.rpartition("@")[2], []).append(
                 (f"pid:{pid}", install)
@@ -843,11 +896,12 @@ def _codex_marketplace(
         )
         if rc != 0:
             return log
-    rc, out = _run(
+    rc, out, line = _run_retried(
+        f"codex marketplace add {src}",
         [codex, "plugin", "marketplace", "add", src],
         timeout=MARKETPLACE_ADD_TIMEOUT_S,
     )
-    log.append(_result(f"codex marketplace add {src}", rc, out))
+    log.append(line)
     if rc != 0 and name in mps:
         # Roll back to the exact previous registration (raw source, so a fork stays a fork
         # and ssh stays ssh) so installed plugins keep a marketplace.
@@ -868,7 +922,12 @@ def _codex_marketplace(
 
 
 def _codex_plugin(codex: str, pid: str) -> list[str]:
-    rc, out = _run([codex, "plugin", "add", pid])
+    rc, out, line = _run_retried(
+        f"codex plugin add {pid}",
+        [codex, "plugin", "add", pid],
+        # A sign-in gate does not clear on a retry.
+        retry_if=lambda o: "authentication required" not in o,
+    )
     if (
         rc != 0
         and pid.rpartition("@")[2] in CODEX_REMOTE_MARKETPLACES
@@ -877,7 +936,7 @@ def _codex_plugin(codex: str, pid: str) -> list[str]:
         # Remote catalog installs need a ChatGPT sign-in an unauthenticated host (CI image
         # build, fresh container) cannot have: report it, but it is not a sync failure.
         return [f"SKIP: codex plugin add {pid}: needs a ChatGPT sign-in (codex login)"]
-    return [_result(f"codex plugin add {pid}", rc, out)]
+    return [line]
 
 
 def _sync_codex(
