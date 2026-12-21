@@ -146,7 +146,7 @@ python3 -I -B "${here}/../py/prepush_review.py" --repo . ${base_args[@]+"${base_
 ((codex_review_rc == 0)) || exit "${codex_review_rc}"
 claude_review_rc=0
 wait "${claude_review_pid}" || claude_review_rc=$?
-cat "${claude_review_log}"
+cat "${claude_review_log}" || true
 rm -f "${claude_review_log}"
 trap - EXIT INT TERM
 # Advisory: whatever the Claude pass exits with, it is printed and never stops the ship.

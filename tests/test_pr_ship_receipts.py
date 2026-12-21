@@ -235,6 +235,10 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
             else f"review:stage1 fallback: agy request unclaimed for {elapsed} seconds"
         )
         repo.guard("--record", "--review-report", str(report), "--summary", summary)
+    # tasks/pr/ship runs the pre-push reviewers from PATH; stubs keep the test from starting a billed live review.
+    for reviewer in ("codex", "claude"):
+        (tmp_path / reviewer).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        (tmp_path / reviewer).chmod(0o755)
     calls = tmp_path / "gh.log"
     gh = tmp_path / "gh"
     view = {

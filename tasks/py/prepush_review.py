@@ -189,7 +189,7 @@ def parse_claude_result(text: str) -> list[dict] | None:
             items = json.loads(block)
         except ValueError:
             continue
-        if isinstance(items, list):
+        if isinstance(items, list) and all(isinstance(item, dict) for item in items):
             return [
                 {
                     # An unlisted severity is shown as P2; nothing here blocks (D160).
@@ -202,7 +202,6 @@ def parse_claude_result(text: str) -> list[dict] | None:
                     "title": str(item.get("summary") or "")[:300],
                 }
                 for item in items
-                if isinstance(item, dict)
             ]
     return None
 
