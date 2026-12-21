@@ -9,6 +9,7 @@ from collections import namedtuple
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1054,6 +1055,48 @@ def test_scheduled_cap_rechecks_disk_after_the_age_prune(
 def test_enforce_cap_needs_scheduled(capsys) -> None:
     assert cli.reclaim_main(["--enforce-cap"]) == 2
     assert "--enforce-cap needs --scheduled" in capsys.readouterr().err
+    assert cli.reclaim_main(["--cap-now"]) == 2
+    assert "--cap-now needs --scheduled" in capsys.readouterr().err
+
+
+def test_cap_now_ignores_the_disk_level_but_not_the_cache_size(registry) -> None:
+    """#869: the pc:update window trims a cache over the cap at any disk use, at plan and at apply time."""
+    r = registry.retention
+    target = core.Target(FleetHost.PC, [], local=True)
+    over = f"Total: {r.build_cache_max_used_gb + 10}GiB\n"
+    cool = core._reading("/x", 1000, 700, 300, r)  # 70% used: below warn
+    reason, cache = reclaim.cap_decision(
+        target, FakeRunner({"buildx du": (0, over, "")}), r, cool, any_level=True
+    )
+    assert reason is None and cache
+    reason, _ = reclaim.cap_decision(
+        target, FakeRunner({"buildx du": (0, over, "")}), r, None, any_level=True
+    )
+    assert reason is None  # no disk reading needed
+    reason, _ = reclaim.cap_decision(
+        target,
+        FakeRunner({"buildx du": (0, "Total: 5GiB\n", "")}),
+        r,
+        cool,
+        any_level=True,
+    )
+    assert reason and "under the 80 GiB cap" in reason
+    gate = cli._scheduled_cap_gate(
+        target,
+        FakeRunner({"buildx du": (0, over, "")}),
+        r,
+        lambda _path: SimpleNamespace(total=1000, used=700, free=300),
+        cap_now=True,
+    )
+    cap_action = reclaim.ReclaimAction.model_construct()
+    assert gate(cap_action) is None
+    strict = cli._scheduled_cap_gate(
+        target,
+        FakeRunner({"buildx du": (0, over, "")}),
+        r,
+        lambda _path: SimpleNamespace(total=1000, used=700, free=300),
+    )
+    assert "waits for disk" in (strict(cap_action) or "")
 
 
 @pytest.mark.parametrize(

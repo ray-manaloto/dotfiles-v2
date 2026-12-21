@@ -140,3 +140,46 @@ print(f"{len(got)} notify declarations match the restart set")
 '
 '''
 hint = "Only /etc/smartd.conf, /etc/disk-health.conf and the scrutiny, hw-watch and hw-heartbeat unit files may declare `notify`, each naming its own unit. A cooling or runner unit gets no `notify`: restart it by hand after draining. Details: `mise run doctor:explain pc-notify-set`."
+
+# #869 (owner ruling 2026-12-20): pc's dockerd runs the declared BuildKit GC. Repo part (every scope): the declared
+# /etc/docker/daemon.json enables builder.gc and caps it at the fleet registry's build_cache_max_used_gb. Live part
+# (pc host only; skipped in CI, repo scope, guests and other hosts): `docker buildx inspect` reports the declared
+# reserved, max-used and min-free values (Docker reads "GB" as GiB). Not yet applied or dockerd not yet restarted
+# warns until 2027-01-15, then fails.
+[doctor.checks.buildkit-gc-policy]
+description = "pc's declared daemon.json BuildKit GC caps at the registry value, and on pc `docker buildx inspect` shows the declared reserved/max-used/min-free GC values"
+timeout = "60s"
+run = '''
+python3 -I -B -c '
+import datetime, json, os, re, subprocess, sys
+G = 1024 ** 3
+UNITS = {"B": 1, "KiB": 1024, "MiB": 1024 ** 2, "GiB": G, "TiB": 1024 ** 4}
+gc = json.load(open("unix/home/.config/mise/assets/pc/docker-daemon.json"))["builder"]["gc"]
+cap = json.load(open("unix/home/.config/mise/assets/fleet-registry.json"))["retention"]["build_cache_max_used_gb"]
+def size(text):
+    m = re.fullmatch(r"(\d+)GB", text)
+    return int(m[1]) * G if m else None
+want = {"Reserved Space": size(gc["defaultReservedSpace"]), "Max Used Space": size(gc["defaultMaxUsedSpace"]), "Min Free Space": size(gc["defaultMinFreeSpace"])}
+if gc.get("enabled") is not True or None in want.values() or want["Max Used Space"] != cap * G:
+    sys.exit(f"FAIL buildkit-gc-policy: assets/pc/docker-daemon.json builder.gc must be enabled with whole-GB values and defaultMaxUsedSpace {cap}GB (fleet-registry build_cache_max_used_gb); got {gc}")
+home = os.path.expanduser("~")
+if os.environ.get("CI") or os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo" or os.path.exists("/.dockerenv") or not os.path.exists(home + "/.config/dotfiles-v2/pc-env.sh"):
+    print(f"OK buildkit-gc-policy: declared GC caps at {cap}GB; live check runs on the pc host only")
+    sys.exit(0)
+out = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "buildx", "inspect", "default"], capture_output=True, text=True, timeout=45, stdin=subprocess.DEVNULL)
+have = {k: set() for k in want}
+for key, num, unit in re.findall(r"^\s*(Reserved Space|Max Used Space|Min Free Space):\s*([0-9.]+)(B|KiB|MiB|GiB|TiB)\s*$", out.stdout, re.M):
+    have[key].add(round(float(num) * UNITS[unit] / G, 2))
+missing = [f"{k} {want[k] // G}GiB (live: {sorted(have[k]) or None})" for k in want if round(want[k] / G, 2) not in have[k]]
+if out.returncode == 0 and not missing:
+    print("OK buildkit-gc-policy: dockerd runs the declared BuildKit GC")
+    sys.exit(0)
+why = out.stderr.strip()[:200] if out.returncode else "dockerd GC differs: " + "; ".join(missing)
+fix = "apply /etc/docker/daemon.json with `mise run pc:apply-system --apply --allow-runner-change` (slots idle), then restart dockerd in a drained window"
+if datetime.date.today() < datetime.date(2027, 1, 15):
+    print(f"WARN buildkit-gc-policy: {why}; {fix} (warns until 2027-01-15, then fails)")
+    sys.exit(0)
+sys.exit(f"FAIL buildkit-gc-policy: {why}; {fix}")
+'
+'''
+hint = "Keep assets/pc/docker-daemon.json builder.gc.defaultMaxUsedSpace equal to fleet-registry build_cache_max_used_gb; on pc apply it with `mise run pc:apply-system --apply --allow-runner-change` and restart dockerd while the runners are drained. Details: `mise run doctor:explain buildkit-gc-policy`."
