@@ -56,6 +56,7 @@ case "$task" in
       echo "FAIL  $2  drift: checkout is main@abc1234, origin/main is def5678; run it"
       exit 1
     fi
+    if [ -e "$FAKE_DIR/env-doctor-out-$2" ]; then cat "$FAKE_DIR/env-doctor-out-$2"; exit 1; fi
     exit 0 ;;
   *) exit 0 ;;
 esac
@@ -2957,6 +2958,50 @@ def test_a_red_guest_doctor_is_health_only_and_its_checks_are_rerun_into_the_log
     assert "proj-alpha  rollout=ok health=FAILED (host-hygiene)" in proc.stdout
     status = lk.run("status")
     assert "rollout=ok health=FAILED (host-hygiene)" in status.stdout
+
+
+def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
+    """#1233: env:doctor targets name the doctor rows that failed inside the step, not only `env:doctor`."""
+    # The 5a704a8 sync's shapes: pc-host wraps pc:doctor (indented rows), pc-ctr prints mise doctor text.
+    (lk.fake / "env-doctor-out-pc-host").write_text(
+        "PASS  pc-host  drift: checkout is main@5a704a8 (origin/main), clean\n"
+        "FAIL  pc-host  pc:doctor failed; failure and trailing lines follow\n"
+        "        FAIL  bootstrap-status: pc resources differ: file:/etc/smartd.conf (update)\n"
+        "        FAIL  bootstrap-plan: pc resources differ: file:/etc/smartd.conf (update)\n"
+        "        FAIL  pc:doctor (pc)\n"
+        "FAIL  pc-host  reviewer plugins: x is missing\n",
+        encoding="utf-8",
+    )
+    (lk.fake / "env-doctor-out-pc-ctr").write_text(
+        "PASS mise-lock-integrity: fine\n"
+        "FAIL mise-prune-health: mise prune is unblocked\n"
+        "  Command exited with exit status: 1\n"
+        "ERROR git-index-locks: timed out after 30s\n"
+        "FAIL  pc      mise doctor project failed\n",
+        encoding="utf-8",
+    )
+    (lk.fake / "env-doctor-out-vm").write_text(
+        "FAIL  vm      mise doctor project failed\n", encoding="utf-8"
+    )
+    proc = lk.run("run", "--targets", "pc,ctr-pc,vm")
+    assert proc.returncode == 0, proc.stdout + proc.stderr  # health never fails the run
+    targets = lk.last()["targets"]
+    assert targets["pc"]["health"]["failed_checks"] == [
+        "bootstrap-status",
+        "bootstrap-plan",
+        "pc-host: reviewer plugins: x is missing",
+    ]
+    assert targets["ctr-pc"]["health"]["failed_checks"] == [
+        "mise-prune-health",
+        "git-index-locks",
+    ]
+    # No nested row in the output: the wrapper row itself is the name, never a bare `env:doctor`.
+    assert targets["vm"]["health"]["failed_checks"] == [
+        "vm: mise doctor project failed"
+    ]
+    assert "health=FAILED (mise-prune-health, git-index-locks)" in proc.stdout
+    log = Path(targets["ctr-pc"]["log"]).read_text(encoding="utf-8")
+    assert "env:doctor failed; failed rows: mise-prune-health, git-index-locks" in log
 
 
 def test_a_failed_rollout_verify_fails_the_rollout_and_skips_health(lk: Env) -> None:
