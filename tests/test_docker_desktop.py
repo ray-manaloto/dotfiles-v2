@@ -204,21 +204,31 @@ def test_session_blockers() -> None:
             "a": ("dotfiles-v2", "unless-stopped", 1, 0),
             "b": ("guest", "always", 0, 2),
             "c": ("probe", "no", 0, 0),
+            "d": ("job", "on-failure", 0, 0),
         }
     )
     assert lib.session_blockers() == [
         "dotfiles-v2: 1 exec and 0 SSH sessions are live",
         "guest: 0 exec and 2 SSH sessions are live",
         "probe: restart policy 'no', so a restart would leave it stopped",
+        "job: restart policy 'on-failure', so a restart would leave it stopped",
     ]
 
 
 def _converge_world(
-    lib, tmp_path: Path, monkeypatch, *, update: str, blockers: list[str]
+    lib,
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    update: str,
+    blockers: list[str],
+    running: bool = True,
+    envs: list[dict[str, str] | None] | None = None,
 ) -> list[list[str]]:
     """Wire converge() to fakes; returns the list that records every command it ran."""
     calls: list[list[str]] = []
     state = {"engine": DEFAULT_INSPECT}
+    monkeypatch.setattr(lib, "engine_running", lambda: running)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr(lib, "mac_host", lambda: True)
     monkeypatch.setattr(lib, "load_declared", lambda: json.loads(json.dumps(DECLARED)))
@@ -229,9 +239,14 @@ def _converge_world(
     (tmp_path / "daemon.json").write_text('{"builder": {"gc": {"enabled": true}}}')
 
     def run(
-        argv: list[str], timeout: int = 120, cwd: Path | None = None
+        argv: list[str],
+        timeout: int = 120,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
     ) -> tuple[int, str]:
         calls.append(argv)
+        if envs is not None:
+            envs.append(env)
         if argv[:3] == ["docker", "desktop", "update"]:
             return 0, f"Docker Desktop 4.103.0 is {update}"
         if argv[:3] == ["mise", "dot", "apply"] and "--yes" in argv:
@@ -344,8 +359,14 @@ def test_converge_holds_runner_lock_only_for_the_restart_and_hands_off_a_trigger
     import os
 
     lib = _lib()
+    envs: list[dict[str, str] | None] = []
     calls = _converge_world(
-        lib, tmp_path, monkeypatch, update="already the latest version", blockers=[]
+        lib,
+        tmp_path,
+        monkeypatch,
+        update="already the latest version",
+        blockers=[],
+        envs=envs,
     )
     lock = tmp_path / "dotfiles-v2/lockstep/runner.lock"
     lock.parent.mkdir(parents=True)
@@ -365,7 +386,7 @@ def test_converge_holds_runner_lock_only_for_the_restart_and_hands_off_a_trigger
 
     monkeypatch.setattr(lib, "wait_running", probe_restart)
     (lock.parent / "dirty").write_text(
-        json.dumps({"root": "/repo", "ref": "main", "sha": "abc"})
+        json.dumps({"root": "/repo", "ref": "main", "sha": "abc", "require_ci": "0"})
     )
     assert lib.converge(check=False, strict=True) == 0
     assert held == [True]
@@ -386,4 +407,53 @@ def test_converge_holds_runner_lock_only_for_the_restart_and_hands_off_a_trigger
         "--sha",
         "abc",
     ] in calls
+    # The re-issued trigger keeps the marker's CI gate setting.
+    assert envs[-1] == {"DOTFILES_LOCKSTEP_REQUIRE_CI": "0"}
     assert "handed the lock-step trigger" in capsys.readouterr().out
+
+
+def test_converge_rechecks_sessions_after_an_update_before_the_gc_restart(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """The update restarts Desktop; a session opened after it must still stop the second restart."""
+    lib = _lib()
+    calls = _converge_world(lib, tmp_path, monkeypatch, update="available", blockers=[])
+    monkeypatch.setattr(
+        lib,
+        "desktop_version",
+        iter(["Docker Desktop 4.103.0 (1)", "Docker Desktop 4.104.0 (2)"]).__next__,
+    )
+    seen = iter([[], [], ["dotfiles-v2: 1 exec and 0 SSH sessions are live"]])
+    monkeypatch.setattr(lib, "session_blockers", lambda: next(seen))
+    assert lib.converge(check=False, strict=True) == lib.EX_TEMPFAIL
+    assert any(c[:4] == ["docker", "desktop", "update", "--quiet"] for c in calls)
+    assert not any(c[:3] == ["docker", "desktop", "restart"] for c in calls)
+    assert "DEFERRED" in capsys.readouterr().out
+
+
+def test_converge_with_desktop_stopped_applies_the_file_only(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    lib = _lib()
+    calls = _converge_world(
+        lib,
+        tmp_path,
+        monkeypatch,
+        update="already the latest version",
+        blockers=[],
+        running=False,
+    )
+    assert lib.converge(check=False, strict=True) == 0
+    assert json.loads((tmp_path / "daemon.json").read_text()) == DECLARED
+    assert not any(c[2:3] in (["update"], ["restart"]) for c in calls)
+    assert "Docker Desktop is not running" in capsys.readouterr().out
+
+
+def test_check_update_skips_in_repo_doctor_scope(monkeypatch, capsys) -> None:
+    lib = _lib()
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    monkeypatch.setattr(lib, "mac_host", lambda: True)
+    monkeypatch.setattr(
+        lib, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError(a))
+    )
+    assert lib.cmd_check_update() == 0

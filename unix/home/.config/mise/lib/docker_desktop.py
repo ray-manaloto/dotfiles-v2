@@ -48,7 +48,10 @@ def say(line: str) -> None:
 
 
 def run(
-    argv: list[str], timeout: int = 120, cwd: Path | None = None
+    argv: list[str],
+    timeout: int = 120,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[int, str]:
     try:
         proc = subprocess.run(
@@ -59,6 +62,7 @@ def run(
             timeout=timeout,
             check=False,
             cwd=cwd,
+            env={**os.environ, **env} if env else None,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, str(exc)
@@ -338,7 +342,10 @@ def _handoff_trigger() -> None:
     ]
     if marker.get("sha"):
         argv += ["--sha", str(marker["sha"])]
-    rc, out = run(argv, timeout=120)
+    env = None
+    if marker.get("require_ci") is not None:
+        env = {"DOTFILES_LOCKSTEP_REQUIRE_CI": str(marker["require_ci"])}
+    rc, out = run(argv, timeout=120, env=env)
     say(
         f"docker:desktop-converge: handed the lock-step trigger that arrived during the window to sync:all (rc={rc})"
     )
@@ -381,7 +388,7 @@ def session_blockers() -> list[str]:
             )
         elif int(execs) or ssh:
             blockers.append(f"{name}: {execs} exec and {ssh} SSH sessions are live")
-        elif policy in ("", "no"):
+        elif policy not in ("always", "unless-stopped"):
             blockers.append(
                 f"{name}: restart policy '{policy or 'no'}', so a restart would leave it stopped"
             )
@@ -398,7 +405,7 @@ def cmd_drift() -> int:
 
 
 def cmd_check_update() -> int:
-    if not mac_host():
+    if os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo" or not mac_host():
         say("OK mac-docker-desktop-update: runs on the Mac host only")
         return 0
     state, detail = parse_update(
@@ -443,6 +450,25 @@ def converge(check: bool, strict: bool) -> int:
         )
         return 0
     declared = load_declared()
+    if not engine_running():
+        drift = file_only_drift(declared)
+        if check or not drift:
+            say(
+                f"SKIP docker:desktop-converge: Docker Desktop is not running ({'; '.join(drift) or 'file declared'})"
+            )
+            return 0
+        rc, out = run(
+            ["mise", "dot", "apply", "--yes", str(DAEMON_JSON)],
+            cwd=CONFIG_ROOT,
+            timeout=300,
+        )
+        if rc != 0:
+            say(f"FAIL docker:desktop-converge: mise dot apply failed: {out[-400:]}")
+            return 1
+        say(
+            "OK docker:desktop-converge: applied ~/.docker/daemon.json; Docker Desktop is not running and reads it at start"
+        )
+        return 0
     with ExitStack() as stack:
         build = _hold(stack, _state_dir() / "docker-build.lock", "a Docker build")
         blockers = ([build] if build else []) + blockers_now()
@@ -530,6 +556,8 @@ def converge(check: bool, strict: bool) -> int:
             )
             return 1
         if engine_drift(declared, inspect):
+            if needs_update and (late := session_blockers()):
+                return defer(late, strict)
             rc, out = run(
                 ["docker", "desktop", "restart", "--timeout", str(WAIT_S)],
                 timeout=WAIT_S + 60,
