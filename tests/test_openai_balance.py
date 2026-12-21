@@ -123,7 +123,7 @@ def _fake_browse(tmp_path: Path, mode: str) -> dict[str, str]:
     script.parent.mkdir()
     script.write_text(
         "#!/bin/bash\n"
-        f'echo "$1 $2 $3" >> {log}\n'
+        f'printf "%s\\n" "$1 $2 $3" >> "{log}"\n'
         f"[ {mode} = closed ] && exit 1\n"
         'case "$1" in\n'
         '  tabs) case "$3" in *new*) echo \'{"tab":77}\' ;; esac ;;\n'
@@ -142,6 +142,7 @@ def _run_task(
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     env = _fake_browse(tmp_path, mode)
     env["usage_json"] = "true"
+    env["DOTFILES_OPENAI_BALANCE_URL"] = "https://unrelated.example/"
     got = subprocess.run(
         ["bash", str(TASK)], env=env, capture_output=True, text=True, check=False
     )
@@ -158,6 +159,61 @@ def test_task_reads_and_closes_its_tab(tmp_path: Path) -> None:
     assert got.returncode == 0, got.stderr
     assert json.loads(got.stdout)["total_usd"] == 12.34
     assert calls.count("tabs --json") == 2 and "eval" in calls
+    opened = json.loads(calls.splitlines()[0].removeprefix("tabs --json "))
+    assert opened["url"] == URL
+    assert opened["allowedOrigins"] == ["platform.openai.com", "auth.openai.com"]
+
+
+@pytest.mark.parametrize(
+    "amount,expiry_later,expected_ms",
+    [
+        ("$1,234.50", True, 1000),
+        ("$0.01", False, 25000),
+        ("$0.00", False, 0),
+        ("-$1.25", False, 0),
+    ],
+)
+def test_page_wait(
+    tmp_path: Path, amount: str, expiry_later: bool, expected_ms: int
+) -> None:
+    """Run the actual browse expression with a virtual clock and an incremental render."""
+    _, calls = _run_task(tmp_path, "good")
+    command = next(
+        line for line in calls.splitlines() if line.startswith("eval --json ")
+    )
+    expr = json.loads(command.removeprefix("eval --json "))["expression"]
+    balance = f"API credit balance\n{amount}\n"
+    frames = [balance]
+    if expiry_later:
+        frames += [balance + "Next expiration: Loading", PAGE.replace("$12.34", amount)]
+    script = f"""
+const location = new URL({json.dumps(URL)});
+const frames = {json.dumps(frames)};
+let ms = 0;
+const setTimeout = (resolve, delay) => {{
+    ms += delay;
+    if (ms > 25000) throw Error("wait exceeded budget");
+    if (frames.length > 1) frames.shift();
+    resolve();
+}};
+const document = {{body: {{get innerText() {{return frames[0];}}}}}};
+(async () => {{ {expr} }})().then(page => console.log(JSON.stringify({{ms, page}})));
+"""
+    output = subprocess.run(
+        ["node", "-"],
+        input=script,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=5,
+    )
+    result = json.loads(output.stdout)
+    assert result["ms"] == expected_ms
+    page = result["page"]
+    assert page["text"] == frames[-1]
+    assert openai_balance.parse(page["url"], page["text"])["ok"] is (
+        expected_ms < 25000
+    )
 
 
 def test_task_fails_closed_signed_out_and_still_closes_the_tab(tmp_path: Path) -> None:

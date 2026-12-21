@@ -22,8 +22,6 @@ command -v jq >/dev/null 2>&1 || fail "jq is required"
 command -v python3 >/dev/null 2>&1 || fail "python3 is required"
 command -v browse >/dev/null 2>&1 || fail "the browse CLI is not installed (run: browse install)"
 [[ -f ${parser} ]] || fail "parser not found: ${parser##*/}"
-# DOTFILES_OPENAI_BALANCE_URL points the run at another page, only to prove the fail-closed path.
-page="${DOTFILES_OPENAI_BALANCE_URL:-${page}}"
 
 tab=""
 close_tab() {
@@ -32,27 +30,34 @@ close_tab() {
 	fi
 }
 trap close_tab EXIT
-host="${page#*://}"
-host="${host%%/*}"
-open_args="$(jq -cn --arg u "${page}" --arg h "${host}" '{action: "new", url: $u, group: "openai-balance", allowedOrigins: [$h, "platform.openai.com", "auth.openai.com"]}')"
-opened="$(browse tabs --json "${open_args}")" ||
+open_args="$(jq -cn --arg u "${page}" '{action: "new", url: $u, group: "openai-balance", allowedOrigins: ["platform.openai.com", "auth.openai.com"]}')"
+opened="$(browse tabs --json "${open_args}" 2>/dev/null)" ||
 	fail "browse could not open a tab (is Chrome running with the browse extension?)"
 new_tab="$(jq -r '.tab // empty' <<<"${opened}" 2>/dev/null || true)"
-[[ ${new_tab} =~ ^[0-9]+$ ]] || fail "browse returned no tab id: ${opened:0:200}"
+[[ ${new_tab} =~ ^[0-9]+$ ]] || fail "browse returned no tab id"
 tab="${new_tab}"
 
-# Runs in the page: wait up to 25 s for the single-page app to draw the balance, then return only the URL and the
-# visible text. The parser decides; a page that never draws the balance fails closed there.
+# The app can render the expiry after the balance. Wait up to 25 s for both on a positive balance.
+# Give the parser the same snapshot we checked, even at the deadline. It validates the complete layout.
 read -r -d '' expr <<'JS' || true
 const onPage = () => location.origin === "https://platform.openai.com" && location.pathname.replace(/\/$/, "") === "/settings/organization/billing/overview";
-const ready = () => /API credit balance\s*\n\s*-?\$[0-9]/.test(document.body.innerText);
-for (let i = 0; i < 50 && onPage() && !ready(); i++) await new Promise(r => setTimeout(r, 500));
-return { url: location.href, text: onPage() ? document.body.innerText : "" };
+const ready = text => {
+    const balance = /^API credit balance[ \t]*\n[ \t]*(-?)\$([\d,]+\.\d{2})[ \t]*$/m.exec(text);
+    if (!balance) return false;
+    if (balance[1] === "-" || !/[1-9]/.test(balance[2])) return true;
+    return /^Next expiration:[ \t]*\$[\d,]+\.\d{2} on [A-Z][a-z]{2} \d{1,2}, \d{4}\b/m.test(text);
+};
+for (let i = 0; onPage(); i++) {
+    const text = document.body?.innerText ?? "";
+    if (ready(text) || i === 50) return { url: location.origin + location.pathname, text };
+    await new Promise(r => setTimeout(r, 500));
+}
+return { url: "", text: "" };
 JS
 
 # The app can still be redirecting when the tab reports loaded, which detaches browse mid-command; retry once.
 args="$(jq -cn --argjson t "${tab}" --arg e "${expr}" '{tab: $t, world: "main", expression: $e, timeout: 40000}')"
-out="$(browse eval --json "${args}" 2>/dev/null)" || out="$(browse eval --json "${args}")" || fail "browse eval failed"
+out="$(browse eval --json "${args}" 2>/dev/null)" || out="$(browse eval --json "${args}" 2>/dev/null)" || fail "browse eval failed"
 # Close the tab before reporting: a failed close must not read as a clean run (the EXIT trap stays as cleanup).
 browse tabs --json "{\"action\":\"close\",\"tab\":${tab}}" >/dev/null 2>&1 || fail "browse could not close the billing tab"
 tab=""
