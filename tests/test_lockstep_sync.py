@@ -742,6 +742,55 @@ def test_repeat_trigger_for_same_sha_retries_only_after_failure(
     assert all(r["sha"] == sha and r["status"] == status for r in receipts)
 
 
+@pytest.mark.parametrize("case", ["same", "newer", "held"])
+def test_watch_during_sync_repeats_only_for_newer_sha_or_held_targets(
+    lk: Env, case: str
+) -> None:
+    # Give the real watcher a local origin and the real trigger in the fake checkout.
+    origin = lk.tmp / "origin"
+    git(lk.tmp, "clone", "-q", str(lk.root), str(origin))
+    git(lk.root, "remote", "add", "origin", str(origin))
+    state = lk.state / "dotfiles-v2/lockstep"
+    first = git(lk.root, "rev-parse", "HEAD")
+    if case == "held":
+        lk.env["DOTFILES_LOCKSTEP_HOLD"] = "1"
+    scripts = lk.root / "tasks/py"
+    scripts.symlink_to(LOCKSTEP.parent)
+    (lk.fake / "block").touch()
+    try:
+        assert lk.run("trigger", "--sha", first).returncode == 0
+        _wait_for(lk.fake / "started-vm")
+        if case == "newer":
+            git(origin, "commit", "-q", "--allow-empty", "-m", "next land")
+        watched = git(origin, "rev-parse", "HEAD")
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(LOCKSTEP.with_name("sync_watch.py")),
+                "--root",
+                str(lk.root),
+            ],
+            env={**lk.env, "DOTFILES_EVENT_HOOKS_DIR": str(lk.tmp / "hooks")},
+            check=True,
+            timeout=30,
+        )
+        assert json.loads((state / "dirty").read_text())["sha"] == watched
+    finally:
+        scripts.unlink()  # Leave the checkout clean for the next fast-forward.
+        (lk.fake / "block").unlink()
+    lk.idle()
+    receipts = [
+        json.loads(p.read_text()) for p in sorted((state / "receipts").glob("*.json"))
+    ]
+    assert [r["sha"] for r in receipts] == (
+        [first] if case == "same" else [first, watched]
+    )
+    assert all(r["status"] == "ok" for r in receipts)
+    assert bool(receipts[0].get("held")) == (case == "held")
+
+
 def test_two_lands_that_move_main_during_one_running_sync_end_at_the_latest_main(
     lk: Env,
 ) -> None:

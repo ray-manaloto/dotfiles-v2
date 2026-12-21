@@ -84,8 +84,8 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   scheduled `host:reclaim` size-cap prune skips instead of evicting layers in use; when that exclusive prune holds the
   lock past the bounded wait (300 s), the guard starts nothing and exits 75 (`EX_TEMPFAIL`, retryable), which the
   callers report as an ordinary failure.
-- **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
-  `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename after the current run finishes.
+- **Coalescing:** Both `pr:land` and `sync:watch` write the same dirty marker. A kernel `flock` on `runner.lock` limits
+  them to one detached runner (no plist or crontab). After each run it claims the next marker by atomic rename.
   It skips a repeat only when the marker's full SHA matches the tip of `origin/main` and `last.json` and `last-success.json`
   record the same successful run for that SHA, with no held or explicitly selected targets. A failed run still gets
   a retry. Newer lands coalesce into one run against the latest `main`. `sync:hold --off` and `sync:now` request a run
