@@ -6,14 +6,13 @@ Repo part (every scope): `assets/docker/desktop-daemon-gc.json` declares an enab
 `~/.docker/daemon.json`.
 
 Live part (the Mac host only; skipped in CI, repo scope, containers, the VM, other hosts and where Docker Desktop's
-daemon.json is absent): the live file's `builder.gc` equals the declared one (the merge replaces the policy array
-and sets the declared keys). Not yet applied warns until APPLY_BY, then fails: Docker Desktop reads the file only at
-start, and the restart stops running containers, so the owner picks the window.
+daemon.json is absent): the live file carries every declared key (the merge replaces the policy array
+and sets the declared keys). A difference fails: Docker Desktop reads the file only at start, and the restart
+stops running containers, so apply it in an owner-approved window.
 """
 
 from __future__ import annotations
 
-import datetime
 import json
 import os
 import platform
@@ -25,7 +24,6 @@ ROOT = Path.cwd()
 ASSET = ROOT / "unix/home/.config/mise/assets/docker/desktop-daemon-gc.json"
 MACOS_CONFIG = ROOT / "unix/home/.config/mise/config.macos.toml"
 ENTRY = '"~/.docker/daemon.json/buildkit-gc"'
-APPLY_BY = datetime.date(2027, 1, 15)
 APPLY = "mise -C ~ dot apply --yes ~/.docker/daemon.json && docker desktop restart"
 
 
@@ -89,30 +87,31 @@ def main() -> int:
             "OK mac-docker-gc-policy: declared policy keeps cache mounts; live check runs on the Mac host only"
         )
         return 0
-    declared = json.loads(ASSET.read_text(encoding="utf-8"))["builder"]["gc"]
+    declared = json.loads(ASSET.read_text(encoding="utf-8"))
     live_path = Path.home() / ".docker/daemon.json"
     try:
-        live = (
-            json.loads(live_path.read_text(encoding="utf-8"))
-            .get("builder", {})
-            .get("gc", {})
-        )
-    except (OSError, ValueError, AttributeError) as exc:
+        live = json.loads(live_path.read_text(encoding="utf-8"))
+        if not isinstance(live, dict):
+            raise ValueError("not a JSON object")
+    except (OSError, ValueError) as exc:
         say(f"FAIL mac-docker-gc-policy: cannot read {live_path}: {exc}")
         return 1
-    drift = sorted(k for k in declared if live.get(k) != declared[k])
+    # The merge sets every declared key and replaces arrays (builder.gc.policy) whole.
+    gc = declared["builder"]["gc"]
+    live_builder = live.get("builder")
+    live_gc = live_builder.get("gc") if isinstance(live_builder, dict) else None
+    live_gc = live_gc if isinstance(live_gc, dict) else {}
+    drift = sorted(f"builder.gc.{k}" for k in gc if live_gc.get(k) != gc[k])
+    drift += sorted(
+        k for k in declared if k != "builder" and live.get(k) != declared[k]
+    )
     if not drift:
         say(
             "OK mac-docker-gc-policy: ~/.docker/daemon.json carries the declared BuildKit GC policy"
         )
         return 0
-    why = f"~/.docker/daemon.json builder.gc differs from the declared policy in: {', '.join(drift)}"
-    fix = f"apply it in an owner-approved window (stops running containers): {APPLY}"
-    if datetime.date.today() < APPLY_BY:
-        say(
-            f"WARN mac-docker-gc-policy: {why}; {fix} (warns until {APPLY_BY}, then fails)"
-        )
-        return 0
+    why = f"~/.docker/daemon.json differs from the declared file in: {', '.join(drift)}"
+    fix = f"apply it in an owner-approved window (the restart stops running containers): {APPLY}"
     say(f"FAIL mac-docker-gc-policy: {why}; {fix}")
     return 1
 

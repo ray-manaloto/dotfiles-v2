@@ -91,7 +91,7 @@ hint = "Declare/load the job: merge the pitchfork config, then restart the super
 
 # D171 (#1212): Docker Desktop's BuildKit GC keeps exec.cachemount records (mise downloads, uv, cargo, apt) on their
 # own 7-day rule, so the 20 GB cap stops evicting them after every image build. Repo part runs everywhere; the live
-# comparison of ~/.docker/daemon.json runs on the Mac host only and warns until the owner-approved apply window.
+# comparison of ~/.docker/daemon.json runs on the Mac host only and fails on any difference.
 [doctor.checks.mac-docker-gc-policy]
 description = "Docker Desktop's declared BuildKit GC policy keeps build cache mounts, and on the Mac host ~/.docker/daemon.json carries it"
 run = "python3 -I -B tasks/py/mac_docker_gc_check.py"
