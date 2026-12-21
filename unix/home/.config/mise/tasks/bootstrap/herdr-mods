@@ -67,7 +67,9 @@ fi
 # Export exactly the pinned commit into a scratch tree. usage-limits/test is not installed.
 stage="$(mktemp -d "${TMPDIR:-/tmp}/herdr-mods-stage.XXXXXX")"
 trap 'rm -rf "${stage}"' EXIT
-git -C "${src_repo}" archive "${sha}" mods layouts | tar -x -C "${stage}" --exclude 'mods/usage-limits/test'
+# macOS tar can close a pipe early and leave git archive with SIGPIPE under pipefail.
+git -C "${src_repo}" archive -o "${stage}/panels.tar" "${sha}" mods layouts
+tar -xf "${stage}/panels.tar" -C "${stage}" --exclude 'mods/usage-limits/test'
 # rsync -rcp skips symlinks, which would hide them from install and drift check alike.
 [[ -z "$(find "${stage}/mods" "${stage}/layouts" -type l -print -quit)" ]] || fail "commit ${sha} contains a symlink; the installer does not support symlinks"
 for name in ${owned_mods}; do

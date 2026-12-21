@@ -22,7 +22,7 @@ from image_inputs import copy_sources, covers
 
 # Agent-instruction markdown is still reviewed; mirrors `paths:` in openai-pr-review.yml and
 # openai_ignores() in pr_finish.py (tests/test_ci_changes.py pins all three together).
-REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md")
+REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md", "REVIEW.md")
 
 # Any edit to the classifier or workflow itself forces a full run.
 FULL_RUN_TRIGGERS = (
@@ -92,7 +92,7 @@ def is_light_docs(path: str) -> bool:
 
     Narrower than is_docs on purpose: docs/** is scanned by hk steps (isolated-import-lint,
     decisions-log) and doctor checks, and markdown under .github/, unix/home/** and tasks/**
-    feeds prompts, dotfiles and tests. AGENTS.md, SKILL.md and CLAUDE.md are never docs.
+    feeds prompts, dotfiles and tests. AGENTS.md, SKILL.md, CLAUDE.md and REVIEW.md are never docs.
     """
     return is_docs(path) and "/" not in path and path.endswith(".md")
 
