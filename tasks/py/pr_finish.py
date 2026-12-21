@@ -1699,8 +1699,12 @@ class LandClaimed(Fail):
 
 
 @contextlib.contextmanager
-def land_claim(root: Path, pr: int):
-    """One local finisher per PR, including the sync watcher. Never unlink a live lock inode."""
+def land_claim(root: Path, pr: int | None, *, watcher: bool = False):
+    """Exclude duplicate lands and keep the watcher out while any local finish uses main.
+
+    A Herdr worker holds its own per-PR journal lock and passes None to share the
+    checkout lock with its caller. The worker can outlive that caller.
+    """
     common = run(
         [
             "git",
@@ -1711,21 +1715,27 @@ def land_claim(root: Path, pr: int):
             "--git-common-dir",
         ]
     ).rstrip("\n")
-    path = Path(common) / f"dotfiles-land-{pr}.lock"
-    try:
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    except OSError as exc:
-        raise Fail(f"cannot open landing claim for #{pr}: {exc.strerror}") from None
-    with os.fdopen(fd, "r+b") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise LandClaimed(
-                f"another finisher or sync:watch already claimed #{pr}"
-            ) from None
-        except OSError as exc:
-            raise Fail(f"cannot lock landing claim for #{pr}: {exc.strerror}") from None
-        yield fd
+    # Distinct lead finishes can queue together. Only the watcher requires exclusive
+    # access to main. Keep the lock inodes, so a waiter cannot race an unlink.
+    claims = [(str(pr), fcntl.LOCK_EX)] if pr is not None else []
+    claims.append(("main", fcntl.LOCK_EX if watcher else fcntl.LOCK_SH))
+    with contextlib.ExitStack() as stack:
+        locks = []
+        for key, mode in claims:
+            path = Path(common) / f"dotfiles-land-{key}.lock"
+            target = "main" if key == "main" else f"#{pr}"
+            try:
+                fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+                handle = stack.enter_context(os.fdopen(fd, "r+b"))
+                fcntl.flock(handle, mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise LandClaimed(
+                    f"another finisher or sync:watch already claimed {target}"
+                ) from None
+            except OSError as exc:
+                raise Fail(f"cannot claim land for {target}: {exc.strerror}") from None
+            locks.append(fd)
+        yield tuple(locks)
 
 
 def finish(args) -> int:

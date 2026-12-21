@@ -166,8 +166,9 @@ at the cap, or after three pushes for one cause, stop and report to the lead.
 
 When `pr:ship` prints READY, run the `post-task-learn` skill in the task worktree. Inspect the plan errors, retries and review findings.
 Record proposals that survive and run `mise run learn:record-review` with the pinned `--plan-id`, `--worktree-slug`, plan path,
-digest and provenance. Use `no_new_proposals` only after a real review with zero survivors. Verify the ledger row for this plan
-and PR, report it with the READY sha, then stop. If recording fails, report the blocker and preserve the worktree.
+digest and provenance. Use `no_new_proposals` only after a real review with zero survivors. Verify the ledger row has the
+pinned plan ID, a finished outcome and a timestamp at or after the PR's first commit. Report it with the READY sha, then
+stop. If recording fails, report the blocker and preserve the worktree.
 The watcher leaves unreviewed worktrees for the lead. The lead or owner merges and finishes with
 `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).
 

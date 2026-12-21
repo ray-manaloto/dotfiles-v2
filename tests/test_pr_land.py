@@ -2,6 +2,8 @@ import importlib.machinery
 import json
 import os
 import runpy
+import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -146,6 +148,7 @@ def _copy_shipkit_hooks(dest_repo: Path) -> None:
         "plan-close",
         "watch-land",
         "watch-live",
+        "watch-process",
         "watch-after-lead",
         "watch-no-review",
         "watch-doctor-fails",
@@ -641,6 +644,25 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
 def _watch_fixture(case, main, feature, bin_dir, env, before, merged, git):
     """Real Git, watcher, Shipkit and land hooks. Only the host services and GitHub are fixtures."""
     assert before != merged
+    # Restrict the watcher's process inventory to its real PID. Other gate users may
+    # have non-dumpable processes whose /proc links cannot be read. Keep the normal
+    # ps fixture for Shipkit and read the watcher's actual cwd via /proc or lsof.
+    ps = shutil.which("ps", path=env["PATH"])
+    assert ps
+    (bin_dir / "ps").write_text(
+        "#!/bin/sh\n"
+        'if [ "$*" = "-axo pid=,uid=,stat=" ]; then\n'
+        '  echo "$PPID $(id -u) S"; exit 0\nfi\n'
+        f'exec {shlex.quote(ps)} "$@"\n'
+    )
+    (bin_dir / "ps").chmod(0o755)
+    if sys.platform == "darwin":
+        lsof = shutil.which("lsof", path=env["PATH"])
+        assert lsof
+        (bin_dir / "lsof").write_text(
+            f'#!/bin/sh\nexec {shlex.quote(lsof)} -p "$PPID" "$@"\n'
+        )
+        (bin_dir / "lsof").chmod(0o755)
     node = {
         "number": 1,
         "headRefName": "wt/fixture",
@@ -706,7 +728,7 @@ def _watch_fixture(case, main, feature, bin_dir, env, before, merged, git):
             str(main),
             "--land-merged",
         ],
-        cwd=main,
+        cwd=feature / "tasks" if case == "watch-process" else main,
         env=env,
         capture_output=True,
         text=True,
@@ -716,7 +738,7 @@ def _watch_fixture(case, main, feature, bin_dir, env, before, merged, git):
         assert _wait_for_lockstep_receipt(state / "lockstep")["sha"] == merged
     doctor_failed = case == "watch-doctor-fails"
     assert result.returncode == int(doctor_failed), (result.stdout, result.stderr)
-    retained = case in {"watch-live", "watch-no-review"}
+    retained = case in {"watch-live", "watch-process", "watch-no-review"}
     end = git("-C", str(main), "rev-parse", "HEAD")
     assert end == (before if retained else merged)
     assert (
@@ -734,7 +756,7 @@ def _watch_fixture(case, main, feature, bin_dir, env, before, merged, git):
         assert "pr:land exited 1" in notice.read_text()
     if retained:
         assert not (main / ".planning").exists()
-        if case == "watch-live":
+        if case in {"watch-live", "watch-process"}:
             assert "live" in result.stdout
         else:
             assert "Missing current post-task-learn review" in notice.read_text()

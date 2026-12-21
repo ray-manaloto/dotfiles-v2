@@ -1,7 +1,7 @@
 """Event-driven trigger for the D20 lock-step sync: notice a new `main`, emit an event, start `sync:all --trigger`.
 
 One check per invocation (a pitchfork cron job or `sync:now` runs it). The scheduled Mac check
-can also land one merged worktree after scheduling sync, even when main is unchanged.
+can also land one merged worktree on a tick that does not start a sync.
 `git ls-remote` reads the public remote anonymously over https (no token, no ssh agent). Producer side only: it emits `dev.dotfiles-v2.main.changed`
 through `event_source.emit` (log plus hooks) and leaves every consumer to subscribe there.
 
@@ -182,7 +182,7 @@ def check(
         event is not None
     ):  # subscribers run after the sync is started, bounded and detached from our pipes
         event_source.run_hooks(event)
-    if land_merged and mode == "event" and ref == "main" and rc == 0:
+    if land_merged and mode == "event" and ref == "main" and not trigger:
         import sync_land
 
         return sync_land.sweep(root)

@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib")
 )
+import lockstep_sync
 import pr_finish
 import pr_land_handoff
 import sync_red
@@ -167,12 +168,12 @@ def occupied(tree: Path, slug: str) -> bool:
         cwd = detail["foreground"]["cwd"]
         if not isinstance(cwd, str) or not os.path.isabs(cwd):
             raise ValueError("unknown Herdr foreground")
-        if stream_state.launched(
+        if detail.get("name") == slug or stream_state.launched(
             slug, str(tree), [(agents_launch.tab_name(tab.get("where")), cwd)]
         ):
             return True
         # An agent can start here, change directories and still resume in its launch tree.
-        launch = tab["cwd"]
+        launch = tab.get("cwd") or detail.get("cwd")
         if not isinstance(launch, str) or not os.path.isabs(launch):
             raise ValueError("unknown Herdr launch directory")
         if stream_state.inside(launch, str(tree)):
@@ -213,7 +214,13 @@ def reviewed_plan(
         Path(common).resolve() != root / ".git"
         or git(tree, "symbolic-ref", "HEAD") != "refs/heads/" + branch
         or git(tree, "rev-parse", "HEAD") != head
-        or git(tree, "status", "--porcelain", "--untracked-files=all")
+        or git(
+            tree,
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+        )
     ):
         flag_lead(pr, "Changed or dirty worktree. Inspect it before landing.")
         return None
@@ -322,6 +329,9 @@ def sweep(root: Path) -> int:
         pr_finish.Fail,
     )
     try:
+        if lockstep_sync.runner_active():
+            sys.stdout.write("sync:watch: deferred land during lock-step sync\n")
+            return 0
         candidates = list(merged_prs(root, worktrees(root)))
     except errors as exc:
         sys.stderr.write(
@@ -331,7 +341,7 @@ def sweep(root: Path) -> int:
     rc = 0
     for pr, branch, tree, head, merge, since in candidates:
         try:
-            with pr_finish.land_claim(root, pr) as claim:
+            with pr_finish.land_claim(root, pr, watcher=True) as claims:
                 if worktrees(root).get(branch) != (tree, head):
                     continue  # Already landed by the lead, moved or locked.
                 journal = pr_land_handoff.journal(pr)
@@ -348,13 +358,13 @@ def sweep(root: Path) -> int:
                     if journal.exists():
                         flag_lead(pr, "Existing Herdr handoff. Check pr:land --resume.")
                         continue
-                    plan = reviewed_plan(root, tree, branch, head, pr, since)
-                    if not plan:
-                        continue
                     if occupied(tree, branch[3:]):
                         sys.stdout.write(
                             f"sync:watch: skipped #{pr}, live tab or process\n"
                         )
+                        continue
+                    plan = reviewed_plan(root, tree, branch, head, pr, since)
+                    if not plan:
                         continue
                     if (
                         worktrees(root).get(branch) != (tree, head)
@@ -364,18 +374,28 @@ def sweep(root: Path) -> int:
                         or pr_finish.resolve_plan_id(str(tree)) != plan
                     ):
                         continue
-                    return (
-                        land(
-                            root,
-                            tree,
-                            pr,
-                            plan,
-                            branch,
-                            merge,
-                            (claim, marker.fileno()),
+                    # The early runner check is only a fast path. Take its actual lock
+                    # before changing main. land-after queues sync via the dirty marker,
+                    # and the normal release hands that request to the detached runner
+                    # after the doctor, so Pitchfork refresh cannot stop a land mid-run.
+                    runner, status = lockstep_sync.acquire_run_lock(None, wait=False)
+                    if runner is None:
+                        return rc if status == lockstep_sync.EX_BUSY else 1
+                    try:
+                        return (
+                            land(
+                                root,
+                                tree,
+                                pr,
+                                plan,
+                                branch,
+                                merge,
+                                (*claims, marker.fileno(), runner),
+                            )
+                            or rc
                         )
-                        or rc
-                    )
+                    finally:
+                        lockstep_sync._release_run_lock(runner, root, "main")
         except (pr_finish.LandClaimed, BlockingIOError):
             sys.stdout.write(
                 f"sync:watch: skipped #{pr}, active claim, launch or lease\n"

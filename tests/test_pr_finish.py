@@ -457,6 +457,10 @@ def test_watcher_claim_excludes_finish_before_any_merge_or_ledger_write(tmp_path
             pass
     with pf.land_claim(f.wt, 9):
         pass  # a stale file is never an active claim
+    with pf.land_claim(f.main, 10, watcher=True):
+        result = finish(f, *NO_NEW)
+        assert result.returncode == 1 and "already claimed main" in result.stderr
+        assert not f.log() and f.wt.exists()
 
 
 def test_dry_run_merged_skips_merge_and_has_no_side_effects(tmp_path):

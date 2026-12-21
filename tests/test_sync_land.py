@@ -103,6 +103,11 @@ def test_only_linked_unlocked_wt_branches(tmp_path, monkeypatch):
         "nested",
         "launch",
         "slug",
+        "nested-space",
+        "detail-launch",
+        "unknown-launch",
+        "bad-address",
+        "bad-inventory",
         "finished",
         "remote",
         "sibling",
@@ -114,24 +119,35 @@ def test_only_linked_unlocked_wt_branches(tmp_path, monkeypatch):
 def test_live_tabs_and_processes(tmp_path, monkeypatch, case):
     tree = tmp_path / "demo"
     sibling = str(tmp_path / "demo-copy")
-    tab = {
+    tab: dict[str, object] = {
         "address": "remote/t1" if case == "remote" else "t1",
         "state": "finished" if case == "finished" else "live",
         "status": "done",
         "where": "s / demo" if case == "slug" else "s / shell",
         "cwd": str(tree) if case in {"launch", "finished", "remote"} else sibling,
     }
-    detail = {
+    detail: dict[str, object] = {
         **tab,
         "foreground": {"cwd": str(tree / "src") if case == "nested" else sibling},
     }
     if case == "unknown":
         detail["foreground"] = {}
+    if case == "nested-space":
+        tab["where"] = "a / b / demo"
+        detail["name"] = "demo"
+    if case == "detail-launch":
+        tab.pop("cwd")
+        detail["cwd"] = str(tree)
+    if case == "unknown-launch":
+        tab["cwd"] = detail["cwd"] = None
+    if case == "bad-address":
+        tab["address"] = "-invalid"
+    inventory = {"terminals": {} if case == "bad-inventory" else [tab]}
     monkeypatch.setattr(
         watch,
         "output",
         lambda root, hc, action, *a: json.dumps(
-            {"terminals": [tab]} if action == "ls" else detail
+            inventory if action == "ls" else detail
         ),
     )
 
@@ -142,12 +158,19 @@ def test_live_tabs_and_processes(tmp_path, monkeypatch, case):
 
     monkeypatch.setattr(watch.mise_staging_prune, "_mac_process_refs", refs)
     monkeypatch.setattr(watch.mise_staging_prune, "_linux_process_refs", refs)
-    if case in {"unknown", "incomplete"}:
-        with pytest.raises((KeyError, PermissionError)):
+    if case in {
+        "unknown",
+        "incomplete",
+        "bad-address",
+        "bad-inventory",
+        "unknown-launch",
+    }:
+        with pytest.raises((KeyError, PermissionError, ValueError)):
             watch.occupied(tree, "demo")
     else:
         assert watch.occupied(tree, "demo") == (
-            case in {"nested", "launch", "slug", "process"}
+            case
+            in {"nested", "launch", "slug", "nested-space", "detail-launch", "process"}
         )
 
 
@@ -210,9 +233,14 @@ def merged(tmp_path, monkeypatch):
         "locked",
         "removed",
         "finish",
+        "other-finish",
+        "runner",
+        "raced-runner",
+        "occupied-unreviewed",
         "lease",
         "moved",
         "unreadable",
+        "denied",
         "retry",
     ],
 )
@@ -226,7 +254,7 @@ def test_preserve_or_retry_merged_tree(merged, monkeypatch, case):
             "stale": {"timestamp_unix_ns": 99},
         }.get(case, {})
     )
-    if case != "absent":
+    if case not in {"absent", "occupied-unreviewed"}:
         ledger.write_text(json.dumps(row) + "\n")
     if case == "dirty":
         (tree / "unsaved").touch()
@@ -243,14 +271,35 @@ def test_preserve_or_retry_merged_tree(merged, monkeypatch, case):
             return False
 
         monkeypatch.setattr(watch, "occupied", locked_during_scan)
-    if case == "unreadable":
+    if case in {"unreadable", "denied"}:
 
         def unavailable(*args):
+            if case == "denied":
+                raise PermissionError
             raise subprocess.TimeoutExpired("hc", 60)
 
         monkeypatch.setattr(watch, "occupied", unavailable)
-    if case == "finish":
-        with watch.pr_finish.land_claim(tree, 42):
+    if case == "occupied-unreviewed":
+        monkeypatch.setattr(watch, "occupied", lambda *_: True)
+        assert watch.sweep(root) == 0 and not sent
+        monkeypatch.setattr(watch, "occupied", lambda *_: False)
+        assert watch.sweep(root) == 0 and "Missing current post-task-learn" in sent[0]
+    elif case in {"runner", "raced-runner"}:
+        lock = ledger.parents[1] / "dotfiles-v2/lockstep/runner.lock"
+        lock.parent.mkdir(parents=True)
+        with lock.open("a") as file:
+
+            def begin_sync(*_):
+                fcntl.flock(file, fcntl.LOCK_EX)
+                return False
+
+            if case == "runner":
+                begin_sync()
+            else:
+                monkeypatch.setattr(watch, "occupied", begin_sync)
+            assert watch.sweep(root) == 0 and not sent
+    elif case in {"finish", "other-finish"}:
+        with watch.pr_finish.land_claim(tree, 42 if case == "finish" else 77):
             assert watch.sweep(root) == 0 and not sent
     elif case == "lease":
         with (tree / ".git").open("rb") as file:
@@ -265,8 +314,9 @@ def test_preserve_or_retry_merged_tree(merged, monkeypatch, case):
         assert watch.sweep(root) == 0 and calls == [42]
     elif case in {"locked", "removed", "moved"}:
         assert watch.sweep(root) == 0 and not sent
-    elif case == "unreadable":
-        assert watch.sweep(root) == 1 and "TimeoutExpired" in sent[0]
+    elif case in {"unreadable", "denied"}:
+        expected = "PermissionError" if case == "denied" else "TimeoutExpired"
+        assert watch.sweep(root) == 1 and expected in sent[0]
     else:
         assert watch.sweep(root) == watch.sweep(root) == 0
         assert len(sent) == 1 and "PR #42" in sent[0]
@@ -274,6 +324,68 @@ def test_preserve_or_retry_merged_tree(merged, monkeypatch, case):
             assert "Missing current post-task-learn" in sent[0]
     assert tree.exists() == (case != "removed")
     assert watch.git(root, "rev-parse", "HEAD") == watch.git(root, "rev-parse", BRANCH)
+
+
+def test_single_land_holds_runner_lock_then_hands_off_pending_sync(merged, monkeypatch):
+    root, tree, ledger, sent = merged
+    ledger.write_text(
+        json.dumps(
+            {"plan_id": "plan", "outcome": "no_new_proposals", "timestamp_unix_ns": 100}
+        )
+        + "\n"
+    )
+    other = tree.with_name("second")
+    watch.git(root, "worktree", "add", "-q", "-b", "wt/second", str(other))
+    (other / "mise.local.toml").write_text('[env]\nPLAN_ID = "plan"\n')
+    plan = other / ".planning/plan/task_plan.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("# Evidence\n")
+    head = watch.git(tree, "rev-parse", "HEAD")
+    candidates = [
+        (42, BRANCH, tree, head, head, 100),
+        (43, "wt/second", other, head, head, 100),
+    ]
+    monkeypatch.setattr(watch, "merged_prs", lambda *_: candidates)
+    sync = sys.modules["lockstep_sync"]
+    sequence = []
+
+    def handoff(_root, ref, fd, **kwargs):
+        assert sync.runner_active()
+        sequence.append(("sync", ref))
+        return True
+
+    def land(root, tree, pr, *_):
+        assert sync.runner_active()
+        sequence.append(("land", pr))
+        sync.dirty_path().write_text(sync._dirty_payload(head, root, "main"))
+        assert not sent
+        return 0
+
+    monkeypatch.setattr(sync, "_spawn_runner_with_fd", handoff)
+    monkeypatch.setattr(watch, "land", land)
+    assert watch.sweep(root) == 0
+    assert sequence == [("land", 42), ("sync", "main")]
+    assert not sync.runner_active()
+
+
+def test_outliving_handoff_still_excludes_watcher(merged, monkeypatch):
+    root, tree, _, _ = merged
+    handoff = watch.pr_land_handoff
+    path = handoff.journal(77)
+    path.write_text(json.dumps({"pr": 77, "main": str(root), "status": "prepared"}))
+
+    def during_worker(*_):
+        with (
+            pytest.raises(watch.pr_finish.LandClaimed, match="already claimed main"),
+            watch.pr_finish.land_claim(tree, 42, watcher=True),
+        ):
+            pytest.fail("an unrelated watcher could land during the Herdr handoff")
+
+    monkeypatch.setattr(handoff, "finish", during_worker)
+    monkeypatch.setattr(handoff.os, "dup2", lambda *_: None)
+    assert handoff.work(path, "shipkit", False) == 0
+    with watch.pr_finish.land_claim(tree, 42, watcher=True):
+        pass
 
 
 @pytest.mark.parametrize(
@@ -293,3 +405,59 @@ def test_only_normal_main_tick_can_land(tmp_path, monkeypatch, mode, dry, ref):
     monkeypatch.setitem(sys.modules, "sync_land", watch)
     monkeypatch.setattr(watch, "sweep", lambda *_: pytest.fail("unexpected land"))
     assert sw.check(tmp_path, ref, mode, dry, land_merged=True) == 0
+
+
+def test_tick_starting_sync_defers_land_until_next_check(tmp_path, monkeypatch):
+    sw = watch.sync_red.sync_watch
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(sw, "remote_sha", lambda *_: HEAD)
+    monkeypatch.setitem(sys.modules, "sync_land", watch)
+    actions = []
+
+    def trigger(argv, **kwargs):
+        actions.append(argv[4])
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(sw.subprocess, "run", trigger)
+    monkeypatch.setattr(watch, "sweep", lambda *_: actions.append("land") or 0)
+    monkeypatch.setattr(sw, "decide", lambda *_: (False, True))
+    assert sw.check(tmp_path, "main", "event", False, land_merged=True) == 0
+    assert actions == ["trigger"]
+    monkeypatch.setattr(sw, "decide", lambda *_: (False, False))
+    assert sw.check(tmp_path, "main", "event", False, land_merged=True) == 0
+    assert actions == ["trigger", "land"]
+
+
+@pytest.mark.parametrize(
+    "case", ["missing-tool", "tree", "branch", "off-main", "ancestry"]
+)
+def test_failed_postconditions_need_the_lead(tmp_path, monkeypatch, case):
+    tree = tmp_path / "tree"
+    if case == "tree":
+        tree.mkdir()
+    alerts = []
+    monkeypatch.setattr(
+        watch, "flag_lead", lambda pr, reason: alerts.append((pr, reason))
+    )
+    monkeypatch.setattr(
+        watch.shutil,
+        "which",
+        lambda tool: None if case == "missing-tool" else "/bin/" + tool,
+    )
+
+    def run(argv, **kwargs):
+        assert case != "missing-tool"
+        return subprocess.CompletedProcess(argv, 0)
+
+    def git(root, cmd, *args):
+        if cmd == "branch":
+            return BRANCH if case == "branch" else ""
+        if cmd == "symbolic-ref":
+            return "refs/heads/other" if case == "off-main" else "refs/heads/main"
+        assert cmd == "merge-base" and case == "ancestry"
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(watch.subprocess, "run", run)
+    monkeypatch.setattr(watch, "git", git)
+    assert watch.land(tmp_path, tree, 42, "plan", BRANCH, MERGED, ()) == 1
+    assert len(alerts) == 1 and alerts[0][0] == 42

@@ -307,8 +307,16 @@ def work(path, binary, report):
                 write_json(path, record)
                 print(f"Starting land #{record['pr']} from {Path.cwd()}", file=log)
                 try:
-                    finish(record, binary, log, path)
-                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    # The parent's claim ends when its tab exits. Keep the checkout
+                    # protected for the lifetime of this worker, including --resume.
+                    with pr_finish.land_claim(Path(record["main"]), None):
+                        finish(record, binary, log, path)
+                except (
+                    OSError,
+                    ValueError,
+                    subprocess.SubprocessError,
+                    pr_finish.Fail,
+                ) as exc:
                     print(f"Land failed: {exc}", file=log)
                     record.update(status="failed", error=str(exc))
                 else:
