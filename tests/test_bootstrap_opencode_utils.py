@@ -242,6 +242,53 @@ def test_herdr_mods_installs_pinned_commit_keeps_owner_files_and_checks_drift(
     assert _run(HERDR_MODS_TASK, check_env).returncode == 1
 
 
+@requires_rsync
+def test_herdr_mods_extracts_archive_from_file_not_pipe(tmp_path: Path) -> None:
+    real_tar = shutil.which("tar")
+    assert real_tar is not None
+    repos = tmp_path / "repos"
+    src = repos / "own" / "mods-repo"
+    src.mkdir(parents=True)
+    _git(src, "init", "-q")
+    for name in PANELS:
+        panel = src / "mods" / name
+        panel.mkdir(parents=True)
+        (panel / "mod.json").write_text('{"place":"none"}\n', encoding="utf-8")
+        (panel / "main.js").write_text(f"// {name}\n", encoding="utf-8")
+    # More than a pipe buffer of content, so git archive is still writing when a reader stops early.
+    (src / "mods" / "pr-flow" / "big.js").write_text("x" * (1 << 20), encoding="utf-8")
+    (src / "layouts").mkdir()
+    (src / "layouts" / "main-stats.json").write_text('{"usage":1}\n', encoding="utf-8")
+    _git(src, "add", "-A")
+    _git(src, "commit", "-qm", "pinned")
+    sha = _git(src, "rev-parse", "HEAD")
+
+    home = tmp_path / "home"
+    (home / ".config" / "herdr-app").mkdir(parents=True)
+    env = _probe_env(
+        tmp_path,
+        home,
+        DOTFILES_REPOS_ROOT=str(repos),
+        HERDR_MODS_PIN=f"own/mods-repo@{sha}",
+    )
+    # A tar that reads 512 bytes of stdin and exits 0, like bsdtar stopping at the end-of-archive
+    # marker. With -f (the file form) it runs the real tar.
+    _make_stub(
+        tmp_path / "bin",
+        "tar",
+        f'case " $* " in *" -f "*) exec {real_tar} "$@" ;; esac\n'
+        "head -c 512 >/dev/null\nexit 0\n",
+    )
+
+    done = _run(HERDR_MODS_TASK, env)
+    assert done.returncode == 0, done.stderr
+    installed = home / ".config" / "herdr-app" / "mods" / "pr-flow"
+    assert (installed / "big.js").stat().st_size == 1 << 20
+    assert (home / ".config" / "herdr-app" / "layouts" / "main-stats.json").is_file()
+    check = _run(HERDR_MODS_TASK, {**env, "usage_check": "true"})
+    assert check.returncode == 0, check.stderr
+
+
 def test_herdr_mods_skips_without_checkout_and_rejects_a_bad_pin(
     tmp_path: Path,
 ) -> None:
