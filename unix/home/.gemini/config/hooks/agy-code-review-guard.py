@@ -609,10 +609,11 @@ def _load_receipts(
     return out
 
 
-def _unmerged_wt_tips(common_dir: Path) -> set[str] | None:
-    """Tips of `wt/*` branches (local and origin) not merged into origin/main (or master); None when unreadable.
+def _protected_wt_receipts(common_dir: Path, receipts: dict) -> set[str] | None:
+    """Keep tips and possible sources for unmerged wt/* branches. None means unreadable.
 
     Without either base every `wt/*` tip counts as unmerged, since merged state cannot be judged.
+    Retention grants no approval. The reader still has to prove every hop and validate the report.
     """
     merged_filter: list[str] = []
     for ref in ("refs/remotes/origin/main", "refs/remotes/origin/master"):
@@ -621,13 +622,34 @@ def _unmerged_wt_tips(common_dir: Path) -> set[str] | None:
             break
     rc, out = _git_output(
         common_dir,
+        "--no-replace-objects",
         "for-each-ref",
-        "--format=%(objectname)",
+        "--format=%(objectname) %(parent)",
         *merged_filter,
         "refs/heads/wt",
         "refs/remotes/origin/wt",
     )
-    return set(out.split()) if rc == 0 else None
+    protected: set[str] = set()
+    while rc == 0:
+        prior: set[str] = set()
+        for row in out.splitlines():
+            sha, *parents = row.split()
+            protected.add(sha)
+            if sha not in receipts and len(parents) == 2:
+                prior.add(parents[0])
+        # Only follow consecutive two-parent merges, and stop at the first receipt.
+        prior.difference_update(protected)
+        if not prior:
+            return protected
+        rc, out = _git_output(
+            common_dir,
+            "--no-replace-objects",
+            "rev-list",
+            "--parents",
+            "--no-walk",
+            *prior,
+        )
+    return None
 
 
 def _write_receipts(
@@ -637,7 +659,7 @@ def _write_receipts(
     # never evicted by the count (#1217); the cap applies to the rest. Unreadable branch state evicts nothing.
     keys = list(receipts.keys())
     if len(keys) > MAX_STORED_RECEIPTS:
-        protected = _unmerged_wt_tips(common_dir)
+        protected = _protected_wt_receipts(common_dir, receipts)
         if protected is not None:
             evictable = [k for k in keys if k not in protected and k != latest_sha]
             for old_key in evictable[: max(0, len(keys) - MAX_STORED_RECEIPTS)]:
@@ -738,6 +760,10 @@ def _worktree_plan_id(root: Path) -> str:
 
     The caller's shell can carry a stale PLAN_ID from another checkout, so the file wins.
     """
+    resolver = _receipt_proof().get("worktree_plan_id")
+    if resolver:
+        return resolver(root)
+    # Standalone copies have no adjacent helper and never inherit a review.
     local = root / "mise.local.toml"
     if local.is_file():
         match = PLAN_ID_LINE_RE.search(
@@ -2077,7 +2103,7 @@ def _review_source(root: Path, common: Path, head: str) -> str:
     if not proof:
         return head
     receipts = proof["load_receipts"](common)
-    return proof["stage_source"](root, receipts, head, plan=_worktree_plan_id(root))
+    return proof["stage_source"](root, receipts, head)
 
 
 def _prepush_review_problems(
@@ -2114,8 +2140,9 @@ def _prepush_review_problems(
         rc, base = _git_output(
             root, "merge-base", "--all", "refs/remotes/origin/main", head
         )
-        if rc == 0:
-            mine = [r for r in mine if r["key"] == f"{tree_sha}:{base}"]
+        if rc or not re.fullmatch("[0-9a-f]{40}", base):
+            return ["cannot verify a unique merge base for the pre-push review"]
+        mine = [r for r in mine if r["key"] == f"{tree_sha}:{base}"]
     if not mine and root and head:
         lookup = _receipt_proof().get("prior_review")
         prior = lookup(root, head, rounds) if lookup else None

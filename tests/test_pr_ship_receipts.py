@@ -29,6 +29,8 @@ EMPTY_TABLE = "## Errors Encountered\n| Error | Resolution |\n|-------|---------
 GIT_HOOK_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 UNCACHED_TEST_ENV = (
     "CI",
+    "DOTFILES_PR_BASE",
+    "SHIPKIT_BASE",
     "PYTEST_ADDOPTS",
     "PYTEST_PLUGINS",
     "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
@@ -69,6 +71,8 @@ def _env(tmp_path: Path) -> dict[str, str]:
         "XDG_CACHE_HOME": str(tmp_path / "cache"),
         "XDG_STATE_HOME": str(tmp_path / "state"),
         "XDG_RUNTIME_DIR": str(tmp_path / "runtime"),
+        "XDG_CONFIG_DIRS": str(tmp_path / "config-dirs"),
+        "XDG_DATA_DIRS": str(tmp_path / "data-dirs"),
     }
 
 
@@ -115,7 +119,7 @@ class Repo:
         (plan / "reviews").mkdir(parents=True, exist_ok=True)
         (plan / "task_plan.md").write_text(f"# Plan\n\n### Phase 1\n\n{errors}")
 
-    def report(self, head: str, fix_sha: str | None) -> str:
+    def report(self, head: str, fix_sha: str | None, name: str = "stage1.md") -> str:
         findings = []
         if fix_sha:
             findings.append(
@@ -130,7 +134,7 @@ class Repo:
             "verification_altitude": ALTITUDE,
             "rounds": [{"round": 1, "findings": findings}],
         }
-        rel = f".planning/{PLAN}/reviews/stage1.md"
+        rel = f".planning/{PLAN}/reviews/{name}"
         (self.work / rel).write_text(
             f"# review\n\n```json stage1-findings\n{json.dumps(block, indent=2)}\n```\n"
         )
@@ -377,7 +381,7 @@ def test_merge_revalidates_fallback_receipt(repo, route, damage):
 
 
 @pytest.mark.parametrize("change", ["missing", "changed"])
-def test_merge_requires_quota_record_accepted_at_promotion(repo, change):
+def test_merge_requires_quota_record_accepted_at_promotion(repo, tmp_path, change):
     head = repo.commit("README.md", "reviewed")
     repo.plan(EMPTY_TABLE)
     report = repo.report(head, None)
@@ -401,6 +405,13 @@ def test_merge_requires_quota_record_accepted_at_promotion(repo, change):
             }
         )
     )
+    assert repo.gate("--draft-receipt").returncode == 0
+    assert repo.gate("--merge-receipt", head).returncode == 0
+    # This docs-only PR has Stage 1 alone. Bind the reroute to the original
+    # review even after a necessary main merge, at promotion and at finish.
+    _push_main_ahead(repo, tmp_path)
+    repo.git("merge", "-q", "-m", "merge main", "origin/main")
+    head = repo.git("rev-parse", "HEAD")
     assert repo.gate("--draft-receipt").returncode == 0
     assert repo.gate("--merge-receipt", head).returncode == 0
     if change == "missing":
@@ -494,7 +505,9 @@ def gate_tools(repo: Repo, tmp_path: Path):
     uv = tools / "uv"
     count = tmp_path / "pytest-runs"
     env["SUITE_LOG"] = str(count)
-    uv.write_text('#!/bin/sh\necho run >> "$SUITE_LOG"\n')
+    uv.write_text(
+        '#!/bin/sh\ntest -z "$DOTFILES_PR_BASE$SHIPKIT_BASE" || exit 9\necho run >> "$SUITE_LOG"\n'
+    )
     uv.chmod(0o755)
     return run, call, env, count, junit, plan, env_plan, tools
 
@@ -1050,6 +1063,8 @@ def test_one_gate_through_ship_and_finish(repo, tmp_path, gate_tools, merge):
         assert call("push", refs.replace("wt/demo", "wt/another")) != 0
         env["DOTFILES_PR_BASE"] = "wt/parent"
         assert call("check") != 0
+        assert call("suite") == 0
+        assert count.read_text().splitlines() == ["run", "run"]
         env.pop("DOTFILES_PR_BASE")
         repo.git("update-ref", "refs/remotes/origin/wt/parent", "origin/main")
         assert repo.gate("--draft-receipt", "--base", "wt/parent").returncode != 0
@@ -1064,7 +1079,18 @@ def test_one_gate_through_ship_and_finish(repo, tmp_path, gate_tools, merge):
 
 
 @pytest.mark.parametrize(
-    ("name", "rerun_suite"), [("hk.pkl", False), ("uv.lock", True)]
+    ("name", "rerun_suite"),
+    [
+        ("hk.pkl", True),
+        ("rumdl.toml", False),
+        ("tasks/py/schema_first_ast.py", True),
+        ("unix/home/.config/mise/lib/mise_config_files.py", True),
+        ("unix/home/.gemini/config/hooks/agy-code-review-guard.py", True),
+        ("schemas/example.schema.json", True),
+        ("uv.lock", True),
+        ("unix/home/.config/mise/conf.d/doctor-gh.toml", True),
+        ("unix/home/.config/mise/config.toml", True),
+    ],
 )
 def test_main_changes_gate_inputs_only(repo, gate_tools, name, rerun_suite):
     _, call, env, count, junit, *_ = gate_tools
@@ -1076,19 +1102,212 @@ def test_main_changes_gate_inputs_only(repo, gate_tools, name, rerun_suite):
     repo.plan(EMPTY_TABLE)
     repo.record(source, None)
     assert call("suite") == call("run") == 0
-    for path in ("independent", name):
+    for path in ("independent.txt", name):
         repo.git("checkout", "-q", "main")
+        (repo.work / path).parent.mkdir(parents=True, exist_ok=True)
         main = repo.commit(path, "new input\n")
         repo.git("update-ref", "refs/remotes/origin/main", main)
         repo.git("checkout", "-q", "wt/demo")
         repo.git("merge", "-q", "-m", "merge main", "origin/main")
         head = repo.git("rev-parse", "HEAD")
         assert repo.gate("--merge-receipt", head).returncode == 0
-        assert (call("check") == 0) == (path == "independent")
+        assert (call("check") == 0) == (path == "independent.txt")
     assert call("suite") == call("run") == 0
     assert len(count.read_text().splitlines()) == (2 if rerun_suite else 1)
     assert len(Path(env["DOCTOR_CWD_LOG"]).read_text().splitlines()) == 2
     assert call("check") == 0
+
+
+def test_merged_receipt_uses_target_plan_and_git_directory(repo, tmp_path):
+    repo.commit("work.py", "value = True\n")
+    source = repo.commit("f.txt", "reviewed\n")
+    repo.plan(EMPTY_TABLE)
+    repo.record(source, None)
+    _push_main_ahead(repo, tmp_path)
+    repo.git("merge", "-q", "-m", "merge main", "origin/main")
+    head = repo.git("rev-parse", "HEAD")
+    (repo.work / ".git/info/exclude").write_text("mise.local.toml\n")
+    (repo.work / "mise.local.toml").write_text(
+        f"""[tools]
+PLAN_ID = "other"
+[env]
+PLAN_ID = '{PLAN}' # the pin
+"""
+    )
+    repo.env.update(PLAN_ID="stale", DOTFILES_TRUSTED_ROOT=str(ROOT))
+    assert repo.gate().returncode == 0
+    repo.env.update(GIT_DIR=str(repo.origin), GIT_WORK_TREE=str(tmp_path / "other"))
+    assert repo.gate("--merge-receipt", head).returncode == 0
+
+
+def test_unverified_code_and_incomplete_intermediate_review_block_push(repo, tmp_path):
+    repo.env.update(
+        DOTFILES_TRUSTED_ROOT=str(ROOT), CODEX_THREAD_ID="", CODEX_SESSION_ID=""
+    )
+    repo.commit("work.py", "value = True\n")
+    source = repo.commit("f.txt", "reviewed\n")
+    repo.plan(EMPTY_TABLE)
+    repo.record(source, None)
+    _push_main_ahead(repo, tmp_path)
+    repo.git("merge", "-q", "-m", "merge main", "origin/main")
+    middle = repo.git("rev-parse", "HEAD")
+    assert repo.gate().returncode == 0
+    pending = repo.report(middle, None, "pending.md")
+    repo.guard(
+        "--record", "--review-report", pending, "--summary", "pending verification"
+    )
+    (tmp_path / "next").mkdir()
+    _push_main_ahead(repo, tmp_path / "next")
+    repo.git("merge", "-q", "-m", "merge main again", "origin/main")
+    assert repo.gate().returncode == 1
+
+
+@pytest.mark.parametrize("change", ["mode", "gitlink", "path"])
+def test_main_merge_compares_full_raw_git_records(repo, tmp_path, change):
+    proof = load_module("pr_ship_receipts")
+    base = repo.git("rev-parse", "HEAD")
+    name = "one\tline\nand another"
+    link = repo.commit(name, "unchanged bytes\n")
+    repo.git("update-index", "--add", "--cacheinfo", f"160000,{base},module")
+    repo.git("commit", "-q", "-m", "add gitlink")
+    source = repo.git("rev-parse", "HEAD")
+    tree = repo.git("rev-parse", "HEAD^{tree}")
+    receipt = tmp_path / "dotfiles-local-gates-v2"
+    receipt.write_text(source + "\n")
+    review = {"key": f"{tree}:{base}", "status": "reviewed"}
+    _push_main_ahead(repo, tmp_path)
+    repo.git("merge", "-q", "-m", "merge main", "origin/main")
+    head = repo.git("rev-parse", "HEAD")
+    assert proof.gate_source(repo.work, receipt, head) == source
+    assert proof.prior_review(repo.work, head, [review]) == review
+
+    # Same parents, with an extra edit in the merge commit itself.
+    if change == "mode":
+        repo.git("update-index", "--chmod=+x", name)
+    elif change == "gitlink":
+        repo.git("update-index", "--cacheinfo", f"160000,{link},module")
+    else:
+        repo.git("mv", name, "one\tline\ndifferent ending")
+    repo.git("commit", "-q", "--amend", "--no-edit")
+    changed = repo.git("rev-parse", "HEAD")
+    assert not proof.gate_source(repo.work, receipt, changed)
+    assert proof.prior_review(repo.work, changed, [review]) is None
+
+
+def test_guard_and_streamed_guest_verify_the_main_merge(
+    repo, tmp_path, gate_tools, monkeypatch
+):
+    from test_prepush_review import CLEAN, _guard, fake_codex, run
+
+    _, _, env, *_ = gate_tools
+    for key, value in repo.env.items():
+        if key.startswith("XDG_") or key in ("PLAN_ID", "HOME", "CLAUDE_CONFIG_DIR"):
+            monkeypatch.setenv(key, value)
+    for key in (*GIT_HOOK_VARS, "DOTFILES_OWNER_PUSH", "AGY_DISABLE_CODE_REVIEW_GUARD"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DOTFILES_PR_BASE", "main")
+    monkeypatch.setenv("DOTFILES_PR_SHIP", "1")
+    monkeypatch.setenv("DOTFILES_PREPUSH_REVIEW", "1")
+    repo.commit("work.py", "value = True\n")
+    source = repo.commit("f.txt", "reviewed\n")
+    repo.plan(EMPTY_TABLE)
+    repo.record(source, None)
+    assert run(repo.work, fake_codex(tmp_path, [CLEAN])) == 0
+    _push_main_ahead(repo, tmp_path)
+    repo.git("merge", "-q", "-m", "merge main", "origin/main")
+    head = repo.git("rev-parse", "HEAD")
+    repo.git("update-ref", "refs/remotes/origin/wt/parent", "origin/main")
+
+    def transport(_argv, **kwargs):
+        # Run the real streamed checker against our fixture. The mise executable is a local stub.
+        kwargs["env"] = env
+        return subprocess.run(["sh", "-s"], cwd=repo.work, **kwargs)
+
+    guest = load_module("pr_finish_guest").Guest("vm", ROOT, "o/r", runner=transport)
+    guest.path = str(repo.work)
+    assert guest.facts(head, PLAN, True)["receipt"] == ""
+    assert guest.facts(head, PLAN, True, "wt/parent")["receipt"]
+    guard = _guard()
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        "\n".join(
+            json.dumps(row)
+            for row in [
+                {"type": "USER_INPUT", "content": "Make the change"},
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {
+                            "name": "run_command",
+                            "args": {"CommandLine": "git commit -m work"},
+                        }
+                    ],
+                },
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [],
+                    "content": "Done. Tests passed, exit 0.",
+                },
+            ]
+        )
+    )
+    payload = {
+        "cwd": str(repo.work),
+        "terminationReason": "NO_TOOL_CALL",
+        "fullyIdle": True,
+        "transcriptPath": str(transcript),
+    }
+    for damaged in (False, True):
+        if damaged:
+            (repo.work / f".planning/{PLAN}/reviews/stage1.md").write_text("changed")
+        command = guard._check_command("git push origin HEAD", repo.work)
+        assert (command.get("decision") == "deny") is damaged
+        assert bool(guard._run_stop_hook(payload)) is damaged
+        refs = f"refs/heads/wt/demo {head} refs/heads/wt/demo {source}\n"
+        rc, lines = guard._check_push(repo.work, refs)
+        assert bool(rc) is damaged, lines
+
+
+def test_retention_protects_the_original_review_through_consecutive_merges(
+    repo, tmp_path
+):
+    from test_prepush_review import _guard
+
+    guard = _guard()
+    repo.commit("work.py", "value = True\n")
+    source = repo.commit("f.txt", "reviewed\n")
+    repo.plan(EMPTY_TABLE)
+    repo.record(source, None)
+    common = repo.work / ".git"
+    records = guard._load_receipts(common)
+    for index in range(2):
+        other = tmp_path / str(index)
+        other.mkdir()
+        _push_main_ahead(repo, other)
+        repo.git("merge", "-q", "-m", "merge main", "origin/main")
+    head = repo.git("rev-parse", "HEAD")
+    repo.git("update-ref", "refs/remotes/origin/wt/demo", head)
+    assert repo.gate("--merge-receipt", head).returncode == 0
+
+    # The local branch advances while the remote PR still waits at the merge.
+    after = repo.commit("work.py", "value = False\n")
+    fillers = [f"{i:040x}" for i in range(40)]
+    records.update({sha: {"commit_sha": sha, "tree_sha": "t"} for sha in fillers})
+    guard._write_receipts(common, fillers[-1], records)
+    stored = guard._load_receipts(common)
+    assert (
+        source in stored
+        and head not in stored
+        and len(stored) == guard.MAX_STORED_RECEIPTS
+    )
+    assert repo.gate("--merge-receipt", after).returncode == 4
+
+    # With no tip relying on the old review, it is once again evictable.
+    repo.git("update-ref", "refs/remotes/origin/wt/demo", after)
+    new = "f" * 40
+    stored[new] = {"commit_sha": new, "tree_sha": "t"}
+    guard._write_receipts(common, new, stored)
+    assert source not in guard._load_receipts(common)
 
 
 def test_pool_and_verification_stay_bound_to_original_head(repo, tmp_path):
@@ -1263,7 +1482,8 @@ def _push_main_ahead(repo: Repo, tmp_path: Path) -> None:
     subprocess.run(
         ["git", "clone", "-q", str(repo.origin), str(other)], check=True, env=repo.env
     )
-    (other / "g.txt").write_text("g\n")
+    with (other / "g.txt").open("a") as notes:
+        notes.write("g\n")
     for args in (
         ["add", "g.txt"],
         ["commit", "-q", "-m", "main moves"],

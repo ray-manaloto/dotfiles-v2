@@ -226,10 +226,10 @@ proof requires fresh evidence. Stack pushes and upper layers still need the exac
 
 | Evidence | What runs when the proof succeeds |
 | --- | --- |
-| Stage 1 and Stage 2 | Validate the original plan's report, tree, digest and passing verification. Promotion and finish check reviewer provenance at that original SHA. A newer incomplete receipt takes precedence. Never edit the report's head. |
+| Stage 1 and Stage 2 | Check the original plan, report, tree and digest. Code pushes and reships require passing verification. Promotion and finish check Stage 1 provenance at its original SHA, including for documentation with no Stage 2. Never bypass a newer receipt or edit the report's head. |
 | Pre-push Codex review | Use the original tree and merge-base pair. Keep all findings and block P0/P1 as before without spending a round. |
-| Full pytest | Reuse the suite unless main changed its tests, runner, Python version, dependencies or test configuration (`SUITE_INPUTS`). |
-| Combined local gates | Recheck cleanliness, mutable hk inputs and the effective plan. Rerun the combined gate for changes to suite inputs or hk, mise, gate and doctor definitions (`GATE_INPUTS`). The local path can reuse an unaffected pytest result. The remote path issues one bundled result and must run all its legs together on a miss. |
+| Full pytest | Tests exercise production scripts, hooks, schemas, tool settings and hk itself. Rerun by default. Only the documentation below and the root lint settings `.editorconfig`, `_typos.toml`, `rumdl.toml`, `ryl.toml` and `tombi.toml` leave the separate suite receipt reusable (`SUITE_INPUTS`). |
+| Combined local gates | Recheck cleanliness, mutable hk inputs and the effective plan. Reuse only if main touched just the root `README.md`, root `*.txt` or Markdown under `docs/` (`GATE_INPUTS`). All other changes rerun hk and doctor. A local run can use an unaffected pytest receipt. A remote miss reruns all bundled legs because they issue one result. |
 | Push, CI and enqueue | Always check the actual outgoing ref and run ordinary pre-push safeguards. Required checks, the OpenAI verdict and expected queue head stay bound to the actual PR SHA. CI never uses a local receipt. |
 
 ## One batched fix round per push

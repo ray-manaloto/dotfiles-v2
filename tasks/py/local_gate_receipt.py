@@ -170,8 +170,16 @@ def enter_slot(receipt: Path, pytest_args: list[str], repo_root: Path) -> None:
     os.execv(argv[0], argv)
 
 
+def pytest_environment(env: dict[str, str]) -> dict[str, str]:
+    """Keep the stack base through qualification, never inside nested test repositories."""
+    return {
+        k: v for k, v in env.items() if k not in ("DOTFILES_PR_BASE", "SHIPKIT_BASE")
+    }
+
+
 def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
     enter_slot(receipt, pytest_args, repo_root)
+    env = pytest_environment(os.environ.copy())
     command = [
         "uv",
         "run",
@@ -199,18 +207,18 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
         )
     ):
         return subprocess.run(
-            command, close_fds=False, check=False, cwd=repo_root
+            command, close_fds=False, check=False, cwd=repo_root, env=env
         ).returncode
     head = clean_head(repo_root)
     if not head or hidden_input_error(repo_root):
         return subprocess.run(
-            command, close_fds=False, check=False, cwd=repo_root
+            command, close_fds=False, check=False, cwd=repo_root, env=env
         ).returncode
     try:
         lock = receipt.with_suffix(".lock").open("a")
     except OSError:
         return subprocess.run(
-            command, close_fds=False, check=False, cwd=repo_root
+            command, close_fds=False, check=False, cwd=repo_root, env=env
         ).returncode
     with lock:
         try:
@@ -221,13 +229,12 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
             )
         except OSError:
             return subprocess.run(
-                command, close_fds=False, check=False, cwd=repo_root
+                command, close_fds=False, check=False, cwd=repo_root, env=env
             ).returncode
         source = qualified_source(receipt, head, repo_root)
         if source and clean_head(repo_root) == head:
             sys.stdout.write(f"Full pytest already passed for {source}.\n")
             return 0
-        env = os.environ.copy()
         env.pop("UV_WORKING_DIR", None)
         subprocess.run(command, close_fds=False, check=True, cwd=repo_root, env=env)
         if clean_head(repo_root) != head:
@@ -469,7 +476,7 @@ def macos_pytest(extra: list[str], env: dict[str, str], repo_root: Path):
         env={
             **{
                 k: v
-                for k, v in env.items()
+                for k, v in pytest_environment(env).items()
                 if k not in ("UV_WORKING_DIR", "UV_ENV_FILE")
             },
             "DOTFILES_GATE_NO_AUTO_SLOT": "1",

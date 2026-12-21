@@ -266,14 +266,24 @@ def worktree_facts(
     again = runner(["git", "-C", path, "rev-parse", "HEAD"])
     if again[0] != 0:
         errors.append("git rev-parse HEAD failed")
-    clean = (
-        code == 0 and not status.strip() and again[0] == 0 and again[1].strip() == head
-    )
+    stable = bool(head) and again[0] == 0 and again[1].strip() == head
+    clean = code == 0 and not status.strip() and stable
     source, source_tree = head, tree
-    helper = Path(__file__).resolve().parents[5] / "tasks/py/pr_ship_receipts.py"
-    proof = runpy.run_path(str(helper)) if clean and helper.is_file() else {}
+    here = Path(__file__).resolve()
+    proof = {}
+    if stable and here.parts[-6:] == (
+        "unix",
+        "home",
+        ".config",
+        "mise",
+        "lib",
+        "stream_state.py",
+    ):
+        helper = here.parents[5] / "tasks/py/pr_ship_receipts.py"
+        if helper.is_file():
+            proof = runpy.run_path(str(helper))
     if proof and head not in receipts and receipts:
-        source = proof["stage_source"](Path(path), receipts, head)
+        source = proof["stage_source"](Path(path), receipts, head, use_env=False)
         if source != head:
             rc, out = runner(["git", "-C", path, "rev-parse", f"{source}^{{tree}}"])
             source_tree = out.strip() if rc == 0 else ""

@@ -46,18 +46,38 @@ def test_finished_head_over_stale_pr_is_reshippable(repo: dict) -> None:
     assert facts["pr"] == {"number": 607, "head": repo["pr_head"]}
 
 
-def test_reship_uses_original_evidence_but_binds_the_merged_head(repo):
+@pytest.mark.parametrize(
+    "pin",
+    [
+        None,
+        '[env]\nPLAN_ID = "p"\n',
+        "[tools]\nPLAN_ID='wrong'\n[env]\nPLAN_ID='p' # pin\n",
+    ],
+)
+def test_reship_uses_original_evidence_but_binds_the_merged_head(
+    repo, monkeypatch, pin
+):
     main, wt = repo["main"], repo["wt"]
     with (repo["common"] / "info/exclude").open("a") as exclude:
         exclude.write("mise.local.toml\n")
-    (wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "p"\n')
-    (main / "f").write_text("independent\n")
+    if pin:
+        (wt / "mise.local.toml").write_text(pin)
+    (main / "notes.txt").write_text("independent\n")
+    git(main, "add", "notes.txt")
     git(main, "commit", "-q", "-am", "main moved")
     git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
     git(wt, "merge", "-q", "-m", "merge main", "origin/main")
+    monkeypatch.setenv("PLAN_ID", "different-caller")
+    # agents:launch loads the same stream reader with stdlib Python 3.9.
+    monkeypatch.setitem(sys.modules, "tomllib", None)
     reasons, facts = pr_reship.check(str(wt), main, runner=runner_for(repo["prs"]))
     assert reasons == []
     assert facts["head"] == git(wt, "rev-parse", "HEAD") != repo["head"]
+    (wt / "g").write_text("uncommitted\n")
+    assert len(check(repo)) == 1 and "not clean" in check(repo)[0]
+    (wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "other"\n')
+    (wt / "g").write_text("fixed\n")
+    assert len(check(repo)) == 2
     (wt / "g").write_text("changed\n")
     git(wt, "commit", "-q", "-am", "unreviewed")
     assert len(check(repo)) == 3

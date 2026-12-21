@@ -263,6 +263,18 @@ def test_the_base_moving_does_not_void_the_receipt(repo, tmp_path, blocked):
         assert "open P0/P1" in problems[0]
 
 
+def test_push_rejects_a_matching_tree_if_the_base_is_unreadable(repo, tmp_path):
+    assert run(repo, fake_codex(tmp_path, [CLEAN])) == 0
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    assert _guard()._prepush_review_problems(
+        repo / ".git",
+        "refs/heads/wt/demo",
+        git(repo, "rev-parse", "HEAD^{tree}"),
+        root=repo,
+        head=git(repo, "rev-parse", "HEAD"),
+    )
+
+
 def test_same_tree_with_different_pr_diff_requires_review(repo, tmp_path):
     codex = fake_codex(tmp_path, [CLEAN, CLEAN])
     (repo / "b.py").write_text("print(3)\n")

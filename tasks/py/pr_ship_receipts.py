@@ -38,37 +38,38 @@ GUARD_CMD = "python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py"
 BLOCK_INFO = "json stage1-findings"
 FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})\s*(.*)$")
 MAIN = "refs/remotes/origin/main"
-SUITE_INPUTS = (
-    "pyproject.toml",
-    "uv.lock",
-    ".python-version",
-    "pytest.ini",
-    ".pytest.ini",
-    "pytest.toml",
-    ".pytest.toml",
-    "tox.ini",
-    "setup.cfg",
-    "conftest.py",
-    "tests",
-    "mise.toml",
-    "tasks/py/local_gate_receipt.py",
-    "tasks/py/pr_ship_receipts.py",
-)
+# A suite exercises tools and hooks throughout the repo. Unknown inputs therefore
+# invalidate both receipts. These are exclusion-only pathspecs, not a list of
+# every script a gate might load. A rename must check both names.
 GATE_INPUTS = (
-    *SUITE_INPUTS,
-    "hk.pkl",
-    "mise/conf.d",
-    "tasks/pr/ship-gates",
-    "tasks/doctor",
-    "tasks/py/doctor_*.py",
-    "tasks/py/remote_gate_legs.py",
-    "libexec/gate",
+    ":(exclude,top,glob)*.txt",
+    ":(exclude,top)README.md",
+    ":(exclude,top,glob)docs/**/*.md",
 )
+SUITE_INPUTS = (
+    *GATE_INPUTS,
+    ":(exclude,top).editorconfig",
+    ":(exclude,top)_typos.toml",
+    ":(exclude,top)rumdl.toml",
+    ":(exclude,top)ryl.toml",
+    ":(exclude,top)tombi.toml",
+)
+
+
+def _git_env() -> dict[str, str]:
+    """A hook's repository and pathspec overrides must not redirect the proof."""
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("GIT_")
+        or k in {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"}
+    }
 
 
 def _git(root: Path, *args: str) -> tuple[int, str]:
     proc = subprocess.run(
-        ["git", "-C", str(root), *args],
+        ["git", "-C", str(root), "--no-replace-objects", *args],
+        env=_git_env(),
         capture_output=True,
         text=True,
         check=False,
@@ -106,22 +107,62 @@ def _ns(entry: dict[str, Any]) -> int:
     return val if isinstance(val, int) and not isinstance(val, bool) else 0
 
 
-def worktree_plan_id(root: Path) -> str:
-    """This worktree's PLAN_ID: `[env].PLAN_ID` of its git-ignored mise.local.toml wins over a stale environment."""
-    # The system Python 3.9 hook supplies its own plan ID when loading the proof below.
-    import tomllib
-
+def _pinned_plan(text: str) -> str:
+    """Read [env].PLAN_ID, including in the stdlib-only Python 3.9 launch and push hooks."""
     try:
-        data = tomllib.loads(
-            (root / "mise.local.toml").read_text(encoding="utf-8", errors="replace")
-        )
-    except (OSError, tomllib.TOMLDecodeError):
-        data = {}
-    env = data.get("env") if isinstance(data, dict) else None
-    plan_id = env.get("PLAN_ID") if isinstance(env, dict) else None
-    if isinstance(plan_id, str) and plan_id.strip():
-        return plan_id
-    return os.environ.get("PLAN_ID", "")
+        import tomllib
+    except ImportError:
+        # Limit legacy Python to simple generated tables and literal pins. Never
+        # pick a PLAN_ID from another table or a multiline string.
+        section = pin = ""
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if '"""' in line or "'''" in line:
+                return ""
+            if line.startswith("["):
+                section = line.partition("#")[0].strip()
+            elif section == "[env]":
+                match = re.fullmatch(
+                    r"""PLAN_ID\s*=\s*(['"])([A-Za-z0-9_.-]+)\1\s*(?:#.*)?""", line
+                )
+                if match:
+                    if pin:
+                        return ""
+                    pin = match[2]
+        return pin
+    try:
+        env = tomllib.loads(text).get("env")
+    except tomllib.TOMLDecodeError:
+        return ""
+    pin = env.get("PLAN_ID") if isinstance(env, dict) else None
+    return pin.strip() if isinstance(pin, str) else ""
+
+
+def worktree_plan_id(root: Path, *, use_env: bool = True, strict: bool = False) -> str:
+    """Prefer the pin. Never use the caller's PLAN_ID when scanning other worktrees."""
+    try:
+        pin = _pinned_plan((root / "mise.local.toml").read_text(encoding="utf-8"))
+        if pin or strict:
+            return pin
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeError):
+        return ""
+    if use_env and os.environ.get("PLAN_ID"):
+        return os.environ["PLAN_ID"]
+    # An existing PR can be reshipped without a pin. Require one unambiguous
+    # local plan and let the caller verify its report, digest and commit.
+    plans = root / ".planning"
+    try:
+        active = plans / ".active_plan"
+        if active.is_file():
+            return active.read_text(encoding="utf-8").strip()
+        candidates = [p.name for p in plans.iterdir() if (p / "reviews").is_dir()]
+    except (OSError, UnicodeError):
+        return ""
+    return candidates[0] if len(candidates) == 1 else ""
 
 
 def _in_plan(entry: dict[str, Any], plan_id: str) -> bool:
@@ -190,6 +231,7 @@ def _branch_diff(root: Path, base: str, head: str) -> bytes:
             head,
             "--",
         ],
+        env=_git_env(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         check=False,
@@ -212,7 +254,7 @@ def main_merge_sources(
         return
 
     def git(*args: str) -> str:
-        rc, out = _git(root, "--no-replace-objects", *args)
+        rc, out = _git(root, *args)
         return "" if rc else out
 
     # Most worktrees have a normal commit at HEAD. Stop after one read in that case.
@@ -246,9 +288,9 @@ def main_merge_sources(
             inputs
             and _git(
                 root,
-                "--no-replace-objects",
                 "diff",
                 "--no-ext-diff",
+                "--no-renames",
                 "--quiet",
                 "--ignore-submodules=none",
                 old,
@@ -269,27 +311,34 @@ def stage_source(
     head: str,
     base: str | None = MAIN,
     *,
-    plan: str | None = None,
+    use_env: bool = True,
+    review_only: bool = False,
 ) -> str:
-    """Select the nearest recorded head. Never bypass a newer or incomplete receipt."""
+    """Select the nearest recorded head. Never skip a newer or damaged receipt."""
     if receipts and head not in receipts:
         for source, _ in main_merge_sources(root, head, base):
             if source not in receipts:
                 continue
-            plan_id = worktree_plan_id(root) if plan is None else plan
+            plan_id = worktree_plan_id(root, use_env=use_env, strict=True)
             entry = receipts[source]
             if (
                 not isinstance(entry, dict)
                 or not _in_plan(entry, plan_id)
-                or not _verified(entry)
+                or entry.get("commit_sha") != source
             ):
+                break
+            # Promotion and finish check Stage 1 provenance. Docs-only pushes
+            # can have no Stage 2. Never grant this exception to a push, a
+            # reship, or a recorded verification that is incomplete or failed.
+            if review_only and "verification" not in entry:
+                return source
+            if not _verified(entry):
                 break
             verification = entry["verification"]
             verified = verification.get("verified_at_unix_ns")
             proof = verification.get("proof")
             if (
-                entry.get("commit_sha") == source
-                and isinstance(verified, int)
+                isinstance(verified, int)
                 and not isinstance(verified, bool)
                 and 0 < _ns(entry) <= verified
                 and isinstance(verification.get("verified_at"), str)
@@ -324,9 +373,7 @@ def prior_review(root: Path, head: str, rounds: list, base: str = MAIN) -> dict 
     """Look up an actual Codex round by both original keys, including blocking rounds."""
     if rounds:
         for source, old_base in main_merge_sources(root, head, base):
-            rc, tree = _git(
-                root, "--no-replace-objects", "rev-parse", f"{source}^{{tree}}"
-            )
+            rc, tree = _git(root, "rev-parse", f"{source}^{{tree}}")
             if rc or not tree:
                 return None
             for row in reversed(rounds):
@@ -590,7 +637,7 @@ def draft_receipt_error(
 ) -> str:
     """Verify the Stage 1 report and its review route at promotion and merge."""
     receipts = load_receipts(common)
-    head = stage_source(root, receipts, head, base)
+    head = stage_source(root, receipts, head, base, review_only=True)
     entry = receipts.get(head, {})
     report = entry.get("review_report") or {}
     path = root / (report.get("path") or "")
@@ -602,9 +649,12 @@ def draft_receipt_error(
     results = records.values()
     pool = path.name.startswith("agy-stage1-")
     passes = [result for result in results if result.get("verdict") == "PASS"]
+    rc, tree = _git(root, "rev-parse", "--verify", f"{head}^{{tree}}")
     if (
-        entry.get("commit_sha") != head
-        or entry.get("tree_sha") != _git(root, "rev-parse", f"{head}^{{tree}}")[1]
+        rc
+        or not tree
+        or entry.get("commit_sha") != head
+        or entry.get("tree_sha") != tree
         or not path.is_file()
         or hashlib.sha256(path.read_bytes()).hexdigest() != report.get("sha256")
     ):
