@@ -165,24 +165,36 @@ timeout = "60s"
 # A root-owned entry in the mise cache (inferred: a past `sudo mise` run) makes `mise cache prune` fail, which failed
 # host:prune and host:reclaim every night on the Mac (2026-12). mise resolves its cache from XDG_CACHE_HOME in a shell
 # but from the OS default under launchd/pitchfork, so the row checks both directories.
+# mise doctor runs `run` under its inline shell, `sh -o errexit -c` (#1125): a failing command substitution such as
+# `grep -c` on zero matches or a non-zero find ends the script silently, so every status is captured with `|| rc=$?`.
+# An entry that vanishes mid-scan (a concurrent prune or install) is not a failure; any other find error (an unreadable
+# directory) is, because the ownership of what lies beneath it is unproven.
 [doctor.checks.mise-cache-writable]
-description = "Every entry in the mise cache directories (mise cache path and the OS default) is owned by this user"
+description = "Every entry in the mise cache directories (mise cache path and the OS default) is owned by this user and readable"
 run = '''
 if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; exit 0; fi
 case "$(uname -s)" in Darwin) os_default="$HOME/Library/Caches/mise" ;; *) os_default="${XDG_CACHE_HOME:-$HOME/.cache}/mise" ;; esac
 resolved=$(MISE_AUTO_INSTALL=0 mise cache path 2>/dev/null) || resolved=
 uid=$(id -u); user=$(id -un); bad=0; seen=
+errf=$(mktemp); trap 'rm -f "$errf"' EXIT
 for d in "${MISE_CACHE_DIR:-}" "$resolved" "$os_default"; do
   [ -n "$d" ] && [ -d "$d" ] || continue
   case "|$seen|" in *"|$d|"*) continue ;; esac
   seen="$seen|$d"
-  list=$(find "$d" ! -user "$uid" 2>/dev/null); rc=$?
-  n=$(printf '%s' "$list" | grep -c .)
+  rc=0; list=$(LC_ALL=C find "$d" ! -user "$uid" 2>"$errf") || rc=$?
+  # GNU find lists an entry that vanished between readdir and stat as a `! -user` match, so each hit is re-checked.
+  list=$(printf '%s\n' "$list" | while IFS= read -r p; do [ -z "$p" ] || LC_ALL=C find "$p" -prune ! -user "$uid" 2>/dev/null || :; done)
+  n=$(printf '%s\n' "$list" | awk 'NF { c++ } END { print c + 0 }')
+  errs=$(grep -v ': No such file or directory$' "$errf") || errs=
   if [ "$n" -gt 0 ]; then
     echo "mise-cache-writable: $n entries in $d are not owned by $user (first: $(printf '%s\n' "$list" | head -1)); fix (needs your password): sudo chown -R \"\$(id -un)\" \"$d\"" >&2
     bad=1
-  elif [ "$rc" -ne 0 ]; then
-    echo "mise-cache-writable: find could not read all of $d (exit $rc), so ownership is unproven; inspect with: find \"$d\" ! -user \"$user\"" >&2
+  fi
+  if [ -n "$errs" ]; then
+    echo "mise-cache-writable: find could not read all of $d (exit $rc: $(printf '%s\n' "$errs" | head -1)), so ownership is unproven; inspect with: find \"$d\" ! -user \"$user\"" >&2
+    bad=1
+  elif [ "$rc" -ne 0 ] && [ ! -s "$errf" ]; then
+    echo "mise-cache-writable: find exited $rc on $d without an error line, so ownership is unproven; inspect with: find \"$d\" ! -user \"$user\"" >&2
     bad=1
   fi
 done
