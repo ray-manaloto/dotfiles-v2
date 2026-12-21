@@ -28,9 +28,9 @@ mise = true
 cron = { schedule = "0 41 4 * * *", retrigger = "finish" }
 # {% endif %}
 
-# Hourly trigger for the daily maintenance umbrella at DOTFILES_MAINTENANCE_HOUR (default 4, so
-# 04:00 local): host:prune --apply plus agentsview retention. A pitchfork cron cannot read a config
-# key, so the task itself gates on the hour. pc has the same shape in config.pc.toml.
+# Hourly trigger for the daily maintenance umbrella (host:prune --apply plus agentsview retention). The
+# task runs only when due: last success 20h+ old and before the latest DOTFILES_MAINTENANCE_HOUR slot (default
+# 04:00 local), so a slot missed while asleep catches up. pc has the same shape in config.pc.toml.
 [daemons.maintenance-daily]
 run = 'command -v mise >/dev/null || . "$HOME/.config/pitchfork/mise-missing.sh" || exit 78; mise -C ~ run maintenance:daily --scheduled'
 mise = true
