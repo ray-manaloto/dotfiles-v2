@@ -10,8 +10,8 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
             dispatcher keeps the same contract directly (all leaves always run, per-target buffered logs, exact
             per-target rc, a leaf with no result counts as failed) rather than going through `report.sh`.
 * `trigger` Called by `pr:land`. Writes the dirty marker and starts a detached runner unless one is already
-            running, in which case that runner does exactly one more sync when it finishes (coalescing).
-* `runner`  Internal: the detached loop holds `runner.lock`, runs `run` per dirty generation, and
+            running. The runner skips a repeat when the last full sync already covers that sha.
+* `runner`  Internal: the detached loop holds `runner.lock`, runs `run` for uncovered markers, and
             requests a gate slot for ctr-mac up. Main CI gate: it syncs a sha only
             when `ci.yml`'s push run for exactly that head sha concluded `success` (read-only `gh api`).
             Queued, running, cancelled (superseded) or missing runs are waited on against the newest
@@ -1955,12 +1955,10 @@ def _require_ci_flag(val: str | None = None) -> str:
 
 
 def _dirty_context(
-    raw: str | None, fallback_root: Path, fallback_ref: str
+    raw: str | dict | None, fallback_root: Path, fallback_ref: str
 ) -> tuple[Path, str, str | None]:
-    if not raw:
-        return fallback_root, fallback_ref, None
     try:
-        data = json.loads(raw)
+        data = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:
         return fallback_root, fallback_ref, None
     if not isinstance(data, dict):
@@ -2813,7 +2811,8 @@ def cmd_trigger(args: argparse.Namespace) -> int:
     if not _try_lock_ex(fd):
         os.close(fd)
         sys.stdout.write(
-            "sync:all: a lock-step sync is running; exactly one more will run against latest main when it ends\n"
+            "sync:all: a lock-step sync is running. The runner will sync the latest main "
+            "unless the last sync already covers that sha.\n"
         )
         return 0
     runner_meta_path().unlink(missing_ok=True)
@@ -2824,7 +2823,7 @@ def cmd_trigger(args: argparse.Namespace) -> int:
         os.close(fd)
     if ok:
         sys.stdout.write(
-            f"sync:all: lock-step sync started in the background (log: {state / 'runner.log'}, "
+            f"sync:all: lock-step runner started in the background (log: {state / 'runner.log'}, "
             "status: mise run sync:all --status)\n"
         )
     return 0
@@ -2963,6 +2962,30 @@ def recover_claim() -> None:
             )  # a pending `dirty` supersedes the stale claim
 
 
+def _covered_by_last_sync(marker: dict, tip: str) -> bool:
+    """Only a repeat land at the same main tip can reuse a completed rollout."""
+    if (
+        marker.get("ref") != "main"
+        or marker.get("sha") != tip
+        or not sync_watch.SHA_RE.fullmatch(tip)
+    ):
+        return False
+    state = state_dir()
+    last = read_json(state / "last.json") or {}
+    # publish_receipt copies the whole receipt to last-success for all fixed targets.
+    # Holds count there, and naming all five targets still skips project discovery.
+    return (
+        last.get("status") == "ok"
+        and last.get("ref") == "main"
+        and last.get("sha") == tip
+        and isinstance(last.get("run_id"), str)
+        and bool(last["run_id"])
+        and last.get("held", []) == []
+        and last.get("explicit_targets", False) is False
+        and last == read_json(state / "last-success.json")
+    )
+
+
 def cmd_runner(args: argparse.Namespace) -> int:
     refuse_in_guest("start a lock-step runner")
     fd = args.lock_fd
@@ -2975,18 +2998,16 @@ def cmd_runner(args: argparse.Namespace) -> int:
     try:
         while True:
             while claim_dirty():
-                try:
-                    claimed_raw = claimed_path().read_text(encoding="utf-8")
-                except OSError:
-                    claimed_raw = None
-                run_root, run_ref, run_req_ci = _dirty_context(
-                    claimed_raw, root, args.ref
-                )
-                _write_runner_meta(
-                    git(run_root, "rev-parse", f"origin/{run_ref}") or "unknown",
-                    time.time_ns(),
-                    "land",
-                )
+                marker = read_json(claimed_path()) or {}
+                run_root, run_ref, run_req_ci = _dirty_context(marker, root, args.ref)
+                tip = git(run_root, "rev-parse", f"origin/{run_ref}") or "unknown"
+                if _covered_by_last_sync(marker, tip):
+                    sys.stderr.write(
+                        f"sync:all: skipped repeat trigger for {tip[:12]} already covered by the last sync\n"
+                    )
+                    claimed_path().unlink(missing_ok=True)
+                    continue
+                _write_runner_meta(tip, time.time_ns(), "land")
                 try:
                     again = run_once(
                         run_root,

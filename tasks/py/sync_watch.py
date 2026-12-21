@@ -165,7 +165,8 @@ def check(
                     "--ref",
                     ref,
                     "--sha",
-                    sha,
+                    # sync:now must run even at a covered tip.
+                    "" if mode == "force" else sha,
                 ],
                 check=False,
                 timeout=120,

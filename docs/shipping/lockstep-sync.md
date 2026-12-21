@@ -85,8 +85,11 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   lock past the bounded wait (300 s), the guard starts nothing and exits 75 (`EX_TEMPFAIL`, retryable), which the
   callers report as an ordinary failure.
 - **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
-  `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename, so three rapid lands give exactly two
-  syncs (the running one plus one against the latest `main`). When the checkout has `gate:slot`, only
+  `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename after the current run finishes.
+  It skips a repeat only when the marker's full SHA matches the tip of `origin/main` and `last.json` and `last-success.json`
+  record the same successful run for that SHA, with no held or explicitly selected targets. A failed run still gets
+  a retry. Newer lands coalesce into one run against the latest `main`. `sync:hold --off` and `sync:now` request a run
+  without a SHA, so the runner never skips them as repeats. When the checkout has `gate:slot`, only
   the triggered `ctr-mac` target takes a lane, and only for `container:up`. Other targets can finish even
   if admission fails. If a Mac image builds but setup fails, lockstep retains its verified build metadata
   and retries setup with the same immutable image while its inputs still match.

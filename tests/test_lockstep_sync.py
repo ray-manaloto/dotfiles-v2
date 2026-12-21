@@ -709,8 +709,8 @@ def test_three_rapid_triggers_run_exactly_two_syncs(lk: Env) -> None:
         time.sleep(0.05)
     second = lk.run("trigger", "--sha", "b")
     third = lk.run("trigger", "--sha", "c")
-    assert "exactly one more will run" in second.stdout
-    assert "exactly one more will run" in third.stdout
+    assert "unless the last sync already covers that sha" in second.stdout
+    assert "unless the last sync already covers that sha" in third.stdout
     (lk.fake / "block").unlink()
     lk.idle()
     receipts = sorted((lk.state / "dotfiles-v2/lockstep/receipts").glob("*.json"))
@@ -718,6 +718,28 @@ def test_three_rapid_triggers_run_exactly_two_syncs(lk: Env) -> None:
     assert sum(c.split(" --sha")[0].endswith("pc:sync") for c in lk.calls()) == 2
     assert all(json.loads(p.read_text())["trigger"] == "land" for p in receipts)
     assert lk.last()["gate"].startswith("ungated")
+
+
+@pytest.mark.parametrize("status, count", [("ok", 1), ("failed", 2)])
+def test_repeat_trigger_for_same_sha_retries_only_after_failure(
+    lk: Env, status: str, count: int
+) -> None:
+    sha = git(lk.root, "rev-parse", "origin/main")
+    state = lk.state / "dotfiles-v2/lockstep"
+    if status == "failed":
+        (lk.fake / "rc-pc").write_text("3")
+    (lk.fake / "block").write_text("")
+    try:
+        assert "started in the background" in lk.run("trigger", "--sha", sha).stdout
+        _wait_for(lk.fake / "started-pc")
+        assert lk.run("trigger", "--sha", sha).returncode == 0
+        assert (state / "dirty").exists()  # The running sync can still fail.
+    finally:
+        (lk.fake / "block").unlink()
+    lk.idle()
+    receipts = [json.loads(p.read_text()) for p in (state / "receipts").glob("*.json")]
+    assert len(receipts) == count
+    assert all(r["sha"] == sha and r["status"] == status for r in receipts)
 
 
 def test_two_lands_that_move_main_during_one_running_sync_end_at_the_latest_main(
@@ -734,7 +756,7 @@ def test_two_lands_that_move_main_during_one_running_sync_end_at_the_latest_main
         git(lk.root, "commit", "-q", "--allow-empty", "-m", msg)
         git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
         out = lk.run("trigger", "--sha", git(lk.root, "rev-parse", "HEAD")).stdout
-        assert "exactly one more will run" in out
+        assert "unless the last sync already covers that sha" in out
     latest = git(lk.root, "rev-parse", "origin/main")
     (lk.fake / "block").unlink()
     lk.idle()
@@ -2301,7 +2323,7 @@ def test_trigger_during_foreground_run_produces_followup_sync(lk: Env) -> None:
     try:
         _wait_for(lk.fake / "started-pc")
         trig = lk.run("trigger", "--sha", "newland")
-        assert trig.returncode == 0 and "exactly one more will run" in trig.stdout
+        assert trig.returncode == 0 and "a lock-step sync is running" in trig.stdout
         assert (lk.state / "dotfiles-v2/lockstep/dirty").exists()
         (lk.fake / "block").unlink()
         out, err = fg.communicate(timeout=30)
