@@ -102,6 +102,10 @@ class FleetAdmission(BaseModel):
     """
     Hold while macOS idle plus nice CPU is below this percent.
     """
+    mem_available_min: Annotated[StrictFloat, Field(ge=0.0, le=100.0)]
+    """
+    gate:slot holds while Linux available memory (MemAvailable, narrowed by a cgroup v2 memory.max) is below this percent of the total.
+    """
     load_factor: Annotated[StrictFloat, Field(ge=0.0)]
     """
     agents:launch holds while the 1-minute load average exceeds this multiple of the core count.

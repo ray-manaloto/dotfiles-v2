@@ -1,10 +1,16 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 
+[doctor.checks.openai-upgrade-worker]
+description = "The automatic OpenAI review skips pull requests authored by the mise upgrade worker (D61)."
+run = '''grep -Fxq "      github.event.pull_request.user.login != 'ray-manaloto-mise-upgrade[bot]' &&" .github/workflows/openai-pr-review.yml'''
+timeout = "30s"
+hint = "Exclude the mise upgrade App by PR author in the automatic review condition. A different actor can synchronize the branch."
+
 [doctor.checks.experiential-model-available]
 description = "The managed OpenCode config declares experiential/gpt-6.3-astra:free and fnox carries exactly one proxy rule for api.experientiallabs.ai; the live `opencode models` listing is probed as a warning outside CI/repo scope"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py experiential-model-available"
-hint = "Add the provider/model to unix/home/.config/opencode/opencode.json, keep exactly one [proxy] rule for api.experientiallabs.ai in shared.toml, and run `mise run doctor:explain experiential-model-available`. Details: the opencode-add-model skill."
+hint = "Add the provider/model to unix/home/.config/mise/assets/opencode/common.json, keep exactly one [proxy] rule for api.experientiallabs.ai in shared.toml, and run `mise run doctor:explain experiential-model-available`. Details: the opencode-add-model skill."
 
 [doctor.checks.savant-agent]
 description = "Ephemeral Savant agent (D141): agents/savant.md present with subagent mode, in-file subq-savant #max pin and a permission list exactly equal to the expected contract (catch-all deny per protected action); opencode-savant-review skill+wrapper present; config.toml sync entries present; live model listing and daemon-resolved permissions probed outside CI/repo scope as warnings only"
@@ -16,7 +22,13 @@ hint = "Restore the savant agent file (mode: subagent, model: opencode/subq-sava
 description = "Applicable user plugins match the manifest and Repowise Bash rewriting is disabled (Claude MCP sign-in is the advisory reviewer-plugins-auth)"
 run = "python3 -I -B tasks/py/doctor_checks.py reviewer-plugins"
 timeout = "240s"
-hint = "Run `mise run bootstrap:reviewer-plugins` (and `mise run repowise:guard`). Details: `mise run doctor:explain reviewer-plugins`."
+hint = "Run `mise run bootstrap:reviewer-plugins` and `mise run bootstrap:repowise-guard` (or `mise run repowise:guard`). Details: `mise run doctor:explain reviewer-plugins`."
+
+[doctor.checks.repowise-guard-task]
+description = "The standalone bootstrap:repowise-guard task is present and executable"
+run = "test -x unix/home/.config/mise/tasks/bootstrap/repowise-guard"
+timeout = "30s"
+hint = "Restore the executable task script at unix/home/.config/mise/tasks/bootstrap/repowise-guard."
 
 # Advisory tier (mise has no native warn severity; a check only passes or fails): exits 0 so an
 # owner-only `/mcp` sign-in never fails doctor, and `mise doctor project` hides a passing check's

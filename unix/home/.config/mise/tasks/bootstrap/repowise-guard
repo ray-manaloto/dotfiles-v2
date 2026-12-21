@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Disable Repowise telemetry and auto-approved Bash rewrite hooks in indexed repos"
+#MISE wait_for=["bootstrap:reviewer-plugins"]
+set -euo pipefail
+
+# Never touch host repos during Docker Phase 1b image build.
+if [[ ${MISE_CONFIG_DIR:-} == "/tmp/phase1b" ]]; then
+	exit 0
+fi
+
+lib="$(cd "$(dirname "$0")/../.." && pwd)/lib/reviewer_plugins.py"
+exec python3 -I -B "${lib}" repowise-guard

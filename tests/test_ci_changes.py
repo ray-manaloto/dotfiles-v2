@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -77,6 +78,18 @@ def test_unknown_event_fails_open(capsys):
     assert ci.main(["--event", "workflow_dispatch", "--base", "abc"]) == 0
     out = capsys.readouterr().out
     assert "docs_only=false" in out and "image=true" in out
+
+
+@pytest.mark.parametrize("base", ["", "0" * 40, "f" * 40])
+def test_merge_group_without_a_usable_base_runs_everything(
+    tmp_path, monkeypatch, capsys, base
+):
+    _init_repo(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    assert ci.main(["--event", "merge_group", "--base", base]) == 0
+    out = capsys.readouterr().out
+    assert "docs_only=false" in out and "image=true" in out
+    assert "classified=true" not in out
 
 
 def test_docs_definition_matches_pr_finish_and_openai_workflow():
@@ -299,13 +312,13 @@ def test_rename_out_of_dockerfile_is_seen(tmp_path, monkeypatch):
     assert ci.classify(paths)["docs_only"] is False
 
 
-def test_gate_job_requires_changes_and_accepts_skipped():
-    gate = WORKFLOW.split("image-build-gate:")[1]
-    assert (
-        "needs: [changes, image-build, image-build-export, image-cache-leak-scan, compose-config]"
-        in gate
-    )
-    assert '"${r}" == "skipped"' in gate
+def test_gate_job_requires_changes_and_accepts_skipped(gate):
+    no_image = dict(IMAGE="false", READ_BUILD="skipped", COMPOSE="skipped")
+    assert gate(**no_image) == 0
+    assert gate(**no_image, CHANGES="failure") != 0
+    assert gate(**no_image, LINT="failure") != 0
+    assert gate(**no_image, LINT="cancelled") != 0
+    assert gate(**no_image, LINT="skipped", SKIP_LINT="true") == 0
 
 
 def test_markdown_outside_docs_is_not_light():
@@ -579,6 +592,34 @@ def test_changes_step_uses_base_classifier_for_light_docs_pr(tmp_path):
     assert out["image"] == "false"
 
 
+def test_merge_group_classifies_the_whole_batch_from_its_base(tmp_path):
+    git, env = _init_repo(tmp_path)
+    for name, body in {
+        "tasks/py/ci_changes.py": CI_SCRIPT,
+        "tasks/py/image_inputs.py": IMAGE_INPUTS,
+        "docker/ubuntu/Dockerfile": "FROM scratch\nCOPY input /input\n",
+        "input": "original",
+        "tool.py": "before",
+    }.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+        git("add", name)
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "input").write_text("changed", encoding="utf-8")
+    git("commit", "-qam", "first queued change affects the image")
+    first = git("rev-parse", "HEAD")
+    (tmp_path / "tool.py").write_text("after", encoding="utf-8")
+    git("commit", "-qam", "second change affects lint only")
+
+    single = _run_classify_step(tmp_path, env, "merge_group", first)
+    assert single["docs_only"] == "false" and single["image"] == "false"
+    batch = _run_classify_step(tmp_path, env, "merge_group", base)
+    assert batch["image"] == "true" and batch["classified"] == "true"
+    assert _run_classify_step(tmp_path, env, "merge_group", "f" * 40)["image"] == "true"
+
+
 def test_changes_step_fails_open_on_dispatch_and_zero_base(tmp_path):
     git, env = _init_repo(tmp_path)
     (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
@@ -591,25 +632,89 @@ def test_changes_step_fails_open_on_dispatch_and_zero_base(tmp_path):
         assert out["image"] == "true", (event, base)
 
 
-def test_downstream_jobs_only_skip_when_changes_succeeded(tmp_path):
-    for job_id in ("lint-and-test", "bootstrap-convergence"):
-        job = _job_block(job_id)
-        assert (
-            "if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}"
-            in job
-        ), job_id
-    image_skip = "!cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false')"
-    assert f"if: ${{{{ {image_skip} }}}}" in _job_block("compose-config")
-    for job_id in ("image-build", "image-build-export"):
-        assert f"if: ${{{{ {image_skip} && " in _job_block(job_id), job_id
+def test_queue_reuse_requires_both_jobs_on_the_successful_commit(tmp_path):
+    sha = "a" * 40
+    passed = {"status": "completed", "conclusion": "success"}
+    lint = dict(passed, name="Lint, Gates, and Tests")
+    bootstrap = dict(passed, name="Bootstrap Convergence")
+    run = dict(passed, event="merge_group", headSha=sha, jobs=[lint, bootstrap])
+    script = """
+        timeout() {
+            case "$2 $3 $4" in
+                "gh run list") echo "$RUN_ID" ;;
+                "gh run view") echo "$RUN_JSON" ;;
+                *) return 1 ;;
+            esac
+            [[ "$4" != "$FAIL" ]]
+        }
+    """ + _workflow_step_run("Check merge queue results for this commit")
 
+    def verified(data, run_id="123", fail=""):
+        output = tmp_path / "outputs"
+        output.write_text("")
+        subprocess.run(
+            ["bash", "-c", script],
+            cwd=tmp_path,
+            env={
+                "PATH": os.environ["PATH"],
+                "GITHUB_SHA": sha,
+                "GITHUB_OUTPUT": str(output),
+                "RUN_ID": run_id,
+                "RUN_JSON": json.dumps(data),
+                "FAIL": fail,
+            },
+            check=True,
+            capture_output=True,
+        )
+        return output.read_text()
+
+    assert verified(run) == "verified=true\n"
+    assert not verified(run, run_id="")
+    assert not verified(run, fail="list")
+    assert not verified(run, fail="view")
+    assert not verified(dict(run, event="push"))
+    assert not verified(dict(run, headSha="b" * 40))
+    assert not verified(dict(run, status="in_progress"))
+    assert not verified(dict(run, conclusion="failure"))
+    assert not verified(dict(run, jobs=None))
+    assert not verified(dict(run, jobs=[lint]))
+    assert not verified(dict(run, jobs=[lint, bootstrap, bootstrap]))
+    for result in ("skipped", "cancelled", "failure", None):
+        assert not verified(dict(run, jobs=[dict(lint, conclusion=result), bootstrap]))
+
+
+def test_required_lint_step_rejects_one_unsuccessful_shard(tmp_path):
+    script = _workflow_step_run("Require lint and every shard to succeed")
+    jobs = ["changes", "lint-and-gates", "pytest-1", "pytest-2", "pytest-3", "pytest-4"]
+    results = {name: {"result": "success"} for name in jobs}
+
+    def run():
+        return subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", script],
+            cwd=tmp_path,
+            env={"PATH": os.environ["PATH"], "RESULTS": json.dumps(results)},
+            capture_output=True,
+        ).returncode
+
+    assert run() == 0
+    for status in ("failure", "skipped", "cancelled"):
+        results["pytest-3"]["result"] = status
+        assert run() != 0
+    del results["pytest-3"]
+    assert run() != 0
+
+
+@pytest.fixture
+def gate(tmp_path):
     gate_script = _workflow_step_run(
         "Require every image build and compose check to pass"
     )
 
-    def gate(**overrides: str) -> int:
+    def run(**overrides: str) -> int:
         env = {
             "CHANGES": "success",
+            "LINT": "success",
+            "SKIP_LINT": "false",
             "IMAGE": "true",
             "READ_BUILD": "success",
             "EXPORT_BUILD": "skipped",
@@ -625,8 +730,23 @@ def test_downstream_jobs_only_skip_when_changes_succeeded(tmp_path):
             text=True,
         ).returncode
 
+    return run
+
+
+def test_downstream_jobs_only_skip_when_changes_succeeded(gate):
     assert gate() == 0
     assert gate(CHANGES="failure") != 0
+    assert gate(LINT="failure") != 0
+    assert gate(LINT="skipped") != 0
+    assert (
+        gate(
+            LINT="skipped",
+            SKIP_LINT="true",
+            READ_BUILD="skipped",
+            EXPORT_BUILD="success",
+        )
+        == 0
+    )
     # Exactly one of the reader and exporter builds must run and pass.
     assert gate(READ_BUILD="skipped", EXPORT_BUILD="success") == 0
     assert gate(READ_BUILD="skipped", EXPORT_BUILD="failure") != 0

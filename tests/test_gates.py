@@ -1425,14 +1425,15 @@ def test_worktree_rm_common_dir_and_dcg_hardening(
             check=True,
             capture_output=True,
         )
-        subprocess.run(
+        removed = subprocess.run(
             ["bash", str(worktree_rm)],
             cwd=wt_repo,
             env={**git_env, "usage_slug": "rm-me", "usage_force": "false"},
             capture_output=True,
             text=True,
-            check=True,
+            check=False,
         )
+        assert removed.returncode == 0, removed.stderr
         assert not wt_two.exists()
 
 
@@ -2727,7 +2728,7 @@ def _reviewer_repo(tmp_path: Path, mutate=None) -> Path:
         "unix/home/.config/mise/tasks/bootstrap/reviewer-plugins",
         "unix/home/.config/mise/tasks/repowise/guard",
         "unix/home/.config/mise/tasks/repowise/init",
-        "unix/home/.config/opencode/opencode.json",
+        "unix/home/.config/mise/assets/opencode/common.json",
     ]
     for rel in rels:
         dst = tmp_path / rel
@@ -2763,9 +2764,6 @@ def test_mcp_policy_managed_servers(monkeypatch, tmp_path, server, decision) -> 
         root / "unix/home/.config/mise/assets",
         tmp_path / "unix/home/.config/mise/assets",
     )
-    opencode = tmp_path / "unix/home/.config/opencode"
-    opencode.mkdir(parents=True)
-    shutil.copy2(root / "unix/home/.config/opencode/opencode.json", opencode)
     codex = tmp_path / "unix/home/.config/mise/assets/codex/config-common.toml"
     private_value = "private-" + "transport-value"
     # config-common.toml already declares the (disabled) openaiDeveloperDocs table: drop it so the
@@ -2812,7 +2810,7 @@ def test_mcp_policy_accepts_empty_live_config(monkeypatch, tmp_path) -> None:
 @pytest.mark.parametrize(
     "rel",
     [
-        "unix/home/.config/opencode/opencode.json",
+        "unix/home/.config/mise/assets/opencode/common.json",
         # tomllib.loads("") is {}: an empty managed TOML must fail too.
         "unix/home/.config/mise/assets/codex/config-common.toml",
     ],
@@ -2828,9 +2826,6 @@ def test_mcp_policy_still_fails_on_empty_managed_file(
         root / "unix/home/.config/mise/assets",
         tmp_path / "unix/home/.config/mise/assets",
     )
-    opencode = tmp_path / "unix/home/.config/opencode"
-    opencode.mkdir(parents=True)
-    shutil.copy2(root / "unix/home/.config/opencode/opencode.json", opencode)
     (tmp_path / rel).write_text("  \n", encoding="utf-8")
     errors, _ = doc_mod.check_mcp_policy(tmp_path)
     assert any(f"cannot read declarations in {rel}" in e for e in errors)
@@ -2971,8 +2966,7 @@ def test_mcp_policy_checks_claude_denies_and_opencode_v2_layout(
     data = json.loads(permissions.read_text(encoding="utf-8"))
     data["deniedMcpServers"].remove({"serverName": "github"})
     permissions.write_text(json.dumps(data), encoding="utf-8")
-    opencode = tmp_path / "unix/home/.config/opencode/opencode.json"
-    opencode.parent.mkdir(parents=True)
+    opencode = tmp_path / assets / "opencode/common.json"
     opencode.write_text('{"mcp":{"repowise":{"type":"local"}}}', encoding="utf-8")
     errors, _ = doc_mod.check_mcp_policy(tmp_path)
     assert len(errors) == 2
@@ -5657,10 +5651,10 @@ def test_dotfile_group_parity_uses_effective_replacements(tmp_path: Path) -> Non
     ), errors
 
 
-def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
+def test_claude_model_routing_requires_opus_policy_without_advisor(
     tmp_path, monkeypatch
 ) -> None:
-    """The check fails when settings-common.json loses either value, ignores unregistered assets, and passes on the real repo."""
+    """The fragment carries the whole policy, an unregistered asset cannot mask it, and the live subset ignores /model and /effort picks."""
     doc_mod = _load_task_module("doctor_checks")
     monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
     errors, _ = doc_mod.check_claude_model_routing(Path(__file__).resolve().parents[1])
@@ -5668,26 +5662,58 @@ def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     assets = tmp_path / "unix/home/.config/mise/assets/claude"
     assets.mkdir(parents=True)
     common = assets / "settings-common.json"
-    common.write_text(
-        '{"advisorModel": "opus", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "haiku"}}'
-    )
+    good = {
+        "model": "opus",
+        "modelSettings": {
+            m: {"effortLevel": "medium"}
+            for m in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2")
+        },
+        "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "opus"},
+    }
+    # The D148 shape this policy replaces.
+    old = {
+        **good,
+        "model": "sonnet",
+        "advisorModel": "fable",
+        "effortLevel": "medium",
+        "modelSettings": {
+            **good["modelSettings"],
+            "claude-fable-5-2": {"effortLevel": "high"},
+        },
+        "env": {
+            "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
+            "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1",
+        },
+    }
+    common.write_text(json.dumps(old))
     # An unregistered asset with the right values must not mask the real fragment.
-    (assets / "other.json").write_text(
-        '{"advisorModel": "fable", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}}'
-    )
+    (assets / "other.json").write_text(json.dumps(good))
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
     assert [e.split(" expected")[0] for e in errors] == [
-        "claude-model-routing: settings-common.json advisorModel='opus',",
-        "claude-model-routing: settings-common.json env.CLAUDE_CODE_SUBAGENT_MODEL='haiku',",
+        "claude-model-routing: settings-common.json model='sonnet',",
+        "claude-model-routing: settings-common.json modelSettings.claude-fable-5-2.effortLevel='high',",
+        "claude-model-routing: settings-common.json advisorModel='fable',",
+        "claude-model-routing: settings-common.json effortLevel='medium',",
+        "claude-model-routing: settings-common.json env.CLAUDE_CODE_SUBAGENT_MODEL='sonnet',",
+        "claude-model-routing: settings-common.json env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE='1',",
     ], errors
-    common.write_text('{"env": "oops"}')
+    common.write_text('{"env": "oops", "modelSettings": []}')
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
-    assert len(errors) == 2 and all("expected" in e for e in errors), errors
-    common.write_text(
-        '{"advisorModel": "fable", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}}'
-    )
+    assert len(errors) == 5 and all("expected" in e for e in errors), errors
+    common.write_text(json.dumps(good))
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
     assert errors == []
+    # Live: a /model fable pick and its saved effort pass; a leftover advisor does not.
+    live = {
+        **good,
+        "model": "fable",
+        "modelSettings": {"claude-fable-5-2": {"effortLevel": "high"}},
+    }
+    routing_errors = doc_mod._claude_model_routing_errors
+    assert routing_errors("live", live, doc_mod._CLAUDE_MODEL_ROUTING_LIVE) == []
+    assert routing_errors(
+        "live", {**live, "advisorModel": "fable"}, doc_mod._CLAUDE_MODEL_ROUTING_LIVE
+    ) == ["claude-model-routing: live advisorModel='fable', expected absent"]
 
 
 def test_agents_config_links_flags_dangling_symlink(tmp_path: Path) -> None:
@@ -6241,7 +6267,7 @@ def test_pr_ship_git_adapter_maps_signal_to_shell_exit_status(tmp_path) -> None:
     assert observed.read_text(encoding="ascii") == "143"
 
 
-@pytest.mark.parametrize("lane", ["s1", "s5"])
+@pytest.mark.parametrize("lane", ["s1", "s5", "s12"])
 def test_pr_ship_successful_noop_push_releases_lane(tmp_path, lane: str) -> None:
     """A successful up-to-date Git push is still the release boundary, on every lane."""
     ship_case = tmp_path / "ship"

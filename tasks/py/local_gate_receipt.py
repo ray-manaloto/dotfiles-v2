@@ -1,4 +1,4 @@
-"""Reuse a successful local hk + repo doctor run for the same clean worktree and commit."""
+"""Reuse a successful worktree gate at its clean head or across proven main merges."""
 
 from __future__ import annotations
 
@@ -99,13 +99,31 @@ def clean_head(cwd: Path) -> str:
     return head
 
 
-def matches(receipt: Path, head: str) -> bool:
+def qualified_source(receipt: Path, head: str, repo_root: Path) -> str:
     if not head or os.environ.get("CI"):
+        return ""
+    base = os.environ.get("DOTFILES_PR_BASE", os.environ.get("SHIPKIT_BASE", "main"))
+    helper = Path(__file__).resolve().with_name("pr_ship_receipts.py")
+    if not helper.is_file():
+        # Older standalone copies have no lineage proof. Only exact hits can qualify.
+        try:
+            return head if receipt.read_bytes() == (head + "\n").encode("ascii") else ""
+        except OSError:
+            return ""
+    proof = runpy.run_path(str(helper))
+    return proof["gate_source"](repo_root, receipt, head, base)
+
+
+def reuse_gates(receipt: Path, head: str, repo_root: Path) -> bool:
+    source = qualified_source(receipt, head, repo_root)
+    if not source:
         return False
-    try:
-        return receipt.read_bytes() == (head + "\n").encode("ascii")
-    except OSError:
-        return False
+    if clean_head(repo_root) != head:
+        sys.exit(
+            "Worktree or HEAD changed during local shipping gates. Run them on the new clean head."
+        )
+    sys.stdout.write(f"Local hk, pytest and repo doctor already passed for {source}.\n")
+    return True
 
 
 SUITE_SLOTTED_ENV = "DOTFILES_SUITE_SLOTTED"
@@ -136,7 +154,7 @@ def enter_slot(receipt: Path, pytest_args: list[str], repo_root: Path) -> None:
     Skipped when the run would only report an existing receipt."""
     if os.environ.get(SUITE_SLOTTED_ENV) == "1" or not slot_wanted():
         return
-    if not pytest_args and matches(receipt, clean_head(repo_root)):
+    if not pytest_args and qualified_source(receipt, clean_head(repo_root), repo_root):
         return
     os.environ[SUITE_SLOTTED_ENV] = "1"
     argv = slotted(
@@ -152,8 +170,16 @@ def enter_slot(receipt: Path, pytest_args: list[str], repo_root: Path) -> None:
     os.execv(argv[0], argv)
 
 
+def pytest_environment(env: dict[str, str]) -> dict[str, str]:
+    """Keep the stack base through qualification, never inside nested test repositories."""
+    return {
+        k: v for k, v in env.items() if k not in ("DOTFILES_PR_BASE", "SHIPKIT_BASE")
+    }
+
+
 def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
     enter_slot(receipt, pytest_args, repo_root)
+    env = pytest_environment(os.environ.copy())
     command = [
         "uv",
         "run",
@@ -181,18 +207,18 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
         )
     ):
         return subprocess.run(
-            command, close_fds=False, check=False, cwd=repo_root
+            command, close_fds=False, check=False, cwd=repo_root, env=env
         ).returncode
     head = clean_head(repo_root)
     if not head or hidden_input_error(repo_root):
         return subprocess.run(
-            command, close_fds=False, check=False, cwd=repo_root
+            command, close_fds=False, check=False, cwd=repo_root, env=env
         ).returncode
     try:
         lock = receipt.with_suffix(".lock").open("a")
     except OSError:
         return subprocess.run(
-            command, close_fds=False, check=False, cwd=repo_root
+            command, close_fds=False, check=False, cwd=repo_root, env=env
         ).returncode
     with lock:
         try:
@@ -203,12 +229,12 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
             )
         except OSError:
             return subprocess.run(
-                command, close_fds=False, check=False, cwd=repo_root
+                command, close_fds=False, check=False, cwd=repo_root, env=env
             ).returncode
-        if matches(receipt, head) and clean_head(repo_root) == head:
-            sys.stdout.write(f"Full pytest already passed for {head}.\n")
+        source = qualified_source(receipt, head, repo_root)
+        if source and clean_head(repo_root) == head:
+            sys.stdout.write(f"Full pytest already passed for {source}.\n")
             return 0
-        env = os.environ.copy()
         env.pop("UV_WORKING_DIR", None)
         subprocess.run(command, close_fds=False, check=True, cwd=repo_root, env=env)
         if clean_head(repo_root) != head:
@@ -340,14 +366,7 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
         if not head:
             sys.exit("Local shipping gates require a clean, committed worktree.")
         env = gate_input_environment(repo_root)
-        if matches(receipt, head):
-            if clean_head(repo_root) != head:
-                sys.exit(
-                    "Worktree or HEAD changed during local shipping gates. Run them on the new clean head."
-                )
-            sys.stdout.write(
-                f"Local hk, pytest and repo doctor already passed for {head}.\n"
-            )
+        if reuse_gates(receipt, head, repo_root):
             return 0
         with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
             junit = Path(tmp) / "hk.xml"
@@ -368,8 +387,8 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
                 sys.exit(
                     "hk did not record a passing pytest step. No local gates receipt issued."
                 )
-            if not env.get("CI") and not matches(
-                receipt.with_name("dotfiles-local-pytest-v2"), head
+            if not env.get("CI") and not qualified_source(
+                receipt.with_name("dotfiles-local-pytest-v2"), head, repo_root
             ):
                 sys.exit(
                     "The full pytest run did not qualify this commit. No local gates receipt issued."
@@ -457,7 +476,7 @@ def macos_pytest(extra: list[str], env: dict[str, str], repo_root: Path):
         env={
             **{
                 k: v
-                for k, v in env.items()
+                for k, v in pytest_environment(env).items()
                 if k not in ("UV_WORKING_DIR", "UV_ENV_FILE")
             },
             "DOTFILES_GATE_NO_AUTO_SLOT": "1",
@@ -521,6 +540,23 @@ LOCAL_ADVICE = (
 )
 
 
+def release_lane_for_remote_wait() -> None:
+    """Free an inherited Mac gate lane once the Mac-local legs are done: the remote legs only wait on the guest.
+
+    A standalone `gate:slot -- mise run pr:ship-gates` otherwise held its lane idle for the whole remote run. Under
+    pr:ship (`DOTFILES_GATE_KEEP_LANE=1`, set by tasks/pr/ship-gates) the lane is kept for the push that follows."""
+    if os.environ.get("DOTFILES_GATE_KEEP_LANE") == "1":
+        return
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import gate_slot
+
+    lane = gate_slot.release_held()
+    if lane:
+        sys.stdout.write(
+            f"Released gate lane {lane}: the remote legs use no CPU on this machine.\n"
+        )
+
+
 def run_remote_gates(receipt: Path, repo_root: Path) -> int:
     """Same receipt as run_gates, but hk (all but the host-judging steps) and repo doctor ran in the Linux guest.
 
@@ -543,10 +579,7 @@ def run_remote_gates(receipt: Path, repo_root: Path) -> int:
         if not head:
             sys.exit("Local shipping gates require a clean, committed worktree.")
         env = gate_input_environment(repo_root)
-        if matches(receipt, head):
-            sys.stdout.write(
-                f"Local hk, pytest and repo doctor already passed for {head}.\n"
-            )
+        if reuse_gates(receipt, head, repo_root):
             return 0
         workdir = None
         try:
@@ -555,6 +588,7 @@ def run_remote_gates(receipt: Path, repo_root: Path) -> int:
             with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
                 run_host_steps(env, repo_root, Path(tmp))
                 run_macos_host_tests(env, repo_root, Path(tmp))
+            release_lane_for_remote_wait()
             workdir = legs.make_workdir(receipt.parent / "gate-remote", head)
             reasons, scratch = legs.run_remote_legs(repo_root, head, guest, workdir)
         except legs.RemoteLegsError as exc:
@@ -604,19 +638,26 @@ def main(mode: str, pytest_args: list[str] | None = None) -> int:
     if mode == "remote":
         return run_remote_gates(receipt, repo_root)
     head = clean_head(repo_root)
-    if not matches(receipt, head):
+    source = qualified_source(receipt, head, repo_root)
+    if not source:
         return 1
     refs: list[list[str]] | None = None
     if mode == "push":
         refs = [line.split() for line in sys.stdin]
         if not refs or any(len(ref) != 4 or ref[1] != head for ref in refs):
             return 1
+        if source != head:
+            branch = git("symbolic-ref", "HEAD", cwd=repo_root)
+            if os.environ.get("DOTFILES_PR_BASE") != "main" or any(
+                ref[2] != branch for ref in refs
+            ):
+                return 1
     env = os.environ.copy()
     validate_mutable_hk_inputs(env, repo_root)
     validate_hk_plan(env, repo_root)
     if clean_head(repo_root) != head:
         return 1
-    sys.stdout.write(f"Using successful local gates for {head}.\n")
+    sys.stdout.write(f"Using successful local gates for {source}.\n")
     return 0
 
 

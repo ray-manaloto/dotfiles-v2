@@ -3,6 +3,7 @@ against fake herdr/hc, and the agent-tabs-launched-right audit. Never touches th
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -219,6 +220,27 @@ def test_refuses_a_prompt_that_does_not_name_its_handoff(world: dict) -> None:
     _refusal(_check(world, space="spc1"), "does not name its handoff")
 
 
+def test_launch_and_watcher_cannot_enter_the_worktree_together(world, monkeypatch):
+    plan = _check(world, space="spc1")
+    assert not plan.reasons
+    monkeypatch.setenv("DOTFILES_TRUSTED_ROOT", str(al.REPO))
+    monkeypatch.setattr(al, "state_dir", lambda: world["state"])
+    monkeypatch.setattr(al, "check", lambda *a, **kw: plan)
+    with (world["worktree"] / ".git").open("rb") as watcher:
+
+        def launch(_plan):
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(watcher, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return 0
+
+        monkeypatch.setattr(al, "launch", launch)
+        fcntl.flock(watcher, fcntl.LOCK_EX)
+        assert al.main(["demo"]) == al.EX_REFUSED
+        fcntl.flock(watcher, fcntl.LOCK_UN)
+        assert al.main(["demo"]) == 0
+        fcntl.flock(watcher, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def test_refuses_without_a_wt_worktree(world: dict) -> None:
     _git(world["main"], "worktree", "remove", "--force", str(world["worktree"]))
     _refusal(_check(world, space="spc1"), "no worktree on branch wt/demo")
@@ -348,6 +370,7 @@ def test_resource_admission_admits_under_low_pressure() -> None:
         ({"mem_level": 4.0}, 1.0, "memory pressure level 4"),
         ({"psi_cpu": 90.0}, 1.0, "psi-cpu 90.0%"),
         ({"cpu_available": 7.9}, 1.0, "idle+nice 7.9%"),
+        ({"mem_available": 14.9}, 1.0, "available memory 14.9%"),
         ({"disk_percent": 95.0}, 1.0, "disk 95% used"),
         ({}, 17.0, "exceeds 2x 8 cores"),
         ({}, None, "load average unavailable"),
@@ -401,13 +424,14 @@ def test_resource_admission_uses_the_gate_reason_when_no_metric_names_it() -> No
 def test_parse_gate_signals_reads_the_status_line() -> None:
     text = (
         "slots dir: /x (load 3.5 (0.4/core, advisory), cpu idle+nice 12.5%, cpu-psi 80.0%, "
-        "mem-psi 20.0%, mem-pressure-level 2; disk / 50% used (fail at 95%); admission: open; 3 lanes)\n"
+        "mem-psi 20.0%, mem-available 63.5%, mem-pressure-level 2; disk / 50% used (fail at 95%); admission: open; 3 lanes)\n"
     )
     assert al.parse_gate_signals(text) == {
         "load": 3.5,
         "cpu_available": 12.5,
         "psi_cpu": 80.0,
         "psi_mem": 20.0,
+        "mem_available": 63.5,
         "mem_level": 2.0,
         "disk_percent": 50.0,
     }
@@ -1491,6 +1515,7 @@ GOOD_ADMISSION = {
     "psi_mem_max": 25,
     "mem_level_max": 4,
     "cpu_available_min": 8,
+    "mem_available_min": 15,
     "load_factor": 2,
 }
 

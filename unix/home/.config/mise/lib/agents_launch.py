@@ -71,6 +71,7 @@ ADMISSION_KEYS = (
     "psi_mem_max",
     "mem_level_max",
     "cpu_available_min",
+    "mem_available_min",
     "load_factor",
 )
 
@@ -216,7 +217,7 @@ def _inside(path: str, root: str) -> bool:
 def tab_name(where: object) -> str:
     """`where` in `hc ls --json` is "<space> / <tab>"."""
     text = where if isinstance(where, str) else ""
-    return text.split(" / ", 1)[1] if " / " in text else text
+    return text.rsplit(" / ", 1)[-1]
 
 
 def local_terminals(hc_ls: object) -> list[dict]:
@@ -280,6 +281,7 @@ def parse_gate_signals(text: str) -> dict:
         ("cpu_available", r"cpu idle\+nice (\d+(?:\.\d+)?)%"),
         ("psi_cpu", r"cpu-psi (\d+(?:\.\d+)?)%"),
         ("psi_mem", r"mem-psi (\d+(?:\.\d+)?)%"),
+        ("mem_available", r"mem-available (\d+(?:\.\d+)?)%"),
         ("mem_level", r"mem-pressure-level (\d+(?:\.\d+)?)"),
         ("disk_percent", r"; disk \S+ (\d+(?:\.\d+)?)% used"),
     ):
@@ -301,7 +303,7 @@ def resource_admission(
     """(refusals, warnings) for launching one more agent tab under current host pressure.
 
     Utilization-bound: refuses, naming the metric, when a gate_slot signal crosses its threshold
-    (psi_mem, macOS mem_level, psi_cpu, macOS cpu_available, disk use, or load over the load_factor x
+    (psi_mem, Linux mem_available, macOS mem_level, psi_cpu, macOS cpu_available, disk use, or load over the load_factor x
     cores). Signals are absent (None) on platforms that do not publish them and then never refuse,
     exactly as in gate_slot.blocked_reason. `gate_pressure_reason` is gate:slot's own admission-closed
     reason: when no parsed metric names the pressure (for example a DOTFILES_GATE_* threshold
@@ -330,6 +332,11 @@ def resource_admission(
     if psi_mem is not None and psi_mem >= limits["psi_mem_max"]:
         pressure.append(
             f"memory pressure mem-psi {psi_mem:.1f}% >= {limits['psi_mem_max']:g}% (gate_slot threshold)"
+        )
+    mem_available = _num("mem_available")
+    if mem_available is not None and mem_available < limits["mem_available_min"]:
+        pressure.append(
+            f"available memory {mem_available:.1f}% < {limits['mem_available_min']:g}% (gate_slot threshold)"
         )
     mem_level = _num("mem_level")
     if mem_level is not None and mem_level >= limits["mem_level_max"]:
@@ -1357,7 +1364,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write("agents:launch: dry run, all preconditions hold; would run:\n")
         sys.stdout.write(json.dumps(tab_new_argv(plan)) + "\n")
         return 0
-    return launch(plan)
+    # The watcher takes the same linked Git file exclusively before inspecting live tabs.
+    # Hold it until the new tab is visible to that scan, without blocking unrelated launches.
+    try:
+        marker = (Path(plan.worktree) / ".git").open("rb")
+    except OSError as exc:
+        sys.stderr.write(
+            f"agents:launch: cannot protect the worktree: {exc.strerror}\n"
+        )
+        return EX_REFUSED
+    with marker:
+        try:
+            fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.stderr.write(
+                "agents:launch: refused: sync:watch is landing this worktree\n"
+            )
+            return EX_REFUSED
+        return launch(plan)
 
 
 if __name__ == "__main__":

@@ -68,10 +68,9 @@ def number(raw):
 
 
 def journal(pr):
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    folder = state / "dotfiles-v2/land"
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return folder / f"{number(pr)}.json"
+    path = pr_finish.land_journal_path(number(pr))
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
 
 
 @contextlib.contextmanager
@@ -303,12 +302,20 @@ def work(path, binary, report):
             # This process exits after the handoff. Capture inherited child diagnostics too.
             os.dup2(log.fileno(), sys.stderr.fileno())
             if record["status"] != "success":
-                record["status"] = "running"
-                write_json(path, record)
-                print(f"Starting land #{record['pr']} from {Path.cwd()}", file=log)
                 try:
-                    finish(record, binary, log, path)
-                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    # The parent's claim ends when its tab exits. Keep the checkout
+                    # protected for the lifetime of this worker, including --resume.
+                    with pr_finish.land_claim(Path(record["main"]), None):
+                        record["status"] = "running"
+                        write_json(path, record)
+                        print(f"Starting land #{record['pr']}", file=log)
+                        finish(record, binary, log, path)
+                except (
+                    OSError,
+                    ValueError,
+                    subprocess.SubprocessError,
+                    pr_finish.Fail,
+                ) as exc:
                     print(f"Land failed: {exc}", file=log)
                     record.update(status="failed", error=str(exc))
                 else:

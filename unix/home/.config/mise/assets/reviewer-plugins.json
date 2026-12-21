@@ -4,7 +4,6 @@
       "astral-sh": "astral-sh/claude-code-plugins",
       "claude-community": "anthropics/claude-plugins-community",
       "claude-plugins-official": "anthropics/claude-plugins-official",
-      "dotfiles": "ray-manaloto/dotfiles",
       "egm": "google/elephant-goldfish-model",
       "gemini-skills": "google-gemini/gemini-skills",
       "graphify": "Graphify-Labs/graphify-claude-plugin",
@@ -36,8 +35,7 @@
       "plugin-dev@claude-plugins-official",
       "repowise@repowise",
       "skills@ray-manaloto-skills",
-      "tokeneconomizer@tokeneconomizer",
-      "typescript-native-lsp@dotfiles"
+      "tokeneconomizer@tokeneconomizer"
     ],
     "connected_mcps": [
       "plugin:coderabbit:coderabbit",
@@ -120,8 +118,8 @@
         "sha256": "ac888c9bc8cdf0965fa3033e33c4e5391b1fdc881b1c8566ced20b41dd33a71f"
       },
       "google-cloud-developer": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/google-cloud-developer/google-cloud-developer.zip?v=9eb50fc006b3",
-        "sha256": "9eb50fc006b388d8c9f58d14e738b5d658e0691fe796728a29badbad1a277de7"
+        "archive": "https://www.gstatic.com/antigravity/plugins/google-cloud-developer/google-cloud-developer.zip?v=a2aa10b57357",
+        "sha256": "a2aa10b57357f852a70cfaaeeb1b5e152a062a63bea3bc3c6a0accb4a2500b74"
       },
       "graphify": "https://github.com/Graphify-Labs/graphify-antigravity",
       "gsheets": {

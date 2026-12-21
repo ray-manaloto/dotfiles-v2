@@ -44,6 +44,7 @@ def env_for(slots: Path, load: float | str = 5, **extra: str) -> dict[str, str]:
         DOTFILES_GATE_PSI_MEM="1",
         DOTFILES_GATE_MEMPRESSURE="1",
         DOTFILES_GATE_CPU_AVAILABLE="50",
+        DOTFILES_GATE_MEM_AVAILABLE="50",
         DOTFILES_GATE_NCPU="10",
         DOTFILES_GATE_DISK_USED="10",
         DOTFILES_GATE_TEST_HOOKS="1",
@@ -146,14 +147,9 @@ def test_first_eligible_lane_is_s1(tmp_path: Path, load: float, lane: str) -> No
     assert res.stdout.split() == [f"{lane}.lock"]
 
 
-@pytest.mark.parametrize(
-    ("cores", "available_lanes", "workers"),
-    [("2", 1, 2), ("4", 2, 2), ("8", 3, 2), ("12", 3, 4)],
-)
-# On macOS one lane per two physical cores, up to five (the stub sets the core count); Linux keeps three.
-def test_hardware_worker_budget(
-    tmp_path: Path, cores: str, available_lanes: int, workers: int
-) -> None:
+@pytest.mark.parametrize("cores", ["2", "4", "8", "12"])
+# One lane per two cores: the stub is the Mac physical core count, or the Linux budget (half of nproc).
+def test_hardware_worker_budget(tmp_path: Path, cores: str) -> None:
     slots = tmp_path / "slots"
     env = {
         "DOTFILES_GATE_NCPU": cores,
@@ -161,10 +157,10 @@ def test_hardware_worker_budget(
         "DOTFILES_GATE_LANE_COUNT": "5",
     }
     ran = gate(slots, 130, "--", "printenv", "PYTEST_XDIST_AUTO_NUM_WORKERS", **env)
-    expected = min(6, int(cores)) if sys.platform == "darwin" else workers
-    assert ran.returncode == 0 and ran.stdout.strip() == str(expected)
-    if sys.platform == "darwin":
-        available_lanes = min(5, int(cores) // 2)
+    assert ran.returncode == 0 and ran.stdout.strip() == str(min(6, int(cores)))
+    available_lanes = min(
+        5, int(cores) // 2 if sys.platform == "darwin" else int(cores)
+    )
     assert gate(slots, 130, "--status", **env).stdout.count(": free") == available_lanes
 
 
@@ -172,8 +168,8 @@ def test_hardware_worker_budget(
     ("gated", "ncpus", "inherited", "expected"),
     [
         (False, "", None, "6"),
-        (True, "12", None, "6" if sys.platform == "darwin" else "4"),
-        (True, "8", None, "6" if sys.platform == "darwin" else "2"),
+        (True, "12", None, "6"),
+        (True, "8", None, "6"),
         (True, "12", "2", "2"),
     ],
 )
@@ -341,14 +337,12 @@ def test_lane_admission_is_by_holder_count_even_at_load_130(
 
 
 @pytest.mark.parametrize("free", [True, False])
-def test_host_lane_ceiling_is_five_on_macos_three_on_linux(
-    tmp_path: Path, free: bool
-) -> None:
-    """Ten stubbed cores allow five Mac lanes and three Linux lanes; the next gate waits."""
+def test_host_lane_ceiling_with_ten_stubbed_cores(tmp_path: Path, free: bool) -> None:
+    """Ten stubbed cores allow five Mac lanes and ten Linux lanes (a budget of ten is twenty threads); the next gate waits."""
     slots = tmp_path / "slots"
     slots.mkdir()
-    limit = 5 if sys.platform == "darwin" else 3
-    wide = {"DOTFILES_GATE_LANE_COUNT": "5"}
+    limit = 5 if sys.platform == "darwin" else 10
+    wide = {"DOTFILES_GATE_LANE_COUNT": "12"}
     assert f"; {limit} lanes)" in gate(slots, 5, "--status", **wide).stdout
     held = [f"s{n}" for n in range(1, limit + (0 if free else 1))]
     fds = [hold_lane(slots, lane) for lane in held]
@@ -366,6 +360,7 @@ def test_host_lane_ceiling_is_five_on_macos_three_on_linux(
     [
         ({"DOTFILES_GATE_PSI_CPU": "95"}, "cpu pressure 95.0%"),
         ({"DOTFILES_GATE_PSI_MEM": "30"}, "memory pressure 30.0%"),
+        ({"DOTFILES_GATE_MEM_AVAILABLE": "5"}, "available memory 5.0% < 15%"),
         ({"DOTFILES_GATE_MEMPRESSURE": "4"}, "memory pressure level 4"),
         (
             {"DOTFILES_GATE_CPU_AVAILABLE": "2"},
@@ -503,16 +498,23 @@ def test_only_one_concurrent_waiter_can_consume_a_grant(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("siblings", "workers"), [(0, 6), (1, 4), (2, 2), (3, 2), (4, 2)]
+    ("cores", "siblings", "workers"),
+    [
+        ("10", 0, 6),
+        ("10", 1, 4),
+        ("10", 2, 2),
+        ("10", 3, 2),
+        ("10", 4, 2),
+        ("12", 11, 1),
+    ],
 )
-@pytest.mark.macos_host
-@pytest.mark.skipif(sys.platform != "darwin", reason="Mac capacity policy")
-def test_mac_sizes_new_suite_by_busy_siblings(
-    tmp_path: Path, siblings: int, workers: int
+def test_new_suite_sized_by_busy_siblings(
+    tmp_path: Path, cores: str, siblings: int, workers: int
 ) -> None:
+    """Both platforms: six, four or two workers, then the budget shared among busy lanes, never below one."""
     slots = tmp_path / "slots"
     slots.mkdir()
-    held = [hold_lane(slots, lane) for lane in ("s2", "s3", "s4", "s5")[:siblings]]
+    held = [hold_lane(slots, f"s{n}") for n in range(2, 2 + siblings)]
     try:
         result = gate(
             slots,
@@ -520,8 +522,8 @@ def test_mac_sizes_new_suite_by_busy_siblings(
             "--",
             "printenv",
             "PYTEST_XDIST_AUTO_NUM_WORKERS",
-            DOTFILES_GATE_NCPU="10",
-            DOTFILES_GATE_LANE_COUNT="5",
+            DOTFILES_GATE_NCPU=cores,
+            DOTFILES_GATE_LANE_COUNT="1",
             PYTEST_XDIST_AUTO_NUM_WORKERS="6",
         )
         assert result.returncode == 0 and result.stdout.strip() == str(workers)
@@ -1462,6 +1464,132 @@ def test_refused_grant_remains_usable(
     )
 
 
+@pytest.mark.parametrize(
+    ("platform", "cores", "lanes"),
+    [
+        ("linux", 12, 12),
+        ("linux", 20, 12),
+        ("linux", 2, 2),
+        ("linux", 1, 1),
+        ("darwin", 12, 5),
+        ("darwin", 4, 2),
+    ],
+)
+def test_lane_limit_is_one_lane_per_two_cores(
+    monkeypatch: pytest.MonkeyPatch, platform: str, cores: int, lanes: int
+) -> None:
+    """Linux budget = nproc // 2, so the 24-thread host gets twelve lanes; macOS caps at five physical-core pairs."""
+    mod = load_module("gate_slot")
+    monkeypatch.setattr(mod.sys, "platform", platform)
+    monkeypatch.setattr(mod, "cpu_budget", lambda: cores)
+    monkeypatch.setattr(mod, "mac_physical_cores", lambda: cores)
+    assert mod.lane_limit() == lanes
+
+
+def test_release_held_frees_only_a_valid_inherited_lane(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = load_module("gate_slot")
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    monkeypatch.setenv("DOTFILES_GATE_SLOTS_DIR", str(slots))
+    monkeypatch.delenv("DOTFILES_GATE_HELD", raising=False)
+    assert mod.release_held() is None
+    fd = hold_lane(slots, "s12")
+    try:
+        monkeypatch.setenv("DOTFILES_GATE_HELD", f"s12:{fd}")
+        assert busy(slots / "s12.lock")
+        assert mod.release_held() == "s12"
+        assert not busy(slots / "s12.lock")
+        assert mod.release_held() is None  # already released: never re-taken
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize(
+    ("levels", "expected"),
+    [
+        ({}, 40.0),  # no cgroup files: host meminfo
+        ({"": ("max", "1", None)}, 40.0),  # unlimited cgroup
+        (
+            {"": (str(8 << 30), str(6 << 30), None)},
+            25.0,
+        ),  # 8 GiB guest, 6 GiB used: tighter than the host
+        # 8 GiB guest at 7.5 GiB charged, 2.5 GiB of it inactive page cache: 5 GiB used, 37.5% left.
+        ({"": (str(8 << 30), str(15 << 29), str(5 << 29))}, 37.5),
+        (
+            {"": (str(64 << 30), str(1 << 30), None)},
+            40.0,
+        ),  # a roomy limit never raises the host share
+        # Only an ancestor of this process's cgroup is limited: 2 GiB with 1.9 GiB used.
+        ({"a": (str(20 << 30), str(19 << 30), None)}, 5.0),
+    ],
+)
+def test_linux_available_memory_is_the_tightest_of_host_and_cgroups(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    levels: dict[str, tuple[str, str, str | None]],
+    expected: float,
+) -> None:
+    mod = load_module("gate_slot")
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(
+        f"MemTotal:       {16 << 20} kB\nMemFree: 1 kB\nMemAvailable:   {(16 << 20) * 2 // 5} kB\n"
+    )
+    mount = tmp_path / "cgroup"
+    (mount / "a" / "b").mkdir(parents=True)
+    for rel, (limit, current, inactive) in levels.items():
+        level = mount / rel
+        (level / "memory.max").write_text(limit + "\n")
+        (level / "memory.current").write_text(current + "\n")
+        if inactive is not None:
+            (level / "memory.stat").write_text(
+                f"anon 1\ninactive_file {inactive}\nactive_file 1\n"
+            )
+    own = tmp_path / "self-cgroup"
+    own.write_text("0::/a/b\n")
+    monkeypatch.delenv("DOTFILES_GATE_MEM_AVAILABLE", raising=False)
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    monkeypatch.setenv("DOTFILES_GATE_PROC_MEMINFO", str(meminfo))
+    monkeypatch.setenv("DOTFILES_GATE_CGROUP", str(mount))
+    monkeypatch.setenv("DOTFILES_GATE_PROC_SELF_CGROUP", str(own))
+    assert mod.mem_available_percent() == pytest.approx(expected)
+
+
+def test_scarce_host_memory_holds_even_with_a_roomy_cgroup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """4 GiB free on a 64 GiB host is 6.25%, not 50% of an idle 8 GiB cgroup."""
+    mod = load_module("gate_slot")
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemTotal: {64 << 20} kB\nMemAvailable: {4 << 20} kB\n")
+    mount = tmp_path / "cgroup"
+    mount.mkdir()
+    (mount / "memory.max").write_text(str(8 << 30))
+    (mount / "memory.current").write_text("0")
+    own = tmp_path / "self-cgroup"
+    own.write_text("0::/\n")
+    monkeypatch.delenv("DOTFILES_GATE_MEM_AVAILABLE", raising=False)
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    monkeypatch.setenv("DOTFILES_GATE_PROC_MEMINFO", str(meminfo))
+    monkeypatch.setenv("DOTFILES_GATE_CGROUP", str(mount))
+    monkeypatch.setenv("DOTFILES_GATE_PROC_SELF_CGROUP", str(own))
+    assert mod.mem_available_percent() == pytest.approx(6.25)
+
+
+def test_unreadable_meminfo_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = load_module("gate_slot")
+    (tmp_path / "meminfo").write_text("MemTotal: 1 kB\n")
+    monkeypatch.delenv("DOTFILES_GATE_MEM_AVAILABLE", raising=False)
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    monkeypatch.setenv("DOTFILES_GATE_PROC_MEMINFO", str(tmp_path / "meminfo"))
+    with pytest.raises(SystemExit) as exc:
+        mod.mem_available_percent()
+    assert exc.value.code == 70
+
+
 def test_linux_cpu_budget_ignores_openmp_limits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1495,9 +1623,7 @@ def test_oversized_worker_override_does_not_crash_the_gate(tmp_path: Path) -> No
         "PYTEST_XDIST_AUTO_NUM_WORKERS",
         **env,
     )
-    assert ran.returncode == 0 and ran.stdout.strip() == (
-        "6" if sys.platform == "darwin" else "2"
-    )
+    assert ran.returncode == 0 and ran.stdout.strip() == "6"
 
 
 def heavy_run(
@@ -1568,6 +1694,7 @@ def registry_json(disk_fail_percent: int) -> str:
                 "psi_mem_max": 25,
                 "mem_level_max": 4,
                 "cpu_available_min": 8,
+                "mem_available_min": 15,
                 "load_factor": 2,
             },
         }

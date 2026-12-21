@@ -40,7 +40,7 @@ writing-for-agents. The slash command is user-only, so the agent follows the fil
    and any existing checker (`git grep -n "Research checked"`).
 3. Brief template fix: the lead and shepherd brief template (task-agent-brief or the shepherd launch prompt) embeds the
    8-route requirement. Remove the need to restate it.
-Gates via gate:pc until sanctioned-shim-shrink lands; pr:ship to READY; the lead merges.
+Gates via `gate:slot` and `pr:ship-gates` per task-agent-brief step 4; pr:ship to READY; the lead merges.
 
 ## Scope add 2026-12-06 (lead)
 

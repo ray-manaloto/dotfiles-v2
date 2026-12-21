@@ -163,25 +163,28 @@ come from a separate serial rerun of the single test, not from the run above.
    three slowest are `test_wrappers_and_tasks::test_agy_rc_guard_check_and_never_runs_serve_help`
    (4.4 s), `test_agy_code_review_guard::test_full_code_review_and_post_review_verification_gate`
    (4.0 s) and `test_worktree_issue_pwf::...::test_worktree_new_and_pwf_status_end_to_end`
-   (3.3 s). Together they take 22 % of the serial time. Splitting them and
-   tuning `PYTEST_XDIST_AUTO_NUM_WORKERS` helps a little. The bigger saving is
-   to stop running the whole suite more than once (finding 2).
+   (3.3 s). Together they take 22 % of the serial time. CI now distributes
+   this work across runners using per-test measurements (finding 2).
 
-2. **Duplicate runs.** This is the main speed lever.
-   - **The whole suite runs two or three times per gate.** `hk check --all`
-     already runs pytest: the `check` hook uses `checkSteps`, which is
-     `fastSteps` plus the `pytest` step (`hk.pkl`, `checkSteps` and
-     `hooks["check"]`). The `.github/workflows/ci.yml` job
-     "Lint, Gates, and Tests" runs on GitHub-hosted runners and invokes
-     `hk check --all --skip-step private-paths`, followed by `mise run py:test`.
-     `tasks/pr/ship` does the same: `hk check --all` and then
-     `mise run -q py:test`. `git push` then runs the pre-push `pytest` step a
-     third time when the pushed files match its glob. The timings above show the
-     cost: about 18-27 s for the copy inside `hk check --all` and 31.6 s for
-     `py:test`. To save that time locally, drop the separate `py:test` call from
-     `pr:ship`, since `hk check --all` already covers it. The other option is to
-     run `hk check --all --skip-step pytest` before `py:test`. Either change saves
-     one full suite run, much more than the roughly 1 s that migration saves.
+2. **One pytest suite per gate.** Local `pr:ship-gates` still runs pytest
+   through hk. In `.github/workflows/ci.yml`, `Lint and gates` runs the other
+   hk checks and project doctor once and collects the full suite without
+   executing it. Four GitHub-hosted jobs run pytest in parallel, each using
+   xdist with work stealing. The required `Lint, Gates, and Tests` job checks
+   each result and compares the combined node IDs with the full collection.
+   A missing test fails even if a duplicate keeps the count unchanged.
+
+   The `pytest-durations` artifact (`pytest-durations-pr` for PRs and manual
+   runs) contains `durations.json`, a map from pytest node ID to seconds
+   including setup and teardown. Subtests count toward their parent.
+   `Changes` selects one artifact from a successful main or merge-queue CI
+   run for all four jobs. If the three most recent candidates are unusable,
+   the jobs use 32 slow tests timed on Linux in `.github/pytest-seed.json`.
+   The CI-only `pytest-split` plugin assigns the longest tests first to
+   the lightest group and estimates
+   unknown tests from the average of known durations. Measure the whole
+   path from the first lint or shard job starting until the required job
+   finishes. The required job alone measures only the final checks.
 
 3. **Out of scope.** `.github/openai-review/test_*.py` is run by the hk step
    `openai-review-tests` (unittest), not by pytest, so it is not listed here.
