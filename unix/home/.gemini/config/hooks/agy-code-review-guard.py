@@ -41,6 +41,7 @@ AGENT_INSTRUCTION_NAMES = frozenset(
         "codex.md",
         "copilot-instructions.md",
         "gemini.md",
+        "review.md",
         "skill.md",
         "soul.md",
     }
@@ -3889,6 +3890,7 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
     assert not _is_doc_path("Docs/SKILL.MD") and not _is_doc_path("a/../.claude/x.md")
     assert not _is_doc_path(".github/copilot-instructions.md")
     assert not _is_doc_path("AGENTS.override.md")
+    assert not _is_doc_path("REVIEW.md")
     assert not _is_doc_path("x\\.agents\\a.md")
     assert _repo_relative(Path("/nonexistent-root/.claude/w/docs/a.md")) == Path("a.md")
     # A non-repo base keeps these independent of the cwd self-check runs from.

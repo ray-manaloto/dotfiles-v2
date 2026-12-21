@@ -505,3 +505,81 @@ def test_the_unreadable_receipt_message_names_the_file_to_delete(
     assert run(repo, codex) == 0
     out = capsys.readouterr().out
     assert "a human may delete" in out and str(_receipt(repo)) in out
+
+
+# Claude /code-review pass (--reviewer claude): the real CLI prints one JSON result object; a fake stands in for it.
+CLAUDE_P1 = {
+    "is_error": False,
+    "local_command": "review",
+    "result": 'One bug.\n\n```json\n[{"file": "a.py", "line": 1, "summary": "Fails open", "failure_scenario": "x",'
+    ' "severity": "important"}, {"file": "a.py", "line": 2, "summary": "Name", "severity": "nit"}]\n```\n',
+}
+CLAUDE_CLEAN = {"is_error": False, "local_command": "review", "result": "(none)"}
+
+
+def claude_run(repo: Path, fake: Path) -> int:
+    return pr.main(
+        ["--repo", str(repo), "--reviewer", "claude", "--claude-bin", str(fake)]
+    )
+
+
+def test_claude_important_is_listed_and_never_blocks_with_its_own_receipt_and_the_pinned_reviewer(
+    repo, tmp_path, capsys
+):
+    fake = fake_codex(tmp_path, [json.dumps(CLAUDE_P1)], name="fakeclaude")
+    assert claude_run(repo, fake) == 0
+    out = capsys.readouterr()
+    assert (
+        "pr:review-prepush (claude): ADVISORY: 1 P0/P1" in out.out
+        and "[P1] a.py:1 Fails open" in out.out
+        and "BLOCKED" not in out.err
+    )
+    argv = (fake.parent / "argv").read_text()
+    head, mb = git(repo, "rev-parse", "HEAD"), git(repo, "merge-base", "main", "HEAD")
+    assert argv.startswith(
+        f"-p /review high {mb}..{head} --model claude-opus-5-5 --settings "
+    )
+    assert '"CLAUDE_CODE_SUBAGENT_MODEL": "claude-opus-5-5"' in argv
+    receipts = sorted(p.name for p in (repo / ".git" / "prepush-review").glob("*.json"))
+    assert len(receipts) == 1 and receipts[0].startswith("claude-")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "is_error": False,
+            "result": "Standards: 0 findings.",
+        },  # a same-named skill ran instead of the built-in
+        {
+            "is_error": False,
+            "local_command": "review",
+            "result": "I reviewed it and it is fine.",
+        },
+    ],
+)
+def test_claude_output_that_is_not_a_built_in_findings_list_is_not_reviewed(
+    repo, tmp_path, capsys, payload
+):
+    fake = fake_codex(tmp_path, [json.dumps(payload)], name="fakeclaude")
+    assert claude_run(repo, fake) == 0
+    assert "not reviewed" in capsys.readouterr().out
+    data = json.loads(
+        next((repo / ".git" / "prepush-review").glob("claude-*.json")).read_text()
+    )
+    assert (
+        data["rounds"][-1]["status"] == "not_reviewed"
+        and "round" not in data["rounds"][-1]
+    )
+
+
+def test_claude_round_is_not_reused_after_review_md_changes_on_the_base(repo, tmp_path):
+    fake = fake_codex(tmp_path, [json.dumps(CLAUDE_CLEAN)], name="fakeclaude")
+    assert claude_run(repo, fake) == 0 and claude_run(repo, fake) == 0
+    assert count(fake) == 1  # same tree and same rules: the round is reused
+    git(repo, "checkout", "-q", "main")
+    (repo / "REVIEW.md").write_text("# Rules\n")
+    git(repo, "add", "REVIEW.md")
+    git(repo, "commit", "-q", "-m", "rules")
+    git(repo, "checkout", "-q", "wt/demo")
+    assert claude_run(repo, fake) == 0 and count(fake) == 2

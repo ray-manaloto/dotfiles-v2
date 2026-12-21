@@ -175,6 +175,13 @@ other reviewers' remaining P2/medium/low/nit findings in one follow-up issue ins
 mediums are still fixed or rejected, as step 3 says). D110's two-round cap holds;
 at the cap, or after three pushes for one cause, stop and report to the lead.
 
+Before the push, `pr:ship` runs two pre-push reviews in parallel: Codex, and Claude `/code-review`, which follows the
+repo-root `REVIEW.md`. Every harness gets both, because `pr:ship` runs them. A Codex P0/P1 exits 3 and blocks:
+fix it, commit, and go back through steps 3 to 5. The Claude pass is advisory (D160) and never blocks. Fix a Claude finding
+you confirm at its `path:line` in the same batched fix round; never reship for a Claude finding alone. List every Claude
+finding and every Codex P2/P3 from the receipts in the READY report.
+A clean tree is not reviewed again at ship time. See "Pre-push review" in `docs/shipping/review-and-receipts.md`.
+
 When `pr:ship` prints READY, run the `post-task-learn` skill in the task worktree. Inspect the plan errors, retries and review findings.
 Record proposals that survive and run `mise run learn:record-review` with the pinned `--plan-id`, `--worktree-slug`, plan path,
 digest and provenance. Use `no_new_proposals` only after a real review with zero survivors. Verify the ledger row has the
