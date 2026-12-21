@@ -27,11 +27,22 @@ def _lib():
 
 
 @pytest.mark.parametrize(
-    ("system", "env", "should_restart"),
-    [("macos", "host", True), ("linux", "container", False), ("macos", "vm", False)],
+    ("system", "env", "should_restart", "line"),
+    [
+        ("macos", "host", True, "codex plugin add sample: rc=0"),
+        ("linux", "container", False, "codex plugin add sample: rc=0"),
+        ("macos", "vm", False, "codex plugin add sample: rc=0"),
+        # A success on the retry still changed Codex's plugins.
+        (
+            "macos",
+            "host",
+            True,
+            "codex plugin add sample: rc=0 (retried; attempt 1: rc=1 after 2.0s: boom)",
+        ),
+    ],
 )
 def test_partial_plugin_sync_runs_restart_and_preserves_failure(
-    monkeypatch, system, env, should_restart
+    monkeypatch, system, env, should_restart, line
 ) -> None:
     lib = _lib()
     monkeypatch.setattr(lib, "_platform", lambda _: {"os": system, "env": env})
@@ -40,7 +51,7 @@ def test_partial_plugin_sync_runs_restart_and_preserves_failure(
         lib,
         "sync",
         lambda *args, **kwargs: [
-            "codex plugin add sample: rc=0",
+            line,
             f"{lib.FAIL}unrelated harness failed",
         ],
     )
@@ -541,6 +552,9 @@ def test_sync_skips_remote_plugins_when_the_remote_catalog_times_out(
 def test_sync_still_installs_local_plugins_when_the_remote_catalog_times_out(
     monkeypatch,
 ) -> None:
+    # The fake CLI state never changes, so the serial repair pass (#1212) would re-run every install;
+    # this test asserts the single-pass call sequence.
+    monkeypatch.setenv("DOTFILES_REVIEWER_PLUGINS_JOBS", "1")
     lib = _lib()
     calls: list[list[str]] = []
     monkeypatch.setattr(
@@ -644,12 +658,13 @@ OLD = "b" * 40
             ["remove m", f"add o/r@{SHA}"],
             None,
         ),
-        # pinned add fails after remove: roll back to the previous ref
+        # pinned add fails twice (one retry) after remove: roll back to the previous ref
         (
             f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{OLD}"\n',
-            [1, 0],
+            [1, 1, 0],
             [
                 "remove m",
+                f"add o/r@{SHA}",
                 f"add o/r@{SHA}",
                 f"add https://github.com/o/r.git --ref {OLD}",
             ],
@@ -658,9 +673,10 @@ OLD = "b" * 40
         # re-pointing a fork fails: roll back to the fork, not the pinned repo
         (
             f'[marketplaces.m]\nsource = "https://github.com/fork/r.git"\nref = "{OLD}"\n',
-            [1, 0],
+            [1, 1, 0],
             [
                 "remove m",
+                f"add o/r@{SHA}",
                 f"add o/r@{SHA}",
                 f"add https://github.com/fork/r.git --ref {OLD}",
             ],
@@ -669,8 +685,13 @@ OLD = "b" * 40
         # ssh registration: rollback keeps ssh
         (
             f'[marketplaces.m]\nsource = "git@github.com:o/r.git"\nref = "{OLD}"\n',
-            [1, 0],
-            ["remove m", f"add o/r@{SHA}", f"add git@github.com:o/r.git --ref {OLD}"],
+            [1, 1, 0],
+            [
+                "remove m",
+                f"add o/r@{SHA}",
+                f"add o/r@{SHA}",
+                f"add git@github.com:o/r.git --ref {OLD}",
+            ],
             "rolled back",
         ),
         # listed by codex but no source in config.toml: fail closed, never remove
@@ -697,6 +718,7 @@ def test_sync_codex_repoints_pinned_marketplace(
     monkeypatch, tmp_path, config, add_rcs, expect_calls, expect_fail
 ) -> None:
     lib = _lib()
+    monkeypatch.setattr(lib, "RETRY_DELAY_S", 0)
     (tmp_path / ".codex").mkdir()
     (tmp_path / ".codex/config.toml").write_text(config, encoding="utf-8")
     monkeypatch.delenv("CODEX_HOME", raising=False)

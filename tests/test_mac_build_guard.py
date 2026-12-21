@@ -99,20 +99,25 @@ def _load_guard():
     return mod
 
 
-def test_build_lock_is_shared_and_released(tmp_path: Path, monkeypatch) -> None:
-    """Builds hold a shared docker-build lock, so only the exclusive cap prune excludes them."""
+def test_build_lock_is_exclusive_names_its_holder_and_is_released(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Mac builds hold the docker-build lock exclusively (#1212): a second build waits, prints who holds
+    the lock, and gives up after the bounded wait; the cap prune is refused the same way."""
     mod = _load_guard()
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     lock_path = tmp_path / "state" / "dotfiles-v2" / "docker-build.lock"
     first, reason = mod.acquire_build_lock(0)
     assert first is not None and reason == ""
     try:
-        assert lock_path.is_file()
-        # A second build takes the lock too: builds never wait for each other.
-        second, reason = mod.acquire_build_lock(0)
-        assert second is not None and reason == ""
-        os.close(second)
-        # The size-cap prune asks for the exclusive lock and is refused while a build holds it.
+        assert lock_path.read_text().startswith(
+            f"pid {os.getpid()} mac_build_guard build"
+        )
+        second, reason = mod.acquire_build_lock(0.3)
+        assert second is None
+        assert f"held by pid {os.getpid()} mac_build_guard build" in reason
+        seen = capsys.readouterr()
+        assert "waiting for the docker-build lock" in seen.out + seen.err
         probe = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             with pytest.raises(BlockingIOError):
@@ -121,15 +126,28 @@ def test_build_lock_is_shared_and_released(tmp_path: Path, monkeypatch) -> None:
             os.close(probe)
     finally:
         os.close(first)
-    # An exclusive probe proves every shared holder is gone (a shared re-acquire would not).
-    probe = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    finally:
-        os.close(probe)
     released, reason = mod.acquire_build_lock(0)
     assert released is not None and reason == ""
     os.close(released)
+
+
+def test_lock_holder_ignores_a_finished_holders_line(tmp_path: Path) -> None:
+    mod = _load_guard()
+    lock = tmp_path / "docker-build.lock"
+    lock.write_text("pid 999999999 mac_build_guard build since x\n")
+    assert "records nothing" in mod.lock_holder(lock)
+    lock.write_text("")
+    assert "records nothing" in mod.lock_holder(lock)
+
+
+@pytest.mark.parametrize(
+    ("raw", "want"),
+    [("", 7200.0), ("60", 60.0), ("nan", 7200.0), ("-1", 7200.0), ("x", 7200.0)],
+)
+def test_lock_wait_override(monkeypatch, raw: str, want: float) -> None:
+    mod = _load_guard()
+    monkeypatch.setenv("DOTFILES_MAC_BUILD_LOCK_WAIT_S", raw)
+    assert mod.lock_wait_s() == want
 
 
 @pytest.mark.parametrize("free_gib", ["39", "39.9"])

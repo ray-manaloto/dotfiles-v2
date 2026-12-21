@@ -268,6 +268,16 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/doctor_checks.py no-project-tools"
   }
+  // A mise-versions checksum mark makes `mise install --locked` download the file again on every image build (#1212).
+  ["mise-lock-cacheable"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/mise.lock",
+        "unix/home/.config/mise/mise.*.lock",
+        "mise/conf.d/doctor-mise.toml",
+      )
+    check = "MISE_YES=1 mise run -q doctor:explain mise-lock-cacheable </dev/null"
+  }
   ["mise-lock-integrity"] = new Step {
     glob =
       List(
@@ -1013,6 +1023,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["ty"] = fastSteps["ty"]
   ["agnix"] = fastSteps["agnix"]
   ["mise-lock-integrity"] = fastSteps["mise-lock-integrity"]
+  ["mise-lock-cacheable"] = fastSteps["mise-lock-cacheable"]
   ["config-hygiene"] = fastSteps["config-hygiene"]
   ["container-apt-pins"] = fastSteps["container-apt-pins"]
   ["dcg-packs"] = fastSteps["dcg-packs"]

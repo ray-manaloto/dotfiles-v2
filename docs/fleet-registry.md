@@ -122,12 +122,23 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
 
 - **After every image build.** The lock-step sync (`ctr-mac`, `ctr-pc`) and `container:up --project` on pc run
   `tasks/py/build_cache_cleanup.py`: `buildx prune --max-used-space` (pc: `build_cache_max_used_gb` with
-  `exec.cachemount` records kept, skipped while any record is in use; Mac: 20 GB as before), then `image rm` of the
-  image the build replaced, only when it is dangling and no container uses it.
+  `exec.cachemount` records kept, skipped while any record is in use; Mac: 20 GB with `exec.cachemount` records
+  kept, D171), then `image rm` of the image the build replaced, only when it is dangling and no container uses it.
 - **Declared GC.** `config.pc.toml` declares `/etc/docker/daemon.json` with `builder.gc` (reserve 30GB, max 80GB =
   the registry cap, min-free 100GB). It is runner-affecting: apply it with
   `mise run pc:apply-system --apply --allow-runner-change` while the slots are idle; dockerd reads it at start, so
   restart dockerd in a drained window. The live row `buildkit-gc-policy` compares `docker buildx inspect` with it.
+- **Declared GC on the Mac (D171, #1212).** Docker Desktop's default GC (`defaultKeepStorage: 20GB`) evicts the
+  least-used records once the private cache passes 20 GB, which every dev image build does, so the
+  `mise-downloads-<arch>` cache mount (about 3 GB, clang-p2996 alone 1.4 GB), uv, cargo and apt were refetched on
+  each rebuild. `config.macos.toml` merges `assets/docker/desktop-daemon-gc.json` into `~/.docker/daemon.json`: a
+  per-type `builder.gc.policy` that keeps the 20 GB cap for regular, internal and frontend records and gives
+  `exec.cachemount` its own rule (`until=168h`, `maxUsedSpace` 10GB). dockerd's daemon.json filters take
+  `key=value` only (a `type!=...` key is dropped silently, widening the rule), so the policy names each type.
+  `mise run docker:desktop-converge` applies it, daily from `maintenance:daily`. It updates Docker
+  Desktop when a release is out, applies the file with `mise dot apply`, and restarts once only if the engine's GC
+  rules differ. It defers while a sync, a Mac build or a live container session runs. The row
+  `mac-docker-gc-policy` compares the live file and the engine; `mac-docker-desktop-update` warns on a release.
 
 ### Maintenance umbrella
 

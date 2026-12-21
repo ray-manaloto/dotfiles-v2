@@ -94,10 +94,20 @@ def test_unreadable_image_listing_is_a_failed_step() -> None:
     assert rc == 1 and failed == ["inspect superseded image"]
 
 
-def test_mac_keeps_todays_prune_without_du_probe() -> None:
-    rc, labels, ran, _ = _clean({"dangling": "", "ps": ""}, pc=False)
+def test_mac_prunes_without_du_probe() -> None:
+    rc, labels, _, _ = _clean({"dangling": "", "ps": ""}, pc=False)
     assert rc == 0 and labels == ["prune build cache"]
-    assert "--filter" not in ran[0][1]
+
+
+def test_mac_cli_keeps_cache_mounts(capsys) -> None:
+    """D171 (#1212): the Mac post-build prune keeps exec.cachemount records, so the next build reuses downloads."""
+    rc = bcc.main(["--host", "mac", "--dry-run", "--", "docker"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert (
+        "would run prune build cache: docker buildx prune --force "
+        "--filter type!=exec.cachemount --max-used-space 20gb"
+    ) in out
 
 
 def test_registry_cap_reads_the_real_registry_shape(tmp_path: Path) -> None:

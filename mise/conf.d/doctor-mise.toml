@@ -18,6 +18,26 @@ timeout = "60s"
 run = 'python3 -I -B tasks/py/doctor_checks.py mise-lock-integrity && MISE_OFFLINE=1 MISE_CONFIG_DIR="$PWD/unix/home/.config/mise" mise -C unix/home/.config/mise lock --check --global'
 hint = "Run `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise lock` and ensure 0644 lockfile permissions. Details: `mise run doctor:explain mise-lock-integrity`."
 
+[doctor.checks.mise-lock-cacheable]
+description = "No declared mise lock carries checksum_source = \"mise-versions\", which `mise install --locked` never reuses from the download cache (#1212)"
+timeout = "30s"
+run = """
+set -eu
+rc=0
+hits="$(rg -n --no-heading -F 'checksum_source = "mise-versions"' unix/home/.config/mise/mise.lock unix/home/.config/mise/mise.*.lock)" || rc=$?
+if [ "$rc" -gt 1 ]; then
+  echo "FAIL mise-lock-cacheable: cannot read the declared mise locks (rg exit $rc)"
+  exit 1
+fi
+if [ -n "$hits" ]; then
+  n="$(printf '%s\n' "$hits" | wc -l | tr -d ' ')"
+  printf 'FAIL mise-lock-cacheable: %s checksum(s) marked checksum_source = "mise-versions"; the image build (mise install --locked) downloads each of these again on every build instead of reusing the cached file:\n%s\n' "$n" "$(printf '%s\n' "$hits" | head -20)"
+  exit 1
+fi
+echo 'OK mise-lock-cacheable: no declared mise lock carries a mise-versions checksum mark'
+"""
+hint = "Relock the marked entries with mise-versions off so mise takes the checksum from the GitHub asset digest (same sha256, unmarked): in the isolated per-env relock that `mise run doctor:explain mise-lock-fresh` describes, delete each marked `checksum` line and its `checksum_source` line, then run each `mise lock --global` with MISE_USE_VERSIONS_HOST=0 and MISE_GITHUB_TOKEN set. The mise-upgrade workflow locks the same way. Details: `mise run doctor:explain mise-lock-cacheable`."
+
 [doctor.checks.mise-lock-fresh]
 description = "An isolated `mise lock --global`, base and once per MISE_ENV, leaves mise.lock and every mise.<env>.lock byte-identical (entry order included)"
 run = '''

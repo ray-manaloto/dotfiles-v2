@@ -1491,6 +1491,7 @@ def test_maintenance_daily_scheduled_applies_both_leaves(tmp_path: Path) -> None
     assert "run host:prune --apply" in lines
     assert "run maintenance:agentsview-retention --apply" in lines
     assert "run gh:login-check" in lines
+    assert "run docker:desktop-converge" in lines  # an applying run converges (D171)
     record = json.loads(
         (home / ".local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl")
         .read_text(encoding="utf-8")
@@ -1560,4 +1561,7 @@ def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune" in lines
     assert "run maintenance:agentsview-retention" in lines
+    assert (
+        "run docker:desktop-converge --check" in lines
+    )  # a preview only checks (D171)
     assert not any("--apply" in line for line in lines), lines

@@ -170,7 +170,7 @@ class Env:
             + "1" * 64
             + '}}|false" ;; *"image rm"*) exit "${FAKE_RM_RC:-0}" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
-            + '}" ;; *"buildx prune"*) exit "${FAKE_PRUNE_RC:-0}" ;; esac',
+            + '}" ;; *"buildx prune"*) echo "$*" >> "$FAKE_DIR/docker_prune"; exit "${FAKE_PRUNE_RC:-0}" ;; esac',
             "ssh": 'echo "hostname pc"',
             "tart": 'echo "$*" >> "$FAKE_DIR/tart_exec"; exit "${FAKE_VERIFY_RC:-0}"',
             "curl": "exit 1",
@@ -556,6 +556,9 @@ def test_mac_cleanup_failure_still_syncs_and_verifies(lk: Env) -> None:
         ("rollout-verify", 0),
         ("env:doctor", 0),
     ]
+    # D171 (#1212): the Mac prune keeps the cache mounts the next image build reuses.
+    prune = (lk.fake / "docker_prune").read_text(encoding="utf-8")
+    assert "--filter type!=exec.cachemount --max-used-space 20gb" in prune
 
 
 def test_one_failed_target_fails_closed_but_the_rest_finish(lk: Env) -> None:
@@ -3063,3 +3066,51 @@ def test_a_rerun_whose_detached_child_keeps_stdout_open_does_not_hang(
     rc = ls.rerun_check([sys.executable, "-c", script], log, tmp_path, timeout=20)
     assert rc == 1 and time.monotonic() - t0 < 10
     assert "rerun| FAIL  the real cause" in log.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("given", "want"),
+    [
+        (None, "900"),
+        ("7200", "900"),
+        ("300", "300"),
+        ("0", "0"),
+        ("x", "900"),
+        ("-5", "900"),
+        # A shorter step timeout shortens the cap with it: a quarter of 600 s.
+        ("step=600", "150"),
+    ],
+)
+def test_lock_step_caps_the_mac_build_lock_wait_inside_its_step_timeout(
+    given, want
+) -> None:
+    mod = _load_lockstep()
+    if given == "step=600":
+        env = {"DOTFILES_LOCKSTEP_STEP_TIMEOUT": "600"}
+    else:
+        env = {} if given is None else {mod.MAC_BUILD_LOCK_WAIT_ENV: given}
+    mod.bound_mac_build_lock_wait(env)
+    assert env[mod.MAC_BUILD_LOCK_WAIT_ENV] == want
+    assert mod.MAC_BUILD_LOCK_WAIT_S < mod.STEP_TIMEOUT_S / 2
+
+
+def test_trigger_resume_never_rewrites_the_dirty_marker(lk: Env) -> None:
+    """docker:desktop-converge re-issues a trigger with --resume: the marker a newer pr:land wrote stays as is."""
+    marker = lk.state / "dotfiles-v2/lockstep/dirty"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    body = '{"root": "/x", "ref": "main", "sha": "newer", "require_ci": "0"}'
+    marker.write_text(body, encoding="utf-8")
+    lock = marker.parent / "runner.lock"
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(
+        fd, fcntl.LOCK_EX | fcntl.LOCK_NB
+    )  # a runner is busy: resume spawns nothing
+    try:
+        res = lk.run("trigger", "--resume")
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert marker.read_text(encoding="utf-8") == body
+    finally:
+        os.close(fd)
+    marker.unlink()
+    res = lk.run("trigger", "--resume")
+    assert res.returncode == 0 and not marker.exists()

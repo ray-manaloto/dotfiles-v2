@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Daily maintenance umbrella: prune stale mise tools, apply agentsview retention and check the owner gh login; records each run"
+#MISE description="Daily maintenance umbrella: prune stale mise tools, apply agentsview retention, check the owner gh login and converge Docker Desktop on the Mac; records each run"
 #USAGE flag "--dry-run" help="Preview both leaves (default)"
 #USAGE flag "--apply" help="Apply both leaves"
 #USAGE flag "--scheduled" help="Scheduled run: on a fleet host, only when due (last success 20h+ old and before the DOTFILES_MAINTENANCE_HOUR slot; a failed run retries after 6h)"

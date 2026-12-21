@@ -63,6 +63,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import MutableMapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -87,6 +88,40 @@ EX_LEAF_LOST = 70
 EX_BUSY = 75  # another lock-step sync or runner holds runner.lock
 EX_MOVED = 76  # `run --sha`: origin/<ref> moved after its CI was verified
 STEP_TIMEOUT_S = 3600
+# A Mac image build waits for the exclusive docker-build lock (mac_build_guard.py, #1212). Inside a lock-step step
+# that wait must end well before STEP_TIMEOUT_S, so a busy lock exits 75 (retryable) instead of the step being
+# killed at the timeout (124) with no build time left. 900 s leaves 45 minutes for the build itself.
+MAC_BUILD_LOCK_WAIT_ENV = "DOTFILES_MAC_BUILD_LOCK_WAIT_S"
+MAC_BUILD_LOCK_WAIT_S = 900
+
+
+def bound_mac_build_lock_wait(env: MutableMapping[str, str] | None = None) -> None:
+    """Cap the Mac build lock wait every step inherits (an explicit smaller value is kept)."""
+    target: MutableMapping[str, str] = os.environ if env is None else env
+    _cap_lock_wait(target)
+
+
+def effective_step_timeout(env: MutableMapping[str, str] | None = None) -> float:
+    """The step timeout run_step applies: DOTFILES_LOCKSTEP_STEP_TIMEOUT when valid, else STEP_TIMEOUT_S."""
+    source: MutableMapping[str, str] = os.environ if env is None else env
+    try:
+        value = float(source.get("DOTFILES_LOCKSTEP_STEP_TIMEOUT", STEP_TIMEOUT_S))
+    except ValueError:
+        return float(STEP_TIMEOUT_S)
+    return value if 0 < value < float("inf") else float(STEP_TIMEOUT_S)
+
+
+def _cap_lock_wait(env: MutableMapping[str, str]) -> None:
+    # At most a quarter of the effective step timeout, so the build keeps most of the step's budget.
+    cap = min(float(MAC_BUILD_LOCK_WAIT_S), effective_step_timeout(env) / 4)
+    try:
+        current = float(env.get(MAC_BUILD_LOCK_WAIT_ENV, ""))
+    except ValueError:
+        current = float("inf")
+    if not 0 <= current <= cap:
+        env[MAC_BUILD_LOCK_WAIT_ENV] = f"{cap:g}"
+
+
 # Owner decision 2026-12-19: at most two guest `mise doctor project` runs at once; each run's guest doctors share
 # these flock slots in the run dir (leaves are separate processes).
 GUEST_DOCTOR_SLOTS = 2
@@ -1157,7 +1192,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             return build_cache_cleanup.clean_after_build(
                 engine,
                 cap_gb=cap,
-                keep_cachemounts=pc,
+                keep_cachemounts=True,  # D171: the next build reuses the download caches
                 skip_when_in_use=pc,
                 previous=previous,
                 keep_previous=swap_deferred  # the old guest still runs the previous image
@@ -2762,11 +2797,18 @@ def cmd_trigger(args: argparse.Namespace) -> int:
         sys.stdout.write(f"sync:all: {GUEST_OWNER_LINE}\n")
         return 0
     state = state_dir()
-    tmp = state / f".dirty.{os.getpid()}"
-    tmp.write_text(
-        _dirty_payload(args.sha, Path(args.root), args.ref), encoding="utf-8"
-    )
-    os.replace(tmp, dirty_path())
+    if getattr(args, "resume", False):
+        # docker:desktop-converge re-issues a trigger that landed while it held runner.lock. The dirty marker is
+        # the trigger: never rewrite it (a newer pr:land may have written it since), and with none left a runner
+        # already took it.
+        if not dirty_path().exists():
+            return 0
+    else:
+        tmp = state / f".dirty.{os.getpid()}"
+        tmp.write_text(
+            _dirty_payload(args.sha, Path(args.root), args.ref), encoding="utf-8"
+        )
+        os.replace(tmp, dirty_path())
     try:
         warn_last(Path(args.root), sys.stderr)
     except Exception as exc:
@@ -2777,6 +2819,10 @@ def cmd_trigger(args: argparse.Namespace) -> int:
         sys.stdout.write(
             "sync:all: a lock-step sync is running; exactly one more will run against latest main when it ends\n"
         )
+        return 0
+    if getattr(args, "resume", False) and not dirty_path().exists():
+        # A finishing runner took the marker between the check above and this lock: nothing is left to run.
+        os.close(fd)
         return 0
     runner_meta_path().unlink(missing_ok=True)
     ok = False
@@ -3212,6 +3258,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    bound_mac_build_lock_wait()
     root_default = str(HERE.parents[2])
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -3260,6 +3307,11 @@ def main(argv: list[str] | None = None) -> int:
     p = add("trigger", cmd_trigger)
     p.add_argument("--ref", default="main")
     p.add_argument("--sha", default="")
+    p.add_argument(
+        "--resume",
+        action="store_true",
+        help="Start a runner for the existing dirty marker without rewriting it",
+    )
     p = add("runner", cmd_runner)
     p.add_argument("--ref", default="main")
     p.add_argument("--lock-fd", type=int, required=True)

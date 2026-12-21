@@ -39,6 +39,11 @@ exclude = ["*"]
 # Mac GUI terminal preferences and Global config keys: UI keys only.
 "~/.claude/settings.json/settings-mac" = { source = ".config/mise/assets/claude/settings-mac.json", merge = true, permissions = "0600" }
 "~/.claude.json/global-config-mac" = { source = ".config/mise/assets/claude/global-config-mac.json", merge = true, permissions = "0600" }
+# Docker Desktop's BuildKit GC (D171, #1212): cache mounts (mise downloads, uv, cargo, apt) get their own 7-day rule,
+# so the 20 GB cap no longer evicts them after every image build. Docker Desktop reads the file only at start: apply
+# with `mise -C ~ dot apply --yes ~/.docker/daemon.json`, then `docker desktop restart` (stops running containers).
+# The mac-docker-gc-policy doctor check compares the live builder.gc with this asset.
+"~/.docker/daemon.json/buildkit-gc" = { source = ".config/mise/assets/docker/desktop-daemon-gc.json", merge = true }
 
 # Background services are declared here, never hand-written (see docs/mise-services.md).
 # Apply on the Mac host with `mise run host:services`; the VM applies them through vm:up's bootstrap.
