@@ -23,9 +23,9 @@ Prepend this metadata header to every EGM review report so Ring 0–3 re-reviews
 
 Use the cost-tiered reviewers by default and keep synthesis in the lead session. Reserve the Codex deep profile for an explicitly requested deep review.
 
-### Claude Code (`2.1.332+`, lead on `opus` / `medium`, `--advisor opus`)
+### Claude Code (`2.1.332+`, lead on `opus` / `medium`, no advisor)
 
-Pass `--advisor fable` only on final review-gate sessions when flagship verification is explicitly required. All 8 critic personas use plugin-pinned `tools: [Read, Grep, Glob]`:
+The advisor is retired (`docs/harness-config.md`, Choosing a model). When flagship verification is explicitly required on a final review gate, run one extra read-only critic with explicit `model: fable` after `mise run env:quota --harness claude --json` shows headroom in its `Weekly · Fable` window (a missing window means no confirmed headroom). All 8 critic personas use plugin-pinned `tools: [Read, Grep, Glob]`:
 
 | Agent Type | Tier | Explicit `model` / `effort` |
 |---|---|---|
