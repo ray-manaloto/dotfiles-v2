@@ -670,9 +670,10 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.config/mise/assets/reviewer-plugins.json",
         "unix/home/.config/mise/lib/reviewer_plugins.py",
         "unix/home/.config/mise/tasks/bootstrap/reviewer-plugins",
+        "unix/home/.config/mise/tasks/bootstrap/repowise-guard",
         "unix/home/.config/mise/tasks/repowise/*",
         "unix/home/.config/mise/tasks/host/prune-codex-otel",
-        "unix/home/.config/opencode/opencode.json",
+        "unix/home/.config/mise/assets/opencode/common.json",
         "tasks/py/doctor_checks.py",
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py reviewer-plugins"
@@ -760,7 +761,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.config/mise/assets/codex/config-common.toml",
         "unix/home/.config/mise/assets/mcp-policy.json",
         "unix/home/.config/mise/assets/reviewer-plugins.json",
-        "unix/home/.config/opencode/opencode.json",
+        "unix/home/.config/mise/assets/opencode/common.json",
         "unix/home/.gemini/config/mcp_config.json",
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py mcp-policy"

@@ -28,6 +28,7 @@ without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommen
 | `gha-runner` | the pc runner image pins (`RUNNER_VERSION@digest`, `SCCACHE_VERSION`, `UV_VERSION`) | scheduled | yes; a major opens its own pull request |
 | `images` | the scrutiny unit and the mac-agent compose image (tag and digest) | scheduled | yes; a major opens its own pull request |
 | `codex-marketplaces` | the three commit-pinned Codex marketplaces in `reviewer-plugins.json` | monthly (every run on the 1st) | no: every bump re-prompts Codex hook approval |
+| `apm-catalog` | the `ray-manaloto/skills/catalog` semver tag in `unix/home/.config/mise/assets/apm/apm.yml` (own repo, no cooldown) | scheduled | yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
 
 Preview what each group would open: `MISE_EXPERIMENTAL=1 mise upgrade --pr --dry-run --json`. Run a held group
 by dispatching the workflow with `group` set to its name (a glob also works).
@@ -35,7 +36,7 @@ by dispatching the workflow with `group` set to its name (a glob also works).
 ## Custom providers
 
 `tasks/py/deps_upgrade_providers.py` holds the `[deps.<name>.upgrade]` providers for the pins no built-in provider
-reads: `bootstrap-pins`, `gha-runner`, `images`, `codex-marketplaces`, `hk-config` and `herdr-mods`. Everything else is a mise
+reads: `bootstrap-pins`, `gha-runner`, `images`, `codex-marketplaces`, `hk-config`, `herdr-mods` and `apm-catalog`. Everything else is a mise
 tool or a built-in provider (`uv`, `npm`, `github-actions`, `docker`).
 
 - **Tailscale** is a mise `http:` tool in `config.container.toml` whose version list is the stable track's JSON
