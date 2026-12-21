@@ -231,7 +231,8 @@ USER 1000:1000
 # (tests/test_dockerfile_phase1b_inputs.py guards it). `unix/home/.config/mise/` stays out on purpose.
 COPY --chown=1000:1000 unix/home/.config/mise/config.toml unix/home/.config/mise/config.container.toml unix/home/.config/mise/config.linux.toml unix/home/.config/mise/miserc.toml unix/home/.config/mise/mise.lock unix/home/.config/mise/mise.container.lock /tmp/phase1b/
 COPY --chown=1000:1000 unix/home/.config/mise/locks/ /tmp/phase1b/locks/
-COPY --chown=1000:1000 unix/home/.config/mise/lib/retry-on-download-mismatch.sh unix/home/.config/mise/lib/reviewer_plugins.py /tmp/phase1b/lib/
+COPY --chown=1000:1000 unix/home/.config/mise/lib/retry-on-download-mismatch.sh unix/home/.config/mise/lib/reviewer_plugins.py unix/home/.config/mise/lib/claude_mirrors.py unix/home/.config/mise/lib/plugin_manifest.py /tmp/phase1b/lib/
+COPY --chown=1000:1000 unix/home/.config/mise/assets/claude/builtin-commands.txt /tmp/phase1b/assets/claude/
 COPY --chown=1000:1000 unix/home/.config/mise/assets/reviewer-plugins.json /tmp/phase1b/assets/
 # config.toml reads this file in [vars] (read_json): a missing file fails every mise command, so it ships with the config.
 COPY --chown=1000:1000 unix/home/.config/mise/data/models.json /tmp/phase1b/data/

@@ -1,0 +1,5 @@
+add-dir agents autocompact bug chrome clear code-review compact config context cost
+doctor effort exit export help hooks ide init install-github-app login logout
+loop mcp memory model permissions plugin plugins pr-comments release-notes
+resume review rewind schedule security-review ship ship-local simplify skills status
+statusline steward terminal-setup theme todos upgrade usage vim

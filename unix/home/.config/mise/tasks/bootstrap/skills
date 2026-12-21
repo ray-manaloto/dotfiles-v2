@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Sync mise/jdx tool skills, install agentsview skills, mirror ~/.agents/skills into ~/.claude/skills, retire ~/.zcode/skills mirrors, and configure Hermes external_dirs"
+#MISE wait_for=["bootstrap:reviewer-plugins"]
 set -euo pipefail
 
 # Never bake temporary Docker Phase 1b paths into image layers.
@@ -37,15 +38,11 @@ for config_file in "${MISE_GLOBAL_CONFIG_FILE:-}" "${MISE_CONFIG_FILE:-}" "${con
 done
 
 agents_dir="${HOME}/.agents/skills"
-claude_dir="${HOME}/.claude/skills"
+mirrors="$(dirname "$0")/../../lib/claude_mirrors.py"
 zcode_dir="${HOME}/.zcode/skills"
 
-# Ensure ~/.claude/skills is a real directory, never a symlink to ~/.agents/skills.
-if [[ -L ${claude_dir} ]]; then
-	rm -f "${claude_dir}"
-fi
-
-mkdir -p "${agents_dir}" "${claude_dir}"
+python3 -I -B "${mirrors}" preflight
+mkdir -p "${agents_dir}"
 
 # Clear any self-referential ../../.agents/skills/ loops left by prior symlinked dirs,
 # and unlink legacy pre-manifest ~/.agents/skills/<name> symlinks pointing into mise installs
@@ -61,7 +58,7 @@ agents_dir = Path(sys.argv[1])
 installs_dir = Path(sys.argv[2])
 
 for entry in sorted(agents_dir.iterdir()):
-    if entry.is_symlink() and os.readlink(entry).startswith("../../.agents/skills/"):
+    if entry.is_symlink() and os.readlink(entry) == f"../../.agents/skills/{entry.name}" and not entry.exists():
         entry.unlink()
 
 manifest_path = agents_dir / ".mise-skills.json"
@@ -164,42 +161,15 @@ else
 	fi
 fi
 
-python3 - "${agents_dir}" "${claude_dir}" "${zcode_dir}" <<'PY'
+python3 -I -B "${mirrors}" apply
+python3 - "${agents_dir}" "${zcode_dir}" <<'PY'
 import errno
 import os
 import sys
 from pathlib import Path
 
 agents_dir = Path(sys.argv[1])
-claude_dir = Path(sys.argv[2])
-zcode_dir = Path(sys.argv[3])
-
-def is_skill_dir(entry: Path) -> bool:
-    return (entry.is_dir() or entry.is_symlink()) and (entry / "SKILL.md").is_file()
-
-def mirror_skills_dir(source_dir: Path, target_dir: Path) -> None:
-    if target_dir.resolve() == source_dir.resolve():
-        return
-    # Prune dangling relative links we own when a global tool skill is removed.
-    for dst in sorted(target_dir.iterdir()):
-        if dst.is_symlink() and not dst.exists():
-            if os.readlink(dst) == f"../../.agents/skills/{dst.name}":
-                dst.unlink()
-    for entry in sorted(source_dir.iterdir()):
-        if not is_skill_dir(entry):
-            continue
-        dst = target_dir / entry.name
-        desired = f"../../.agents/skills/{entry.name}"
-        if dst.is_symlink():
-            if os.readlink(dst) == desired:
-                continue
-            if dst.exists() or not os.readlink(dst).startswith("../../.agents/skills/"):
-                continue
-            dst.unlink()
-        elif dst.exists():
-            # Leave real directories (for example local plugin skills) untouched.
-            continue
-        os.symlink(desired, dst)
+zcode_dir = Path(sys.argv[2])
 
 def retire_zcode_mirrors(source_dir: Path, target_dir: Path) -> None:
     # zcode-runtime discovers ~/.agents/skills natively via setting.json skills.roots;
@@ -219,7 +189,6 @@ def retire_zcode_mirrors(source_dir: Path, target_dir: Path) -> None:
         if exc.errno not in {errno.ENOTEMPTY, errno.EEXIST}:
             raise
 
-mirror_skills_dir(agents_dir, claude_dir)
 retire_zcode_mirrors(agents_dir, zcode_dir)
 PY
 
