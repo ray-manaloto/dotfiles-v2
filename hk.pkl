@@ -1010,6 +1010,11 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   }
   ["uv-lock-check"] = fastSteps["uv-lock-check"]
   ["py-deps"] = fastSteps["py-deps"]
+  // Check the whole tree offline, even when a merge or deletion leaves no workflow in the push selection.
+  // Use only the builtin's read-only check. Regeneration belongs in the workflow change.
+  ["actions-lock"] = new Step {
+    check = Builtins.gh_actions_lock.check
+  }
   ["ruff"] = fastSteps["ruff"]
   ["ty"] = fastSteps["ty"]
   ["agnix"] = fastSteps["agnix"]

@@ -1840,8 +1840,12 @@ def stale_python_receipts(installs_dir: Path) -> list[tuple[Path, str]]:
     mise calls such an installation unknown and refuses to prune at all
     ("cannot safely prune"), so one receipt blocks every prune. Alias dirs
     (symlinks such as `latest`) are skipped: their target is scanned.
+    A receipt that spells the data dir through a symlink (a guest's
+    ~/.local/share/mise -> /opt/mise) names the same install, so the
+    root test also compares resolved paths, as mise does.
     """
     valid_root = installs_dir / "python"
+    real_root = valid_root.resolve()
     stale: list[tuple[Path, str]] = []
     for receipt in sorted(installs_dir.glob("*/*/.mise-uv/python.json")):
         version_dir = receipt.parent.parent
@@ -1859,7 +1863,9 @@ def stale_python_receipts(installs_dir: Path) -> list[tuple[Path, str]]:
             stale.append((receipt, "<unreadable>"))
             continue
         path = Path(target)
-        if not path.is_file() or valid_root not in path.parents:
+        if not path.is_file() or (
+            valid_root not in path.parents and real_root not in path.resolve().parents
+        ):
             stale.append((receipt, target))
     return stale
 

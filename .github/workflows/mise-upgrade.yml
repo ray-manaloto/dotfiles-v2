@@ -4,9 +4,9 @@
 # token (CI runs on the pull requests it opens); no `pull_request: edited` trigger, so each scheduled run honours
 # ticked rebase boxes itself (doctor mise-upgrade-no-pr-trigger); an hourly schedule thinned by the
 # MISE_UPGRADE_EVERY_HOURS repository variable; schedules and auto-merge read from tasks/py/mise_upgrade_policy.py;
-# MISE_ENV and MISE_NO_HOOKS on the run steps; the fleet's runner pin. Failed checks on the open pull requests are
-# reported by mise-upgrade-report.yml. Ported from jdx/mise's dependency-updates.yml: the mise floor, Workflows
-# write on the App token, the repository guard, one queue per rebase request and the 90-minute budget.
+# MISE_ENV and MISE_NO_HOOKS on the run steps, read-only access for action updates and the fleet's runner pin.
+# mise-upgrade-report.yml reports failed checks on open pull requests. The mise floor, Workflows write on the
+# App token, repository guard, rebase queue and 90-minute budget come from jdx/mise's dependency-updates.yml.
 name: mise-upgrade
 
 on:
@@ -127,7 +127,7 @@ jobs:
           install: false
 
       # Every locked tool of the base config: a bumped npm: or pypi: tool installs only after its aube, node and
-      # python versions are installed, and the python and actions groups run uv and arbitre from PATH.
+      # python versions are installed, and the python and actions groups need their provider tools on PATH.
       - name: Install locked tools
         env:
           MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
@@ -142,10 +142,24 @@ jobs:
           fi
           mise trust --all
           MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
-          for tool in uv arbitre; do
-            tool_path="$(mise -C unix/home/.config/mise which "${tool}")" || exit 1
-            dirname "${tool_path}" >> "${GITHUB_PATH}"
+          uv_path="$(mise -C unix/home/.config/mise which uv)"
+          dirname "${uv_path}" >> "${GITHUB_PATH}"
+
+          # mise strips the publishing token from both github-actions provider tools.
+          # Supply the job's read-only token at invocation, including for rebase runs.
+          action_tools="$(mktemp -d)"
+          for tool in arbitre gh-actions-lock; do
+            tool_path="$(mise -C unix/home/.config/mise which "${tool}")"
+            ln -s "${tool_path}" "${action_tools}/${tool}.bin"
+            cat > "${action_tools}/${tool}" <<'SH'
+          #!/bin/sh
+          export GH_TOKEN="${DEPS_UPGRADE_READ_TOKEN:?}"
+          export GITHUB_TOKEN="${GH_TOKEN}"
+          exec "${0}.bin" "$@"
+          SH
+            chmod +x "${action_tools}/${tool}"
           done
+          echo "${action_tools}" >> "${GITHUB_PATH}"
 
       # mise force-pushes a branch when a newer update arrives, and an App push leaves GitHub auto-merge armed. So
       # every armed pull request of this App is disarmed before any branch moves; the last step re-arms the ones the
@@ -193,7 +207,7 @@ jobs:
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
-          # Read-only lookups for the custom providers (mise strips GITHUB_TOKEN from them).
+          # Read-only lookups for the custom providers and the actions group.
           DEPS_UPGRADE_READ_TOKEN: ${{ github.token }}
           DEPS_UPGRADE_HERDR_MODS_TOKEN: ${{ steps.herdr.outputs.token }}
           GROUP: ${{ inputs.group }}

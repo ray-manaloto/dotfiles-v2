@@ -79,9 +79,11 @@ if live:
                 errors.append(f"live {settings}: env sets {key}")
         if data.get("autoCompactWindow") is not None:
             errors.append(f"live {settings}: autoCompactWindow={data['autoCompactWindow']!r}")
+        # "auto" is the window Claude Code tunes for the model (settings reference, modelSettings), the built-in
+        # default D149 asks for; `/autocompact auto` and the /config row save it, so only a size is an override.
         for model, cfg in (data.get("modelSettings") or {}).items():
-            if isinstance(cfg, dict) and cfg.get("autoCompactWindow") is not None:
-                errors.append(f"live {settings}: modelSettings.{model}.autoCompactWindow={cfg['autoCompactWindow']!r} (`/autocompact auto` clears it)")
+            if isinstance(cfg, dict) and cfg.get("autoCompactWindow") not in (None, "auto"):
+                errors.append(f"live {settings}: modelSettings.{model}.autoCompactWindow={cfg['autoCompactWindow']!r} (`/autocompact auto` returns it to the built-in window)")
         if data.get("idleCompaction") is False:
             errors.append(f"live {settings}: idleCompaction is false")
         if data.get("autoCompactEnabled") is False:

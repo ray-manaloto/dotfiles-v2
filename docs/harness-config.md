@@ -24,7 +24,8 @@ walks the governed live files and fails on any key that nothing here renders.
 Compaction runs on Claude Code's own defaults (D149): no `CLAUDE_CODE_AUTO_COMPACT_WINDOW` env pin, no
 `autoCompactWindow` key (top-level or in `modelSettings`), no `idleCompaction` key, and no per-agent window
 in subagent definitions. The documented default is `auto`, "an auto-compact window that Anthropic tunes per
-model"; on current models with a native 1M window it is 400K, so a session compacts near 400K tokens
+model", and a live `modelSettings.<model>.autoCompactWindow` of `"auto"` (what `/autocompact auto` and the
+`/config` row save) is that same default, so `compaction-d149` accepts it and fails only on a size; on current models with a native 1M window it is 400K, so a session compacts near 400K tokens
 (about 367K measured here), or later in some cases
 (<https://code.claude.com/docs/en/model-config.md#context-window-and-auto-compaction>). Idle compaction is
 on by default (<https://code.claude.com/docs/en/settings-reference#idlecompaction>). The env variable would

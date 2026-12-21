@@ -81,15 +81,19 @@ the Pass 2 verdict or the timeout-logged skip, never past the 900s budget.
 
 ## 4. Gates and commits
 
-- For changes touching Python or tasks, run `mise run gate:pc` on the committed HEAD before `pr:ship`.
-  It transfers a Git bundle to the Linux container on pc, runs pytest under its shared gate slot,
-  and prints the local JUnit path. Require exit zero on the SHA being shipped.
+- Start on the clean commit under review. Check `git rev-parse --verify HEAD` against that SHA and run
+  `MISE_YES=1 mise run pr:verification-budget </dev/null` before waiting for a lane. Stop on failure.
+  If HEAD changes before or during the gates, restart on the new commit, including the trailer check.
+  The pre-push hook checks the verification budget again.
 - Run the local shipping gates, and `pr:ship`/`pr:finish` (via `--slot` on the launcher, never an env prefix, which prompts), while holding a shared slot:
   `mise run gate:slot -- <cmd>`. Never write your own slot wrapper or touch a lane file by hand (the kernel holds the
   lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view and the pressure signals (admission is by free lane and pressure, never load average; a waiter prints why it waits and gives up after 30 minutes with exit 75, so report that to the lead rather than retrying blindly; a lead `--grant` waives CPU pressure once for a matching label within 15 minutes, with the use logged and lane and memory limits enforced), and the Shared gate slots section of
   `docs/shipping/gate-slots.md` has the protocol. The first gate creates a private slot directory on each host or guest.
-- Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. It runs
-  `hk check --all` (including full pytest with the lane's worker budget) and repo-scoped `mise doctor project`.
+- Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on that same SHA. By default
+  the Linux container on pc runs `hk check --all` (including full pytest) and repo-scoped `mise doctor project`.
+  The remote gate requires a passing pytest step and the full-suite receipt for that SHA. This covers
+  Python and task changes in one run. See `docs/shipping/review-and-receipts.md` for the host checks
+  and explicit local mode.
   The shipping callback and pre-push check the current hk configuration before reusing the receipt for that clean commit. Targeted `py:test` commands
   run independently of the receipt but still take a gate:slot lane themselves (DOTFILES_GATE_NO_AUTO_SLOT=1 opts out; never call bare `uv run pytest`). CI runs its own checks.
 - Run shipping directly as `~/.local/bin/dotfiles-sanctioned --slot pr:ship [flags]` (runs the pinned `main` copy of the task, not
@@ -158,7 +162,7 @@ For a changed diff or an unproven merge, repeat steps 3–5. Stack layers requir
 
 Done when the clean branch is ready to ship with valid evidence. Main ancestry is not a prerequisite.
 
-## 8. Ship, then stop
+## 8. Ship, record the review at READY, then stop
 
 `~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "<conventional title>" --body-file <file> </dev/null` (`--title` and `--body-file` apply when the branch has no PR yet).
 For an upper layer, add `--base wt/<parent>` using the parent branch from Stage 1.
@@ -171,7 +175,19 @@ other reviewers' remaining P2/medium/low/nit findings in one follow-up issue ins
 mediums are still fixed or rejected, as step 3 says). D110's two-round cap holds;
 at the cap, or after three pushes for one cause, stop and report to the lead.
 
-Done when `pr:ship` prints the READY line. Stop there: the lead or owner runs the merge, learn review and land in one step with
+Before the push, `pr:ship` runs two pre-push reviews in parallel: Codex, and Claude `/code-review`, which follows the
+repo-root `REVIEW.md`. Every harness gets both, because `pr:ship` runs them. A Codex P0/P1 exits 3 and blocks:
+fix it, commit, and go back through steps 3 to 5. The Claude pass is advisory (D160) and never blocks. Fix a Claude finding
+you confirm at its `path:line` in the same batched fix round; never reship for a Claude finding alone. List every Claude
+finding and every Codex P2/P3 from the receipts in the READY report.
+A clean tree is not reviewed again at ship time. See "Pre-push review" in `docs/shipping/review-and-receipts.md`.
+
+When `pr:ship` prints READY, run the `post-task-learn` skill in the task worktree. Inspect the plan errors, retries and review findings.
+Record proposals that survive and run `mise run learn:record-review` with the pinned `--plan-id`, `--worktree-slug`, plan path,
+digest and provenance. Use `no_new_proposals` only after a real review with zero survivors. Verify the ledger row has the
+pinned plan ID, a finished outcome and a timestamp at or after the PR's first commit. Report it with the READY sha, then
+stop. If recording fails, report the blocker and preserve the worktree.
+Automatic watcher landing is off pending #1270. The lead or owner merges and finishes with
 `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).
 
 After a land, `pr:land` starts the D20 lock-step sync of `main` to every target in the background (CI-gated, receipt under
@@ -208,6 +224,6 @@ End with a concise report holding:
 - commit sha, PR number and the READY line;
 - review rounds, with each round's open count;
 - gaps left;
-- `/learn` candidates.
+- the recorded `post-task-learn` outcome and any proposals or recording blocker.
 
 Done when each bullet is present; a missing bullet is a defect in the report.

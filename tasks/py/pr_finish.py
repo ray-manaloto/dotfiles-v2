@@ -33,6 +33,7 @@ Runs under mise's `python3` (>= 3.11 for tomllib); stdlib only.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -110,7 +111,7 @@ ACTIONS_BOT = "github-actions[bot]"
 AGENT_APP_LOGIN = "ray-manaloto-agents[bot]"
 BLOCKING_SEVERITIES = ("critical", "high", "medium")
 # Markdown files the OpenAI workflow still reviews (see `paths:` in openai-pr-review.yml).
-REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md")
+REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md", "REVIEW.md")
 FINDING_LINE = re.compile(r"^F\d+ \[(critical|high|medium|low)\] (\S.*)$", re.M | re.I)
 MIN_OVERRIDE_REASON = 20
 MERGEABLE_RETRIES = 4
@@ -818,7 +819,7 @@ def bot_comment_gate(args, issue_comments: list, review_comments: list) -> None:
 
 
 def openai_ignores(path: str) -> bool:
-    """Mirror the workflow's `paths:` filter: docs/** and *.md, except AGENTS.md, SKILL.md and CLAUDE.md."""
+    """Mirror the workflow's `paths:` filter: docs/** and *.md, except AGENTS.md, SKILL.md, CLAUDE.md and REVIEW.md."""
     if os.path.basename(path) in REVIEWED_MARKDOWN:
         return False
     return path.startswith("docs/") or path.endswith(".md")
@@ -1718,14 +1719,94 @@ def read_guest(args, proposals: list, local_root: Path | None = None):
     }, None
 
 
+class LandClaimed(Fail):
+    """Another local finisher already holds this PR's claim."""
+
+
+def land_journal_path(pr: int) -> Path:
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    return state / "dotfiles-v2/land" / f"{pr}.json"
+
+
+@contextlib.contextmanager
+def land_claim(root: Path, pr: int | None, *, watcher: bool = False):
+    """Exclude duplicate lands and keep the watcher out while any local finish uses main.
+
+    A Herdr worker holds its own per-PR journal lock and passes None to share the
+    checkout lock with its caller. The worker can outlive that caller.
+    """
+    common = run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ]
+    ).rstrip("\n")
+    # Distinct lead finishes can queue together. Only the watcher requires exclusive
+    # access to main. Keep the lock inodes, so a waiter cannot race an unlink.
+    claims = [(str(pr), fcntl.LOCK_EX)] if pr is not None else []
+    claims.append(("main", fcntl.LOCK_EX if watcher else fcntl.LOCK_SH))
+    with contextlib.ExitStack() as stack:
+        locks = []
+        for key, mode in claims:
+            path = Path(common) / f"dotfiles-land-{key}.lock"
+            target = "main" if key == "main" else f"#{pr}"
+            try:
+                fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+                handle = stack.enter_context(os.fdopen(fd, "r+b"))
+                # A detached worker may be the only remaining owner of the
+                # handoff. Wait for a watcher on another PR before resuming.
+                fcntl.flock(handle, mode if pr is None else mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise LandClaimed(
+                    f"another finisher or sync:watch already claimed {target}"
+                ) from None
+            except OSError as exc:
+                raise Fail(f"cannot claim land for {target}: {exc.strerror}") from None
+            locks.append(fd)
+        yield tuple(locks)
+
+
 def finish(args) -> int:
     proposals = validate_args(args)
-    guest = ledger = receipt = None
-    repo: dict = {}
-    view: dict = {}
+    # Select the repository before consulting the dotfiles-only handoff journal.
     local = "" if args.guest else local_project()
     if local:
         args.guest = local
+    # A dotfiles guest finish updates this checkout too, including on resume.
+    if (
+        args.dry_run
+        or args.base != "main"
+        or (args.guest and guest_module().project_repo(args.guest))
+    ):
+        return _finish(args, proposals, local)
+    # Claim before the merge can become visible, including the queue wait and ledger writes.
+    # The Herdr handoff worker uses its own journal lock and must never wait on its caller.
+    with land_claim(Path.cwd(), args.pr):
+        # A worker writes its journal before it can outlive the original
+        # finisher's PR claim. A retry must not launch another land beside it.
+        try:
+            land_journal_path(args.pr).lstat()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise Fail(
+                f"cannot check Herdr handoff for #{args.pr}: {exc.strerror}"
+            ) from None
+        else:
+            raise LandClaimed(
+                f"existing Herdr handoff for #{args.pr}. Check its status and use pr:land --resume {args.pr} from main."
+            )
+        return _finish(args, proposals)
+
+
+def _finish(args, proposals: list, local: str = "") -> int:
+    guest = ledger = receipt = None
+    repo: dict = {}
+    view: dict = {}
     if args.guest:
         ctx, done = read_guest(args, proposals, PROJECT_ROOT if local else None)
         if ctx is None:
