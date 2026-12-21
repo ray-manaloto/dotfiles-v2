@@ -1022,6 +1022,7 @@ def test_behind_mergeable_enqueues_the_ready_head(repo, tmp_path, gate_tools):
     codex.write_text("#!/bin/sh\necho 'The patch looks correct.'\n")
     for tool in (shipkit, codex):
         tool.chmod(0o755)
+    (f.bin / "claude").symlink_to(codex)  # no billed live Claude review from a test
     env.update(
         PATH=f"{env['PATH'].split(os.pathsep)[0]}:{f.bin}:{repo.env['PATH']}",
         DOTFILES_SHIPKIT_BIN=str(shipkit),
