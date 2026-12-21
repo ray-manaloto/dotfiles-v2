@@ -571,3 +571,15 @@ def test_claude_output_that_is_not_a_built_in_findings_list_is_not_reviewed(
         data["rounds"][-1]["status"] == "not_reviewed"
         and "round" not in data["rounds"][-1]
     )
+
+
+def test_claude_round_is_not_reused_after_review_md_changes_on_the_base(repo, tmp_path):
+    fake = fake_codex(tmp_path, [json.dumps(CLAUDE_CLEAN)], name="fakeclaude")
+    assert claude_run(repo, fake) == 0 and claude_run(repo, fake) == 0
+    assert count(fake) == 1  # same tree and same rules: the round is reused
+    git(repo, "checkout", "-q", "main")
+    (repo / "REVIEW.md").write_text("# Rules\n")
+    git(repo, "add", "REVIEW.md")
+    git(repo, "commit", "-q", "-m", "rules")
+    git(repo, "checkout", "-q", "wt/demo")
+    assert claude_run(repo, fake) == 0 and count(fake) == 2

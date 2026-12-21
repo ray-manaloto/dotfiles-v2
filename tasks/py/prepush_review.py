@@ -297,6 +297,12 @@ def main(argv: list[str] | None = None) -> int:
     rounds, unknown = load_rounds(path)
     merge_base = git(root, "merge-base", base_sha, "HEAD") if base_sha else ""
     key = f"{tree}:{merge_base or 'none'}"
+    # The Claude pass follows REVIEW.md on the base branch, which is not part of the key: a round counts for one rules file.
+    rules = (
+        git(root, "rev-parse", "--verify", "--quiet", f"{base_sha}:REVIEW.md")
+        if args.reviewer == "claude" and base_sha
+        else ""
+    )
 
     def not_reviewed(reason: str) -> int:
         """Record `not reviewed: <reason>` for this tree (the push gate needs a receipt); never blocks."""
@@ -341,6 +347,8 @@ def main(argv: list[str] | None = None) -> int:
             say(
                 f"pr:review-prepush: unchanged PR diff, using original review {rnd['key']}"
             )
+    if rnd is not None and args.reviewer == "claude" and rnd.get("rules") != rules:
+        rnd = None  # reviewed under another REVIEW.md: review again
     if rnd is None:
         reviewed = [r for r in rounds if r.get("status") == "reviewed"]
         if len(reviewed) >= MAX_ROUNDS:
@@ -383,6 +391,8 @@ def main(argv: list[str] | None = None) -> int:
             "base": base_sha,
             "wall_seconds": round(time.monotonic() - t0, 1),
         }
+        if args.reviewer == "claude":
+            rnd["rules"] = rules
         # Partial parsing still blocks on a P0/P1 that was parsed; only "partial and nothing blocking" is not reviewed.
         if partial and not any(f["priority"] in BLOCKING for f in found):
             raw = path.with_suffix(".raw.txt")
