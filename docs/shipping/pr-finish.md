@@ -61,7 +61,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 5. **Bot sweep**: read every bot line comment once and handle them in
    [one batched fix round](review-and-receipts.md#one-batched-fix-round-per-push) (back to step 2 for that commit).
    At most three pushes for one cause; after that, report to the owner.
-   The READY handoff includes the task agent's review in step 7. Record it before reporting the head to the lead.
+   **Stopping at READY in step 6** means that when `pr:ship` prints READY, the task agent records and verifies
+   the review in step 7, reports the exact head to the lead, then stops. Only the lead proceeds to merge.
 
 6. **Merge** (the lead's step, the same for every task agent in every environment, D103): a task agent stops when `pr:ship` prints READY. After READY the lead re-runs `hk check --all` on that exact head with a clean tree, then
    <!-- merge-form: queue -->
@@ -196,7 +197,8 @@ unchanged `main`. It only considers a matching, same-repository PR merged into `
 merges a PR. Manual syncs, retries with `--fallback`, forced syncs and dry runs do not land anything.
 
 The watcher and local `pr:finish` share a nonblocking per-PR lock in Git's common directory. The lead takes it before
-merging. A second lock keeps the watcher out while the lead or a surviving Herdr worker finishes any PR on this checkout. The watcher skips an
+merging. A retry that finds a Herdr handoff journal leaves recovery to `pr:land --resume`. A second lock keeps the
+watcher out while the lead or a surviving Herdr worker finishes any PR on this checkout. The watcher skips an
 active lock-step runner. It holds the runner lock during a land, then hands the queued sync to the normal runner after
 the doctor returns. This prevents simultaneous changes to main and a Pitchfork refresh interrupting its own cron job.
 A worktree the lead already removed needs no action. The kernel releases the locks when their holders exit.
@@ -204,7 +206,7 @@ A worktree the lead already removed needs no action. The kernel releases the loc
 The watcher skips a pending Herdr handoff and checks local live tabs by name, launch and foreground directories
 (including subdirectories and idle tabs). It also inspects the user's process working directories and executables
 before checking the review. A shared lock on the linked Git file protects
-agent launches and stays with a lease watchdog even if the command changes directory. The watcher needs the exclusive
+agent launches and stays with a leased process and its watchdog even if the command changes directory. The watcher needs the exclusive
 lock. On incomplete evidence it leaves the worktree alone. Shipkit checks again before removal. The watcher passes
 neither a terminal identity nor a force or learn override to `pr:land`.
 

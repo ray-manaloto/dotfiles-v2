@@ -1698,6 +1698,11 @@ class LandClaimed(Fail):
     """Another local finisher already holds this PR's claim."""
 
 
+def land_journal_path(pr: int) -> Path:
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    return state / "dotfiles-v2/land" / f"{pr}.json"
+
+
 @contextlib.contextmanager
 def land_claim(root: Path, pr: int | None, *, watcher: bool = False):
     """Exclude duplicate lands and keep the watcher out while any local finish uses main.
@@ -1745,6 +1750,20 @@ def finish(args) -> int:
     # Claim before the merge can become visible, including the queue wait and ledger writes.
     # The Herdr handoff worker uses its own journal lock and must never wait on its caller.
     with land_claim(Path.cwd(), args.pr):
+        # A worker writes its journal before it can outlive the original
+        # finisher's PR claim. A retry must not launch another land beside it.
+        try:
+            land_journal_path(args.pr).lstat()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise Fail(
+                f"cannot check Herdr handoff for #{args.pr}: {exc.strerror}"
+            ) from None
+        else:
+            raise LandClaimed(
+                f"existing Herdr handoff for #{args.pr}. Check its status and use pr:land --resume {args.pr} from main."
+            )
         return _finish(args, proposals)
 
 

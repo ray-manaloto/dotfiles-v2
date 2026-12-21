@@ -68,10 +68,9 @@ def number(raw):
 
 
 def journal(pr):
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    folder = state / "dotfiles-v2/land"
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return folder / f"{number(pr)}.json"
+    path = pr_finish.land_journal_path(number(pr))
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
 
 
 @contextlib.contextmanager

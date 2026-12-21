@@ -88,6 +88,49 @@ def test_linked_tree_protected_during_a_lease_even_after_chdir(
         fcntl.flock(watcher, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+@pytest.mark.parametrize("failure", ["save", "watchdog"])
+def test_watchdog_startup_failure_reaps_child_outside_tree(
+    tmp_path, monkeypatch, capsys, failure
+):
+    marker = tmp_path / ".git"
+    marker.write_text("gitdir: fixture\n")
+    monkeypatch.chdir(tmp_path)
+    children = []
+    spawn = subprocess.Popen
+
+    def broken(*_):
+        raise OSError("injected startup failure")
+
+    def observe(argv, **kwargs):
+        if not kwargs.get("start_new_session"):
+            return spawn(argv, **kwargs)
+        if "_watch" in argv:
+            broken()
+        kwargs["stdout"] = subprocess.PIPE
+        child = spawn(argv, **kwargs)
+        children.append(child)
+        assert child.stdout is not None
+        assert child.stdout.readline() == b"outside\n"
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", observe)
+    if failure == "save":
+        monkeypatch.setattr(lease, "save", broken)
+    try:
+        with pytest.raises(SystemExit, match="startup"):
+            _start(None, capsys, "sh -c 'cd / && echo outside && exec sleep 30'", "30s")
+        assert len(children) == 1 and children[0].returncode is not None
+        assert not lease.all_leases()
+        with marker.open("rb") as watcher:
+            fcntl.flock(watcher, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.terminate()
+            child.wait(timeout=10)
+            child.stdout.close()
+
+
 def test_kill_never_signals_a_reused_pid(capsys):
     lease_id = _start(None, capsys, command="sleep 60")
     path = lease.lease_path(lease_id)

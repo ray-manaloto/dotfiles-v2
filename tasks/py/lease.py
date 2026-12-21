@@ -242,7 +242,8 @@ def port_open(port: int) -> bool:
 
 def cmd_start(args: argparse.Namespace) -> int:
     # Hold the linked worktree's Git file shared from before spawn through the watchdog's
-    # lifetime, even if the leased program changes directory. No path is added to the ledger.
+    # lifetime, even if the leased program changes directory. Both inherit the
+    # lock so a watchdog failure cannot drop the only protection for a live child.
     cwd = Path.cwd()
     with contextlib.ExitStack() as stack:
         locks = []
@@ -275,6 +276,7 @@ def _start(args: argparse.Namespace, locks: tuple[int, ...]) -> int:
     with open(log, "wb") as log_file:
         proc = subprocess.Popen(
             argv,
+            pass_fds=locks,
             stdin=subprocess.DEVNULL,
             stdout=log_file,
             stderr=subprocess.STDOUT,
@@ -295,15 +297,24 @@ def _start(args: argparse.Namespace, locks: tuple[int, ...]) -> int:
         "log": str(log),
         "created": time.time(),
     }
-    save(lease)
-    subprocess.Popen(
-        [sys.executable, "-I", "-B", __file__, "_watch", lease_id],
-        pass_fds=locks,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    try:
+        save(lease)
+        subprocess.Popen(
+            [sys.executable, "-I", "-B", __file__, "_watch", lease_id],
+            pass_fds=locks,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        # No watchdog will enforce the deadline. Verify identity and reap the
+        # group before the parent releases its share of the linked-tree lock.
+        kill_lease(lease, "startup failed")
+        proc.wait(timeout=KILL_VERIFY_SECONDS)
+        raise SystemExit(
+            f"lease: startup failed ({type(exc).__name__}), child stopped"
+        ) from None
     emit(lease_id)
     return 0
 
