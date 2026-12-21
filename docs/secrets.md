@@ -1,8 +1,14 @@
 # Guest secrets: hosts mint, guests get leases
 
-Agent containers and the Tart VM ("guests") never hold a Doppler token or the GitHub App private key. <!-- env-policy: ok credential delivery: the host holds the Doppler token, a mechanism -->
-The hosts that run them (pc for its containers; the Mac host for its containers and the VM) write
-short-lived files into a per-guest folder, and each guest mounts that folder read-only.
+`agents:secrets-write` on pc or the Mac host mints a one-hour GitHub App lease for each
+registered repository. Each container or Tart VM mounts its own folder read-only. The lead's
+`pr:finish` uses this lease through the same `gh` wrapper as `pr:ship`. The signing key and
+Doppler access stay with the writer. The lease lives outside the image and checkout.
+
+`gh-pr-finish-auth` in `mise doctor project` checks that the lease covers just the registered
+repository and that `ray-manaloto-agents[bot]` can read its pull requests. It names the
+credential source. The ready table requires this check to pass. GitHub evaluates merge
+permission and branch rules when the lead requests a merge.
 
 ## Host side <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
@@ -90,8 +96,8 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   when this was checked on 2026-12-20. The user-level doctor check `agy-guest-onboarding` fails
   wherever an agent-secrets folder is mounted and the cache does not mark onboarding complete.
 
-The seeded agy login is a consumer OAuth login: use it for humans and deterministic scripts only.
-Agent-driven agy runs need a Gemini API key (google-antigravity/antigravity-cli#1493).
+Lead-launched interactive agy tabs use the owner's seeded consumer OAuth login (D18).
+Headless `agy -p` and `agy acp` mapper or judge loops remain prohibited.
 
 ## Owner gh login scopes
 
@@ -101,8 +107,10 @@ the doctor checks `gh-scopes` and `gh-email-readable` (both run `mise run gh:log
 required scopes are `repo`, `workflow` and `user:email`, plus one of `read:org`, `write:org` or `admin:org`.
 Scopes needed on one machine only (`write:packages` for `tasks/deps/apt-mirror`) stay out of the list.
 `gh-email-readable` is the capability probe: `gh api user/emails` returns a verified primary address; it
-prints `verified=true` or `verified=false`, never the address. The check skips where the credential is a
-GitHub App lease or CI token (neither has a user): the VM marker file, `container=docker` and `GITHUB_ACTIONS`.
+prints `verified=true` or `verified=false`, never the address. For an App lease, `gh-email-readable`
+checks the bot's noreply identity and `gh-scopes` checks the requested contents and pull request
+write permissions. Git transport uses the configured HTTPS helper for the lease. A GitHub Actions
+workflow token has no stored user login to assess.
 
 Granting an OAuth scope cannot be automated: GitHub needs one owner consent click (device flow). A failing
 check prints the exact command built from the list, for example
