@@ -9013,12 +9013,8 @@ def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
         return [], "no live ~/.claude/settings.json on this host"
     try:
         lib = _load_permission_corpus()
-        managed_path = (
-            repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
-        )
-        managed = json.loads(managed_path.read_text(encoding="utf-8")).get(
-            "permissions", {}
-        )
+        managed_all = json.loads(managed_path.read_text(encoding="utf-8"))
+        managed = managed_all.get("permissions", {})
         live = json.loads(live_settings.read_text(encoding="utf-8"))
         if not isinstance(live, dict):
             raise ValueError("live settings are not a JSON object")
@@ -9029,7 +9025,9 @@ def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
         ], ""
     label = "~/.claude/settings.json"
     # Presence is not enough: a stray live ask or deny beats an allow, so the whole corpus is evaluated on the live rules.
-    errors = lib.live_drift_errors(label, live, managed, corpus)
+    errors = lib.live_drift_errors(
+        label, live, managed, corpus, managed_all.get("autoMode", {}).get("allow")
+    )
     return list(dict.fromkeys(errors)), (
         "live Claude permissions carry every managed rule and the sanctioned publish allows"
     )

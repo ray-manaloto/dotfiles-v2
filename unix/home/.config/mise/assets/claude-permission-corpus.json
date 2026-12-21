@@ -212,7 +212,19 @@
     {
       "command": "herdr-app do tab.new --space 1 --name t --folder /x",
       "verdict": "free",
-      "reason": "No rule allows herdr tab.new directly (owner decision 2026-12-06: sanctioned form, drop the tab.new allow); agent tabs open through dotfiles-sanctioned agents:launch."
+      "reason": "No Bash allow rule (D163): managed settings run auto mode with classifyAllShell, which suspends shell allow rules, so the autoMode.allow 'Herdr and hc commands' entry is what lets agents open tabs; outside auto mode it prompts. Push and --no-verify payloads stay denied."
+    },
+    {
+      "command": "hc exec git push",
+      "verdict": "deny"
+    },
+    {
+      "command": "hc run \"git push origin main\"",
+      "verdict": "deny"
+    },
+    {
+      "command": "hc send t1 \"git commit --no-verify\"",
+      "verdict": "deny"
     },
     {
       "command": "~/.local/bin/dotfiles-sanctioned container:project-up knowledge-base-v2",

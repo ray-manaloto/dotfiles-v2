@@ -481,12 +481,18 @@ RETIRED_SAMPLES = (
 
 
 def live_drift_errors(
-    live_label: str, live: dict, managed: dict, corpus: dict | None = None
+    live_label: str,
+    live: dict,
+    managed: dict,
+    corpus: dict | None = None,
+    auto_allow: list | None = None,
 ) -> list[str]:
     """The live settings file must carry every managed permission rule (deny beats allow, so a stale deny hurts).
 
     With `corpus`, every corpus row (the whole read-only allow set, not only the publish samples), the generated
-    push forms and the known gaps are re-evaluated against the live rules too.
+    push forms and the known gaps are re-evaluated against the live rules too. With `auto_allow`, every managed
+    autoMode.allow entry must be live as well: classifyAllShell suspends shell allow rules in auto mode, so those
+    entries are the only grant there (D163).
     """
     errors = []
     found = live.get("permissions")
@@ -520,6 +526,15 @@ def live_drift_errors(
         if verdict(live_perm, sample) == "allow"
     )
     errors.extend(unanchored_deny_errors(live_label, live_perm))
+    auto = live.get("autoMode")
+    have_auto = auto.get("allow") if isinstance(auto, dict) else None
+    have_auto = have_auto if isinstance(have_auto, list) else []
+    errors.extend(
+        f"claude-permission-drift: {live_label}: autoMode.allow lacks the managed entry {entry[:60]!r}...; "
+        "apply the managed settings on this host (`mise dotfiles apply`)"
+        for entry in auto_allow or []
+        if isinstance(entry, str) and entry not in have_auto
+    )
     if corpus is not None:
         errors.extend(corpus_errors(live_label, live_perm, corpus))
         errors.extend(known_gap_errors(live_label, live_perm, corpus))
