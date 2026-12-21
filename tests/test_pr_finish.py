@@ -196,7 +196,12 @@ esac
     (bindir / "mise").write_text(
         f"""#!/bin/sh
 echo "mise $*" >> '{calls}'
-case "$*" in *doctor:canary*) if [ -e '{fx}/canary-red' ]; then exit 1; fi ;; esac
+case "$*" in *doctor:canary*)
+  if [ -e '{fx}/canary-red' ]; then
+    echo 'doctor:canary NOT PROVEN — comment refused'
+    exit 1
+  fi ;;
+esac
 case "$*" in *pr:land*) echo "land pin=$PLAN_ID hook=$SHIPKIT_PLAN_ID" >> '{calls}' ;; esac
 case "$*" in *learn:propose*) echo '{{"proposal_id": "prop-fixture1"}}' ;; esac
 case "$*" in *learn:record-review*)
@@ -512,6 +517,7 @@ def test_failing_required_check_refuses(tmp_path):
 )
 def test_finish_stack_layer(tmp_path, parent, check, ok):
     f = make_fx(tmp_path)
+    f.put("repo.json", {"nameWithOwner": pf.SYNC_REPO, "isPrivate": False})
     (f.fx / "main-shipkit.toml").write_text('[ship]\nrequired_checks = ["CI"]\n')
     (f.wt / ".shipkit.toml").write_text('[ship]\nrequired_checks = ["Other"]\n')
     git(f.wt, "add", ".shipkit.toml")
@@ -541,6 +547,7 @@ def test_finish_stack_layer(tmp_path, parent, check, ok):
     result = finish(f, *NO_NEW, "--base", "wt/parent")
     assert (result.returncode == 0) == ok, result.stderr
     assert merged(f) == ok
+    assert "doctor:canary" not in f.log()
     if check in ("retarget", "linked"):
         assert (
             "changed before merge" if check == "retarget" else "gh stack unstack"
@@ -1381,18 +1388,46 @@ def seed_red_sync(f: Fx) -> None:
     (receipts / "last.json").write_text(json.dumps(red))
 
 
+RED_SYNC_FIX = (
+    "--red-sync-run",
+    "r1",
+    "--red-sync-reason",
+    "this merge is the fix for the red run",
+)
+
+
 def test_pc_canary_refuses_merge_only_for_dotfiles_main(tmp_path):
     f = make_fx(tmp_path)
+    seed_red_sync(f)
     f.put("canary-red", True)
     f.put("repo.json", {"nameWithOwner": pf.SYNC_REPO, "isPrivate": False})
-    assert finish(f, *NO_NEW, "--dry-run").returncode == 0
+    dry = finish(f, *NO_NEW, "--dry-run")
+    assert dry.returncode == 0
+    assert f"would run: mise run doctor:canary --pr 9 --sha {f.sha}" in dry.stdout
     assert "doctor:canary" not in f.log()
-    refused = finish(f, *NO_NEW)
+    # A lead fixing a failed main sync must still pass this PR's canary.
+    refused = finish(f, *NO_NEW, *RED_SYNC_FIX)
     assert refused.returncode == 1 and not merged(f)
+    assert "pc doctor canary did not pass" in refused.stderr
+    assert "comment refused" in refused.stderr
     assert f"{RUN} doctor:canary --pr 9 --sha {f.sha}" in f.log()
     f.put("repo.json", {"nameWithOwner": "o/r", "isPrivate": False})
     assert finish(f, *NO_NEW).returncode == 0 and merged(f)
     assert f.log().count("doctor:canary") == 1
+
+
+def test_pc_canary_is_not_repeated_for_a_queued_head(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("repo.json", {"nameWithOwner": pf.SYNC_REPO, "isPrivate": False})
+    queued = {
+        "headRefOid": f.sha,
+        "isMergeQueueEnabled": True,
+        "mergeQueueEntry": {"state": "QUEUED"},
+    }
+    f.put("graphql.json", {"data": {"repository": {"pullRequest": queued}}})
+    dry = finish(f, *NO_NEW, "--dry-run")
+    assert dry.returncode == 0 and "already in the merge queue" in dry.stdout
+    assert "doctor:canary" not in dry.stdout and "doctor:canary" not in f.log()
 
 
 def test_red_main_sync_refuses_the_merge_and_the_lead_flag_passes(tmp_path):
@@ -1404,12 +1439,7 @@ def test_red_main_sync_refuses_the_merge_and_the_lead_flag_passes(tmp_path):
     assert "run r1" in refused.stderr and "mise run sync:all`" in refused.stderr
     dry = finish(f, *NO_NEW, "--dry-run")
     assert dry.returncode == 0 and "WARNING (a real run would refuse)" in dry.stdout
-    flags = (
-        "--red-sync-run",
-        "r1",
-        "--red-sync-reason",
-        "this merge is the fix for the red run",
-    )
-    passed = finish(f, *NO_NEW, *flags)
+    passed = finish(f, *NO_NEW, *RED_SYNC_FIX)
     assert passed.returncode == 0, passed.stderr
     assert "RED-SYNC OVERRIDE" in passed.stdout and merged(f)
+    assert f.log().index("doctor:canary") < f.log().index("pr merge")

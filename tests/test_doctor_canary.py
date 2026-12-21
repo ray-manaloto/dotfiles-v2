@@ -47,6 +47,7 @@ def rig(monkeypatch):
             out = json.dumps([files] if "--paginate" in argv else info)
         elif argv[1] == "gh:reply":
             assert argv[2:6] == ["--repo", dc.REPO, "--issue", "7"]
+            assert kwargs["timeout"] >= 180
             comments.append(Path(argv[-1]).read_text())
             out = ""
         elif "inspect" in argv:
@@ -55,8 +56,10 @@ def rig(monkeypatch):
             assert "--rm" in argv and "container=docker" in argv and IMAGE in argv
             assert not list(Path(argv[argv.index("--config") + 1]).iterdir())
             runs.append(tuple(argv[-2:]))
-            out = json.dumps(answers[argv[-2]])
-            rc = 1
+            doc = answers[argv[-2]]
+            out = json.dumps(doc)
+            rows = doc.get("checks", []) if isinstance(doc, dict) else []
+            rc = int(any(c["status"] in {"fail", "error"} for c in rows))
         else:
             assert "ps" in argv and argv[-1].startswith("label=dotfiles.doctor-canary=")
             out = ""
@@ -128,6 +131,38 @@ def test_exit_and_project_evidence_must_agree():
     doc["checks"][0]["status"] = "skipped"
     with pytest.raises(dc.NotProven):
         dc.rows(json.dumps(doc), 0)
+    doc["checks"][0].update(status="pass", source="/global/check.toml")
+    with pytest.raises(dc.NotProven):
+        dc.rows(json.dumps(doc), 0)
+
+
+@pytest.mark.parametrize("before,after", [("fail", "error"), ("error", "fail")])
+def test_changed_failure_status_blocks(rig, before, after):
+    _, _, _, answers, comments = rig
+    answers[BASE], answers[HEAD] = report(before), report(after)
+    assert dc.run("7", HEAD) == 1
+    assert "New failures (1) sample" in comments[0]
+
+
+@pytest.mark.parametrize(
+    "path", ["pyproject.toml", "uv.lock", ".mode", ".github/workflows/ci.yml"]
+)
+def test_clean_run_and_skipped_prerequisite(rig, path):
+    _, files, _, answers, comments = rig
+    files[0] = {"filename": path, "status": "modified"}
+    for doc in answers.values():
+        doc["checks"][0]["status"] = "pass"
+        doc["checks"].append({"name": "dependent", "status": "blocked"})
+        doc["checks"][1]["status"] = "skipped"
+    assert dc.run("7", HEAD) == 0
+    assert "PASS" in comments[0]
+    answers[HEAD]["checks"][1]["status"] = "fail"
+    assert dc.run("7", HEAD) == 1
+    assert "New failures (1) sample" in comments[1] and "dependent" not in comments[1]
+    answers[HEAD]["checks"][0]["status"] = "skipped"
+    answers[HEAD]["checks"][1]["status"] = "skipped"
+    assert dc.run("7", HEAD) == 1
+    assert "NOT PROVEN" in comments[2]
 
 
 def test_hold_placed_during_baseline_stops_head(rig, monkeypatch):
@@ -153,6 +188,51 @@ def test_failed_removal_stops_comparison(rig, monkeypatch):
     monkeypatch.setattr(dc, "invoke", leftover)
     assert dc.run("7", HEAD) != 0 and runs == [(BASE, BASE)]
     assert "removal not confirmed" in comments[0]
+
+
+@pytest.mark.parametrize(
+    "rc,stage", [(10, "checkout"), (11, "bootstrap"), (12, "checkout verification")]
+)
+def test_setup_failure_survives_cleanup_failure(rig, monkeypatch, rc, stage):
+    _, _, _, _, comments = rig
+    command = dc.subprocess.run
+
+    def fail(argv, **kwargs):
+        if "run" in argv:
+            return subprocess.CompletedProcess(argv, rc, b"")
+        if "ps" in argv:
+            raise OSError("not for the PR")
+        return command(argv, **kwargs)
+
+    monkeypatch.setattr(dc.subprocess, "run", fail)
+    assert dc.run("7", HEAD) == 1
+    assert stage in comments[0] and "removal not confirmed" in comments[0]
+    assert "not for the PR" not in comments[0]
+
+
+def test_timeout_reaps_only_the_selected_container(rig, monkeypatch):
+    _, _, _, _, comments = rig
+    command = dc.subprocess.run
+    container_id = "e" * 64
+    queries, removed = [], []
+
+    def timeout(argv, **kwargs):
+        if "run" in argv:
+            raise subprocess.TimeoutExpired(argv, 1)
+        if "ps" in argv:
+            queries.append(argv[-1])
+            return subprocess.CompletedProcess(
+                argv, 0, b"" if removed else container_id.encode()
+            )
+        if "rm" in argv:
+            removed.append(argv[-1])
+            return subprocess.CompletedProcess(argv, 0, b"")
+        return command(argv, **kwargs)
+
+    monkeypatch.setattr(dc.subprocess, "run", timeout)
+    assert dc.run("7", HEAD) == 1 and "timed out" in comments[0]
+    assert removed == [container_id]
+    assert len(queries) == 2 and queries[0] == queries[1]
 
 
 def test_publication_must_succeed_at_the_same_base(rig, monkeypatch):

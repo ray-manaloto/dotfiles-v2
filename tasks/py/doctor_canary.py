@@ -15,10 +15,20 @@ import lockstep_sync
 
 REPO = "ray-manaloto/dotfiles-v2"
 GUEST = Path(__file__).resolve().parents[1] / "lib/doctor-canary.sh"
-DOCKER = ["docker", "--host", "ssh://pc"]
-ROOTS = ("tasks/", "mise/", "unix/home/", "docker/")
-FILES = {"mise.toml", "mise.lock", "hk.pkl", ".dockerignore"}
+DOCKER = lockstep_sync.pc_docker()
+ROOTS = ("tasks/", "mise/", "unix/home/", "docker/", ".github/")
+FILES = {
+    "mise.toml",
+    "mise.lock",
+    ".miserc.toml",
+    "hk.pkl",
+    ".dockerignore",
+    "pyproject.toml",
+    "uv.lock",
+    ".mode",
+}
 BAD = {"fail", "error"}
+INACTIVE = {"skipped", "blocked"}
 
 
 class NotProven(Exception):
@@ -114,9 +124,11 @@ def rows(raw, rc):
             name, status = check["name"], check["status"]
             if not re.fullmatch("[a-zA-Z0-9_-]+", name) or name in result:
                 raise NotProven("invalid or duplicate doctor row")
-            if status not in {"pass", "warn", "skipped", "fail", "error"}:
+            if status not in BAD | INACTIVE | {"pass", "warn"}:
                 raise NotProven("unknown doctor status")
-            if status != "skipped" and check["source"].startswith(
+            # A blocked dependent did not run. Its prerequisite can fail (rc 1)
+            # or be skipped on this platform (rc 0).
+            if status not in INACTIVE and check["source"].startswith(
                 ("/workspace/mise/", "/workspace/mise.toml")
             ):
                 project_ran = True
@@ -136,11 +148,26 @@ def require_pc():
         raise NotProven("pc or ctr-pc is held")
 
 
+def cleanup(label):
+    """After --rm, reap a surviving container only by its exact per-run label and full ID."""
+    query = [*DOCKER, "ps", "-aq", "--no-trunc", "--filter", f"label={label}"]
+    remaining = invoke(query).stdout.strip()
+    if not remaining:
+        return
+    if not re.fullmatch(rb"[a-f0-9]{64}", remaining):
+        raise NotProven("unexpected container selection")
+    # AutoRemove can win the race. The final query must still prove absence.
+    invoke([*DOCKER, "rm", "--force", remaining.decode()], accepted=(0, 1))
+    if invoke(query).stdout.strip():
+        raise NotProven("container still present")
+
+
 def measure(image, sha, base):
     # No mounts from a live guest. The daemon owns removal, even after disconnect.
     require_pc()
     nonce = secrets.token_hex(12)
     label = "dotfiles.doctor-canary=" + nonce
+    failure = None
     try:
         # An empty client config prevents Docker injecting configured proxy credentials.
         with tempfile.TemporaryDirectory() as config:
@@ -190,9 +217,15 @@ def measure(image, sha, base):
             }
             raise NotProven(f"{sha[:12]} failed during {stage[proc.returncode]}")
         return rows(proc.stdout, proc.returncode)
+    except NotProven as exc:
+        failure = exc
+        raise
     finally:
-        if invoke([*DOCKER, "ps", "-aq", "--filter", f"label={label}"]).stdout.strip():
-            raise NotProven("canary removal not confirmed")
+        try:
+            cleanup(label)
+        except NotProven as exc:
+            cause = f"{failure}. " if failure else ""
+            raise NotProven(f"{cause}canary removal not confirmed ({exc})") from exc
 
 
 def compare(head, base):
@@ -229,7 +262,9 @@ def post(pr, body):
                 pr,
                 "--body-file",
                 f.name,
-            ]
+            ],
+            # The trusted launcher may fetch main and prepare a new export first.
+            timeout=900,
         )
 
 
@@ -254,10 +289,10 @@ def run(pr, head):
         f"Head `{head}` compared with main `{base}` using `mise doctor project --json`.\n\n"
         f"{detail}\n"
     )
-    sys.stdout.write(body)
     post(pr, body)
     if verdict == "PASS" and identity(pr, head) != (base, count):
         raise NotProven("main changed while publishing the result")
+    sys.stdout.write(f"doctor:canary {verdict} at {head} vs {base} — {detail}\n")
     return 0 if verdict == "PASS" else 1
 
 
@@ -265,4 +300,7 @@ if __name__ == "__main__":
     try:
         sys.exit(run(*sys.argv[1:]))
     except NotProven as error:
-        sys.exit(f"doctor:canary NOT PROVEN — {error}")
+        sys.stdout.write(f"doctor:canary NOT PROVEN — {error}\n")
+        sys.exit(1)
+    except OSError:
+        sys.exit("doctor:canary NOT PROVEN — cannot read or prepare canary inputs")

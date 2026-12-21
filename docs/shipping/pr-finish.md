@@ -137,6 +137,12 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    To revert, run `mise run worktree:new revert-<slug>`, then `git revert -m 1 <merge sha>` there and ship it like any change.
    The launcher drops `XDG_STATE_HOME` so it cannot redirect the receipt lookup. A dry run warns on refusal. Queue admission
    can precede landing by minutes, so multiple requests can still observe the same head before either lands.
+   **Pre-merge doctor canary (#1160).** Before submitting a new merge or queue request for dotfiles-v2 into `main`,
+   the lead runs the [pc canary](../pr-shipping-protocol.md#pre-merge-doctor-canary) through `pr:finish`. For a matching
+   change it compares the PR head against main in two disposable guests and posts the result on the PR. A new failure
+   or missing proof stops the request, even with a main sync override. A dry run previews the command without
+   launching guests or posting. Already queued or merged heads and upper stack layers skip this step.
+
    Before any merge or ledger write it refuses when the PR has no usable commit timestamp (`pr:land`'s review window cannot be computed; `--dry-run` warns).
    It then merges with exactly the sanctioned command (skipped when the PR is already MERGED at the same sha or already in the queue). It reads `isMergeQueueEnabled` for the PR
    (a GraphQL read; `gh pr view --json` has no such field): when true the command omits `--author-email`, and after the call
@@ -213,6 +219,7 @@ the bot-comment and OpenAI gates, the merge queue wait and every refusal are tho
 | Plan and its errors table | `<wt>/.planning/<PLAN_ID>/task_plan.md` bytes (sha256 and error count computed on the Mac) | the file exists |
 | Merge receipt | the trusted `pr_ship_receipts.py --merge-receipt <sha>` streamed to the guest, judging the guest's git common dir and review queue | the local refusal |
 | Review ledger | `$XDG_STATE_HOME/agy-learn/{reviews,proposals}.jsonl` of the guest | the "already recorded" predicate, `--closes-proposal` ids, writable |
+| Pre-merge doctor canary | Lead host, including when the PR was shipped from a VM or container | Same head and main comparison as step 6 |
 | Tooling | `mise tasks ls`, `mise which shipkit` in the guest's main checkout, whose task definitions the guest steps use | `pr:land`, `learn:record-review` (plus `learn:propose`, `learn:mark` when used) and `shipkit` exist, found before the merge |
 | Main checkouts | the guest's and the Mac's: branch, tracked changes, and the Mac's `origin` | `main` and clean, so the guest land and the fast-forward below can run; the Mac checkout is of the PR's repository |
 
@@ -237,6 +244,7 @@ dotfiles-v2-only assumption:
 | OpenAI review gate | applied only when the repository has `.github/workflows/openai-pr-review.yml`; otherwise recorded as skipped in the review notes |
 | `pr:land` and `learn:*` tasks | must exist in the project guest (found before the merge; `pr:land` also in the verified worktree, where a project guest runs it); a project without a `pr:land` mise task is refused before anything merges |
 | Red lock-step sync gate | dotfiles-v2 merges only, as before |
+| Pre-merge doctor canary | Skipped for project repositories |
 `--dry-run` performs every read above (the guest login shell starts as it does for any `vm:shell` or `container:shell`; the scripts themselves write nothing) and prints each write as `would run in guest <name>`.
 
 **Resume:** a re-run after a late failure skips the merge when the PR is MERGED at `--sha`. When the guest has no worktree on the branch, the run goes on only <!-- env-policy: ok the guest transport is a mechanism, not a rule -->

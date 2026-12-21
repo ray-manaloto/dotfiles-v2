@@ -566,6 +566,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/pr/ship",
         "tasks/pr/finish",
         "tasks/pr/land",
+        "tasks/doctor/canary",
+        "tasks/py/doctor_canary.py",
         "tasks/proof/*",
         "tasks/release/*",
         "tasks/gh/*",

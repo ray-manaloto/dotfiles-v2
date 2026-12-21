@@ -146,6 +146,14 @@ def run(
     except subprocess.TimeoutExpired:
         raise Fail(f"`{' '.join(argv[:4])}` timed out after {timeout}s") from None
     if proc.returncode != 0:
+        if argv[:5] == mise_run("doctor:canary"):
+            # Only the trusted task's bounded summary is safe to relay. A
+            # publication error means there may be no PR comment to inspect.
+            reason = next(
+                (s for s in proc.stdout.splitlines() if s.startswith("doctor:canary ")),
+                "Rerun doctor:canary for details.",
+            )
+            raise Fail(f"pc doctor canary did not pass. {reason}")
         detail = (proc.stderr or proc.stdout).strip()[:600]
         if argv[:5] == mise_run("pr:land") or (
             len(argv) > 1
@@ -1864,24 +1872,22 @@ def finish(args) -> int:
                 + " the merge call"
             )
         else:
-            if not args.dry_run and args.base == "main" and repo["name"] == SYNC_REPO:
+            if args.base == "main" and repo["name"] == SYNC_REPO:
                 # Always run on the merge side, including for a guest ship.
                 # A previous comment is evidence for readers, never authority.
-                try:
+                canary = mise_run(
+                    "doctor:canary", "--pr", str(args.pr), "--sha", args.sha
+                )
+                if args.dry_run:
+                    say("would run: mise run " + " ".join(canary[4:]))
+                else:
                     result = run_step(
                         args,
-                        mise_run(
-                            "doctor:canary", "--pr", str(args.pr), "--sha", args.sha
-                        ),
+                        canary,
                         label="pre-merge pc doctor canary",
                     )
-                except Fail:
-                    raise Fail(
-                        f"pc doctor canary did not pass for #{args.pr} at {args.sha}. "
-                        "Check the PR comment or rerun doctor:canary for details."
-                    ) from None
-                if result:
-                    say(result.strip())
+                    if result:
+                        say(result.strip())
             if guest and not args.dry_run:
                 # The gates took minutes: the guest worktree must still be exactly what was verified.
                 recheck = guest_call(guest.state, root, branch, args.sha)

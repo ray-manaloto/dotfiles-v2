@@ -11,7 +11,8 @@ trap 'exit "$stage"' ERR
 	git init -q /workspace
 	git remote add origin "$url"
 	git fetch -q --no-tags origin "$1" "$2:refs/remotes/origin/main"
-	git checkout -q --detach "$1"
+	# This is the guest's only checkout. Host checks expect it to be on main.
+	git checkout -q -b main "$1"
 	[[ $(git rev-parse HEAD) == "$1" ]]
 
 	# The same Option A inputs as container:sync, without the live guest,
@@ -24,6 +25,7 @@ trap 'exit "$stage"' ERR
 	mise -E container,linux -C "$HOME" run -q codex:hook-trust --repair --managed-plugins-only
 	stage=12
 	[[ $(realpath "$HOME/.config/mise") == /workspace/unix/home/.config/mise ]]
+	[[ $(git symbolic-ref --short HEAD) == main ]]
 	[[ $(git rev-parse HEAD) == "$1" && $(git rev-parse origin/main) == "$2" ]]
 } </dev/null >/dev/null
 exec mise doctor project --json </dev/null
