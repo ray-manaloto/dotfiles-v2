@@ -193,8 +193,10 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 The task agent ships to READY and stops. In the task worktree the lead runs the step 6
 `pr:finish` command directly. The sanctioned launcher selects the mounted `gh` wrapper.
 It reads the repository's rotating GitHub App lease on each call, so GitHub authenticates
-the request as `ray-manaloto-agents[bot]` (D147, D160). The merge author email is separate
-from authentication. The [lease checks](../secrets.md) include `gh-pr-finish-auth` in the ready table.
+the request as `ray-manaloto-agents[bot]` (D147, D167). The [lease checks](../secrets.md)
+include `gh-pr-finish-auth` in the ready table. This check proves authenticated PR reads.
+The App merged through the scratch queue. [Acceptance of the non-queue author email](../project-containers.md#shipping-and-landing-from-a-container-or-vm-g32-0)
+remains unverified (#1141). Preserve any refusal and the required merge flags.
 
 For a worktree on another machine, add `--guest` to read the plan, receipts, learn ledger
 and branch through the guest transport. The caller's `gh` still makes the merge request.

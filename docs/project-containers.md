@@ -363,7 +363,12 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
   `shipkit pr reply`.
 - **Merging:** The lead runs `dotfiles-sanctioned --slot pr:finish` in the PR's linked worktree to merge,
   record the learn review and run the project's `pr:land`. The mounted App lease authenticates the merge request.
-  The owner noreply address supplies `--author-email` only on branches without a merge queue.
+  On branches without a merge queue, `pr:finish` passes the owner's noreply address
+  as `--author-email` (D147). GitHub may reject this form for the App.
+  [Scratch #9](https://github.com/ray-manaloto/runner-proof-scratch/pull/9) confirmed the App can merge through a queue.
+  An earlier guest attempt on cpp-core#42 used the configured Git email and failed with
+  `GraphQL: Invalid email address (mergePullRequest)`. [#1141](https://github.com/ray-manaloto/dotfiles-v2/issues/1141#issuecomment-7897693660)
+  tracks verification of the non-queue form. Record any refusal there.
   For a remote worktree add `--guest proj-<repo>` (see [Finishing a PR](shipping/pr-finish.md)).
 
 ## First-run trust and onboarding in a guest

@@ -11,8 +11,8 @@ metadata:
 # Stacked PRs with `gh stack`
 
 A **stack** is an ordered chain of branches; each PR targets the branch below it, so a reviewer sees one layer's diff.
-`gh stack` is mise-managed (`github:github/gh-stack`, pinned in the user-global mise `config.toml`); on macOS doctor check
-`gh-extensions` proves it is linked at the pinned version (that check is `os = "macos"` only). Requires `gh` >= 2.0 and git >= 2.36.
+The user-global mise `config.toml` pins `github:github/gh-stack`. The `gh-extensions` doctor check verifies
+that `gh stack` is linked at the pinned version. Requires `gh` >= 2.0 and git >= 2.36.
 
 ## 1. Decide to stack
 

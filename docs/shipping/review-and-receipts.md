@@ -8,7 +8,7 @@ Applies to every agent-authored change in this public repository.
 - **Option A**: an agent gates, pushes a `wt/*` branch, opens the PR and waits on GitHub events with `~/.local/bin/dotfiles-sanctioned pr:ship`,
   then stops at READY. The lead merges with the owner-sanctioned merge form through `pr:finish` (or the repository's
   equivalent). This holds for every task agent in every environment (D103). A mounted repository
-  lease authenticates the merge request as the agents App (D160).
+  lease authenticates the merge request as the agents App (D167).
 - **Claude Code `/ship` and `/steward` are retired for this repository.** Their unattended watch fetches, merges and pushes
   with `git -c core.hooksPath=/dev/null`, runs only "the project's own fast checks", and so lands code that never passed this
   repository's gates. They stay available for the owner's own ad-hoc use elsewhere.

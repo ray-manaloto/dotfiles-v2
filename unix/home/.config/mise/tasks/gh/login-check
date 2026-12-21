@@ -80,7 +80,11 @@ login)
 	;;
 transport)
 	if [[ -n ${mount} || ${OSTYPE} == linux* ]]; then
-		GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/${repo}.git" HEAD >/dev/null 2>&1 || fail "GitHub HTTPS read failed"
+		# Public repositories answer anonymous reads. Require the helper on the first HTTPS request.
+		git help --config | grep -Fxi 'http.proactiveAuth' >/dev/null || fail "Git lacks http.proactiveAuth for authenticated HTTPS reads"
+		GIT_TERMINAL_PROMPT=0 git -c http.emptyAuth=false -c http.proactiveAuth=basic \
+			ls-remote --exit-code "https://github.com/${repo}.git" HEAD >/dev/null 2>&1 ||
+			fail "GitHub HTTPS authentication failed. Check the gh credential helper and login."
 	else
 		# GitHub closes a successful SSH test with exit 1.
 		reply="$(ssh -T -o BatchMode=yes -o ConnectTimeout=8 git@github.com 2>&1 || true)"
