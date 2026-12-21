@@ -870,11 +870,16 @@ def _cap_lock_fd() -> tuple[int | None, str]:
     return fd, ""
 
 
-def _foreign_mise_cache(runner: Runner) -> str | None:
-    """The foreign-owned entries of the cache `mise cache path` names, as a note with the fix; None when none."""
+def _foreign_mise_cache(runner: Runner, prune_output: str) -> str | None:
+    """The foreign-owned entries of the cache `mise cache path` names, as a note with the fix, when one explains an
+    entry the prune failed to remove; None otherwise."""
     rc, out, _err = runner(["mise", "cache", "path"], 60)
     cache = mise_cache_owner.parse_cache_path(rc, out)
-    return mise_cache_owner.foreign_note(cache) if cache is not None else None
+    return (
+        mise_cache_owner.foreign_note(cache, output=prune_output)
+        if cache is not None
+        else None
+    )
 
 
 def apply_actions(
@@ -964,7 +969,7 @@ def apply_actions(
             action.source is ReclaimSource.MISE_CACHE
             and mise_cache_owner.PERMISSION_DENIED.search(f"{err}\n{out}")
         ):
-            owned = _foreign_mise_cache(runner)
+            owned = _foreign_mise_cache(runner, f"{err}\n{out}")
             if owned:
                 done.append(
                     action.model_copy(

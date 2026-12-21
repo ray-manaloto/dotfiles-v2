@@ -2,7 +2,8 @@
 
 macOS sudo keeps the caller's HOME, so mise run through sudo (directly or via a shimmed tool) writes root-owned entries into
 the user's mise cache, and `mise cache prune` then stops on the first one with EACCES. Cleanup jobs call
-`foreign_note` after such a failure: it names the entries and the one-line fix instead of failing the whole run.
+`foreign_note` after such a failure: when a foreign entry explains the entry mise failed to remove, it names the
+entries and the one-line fix instead of failing the whole run.
 The doctor row mise-cache-writable reports the same state on every doctor run.
 """
 
@@ -15,6 +16,10 @@ import subprocess
 from pathlib import Path
 
 PERMISSION_DENIED = re.compile(r"Permission denied|os error 13")
+# mise's error chain names the entry it could not remove ("0: failed to remove: ~/Library/Caches/mise/ruff/0.15.11"),
+# colored on a terminal and with HOME shown as "~".
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+_FAILED_REMOVE = re.compile(r"failed to remove:\s*(\S.*?)\s*$", re.M)
 SHOWN = 3
 
 
@@ -67,11 +72,45 @@ def parse_cache_path(rc: int, stdout: str) -> Path | None:
     return Path(lines[-1])
 
 
-def foreign_note(root: Path, uid: int | None = None) -> str | None:
-    """A one-line report of the entries under *root* another user owns, with the fix; None when there are none."""
+def blocked_paths(output: str, home: Path | None = None) -> list[Path]:
+    """The entries mise's error output says it failed to remove, with a leading "~" expanded to *home*."""
+    base = Path.home() if home is None else home
+    paths = []
+    for raw in _FAILED_REMOVE.findall(_ANSI.sub("", output)):
+        text = raw.strip()
+        if text == "~" or text.startswith("~/"):
+            text = str(base) + text[1:]
+        if os.path.isabs(text):
+            paths.append(Path(os.path.normpath(text)))
+    return paths
+
+
+def _explains(foreign: Path, blocked: Path) -> bool:
+    """Whether a foreign-owned *foreign* entry stops this user removing *blocked*: it is that entry, inside it,
+    or the directory that holds it."""
+    return foreign == blocked or blocked in foreign.parents or foreign == blocked.parent
+
+
+def foreign_note(
+    root: Path,
+    uid: int | None = None,
+    output: str | None = None,
+    home: Path | None = None,
+) -> str | None:
+    """A one-line report of the entries under *root* another user owns, with the fix; None when there are none.
+
+    With prune *output*, the note is given only when a foreign entry explains an entry mise says it failed to
+    remove; output naming no such entry gives None, so an unrelated Permission denied still fails.
+    """
     found, complete = foreign_entries(root, os.getuid() if uid is None else uid)
     if not found:
         return None
+    if output is not None:
+        blocked = blocked_paths(output, home)
+        if not any(
+            _explains(Path(os.path.normpath(f)), b) for b in blocked for f in found
+        ):
+            return None
     shown = ", ".join(str(path) for path in found[:SHOWN])
     more = f" and {len(found) - SHOWN} more" if len(found) > SHOWN else ""
     partial = "" if complete else "at least "
@@ -87,18 +126,20 @@ def settle_prune_failure(
     output: str,
     cache: Path | None,
     uid: int | None = None,
+    home: Path | None = None,
 ) -> str | None:
-    """After *step* failed with a Permission denied in *output*: when *cache* holds foreign-owned entries, drop
-    that step's failure and return the WARN note.
+    """After *step* failed with a Permission denied in *output*: when a foreign-owned entry in *cache* explains an
+    entry mise failed to remove, drop that step's failure and return the WARN note.
 
-    Returns None (and leaves *failures* alone) for any other failure, an unknown cache, no foreign entry, or when
-    the last recorded failure is not *step*'s, so every other cause still fails the run.
+    Returns None (and leaves *failures* alone) for any other failure, an unknown cache, no foreign entry, a failed
+    removal no foreign entry explains, or when the last recorded failure is not *step*'s, so every other cause
+    still fails the run.
     """
     if not PERMISSION_DENIED.search(output) or cache is None:
         return None
     if not failures or not failures[-1].startswith(f"{step}:"):
         return None
-    note = foreign_note(cache, uid)
+    note = foreign_note(cache, uid, output, home)
     if note:
         failures.pop()
     return note
