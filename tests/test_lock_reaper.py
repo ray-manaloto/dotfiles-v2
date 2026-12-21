@@ -50,6 +50,9 @@ class FakeView(lr.ProcessView):
             raise lr.Unknown(self.unknown)
         return dict(self.argv)
 
+    def opaque(self):
+        return []
+
     def holders(self, path):
         return set(self.open.get(str(path), set()))
 
@@ -337,3 +340,142 @@ def test_default_lease_py_is_the_reapers_own_checkout(
 
 def test_git_subcommand_skips_value_options_attr_source() -> None:
     assert lr.git_subcommand(["git", "--attr-source", "log", "commit"]) == "commit"
+
+
+# --- entry point: lock_reaper.main() on a scratch repo under /tmp (group bits are honoured there) ------------------
+
+
+def _scratch_repo(monkeypatch: pytest.MonkeyPatch, lock_mode: int) -> tuple[Path, Path]:
+    import tempfile
+
+    monkeypatch.delenv("DOTFILES_LOCK_REAPER", raising=False)
+    base = Path(tempfile.mkdtemp(prefix="lockreap-", dir="/tmp"))
+    repo = base / "r"
+    subprocess.run(
+        ["git", "init", "-q", str(repo)], check=True, env=dict(os.environ, HK="0")
+    )
+    lock = _lock(repo / ".git" / "index.lock")
+    gid = os.getgid()
+    for d in (base, repo, repo / ".git"):
+        os.chown(d, -1, gid)
+        d.chmod(0o770)
+    os.chown(lock, -1, gid)
+    lock.chmod(lock_mode)
+    os.utime(lock, (OLD, OLD))
+    return base, lock
+
+
+def _run_main(
+    monkeypatch: pytest.MonkeyPatch, base: Path, view: lr.ProcessView
+) -> tuple[int, bool]:
+    monkeypatch.setattr(lr, "make_view", lambda: view)
+    try:
+        rc = lr.main(
+            [
+                "--repo",
+                str(base / "r"),
+                "--lease-py",
+                str(base / "none.py"),
+                "--project-lock-root",
+                str(base / "nolocks"),
+                "--git-lock-age",
+                "60",
+            ]
+        )
+        return rc, (base / "r" / ".git" / "index.lock").exists()
+    finally:
+        import shutil
+
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def _linux_view(opaque) -> lr.ProcessView:
+    view = lr.ProcessView(linux=True)
+    view._scan = ({}, [], {}, list(opaque))
+    return view
+
+
+def test_entry_point_opaque_non_git_process_does_not_keep_the_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # sshd-session of this user, another user's daemon, root cron: their fds are unreadable, none is git.
+    base, _ = _scratch_repo(monkeypatch, 0o660)
+    view = _linux_view(
+        [
+            (9001, os.getuid(), "sshd-session", None),
+            (9002, 4242, "editor", ["editor", "x"]),
+            (9003, 0, "cron", ["/usr/sbin/cron"]),
+        ]
+    )
+    assert _run_main(monkeypatch, base, view) == (0, False)
+
+
+def test_entry_point_opaque_git_process_keeps_the_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for opaque in (
+        (9004, 0, "git", ["git", "gc"]),
+        (9005, 4242, "gitstatusd", None),
+        (9006, os.getuid(), "sudo", ["/usr/bin/git", "commit"]),
+    ):
+        base, _ = _scratch_repo(monkeypatch, 0o600)
+        assert _run_main(monkeypatch, base, _linux_view([opaque])) == (0, True), opaque
+
+
+def test_entry_point_macos_unreadable_argv_keeps_the_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `git -C "/x/my log" commit` of a pid sysctl cannot read: a `ps` split would read `log` (read-only); it must
+    # be unknown, so the lock is kept.
+    base, _ = _scratch_repo(monkeypatch, 0o600)
+    monkeypatch.setattr(lr, "_ps_git_pids", lambda: {4321})
+    monkeypatch.setattr(lr, "_ps_git_pids_gone", lambda _p: [])
+    monkeypatch.setattr(lr, "_kern_procargs", lambda _pid: None)
+    monkeypatch.setattr(lr, "_ps_others", lambda: [])
+    monkeypatch.setattr(
+        lr, "_lsof", lambda args: "p4321\nn/elsewhere\n" if "-c" in args else ""
+    )
+    assert _run_main(monkeypatch, base, lr.ProcessView(linux=False)) == (0, True)
+    base, _ = _scratch_repo(monkeypatch, 0o600)
+    monkeypatch.setattr(
+        lr, "_kern_procargs", lambda _pid: ["git", "-C", "/x/my log", "commit"]
+    )
+    assert _run_main(monkeypatch, base, lr.ProcessView(linux=False)) == (0, True)
+    base, _ = _scratch_repo(monkeypatch, 0o600)
+    monkeypatch.setattr(lr, "_kern_procargs", lambda _pid: ["git", "log"])
+    assert _run_main(monkeypatch, base, lr.ProcessView(linux=False)) == (0, False)
+
+
+def test_proc_scan_records_unreadable_fd_dirs_as_opaque(tmp_path: Path) -> None:
+    proc = tmp_path / "proc"
+    for pid in ("1", "77"):
+        (proc / pid).mkdir(parents=True)
+        (proc / pid / "comm").write_text("daemon\n", encoding="utf-8")
+        (proc / pid / "status").write_text(
+            "Uid:\t4242\t4242\t4242\t4242\nGid:\t4242\t4242\t4242\t4242\nGroups:\t7\n",
+            encoding="utf-8",
+        )
+        (proc / pid / "cmdline").write_bytes(b"daemon\0")
+        (proc / pid / "fd").mkdir()
+    (proc / "self").mkdir()
+    (proc / "77" / "fd").chmod(0)
+    try:
+        if os.access(proc / "77" / "fd", os.R_OK):
+            pytest.skip("this user ignores permissions")
+        opaque = lr._proc_scan(str(proc))[3]
+    finally:
+        (proc / "77" / "fd").chmod(0o700)
+    assert opaque == [(77, 4242, "daemon", ["daemon"])]
+
+
+@pytest.mark.real_home
+def test_real_home_tests_never_reap(monkeypatch: pytest.MonkeyPatch) -> None:
+    # real_home skips the isolated HOME; the reaper must still be off, so reap_locks never spawns it.
+    assert os.environ.get("DOTFILES_LOCK_REAPER") == "0"
+    mod = _load_lockstep()
+
+    def boom(*_a, **_k):
+        raise AssertionError("reap_locks ran the reaper in a real_home test")
+
+    monkeypatch.setattr(mod.subprocess, "run", boom)
+    mod.reap_locks(REPO)

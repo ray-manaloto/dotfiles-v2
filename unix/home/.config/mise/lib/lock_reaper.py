@@ -18,6 +18,11 @@ Each leaf removes a lock only on positive proof that nothing holds it, and keeps
   often; a later run reaps them. Assumption: such a process is
   visible in this pid namespace; one in another container sharing a bind mount is not seen, and the one-hour floor is
   what covers it.
+  A process whose open files this user cannot list (another user's, or a non-dumpable one of this user such as
+  sshd-session) counts as a possible holder only when its comm or argv is git or a known git library host
+  (`GIT_LIBRARY_HOSTS`); root git is also caught by the argv rule above. Residual risk, accepted by the lead
+  (2026-12-20, rule B1): a process that is neither git nor a git host, whose open files cannot be listed, holding a
+  repo's index.lock is not seen; the one-hour age floor mitigates it.
 * project locks (#891, #1004): `scratchdaemon-*` directories left by lock probes are removed when every `*.flock` in
   them is free (taken exclusively and held across the unlinks), nothing in them changed for an hour, and they hold
   only lock files and marker symlinks. A RETAINED marker of a real daemon is never removed: it is written exactly when
@@ -79,6 +84,8 @@ GIT_READONLY_SUBCOMMANDS = frozenset(
         "version",
     }
 )
+# Programs that embed git (libgit2 and the like): run as root they may hold a repo lock, so they count as holders.
+GIT_LIBRARY_HOSTS = frozenset({"gitstatusd", "git-lfs", "lazygit", "tig", "gitui"})
 # Repository-location overrides (`git rev-parse --local-env-vars`): inherited from a hook, they would point the
 # reaper's own git calls at another repo.
 GIT_LOCATION_ENV = (
@@ -149,14 +156,41 @@ def git_is_readonly(argv: list[str] | None) -> bool:
     return git_subcommand(argv) in GIT_READONLY_SUBCOMMANDS
 
 
-Scan = tuple[dict[str, set[int]], list[tuple[int, str]], dict[int, list[str] | None]]
+# A process whose open files this user cannot list: (pid, uid, comm, argv or None).
+Opaque = tuple[int, int, str, "list[str] | None"]
+Scan = tuple[
+    dict[str, set[int]],
+    list[tuple[int, str]],
+    dict[int, list[str] | None],
+    list[Opaque],
+]
+
+
+def git_like(comm: str, argv: list[str] | None) -> bool:
+    names = {os.path.basename(comm)}
+    if argv:
+        names.add(os.path.basename(argv[0]))
+    return any(
+        n == "git" or n.startswith("git-") or n in GIT_LIBRARY_HOSTS for n in names
+    )
+
+
+def _status_uid(base: str) -> int:
+    """Linux: the real uid of a process from /proc/<pid>/status (-1 when the line is missing)."""
+    with open(f"{base}/status", encoding="utf-8") as fh:
+        for line in fh:
+            if line.startswith("Uid:"):
+                return int(line.split()[1])
+    return -1
 
 
 def _proc_scan(proc: str = "/proc") -> Scan:
-    """Linux: (open path -> pids, [(pid, cwd)] and {pid: argv} of git processes) from /proc. Raises Unknown on doubt."""
+    """Linux: (open path -> pids, [(pid, cwd)] and {pid: argv} of git processes, processes whose fds are unreadable)
+    from /proc. Raises Unknown on doubt."""
     opened: dict[str, set[int]] = {}
     git_cwds: list[tuple[int, str]] = []
     git_argv: dict[int, list[str] | None] = {}
+    opaque: list[Opaque] = []
     try:
         pids = [int(p) for p in os.listdir(proc) if p.isdigit()]
     except OSError as exc:
@@ -191,14 +225,30 @@ def _proc_scan(proc: str = "/proc") -> Scan:
         except FileNotFoundError:
             continue
         except PermissionError:
-            continue  # another user's process: it cannot hold a lock in this user's private dirs
+            # Its open files cannot be listed: a possible holder, judged per lock by possible_holders().
+            try:
+                uid = _status_uid(base)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                uid = -1  # only shown in the report
+            try:
+                with open(f"{base}/cmdline", "rb") as fh:
+                    raw = fh.read()
+                argv = [
+                    a.decode("utf-8", "replace") for a in raw.rstrip(b"\0").split(b"\0")
+                ] or None
+            except OSError:
+                argv = None
+            opaque.append((pid, uid, comm, argv))
+            continue
         for fd in fds:
             try:
                 target = os.readlink(f"{base}/fd/{fd}")
             except OSError:
                 continue
             opened.setdefault(target, set()).add(pid)
-    return opened, git_cwds, git_argv
+    return opened, git_cwds, git_argv, opaque
 
 
 def _hidepid(proc: str) -> bool:
@@ -273,12 +323,17 @@ def _kern_procargs(pid: int) -> list[str] | None:
 
 
 def _ps_git_argv(pids: set[int]) -> dict[int, list[str] | None]:
-    """macOS: the argv of each git pid: exact from sysctl where readable, else `ps` split on blanks, else None."""
-    if not pids:
-        return {}
+    """macOS: the exact argv of each git pid (sysctl KERN_PROCARGS2). A pid it cannot read maps to None, which keeps
+    every git lock: a `ps` line split on blanks is ambiguous (`git -C "/x/my log" commit` would read as `log`)."""
+    return {pid: _kern_procargs(pid) for pid in pids}
+
+
+def _ps_others() -> list[Opaque]:
+    """macOS: every process of another uid. This user's lsof cannot list their open files, so each is opaque."""
+    me = os.getuid()
     try:
         res = subprocess.run(
-            ["ps", "-axww", "-o", "pid=,args="],
+            ["ps", "-axo", "pid=,uid=,comm="],
             capture_output=True,
             text=True,
             timeout=LEAF_TIMEOUT_S,
@@ -288,15 +343,15 @@ def _ps_git_argv(pids: set[int]) -> dict[int, list[str] | None]:
         raise Unknown(f"ps failed: {exc}") from exc
     if res.returncode != 0:
         raise Unknown(f"ps exit {res.returncode}: {res.stderr.strip()[:200]}")
-    found: dict[int, list[str] | None] = dict.fromkeys(pids)
+    found: list[Opaque] = []
     for line in res.stdout.splitlines():
-        parts = line.split()
-        if parts and parts[0].isdigit() and int(parts[0]) in found:
-            found[int(parts[0])] = parts[1:] or None
-    for pid in found:
-        exact = _kern_procargs(pid)
-        if exact is not None:
-            found[pid] = exact
+        parts = line.split(None, 2)
+        if len(parts) < 3 or not (parts[0].isdigit() and parts[1].isdigit()):
+            continue
+        pid, uid = int(parts[0]), int(parts[1])
+        if uid == me:
+            continue
+        found.append((pid, uid, parts[2].strip(), _kern_procargs(pid)))
     return found
 
 
@@ -332,6 +387,22 @@ class ProcessView:
             self._scan = _proc_scan()
         return self._scan
 
+    def opaque(self) -> list[Opaque]:
+        """Processes whose open files this user cannot list."""
+        if self.linux:
+            return list(self._linux()[3])
+        return _ps_others()
+
+    def possible_holders(self, path: Path) -> list[tuple[int, str]]:
+        """Opaque processes that may hold path open (rule B1, lead 2026-12-20): those whose comm or argv is git or
+        a git library host, whatever their uid."""
+        del path  # the rule does not depend on the lock: git may hold any of them
+        return [
+            (pid, f"uid {uid} {os.path.basename(comm)}")
+            for pid, uid, comm, argv in self.opaque()
+            if git_like(comm, argv)
+        ]
+
     def holders(self, path: Path) -> set[int]:
         if self.linux:
             return set(self._linux()[0].get(str(path), set()))
@@ -364,6 +435,11 @@ class ProcessView:
         if self.linux:
             return dict(self._linux()[2])
         return _ps_git_argv(_ps_git_pids())
+
+
+def make_view() -> ProcessView:
+    """The process view main() uses (tests replace it to drive the entry point)."""
+    return ProcessView()
 
 
 def _ps_git_pids_gone(pids: set[int]) -> list[int]:
@@ -493,6 +569,19 @@ def reap_git(
             continue
         if holders:
             out(caller, f"KEPT {lock}: open by pid {sorted(holders)}")
+            continue
+        try:
+            maybe = view.possible_holders(lock)
+        except Unknown as exc:
+            out(caller, f"KEPT {lock}: cannot tell who has it open ({exc})")
+            continue
+        if maybe:
+            shown = ", ".join(f"pid {pid} ({who})" for pid, who in maybe[:10])
+            more = f" (+{len(maybe) - 10} more)" if len(maybe) > 10 else ""
+            out(
+                caller,
+                f"KEPT {lock}: its open files cannot be listed and it may open the lock: {shown}{more}",
+            )
             continue
         why = f"{int(age)}s old, no holder, no git process that may write"
         if check:
@@ -699,7 +788,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             ok = reap_leases(caller, lease_py, args.check) and ok
-        view = ProcessView()
+        view = make_view()
         for repo in args.repo:
             ok = reap_git(caller, repo, view, args.git_lock_age, args.check) and ok
         root = args.project_lock_root or default_project_lock_root()
