@@ -147,8 +147,8 @@ whole-harness wrappers. Pass an initial prompt when opening a Claude tab (`--tas
 delivery with `hc read <t>`. Pass the tab name to Claude as `--name <tab-name>` so `ListAgents` shows its delivery
 name. Use the tab name as the session title when the harness supports it. Close temporary tabs when finished and refer
 to terminals as `tab-name (id)`. Any agent may run any `herdr-app` or `hc` command, including opening watched agent
-tabs, with `--folder` set to a `mise run worktree:new` worktree; pass a long brief as a file path (inline text naming
-`git push` or `--no-verify` hits the push guards). `dotfiles-sanctioned agents:launch <slug>` is an optional helper.
+tabs, with `--folder` set to a `mise run worktree:new` worktree (Claude: an auto-mode classifier exception, D163); pass
+a long brief as a file path, since inline `git push` or `--no-verify` text is denied. `agents:launch` is optional.
 
 ## Environment credentials and Doppler
 

@@ -25,7 +25,7 @@ timeout = "240s"
 hint = "Refresh a named marketplace with `claude plugin marketplace update <name>`; drop an upstream-debt entry in tasks/py/doctor_checks.py once the validator is clean. Details: `mise run doctor:explain claude-marketplace-validate`."
 
 [doctor.checks.claude-permission-drift]
-description = "The live ~/.claude/settings.json carries every managed Claude permission allow, ask and deny rule, so a stale over-broad deny cannot outlive its fix (D93)"
+description = "The live ~/.claude/settings.json carries every managed Claude permission allow, ask and deny rule, so a stale over-broad deny cannot outlive its fix (D93), and every managed autoMode.allow entry (D163: classifyAllShell makes those the only grant in auto mode)"
 timeout = "30s"
 run = "python3 -I -B tasks/py/doctor_checks.py claude-permission-drift"
 hint = "Apply the managed settings on this host with `mise dotfiles apply`."

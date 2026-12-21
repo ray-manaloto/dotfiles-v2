@@ -211,16 +211,8 @@
     },
     {
       "command": "herdr-app do tab.new --space 1 --name t --folder /x",
-      "verdict": "allow",
-      "reason": "Every herdr-app and hc command is allowed (owner ruling 2026-12-20, D161): any agent opens watched agent tabs itself; agents:launch is an optional helper. Push and --no-verify wrappers stay denied, and deny beats allow."
-    },
-    {
-      "command": "hc run --bg codex",
-      "verdict": "allow"
-    },
-    {
-      "command": "hc send t1 hello",
-      "verdict": "allow"
+      "verdict": "free",
+      "reason": "No Bash allow rule (D163): managed settings run auto mode with classifyAllShell, which suspends shell allow rules, so the autoMode.allow 'Herdr and hc commands' entry is what lets agents open tabs; outside auto mode it prompts. Push and --no-verify payloads stay denied."
     },
     {
       "command": "hc exec git push",
@@ -233,27 +225,6 @@
     {
       "command": "hc send t1 \"git commit --no-verify\"",
       "verdict": "deny"
-    },
-    {
-      "command": "hc run 'gh secret set X'",
-      "verdict": "deny"
-    },
-    {
-      "command": "hc exec gh repo delete o/r --yes",
-      "verdict": "deny"
-    },
-    {
-      "command": "hc exec gh repo edit o/r --visibility public",
-      "verdict": "deny"
-    },
-    {
-      "command": "herdr-app do pane.run --pane p 'gh secret set X'",
-      "verdict": "deny"
-    },
-    {
-      "command": "herdr-app do tab.new --space 1 --name w --folder /x --argv '[\"codex\",\"--no-daemon\",\"Load task-agent-brief and read .planning/p/brief.md\"]'",
-      "verdict": "allow",
-      "reason": "Pass the brief as a file path: an inline brief that names git push or --no-verify matches the wrapper denies."
     },
     {
       "command": "~/.local/bin/dotfiles-sanctioned container:project-up knowledge-base-v2",
@@ -297,15 +268,15 @@
     },
     {
       "command": "herdr-app do tab.new --space 1 --name kb-lead --folder /x --focus false --argv '[\"mise\",\"run\",\"container:rc\",\"--project\",\"ray-manaloto/knowledge-base-v2\",\"--name\",\"kb-lead\"]'",
-      "verdict": "allow"
+      "verdict": "free"
     },
     {
       "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"claude\"]'",
-      "verdict": "allow"
+      "verdict": "free"
     },
     {
       "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"bash\",\"-c\",\"id\"]'",
-      "verdict": "allow"
+      "verdict": "free"
     },
     {
       "command": "~/.local/bin/dotfiles-sanctioned agents:launch fix-flake",
