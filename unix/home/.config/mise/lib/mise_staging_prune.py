@@ -8,8 +8,10 @@ import os
 import plistlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Collection, Iterator
 from functools import cache
 from pathlib import Path
@@ -131,7 +133,25 @@ def _worktree_refs() -> Iterator[tuple[Path, Path]]:
                 yield cfg, target
 
 
-def _linux_process_refs(proc: Path) -> Iterator[tuple[str, Path]]:
+def _uninspectable_names(pid: Path, comm: str) -> tuple[str, ...]:
+    """Names an uninspectable process may run under: its comm and its argv[0] (path or basename)."""
+    try:
+        argv0 = pid.joinpath("cmdline").read_bytes().split(b"\0", 1)[0]
+    except (FileNotFoundError, PermissionError):
+        argv0 = b""
+    names = [comm]
+    text = os.fsdecode(argv0).strip()
+    if text.startswith("/"):
+        names.append(os.path.normpath(text))
+    # A rewritten process title ("sshd-session: dev@pts/1") is not a program name.
+    if text and not any(char.isspace() for char in text):
+        names.append(text.rsplit("/", 1)[-1])
+    return tuple(dict.fromkeys(name for name in names if name))
+
+
+def _linux_process_refs(
+    proc: Path, uninspectable: list[tuple[str, tuple[str, ...]]] | None = None
+) -> Iterator[tuple[str, Path]]:
     for number in _live_pids():
         pid = proc / number
         for field in ("cwd", "exe"):
@@ -142,7 +162,56 @@ def _linux_process_refs(proc: Path) -> Iterator[tuple[str, Path]]:
                 if number in _live_pids():
                     raise
                 break
+            except PermissionError:
+                # A non-dumpable own-UID process (sshd-session, systemd --user, a setcap btop) hides cwd
+                # and exe from its own user; failing the whole scan on it skipped every pc prune (2026-12).
+                # Its comm and cmdline stay readable: the caller keeps any candidate holding a file of
+                # that name at any depth, or containing its absolute argv[0], so an uninspectable
+                # process never frees an install it may run from.
+                if uninspectable is None:
+                    raise
+                try:
+                    comm = os.fsdecode((pid / "comm").read_bytes()).strip()
+                except FileNotFoundError:
+                    if number in _live_pids():
+                        raise
+                    break
+                if not comm:
+                    raise ValueError(
+                        f"PID {number}: unreadable cwd/exe and an empty comm"
+                    ) from None
+                uninspectable.append((f"PID {number}", _uninspectable_names(pid, comm)))
+                break
             yield f"PID {pid.name} {field}", target
+
+
+def _executable_names(install: Path) -> set[str] | None:
+    """Names of executable files at any depth in install, or None when part of the tree is unreadable."""
+    failed: list[OSError] = []
+    names: set[str] = set()
+    for dirpath, _dirnames, filenames in os.walk(install, onerror=failed.append):
+        for entry in filenames:
+            if os.access(os.path.join(dirpath, entry), os.X_OK):
+                names.add(entry)
+    return None if failed else names
+
+
+def _may_run_from(
+    install: Path, names: tuple[str, ...], executables: set[str] | None
+) -> bool:
+    """Whether an uninspectable process may run from install: its absolute argv[0] lies inside it,
+    an executable at any depth is named like its comm (15 kernel chars) or argv[0] basename, or
+    the tree could not be read in full (fail closed)."""
+    roots = {str(install), os.path.realpath(install)}
+    for name in names:
+        if name.startswith("/") and any(
+            name == root or name.startswith(root + "/") for root in roots
+        ):
+            return True
+    if executables is None:
+        return True
+    plain = {name for name in names if "/" not in name}
+    return any(entry in plain or entry[:15] in plain for entry in executables)
 
 
 def _live_pids() -> set[str]:
@@ -204,6 +273,25 @@ def _mac_process_refs() -> Iterator[tuple[str, Path]]:
         )
 
 
+def _is_version_alias(installs: Path, link: Path) -> bool:
+    """mise's own runtime link: installs/<tool>/<prefix> -> ./<prefix>.<rest> or installs/<tool>/latest.
+
+    mise writes `installs/tombi/1.11 -> ./1.11.4`, `1 -> ./1.11.4` and `latest` for every install and
+    rewrites or drops them itself, so they never keep a version. Any other link, even a sibling one a
+    person made (`installs/tombi/pinned -> ./1.11.4`), still counts as a reference.
+    """
+    if link.parent.parent != installs:
+        return False
+    try:
+        destination = link.readlink()
+    except OSError:
+        return False
+    target = Path(os.path.normpath(link.parent / destination))
+    if target.parent != link.parent:
+        return False
+    return link.name == "latest" or target.name.startswith(f"{link.name}.")
+
+
 def install_reference_reasons(
     installs: Path, home: Path, candidates: list[Path]
 ) -> dict[Path, str]:
@@ -231,15 +319,28 @@ def install_reference_reasons(
         record_link(source, target, hint)
     for root in (home / ".local/bin", installs.parent / "shims", installs):
         for source, target in _link_refs(root):
+            if root == installs and _is_version_alias(installs, source):
+                continue
             record_link(source, target)
+    uninspectable: list[tuple[str, tuple[str, ...]]] = []
     if sys.platform == "darwin":
         processes = _mac_process_refs()
     elif sys.platform.startswith("linux"):
-        processes = _linux_process_refs(Path("/proc"))
+        processes = _linux_process_refs(Path("/proc"), uninspectable)
     else:
         raise ValueError(f"unsupported process scan on {sys.platform}")
     for process, target in processes:
         record(process, target)
+    executables: dict[Path, set[str] | None] = {}
+    for process, names in uninspectable:
+        for candidate in by_path.values():
+            if candidate not in executables:
+                executables[candidate] = _executable_names(candidate)
+            if _may_run_from(candidate, names, executables[candidate]):
+                reasons.setdefault(
+                    candidate,
+                    f"{process} (cwd/exe unreadable; may run {names[0]} from here)",
+                )
     ps_lines, ps_err = _collect_ps_cmdlines()
     if ps_lines is None:
         raise ValueError(ps_err)
@@ -388,10 +489,50 @@ def _collect_launchagent_refs(home: Path) -> tuple[set[str] | None, str | None]:
     return refs, None
 
 
+STAGING_MIN_AGE_S = 15 * 60
+
+
+def _newest_mtime(path: Path, depth: int = 2) -> float:
+    """Newest mtime of *path* and its entries down to *depth* levels (an install writes below the top level)."""
+    newest = os.lstat(path).st_mtime  # only the candidate itself may raise
+    if depth <= 0:
+        return newest
+    try:
+        it = os.scandir(path)
+    except OSError:  # unreadable: its own mtime decides
+        return newest
+    with it:
+        for child in it:
+            try:
+                if child.is_dir(follow_symlinks=False):
+                    newest = max(newest, _newest_mtime(Path(child.path), depth - 1))
+                else:
+                    newest = max(newest, child.stat(follow_symlinks=False).st_mtime)
+            except OSError:  # removed or renamed mid-install, or unreadable: skip it
+                continue
+    return newest
+
+
+def staging_min_age_s() -> float:
+    """Minimum staging-dir age before it can be an orphan: 15 min, or DOTFILES_STAGING_MIN_AGE_S (>= 0)."""
+    raw = os.environ.get("DOTFILES_STAGING_MIN_AGE_S", "")
+    try:
+        value = float(raw) if raw else float(STAGING_MIN_AGE_S)
+    except ValueError:
+        return float(STAGING_MIN_AGE_S)
+    return value if 0 <= value < float("inf") else float(STAGING_MIN_AGE_S)
+
+
 def find_orphaned_mise_staging_dirs(
     installs_dir: Path, home: Path, *, kept: dict[Path, str] | None = None
 ) -> tuple[list[Path], list[str]]:
-    """Return `(orphaned_dirs, probe_errors)` for inactive `<tool>-<8-char>` mise staging dirs."""
+    """Return `(orphaned_dirs, probe_errors)` for inactive `<tool>-<8-char>` mise staging dirs.
+
+    A candidate modified within the minimum age (`staging_min_age_s`) is kept, never orphaned.
+    """
+    now = time.time()
+    min_age = staging_min_age_s()
+    young: dict[Path, str] = {}
     try:
         with os.scandir(installs_dir) as it:
             entries = sorted(it, key=lambda e: e.name)
@@ -422,7 +563,20 @@ def find_orphaned_mise_staging_dirs(
             return [], [
                 f"staging-dir-check-failed: failed to inspect {backend_marker}: {exc}"
             ]
+        try:
+            age = now - _newest_mtime(cand)
+        except OSError as exc:
+            return [], [f"staging-dir-check-failed: failed to inspect {cand}: {exc}"]
+        if age < min_age:
+            # A `mise install` still running owns a staging dir with no backend marker yet: never call it orphaned.
+            young[cand] = (
+                f"the in-flight install guard: modified {int(age)}s ago, "
+                f"under the {int(min_age)}s minimum age"
+            )
+            continue
         candidates.append(cand)
+    if kept is not None:
+        kept.update(young)
     if not candidates:
         return [], []
 
@@ -460,3 +614,29 @@ def find_orphaned_mise_staging_dirs(
     if kept is not None:
         kept.update(reasons)
     return orphans, []
+
+
+def prune_staging(installs_dir: Path, home: Path, apply: bool) -> int:
+    kept_staging = {}
+    orphaned_staging_dirs, staging_errs = find_orphaned_mise_staging_dirs(
+        installs_dir, home, kept=kept_staging
+    )
+    for staging, reference in kept_staging.items():
+        sys.stdout.write(f"KEEP  staging dir: {staging} (referenced by {reference})\n")
+    if staging_errs:
+        for staging_err in staging_errs:
+            sys.stdout.write(f"SKIP  staging-dir prune: {staging_err}\n")
+    else:
+        for staging_dir in orphaned_staging_dirs:
+            if apply:
+                try:
+                    shutil.rmtree(staging_dir)
+                except FileNotFoundError:
+                    if staging_dir.exists():
+                        raise
+                    continue
+                sys.stdout.write(f"REMOVED orphaned staging dir: {staging_dir}\n")
+            else:
+                sys.stdout.write(f"WOULD REMOVE orphaned staging dir: {staging_dir}\n")
+
+    return int(bool(staging_errs))

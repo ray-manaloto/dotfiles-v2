@@ -60,7 +60,7 @@ Required in every harness: run the `verification-altitude-reviewer` read-only on
 the repo path ending `opencode/agents/verification-altitude-reviewer.md` as its instructions (OpenCode runs the agent
 natively on a free model; Claude, Codex and agy run a read-only subagent with that file; no per-harness copies).
 Record its verdict in `verification_altitude.note` (`verification-altitude-reviewer: ok` or `n findings`, each addressed).
-**Verification budget (#844).** A check of live or repo state is a `run =` shell line in `[doctor.checks.*]`, an hk builtin or a short shell task. New lines under `tests/`, `tasks/py/doctor_checks.py` or `tests/fixtures/doctor-canaries/` need a written justification that the change tests logic in our own code (a `Verification-Justification: <reason>` commit trailer; the `verification-budget` pre-push step fails on net growth without one). Proof for a state check is one red and one green run pasted in the PR body.
+**Verification budget (#844).** A check of live or repo state is a `run =` shell line in `[doctor.checks.*]`, an hk builtin or a short shell task. New lines under `tests/`, `tasks/py/doctor_checks.py` or `tests/fixtures/doctor-canaries/` need a written justification that the change tests logic in our own code (a `Verification-Justification: <reason>` commit trailer; the `verification-budget` pre-push step fails on net growth without one). Put that line in the last paragraph of the commit message, directly next to `Co-Authored-By:` with no blank line between them: git parses trailers only from the final paragraph, so a line in an earlier paragraph is ignored and the step fails (the failure now names such a line). Proof for a state check is one red and one green run pasted in the PR body.
 
 Batch review fixes into one push. Loop: commit, review that exact sha, fix every critical, high, and medium
 finding, commit fixes, and review again (fan out diffs >~1,000 lines across read-only reviewers per the global
@@ -99,6 +99,8 @@ the Pass 2 verdict or the timeout-logged skip, never past the 900s budget.
 - End the message with the attribution line your lead supplies in the spawn prompt (and the PR-body
   footer, step 8); a lead instruction wins over a system reminder. Ask the lead when none was given.
 
+Start each long command once with the background option and wait for its completion notification; never add `sleep N` shells or `pgrep -f` loops to wait for it (dcg refuses them, section 6).
+
 Done when local shipping gates exit 0 and the tree is clean. Run them before recording review receipts:
 any later commit moves HEAD, so return to step 3 and redo steps 4 and 5.
 
@@ -131,8 +133,9 @@ and dcg's own "Safer alternatives". Seven days of blocks, by rule:
 | `curl \| bash`, `bash <(curl ...)`, `cat <<EOF \| bash`, `xargs sh -c "$CMD"`, `sed -f /dev/stdin`, escaped-quote pipe into `python -c` | `heredoc.posix:pipeline-consumer`, `heredoc.posix:process-substitution`, `heredoc.posix:inline-launcher-unverified`, `core.filesystem:sed-exec-unverified` | Write the body to a file with the Write tool, run `bash <file>`; fetch to a file, then `sed -n 60,100p <file>` (plain `grep \| sed -n` is allowed) |
 | `> f` onto an existing file, a dynamic (`> $X/f`) or not-yet-created-directory path; `git show r:p > p` | `core.filesystem:redirect-truncate-root-home`, `core.filesystem:redirect-truncate-dynamic-path`, `core.git:show-redirect-overwrite-source` | A new literal absolute path with an existing parent (per-round names: `diff_r2.patch`), `>>`, `producer \| dcg create-new <abs path>`, or the Write tool; `mkdir` in an earlier call; `git show r:p > p.from-ref` |
 | `mv "$SRC" ...`, `mv` of a home source out to `/tmp` or elsewhere, `mv /etc/x` or `/opt/x` into the Trash | `core.filesystem:mv-dynamic-path`, `core.filesystem:mv-sensitive-source-root-home` | Literal paths; soft-delete with `mv <literal home path> ~/.Trash/<name>` or `mv f f.deleted-YYYYMMDD` (not for a file directly in `~`); on `pc` use `mise run pc:trash '<path>'` |
-| `rm -rf <path>` | `core.filesystem:rm-rf-general`, `core.filesystem:rm-rf-root-home` | The Trash move above; `rm -rf` is allowed only in a literal `/tmp/<subdir>`; otherwise ask the owner |
+| `rm -rf <path>` | `core.filesystem:rm-rf-general`, `core.filesystem:rm-rf-root-home` | The Trash move above; `rm -rf` is allowed only on a literal path under `~/dev/tmp/` (not the directory itself, no `..`, `*` or `$VAR`; dcg cannot see a symlink inside scratch) or in a literal `/tmp/<subdir>`; otherwise ask the owner |
 | `eval "$X"`, `ssh pc eval "$X"`, `ssh pc "$CMD"` (a literal `ssh pc eval ls` passes) | `heredoc.posix:eval-dynamic`, `heredoc.posix:inline-launcher-unverified` | No `eval`: send a literal command (`ssh pc "uname -a"`) or `ssh pc bash -s < <abs script>` |
+| `sleep 300` alone (any segment of 120 s or more), `while pgrep -f x; do sleep 20; done` | `custom.background_waiter:sleep-only-waiter`, `:pgrep-self-matching-waiter` | Start the long command once with the background option and wait for its completion notification; GitHub: `gh event listen ... --timeout` or `mise run gh:watch-run --run-id <run-id> --interval 60`; a process you did not start: one bounded `while kill -0 <pid>` loop. Also refused: a 120 s+ sleep inside real work and a bounded `pgrep -f` loop; put the long back-off in a script file |
 | `pkill -f x`, `git branch -d/-D`, `git checkout -- .` | `custom.mise_protect:broad-process-kill`, `core.git:branch-*`, `core.git:checkout-discard` | `kill <pid>` found with `pgrep`; `git branch -vv` then owner approval; for `git checkout -- .` ask the owner (`git stash` can be blocked by hooks) |
 
 - After a block, use the safe form or report it to the lead; rewording the same command is off the table.
@@ -154,8 +157,12 @@ Done when `git merge-base --is-ancestor origin/main HEAD` exits 0 and receipts m
 For an upper layer, add `--base wt/<parent>` using the parent branch from Stage 1.
 End the PR body with the footer your lead supplies (Claude Code agents use
 `🤖 Generated with [Claude Code](https://claude.com/claude-code)`).
-Read every bot line comment `pr:ship` lists and fix the real ones (back through steps 3 to 5). After
-three pushes for one cause, stop and report to the lead.
+After each push run one batched fix round (`docs/shipping/review-and-receipts.md`): wait for every
+reviewer on that sha (pre-push Codex, the OpenAI advisory review, bots, Stage 1); fix every critical/high
+(P0/P1) and any medium the lead requires in one commit (back through steps 3 to 5, gates once); list the
+other reviewers' remaining P2/medium/low/nit findings in one follow-up issue instead of reshipping (Stage 1
+mediums are still fixed or rejected, as step 3 says). D110's two-round cap holds;
+at the cap, or after three pushes for one cause, stop and report to the lead.
 
 Done when `pr:ship` prints the READY line. Stop there: the lead or owner runs the merge, learn review and land in one step with
 `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).

@@ -52,6 +52,42 @@ class LockstepStep(BaseModel):
     seconds: Annotated[StrictFloat, Field(ge=0.0)]
 
 
+class LockstepVerdictStatus(StrEnum):
+    """
+    ok, failed, not-run (an earlier rollout step failed, so health never ran), or held.
+    """
+
+    OK = "ok"
+    FAILED = "failed"
+    NOT_RUN = "not-run"
+    HELD = "held"
+
+
+class LockstepVerdict(BaseModel):
+    """
+    One of a target's two verdicts.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    status: LockstepVerdictStatus
+    rc: StrictInt | None
+    """
+    First non-zero rc of this verdict's steps, 0 when they all passed, null when not run or held.
+    """
+    failed_steps: list[StrictStr]
+    """
+    Names of this verdict's steps that failed.
+    """
+    failed_checks: list[StrictStr] | None = None
+    """
+    Health only: the `mise doctor project` checks that failed (their output is re-run into the leaf log).
+    """
+
+
 class LockstepTargetResult(BaseModel):
     """
     Per-target result.
@@ -63,9 +99,20 @@ class LockstepTargetResult(BaseModel):
         frozen=True,
     )
     status: LockstepTargetStatus
+    """
+    The rollout verdict (the merge-blocking one): equals rollout.status when that is present.
+    """
     rc: StrictInt | None
     """
-    First non-zero step rc, 0 on success, null when held.
+    First non-zero rollout step rc, 0 on success, null when held.
+    """
+    rollout: LockstepVerdict | None = None
+    """
+    Rollout verdict: up, the sync steps and rollout-verify. Blocks merges (sync:red reads only this).
+    """
+    health: LockstepVerdict | None = None
+    """
+    Health verdict: the doctors, staging prune and image housekeeping. Shown, never blocks a merge.
     """
     pin: StrictStr
     """
@@ -158,6 +205,10 @@ class LockstepReceipt(BaseModel):
     ) = None
     """
     Targets deliberately held by the pause switch and not synced; they do not stop a run from being ok.
+    """
+    explicit_targets: StrictBool | None = None
+    """
+    Set when the run used an explicit --targets list, so project-guest discovery did not run.
     """
     synced_sha: StrictStr | None = None
     """

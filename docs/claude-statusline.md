@@ -36,7 +36,7 @@ no documented maximum). `assets/claude/env-common.json.tera` is its only owner: 
 host (macOS without the `vm` mise env), 20 everywhere else. Subagents run inside the parent
 `claude` process, so the cost is quota and 529 bursts on wide fan-outs more than memory. Each
 herdr tab is its own session with its own cap, and Mac tabs are admitted by resource headroom (the
-gate_slot host signals), not a fixed tab count; busy tabs at/above the soft-warn count only warn
+gate_slot host signals), never a tab count
 ([agent streams](agent-streams.md#admission-utilization-bound-with-a-safety-floor)).
 Tabs on the pc `hc` machine run their `claude` processes on pc, not on the Mac.
 

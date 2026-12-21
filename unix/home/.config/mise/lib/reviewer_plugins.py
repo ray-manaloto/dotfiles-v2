@@ -857,6 +857,13 @@ def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]
             log.extend(lines)
     if plugins_only:
         return log
+    log.extend(sync_repowise_guard(home))
+    return log
+
+
+def sync_repowise_guard(home: Path) -> list[str]:
+    """Disable Repowise persistent telemetry and its auto-approved Bash rewrite hook."""
+    log: list[str] = []
     repowise = _bin("repowise", home)
     if repowise and repowise_telemetry_enabled(home):
         # Persistent opt-out: Codex starts MCP servers with a cleared env, so DO_NOT_TRACK never reaches them.
@@ -1086,6 +1093,10 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="check installs without Claude OAuth or Repowise host checks",
     )
+    sub.add_parser(
+        "repowise-guard",
+        help="disable Repowise telemetry and auto-approved Bash rewrite hooks",
+    )
     g = sub.add_parser("guard")
     g.add_argument("repos", nargs="*", type=Path)
     g.add_argument(
@@ -1102,6 +1113,10 @@ def main(argv: list[str] | None = None) -> int:
         out = [apply_guard(r) for r in repos if (r / ".repowise").is_dir()]
         _emit(out, "repowise: no indexed repos")
         return 1 if any(o.startswith("MANUAL") for o in out) else 0
+    if args.cmd == "repowise-guard":
+        log = sync_repowise_guard(home)
+        _emit(log, "repowise-guard: up to date")
+        return 1 if sync_failed(log) else 0
     manifest = load_manifest()
     if args.cmd == "sync":
         log = sync(manifest, home, plugins_only=args.plugins_only)

@@ -3,12 +3,12 @@
 # image carries mise and sccache; each repo's own tools are installed by `gha-slot warm` (a trusted step, from the
 # repo's default branch) into the slot's tools volume, which jobs see read-only at /cache/mise.
 # Build on the PC: gha-slot build  (bump the versions below, then rebuild).
-ARG RUNNER_VERSION=2.339.0@sha256:10b27a808cadac719f97ba54e0aad3f97de2809fae33a9d7c0e7173147952359
-ARG MISE_VERSION=2026.12.6@sha256:69dd5e24afd791466468353c293028f47ec9e6cf198f27924285c539db8d01ee
+ARG RUNNER_VERSION=2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
+ARG MISE_VERSION=2026.12.14@sha256:68ceb7211167d149314203a33d18f004085412d61b0187b2923b564b43586ea7
 FROM jdxcode/mise:${MISE_VERSION} AS mise
 FROM ghcr.io/actions/actions-runner:${RUNNER_VERSION}
 ARG SCCACHE_VERSION=0.21.0
-ARG UV_VERSION=0.13.15
+ARG UV_VERSION=0.14.0
 
 # The base image names its users; the runner image keeps that.
 # hadolint ignore=DL3066

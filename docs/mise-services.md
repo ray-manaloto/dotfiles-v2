@@ -12,7 +12,7 @@ listed at the end of this page.
 | A unit a package ships (ufw, nvidia-cdi-refresh) | `[bootstrap.services.<unit>]` with `state` and `enabled` | nothing; it starts and enables the unit |
 | launchd-only features (calendar schedule, own PATH, log paths) | `[bootstrap.macos.launchd.agents.<name>]` | `~/Library/LaunchAgents/dev.mise.<name>.plist` |
 | systemd-only features (timers, `Type=`, env files) | `[bootstrap.linux.systemd.units.<name>]` (pc schedules, including the `pc:update` timers) | `~/.config/systemd/user/dev.mise.<name>.{service,timer}` |
-| A daemon or cron job that should run while the machine is up | `~/.config/pitchfork/config.toml` (`boot_start = true` or `cron = {...}`) | supervised by the login pitchfork supervisor (Mac host and VM only) |
+| A daemon or cron job that should run while the machine is up | `~/.config/pitchfork/config.toml` (`boot_start = true` or `cron = {...}`) | supervised by the pitchfork supervisor: the `dev.mise.pitchfork-supervisor` launchd job where it is declared, otherwise one that `supervisor.auto_start` started on the first pitchfork call |
 
 ## Applying and checking
 
@@ -56,7 +56,7 @@ as empty.
 ## pitchfork at login
 
 The pitchfork supervisor runs the `sync-watch` (5 minutes) and `sync-watch-fallback` (2 hours) crons that start the lock-step sync (see `docs/pr-shipping-protocol.md`), the daily `plugins-update`, `host-reclaim`, `drive-offload`, `harness-upgrade` and `console-balance` (the Herdr usage-limits Console balance, `docs/herdr-mods.md`) crons (see `docs/harness-upgrades.md`), and the hourly `maintenance-daily` cron that runs `maintenance:daily` at `DOTFILES_MAINTENANCE_HOUR` (default 04:00, `docs/fleet-registry.md`)
-(`pc` runs `host-reclaim`, `drive-offload` and `maintenance-daily` from systemd user timers in `config.pc.toml` instead;
+(`pc` runs `host-reclaim`, `drive-offload` and `maintenance-daily` from systemd user timers in `config.pc.toml` instead, and renders this config as a template without `host-reclaim`;
 see `docs/fleet-registry.md` and `docs/offload.md`). It also keeps the paid OpenCode server
 (`[daemons.opencode]`, `boot_start = true`: `fnox proxy run` around standalone `opencode serve`;
 `mise run opencode:paid --restart` drains and restarts it, and `docs/harness-config.md` covers the
@@ -69,9 +69,62 @@ Two details matter:
 
 - **PATH:** launchd gives agents a bare `PATH`. Without one that contains mise, every pitchfork
   daemon whose `run` calls `mise` exits 127. The agent sets `PATH` itself, and `/usr/bin/env`
-  resolves `mise` through it: `~/.local/bin` on the host, `/usr/local/bin` on the VM.
+  resolves `mise` through it: `/usr/local/bin/mise` on every Mac host and VM. `~/.local/bin` stays in that
+  `PATH` for other user tools, and a leftover `~/.local/bin/mise` there is reported by `mise-sanctioned-path`.
 - **`--force`:** the supervisor runs with `--force`, so it replaces any supervisor that a shell
   started earlier. Daemons with `boot_start = true` come back on their own.
+
+Where no launchd job is declared (pc and the dev containers), pitchfork's default `supervisor.auto_start` starts a
+plain `supervisor run` (no `--boot`) on the first pitchfork call, and that supervisor fires the same crons.
+
+### Refreshing the supervisor
+
+mise installs a new pitchfork without restarting the supervisor: mise reloads the launchd agent only when its plist
+changes, and pitchfork never restarts itself. The old supervisor keeps running and every CLI call warns
+`CLI version X differs from supervisor version Y. Restart the supervisor with: pitchfork supervisor start --force`.
+That command is wrong for the launchd job: it replaces the job's process with a detached supervisor without `--boot`,
+the job exits 0 so `keep_alive_on_failure` never restarts it, and boot_start daemons stay down (the 2026-12-11 OpenCode
+outage). Run `mise -C ~ run host:pitchfork-refresh` instead. It does nothing unless the supervisor is stale; otherwise it
+prints the running daemons, stops them through pitchfork, restarts the supervisor (`launchctl kickstart -k
+gui/<uid>/dev.mise.pitchfork-supervisor` for the launchd job, `pitchfork supervisor start --force` for an auto-started
+one), starts any long-running daemon that did not come back, and fails unless the new supervisor answers on the
+installed version. The doctor check `pitchfork-supervisor-version` runs it with `--check`.
+
+The lock-step sync runs it on every target: the pc, VM and container syncs through the `[bootstrap.hooks.post-tools]`
+hook of their `mise bootstrap --only dotfiles,tools,task`, the Mac host as a step of its plan right after the dotfiles apply (it runs no
+bootstrap). Measured on 2026-12-19 with a throwaway launchd job:
+
+- A lock-step runner keeps running through the kickstart even when a `sync-watch` cron run started it: `sync:all
+  --trigger` starts the runner in its own session, and pitchfork and launchd signal only process groups.
+- launchd gives the job 5 s (`exit timeout = 5`, and `[bootstrap.macos.launchd.agents]` has no key to change it) before
+  SIGKILL. A bare kickstart while a daemon is still stopping (opencode allows 20 s) orphans that daemon: the new
+  supervisor re-adopts it without its log capture and `--boot` starts a second copy. Stopping the daemons through
+  pitchfork first, as the task does, makes the supervisor exit within the 5 s and avoids both.
+- On macOS pitchfork's stop timeout runs about three times its configured length (it counts poll sleeps, not wall time),
+  and `pitchfork stop` gives up after its 27 s IPC timeout while the supervisor keeps stopping the daemon, so the task
+  waits on the daemon's status rather than the CLI's exit status.
+
+## When mise is missing
+
+If the `mise` binary disappears (the 2026-12-19 incident: a user-scope `packslip install` moved it and deleted
+`~/.local/bin/mise`), pitchfork runs each `run` line under plain `sh` without mise. Every line that needs mise carries,
+before its first mise call, `command -v mise >/dev/null || . "$HOME/.config/pitchfork/mise-missing.sh" || exit 78`. The helper prints the
+restore for the machine and exits 78, so `pitchfork logs <daemon>` names the cause instead of `sh: mise: command not
+found` every 5 minutes. Each zsh login shell also warns on stderr (`.zprofile`). Doctor cannot report a missing mise, because doctor runs
+through mise; the `pitchfork-mise-guard` check keeps the guard on every run line that mentions mise or fnox.
+
+The guard needs a running supervisor. The `dev.mise.pitchfork-supervisor` LaunchAgent itself starts through
+`/usr/bin/env mise exec pitchfork`, so after a reboot without mise no job runs at all and the only trace is
+`env: mise: No such file or directory` in `~/Library/Logs/pitchfork-supervisor.log`.
+
+| Machine | mise location | Restore |
+|---|---|---|
+| Mac host | `/usr/local/bin/mise` (root-owned) | `bash ~/.config/mise/tasks/host/mise-install`: plain bash that needs no mise. It reads the floor (`min_version`) from the global config and runs jdx's installer, `curl -fsSL https://mise.run \| sudo -H env MISE_INSTALL_PATH=/usr/local/bin/mise MISE_VERSION=v<floor> sh`. While mise still works, `mise run host:mise-install` moves it forward with `sudo -H mise self-update <floor> --yes --no-plugins` (signature-checked) and never downgrades. |
+| VM | `/usr/local/bin/mise` (root-owned) | From the Mac host: `mise run vm:up` (pipes `host:mise-install` to the VM with the floor). |
+| pc | `/usr/local/bin/mise` (root-owned) | From the Mac host: `mise run pc:up` (pipes `host:mise-install` to pc with the floor). pc declares no pitchfork job (only the supervisor `supervisor.auto_start` starts); its systemd units call `/usr/local/bin/mise` directly and fail visibly in `systemctl --user --failed`. |
+| Container | `/usr/local/bin/mise` (image layer) | Rebuild: `mise run container:up`. |
+
+After the restore, `pitchfork logs <daemon>` shows the next tick running normally.
 
 ## Not managed by mise
 

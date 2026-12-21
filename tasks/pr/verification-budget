@@ -41,4 +41,16 @@ if [[ -n ${justification} ]]; then
 fi
 
 echo "verification-budget: FAIL: net lines were added under a guarded path. A state check is a run = shell line in [doctor.checks.*], an hk builtin or a short shell task. If this change tests logic in our own code, add a 'Verification-Justification: <reason>' trailer to a commit." >&2
+# A line git did not parse as a trailer (it sits in a paragraph before the final one, apart from Co-Authored-By:) lifts nothing: name it.
+while read -r sha; do
+	msg=$(git show -s --format=%B "${sha}")
+	line=$(grep -Ei -m1 '^Verification-Justification:' <<<"${msg}" || true)
+	[[ -n ${line} ]] || continue
+	[[ -z $(git show -s --format='%(trailers:key=Verification-Justification,valueonly)' "${sha}" | tr -d '[:space:]') ]] || continue
+	if [[ -n $(git show -s --format='%(trailers:key=Verification-Justification)' "${sha}" | tr -d '[:space:]') ]]; then
+		echo "verification-budget: commit ${sha:0:12} has a Verification-Justification trailer with an empty value: ${line}. Give the reason (this change tests logic in our own code)." >&2
+		continue
+	fi
+	echo "verification-budget: commit ${sha:0:12} has a line starting 'Verification-Justification:' that git did not parse as a trailer: ${line}. It must sit in the final trailer paragraph of the commit message, directly next to Co-Authored-By:, with no blank line between them." >&2
+done < <(git rev-list "${base}..HEAD")
 exit 1

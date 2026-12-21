@@ -14,11 +14,14 @@ Policy (from the registry `retention` block):
   `--enforce-cap` is passed (owner decisions, 2026-12-01); with `--enforce-cap` the cap runs
   only when the data volume is at or above `disk_warn_percent` and the cache is over the cap,
   re-checked right before it runs (the age prune may have freed disk), under the `docker-build`
-  lock on the Mac/VM where build sites share it (busy: skipped, retried next run);
+  lock on the Mac/VM where build sites share it (busy: skipped, retried next run); `--cap-now`
+  drops the disk-level condition (the cap still waits for a cache over the cap), for the
+  pc:update window that trims the cache before the nightly snapshot (#869, owner ruling 2026-12-20);
 - unused undeclared volumes: reported, removed only with `--include-volumes` (never scheduled);
 - Tart OCI/IPSW caches: `tart prune --entries caches` (never `--entries vms`, so no local VM is pruned);
 - `mise cache prune -v`, `uv cache prune` (`UV_LOCK_TIMEOUT=300`,
-  uv's own default, never `--force`), `npm cache verify`.
+  uv's own default, never `--force`), `npm cache verify`. A mise cache prune that stops on entries another user
+  (root) owns is skipped with those entries and the one-line `sudo chown` fix as its note, not failed (#1118).
 Applied runs record each action's change in free space (`freed_bytes`) and, for a failure, the last lines of
 its output (`output_tail`) with the first real error line as the note, not the tool's closing footer.
 `mise prune` is deliberately absent: `host:prune` owns it.
@@ -35,6 +38,7 @@ from datetime import UTC, datetime, timedelta
 import orjson
 
 import flock_exec
+import mise_cache_owner
 from dotfiles_py.generated.fleet_registry_schema import (
     FleetHost,
     FleetKind,
@@ -364,17 +368,19 @@ def build_cache_bytes(target: Target, runner: Runner) -> int | None:
 
 
 def cap_skip_reason(
-    retention: FleetRetention, disk, cache_bytes: int | None
+    retention: FleetRetention, disk, cache_bytes: int | None, *, any_level: bool = False
 ) -> str | None:
     """Why the size-cap prune must wait, or None when disk pressure and the cache both call for it.
 
     Shared by planning and the scheduled apply-time recheck: the age prune that runs first can
-    free enough disk that the cap is no longer warranted.
+    free enough disk that the cap is no longer warranted. `any_level` (`--cap-now`) needs no
+    disk reading: only a cache over the cap.
     """
-    if disk is None:
-        return "size cap skipped: disk use unknown"
-    if disk.used_percent < retention.disk_warn_percent:
-        return f"size cap waits for disk >= {retention.disk_warn_percent}% (now {disk.used_percent}%)"
+    if not any_level:
+        if disk is None:
+            return "size cap skipped: disk use unknown"
+        if disk.used_percent < retention.disk_warn_percent:
+            return f"size cap waits for disk >= {retention.disk_warn_percent}% (now {disk.used_percent}%)"
     if cache_bytes is None:
         return "size cap skipped: `docker buildx du` gave no total (cache size unknown)"
     cap_bytes = retention.build_cache_max_used_gb * 1024**3
@@ -387,7 +393,12 @@ def cap_skip_reason(
 
 
 def cap_decision(
-    target: Target, runner: Runner, retention: FleetRetention, disk
+    target: Target,
+    runner: Runner,
+    retention: FleetRetention,
+    disk,
+    *,
+    any_level: bool = False,
 ) -> tuple[str | None, int | None]:
     """`(cap_skip_reason, cache bytes)` from a fresh disk reading; the cache is probed once, and
     only when disk pressure warrants it.
@@ -396,13 +407,16 @@ def cap_decision(
     exclusive `docker-build` lock, so a low disk reading (or none) must reject before the probe.
     The measured size is returned so the caller never probes a second time.
     """
-    reason = cap_skip_reason(retention, disk, None)
-    if reason is not None and (
-        disk is None or disk.used_percent < retention.disk_warn_percent
-    ):
-        return reason, None
+    if not any_level:
+        reason = cap_skip_reason(retention, disk, None)
+        if reason is not None and (
+            disk is None or disk.used_percent < retention.disk_warn_percent
+        ):
+            return reason, None
     cache_bytes = build_cache_bytes(target, runner)
-    return cap_skip_reason(retention, disk, cache_bytes), cache_bytes
+    return cap_skip_reason(
+        retention, disk, cache_bytes, any_level=any_level
+    ), cache_bytes
 
 
 def _cap_lock(target: Target) -> str | None:
@@ -425,6 +439,7 @@ def _cap_action(
     scheduled: bool,
     disk,
     enforce_cap: bool,
+    cap_now: bool = False,
 ) -> ReclaimAction:
     """The `build_cache_max_used_gb` cap: always interactive; on a schedule only with
     --enforce-cap, only at or above `disk_warn_percent` disk use, and only when the cache
@@ -461,7 +476,7 @@ def _cap_action(
             skip=True,
             lock=lock,
         )
-    reason, cache_bytes = cap_decision(target, runner, r, disk)
+    reason, cache_bytes = cap_decision(target, runner, r, disk, any_level=cap_now)
     if reason or cache_bytes is None:
         return _action(
             ReclaimSource.DOCKER_BUILD_CACHE,
@@ -470,9 +485,10 @@ def _cap_action(
             skip=True,
             lock=lock,
         )
+    level = "--cap-now" if cap_now else f"{disk.used_percent}% disk"
     note = (
         f"size cap: {cache_bytes / 1024**3:.1f} GiB over the {r.build_cache_max_used_gb} GiB cap "
-        f"at {disk.used_percent}% disk"
+        f"at {level}"
     )
     if lock:
         note += f"; runs under the {lock} lock"
@@ -487,6 +503,7 @@ def _build_cache_actions(
     scheduled: bool,
     disk=None,
     enforce_cap: bool = False,
+    cap_now: bool = False,
 ) -> list[ReclaimAction]:
     r = registry.retention
     docker = target.docker()
@@ -517,6 +534,7 @@ def _build_cache_actions(
             scheduled=scheduled,
             disk=disk,
             enforce_cap=enforce_cap,
+            cap_now=cap_now,
         )
     )
     return actions
@@ -573,6 +591,7 @@ def plan(
     scheduled: bool = False,
     disk=None,
     enforce_cap: bool = False,
+    cap_now: bool = False,
 ) -> list[ReclaimAction]:
     """Actions for the local target.
 
@@ -635,6 +654,7 @@ def plan(
                 scheduled=scheduled,
                 disk=disk,
                 enforce_cap=enforce_cap,
+                cap_now=cap_now,
             )
         )
     elif expects_docker(registry, target.host):
@@ -850,6 +870,18 @@ def _cap_lock_fd() -> tuple[int | None, str]:
     return fd, ""
 
 
+def _foreign_mise_cache(runner: Runner, prune_output: str) -> str | None:
+    """The foreign-owned entries of the cache `mise cache path` names, as a note with the fix, when one explains an
+    entry the prune failed to remove; None otherwise."""
+    rc, out, _err = runner(["mise", "cache", "path"], 60)
+    cache = mise_cache_owner.parse_cache_path(rc, out)
+    return (
+        mise_cache_owner.foreign_note(cache, output=prune_output)
+        if cache is not None
+        else None
+    )
+
+
 def apply_actions(
     actions: Sequence[ReclaimAction],
     runner: Runner,
@@ -933,6 +965,24 @@ def apply_actions(
                 )
             )
             continue
+        if (
+            action.source is ReclaimSource.MISE_CACHE
+            and mise_cache_owner.PERMISSION_DENIED.search(f"{err}\n{out}")
+        ):
+            owned = _foreign_mise_cache(runner, f"{err}\n{out}")
+            if owned:
+                done.append(
+                    action.model_copy(
+                        update={
+                            "status": ReclaimStatus.SKIPPED,
+                            "rc": rc,
+                            "note": owned,
+                            "output_tail": tail,
+                            "freed_bytes": freed,
+                        }
+                    )
+                )
+                continue
         note = _failure_note(err, out, rc)
         done.append(
             action.model_copy(

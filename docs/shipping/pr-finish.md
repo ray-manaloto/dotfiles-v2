@@ -48,6 +48,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    - *Stale receipt after a merge*: when HEAD has no Stage 1 (or no Stage 2) receipt but an ancestor does, which is normal right after `git merge origin/main`, `pr:ship` refuses up front. When every commit after the receipt's head is a clean merge of `origin/main` (no merge-only conflict resolution), it prints the exact commands: bump the report's `head` (`perl -pi -e 's/<old>/<new>/g' <report>`), `--record --review-report <path> --summary '<recorded summary>'`, and `--verify --run '<recorded run>' [--red-run ...] --proof ...`, reusing what the receipt stored. When this branch has any non-merge commit (or a merge with its own changes) after the receipt's head, it prints no bump command and says a fresh review round is required, because a bumped `head` would attach the old verdict to unreviewed code. A docs-only branch the pre-push step passes is not refused.
    - *Empty Errors table*: refuses when `.planning/<PLAN_ID>/task_plan.md` has no data row under `## Errors Encountered` and either the recorded `stage1-findings` JSON lists a critical/high/medium finding in any round, or the branch has more than 3 non-merge commits after its first. The message names the file and says to add a row; a clean first-round review with an empty table passes. Only the JSON block is read, never the prose.
    - *PR head lag after a push* (fixed; learn proposal `prop-1ee41ada06cc`): GitHub can still report the old PR head right after a push, which used to refuse with `#N head is X, expected Y`. `shipkit` 0.1.2 converges the head event-driven (`--head-wait`, accepts 1-600 s, default 60 s) and logs the wait; `tasks/pr/ship` passes `--head-wait 300` (override with `--head-wait <seconds>`) and refuses a `shipkit` that lacks the flag. A genuinely moved head (someone else pushed) still exits 3 after the wait. `pr:finish` and `pr:land` do not call `shipkit pr ship` and need no wait.
+
 4. **Wait** (inside `pr:ship`): a directly gated `~/.local/bin/dotfiles-sanctioned --slot pr:ship` releases its lane when the push
    succeeds, including when the remote branch is already up to date. Shipping reads the required checks for the head commit, runs
    `gh event listen --resource <PR> --event ...check_suite.status.changed.v1,...head.changed.v1,...state.changed.v1 --timeout 10m`,
@@ -56,8 +57,11 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    API fails three times in a row (exit 4). It refuses up front (exit 3) when a workflow that produces a required check is
    `disabled_manually` or `disabled_inactivity` (such a check can never start), and a required check with no check run on the head
    after the waits is reported as `NOT STARTED`, distinct from a failed one. No sleep loops; if event streams are unavailable it falls back to a 60 s re-read.
-5. **Bot sweep**: read every bot line comment once; fix real findings by going back to step 2. At most three pushes for one
-   cause; after that, report to the owner.
+
+5. **Bot sweep**: read every bot line comment once and handle them in
+   [one batched fix round](review-and-receipts.md#one-batched-fix-round-per-push) (back to step 2 for that commit).
+   At most three pushes for one cause; after that, report to the owner.
+
 6. **Merge** (the lead's step, the same for every task agent in every environment, D103): a task agent stops when `pr:ship` prints READY. After READY the lead re-runs `hk check --all` on that exact head with a clean tree, then
    <!-- merge-form: queue -->
    `gh pr merge N --merge --match-head-commit <sha>` (the form the owner's auto-mode policy allows). `main` has had a merge
@@ -109,14 +113,30 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    The push-triggered run is the normal path and nobody dispatches it; dispatch is only a fallback (a head with no run, or a same-head run that was cancelled, for example by a dispatch). Agents cannot run raw `gh workflow run`; use `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=N`;
    it dispatches only workflows and inputs in `gh-dispatch-allowlist.json` (repository and `main` ref pinned) and refuses anything else with exit 2.
    To answer a bot comment that `--ack-comments` would otherwise just acknowledge, reply with `~/.local/bin/dotfiles-sanctioned gh:reply --pr N --comment-id ID --body-file F`
-   (a review-thread reply) or `... gh:reply --issue N --body-file F` (an issue or PR comment). It posts only to those two endpoints in `ray-manaloto/dotfiles-v2`,
-   reads the body from a UTF-8 file of at most 32 KiB, calls `gh` by its resolved absolute path and refuses everything else with exit 2. Raw `gh api ... -f` and
-   `gh issue comment` still prompt the owner.
+   (a review-thread reply) or `... gh:reply --issue N --body-file F` (an issue or PR comment). It posts only to those two endpoints, in the caller
+   checkout's `origin` or `--repo ray-manaloto/<name>` (any other owner is refused), so guest project leads use it for their own repositories too. It
+   reads the body from a UTF-8 file of at most 32 KiB, calls `gh` by its resolved absolute path (the App-lease `gh` in a guest) and refuses everything
+   else with exit 2. Its end state is `shipkit pr reply`.
    If a dispatched review fails transiently, retry the same run with `gh run rerun <run-id>` and repeat `pr:finish` for that head.
    A queued or in-progress review has no override. The gate refuses open critical/high/medium
    or untriaged findings unless `--allow-openai-findings --openai-review-reason "<20+ chars>"`, and refuses a failed or missing run unless
    `--skip-openai-review --openai-review-reason "<20+ chars>"`; an override is appended to the review notes. Docs-only (the workflow's `paths:` filter, which
    still reviews `AGENTS.md`, `SKILL.md` and `CLAUDE.md`), fork and private cases skip cleanly.
+   **Main sync proof (#939, #963).** For `ray-manaloto/dotfiles-v2` PRs into `main`, the gate reads the remote head before the bot
+   and review gates and again before requesting a merge. `mise run sync:red` shows the same proof. A running sync blocks a merge
+   without the override: wait for it to finish and retry. With the lead override (D155), a running sync does not block when the
+   last finished verdict is the red run `--red-sync-run` names: the gate prints the `RED-SYNC OVERRIDE` line plus that a sync is
+   running, the learn review records both, and the land coalesces into one more sync at the latest `main`. A green last verdict
+   or no finished verdict still blocks while a sync runs. A missing, unreadable, stale, `partial` or `synced-unverified` result blocks.
+   Only a full `ok` sync at that exact commit covers the fixed targets and the project guests discovered on that run.
+   The verdict lists held targets. A `skipped` run synced nothing and a successful explicit `--targets` run leaves the prior verdict in force.
+   A newer failure blocks until a full run goes green. Run `mise run sync:all` from the up-to-date main checkout.
+
+   Only the lead may merge the fix or revert for the named failure with
+   `--red-sync-run <run id> --red-sync-reason "<20+ chars>"`. The gate prints `RED-SYNC OVERRIDE` and records the reason in the learn review.
+   To revert, run `mise run worktree:new revert-<slug>`, then `git revert -m 1 <merge sha>` there and ship it like any change.
+   The launcher drops `XDG_STATE_HOME` so it cannot redirect the receipt lookup. A dry run warns on refusal. Queue admission
+   can precede landing by minutes, so multiple requests can still observe the same head before either lands.
    Before any merge or ledger write it refuses when the PR has no usable commit timestamp (`pr:land`'s review window cannot be computed; `--dry-run` warns).
    It then merges with exactly the sanctioned command (skipped when the PR is already MERGED at the same sha or already in the queue). It reads `isMergeQueueEnabled` for the PR
    (a GraphQL read; `gh pr view --json` has no such field): when true the command omits `--author-email`, and after the call
@@ -128,16 +148,18 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    twice, and after recording it re-checks that predicate and stops before `pr:land` if it fails), runs `learn:mark --status shipped` with the merge sha for each `--closes-proposal <id>`, runs `pr:land`
    and prints the merge sha and the main checkout's branch and head. The repository comes from `gh repo view` (or `--repo`). `--dry-run` runs the read-only checks, prints the OpenAI verdict, turns a learn-input, bot-comment or OpenAI refusal into a warning and carries on past it, so one dry run can surface all three kinds of blocker together instead of one at a time (some other refusals — a head-sha mismatch, failing required checks, not `MERGEABLE`, stack membership — still stop a dry run, and within the learn inputs the first problem found is the one reported), and prints the rest.
    A re-run after a late failure skips the merge and the gates, and does not record the review twice.
+
 7. **Learn**: run the `post-task-learn` skill for the worktree and record its review
    (`mise run learn:record-review --worktree-slug <slug> --plan-id <PLAN_ID> ...`, `no_new_proposals` with provenance when
    nothing survives). The retro is this step: corrections, failed attempts and bot findings become ledger proposals.
+
 8. **Land** (no owner prompt): `mise run pr:land` from the merged worktree. It refuses unless the PR is MERGED at the
    worktree's exact head, the tree is clean and the learn review from step 7 is recorded; then it fast-forwards the main
    checkout, checks the merge commit is on `main`, runs `mise deps uv` there when `mise deps uv --explain` reports the
    `.venv` stale after a `uv.lock` or `pyproject.toml` change (bounded, warn-only, so `py-deps-fresh` passes on the next
    hk run), runs bounded warn-only `mise deps bun` there for the `research-workflows` doctor check, removes the worktree and its `wt/*` branch with `worktree:rm`, runs `learn:heal --check`, and runs the full live
-   `mise doctor project` (host scope) on the merged `main`, printing its summary; a failure there only warns, because the land
-   already happened. It also prints the warn-only `roadmap-drift` lines (a `ROADMAP.md` "Remaining:" entry naming a path now
+   `mise doctor project` (host scope) on the merged `main`, printing the full output. Failure returns nonzero from land and finish.
+   The merge has already happened and recovery sync still starts. It also prints the warn-only `roadmap-drift` lines (a `ROADMAP.md` "Remaining:" entry naming a path now
    on `main`); fix those on `main`. After the roadmap check, it re-applies rendered dotfiles through `tasks/pr/land-dotfiles --apply`: when
    `mise -C ~ dot status --json` reports an entry `differs` or `missing` after the fast-forward (for example
    `~/.codex/AGENTS.md` after a change to `unix/home/.agents/AGENTS.md`), it runs `mise -C ~ dot apply`, re-checks and prints
@@ -155,17 +177,20 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    Use `mise run pr:land --resume <pr>` from main to finish an interrupted handoff. Verify the
    change is live afterwards. For tabs left by worktrees landed some other way, `mise run herdr:tidy` lists finished agent
    tabs whose folder is gone, and `--apply` closes them (`--keep a,b` protects named tabs).
+   If the host mise binary is below the landed `min_version`, `land-after` skips its mise steps, still starts the lock-step sync, and exits 1 with the
+   `mise self-update <version> --yes` command as its last line; run it in a terminal (mise refuses `mise run pr:land --resume` before the task starts, so the
+   guard inside it cannot repair that state), then resume a handoff land or run `mise run sync:all`.
    Plans that landed before `plan_close.py` existed stay open: `mise run pwf:landed-audit` (read-only, one `gh pr list`) buckets every
    main-checkout `.planning/<PLAN_ID>` as `closed`, `merged-open`, `unmerged`, `unknown` or `carried-forward`. `merged-open` needs a MERGED PR
    from `wt/<slug>` or `agent/<slug>` (slug = PLAN_ID minus its date prefix) merged on or after the plan date, newest for that branch, whose merge
    commit is on `main` and whose branch has no newer unmerged commits; a name alone, a shared slug (archived plans count) or an unverifiable merge is `unknown`, and a blocked or deferred phase is `carried-forward`. `--apply` (main checkout, branch `main`) runs
    `plan_close.py` and `set-active-plan.sh --archive <id> --yes` for `merged-open` plans, and only the archive for a `closed-unarchived` plan (closed, a `Landed: PR #N merged <sha>` line in `progress.md`, verified merged PR), so a failed archive is retried by the next run; it skips a plan whose worktree still exists.
    The warn-only doctor check `landed-plan-open-phases` prints a WARN for each `merged-open` or `closed-unarchived` plan and skips when `gh` is offline.
-   Last, `pr:land` triggers the background lock-step sync of the new `main` to every target (see [Lock-step sync](lockstep-sync.md#lock-step-sync)); it never blocks the land.
+   Before the blocking doctor, `pr:land` triggers the background lock-step sync of the new `main` to every target (see [Lock-step sync](lockstep-sync.md#lock-step-sync)); it never blocks the land.
 
 ## Finishing a PR shipped from a guest
 
-A task agent in a guest (the lock-step target names `vm`, `ctr-pc`, or `ctr-mac`) ships to READY there, so its plan, Stage 1/2 and review
+A task agent in a guest (the lock-step target names `vm`, `ctr-pc`, or `ctr-mac`, or a project guest `proj-<repo>` below) ships to READY there, so its plan, Stage 1/2 and review
 receipts, learn ledger and branch live in the guest's worktree and git dir. A guest never holds the merge credential, so the lead finishes from the Mac <!-- env-policy: ok the guest transport is a mechanism, not a rule -->
 with the same command plus the guest's name:
 
@@ -197,8 +222,21 @@ launcher pins them on the Mac, so a PR cannot change the steps that finish it. `
 `pr:land --pr N` then runs the same way (worktree and `wt/*` branch removed, guest main fast-forwarded, its post-land hooks). The Mac confirms the branch is
 gone and the merge commit is on the guest's `main`, fetches `origin/main`, requires the merge commit on it, fast-forwards its main checkout to that tip
 (`merge --ff-only`, never a reset; commits only on the Mac's main stop it) and runs `tasks/pr/land-dotfiles --apply` then `tasks/pr/land-after` (host trust,
-lock-step sync trigger, dotfiles check). The Mac's `.venv`, doctor and roadmap post-land steps are not run; lock-step sync covers the targets.
-Project guests (`proj-<repo>`) ship other repositories and are not finished here.
+lock-step sync trigger, dotfiles check). The Mac's `.venv` and roadmap post-land steps are not run; lock-step sync covers the targets.
+
+**Project guests (`--guest proj-<repo>`).** A task agent in a project container on pc (`container:up --project ray-manaloto/<repo>`) ships a PR of that
+repository; the same command finishes it, from any directory (the name designates `ray-manaloto/<repo>`, a `--repo` that differs is refused, and
+`container:shell` refuses a `/project` whose origin is another repository). The merge stays on the Mac under the owner identity. Decisions, each for a
+dotfiles-v2-only assumption:
+
+| dotfiles-v2 step | Project guest |
+|---|---|
+| Mac main checkout (preflight, fast-forward, `land-dotfiles`, `land-after`, lock-step sync) | not run: the project's own `pr:land` in the container fast-forwards its main and runs its hooks; the Mac checkout of that repository is never touched |
+| Stage 1/2 merge receipt | not required: those receipts are the dotfiles-v2 protocol; the project's own `pr:ship` gates apply |
+| Required checks | the repository's required checks; when it reports none (a free-plan private repository cannot hold rulesets), the checks its `.shipkit.toml [ship] required_checks` names must each exist and pass; none declared refuses |
+| OpenAI review gate | applied only when the repository has `.github/workflows/openai-pr-review.yml`; otherwise recorded as skipped in the review notes |
+| `pr:land` and `learn:*` tasks | must exist in the project guest (found before the merge; `pr:land` also in the verified worktree, where a project guest runs it); a project without a `pr:land` mise task is refused before anything merges |
+| Red lock-step sync gate | dotfiles-v2 merges only, as before |
 `--dry-run` performs every read above (the guest login shell starts as it does for any `vm:shell` or `container:shell`; the scripts themselves write nothing) and prints each write as `would run in guest <name>`.
 
 **Resume:** a re-run after a late failure skips the merge when the PR is MERGED at `--sha`. When the guest has no worktree on the branch, the run goes on only <!-- env-policy: ok the guest transport is a mechanism, not a rule -->
@@ -239,8 +277,10 @@ How it works:
   `MISE_YES`, no `DOTFILES_*` overrides) and `MISE_IGNORED_CONFIG_PATHS=<caller worktree>`, so no mise the task starts loads the
   worktree's `mise.toml`. Nested `mise run` calls in the code the export runs (for example `pr:finish` calling `pr:land`,
   and the `--slot` payload `<mise> -C <export> run pr:ship`) name the trusted root in their own argv, so they resolve from
-  the export by construction; the hk step `sanctioned-pinned-mise` fails on an unpinned one. No shim sits on `PATH`: `git`
-  and `mise` inside the task are the real binaries.
+  the export by construction. The hk step `sanctioned-pinned-mise` fails on an unpinned one. The launcher invokes
+  standalone `mise` by absolute path and uses no custom `git` or `mise` forwarding wrappers. Its fixed `PATH` puts
+  guest lease wrappers first, then mise tool shims ahead of local and system tools. Land and lock-step sync inherit
+  that order. The live `mise-doctor-clean` check covers both the current shell and the launcher's environment.
 - Trusted lookups inside `tasks/pr/ship` (`shipkit`, receipts, and any mise-shim `gh` for draft promotion) run while the
   caller config is hidden (`MISE_IGNORED_CONFIG_PATHS=<caller>` and `MISE_TRUSTED_CONFIG_PATHS=<export>`). Immediately
   before `exec "${shipkit_bin}" pr ship`, `tasks/pr/ship` drops both variables so shipkit's local gates (`hk check --all`)

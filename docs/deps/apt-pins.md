@@ -7,18 +7,15 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   compiler-rt, libomp) is not an apt pin any more. `apt.llvm.org` keeps only the
   newest build of a suite, so exact pins expired in about a day and broke image
   builds until the daily bump landed. The Dockerfile `llvm-tarball` stage installs
-  the official `llvmorg-<version>` release tarball to `/usr/lib/llvm-23`, verified
-  against a pinned sha256 per architecture (`LLVM_VER`, `LLVM_SHA256_AMD64`,
-  `LLVM_SHA256_ARM64` in
-  [`docker/ubuntu/Dockerfile`](../../docker/ubuntu/Dockerfile); the sha256 is the
-  GitHub release asset digest). A release never disappears, so these pins do not
-  expire. Renovate opens a non-automerged PR when a new `23.x` release appears;
-  to land it, change the three `ARG`s together (the digests are on the release
-  asset page). A mismatched digest fails the image build. The pc-cuda-only
-  `offload-runtimes` stage reads the version, asset and sha256 from the
-  tarball provenance marker and also pins `LLVM_SRC_SHA256` (digest of the
-  matching `llvm-project-<version>.src.tar.xz` release asset): bump it in the
-  same PR, with a fourth digest from the same release page.
+  the official `llvmorg-<version>` release tarball to `/usr/lib/llvm-23` with
+  `mise install --locked` from [`docker/ubuntu/llvm/`](../../docker/ubuntu/llvm/mise.toml):
+  the tool `github:llvm/llvm-project`, whose `mise.lock` records each platform's
+  URL, sha256 and GitHub attestation. A release never disappears, so the lock does
+  not expire. The `llvm` mise upgrade group ([upgrade-prs.md](upgrade-prs.md))
+  relocks it when a new `23.x` release appears (never auto-merged), and a
+  mismatched digest fails the image build. The pc-cuda-only `offload-runtimes`
+  stage installs the same release and its source (`llvm-src`, the matching
+  `llvm-project-<version>.src.tar.xz`) from the same lock.
 - C++ compiler lanes (every project container): (1) GCC 16 with P2996 (primary,
   `g++-16`); (2) the pinned `clang-p2996` packslip tool (Bloomberg LLVM 21 fork:
   reflection, IWYU, flang), reached through `mise run cpp:reflection` (run it from the
@@ -39,27 +36,19 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   shim-only shell there has no Homebrew LLVM on `PATH`.
   `cpp:cert` probes B2 (including the `mise x` ordering), C1, C4, E2 and H2 catch a
   regression.
-- Ubuntu archive pins are skipped (`enabled: false` for the `deb` datasource) because
-  the Ubuntu 26.10 archive `InRelease` is SHA512-only and the `deb` datasource
-  cannot validate it yet
-  ([renovatebot/renovate#48216](https://github.com/renovatebot/renovate/pull/48216)).
-  Delete that package rule once the fix ships in the Renovate release in use.
-- Ubuntu image tags stay `NN.MM`; a new Ubuntu release (`27.04`) opens a PR but is
-  not automerged, because it needs re-pinned apt packages. Digest updates for the
-  current release are automerged.
+- Ubuntu archive pins move only through `deps:apt-pin` (below); no mise upgrade group
+  reads the Ubuntu archive.
+- Ubuntu image tags stay `NN.MM`; the `docker` mise upgrade group refreshes the digest of
+  the current release. A new Ubuntu release (`27.04`) is a manual change, because it needs
+  re-pinned apt packages.
 
 ## Bump paths and `deps:apt-pin`
 
-- **Ubuntu archive (`stonking`)**: Renovate skips Ubuntu archive lookups while
-  [renovatebot/renovate#48216](https://github.com/renovatebot/renovate/pull/48216)
-  (SHA512 `InRelease` support) is open, so **`mise run deps:apt-pin`** is the bump
+- **Ubuntu archive (`stonking`)**: **`mise run deps:apt-pin`** is the bump
   path, run daily by the [`apt-bump`](../../.github/workflows/apt-bump.yml) workflow
   (`check` job plus one bump pull request per group; now only `ubuntu`).
-  Once `#48216` ships, remove the Ubuntu-disabled `packageRules` entry in
-  [`.github/renovate.json5`](../../.github/renovate.json5) so Renovate can bump
-  Ubuntu archive pins too. Ubuntu pins must keep moving together with
-  `APT::Snapshot`, so a Renovate-only bump needs the same snapshot move (a pin
-  the snapshot does not serve is reported `unavailable` by `--check`).
+  Ubuntu pins must keep moving together with `APT::Snapshot` (a pin the snapshot
+  does not serve is reported `unavailable` by `--check`).
 - **How `deps:apt-pin` works (direct resolver, the default)**: it reads the
   `InRelease` and `Packages.xz` indexes of the Ubuntu archive (`stonking`,
   `-updates`, `-security`; `main` and `universe`), for both `amd64` and `arm64`,
@@ -172,6 +161,8 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
     It also pins the whole `publish` job of apt-mirror.yml and ci.yml's mirror resolve step by a
     normalized sha256, so a change to either needs a review of the privacy checks and the
     fork-only fallback, then a new digest in `tasks/py/doctor_checks.py` (the error prints it).
+    Two bumps do not change the digest (D154): the SHA and version comment of a pinned action, and
+    the mise version under `jdx/mise-action`. The action name stays in the digest.
     The pc-cuda-only `offload-runtimes` stage inherits llvm-tarball's pinned snapshot source but
     does not use the mirror yet (G26b).
 - **Snapshot outages fail early and clearly**: snapshot.ubuntu.com sometimes answers
@@ -223,7 +214,7 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   stay `"apt:<pkg>" = "<ver>"`; packages whose candidate differs by arch split
   into `"apt:<pkg>:amd64" = { version = "...", os = "linux/x64" }` and
   `"apt:<pkg>:arm64" = { version = "...", os = "linux/arm64" }` (and collapse
-  back once versions align again). Both forms match Renovate's `deb` manager.
+  back once versions align again).
   The `container-apt-pins` hk step and `mise doctor project` check fail if any
   `config.container*.toml` uses `"latest"` or any non-exact value.
 

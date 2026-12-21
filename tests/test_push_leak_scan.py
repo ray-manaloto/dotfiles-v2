@@ -107,7 +107,7 @@ def test_hook_stdin_read_error_blocks_the_push(
     assert "input unavailable" in capsys.readouterr().err
 
 
-def test_large_revision_set_uses_stdin_then_bounded_scans(
+def test_pushed_commits_are_resolved_by_git_and_handed_to_betterleaks_on_stdin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     commits = [f"{i:040x}" for i in range(1, 1002)]
@@ -119,6 +119,37 @@ def test_large_revision_set_uses_stdin_then_bounded_scans(
         stdout = "\n".join(commits).encode() if command[0] == "git" else b""
         return subprocess.CompletedProcess(command, 0, stdout)
 
+    monkeypatch.setattr(scan, "betterleaks_major", lambda: 2)
+    monkeypatch.setattr(scan.subprocess, "run", run)
+    assert scan.scan_with_betterleaks(opts) == 0
+    command, kwargs = calls[0]
+    assert command == ["git", "rev-list", "--stdin"]
+    assert kwargs["input"] == ("\n".join(opts) + "\n").encode()
+    assert kwargs["check"] is True
+    env = kwargs.get("env")
+    assert isinstance(env, dict)
+    assert env.get("GIT_NO_REPLACE_OBJECTS") == "1"
+    scan_command, scan_kwargs = calls[1]
+    assert scan_command[-1] == "--commit-list-file=-"
+    assert "--include=merges" in scan_command
+    assert "--verbose" not in scan_command and "-v" not in scan_command
+    assert scan_kwargs["input"] == ("\n".join(commits) + "\n").encode()
+    assert len(calls) == 2
+
+
+def test_betterleaks_1_host_keeps_the_log_opts_flow_until_it_syncs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    commits = [f"{i:040x}" for i in range(1, 1002)]
+    opts = [*commits, "--not", C]
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append((command, kwargs))
+        stdout = "\n".join(commits).encode() if command[0] == "git" else b""
+        return subprocess.CompletedProcess(command, 0, stdout)
+
+    monkeypatch.setattr(scan, "betterleaks_major", lambda: 1)
     monkeypatch.setattr(scan, "MAX_LOG_OPTS_BYTES", 1)
     monkeypatch.setattr(scan.subprocess, "run", run)
     assert scan.scan_with_betterleaks(opts) == 0

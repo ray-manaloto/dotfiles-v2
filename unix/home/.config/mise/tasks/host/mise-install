@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+#MISE description="Install or move forward the system mise at /usr/local/bin/mise to the floor (min_version): mise.run for a first install, otherwise a signature-checked mise self-update; never downgrades"
+#USAGE arg "[floor]" help="Version to reach (default: min_version of the global mise config)"
+# Plain bash with no mise needed: pc:up and vm:up pipe this file to the remote host with the floor as $1, and a
+# machine whose mise is gone runs it directly: bash ~/.config/mise/tasks/host/mise-install
+set -euo pipefail
+bin=/usr/local/bin/mise
+floor="${1:-}"
+cd /
+uid_of() { stat -c %u "$1" 2>/dev/null || stat -f %u "$1" 2>/dev/null || true; }
+# Every task runs this binary, so never run, accept or update one a non-root user could have replaced: the link and
+# what it resolves to must both be root-owned before anything below executes it (floor discovery included).
+# Refuse rather than delete; a human decides what the file is.
+if [[ -e $bin || -L $bin ]]; then
+	for path in "$bin" "$(readlink -f "$bin" 2>/dev/null || echo "$bin")"; do
+		owner="$(uid_of "$path")"
+		if [[ $owner != 0 ]]; then
+			echo "host:mise-install: refusing: $path is owned by uid ${owner:-unknown}, not root. Move it aside (sudo mv $bin $bin.untrusted) and run this again." >&2
+			exit 1
+		fi
+	done
+fi
+if [[ -z $floor && -x $bin ]]; then
+	# A mise below the config's min_version refuses to load it; the plain read below covers that case.
+	floor="$("$bin" config get --global min_version 2>/dev/null </dev/null || true)"
+fi
+if [[ -z $floor ]]; then
+	floor="$(sed -n 's/^min_version = "\(.*\)"$/\1/p' "${XDG_CONFIG_HOME:-$HOME/.config}/mise/config.toml" 2>/dev/null || true)"
+fi
+[[ $floor =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || {
+	echo "host:mise-install: no valid floor (min_version): '${floor}'" >&2
+	exit 1
+}
+have=""
+if [[ -x $bin ]]; then
+	# A binary that cannot report its version (truncated, wrong arch) is reinstalled below, not trusted.
+	have="$("$bin" --version </dev/null 2>/dev/null || true)"
+	have="${have%% *}"
+fi
+if [[ $have =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]]; then
+	if [[ $(printf '%s\n%s\n' "$floor" "$have" | sort -V | head -n 1) == "$floor" ]]; then
+		echo "host:mise-install: $bin $have is at or above the floor $floor"
+		exit 0
+	fi
+	exec sudo -H "$bin" self-update "$floor" --yes --no-plugins </dev/null
+fi
+[[ -e $bin ]] && echo "host:mise-install: $bin does not run; reinstalling $floor with mise.run" >&2
+curl -fsSL https://mise.run | sudo -H env MISE_INSTALL_PATH="$bin" MISE_VERSION="v$floor" MISE_INSTALL_HELP=0 sh
+"$bin" --version </dev/null

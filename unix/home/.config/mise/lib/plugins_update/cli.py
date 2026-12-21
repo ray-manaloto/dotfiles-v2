@@ -15,6 +15,7 @@ import cyclopts
 import orjson
 from cyclopts.exceptions import CycloptsError
 
+from dotfiles_py.generated.plugins_update_schema import PluginsUpdateStatus
 from dotfiles_py.logging import configure_logging, get_logger
 from plugins_update.core import (
     RC_ERROR,
@@ -29,6 +30,7 @@ DEFAULT_TRACKED = (
     Path(__file__).resolve().parents[2] / "assets" / "plugins-tracked.json"
 )
 _NOTIFY_TEXT = "Plugin hook change needs review: run `mise run plugins:update`."
+_NOTIFY_REUSED = "Upstream reused a plugin version for another commit: run `mise run plugins:update`."
 
 
 def _log_path() -> Path:
@@ -86,8 +88,11 @@ def _build_app() -> cyclopts.App:
         approve: Annotated[str | None, cyclopts.Parameter(name="--approve")] = None,
     ) -> int:
         """Compare installed plugin versions with upstream releases and update when safe."""
+        applying = (
+            apply or approve is not None
+        )  # --approve applies, so it is logged too
         configure_logging(
-            jsonl_path=_log_path() if apply else None,
+            jsonl_path=_log_path() if applying else None,
             level=logging.WARNING if json_out else logging.INFO,
             file_level=logging.INFO,
             logger_name="plugins_update",
@@ -102,7 +107,7 @@ def _build_app() -> cyclopts.App:
             return RC_ERROR
         resp = run_update(
             load_tracked(tracked or DEFAULT_TRACKED),
-            apply=apply or approve is not None,
+            apply=applying,
             approve=approve,
             only=plugin,
         )
@@ -113,7 +118,10 @@ def _build_app() -> cyclopts.App:
         else:
             sys.stdout.write(format_summary(resp))
         if resp.rc == RC_NEEDS_REVIEW and scheduled:
-            _notify(_NOTIFY_TEXT)
+            reused_only = all(
+                r.status is not PluginsUpdateStatus.NEEDS_REVIEW for r in resp.results
+            )
+            _notify(_NOTIFY_REUSED if reused_only else _NOTIFY_TEXT)
             return RC_OK  # keep the daemon healthy; the notification and log carry the signal
         if resp.rc == RC_ERROR and scheduled:
             reason = next(

@@ -1,7 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 
 [doctor.checks.container-sync-allow]
-description = "Claude allow rules for mise tasks stay limited to the in-place pc container:sync --sha form plus the pinned dotfiles-sanctioned launcher and its owner-approved agents:launch and pr:reship forms (the sanctioned tasks are never allowed as worktree-resolved mise run forms, and no rule allows herdr tab.new directly)"
+description = "Claude allow rules for mise tasks stay limited to the in-place pc container:sync --sha form plus the pinned dotfiles-sanctioned launcher and its owner-approved agents:launch and pr:reship forms (the sanctioned tasks are never allowed as worktree-resolved mise run forms, and no rule allows herdr tab.new directly; the project guest rebuild and project lead tab run only as dotfiles-sanctioned container:project-up and container:project-lead-tab)"
 timeout = "30s"
 run = '''
 set -eu
@@ -20,6 +20,10 @@ jq -e '
     - .permissions.ask | length == 0)' "$settings" >/dev/null
 # The task must keep rejecting a repeated flag so a trailing --target cannot override pc (static check, never runs a sync).
 grep -q 'given more than once' tasks/container/sync
+# The launcher owns the two project operations and validates their arguments itself.
+grep -q '"container:project-up"' unix/home/.local/bin/dotfiles-sanctioned
+grep -q '"container:project-lead-tab"' unix/home/.local/bin/dotfiles-sanctioned
+grep -q 'def check_project_args' unix/home/.local/bin/dotfiles-sanctioned
 grep -q 'resyncs to main only' tasks/container/sync
 grep -q 'needs a 40-hex value' tasks/container/sync
 '''
@@ -32,13 +36,40 @@ run = "python3 -I -B tasks/py/doctor_checks.py dockerignore-secret-guard"
 hint = "Ensure `.dockerignore` re-excludes `**/*.local.*`, `**/__pycache__`, `**/__pycache__/**`, `**/*.pyc`, and `**/.DS_Store` after `!unix/home/.config/mise/**`. Details: `mise run doctor:explain dockerignore-secret-guard`."
 
 [doctor.checks.image-build-cache]
-description = "CI Image Build reads the per-arch GHCR layer cache; only image-build-export (main push or cache_export dispatch) writes it, with mode=max and ignore-error=true"
+description = "CI Image Build reads the per-arch GHCR layer cache; only image-build-export (main push or cache_export dispatch) writes it, with mode=max and ignore-error=true; the lock-step sync's advisory export job names (CI_EXPORT_JOB_NAMES) equal its matrix legs"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
 hint = "Restore the GHCR registry cache in `.github/workflows/ci.yml`: no type=gha (its 10 GB LRU evicted referenced blobs), `packages: write` only on image-build-export, readers never export, and keep `ignore-error=true` on cache-to. Details: `mise run doctor:explain image-build-cache`."
 
+[doctor.checks.ci-queue-gates]
+description = "CI classifies the whole merge group, requires proof for skips and gates both image matrices on lint. The required Image Build check always sees the lint result."
+run = '''
+set -e
+ci=.github/workflows/ci.yml
+require_header() {
+  sed -n "/^  $1:$/,/^    runs-on:/p" "$ci" | grep -Fq -- "$2" || { echo "$1 needs $2" >&2; exit 1; }
+}
+grep -Eq '^ +BASE_SHA: .*github\.event\.merge_group\.base_sha' "$ci"
+for job in lint-and-test bootstrap-convergence; do
+  require_header "$job" "!cancelled() && !(needs.changes.result == 'success' && (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true')) }}"
+done
+image="!cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false')"
+require_header compose-config "$image }}"
+for job in image-build image-build-export; do
+  require_header "$job" 'needs: [changes, lint-and-test]'
+  require_header "$job" "$image &&"
+done
+require_header image-build "needs.lint-and-test.result == 'success' &&"
+require_header image-build-export "(needs.lint-and-test.result == 'success' ||"
+require_header image-build-export "(needs.lint-and-test.result == 'skipped' && needs.changes.result == 'success' && needs.changes.outputs.queue_verified == 'true')) &&"
+require_header image-build-gate 'always()'
+require_header image-build-gate 'needs: [changes, lint-and-test, image-build, image-build-export, image-cache-leak-scan, compose-config]'
+'''
+timeout = "30s"
+hint = "Pass merge_group.base_sha to the trusted classifier. Require lint success on both image jobs and allow an authorized skip for the exporter after a verified queue run."
+
 [doctor.checks.ci-image-warnings]
-description = "CI Image Build stays warning-clean by construction: the image build step has an exporter, ci.yml has no actions/cache or buildkit-cache-dance mount saves or bare buildx builds, and the Phase 1b install runs with UV_LINK_MODE=copy (exported by the container:phase1b task) (live runs: `mise run ci:warnings`)"
+description = "The image step shared by the merge queue and main cache exporter declares an output. CI has no actions/cache or buildkit-cache-dance mount saves or bare buildx builds. The Phase 1b install runs with UV_LINK_MODE=copy."
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py ci-image-warnings"
 hint = "Keep `outputs: type=image,push=false` on the image build step, do not reintroduce BuildKit mount-cache saves, and keep UV_LINK_MODE=copy effective at the Phase 1b install (exported by the container:phase1b task, or set in the Dockerfile RUN). Verify a real run with `mise run ci:warnings --run <id>`. Details: `mise run doctor:explain ci-image-warnings`."
@@ -54,3 +85,9 @@ description = "NVIDIA CDI refresh env omits disable-device-node-modification (pr
 run = "python3 -I -B tasks/py/doctor_checks.py pc-cdi-userns-proc"
 timeout = "60s"
 hint = "Keep unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env declared in config.pc.toml, enforced in pc_stack_doctor.py gpu_cdi(), and probed with --mount-proc in ubuntu-probes.sh V2."
+
+[doctor.checks.guest-mise-not-below-pin]
+description = "Every running dotfiles guest on this Docker host (dotfiles-v2 and proj-*) runs a mise that is not below the pin (min_version); live host only, skipped in repo scope and on the Tart VM (vm-env.sh marker), which runs no Docker daemon. A guest ahead of the pin passes (never downgrade). A crash-looping guest fails: State.Restarting (read with docker inspect, never exec'd), or started under a minute ago after 3 or more restarts and unreachable by docker exec (a just-recovered guest that answers is version-checked as usual)"
+timeout = "120s"
+run = '''sh tasks/py/host_check.sh sh -eu -c 'pin=$(sed -n "s/^min_version = \"\(.*\)\"/\1/p" mise.toml); test -n "$pin" || { echo "guest-mise-not-below-pin: no min_version in mise.toml" >&2; exit 1; }; test -e /.dockerenv && test "${DOTFILES_DOCTOR_CANARY:-}" != 1 && { echo "SKIP guest-mise-not-below-pin: inside a guest, not a Docker host"; exit 0; }; test -f "$HOME/.config/dotfiles-v2/vm-env.sh" && test "${DOTFILES_DOCTOR_CANARY:-}" != 1 && { echo "SKIP guest-mise-not-below-pin: the Tart VM (vm-env.sh marker) runs no Docker daemon"; exit 0; }; unset DOCKER_HOST DOCKER_CONTEXT; docker=docker; test "${DOTFILES_DOCTOR_CANARY:-}" != 1 || docker=./fake-docker; command -v "$docker" >/dev/null 2>&1 || { echo "SKIP guest-mise-not-below-pin: no docker on this host"; exit 0; }; all=$("$docker" ps --format json) || { echo "guest-mise-not-below-pin: docker ps failed" >&2; exit 1; }; guests=$(printf "%s\n" "$all" | grep -E "\"State\":\"(running|restarting)\"" | sed -n "s/.*\"Names\":\"\([^\",]*\)\".*/\1/p" | grep -E "^(dotfiles-v2|proj-[a-z0-9._-]+)$" | grep -v -E -- "-candidate-[A-Za-z0-9]{10}$" || true); test -n "$guests" || { echo "SKIP guest-mise-not-below-pin: no running dotfiles guest here"; exit 0; }; now=$(date -u +%s); bad=0; tgt=pc; test "$(uname -s)" != Darwin || tgt=mac; for c in $guests; do rec="mise run container:up --target $tgt"; case "$c" in proj-*) rec="$rec --project ray-manaloto/${c#proj-}" ;; esac; j=$("$docker" inspect "$c" 2>/dev/null) || j=""; r=$(printf "%s" "$j" | grep -o -E "\"Restarting\": *(true|false)" | head -n 1 | sed "s/.*: *//"); n=$(printf "%s" "$j" | grep -o -E "\"RestartCount\": *[0-9]+" | head -n 1 | sed "s/.*: *//"); st=$(printf "%s" "$j" | grep -o -E "\"StartedAt\": *\"[^\"]*\"" | head -n 1 | sed "s/.*: *\"//; s/\"$//"); s="restarting=$r RestartCount=$n StartedAt=$st"; t=$(date -u -d "$st" +%s 2>/dev/null || date -j -u -f %Y-%m-%dT%H:%M:%S "$(printf "%s" "$st" | cut -c1-19)" +%s 2>/dev/null || true); if ! printf "%s" "$r:$n" | grep -q -E "^(true|false):[0-9]+$" || ! printf "%s" "$t" | grep -q -E "^[0-9]+$"; then echo "guest-mise-not-below-pin: $c restart state unreadable ($s); inspect it with docker inspect $c" >&2; bad=1; continue; fi; if [ "$r" = true ]; then echo "guest-mise-not-below-pin: $c is crash-looping (restarting=true, RestartCount=$n) and docker exec cannot reach it. Read docker logs $c, then replace it with $rec (a crash-looping guest with no sessions passes the session gate)." >&2; bad=1; continue; fi; have=$("$docker" exec "$c" mise --version 2>/dev/null | cut -d" " -f1); if [ -z "$have" ] && [ "$n" -ge 3 ] && [ $((now - t)) -lt 60 ]; then echo "guest-mise-not-below-pin: $c is crash-looping (started $((now - t))s ago after $n restarts, and docker exec cannot reach it). Read docker logs $c, then replace it with $rec (a crash-looping guest with no sessions passes the session gate)." >&2; bad=1; continue; fi; if ! printf "%s" "$have" | grep -q -E "^[0-9]+\.[0-9]+\.[0-9]+$" || [ "$(printf "%s\n%s\n" "$pin" "$have" | sort -V | head -n 1)" != "$pin" ]; then echo "guest-mise-not-below-pin: $c mise ${have:-unreadable}, pin $pin. Run mise run container:sync (it self-updates the guest mise in place)." >&2; bad=1; fi; done; exit $bad' '''
+hint = "A guest below the pin: run `mise run container:sync` for it (project guests: `--project ray-manaloto/<repo>`); the sync updates the guest mise in place with sudo. Details: `mise run doctor:explain guest-mise-not-below-pin`."

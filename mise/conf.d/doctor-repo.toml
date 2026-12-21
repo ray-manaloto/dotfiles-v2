@@ -21,6 +21,13 @@ run = "python3 -I -B tasks/py/lockstep_sync.py doctor"
 timeout = "60s"
 hint = "Run `mise run sync:all` (or wait for the background sync after the next `pr:land`); a held pc is cleared with `mise run sync:hold --off`. Details: `mise run doctor:explain lockstep-sync`."
 
+# A running sync warns here and blocks pr:finish. Only the doctor skips hosts without local sync history.
+[doctor.checks.sync-red]
+description = "The newest full lock-step sync proves the current origin/main head on every required target (skipped in CI, repo scope, guests and hosts without local sync history)"
+run = "python3 -I -B tasks/py/sync_red.py --doctor"
+timeout = "60s"
+hint = "Wait for any running sync. Run `mise run sync:all` from the up-to-date main checkout to prove the head. A targeted retry cannot clear a failure. See `mise run doctor:explain sync-red`."
+
 # Warn-only until the C++-ready plan ends: reads the snapshot `mise run ready:table` stores and never probes (the row runs
 # inside the doctor that ready:table itself runs). Flip it with doctor_mode "fail" in assets/ready-table-policy.json.
 [doctor.checks.cpp-ready-table]
@@ -61,7 +68,7 @@ timeout = "30s"
 run = '''
 set -eu
 review=$(grep -n 'py/prepush_review.py' tasks/pr/ship | head -n 1 | cut -d: -f1)
-exec_line=$(grep -n '^DOTFILES_PR_SHIP=1 exec ' tasks/pr/ship | head -n 1 | cut -d: -f1)
+exec_line=$(grep -n '^DOTFILES_PR_SHIP=1 sh -c .*DOTFILES_DRAFT_PARENT=\$\$.*exec "\$@".* sh "\${adapter_pinned:-0}" "\${shipkit_bin}" pr ship' tasks/pr/ship | head -n 1 | cut -d: -f1)
 test -n "$review"
 test -n "$exec_line"
 test "$review" -lt "$exec_line"
@@ -88,12 +95,6 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = "python3 -I -B tasks/py/doctor_checks.py stale-workaround"
 timeout = "30s"
 hint = "Remove the listed workaround and its watched-issues.json entry. Refresh states with `mise run deps:watch --write`. Details: `mise run doctor:explain stale-workaround`."
-
-[doctor.checks.renovate-canary-ignores]
-description = "Renovate never manages a doctor canary: every tree under tests/fixtures/doctor-canaries/ is covered by an ignorePaths pattern in .github/renovate.json5 (a canary is a known-bad repo, so a bot bump would rewrite the fact it asserts)"
-run = "python3 -I -B tasks/py/doctor_checks.py renovate-canary-ignores"
-timeout = "60s"
-hint = "Add the canary tree's path to `ignorePaths` in `.github/renovate.json5` (the shared preset deliberately disables `:ignoreModulesAndTests`, and ignorePaths does not merge upstream). Details: `mise run doctor:explain renovate-canary-ignores`."
 
 [doctor.checks.actions-audit]
 description = "Warn-only: weekly GitHub Actions snapshot freshness and hygiene findings"
@@ -134,3 +135,23 @@ description = "Every project-scoped [env] key of the root mise.toml is unset in 
 timeout = "30s"
 run = '''python3 -I -B -c 'import re,sys,tomllib;k=[x for x in tomllib.load(open("mise.toml","rb")).get("env",{}) if not x.startswith("_")];s=open("tasks/pr/ship").read();m=[x for x in k if not re.search("^unset (.* )?"+re.escape(x)+"( |$)",s,re.M)];sys.exit(print("mise.toml [env] keys not unset in tasks/pr/ship:",m or "no keys found") or 1) if m or not k else 0''''
 hint = "Add the key to the `unset UV_PYTHON ...` line in tasks/pr/ship (a project-scoped key must not reach the caller repo's gates), or move a key that every repo needs to the global mise config. Issue #909."
+
+[doctor.checks.upgrade-prs-groups]
+description = "Every [upgrade_prs] group in mise.toml has exactly one schedule in tasks/py/mise_upgrade_policy.py (scheduled, monthly or held), held groups and the mise group are never auto-merged (a mise release reaches every host's bootstrap and needs a live proof per environment first, #858), and the mise-upgrade workflow reads that policy"
+run = "python3 -I -B tasks/py/mise_upgrade_policy.py check mise.toml .github/workflows/mise-upgrade.yml"
+timeout = "30s"
+hint = "Add the group to SCHEDULED, MONTHLY or HELD in tasks/py/mise_upgrade_policy.py (once), keep `mise` and every held group in NO_AUTOMERGE, and keep .github/workflows/mise-upgrade.yml calling the policy. Details: docs/deps/upgrade-prs.md."
+
+[doctor.checks.renovate-disabled]
+description = "Renovate stays off: .github/renovate.json5 holds only $schema and enabled = false (owner ruling 2026-12-20, \"Tiny config: enabled false (Recommended)\"); without the file the org-wide Renovate App opens an onboarding pull request"
+# JSON5 (the formatter unquotes keys and adds a trailing comma), so compare the file with quotes, whitespace and a
+# trailing comma removed against the one allowed content.
+run = "test \"$(tr -d ' \\t\\n\\r\\042' < .github/renovate.json5 2>/dev/null | sed 's/,}$/}/')\" = '{$schema:https://docs.renovatebot.com/renovate-schema.json,enabled:false}' || { echo '.github/renovate.json5 must exist and hold only $schema and enabled: false'; exit 1; }"
+timeout = "30s"
+hint = "Restore .github/renovate.json5 to {\"$schema\": \"https://docs.renovatebot.com/renovate-schema.json\", \"enabled\": false}. Dependency updates come from `mise upgrade --pr` (docs/deps/upgrade-prs.md)."
+
+[doctor.checks.mise-upgrade-no-pr-trigger]
+description = "The App-trusted mise-upgrade workflow has no pull_request or pull_request_target trigger: rebase boxes are honoured by its own scheduled runs (owner ruling 2026-12-19, \"Hourly run honors ticked boxes\"), so editing a pull request can never start a run with the App token"
+run = "if grep -vE '^[[:space:]]*#' .github/workflows/mise-upgrade.yml | grep -nE 'pull_request'; then echo 'mise-upgrade.yml names a pull_request trigger'; exit 1; fi"
+timeout = "30s"
+hint = "Remove the pull_request trigger from .github/workflows/mise-upgrade.yml; the scheduled run already redoes pull requests whose rebase box is ticked, and the owner can dispatch with `rebase`. Details: docs/deps/upgrade-prs.md."

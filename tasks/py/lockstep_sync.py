@@ -31,6 +31,11 @@ proj-<repo> (a dynamic class: every running `proj-*` guest on pc, discovered per
 guest never blocks the others; a pc hold holds them). A run is `ok` when its only non-ok targets are held (receipt
 `held`); a target that failed only on the doctor's drift row because origin/<ref> moved is retried once at the new tip.
 
+Each target gets two verdicts (docs/shipping/lockstep-sync.md): rollout (up, the sync steps, then `rollout-verify`:
+checkout HEAD is the synced sha, strict dotfiles, locked tools installed) blocks merges and is the target's `status`;
+health (the doctors, staging prune, image housekeeping) is shown and never blocks. At most GUEST_DOCTOR_SLOTS guest
+doctors run at once, and each failing doctor check is re-run through `doctor:explain` into the leaf log (#946).
+
 `*:up` runs first when the mise pin fingerprint (Dockerfile mise FROM line and `min_version`) differs from the
 one recorded at the target's last successful sync, and after any sync step that exits 5 (the existing
 guest-mise floor guard or a development container with a stale runtime policy), once, followed by one retry.
@@ -55,6 +60,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import UTC, datetime
@@ -62,6 +68,8 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import main_checkout_ff
+import sync_watch
 from image_inputs import copy_sources
 
 RECEIPT_VERSION = 1
@@ -79,6 +87,18 @@ EX_LEAF_LOST = 70
 EX_BUSY = 75  # another lock-step sync or runner holds runner.lock
 EX_MOVED = 76  # `run --sha`: origin/<ref> moved after its CI was verified
 STEP_TIMEOUT_S = 3600
+# Owner decision 2026-12-19: at most two guest `mise doctor project` runs at once; each run's guest doctors share
+# these flock slots in the run dir (leaves are separate processes).
+GUEST_DOCTOR_SLOTS = 2
+# A failing health check is re-run once through `doctor:explain` so its real output reaches the leaf log (#946).
+RERUN_TIMEOUT_S = 300
+RERUN_CAP = 8
+# All re-runs of one target share this budget, so health detail never stretches the run that gates merges.
+RERUN_BUDGET_S = 180
+# A guest doctor that waits longer than this for a slot is a health failure, not an endless wait.
+GUEST_DOCTOR_SLOT_WAIT_S = 1800
+VM_NAME = "dotfiles-v2-macos"
+CTR_NAME = "dotfiles-v2"
 STOP_TIMEOUT_S = 10.0
 KEEP_RECEIPTS = 30
 KEEP_RUNS = 10
@@ -91,8 +111,6 @@ PIN_SOURCES = (
     ("docker/ubuntu/Dockerfile", re.compile(r"^FROM ghcr\.io/jdx/mise\b")),
     ("mise.toml", re.compile(r"^min_version\b")),
     ("unix/home/.config/mise/config.toml", re.compile(r"^min_version\b")),
-    ("tasks/vm/up", re.compile(r"^PACKSLIP_(VER|MISE_PIN)=")),
-    ("tasks/pc/up", re.compile(r"^PACKSLIP_(VER|MISE_PIN)=")),
 )
 HERE = Path(__file__).resolve()
 # The pc apt cache fallback endpoint (tasks/lib/apt-cache.sh owns the shell copy): the SSH
@@ -111,6 +129,32 @@ def ns_stamp(ns: int | None = None) -> str:
     sec, rem = divmod(ns, 1_000_000_000)
     dt = datetime.fromtimestamp(sec, tz=UTC).astimezone()
     return f"{dt:%Y%m%dT%H%M%S}.{rem:09d}{dt:%z}"
+
+
+GUEST_OWNER_LINE = (
+    "the lead host owns the lock-step sync; nothing is marked or started inside a guest"
+)
+
+
+def guest_signal(
+    environ: dict[str, str] | None = None, home: Path | None = None
+) -> str:
+    """Why this machine is a dotfiles-v2 guest, or "" on the lead host. The doctor's `_is_guest` signals minus
+    `/.dockerenv`: `container=docker` (set on every guest container by the launchers, D46) or the VM's `vm-env.sh`
+    marker. `/.dockerenv` is left out so a gate run inside a guest can still exercise the lead-host path. The lead host owns the lock-step sync; a guest never marks it dirty or runs a runner."""
+    env = os.environ if environ is None else environ
+    if env.get("container") == "docker":
+        return "container=docker"
+    home = Path.home() if home is None else home
+    if (home / ".config" / "dotfiles-v2" / "vm-env.sh").is_file():
+        return "vm-env.sh"
+    return ""
+
+
+def refuse_in_guest(what: str) -> None:
+    signal_name = guest_signal()
+    if signal_name:
+        die(f"refusing to {what} in a guest ({signal_name}): {GUEST_OWNER_LINE}", 2)
 
 
 def state_dir(create: bool = True) -> Path:
@@ -147,6 +191,9 @@ def git(root: Path, *args: str) -> str | None:
             check=False,
             timeout=30,
             stdin=subprocess.DEVNULL,
+            # A `git status` probe of the main checkout never takes the optional index.lock, which would fail a commit
+            # or fast-forward the owner runs there meanwhile (as rollout_verify and main_checkout_ff).
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -173,6 +220,18 @@ def on_pc_host() -> bool:
     Python twin of `pc_on_host` in tasks/lib/pc-host.sh: transport only, so a command that must run
     on pc runs locally there and over ssh from anywhere else."""
     return "pc" in os.environ.get("MISE_ENV", "").split(",")
+
+
+def pc_without_history() -> bool:
+    """A doctor probe can create an empty state directory without publishing a sync."""
+    state = state_dir(False)
+    return (
+        on_pc_host()
+        and not any(
+            (state / name).exists() for name in ("last.json", "last-success.json")
+        )
+        and not any((state / "receipts").glob("*.json"))
+    )
 
 
 def pc_docker() -> list[str]:
@@ -334,7 +393,10 @@ def format_age(seconds: float) -> str:
 # --- one target ------------------------------------------------------------------------------------------
 
 
-def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any]:
+def target_plan(
+    name: str, root: Path, ref: str, sha: str = "", expect_sha: str = ""
+) -> dict[str, Any]:
+    """One target's steps. Rollout: `up`, `sync`, `verify`. Health: `prune`, `project`, `doctor`."""
     mise = ["mise", "-C", str(root), "run"]
     pin = (
         ["--sha", sha] if sha else []
@@ -347,6 +409,23 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
         "mac": {
             "up": None,
             "sync": [
+                # First: ~/.config/mise resolves into the main checkout, so a fast-forward outside pr:land and pr:finish
+                # can already have made the new min_version live. `mise --version` still answers on a refused host, so
+                # this moves the binary forward (or stops with the command for a human) before any `mise run` below.
+                (
+                    "mise-floor",
+                    [
+                        sys.executable,
+                        "-I",
+                        "-B",
+                        str(HERE.parent / "mise_host_floor.py"),
+                        "ensure",
+                        "--repo",
+                        str(main_root),
+                        "--ref",
+                        "HEAD",  # what the dotfiles apply below renders from
+                    ],
+                ),
                 ("host:trust", ["mise", "-C", str(Path.home()), "run", "host:trust"]),
                 (
                     "reviewer-plugins",
@@ -361,6 +440,36 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                         "--apply",
                         "--strict",
                         str(main_root),
+                    ],
+                ),
+                # Restart the pitchfork supervisor only when it runs another pitchfork than the installed one (this target
+                # runs no `mise bootstrap`, so the post-tools hook the other targets use never fires here). After the
+                # dotfiles apply (the pitchfork config), before codex-hook-trust, whose verdict must not skip it (a failed
+                # refresh skips codex-hook-trust instead; the target is red either way, and the refresh is a no-op when
+                # the versions match). It stops supervised daemons first and kickstarts the launchd job; this runner is in
+                # its own session, so it survives even when a sync-watch cron run started it (measured 2026-12-19,
+                # docs/mise-services.md).
+                (
+                    "pitchfork-supervisor",
+                    [
+                        "mise",
+                        "-C",
+                        str(Path.home()),
+                        "run",
+                        "-q",
+                        "host:pitchfork-refresh",
+                    ],
+                ),
+                # Trust is recorded only after the apply above renders hooks.json (land-after repairs before it).
+                (
+                    "codex-hook-trust",
+                    [
+                        "bash",
+                        "-c",
+                        'mise -C "$HOME" run -q codex:hook-trust --repair --managed-plugins-only </dev/null'
+                        " || echo 'WARN codex:hook-trust --repair failed' >&2;"
+                        # The verdict is the read-only check: it fails the Mac target on an untrusted declared hook.
+                        ' mise -C "$HOME" run -q codex:hook-trust --check </dev/null',
                     ],
                 ),
             ],
@@ -436,18 +545,147 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                 "mise",
                 "doctor",
                 "project",
+                "--json",
             ],
         )
+        plan["explain"] = lambda check: [
+            *pc_docker(),
+            "exec",
+            "-w",
+            "/workspace",
+            name,
+            "mise",
+            "run",
+            "-q",
+            "doctor:explain",
+            check,
+        ]
     else:
         plan["doctor"] = (
             "env:doctor",
             [*mise, "env:doctor", "--target", plan["doctor"]],
         )
+    if name == "mac":
+        plan["prune"] = (
+            "staging prune",
+            [
+                "env",
+                "usage_staging_only=true",
+                "usage_apply=true",
+                "bash",
+                str(root / "unix/home/.config/mise/tasks/host/prune"),
+            ],
+        )
+        # The mac commands run on the main checkout; a run launched from a worktree must not leak its project
+        # env into them (mise would resolve the worktree's config).
+        mac_unset = [
+            "env",
+            "-u",
+            "PLAN_ID",
+            "-u",
+            "SHIPKIT_PLAN_ID",
+            "-u",
+            "VIRTUAL_ENV",
+            "-u",
+            "DOTFILES_DOCTOR_SCOPE",
+            "-u",
+            "MISE_PROJECT_ROOT",
+            "-u",
+            "MISE_CONFIG_ROOT",
+        ]
+        mac_env = [*mac_unset, "MISE_YES=1", "mise", "-C", str(main_root)]
+        plan["project"] = [*mac_env, "doctor", "project", "--json"]
+        plan["explain"] = lambda check: [*mac_env, "run", "-q", "doctor:explain", check]
+        plan["verify"] = [
+            *mac_unset,
+            sys.executable,
+            "-I",
+            "-B",
+            str(HERE.parent / "rollout_verify.py"),
+            "--root",
+            str(main_root),
+            "--sha",
+            expect_sha,
+        ]
+    elif name == "pc":
+        transport = (
+            []
+            if on_pc_host()
+            else [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "pc",
+            ]
+        )
+        in_checkout = (
+            'co=$(git -C "$HOME/.config/mise" rev-parse --show-toplevel) && '
+            'cd "$co" && MISE_ENV=linux,pc MISE_YES=1 '
+        )
+
+        def on_pc(tail: str) -> list[str]:
+            command = ["bash", "-lc", in_checkout + tail]
+            return [*transport, shlex.join(command)] if transport else command
+
+        plan["project"] = on_pc("mise doctor project --json")
+        plan["explain"] = lambda check: on_pc(
+            f"mise run -q doctor:explain {shlex.quote(check)}"
+        )
+        plan["verify"] = on_pc(
+            'python3 -I -B tasks/py/rollout_verify.py --root "$co" --sha '
+            + shlex.quote(expect_sha)
+        )
+    verify_tail = [
+        "python3",
+        "-I",
+        "-B",
+        "tasks/py/rollout_verify.py",
+        "--root",
+        "/workspace",
+        "--sha",
+        expect_sha,
+    ]
+    if is_proj(name):
+        plan["verify"] = [*pc_docker(), "exec", "-w", "/workspace", name, *verify_tail]
+    elif name in {"ctr-pc", "ctr-mac"}:
+        plan["verify"] = [
+            *docker_target(name),
+            "exec",
+            "-w",
+            "/workspace",
+            CTR_NAME,
+            *verify_tail,
+        ]
+    elif name == "vm":
+        plan["verify"] = [
+            "tart",
+            "exec",
+            VM_NAME,
+            "/bin/bash",
+            "-lc",
+            # The VM guest's fixed checkout, cloned by tasks/vm/up; trust it as tasks/vm/sync does.
+            'export PATH="/usr/local/bin:$PATH" co="$HOME/dev/dotfiles-v2" && '  # dev-root: ok
+            'export MISE_TRUSTED_CONFIG_PATHS="$co:$HOME/.config/mise" && cd "$co" && '
+            'python3 -I -B tasks/py/rollout_verify.py --root "$co" --sha '
+            + shlex.quote(expect_sha),
+        ]
     return plan
 
 
-def run_step(argv: list[str], log, cwd: Path) -> int:
-    """Run one step in its own process group; a timeout or SIGTERM kills the whole group."""
+# A stopped step gets this long after SIGTERM to clean up before SIGKILL. The pitchfork refresh needs a few seconds
+# to start the daemons it stopped again.
+STEP_STOP_GRACE_S = 30
+
+
+def run_step(argv: list[str], log, cwd: Path, stdout=None) -> int:
+    """Run one step in its own process group; a timeout or SIGTERM stops the whole group.
+
+    The group gets SIGTERM first and SIGKILL only after STEP_STOP_GRACE_S, so a step can run its own cleanup (the
+    pitchfork refresh starts the daemons it stopped again from its EXIT trap). Output goes to the leaf log; with
+    `stdout`, standard output goes there instead (a JSON report).
+    """
     log.write(f"$ {shlex.join(argv)}\n")
     log.flush()
     try:
@@ -465,19 +703,34 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
             argv,
             cwd=cwd,
             stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
+            stdout=stdout or log,
+            stderr=log if stdout else subprocess.STDOUT,
             start_new_session=True,
         )
     except OSError as exc:
         log.write(f"sync:all: cannot start step: {exc}\n")
         return 127
 
-    def kill(*_: object) -> None:
+    def kill(grace: float = float(STEP_STOP_GRACE_S)) -> None:
+        # Wait for the whole group, not only its leader: a step's cleanup (the refresh's EXIT trap) can outlive the
+        # `mise` process that started it.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGTERM)
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline and _pgid_alive(proc.pid):
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=0.1)
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
 
-    old = signal.signal(signal.SIGTERM, lambda *_: (kill(), sys.exit(143)))
+    def cancel(*_: object) -> None:
+        # A cancel ends the grace before the parent's stop deadline (_stop_timeout_s, 10 s by default, so 9 s here),
+        # so this target always SIGKILLs its step itself: a target killed mid-grace would leave the step running in its
+        # own session. The pitchfork refresh restarts its stopped daemons well within that.
+        kill(min(float(STEP_STOP_GRACE_S), max(0.0, _stop_timeout_s() - 1.0)))
+        sys.exit(143)
+
+    old = signal.signal(signal.SIGTERM, cancel)
     try:
         return proc.wait(timeout=step_timeout)
     except subprocess.TimeoutExpired:
@@ -487,6 +740,122 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
         return 124
     finally:
         signal.signal(signal.SIGTERM, old)
+
+
+@contextlib.contextmanager
+def guest_doctor_slot(run_dir: Path, log):
+    """Hold one of GUEST_DOCTOR_SLOTS flock slots shared by this run's leaves (owner: two guest doctors at once)."""
+    slots = [
+        run_dir / f".guest-doctor-slot-{i}.lock" for i in range(GUEST_DOCTOR_SLOTS)
+    ]
+    started = time.monotonic()
+    waited = False
+    delay = 0.25  # backs off to 5 s: a long wait for a slot is a sleep, not a busy poll
+    while time.monotonic() - started < GUEST_DOCTOR_SLOT_WAIT_S:
+        for path in slots:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                continue
+            if waited:
+                log.write(
+                    f"sync:all: guest doctor slot free after {time.monotonic() - started:.0f}s\n"
+                )
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
+            return
+        if not waited:
+            log.write(
+                f"sync:all: waiting for a guest doctor slot (at most {GUEST_DOCTOR_SLOTS} run at once)\n"
+            )
+            log.flush()
+            waited = True
+        time.sleep(delay)
+        delay = min(delay * 2, 5.0)
+    raise TimeoutError(f"no guest doctor slot after {GUEST_DOCTOR_SLOT_WAIT_S}s")
+
+
+def failed_doctor_checks(report: Path) -> list[str] | None:
+    """Names of the `fail` rows in a `mise doctor project --json` report; None when it cannot be read."""
+    try:
+        data = json.loads(report.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    checks = data.get("checks") if isinstance(data, dict) else None
+    if not isinstance(checks, list):
+        return None
+    return sorted(
+        c["name"]
+        for c in checks
+        if isinstance(c, dict)
+        and c.get("status") in ("fail", "error")
+        and isinstance(c.get("name"), str)
+    )
+
+
+def rerun_check(
+    argv: list[str], log, cwd: Path, timeout: float = RERUN_TIMEOUT_S
+) -> int:
+    """Re-run one failing check once and append its real output to the log, every line prefixed `rerun| ` (#946).
+
+    The prefix keeps a re-run line from reading as a doctor `FAIL ` row. A pass here never turns health green.
+    Output goes to a temp file, never a pipe: a detached descendant holding a pipe open would hang the read.
+    """
+    log.write(f"rerun| $ {shlex.join(argv)}\n")
+    log.flush()
+    with tempfile.TemporaryFile() as buf:
+        try:
+            proc = subprocess.Popen(
+                argv,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=buf,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            log.write(f"rerun| cannot start: {exc}\n")
+            return 127
+
+        def _stopped(signum, _frame):
+            raise SystemExit(128 + signum)
+
+        # A stopped leaf takes the re-run's group down too.
+        old = signal.signal(signal.SIGTERM, _stopped)
+        timed_out = False
+        try:
+            proc.wait(timeout=timeout)
+        except BaseException as exc:  # a timeout, or the leaf being stopped
+            # The leader may have exited already: macOS then answers killpg with EPERM (run_step suppresses it too).
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=5)
+            if not isinstance(exc, subprocess.TimeoutExpired):
+                raise
+            timed_out = True
+        finally:
+            signal.signal(signal.SIGTERM, old)
+        buf.seek(0)
+        # Undecodable check output never blocks the result.
+        lines = buf.read().decode("utf-8", errors="replace").splitlines()
+    for line in lines:  # on a timeout: what it printed before it hung
+        log.write(f"rerun| {line}\n")
+    if timed_out:
+        log.write(f"rerun| timed out after {timeout:.0f}s\n")
+        return 124
+    note = (
+        " (passed on the re-run: flaky, for example under load)"
+        if proc.returncode == 0
+        else ""
+    )
+    log.write(f"rerun| exit {proc.returncode}{note}\n")
+    return proc.returncode
 
 
 def image_inputs(recipe: str, dockerfile: str) -> list[str] | None:
@@ -710,7 +1079,13 @@ def cmd_retry_image(args: argparse.Namespace) -> int:
 def cmd_target(args: argparse.Namespace) -> int:
     root = Path(args.root)
     run_dir = Path(args.run_dir)
-    plan = target_plan(args.name, root, args.ref, args.sha)
+    expect_sha = (
+        args.expect_sha
+        or args.sha
+        or git(root, "rev-parse", f"origin/{args.ref}")
+        or ""
+    )
+    plan = target_plan(args.name, root, args.ref, args.sha, expect_sha)
     log_path = run_dir / f"{args.name}.log"
     started = time.time_ns()
     steps: list[dict] = []
@@ -747,40 +1122,51 @@ def cmd_target(args: argparse.Namespace) -> int:
             and git(root, "status", "--porcelain", "--untracked-files=all") == ""
         )
 
-        def clean_mac_build() -> int:
-            code = step(
-                "prune build cache",
-                [*engine, "buildx", "prune", "--force", "--max-used-space", "20gb"],
-            )
-            if (
-                code
-                or swap_deferred  # the old guest still runs the previous image
-                or not previous
-                or not re.fullmatch(r"sha256:[a-f0-9]{64}", previous)
-            ):
-                return code
-            dangling = probe(
-                [
-                    *engine,
-                    "image",
-                    "ls",
-                    "--filter",
-                    "dangling=true",
-                    "--no-trunc",
-                    "--quiet",
-                ]
-            )
-            if dangling is None:
-                log.write("sync:all: cannot list dangling images after Mac build\n")
-                steps.append(
-                    {"name": "inspect superseded image", "rc": 1, "seconds": 0}
-                )
+        def clean_build() -> int:
+            # #869 ruling 4 step 1: every engine that just built caps its cache and drops the image it replaced.
+            # Imported here: only a build needs it, and the land-time `trigger` must not depend on it.
+            import build_cache_cleanup
+
+            pc = args.name == "ctr-pc"
+
+            def fail(label: str) -> int:
+                steps.append({"name": label, "rc": 1, "seconds": 0})
                 return 1
-            if previous in dangling.splitlines():
-                return step(
-                    "remove superseded image", [*engine, "image", "rm", previous]
+
+            def cleanup_probe(argv: list[str]) -> str | None:
+                try:
+                    return subprocess.check_output(
+                        argv,
+                        text=True,
+                        stderr=subprocess.DEVNULL,
+                        stdin=subprocess.DEVNULL,
+                        timeout=build_cache_cleanup.DU_TIMEOUT_S,
+                    ).strip()
+                except (OSError, subprocess.SubprocessError):
+                    return None
+
+            try:
+                cap = (
+                    build_cache_cleanup.registry_cap_gb(root)
+                    if pc
+                    else build_cache_cleanup.MAC_CAP_GB
                 )
-            return 0
+            except ValueError as exc:
+                log.write(f"sync:all: {exc}\n")
+                return fail("prune build cache")
+            return build_cache_cleanup.clean_after_build(
+                engine,
+                cap_gb=cap,
+                keep_cachemounts=pc,
+                skip_when_in_use=pc,
+                previous=previous,
+                keep_previous=swap_deferred  # the old guest still runs the previous image
+                or PENDING_KEYS[args.name] in pending_recreates(),
+                run=step,
+                probe=cleanup_probe,
+                log=log.write,
+                fail=fail,
+            )
 
         def up() -> int:
             nonlocal up_ran, cleanup_rc, swap_deferred
@@ -858,8 +1244,8 @@ def cmd_target(args: argparse.Namespace) -> int:
                     log.write(
                         "sync:all: WARN build not recorded: image or metadata does not attest this build\n"
                     )
-            if not code and args.name == "ctr-mac":
-                cleanup_rc = clean_mac_build()
+            if not code and engine:
+                cleanup_rc = clean_build()
             return code
 
         prior = read_json(record_path) or {}
@@ -896,13 +1282,134 @@ def cmd_target(args: argparse.Namespace) -> int:
                 rc = up() or step(label, argv)
             if rc != 0:
                 break
-        if rc == 0:
-            rc = step(*plan["doctor"])
-        rc = rc or cleanup_rc
+        # Rollout verdict (blocks merges): up, the sync steps, then an explicit verify that the target runs the
+        # synced sha with strict dotfiles and locked tools installed.
+        if rc == 0 and plan.get("verify"):
+            rc = step("rollout-verify", plan["verify"])
+        # rc is the failing step's (the loop stops there); a recovered EX_NEEDS_UP attempt is not a failure.
+        rollout_steps = [steps[-1]["name"]] if rc and steps else []
+        first_health_step = len(steps)
+        # Health verdict (shown, never blocks): doctors, staging prune and image housekeeping.
+        health_failed: list[str] = []
+        failed_checks: list[str] = []
+        health_ran = rc == 0
+        if health_ran:
 
+            def doctor(label: str, argv: list[str], slot: bool) -> None:
+                report = run_dir / f"{args.name}.doctor.json"
+                t0 = time.monotonic()
+                try:
+                    with (
+                        guest_doctor_slot(run_dir, log)
+                        if slot
+                        else contextlib.nullcontext()
+                    ):
+                        t0 = time.monotonic()
+                        with report.open("w", encoding="utf-8") as out:
+                            code = run_step(argv, log, root, stdout=out)
+                except TimeoutError as exc:
+                    log.write(f"sync:all: {label}: {exc}\n")
+                    steps.append(
+                        {
+                            "name": label,
+                            "rc": 124,
+                            "seconds": round(time.monotonic() - t0, 3),
+                        }
+                    )
+                    health_failed.append(f"{label} ({exc})")
+                    return
+                steps.append(
+                    {
+                        "name": label,
+                        "rc": code,
+                        "seconds": round(time.monotonic() - t0, 3),
+                    }
+                )
+                if not code:
+                    log.write(f"sync:all: {label}: no failed checks\n")
+                    return
+                health_failed.append(label)
+                names = failed_doctor_checks(report)
+                if names is None:
+                    log.write(
+                        f"sync:all: {label} exited {code} and left no readable JSON report; its first lines:\n"
+                    )
+                    try:
+                        head = report.read_text(
+                            encoding="utf-8", errors="replace"
+                        ).splitlines()[:40]
+                    except OSError:
+                        head = []
+                    for line in head:
+                        log.write(f"rerun| {line}\n")
+                    return
+                failed_checks.extend(names)
+                log.write(
+                    f"sync:all: {label} exited {code}; failed checks: {', '.join(names) or 'none listed'}\n"
+                )
+                # Re-run after the slot is released, under one budget for the target.
+                deadline = time.monotonic() + RERUN_BUDGET_S
+                for i, check in enumerate(names[:RERUN_CAP]):
+                    left = deadline - time.monotonic()
+                    if left < 1:
+                        log.write(
+                            f"rerun| re-run budget of {RERUN_BUDGET_S}s spent; {len(names) - i} failed checks not re-run\n"
+                        )
+                        return
+                    rerun_check(
+                        plan["explain"](check), log, root, min(left, RERUN_TIMEOUT_S)
+                    )
+                if len(names) > RERUN_CAP:
+                    log.write(
+                        f"rerun| {len(names) - RERUN_CAP} more failed checks not re-run (cap {RERUN_CAP})\n"
+                    )
+
+            # Health never changes the rollout verdict: an error here is a health failure, and the result is
+            # still written below.
+            try:
+                if "prune" in plan and step(*plan["prune"]):
+                    health_failed.append(plan["prune"][0])
+                if "project" in plan:
+                    doctor("mise doctor project", plan["project"], slot=False)
+                label, argv = plan["doctor"]
+                if label == "mise doctor project":
+                    doctor(
+                        label, argv, slot=True
+                    )  # a project guest: at most two at once
+                elif step(label, argv):
+                    health_failed.append(label)
+            except (
+                Exception
+            ) as exc:  # any health error must leave the rollout verdict intact
+                log.write(f"sync:all: health stopped by an error: {exc!r}\n")
+                health_failed.append(f"health error: {type(exc).__name__}")
+                steps.append(
+                    {"name": "health error", "rc": 1, "seconds": 0.0}
+                )  # health.rc is never 0 here
+        if cleanup_rc and health_ran:
+            health_failed.append("image housekeeping")
+
+    health_rcs = [s["rc"] for s in steps[first_health_step:] if s["rc"]]
     result = {
         "status": "ok" if rc == 0 else "failed",
         "rc": rc,
+        "rollout": {
+            "status": "ok" if rc == 0 else "failed",
+            "rc": rc,
+            "failed_steps": rollout_steps,
+        },
+        "health": {
+            "status": (
+                "not-run" if not health_ran else "failed" if health_failed else "ok"
+            ),
+            "rc": (
+                None
+                if not health_ran
+                else (health_rcs[0] if health_rcs else cleanup_rc or 0)
+            ),
+            "failed_steps": health_failed,
+            "failed_checks": failed_checks,
+        },
         "started": ns_stamp(started),
         "started_unix_ns": started,
         "finished": ns_stamp(),
@@ -913,7 +1420,7 @@ def cmd_target(args: argparse.Namespace) -> int:
         "log": str(log_path),
     }
     write_json(run_dir / f"{args.name}.json", result)
-    return 0 if rc == 0 else 1
+    return 0 if rc == 0 else 1  # the leaf's exit is its rollout verdict
 
 
 # --- dispatcher ------------------------------------------------------------------------------------------
@@ -994,6 +1501,33 @@ def publish_receipt(receipt: dict) -> None:
     runs = sorted(p for p in (state / "runs").glob("*") if p.is_dir())
     for old in runs[:-KEEP_RUNS]:
         shutil.rmtree(old, ignore_errors=True)
+    with contextlib.suppress(Exception):  # a failed notice must never fail the run
+        import sync_red
+
+        outcome = sync_red.notify_red(receipt, state)
+        if outcome not in {"not red", "already notified"}:
+            sys.stderr.write(f"sync:all: red sync notice for the lead: {outcome}\n")
+
+
+def verdicts(res: dict) -> str:
+    """`rollout=<s> health=<s>`, naming what failed; a receipt from before the split shows health=unknown."""
+    parts = []
+    for key in ("rollout", "health"):
+        verdict = res.get(key)
+        if not isinstance(verdict, dict):
+            status = res.get("status") if key == "rollout" else "unknown"
+            parts.append(f"{key}={status}")
+            continue
+        what = list(verdict.get("failed_checks") or []) or list(
+            verdict.get("failed_steps") or []
+        )
+        status = (
+            str(verdict.get("status")).upper()
+            if verdict.get("status") == "failed"
+            else verdict.get("status")
+        )
+        parts.append(f"{key}={status}" + (f" ({', '.join(what)})" if what else ""))
+    return " ".join(parts)
 
 
 def print_summary(receipt: dict, run_dir: Path | None) -> None:
@@ -1006,7 +1540,7 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
         if res["status"] == "held":
             out.write(f"HELD: {res.get('reason', '')}\n")
     for name, res in receipt["targets"].items():
-        out.write(f"{res['status'].upper():7s} {name}\n")
+        out.write(f"{res['status'].upper():7s} {name}  {verdicts(res)}\n")
     out.write(
         f"sync:all: {receipt['status'].upper()} sha={receipt['sha'][:12]} run={receipt['run_id']}\n"
     )
@@ -1026,8 +1560,14 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
 
 
 def drift_only(res: dict) -> bool:
-    """True when the target's only failure rows are the doctor's `drift: checkout is ...` row."""
-    if res.get("status") != "failed" or not res.get("steps"):
+    """True when the target's rollout passed and its only health failure rows are the doctor's drift row."""
+    health = res.get("health") or {}
+    if (
+        res.get("status") != "ok"
+        or health.get("status") != "failed"
+        or health.get("failed_steps") != ["env:doctor"]
+        or not res.get("steps")
+    ):
         return False
     if res["steps"][-1].get("name") != "env:doctor" or res["steps"][-1].get("rc") == 0:
         return False
@@ -1202,6 +1742,171 @@ def _stop_leaf_groups(procs: list[subprocess.Popen]) -> None:
                 time.sleep(0.02)
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+
+
+def repair_floor_before_targets(
+    wanted: list[str], held: dict, root: Path, floor_ref: str = "HEAD"
+) -> str:
+    """Check the host mise binary once before the targets start; returns an error text, "" when fine or skipped.
+
+    Every target (mac, pc, vm, ctr-*, proj-*) runs `mise -C ... run` on this host, in parallel with the mac target, so a
+    binary below the floor would fail all of them with the same version error: the caller stops the run instead. The
+    binary is moved only when the mac target runs (a hold also holds the binary update); otherwise a too-old binary
+    stops the run with the command for a person. `floor_ref` is the incoming sha when the main checkout is about to be
+    fast-forwarded to it (the order `pr:finish` uses, #1004 B3), else its HEAD."""
+    runnable = [
+        name
+        for name in wanted
+        if not (held.get(name) or (held.get("pc") if is_proj(name) else None))
+    ]
+    if not runnable:
+        return ""
+    rc, text = run_floor_repair(
+        main_checkout(root), update="mac" in runnable, ref=floor_ref
+    )
+    if rc == 0:
+        return ""
+    return f"host mise does not meet the checkout's min_version and was not moved (rc={rc}): {text}"[
+        :900
+    ]
+
+
+def fetch_tip(root: Path, ref: str) -> str:
+    """Fetch origin/<ref> the way a scheduled run can: anonymously over https (the pitchfork runner has no ssh agent;
+    the repo is public), as `sync:watch` reads it. "" on success, else the reason."""
+    try:
+        url = sync_watch.public_url(root)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"cannot read the origin URL: {exc}"
+    if not url:
+        # `git config --get` exits 1 only when the key is absent: no origin remote, so the tracking ref is all there
+        # is to read. Any other failure is a read error, never taken as "no remote" (fail closed).
+        probe = main_checkout_ff._git(root, "config", "--get", "remote.origin.url")
+        if probe.returncode == 1 and not probe.stderr.strip():
+            return ""
+        return f"cannot read the origin URL (rc={probe.returncode}): {probe.stderr.strip()[-200:]}"
+    return main_checkout_ff.fetch(root, ref, url=url)
+
+
+def main_checkout(root: Path) -> Path:
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(common).parent if common else root
+
+
+def main_checkout_plan(
+    wanted: list[str], held: dict, root: Path, ref: str, sha: str
+) -> tuple[bool, str]:
+    """(move, refusal) for the main checkout this run (#1073).
+
+    A merge that no `pr:land` followed (Renovate automerge, `mise upgrade --pr`) leaves the Mac main checkout behind,
+    and `container:up` and every rollout-verify read its HEAD. It moves only when the mac target runs (selected, not
+    held) and is behind `sha`. `refusal` names why it cannot (not on <ref>, dirty, or holding commits origin lacks): the
+    caller fails only the mac target with it, because pc, the VM and the guests do not read the Mac checkout."""
+    if not sha or "mac" not in wanted or held.get("mac"):
+        return False, ""
+    top = main_checkout(root)
+    if (git(top, "rev-parse", "HEAD") or "") == sha:
+        return False, ""
+    reason = main_checkout_ff.refusal(top, ref, sha)
+    if reason:
+        return (
+            False,
+            f"main checkout not fast-forwarded to origin/{ref} {sha[:12]}: {reason}"[
+                :900
+            ],
+        )
+    return True, ""
+
+
+def move_main_checkout(root: Path, ref: str, sha: str) -> str:
+    """Fast-forward the main checkout to `sha`, then refresh its Python and Bun dependencies as `pr:finish` does
+    (bounded, warn-only); returns the refusal text ("" when moved). Never raises."""
+    top = main_checkout(root)
+    before = git(top, "rev-parse", "HEAD") or ""
+    reason = main_checkout_ff.fast_forward(top, ref, sha)
+    if reason:
+        return f"main checkout not fast-forwarded to origin/{ref} {sha[:12]}: {reason}"[
+            :900
+        ]
+    sys.stderr.write(
+        f"sync:all: fast-forwarded the main checkout {top} {before[:12]} -> {sha[:12]}\n"
+    )
+    return ""
+
+
+def refresh_main_deps(root: Path) -> None:
+    """`mise deps uv` and `mise deps bun` in the main checkout, as `pr:finish` does after its fast-forward (bounded,
+    warn-only). Run on every sync the mac target runs, not only after a move, so a refresh that failed once is retried
+    by the next sync even though the checkout is then already current; each is a quick no-op when nothing changed."""
+    top = main_checkout(root)
+    for provider in ("uv", "bun"):
+        # Its own process group, stopped in `finally`, so a cancelled run never leaves an installer behind.
+        proc = None
+        with tempfile.TemporaryFile("w+") as out:
+            try:
+                proc = subprocess.Popen(
+                    ["mise", "-C", str(top), "deps", provider],
+                    cwd=top,
+                    env={**os.environ, "MISE_YES": "1"},
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+                failed = proc.wait(timeout=300) != 0
+            except (OSError, subprocess.SubprocessError) as exc:
+                failed = True
+                out.write(f"\n{exc}")
+            finally:
+                if proc is not None:
+                    _stop_leaf_groups([proc])
+            out.seek(0)
+            detail = out.read().strip()[-300:]
+        if failed:
+            sys.stderr.write(
+                f"sync:all: WARNING: mise deps {provider} in the main checkout failed ({detail}); "
+                f"run `mise deps {provider}` in {top}\n"
+            )
+
+
+def run_floor_repair(
+    repo: Path, script: Path | None = None, update: bool = True, ref: str = "HEAD"
+) -> tuple[int, str]:
+    """Run `mise_host_floor.py ensure` for `ref` (default the main checkout HEAD) in its own process group; (rc, stderr tail).
+
+    Its own group, so a cancellation (SIGTERM raises SystemExit here) kills the self-update and anything it started
+    instead of leaving them running after the runner lock is released. stderr goes to a file so a grandchild that
+    holds the descriptor can never block the read."""
+    with tempfile.TemporaryFile("w+") as err:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(script or HERE.parent / "mise_host_floor.py"),
+                "ensure",
+                "--repo",
+                str(repo),
+                "--ref",
+                ref,
+                *([] if update else ["--no-update"]),
+            ],
+            stdin=subprocess.DEVNULL,
+            stderr=err,
+            start_new_session=True,
+        )
+        text = ""
+        try:
+            rc = proc.wait()
+        finally:
+            _stop_leaf_groups([proc])
+            err.seek(0)
+            text = err.read().strip()
+            if (
+                text
+            ):  # also on cancellation, so a killed repair still says what it was doing
+                sys.stderr.write(text + "\n")
+    return rc, text[-600:]
 
 
 def _require_ci_flag(val: str | None = None) -> str:
@@ -1445,6 +2150,7 @@ def refresh_ready_receipts(
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    refuse_in_guest("run the lock-step sync")
     root = Path(args.root)
     ref = args.ref
     explicit = bool(args.targets)
@@ -1475,6 +2181,10 @@ def _cmd_run_locked(
     wanted: list[str],
 ) -> int:
     started = time.time_ns()
+    # Resolve the real tip, not a stale tracking ref: `sync:watch` sees a merge with `git ls-remote` only, and a merge no
+    # `pr:land` followed was never fetched here. A failed fetch stops the run below with a receipt that names it (fail
+    # closed): syncing the cached tip could report an old commit as the synced one.
+    fetch_error = fetch_tip(root, ref)
     sha = git(root, "rev-parse", f"origin/{ref}")
     if args.sha and sha and sha != args.sha:
         # The sha main CI verified is no longer the tip (a newer land moved it while this run queued): sync
@@ -1496,16 +2206,18 @@ def _cmd_run_locked(
 
     signal.signal(signal.SIGTERM, _on_sigterm)
     run_id = f"{started}-{(sha or 'unknown')[:12]}"
-    if not sha:
+    if not sha or fetch_error:
         receipt = make_receipt(
             run_id,
-            "unknown",
+            sha or "unknown",
             ref,
             args.trigger,
             started,
             {},
             args.gate,
-            error=f"cannot resolve origin/{ref} in {root}",
+            error=f"{fetch_error}; not syncing a possibly stale origin/{ref}"
+            if fetch_error
+            else f"cannot resolve origin/{ref} in {root}",
             ci_gate=args.ci_gate,
         )
         publish_receipt(receipt)
@@ -1517,6 +2229,33 @@ def _cmd_run_locked(
         found, discovery_error = discover_proj()
         wanted += found
     wanted = list(dict.fromkeys(wanted))
+    # A checkout that cannot fast-forward fails the mac target alone, with the reason; the rest still sync (#1073).
+    move, ff_refused = main_checkout_plan(wanted, held, root, ref, sha)
+    repair_error = repair_floor_before_targets(
+        wanted, held, root, sha if move else "HEAD"
+    )
+    if repair_error:
+        # Every target runs mise on this host and would fail on the same version error: stop before spawning any.
+        receipt = make_receipt(
+            run_id,
+            sha,
+            ref,
+            args.trigger,
+            started,
+            {},
+            args.gate,
+            error=repair_error,
+            ci_gate=args.ci_gate,
+        )
+        publish_receipt(receipt)
+        die(receipt["error"])
+
+    if move:
+        ff_refused = move_main_checkout(root, ref, sha)
+    if ff_refused:
+        sys.stderr.write(f"sync:all: {ff_refused}\n")
+    elif "mac" in wanted and not held.get("mac"):
+        refresh_main_deps(root)
 
     def hold_reason(name: str) -> str | None:
         return held.get(name) or (held.get("pc") if is_proj(name) else None)
@@ -1555,6 +2294,9 @@ def _cmd_run_locked(
                     pin,
                     "--sha",
                     (sha_arg or sha) if name in {"ctr-mac", "ctr-pc"} else sha_arg,
+                    "--expect-sha",
+                    sha_arg
+                    or sha,  # rollout-verify always checks the sha this run resolved
                     *(["--needs-up"] if needs_up else []),
                     *(
                         ["--build-slot"]
@@ -1608,24 +2350,52 @@ def _cmd_run_locked(
                     "finished": ns_stamp(),
                 }
                 continue
+            if name == "mac" and ff_refused:
+                results[name] = {
+                    "status": "failed",
+                    "rc": 1,
+                    "pin": pin,
+                    "started": ns_stamp(),
+                    "finished": ns_stamp(),
+                    "steps": [],
+                    "log": str(run_dir / f"{name}.log"),
+                    "error": ff_refused[-500:],
+                }
+                continue
             procs[name] = spawn(name, args.sha)
         for name, proc in procs.items():
             results[name] = collect(name, proc)
         # A target that failed ONLY because origin/<ref> moved while it synced (the doctor's drift row) is
         # retried once at the re-resolved tip; any other failure is real and is never retried.
-        failed = [
-            n for n, r in results.items() if r["status"] == "failed" and drift_only(r)
-        ]
+        failed = [n for n, r in results.items() if drift_only(r)]
         if failed:
-            git(root, "fetch", "origin", ref)
+            fetch_tip(
+                root, ref
+            )  # anonymous, as `run`; on a failure the cached tip stays
             tip = git(root, "rev-parse", f"origin/{ref}")
             # A sha-pinned (CI-verified) run only follows the new tip once CI verified it; otherwise the
-            # re-dirty marker below makes the runner gate and sync it.
+            # re-dirty marker below makes the runner gate and sync it. `ci_state` reads the tip's push run once here
+            # (a blocking job refuses the retry). This run's verdict re-reads the push run of `sha` only: the moved
+            # tip always re-dirties the marker, so the next run gates the tip and re-reads its push run at its verdict.
             if (
                 tip
                 and tip != sha
                 and (not args.sha or ci_state(root, tip, ref)[0] == "success")
             ):
+                # The mac target syncs from the main checkout: move it (floor first) to the tip it is retried at, or
+                # keep its first attempt with the reason.
+                retry_move, moved_error = main_checkout_plan(
+                    failed, held, root, ref, tip
+                )
+                if retry_move:
+                    moved_error = repair_floor_before_targets(
+                        failed, held, root, tip
+                    ) or move_main_checkout(root, ref, tip)
+                    if not moved_error:
+                        refresh_main_deps(root)
+                if moved_error:
+                    sys.stderr.write(f"sync:all: drift retry: {moved_error}\n")
+                    failed = [n for n in failed if n != "mac"]
                 for n in (
                     failed
                 ):  # keep the first attempt's output; the leaf rewrites <name>.log
@@ -1636,6 +2406,17 @@ def _cmd_run_locked(
                 procs.update(retry)
                 for name, proc in retry.items():
                     res = collect(name, proc)
+                    if res.get("status") != "ok":
+                        # Drift is health-only: a retry that fails rollout never replaces a rollout that
+                        # passed at the verified sha. Keep the first attempt and name the failed retry.
+                        first = results[name]
+                        first["log"] = str(Path(first["log"]).with_suffix(".first.log"))
+                        first["retried"] = (
+                            f"drift: origin/{ref} moved to {tip[:12]}; the retry failed rollout "
+                            f"({', '.join(res.get('rollout', {}).get('failed_steps') or []) or 'see its log'}, "
+                            f"log {res.get('log')}); kept the first attempt"
+                        )
+                        continue
                     res["retried"] = f"drift: origin/{ref} moved to {tip[:12]}"
                     results[name] = res
     finally:
@@ -1654,6 +2435,15 @@ def _cmd_run_locked(
             tmp = state_dir() / f".dirty.{os.getpid()}"
             tmp.write_text(_dirty_payload("unverified", root, ref), encoding="utf-8")
             os.replace(tmp, dirty_path())
+    ci_gate, ci_error = args.ci_gate, ""
+    if args.sha and "merge_group" in ci_gate:
+        # The push run was not awaited: read it once more at the verdict. A shared job still going then is named in
+        # a WARNING and not waited for (the merge_group run passed the same job on the same sha); an unreadable
+        # push run is a WARNING that says so, never a clean receipt.
+        blocking, warnings = push_run_report(root, sha, ref)
+        if blocking:
+            ci_error = f"main push CI failed after the merge_group run passed: {'; '.join(blocking)}"
+        ci_gate = " ".join([ci_gate, *warnings])
     receipt = make_receipt(
         run_id,
         sha,
@@ -1662,10 +2452,14 @@ def _cmd_run_locked(
         started,
         ordered,
         args.gate,
-        error=discovery_error,
-        ci_gate=args.ci_gate,
+        error="; ".join(e for e in (discovery_error, ci_error) if e),
+        ci_gate=ci_gate,
         synced_sha=synced_sha,
     )
+    if explicit:
+        receipt["explicit_targets"] = (
+            True  # discovery of project guests did not run (sync_red clears a discovery error only by a default run)
+        )
     publish_receipt(receipt)
     print_summary(receipt, run_dir)
     # Publish the completed sync before advisory receipt refreshes so SIGTERM during a long smoke cannot lose it.
@@ -1676,13 +2470,8 @@ def _cmd_run_locked(
 # --- main CI gate ----------------------------------------------------------------------------------------
 
 
-def ci_state(root: Path, sha: str, ref: str = "main") -> tuple[str, str]:
-    """Read-only `gh api` look at main's `ci.yml` push run for exactly `sha`.
-
-    Returns (state, detail): success | red | pending (no run yet, queued or running) | cancelled | unknown
-    (gh failed or answered nonsense). Only `success` lets a sync proceed; every other state fails closed.
-    """
-    query = f"repos/{{owner}}/{{repo}}/actions/workflows/{CI_WORKFLOW}/runs?head_sha={sha}&event=push&branch={ref}&per_page=30"
+def _gh_json(root: Path, query: str) -> dict | None:
+    """One read-only `gh api` GET; None when gh fails or answers nonsense."""
     try:
         proc = subprocess.run(
             ["gh", "api", "-X", "GET", query],
@@ -1693,17 +2482,159 @@ def ci_state(root: Path, sha: str, ref: str = "main") -> tuple[str, str]:
             check=False,
             timeout=120,
         )
-        runs = (
-            json.loads(proc.stdout)["workflow_runs"] if proc.returncode == 0 else None
+        data = json.loads(proc.stdout) if proc.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _run_id(run: dict) -> int:
+    try:
+        return int(run.get("id", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+# The jobs API names jobs by display name only; it carries no workflow job id. On an `event=push` run of main the
+# `if:` conditions of `image-build` and `image-build-export` in ci.yml exclude each other, so on that run these exact
+# names are the export legs and nothing else (doctor `image-build-cache` pins the names, the condition and this
+# tuple). D155: a failed or unfinished export is advisory. Every other job blocks, `Image Build Health` included.
+CI_EXPORT_JOB_NAMES = ("Image Build (linux/amd64)", "Image Build (linux/arm64)")
+# The aggregate required check over the legs and the compose check: advisory only when an export leg is not green
+# AND the other jobs it reads concluded success, so the export is the only thing that can explain its failure.
+CI_IMAGE_GATE_JOB = "Image Build"
+CI_IMAGE_GATE_OTHER_NEEDS = ("Changes", "Compose Config")
+CI_JOB_OK = ("success", "skipped", "neutral")
+_PUSH_RUNS = "repos/{{owner}}/{{repo}}/actions/workflows/{wf}/runs?head_sha={sha}&event=push&branch={ref}&per_page=30"
+
+
+def merge_group_success(root: Path, sha: str) -> str:
+    """The id of a completed successful `ci.yml` merge_group run whose head_sha is exactly `sha`, else "".
+
+    The merge queue runs CI on the commit that becomes main, so this run proves the same tree. Fails closed:
+    a failed, cancelled, unfinished, other-sha, id-less or unreadable run returns "" and the caller waits for the
+    push run."""
+    data = _gh_json(
+        root,
+        f"repos/{{owner}}/{{repo}}/actions/workflows/{CI_WORKFLOW}/runs?head_sha={sha}&event=merge_group&per_page=30",
+    )
+    runs = data.get("workflow_runs") if data else None
+    if not isinstance(runs, list):
+        return ""
+    ok = [
+        _run_id(r)
+        for r in runs
+        if isinstance(r, dict)
+        and r.get("head_sha") == sha
+        and r.get("status") == "completed"
+        and r.get("conclusion") == "success"
+        and _run_id(r) > 0
+    ]
+    return str(max(ok)) if ok else ""
+
+
+def push_run_report(root: Path, sha: str, ref: str) -> tuple[list[str], list[str]]:
+    """Read main's push run for `sha` once: (blocking reasons, warnings). Called only after a merge_group pass.
+
+    Blocking: a job other than an export leg ended in anything but success, skipped or neutral (failure, timed_out,
+    cancelled, startup_failure, any unknown conclusion); the aggregate `Image Build` check ended that way with no
+    export leg to explain it; or the run ended without success and no such job can be named (jobs unreadable
+    included). Warning, never silent: an export leg ended badly; the run list or the jobs cannot be read
+    ("unreadable"); the run is not visible yet; the run is not finished (the jobs still going are named: a shared job
+    among them is not waited for, because the merge_group run passed the same job on the same sha)."""
+    data = _gh_json(root, _PUSH_RUNS.format(wf=CI_WORKFLOW, sha=sha, ref=ref))
+    listed = data.get("workflow_runs") if data else None
+    if not isinstance(listed, list):
+        return [], [
+            "WARNING: main push CI run unreadable (gh api failed); its jobs and image cache export are unproven"
+        ]
+    runs = [r for r in listed if isinstance(r, dict) and r.get("head_sha") == sha]
+    if not runs:
+        return [], [
+            "WARNING: main push CI run not visible yet; its jobs and image cache export are unproven"
+        ]
+    run = max(runs, key=_run_id)
+    rid, conclusion = run.get("id"), run.get("conclusion")
+    done = run.get("status") == "completed"
+    if done and conclusion == "success":
+        return [], []
+    unfinished = (
+        []
+        if done
+        else [f"WARNING: main push CI run {rid} is {run.get('status')}, not finished"]
+    )
+    jobs_data = _gh_json(
+        root, f"repos/{{owner}}/{{repo}}/actions/runs/{rid}/jobs?per_page=100"
+    )
+    jobs = jobs_data.get("jobs") if jobs_data else None
+    if not isinstance(jobs, list):
+        if done:
+            return [f"push run {rid} {conclusion} (jobs unreadable)"], []
+        return [], [
+            *unfinished,
+            f"WARNING: main push CI run {rid} jobs unreadable; its jobs and image cache export are unproven",
+        ]
+    rows = [
+        (str(j.get("name")), j.get("conclusion")) for j in jobs if isinstance(j, dict)
+    ]
+    bad = [(n, str(c)) for n, c in rows if c is not None and c not in CI_JOB_OK]
+    # Only main's push run has the export job; on any other ref the same names are the real build: they block.
+    export_names = CI_EXPORT_JOB_NAMES if ref == "main" else ()
+    conclusions = dict(rows)
+    export_bad = any(n in export_names for n, _ in bad) and all(
+        conclusions.get(n) == "success" for n in CI_IMAGE_GATE_OTHER_NEEDS
+    )
+    blocking, warnings = [], []
+    for n, c in bad:
+        if n in export_names:
+            warnings.append(
+                f"WARNING: main push CI job {n} {c} (image cache export, advisory)"
+            )
+        elif n == CI_IMAGE_GATE_JOB and export_bad:
+            warnings.append(
+                f"WARNING: main push CI job {n} {c} (follows the image cache export, advisory)"
+            )
+        else:
+            blocking.append(f"{n} {c}")
+    if done and not bad:
+        blocking.append(f"push run {rid} {conclusion} (no failed job named)")
+    if unfinished:
+        going = [n for n, c in rows if c is None]
+        warnings.append(
+            f"{unfinished[0]}: {'; '.join(going) or 'no job listed'} still going and not seen"
+            " (the merge_group run passed the shared jobs on this sha)"
         )
-    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
-        runs = None
-    if runs is None:
+    return blocking, warnings
+
+
+def ci_state(root: Path, sha: str, ref: str = "main") -> tuple[str, str]:
+    """Read-only `gh api` look at `ci.yml` for exactly `sha`.
+
+    A successful merge_group run for the sha satisfies the wait (the merge queue tested this commit), unless the
+    push run already shows a blocking job (`push_run_report`). Otherwise main's push run decides.
+
+    Returns (state, detail): success | red | pending (no run yet, queued or running) | cancelled | unknown
+    (gh failed or answered nonsense). Only `success` lets a sync proceed; every other state fails closed.
+    """
+    mg = merge_group_success(root, sha)
+    if mg:
+        blocking, warnings = push_run_report(root, sha, ref)
+        if blocking:
+            return (
+                "red",
+                f"merge_group run {mg} passed but main push CI failed: {'; '.join(blocking)}",
+            )
+        for w in warnings:
+            sys.stderr.write(f"sync:all: {w}\n")
+        return "success", f"merge_group ci run {mg}"
+    data = _gh_json(root, _PUSH_RUNS.format(wf=CI_WORKFLOW, sha=sha, ref=ref))
+    runs = data.get("workflow_runs") if data else None
+    if not isinstance(runs, list):
         return "unknown", "gh api failed or returned no workflow_runs"
-    runs = [r for r in runs if r.get("head_sha") == sha]
+    runs = [r for r in runs if isinstance(r, dict) and r.get("head_sha") == sha]
     if not runs:
         return "pending", "no ci.yml push run for this sha yet"
-    run = max(runs, key=lambda r: int(r.get("id", 0)))
+    run = max(runs, key=_run_id)
     if run.get("status") != "completed":
         return "pending", f"ci run {run.get('id')} is {run.get('status')}"
     conclusion = run.get("conclusion")
@@ -1731,21 +2662,35 @@ def ci_wait(root: Path, ref: str, watch_dirty: bool) -> tuple[str, str, str]:
             watch_dirty and read_dirty() is not None
         ):  # the claimed marker is gone: anything here is newer
             return "superseded", sha, "a newer land arrived while waiting for CI"
-        sha = git(root, "rev-parse", f"origin/{ref}") or "unknown"
-        state, detail = (
-            ci_state(root, sha, ref)
-            if sha != "unknown"
-            else ("unknown", f"cannot resolve origin/{ref}")
+        # sync:watch sees a merge with `git ls-remote` only: fetch so the gate reads the real tip, not a stale
+        # tracking ref (a red stale sha would otherwise skip the new tip). A failed fetch is retried next poll and
+        # named in any skip verdict, so a verdict on a stale tip says so.
+        fetch_error = fetch_tip(root, ref)
+        stale = (
+            f"; the fetch of origin/{ref} failed, so this tip may be stale ({fetch_error})"
+            if fetch_error
+            else ""
         )
+        sha = git(root, "rev-parse", f"origin/{ref}") or "unknown"
+        if (
+            fetch_error
+        ):  # fail closed: never a verdict on a tip that could not be refreshed
+            state, detail = "unknown", f"cannot fetch origin/{ref}"
+        else:
+            state, detail = (
+                ci_state(root, sha, ref)
+                if sha != "unknown"
+                else ("unknown", f"cannot resolve origin/{ref}")
+            )
         if state == "success":
             return "go", sha, detail
         if state == "red":
-            return "skip", sha, f"main CI red at {sha[:12]}: {detail}"
+            return "skip", sha, f"main CI red at {sha[:12]}: {detail}{stale}"
         if time.monotonic() >= deadline:
             return (
                 "skip",
                 sha,
-                f"main CI not green at {sha[:12]} before the wait timed out ({state}: {detail})",
+                f"main CI not green at {sha[:12]} before the wait timed out ({state}: {detail}){stale}",
             )
         time.sleep(poll)
 
@@ -1812,6 +2757,10 @@ def _spawn_runner_with_fd(
 
 
 def cmd_trigger(args: argparse.Namespace) -> int:
+    if guest_signal():
+        # Before any state is written: no dirty marker, no runner.lock, no sync warnings.
+        sys.stdout.write(f"sync:all: {GUEST_OWNER_LINE}\n")
+        return 0
     state = state_dir()
     tmp = state / f".dirty.{os.getpid()}"
     tmp.write_text(
@@ -1977,6 +2926,7 @@ def recover_claim() -> None:
 
 
 def cmd_runner(args: argparse.Namespace) -> int:
+    refuse_in_guest("start a lock-step runner")
     fd = args.lock_fd
     root = Path(args.root)
     recover_claim()
@@ -2151,6 +3101,8 @@ def warn_lines(root: Path, lag: list[str] | None = None) -> list[str]:
 
 
 def warn_last(root: Path, stream) -> None:
+    if guest_signal():
+        return
     for line in warn_lines(root):
         stream.write(f"sync:all: WARNING {line}\n")
 
@@ -2158,6 +3110,14 @@ def warn_last(root: Path, stream) -> None:
 def cmd_doctor(args: argparse.Namespace) -> int:
     if os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo" or os.environ.get("CI"):
         sys.stdout.write("lockstep-sync: skipped (repo scope or CI)\n")
+        return 0
+    if pc_without_history():
+        sys.stdout.write(
+            "lockstep-sync: not applicable (pc host has no lead sync history)\n"
+        )
+        return 0
+    if guest_signal():
+        sys.stdout.write(f"lockstep-sync: not applicable (guest: {GUEST_OWNER_LINE})\n")
         return 0
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
     if not (Path(base) / "dotfiles-v2" / "lockstep").is_dir():
@@ -2181,6 +3141,48 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 1 if failing else 0
 
 
+def held_crash_loop_lines(held: dict[str, str]) -> list[str]:
+    """A held container target whose guest is crash-looping, read with `docker inspect` (no exec).
+
+    A hold skips the target, so nothing else looks at it: the Mac guest crash-looped for three days under a
+    hold (#1051). Only `sync:all --status` probes (it may ssh to pc); the doctor's guest-mise-not-below-pin row
+    covers each Docker host itself. An unreadable state says so instead of reading as healthy.
+    """
+    lines: list[str] = []
+    for name in ("ctr-mac", "ctr-pc"):
+        if name not in held:
+            continue
+        out = probe(
+            [
+                *docker_target(name),
+                "container",
+                "inspect",
+                "--format",
+                "{{.State.Restarting}} {{.RestartCount}} {{.State.Status}}",
+                CTR_NAME,
+            ]
+        )
+        parts = (out or "").split()
+        if (
+            len(parts) != 3
+            or parts[0] not in ("true", "false")
+            or not parts[1].isdigit()
+        ):
+            lines.append(
+                f"held {name}: could not read the {CTR_NAME} guest's restart state (docker unreachable or no guest)"
+            )
+            continue
+        if parts[0] == "true":
+            target = name.removeprefix("ctr-")
+            # The same Docker target the probe used, so the logs come from this guest, not the local default.
+            logs = shlex.join([*docker_target(name), "logs", CTR_NAME])
+            lines.append(
+                f"held {name} is CRASH-LOOPING (status {parts[2]}, RestartCount {parts[1]}): the hold hides it; "
+                f"read `{logs}`, then `mise run container:up --target {target}`"
+            )
+    return lines
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     state = state_dir(False)
     if runner_active():
@@ -2195,10 +3197,17 @@ def cmd_status(args: argparse.Namespace) -> int:
             f"{data['status']} sha={data['sha'][:12]} finished={data['finished']} trigger={data['trigger']}\n"
         )
         for t, res in data["targets"].items():
-            sys.stdout.write(f"  {t:8s} {res['status']:7s} rc={res.get('rc')}\n")
+            sys.stdout.write(
+                f"  {t:8s} {res['status']:7s} rc={res.get('rc')}  {verdicts(res)}\n"
+            )
         if data.get("held"):
             sys.stdout.write(f"  held: {', '.join(data['held'])}\n")
+        for w in str(data.get("ci_gate", "")).split("WARNING: ")[1:]:
+            sys.stdout.write(f"  WARNING: {w.strip()}\n")
     warn_last(Path(args.root), sys.stdout)
+    if not guest_signal():
+        for line in held_crash_loop_lines(held_targets()[0]):
+            sys.stdout.write(f"sync:all: WARNING {line}\n")
     return 0
 
 
@@ -2241,6 +3250,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--run-dir", required=True)
     p.add_argument("--pin", default="")
     p.add_argument("--sha", default="")
+    p.add_argument(
+        "--expect-sha",
+        default="",
+        help="the sha rollout-verify requires (default --sha, else origin/<ref>)",
+    )
     p.add_argument("--needs-up", action="store_true")
     add("retry-image", cmd_retry_image).add_argument("--metadata", required=True)
     p = add("trigger", cmd_trigger)

@@ -15,16 +15,19 @@ the main checkout, never a worktree) and this launcher:
 3. verifies on every run that the export is byte-for-byte that commit (file set, executable bits, blob ids,
    symlink targets) and refuses when anything is added, removed or edited;
    Bypassing this launcher runs gates from the worker's own tree, which D67 forbids.
-4. execs `mise -C <export> run <task>` with a rebuilt environment: a fixed PATH with no shim, the caller's
-   worktree config hidden from every `mise` the task starts (MISE_IGNORED_CONFIG_PATHS), and the caller's
-   PYTHONPATH, BASH_ENV, GIT_*, MISE_* (except MISE_YES), DOTFILES_* internals and MISE_PROJECT_ROOT dropped.
+4. execs `mise -C <export> run <task>` with a fixed PATH (guest lease wrappers, then mise tool shims,
+   then local and system bins). MISE_IGNORED_CONFIG_PATHS hides the caller's worktree config from mise.
+   The launcher drops the caller's PYTHONPATH, BASH_ENV, GIT_*, MISE_* (except MISE_YES) and DOTFILES_* internals.
    Every nested `mise run` in the code the export runs names its root explicitly (`mise -C <root> run`, hk step
-   sanctioned-pinned-mise), so it resolves from the export by construction; no PATH shim rewrites it.
+   sanctioned-pinned-mise), so it resolves from the export without a forwarding wrapper.
 
 The caller's worktree is passed only as data: the task's working directory (`[task_config] dir` reads
 DOTFILES_CALLER_DIR), where `git`, the receipts and the plan files are read.
 
-Usage: dotfiles-sanctioned [--slot] <pr:ship|pr:finish|pr:reship|proof:publish|release:tag|gh:dispatch|gh:reply|agents:launch> [task args...]
+`container:project-up <repo>` and `container:project-lead-tab <repo> [--name N] [--space ID]` (docs/project-containers.md) are the
+only tasks whose arguments this launcher validates itself, in `check_project_args`, before anything runs.
+
+Usage: dotfiles-sanctioned [--slot] <pr:ship|pr:finish|pr:reship|proof:publish|release:tag|gh:dispatch|gh:reply|agents:launch|container:project-up|container:project-lead-tab> [task args...]
 `--slot` runs pr:ship or pr:finish under the export's `gate:slot`, whose payload is the same pinned
 `<mise> -C <export> run <task>`.
 """
@@ -58,8 +61,15 @@ TASKS = frozenset(
         "gh:reply",
         "agents:launch",
         "pr:reship",
+        "container:project-up",
+        "container:project-lead-tab",
     }
 )
+# Tasks whose arguments the launcher validates itself, before anything runs (docs/project-containers.md).
+REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
+TAB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+SPACE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
+PROJECT_TASKS = frozenset({"container:project-up", "container:project-lead-tab"})
 SLOT_TASKS = frozenset({"pr:ship", "pr:finish"})
 EX_REFUSED = 2
 KEEP_EXPORTS = 3
@@ -438,14 +448,16 @@ def build_env(export: Path, real_mise: str, caller: Path, home: Path) -> dict[st
         guest_gh = Path(home, ".config/agent-secrets/bin/gh")
         if guest_gh.is_file() and os.access(guest_gh, os.X_OK):
             env["DOTFILES_GUEST_GH"] = str(guest_gh)
-    path.extend([str(Path(real_mise).parent), f"{home}/.local/bin"])
-    path.extend(d for d in GUEST_SYSTEM_PATH if Path(d).is_dir())
-    path.extend(SYSTEM_PATH)
+    # Dispatch uses real_mise by absolute path. Its directory can also contain tools
+    # that shadow managed versions, so put the fixed shim directory ahead of it.
     path.append(
         f"{GUEST_MISE_DATA}/shims"
         if has_guest_mise
         else f"{home}/.local/share/mise/shims"
     )
+    path.extend([str(Path(real_mise).parent), f"{home}/.local/bin"])
+    path.extend(d for d in GUEST_SYSTEM_PATH if Path(d).is_dir())
+    path.extend(SYSTEM_PATH)
     if has_guest_mise:
         # A dotfiles guest installs its tools under a fixed root-owned directory; select it by its layout, never from
         # the caller's MISE_DATA_DIR.
@@ -479,6 +491,42 @@ def build_argv(
     return [*pinned, task, *rest]
 
 
+def check_project_args(task: str, rest: Sequence[str]) -> None:
+    """container:project-up takes exactly <repo> [--dry-run]; container:project-lead-tab takes <repo> plus at most one
+    --name, one --space and --dry-run. The repo is a ray-manaloto repository name other than dotfiles-v2."""
+    options = {"--dry-run"} | (
+        {"--name", "--space"} if task == "container:project-lead-tab" else set()
+    )
+    patterns = {"--name": TAB_NAME, "--space": SPACE_ID}
+    repo: str | None = None
+    seen: set[str] = set()
+    items = list(rest)
+    while items:
+        item = items.pop(0)
+        if item == "--dry-run":
+            if item in seen:
+                raise Refused(f"{item} given more than once")
+            seen.add(item)
+        elif item in options:
+            if item in seen:
+                raise Refused(f"{item} given more than once")
+            seen.add(item)
+            if not items or not patterns[item].fullmatch(items.pop(0)):
+                raise Refused(
+                    f"{item} needs a value of letters, digits, '.', '_', ':' and '-' only"
+                )
+        elif item.startswith("-"):
+            raise Refused(f"{task} does not accept {item!r}")
+        elif repo is None:
+            repo = item
+        else:
+            raise Refused(f"{task} takes one repository name, got a second argument")
+    if repo is None or not REPO_NAME.fullmatch(repo):
+        raise Refused(f"{task} needs <repo>: letters, digits and '-' only")
+    if repo.lower() == "dotfiles-v2":
+        raise Refused(f"{task} refuses dotfiles-v2 (not a project guest)")
+
+
 def parse(args: Sequence[str]) -> tuple[str, list[str], bool]:
     slot = False
     rest = list(args)
@@ -494,6 +542,8 @@ def parse(args: Sequence[str]) -> tuple[str, list[str], bool]:
         raise Refused(f"--slot applies only to {', '.join(sorted(SLOT_TASKS))}")
     if ":::" in rest:
         raise Refused("`:::` would chain other tasks onto a sanctioned one")
+    if task in PROJECT_TASKS:
+        check_project_args(task, rest)
     return task, rest, slot
 
 

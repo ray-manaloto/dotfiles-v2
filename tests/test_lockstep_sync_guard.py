@@ -28,6 +28,15 @@ def _load_lockstep() -> types.ModuleType:
     return mod
 
 
+@pytest.fixture(autouse=True)
+def _lead_host_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Run as the lead host unless a test asks for a guest, even when the gate itself runs in a guest container."""
+    monkeypatch.delenv("container", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+
 def test_dirty_context_handoff_preserves_trigger_context_and_retries_on_failure(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -108,6 +117,8 @@ def test_spawn_defers_sigterm_until_child_is_tracked(
     monkeypatch.setattr(mod, "discover_proj", lambda: ([], ""))
     monkeypatch.setattr(mod, "pin_fingerprint", lambda *_a: "pin1")
     monkeypatch.setattr(mod, "read_json", lambda *_a: {})
+    monkeypatch.setattr(mod, "repair_floor_before_targets", lambda *_a: "")
+    monkeypatch.setattr(mod, "fetch_tip", lambda *_a: "")
 
     fake_proc = types.SimpleNamespace(
         pid=424242,
@@ -424,3 +435,122 @@ def test_refresh_ready_receipts_survives_non_utf8_child_output(
         tmp_path, {"mac": {"status": "ok"}}, launch=launch_bytes
     )
     assert out == {"mac": "rc 0"}
+
+
+# --- one owner: a guest never marks the sync dirty or runs a runner (#940) ---------------------------------
+
+
+def _vm_marker(home: Path) -> None:
+    marker = home / ".config" / "dotfiles-v2" / "vm-env.sh"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("", encoding="utf-8")
+
+
+def test_guest_signal_uses_the_declared_guest_markers(tmp_path: Path) -> None:
+    mod = _load_lockstep()
+    home = tmp_path / "h"
+    assert mod.guest_signal({}, home) == ""
+    assert mod.guest_signal({"container": "docker"}, home) == "container=docker"
+    assert mod.guest_signal({"container": "podman"}, home) == ""
+    _vm_marker(home)
+    assert mod.guest_signal({}, home) == "vm-env.sh"
+
+
+@pytest.mark.parametrize("how", ["container", "vm"])
+def test_trigger_in_a_guest_marks_nothing_starts_nothing_and_warns_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    how: str,
+) -> None:
+    mod = _load_lockstep()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    if how == "container":
+        monkeypatch.setenv("container", "docker")
+    else:
+        _vm_marker(tmp_path / "home")
+    spawned: list[object] = []
+    monkeypatch.setattr(mod, "_spawn_runner_with_fd", lambda *a, **k: spawned.append(a))
+    rc = mod.cmd_trigger(argparse.Namespace(root=str(tmp_path), ref="main", sha="abc"))
+    out = capsys.readouterr()
+    assert rc == 0 and not spawned
+    assert not (tmp_path / "state").exists()
+    assert out.out.strip() == f"sync:all: {mod.GUEST_OWNER_LINE}"
+    assert out.err == ""
+
+
+def test_trigger_on_the_lead_host_still_marks_dirty_and_starts_the_runner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_lockstep()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    spawned: list[object] = []
+    monkeypatch.setattr(
+        mod, "_spawn_runner_with_fd", lambda *a, **k: spawned.append(a) or True
+    )
+    rc = mod.cmd_trigger(argparse.Namespace(root=str(tmp_path), ref="main", sha="abc"))
+    assert rc == 0 and len(spawned) == 1
+    assert (tmp_path / "state/dotfiles-v2/lockstep/dirty").is_file()
+
+
+@pytest.mark.parametrize("cmd", ["cmd_run", "cmd_runner"])
+def test_run_and_runner_refuse_in_a_guest(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    cmd: str,
+) -> None:
+    mod = _load_lockstep()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("container", "docker")
+    args = argparse.Namespace(
+        root=str(tmp_path), ref="main", targets="", lock_fd=3, wait=False
+    )
+    with pytest.raises(SystemExit) as exc:
+        getattr(mod, cmd)(args)
+    assert exc.value.code == 2
+    assert "lead host owns the lock-step sync" in capsys.readouterr().err
+    assert not (tmp_path / "state").exists()
+
+
+def test_doctor_in_a_guest_ignores_a_leftover_marker(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_lockstep()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("container", "docker")
+    leftover = tmp_path / "state/dotfiles-v2/lockstep"
+    leftover.mkdir(parents=True)
+    (leftover / "dirty.claimed").write_text("{}", encoding="utf-8")
+    assert mod.cmd_doctor(argparse.Namespace(root=str(tmp_path))) == 0
+    out = capsys.readouterr()
+    assert "not applicable (guest" in out.out and out.err == ""
+
+
+def test_fetch_tip_fails_closed_unless_origin_is_truly_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No origin remote (key absent) has nothing to fetch; a git config read error or a failed fetch is an error."""
+    import subprocess
+
+    mod = _load_lockstep()
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    assert mod.fetch_tip(repo, "main") == ""  # no origin remote
+    with monkeypatch.context() as m:
+        m.setattr(mod.sync_watch, "public_url", lambda _root: "")
+        m.setattr(
+            mod.main_checkout_ff,
+            "_git",
+            lambda *_a, **_k: subprocess.CompletedProcess(
+                [], 1, "", "fatal: detected dubious ownership"
+            ),
+        )
+        assert "cannot read the origin URL" in mod.fetch_tip(repo, "main")
+    gone = tmp_path / "gone.git"
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", str(gone)], check=True
+    )
+    assert "failed" in mod.fetch_tip(repo, "main")  # unreachable origin

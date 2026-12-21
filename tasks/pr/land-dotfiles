@@ -7,7 +7,8 @@ set -euo pipefail
 # not resolve into the main checkout can never read as "dotfiles in sync".
 # Runs only when <main-root> is on `main` and ~/.config/mise resolves into it (mirrors the
 # [bootstrap.hooks.pre-dotfiles] guard, which refuses worktree dotfiles); otherwise it prints SKIP.
-# `differs` and `missing` entries fail; `source_missing` (apply cannot fix it) only warns, except with --strict (fails).
+# `differs` and `missing` entries fail; `source_missing` (apply cannot fix it) only warns. With --strict every
+# state outside the healthy allowlist fails, and so does an orphaned entry (a file mise would remove).
 # Exit 0: SKIP, OK or APPLIED. Exit 1: drift remains, or status/apply failed.
 mode="${1:-}"
 strict=0
@@ -32,6 +33,8 @@ home = os.path.expanduser("~")
 FAIL_STATES = {"differs", "missing"}
 if strict:
     FAIL_STATES = FAIL_STATES | {"source_missing"}
+# --strict is an allowlist (the env:doctor set): any other state fails, so a state mise adds later never passes.
+HEALTHY = {"applied", "tracked", "absent", "not_on_this_machine", "ok", "synced", "match"}
 def sh(*cmd, timeout=300):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
 def entries():
@@ -39,15 +42,36 @@ def entries():
     if p.returncode:
         raise RuntimeError("dot status failed (rc %d): %s" % (p.returncode, (p.stderr or p.stdout).strip()[-200:]))
     data = json.loads(p.stdout)
-    return [e for key in ("files", "edits") for e in data.get(key) or []]
+    es = [e for key in ("files", "edits") for e in data.get(key) or []]
+    if strict:  # a file mise would remove (orphaned) is drift too
+        for key in ("orphaned", "orphaned_changed"):
+            for o in data.get(key) or []:
+                o = dict(o) if isinstance(o, dict) else {"target": str(o)}
+                o["state"] = key
+                es.append(o)
+    return es
 def skip(why):
     if strict:
         print("FAIL dotfiles not verified: %s" % why)
         sys.exit(1)
     print("SKIP %s; not checking dotfiles" % why)
     sys.exit(0)
+def label(e):
+    # files[] entries carry "target"; edits[] entries carry "path" plus the edit kind (for example merge:common).
+    where = e.get("target") or e.get("path") or "<unnamed entry>"
+    return "%s (%s)" % (where, e["edit"]) if e.get("edit") else where
+def failing(e, states):
+    st = e.get("state")
+    if strict:  # fail closed: a missing state is not a healthy one
+        return st not in HEALTHY
+    return st in states
+def hint(names):
+    # dot apply never removes an orphan; only --prune does (it deletes the file, so the owner decides).
+    if any(n.endswith("=orphaned") or n.endswith("=orphaned_changed") for n in names):
+        return "; orphaned entries are files mise would remove: review them, then run mise -C ~ dot apply --prune"
+    return ""
 def named(es, states):
-    return sorted("%s=%s" % (e.get("target"), e.get("state")) for e in es if e.get("state") in states)
+    return sorted("%s=%s" % (label(e), e.get("state")) for e in es if failing(e, states))
 try:
     head = sh("git", "-C", main_root, "symbolic-ref", "-q", "HEAD").stdout.strip()
     if head != "refs/heads/main":
@@ -55,23 +79,65 @@ try:
     cfg = os.path.realpath(os.path.join(home, ".config", "mise"))
     if cfg != main_root and not cfg.startswith(main_root + os.sep):
         skip("~/.config/mise does not resolve into the main checkout")
+    def legacy_oc_symlink(home_dir, root_dir):
+        oc_path = os.path.join(home_dir, ".config", "opencode", "opencode.json")
+        if not os.path.islink(oc_path):
+            return None, ""
+        raw = os.readlink(oc_path)
+        if not os.path.isabs(raw):
+            raw = os.path.join(os.path.dirname(oc_path), raw)
+        norm = os.path.normpath(raw)
+        expected = os.path.normpath(os.path.join(root_dir, "unix", "home", ".config", "opencode", "opencode.json"))
+        expected_real = os.path.normpath(os.path.join(os.path.realpath(root_dir), "unix", "home", ".config", "opencode", "opencode.json"))
+        if norm in (expected, expected_real) or os.path.realpath(norm) == expected_real:
+            return oc_path, norm
+        return None, ""
+    def has_oc_merge(entries_list):
+        return any(
+            e.get("path") == "~/.config/opencode/opencode.json" and e.get("edit")
+            for e in entries_list
+        )
     es = entries()
-    for w in named(es, {"source_missing"}):
+    for w in sorted("%s=%s" % (label(e), e.get("state")) for e in es if e.get("state") == "source_missing"):
         print("WARN dotfile source missing (dot apply cannot fix it): %s" % w)
     before = named(es, FAIL_STATES)
+    oc_link, oc_norm = legacy_oc_symlink(home, main_root) if has_oc_merge(es) else (None, "")
+    if oc_link is not None:
+        before = sorted(set(before) | {"~/.config/opencode/opencode.json=legacy_symlink"})
     if not before:
         print("OK dotfiles already match the rendered sources")
         sys.exit(0)
     if not apply:
-        print("FAIL dotfiles differ from the rendered sources: %s" % ", ".join(before))
+        print("FAIL dotfiles differ from the rendered sources: %s%s" % (", ".join(before), hint(before)))
         sys.exit(1)
+    # Mac sync skips [bootstrap.hooks.pre-dotfiles]: transition a legacy checkout symlink before merge=true applies.
+    if oc_link is not None:
+        if os.path.isfile(oc_link):
+            import tempfile
+            fd, tmp_oc = tempfile.mkstemp(prefix="opencode.json.", dir=os.path.dirname(oc_link))
+            try:
+                with open(oc_link, "rb") as src, os.fdopen(fd, "wb") as dst:
+                    dst.write(src.read())
+                os.chmod(tmp_oc, 0o600)
+                os.replace(tmp_oc, oc_link)
+            except BaseException:
+                os.unlink(tmp_oc)
+                raise
+        elif not os.path.exists(oc_link):
+            os.unlink(oc_link)
+        else:
+            raise RuntimeError("legacy symlink %s points to a non-regular file (%s)" % (oc_link, oc_norm))
     p = sh("mise", "-C", home, "dot", "apply")
     if p.returncode:
         print("FAIL dot apply failed (rc %d): %s" % (p.returncode, (p.stderr or p.stdout).strip()[-300:]))
         sys.exit(1)
-    after = named(entries(), FAIL_STATES)
+    after_es = entries()
+    after = named(after_es, FAIL_STATES)
+    still_link, _ = legacy_oc_symlink(home, main_root) if has_oc_merge(after_es) else (None, "")
+    if still_link is not None:
+        after = sorted(set(after) | {"~/.config/opencode/opencode.json=legacy_symlink"})
     if after:
-        print("FAIL still differ after dot apply: %s" % ", ".join(after))
+        print("FAIL still differ after dot apply: %s%s" % (", ".join(after), hint(after)))
         sys.exit(1)
     print("APPLIED %d dotfile entries: %s" % (len(before), ", ".join(before)))
 except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:

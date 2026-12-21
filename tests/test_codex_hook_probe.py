@@ -900,6 +900,7 @@ def test_doctor_rejects_malformed_trust_json(
         )
     doctor = _doctor_module()
     (tmp_path / "config.toml").touch()
+    (tmp_path / "hooks.json").touch()
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr(doctor, "_live_host_skipped", lambda: False)
     monkeypatch.setattr(doctor.shutil, "which", lambda binary: binary)
@@ -995,3 +996,131 @@ def test_mutation_json_includes_final_restart_outcome(
     )
     if child_rc is None:
         assert "CODEX_HOME='sample home'" in report["errors"][0]["message"]
+
+
+def test_doctor_declared_hook_parser_matches_the_trust_library(tmp_path: Path) -> None:
+    """The doctor's stdlib parser and codex_trust must agree on every field, or the info lines lie."""
+    from codex_trust.trust import _declared_user_hooks
+
+    doc = _doctor_module()
+    (tmp_path / "dcg-hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "Bash|apply_patch",
+                            "hooks": [
+                                {"type": "command", "command": "guard", "timeout": 5},
+                                {"type": "prompt", "prompt": "not a command"},
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "learn-hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "Stop": [
+                        {
+                            "hooks": [
+                                {"type": "command", "command": "learn", "async": True}
+                            ]
+                        }
+                    ],
+                    "SessionStart": [
+                        {"hooks": [{"command": "start"}]},
+                    ],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    parsed = doc.codex_declared_hook_set(tmp_path)
+    assert parsed == set(
+        _declared_user_hooks(tmp_path)
+    )  # well-formed: strict and lenient agree
+    assert parsed == {
+        ("preToolUse", "Bash|apply_patch", "guard", 5, False),
+        ("stop", None, "learn", 600, True),
+        ("sessionStart", None, "start", 600, False),
+    }
+
+
+def test_doctor_reports_branch_hook_changes_as_info(tmp_path: Path) -> None:
+    doc = _doctor_module()
+
+    def declaration(root: Path, commands: list[str]) -> Path:
+        root.mkdir()
+        (root / "dcg-hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+        hooks = [{"hooks": [{"type": "command", "command": c}]} for c in commands]
+        (root / "learn-hooks.json").write_text(
+            json.dumps({"hooks": {"SessionStart": hooks}}), encoding="utf-8"
+        )
+        return root
+
+    branch = declaration(tmp_path / "branch", ["kept", "added"])
+    deployed = declaration(tmp_path / "deployed", ["kept", "dropped"])
+    assert doc.codex_branch_hook_notes(branch, deployed) == [
+        "declared, deploys after merge: sessionStart - added",
+        "removed on this branch, stays live until merge: sessionStart - dropped",
+    ]
+    assert doc.codex_branch_hook_notes(branch, branch) == []
+
+
+def test_doctor_linked_worktree_detection_fails_strict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a real linked worktree selects the deployed declaration; git errors and GIT_DIR stay strict."""
+    import subprocess
+
+    doc = _doctor_module()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    assert doc._is_linked_worktree(tmp_path) is False  # not a git checkout: git fails
+
+    main, wt, other = tmp_path / "main", tmp_path / "wt", tmp_path / "other"
+    git = [
+        "git",
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ]
+    for repo in (main, other):
+        subprocess.run([*git, "init", "-q", str(repo)], check=True)
+        subprocess.run(
+            [*git, "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "x"],
+            check=True,
+        )
+    subprocess.run(
+        [*git, "-C", str(main), "worktree", "add", "-q", str(wt)], check=True
+    )
+    assert doc._is_linked_worktree(wt) is True
+    assert doc._is_linked_worktree(main) is False
+    # An inherited GIT_DIR naming another repository must not turn the main checkout into a "worktree".
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    assert doc._is_linked_worktree(main) is False
+
+
+def test_doctor_declared_hook_parser_never_crashes_on_malformed_entries(
+    tmp_path: Path,
+) -> None:
+    """Info lines come before the trust verdict, so a malformed declaration must not crash the gate."""
+    doc = _doctor_module()
+    (tmp_path / "dcg-hooks.json").write_text(
+        json.dumps({"hooks": {"Stop": [{"hooks": None}, {"hooks": 5}]}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "learn-hooks.json").write_text(
+        json.dumps(
+            {"hooks": {"Stop": [{"hooks": [{"command": "x", "timeout": {"s": 1}}]}]}}
+        ),
+        encoding="utf-8",
+    )
+    assert doc.codex_declared_hook_set(tmp_path) == set()

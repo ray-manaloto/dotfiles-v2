@@ -137,7 +137,7 @@ python3 -I -B "${here}/../py/prepush_review.py" --repo . ${base_args[@]+"${base_
 # resolve its one top-level push through a tiny Git adapter. The adapter restores PATH before
 # execing real Git (so hooks and nested Git calls remain untouched) and releases this inherited
 # lane only after that exact push succeeds. Other ship invocations retain the ordinary PATH.
-if [[ ${DOTFILES_GATE_SHIP_HELD:-} == 1 && ${DOTFILES_GATE_HELD:-} =~ ^(s1|s2|s3):[0-9]+$ ]]; then
+if [[ ${DOTFILES_GATE_SHIP_HELD:-} == 1 && ${DOTFILES_GATE_HELD:-} =~ ^s([1-9]|1[0-2]):[0-9]+$ ]]; then
 	# Consume the one-shot gate-slot capability before invoking shipkit. Only the
 	# scoped PID and inherited lane FD identity remain for the direct push adapter.
 	unset DOTFILES_GATE_SHIP_HELD
@@ -160,6 +160,7 @@ if [[ ${DOTFILES_GATE_SHIP_HELD:-} == 1 && ${DOTFILES_GATE_HELD:-} =~ ^(s1|s2|s3
 		export DOTFILES_PR_SHIPKIT_PID DOTFILES_PR_SHIP_REPO DOTFILES_PR_SHIP_BRANCH
 		export DOTFILES_PR_SHIP_REAL_GIT DOTFILES_PR_SHIP_ADAPTER_DIR
 		export DOTFILES_PR_SHIP_ORIGINAL_PATH PATH
+		adapter_pinned=1
 	fi
 fi
 
@@ -196,4 +197,42 @@ unset MISE_IGNORED_CONFIG_PATHS MISE_TRUSTED_CONFIG_PATHS
 unset UV_PYTHON PYTEST_XDIST_AUTO_NUM_WORKERS
 # The push gate requires the review receipt only when this ship ran the step above (an older ship from main cannot write one).
 export DOTFILES_PREPUSH_REVIEW=1
-DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}
+
+# shipkit shows only the head of a failed pre-push hook's stderr, which hid the cause of three refused pushes (#1003, #1004). When it
+# exits non-zero, print the failed hk steps (hk's own <git dir>/hk/output.log) and the failed doctor checks the pre-push doctor hook
+# recorded, only files not older than this run's marker, since older ones belong to an earlier push.
+report_failed_hooks() {
+	local gd names out
+	gd="$(git rev-parse --absolute-git-dir 2>/dev/null)" || return 0
+	if [[ -e ${gd}/hk/doctor-failures.log && ! ${ship_marker} -nt ${gd}/hk/doctor-failures.log ]]; then
+		printf '%s\n' 'pr:ship: failed doctor checks (pre-push), names first:' >&2
+		grep -E '^[A-Z]+ [^ :]+:' "${gd}/hk/doctor-failures.log" | cut -d: -f1 >&2 || true
+		tail -n 80 "${gd}/hk/doctor-failures.log" >&2
+	fi
+	if [[ -e ${gd}/hk/output.log && ! ${ship_marker} -nt ${gd}/hk/output.log ]]; then
+		names="$(awk '/^[^ ]+ (stderr|stdout) \(failed\):$/ && !seen[$1]++ { print $1 }' "${gd}/hk/output.log")"
+		out="$(awk '/^[^ ]+ (stderr|stdout) \((passed|failed)\):$/ { show = ($0 ~ /\(failed\):$/) } show' "${gd}/hk/output.log" | tail -n 80)"
+		[[ -z ${names} ]] || printf '%s\n%s\n%s\n' 'pr:ship: failed hk steps (pre-push), names first:' "${names}" "${out}" >&2
+	fi
+}
+ship_marker="$(mktemp)"
+trap 'rm -f "${ship_marker}"' EXIT
+# Run shipkit as a child so the report can follow a refusal. The git and gh adapters accept a call only from shipkit's own pid, so the
+# child shell sets its own pid for both (`exec` keeps it), and for the git adapter only when this ship installed it, never from an outer ship's.
+ship_rc=0
+# Forward the signal received (TERM, HUP, INT) to shipkit: a plain `wait` would leave it running after this script is killed.
+# shellcheck disable=SC2329 # invoked from the traps below
+forward_signal() { [[ -z ${ship_pid:-} ]] || kill -s "$1" "${ship_pid}" 2>/dev/null || true; }
+trap 'forward_signal TERM' TERM
+trap 'forward_signal HUP' HUP
+trap 'forward_signal INT' INT
+# A non-interactive bash starts a background child with SIGINT and SIGQUIT ignored, and every process shipkit spawns would inherit that.
+# POSIX sh cannot restore a signal that was ignored on entry, so perl (in the macOS base system and every Linux image here) resets both
+# and execs shipkit in place, keeping the pid. Without perl it still runs, with SIGINT ignored.
+DOTFILES_PR_SHIP=1 sh -c 'DOTFILES_DRAFT_PARENT=$$; export DOTFILES_DRAFT_PARENT; if [ "$1" = 1 ]; then DOTFILES_PR_SHIPKIT_PID=$$; export DOTFILES_PR_SHIPKIT_PID; fi; shift; if command -v perl >/dev/null 2>&1; then exec perl -e "\$SIG{INT}=\$SIG{QUIT}=q(DEFAULT); exec @ARGV or die qq(exec failed: \$!\n)" "$@"; fi; exec "$@"' sh "${adapter_pinned:-0}" "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"} <&0 &
+ship_pid=$!
+wait "${ship_pid}" || ship_rc=$?
+# A forwarded signal interrupts the first wait while shipkit is still exiting: wait again for its real status.
+while kill -0 "${ship_pid}" 2>/dev/null; do wait "${ship_pid}" || ship_rc=$?; done
+[[ ${ship_rc} -eq 0 ]] || report_failed_hooks
+exit "${ship_rc}"

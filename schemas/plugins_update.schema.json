@@ -6,8 +6,15 @@
   "$defs": {
     "PluginsUpdateStatus": {
       "type": "string",
-      "description": "Per-plugin outcome.",
-      "enum": ["up-to-date", "update-available", "updated", "needs-review", "error"]
+      "description": "Per-plugin outcome. `version-reused` means the installed version equals the latest release but the installed commit differs from the release commit (upstream re-tagged the version); it needs owner review and is never reinstalled automatically.",
+      "enum": [
+        "up-to-date",
+        "update-available",
+        "updated",
+        "needs-review",
+        "version-reused",
+        "error"
+      ]
     },
     "PluginsUpdateErrorCode": {
       "type": "string",

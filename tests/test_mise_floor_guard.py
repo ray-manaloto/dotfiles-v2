@@ -20,7 +20,7 @@ SCRIPTS = [
 CALLS = {
     "tasks/pc/sync": 'mise_floor_guard /usr/local/bin/mise "$checkout/unix/home/.config/mise/config.toml" pc:up',
     "tasks/vm/sync": 'mise_floor_guard /usr/local/bin/mise "${co}/unix/home/.config/mise/config.toml" vm:up',
-    "tasks/container/sync": 'mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4"',
+    "tasks/container/sync": 'mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4" self-update',
 }
 # The first guest mise use that the guard must precede.
 FIRST_MISE = {
@@ -115,3 +115,57 @@ def test_shipped_call_site(rel: str, remedy: str) -> None:
     assert text.index(CALLS[rel]) < text.index(FIRST_MISE[rel])
     assert text.count("mise-floor-guard:begin") == 1
     assert remedy in CALLS[rel]
+
+
+def _self_update_run(
+    tmp_path: Path, have: str, need: str, after: str | None
+) -> subprocess.CompletedProcess[str]:
+    """Run the container guard with `self-update` against a fake mise whose version a fake sudo rewrites."""
+    (tmp_path / "ver").write_text(have, encoding="utf-8")
+    fake = tmp_path / "mise"
+    fake.write_text(f"#!/bin/sh\necho \"$(cat '{tmp_path}/ver') linux-x64\"\n")
+    fake.chmod(0o755)
+    sudo = tmp_path / "sudo"
+    sudo.write_text(
+        f"#!/bin/sh\ntouch '{tmp_path}/sudo-called'\necho \"$*\" > '{tmp_path}/sudo-args'\n"
+        + (f"printf %s \"{after}\" > '{tmp_path}/ver'\n" if after else "exit 1\n")
+    )
+    sudo.chmod(0o755)
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'min_version = "{need}"\n', encoding="utf-8")
+    script = (
+        f'PATH="{tmp_path}:$PATH"\n{_function("tasks/container/sync")}\n'
+        f'mise_floor_guard "{fake}" "{cfg}" "container:up x" self-update\necho passed\n'
+    )
+    return subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_self_update_moves_older_guest_to_pin(tmp_path: Path) -> None:
+    res = _self_update_run(tmp_path, "2026.12.6", "2026.12.11", "2026.12.11")
+    assert (res.returncode, res.stdout.strip()) == (0, "passed")
+    assert (tmp_path / "sudo-called").exists()
+    assert (
+        "self-update 2026.12.11 --yes --no-plugins"
+        in (tmp_path / "sudo-args").read_text()
+    )
+
+
+@pytest.mark.parametrize("after", [None, "2026.12.6", "2026.12.9"])
+def test_self_update_failure_keeps_rebuild_hint(
+    tmp_path: Path, after: str | None
+) -> None:
+    res = _self_update_run(tmp_path, "2026.12.6", "2026.12.11", after)
+    assert res.returncode == 5
+    assert "passed" not in res.stdout
+    assert "run mise run container:up x first" in res.stderr
+
+
+def test_self_update_never_touches_a_newer_guest(tmp_path: Path) -> None:
+    res = _self_update_run(tmp_path, "2026.12.12", "2026.12.11", "2026.12.11")
+    assert (res.returncode, res.stdout.strip()) == (0, "passed")
+    assert not (tmp_path / "sudo-called").exists()

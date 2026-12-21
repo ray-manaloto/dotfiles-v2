@@ -91,7 +91,13 @@ def _wait_for_lockstep_receipt(state: Path, timeout: float = 90.0) -> dict:
             finally:
                 os.close(fd)
         time.sleep(0.2)
-    raise AssertionError(f"no lock-step receipt under {state}")
+    log = state / "runner.log"
+    tail = (
+        log.read_text(encoding="utf-8")[-2000:] if log.exists() else "(no runner.log)"
+    )
+    raise AssertionError(
+        f"no lock-step receipt under {state}: {sorted(p.name for p in state.iterdir())}\n{tail}"
+    )
 
 
 def _copy_shipkit_hooks(dest_repo: Path) -> None:
@@ -108,6 +114,12 @@ def _copy_shipkit_hooks(dest_repo: Path) -> None:
     (dest_repo / "tasks/pr/land-after").write_bytes(
         (LAND.parent / "land-after").read_bytes()
     )
+    # land-after runs the mise floor guard first and stops when it is missing or fails (#1004 B3).
+    (dest_repo / "tasks/py").mkdir(parents=True, exist_ok=True)
+    for name in ("mise_host_floor.py", "deps_bulk_floor.py"):
+        (dest_repo / "tasks/py" / name).write_bytes(
+            (LAND.parents[1] / "py" / name).read_bytes()
+        )
 
 
 @pytest.mark.parametrize(
@@ -134,7 +146,7 @@ def _copy_shipkit_hooks(dest_repo: Path) -> None:
         "plan-close",
     ],
 )
-def test_pr_land_requires_main_to_match_origin(tmp_path, case):
+def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
     ahead = case == "ahead"
     doctor_fails = case == "doctor-fails"
     dot_drift = case in {"dotfiles-drift", "self-resume"}
@@ -148,7 +160,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
         key: value for key, value in os.environ.items() if not key.startswith("GIT_")
     }
     env.update(
-        PATH=f"{bin_dir}{os.pathsep}{env['PATH']}",
+        PATH=os.pathsep.join((str(bin_dir), str(agent_free_ps), env["PATH"])),
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_GLOBAL=os.devnull,
         XDG_STATE_HOME=str(tmp_path / "state"),
@@ -156,6 +168,9 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
         usage_pr="1",
     )
     env.pop("usage_skip_learn_check", None)
+    env.pop(
+        "container", None
+    )  # a guest never triggers the lock-step sync (#940); the gate may run in one
     # #131: the caller's shell may export a stale checkout venv; the post-land doctor must not see it.
     env["VIRTUAL_ENV"] = str(tmp_path / "caller" / ".venv")
 
@@ -182,7 +197,15 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
     _copy_shipkit_hooks(origin)
     (origin / "tasks/py").mkdir(parents=True, exist_ok=True)
     (origin / "tasks/pr/land").write_bytes(LAND.read_bytes())
-    for helper in ("pr_land_handoff.py", "pr_finish.py", "pr_ship_receipts.py"):
+    for helper in (
+        "pr_land_handoff.py",
+        "betterleaks_cli.py",
+        "pr_finish.py",
+        "main_checkout_ff.py",
+        "pr_ship_receipts.py",
+        "mise_host_floor.py",
+        "deps_bulk_floor.py",
+    ):
         (origin / "tasks/py" / helper).write_bytes(
             (LAND.parents[1] / "py" / helper).read_bytes()
         )
@@ -191,7 +214,12 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
         (LAND.parents[1] / "py/doctor_checks.py").read_bytes()
     )
     (origin / "tasks/env/quota").write_text("#!/bin/sh\n", encoding="utf-8")
-    for module in ("lockstep_sync.py", "image_inputs.py"):
+    for module in (
+        "lockstep_sync.py",
+        "image_inputs.py",
+        "sync_watch.py",
+        "event_source.py",
+    ):
         (origin / "tasks/py" / module).write_bytes(
             (LAND.parents[1] / "py" / module).read_bytes()
         )
@@ -216,6 +244,9 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
     merged = git("-C", str(origin), "rev-parse", "HEAD")
     git("clone", "-q", str(origin), str(main))
     git("-C", str(main), "worktree", "add", "-q", "-b", "wt/fixture", str(feature))
+    with (main / ".git/info/exclude").open("a") as exclude:
+        exclude.write("\nmise.local.toml\n")
+    (feature / "mise.local.toml").write_text('[env]\nPLAN_ID = "fix-land-test"\n')
     if ahead:
         for message in ("First local commit", "Second local commit"):
             git("-C", str(main), "commit", "-q", "--allow-empty", "-m", message)
@@ -244,11 +275,17 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
     env["HOME"] = str(home)
     mise = bin_dir / "mise"
     doctor_rc = 1 if doctor_fails else 0
+    # The Herdr server can lack the caller's managed trust directory.
+    worker_trust = tmp_path / "worker trust"
+    if case == "self-land":
+        env["CLAUDE_CONFIG_DIR"] = str(worker_trust)
     mise.write_text(
         # Simulate the active session resolver independently of the launch argv.
         '#!/bin/sh\ncase "$*" in *"roll:session t2") echo fixture-session; exit 0;; esac\n'
         'if [ "$1 $2" = "doctor project" ] && [ -n "$VIRTUAL_ENV" ]; then\n'
         '  echo "FAIL venv-leak: $VIRTUAL_ENV"; echo "1 failed"; exit 1\nfi\n'
+        f'if [ "$1 $2" = "doctor project" ] && [ "{case}" = self-land ]; then\n'
+        f'  test "$CLAUDE_CONFIG_DIR" = "{worker_trust}" || exit 18\nfi\n'
         'if [ "$1 $2" = "doctor project" ]; then\n'
         f'  echo "FAIL fake-check: boom"; echo "1 failed"; exit {doctor_rc}\nfi\n'
         'case "$*" in *"dot status --json"*)\n'
@@ -260,6 +297,9 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
     )
     mise.chmod(0o755)
 
+    # A detached fixture sync must never contact the real pc host.
+    (bin_dir / "ssh").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "ssh").chmod(0o755)
     hc_log = tmp_path / "hc.log"
     tabs = [
         {
@@ -329,7 +369,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
         'if [ "$1" = run ]; then\n'
         f"  [ '{case}' = self-launch-fails ] && exit 4\n"
         '  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do if [ "$1" = --cwd ]; then cd "$2" || exit 1; fi; shift; done\n'
-        '  shift; export HC_TERMINAL_ID=finisher; exec "$@"\nfi\n'
+        '  shift; unset CLAUDE_CONFIG_DIR; export HC_TERMINAL_ID=finisher; exec "$@"\nfi\n'
         "if [ \"$1 $2\" = 'get finisher' ]; then printf '%s\\n' "
         '\'{"address":"finisher","parent":"t2","die_with_parent":false}\'; exit 0; fi\n'
         f"if [ \"$1 $2\" = 'get lead' ]; then printf '%s\\n' '{json.dumps(lead_detail)}'; exit 0; fi\n"
@@ -502,6 +542,11 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         return
     if not ahead:
         # D20: a successful land triggers the all-target sync in the background, and it leaves a receipt for the merged sha.
+        # The trigger writes the state directory before the land returns, so its absence means the land never got
+        # there: report the land's own failure now instead of waiting for a receipt that cannot come.
+        assert lockstep_state.is_dir(), (
+            f"land triggered no lock-step sync (rc {result.returncode})\n{result.stdout}\n{result.stderr}"
+        )
         receipt = _wait_for_lockstep_receipt(lockstep_state)
         assert receipt["sha"] == merged and receipt["trigger"] == "land", receipt
         assert set(receipt["targets"]) == {"mac", "pc", "ctr-pc", "ctr-mac", "vm"}
@@ -522,7 +567,7 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         assert result.returncode == 1, result.stdout + result.stderr
         assert not feature.exists()  # the land itself already happened
     else:
-        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.returncode == int(doctor_fails), result.stdout + result.stderr
         assert (
             "pr:land: removed worktree fixture and branch wt/fixture" in result.stdout
         )
@@ -551,9 +596,8 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
             and "`tasks/env/quota`" in result.stderr
         ), result.stderr
         if doctor_fails:
-            # The land already happened: the doctor failure warns loudly but keeps exit 0.
-            assert "WARNING: live 'mise doctor project' on main failed" in result.stderr
-            assert "FAIL fake-check: boom" in result.stderr
+            assert "ERROR: live doctor on main failed" in result.stderr
+            assert "FAIL fake-check: boom" in result.stdout
         if case == "plan-close":
             kept = main / ".planning" / env["PLAN_ID"]
             landing = f"- Landed: PR #1 merged {merged} (plan closed by pr:land)"
@@ -594,14 +638,16 @@ exit 0
     ],
     ids=["uv-lock", "pyproject", "unrelated", "stale-from-earlier-pull", "sync-fails"],
 )
-def test_pr_land_syncs_stale_venv(tmp_path, changed, stamp, sync_fails, expect):
+def test_pr_land_syncs_stale_venv(
+    tmp_path, changed, stamp, sync_fails, expect, agent_free_ps
+):
     origin, main, feature, bin_dir = (
         tmp_path / n for n in ("origin", "main", "feature", "bin")
     )
     bin_dir.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(
-        PATH=f"{bin_dir}{os.pathsep}{env['PATH']}",
+        PATH=os.pathsep.join((str(bin_dir), str(agent_free_ps), env["PATH"])),
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_GLOBAL=os.devnull,
         XDG_STATE_HOME=str(tmp_path / "state"),
@@ -609,6 +655,7 @@ def test_pr_land_syncs_stale_venv(tmp_path, changed, stamp, sync_fails, expect):
         usage_pr="1",
     )
     env.pop("usage_skip_learn_check", None)
+    env.pop("container", None)  # see the first land test (#940)
 
     def git(*args):
         return subprocess.check_output(
@@ -640,6 +687,10 @@ def test_pr_land_syncs_stale_venv(tmp_path, changed, stamp, sync_fails, expect):
         str(feature),
         "origin/main",
     )
+
+    with (main / ".git/info/exclude").open("a") as exclude:
+        exclude.write("\nmise.local.toml\n")
+    (feature / "mise.local.toml").write_text('[env]\nPLAN_ID = "deps-uv-test"\n')
 
     reviews = tmp_path / "state" / "agy-learn" / "reviews.jsonl"
     reviews.parent.mkdir(parents=True)
@@ -724,6 +775,7 @@ def _run_land_post_dotfiles(
     sticky=False,
     status_cmd="",
     apply_rc=0,
+    edits=(),
 ):
     """Run land-post with a fake `mise` shim; HOME and state are scratch, nothing real is applied."""
     main = tmp_path / "main"
@@ -749,6 +801,7 @@ def _run_land_post_dotfiles(
         MISE_CONFIG_DIR=str(home / "mise-cfg"),
         MISE_STATE_DIR=str(home / "mise-state"),
         SHIPKIT_MAIN_ROOT=str(main),
+        SHIPKIT_PLAN_ID="fixture",
     )
     subprocess.run(["git", "init", "-q", "-b", branch, str(main)], check=True, env=env)
     (main / "tasks/pr").mkdir(parents=True)
@@ -757,7 +810,8 @@ def _run_land_post_dotfiles(
     )
     entries = [{"target": f"~/{n}", "state": s} for n, s in states.items()]
     (tmp_path / "status.json").write_text(
-        json.dumps({"files": entries, "edits": [], "history": {}}), encoding="utf-8"
+        json.dumps({"files": entries, "edits": list(edits), "history": {}}),
+        encoding="utf-8",
     )
     clean = json.dumps(
         {"files": [{"target": "~/x", "state": "applied"}], "edits": [], "history": {}}
@@ -816,6 +870,29 @@ def test_land_post_fails_closed_when_dotfiles_still_differ(tmp_path):
     assert len(applies) == 1
     assert p.returncode == 1
     assert "still differ after dot apply: ~/.hermes/SOUL.md=differs" in p.stderr
+
+
+def test_land_post_names_drifted_edits_by_path_and_kind(tmp_path):
+    # `mise dot status --json` gives edits[] entries `path` and `edit`, not `target`; the message once read "None=differs".
+    p, applies, _ = _run_land_post_dotfiles(
+        tmp_path,
+        states={},
+        edits=[
+            {
+                "path": "~/.claude/settings.json",
+                "edit": "merge:common",
+                "state": "differs",
+            }
+        ],
+        sticky=True,
+    )
+    assert len(applies) == 1
+    assert p.returncode == 1
+    assert (
+        "still differ after dot apply: ~/.claude/settings.json (merge:common)=differs"
+        in p.stderr
+    )
+    assert "None=" not in p.stderr
 
 
 @pytest.mark.parametrize(
@@ -1017,6 +1094,24 @@ def test_shipkit_land_gh_resolves_gh_without_mise_data_dir_in_minimal_helper_env
     assert p3.returncode != 0
 
 
+def test_shipkit_land_gh_prints_mise_data_dir_for_the_gh_wrapper(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The guest gh wrapper (git credential helper) reuses this restore logic: the flag prints only the directory."""
+    ns = runpy.run_path(
+        str(REPO_ROOT / "unix/home/.local/bin/shipkit-land-gh"), run_name="under_test"
+    )
+    main = ns["main"]
+    monkeypatch.setattr(sys, "argv", ["shipkit-land-gh", ns["PRINT_MISE_DATA_DIR"]])
+    monkeypatch.setenv("MISE_DATA_DIR", "/opt/mise")
+    assert main() == 0
+    assert capsys.readouterr().out == "/opt/mise\n"
+    monkeypatch.delenv("MISE_DATA_DIR")
+    monkeypatch.setitem(main.__globals__, "ensure_guest_mise_env", lambda: None)
+    assert main() == 1
+    assert capsys.readouterr().out == ""
+
+
 def test_shipkit_land_gh_resolve_fnox_falls_back_when_mise_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1088,3 +1183,61 @@ def test_shipkit_land_gh_passes_no_daemon_to_fnox(
             "view",
         ]
     ]
+
+
+def _land_dotfiles_strict(tmp_path, status: dict) -> subprocess.CompletedProcess:
+    """Run `land-dotfiles --check --strict` against a fake `mise dot status`; nothing real is read or applied."""
+    main, home, bin_dir = tmp_path / "main", tmp_path / "home", tmp_path / "bin"
+    for d in (main / "unix/home/.config/mise", home / ".config", bin_dir):
+        d.mkdir(parents=True)
+    (home / ".config/mise").symlink_to(main / "unix/home/.config/mise")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(
+        HOME=str(home),
+        PATH=f"{bin_dir}{os.pathsep}{env['PATH']}",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        STATUS_JSON=str(tmp_path / "status.json"),
+    )
+    subprocess.run(["git", "init", "-q", "-b", "main", str(main)], check=True, env=env)
+    (tmp_path / "status.json").write_text(json.dumps(status), encoding="utf-8")
+    shim = bin_dir / "mise"
+    shim.write_text('#!/bin/sh\ncat "$STATUS_JSON"\n')
+    shim.chmod(0o755)
+    return subprocess.run(
+        ["bash", str(LAND.parent / "land-dotfiles"), "--check", "--strict", str(main)],
+        capture_output=True,
+        text=True,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
+
+
+def test_strict_dotfiles_check_is_an_allowlist_and_fails_on_orphans(tmp_path) -> None:
+    """A rollout-blocking strict check passes only known-healthy states; an unknown state or an orphan fails."""
+    ok = {
+        "files": [
+            {"target": "~/.a", "state": "applied"},
+            {"target": "~/.b", "state": "absent"},
+        ],
+        "edits": [],
+    }
+    assert _land_dotfiles_strict(tmp_path / "ok", ok).returncode == 0
+    unknown = {"files": [{"target": "~/.a", "state": "would_remove"}], "edits": []}
+    proc = _land_dotfiles_strict(tmp_path / "unknown", unknown)
+    assert proc.returncode == 1 and "~/.a=would_remove" in proc.stderr + proc.stdout
+    orphan = {
+        "files": [{"target": "~/.a", "state": "applied"}],
+        "edits": [],
+        "orphaned": [{"target": "~/.old"}],
+    }
+    proc = _land_dotfiles_strict(tmp_path / "orphan", orphan)
+    assert proc.returncode == 1 and "~/.old=orphaned" in proc.stderr + proc.stdout
+    assert (
+        "dot apply --prune" in proc.stderr + proc.stdout
+    )  # dot apply alone never clears an orphan
+    stateless = {"files": [{"target": "~/.a"}], "edits": []}
+    assert (
+        _land_dotfiles_strict(tmp_path / "stateless", stateless).returncode == 1
+    )  # fail closed

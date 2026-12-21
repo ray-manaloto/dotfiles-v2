@@ -44,8 +44,10 @@ enforced by an `hk` step or a `mise` doctor check.
 - **Port ledger:** Check `docs/port-ledger.json` (`mise run ports:check`)
   before building anything ported from a sunset repo; update it in the same PR.
 - **Scheduled maintenance:** `maintenance:daily` applies `host:prune` and 90-day
-  agentsview retention at `DOTFILES_MAINTENANCE_HOUR` (default 04:00 local; hourly
-  triggers on Mac/VM pitchfork and the pc timer), and the Mac `host:reclaim`
+  agentsview retention once a day, preferring `DOTFILES_MAINTENANCE_HOUR` (default 04:00 local;
+  hourly triggers on Mac/VM pitchfork and the pc timer; it runs when the last success is 20h+ old and
+  before the latest slot, so a missed slot catches up), records each run, and the doctor rows
+  `maintenance-last-run` and `mise-cache-writable` fail on a failed, stale or blocked run; the Mac `host:reclaim`
   schedule passes `--enforce-cap` so the BuildKit cap runs at >=85% disk under the
   `docker-build` lock (`docs/fleet-registry.md`).
 - **Agent communication:** Queue all OpenWiki / `knowledge-base-v2` addition
@@ -63,8 +65,8 @@ enforced by an `hk` step or a `mise` doctor check.
   block). Install the official `agentsview-finding-history` skill via
   `agentsview skills install --harness agents`, and mirror
   `mise skills sync --global --prune` (`aube`, `communique`, `flint`, `fnox`,
-  `hk-configure`, `hk-debug`, `pitchfork`, `usage`) into `~/.claude/skills/` via
-  `bootstrap:skills`.
+  `hk-configure`, `hk-debug`, `mbx`, `mise`, `packslip`, `pitchfork`, `usage`) into
+  `~/.claude/skills/` via `bootstrap:skills`.
 - **Hooks & checks:** Add a doctor check to its topic file `mise/conf.d/doctor-<topic>.toml`
   (never root `mise.toml`; a user-global check goes in
   `unix/home/.config/mise/conf.d/doctor-<topic>.toml`, never its `config.toml`; a name defined twice is silently overridden, so the

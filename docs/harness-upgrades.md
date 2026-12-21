@@ -1,7 +1,7 @@
 # Harness upgrades and the release event
 
 `claude`, `codex`, `opencode` and `agy` are installed by their native installers (`bootstrap:<tool>`), so neither mise nor
-Renovate sees new releases. `mise run bootstrap:upgrade` closes that gap on every environment.
+the mise upgrade groups see new releases. `mise run bootstrap:upgrade` closes that gap on every environment.
 
 ## What runs, and where
 
@@ -17,7 +17,7 @@ Renovate sees new releases. `mise run bootstrap:upgrade` closes that gap on ever
    `bootstrap:<tool> --upgrade`. Upstream latest comes from public endpoints that need no secret
    (`unix/home/.config/mise/lib/deps_audit/harness_versions.py`): the Claude release bucket, GitHub `openai/codex`, the
    opencode update API and the Antigravity updater manifest for this platform. zcode has no native installer, so mise and
-   Renovate cover it.
+   the mise upgrade tools group cover it.
 2. **Announce** (the `--scheduled` run on the Mac host only, so pc, the VM and manual runs neither repeat it nor move the state) when the upstream latest is newer than the last version <!-- env-policy: ok one scheduled announcer owns the state, a mechanism -->
    announced on this machine. The first sight of a tool only records a baseline. The announcement is
    `dev.dotfiles-v2.release.detected` through `tasks/py/event_source.py` `emit()`, with data
@@ -58,7 +58,7 @@ at the end). In-container runs are not `--scheduled`, so they never emit release
 A weekly unattended `container:up --target all` is deliberately not scheduled: `container:up` force-removes and
 recreates the container, which would kill live agent sessions inside it (for example the knowledge-base lead in the pc
 container). It needs a build-only or idle-checked mode first; until then refresh containers with `mise run container:up`
-when no session is running. Renovate already bumps the pinned base digest.
+when no session is running. The `docker` mise upgrade group already bumps the pinned base digest.
 
 ## Not covered
 

@@ -9,6 +9,7 @@ from collections import namedtuple
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1054,6 +1055,48 @@ def test_scheduled_cap_rechecks_disk_after_the_age_prune(
 def test_enforce_cap_needs_scheduled(capsys) -> None:
     assert cli.reclaim_main(["--enforce-cap"]) == 2
     assert "--enforce-cap needs --scheduled" in capsys.readouterr().err
+    assert cli.reclaim_main(["--cap-now"]) == 2
+    assert "--cap-now needs --scheduled" in capsys.readouterr().err
+
+
+def test_cap_now_ignores_the_disk_level_but_not_the_cache_size(registry) -> None:
+    """#869: the pc:update window trims a cache over the cap at any disk use, at plan and at apply time."""
+    r = registry.retention
+    target = core.Target(FleetHost.PC, [], local=True)
+    over = f"Total: {r.build_cache_max_used_gb + 10}GiB\n"
+    cool = core._reading("/x", 1000, 700, 300, r)  # 70% used: below warn
+    reason, cache = reclaim.cap_decision(
+        target, FakeRunner({"buildx du": (0, over, "")}), r, cool, any_level=True
+    )
+    assert reason is None and cache
+    reason, _ = reclaim.cap_decision(
+        target, FakeRunner({"buildx du": (0, over, "")}), r, None, any_level=True
+    )
+    assert reason is None  # no disk reading needed
+    reason, _ = reclaim.cap_decision(
+        target,
+        FakeRunner({"buildx du": (0, "Total: 5GiB\n", "")}),
+        r,
+        cool,
+        any_level=True,
+    )
+    assert reason and "under the 80 GiB cap" in reason
+    gate = cli._scheduled_cap_gate(
+        target,
+        FakeRunner({"buildx du": (0, over, "")}),
+        r,
+        lambda _path: SimpleNamespace(total=1000, used=700, free=300),
+        cap_now=True,
+    )
+    cap_action = reclaim.ReclaimAction.model_construct()
+    assert gate(cap_action) is None
+    strict = cli._scheduled_cap_gate(
+        target,
+        FakeRunner({"buildx du": (0, over, "")}),
+        r,
+        lambda _path: SimpleNamespace(total=1000, used=700, free=300),
+    )
+    assert "waits for disk" in (strict(cap_action) or "")
 
 
 @pytest.mark.parametrize(
@@ -1504,6 +1547,85 @@ def test_failure_keeps_the_real_error_and_the_tail_not_the_footer() -> None:
     assert done.output_tail[-1].endswith("for more information")
     assert len(done.output_tail) == 3
     assert len(runner.calls) == 1
+
+
+def _mise_eacces(entry: Path) -> str:
+    return (
+        f"INFO  pruning {entry}\n"
+        f"   0: failed to remove: {entry}\n"
+        "   1: Permission denied (os error 13)\n"
+    )
+
+
+def _eacces_cache(tmp_path: Path) -> Path:
+    cache = tmp_path / "mise-cache"
+    (cache / "ruff" / "0.15.11").mkdir(parents=True)
+    (cache / "ruff" / "0.15.11" / "bin_paths-1.msgpack.z").write_bytes(b"x")
+    return cache
+
+
+def test_root_owned_mise_cache_is_skipped_with_its_fix(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#1118: entries another user owns are reported with the chown line, not failed."""
+    cache = _eacces_cache(tmp_path)
+    (cache / "mine").mkdir()
+    foreign = {
+        cache / "ruff" / "0.15.11",
+        cache / "ruff" / "0.15.11" / "bin_paths-1.msgpack.z",
+    }
+    real_lstat = Path.lstat
+
+    def lstat(self: Path):  # the two ruff entries are "root-owned"
+        st = real_lstat(self)
+        if self in foreign:
+            return os.stat_result(
+                (st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 0, *tuple(st)[5:10])
+            )
+        return st
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    runner = FakeRunner(
+        {
+            "mise cache prune": (1, "", _mise_eacces(cache / "ruff" / "0.15.11")),
+            "mise cache path": (0, f"{cache}\n", ""),
+        }
+    )
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])], runner
+    )
+    assert done.status is ReclaimStatus.SKIPPED
+    note = done.note or ""
+    assert note.startswith(f"2 entries in {cache} are owned by another user")
+    assert str(cache / "ruff" / "0.15.11") in note and "mine" not in note
+    assert note.endswith(f'sudo chown -R "$(id -un)" {cache}')
+    assert done.rc == 1
+    # The same foreign entries do not excuse a Permission denied on an entry they do not explain.
+    runner = FakeRunner(
+        {
+            "mise cache prune": (1, "", _mise_eacces(cache / "mine")),
+            "mise cache path": (0, f"{cache}\n", ""),
+        }
+    )
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])], runner
+    )
+    assert done.status is ReclaimStatus.FAILED
+
+
+def test_mise_cache_eacces_without_foreign_entries_still_fails(tmp_path: Path) -> None:
+    cache = _eacces_cache(tmp_path)
+    runner = FakeRunner(
+        {
+            "mise cache prune": (1, "", _mise_eacces(cache / "ruff" / "0.15.11")),
+            "mise cache path": (0, f"{cache}\n", ""),
+        }
+    )
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])], runner
+    )
+    assert done.status is ReclaimStatus.FAILED
+    assert "Permission denied" in (done.note or "")
 
 
 def test_tail_is_bounded() -> None:

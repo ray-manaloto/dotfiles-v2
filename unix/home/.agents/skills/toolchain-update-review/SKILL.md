@@ -23,7 +23,7 @@ mise run deps:audit --json             # Online upstream latest-version & compar
 
 Check every reported category:
 
-1. **`mise` core binary + OCI + `packslip` pin:** root `mise.toml` `min_version`, global `config.toml` `min_version`, Dockerfile digest-pinned `ghcr.io/jdx/mise`, `tasks/vm/up` `MISE_VER` & `packslip` pin, `tasks/env/doctor`, `AGENTS.md`, and `mise-bootstrap-ops` skill.
+1. **`mise` core binary + OCI:** root `mise.toml` `min_version` and global `config.toml` `min_version` (the floor `host:mise-install` installs), Dockerfile digest-pinned `ghcr.io/jdx/mise`, `tasks/env/doctor`, `AGENTS.md`, and `mise-bootstrap-ops` skill.
 2. **All global & OS-specific `config*.toml` tools:** macOS, Linux, container, VM, `apt:*`, `brew:*`, `github:*`, `npm:*`, `aqua:*`, `packslip:*`. Verify registry short names (zero backend opt-outs) and `prerelease = true` on hyphenated npm versions.
 3. **`uv` / `pyproject.toml` & `uv.lock`:** inspect `[project].dependencies` and `[dependency-groups]` for security/compatibility bumps (`uv lock --upgrade-package ...` when upgrading).
 4. **OCI base digests:** `ubuntu:26.10` and `ghcr.io/jdx/mise` in Dockerfile (`docker buildx imagetools inspect` before bumping).
@@ -73,7 +73,7 @@ Check every reported category:
 
 ## Step 4: Release-Notes Adoption (new features, not just safe bumps)
 
-Run after a Renovate bump lands or the lead asks for a feature sweep. Step 2 asks "is this bump safe"; this step asks "what did upstream ship that we should adopt". The collector is deterministic and zero-LLM; judgment starts at the table.
+Run after a mise upgrade pull request lands or the lead asks for a feature sweep. Step 2 asks "is this bump safe"; this step asks "what did upstream ship that we should adopt". The collector is deterministic and zero-LLM; judgment starts at the table.
 
 1. **Collect.** `mise run deps:release-delta --json` (one tool: `--tool mise`; re-read a window: `--tool <id> --from <ver>`). Tools, repos, keywords and `last_reviewed` live in the mise asset `release-review-tools.json`. Per tool it returns every stable release newer than `last_reviewed` (oldest first), the breaking lines, PR links, and keyword hits with the repo files that use each key. `rc 2` or an `error` item means the upstream was unreadable: fix that first. `truncated` means releases were dropped (window ended before `last_reviewed`, or more than 20 newer), so read the gap with `gh release list`.
 2. **Map.** For every `breaking` line, open each file in its `repo_files` (a breaking token with `repo_file_count: 0` is cleared evidence, not a finding). For every feature in `notes` that touches a keyword hit, or replaces a custom script, task, or workaround of ours, name the file it would change. Re-grep with `git grep` for any key the collector missed. Confirm syntax in the release PRs and `ctx7` docs (find-docs skill) before claiming it works; `last30days` and `gh issue` searches add field reports for risky items. Cap feature candidates at about 10 per tool; every breaking line still gets a row.
@@ -83,4 +83,4 @@ Run after a Renovate bump lands or the lead asks for a feature sweep. Step 2 ask
 
 Done when every `breaking` line is either cleared (no repo files) or listed in the table with its files, the table exists for each tool with a delta, and `--mark-reviewed` is committed.
 
-Recurrence: run this step by hand after each Renovate bump PR. A scheduled run belongs in mise (`[bootstrap.*]`) or pitchfork (`cron`) and needs owner approval first.
+Recurrence: run this step by hand after each mise upgrade pull request. A scheduled run belongs in mise (`[bootstrap.*]`) or pitchfork (`cron`) and needs owner approval first.

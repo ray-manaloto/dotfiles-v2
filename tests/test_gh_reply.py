@@ -1,4 +1,4 @@
-"""gh:reply posts only a review-thread reply or an issue comment in the pinned repository, and refuses the rest with exit 2."""
+"""gh:reply posts only a review-thread reply or an issue comment in one ray-manaloto repository, and refuses the rest with exit 2."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def _caller_dir(tmp_path, monkeypatch):
 
 
 def test_review_thread_reply_endpoint():
-    what, path = gr.endpoint("578", "4813459899", None)
+    what, path = gr.endpoint("578", "4813459899", None, "ray-manaloto/dotfiles-v2")
     assert (
         path == "repos/ray-manaloto/dotfiles-v2/pulls/578/comments/4813459899/replies"
     )
@@ -31,8 +31,8 @@ def test_review_thread_reply_endpoint():
 
 
 def test_issue_comment_endpoint():
-    _, path = gr.endpoint(None, None, "578")
-    assert path == "repos/ray-manaloto/dotfiles-v2/issues/578/comments"
+    _, path = gr.endpoint(None, None, "578", "ray-manaloto/knowledge-base-v2")
+    assert path == "repos/ray-manaloto/knowledge-base-v2/issues/578/comments"
 
 
 @pytest.mark.parametrize(
@@ -52,7 +52,7 @@ def test_issue_comment_endpoint():
 )
 def test_refused_forms(pr, cid, issue, why):
     with pytest.raises(gr.Refused, match=why):
-        gr.endpoint(pr, cid, issue)
+        gr.endpoint(pr, cid, issue, "ray-manaloto/dotfiles-v2")
 
 
 def test_body_file_rules(tmp_path):
@@ -117,9 +117,77 @@ def test_main_refuses_with_exit_2(tmp_path, capsys):
     )
     assert "refused" in capsys.readouterr().err
     assert gr.main(["--issue", "1", "--body-file", str(tmp_path / "nope")]) == 2
-    with pytest.raises(SystemExit) as exc:
-        gr.main(["--issue", "1", "--body-file", str(body), "--repo", "evil/x"])
-    assert exc.value.code == 2  # an unknown flag, so no other repository can be named
+    capsys.readouterr()
+    assert gr.main(["--issue", "1", "--body-file", str(body), "--repo", "evil/x"]) == 2
+    assert "--repo must be ray-manaloto/<name>" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "repo",
+    [
+        "evil/x",
+        "ray-manaloto",
+        "ray-manaloto/",
+        "ray-manaloto/.",
+        "ray-manaloto/..",
+        "ray-manaloto/a/b",
+        "ray-manaloto/x.git",
+        "ray-manaloto/a?x=1",
+        "ray-manaloto/a b",
+        "Ray-Manaloto/x",
+        "ray-manaloto/x\n",
+    ],
+)
+def test_repo_outside_the_org_or_malformed_is_refused(repo):
+    with pytest.raises(gr.Refused, match="--repo must be"):
+        gr.repository(repo)
+
+
+def test_explicit_repo_is_used_as_given():
+    assert gr.repository("ray-manaloto/hk-config") == "ray-manaloto/hk-config"
+
+
+def _origin(url: str, rc: int = 0):
+    def fake_run(cmd, **_):
+        assert cmd[:2] == ["git", "-C"] and cmd[3:] == ["remote", "get-url", "origin"]
+        return subprocess.CompletedProcess(cmd, rc, url + "\n", "")
+
+    return fake_run
+
+
+@pytest.mark.parametrize(
+    ("url", "repo"),
+    [
+        (
+            "git@github.com:ray-manaloto/knowledge-base-v2.git",
+            "ray-manaloto/knowledge-base-v2",
+        ),
+        ("https://github.com/ray-manaloto/cpp-core", "ray-manaloto/cpp-core"),
+        ("ssh://git@github.com/ray-manaloto/hk-config.git", "ray-manaloto/hk-config"),
+    ],
+)
+def test_default_repo_is_the_caller_origin(url, repo):
+    assert gr.repository(None, run=_origin(url)) == repo
+
+
+@pytest.mark.parametrize(
+    ("url", "rc"),
+    [
+        ("git@github.com:someone-else/x.git", 0),
+        ("https://x-access-token:t@github.com/ray-manaloto/x.git", 0),
+        ("https://gitlab.com/ray-manaloto/x.git", 0),
+        ("", 2),
+    ],
+)
+def test_default_repo_refuses_a_foreign_or_missing_origin(url, rc):
+    with pytest.raises(gr.Refused, match="pass --repo"):
+        gr.repository(None, run=_origin(url, rc))
+
+
+def test_default_repo_needs_a_caller_checkout(monkeypatch):
+    monkeypatch.delenv("DOTFILES_CALLER_DIR", raising=False)
+    with pytest.raises(gr.Refused, match="no caller checkout"):
+        gr.repository(None)
 
 
 def test_main_posts_and_reports_the_url(tmp_path, monkeypatch, capsys):
@@ -151,15 +219,70 @@ def test_main_posts_and_reports_the_url(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(gr, "_load_ref_publish", lambda: FakeRp)
     monkeypatch.setattr(gr, "post", fake_post)
-    assert gr.main(["--pr", "9", "--comment-id", "7", "--body-file", str(body)]) == 0
+    assert (
+        gr.main(
+            [
+                "--pr",
+                "9",
+                "--comment-id",
+                "7",
+                "--repo",
+                "ray-manaloto/knowledge-base-v2",
+                "--body-file",
+                str(body),
+            ]
+        )
+        == 0
+    )
     assert calls == [
         (
-            "repos/ray-manaloto/dotfiles-v2/pulls/9/comments/7/replies",
+            "repos/ray-manaloto/knowledge-base-v2/pulls/9/comments/7/replies",
             "Thanks, fixed.",
             "/abs/gh",
         )
     ]
     assert "https://github.com/x/y#c1" in capsys.readouterr().out
+
+
+def test_dry_run_resolves_everything_and_posts_nothing(tmp_path, monkeypatch, capsys):
+    body = tmp_path / "b.md"
+    body.write_text("Thanks, fixed.")
+
+    class FakeRp:
+        Refused = RuntimeError
+
+        @staticmethod
+        def _resolve_tool(name, **_):
+            return "/lease/gh"
+
+        @staticmethod
+        def _tool_env(env, tool):
+            return env
+
+        @staticmethod
+        def _sanitized_env():
+            return {}
+
+    def no_post(*_a, **_k):
+        raise AssertionError("dry run must not post")
+
+    monkeypatch.setattr(gr, "_load_ref_publish", lambda: FakeRp)
+    monkeypatch.setattr(gr, "post", no_post)
+    argv = [
+        "--issue",
+        "4",
+        "--repo",
+        "ray-manaloto/hk-config",
+        "--body-file",
+        str(body),
+        "--dry-run",
+    ]
+    assert gr.main(argv) == 0
+    out = capsys.readouterr().out
+    assert (
+        "POST repos/ray-manaloto/hk-config/issues/4/comments" in out
+        and "/lease/gh" in out
+    )
 
 
 def test_body_file_cannot_exfiltrate_a_file_outside_the_body_roots(

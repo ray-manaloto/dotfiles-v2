@@ -104,6 +104,7 @@ def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
     git(main, "add", ".gitignore")
     git(main, "commit", "-q", "-m", "i")
     git(main, "worktree", "add", "-q", "-b", "wt/fixture", str(wt))
+    (wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "PID"\n')
     (wt / ".planning/PID").mkdir(parents=True)
     plan = "## Errors Encountered\n| Error | Resolution |\n|---|---|\n"
     (wt / ".planning/PID/task_plan.md").write_text(
@@ -195,6 +196,7 @@ esac
     (bindir / "mise").write_text(
         f"""#!/bin/sh
 echo "mise $*" >> '{calls}'
+case "$*" in *pr:land*) echo "land pin=$PLAN_ID hook=$SHIPKIT_PLAN_ID" >> '{calls}' ;; esac
 case "$*" in *learn:propose*) echo '{{"proposal_id": "prop-fixture1"}}' ;; esac
 case "$*" in *learn:record-review*)
   if [ ! -e '{fx}/norecord' ]; then
@@ -431,7 +433,8 @@ def test_parse_ack_ids_splits_commas_and_rejects_text():
 
 def test_resolve_plan_id_prefers_mise_local_toml(tmp_path, monkeypatch):
     monkeypatch.setenv("PLAN_ID", "inherited")
-    assert pf.resolve_plan_id(str(tmp_path)) == "inherited"
+    with pytest.raises(pf.Fail, match="PLAN_ID"):
+        pf.resolve_plan_id(str(tmp_path))
     (tmp_path / "mise.local.toml").write_text('[env]\nPLAN_ID = "pinned"\n')
     assert pf.resolve_plan_id(str(tmp_path)) == "pinned"
     monkeypatch.delenv("PLAN_ID")
@@ -819,6 +822,26 @@ def test_openai_docs_only_fork_and_private_skip_cleanly(tmp_path):
     assert r.returncode == 0 and "private repository" in r.stdout
 
 
+def test_openai_skips_the_upgrade_worker_without_dispatching(tmp_path):
+    f = make_fx(tmp_path)
+    view = json.loads((f.fx / "view.json").read_text())
+    worker = {"is_bot": True, "login": "app/ray-manaloto-mise-upgrade"}
+    f.put("view.json", {**view, "author": worker})
+    f.put("runs.json", {"workflow_runs": []})
+    result = finish(f, *NO_NEW)
+    assert result.returncode == 0, result.stderr
+    assert "D61" in result.stdout and "actions/workflows" not in f.log()
+
+
+def test_openai_still_requires_review_for_the_agents_app(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("runs.json", {"workflow_runs": []})
+    view = json.loads((f.fx / "view.json").read_text())
+    agent = {"is_bot": True, "login": "app/ray-manaloto-agents"}
+    f.put("view.json", {**view, "author": agent})
+    assert "OpenAI review missing" in finish(f, *NO_NEW, "--dry-run").stdout
+
+
 def test_openai_agent_instruction_markdown_is_still_reviewed(tmp_path):
     f = make_fx(tmp_path)
     f.put("runs.json", {"workflow_runs": []})
@@ -895,7 +918,8 @@ def test_plan_id_comes_from_mise_local_toml_before_the_environment(tmp_path):
     (f.wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "PID"\n')
     r = finish(f, *NO_NEW, env=env_for(f, PLAN_ID="WRONG"))
     assert r.returncode == 0, r.stderr
-    assert "--plan-id PID" in f.log() and "ignoring inherited WRONG" in r.stdout
+    assert "--plan-id PID" in f.log() and "ignoring inherited value" in r.stderr
+    assert "land pin=PID hook=PID" in f.log()
 
 
 def test_record_review_gets_absolute_plan_path_and_repo_root(tmp_path):
@@ -1360,3 +1384,37 @@ def test_pending_bot_comments_count_a_reply_by_a_human_or_our_agent_app_only() -
     assert ids(early_app_reply) == [1]  # posted before the comment it answers
     assert ids(other_thread) == [1]  # a different thread
     assert ids(human_reply) == []
+
+
+def seed_red_sync(f: Fx) -> None:
+    receipts = f.state / "dotfiles-v2" / "lockstep"
+    receipts.mkdir(parents=True)
+    red = {
+        "run_id": "r1",
+        "sha": "a" * 40,
+        "ref": "main",
+        "status": "failed",
+        "finished_unix_ns": 1,
+        "targets": {"pc": {"status": "failed", "rc": 1}},
+    }
+    (receipts / "last.json").write_text(json.dumps(red))
+
+
+def test_red_main_sync_refuses_the_merge_and_the_lead_flag_passes(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("repo.json", {"nameWithOwner": pf.SYNC_REPO, "isPrivate": False})
+    seed_red_sync(f)
+    refused = finish(f, *NO_NEW)
+    assert refused.returncode == 1 and not merged(f)
+    assert "run r1" in refused.stderr and "mise run sync:all`" in refused.stderr
+    dry = finish(f, *NO_NEW, "--dry-run")
+    assert dry.returncode == 0 and "WARNING (a real run would refuse)" in dry.stdout
+    flags = (
+        "--red-sync-run",
+        "r1",
+        "--red-sync-reason",
+        "this merge is the fix for the red run",
+    )
+    passed = finish(f, *NO_NEW, *flags)
+    assert passed.returncode == 0, passed.stderr
+    assert "RED-SYNC OVERRIDE" in passed.stdout and merged(f)

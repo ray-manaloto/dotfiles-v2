@@ -99,8 +99,12 @@ used layers that the next large image build needs; a scheduled run enforces it o
 `disk_warn_percent`, and only when the cache is over the cap (both re-checked right before the cap
 runs, after the earlier prunes), under the `docker-build` lock that
 Mac build sites hold through `mac_build_guard`, so a running build makes it skip instead of evicting
-warm layers. The pc timer does not pass the flag: pc builds run from another HOME or inside dev
-containers and share no lock with pc's reclaim. It removes no
+warm layers. The pc timer passes it too and runs hourly (#869, owner ruling 2026-12-20): pc builds run from
+another HOME or inside dev containers and share no lock with pc's reclaim, so a cap there can cost a running build
+warmth, never correctness; below `disk_warn_percent` the hourly run is a cheap check. `--cap-now` drops the disk-level
+condition (the cache must still be over the cap); only `pc:update` passes it, between stopping the containers and
+`omarchy update`, so the nightly snapshot captures a trimmed cache. Drop that step once the `pc-containerd-subvolume`
+row is green. It removes no
 container, image or volume of any kind, dangling images included. Its report lists the removal
 candidates an interactive `host:reclaim --apply` would take; for the full inventory and drift, run
 `fleet:status`. It exits 0 inside a dev container or on a machine that is not a fleet host (see
@@ -112,21 +116,53 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
 | Host | Declared in | When |
 |---|---|---|
 | Mac host and VM | `unix/home/.config/pitchfork/config.toml` (`[daemons.host-reclaim]`, cron) | Daily at 04:41 |
-| pc | `unix/home/.config/mise/config.pc.toml` (`host-reclaim` and `host-reclaim-timer`, installed as `~/.config/systemd/user/dev.mise.host-reclaim.service` and `dev.mise.host-reclaim-timer.timer` by `pc:apply-system`) | 30 min after boot, then daily |
+| pc | `unix/home/.config/mise/config.pc.toml` (`host-reclaim` and `host-reclaim-timer`, installed as `~/.config/systemd/user/dev.mise.host-reclaim.service` and `dev.mise.host-reclaim-timer.timer` by `pc:apply-system`); pc renders the pitchfork config as a template that leaves `[daemons.host-reclaim]` out, so systemd is its only scheduler | Hourly at :37 (+ up to 5 min), `Persistent=true` |
+
+### Event-driven and native BuildKit cleanup on pc (#869)
+
+- **After every image build.** The lock-step sync (`ctr-mac`, `ctr-pc`) and `container:up --project` on pc run
+  `tasks/py/build_cache_cleanup.py`: `buildx prune --max-used-space` (pc: `build_cache_max_used_gb` with
+  `exec.cachemount` records kept, skipped while any record is in use; Mac: 20 GB as before), then `image rm` of the
+  image the build replaced, only when it is dangling and no container uses it.
+- **Declared GC.** `config.pc.toml` declares `/etc/docker/daemon.json` with `builder.gc` (reserve 30GB, max 80GB =
+  the registry cap, min-free 100GB). It is runner-affecting: apply it with
+  `mise run pc:apply-system --apply --allow-runner-change` while the slots are idle; dockerd reads it at start, so
+  restart dockerd in a drained window. The live row `buildkit-gc-policy` compares `docker buildx inspect` with it.
 
 ### Maintenance umbrella
 
 `maintenance:daily` runs `host:prune --apply` and `maintenance:agentsview-retention --apply`
-(90-day agentsview retention, then `db compact`) on the fleet host. It also runs the read-only
+(90-day agentsview retention, then `db compact`) on the fleet host. Where a running agentsview daemon owns the
+archive (the hub on `pc`), `session prune` cannot open it and agentsview has no prune through the daemon: the leaf
+prints `BLOCKED` and `DEFERRED until <date>`, prunes and compacts nothing, and an applying run fails once that date has passed
+(refs #1004; the deliberate run is `agentsview:maintenance --apply`, which stops and restarts the daemon). It also runs the read-only
 `gh:login-check` (owner `gh` login scopes and email probe, `docs/secrets.md`), so a narrowed or expired login fails the
-day's run. The Mac/VM pitchfork cron and the pc systemd timer both fire **hourly**, and the task gates on the local hour in
-`DOTFILES_MAINTENANCE_HOUR` (`config.toml` `[env]`, default `4` = 04:00 local), because a cron
-expression cannot read a config key. One key therefore controls every host. `host:prune` fails
-closed when the native prune probe is blocked (a stale uv receipt), so the schedule surfaces the
-break instead of skipping it; `mise run host:prune --allow-prune-skip` restores the old exit 0 for
-provisioning paths (`vm:up`, `vm:sync`). The agentsview leaf runs only the real binary (never the
-`session` hub wrapper), never touches `remote-mirrors`, and skips when the daemon is incompatible
-or the archive needs the writable daemon upgrade.
+day's run. The Mac/VM pitchfork cron and the pc systemd timer both fire **hourly**; the runner
+(`lib/maintenance_daily.py`) takes a lock and runs only when due: the last successful applying run is
+at least 20h old and older than the latest `DOTFILES_MAINTENANCE_HOUR` slot (`config.toml` `[env]`,
+default `4` = 04:00 local). A Mac asleep at 04:00 therefore catches up on wake and drifts back to
+04:00 the next day, a failed run retries 6h later, and pc's duplicate trigger is a no-op. Every leaf
+runs even when an earlier one fails, and each run (preview or apply) appends one record to
+`~/.local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl` with each step's exit code,
+last output lines and fix; `host:reclaim` keeps its own record in `fleet/host-reclaim.log.jsonl`.
+The doctor row `maintenance-last-run` fails on a fleet host when this host's last applying run of
+either job failed or is older than 26h, naming the step and its fix; `mise-cache-writable` fails on
+any mise cache entry another user owns (left by a past mise run under sudo) and prints the `sudo chown -R` line.
+Such entries no longer fail the cleanup itself (#1118): when the mise cache prune stops on them, `host:reclaim`
+records the action as skipped and `host:prune` prints a `WARN`, both naming the entries and the same fix.
+macOS sudo keeps the caller's HOME, so `config.macos.toml` installs `/etc/sudoers.d/dotfiles-v2-set-home`
+(`Defaults always_set_home`, as Linux sudo already behaves) and the row `sudo-resets-home` fails while it is
+missing; the hk step `sudo-mise-home` refuses any new sudo that runs mise without `-H` or a `HOME=`.
+`host:prune` collects every failed step (`mise prune --configs`, cache prune, reshim) and exits
+non-zero at the end instead of aborting the later sections. It fails closed when the native prune
+probe or its reference check is blocked, so the schedule surfaces the break instead of skipping it;
+`mise run host:prune --allow-prune-skip` restores exit 0 for that case on provisioning paths
+(`vm:up`, `vm:sync`). The reference check is per candidate: a referenced version keeps only itself,
+mise's own version-prefix links (`installs/tombi/1.11 -> ./1.11.4`) are not references, and a process
+whose cwd and executable its own user cannot read (pc's `sshd-session`) holds none. The agentsview
+leaf runs only the real binary (never the `session` hub wrapper), never touches `remote-mirrors`, and
+fails when the daemon is incompatible or the archive needs the writable daemon upgrade (restart the
+daemon).
 
 **Activation.** The routine landing sync does not install these. After this lands, the pitchfork
 daemon is picked up by `host:services` on the Mac and the VM, and the pc units need

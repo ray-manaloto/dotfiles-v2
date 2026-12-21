@@ -65,6 +65,8 @@ def test_project_sync_releases_lock_only_after_writes_stop(
         }
         restore_workspace() { echo restore >>calls; }
         release_project_lock() { echo release >>calls; }
+        project_lock_quiesce() { :; }
+        retain_project_lock() { echo retain >>calls; }
         trap finish_project_sync EXIT
         exit 1
     """
@@ -78,7 +80,9 @@ def test_project_sync_releases_lock_only_after_writes_stop(
     )
     assert result.returncode == 1
     expected = (
-        ["restore", "unpause", "release"] if failure == "checkout-stopped" else []
+        ["restore", "unpause", "release"]
+        if failure == "checkout-stopped"
+        else ["retain"]
     )
     if failure != "checkout-stopped":
         assert "retained path on pc (owner holder)" in result.stderr

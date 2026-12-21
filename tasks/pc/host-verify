@@ -41,8 +41,9 @@ if ! missing="$(mise -C "$HOME" ls --missing </dev/null 2>/dev/null)"; then
 	echo 'host-verify: `mise ls --missing` failed' >&2
 	exit 1
 fi
-# Same row filter as count_missing_tools in tasks/env/doctor: drop the `Tool ...` header and blank lines.
-missing="$(grep -v -e '^Tool[[:space:]]' -e '^[[:space:]]*$' <<<"${missing}" || true)"
+# Same row filter as count_missing_tools in tasks/env/doctor: drop the `Tool ...` header, blank lines and lazy
+# tools (`<version> (lazy)`, installed on first use).
+missing="$(grep -v -e '^Tool[[:space:]]' -e '^[[:space:]]*$' -e '[[:space:]](lazy)\([[:space:]]\|$\)' <<<"${missing}" || true)"
 if [[ -n ${missing} ]]; then
 	while IFS= read -r line; do
 		echo "host-verify: tool missing: ${line}" >&2

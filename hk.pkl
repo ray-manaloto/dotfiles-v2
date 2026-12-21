@@ -1,10 +1,10 @@
-// hk-config v2.0.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
+// hk-config v3.0.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
 amends
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/6abd3f86ae8edcf7c5c6c89067b38da53dbd281d/presets.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/7e2e6552f3bb9657499b6fec8488d5c9bb821356/presets.pkl"
 
 import "hk:/Builtins.pkl"
 import
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/6abd3f86ae8edcf7c5c6c89067b38da53dbd281d/helpers.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/7e2e6552f3bb9657499b6fec8488d5c9bb821356/helpers.pkl"
 
 recheck_after_fix = true
 
@@ -35,6 +35,7 @@ local const rrUpstream = List("unix/home/.config/mise/assets/pc/rr-5.9.0/zen_wor
 local const miseConfigGlobs =
   List(
     "docker/ubuntu/cuda/mise.toml",
+    "docker/ubuntu/llvm/mise.toml",
     "mise.toml",
     "mise.*.toml",
     "mise/**/mise.toml",
@@ -50,7 +51,6 @@ local const picked =
   helpers.pick(new Listing {
     "agnix"
     "betterleaks"
-    "jactionlint"
     "hadolint"
     "hk"
     "hygiene"
@@ -95,6 +95,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["zizmor"] = (githubActionsGroup.steps["zizmor"] as Step) {
     depends = List()
   }
+  ["arbitre"] = githubActionsGroup.steps["arbitre"]
   ["hadolint"] = (hadolintStep) {
     // hk 2.15 also matches prose such as docs/dockerfile-cache-layers.md.
     exclude = List(hadolintStep.exclude as String, "docs/**/*.md")
@@ -174,6 +175,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         glob =
           List(
             "docker/ubuntu/cuda/mise.toml",
+            "docker/ubuntu/llvm/mise.toml",
             "unix/home/.config/mise/config.toml",
             "unix/home/.config/mise/config.*.toml",
             "unix/home/.config/mise/conf.d/*.toml",
@@ -295,14 +297,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check =
       #"rc=0; for f in {{ files }}; do if [ -f "$f" ] && grep -q '^#USAGE ' "$f"; then usage lint -W -q "$f" || rc=1; fi; done; exit $rc"#
   }
-  ["jouet-rules"] = new Step {
-    glob =
-      List(
-        "unix/home/.config/jouet/rules/**/*.toml",
-        "unix/home/.config/jouet/rules/**/*.luau",
-      )
-    check = "python3 -I -B tasks/py/doctor_checks.py jouet-rules"
-  }
   ["pc-runner-config"] = new Step {
     glob =
       List(
@@ -401,6 +395,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "docker/ubuntu/Dockerfile",
         "tasks/vm/up",
         "tasks/pc/up",
+        "unix/home/.config/mise/tasks/host/mise-install",
         "tasks/env/doctor",
         ".github/workflows/*.yml",
         ".github/workflows/*.yaml",
@@ -508,6 +503,27 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "**/*.zsh",
       )
     check = "python3 -I -B tasks/py/swallowed_lookup_lint.py {{ files }}"
+  }
+  // A `mkdir` without -p whose exit status is tested (`if`/`while`/`until`, `!`, `&&`, `||`, also through docker exec
+  // or ssh) decides ownership: a lock or a one-time marker. uutils mkdir 0.10.0 (Ubuntu 26.04) gave two winners, so
+  // those claims use bash noclobber (#1074). Scans every non-Markdown file rg sees, hidden trees included. A bare
+  // `mkdir lock` under `set -e` and an `if` whose `mkdir` condition is on the next line are out of its reach; an
+  // `if` line counts only up to `then`/`do`. The frozen pre-kernel gate-slot fixture is the old design on
+  // purpose. rg exits 1 when clean; any other status fails. Allow a reviewed line with `mkdir-lock-ok: <reason>`.
+  ["mkdir-lock-lint"] = new Step {
+    check =
+      #"rc=0; rg -n --pcre2 --hidden -g '!.git' -g '!*.md' -g '!tests/fixtures/gate-slot-mkdir-v1/**' -g '!openwiki/**' -e '^(?!.*mkdir-lock-ok)(?!\s*(?:#|//))(?:\s*(?:if|elif|while|until)\s(?:(?!\b(?:then|do)\b).)*|.*(?:!|&&|\|\|)\s*\(?\s*)(?<![\w./$-])(?:(?:/usr)?/bin/)?mkdir(?![\w.-])(?!(?:\s+(?:-[-\w=]*|["\x27]?[0-7]{3,4}["\x27]?))*\s+(?:-[a-zA-Z]*p[a-zA-Z]*|--parents)(?![\w-]))' -e '^(?!.*mkdir-lock-ok)(?!\s*(?:#|//)).*(?<![\w./$-])(?:(?:/usr)?/bin/)?mkdir(?![\w.-])(?!(?:\s+(?:-[-\w=]*|["\x27]?[0-7]{3,4}["\x27]?))*\s+(?:-[a-zA-Z]*p[a-zA-Z]*|--parents)(?![\w-]))(?:[^;#|&]|[0-9]?>&[0-9-]?|&>)*(?:\|\||&&)' || rc=$?; [ "$rc" -ne 1 ] || exit 0; echo 'mkdir-lock-lint: a mkdir without -p decides ownership above (a lock or one-time marker). Claim it with bash noclobber, (set -C && : >"$f"), which is O_CREAT|O_EXCL: uutils mkdir 0.10.0 (Ubuntu 26.04) let two racing mkdirs both succeed (#1074). Allow a reviewed line with mkdir-lock-ok: <reason>' >&2; exit 1"#
+  }
+  // macOS sudo keeps the caller's HOME (stock sudoers: env_keep += "HOME MAIL"), so a sudo that runs mise without -H
+  // (or -i, or a HOME= assignment) writes root-owned entries into the user's mise cache, which agents then cannot
+  // prune (#1118). One PCRE over every file rg sees, comment lines excepted, binds the exemption to the flagged sudo:
+  // sudo [options] [env VAR=...] <.../mise>, sudo ... <anything> self-update, sudo bash|sh|zsh -c '...mise...', and
+  // `mise.run | sudo`. A sudo on a tool that resolves to a mise shim (sudo npm) is out of a text lint's reach; the
+  // macOS sudoers drop-in (config.macos.toml, doctor row sudo-resets-home) covers it. rg exits 1 when clean; any
+  // other status fails. Allow a reviewed line with `sudo-home-ok: <reason>`.
+  ["sudo-mise-home"] = new Step {
+    check =
+      #"rc=0; rg -n --pcre2 --hidden -g '!.git' -g '!openwiki/**' -g '!.planning/**' -e '^(?!\s*(?:#|//))(?!.*sudo-home-ok)(?:.*(?<![\w./$-])sudo(?:\s+(?!-[a-zA-Z]*[Hi][a-zA-Z]*(?![\w-])|--set-home|--login)(?:-[a-zA-Z]*[ugCDhprtTU]\s+\S+|-[-\w=]+))*(?:\s+env(?:\s+-\S+)*)?(?:\s+(?!HOME=)[A-Za-z_]\w*=\S*)*\s+(?:["\x27]?(?:\$\{?\w+\}?/|[\w.~/-]*/)?mise["\x27]?(?=$|[\s;&|)`"\x27])|["\x27]?(?!-)\S+["\x27]?\s+self-update\b|(?:/bin/)?(?:ba|z)?sh\s+-c\s+["\x27][^"\x27]*(?<![\w./-])mise(?![\w./-]))|.*mise\.run\S*\s*\|\s*sudo(?![\w-])(?![^|;&]*?(?:\s-[a-zA-Z]*[Hi][a-zA-Z]*(?![\w-])|\s--set-home|\s--login|\sHOME=)))' . || rc=$?; [ "$rc" -ne 1 ] || exit 0; echo 'sudo-mise-home: the sudo above runs mise as root with the caller HOME (macOS sudo keeps it), which leaves root-owned entries in the user mise cache (#1118); or rg failed. Use sudo -H (or sudo env HOME=/root on Linux guests); allow a reviewed line with sudo-home-ok: <reason>' >&2; exit 1"#
   }
   // Skill verification-altitude: every doctor check with a known-bad fixture under
   // tests/fixtures/doctor-canaries/ must fail on it (a check that cannot fail proves nothing), and each
@@ -665,9 +681,10 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.config/mise/assets/reviewer-plugins.json",
         "unix/home/.config/mise/lib/reviewer_plugins.py",
         "unix/home/.config/mise/tasks/bootstrap/reviewer-plugins",
+        "unix/home/.config/mise/tasks/bootstrap/repowise-guard",
         "unix/home/.config/mise/tasks/repowise/*",
         "unix/home/.config/mise/tasks/host/prune-codex-otel",
-        "unix/home/.config/opencode/opencode.json",
+        "unix/home/.config/mise/assets/opencode/common.json",
         "tasks/py/doctor_checks.py",
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py reviewer-plugins"
@@ -677,7 +694,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       List(
         "unix/home/.config/mise/config.pc.toml",
         "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
-        ".github/renovate.json5",
+        "mise.toml",
         "tasks/py/pc_update.py",
         "tasks/py/doctor_checks.py",
       )
@@ -694,7 +711,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check = "python3 -I -B tasks/py/doctor_checks.py codex-catalog-warmer"
   }
   // Live host (skipped in CI / DOTFILES_DOCTOR_SCOPE=repo): when anything that feeds Codex hooks changes, re-check
-  // hook trust and report stale-session pids.
+  // hook trust and report stale-session pids. In a linked worktree live hooks are judged against the deployed
+  // declaration, so a branch adding a hook can commit (docs/codex-hook-trust.md, Wiring).
   ["codex-hooks-live"] = new Step {
     glob =
       List(
@@ -754,7 +772,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.config/mise/assets/codex/config-common.toml",
         "unix/home/.config/mise/assets/mcp-policy.json",
         "unix/home/.config/mise/assets/reviewer-plugins.json",
-        "unix/home/.config/opencode/opencode.json",
+        "unix/home/.config/mise/assets/opencode/common.json",
         "unix/home/.gemini/config/mcp_config.json",
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py mcp-policy"
@@ -790,6 +808,37 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check =
       #"c="$(git rev-parse --git-common-dir)/config"; test -z "$(git config --file "$c" --get-all core.worktree)" || { echo 'core.worktree is set in shared .git/config' >&2; exit 1; }; test "$(git config --file "$c" --type=bool --get core.bare || echo false)" = false || { echo 'core.bare=true in shared .git/config breaks the main checkout; run: git --git-dir=<main>/.git config core.bare false' >&2; exit 1; }"#
   }
+  // Land-route guards (refs #1004: on 2026-12-19 a guest land was refused while its doctor check passed). Inside a
+  // mise task PATH starts with mise's command-wrappers, and shipkit's hooks and git's credential helper run without
+  // MISE_DATA_DIR, so a name that mise wraps cannot start there. Each rg exits 1 when clean; any other status fails.
+  // 1. The managed git config names every credential helper by path (`!\"$HOME/...` or `!/...`), never by a bare name.
+  ["credential-helper-path"] = new Step {
+    glob = List("unix/home/.config/git/config")
+    check =
+      #"rc=0; rg -n -P '^\s*helper\s*=\s*(?!!\\"\$HOME/|!/)\S' unix/home/.config/git/config || rc=$?; [ "$rc" -ne 1 ] || exit 0; echo 'credential-helper-path: name the helper by path (!\"$HOME/...\" or !/...): git resolves a bare name on its caller PATH, where a mise task puts command-wrappers first' >&2; exit 1"#
+  }
+  // 2. No `[wrappers.<name>]` name is called bare by a credential helper or by a hook shipkit runs (.shipkit.toml).
+  ["wrapper-name-callers"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/config*.toml",
+        "unix/home/.config/git/config",
+        ".shipkit.toml",
+        "tasks/**",
+      )
+    check =
+      #"names="$(rg -o -N -I '^\[wrappers\.([A-Za-z0-9_-]+)\]' -r '$1' unix/home/.config/mise/config*.toml | sort -u | paste -sd'|' -)"; hooks="$(rg -o -N '^\w+\s*=\s*"(tasks/[^"]+)"' -r '$1' .shipkit.toml)"; [ -n "$names" ] && [ -n "$hooks" ] || { echo 'wrapper-name-callers: found no [wrappers.*] names or no .shipkit.toml hooks; nothing was checked' >&2; exit 1; }; rc=0; rg -n -P "^(?!\s*#).*(?<![\w/.\"\$-])($names)(?![\w/.:=-])" unix/home/.config/git/config $hooks || rc=$?; [ "$rc" -ne 1 ] || exit 0; echo "wrapper-name-callers: a mise [wrappers.*] name ($names) is called by bare name above (or a file is missing); call it by path, e.g. \"\$HOME/.config/agent-secrets/bin/<name>\"" >&2; exit 1"#
+  }
+  // 3. A tasks/doctor task whose `#MISE description` claims a ship or land route runs it under mise activation
+  // (`mise -C "$dir" exec|run`), not on a login shell's PATH. Not checkable here: that the activated command and
+  // its environment equal shipkit's (the allowlist lives in shipkit; shipkit issue 23 asks for --print-helper-env).
+  ["route-check-activation"] = new Step {
+    glob = List("tasks/doctor/**", "unix/home/.config/mise/config.toml")
+    // guest-ship-route is pinned to its exact LAND_ROUTE invocation and to the shipkit version its allowlist was
+    // copied from, so a shipkit bump forces a re-read of that list; the description match for other tasks is best-effort.
+    check =
+      #"rc=0; f=tasks/doctor/guest-ship-route; rg -q -F 'mise -C "$repo_dir" exec -- sh -c "$LAND_ROUTE"' "$f" || { echo "route-check-activation: $f no longer runs LAND_ROUTE through mise exec from the project checkout" >&2; rc=1; }; v="$(rg -o -N '"github:ray-manaloto/shipkit" = \{ version = "([^"]+)"' -r '$1' unix/home/.config/mise/config.toml || true)"; [ -n "$v" ] && rg -q -F "is shipkit $v's landing" "$f" || { echo "route-check-activation: $f copies the landing allowlist of a shipkit other than the pinned ${v:-<unreadable>}; re-read shipkit src/lib/process.cpp build_env, update the list and the version in its comment" >&2; rc=1; }; for g in $(rg -l -i -P '^# ?MISE description=.*\b(ship|land)(s|ing)?\b' tasks/doctor); do rg -q -P 'mise -C "\$\{?[A-Za-z_]+\}?" (exec|run) ' "$g" || { echo "route-check-activation: $g claims a ship or land route but never runs it through mise exec or mise run" >&2; rc=1; }; done; exit $rc"#
+  }
 }
 
 local const pytestStep: Step = new Step {
@@ -820,12 +869,6 @@ local const pluginLoadHealthOnChange: Step = (pluginLoadHealth) {
 local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {
   ["pytest"] = pytestStep
   ["plugin-load-health"] = pluginLoadHealth
-  // Resolving the shared preset needs network and the renovate npm tool, so this runs in `hk check`
-  // (CI `check --all`) rather than at pre-commit; pre-push excludes it (see prePushExcluded).
-  ["renovate-config-validator"] = new Step {
-    glob = List(".github/renovate.json5")
-    check = "renovate-config-validator --strict --no-global .github/renovate.json5"
-  }
 }
 
 // Pre-push parity (ledger prop-bdba92335bfb, prop-9d843b8f9c5b). pre-push does not inherit fastSteps, so a
@@ -867,12 +910,10 @@ local const prePushExcluded: Mapping<String, String> = new {
   ["lychee"] = "offline markdown link check: pre-commit gates it and CI check --all re-runs it"
   ["editorconfig-checker"] = "style lint: pre-commit gates it and CI check --all re-runs it"
   ["ryl"] = "YAML lint: pre-commit gates it and CI check --all re-runs it"
-  ["jactionlint"] = "workflow lint: pre-commit gates it and CI check --all re-runs it"
+  ["arbitre"] = "workflow lint: pre-commit gates it and CI check --all re-runs it"
   ["zizmor"] =
     "workflow security lint: pre-commit gates it and CI check --all re-runs it before merge"
   ["hadolint"] = "Dockerfile lint: pre-commit gates it and CI check --all re-runs it"
-  ["renovate-config-validator"] =
-    "resolves the shared preset from GitHub (network) and needs the renovate npm tool: check-only, and CI check --all gates it"
 }
 
 // Members of each excluded Group (leaf names). Keep in step with the group: adding a sub-step fails parity
@@ -978,6 +1019,8 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["no-installs-clobber"] = fastSteps["no-installs-clobber"]
   // Files in the pushed range only (hk pre-push selection), like ruff/ty; the pytest tree test is the whole-tree backstop.
   ["swallowed-lookup-lint"] = fastSteps["swallowed-lookup-lint"]
+  ["mkdir-lock-lint"] = fastSteps["mkdir-lock-lint"]
+  ["sudo-mise-home"] = fastSteps["sudo-mise-home"]
   ["check-canaries"] = fastSteps["check-canaries"]
   // #844: net added lines under tests/, tasks/py/doctor_checks.py or the doctor canaries need a `Verification-Justification:`
   // commit trailer. Pre-push only: it reads the pushed commits against origin/main (not the staged tree), so pre-commit
@@ -1010,7 +1053,6 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["hk"] = fastSteps["hk"]
   ["no-project-tools"] = fastSteps["no-project-tools"]
   ["usage-lint"] = fastSteps["usage-lint"]
-  ["jouet-rules"] = fastSteps["jouet-rules"]
   ["pitchfork-config"] = fastSteps["pitchfork-config"]
   ["pc-runner-config"] = fastSteps["pc-runner-config"]
   ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]
@@ -1029,6 +1071,9 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["pep758"] = fastSteps["pep758"]
   ["pwf-worktree-plan"] = fastSteps["pwf-worktree-plan"]
   ["openai-review-tests"] = fastSteps["openai-review-tests"]
+  ["credential-helper-path"] = fastSteps["credential-helper-path"]
+  ["wrapper-name-callers"] = fastSteps["wrapper-name-callers"]
+  ["route-check-activation"] = fastSteps["route-check-activation"]
 }
 
 // Leaf keys: `name` for a Step, `group/sub-step` for each member of a Group.

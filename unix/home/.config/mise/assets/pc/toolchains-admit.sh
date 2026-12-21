@@ -23,5 +23,7 @@ jq -se '
 
 # This marker distinguishes a runner that timed out while waiting for work from
 # one admitted into a build. The host gives an admitted build one bounded run
-# window after the idle deadline.
-mkdir "${HOME:?}/.toolchains-job-admitted" || deny
+# window after the idle deadline. The host's idle-retirement claim races this one:
+# whichever creates the file first wins. noclobber is O_CREAT|O_EXCL in the shell
+# itself; uutils mkdir 0.10.0 (Ubuntu 26.04) let two racing mkdirs both succeed (#1074).
+(set -C && : >"${HOME:?}/.toolchains-job-admitted") || deny

@@ -1599,13 +1599,13 @@ def _record_receipt(
 STAGE2_VERIFIERS = frozenset(
     {
         "pytest", "unittest", "ruff", "ty", "shellcheck", "shfmt", "agnix", "typos", "zizmor", "tombi",
-        "actionlint", "jactionlint", "betterleaks", "test", "[", "[[", "diff", "cmp", "grep", "rg",
+        "actionlint", "arbitre", "betterleaks", "test", "[", "[[", "diff", "cmp", "grep", "rg",
     }
 )  # fmt: skip
 STAGE2_VERIFIER_PAIRS = frozenset(
     {
         ("hk", "check"), ("hk", "validate"), ("mise", "doctor"), ("cargo", "test"), ("cargo", "clippy"),
-        ("go", "test"), ("go", "vet"), ("jouet", "test"), ("npm", "test"), ("uv", "pytest"),
+        ("go", "test"), ("go", "vet"), ("npm", "test"), ("uv", "pytest"),
     }
 )  # fmt: skip
 STAGE2_SCRIPT_LAST_SWALLOW_RE = re.compile(
@@ -3252,7 +3252,7 @@ def _check_hooks_json(path: Path) -> None:
     cmd = inner[0].get("command", "") if isinstance(inner[0], dict) else ""
     if not isinstance(cmd, str) or "agy-code-review-guard.py" not in cmd:
         raise AssertionError(f"unexpected PreToolUse hook command: {cmd!r}")
-    if cmd.startswith("/") or "/Users/" in cmd:
+    if cmd.removeprefix("/usr/bin/python3 ").startswith("/") or "/Users/" in cmd:
         raise AssertionError(
             f"PreToolUse hook command must be portable relative path, got: {cmd!r}"
         )
@@ -3273,7 +3273,10 @@ def _check_hooks_json(path: Path) -> None:
         or "--event stop" not in stop_cmd
     ):
         raise AssertionError(f"unexpected Stop hook command: {stop_cmd!r}")
-    if stop_cmd.startswith("/") or "/Users/" in stop_cmd:
+    if (
+        stop_cmd.removeprefix("/usr/bin/python3 ").startswith("/")
+        or "/Users/" in stop_cmd
+    ):
         raise AssertionError(
             f"Stop hook command must be portable relative path, got: {stop_cmd!r}"
         )

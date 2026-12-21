@@ -64,6 +64,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/etc/gha-runner/fence6.rules",
     "file:/etc/ufw/before.rules",
     "file:/etc/ufw/after.rules",
+    "file:/etc/docker/daemon.json",
     "file:/etc/systemd/system/acu-trial.service",
     "file:/etc/modules-load.d/nct6775.conf",
     "file:/etc/systemd/system/h1-pump-full.service",
@@ -136,7 +137,6 @@ REVIEWER_CLAUDE_PLUGINS = (
     "repowise@repowise",
     "skills@ray-manaloto-skills",
     "tokeneconomizer@tokeneconomizer",
-    "typescript-native-lsp@dotfiles",
 )
 MISE = "/usr/local/bin/mise"
 # pc:sync applies only dotfiles, tools and task; declared files, services and firewall need this task.

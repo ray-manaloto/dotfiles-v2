@@ -225,9 +225,10 @@ jobs:
           python3 -B trusted/.github/openai-review/autofix.py stage candidate "${RUNNER_TEMP}/patch/codex.patch" "${AUTOFIX_TARGETS}"
           git -C candidate restore --worktree -- .
       - name: Set up mise
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: 2026.12.6
+          version: 2026.12.14
+          min_version: 2026.12.14
           cache: false
           install: false
       - name: Install locked tools and run tests
@@ -289,7 +290,7 @@ jobs:
       - name: Mint a repository-scoped push token
         id: app-token
         if: ${{ steps.app-config.outputs.present == 'yes' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.AUTOFIX_APP_CLIENT_ID }}
           private-key: ${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}

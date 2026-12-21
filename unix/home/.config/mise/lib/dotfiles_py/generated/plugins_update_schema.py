@@ -13,13 +13,14 @@ Schema-first models and typed responses for `plugins:update`.
 
 class PluginsUpdateStatus(StrEnum):
     """
-    Per-plugin outcome.
+    Per-plugin outcome. `version-reused` means the installed version equals the latest release but the installed commit differs from the release commit (upstream re-tagged the version); it needs owner review and is never reinstalled automatically.
     """
 
     UP_TO_DATE = "up-to-date"
     UPDATE_AVAILABLE = "update-available"
     UPDATED = "updated"
     NEEDS_REVIEW = "needs-review"
+    VERSION_REUSED = "version-reused"
     ERROR = "error"
 
 

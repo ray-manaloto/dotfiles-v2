@@ -41,20 +41,95 @@ the figure toward compaction; the percentage of the model window is `total_input
 context_window_size`. The payload does not expose the trigger token count, so the script takes the
 documented `used_percentage` as given.
 
+### Choosing a model
+
+`assets/claude/settings-common.json` sets the defaults (D161), and the `claude-model-routing` doctor check enforces them:
+
+- `model: opus`, at `medium` effort. Each model's level lives in `modelSettings` (Opus, Sonnet and Fable at
+  `medium`). Claude Code ignores a top-level `effortLevel` in user settings for the 5.x models
+  (<https://code.claude.com/docs/en/settings-reference#effortlevel>), so the fragment sets none.
+- Subagents default to Opus through `env.CLAUDE_CODE_SUBAGENT_MODEL=opus`. `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` stays
+  unset, so an agent definition's own `model:` still wins. Examples are `fleet-agents:scout` on Haiku and the
+  per-stage models pinned in `.claude/workflows/*.js`.
+- Stage 1 reviews run on Opus at `high` effort (`mise run review:stage1` defaults to `--effort high`).
+- Raise effort per task with `/effort high` or `xhigh`, or `ultrathink` for one turn, before switching models.
+
+Use Fable only for a named hard task, such as an architecture plan, a large refactor or a PR stuck after repeated
+attempts. Check first that `mise run env:quota --harness claude --json` shows headroom in its `Weekly · Fable` window:
+Fable may use at most half of the weekly limit and draws it down faster. The reading does not always include that
+window; when it is missing, treat Fable headroom as unconfirmed and stay on Opus (the shared `Weekly` figure says
+nothing about the Fable share). Then pick Fable explicitly:
+
+- for a whole session, with `/model fable`;
+- for a consult, with a read-only subagent spawned with `model: fable`;
+- for a Fable Stage 1 pass, with an Agent-tool reviewer spawned with `model: fable` and `effort: high` (without it,
+  `CLAUDE_CODE_SUBAGENT_EFFORT=medium` applies). `review:stage1` does not offer `fable`, because `claude -p` bills
+  Fable to usage credits without asking.
+
+The advisor is retired (the docs say it turns off on 2027-01-05), so never use `/advisor` or `advisorModel` for a
+consult. The `pre-dotfiles` hook in `unix/home/.config/mise/config.toml` removes the old managed `advisorModel: fable`
+and top-level `effortLevel: medium` from the live file (see Retiring a key below).
+
+Forks (`CLAUDE_CODE_FORK_SUBAGENT=1`) and the built-in Plan subagent inherit the lead's model and ignore
+`CLAUDE_CODE_SUBAGENT_MODEL`, so in a Fable session they spend Fable too.
+
+A `/model` or `/effort` pick is saved to the live file. `claude-model-routing` does not hold the live `model` or
+`modelSettings` to these defaults, but `harness-config-drift` reports the `settings-common` entry as `not-applied`
+until the next `mise dot apply`, which restores the defaults.
+
 ## Other harnesses
 
-The drift check governs Claude first; G32-4 adds these files to `assets/harness-config.json`.
+The drift check governs Claude and OpenCode; G32-4 adds the remaining files to `assets/harness-config.json`.
 
 | Harness | Live file | Rendered from |
 | --- | --- | --- |
 | Codex | `~/.codex/config.toml`, `hooks.json`, profiles, agents, rules | `assets/codex/**` (merge and copy entries in `config.toml`) |
-| agy | `~/.gemini/antigravity-cli/settings.json`, `~/.gemini/config/{mcp_config.json,hooks.json,AGENTS.md}` | `assets/gemini/**`, `unix/home/.gemini/config/` |
-| OpenCode | `~/.config/opencode/{opencode.json,AGENTS.md}` | `unix/home/.config/opencode/` |
+| agy | `~/.gemini/antigravity-cli/settings.json`, `~/.gemini/config/{mcp_config.json,hooks.json,AGENTS.md}` | `assets/gemini/**` (its `permissions` rendered from the Claude rules by `mise run agy:permissions`, checked by `agy-permissions-parity`), `unix/home/.gemini/config/` |
+| OpenCode | `~/.config/opencode/{opencode.json,AGENTS.md}` | `unix/home/.config/mise/assets/opencode/common.json` (merge), `unix/home/.config/opencode/AGENTS.md` |
 | Hermes | `~/.hermes/config.yaml`, `~/.hermes/SOUL.md` | `assets/hermes/mcp-browse.yaml`, the `SOUL.md` block in `config.toml` |
 | zcode | `~/.zcode/AGENTS.md` | `assets/agents/zcode-AGENTS.md.tera` |
 
-Codex auto-compaction stays at its documented default: no `model_auto_compact_token_limit` is
-managed (<https://developers.openai.com/codex/config-reference>: "unset uses model defaults").
+The Codex common merge sets `approval_policy = "never"` and `sandbox_mode = "danger-full-access"`
+on every target (D153). Unprofiled commands can write without a prompt or filesystem sandbox.
+Only `review` and `egm-deep` override these defaults with read-only access and no approvals.
+`codex-managed-config` checks the profiles. After applying the merge, `codex-doctor` compares
+the effective approval and filesystem settings in `sandbox.helpers` with the common fragment.
+`codex-unmanaged-keys` reports undeclared top-level scalar and array names, excluding tables.
+It audits the file mise manages even when a command uses a temporary `CODEX_HOME`.
+Run it after applying the merge, since a missing file fails the check. Remove each temporary
+exception when its disposition is settled in [#970](https://github.com/ray-manaloto/dotfiles-v2/issues/970).
+
+Compaction (owner rulings 2026-12-19; D149 for Claude; research in
+`docs/research/2026-12-19-auto-compaction.md`):
+
+- Claude keeps its built-in window: no `autoCompactWindow`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
+  `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, `DISABLE_AUTO_COMPACT`, `DISABLE_COMPACT` or
+  `idleCompaction: false`. The `compact-rulings` mod
+  (`unix/home/.local/share/claude-mods/compact-rulings`, loaded through `CLAUDE_CODE_PLUGIN_DIRS`)
+  adds a PreCompact hook whose plain stdout tells the summary to keep owner rulings verbatim, the
+  active plan's open request lines, and PRs, shas and worktrees in flight. Subagents keep the
+  default window too; the warn-only `subagent-compaction-report` lists those that compacted or
+  passed 400K in the last 7 days so oversized tasks get split (#711).
+- Codex keeps its built-in per-model threshold ("Built-in default + compact_prompt"): no
+  `model_auto_compact_token_limit` is managed (<https://developers.openai.com/codex/config-reference>:
+  "unset uses model defaults"). `compact_prompt` in `assets/codex/config-common.toml` repeats the
+  Codex default prompt plus the same instructions. Codex 0.179.0 uses it only for local
+  compaction; the built-in OpenAI provider compacts remotely and does not send it, so it stays for
+  local compaction only. After every compaction ("Re-inject after compaction"), a second
+  SessionStart group in `assets/codex/learn-hooks.json` (matcher `compact`, after the learn group,
+  because a merge fragment replaces any array it declares) runs the mod's script with
+  `--codex-session-start`. It adds the checkout, branch, active plan path and open
+  request lines as `hookSpecificOutput.additionalContext` (at most 8,000 bytes, under Codex's
+  2,500-token spill limit) before the next model request. It can only re-inject what is on disk: a
+  ruling that lived only in the conversation survives a Codex compaction only if the remote
+  summary kept it, so the text points the model at `docs/decisions/decisions-log.md` and the plan.
+  Codex skips compact SessionStart hooks in subagent threads. `codex:hook-trust --repair` trusts
+  the hook like the dcg and learn hooks.
+- opencode keeps its default `buffer` ("Leave the opencode default").
+- The `compaction-d149` doctor check fails on any of the Claude keys above (managed or live), on a
+  managed or live Codex `model_auto_compact_token_limit`, and on a `compact_prompt` that lost a
+  line of the mod's instructions; `compact-rulings-mod` checks the mod, the Codex re-inject hook
+  (declaration, JSON output) and their deployment.
 
 OpenCode plugins are declared in opencode.json's v2 `plugins` array (for example
 `graphify-opencode@1.1.1`) and mirrored in `assets/reviewer-plugins.json`;
@@ -110,8 +185,9 @@ the daemon, listening on `127.0.0.1:49375` with a `ready_http` check on `/api/in
 `unix/home/.config/pitchfork/opencode-password.sh` validates it before the daemon reads it
 (a regular file, never a symlink, owned by the daemon user, mode 0600; anything else refuses
 to start) and creates it atomically when missing. The pitchfork
-supervisor runs at login on the Mac host and VM (`docs/mise-services.md`); pc has none, so the
-CLI-managed background service stays the restart path there.
+supervisor runs at login on the Mac host and VM as a launchd job (`docs/mise-services.md`). pc has no launchd job, <!-- env-policy: ok only config.macos.toml declares the launchd job, a mechanism -->
+but pitchfork's `supervisor.auto_start` starts an unmanaged supervisor there on the first pitchfork call; `opencode:paid`
+still treats pc as having no supervisor and uses the CLI-managed background service.
 
 Without `--restart` the task opens the TUI: when the supervised server answers it connects as a
 client (`opencode --server http://127.0.0.1:49375`, password from the file, no fnox wrapper — the
