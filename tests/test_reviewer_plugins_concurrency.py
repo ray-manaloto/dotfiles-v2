@@ -1,0 +1,152 @@
+"""#1212: reviewer-plugins installs run in bounded concurrent chains, keep manifest log order, and stream progress."""
+
+from __future__ import annotations
+
+import importlib.util
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+MISE = ROOT / "unix/home/.config/mise"
+
+SPEC = {
+    "marketplaces": {"slow": "o/slow", "fast": "o/fast", "other": "o/other"},
+    "plugins": ["a@slow", "b@fast", "c@other", "d@slow", "e@present"],
+}
+
+
+def _lib():
+    spec = importlib.util.spec_from_file_location(
+        "reviewer_plugins_concurrency_under_test", MISE / "lib/reviewer_plugins.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Recorder:
+    """A fake `_run`: the slow marketplace's add takes longest, and every call is timed."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.events: list[tuple[str, str]] = []
+        self.active = 0
+        self.peak = 0
+
+    def __call__(self, argv: list[str], timeout: int = 180) -> tuple[int, str]:
+        target = argv[-1]
+        with self.lock:
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+            self.events.append(("start", target))
+        time.sleep(0.3 if target == "o/slow" else 0.05)
+        with self.lock:
+            self.active -= 1
+            self.events.append(("end", target))
+        return 0, ""
+
+    def end_index(self, target: str) -> int:
+        return self.events.index(("end", target))
+
+    def start_index(self, target: str) -> int:
+        return self.events.index(("start", target))
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_concurrent_sync_keeps_manifest_order_and_marketplace_first(
+    monkeypatch, tmp_path, harness
+) -> None:
+    lib = _lib()
+    rec = Recorder()
+    monkeypatch.setattr(lib, "_run", rec)
+    monkeypatch.setattr(lib, "codex_marketplace_refs", lambda home: {})
+    streamed: list[str] = []
+    if harness == "claude":
+        log = lib._sync_claude(
+            SPEC, {}, "claude", (set(), {"present"}), progress=streamed.append
+        )
+        verb = "claude plugin install"
+        mp_verb = "claude marketplace add"
+    else:
+        log = lib._sync_codex(
+            SPEC,
+            {},
+            "codex",
+            (set(), {"present"}, {}),
+            home=tmp_path,
+            progress=streamed.append,
+        )
+        verb = "codex plugin add"
+        mp_verb = "codex marketplace add"
+    # The log reads exactly as the serial sync wrote it: marketplaces, then plugins, in manifest order.
+    assert log == [
+        f"{mp_verb} o/slow: rc=0",
+        f"{mp_verb} o/fast: rc=0",
+        f"{mp_verb} o/other: rc=0",
+        *[f"{verb} {pid}: rc=0" for pid in SPEC["plugins"]],
+    ]
+    # Concurrency: the fast chains finished while the slow marketplace was still cloning.
+    assert rec.end_index("b@fast") < rec.end_index("o/slow")
+    # Ordering: a plugin never starts before its own marketplace's add has finished.
+    for pid, mp in (("a@slow", "o/slow"), ("d@slow", "o/slow"), ("b@fast", "o/fast")):
+        assert rec.start_index(pid) > rec.end_index(mp)
+    # Every line streamed once, as it finished (so the slow chain's lines come last).
+    assert sorted(streamed) == sorted(log)
+    assert streamed[-1].endswith("d@slow: rc=0")
+
+
+def test_sync_jobs_bounds_concurrency(monkeypatch) -> None:
+    lib = _lib()
+    rec = Recorder()
+    monkeypatch.setattr(lib, "_run", rec)
+    spec = {
+        "marketplaces": {f"m{i}": f"o/m{i}" for i in range(8)},
+        "plugins": [f"p@m{i}" for i in range(8)],
+    }
+    monkeypatch.setenv(lib.SYNC_JOBS_ENV, "3")
+    lib._sync_claude(spec, {}, "claude", (set(), set()))
+    assert rec.peak == 3
+    rec2 = Recorder()
+    monkeypatch.setattr(lib, "_run", rec2)
+    monkeypatch.setenv(lib.SYNC_JOBS_ENV, "1")
+    lib._sync_claude(spec, {}, "claude", (set(), set()))
+    assert rec2.peak == 1
+
+
+@pytest.mark.parametrize(
+    ("raw", "want"), [("", 6), ("4", 4), ("0", 1), ("999", 32), ("x", 6)]
+)
+def test_sync_jobs_env_override(monkeypatch, raw, want) -> None:
+    lib = _lib()
+    monkeypatch.setenv(lib.SYNC_JOBS_ENV, raw)
+    assert lib.sync_jobs() == want
+
+
+def test_main_streams_each_line_once(monkeypatch, capsys) -> None:
+    lib = _lib()
+
+    def fake_sync(manifest, home, *, plugins_only=False, progress):
+        progress("claude plugin install a@m: rc=0")
+        progress("claude plugin install a@m: rc=0")
+        return [
+            "claude plugin install a@m: rc=0",
+            "claude plugin install a@m: rc=0",
+            "repowise: guard ok",
+        ]
+
+    monkeypatch.setattr(lib, "sync", fake_sync)
+    monkeypatch.setattr(lib, "load_manifest", lambda: {})
+    monkeypatch.setattr(
+        lib, "_platform", lambda home: {"os": "linux", "env": "container"}
+    )
+    assert lib.main(["sync"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "claude plugin install a@m: rc=0",
+        "claude plugin install a@m: rc=0",
+        "repowise: guard ok",
+    ]

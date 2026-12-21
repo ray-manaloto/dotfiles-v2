@@ -13,6 +13,7 @@ manifest lists them for repo and live checks.
 from __future__ import annotations
 
 import argparse
+import collections
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import urllib.request
@@ -697,81 +699,193 @@ def _read_states(bins: dict[str, str]) -> dict[str, Any]:
     return dict(zip(names, results, strict=True))
 
 
-def _sync_claude(spec: dict, host: dict, claude: str, state: Any) -> list[str]:
+# Bounded concurrency for one harness's installs (#1212). Each chain runs its steps in order (a marketplace add, then
+# the plugins that need it); chains for different marketplaces are independent, so they run side by side.
+SYNC_JOBS_ENV = "DOTFILES_REVIEWER_PLUGINS_JOBS"
+SYNC_JOBS = 6
+SYNC_JOBS_MAX = 32
+
+Progress = Callable[[str], None]
+Step = Callable[[], list[str]]
+
+
+def sync_jobs() -> int:
+    """Concurrent install chains per harness: SYNC_JOBS, or the env override clamped to 1..SYNC_JOBS_MAX."""
+    raw = os.environ.get(SYNC_JOBS_ENV, "").strip()
+    try:
+        value = int(raw) if raw else SYNC_JOBS
+    except ValueError:
+        return SYNC_JOBS
+    return min(max(value, 1), SYNC_JOBS_MAX)
+
+
+def _run_chains(
+    chains: list[list[Step]], progress: Progress | None
+) -> list[list[list[str]]]:
+    """Run chains concurrently (at most sync_jobs() at once); steps inside a chain run in order.
+
+    Returns, per chain and per step, that step's log lines, so callers assemble the log in manifest order
+    whatever order the steps finished in. Each finished step's lines also go to `progress` as they happen.
+    """
+
+    def run_chain(chain: list[Step]) -> list[list[str]]:
+        out = []
+        for step in chain:
+            lines = step()
+            if progress:
+                for line in lines:
+                    progress(line)
+            out.append(lines)
+        return out
+
+    if len(chains) <= 1 or sync_jobs() == 1:
+        return [run_chain(chain) for chain in chains]
+    with ThreadPoolExecutor(max_workers=min(sync_jobs(), len(chains))) as pool:
+        return list(pool.map(run_chain, chains))
+
+
+def _chained(
+    groups: dict[str, list[tuple[str, Step]]], progress: Progress | None
+) -> dict[str, list[str]]:
+    """Run each group's (key, step) pairs as one chain; return every key's log lines."""
+    names = list(groups)
+    results = _run_chains([[step for _, step in groups[n]] for n in names], progress)
+    lines: dict[str, list[str]] = {}
+    for name, per_step in zip(names, results, strict=True):
+        for (key, _), step_lines in zip(groups[name], per_step, strict=True):
+            lines[key] = step_lines
+    return lines
+
+
+def _sync_claude(
+    spec: dict, host: dict, claude: str, state: Any, progress: Progress | None = None
+) -> list[str]:
     plugins, mps = state
-    log: list[str] = []
+    groups: dict[str, list[tuple[str, Step]]] = {}
+    mp_keys: list[str] = []
     for name, src in _marketplaces(spec, host).items():
         if name not in mps:
-            rc, out = _run([claude, "plugin", "marketplace", "add", src])
-            log.append(_result(f"claude marketplace add {src}", rc, out))
+
+            def add(src: str = src) -> list[str]:
+                rc, out = _run([claude, "plugin", "marketplace", "add", src])
+                return [_result(f"claude marketplace add {src}", rc, out)]
+
+            groups.setdefault(name, []).append((f"mp:{name}", add))
+            mp_keys.append(f"mp:{name}")
+    pid_keys: list[str] = []
     for pid in spec.get("plugins", []):
         if pid not in plugins and _applies(spec, pid, host):
-            rc, out = _run([claude, "plugin", "install", pid])
-            log.append(_result(f"claude plugin install {pid}", rc, out))
+
+            def install(pid: str = pid) -> list[str]:
+                rc, out = _run([claude, "plugin", "install", pid])
+                return [_result(f"claude plugin install {pid}", rc, out)]
+
+            groups.setdefault(pid.rpartition("@")[2], []).append(
+                (f"pid:{pid}", install)
+            )
+            pid_keys.append(f"pid:{pid}")
+    lines = _chained(groups, progress)
+    return [line for key in mp_keys + pid_keys for line in lines[key]]
+
+
+def _codex_marketplace(
+    codex: str,
+    name: str,
+    src: str,
+    mps: set[str],
+    refs: dict[str, tuple[str, str]] | None,
+) -> list[str]:
+    """Add, or re-point at its pinned ref, one Codex marketplace; returns its log lines."""
+    log: list[str] = []
+    base, want = split_ref(src)
+    if name in mps and not want:
+        return log
+    if name in mps and refs is None:
+        # Never re-point (remove + re-clone) on a config it could not read: fail closed.
+        return [f"{FAIL}codex marketplace {name}: cannot read codex config.toml ref"]
+    old_src, old = (refs or {}).get(name, ("", ""))
+    if name in mps and not old_src:
+        # Codex lists it but config.toml has no usable source: never remove what we could
+        # not restore; report the mismatch instead.
+        return [
+            f"{FAIL}codex marketplace {name}: no source in codex config.toml; left untouched"
+        ]
+    if name in mps and repo_key(old_src) == repo_key(base) and old == want:
+        return log
+    if name in mps:
+        # Codex refuses to re-add a marketplace at another ref; `marketplace remove` keeps the
+        # installed plugins, and the re-add re-points them at the pinned commit.
+        rc, out = _run([codex, "plugin", "marketplace", "remove", name])
+        log.append(
+            _result(
+                f"codex marketplace remove {name} (ref {old or 'unpinned'} -> {want})",
+                rc,
+                out,
+            )
+        )
+        if rc != 0:
+            return log
+    rc, out = _run(
+        [codex, "plugin", "marketplace", "add", src],
+        timeout=MARKETPLACE_ADD_TIMEOUT_S,
+    )
+    log.append(_result(f"codex marketplace add {src}", rc, out))
+    if rc != 0 and name in mps:
+        # Roll back to the exact previous registration (raw source, so a fork stays a fork
+        # and ssh stays ssh) so installed plugins keep a marketplace.
+        argv = [codex, "plugin", "marketplace", "add", old_src]
+        if old:
+            argv += ["--ref", old]
+        prev = f"{old_src} --ref {old}" if old else old_src
+        rc2, out2 = _run(argv, timeout=MARKETPLACE_ADD_TIMEOUT_S)
+        log.append(
+            f"{FAIL}codex marketplace {name}: pinned add failed; "
+            + (
+                "rolled back to " + prev
+                if rc2 == 0
+                else f"rollback to {prev} failed: {out2}"
+            )
+        )
     return log
 
 
+def _codex_plugin(codex: str, pid: str) -> list[str]:
+    rc, out = _run([codex, "plugin", "add", pid])
+    if (
+        rc != 0
+        and pid.rpartition("@")[2] in CODEX_REMOTE_MARKETPLACES
+        and "authentication required" in out
+    ):
+        # Remote catalog installs need a ChatGPT sign-in an unauthenticated host (CI image
+        # build, fresh container) cannot have: report it, but it is not a sync failure.
+        return [f"SKIP: codex plugin add {pid}: needs a ChatGPT sign-in (codex login)"]
+    return [_result(f"codex plugin add {pid}", rc, out)]
+
+
 def _sync_codex(
-    spec: dict, host: dict, codex: str, state: Any, home: Path | None = None
+    spec: dict,
+    host: dict,
+    codex: str,
+    state: Any,
+    home: Path | None = None,
+    progress: Progress | None = None,
 ) -> list[str]:
     installed, mps, blocked = state
-    log: list[str] = []
     refs = codex_marketplace_refs(home or Path.home())
+    groups: dict[str, list[tuple[str, Step]]] = {}
+    mp_keys: list[str] = []
     for name, src in _marketplaces(spec, host).items():
-        base, want = split_ref(src)
-        if name in mps and not want:
-            continue
-        if name in mps and refs is None:
-            # Never re-point (remove + re-clone) on a config it could not read: fail closed.
-            log.append(
-                f"{FAIL}codex marketplace {name}: cannot read codex config.toml ref"
+        groups.setdefault(name, []).append(
+            (
+                f"mp:{name}",
+                lambda name=name, src=src: _codex_marketplace(
+                    codex, name, src, mps, refs
+                ),
             )
-            continue
-        old_src, old = (refs or {}).get(name, ("", ""))
-        if name in mps and not old_src:
-            # Codex lists it but config.toml has no usable source: never remove what we could
-            # not restore; report the mismatch instead.
-            log.append(
-                f"{FAIL}codex marketplace {name}: no source in codex config.toml; left untouched"
-            )
-            continue
-        if name in mps and repo_key(old_src) == repo_key(base) and old == want:
-            continue
-        if name in mps:
-            # Codex refuses to re-add a marketplace at another ref; `marketplace remove` keeps the
-            # installed plugins, and the re-add re-points them at the pinned commit.
-            rc, out = _run([codex, "plugin", "marketplace", "remove", name])
-            log.append(
-                _result(
-                    f"codex marketplace remove {name} (ref {old or 'unpinned'} -> {want})",
-                    rc,
-                    out,
-                )
-            )
-            if rc != 0:
-                continue
-        rc, out = _run(
-            [codex, "plugin", "marketplace", "add", src],
-            timeout=MARKETPLACE_ADD_TIMEOUT_S,
         )
-        log.append(_result(f"codex marketplace add {src}", rc, out))
-        if rc != 0 and name in mps:
-            # Roll back to the exact previous registration (raw source, so a fork stays a fork
-            # and ssh stays ssh) so installed plugins keep a marketplace.
-            argv = [codex, "plugin", "marketplace", "add", old_src]
-            if old:
-                argv += ["--ref", old]
-            prev = f"{old_src} --ref {old}" if old else old_src
-            rc2, out2 = _run(argv, timeout=MARKETPLACE_ADD_TIMEOUT_S)
-            log.append(
-                f"{FAIL}codex marketplace {name}: pinned add failed; "
-                + (
-                    "rolled back to " + prev
-                    if rc2 == 0
-                    else f"rollback to {prev} failed: {out2}"
-                )
-            )
+        mp_keys.append(f"mp:{name}")
     unverified: dict[str, list[str]] = {}
+    pid_keys: list[str] = []
     for pid in spec.get("plugins", []):
         if pid not in installed and _applies(spec, pid, host):
             mp = pid.rpartition("@")[2]
@@ -779,19 +893,12 @@ def _sync_codex(
                 # `plugin add` would re-download the same catalog and time out the same way.
                 unverified.setdefault(mp, []).append(pid)
                 continue
-            rc, out = _run([codex, "plugin", "add", pid])
-            if (
-                rc != 0
-                and pid.rpartition("@")[2] in CODEX_REMOTE_MARKETPLACES
-                and "authentication required" in out
-            ):
-                # Remote catalog installs need a ChatGPT sign-in an unauthenticated host (CI image
-                # build, fresh container) cannot have: report it, but it is not a sync failure.
-                log.append(
-                    f"SKIP: codex plugin add {pid}: needs a ChatGPT sign-in (codex login)"
-                )
-                continue
-            log.append(_result(f"codex plugin add {pid}", rc, out))
+            groups.setdefault(mp, []).append(
+                (f"pid:{pid}", lambda pid=pid: _codex_plugin(codex, pid))
+            )
+            pid_keys.append(f"pid:{pid}")
+    lines = _chained(groups, progress)
+    log = [line for key in mp_keys + pid_keys for line in lines[key]]
     log += [
         f"SKIP: {_unreachable_note(mp)}; not installed or verified: {', '.join(pids)}"
         for mp, pids in unverified.items()
@@ -806,7 +913,9 @@ def _unreachable_note(mp: str) -> str:
     )
 
 
-def _sync_agy(spec: dict, host: dict, agy: str, state: Any) -> list[str]:
+def _sync_agy(
+    spec: dict, host: dict, agy: str, state: Any, progress: Progress | None = None
+) -> list[str]:
     log: list[str] = []
     for name, target in spec.get("plugins", {}).items():
         if name in state or not _applies(spec, name, host):
@@ -815,21 +924,31 @@ def _sync_agy(spec: dict, host: dict, agy: str, state: Any) -> list[str]:
         # manifest error, never reach `agy plugin install <stringified dict>` (#271 F1).
         errs = agy_target_errors(name, target)
         if errs:
-            log.extend(f"{FAIL}{err}" for err in errs)
-            continue
-        archive = agy_archive_spec(target)
-        if archive:
-            with tempfile.TemporaryDirectory(prefix="agy-plugin-") as tmp:
-                rc, out = agy_install_archive(agy, *archive, Path(tmp))
-            label = f"agy plugin install {name} (archive)"
+            lines = [f"{FAIL}{err}" for err in errs]
         else:
-            rc, out = _run([agy, "plugin", "install", str(target)])
-            label = f"agy plugin install {target}"
-        log.append(_result(label, rc, out))
+            archive = agy_archive_spec(target)
+            if archive:
+                with tempfile.TemporaryDirectory(prefix="agy-plugin-") as tmp:
+                    rc, out = agy_install_archive(agy, *archive, Path(tmp))
+                label = f"agy plugin install {name} (archive)"
+            else:
+                rc, out = _run([agy, "plugin", "install", str(target)])
+                label = f"agy plugin install {target}"
+            lines = [_result(label, rc, out)]
+        if progress:
+            for line in lines:
+                progress(line)
+        log.extend(lines)
     return log
 
 
-def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]:
+def sync(
+    manifest: dict,
+    home: Path,
+    *,
+    plugins_only: bool = False,
+    progress: Progress | None = None,
+) -> list[str]:
     log = [
         f"{FAIL}{harness}: {err}"
         for harness, spec in manifest.items()
@@ -842,7 +961,9 @@ def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]
     states = _read_states(bins)
     syncers = {
         "claude": _sync_claude,
-        "codex": lambda *a: _sync_codex(*a, home=home),
+        "codex": lambda *a, progress=None: _sync_codex(
+            *a, home=home, progress=progress
+        ),
         "agy": _sync_agy,
     }
     jobs: list[Callable[[], list[str]]] = []
@@ -850,8 +971,12 @@ def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]
         if isinstance(state, StateError):
             log.append(f"{FAIL}cannot read {name} plugin state: {state}")
             continue
-        jobs.append(lambda n=name, st=state: syncers[n](manifest[n], host, bins[n], st))
-    # Harnesses are independent; installs inside one harness stay sequential.
+        jobs.append(
+            lambda n=name, st=state: syncers[n](
+                manifest[n], host, bins[n], st, progress=progress
+            )
+        )
+    # Harnesses are independent; inside one harness, marketplace chains run with bounded concurrency.
     with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
         for lines in pool.map(lambda job: job(), jobs):
             log.extend(lines)
@@ -1119,8 +1244,28 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if sync_failed(log) else 0
     manifest = load_manifest()
     if args.cmd == "sync":
-        log = sync(manifest, home, plugins_only=args.plugins_only)
-        _emit(log, "reviewer-plugins: up to date")
+        streamed: list[str] = []
+        lock = threading.Lock()
+
+        def progress(line: str) -> None:
+            # One line per finished install as it happens (#1212); a long image build shows progress.
+            with lock:
+                streamed.append(line)
+                sys.stdout.write(line + "\n")
+                sys.stdout.flush()
+
+        log = sync(manifest, home, plugins_only=args.plugins_only, progress=progress)
+        # Print, in log order, only the lines not already streamed (state-read failures, Repowise guard,
+        # skipped remote plugins); `log` itself is unchanged, so the exit status below reads all of it.
+        pending = collections.Counter(streamed)
+        remaining = []
+        for line in log:
+            if pending[line]:
+                pending[line] -= 1
+            else:
+                remaining.append(line)
+        if remaining or not streamed:
+            _emit(remaining, "reviewer-plugins: up to date")
         changed = any(
             line.startswith(("codex marketplace ", "codex plugin add "))
             and line.endswith(": rc=0")

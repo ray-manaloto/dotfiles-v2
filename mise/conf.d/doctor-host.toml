@@ -88,3 +88,12 @@ if jq -e '(.attempted_at | type == "string") and (now - (.attempted_at | sub("\\
 '''
 timeout = "60s"
 hint = "Declare/load the job: merge the pitchfork config, then restart the supervisor (`launchctl kickstart -k gui/$(id -u)/dev.mise.pitchfork-supervisor`). A stale cache warning: open Chrome and run the panel's refresh or `console-balance.sh refresh` from the installed herdr-app mods. Details: `mise run doctor:explain console-balance-job`."
+
+# D171 (#1212): Docker Desktop's BuildKit GC keeps exec.cachemount records (mise downloads, uv, cargo, apt) on their
+# own 7-day rule, so the 20 GB cap stops evicting them after every image build. Repo part runs everywhere; the live
+# comparison of ~/.docker/daemon.json runs on the Mac host only and warns until the owner-approved apply window.
+[doctor.checks.mac-docker-gc-policy]
+description = "Docker Desktop's declared BuildKit GC policy keeps build cache mounts, and on the Mac host ~/.docker/daemon.json carries it"
+run = "python3 -I -B tasks/py/mac_docker_gc_check.py"
+timeout = "30s"
+hint = "Keep unix/home/.config/mise/assets/docker/desktop-daemon-gc.json and its config.macos.toml merge entry; on the Mac host apply it with `mise -C ~ dot apply --yes ~/.docker/daemon.json && docker desktop restart` in an owner-approved window (the restart stops running containers). Details: `mise run doctor:explain mac-docker-gc-policy`."

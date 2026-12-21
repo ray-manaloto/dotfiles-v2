@@ -1,0 +1,4 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[dotfile_groups.macos-host.entries]
+"~/.docker/daemon.json/buildkit-gc" = { source = ".config/mise/assets/docker/desktop-daemon-gc.json", merge = true }

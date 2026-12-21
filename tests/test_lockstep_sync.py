@@ -170,7 +170,7 @@ class Env:
             + "1" * 64
             + '}}|false" ;; *"image rm"*) exit "${FAKE_RM_RC:-0}" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
-            + '}" ;; *"buildx prune"*) exit "${FAKE_PRUNE_RC:-0}" ;; esac',
+            + '}" ;; *"buildx prune"*) echo "$*" >> "$FAKE_DIR/docker_prune"; exit "${FAKE_PRUNE_RC:-0}" ;; esac',
             "ssh": 'echo "hostname pc"',
             "tart": 'echo "$*" >> "$FAKE_DIR/tart_exec"; exit "${FAKE_VERIFY_RC:-0}"',
             "curl": "exit 1",
@@ -556,6 +556,9 @@ def test_mac_cleanup_failure_still_syncs_and_verifies(lk: Env) -> None:
         ("rollout-verify", 0),
         ("env:doctor", 0),
     ]
+    # D171 (#1212): the Mac prune keeps the cache mounts the next image build reuses.
+    prune = (lk.fake / "docker_prune").read_text(encoding="utf-8")
+    assert "--filter type!=exec.cachemount --max-used-space 20gb" in prune
 
 
 def test_one_failed_target_fails_closed_but_the_rest_finish(lk: Env) -> None:

@@ -1,0 +1,18 @@
+{
+  "builder": {
+    "gc": {
+      "enabled": true,
+      "defaultKeepStorage": "20GB",
+      "policy": [
+        { "filter": ["type=source.local", "until=48h"], "maxUsedSpace": "512MB" },
+        { "filter": ["type=source.git.checkout", "until=48h"], "maxUsedSpace": "512MB" },
+        { "filter": ["type=exec.cachemount", "until=168h"], "maxUsedSpace": "10GB" },
+        { "filter": ["until=1440h"], "reservedSpace": "20GB" },
+        { "filter": ["type=regular"], "reservedSpace": "20GB" },
+        { "all": true, "filter": ["type=regular"], "reservedSpace": "20GB" },
+        { "all": true, "filter": ["type=internal"], "reservedSpace": "20GB" },
+        { "all": true, "filter": ["type=frontend"], "reservedSpace": "20GB" }
+      ]
+    }
+  }
+}

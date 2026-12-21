@@ -5,9 +5,10 @@ Owner ruling 2026-12-20 (#869, ruling 4 step 1): after every image build in the 
 bytes go before the nightly snapshot can pin them.
 
 * mac (Docker Desktop): `buildx prune --max-used-space 20gb`, as since the lock-step was introduced.
-* pc: the cap is the fleet registry's `retention.build_cache_max_used_gb` (one source, #854), `exec.cachemount`
-  records (apt, downloads) are kept, as in `host:reclaim`, and the prune is skipped while any record is in use:
-  pc has no `docker-build` lock, so another project's build may be running.
+* pc: the cap is the fleet registry's `retention.build_cache_max_used_gb` (one source, #854), and the prune is
+  skipped while any record is in use: pc has no `docker-build` lock, so another project's build may be running.
+* Both keep `exec.cachemount` records (apt, mise downloads, uv, cargo), as in `host:reclaim`: the next image
+  build reuses them (D171, #1212), and each engine's declared BuildKit GC bounds them.
 * The replaced image goes only when it is dangling and no container (running or stopped) uses it; a deferred
   swap keeps the old guest on it.
 
@@ -187,7 +188,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     return clean_after_build(
         args.engine,
         cap_gb=cap,
-        keep_cachemounts=args.host == "pc",
+        keep_cachemounts=True,
         skip_when_in_use=args.host == "pc",
         previous=args.previous or None,
         keep_previous=False,

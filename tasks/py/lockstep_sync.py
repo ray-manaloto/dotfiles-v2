@@ -1157,7 +1157,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             return build_cache_cleanup.clean_after_build(
                 engine,
                 cap_gb=cap,
-                keep_cachemounts=pc,
+                keep_cachemounts=True,  # D171: the next build reuses the download caches
                 skip_when_in_use=pc,
                 previous=previous,
                 keep_previous=swap_deferred  # the old guest still runs the previous image
