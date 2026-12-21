@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#MISE description="Render the managed Claude allow/ask/deny rules into agy, Codex and OpenCode, and check every harness against Claude on the permission corpus (--check: fail on drift or an undeclared gap)"
+#USAGE flag "--check" help="Change nothing; exit 1 when a rendered file drifted or a harness differs from Claude outside the declared gaps"
+#USAGE flag "--print-gaps" help="Print every current gap as JSON (to review before declaring it in assets/harness-permission-parity.json)"
+#USAGE flag "--no-engine" help="Skip the codex execpolicy check cross-check of the Codex model"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+args=(--root "${repo_root}")
+if [[ ${usage_check:-} == true ]]; then args+=(--check); fi
+if [[ ${usage_print_gaps:-} == true ]]; then args+=(--print-gaps); fi
+if [[ ${usage_no_engine:-} == true ]]; then args+=(--no-engine); fi
+exec python3 -I -B "${repo_root}/tasks/py/harness_permissions.py" "${args[@]}"

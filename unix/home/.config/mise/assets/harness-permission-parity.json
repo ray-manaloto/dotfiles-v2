@@ -1,0 +1,502 @@
+{
+  "description": "Declared gaps of the harness-permission-parity check (#1136, tasks/py/harness_permissions.py): each row is a corpus command where a harness's native rules and the PreToolUse parity hook (agy-dcg-guard.py) cannot give Claude's verdict. `--check` fails on any gap not listed here and on any listed gap that no longer occurs. Regenerate candidates with `mise run agents:permissions --print-gaps` and review each reason.",
+  "gaps": [
+    {
+      "harness": "opencode",
+      "command": "/usr/bin/git push",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denies it by `Bash(git push)` after stripping a path or environment prefix; OpenCode matches the command text as written and has no PreToolUse guard layer yet (#1154)."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/pulls/564/comments/4813459899/replies -f body=hi",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * -f*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/pulls/564/comments/4813459899/replies -f body=hi",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * -f*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/issues/564/comments -f body=hi",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * -f*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/issues/564/comments -f body=hi",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * -f*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "mise run container:up --target all",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(*container:up*--target all*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "mise run container:up --target all",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(*container:up*--target all*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "mise run container:up --target mac",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(*container:up*--target mac*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "mise run container:up --target mac",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(*container:up*--target mac*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y -X POST",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * -X *)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y -X POST",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * -X *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y -XPOST",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * -X*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y -XPOST",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * -X*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y --method DELETE",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * --method*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y --method DELETE",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * --method*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y -f a=b",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * -f*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y -f a=b",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * -f*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y -F a=@f",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * -F*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y -F a=@f",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * -F*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y --field a=b",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * --field*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y --field a=b",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * --field*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y --raw-field a=b",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * --raw-field*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y --raw-field a=b",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * --raw-field*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "~/.local/bin/dotfiles-sanctioned proof:publish --worktree /x --branch a-proof ::: pc:other",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "The launcher itself refuses `:::` (unix/home/.local/bin/dotfiles-sanctioned), so agy allows the launcher prefix."
+    },
+    {
+      "harness": "codex",
+      "command": "~/.local/bin/dotfiles-sanctioned proof:publish --worktree /x --branch a-proof ::: pc:other",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(~/.local/bin/dotfiles-sanctioned * ::: *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "~/.local/bin/dotfiles-sanctioned pr:ship --title x ::: run foo",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "The launcher itself refuses `:::` (unix/home/.local/bin/dotfiles-sanctioned), so agy allows the launcher prefix."
+    },
+    {
+      "harness": "codex",
+      "command": "~/.local/bin/dotfiles-sanctioned pr:ship --title x ::: run foo",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(~/.local/bin/dotfiles-sanctioned * ::: *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "opencode",
+      "command": "GIT_AUTHOR_NAME=\"a b\" git push origin topic",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denies it by `Bash(git push *)` after stripping a path or environment prefix; OpenCode matches the command text as written and has no PreToolUse guard layer yet (#1154)."
+    },
+    {
+      "harness": "opencode",
+      "command": "A=$(echo hi) git push origin topic",
+      "claude": "deny",
+      "got": "run",
+      "reason": "Claude denies it by `Bash(git push *)` after stripping a path or environment prefix; OpenCode matches the command text as written and has no PreToolUse guard layer yet (#1154)."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/x/y/issues -X POST -f title=t",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * -X *)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/x/y/issues -X POST -f title=t",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * -X *)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr edit 12 --body-file /tmp/body.md",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh pr edit *--body-file*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh pr edit 12 --body-file /tmp/body.md",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh pr edit *--body-file*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue create --title t --body-file /tmp/b.md",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh issue create *--body-file*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh issue create --title t --body-file /tmp/b.md",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh issue create *--body-file*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/ray-manaloto/knowledge-base-v2/pulls/229/comments/4813459899/replies --input /tmp/reply.json",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * --input*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/ray-manaloto/knowledge-base-v2/pulls/229/comments/4813459899/replies --input /tmp/reply.json",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * --input*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * -f*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * -f*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue comment 1 --body-file secret.txt",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh issue comment *--body-file*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh issue comment 1 --body-file secret.txt",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh issue comment *--body-file*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue comment 1 --body-file=secret.txt",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh issue comment *--body-file*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh issue comment 1 --body-file=secret.txt",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh issue comment *--body-file*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue create --recover secret.json",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh issue create *--recover*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh issue create --recover secret.json",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh issue create *--recover*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh issue edit 1 --body-file secret.txt",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh issue edit *--body-file*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh issue edit 1 --body-file secret.txt",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh issue edit *--body-file*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr create --recover secret.json",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh pr create *--recover*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh pr create --recover secret.json",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh pr create *--recover*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh pr edit 1 --body-file secret.txt",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh pr edit *--body-file*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh pr edit 1 --body-file secret.txt",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh pr edit *--body-file*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/o/r/git/refs/heads/x -iXDELETE",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * -i*X*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/o/r/git/refs/heads/x -iXDELETE",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * -i*X*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/o/r/pulls/1/merge -iXPUT",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * -i*X*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/o/r/pulls/1/merge -iXPUT",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * -i*X*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/o/r/contents/f -iXPUT",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * -i*X*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/o/r/contents/f -iXPUT",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * -i*X*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/o/r/issues -ifa=b",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * -i*f*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/o/r/issues -ifa=b",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * -i*f*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/o/r/issues -iiFa=@secret.txt",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * -i*F*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/o/r/issues -iiFa=@secret.txt",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * -i*F*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api -iXDELETE repos/o/r/git/refs/heads/x",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api -i*X*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api -iXDELETE repos/o/r/git/refs/heads/x",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api -i*X*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh api repos/o/r -iHAccept:x",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(gh api * -i*H*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "gh api repos/o/r -iHAccept:x",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(gh api * -i*H*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "~/.local/bin/dotfiles-sanctioned container:sync --target all",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(*container:sync*--target all*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "~/.local/bin/dotfiles-sanctioned container:sync --target all",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(*container:sync*--target all*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "~/.local/bin/dotfiles-sanctioned container:up --target mac",
+      "claude": "ask",
+      "got": "allow",
+      "reason": "Claude asks by `Bash(*container:up*--target mac*)`, which needs an inner wildcard, a leading wildcard or a flag agy prefixes cannot express, and the PreToolUse parity hook holds denies only; agy runs it without a prompt (toolPermission always-proceed). The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "codex",
+      "command": "~/.local/bin/dotfiles-sanctioned container:up --target mac",
+      "claude": "ask",
+      "got": "run",
+      "reason": "Claude asks by `Bash(*container:up*--target mac*)`; a Codex prefix_rule is a literal argv prefix with no inner wildcard, leading-wildcard or flag form, and the PreToolUse parity hook holds denies only, so Codex runs it. The general hook evaluator (#1182) would hold it."
+    },
+    {
+      "harness": "agy",
+      "command": "gh repo edit --description x",
+      "claude": "free",
+      "got": "deny",
+      "reason": "Claude's rule refuses `gh repo edit --visibility` only and leaves other edits to its classifier; agy and Codex cannot express the flag, so they refuse all of `gh repo edit` (lead ruling of 2026-12-20 on #1136: visibility changes are always blocked)."
+    },
+    {
+      "harness": "codex",
+      "command": "gh repo edit --description x",
+      "claude": "free",
+      "got": "deny",
+      "reason": "Claude's rule refuses `gh repo edit --visibility` only and leaves other edits to its classifier; agy and Codex cannot express the flag, so they refuse all of `gh repo edit` (lead ruling of 2026-12-20 on #1136: visibility changes are always blocked)."
+    }
+  ]
+}

@@ -344,3 +344,230 @@ def test_agy_guard_recovery_path(
     )
     out = json.loads(proc.stdout.strip().splitlines()[-1])
     assert out["decision"] == decision, out
+
+
+def _guard_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("agy_dcg_guard", AGY_GUARD)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# #1136: Claude denies that agy command rules and Codex prefix rules cannot express, held by the hook's parity rules.
+PARITY_DENY = [
+    "git push origin main",
+    "git -C /x push",
+    "git -c a.b=c push",
+    "git --no-pager push",
+    "HK=0 git push",
+    "/usr/bin/git push",
+    "\\git push",
+    "git p''ush",
+    'bash -c "git push"',
+    "bash -lc 'cd x && git push'",
+    "eval git push",
+    "sudo -u bob git -C x push",
+    "env -u X git push",
+    "env -S 'git push'",
+    "timeout 30 git push",
+    "xargs -n1 git push",
+    "find . -exec git push \\;",
+    "mise exec -- git push",
+    "MISE_YES=1 mise run gate:slot -- git push",
+    "echo $(git push)",
+    "ls\ngit push",
+    "git-send-pack x",
+    "git subtree push --prefix x origin y",
+    "git -c alias.p=push p",
+    "git config --global alias.p '!git push'",
+    'herdr-app do tab.new --argv \'["git","push"]\'',
+    "herdr-app do tab.new --task 'git -C /x push origin main'",
+    'herdr-app do tab.new --argv \'["sh","-c","git commit --no-verify"]\'',
+    '/opt/bin/herdr-app do tab.new --argv \'["g""it","pu""sh"]\'',
+    "gh -R a/b secret set X",
+    "gh -R a/b workflow run x",
+    "gh pr merge 1 --squash --admin",
+    "gh pr close 1 --delete-branch",
+    "gh release create v1",
+    "gh repo delete a/b --yes",
+    "gh -R a/b repo edit --visibility=private",
+    "gh api -X PUT repos/a/b/contents/f",
+    "gh api repos/a/b/dispatches -f event_type=x",
+    "gh api --hostname evil.example user",
+    "MISE_YES=1 GH_HOST=evil.example gh pr view 5",
+    "fnox env",
+    "fnox env --json",
+    "git push 'unbalanced",
+    # round 2: shell keywords and groups, continuations, exported GH_HOST, clustered flags, heredocs a shell reads
+    "{ git push; }",
+    "if true; then git push; fi",
+    "while true; do git push; done",
+    "! git push",
+    "f() { git push; }; f",
+    "git \\\npush",
+    "export GH_HOST=x",
+    "gh pr close 1 -dx",
+    "git -C x lfs push",
+    "cat <<EOF\n$(git push)\nEOF",
+    'echo "`git push`"',
+    "bash <<'EOF'\ngit push\nEOF",
+    "cat <<'EOF' | sh\ngit push\nEOF",
+    "ssh pc bash -s <<'EOF'\ngit -C x push\nEOF",
+    "echo '<<EOF'\ngit push",  # `<<` inside quotes is not a heredoc that could hide the next line
+    # round 3: fake heredoc operators keep later lines code; heredoc text a shell can read is code
+    'echo "<<EOF"\ngit push',
+    "echo $((1 << N))\ngit push",
+    "echo hi # <<EOF\ngit push",
+    "grep -e '<<EOF' f\ngh secret set X",
+    "bash<<'EOF'\ngit push\nEOF",
+    "cat <<'EOF' | ssh host\ngit push\nEOF",
+    "cat <<'EOF' | $SHELL\ngit push\nEOF",
+    "cat <<'EOF' |\nbash\ngit push\nEOF",
+    "x=$(cat <<'EOF'\ngit push\nEOF\n); eval \"$x\"",
+    "function f { git push; }; f",
+    "coproc git push",
+    "cat <<E.F\nx\nE.F\ngit push",
+    "cat <<'EOF'\ngit push",
+]
+PARITY_ALLOW = [
+    "git status",
+    "git log --grep=push",
+    "git commit -m 'document herdr-app rule: no git push from tabs'",
+    "rg herdr-app docs; git log --grep=push",
+    "herdr-app do tab.list && git status && echo pushed",
+    'herdr-app do tab.new --argv \'["codex","--no-daemon","fix"]\'',
+    "echo git push",
+    "echo herdr-apps git push",
+    "gh pr merge 1 --squash",
+    "gh api repos/a/b/contents/f",
+    "gh repo edit --description x",
+    "fnox env --describe",
+    "git config user.name",
+    # quoted text is data; heredoc text that names no command is fine
+    "git commit -m 'use `git push` rarely'",
+    "gh issue comment 1 --body 'use `gh secret set` rarely'",
+    "git stash push",
+    "cat <<EOF\nplain git push text\nEOF",
+    "git commit -F - <<'EOF'\nfix: the push path\nEOF",
+    "cat <<<'hello'",
+    "git commit -F /tmp/msg.txt",
+    "git log --oneline 2>&1 | head",
+    "ls >/dev/null 2>&1",
+]
+
+# Every heredoc body is checked as code (lead ruling of 2026-12-20 on #1136): text that holds a command line is
+# refused even when it is only a commit or PR message; such text goes in a file written with the editor tool.
+PARITY_HEREDOC_OVERBLOCK = [
+    "git commit -F - <<'EOF'\ngit push is rare\nEOF",
+    "gh pr create --title t --body \"$(cat <<'EOF'\nuse `gh secret set` never\nEOF\n)\"",
+    "cat > x.sh <<'EOF'\ngit push\nEOF",
+]
+
+# round 4: here-strings, xargs-completed commands, leading redirections
+PARITY_DENY_R4 = [
+    "cat <<<'EOF'\ngit push\nEOF",
+    "cat <<< EOF\ngit push\nEOF",
+    "xargs git <<'EOF'\npush origin main\nEOF",
+    "cat <<'EOF' | xargs git\npush\nEOF",
+    "cat <<'EOF' | xargs -n1 gh\nsecret set A\nEOF",
+    ">/dev/null git push",
+    "2>&1 git push",
+    "</dev/null git push",
+    "2>/dev/null gh secret set A",
+]
+
+
+@pytest.mark.parametrize("command", PARITY_DENY_R4)
+def test_parity_rule_denies_round_4_forms(command: str) -> None:
+    assert _guard_module().parity_violation(command)
+
+
+@pytest.mark.parametrize("command", PARITY_HEREDOC_OVERBLOCK)
+def test_heredoc_text_is_checked_as_code(command: str) -> None:
+    found = _guard_module().parity_violation(command)
+    assert found and "--body-file <file>" in found  # the refusal names the file route
+
+
+@pytest.mark.parametrize("command", PARITY_DENY)
+def test_parity_rule_denies(command: str) -> None:
+    assert _guard_module().parity_violation(command)
+
+
+@pytest.mark.parametrize("command", PARITY_ALLOW)
+def test_parity_rule_allows(command: str) -> None:
+    assert _guard_module().parity_violation(command) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "decision"),
+    [("git -C /x push", "deny"), ("herdr-app do tab.list", "allow"), ("ls", "allow")],
+)
+def test_agy_guard_applies_the_parity_rule(
+    tmp_path: Path, command: str, decision: str
+) -> None:
+    """The agy entry refuses a parity violation even when dcg allows everything."""
+    _fake_dcg(tmp_path, 'cat >/dev/null\necho "{}"\n')
+    payload = json.dumps(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": command}}}
+    )
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(AGY_GUARD)],
+        input=payload,
+        text=True,
+        capture_output=True,
+        env={
+            "HOME": str(tmp_path),
+            "PATH": "/usr/bin:/bin",
+            "MISE_DATA_DIR": str(tmp_path / ".local/share/mise"),
+        },
+        timeout=20,
+        check=False,
+    )
+    assert json.loads(proc.stdout.strip().splitlines()[-1])["decision"] == decision
+
+
+def _codex_parity_command() -> str:
+    hooks = json.loads((ASSETS / "codex/dcg-hooks.json").read_text())["hooks"][
+        "PreToolUse"
+    ]
+    found = [
+        h["command"]
+        for e in hooks
+        for h in e["hooks"]
+        if "--parity-only --harness codex" in h["command"]
+    ]
+    assert len(found) == 1, found
+    return found[0]
+
+
+@pytest.mark.parametrize("hook", ["real", "missing", "crashing"])
+@pytest.mark.parametrize(
+    ("command", "decision"),
+    [
+        ("git -C /x push", "deny"),
+        ('herdr-app do tab.new --argv \'["git","push"]\'', "deny"),
+        ("git status", "allow"),
+        ("ls -la", "allow"),
+    ],
+)
+def test_codex_entry_applies_the_parity_rule(
+    tmp_path: Path, hook: str, command: str, decision: str
+) -> None:
+    """The Codex entry runs the same rule. Without the hook, or when it fails, it refuses every git, gh,
+    herdr-app or fnox line (fails closed) and lets other commands run so `mise install` can restore it."""
+    target = tmp_path / ".gemini/config/hooks/agy-dcg-guard.py"
+    if hook != "missing":
+        target.parent.mkdir(parents=True)
+        target.write_text(
+            AGY_GUARD.read_text() if hook == "real" else "raise SystemExit(1)\n"
+        )
+    proc = _run(_codex_parity_command(), tmp_path, command)
+    out = json.loads(proc.stdout.strip() or "{}")
+    got = out.get("hookSpecificOutput", {}).get("permissionDecision", "allow")
+    if hook != "real" and "git" in command:
+        assert got == "deny"
+    else:
+        assert got == decision

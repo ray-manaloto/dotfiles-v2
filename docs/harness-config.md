@@ -83,11 +83,21 @@ The drift check governs Claude and OpenCode; G32-4 adds the remaining files to `
 
 | Harness | Live file | Rendered from |
 | --- | --- | --- |
-| Codex | `~/.codex/config.toml`, `hooks.json`, profiles, agents, rules | `assets/codex/**` (merge and copy entries in `config.toml`) |
-| agy | `~/.gemini/antigravity-cli/settings.json`, `~/.gemini/config/{mcp_config.json,hooks.json,AGENTS.md}` | `assets/gemini/**` (its `permissions` rendered from the Claude rules by `mise run agy:permissions`, checked by `agy-permissions-parity`), `unix/home/.gemini/config/` |
-| OpenCode | `~/.config/opencode/{opencode.json,AGENTS.md}` | `unix/home/.config/mise/assets/opencode/common.json` (merge), `unix/home/.config/opencode/AGENTS.md` |
+| Codex | `~/.codex/config.toml`, `hooks.json`, profiles, agents, rules | `assets/codex/**` (merge and copy entries in `config.toml`); `unix/home/.codex/rules/parity.rules` rendered by `mise run agents:permissions` |
+| agy | `~/.gemini/antigravity-cli/settings.json`, `~/.gemini/config/{mcp_config.json,hooks.json,AGENTS.md}` | `assets/gemini/**` (its `permissions` rendered by `mise run agents:permissions`), `unix/home/.gemini/config/` |
+| OpenCode | `~/.config/opencode/{opencode.json,AGENTS.md}` | `unix/home/.config/mise/assets/opencode/common.json` (merge; its `permissions` and `policies` rendered by `mise run agents:permissions`), `unix/home/.config/opencode/AGENTS.md` |
 | Hermes | `~/.hermes/config.yaml`, `~/.hermes/SOUL.md` | `assets/hermes/mcp-browse.yaml`, the `SOUL.md` block in `config.toml` |
 | zcode | `~/.zcode/AGENTS.md` | `assets/agents/zcode-AGENTS.md.tera` |
+
+Permissions have one source for every harness (D164, #1136): `permissions` in
+`assets/claude/settings-common.json`. `mise run agents:permissions` renders it into agy, Codex and OpenCode;
+a Claude ask becomes a deny in Codex and OpenCode, which run unattended. Denies that agy and Codex rules
+cannot express (a push in any form, `gh` secret and workflow writes, herdr-app pushes, `fnox env` dumps) are held
+by the PreToolUse hook `agy-dcg-guard.py`, which Codex runs with `--parity-only --harness codex`. The agy asset
+declares `toolPermission = always-proceed`, so agy behaves the same on every host and guest. The doctor row
+`harness-permission-parity` replays the permission corpus against every harness's committed rules (Codex
+cross-checked with `codex execpolicy check`) and fails on drift or on a difference that
+`assets/harness-permission-parity.json` does not declare.
 
 The Codex common merge sets `approval_policy = "never"` and `sandbox_mode = "danger-full-access"`
 on every target (D153). Unprofiled commands can write without a prompt or filesystem sandbox.

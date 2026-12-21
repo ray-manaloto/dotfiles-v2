@@ -5753,6 +5753,8 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
                     str(rules / "guards.rules"),
                     "--rules",
                     str(rules / "workflow.rules"),
+                    "--rules",
+                    str(rules / "parity.rules"),
                     "--",
                     "git",
                     "status",

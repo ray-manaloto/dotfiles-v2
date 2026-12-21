@@ -192,9 +192,3 @@ description = "Every agy hooks.json command runs /usr/bin/python3, never a PATH 
 timeout = "30s"
 run = '''jq -e '[.[] | .[] | .[] | (.hooks // [.])[] | .command] | length > 0 and all(startswith("/usr/bin/python3 -I -B ./hooks/"))' unix/home/.gemini/config/hooks.json >/dev/null'''
 hint = "Start every command in unix/home/.gemini/config/hooks.json with `/usr/bin/python3 -I -B ./hooks/`. A bare `python3` resolves to the mise shim, which installs a project's pinned python first (18 s on pc) and agy then runs the tool unchecked after the 10 s hook timeout."
-
-[doctor.checks.agy-permissions-parity]
-description = "agy's gh allow and deny rules in the agy settings asset are the ones rendered from the managed Claude permissions (D103)"
-timeout = "30s"
-run = "mise run -q agy:permissions --check"
-hint = "Run `mise run agy:permissions` after changing gh rules in unix/home/.config/mise/assets/claude/settings-common.json, and commit the rendered unix/home/.config/mise/assets/gemini/antigravity-settings.json. Never hand-edit its permissions."

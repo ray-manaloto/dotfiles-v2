@@ -740,6 +740,44 @@ def _could_be_gh(word: Word) -> bool:
     return set(literal) <= {"g", "h"}
 
 
+def _blank_single_quotes(command: str) -> str:
+    """The command with the text of each single-quoted ('...' and $'...') span removed, quotes kept.
+
+    zsh never runs a glob qualifier or an (e) flag written inside single quotes, so prose such as
+    `--body '... (maintenance:x ...'` must not trip ZSH_CODE. The quote characters stay, so a qualifier
+    that itself holds quoted code (`*(e'cmd')`, `*(e:'cmd':)`) still matches. A shell or eval body is
+    checked again on its own text by the recursive check. A line with a heredoc is scanned unchanged:
+    an apostrophe in heredoc text would otherwise open a false span that hides later code. So is a line
+    with a command substitution or backtick: a `'` or `"` inside `"$(...)"` is quoted differently from the
+    flat scan here, which could otherwise blank real unquoted code.
+    """
+    if "<<" in command or "$(" in command or "`" in command:
+        return command
+    out: list[str] = []
+    i, n, dquote = 0, len(command), False
+    while i < n:
+        c = command[i]
+        if c == "\\" and i + 1 < n:
+            out.append(command[i : i + 2])
+            i += 2
+            continue
+        if c == '"':
+            dquote = not dquote
+        elif c == "'" and not dquote:
+            ansi = i > 0 and command[i - 1] == "$"
+            j = i + 1
+            while j < n and command[j] != "'":
+                j += 2 if ansi and command[j] == "\\" else 1
+            if j >= n:
+                return command  # unbalanced: scan everything
+            out.append("''")
+            i = j + 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def _check_line(command: str, cwd: str, depth: int, mentions_gh: bool) -> None:
     items = lex(command)
     for item in items:
@@ -747,7 +785,7 @@ def _check_line(command: str, cwd: str, depth: int, mentions_gh: bool) -> None:
             for sub in item.subs:
                 check(sub, cwd, depth + 1)
     # zsh runs code from glob qualifiers `*(e:...:)` / `*(+func)` and the `${(e)var}` flag.
-    if mentions_gh and ZSH_CODE.search(command):
+    if mentions_gh and ZSH_CODE.search(_blank_single_quotes(command)):
         raise Refuse(
             "zsh glob qualifiers or (e) expansion flags in a gh command line can run code"
         )

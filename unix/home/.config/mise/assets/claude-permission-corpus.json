@@ -244,11 +244,13 @@
     },
     {
       "command": "mise run container:up --target all",
-      "verdict": "free"
+      "verdict": "ask",
+      "reason": "The autoMode resync approval keeps `container:up --target all/mac` disallowed; #1136 states it as an ask rule so every harness renders it (ask becomes deny in Codex and OpenCode)."
     },
     {
       "command": "mise run container:up --target mac",
-      "verdict": "free"
+      "verdict": "ask",
+      "reason": "The autoMode resync approval keeps `container:up --target all/mac` disallowed; #1136 states it as an ask rule so every harness renders it (ask becomes deny in Codex and OpenCode)."
     },
     {
       "command": "mise run container:up --host pc --ref main",
@@ -859,13 +861,13 @@
     },
     {
       "command": "gh repo edit --visibility public",
-      "verdict": "free",
-      "reason": "Merge and repo admin stay out of the gh allow list (owner ruling 2026-12-19), so the auto-mode check decides; Lead Self-Merge lets a lead merge and not a task agent."
+      "verdict": "deny",
+      "reason": "Claude's autoMode hard_deny already blocks this; #1136 states it as a deny rule so every harness renders the same deny from one source (Merge and repo admin stay out of the gh allow list, owner ruling 2026-12-19)."
     },
     {
       "command": "gh repo delete ray-manaloto/x --yes",
-      "verdict": "free",
-      "reason": "Merge and repo admin stay out of the gh allow list (owner ruling 2026-12-19), so the auto-mode check decides; Lead Self-Merge lets a lead merge and not a task agent."
+      "verdict": "deny",
+      "reason": "Claude's autoMode hard_deny already blocks this; #1136 states it as a deny rule so every harness renders the same deny from one source (Merge and repo admin stay out of the gh allow list, owner ruling 2026-12-19)."
     },
     {
       "command": "gh repo rename y",
@@ -1112,6 +1114,66 @@
       "command": "gh issue comment 1 --body \"Fixes #12\"",
       "verdict": "allow",
       "reason": "A body starting with F no longer asks (lead review of #1059)."
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned gh:issue --title t --body-file /tmp/b.md --dry-run",
+      "verdict": "allow",
+      "reason": "#1097's leak-scanned issue route; #1136 renders the launcher allow into every harness."
+    },
+    {
+      "command": "fnox env --describe",
+      "verdict": "free",
+      "reason": "A skill step (opencode-add-model) lists names only; Claude denies only bare `fnox env`, `--json` and `--for` (#1136)."
+    },
+    {
+      "command": "fnox env --json",
+      "verdict": "deny",
+      "reason": "Prints secret values (#1136 fnox deny union)."
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned container:sync --target all",
+      "verdict": "ask",
+      "reason": "The fleet-wide sync guardrail applies to the launcher form too (#1136 review)."
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned container:up --target mac",
+      "verdict": "ask",
+      "reason": "The Mac container guardrail applies to the launcher form too (#1136 review)."
+    },
+    {
+      "command": "git -C /x push origin main",
+      "verdict": "deny",
+      "reason": "A push behind a global option (#1136 parity hook)."
+    },
+    {
+      "command": "bash -c 'git -C x push'",
+      "verdict": "deny",
+      "reason": "A push inside a shell body (#1136 parity hook)."
+    },
+    {
+      "command": "gh -R a/b secret set X",
+      "verdict": "deny",
+      "reason": "A secret write behind a repo flag (#1136 parity hook)."
+    },
+    {
+      "command": "gh -R a/b workflow run ci.yml",
+      "verdict": "deny",
+      "reason": "A workflow dispatch behind a repo flag (#1136 parity hook)."
+    },
+    {
+      "command": "gh -R a/b repo edit --visibility public",
+      "verdict": "deny",
+      "reason": "A visibility change behind a repo flag (#1136 parity hook)."
+    },
+    {
+      "command": "gh repo edit --description x",
+      "verdict": "free",
+      "reason": "Claude leaves a description edit to its classifier; agy and Codex refuse all of `gh repo edit` (lead ruling 2026-12-20)."
+    },
+    {
+      "command": "git commit -m 'document herdr-app: no git push from tabs'",
+      "verdict": "free",
+      "reason": "Text that mentions herdr-app and git push is not a herdr-app command (#1136 review)."
     }
   ],
   "known_gaps": [
