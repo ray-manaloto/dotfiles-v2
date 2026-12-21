@@ -108,7 +108,7 @@ ACTIONS_BOT = "github-actions[bot]"
 AGENT_APP_LOGIN = "ray-manaloto-agents[bot]"
 BLOCKING_SEVERITIES = ("critical", "high", "medium")
 # Markdown files the OpenAI workflow still reviews (see `paths:` in openai-pr-review.yml).
-REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md")
+REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md", "REVIEW.md")
 FINDING_LINE = re.compile(r"^F\d+ \[(critical|high|medium|low)\] (\S.*)$", re.M | re.I)
 MIN_OVERRIDE_REASON = 20
 MERGEABLE_RETRIES = 4
@@ -816,7 +816,7 @@ def bot_comment_gate(args, issue_comments: list, review_comments: list) -> None:
 
 
 def openai_ignores(path: str) -> bool:
-    """Mirror the workflow's `paths:` filter: docs/** and *.md, except AGENTS.md, SKILL.md and CLAUDE.md."""
+    """Mirror the workflow's `paths:` filter: docs/** and *.md, except AGENTS.md, SKILL.md, CLAUDE.md and REVIEW.md."""
     if os.path.basename(path) in REVIEWED_MARKDOWN:
         return False
     return path.startswith("docs/") or path.endswith(".md")
