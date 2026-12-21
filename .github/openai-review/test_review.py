@@ -156,6 +156,18 @@ class ReviewTests(unittest.TestCase):
         )
         self.assertFalse(output.exists())
 
+    def test_dispatch_skips_upgrade_worker_before_collecting_patches(self):
+        worker = {"type": "Bot", "login": "ray-manaloto-mise-upgrade[bot]"}
+        calls = []
+
+        def send(url, *args):
+            calls.append(url)
+            return dict(pr(), user=worker)
+
+        review.run(self.env, send)
+        self.assertEqual(calls, ["https://api.github.com/repos/example/repo/pulls/5"])
+        self.assertIn("D61", self.summary.read_text())
+
     def test_sends_patches_only_and_escapes_summary(self):
         output = Path(self.directory.name) / "output"
         proposed = openai_ok(finding(), finding(id="F2", line=2))
