@@ -151,7 +151,7 @@
     },
     {
       "command": "gh api repos/ray-manaloto/dotfiles-v2/events --jq '.[].type'",
-      "verdict": "allow"
+      "verdict": "free"
     },
     {
       "command": "~/.local/bin/dotfiles-sanctioned pr:ship --title \"docs: how a push is gated\"",
@@ -191,11 +191,11 @@
     },
     {
       "command": "gh api repos/ray-manaloto/dotfiles-v2/pulls/564/comments/4813459899/replies -f body=hi",
-      "verdict": "allow"
+      "verdict": "free"
     },
     {
       "command": "gh api repos/ray-manaloto/dotfiles-v2/issues/564/comments -f body=hi",
-      "verdict": "allow"
+      "verdict": "free"
     },
     {
       "command": "gh issue comment 564 --body hi",
@@ -338,31 +338,41 @@
     },
     {
       "command": "gh api repos/x/y -X POST",
-      "verdict": "allow"
+      "verdict": "free"
     },
     {
       "command": "gh api repos/x/y -XPOST",
-      "verdict": "allow"
+      "verdict": "free"
     },
     {
       "command": "gh api repos/x/y --method DELETE",
-      "verdict": "allow"
+      "verdict": "free"
+    },
+    {
+      "command": "gh api repos/o/r --method DELETE",
+      "verdict": "free",
+      "reason": "A repository deletion must match no allow rule, with or without the leading slash (D185)."
+    },
+    {
+      "command": "gh api /repos/o/r --method DELETE",
+      "verdict": "free",
+      "reason": "A repository deletion must match no allow rule, with or without the leading slash (D185)."
     },
     {
       "command": "gh api repos/x/y -f a=b",
-      "verdict": "allow"
+      "verdict": "free"
     },
     {
       "command": "gh api repos/x/y -F a=@f",
-      "verdict": "allow"
+      "verdict": "free"
     },
     {
       "command": "gh api repos/x/y --field a=b",
-      "verdict": "allow"
+      "verdict": "free"
     },
     {
       "command": "gh api repos/x/y --raw-field a=b",
-      "verdict": "allow"
+      "verdict": "free"
     },
     {
       "command": "gh api repos/x/actions/secrets/N --input f.json",
@@ -692,11 +702,11 @@
     },
     {
       "command": "gh api repos/x/y/git/refs/heads/main --jq .object.sha",
-      "verdict": "allow"
+      "verdict": "free"
     },
     {
       "command": "gh api repos/x/y/contents/a.txt --jq .sha",
-      "verdict": "allow"
+      "verdict": "free"
     },
     {
       "command": "git config --get user.name",
@@ -708,7 +718,7 @@
     },
     {
       "command": "gh api repos/x/y/issues -X POST -f title=t",
-      "verdict": "allow"
+      "verdict": "free"
     },
     {
       "command": "gh -R o/r release create v1",
@@ -826,7 +836,12 @@
     {
       "command": "gh api user",
       "verdict": "allow",
-      "reason": "Owner ruling 2026-12-19: every gh subcommand is allowed except merge and repo admin."
+      "reason": "This exact API read retains its allow. In auto mode autoMode.classifyAllShell still requires classification (D185)."
+    },
+    {
+      "command": "gh api rate_limit",
+      "verdict": "allow",
+      "reason": "This exact API read retains its allow. In auto mode autoMode.classifyAllShell still requires classification (D185)."
     },
     {
       "command": "~/.local/bin/dotfiles-sanctioned gh:reply --repo ray-manaloto/knowledge-base-v2 --pr 229 --comment-id 4813459899 --body-file /tmp/reply.md",
@@ -834,13 +849,13 @@
     },
     {
       "command": "gh api repos/ray-manaloto/knowledge-base-v2/pulls/229/comments/4813459899/replies --input /tmp/reply.json",
-      "verdict": "allow",
-      "reason": "Auto mode evaluates this API request (D185)."
+      "verdict": "free",
+      "reason": "No API allow matches. In auto mode autoMode.classifyAllShell requires classification even for allowed shell commands (D185)."
     },
     {
       "command": "gh api -X PUT repos/o/r/pulls/5/merge",
       "verdict": "free",
-      "reason": "Auto mode evaluates this API request (D185)."
+      "reason": "No API allow matches. In auto mode autoMode.classifyAllShell requires classification even for allowed shell commands (D185)."
     },
     {
       "command": "gh api graphql -f 'query={viewer{__typename}}'",
@@ -850,7 +865,7 @@
     {
       "command": "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'",
       "verdict": "free",
-      "reason": "Auto mode evaluates this API request (D185)."
+      "reason": "No API allow matches. In auto mode autoMode.classifyAllShell requires classification even for allowed shell commands (D185)."
     },
     {
       "command": "gh pr merge 1 --merge",
@@ -1061,42 +1076,92 @@
     },
     {
       "command": "gh api repos/o/r/git/refs/heads/x -iXDELETE",
-      "verdict": "allow",
-      "reason": "Bundled flags have no dedicated API write deny. Auto mode evaluates the command (D185)."
+      "verdict": "deny",
+      "reason": "The bundled -iX method is denied on this endpoint in either argument order (D185)."
     },
     {
       "command": "gh api repos/o/r/pulls/1/merge -iXPUT",
-      "verdict": "allow",
-      "reason": "Bundled flags have no dedicated API write deny. Auto mode evaluates the command (D185)."
+      "verdict": "deny",
+      "reason": "The bundled -iX method is denied on this endpoint in either argument order (D185)."
     },
     {
       "command": "gh api repos/o/r/contents/f -iXPUT",
-      "verdict": "allow",
-      "reason": "Bundled flags have no dedicated API write deny. Auto mode evaluates the command (D185)."
+      "verdict": "deny",
+      "reason": "The bundled -iX method is denied on this endpoint in either argument order (D185)."
     },
     {
       "command": "gh api repos/o/r/issues -ifa=b",
-      "verdict": "allow",
-      "reason": "Bundled flags have no dedicated API write deny. Auto mode evaluates the command (D185)."
+      "verdict": "free",
+      "reason": "No API allow matches. In auto mode autoMode.classifyAllShell requires classification even for allowed shell commands (D185)."
     },
     {
       "command": "gh api repos/o/r/issues -iiFa=@secret.txt",
-      "verdict": "allow",
-      "reason": "Bundled flags have no dedicated API write deny. Auto mode evaluates the command (D185)."
+      "verdict": "free",
+      "reason": "No API allow matches. In auto mode autoMode.classifyAllShell requires classification even for allowed shell commands (D185)."
     },
     {
       "command": "gh api -iXDELETE repos/o/r/git/refs/heads/x",
-      "verdict": "free",
-      "reason": "Bundled flags have no dedicated API write deny. Auto mode evaluates the command (D185)."
+      "verdict": "deny",
+      "reason": "The bundled -iX method is denied on this endpoint in either argument order (D185)."
+    },
+    {
+      "command": "gh api -iXPUT repos/o/r/pulls/1/merge",
+      "verdict": "deny",
+      "reason": "The bundled -iX method is denied on this endpoint in either argument order (D185)."
+    },
+    {
+      "command": "gh api -iXPUT repos/o/r/contents/f",
+      "verdict": "deny",
+      "reason": "The bundled -iX method is denied on this endpoint in either argument order (D185)."
+    },
+    {
+      "command": "gh api repos/o/r/actions/secrets/N -iXPUT",
+      "verdict": "deny",
+      "reason": "The bundled -iX method is denied on this endpoint in either argument order (D185)."
+    },
+    {
+      "command": "gh api -iXPUT repos/o/r/actions/secrets/N",
+      "verdict": "deny",
+      "reason": "The bundled -iX method is denied on this endpoint in either argument order (D185)."
+    },
+    {
+      "command": "gh api repos/o/r/actions/workflows/ci.yml/enable -iXPUT",
+      "verdict": "deny",
+      "reason": "The bundled -iX method is denied on this endpoint in either argument order (D185)."
+    },
+    {
+      "command": "gh api -iXPUT repos/o/r/actions/workflows/ci.yml/enable",
+      "verdict": "deny",
+      "reason": "The bundled -iX method is denied on this endpoint in either argument order (D185)."
+    },
+    {
+      "command": "gh api repos/o/r/dispatches -iXPOST",
+      "verdict": "deny",
+      "reason": "The bundled -iX method is denied on this endpoint in either argument order (D185)."
+    },
+    {
+      "command": "gh api -iXPOST repos/o/r/dispatches",
+      "verdict": "deny",
+      "reason": "The bundled -iX method is denied on this endpoint in either argument order (D185)."
     },
     {
       "command": "gh api repos/o/r -iHAccept:x",
-      "verdict": "allow",
-      "reason": "Bundled flags have no dedicated API write deny. Auto mode evaluates the command (D185)."
+      "verdict": "free",
+      "reason": "No API allow matches. In auto mode autoMode.classifyAllShell requires classification even for allowed shell commands (D185)."
     },
     {
       "command": "gh api repos/o/r/pulls/1 -i",
-      "verdict": "allow"
+      "verdict": "free"
+    },
+    {
+      "command": "gh api repos/o/r/git/refs/heads/x -i",
+      "verdict": "free",
+      "reason": "Including response headers alone does not set an HTTP method."
+    },
+    {
+      "command": "gh api -i repos/o/r/pulls/1/merge",
+      "verdict": "free",
+      "reason": "The include flag alone remains a read in either position."
     },
     {
       "command": "gh repo read-file README.md -o x --clobber",

@@ -340,6 +340,16 @@ def unanchored_deny_errors(label: str, permissions: dict) -> list[str]:
     return errors
 
 
+def classification_errors(
+    label: str, settings: dict, check: str = "claude-permission-corpus"
+) -> list[str]:
+    """In auto mode even an allowed shell command must reach the classifier (D185)."""
+    auto = settings.get("autoMode")
+    if isinstance(auto, dict) and auto.get("classifyAllShell") is True:
+        return []
+    return [f"{check}: {label}: autoMode.classifyAllShell must be true (D185)"]
+
+
 def permission_list_errors(
     label: str, permissions: dict, check: str = "claude-permission-corpus"
 ) -> list[str]:
@@ -404,7 +414,14 @@ def corpus_errors(label: str, permissions: dict, corpus: dict) -> list[str]:
             )
             continue
         got = verdict(permissions, command)
-        if expected == "free" and got in {"allow", "free"} and not row.get("engine"):
+        # Older free samples permit a matching allow. A gh API sample marked free
+        # must stay unmatched, even for a live rule added outside the managed list.
+        if (
+            expected == "free"
+            and got == "allow"
+            and not row.get("engine")
+            and not command.startswith("gh api ")
+        ):
             continue
         if got != expected:
             culprit = ""

@@ -8751,6 +8751,7 @@ def _claude_push_policy_errors(repo_root: Path, label: str, data: dict) -> list[
     except (OSError, ImportError, ValueError) as exc:
         return [f"mcp-policy: cannot load the permission corpus: {exc}"]
     return [
+        *lib.classification_errors(label, data),
         *lib.corpus_errors(label, permissions, corpus),
         *lib.known_gap_errors(label, permissions, corpus),
     ]
@@ -8981,33 +8982,31 @@ def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
     managed_path = (
         repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
     )
-    if managed_path.is_file():
-        try:
-            managed_perm = json.loads(managed_path.read_text(encoding="utf-8")).get(
-                "permissions", {}
-            )
-            if not isinstance(managed_perm, dict):
-                raise ValueError("permissions is not an object")
-            shape = _load_permission_corpus().permission_list_errors(
-                "managed settings-common.json", managed_perm, "claude-permission-drift"
-            )
-            if shape or not isinstance(managed_perm.get("allow"), list):
-                return shape or [
-                    "claude-permission-drift: managed permissions.allow must be a list of strings"
-                ], ""
-            managed_allow = managed_perm["allow"]
-            sanctioned = _load_permission_corpus().SANCTIONED_ALLOWS
-        except (OSError, ImportError, ValueError, AttributeError) as exc:
-            return [
-                f"claude-permission-drift: cannot read the managed settings: {exc}"
+    try:
+        lib = _load_permission_corpus()
+        settings = json.loads(managed_path.read_text(encoding="utf-8"))
+        managed_perm = settings.get("permissions", {})
+        if not isinstance(managed_perm, dict):
+            raise ValueError("permissions is not an object")
+        label = "managed settings-common.json"
+        check = "claude-permission-drift"
+        shape = lib.permission_list_errors(label, managed_perm, check)
+        if shape or not isinstance(managed_perm.get("allow"), list):
+            return shape or [
+                "claude-permission-drift: managed permissions.allow must be a list of strings"
             ], ""
-        missing = [rule for rule in sanctioned if rule not in managed_allow]
-        if missing:
-            return [
-                f"claude-permission-drift: managed settings lack sanctioned allow {rule!r}; "
-                "add it to settings-common.json so agents can publish without owner approval"
-                for rule in missing
-            ], ""
+        managed_allow = managed_perm["allow"]
+    except (OSError, ImportError, ValueError, AttributeError) as exc:
+        return [f"claude-permission-drift: cannot read the managed settings: {exc}"], ""
+    errors = lib.classification_errors(label, settings, check)
+    errors.extend(
+        f"claude-permission-drift: managed settings lack sanctioned allow {rule!r}; "
+        "add it to settings-common.json so agents can publish without owner approval"
+        for rule in lib.SANCTIONED_ALLOWS
+        if rule not in managed_allow
+    )
+    if errors:
+        return errors, ""
     if _live_host_skipped():
         return [], _skip_reason("Claude permission drift is a live-host check")
     live_settings = Path.home() / ".claude/settings.json"
@@ -9019,13 +9018,6 @@ def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
             ], ""
         return [], "no live ~/.claude/settings.json on this host"
     try:
-        lib = _load_permission_corpus()
-        managed_path = (
-            repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
-        )
-        managed = json.loads(managed_path.read_text(encoding="utf-8")).get(
-            "permissions", {}
-        )
         live = json.loads(live_settings.read_text(encoding="utf-8"))
         if not isinstance(live, dict):
             raise ValueError("live settings are not a JSON object")
@@ -9036,7 +9028,8 @@ def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
         ], ""
     label = "~/.claude/settings.json"
     # Presence is not enough: a stray live ask or deny beats an allow, so the whole corpus is evaluated on the live rules.
-    errors = lib.live_drift_errors(label, live, managed, corpus)
+    errors = lib.classification_errors(label, live, check)
+    errors.extend(lib.live_drift_errors(label, live, managed_perm, corpus))
     return list(dict.fromkeys(errors)), (
         "live Claude permissions carry every managed rule and the sanctioned publish allows"
     )
