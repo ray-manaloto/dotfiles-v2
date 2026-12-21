@@ -528,6 +528,8 @@ if [ -z "${CI:-}" ] && [ "${DOTFILES_ALLOW_WORKTREE_DOTFILES:-}" != "1" ] && com
     fi
   done
 fi
+# Validate any APM vendor deployment before touching the legacy Gemini skills tree.
+python3 -I -B "{{ mise_config_dir }}/lib/gemini_legacy_skills.py" --cleanup || exit 1
 # Only bootstrap:skills may migrate the Claude root, after checking its inventory.
 mkdir -p ~/.agents/skills
 # Seed agy's MCP file (what agy itself writes on first sign-in: 0-byte) at 0600 so the permissions-only
@@ -558,53 +560,6 @@ if [ -L ~/.gemini/GEMINI.md ]; then
   esac
 elif [ -e ~/.gemini/GEMINI.md ]; then
   echo "WARN: ~/.gemini/GEMINI.md is a non-symlink file; merge custom notes into ~/.agents/AGENTS.md and remove manually" >&2
-fi
-# Retire the legacy ~/.gemini/config/skills mirror: agy 1.5.16 discovers ~/.agents/skills natively.
-if [ -L ~/.gemini/config/skills ]; then
-  _gem_sk_raw="$(readlink ~/.gemini/config/skills 2>/dev/null || true)"
-  case "${_gem_sk_raw}" in
-    *"/.agents/skills"*|"../../.agents/skills"*|*"dotfiles-v2"*)
-      rm -f ~/.gemini/config/skills ;;
-    *)
-      echo "WARN: leaving custom symlink ~/.gemini/config/skills -> ${_gem_sk_raw}" >&2 ;;
-  esac
-elif [ -d ~/.gemini/config/skills ]; then
-  rm -f ~/.gemini/config/skills/.DS_Store
-  for d in ~/.gemini/config/skills/*; do
-    [ -e "$d" ] || [ -L "$d" ] || continue
-    b="$(basename "$d")"
-    # Omarchy's omarchy-agent-skills-link owns links to its bundled skills in every harness dir and
-    # recreates them on each update; leave them alone.
-    case "$(readlink "$d" 2>/dev/null || true)" in */omarchy/default/agents/skills/*) continue ;; esac
-    if [ -d "$d" ] && [ ! -L "$d" ]; then rm -f "$d/.DS_Store"; fi
-    _is_legacy=0
-    if [ -L "$d" ]; then
-      _dtgt="$(readlink "$d" 2>/dev/null || true)"
-      case "${_dtgt}" in
-        *"/.agents/skills/"*|*"../../.agents/skills/"*|*"dotfiles-v2"*"/.agents/skills/"*|*"/mise/installs/"*) _is_legacy=1 ;;
-      esac
-    elif [ -d "$d" ] && [ -L "$d/SKILL.md" ] && [ "$(ls -A "$d" | wc -l)" -eq 1 ]; then
-      _stgt="$(readlink "$d/SKILL.md" 2>/dev/null || true)"
-      case "${_stgt}" in
-        *"/.agents/skills/"*|*"../../.agents/skills/"*|*"dotfiles-v2"*"/.agents/skills/"*|*"/mise/installs/"*) _is_legacy=1 ;;
-      esac
-    fi
-    if [ "${_is_legacy}" -eq 1 ]; then
-      rm -rf "$d"
-    elif [ ! -e ~/.agents/skills/"$b" ] && [ ! -L ~/.agents/skills/"$b" ]; then
-      mv "$d" ~/.agents/skills/"$b"
-    fi
-  done
-  _gem_left=0
-  for d in ~/.gemini/config/skills/* ~/.gemini/config/skills/.[!.]*; do
-    { [ -e "$d" ] || [ -L "$d" ]; } || continue
-    case "$(readlink "$d" 2>/dev/null || true)" in */omarchy/default/agents/skills/*) ;; *) _gem_left=1 ;; esac
-  done
-  if [ "${_gem_left}" -eq 1 ]; then
-    echo "WARN: ~/.gemini/config/skills still holds non-migrated entries; inspect manually" >&2
-  else
-    rmdir ~/.gemini/config/skills 2>/dev/null || true
-  fi
 fi
 # Retire the Claude compaction pins and idleCompaction=false (D149, which supersedes D127): a merge fragment never
 # deletes a live key (docs/harness-config.md, Retiring a key). The env pin and idleCompaction=false are governed keys, so

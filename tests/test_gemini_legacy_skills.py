@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 from pathlib import Path
 
+import pytest
+
+import gemini_legacy_skills as gemini
 from gemini_legacy_skills import legacy_entries
 
 
@@ -48,3 +52,56 @@ def test_whole_dir_symlink_and_absent_dir(tmp_path: Path) -> None:
     gemini.unlink()
     gemini.symlink_to(foreign)
     assert legacy_entries(gemini, agents) == []
+
+
+@pytest.mark.parametrize("cleanup", [False, True])
+def test_unverified_inventory_never_authorizes_cleanup(
+    tmp_path: Path, cleanup: bool
+) -> None:
+    agents, _, root = _layout(tmp_path)
+    mirror = root / "alpha"
+    mirror.symlink_to(agents / "alpha")
+    base = tmp_path / ".apm"
+    base.mkdir()
+    manifest = base / "apm.yml"
+    manifest.write_text("name: unrelated\n")
+    with pytest.raises(ValueError, match="unverified shared APM"):
+        gemini.manage(tmp_path, cleanup=cleanup)
+    assert mirror.is_symlink()
+
+    manifest.unlink()
+    (base / "apm.lock.yaml").write_text("stale: true\n")
+    user_file = root / "notes"
+    user_file.write_text("keep")
+    with pytest.raises(ValueError, match="unverified shared APM"):
+        gemini.manage(tmp_path, cleanup=cleanup)
+    assert mirror.is_symlink() and user_file.read_text() == "keep"
+
+
+@pytest.mark.parametrize("cleanup", [False, True])
+def test_pinned_inventory_requires_every_vendor_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup: bool
+) -> None:
+    base = tmp_path / ".apm"
+    base.mkdir()
+    name = ".gemini/config/skills/apm-usage/SKILL.md"
+    skill = tmp_path / name
+    skill.parent.mkdir(parents=True)
+    data = b"# usage"
+    manifest = b"name: test\n"
+    lock = f"    {name}: sha256:{sha256(data).hexdigest()}\n".encode()
+    (base / "apm.yml").write_bytes(manifest)
+    (base / "apm.lock.yaml").write_bytes(lock)
+    monkeypatch.setattr(gemini, "_MANIFEST", sha256(manifest).hexdigest())
+    monkeypatch.setattr(gemini, "_LOCK", sha256(lock).hexdigest())
+
+    with pytest.raises(ValueError, match="missing skill file"):
+        gemini.manage(tmp_path, cleanup=cleanup)
+    assert not skill.exists()
+    skill.write_bytes(b"altered")
+    with pytest.raises(ValueError, match="changed Gemini skill file"):
+        gemini.manage(tmp_path, cleanup=cleanup)
+    assert skill.read_bytes() == b"altered"
+    skill.write_bytes(data)
+    gemini.manage(tmp_path, cleanup=cleanup)
+    assert skill.read_bytes() == data

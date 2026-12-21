@@ -428,8 +428,7 @@ test "$(wc -c < "${ZCODE_CREDENTIAL_SECRET_FILE}")" -ge 32
 zver="$(zcode --version </dev/null | awk '$1 == "zcode-app-cli" {print $2}')"
 test -n "${zver}"
 zcode doctor --json </dev/null | python3 -c 'import json, sys; cfg = json.load(sys.stdin).get("configuration", {}); assert cfg.get("ok") is True and cfg.get("user", {}).get("status") == "loaded" and cfg.get("diagnostics") == []'
-test ! -e /home/dev/.gemini/config/skills
-test ! -L /home/dev/.gemini/config/skills
+python3 -I -B "$HOME/.config/mise/lib/gemini_legacy_skills.py"
 test "$(readlink -f /home/dev/.gemini/config/AGENTS.md)" = "/workspace/unix/home/.agents/AGENTS.md"
 test ! -e /home/dev/.gemini/GEMINI.md
 test ! -L /home/dev/.gemini/GEMINI.md
@@ -624,8 +623,7 @@ test "${zpath}" = "${HOME}/.local/share/mise/shims/zcode"
 zver="$(/bin/bash -lc 'zcode --version </dev/null' | awk '$1 == "zcode-app-cli" {print $2}')"
 test -n "${zver}"
 /bin/bash -lc 'zcode doctor --json </dev/null' | jq -e '.configuration.ok == true and .configuration.user.status == "loaded" and (.configuration.diagnostics | length == 0)' >/dev/null
-test ! -e "${HOME}/.gemini/config/skills"
-test ! -L "${HOME}/.gemini/config/skills"
+python3 -I -B "$HOME/.config/mise/lib/gemini_legacy_skills.py"
 python3 - <<'PY'
 import json
 import os

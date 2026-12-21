@@ -43,7 +43,7 @@ if not mise_cfg_path.is_file():
     raise FileNotFoundError(mise_cfg_path)
 sys.path.insert(0, str(mise_dir / "lib"))
 from claude_mirrors import reconcile
-from gemini_legacy_skills import is_legacy_skill_target, legacy_entries
+from gemini_legacy_skills import manage as manage_gemini_skills
 from mise_config_files import global_config
 
 parsed = global_config(mise_dir)
@@ -142,14 +142,11 @@ host_home = Path.home()
 host_cfg = host_home / ".gemini" / "config"
 host_agents_skills = host_home / ".agents" / "skills"
 reconcile(host_home, "check" if check_only else "preflight")
+manage_gemini_skills(host_home, cleanup=not check_only)
 host_zcode_skills = host_home / ".zcode" / "skills"
 repo_hooks_path = src_cfg / "hooks.json"
 repo_hooks = json.loads(repo_hooks_path.read_text(encoding="utf-8"))
 host_hooks_path = host_cfg / "hooks.json"
-
-def _is_legacy_gemini_skill_target(raw_target: str, resolved_target: Path) -> bool:
-    return is_legacy_skill_target(raw_target, resolved_target, host_agents_skills)
-
 
 def _is_legacy_gemini_md_target(raw_target: str, resolved_target: Path) -> bool:
     norm = f"{raw_target} {resolved_target}".replace("\\", "/")
@@ -176,8 +173,6 @@ if check_only:
     ):
         errors.append(f"legacy symlink {legacy_gemini_md} still present")
 
-    for legacy in legacy_entries(host_cfg / "skills", host_agents_skills):
-        errors.append(f"legacy {legacy} still present (agy discovers ~/.agents/skills natively)")
     if host_zcode_skills.is_symlink():
         if host_zcode_skills.resolve(strict=False) == host_agents_skills.resolve(strict=False):
             errors.append(
@@ -241,56 +236,6 @@ if legacy_gemini_md.is_symlink() and _is_legacy_gemini_md_target(
     os.readlink(legacy_gemini_md), legacy_gemini_md.resolve(strict=False)
 ):
     legacy_gemini_md.unlink()
-
-# Retire only recognized legacy ~/.gemini/config/skills mirrors (agy 1.5.16 reads ~/.agents/skills natively).
-gemini_skills = host_cfg / "skills"
-if gemini_skills.is_symlink():
-    if _is_legacy_gemini_skill_target(
-        os.readlink(gemini_skills), gemini_skills.resolve(strict=False)
-    ):
-        gemini_skills.unlink()
-    else:
-        raise RuntimeError(
-            f"Refusing to remove custom symlink {gemini_skills} -> {os.readlink(gemini_skills)}"
-        )
-elif gemini_skills.is_dir():
-    non_legacy = []
-    for child in sorted(gemini_skills.iterdir()):
-        if child.name == ".DS_Store":
-            child.unlink()
-            continue
-        if child.is_symlink() and _is_legacy_gemini_skill_target(
-            os.readlink(child), child.resolve(strict=False)
-        ):
-            child.unlink()
-            continue
-        if child.is_dir() and not child.is_symlink():
-            ds = child / ".DS_Store"
-            if ds.is_file():
-                ds.unlink()
-            sub = [c.name for c in child.iterdir()]
-            if (
-                sub == ["SKILL.md"]
-                and (child / "SKILL.md").is_symlink()
-                and _is_legacy_gemini_skill_target(
-                    os.readlink(child / "SKILL.md"),
-                    (child / "SKILL.md").resolve(strict=False),
-                )
-            ):
-                shutil.rmtree(child)
-                continue
-        non_legacy.append(child.name)
-    if non_legacy:
-        raise RuntimeError(
-            f"Refusing to delete non-legacy entries in {gemini_skills}: {', '.join(sorted(non_legacy))}"
-        )
-    try:
-        gemini_skills.rmdir()
-    except OSError as exc:
-        if exc.errno not in {errno.ENOTEMPTY, errno.EEXIST}:
-            raise
-elif gemini_skills.exists():
-    raise RuntimeError(f"Refusing to remove non-legacy file {gemini_skills}")
 
 # Retire ~/.zcode/skills mirrors created by earlier bootstrap:skills runs (zcode reads ~/.agents/skills).
 zcode_retired = 0
