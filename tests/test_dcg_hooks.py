@@ -446,17 +446,49 @@ PARITY_ALLOW = [
     "gh repo edit --description x",
     "fnox env --describe",
     "git config user.name",
-    # round 2: quoted text and quoted-delimiter heredocs are data, not code
-    "git commit -F - <<'EOF'\nfix: don't call `git push` directly\nEOF",
+    # quoted text is data; heredoc text that names no command is fine
     "git commit -m 'use `git push` rarely'",
     "gh issue comment 1 --body 'use `gh secret set` rarely'",
+    "git stash push",
+    "cat <<EOF\nplain git push text\nEOF",
+    "git commit -F - <<'EOF'\nfix: the push path\nEOF",
+    "cat <<<'hello'",
+    "git commit -F /tmp/msg.txt",
+    "git log --oneline 2>&1 | head",
+    "ls >/dev/null 2>&1",
+]
+
+# Every heredoc body is checked as code (lead ruling of 2026-12-20 on #1136): text that holds a command line is
+# refused even when it is only a commit or PR message; such text goes in a file written with the editor tool.
+PARITY_HEREDOC_OVERBLOCK = [
+    "git commit -F - <<'EOF'\ngit push is rare\nEOF",
     "gh pr create --title t --body \"$(cat <<'EOF'\nuse `gh secret set` never\nEOF\n)\"",
     "cat > x.sh <<'EOF'\ngit push\nEOF",
-    "git stash push",
-    "git add . && git commit -F - <<'EOF'\ngit push is rare\nEOF",
-    "gh pr create --title 'fix sh bug' --body-file - <<'EOF'\ngit push is rare\nEOF",
-    "cat <<EOF\nplain git push text\nEOF",
 ]
+
+# round 4: here-strings, xargs-completed commands, leading redirections
+PARITY_DENY_R4 = [
+    "cat <<<'EOF'\ngit push\nEOF",
+    "cat <<< EOF\ngit push\nEOF",
+    "xargs git <<'EOF'\npush origin main\nEOF",
+    "cat <<'EOF' | xargs git\npush\nEOF",
+    "cat <<'EOF' | xargs -n1 gh\nsecret set A\nEOF",
+    ">/dev/null git push",
+    "2>&1 git push",
+    "</dev/null git push",
+    "2>/dev/null gh secret set A",
+]
+
+
+@pytest.mark.parametrize("command", PARITY_DENY_R4)
+def test_parity_rule_denies_round_4_forms(command: str) -> None:
+    assert _guard_module().parity_violation(command)
+
+
+@pytest.mark.parametrize("command", PARITY_HEREDOC_OVERBLOCK)
+def test_heredoc_text_is_checked_as_code(command: str) -> None:
+    found = _guard_module().parity_violation(command)
+    assert found and "--body-file <file>" in found  # the refusal names the file route
 
 
 @pytest.mark.parametrize("command", PARITY_DENY)

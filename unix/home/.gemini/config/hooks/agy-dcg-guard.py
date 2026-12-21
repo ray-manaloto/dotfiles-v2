@@ -71,23 +71,7 @@ _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _HEREDOC = re.compile(
     r"<<-?[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|([^\s;&|<>()'\"\\\\]+))"
 )
-# Command words that read text as code: a quoted heredoc anywhere in a command with one of these is code too.
-_CODE_READERS = frozenset(
-    {
-        "bash",
-        "sh",
-        "zsh",
-        "dash",
-        "ksh",
-        "fish",
-        "eval",
-        "source",
-        ".",
-        "ssh",
-        "xargs",
-        "exec",
-    }
-)
+_REDIRECT = re.compile(r"^\d*(?:<<<|<<-?|>>|<>|[<>])")
 _KEYWORDS = frozenset(
     {"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until", "coproc"}
 )
@@ -220,7 +204,16 @@ def _heredoc_ops(line: str, quote: str) -> tuple[str, list[re.Match]]:
     for match in _HEREDOC.finditer(line):
         at = match.start()
         before = line[:at]
-        if inside[at] or before.endswith("\\") or "$((" in before or "((" in before:
+        here_string = (
+            before.endswith("<") or line[at + 2 : at + 3] == "<"
+        )  # `<<<` feeds one word
+        if (
+            inside[at]
+            or here_string
+            or before.endswith("\\")
+            or "$((" in before
+            or "((" in before
+        ):
             continue
         if re.search(
             r"(?:^|\s)#",
@@ -273,22 +266,17 @@ def _split_heredocs(cmd: str) -> tuple[str, list[str], list[str]]:
 
 
 _DATA_MARK = "\x00data\x00"
-
-
-def _reads_code(segments: list[list[str]]) -> bool:
-    """True when a command word of `segments` reads text as code (a shell, eval, source, ssh, xargs, `$VAR`)."""
-    for argv in segments:
-        argv, _, _ = _unwrap(argv)
-        word = re.split(r"[<>]", argv[0])[0] if argv else ""  # `bash<<EOF` names bash
-        if argv and (
-            os.path.basename(word) in _CODE_READERS or word.startswith(("$", '"$'))
-        ):
-            return True
-    return False
+_HEREDOC_HINT = (
+    " (in heredoc text, which this hook checks as code: write commit or PR text to a file with the editor tool and "
+    "pass `git commit -F <file>` or `--body-file <file>`)"
+)
 
 
 def _segments(cmd: str) -> list[list[str]] | None:
     """Simple commands of `cmd` as argv lists, quotes removed as the shell would; None when quoting is unbalanced."""
+    cmd = re.sub(
+        r"\d*[<>]&(?:\d+|-)|&(?=>)", " ", cmd
+    )  # `2>&1`, `>&2`, `&>`: redirections, not `&`
     lexer = shlex.shlex(cmd, posix=True, punctuation_chars="();&|\n")
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
@@ -306,13 +294,19 @@ def _segments(cmd: str) -> list[list[str]] | None:
     return [seg for seg in segments if seg]
 
 
-def _unwrap(argv: list[str]) -> tuple[list[str], bool, list[str]]:
+def _unwrap(argv: list[str]) -> tuple[list[str], bool, list[str], bool]:
     """argv without env assignments and wrapper commands; whether GH_HOST was assigned; strings run as code."""
-    gh_host, bodies = False, []
+    gh_host, bodies, fed = False, [], False  # fed: xargs appends words read from stdin
     while argv:
         word = argv[0]
         if word in _KEYWORDS:
             argv = argv[1:]
+            continue
+        redirect = _REDIRECT.match(word)
+        if (
+            redirect
+        ):  # `>/dev/null git push`: the redirection and its target are not the command
+            argv = argv[1:] if redirect.end() < len(word) else argv[2:]
             continue
         if word == "function":
             argv = argv[2:]
@@ -323,6 +317,7 @@ def _unwrap(argv: list[str]) -> tuple[list[str], bool, list[str]]:
             continue
         base = os.path.basename(word)
         if base in _WRAPPERS:
+            fed = fed or base == "xargs"
             takes_value = _WRAPPERS[base]
             argv = argv[1:]
             while argv and (argv[0].startswith("-") or _ASSIGN.match(argv[0])):
@@ -338,7 +333,7 @@ def _unwrap(argv: list[str]) -> tuple[list[str], bool, list[str]]:
             argv = argv[argv.index("--") + 1 :] if "--" in argv else []
             continue
         break
-    return argv, gh_host, bodies
+    return argv, gh_host, bodies, fed
 
 
 def _git_violation(argv: list[str]) -> str | None:
@@ -427,7 +422,17 @@ def _gh_violation(argv: list[str], gh_host: bool) -> str | None:
 
 
 def _argv_violation(argv: list[str], depth: int) -> str | None:
-    argv, gh_host, bodies = _unwrap(argv)
+    argv, gh_host, bodies, fed = _unwrap(argv)
+    if fed and argv and os.path.basename(argv[0]) in ("git", "gh"):
+        # xargs completes the command from stdin, so the subcommand or flags are unknown: only a fully named
+        # read is checked as written; anything shorter could become a push or a gh write.
+        named = [
+            w for w in argv[1:] if not w.startswith("-") and not _REDIRECT.match(w)
+        ]
+        if len(named) < (1 if os.path.basename(argv[0]) == "git" else 2) or named[
+            :1
+        ] == ["api"]:
+            return "xargs could complete this git or gh command into a push or write"
     for body in bodies:
         found = parity_violation(body, depth + 1)
         if found:
@@ -476,23 +481,12 @@ def parity_violation(cmd: str, depth: int = 0) -> str | None:
     cmd = cmd.replace("\\\n", "")  # a backslash-newline joins lines
     cmd, live_bodies, other_bodies = _split_heredocs(cmd)
     segments = _segments(cmd)
-    # A line left ending in a pipe or `&&` continues after the heredoc, so what reads the text is unknown.
-    reads_code = (
-        segments is None or _reads_code(segments) or cmd.rstrip().endswith(("|", "&"))
-    )
-    for body in other_bodies:
-        if body.startswith(_DATA_MARK):
-            if not reads_code:
-                continue  # quoted heredoc text no shell reads: data
-            body = body[len(_DATA_MARK) :]
-        found = parity_violation(body, depth + 1)
+    # Every heredoc body is checked as code (lead ruling of 2026-12-20 on #1136): which text a shell reads cannot be
+    # told apart reliably, so this fails closed. Commit and PR text goes in a file written with the editor tool.
+    for body in (*live_bodies, *other_bodies):
+        found = parity_violation(body.replace(_DATA_MARK, "", 1), depth + 1)
         if found:
-            return found
-    if reads_code:  # a shell could read unquoted heredoc text too
-        for body in live_bodies:
-            found = parity_violation(body, depth + 1)
-            if found:
-                return found
+            return found + _HEREDOC_HINT
     bodies = []
     for text in (cmd, *live_bodies):
         found_bodies = _substitutions(text)
