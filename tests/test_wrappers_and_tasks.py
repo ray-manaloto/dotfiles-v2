@@ -1302,9 +1302,6 @@ def _run_daily(
         "PATH": f"{bin_stub}:/usr/bin:/bin",
         "usage_scheduled": "true",
     }
-    if "TZ" in os.environ:
-        # _current_hour() reads the hour in the test process's timezone; the task must see the same.
-        env["TZ"] = os.environ["TZ"]
     env.update(extra_env)
     return subprocess.run(
         ["bash", str(MISE_TASKS_DIR / "maintenance" / "daily")],
@@ -1313,10 +1310,6 @@ def _run_daily(
         text=True,
         check=False,
     )
-
-
-def _current_hour() -> int:
-    return int(subprocess.check_output(["date", "+%H"], text=True).strip())
 
 
 @pytest.mark.parametrize(
@@ -1329,9 +1322,7 @@ def test_maintenance_daily_scheduled_refuses_an_unprovable_darwin_identity(
     """A failed or odd identity probe fails the run; it never silently counts as a fleet host."""
     bin_stub, home, log = _daily_env(tmp_path)
     _make_stub(bin_stub, "sysctl", sysctl_body)
-    proc = _run_daily(
-        bin_stub, home, {"DOTFILES_MAINTENANCE_HOUR": str(_current_hour())}
-    )
+    proc = _run_daily(bin_stub, home, {})
     assert proc.returncode == 1
     assert message in proc.stderr
     assert not log.exists()
@@ -1492,31 +1483,63 @@ def test_host_reclaim_all_rejects_enforce_cap_without_scheduled(
 
 
 def test_maintenance_daily_scheduled_applies_both_leaves(tmp_path: Path) -> None:
-    """--scheduled is the schedule's entry point: it must apply, not preview, both leaves."""
+    """--scheduled is the schedule's entry point: with no recorded success it applies both leaves and records the run."""
     bin_stub, home, log = _daily_env(tmp_path)
-    proc = None
-    # Two tries: the hour can tick between reading it and the task's own `date`.
-    for _ in range(2):
-        proc = _run_daily(
-            bin_stub, home, {"DOTFILES_MAINTENANCE_HOUR": str(_current_hour())}
-        )
-        if "!= configured" not in proc.stdout:
-            break
-    assert proc is not None and "!= configured" not in proc.stdout, proc.stdout
+    proc = _run_daily(bin_stub, home, {})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune --apply" in lines
     assert "run maintenance:agentsview-retention --apply" in lines
+    assert "run gh:login-check" in lines
+    record = json.loads(
+        (home / ".local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()[-1]
+    )
+    assert (record["mode"], record["scheduled"], record["outcome"]) == (
+        "apply",
+        True,
+        "ok",
+    )
 
 
-def test_maintenance_daily_scheduled_skips_outside_the_configured_hour(
+def test_maintenance_daily_scheduled_skips_after_a_recent_success(
     tmp_path: Path,
 ) -> None:
+    """A second scheduled trigger after a success (the next hour, or pc's duplicate scheduler) is a no-op."""
     bin_stub, home, log = _daily_env(tmp_path)
-    other = (_current_hour() + 12) % 24
-    proc = _run_daily(bin_stub, home, {"DOTFILES_MAINTENANCE_HOUR": str(other)})
-    assert "SKIP: maintenance:daily --scheduled" in proc.stdout
-    assert "!= configured" in proc.stdout
+    assert _run_daily(bin_stub, home, {}).returncode == 0
+    log.unlink()
+    proc = _run_daily(bin_stub, home, {})
+    assert proc.returncode == 0
+    assert "SKIP: maintenance:daily --scheduled (not due:" in proc.stdout
     assert not log.exists()
+
+
+def test_maintenance_daily_records_a_failed_leaf_and_runs_the_rest(
+    tmp_path: Path,
+) -> None:
+    """One failing leaf fails the run, the other leaves still run, and the record names the failed step."""
+    bin_stub, home, log = _daily_env(tmp_path)
+    _make_stub(
+        bin_stub,
+        "mise",
+        f'printf "%s\\n" "$*" >> "{log}"\ncase "$*" in *host:prune*) echo "mise ERROR denied" >&2; exit 1 ;; esac\nexit 0',
+    )
+    proc = _run_daily(bin_stub, home, {})
+    assert proc.returncode == 1
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert "run maintenance:agentsview-retention --apply" in lines
+    assert "run gh:login-check" in lines
+    record = json.loads(
+        (home / ".local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()[-1]
+    )
+    assert record["outcome"] == "failed"
+    assert record["errors"] == [
+        {"code": "STEP_FAILED", "step": "host:prune", "message": "mise ERROR denied"}
+    ]
 
 
 @pytest.mark.parametrize("flag", ["usage_scheduled", "usage_apply"])
@@ -1531,10 +1554,9 @@ def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
         {
             flag: "true",
             "usage_dry_run": "true",
-            "DOTFILES_MAINTENANCE_HOUR": str(_current_hour()),
         },
     )
-    assert "!= configured" not in proc.stdout, proc.stdout
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune" in lines
     assert "run maintenance:agentsview-retention" in lines
