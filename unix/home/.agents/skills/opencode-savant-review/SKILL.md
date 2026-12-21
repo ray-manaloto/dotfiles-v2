@@ -49,7 +49,7 @@ The wrapper spawns `opencode --standalone run --archived --agent savant --format
 ## Sequencing
 
 1. **Pass 1** after the plan is privacy-checked, before implementation (skip if already EGM-reviewed). Incorporate confirmed plan flaws pre-coding.
-2. **Pass 2** immediately after commits exist on `wt/<slug>` and the patch is saved and scanned — launch the wrapper detached, concurrently with independent Stage 1 and local gates (`gate:pc`, `pr:ship-gates`). **Never dispatch after READY.**
+2. **Pass 2** immediately after commits exist on `wt/<slug>` and the patch is saved and scanned — launch the wrapper detached, concurrently with independent Stage 1 and the `pr:ship-gates` run in task-agent-brief step 4. **Never dispatch after READY.**
 3. Collect before `pr:ship`: approval → proceed; verdict or skip logged within the remaining 900s budget → proceed. The READY claim waits for verdict-or-timeout-logged, never past budget. A timeout is a logged skip, not a block.
 
 ## Severity policy
