@@ -43,8 +43,11 @@ With every precondition met, it runs `mise -C <trusted export> run pr:ship --ski
 
 ## Known limits
 
-- The shared receipt store keeps the newest 32 receipts across all worktrees (`MAX_STORED_RECEIPTS` in the review
-  guard). A finished worktree whose receipts have been dropped from it is no longer `finished-unshipped`, and
+- The shared receipt store never drops the receipt of an unmerged `wt/*` branch tip (local or on origin, judged
+  against `origin/main`); other receipts are dropped oldest first past 32 (`MAX_STORED_RECEIPTS` in the review guard),
+  and none when the branch state cannot be read (#1217). Doctor row `ready-pr-receipts` warns when an open READY PR
+  on a local `wt/*` branch has no receipt for its head. A finished worktree whose receipts have been dropped from it
+  (an earlier commit, or a store written before #1217) is no longer `finished-unshipped`, and
   `pr:reship` names the missing Stage 1 and Stage 2. Re-record Stage 1 from the worktree's existing
   `reviews/stage1.md` (`--record --review-report`), then Stage 2 with a fresh `--verify --run ... --proof ...`.
 - A finished head is told apart from merged work by the local `refs/remotes/origin/main`. A missing ref refuses (fetch

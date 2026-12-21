@@ -153,6 +153,60 @@ run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then 
 hint = "Run `mise -C ~ run host:pitchfork-refresh`: it prints the daemons it stops, restarts the supervisor through its launchd job (kickstart -k) or, for an auto-started one, `pitchfork supervisor start --force`, and fails unless the new one answers on the installed version. Never run `supervisor start --force` against the launchd-managed supervisor. The lock-step sync runs the refresh on every target."
 timeout = "300s"
 
+# Scheduled maintenance must never fail or do nothing silently (#872; owner ruling 2026-12-20: "Red: blocks land").
+# maintenance:daily and host:reclaim each append one JSONL record per run under ~/.local/state/dotfiles-v2/; this row
+# reads them on every fleet host (Mac, pc, VM alike) and skips where no schedule runs (dev containers, repo scope, CI).
+[doctor.checks.maintenance-last-run]
+description = "On a fleet host, the last applying maintenance:daily and host:reclaim runs succeeded and are under 26h old"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else MISE_AUTO_INSTALL=0 mise -C ~ run -q maintenance:daily --check; fi'
+hint = "The message names the failed step and its fix. Re-run with `mise run maintenance:daily --apply` (records the run) or `mise run host:reclaim --apply`; a stale run means the hourly trigger is not firing (pitchfork global/maintenance-daily on Mac and VM, the dev.mise.maintenance-daily timer on pc). Details: `mise run doctor:explain maintenance-last-run`."
+timeout = "60s"
+
+# A root-owned entry in the mise cache (inferred: a past `sudo mise` run) makes `mise cache prune` fail, which failed
+# host:prune and host:reclaim every night on the Mac (2026-12). mise resolves its cache from XDG_CACHE_HOME in a shell
+# but from the OS default under launchd/pitchfork, so the row checks both directories.
+[doctor.checks.mise-cache-writable]
+description = "Every entry in the mise cache directories (mise cache path and the OS default) is owned by this user"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; exit 0; fi
+case "$(uname -s)" in Darwin) os_default="$HOME/Library/Caches/mise" ;; *) os_default="${XDG_CACHE_HOME:-$HOME/.cache}/mise" ;; esac
+resolved=$(MISE_AUTO_INSTALL=0 mise cache path 2>/dev/null) || resolved=
+uid=$(id -u); user=$(id -un); bad=0; seen=
+for d in "${MISE_CACHE_DIR:-}" "$resolved" "$os_default"; do
+  [ -n "$d" ] && [ -d "$d" ] || continue
+  case "|$seen|" in *"|$d|"*) continue ;; esac
+  seen="$seen|$d"
+  list=$(find "$d" ! -user "$uid" 2>/dev/null); rc=$?
+  n=$(printf '%s' "$list" | grep -c .)
+  if [ "$n" -gt 0 ]; then
+    echo "mise-cache-writable: $n entries in $d are not owned by $user (first: $(printf '%s\n' "$list" | head -1)); fix (needs your password): sudo chown -R \"\$(id -un)\" \"$d\"" >&2
+    bad=1
+  elif [ "$rc" -ne 0 ]; then
+    echo "mise-cache-writable: find could not read all of $d (exit $rc), so ownership is unproven; inspect with: find \"$d\" ! -user \"$user\"" >&2
+    bad=1
+  fi
+done
+exit "$bad"
+'''
+hint = "Run the one-line `sudo chown -R \"$(id -un)\" <dir>` the message prints (macOS: ~/Library/Caches/mise; Linux: ~/.cache/mise); it needs the owner's password. Never run mise with sudo; on macOS the sudo-resets-home row keeps new ones from appearing. Details: `mise run doctor:explain mise-cache-writable`."
+timeout = "60s"
+
+# The stock macOS sudoers keeps the caller's HOME, so any sudo that reaches mise (sudo mise, sudo <shimmed tool>) writes
+# root-owned entries into the user's mise cache (#1118). config.macos.toml declares the drop-in that turns on
+# always_set_home; mise bootstrap files apply installs it. The file is 0440 root:wheel, so the row checks its owner,
+# mode and size and leaves the content to mise bootstrap.
+[doctor.checks.sudo-resets-home]
+description = "On macOS, the sudoers drop-in that makes sudo use root's HOME (always_set_home) is installed root-owned 0440"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ] || [ "$(uname -s)" != Darwin ]; then echo "SKIP: macOS host check"; exit 0; fi
+f=/etc/sudoers.d/dotfiles-v2-set-home
+if [ "$(stat -f '%u %Lp' "$f" 2>/dev/null)" = "0 440" ] && [ -s "$f" ]; then exit 0; fi
+echo "sudo-resets-home: $f is missing or not root-owned 0440, so sudo keeps your HOME and a sudo that reaches mise writes root-owned entries into your mise cache; install it once (needs your password): mise -C ~ bootstrap files apply --yes" >&2
+exit 1
+'''
+hint = "Run `mise -C ~ bootstrap files apply --yes` from a terminal (it asks for the sudo password and installs every declared system file, this drop-in included). Details: `mise run doctor:explain sudo-resets-home`."
+timeout = "10s"
+
 # #1096: an agent harness's Bash-tool timeout can return while the command runs on, and pr:land / worktree:rm then remove
 # the worktree under it (two scans sat 9h in removed worktrees). One rule everywhere: no process of this user keeps its
 # cwd in a removed directory under the worktree root. Mechanism per OS: /proc/<pid>/cwd on Linux (readlink appends

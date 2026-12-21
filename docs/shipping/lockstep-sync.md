@@ -94,7 +94,10 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   and retries setup with the same immutable image while its inputs still match.
 - **Merge-queue CI (D155):** the merge queue tests the exact commit that becomes `main`, so a completed, successful
   `ci.yml` `merge_group` run whose `head_sha` equals the sha being synced starts the sync without waiting for main's
-  push run (about 13 minutes saved per merge). The push run is read once at that moment and again when the sync writes its
+  push run (about 13 minutes saved per merge). For main pushes that need lint and bootstrap, CI can reuse both
+  results when it classified the diff and verified that both jobs passed in that successful queue run. If the
+  lookup fails or either result is missing, CI runs both checks. Main still exports the image cache when needed.
+  The push run is read once at that moment and again when the sync writes its
   verdict (`push_run_report`). It blocks the sync when a job other than an export leg ended in anything but `success`,
   `skipped` or `neutral` (`failure`, `timed_out`, `cancelled`, `startup_failure` and any unknown conclusion), or when the
   run ended without success and no such job can be named (unreadable jobs included). The export legs are the jobs named

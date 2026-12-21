@@ -20,7 +20,8 @@ Policy (from the registry `retention` block):
 - unused undeclared volumes: reported, removed only with `--include-volumes` (never scheduled);
 - Tart OCI/IPSW caches: `tart prune --entries caches` (never `--entries vms`, so no local VM is pruned);
 - `mise cache prune -v`, `uv cache prune` (`UV_LOCK_TIMEOUT=300`,
-  uv's own default, never `--force`), `npm cache verify`.
+  uv's own default, never `--force`), `npm cache verify`. A mise cache prune that stops on entries another user
+  (root) owns is skipped with those entries and the one-line `sudo chown` fix as its note, not failed (#1118).
 Applied runs record each action's change in free space (`freed_bytes`) and, for a failure, the last lines of
 its output (`output_tail`) with the first real error line as the note, not the tool's closing footer.
 `mise prune` is deliberately absent: `host:prune` owns it.
@@ -37,6 +38,7 @@ from datetime import UTC, datetime, timedelta
 import orjson
 
 import flock_exec
+import mise_cache_owner
 from dotfiles_py.generated.fleet_registry_schema import (
     FleetHost,
     FleetKind,
@@ -868,6 +870,18 @@ def _cap_lock_fd() -> tuple[int | None, str]:
     return fd, ""
 
 
+def _foreign_mise_cache(runner: Runner, prune_output: str) -> str | None:
+    """The foreign-owned entries of the cache `mise cache path` names, as a note with the fix, when one explains an
+    entry the prune failed to remove; None otherwise."""
+    rc, out, _err = runner(["mise", "cache", "path"], 60)
+    cache = mise_cache_owner.parse_cache_path(rc, out)
+    return (
+        mise_cache_owner.foreign_note(cache, output=prune_output)
+        if cache is not None
+        else None
+    )
+
+
 def apply_actions(
     actions: Sequence[ReclaimAction],
     runner: Runner,
@@ -951,6 +965,24 @@ def apply_actions(
                 )
             )
             continue
+        if (
+            action.source is ReclaimSource.MISE_CACHE
+            and mise_cache_owner.PERMISSION_DENIED.search(f"{err}\n{out}")
+        ):
+            owned = _foreign_mise_cache(runner, f"{err}\n{out}")
+            if owned:
+                done.append(
+                    action.model_copy(
+                        update={
+                            "status": ReclaimStatus.SKIPPED,
+                            "rc": rc,
+                            "note": owned,
+                            "output_tail": tail,
+                            "freed_bytes": freed,
+                        }
+                    )
+                )
+                continue
         note = _failure_note(err, out, rc)
         done.append(
             action.model_copy(
