@@ -25,3 +25,8 @@ deny	nice -n 10 HOME=/tmp/h apm install	home-override-without-env-i
 deny	time HOME=/tmp/h apm install	home-override-without-env-i
 allow	timeout 60 env -i PATH=/usr/bin HOME=/tmp/h apm install
 allow	timeout 60 mise run probe:hermetic -- apm install
+deny	env -i true; HOME=/tmp/h apm install	home-override-without-env-i
+deny	HOME=/tmp/h apm install; mise run probe:hermetic -- true	home-override-without-env-i
+deny	echo probe:hermetic && HOME=/tmp/h apm install	home-override-without-env-i
+deny	HOME=/tmp/h apm install probe:hermetic	home-override-without-env-i
+deny	HOME=/tmp/h apm install | env -i cat	home-override-without-env-i
