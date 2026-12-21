@@ -1,9 +1,7 @@
 """Claude mirror policy shared by postinstall, host sync and skill diagnostics."""
 
-import hashlib
+import json
 import os
-import re
-import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -11,40 +9,13 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from plugin_manifest import load, read_object
+from plugin_manifest import read_object
 
 _BUILTINS = Path(__file__).resolve().parents[1] / "assets/claude/builtin-commands.txt"
 
 
-def _plugin_names(root: Path) -> set[str]:
-    root = root.resolve(strict=True)
-    manifest = load(root)
-    defaults = {p.name for p in root.iterdir()}
-    names = set()
-    for kind in ("skills", "commands"):
-        paths = manifest.get(kind, [kind] if kind in defaults else [])
-        if not isinstance(paths, list):
-            paths = [paths]
-        if not all(isinstance(p, str) and p for p in paths):
-            raise ValueError(f"invalid {kind} paths in {root}")
-        pending = [root / p for p in paths]
-        seen = set()
-        while pending:
-            path = pending.pop()
-            real = path.resolve(strict=True)
-            if not real.is_relative_to(root) or real in seen:
-                raise ValueError(f"unsafe plugin path {path}")
-            if stat.S_ISDIR(real.stat().st_mode):
-                seen.add(real)
-                pending.extend(path.iterdir())
-            elif kind == "commands" and path.suffix == ".md":
-                names.add(path.stem)
-            elif kind == "skills" and path.name == "SKILL.md":
-                names.add(path.parent.name)
-    return names
-
-
-def _reserved(home: Path, config: Path) -> set[str]:
+def _reserved(home: Path) -> set[str]:
+    """Only built-ins occupy the short name. Plugin skills have their own namespace."""
     lock = home / ".agents/.skill-lock.json"
     for name, item in read_object(lock, "skills").items():
         if not name or not isinstance(item, dict):
@@ -52,29 +23,6 @@ def _reserved(home: Path, config: Path) -> set[str]:
     names = set(_BUILTINS.read_text(encoding="utf-8").split())
     if not {"usage", "code-review", "ship-local"} <= names:
         raise ValueError("incomplete Claude command inventory")
-    settings = config / "settings.json"
-    enabled = read_object(settings, "enabledPlugins", optional_key=True)
-    native = read_object(config / "plugins/installed_plugins.json", "plugins")
-    digest = hashlib.sha256(str((home / ".apm-claude").resolve()).encode()).hexdigest()
-    for plugin, active in enabled.items():
-        if not isinstance(active, bool):
-            raise ValueError(f"invalid enabledPlugins value in {settings}")
-        if not active:
-            continue
-        name, _, market = plugin.partition("@")
-        if market == f"apm-u-{digest[:8]}" and re.fullmatch(r"[\w-][\w.-]*", name):
-            names.update(_plugin_names(home / ".agents/plugins" / name))
-            continue
-        rows = native.get(plugin)
-        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
-            raise ValueError(f"invalid installed_plugins.json entry for {plugin}")
-        paths = [r.get("installPath") for r in rows if r.get("scope") == "user"]
-        if not paths:
-            raise ValueError(f"no user installation for enabled plugin {plugin}")
-        for path in paths:
-            if not isinstance(path, str) or not Path(path).is_absolute():
-                raise ValueError(f"invalid installPath for {plugin}")
-            names.update(_plugin_names(Path(path)))
     return names
 
 
@@ -120,7 +68,7 @@ def reconcile(home: Path, mode: str = "check", required: tuple[str, ...] = ()) -
         or target in shared.parents
     ):
         raise ValueError(f"unsafe Claude config directory {config}")
-    blocked = _reserved(home, config)
+    blocked = _reserved(home)
     entries = _entries(source)
     skills = {n for n, p in entries.items() if (p / "SKILL.md").is_file()}
     for name in required:
@@ -145,11 +93,17 @@ def reconcile(home: Path, mode: str = "check", required: tuple[str, ...] = ()) -
         dst = target / name
         desired = os.path.relpath(source / name, target)
         raw = os.readlink(dst) if name in existing and dst.is_symlink() else None
+        if name in existing and raw is None and dst.is_dir():
+            # Personal directories are unmanaged. Only a direct skill can shadow
+            # a built-in, and diagnosing it must not prevent unrelated repairs.
+            if mode == "shadow" and name in blocked and (dst / "SKILL.md").is_file():
+                raise ValueError(f"skills/{name} shadows /{name}")
+            continue
         if name in blocked or name not in skills:
             if raw == desired and (name in skills or name not in entries):
                 remove[dst] = raw
             elif name in blocked and name in existing:
-                raise ValueError(f"{dst} shadows /{name}")
+                raise ValueError(f"skills/{name} shadows /{name}")
         elif mode != "shadow":
             if name not in existing:
                 links[name] = desired
@@ -161,11 +115,20 @@ def reconcile(home: Path, mode: str = "check", required: tuple[str, ...] = ()) -
                 )
                 raise ValueError(f"{label}/{name} must symlink to {desired}")
     if mode == "preflight":
+        # Report the validated operations in name order, relative to the config
+        # directory. A legacy root symlink is replaced as a single link.
+        plan = {
+            "add": [f"skills/{name}" for name in links],
+            "remove": ["skills"]
+            if original
+            else [f"skills/{dst.name}" for dst in remove],
+        }
+        sys.stdout.write(json.dumps(plan) + "\n")
         return 0
     if mode != "apply":
         for dst in remove:
             if dst.name in blocked:
-                raise ValueError(f"{dst} shadows /{dst.name}")
+                raise ValueError(f"skills/{dst.name} shadows /{dst.name}")
         if mode != "shadow" and (links or remove):
             raise ValueError(f"missing or stale Claude mirrors in {target}")
         return 0

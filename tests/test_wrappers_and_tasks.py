@@ -18,16 +18,132 @@ TASKS_DIR = REPO_ROOT / "tasks"
 MISE_TASKS_DIR = REPO_ROOT / "unix" / "home" / ".config" / "mise" / "tasks"
 
 
-def test_claude_command_override(tmp_path: Path) -> None:
-    from claude_mirrors import _plugin_names
+def _claude_mirrors(home: Path, mode: str) -> subprocess.CompletedProcess[str]:
+    helper = MISE_TASKS_DIR.parent / "lib/claude_mirrors.py"
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(helper), mode],
+        env={"HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude")},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
 
-    for folder in (".claude-plugin", "commands", "extras"):
-        (tmp_path / folder).mkdir()
-    (tmp_path / "commands/retired.md").touch()
-    (tmp_path / "extras/deploy.md").touch()
-    manifest = tmp_path / ".claude-plugin/plugin.json"
-    manifest.write_text('{"commands":["./extras/deploy.md"]}')
-    assert _plugin_names(tmp_path) == {"deploy"}
+
+def test_claude_mirror_preflight_matches_apply(tmp_path: Path) -> None:
+    shared = tmp_path / ".agents/skills"
+    config = tmp_path / ".claude"
+    target = config / "skills"
+    plugin = config / "plugins/demo"
+    (plugin / "skills/tdd").mkdir(parents=True)
+    (plugin / "skills/tdd/SKILL.md").touch()
+    (config / "settings.json").write_text(
+        '{"enabledPlugins":{"demo@builtin":true,"demo@market":true}}'
+    )
+    install = {"scope": "user", "installPath": str(plugin)}
+    (config / "plugins/installed_plugins.json").write_text(
+        json.dumps({"plugins": {"demo@market": [install]}})
+    )
+    for name in ("usage", "openwiki", "tdd", "code-review", "triage", "handoff"):
+        (shared / name).mkdir(parents=True)
+        (shared / name / "SKILL.md").touch()
+    (target / "openwiki").mkdir(parents=True)
+    local = target / "openwiki/SKILL.md"
+    local.write_text("personal")
+    for name in ("usage", "tdd", "code-review"):
+        (target / name).symlink_to(f"../../.agents/skills/{name}")
+
+    preview = _claude_mirrors(tmp_path, "preflight")
+    assert preview.returncode == 0, preview.stderr
+    assert json.loads(preview.stdout) == {
+        "add": ["skills/handoff", "skills/triage"],
+        "remove": ["skills/code-review", "skills/usage"],
+    }
+    for mode in ("shadow", "check"):
+        result = _claude_mirrors(tmp_path, mode)
+        assert result.returncode != 0 and "shadows /code-review" in result.stderr
+    assert sorted(p.name for p in target.iterdir()) == [
+        "code-review",
+        "openwiki",
+        "tdd",
+        "usage",
+    ]
+
+    applied = _claude_mirrors(tmp_path, "apply")
+    assert applied.returncode == 0, applied.stderr
+    assert sorted(p.name for p in target.iterdir()) == [
+        "handoff",
+        "openwiki",
+        "tdd",
+        "triage",
+    ]
+    assert not local.parent.is_symlink() and local.read_text() == "personal"
+    for name in ("handoff", "tdd", "triage"):
+        assert os.readlink(target / name) == f"../../.agents/skills/{name}"
+    for mode in ("shadow", "check"):
+        result = _claude_mirrors(tmp_path, mode)
+        assert result.returncode == 0, result.stderr
+    assert json.loads(_claude_mirrors(tmp_path, "preflight").stdout) == {
+        "add": [],
+        "remove": [],
+    }
+
+
+def test_claude_mirror_preflight_reports_legacy_root(tmp_path: Path) -> None:
+    shared = tmp_path / ".agents/skills/example"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").touch()
+    target = tmp_path / ".claude/skills"
+    target.parent.mkdir()
+    target.symlink_to("../.agents/skills")
+    result = _claude_mirrors(tmp_path, "preflight")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "add": ["skills/example"],
+        "remove": ["skills"],
+    }
+    assert target.is_symlink()
+
+
+@pytest.mark.parametrize("scope", ["user", "project", "local"])
+def test_claude_plugin_does_not_reserve_short_command(
+    tmp_path: Path, scope: str
+) -> None:
+    from claude_mirrors import reconcile
+
+    config = tmp_path / ".claude"
+    plugin = config / "plugins/example"
+    (plugin / "commands").mkdir(parents=True)
+    (plugin / "commands/deploy.md").touch()
+    (config / "settings.json").write_text('{"enabledPlugins":{"example@market":true}}')
+    install = {"scope": scope, "installPath": str(plugin)}
+    (config / "plugins/installed_plugins.json").write_text(
+        json.dumps({"plugins": {"example@market": [install]}})
+    )
+    shared = tmp_path / ".agents/skills/deploy"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").touch()
+    assert reconcile(tmp_path, "apply") == 1
+    assert (config / "skills/deploy").samefile(shared)
+    assert reconcile(tmp_path, "shadow") == 0
+
+
+def test_claude_mirror_leaves_local_directories_unmanaged(tmp_path: Path) -> None:
+    from claude_mirrors import reconcile
+
+    target = tmp_path / ".claude/skills"
+    category = target / "review"
+    (category / "local").mkdir(parents=True)
+    (category / "local/SKILL.md").touch()
+    shared = tmp_path / ".agents/skills/other"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").touch()
+    assert reconcile(tmp_path, "shadow") == 0
+    (category / "SKILL.md").touch()
+    assert reconcile(tmp_path, "apply") == 1
+    assert (target / "other").samefile(shared)
+    assert (category / "local/SKILL.md").is_file()
+    with pytest.raises(ValueError, match="shadows /review"):
+        reconcile(tmp_path, "shadow")
 
 
 def _make_stub(directory: Path, name: str, script_body: str) -> Path:
@@ -1032,28 +1148,40 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
     av_dir = fake_home / ".agents" / "skills" / "agentsview-finding-history"
     av_dir.mkdir(parents=True)
     (av_dir / "SKILL.md").write_text("# agentsview\n", encoding="utf-8")
-    # Real Claude dir (not symlink) fails the agentsview symlink assertion.
+    # Personal directories are unmanaged. A mismatched symlink is still an error.
     claude_av_dir = fake_home / ".claude" / "skills" / "agentsview-finding-history"
     claude_av_dir.mkdir(parents=True)
     (claude_av_dir / "SKILL.md").write_text("# agentsview\n", encoding="utf-8")
+    assert not doc_mod.check_skills_6harness_parity(REPO_ROOT)[0]
+    (claude_av_dir / "SKILL.md").unlink()
+    claude_av_dir.rmdir()
+    claude_av_dir.symlink_to("../../.agents/skills/pwf-status")
     bad_claude_errs, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
     assert any(
         "~/.claude/skills/agentsview-finding-history must symlink" in e
         for e in bad_claude_errs
     )
-    (claude_av_dir / "SKILL.md").unlink()
-    claude_av_dir.rmdir()
+    claude_av_dir.unlink()
     claude_av_dir.symlink_to("../../.agents/skills/agentsview-finding-history")
     clean_errs, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
     assert clean_errs == []
 
     # A malformed skills object must stop reconciliation before removing any link.
     lock = fake_home / ".agents/.skill-lock.json"
+    stale = fake_home / ".claude/skills/retired"
+    stale.symlink_to("../../.agents/skills/retired")
     for invalid in ({}, {"skills": None}, {"skills": []}, {"skills": "bad"}):
         lock.write_text(json.dumps(invalid))
         errors, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
         assert any("skills must be an object" in e for e in errors)
+        failed = _claude_mirrors(fake_home, "apply")
+        assert failed.returncode != 0 and "skills must be an object" in failed.stderr
+        assert os.readlink(stale) == "../../.agents/skills/retired"
     lock.write_text('{"skills":{"local":{}}}')
+    preview = _claude_mirrors(fake_home, "preflight")
+    assert json.loads(preview.stdout) == {"add": [], "remove": ["skills/retired"]}
+    assert _claude_mirrors(fake_home, "apply").returncode == 0
+    assert not stale.is_symlink()
     assert not doc_mod.check_skills_6harness_parity(REPO_ROOT)[0]
 
     # Missing canonical required skill on host fails 6-harness parity.
