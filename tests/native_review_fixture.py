@@ -13,6 +13,13 @@ P1 = EXAMPLE["findings"][0]
 CLEAN = dict(EXAMPLE, findings=[], overall_correctness="patch is correct")
 
 
+def install_codex(directory):
+    """Give shipping fixtures a clean review without invoking a real reviewer."""
+    script = directory / "codex"
+    script.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I -B "{__file__}"\n')
+    script.chmod(0o755)
+
+
 def emit(kind, **fields):
     sys.stdout.write(json.dumps(dict(type=kind, **fields)) + "\n")
 
@@ -31,7 +38,8 @@ def review(result):
         return code
 
     mode = result.pop("_mode", "")
-    sessions = Path(os.environ["CODEX_HOME"]) / "sessions/2026/12/20"
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    sessions = home / "sessions/2026/12/20"
     sessions.mkdir(parents=True, exist_ok=True)
     path = sessions / f"rollout-fixture-{thread}.jsonl"
     cwd = Path.cwd().parent if mode == "wrong-repo" else Path.cwd()
@@ -39,10 +47,18 @@ def review(result):
     EVENT["payload"]["thread_id"] = "wrong-id" if mode == "wrong-thread" else thread
     EVENT["payload"]["item"]["review_output"] = result
     rows = json.dumps(dict(type="session_meta", payload=meta)) + "\n"
+    rows += '{"type":"turn_context"}\n{"type":"response_item"}\n'
+    rows += '{"type":"event_msg","payload":{"type":"token_count"}}\n'
+    rows += '{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"EnteredReviewMode"}}}\n'
+    if mode == "bad-prefix":
+        rows += "{\n"
     if mode != "missing":
         rows += (json.dumps(EVENT) + "\n") * (2 if mode == "duplicate" else 1)
     rows = rows.replace('"/fixture/tax.py"', json.dumps(str(cwd / "tax.py")))
     path.write_text(rows + ("{" if mode == "bad-session" else ""))
+    if mode == "quota":
+        emit("turn.failed", error={"message": "Quota exceeded"})
+        return 1
     if mode == "rerouted":
         emit("item.completed", item=dict(type="error", message="model rerouted: a"))
     emit("item.completed", item=dict(type="agent_message", text="No issues."))
@@ -51,3 +67,7 @@ def review(result):
     if mode == "bad-stdout":
         sys.stdout.write("{")
     return int(mode == "nonzero")
+
+
+if __name__ == "__main__":
+    sys.exit(review(CLEAN))

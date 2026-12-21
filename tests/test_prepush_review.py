@@ -38,8 +38,9 @@ def git(cwd: Path, *args: str) -> str:
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch, tmp_path):
-    for var in (*HOOK_VARS, *(k for k in os.environ if k.startswith("XDG_"))):
-        monkeypatch.delenv(var, raising=False)
+    for key in list(os.environ):
+        if key in HOOK_VARS or key.startswith(("XDG_", "GIT_CONFIG_")):
+            monkeypatch.delenv(key)
     for key in ("HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
         (tmp_path / key).mkdir()
         monkeypatch.setenv(key, str(tmp_path / key))
@@ -340,7 +341,8 @@ def test_a_malformed_receipt_is_not_reviewed_and_never_reopens_the_rounds(
     assert not list(_receipt(repo).parent.glob("*.tmp"))
 
 
-BAD_MODES = ("bad-session", "bad-stdout", "nonzero", "incomplete", "rerouted")
+CORRUPT = ("bad-session", "bad-stdout", "bad-prefix")
+BAD_MODES = (*CORRUPT, "nonzero", "incomplete", "rerouted", "quota")
 UNBOUND = ("missing", "duplicate", "wrong-thread", "wrong-repo")
 BAD_PATH = dict(
     P1, code_location=dict(P1["code_location"], absolute_file_path="tax.py")
@@ -353,6 +355,7 @@ RAW = Path(__file__).parent / "fixtures" / "prepush_review_codex_raw.txt"
     [
         *[(dict(CLEAN, _mode=m), []) for m in BAD_MODES + UNBOUND],
         *[(dict(EXAMPLE, _mode=m), ["P1"]) for m in BAD_MODES],
+        *[(dict(EXAMPLE, _mode=m), []) for m in ("wrong-thread", "wrong-repo")],
         ("I cannot review this change.", []),
         ("  - [P1] quoted example — a.py:1\n", []),
         ("Reviewer failed to output a response.", []),

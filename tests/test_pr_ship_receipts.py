@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from native_review_fixture import install_codex
 from proc_group import run_in_group
 from stage1_research import ALTITUDE, research
 from tasks_py_loader import load_module
@@ -235,6 +236,7 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
             else f"review:stage1 fallback: agy request unclaimed for {elapsed} seconds"
         )
         repo.guard("--record", "--review-report", str(report), "--summary", summary)
+    install_codex(tmp_path)
     calls = tmp_path / "gh.log"
     gh = tmp_path / "gh"
     view = {
