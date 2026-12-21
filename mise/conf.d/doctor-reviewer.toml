@@ -21,6 +21,7 @@ hint = "Run `mise run bootstrap:reviewer-plugins` and `mise run bootstrap:repowi
 [doctor.checks.repowise-guard-task]
 description = "The standalone bootstrap:repowise-guard task is present and executable"
 run = "test -x unix/home/.config/mise/tasks/bootstrap/repowise-guard"
+timeout = "30s"
 hint = "Restore the executable task script at unix/home/.config/mise/tasks/bootstrap/repowise-guard."
 
 # Advisory tier (mise has no native warn severity; a check only passes or fails): exits 0 so an
