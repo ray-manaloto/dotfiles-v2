@@ -2054,51 +2054,236 @@ def _pushed_paths(repo_root: Path, local_sha: str) -> list[str] | None:
     return [line for line in out.splitlines() if line.strip()]
 
 
-def _prepush_review_problems(
-    common_dir: Path, remote_ref: str, tree_sha: str
-) -> list[str]:
-    """The pushed tree needs a pre-push review receipt (tasks/py/prepush_review.py): reviewed with no P0/P1, or not reviewed with a reason."""
-    branch = (
-        remote_ref[len("refs/heads/") :]
-        if remote_ref.startswith("refs/heads/")
-        else remote_ref
+# Before a push the open PR still shows the previous commit. Resolve it by its
+# two branches and bind the owner's comment to the incoming SHA from Git.
+_DISPOSITIONS = """
+query($branch: String!, $base: String!, $endCursor: String) {
+  repository(owner: "ray-manaloto", name: "dotfiles-v2") {
+    ref(qualifiedName: "refs/heads/main") { target { oid } }
+    pullRequests(first: 2, states: OPEN, headRefName: $branch, baseRefName: $base) {
+      nodes {
+        number state isCrossRepository headRefName baseRefName
+        comments(first: 100, after: $endCursor) {
+          nodes {
+            author { __typename login ... on User { databaseId } }
+            body lastEditedAt isMinimized
+          }
+          pageInfo { hasNextPage endCursor }
+        }
+      }
+    }
+  }
+}
+"""
+_DISPOSITION = re.compile(
+    r"lead-disposition: ([0-9a-f]{64}) head=([0-9a-f]{40}) pre-existing main-replay=([0-9a-f]{40})\r?\n(.+)",
+    re.DOTALL,
+)
+
+
+def _lead_dispositions(common_dir: Path, branch: str, head: str) -> set[str]:
+    """Read live owner comments only. Never reuse a disposition after edits or deletion."""
+    base = os.environ.get("DOTFILES_PR_BASE", "main")
+    proc = subprocess.run(
+        [
+            "gh",
+            "api",
+            "graphql",
+            "--hostname",
+            "github.com",
+            "--paginate",
+            "--slurp",
+            "-f",
+            f"query={_DISPOSITIONS}",
+            "-f",
+            f"branch={branch}",
+            "-f",
+            f"base={base}",
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=15,
+        check=True,
     )
+    pages = json.loads(
+        proc.stdout,
+        object_pairs_hook=_strict_json_object,
+        parse_constant=_reject_json_constant,
+    )
+    if not isinstance(pages, list) or not pages:
+        raise ValueError
+    cleared: set[str] = set()
+    identity = None
+    for index, page in enumerate(pages):
+        repo = page["data"]["repository"]
+        main = repo["ref"]["target"]["oid"]
+        (pr,) = repo["pullRequests"]["nodes"]
+        comments = pr["comments"]
+        if (
+            page.get("errors")
+            or not re.fullmatch(r"[0-9a-f]{40}", main)
+            or type(pr["number"]) is not int
+            or (identity is not None and identity != (pr["number"], main))
+            or pr["state"] != "OPEN"
+            or pr["isCrossRepository"] is not False
+            or pr["headRefName"] != branch
+            or pr["baseRefName"] != base
+            or not isinstance(comments["nodes"], list)
+            or comments["pageInfo"]["hasNextPage"] is not (index + 1 < len(pages))
+        ):
+            raise ValueError
+        identity = (pr["number"], main)
+        for comment in comments["nodes"]:
+            # A shared agents App lease cannot attest which agent made the decision.
+            if (
+                comment["author"]
+                != {"__typename": "User", "login": "sortakool", "databaseId": 1428022}
+                or comment["lastEditedAt"] is not None
+                or comment["isMinimized"] is not False
+            ):
+                continue
+            match = _DISPOSITION.fullmatch(comment["body"])
+            if not match or match[2] != head or not match[4].strip():
+                continue
+            if match[3] == main or _commit_exists(common_dir, match[3], main):
+                cleared.add(match[1])
+    return cleared
+
+
+def _prepush_blockers(entry: dict[str, Any]) -> dict[str, str]:
+    """Neither writer assigns ids. Bind each decision to the complete recorded finding."""
+    findings = entry["findings"]
+    if not isinstance(findings, list):
+        raise ValueError
+    blockers: dict[str, str] = {}
+    for index, finding in enumerate(findings, 1):
+        if (
+            finding["priority"] not in ("P0", "P1", "P2", "P3")
+            or not isinstance(finding["file"], str)
+            or type(finding["line"]) is not int
+            or finding["line"] < 0
+            or not isinstance(finding["title"], str)
+            or not finding["title"].strip()
+        ):
+            raise ValueError
+        if finding["priority"] in ("P0", "P1"):
+            encoded = json.dumps(finding, sort_keys=True, separators=(",", ":"))
+            finding_id = hashlib.sha256(encoded.encode()).hexdigest()
+            if finding_id in blockers:
+                raise ValueError  # indistinguishable findings cannot be waived separately
+            blockers[finding_id] = f"{finding['priority']} finding {index}"
+    if type(entry.get("partial", False)) is not bool:
+        raise ValueError
+    if entry["status"] != "reviewed" and (
+        entry["status"] not in ("not_reviewed", "cap-reached", "blocked-at-cap")
+        or not isinstance(entry.get("reason"), str)
+        or not entry["reason"].strip()
+        or (entry["status"] == "blocked-at-cap" and not blockers)
+    ):
+        raise ValueError
+    return blockers
+
+
+def _restored_at_cap(common_dir: Path, base: str, head: str, tree: str) -> bool:
+    """A legacy cap may have overwritten T's findings with U's when T returned."""
+    rc, history = _git_output(
+        common_dir,
+        "log",
+        "--first-parent",
+        "--format=%T",
+        "--no-show-signature",
+        f"{base}..{head}",
+    )
+    trees = iter(history.splitlines())
+    if rc or next(trees, None) != tree:
+        raise ValueError
+    # Adjacent message-only commits reuse the review. A return after a different
+    # tree is indistinguishable from the lost-finding case without a fresh review.
+    for previous in trees:
+        if previous != tree:
+            return tree in trees
+    return False
+
+
+def _prepush_review_problems(
+    common_dir: Path, remote_ref: str, tree_sha: str, local_sha: str = ""
+) -> list[str]:
+    """No receipt state can clear a known P0/P1 on the pushed tree."""
+    branch = remote_ref.removeprefix("refs/heads/")
     path = (
         common_dir
         / "prepush-review"
         / f"{hashlib.sha256(branch.encode()).hexdigest()[:12]}.json"
     )
+    missing = (
+        f"no pre-push review receipt for tree {tree_sha[:7]} although pr:ship ran the review step: "
+        "the branch changed after it; commit, then run `pr:ship` again"
+    )
+    refused = f"the pre-push review of tree {tree_sha[:7]} is not clean"
     try:
-        rounds = json.loads(path.read_text(encoding="utf-8")).get("rounds", [])
-    except (OSError, ValueError, AttributeError):
-        rounds = []
-    if not isinstance(rounds, list):
-        rounds = []
-    mine = [
-        r
-        for r in rounds
-        if isinstance(r, dict) and str(r.get("key", "")).startswith(tree_sha + ":")
-    ]
-    if not mine:
-        return [
-            f"no pre-push review receipt for tree {tree_sha[:7]} although pr:ship ran the review step: the branch changed after it; commit, then run `pr:ship` again"
-        ]
-    last = mine[-1]
-    if (
-        last.get("status") in ("not_reviewed", "cap-reached")
-        and str(last.get("reason", "")).strip()
-    ):
+        data = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=_strict_json_object,
+            parse_constant=_reject_json_constant,
+        )
+        rounds = data["rounds"]
+        if (
+            data["branch"] != branch
+            or data["rounds_unknown"] is not False
+            or not isinstance(rounds, list)
+        ):
+            raise ValueError
+        blockers: dict[str, str] = {}
+        capped = set()
+        matched = False
+        for index, entry in enumerate(rounds, 1):
+            tree, base = entry["key"].split(":")
+            if tree != entry["tree"] or not re.fullmatch(
+                r"[0-9a-f]{40}:(?:[0-9a-f]{40}|none)", entry["key"]
+            ):
+                raise ValueError
+            if tree != tree_sha:
+                continue
+            matched = True
+            for fid, label in _prepush_blockers(entry).items():
+                blockers[fid] = f"record {index}, {label}"
+            if entry["status"] == "cap-reached":
+                capped.add(base)
+        if not blockers and any(
+            _restored_at_cap(common_dir, base, local_sha or remote_ref, tree_sha)
+            for base in capped
+        ):
+            return [f"{refused} (unverified restored tree at the round cap)"]
+    except FileNotFoundError:
+        return [missing]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return [f"{refused} (unreadable or invalid receipt or cap history)"]
+    if not matched:
+        return [missing]
+    if not blockers:
         return []
-    blocking = [
-        f
-        for f in last.get("findings") or []
-        if isinstance(f, dict) and f.get("priority") in ("P0", "P1")
+    if not re.fullmatch(r"[0-9a-f]{40}", local_sha):
+        return [f"{refused} (open P0/P1 without an exact head)"]
+    cleared: set[str] = set()
+    try:
+        cleared = _lead_dispositions(common_dir, branch, local_sha)
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+    ):
+        refused += " (cannot verify GitHub PR dispositions)"
+    return [
+        f"{refused} ({label}). For a pre-existing finding the owner must comment on the open PR with a reason after this first line:\n"
+        f"lead-disposition: {finding_id} head={local_sha} pre-existing main-replay=<main sha>"
+        for finding_id, label in blockers.items()
+        if finding_id not in cleared
     ]
-    if last.get("status") != "reviewed" or blocking:
-        return [
-            f"the pre-push review of tree {tree_sha[:7]} is not clean (open P0/P1 or an unusable receipt)"
-        ]
-    return []
 
 
 def _push_ref_problems(repo_root: Path, common_dir: Path, local_sha: str) -> list[str]:
@@ -2321,9 +2506,9 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
                 repo_root, "rev-parse", "--verify", f"{local_sha}^{{tree}}"
             )
             problems += (
-                _prepush_review_problems(common_dir, remote_ref, tree)
-                if rc_t == 0
-                else []
+                _prepush_review_problems(common_dir, remote_ref, tree, local_sha)
+                if rc_t == 0 and tree
+                else [f"cannot resolve the pre-push review tree of {local_sha[:7]}"]
             )
         if problems:
             rc = 1
