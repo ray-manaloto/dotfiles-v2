@@ -742,6 +742,42 @@ def test_repeat_trigger_for_same_sha_retries_only_after_failure(
     assert all(r["sha"] == sha and r["status"] == status for r in receipts)
 
 
+@pytest.mark.parametrize("case", ["plain", "force", "recreate", "stale", "offline"])
+def test_repeat_skips_only_if_no_work_is_pending(lk: Env, case: str) -> None:
+    first = latest = git(lk.root, "rev-parse", "origin/main")
+    state = lk.state / "dotfiles-v2/lockstep"
+    lk.env["DOTFILES_LOCKSTEP_CI_TIMEOUT"] = "0"
+    (lk.fake / "block").touch()
+    try:
+        assert lk.run("trigger", "--sha", first).returncode == 0
+        _wait_for(lk.fake / "started-pc")
+        if case == "force":
+            assert lk.run("trigger", "--sha", "").returncode == 0
+        elif case == "recreate":
+            (state / "pending-recreate-mac.json").write_text('{"key":"mac"}')
+        elif case in {"stale", "offline"}:
+            origin = lk.tmp / "origin"
+            if case == "stale":
+                git(lk.tmp, "clone", "-q", str(lk.root), str(origin))
+                git(origin, "commit", "-q", "--allow-empty", "-m", "new main")
+                latest = git(origin, "rev-parse", "HEAD")
+            git(lk.root, "remote", "add", "origin", str(origin))
+        assert lk.run("trigger", "--sha", first).returncode == 0
+        assert git(lk.root, "rev-parse", "origin/main") == first
+    finally:
+        (lk.fake / "block").unlink()
+    lk.idle()
+    receipts = [
+        json.loads(p.read_text()) for p in sorted((state / "receipts").glob("*.json"))
+    ]
+    assert receipts[0]["status"] == "ok"
+    assert len(receipts) == (1 if case == "plain" else 2)
+    if case == "offline":
+        assert receipts[-1]["status"] == "skipped"  # Normal CI gate could not fetch.
+    else:
+        assert receipts[-1]["status"] == "ok" and receipts[-1]["sha"] == latest
+
+
 @pytest.mark.parametrize("case", ["same", "newer", "held"])
 def test_watch_during_sync_repeats_only_for_newer_sha_or_held_targets(
     lk: Env, case: str

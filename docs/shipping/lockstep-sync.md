@@ -85,11 +85,12 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   lock past the bounded wait (300 s), the guard starts nothing and exits 75 (`EX_TEMPFAIL`, retryable), which the
   callers report as an ordinary failure.
 - **Coalescing:** Both `pr:land` and `sync:watch` write the same dirty marker. A kernel `flock` on `runner.lock` limits
-  them to one detached runner (no plist or crontab). After each run it claims the next marker by atomic rename.
-  It skips a repeat only when the marker's full SHA matches the tip of `origin/main` and `last.json` and `last-success.json`
-  record the same successful run for that SHA, with no held or explicitly selected targets. A failed run still gets
-  a retry. Newer lands coalesce into one run against the latest `main`. `sync:hold --off` and `sync:now` request a run
-  without a SHA, so the runner never skips them as repeats. When the checkout has `gate:slot`, only
+  them to one detached runner (no plist or crontab). Writers and the runner briefly take `dirty.lock` to update or
+  claim the marker. A later land or watch tick preserves a pending force request from `sync:hold --off` or `sync:now`.
+  The runner fetches before checking a repeat. It skips only when the marker's full SHA matches the refreshed
+  `origin/main` and `last.json` and `last-success.json` record the same successful run with no held or explicitly
+  selected targets. A forced request, a pending Mac or pc container recreate, or a failed fetch or sync keeps the
+  normal run and CI checks. Newer lands coalesce into one run against the latest `main`. When the checkout has `gate:slot`, only
   the triggered `ctr-mac` target takes a lane, and only for `container:up`. Other targets can finish even
   if admission fails. If a Mac image builds but setup fails, lockstep retains its verified build metadata
   and retries setup with the same immutable image while its inputs still match.
