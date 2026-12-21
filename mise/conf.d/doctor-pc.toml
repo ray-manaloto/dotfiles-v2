@@ -103,6 +103,44 @@ run = "python3 -I -B tasks/py/doctor_checks.py pc-updates-current"
 timeout = "60s"
 hint = "Run `mise run pc:update --plan` to see what is pending, `mise run pc:update` to update now, or `mise run pc:apply-system --apply` when the detector never ran. Details: `mise run doctor:explain pc-updates-current`."
 
+[doctor.checks.pc-notify-set]
+description = "pc restarts after a file change are native mise `notify` (D162): across every repo mise config (any bootstrap table) only the five disk-health and hw timer files notify, each its own unit, so cooling, runner, fence and firewall units are never restarted by an apply"
+timeout = "30s"
+run = '''
+python3 -I -B -c '
+import sys, tomllib
+from pathlib import Path
+want = {
+    "/etc/smartd.conf": ["smartd.service"],
+    "/etc/disk-health.conf": ["scrutiny.service"],
+    "/etc/systemd/system/scrutiny.service": ["scrutiny.service"],
+    "/etc/systemd/system/hw-watch.timer": ["hw-watch.timer"],
+    "/etc/systemd/system/hw-heartbeat.timer": ["hw-heartbeat.timer"],
+}
+got = {}
+dupes = []
+def walk(node, key):
+    if isinstance(node, dict):
+        if "notify" in node:
+            if key in got:
+                dupes.append(key)
+            got[key] = node["notify"]
+        for k, v in node.items():
+            walk(v, k)
+paths = [*Path("unix/home/.config/mise").rglob("*.toml"), *Path("mise").rglob("*.toml"), Path("mise.toml")]
+for path in sorted(p for p in paths if p.is_file()):
+    walk(tomllib.loads(path.read_text(encoding="utf-8")).get("bootstrap", {}), "")
+if dupes:
+    sys.exit(f"notify declared more than once for: {dupes}")
+if got != want:
+    extra = {k: v for k, v in got.items() if want.get(k) != v}
+    missing = sorted(set(want) - set(got))
+    sys.exit(f"notify set differs: unexpected or changed {extra}, missing {missing}")
+print(f"{len(got)} notify declarations match the restart set")
+'
+'''
+hint = "Only /etc/smartd.conf, /etc/disk-health.conf and the scrutiny, hw-watch and hw-heartbeat unit files may declare `notify`, each naming its own unit. A cooling or runner unit gets no `notify`: restart it by hand after draining. Details: `mise run doctor:explain pc-notify-set`."
+
 # #869 (owner ruling 2026-12-20): pc's dockerd runs the declared BuildKit GC. Repo part (every scope): the declared
 # /etc/docker/daemon.json enables builder.gc and caps it at the fleet registry's build_cache_max_used_gb. Live part
 # (pc host only; skipped in CI, repo scope, guests and other hosts): `docker buildx inspect` reports the declared
