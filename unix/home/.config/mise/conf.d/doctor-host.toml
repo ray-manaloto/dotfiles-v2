@@ -17,80 +17,11 @@ run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "doc
 hint = "Run `mise run disk:check` for the details. Preview what can go with `mise run host:reclaim`, then add --apply; start the watch with `mise run host:services --apply-files` (docs/disk-watch.md)."
 timeout = "60s"
 
-# The Trash that `pc:trash` fills is pruned by `host:prune --apply` (maintenance:daily): an entry older than the declared
-# retention (DOTFILES_TRASH_RETENTION_DAYS) plus 2 days means that job is not running. Age comes from the
-# `<name>.<YYYYmmddTHHMMSS.NNNNNNNNN+-HHMM>[.N]` suffix, the newer of the first DeletionDate=YYYY-MM-DDThh:mm:ss line of a regular, owned, non-symlink .trashinfo and the name suffix; an entry with neither only prints a WARN line (mtime is not used: a move keeps it).
 [doctor.checks.trash-retention]
-description = "The Linux Trash holds no entry older than DOTFILES_TRASH_RETENTION_DAYS + 2 days (host:prune retention is running)"
+description = "The Linux Trash holds no unfinished prune or entry older than DOTFILES_TRASH_RETENTION_DAYS + 2 days"
 os = "linux"
-run = '''
-t="$HOME/.local/share/Trash/files"
-s="${t%/files}/.prune-staging"
-if [ -e "$s" ] || [ -L "$s" ]; then
-  if [ -L "$s" ] || [ ! -d "$s" ] || [ ! -O "$s" ] || [ ! -r "$s" ] || [ ! -x "$s" ]; then echo "trash-retention: $s cannot be inspected (not a plain directory of yours); host:prune refuses it" >&2; exit 1; fi
-  left=$(find "$s" -mindepth 2 -print -quit 2>&1) || { echo "trash-retention: $s cannot be listed: $left" >&2; exit 1; }
-  if [ -n "$left" ]; then echo "trash-retention: $s holds entries a failed host:prune --apply left behind ($left); the next run retries them, or remove them by hand" >&2; exit 1; fi
-fi
-[ -e "$t" ] || [ -L "$t" ] || exit 0
-for d in "${t%/files}" "$t" "${t%/files}/info"; do
-  if [ -L "$d" ]; then echo "trash-retention: $d is a symlink; host:prune refuses an unsupported Trash layout and prunes nothing" >&2; exit 1; fi
-done
-for d in "${t%/files}" "$t" "${t%/files}/info"; do
-  if [ -e "$d" ] && { [ ! -d "$d" ] || [ ! -O "$d" ]; }; then echo "trash-retention: $d is not a directory of yours; host:prune refuses an unsupported Trash layout" >&2; exit 1; fi
-done
-if [ ! -r "$t" ] || [ ! -x "$t" ]; then echo "trash-retention: $t cannot be listed; host:prune cannot read it either" >&2; exit 1; fi
-v="${DOTFILES_TRASH_RETENTION_DAYS:-}"
-case "$v" in ""|*[!0-9]*|0*|??????*) v=bad ;; esac
-if [ "$v" = bad ] || [ "$v" -gt 36500 ]; then
-  echo "trash-retention: DOTFILES_TRASH_RETENTION_DAYS must be an integer from 1 to 36500 (config.toml [env])" >&2
-  exit 1
-fi
-lim=$(( $(date +%s) - (v + 2) * 86400 ))
-rc=0
-for p in "$t"/* "$t"/.[!.]* "$t"/..?*; do
-  [ -e "$p" ] || [ -L "$p" ] || continue
-  n="${p##*/}"
-  if [ -z "$(find "$p" -maxdepth 0 -user "$(id -u)" 2>/dev/null)" ]; then
-    echo "WARN trash-retention: $n is not owned by you (host:prune leaves it in place)" >&2
-    continue
-  fi
-  es=""; ei=""
-  case "${n##*.}" in ""|*[!0-9]*) alt="$n" ;; *) alt="${n%.*}" ;; esac
-  for m in "$n" "$alt"; do
-    ns="${m##*.}"; a="${m%.*}"; d="${a##*.}"
-    [ "$a" != "$d" ] || continue
-    case "$d.$ns" in
-      [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][+-][0-9][0-9][0-9][0-9])
-        z="${ns#?????????}"
-        es=$(date -d "$(echo "$d" | sed 's/\(....\)\(..\)\(..\)T\(..\)\(..\)\(..\)/\1-\2-\3 \4:\5:\6/') $z" +%s 2>/dev/null); break ;;
-    esac
-  done
-  i="${t%/files}/info/$n.trashinfo"
-  if [ -f "$i" ] && [ ! -L "$i" ] && [ -O "$i" ] && [ -r "$i" ]; then
-    dd=$(head -c 65536 "$i" 2>/dev/null | sed -n 's/^DeletionDate=//p' | head -n 1)
-    case "$dd" in
-      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]) ei=$(date -d "$dd" +%s 2>/dev/null) ;;
-    esac
-  elif [ -e "$i" ] || [ -L "$i" ]; then
-    echo "WARN trash-retention: $n has an info file host:prune cannot trust (symlink, directory, foreign-owned or unreadable): left in place" >&2
-    continue
-  fi
-  [ -z "$es" ] || [ "$es" -ge 946684800 ] || es=""
-  [ -z "$ei" ] || [ "$ei" -ge 946684800 ] || ei=""
-  e="$ei"
-  if [ -n "$es" ] && { [ -z "$e" ] || [ "$es" -gt "$e" ]; }; then e="$es"; fi
-  if [ -z "$e" ]; then
-    echo "WARN trash-retention: $n has no deletion date (host:prune leaves it in place; remove it by hand)" >&2
-    continue
-  fi
-  if [ "$e" -lt "$lim" ]; then
-    echo "trash-retention: $n is older than ${v}+2 days" >&2
-    rc=1
-  fi
-done
-exit $rc
-'''
-hint = "The Trash retention is not running: `mise run host:prune` lists the entries, `mise run host:prune --apply` removes them; check the maintenance-daily timer (docs/fleet-registry.md, Maintenance umbrella)."
+run = 'python3 -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/trash_retention.py" --check'
+hint = "Run `mise run host:prune` to preview expired entries. Inspect any unfinished work under Trash/.prune-staging and check the maintenance-daily timer."
 timeout = "30s"
 
 [doctor.checks.mise-fallback-dir]

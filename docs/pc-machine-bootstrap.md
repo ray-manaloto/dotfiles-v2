@@ -495,10 +495,17 @@ copy started; anything added or replaced afterwards is left and reported as `not
 verified copy`. A concurrent writer can still race the single unlink of an entry between its
 check and its removal; the source tree is not isolated during the copy.
 
-Trash entries are kept for `DOTFILES_TRASH_RETENTION_DAYS` (default 30, declared once in the global mise `config.toml`
-`[env]`; owner: "make configurable, default to 30 days"). `host:prune --apply`, run daily by `maintenance:daily`, removes older
-entries and their `.trashinfo` (age is the newer of the `.trashinfo` `DeletionDate` and the timestamp suffix; an entry with neither, or not owned by you, is left in place and named; scans and deletes go through `O_NOFOLLOW` directory descriptors; an expired entry is first renamed (atomically) with its `.trashinfo` into `Trash/.prune-staging` and deleted there, so a restore never races the delete, and a failed delete stays in staging, named, until the next run retries it by its recorded date (the doctor check fails while staging is non-empty); `.trashinfo` files with no entry go too; a dry run only lists them), and the doctor check
-`trash-retention` fails when one is older than the retention plus 2 days.
+On Linux, `maintenance:daily` runs `host:prune --apply`. Set `DOTFILES_TRASH_RETENTION_DAYS` in the global mise config
+to choose the retention period (default 30 days). Preview removals with `mise run host:prune`. Age starts at the later
+of the deletion date in the `.trashinfo` file and the timestamp in the entry name. Entries with no usable date or
+a different owner stay in place. Orphan records must also be older than the retention period by modification time.
+
+Before moving an expired entry into `Trash/.prune-staging/payload`, the task writes a recovery record in
+`Trash/.prune-staging/meta` with the selected object's identity, its record's identity and the deletion time.
+The original `.trashinfo` stays in place until removal. Neither staging nor rollback can overwrite another file.
+A later run retries an interrupted removal only with a matching recovery record. Inspect any unpaired objects manually.
+The `trash-retention` doctor check uses the same scanner without writing. It fails on unfinished staging, an unsafe
+layout or clock, inspection errors, or a live entry more than two days past retention.
 
 Quote the path. If your shell expands `~` to the local home, the
 task maps it back to the remote home. Add `--dry-run` to preview the move.
