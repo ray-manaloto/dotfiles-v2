@@ -2727,7 +2727,7 @@ def _reviewer_repo(tmp_path: Path, mutate=None) -> Path:
         "unix/home/.config/mise/tasks/bootstrap/reviewer-plugins",
         "unix/home/.config/mise/tasks/repowise/guard",
         "unix/home/.config/mise/tasks/repowise/init",
-        "unix/home/.config/opencode/opencode.json",
+        "unix/home/.config/mise/assets/opencode/common.json",
     ]
     for rel in rels:
         dst = tmp_path / rel
@@ -2763,9 +2763,6 @@ def test_mcp_policy_managed_servers(monkeypatch, tmp_path, server, decision) -> 
         root / "unix/home/.config/mise/assets",
         tmp_path / "unix/home/.config/mise/assets",
     )
-    opencode = tmp_path / "unix/home/.config/opencode"
-    opencode.mkdir(parents=True)
-    shutil.copy2(root / "unix/home/.config/opencode/opencode.json", opencode)
     codex = tmp_path / "unix/home/.config/mise/assets/codex/config-common.toml"
     private_value = "private-" + "transport-value"
     # config-common.toml already declares the (disabled) openaiDeveloperDocs table: drop it so the
@@ -2812,7 +2809,7 @@ def test_mcp_policy_accepts_empty_live_config(monkeypatch, tmp_path) -> None:
 @pytest.mark.parametrize(
     "rel",
     [
-        "unix/home/.config/opencode/opencode.json",
+        "unix/home/.config/mise/assets/opencode/common.json",
         # tomllib.loads("") is {}: an empty managed TOML must fail too.
         "unix/home/.config/mise/assets/codex/config-common.toml",
     ],
@@ -2828,9 +2825,6 @@ def test_mcp_policy_still_fails_on_empty_managed_file(
         root / "unix/home/.config/mise/assets",
         tmp_path / "unix/home/.config/mise/assets",
     )
-    opencode = tmp_path / "unix/home/.config/opencode"
-    opencode.mkdir(parents=True)
-    shutil.copy2(root / "unix/home/.config/opencode/opencode.json", opencode)
     (tmp_path / rel).write_text("  \n", encoding="utf-8")
     errors, _ = doc_mod.check_mcp_policy(tmp_path)
     assert any(f"cannot read declarations in {rel}" in e for e in errors)
@@ -2971,8 +2965,7 @@ def test_mcp_policy_checks_claude_denies_and_opencode_v2_layout(
     data = json.loads(permissions.read_text(encoding="utf-8"))
     data["deniedMcpServers"].remove({"serverName": "github"})
     permissions.write_text(json.dumps(data), encoding="utf-8")
-    opencode = tmp_path / "unix/home/.config/opencode/opencode.json"
-    opencode.parent.mkdir(parents=True)
+    opencode = tmp_path / assets / "opencode/common.json"
     opencode.write_text('{"mcp":{"repowise":{"type":"local"}}}', encoding="utf-8")
     errors, _ = doc_mod.check_mcp_policy(tmp_path)
     assert len(errors) == 2
