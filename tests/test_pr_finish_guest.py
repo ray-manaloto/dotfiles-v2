@@ -213,6 +213,14 @@ def test_guest_dry_run_reads_the_guest_and_changes_nothing(tmp_path):
     assert (f.wt / ".planning/PID/task_plan.md").exists()
 
 
+def test_watcher_excludes_guest_finish_on_the_shared_checkout(tmp_path):
+    f, mac = guest_fx(tmp_path)
+    with pf.land_claim(mac, 42, watcher=True):
+        result = guest_finish(f, mac, *NO_NEW)
+    assert result.returncode == 1 and "already claimed main" in result.stderr
+    assert not f.log() and f.wt.exists()
+
+
 def local_project(tmp_path, monkeypatch):
     f, _ = guest_fx(tmp_path)
     repo = "ray-manaloto/skills"

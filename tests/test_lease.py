@@ -18,7 +18,23 @@ lease = load_module("lease")
 
 @pytest.fixture(autouse=True)
 def _isolated_state(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("LEASE_STATE_DIR", str(tmp_path / "leases"))
+    children = []
+    spawn = subprocess.Popen
+
+    def observe(*args, **kwargs):
+        child = spawn(*args, **kwargs)
+        if kwargs.get("start_new_session"):
+            children.append(child)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", observe)
+    yield
+    for child in children:
+        if child.poll() is None:
+            child.terminate()
+        child.wait(timeout=10)
 
 
 def _start(monkeypatch, capsys, command="sleep 60", deadline="60s"):
@@ -82,13 +98,13 @@ def test_linked_tree_protected_during_a_lease_even_after_chdir(
         finally:
             lease.main(["kill", "--id", lease_id])
             for child in children:
-                if child.poll() is None:
-                    child.terminate()
-                child.wait(timeout=10)
+                child.wait(timeout=5)
         fcntl.flock(watcher, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-@pytest.mark.parametrize("failure", ["save", "watchdog"])
+@pytest.mark.parametrize(
+    "failure", ["save", "watchdog", "identity", "metadata", "rename", "early"]
+)
 def test_watchdog_startup_failure_reaps_child_outside_tree(
     tmp_path, monkeypatch, capsys, failure
 ):
@@ -116,11 +132,20 @@ def test_watchdog_startup_failure_reaps_child_outside_tree(
     monkeypatch.setattr(subprocess, "Popen", observe)
     if failure == "save":
         monkeypatch.setattr(lease, "save", broken)
+    if failure == "rename":
+        monkeypatch.setattr(lease.os, "replace", broken)
+    if failure == "identity":
+        monkeypatch.setattr(lease, "ps_start", broken)
+    if failure == "metadata":
+        monkeypatch.setattr(lease, "ps_command", broken)
+    if failure == "early":
+        monkeypatch.setattr(lease, "ps_start", lambda _: None)
     try:
         with pytest.raises(SystemExit, match="startup"):
             _start(None, capsys, "sh -c 'cd / && echo outside && exec sleep 30'", "30s")
         assert len(children) == 1 and children[0].returncode is not None
         assert not lease.all_leases()
+        assert not list(lease.state_dir().glob("*.tmp.*"))
         with marker.open("rb") as watcher:
             fcntl.flock(watcher, fcntl.LOCK_EX | fcntl.LOCK_NB)
     finally:
@@ -129,6 +154,34 @@ def test_watchdog_startup_failure_reaps_child_outside_tree(
                 child.terminate()
             child.wait(timeout=10)
             child.stdout.close()
+
+
+def test_watchdog_tracks_group_members_after_leader_exit(monkeypatch):
+    record = {"id": "linked", "pid": 201, "pgid": 201, "started": "start"}
+    members = [202]
+    signals = []
+
+    def census(pgid, started):
+        assert (pgid, started) == (201, "start")
+        return members
+
+    def stop(group, sig):
+        signals.append((group, sig))
+        members.clear()
+
+    monkeypatch.setattr(lease.os, "getsid", lambda _: 201)
+    monkeypatch.setattr(lease.os, "killpg", stop)
+    monkeypatch.setattr(lease, "live_members", census)
+    assert lease.alive(record)
+    assert lease.kill_lease(record, "requested") == "killed (requested)"
+    assert signals == [(201, signal.SIGTERM)] and not lease.alive(record)
+    members.append(203)
+    monkeypatch.setattr(lease.os, "getsid", lambda _: 999)
+    with pytest.raises(SystemExit, match="refusing to signal"):
+        lease.kill_lease(record, "requested")
+    assert signals == [(201, signal.SIGTERM)]
+    monkeypatch.setattr(lease, "live_members", lambda *_: None)
+    assert lease.pid_state(record) == "unknown"
 
 
 def test_kill_never_signals_a_reused_pid(capsys):
@@ -275,3 +328,17 @@ def test_watchdog_enforces_the_deadline(capsys):
     while time.time() < deadline and lease.alive(record):
         time.sleep(0.2)
     assert not lease.alive(record)
+
+
+def test_watchdog_does_not_kill_early_after_a_transient_unknown(monkeypatch):
+    record = {"id": "leased", "deadline": time.time() + 30}
+    lease.save(record)
+    states = iter(["unknown", "alive"])
+    monkeypatch.setattr(lease, "pid_state", lambda _: next(states))
+    monkeypatch.setattr(
+        lease.time, "sleep", lambda _: lease.lease_path("leased").unlink()
+    )
+    monkeypatch.setattr(
+        lease, "kill_lease", lambda *_: pytest.fail("killed before deadline")
+    )
+    assert lease.cmd_watch(SimpleNamespace(id="leased")) == 0

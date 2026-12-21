@@ -135,9 +135,12 @@ def save(lease: dict) -> None:
     path = lease_path(lease["id"])
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".tmp.{os.getpid()}")
-    tmp.write_text(json.dumps(lease, indent=1) + "\n")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(json.dumps(lease, indent=1) + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def load(lease_id: str) -> dict:
@@ -163,24 +166,28 @@ def all_leases() -> list[dict]:
 
 
 def pid_state(lease: dict) -> str:
-    """alive, gone, or unknown (the pid exists but ps could not read it)."""
+    """Track the whole session's group, including members that outlive its leader."""
     pid = int(lease["pid"])
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return "gone"
-    except PermissionError:
-        pass
-    started = ps_start(pid)
-    if started is None:
+    if pid <= 1 or pid != int(lease["pgid"]) or not lease.get("started"):
         return "unknown"
-    # A different start time means the leased process exited and the pid was
-    # reused; the lease is stale, and we never signal a process we cannot match.
-    return "alive" if started == lease.get("started") else "gone"
+    # live_members checks the leader's pinned start time for reuse and
+    # excludes zombies. A leader-only probe can drop a live child's lease.
+    members = live_members(pid, lease["started"])
+    if members is None:
+        return "unknown"
+    if pid not in members:
+        # A later job in some other session can recycle a group number.
+        # Only the session created by start_new_session owns our children.
+        try:
+            if any(os.getsid(member) != pid for member in members):
+                return "unknown"
+        except OSError:
+            return "unknown"
+    return "alive" if members else "gone"
 
 
 def alive(lease: dict) -> bool:
-    """True only when the recorded pid still is the recorded process."""
+    """True while a verified lease group still has live members."""
     return pid_state(lease) == "alive"
 
 
@@ -191,7 +198,7 @@ def kill_lease(lease: dict, reason: str) -> str:
         return "already gone"
     if state == "unknown":
         raise SystemExit(
-            f"lease: refusing to signal {lease['id']}: pid {lease['pid']} exists but ps cannot read it"
+            f"lease: refusing to signal {lease['id']}: cannot verify session {lease['pid']}"
         )
     pgid = int(lease["pgid"])
     started = lease.get("started")
@@ -282,22 +289,22 @@ def _start(args: argparse.Namespace, locks: tuple[int, ...]) -> int:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-    started = ps_start(proc.pid)
-    if started is None:
-        raise SystemExit("lease: the process exited before it could be recorded")
-    lease = {
-        "id": lease_id,
-        "name": args.name or " ".join(argv[:2]),
-        "pid": proc.pid,
-        "pgid": os.getpgid(proc.pid),
-        "started": started,
-        "command": ps_command(proc.pid),
-        "port": args.port,
-        "deadline": deadline,
-        "log": str(log),
-        "created": time.time(),
-    }
     try:
+        started = ps_start(proc.pid)
+        if not started or not live_members(proc.pid, started):
+            raise ProcessLookupError("cannot confirm a live lease group")
+        lease = {
+            "id": lease_id,
+            "name": args.name or " ".join(argv[:2]),
+            "pid": proc.pid,
+            "pgid": proc.pid,  # start_new_session makes the child its group leader
+            "started": started,
+            "command": ps_command(proc.pid),
+            "port": args.port,
+            "deadline": deadline,
+            "log": str(log),
+            "created": time.time(),
+        }
         save(lease)
         subprocess.Popen(
             [sys.executable, "-I", "-B", __file__, "_watch", lease_id],
@@ -307,11 +314,19 @@ def _start(args: argparse.Namespace, locks: tuple[int, ...]) -> int:
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
-    except OSError as exc:
-        # No watchdog will enforce the deadline. Verify identity and reap the
-        # group before the parent releases its share of the linked-tree lock.
-        kill_lease(lease, "startup failed")
+    except (OSError, subprocess.SubprocessError) as exc:
+        # Our new session leader is still an unreaped child. Its PID cannot
+        # be reused until wait(), even if it already left children behind.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            if group_live(proc.pid):
+                raise
         proc.wait(timeout=KILL_VERIFY_SECONDS)
+        lease_path(lease_id).unlink(missing_ok=True)
+        log.unlink(missing_ok=True)
         raise SystemExit(
             f"lease: startup failed ({type(exc).__name__}), child stopped"
         ) from None
@@ -322,8 +337,19 @@ def _start(args: argparse.Namespace, locks: tuple[int, ...]) -> int:
 def cmd_watch(args: argparse.Namespace) -> int:
     lease = load(args.id)
     deadline = float(lease["deadline"])
-    while time.time() < deadline and alive(lease):
-        time.sleep(min(60.0, max(0.2, deadline - time.time())))
+    while time.time() < deadline:
+        # A transient inspection failure is not a deadline. Keep protecting
+        # the worktree unless the process group is confirmed gone.
+        if pid_state(lease) == "gone":
+            lease_path(args.id).unlink(missing_ok=True)
+            return 0
+        # Release the worktree lock promptly after a successful explicit
+        # kill, without running a full process census on every wakeup.
+        check_at = min(deadline, time.time() + 60)
+        while (remaining := check_at - time.time()) > 0:
+            if not lease_path(args.id).exists():
+                return 0
+            time.sleep(min(1.0, remaining))
     state = pid_state(lease)
     if state == "alive":
         kill_lease(lease, "deadline")
@@ -409,7 +435,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 lease_path(lease["id"]).unlink(missing_ok=True)
         elif state == "unknown":
             emit(
-                f"UNKNOWN {lease['id']} {lease['name']} pid={lease['pid']} ps cannot read it; kept"
+                f"UNKNOWN {lease['id']} {lease['name']} pid={lease['pid']} cannot verify session; kept"
             )
         elif time.time() >= float(lease["deadline"]):
             expired += 1

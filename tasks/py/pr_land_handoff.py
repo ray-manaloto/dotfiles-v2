@@ -302,13 +302,13 @@ def work(path, binary, report):
             # This process exits after the handoff. Capture inherited child diagnostics too.
             os.dup2(log.fileno(), sys.stderr.fileno())
             if record["status"] != "success":
-                record["status"] = "running"
-                write_json(path, record)
-                print(f"Starting land #{record['pr']} from {Path.cwd()}", file=log)
                 try:
                     # The parent's claim ends when its tab exits. Keep the checkout
                     # protected for the lifetime of this worker, including --resume.
                     with pr_finish.land_claim(Path(record["main"]), None):
+                        record["status"] = "running"
+                        write_json(path, record)
+                        print(f"Starting land #{record['pr']}", file=log)
                         finish(record, binary, log, path)
                 except (
                     OSError,

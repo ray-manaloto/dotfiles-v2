@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -104,7 +105,10 @@ def test_only_linked_unlocked_wt_branches(tmp_path, monkeypatch):
         "launch",
         "slug",
         "nested-space",
+        "nested-prefix",
         "detail-launch",
+        "different-launch",
+        "unverified-status",
         "unknown-launch",
         "bad-address",
         "bad-inventory",
@@ -135,9 +139,15 @@ def test_live_tabs_and_processes(tmp_path, monkeypatch, case):
     if case == "nested-space":
         tab["where"] = "a / b / demo"
         detail["name"] = "demo"
+    if case == "nested-prefix":
+        tab["where"] = "a / b / demo"
     if case == "detail-launch":
         tab.pop("cwd")
         detail["cwd"] = str(tree)
+    if case == "different-launch":
+        detail["cwd"] = str(tree)
+    if case == "unverified-status":
+        detail["state"] = "finished"
     if case == "unknown-launch":
         tab["cwd"] = detail["cwd"] = None
     if case == "bad-address":
@@ -164,13 +174,23 @@ def test_live_tabs_and_processes(tmp_path, monkeypatch, case):
         "bad-address",
         "bad-inventory",
         "unknown-launch",
+        "unverified-status",
     }:
         with pytest.raises((KeyError, PermissionError, ValueError)):
             watch.occupied(tree, "demo")
     else:
         assert watch.occupied(tree, "demo") == (
             case
-            in {"nested", "launch", "slug", "nested-space", "detail-launch", "process"}
+            in {
+                "nested",
+                "launch",
+                "slug",
+                "nested-space",
+                "nested-prefix",
+                "detail-launch",
+                "different-launch",
+                "process",
+            }
         )
 
 
@@ -326,7 +346,10 @@ def test_preserve_or_retry_merged_tree(merged, monkeypatch, case):
     assert watch.git(root, "rev-parse", "HEAD") == watch.git(root, "rev-parse", BRANCH)
 
 
-def test_single_land_holds_runner_lock_then_hands_off_pending_sync(merged, monkeypatch):
+@pytest.mark.parametrize("terminate", [False, True])
+def test_single_land_holds_runner_lock_then_hands_off_pending_sync(
+    merged, monkeypatch, terminate
+):
     root, tree, ledger, sent = merged
     ledger.write_text(
         json.dumps(
@@ -348,6 +371,7 @@ def test_single_land_holds_runner_lock_then_hands_off_pending_sync(merged, monke
     monkeypatch.setattr(watch, "merged_prs", lambda *_: candidates)
     sync = sys.modules["lockstep_sync"]
     sequence = []
+    original = signal.getsignal(signal.SIGTERM)
 
     def handoff(_root, ref, fd, **kwargs):
         assert sync.runner_active()
@@ -359,13 +383,43 @@ def test_single_land_holds_runner_lock_then_hands_off_pending_sync(merged, monke
         sequence.append(("land", pr))
         sync.dirty_path().write_text(sync._dirty_payload(head, root, "main"))
         assert not sent
+        if terminate:
+            handler = signal.getsignal(signal.SIGTERM)
+            assert callable(handler) and handler is not original
+            handler(signal.SIGTERM, None)
         return 0
 
     monkeypatch.setattr(sync, "_spawn_runner_with_fd", handoff)
     monkeypatch.setattr(watch, "land", land)
-    assert watch.sweep(root) == 0
+    if terminate:
+        with pytest.raises(SystemExit) as exc:
+            watch.sweep(root)
+        assert exc.value.code == 143
+    else:
+        assert watch.sweep(root) == 0
+    assert signal.getsignal(signal.SIGTERM) == original
     assert sequence == [("land", 42), ("sync", "main")]
     assert not sync.runner_active()
+
+
+def test_resumed_worker_waits_before_mutating_its_journal(merged, monkeypatch):
+    root, _, _, _ = merged
+    handoff = watch.pr_land_handoff
+    path = handoff.journal(77)
+    path.write_text(json.dumps({"pr": 77, "main": str(root), "status": "prepared"}))
+    seen = []
+    flock = fcntl.flock
+
+    def check(handle, mode):
+        if mode & fcntl.LOCK_SH:
+            seen.append((mode, json.loads(path.read_text())["status"]))
+        return flock(handle, mode)
+
+    monkeypatch.setattr(fcntl, "flock", check)
+    monkeypatch.setattr(handoff.os, "dup2", lambda *_: None)
+    monkeypatch.setattr(handoff, "finish", lambda *_: None)
+    assert handoff.work(path, "shipkit", False) == 0
+    assert seen == [(fcntl.LOCK_SH, "prepared")]
 
 
 def test_outliving_handoff_still_excludes_watcher(merged, monkeypatch):
@@ -447,6 +501,7 @@ def test_failed_postconditions_need_the_lead(tmp_path, monkeypatch, case):
 
     def run(argv, **kwargs):
         assert case != "missing-tool"
+        assert "pass_fds" not in kwargs
         return subprocess.CompletedProcess(argv, 0)
 
     def git(root, cmd, *args):
@@ -459,5 +514,5 @@ def test_failed_postconditions_need_the_lead(tmp_path, monkeypatch, case):
 
     monkeypatch.setattr(watch.subprocess, "run", run)
     monkeypatch.setattr(watch, "git", git)
-    assert watch.land(tmp_path, tree, 42, "plan", BRANCH, MERGED, ()) == 1
+    assert watch.land(tmp_path, tree, 42, "plan", BRANCH, MERGED) == 1
     assert len(alerts) == 1 and alerts[0][0] == 42

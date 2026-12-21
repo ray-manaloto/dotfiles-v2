@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -173,10 +175,12 @@ def occupied(tree: Path, slug: str) -> bool:
         ):
             return True
         # An agent can start here, change directories and still resume in its launch tree.
-        launch = tab.get("cwd") or detail.get("cwd")
-        if not isinstance(launch, str) or not os.path.isabs(launch):
+        launches = [p for p in (tab.get("cwd"), detail.get("cwd")) if p is not None]
+        if not launches or any(
+            not isinstance(p, str) or not os.path.isabs(p) for p in launches
+        ):
             raise ValueError("unknown Herdr launch directory")
-        if stream_state.inside(launch, str(tree)):
+        if any(stream_state.inside(p, str(tree)) for p in launches):
             return True
 
     # A native agent, a shell and a leased process (including a surviving group member
@@ -240,6 +244,24 @@ def reviewed_plan(
     return plan
 
 
+@contextlib.contextmanager
+def complete_handoff():
+    """Defer a scheduler stop through the bounded land and queued sync handoff."""
+    terminating = False
+
+    def defer(*_):
+        nonlocal terminating
+        terminating = True
+
+    previous = signal.signal(signal.SIGTERM, defer)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    if terminating:
+        raise SystemExit(143)
+
+
 def land(
     root: Path,
     tree: Path,
@@ -247,7 +269,6 @@ def land(
     plan: str,
     branch: str,
     merge: str,
-    locks: tuple[int, ...],
 ) -> int:
     """Use main's task and the linked tree as data. Never inherit a self-tab or a bypass."""
     timeout = shutil.which("timeout")
@@ -292,7 +313,9 @@ def land(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        pass_fds=locks,
+        # Keep all four locks in the watcher. Neither mise nor a daemon it
+        # starts can keep a claim after the watcher hands the runner back.
+        start_new_session=True,
     )
     # Child diagnostics can include private paths. Report the failed step and actual state.
     if result.returncode:
@@ -341,7 +364,7 @@ def sweep(root: Path) -> int:
     rc = 0
     for pr, branch, tree, head, merge, since in candidates:
         try:
-            with pr_finish.land_claim(root, pr, watcher=True) as claims:
+            with pr_finish.land_claim(root, pr, watcher=True):
                 if worktrees(root).get(branch) != (tree, head):
                     continue  # Already landed by the lead, moved or locked.
                 journal = pr_land_handoff.journal(pr)
@@ -378,24 +401,16 @@ def sweep(root: Path) -> int:
                     # before changing main. land-after queues sync via the dirty marker,
                     # and the normal release hands that request to the detached runner
                     # after the doctor, so Pitchfork refresh cannot stop a land mid-run.
-                    runner, status = lockstep_sync.acquire_run_lock(None, wait=False)
-                    if runner is None:
-                        return rc if status == lockstep_sync.EX_BUSY else 1
-                    try:
-                        return (
-                            land(
-                                root,
-                                tree,
-                                pr,
-                                plan,
-                                branch,
-                                merge,
-                                (*claims, marker.fileno(), runner),
-                            )
-                            or rc
+                    with complete_handoff():
+                        runner, status = lockstep_sync.acquire_run_lock(
+                            None, wait=False
                         )
-                    finally:
-                        lockstep_sync._release_run_lock(runner, root, "main")
+                        if runner is None:
+                            return rc if status == lockstep_sync.EX_BUSY else 1
+                        try:
+                            return land(root, tree, pr, plan, branch, merge) or rc
+                        finally:
+                            lockstep_sync._release_run_lock(runner, root, "main")
         except (pr_finish.LandClaimed, BlockingIOError):
             sys.stdout.write(
                 f"sync:watch: skipped #{pr}, active claim, launch or lease\n"

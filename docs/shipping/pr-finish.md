@@ -196,11 +196,13 @@ The scheduled Mac `sync:watch --scheduled --land-merged` check can land one link
 unchanged `main`. It only considers a matching, same-repository PR merged into `main` at the local branch head. It never
 merges a PR. Manual syncs, retries with `--fallback`, forced syncs and dry runs do not land anything.
 
-The watcher and local `pr:finish` share a nonblocking per-PR lock in Git's common directory. The lead takes it before
-merging. A retry that finds a Herdr handoff journal leaves recovery to `pr:land --resume`. A second lock keeps the
-watcher out while the lead or a surviving Herdr worker finishes any PR on this checkout. The watcher skips an
-active lock-step runner. It holds the runner lock during a land, then hands the queued sync to the normal runner after
-the doctor returns. This prevents simultaneous changes to main and a Pitchfork refresh interrupting its own cron job.
+The watcher and `pr:finish` share a nonblocking per-PR lock in Git's common directory. The lead takes it before
+merging, including when finishing a dotfiles guest PR that updates this checkout. A retry that finds a Herdr
+handoff journal leaves recovery to `pr:land --resume`, even if the worker failed to start. A second lock keeps the
+watcher out while the lead or a surviving Herdr worker finishes any PR on this checkout. A resuming worker waits
+for the watcher before marking the handoff as running. The watcher skips an active lock-step runner and holds the
+runner lock during a land. It defers a scheduler stop until the doctor returns and the normal runner has received
+any queued sync. This prevents a Pitchfork refresh interrupting its own cron job.
 A worktree the lead already removed needs no action. The kernel releases the locks when their holders exit.
 
 The watcher skips a pending Herdr handoff and checks local live tabs by name, launch and foreground directories

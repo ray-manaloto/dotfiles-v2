@@ -1749,22 +1749,22 @@ def land_claim(root: Path, pr: int | None, *, watcher: bool = False):
     claims = [(str(pr), fcntl.LOCK_EX)] if pr is not None else []
     claims.append(("main", fcntl.LOCK_EX if watcher else fcntl.LOCK_SH))
     with contextlib.ExitStack() as stack:
-        locks = []
         for key, mode in claims:
             path = Path(common) / f"dotfiles-land-{key}.lock"
             target = "main" if key == "main" else f"#{pr}"
             try:
                 fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
                 handle = stack.enter_context(os.fdopen(fd, "r+b"))
-                fcntl.flock(handle, mode | fcntl.LOCK_NB)
+                # A detached worker may be the only remaining owner of the
+                # handoff. Wait for a watcher on another PR before resuming.
+                fcntl.flock(handle, mode if pr is None else mode | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise LandClaimed(
                     f"another finisher or sync:watch already claimed {target}"
                 ) from None
             except OSError as exc:
                 raise Fail(f"cannot claim land for {target}: {exc.strerror}") from None
-            locks.append(fd)
-        yield tuple(locks)
+        yield
 
 
 def finish(args) -> int:
@@ -1773,7 +1773,12 @@ def finish(args) -> int:
     local = "" if args.guest else local_project()
     if local:
         args.guest = local
-    if args.dry_run or args.guest or args.base != "main":
+    # A dotfiles guest finish updates this checkout too, including on resume.
+    if (
+        args.dry_run
+        or args.base != "main"
+        or (args.guest and guest_module().project_repo(args.guest))
+    ):
         return _finish(args, proposals, local)
     # Claim before the merge can become visible, including the queue wait and ledger writes.
     # The Herdr handoff worker uses its own journal lock and must never wait on its caller.

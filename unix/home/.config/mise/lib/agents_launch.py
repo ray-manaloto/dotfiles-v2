@@ -217,7 +217,7 @@ def _inside(path: str, root: str) -> bool:
 def tab_name(where: object) -> str:
     """`where` in `hc ls --json` is "<space> / <tab>"."""
     text = where if isinstance(where, str) else ""
-    return text.split(" / ", 1)[1] if " / " in text else text
+    return text.rsplit(" / ", 1)[-1]
 
 
 def local_terminals(hc_ls: object) -> list[dict]:
