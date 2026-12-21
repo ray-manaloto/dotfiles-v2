@@ -68,9 +68,12 @@ gh actions-lock --verify
 ```
 
 Review and commit `.github/workflows/actions.lock` with the workflow changes. Running without a path covers the
-whole directory and removes entries for deleted workflows. `gh actions-lock --verify-local` checks coverage
-offline. The `Verify actions.lock` job uses the mise-locked extension to check coverage and upstream provenance
-on pull requests, merge groups and pushes to `main`.
+whole directory and removes entries for deleted workflows. After merging `main`, check again. Each workflow
+needs its own entry even when another workflow already uses the same action and commit.
+
+The `actions-lock` pre-push step runs `gh-actions-lock --verify-local` offline across the whole tree. If it
+reports a missing pin, run the commands above and commit the refreshed lockfile. The `Verify actions.lock` job
+also checks upstream provenance on pull requests, merge groups and pushes to `main`.
 
 The `actions` group uses mise's `github-actions` provider. Arbitre selects the new commits, then mise runs
 `gh-actions-lock` on the selected changes and checks the result with `--verify-local` before writing the
