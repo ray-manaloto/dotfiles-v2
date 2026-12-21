@@ -1507,53 +1507,74 @@ def test_release_held_frees_only_a_valid_inherited_lane(
 
 
 @pytest.mark.parametrize(
-    ("limit", "current", "expected", "inactive"),
+    ("levels", "expected"),
     [
-        (None, None, 40.0, None),  # no cgroup files: host meminfo
-        ("max", "1", 40.0, None),  # unlimited cgroup
-        # 8 GiB guest at 7.5 GiB charged, 4 GiB of it inactive page cache: 3.5 GiB used, 4.5 GiB available.
-        (str(8 << 30), str(15 << 29), 56.25, str(4 << 30)),
+        ({}, 40.0),  # no cgroup files: host meminfo
+        ({"": ("max", "1", None)}, 40.0),  # unlimited cgroup
         (
-            str(8 << 30),
-            str(6 << 30),
+            {"": (str(8 << 30), str(6 << 30), None)},
             25.0,
-            None,
-        ),  # 8 GiB guest with 6 GiB used: the cgroup is tighter
+        ),  # 8 GiB guest, 6 GiB used: tighter than the host
+        # 8 GiB guest at 7.5 GiB charged, 2.5 GiB of it inactive page cache: 5 GiB used, 37.5% left.
+        ({"": (str(8 << 30), str(15 << 29), str(5 << 29))}, 37.5),
         (
-            str(64 << 30),
-            str(1 << 30),
+            {"": (str(64 << 30), str(1 << 30), None)},
             40.0,
-            None,
-        ),  # a cgroup limit above the host total is ignored
+        ),  # a roomy limit never raises the host share
+        # Only an ancestor of this process's cgroup is limited: 2 GiB with 1.9 GiB used.
+        ({"a": (str(20 << 30), str(19 << 30), None)}, 5.0),
     ],
 )
-def test_linux_available_memory_uses_the_tighter_of_host_and_cgroup(
+def test_linux_available_memory_is_the_tightest_of_host_and_cgroups(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    limit: str | None,
-    current: str | None,
+    levels: dict[str, tuple[str, str, str | None]],
     expected: float,
-    inactive: str | None,
 ) -> None:
     mod = load_module("gate_slot")
     meminfo = tmp_path / "meminfo"
     meminfo.write_text(
         f"MemTotal:       {16 << 20} kB\nMemFree: 1 kB\nMemAvailable:   {(16 << 20) * 2 // 5} kB\n"
     )
-    cgroup = tmp_path / "cgroup"
-    cgroup.mkdir()
-    if limit is not None:
-        (cgroup / "memory.max").write_text(limit + "\n")
-        (cgroup / "memory.current").write_text(str(current) + "\n")
-    if inactive is not None:
-        (cgroup / "memory.stat").write_text(
-            f"anon 1\ninactive_file {inactive}\nactive_file 1\n"
-        )
+    mount = tmp_path / "cgroup"
+    (mount / "a" / "b").mkdir(parents=True)
+    for rel, (limit, current, inactive) in levels.items():
+        level = mount / rel
+        (level / "memory.max").write_text(limit + "\n")
+        (level / "memory.current").write_text(current + "\n")
+        if inactive is not None:
+            (level / "memory.stat").write_text(
+                f"anon 1\ninactive_file {inactive}\nactive_file 1\n"
+            )
+    own = tmp_path / "self-cgroup"
+    own.write_text("0::/a/b\n")
     monkeypatch.delenv("DOTFILES_GATE_MEM_AVAILABLE", raising=False)
     monkeypatch.setattr(mod.sys, "platform", "linux")
     monkeypatch.setenv("DOTFILES_GATE_PROC_MEMINFO", str(meminfo))
-    monkeypatch.setenv("DOTFILES_GATE_CGROUP", str(cgroup))
+    monkeypatch.setenv("DOTFILES_GATE_CGROUP", str(mount))
+    monkeypatch.setenv("DOTFILES_GATE_PROC_SELF_CGROUP", str(own))
     assert mod.mem_available_percent() == pytest.approx(expected)
+
+
+def test_scarce_host_memory_holds_even_with_a_roomy_cgroup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """4 GiB free on a 64 GiB host is 6.25%, not 50% of an idle 8 GiB cgroup."""
+    mod = load_module("gate_slot")
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemTotal: {64 << 20} kB\nMemAvailable: {4 << 20} kB\n")
+    mount = tmp_path / "cgroup"
+    mount.mkdir()
+    (mount / "memory.max").write_text(str(8 << 30))
+    (mount / "memory.current").write_text("0")
+    own = tmp_path / "self-cgroup"
+    own.write_text("0::/\n")
+    monkeypatch.delenv("DOTFILES_GATE_MEM_AVAILABLE", raising=False)
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    monkeypatch.setenv("DOTFILES_GATE_PROC_MEMINFO", str(meminfo))
+    monkeypatch.setenv("DOTFILES_GATE_CGROUP", str(mount))
+    monkeypatch.setenv("DOTFILES_GATE_PROC_SELF_CGROUP", str(own))
+    assert mod.mem_available_percent() == pytest.approx(6.25)
 
 
 def test_unreadable_meminfo_fails_closed(

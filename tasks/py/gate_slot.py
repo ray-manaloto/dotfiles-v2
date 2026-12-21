@@ -8,8 +8,8 @@ every child that inherits it keeps the lane busy, and the kernel frees the lane 
 Resource signals (a lane is admitted only while none is over its limit; the 1-minute load average is shown, never a gate, because
 it counts runnable threads regardless of nice or QoS and so cannot tell deprioritised background work from real contention):
 * Linux PSI `/proc/pressure/{cpu,memory}` `some avg10` (limits `DOTFILES_GATE_PSI_CPU_MAX`, `DOTFILES_GATE_PSI_MEM_MAX`).
-* Linux available memory as a percent of the total (`/proc/meminfo` MemAvailable, narrowed by a cgroup v2 `memory.max`
-  inside a guest; minimum `DOTFILES_GATE_MEM_AVAILABLE_MIN`). PSI only reports stalls once reclaim has begun; the floor
+* Linux available memory as a percent of the total (`/proc/meminfo` MemAvailable, or less under any finite cgroup v2
+  `memory.max` from this process's cgroup up; minimum `DOTFILES_GATE_MEM_AVAILABLE_MIN`). PSI only reports stalls once reclaim has begun; the floor
   keeps a new lane out before many suites together exhaust memory on a host whose runners run without swap.
 * macOS `kern.memorystatus_vm_pressure_level` (blocks at `DOTFILES_GATE_MEMLEVEL_MAX`; 4 = critical; warn is routine on a busy Mac).
 * macOS CPU availability (idle and nice CPU ticks, minimum `DOTFILES_GATE_CPU_AVAILABLE_MIN`).
@@ -219,7 +219,8 @@ def psi_some_avg10(kind: str, stub_env: str) -> float | None:
 
 
 def mem_available_percent() -> float | None:
-    """Linux available memory as a percent of the total; the tighter of the host and the cgroup v2 limit. None elsewhere."""
+    """Linux available memory as a percent: the lowest of the host share and the share left under each finite cgroup v2
+    `memory.max` from this process's cgroup up to the mount root. None elsewhere."""
     stub = env_float("DOTFILES_GATE_MEM_AVAILABLE", None)
     if stub is not None:
         return min(stub, 100.0)
@@ -237,27 +238,45 @@ def mem_available_percent() -> float | None:
         or int(fields["MemTotal"]) <= 0
     ):
         die(EX_FAIL_CLOSED, f"cannot decode MemTotal and MemAvailable from {path}")
-    total = int(fields["MemTotal"]) * 1024
-    available = int(fields["MemAvailable"]) * 1024
-    # A container sees the host's meminfo; its own cgroup limit is the tighter bound when one is set.
-    cgroup = Path(os.environ.get("DOTFILES_GATE_CGROUP", "/sys/fs/cgroup"))
+    shares = [100.0 * int(fields["MemAvailable"]) / int(fields["MemTotal"])]
+    # A container sees the host's meminfo; a limit on this process's cgroup or any ancestor is a separate bound.
+    mount = Path(os.environ.get("DOTFILES_GATE_CGROUP", "/sys/fs/cgroup"))
     try:
-        limit = (cgroup / "memory.max").read_text().strip()
-        current = (cgroup / "memory.current").read_text().strip()
+        own = Path(
+            os.environ.get("DOTFILES_GATE_PROC_SELF_CGROUP", "/proc/self/cgroup")
+        ).read_text()
     except OSError:
-        limit = current = ""
-    if limit.isdigit() and current.isdigit() and 0 < int(limit) < total:
-        # memory.current counts page cache the kernel reclaims at the limit; like `docker stats`, the inactive
-        # file pages are not counted as used, or a cache-filled guest would hold every lane with nothing to free.
-        try:
-            stat = (cgroup / "memory.stat").read_text()
-        except OSError:
-            stat = ""
-        match = re.search(r"^inactive_file (\d+)$", stat, re.M)
-        used = max(0, int(current) - (int(match.group(1)) if match else 0))
-        total = int(limit)
-        available = min(available, max(0, total - used))
-    return 100.0 * available / total
+        own = ""
+    match = re.search(r"^0::(/\S*)$", own, re.M)
+    level = mount / (match.group(1).lstrip("/") if match else "")
+    while True:
+        share = cgroup_share(level)
+        if share is not None:
+            shares.append(share)
+        if level == mount or mount not in level.parents:
+            break
+        level = level.parent
+    return min(shares)
+
+
+def cgroup_share(level: Path) -> float | None:
+    """Percent left under one cgroup v2 level's finite `memory.max`, or None when it has no finite limit."""
+    try:
+        limit = (level / "memory.max").read_text().strip()
+        current = (level / "memory.current").read_text().strip()
+    except OSError:
+        return None
+    if not (limit.isdigit() and current.isdigit() and int(limit) > 0):
+        return None
+    # memory.current counts page cache the kernel reclaims at the limit; like `docker stats`, the inactive file
+    # pages are not counted as used, or a cache-filled guest would hold every lane with nothing to free.
+    try:
+        stat = (level / "memory.stat").read_text()
+    except OSError:
+        stat = ""
+    match = re.search(r"^inactive_file (\d+)$", stat, re.M)
+    used = max(0, int(current) - (int(match.group(1)) if match else 0))
+    return 100.0 * max(0, int(limit) - used) / int(limit)
 
 
 def mem_pressure_level() -> int | None:

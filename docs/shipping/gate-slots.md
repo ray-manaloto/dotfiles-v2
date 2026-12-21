@@ -31,8 +31,8 @@ gate still runs after their launcher dies).
   thresholds (60/30/20) that were never normalised per core (the #320 merge waited over 20 minutes). Admission is refused
   only while a pressure signal is over its limit: Linux PSI `some avg10` for CPU (`DOTFILES_GATE_PSI_CPU_MAX`) and
   memory (`DOTFILES_GATE_PSI_MEM_MAX`) from `/proc/pressure`, Linux available memory below `mem_available_min`
-  percent of the total (`DOTFILES_GATE_MEM_AVAILABLE_MIN`; `/proc/meminfo` MemAvailable, narrowed by a cgroup v2
-  `memory.max` in a guest, because PSI reports only once reclaim stalls and twelve suites beside swapless runners can
+  percent of the total (`DOTFILES_GATE_MEM_AVAILABLE_MIN`; `/proc/meminfo` MemAvailable, or less under any finite cgroup
+  v2 `memory.max` from the gate's own cgroup up, because PSI reports only once reclaim stalls and twelve suites beside swapless runners can
   exhaust memory first), and the macOS `kern.memorystatus_vm_pressure_level`
   (`DOTFILES_GATE_MEMLEVEL_MAX`; 4 = critical; level 2 "warn" is routine on a busy Mac). macOS also requires at
   least 8% idle plus nice CPU time (`DOTFILES_GATE_CPU_AVAILABLE_MIN`, sampled from Mach CPU ticks at 200 ms intervals for up to two seconds).
