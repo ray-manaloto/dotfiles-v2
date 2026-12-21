@@ -53,7 +53,7 @@ The drift check governs Claude first; G32-4 adds these files to `assets/harness-
 | Hermes | `~/.hermes/config.yaml`, `~/.hermes/SOUL.md` | `assets/hermes/mcp-browse.yaml`, the `SOUL.md` block in `config.toml` |
 | zcode | `~/.zcode/AGENTS.md` | `assets/agents/zcode-AGENTS.md.tera` |
 
-Permissions have one source for every harness (D161, #1136): `permissions` in
+Permissions have one source for every harness (D164, #1136): `permissions` in
 `assets/claude/settings-common.json`. `mise run agents:permissions` renders it into agy, Codex and OpenCode;
 a Claude ask becomes a deny in Codex and OpenCode, which run unattended. Denies that agy and Codex rules
 cannot express (a push in any form, `gh` secret and workflow writes, herdr-app pushes, `fnox env` dumps) are held
