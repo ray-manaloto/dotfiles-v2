@@ -201,6 +201,7 @@ export PATH="${HOME}/.local/share/mise/shims:${HOME}/.opencode/bin:${HOME}/.loca
 export MISE_TRUSTED_CONFIG_PATHS="${HOME}/dev/dotfiles-v2:${HOME}/.config/mise"
 export MISE_LOCKED=1
 export MISE_YES=1
+/bin/bash "${HOME}/dev/dotfiles-v2/unix/home/.config/mise/assets/vm/sudoers.sh" </dev/null
 /usr/local/bin/mise -E macos,vm bootstrap \
   --from "${REPO_URL}" \
   --from-dir "${HOME}/dev/dotfiles-v2" \

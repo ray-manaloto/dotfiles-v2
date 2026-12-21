@@ -184,7 +184,12 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   a runner is live, because the doctors that run inside a sync would otherwise fail the sync that clears the lag). It warns when a target
   failed, when a target is held, or when a pending sync has no runner. `pr:land` prints the same lines before it triggers the next sync. It
   fails when the lock-step state directory exists but holds no successful all-target sync, and stays silent only where `sync:all` never ran (no state directory).
-- **System files:** the sync never applies them. `pc:sync` runs `--only dotfiles,tools,task`; system files, services and the
+- **Sudoers validation.** Inside the Tart guest, `vm:up` and `vm:sync` require noninteractive sudo. They set the mode of
+  the image's `admin-nopasswd` file to 0440 without rewriting it, then require a clean `visudo -c` before
+  installing `dotfiles-v2-set-home` from the macOS declaration. They validate the policy again after installation.
+  If validation fails, inspect `sudo -n visudo -c` inside the guest. Routine sync still leaves other system files,
+  services and launchd alone. On the Mac host, applying the declaration remains a one-time owner action.
+- **System files.** `pc:sync` runs `--only dotfiles,tools,task`. System files, services and the
   firewall change only through `pc:apply-system` (`--apply`, plus `--allow-runner-change` when runner content changes and every slot is idle).
   A pending one fails the pc target's `bootstrap-status` and `bootstrap-plan` doctor rows in the sync, and `mise run pc:apply-system` previews it.
 - **Auto trigger (event source):** nothing has to land through `pr:land` any more. The `sync-watch` pitchfork cron (every

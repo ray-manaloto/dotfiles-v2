@@ -4,8 +4,8 @@
 #USAGE flag "--sha <sha>" help="Pin the guest checkout to this commit (40 hex, must be on origin/<ref>) instead of the branch tip"
 #USAGE flag "--allow-rewind" help="Allow moving the guest checkout to a ref that does not contain its HEAD"
 # Exit codes: 3 refused by the clean-tree or monotonic guard, 5 guest mise older than the min_version floor, 4 VM not reachable, 75 another
-# vm:sync holds the lock. Bootstrap runs `--only dotfiles,tools,task`, then applies `[bootstrap.packages]`: launchd agents, services and
-# the other `files`-style parts belong to `vm:up`, so a sync never restarts the guest's tailscaled.
+# vm:sync holds the lock. Reconcile the VM sudoers files separately, then run `--only dotfiles,tools,task` and
+# apply `[bootstrap.packages]`. Leave other system files, launchd and services to vm:up so sync never restarts tailscaled.
 set -euo pipefail
 
 VM_NAME="dotfiles-v2-macos"
@@ -140,6 +140,7 @@ fi
 export MISE_TRUSTED_CONFIG_PATHS="${HOME}/dev/dotfiles-v2:${HOME}/.config/mise"
 export MISE_LOCKED=1
 export MISE_YES=1
+/bin/bash "${co}/unix/home/.config/mise/assets/vm/sudoers.sh" </dev/null
 /usr/local/bin/mise -E macos,vm bootstrap \
   --from "${REPO_URL}" \
   --from-dir "${HOME}/dev/dotfiles-v2" \
