@@ -1,7 +1,6 @@
 """Claude mirror policy shared by postinstall, host sync and skill diagnostics."""
 
 import hashlib
-import json
 import os
 import re
 import stat
@@ -9,59 +8,53 @@ import sys
 import tempfile
 from pathlib import Path
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from plugin_manifest import load, read_object
+
 _BUILTINS = Path(__file__).resolve().parents[1] / "assets/claude/builtin-commands.txt"
 
 
-def _object(path: Path, key: str, *, optional_key: bool = False) -> dict:
-    try:
-        data = json.loads(path.read_bytes())
-    except FileNotFoundError:
-        if path.is_symlink():
-            raise
-        return {}
-    if isinstance(data, dict):
-        value = data.get(key, {} if optional_key else None)
-        if isinstance(value, dict):
-            return value
-    raise ValueError(f"{path}: {key} must be an object")
-
-
 def _plugin_names(root: Path) -> set[str]:
-    """Only component folders are optional. Unreadable installations must fail."""
+    root = root.resolve(strict=True)
+    manifest = load(root)
+    defaults = {p.name for p in root.iterdir()}
     names = set()
-    for component in root.iterdir():
-        if component.name not in {"skills", "commands"}:
-            continue
-        pending = [component]
+    for kind in ("skills", "commands"):
+        paths = manifest.get(kind, [kind] if kind in defaults else [])
+        if not isinstance(paths, list):
+            paths = [paths]
+        if not all(isinstance(p, str) and p for p in paths):
+            raise ValueError(f"invalid {kind} paths in {root}")
+        pending = [root / p for p in paths]
         seen = set()
         while pending:
-            folder = pending.pop()
-            identity = folder.resolve(strict=True)
-            if identity in seen:
-                raise ValueError(f"repeated plugin directory {folder}")
-            seen.add(identity)
-            for entry in folder.iterdir():
-                mode = entry.stat().st_mode
-                if stat.S_ISDIR(mode):
-                    pending.append(entry)
-                elif component.name == "commands" and entry.suffix == ".md":
-                    names.add(entry.stem)
-                elif component.name == "skills" and entry.name == "SKILL.md":
-                    names.add(folder.name)
+            path = pending.pop()
+            real = path.resolve(strict=True)
+            if not real.is_relative_to(root) or real in seen:
+                raise ValueError(f"unsafe plugin path {path}")
+            if stat.S_ISDIR(real.stat().st_mode):
+                seen.add(real)
+                pending.extend(path.iterdir())
+            elif kind == "commands" and path.suffix == ".md":
+                names.add(path.stem)
+            elif kind == "skills" and path.name == "SKILL.md":
+                names.add(path.parent.name)
     return names
 
 
 def _reserved(home: Path, config: Path) -> set[str]:
     lock = home / ".agents/.skill-lock.json"
-    for name, item in _object(lock, "skills").items():
+    for name, item in read_object(lock, "skills").items():
         if not name or not isinstance(item, dict):
             raise ValueError(f"invalid skill record in {lock}")
     names = set(_BUILTINS.read_text(encoding="utf-8").split())
     if not {"usage", "code-review", "ship-local"} <= names:
         raise ValueError("incomplete Claude command inventory")
     settings = config / "settings.json"
-    enabled = _object(settings, "enabledPlugins", optional_key=True)
-    native = _object(config / "plugins/installed_plugins.json", "plugins")
+    enabled = read_object(settings, "enabledPlugins", optional_key=True)
+    native = read_object(config / "plugins/installed_plugins.json", "plugins")
     digest = hashlib.sha256(str((home / ".apm-claude").resolve()).encode()).hexdigest()
     for plugin, active in enabled.items():
         if not isinstance(active, bool):
@@ -72,14 +65,10 @@ def _reserved(home: Path, config: Path) -> set[str]:
         if market == f"apm-u-{digest[:8]}" and re.fullmatch(r"[\w-][\w.-]*", name):
             names.update(_plugin_names(home / ".agents/plugins" / name))
             continue
-        records = native.get(plugin)
-        if not isinstance(records, list) or not all(
-            isinstance(r, dict) for r in records
-        ):
-            raise ValueError(
-                f"missing or invalid installed_plugins.json entry for {plugin}"
-            )
-        paths = [r.get("installPath") for r in records if r.get("scope") == "user"]
+        rows = native.get(plugin)
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise ValueError(f"invalid installed_plugins.json entry for {plugin}")
+        paths = [r.get("installPath") for r in rows if r.get("scope") == "user"]
         if not paths:
             raise ValueError(f"no user installation for enabled plugin {plugin}")
         for path in paths:
@@ -117,18 +106,15 @@ def _replace_root(target: Path, links: dict[str, str], original: str) -> None:
 
 def reconcile(home: Path, mode: str = "check", required: tuple[str, ...] = ()) -> int:
     """Validate the whole plan before any mutation, then check the resulting tree."""
-    source = home / ".agents/skills"
+    agents = home / ".agents"
+    source = agents / "skills"
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").expanduser()
     target = config.resolve() / "skills"
     shared = source.resolve()
     if (
         not config.is_absolute()
-        or target.parent == source.parent.resolve()
-        or (
-            config.exists()
-            and source.parent.exists()
-            and config.samefile(source.parent)
-        )
+        or target.parent == agents.resolve()
+        or (config.exists() and agents.exists() and config.samefile(agents))
         or target == shared
         or shared in target.parents
         or target in shared.parents

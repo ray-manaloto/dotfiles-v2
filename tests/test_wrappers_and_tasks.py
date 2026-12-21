@@ -18,6 +18,18 @@ TASKS_DIR = REPO_ROOT / "tasks"
 MISE_TASKS_DIR = REPO_ROOT / "unix" / "home" / ".config" / "mise" / "tasks"
 
 
+def test_claude_command_override(tmp_path: Path) -> None:
+    from claude_mirrors import _plugin_names
+
+    for folder in (".claude-plugin", "commands", "extras"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "commands/retired.md").touch()
+    (tmp_path / "extras/deploy.md").touch()
+    manifest = tmp_path / ".claude-plugin/plugin.json"
+    manifest.write_text('{"commands":["./extras/deploy.md"]}')
+    assert _plugin_names(tmp_path) == {"deploy"}
+
+
 def _make_stub(directory: Path, name: str, script_body: str) -> Path:
     path = directory / name
     path.write_text(f"#!/usr/bin/env bash\n{script_body}", encoding="utf-8")
@@ -56,7 +68,8 @@ def test_sync_gemini_reads_positive_global_conf_d_declarations(
         REPO_ROOT / "unix/home/.config/mise/lib/gemini_legacy_skills.py",
         mise_lib / "gemini_legacy_skills.py",
     )
-    shutil.copy2(REPO_ROOT / "unix/home/.config/mise/lib/claude_mirrors.py", mise_lib)
+    for module in ("claude_mirrors.py", "plugin_manifest.py"):
+        shutil.copy2(REPO_ROOT / "unix/home/.config/mise/lib" / module, mise_lib)
     commands = Path("assets/claude/builtin-commands.txt")
     (mise_dir / commands.parent).mkdir(parents=True)
     shutil.copy2(REPO_ROOT / "unix/home/.config/mise" / commands, mise_dir / commands)

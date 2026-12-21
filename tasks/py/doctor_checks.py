@@ -8384,11 +8384,8 @@ def _mcp_plugin_declares_server(root: Path, harness: str) -> bool:
         servers = data.get("mcpServers", data)
         return isinstance(servers, dict) and bool(servers)
 
-    manifest = root / f".{harness}-plugin/plugin.json"
-    if not manifest.is_file():
-        manifest = root / "plugin.json"
-    if manifest.is_file():
-        declaration = json.loads(manifest.read_text(encoding="utf-8")).get("mcpServers")
+    manifest = _skill_module("plugin_manifest").load(root, harness)
+    if declaration := manifest.get("mcpServers"):
         for entry in declaration if isinstance(declaration, list) else [declaration]:
             if isinstance(entry, dict) and entry:
                 return True
@@ -9291,9 +9288,7 @@ def _plugin_json(
 # detail only when it equals one of these (whitespace and case normalized); any other text stays
 # its own, non-allowlistable finding.
 _PLUGIN_NOTE_RENDERINGS = {
-    "folder-shadowed-by-manifest": (
-        'Default {component}/ folder is ignored because the manifest sets "{component}"'
-    ),
+    "folder-shadowed-by-manifest": _skill_module("plugin_manifest").SHADOW_NOTE,
 }
 
 
