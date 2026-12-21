@@ -21,8 +21,9 @@ That read is reported alone, because the other checks depend on it.
 - the path is a linked worktree of the caller's repository (not the main checkout), on a `wt/*` branch that has an open
   PR or pins a PLAN_ID in its `mise.local.toml`;
 - the tree is clean;
-- the Stage 1, Stage 2 and local-gate receipts cover HEAD, either directly or through a
-  [proven merge of main](review-and-receipts.md#receipt-reuse-after-a-main-merge) with unchanged gate inputs;
+- the Stage 1 and local-gate receipts cover HEAD, either directly or through a
+  [proven merge of main](review-and-receipts.md#receipt-reuse-after-a-main-merge) with unchanged gate inputs.
+  Stage 2 must cover the actual tree. When the merge changed it, run `--verify` there before reshipping.
 - HEAD is not on origin/main already and is not the head of a PR from this branch that was merged into main;
 - HEAD contains the open PR's head, so the push is a fast-forward (it never force-pushes);
 - with no open PR, `--title` and `--body-file` are given.

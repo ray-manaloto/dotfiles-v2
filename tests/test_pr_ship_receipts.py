@@ -911,6 +911,24 @@ def test_fixed_medium_with_empty_errors_table_is_refused_then_passes(
     assert green.returncode == 0, green.stderr
 
 
+def test_errors_table_still_required_for_docs_review_after_merge(repo, tmp_path):
+    repo.env.update(
+        DOTFILES_TRUSTED_ROOT=str(ROOT), CODEX_THREAD_ID="", CODEX_SESSION_ID=""
+    )
+    fix = repo.commit("f.txt", "fix docs\n")
+    repo.plan(EMPTY_TABLE)
+    repo.guard(
+        "--record", "--review-report", repo.report(fix, fix), "--summary", "docs review"
+    )
+    assert "medium" in repo.gate().stderr
+    _push_main_ahead(repo, tmp_path)
+    repo.git("merge", "-q", "-m", "merge main", "origin/main")
+    assert repo.gate("--draft-receipt").returncode == 0
+    assert "medium" in repo.gate().stderr
+    repo.plan(EMPTY_TABLE + "| F1 | corrected |\n")
+    assert repo.gate().returncode == 0
+
+
 def test_clean_first_round_review_with_empty_table_passes(repo: Repo) -> None:
     head = repo.commit("f.txt", "1\n")
     repo.plan(EMPTY_TABLE)
@@ -951,7 +969,6 @@ def test_behind_mergeable_enqueues_the_ready_head(repo, tmp_path, gate_tools):
     repo.env.update(PLAN_ID="PID", CODEX_THREAD_ID="", CODEX_SESSION_ID="")
     repo.plan(EMPTY_TABLE)
     report = f.wt / ".planning/PID/reviews/stage1.md"
-    report.parent.mkdir()
     (f.wt / repo.report(f.sha, None)).rename(report)
     repo.guard(
         "--record",
@@ -1027,6 +1044,16 @@ def test_behind_mergeable_enqueues_the_ready_head(repo, tmp_path, gate_tools):
     assert len(Path(env["DOCTOR_CWD_LOG"]).read_text().splitlines()) == 1
 
 
+def _verify_merged_tree(repo):
+    repo.guard(
+        "--verify",
+        "--run",
+        "test -f g.txt",
+        "--proof",
+        "observed the file from main on the merged tree",
+    )
+
+
 @pytest.mark.parametrize("merge", [False, True], ids=["behind", "main-merge"])
 def test_one_gate_through_ship_and_finish(repo, tmp_path, gate_tools, merge):
     run, call, env, count, junit, *_ = gate_tools
@@ -1047,6 +1074,9 @@ def test_one_gate_through_ship_and_finish(repo, tmp_path, gate_tools, merge):
         repo.git("merge", "-q", "--no-ff", "-m", "needed merge", "origin/main")
     head = repo.git("rev-parse", "HEAD")
     assert (source != head) == merge
+    if merge:
+        assert "Stage 2" in repo.gate().stderr
+        _verify_merged_tree(repo)
     assert call("suite") == call("run") == 0
     assert count.read_text().splitlines() == ["run"]
     assert len(Path(env["DOCTOR_CWD_LOG"]).read_text().splitlines()) == 1
@@ -1068,9 +1098,9 @@ def test_one_gate_through_ship_and_finish(repo, tmp_path, gate_tools, merge):
         env.pop("DOTFILES_PR_BASE")
         repo.git("update-ref", "refs/remotes/origin/wt/parent", "origin/main")
         assert repo.gate("--draft-receipt", "--base", "wt/parent").returncode != 0
-        repo.env["PLAN_ID"] = "another-plan"
+        (repo.work / ".planning/.active_plan").write_text("another-plan")
         assert repo.gate("--merge-receipt", head).returncode != 0
-        repo.env["PLAN_ID"] = PLAN
+        (repo.work / ".planning/.active_plan").write_text(PLAN)
         (repo.work / f".planning/{PLAN}/reviews/stage1.md").write_text("changed")
         assert repo.gate("--merge-receipt", head).returncode != 0
     repo.commit("f.txt", "2\n")
@@ -1083,8 +1113,9 @@ def test_one_gate_through_ship_and_finish(repo, tmp_path, gate_tools, merge):
     [
         ("hk.pkl", True),
         ("rumdl.toml", False),
-        ("docs/links.md", False),
-        ("README.md", False),
+        ("docs/links.md", True),
+        ("docs/pc-machine-bootstrap.md", True),
+        ("README.md", True),
         ("tasks/py/schema_first_ast.py", True),
         ("unix/home/.config/mise/lib/mise_config_files.py", True),
         ("unix/home/.gemini/config/hooks/agy-code-review-guard.py", True),
@@ -1118,6 +1149,47 @@ def test_main_changes_gate_inputs_only(repo, gate_tools, name, rerun_suite):
     assert len(count.read_text().splitlines()) == (2 if rerun_suite else 1)
     assert len(Path(env["DOCTOR_CWD_LOG"]).read_text().splitlines()) == 2
     assert call("check") == 0
+
+
+@pytest.mark.parametrize(
+    "change", ["_typos.toml", "tests/test_notes.py", "symlink", "mode", "case"]
+)
+def test_gate_definition_changes_or_symlinks_do_not_inherit_text_exemption(
+    repo, tmp_path, change
+):
+    proof = load_module("pr_ship_receipts")
+    if change == "mode":
+        base = repo.commit("notes.txt", "text\n")
+        repo.git("update-ref", "refs/heads/main", base)
+    name = {"symlink": "code.py", "mode": "code.py", "case": "NOTES.txt"}.get(
+        change, change
+    )
+    (repo.work / name).parent.mkdir(parents=True, exist_ok=True)
+    source = repo.commit(name, "# New rules on the PR\n")
+    repo.git("checkout", "-q", "main")
+    if change == "symlink":
+        (repo.work / "notes.txt").symlink_to("README.md")
+        repo.git("add", "notes.txt")
+        repo.git("commit", "-q", "-m", "symlink on main")
+    elif change == "mode":
+        (repo.work / "notes.txt").chmod(0o755)
+        repo.git("add", "--chmod=+x", "notes.txt")
+        repo.git("commit", "-q", "-m", "executable on main")
+    else:
+        repo.commit("notes.txt", "New notes on main\n")
+    repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    repo.git("checkout", "-q", "wt/demo")
+    # The merged tree can contain two spellings even on a case-insensitive host.
+    tree = repo.git("merge-tree", "--write-tree", source, "origin/main")
+    head = repo.git(
+        "commit-tree", tree, "-p", source, "-p", "origin/main", "-m", "merge main"
+    )
+    repo.git("update-ref", "HEAD", head)
+    assert next(proof.main_merge_sources(repo.work, head))[0] == source
+    for leg in ("gates", "pytest"):
+        receipt = tmp_path / f"dotfiles-local-{leg}-v2"
+        receipt.write_text(source + "\n")
+        assert not proof.gate_source(repo.work, receipt, head)
 
 
 def test_a_text_target_removed_on_main_needs_the_link_check(repo, tmp_path):
@@ -1155,7 +1227,14 @@ PLAN_ID = '{PLAN}' # the pin
 """
     )
     repo.env.update(PLAN_ID="stale", DOTFILES_TRUSTED_ROOT=str(ROOT))
+    _verify_merged_tree(repo)
     assert repo.gate().returncode == 0
+    (repo.work / "mise.local.toml").write_text("[tools]\n")
+    (repo.work / ".planning/.active_plan").write_text(PLAN)
+    assert repo.gate("--merge-receipt", head).returncode == 0
+    (repo.work / "mise.local.toml").write_text("[env\nPLAN_ID = broken")
+    assert repo.gate("--merge-receipt", head).returncode != 0
+    (repo.work / "mise.local.toml").write_text("[tools]\n")
     repo.env.update(GIT_DIR=str(repo.origin), GIT_WORK_TREE=str(tmp_path / "other"))
     assert repo.gate("--merge-receipt", head).returncode == 0
 
@@ -1171,6 +1250,7 @@ def test_unverified_code_and_incomplete_intermediate_review_block_push(repo, tmp
     _push_main_ahead(repo, tmp_path)
     repo.git("merge", "-q", "-m", "merge main", "origin/main")
     middle = repo.git("rev-parse", "HEAD")
+    _verify_merged_tree(repo)
     assert repo.gate().returncode == 0
     pending = repo.report(middle, None, "pending.md")
     repo.guard(
@@ -1240,14 +1320,32 @@ def test_guard_and_streamed_guest_verify_the_main_merge(
 
     def transport(_argv, **kwargs):
         # Run the real streamed checker against our fixture. The mise executable is a local stub.
-        kwargs["env"] = env
-        return subprocess.run(["sh", "-s"], cwd=repo.work, **kwargs)
+        kwargs.update(env=env, cwd=repo.work)
+        return subprocess.run(["sh", "-s"], **kwargs)
 
     guest = load_module("pr_finish_guest").Guest("vm", ROOT, "o/r", runner=transport)
     guest.path = str(repo.work)
     assert guest.facts(head, PLAN, True)["receipt"] == ""
     assert guest.facts(head, PLAN, True, "wt/parent")["receipt"]
     guard = _guard()
+    refs = f"refs/heads/wt/demo {head} refs/heads/wt/demo {source}\n"
+    rc, lines = guard._check_push(repo.work, refs)
+    assert rc and "Stage 2" in " ".join(lines)
+    assert (
+        guard._check_command("git push origin HEAD", repo.work).get("decision")
+        == "deny"
+    )
+    _verify_merged_tree(repo)
+    for prefix in ("shipkit pr ship", "mise run pr:ship"):
+        assert guard._check_command(prefix, repo.work).get("decision") != "deny"
+        for option in ("--base wt/parent", "--base=wt/parent"):
+            assert (
+                guard._check_command(f"{prefix} {option}", repo.work).get("decision")
+                == "deny"
+            )
+    with monkeypatch.context() as upper:
+        upper.setenv("DOTFILES_PR_BASE", "wt/parent")
+        assert guard._check_push(repo.work, refs)[0] != 0
     transcript = tmp_path / "transcript.jsonl"
     transcript.write_text(
         "\n".join(
@@ -1283,7 +1381,6 @@ def test_guard_and_streamed_guest_verify_the_main_merge(
         command = guard._check_command("git push origin HEAD", repo.work)
         assert (command.get("decision") == "deny") is damaged
         assert bool(guard._run_stop_hook(payload)) is damaged
-        refs = f"refs/heads/wt/demo {head} refs/heads/wt/demo {source}\n"
         rc, lines = guard._check_push(repo.work, refs)
         assert bool(rc) is damaged, lines
 
@@ -1369,6 +1466,12 @@ def test_ready_check_distinguishes_a_proven_merge_from_missing_evidence(repo, tm
     assert warnings(*([dict(row, isDraft=True)] * 500))[0].startswith(
         "WARN ready-pr-receipts: 500"
     )
+    ledger = repo.work / ".git/agy-code-review-receipt.json"
+    ledger.write_text(json.dumps({"receipts": {head: None}}))
+    invalid = warnings(row, dict(other, number=8))
+    assert (
+        len(invalid) == 2 and "#7 wt/demo" in invalid[0] and "#8 wt/demo" in invalid[1]
+    )
     (repo.work / ".git/agy-code-review-receipt.json").write_text("malformed")
     assert "cannot read" in warnings(row)[0]
 
@@ -1409,7 +1512,61 @@ def test_pool_and_verification_stay_bound_to_original_head(repo, tmp_path):
     assert repo.gate("--draft-receipt").returncode != 0
 
 
-def test_clean_merge_changing_pr_bytes_needs_fresh_evidence(repo, gate_tools):
+def test_stage2_uses_the_merged_tree_and_keeps_the_original_review(repo):
+    repo.env.update(
+        DOTFILES_TRUSTED_ROOT=str(ROOT), CODEX_THREAD_ID="", CODEX_SESSION_ID=""
+    )
+    repo.commit("work.py", "changed = True\n")
+    source = repo.commit("f.txt", "1\n")
+    repo.plan(EMPTY_TABLE)
+    repo.record(source, None)
+    ledger = repo.work / ".git/agy-code-review-receipt.json"
+
+    def read():
+        return json.loads(ledger.read_bytes())["receipts"]
+
+    original = read()[source]
+    # A new commit with no tree change does not require another behavioral check.
+    repo.git("checkout", "-q", "main")
+    repo.git("commit", "-q", "--allow-empty", "-m", "same tree")
+    repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    repo.git("checkout", "-q", "wt/demo")
+    repo.git("merge", "-q", "-m", "merge unchanged main", "origin/main")
+    assert repo.gate().returncode == 0
+    for i in range(2):
+        repo.git("checkout", "-q", "main")
+        main = repo.commit("g.txt", f"{i}\n")
+        repo.git("update-ref", "refs/remotes/origin/main", main)
+        repo.git("checkout", "-q", "wt/demo")
+        repo.git("merge", "-q", "-m", "merge updated main", "origin/main")
+        refused = repo.gate()
+        assert refused.returncode and "Stage 2" in refused.stderr
+        assert "fresh review round" not in refused.stderr
+        _verify_merged_tree(repo)
+        assert repo.gate().returncode == 0
+        entries = read()
+        assert list(entries) == [source]
+        merged = entries[source].pop("merged_verification")
+        assert merged["tree_sha"] == repo.git("rev-parse", "HEAD^{tree}")
+        assert merged["commit_sha"] == repo.git("rev-parse", "HEAD")
+        assert entries[source] == original
+    verified = ledger.read_bytes()
+    for damage in (
+        {"commit_sha": source},
+        {"commands": [{"exit_code": 1}]},
+        {"verified_at_unix_ns": 1},
+    ):
+        entries[source]["merged_verification"] = {**merged, **damage}
+        ledger.write_text(json.dumps({"receipts": entries}))
+        assert repo.gate().returncode != 0
+    ledger.write_bytes(verified)
+    assert repo.gate().returncode == 0
+
+
+@pytest.mark.parametrize("mode_only", [False, True])
+def test_clean_merge_changing_pr_bytes_needs_fresh_evidence(
+    repo, gate_tools, mode_only
+):
     _, call, env, _, junit, *_ = gate_tools
     junit.write_text(
         '<testsuite><testcase name="pytest" classname="hk.check"/></testsuite>'
@@ -1423,12 +1580,27 @@ def test_clean_merge_changing_pr_bytes_needs_fresh_evidence(repo, gate_tools):
     repo.record(head, None)
     assert call("suite") == call("run") == 0
     repo.git("checkout", "-q", "-b", "upstream", original)
-    main = repo.commit("f.txt", base.replace("end", "main"))
+    if mode_only:
+        (repo.work / "f.txt").chmod(0o755)
+        repo.git("add", "--chmod=+x", "f.txt")
+        repo.git("commit", "-q", "-m", "change only the mode on main")
+        main = repo.git("rev-parse", "HEAD")
+    else:
+        main = repo.commit("f.txt", base.replace("end", "main"))
     repo.git("update-ref", "refs/remotes/origin/main", main)
     repo.git("checkout", "-q", "wt/demo")
     repo.git("merge", "-q", "--no-ff", "-m", "automerge", main)
     assert call("check") != 0
     assert repo.gate("--draft-receipt").returncode != 0
+    merged = repo.git("rev-parse", "HEAD")
+    assert repo.gate("--merge-receipt", merged).returncode != 0
+    prior = {
+        "key": f"{repo.git('rev-parse', head + '^{tree}')}:{original}",
+        "status": "reviewed",
+    }
+    assert (
+        load_module("pr_ship_receipts").prior_review(repo.work, merged, [prior]) is None
+    )
     assert "fresh review round is required" in repo.gate().stderr
 
 
@@ -1443,6 +1615,7 @@ def test_original_report_and_errors_survive_until_new_stage1(repo, tmp_path):
     _push_main_ahead(repo, tmp_path)
     repo.git("merge", "-q", "--no-ff", "-m", "merge origin/main", "origin/main")
     new_head = repo.git("rev-parse", "HEAD")
+    _verify_merged_tree(repo)
     assert repo.gate().returncode == 0
     assert report.read_bytes() == original
     repo.plan(EMPTY_TABLE)

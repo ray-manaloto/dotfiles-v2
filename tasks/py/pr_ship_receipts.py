@@ -38,21 +38,15 @@ GUARD_CMD = "python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py"
 BLOCK_INFO = "json stage1-findings"
 FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})\s*(.*)$")
 MAIN = "refs/remotes/origin/main"
-# A suite exercises tools and hooks throughout the repo. Unknown inputs therefore
-# invalidate both receipts. These are exclusion-only pathspecs, not a list of
-# every script a gate might load. A rename must check both names.
-GATE_INPUTS = (":(exclude,top,glob)*.txt",)
-SUITE_INPUTS = (
-    *GATE_INPUTS,
-    # Markdown still needs hk: a new link on main can point at a path removed by the PR.
-    ":(exclude,top)README.md",
-    ":(exclude,top,glob)docs/**/*.md",
-    ":(exclude,top).editorconfig",
-    ":(exclude,top)_typos.toml",
-    ":(exclude,top)rumdl.toml",
-    ":(exclude,top)ryl.toml",
-    ":(exclude,top)tombi.toml",
-)
+# Only these root formatting settings may change without invalidating pytest.
+# Markdown is a suite input too: tests read runbooks from the actual checkout.
+LINT_FILES = {
+    b".editorconfig",
+    b"_typos.toml",
+    b"rumdl.toml",
+    b"ryl.toml",
+    b"tombi.toml",
+}
 
 
 def _git_env() -> dict[str, str]:
@@ -106,7 +100,7 @@ def _ns(entry: dict[str, Any]) -> int:
     return val if isinstance(val, int) and not isinstance(val, bool) else 0
 
 
-def _pinned_plan(text: str) -> str:
+def _pinned_plan(text: str) -> str | None:
     """Read [env].PLAN_ID, including in the stdlib-only Python 3.9 launch and push hooks."""
     try:
         import tomllib
@@ -119,32 +113,40 @@ def _pinned_plan(text: str) -> str:
             if not line or line.startswith("#"):
                 continue
             if '"""' in line or "'''" in line:
-                return ""
+                return None
             if line.startswith("["):
                 section = line.partition("#")[0].strip()
+                if not section.endswith("]"):
+                    return None
             elif section == "[env]":
                 match = re.fullmatch(
                     r"""PLAN_ID\s*=\s*(['"])([A-Za-z0-9_.-]+)\1\s*(?:#.*)?""", line
                 )
                 if match:
                     if pin:
-                        return ""
+                        return None
                     pin = match[2]
+                elif "PLAN_ID" in line:
+                    return None
         return pin
     try:
         env = tomllib.loads(text).get("env")
     except tomllib.TOMLDecodeError:
+        return None
+    if not isinstance(env, dict) or "PLAN_ID" not in env:
         return ""
-    pin = env.get("PLAN_ID") if isinstance(env, dict) else None
-    return pin.strip() if isinstance(pin, str) else ""
+    pin = env["PLAN_ID"]
+    return pin.strip() if isinstance(pin, str) and pin.strip() else None
 
 
-def worktree_plan_id(root: Path, *, use_env: bool = True, strict: bool = False) -> str:
+def worktree_plan_id(root: Path, *, use_env: bool = True) -> str:
     """Prefer the pin. Never use the caller's PLAN_ID when scanning other worktrees."""
     try:
         pin = _pinned_plan((root / "mise.local.toml").read_text(encoding="utf-8"))
-        if pin or strict:
+        if pin:
             return pin
+        if pin is None and not use_env:
+            return ""
     except FileNotFoundError:
         pass
     except (OSError, UnicodeError):
@@ -210,7 +212,7 @@ def newest_ancestor(
     return best
 
 
-def _branch_diff(root: Path, base: str, head: str) -> bytes:
+def _branch_diff(root: Path, base: str, head: str) -> bytes | None:
     """Compare complete old/new modes, object IDs and path bytes, including gitlinks."""
     proc = subprocess.run(
         [
@@ -235,11 +237,55 @@ def _branch_diff(root: Path, base: str, head: str) -> bytes:
         capture_output=True,
         check=False,
     )
-    return proc.stdout if proc.returncode == 0 else b""
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _same_inputs(root: Path, old: str, second: str, diff: bytes, suite: bool) -> bool:
+    """Main's changes and the PR's gate definitions must be independent."""
+    changes = _branch_diff(root, old, second)
+    if not changes:
+        return changes == b""  # An empty delta is safe, an unreadable delta is not.
+    # With rename detection disabled, each record has one path. A move, deletion
+    # or type change can break a new link on the PR. Never exempt a symlink.
+    fields = changes.removesuffix(b"\0").split(b"\0")
+    if len(fields) % 2:
+        return False
+    names = set()
+    for record, path in zip(fields[::2], fields[1::2]):
+        if not record.startswith((b":000000 100644 ", b":100644 100644 ")):
+            return False
+        if b"/" in path or not (
+            path.endswith(b".txt") or (suite and path in LINT_FILES)
+        ):
+            return False
+        names.add(os.fsdecode(path).casefold())
+    # Even notes can fail under a new spelling policy or a new test on the PR.
+    # A new name on one branch can also differ only by case from one on the other.
+    for path in diff.removesuffix(b"\0").split(b"\0")[1::2]:
+        top = os.fsdecode(path.partition(b"/")[0]).casefold()
+        if (
+            top in names
+            or top.startswith(".")
+            or top.endswith((".toml", ".pkl", ".lock", ".ini", ".cfg"))
+            or top
+            in {
+                "mise",
+                "tasks",
+                "tests",
+                "tools",
+                "unix",
+                "libexec",
+                "schemas",
+                "inventory",
+                "conftest.py",
+            }
+        ):
+            return False
+    return True
 
 
 def main_merge_sources(
-    root: Path, head: str, base: str | None = MAIN, *, inputs: tuple[str, ...] = ()
+    root: Path, head: str, base: str | None = MAIN, *, gate: str = ""
 ) -> Iterator[tuple[str, str]]:
     """Yield (prior head, prior merge base) for each consecutive, equivalent merge.
 
@@ -283,23 +329,10 @@ def main_merge_sources(
         tree = git("rev-parse", f"{head}^{{tree}}")
         if not tree or git("merge-tree", "--write-tree", first, second) != tree:
             return
-        if inputs:
-            compare = (
-                "diff",
-                "--no-ext-diff",
-                "--no-renames",
-                "--quiet",
-                "--ignore-submodules=none",
-            )
-            if _git(root, *compare, old, second, "--", *inputs)[0]:
-                return
-            # A removed or replaced text file can itself be the target of a
-            # new link in the PR. With rename detection off, moves count too.
-            if (
-                inputs == GATE_INPUTS
-                and _git(root, *compare, "--diff-filter=DT", old, second, "--")[0]
-            ):
-                return
+        if gate and not _same_inputs(
+            root, old, second, diff, gate == "dotfiles-local-pytest-v2"
+        ):
+            return
         yield first, old
         head = first
         parts = git("rev-list", "--parents", "-n", "1", head).split()
@@ -310,16 +343,13 @@ def stage_source(
     receipts: dict,
     head: str,
     base: str | None = MAIN,
-    *,
-    use_env: bool = True,
-    review_only: bool = False,
 ) -> str:
-    """Select the nearest recorded head. Never skip a newer or damaged receipt."""
+    """Select Stage 1 only. Never skip a newer or damaged receipt."""
     if receipts and head not in receipts:
         for source, _ in main_merge_sources(root, head, base):
             if source not in receipts:
                 continue
-            plan_id = worktree_plan_id(root, use_env=use_env, strict=True)
+            plan_id = worktree_plan_id(root, use_env=False)
             entry = receipts[source]
             if (
                 not isinstance(entry, dict)
@@ -327,10 +357,9 @@ def stage_source(
                 or entry.get("commit_sha") != source
             ):
                 break
-            # Promotion and finish check Stage 1 provenance. Docs-only pushes
-            # can have no Stage 2. Never grant this exception to a push, a
-            # reship, or a recorded verification that is incomplete or failed.
-            if review_only and "verification" not in entry:
+            # Stage 1 can stand alone, but reject damaged original evidence.
+            # Push and reship independently check Stage 2 on the outgoing tree.
+            if "verification" not in entry:
                 return source
             if not _verified(entry):
                 break
@@ -351,6 +380,22 @@ def stage_source(
     return head
 
 
+def verification_for_tree(root: Path, entry: dict, tree: str) -> dict | None:
+    """Only a run on this exact tree qualifies (D133). The source report never moves."""
+    merged = entry.get("merged_verification")
+    if tree and isinstance(merged, dict) and merged.get("tree_sha") == tree:
+        sha = merged.get("commit_sha")
+        if (
+            isinstance(sha, str)
+            and re.fullmatch("[0-9a-f]{40}", sha)
+            and _git(root, "rev-parse", "--verify", f"{sha}^{{commit}}^{{tree}}")
+            == (0, tree)
+        ):
+            return merged
+        return None
+    return entry.get("verification") if tree and entry.get("tree_sha") == tree else None
+
+
 def gate_source(root: Path, receipt: Path, head: str, base: str = MAIN) -> str:
     """The commit this worktree actually tested. A miss never creates evidence."""
     try:
@@ -362,8 +407,7 @@ def gate_source(root: Path, receipt: Path, head: str, base: str = MAIN) -> str:
     source = raw[:-1].decode("ascii")
     if source == head:
         return source
-    inputs = SUITE_INPUTS if receipt.name == "dotfiles-local-pytest-v2" else GATE_INPUTS
-    for prior, _ in main_merge_sources(root, head, base, inputs=inputs):
+    for prior, _ in main_merge_sources(root, head, base, gate=receipt.name):
         if prior == source:
             return source
     return ""
@@ -471,8 +515,8 @@ def check_stale(
                 head, s1["commit_sha"], delta, base or "origin/main"
             )
         return [
-            f"Cannot validate original review and verification for {s1['commit_sha'][:7]} "
-            f"at HEAD {head[:7]}. Restore the original evidence or run a fresh review and verification. "
+            f"Cannot validate the original review at {s1['commit_sha'][:7]} and Stage 2 on HEAD {head[:7]}. "
+            "Keep the original report intact. Run --verify --run ... --proof ... on the merged tree. "
             "Do not relabel the original report."
         ]
     s2 = newest_ancestor(root, receipts, head, base, want_verified=True)
@@ -621,9 +665,16 @@ def depletion_reviewer(record: dict[str, Any], head: str) -> str | None:
     if not isinstance(depleted, dict):
         return None
     for reset in depleted.values():
-        if reset is not None and (
-            not isinstance(reset, str) or datetime.fromisoformat(reset).tzinfo is None
-        ):
+        if reset is None:
+            continue
+        if not isinstance(reset, str):
+            return None
+        # Python 3.9 accepts explicit UTC offsets but not the Z suffix.
+        stamp = reset[:-1] + "+00:00" if reset.endswith("Z") else reset
+        try:
+            if datetime.fromisoformat(stamp).tzinfo is None:
+                return None
+        except ValueError:
             return None
     return {
         frozenset({"agy"}): "codex",
@@ -639,11 +690,10 @@ def draft_receipt_error(
     *,
     merge: bool = False,
     base: str | None = MAIN,
-    use_env: bool = True,
 ) -> str:
     """Verify the Stage 1 report and its review route at promotion and merge."""
     receipts = load_receipts(common)
-    head = stage_source(root, receipts, head, base, review_only=True, use_env=use_env)
+    head = stage_source(root, receipts, head, base)
     entry = receipts.get(head, {})
     report = entry.get("review_report") or {}
     path = root / (report.get("path") or "")
@@ -728,8 +778,10 @@ def _ready_warnings(
         if pr["isDraft"] or pr["isCrossRepository"] or branch not in branches:
             continue
         entry = receipts.get(head, {})
-        if entry.get("commit_sha") == head and isinstance(
-            entry.get("review_report"), dict
+        if (
+            isinstance(entry, dict)
+            and entry.get("commit_sha") == head
+            and isinstance(entry.get("review_report"), dict)
         ):
             continue
         path = branches[branch]
@@ -737,9 +789,7 @@ def _ready_warnings(
             root = Path(path)
             if (
                 _git(root, "rev-parse", "HEAD") == (0, head)
-                and not draft_receipt_error(
-                    root, common, head, merge=True, use_env=False
-                )
+                and not draft_receipt_error(root, common, head, merge=True)
                 and _git(root, "rev-parse", "HEAD") == (0, head)
             ):
                 continue

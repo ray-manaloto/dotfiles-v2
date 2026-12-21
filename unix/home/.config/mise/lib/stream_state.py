@@ -283,10 +283,13 @@ def worktree_facts(
         if helper.is_file():
             proof = runpy.run_path(str(helper))
     if proof and head not in receipts and receipts:
-        source = proof["stage_source"](Path(path), receipts, head, use_env=False)
+        source = proof["stage_source"](Path(path), receipts, head)
         if source != head:
             rc, out = runner(["git", "-C", path, "rev-parse", f"{source}^{{tree}}"])
             source_tree = out.strip() if rc == 0 else ""
+            entry = receipts[source]
+            verification = proof["verification_for_tree"](Path(path), entry, tree)
+            receipts = {source: dict(entry, verification=verification)}
     stage1, stage2, finished_ns = stage_receipts(receipts, source, source_tree, path)
     code, gate_path = runner(
         [

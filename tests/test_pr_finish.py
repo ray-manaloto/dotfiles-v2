@@ -76,7 +76,8 @@ def git(cwd: Path, *cmd: str) -> str:
 
 
 def seed_review_receipt(main: Path, wt: Path, sha: str) -> None:
-    report = wt / ".planning/PID/stage1.md"
+    report = wt / ".planning/PID/reviews/stage1.md"
+    report.parent.mkdir(exist_ok=True)
     report.write_text("independent Stage 1 review")
     receipt = {
         "commit_sha": sha,
@@ -269,7 +270,6 @@ def test_merge_rechecks_pool_pass(tmp_path, binding):
     queue.mkdir(parents=True)
     suffix = f.sha[:8] if binding == "short-path" else f.sha
     path = f.wt / f".planning/PID/reviews/agy-stage1-{suffix}.md"
-    path.parent.mkdir()
     path.write_text("reviewed")
     record = {"verdict": "PASS", "report": str(path)}
     if binding != "missing-sha":

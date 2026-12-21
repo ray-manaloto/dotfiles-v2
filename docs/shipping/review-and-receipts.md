@@ -226,11 +226,18 @@ proof requires fresh evidence. Stack pushes and upper layers still need the exac
 
 | Evidence | What runs when the proof succeeds |
 | --- | --- |
-| Stage 1 and Stage 2 | Check the original plan, report, tree and digest. Code pushes and reships require passing verification. Promotion and finish check Stage 1 provenance at its original SHA, including for documentation with no Stage 2. Never bypass a newer receipt or edit the report's head. |
+| Stage 1 | Check the original plan, report, tree and digest. Promotion and finish check the review route at the original SHA, including for documentation with no Stage 2. Never bypass a newer receipt or edit the report's head. |
+| Stage 2 | Code pushes and reships require a passing run on the outgoing tree (D133). If the tree changed, repeat `--verify --run ... --proof ...` on the merged head. The guard keeps the latest merged proof alongside the original review and run. A new review clears both runs. |
 | Pre-push Codex review | Use the original tree and merge-base pair. Keep all findings and block P0/P1 as before without spending a round. |
-| Full pytest | Tests exercise production scripts, hooks, schemas, tool settings and hk itself. Rerun by default. The exceptions are root `*.txt`, `README.md`, `docs/**/*.md` and the root lint settings `.editorconfig`, `_typos.toml`, `rumdl.toml`, `ryl.toml` and `tombi.toml` (`SUITE_INPUTS`). |
-| Combined local gates | Recheck cleanliness, mutable hk inputs and the effective plan. Reuse for unchanged trees or plain text additions and edits at the root (`*.txt`). Rerun hk and doctor for other changes, including Markdown, removals, renames and type changes. A link on either branch can point to a file the other removed. Local hk can use unaffected pytest evidence. A remote miss reruns all bundled legs because they issue one result. |
+| Full pytest | Tests read scripts, hooks, schemas, tool settings, hk and Markdown runbooks. Rerun except for an unchanged tree or independent edits and additions to root `*.txt` and root lint settings (`.editorconfig`, `_typos.toml`, `rumdl.toml`, `ryl.toml`, `tombi.toml`). |
+| Combined local gates | Recheck cleanliness, mutable hk inputs and the effective plan. Reuse for unchanged trees or independent edits and additions to root `*.txt`. Rerun hk and doctor for other changes. Local hk can use unaffected pytest evidence. A remote miss reruns all bundled legs because they issue one result. |
+| Standalone Linux gate | Follow the task brief for Python and task changes. A local receipt does not stand in for the committed-head result from `gate:pc`. |
 | Push, CI and enqueue | Always check the actual outgoing ref and run ordinary pre-push safeguards. Required checks, the OpenAI verdict and expected queue head stay bound to the actual PR SHA. CI never uses a local receipt. |
+
+For either local receipt, only ordinary non-executable files can qualify for an exception.
+Renames, deletions and type changes can break links from the other branch. The exceptions also
+require unchanged gate definitions on the PR (`_same_inputs`). A new test or spelling rule can
+make a file added on main fail even when both parents passed.
 
 ## One batched fix round per push
 

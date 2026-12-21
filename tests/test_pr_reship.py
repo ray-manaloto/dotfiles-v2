@@ -70,6 +70,17 @@ def test_reship_uses_original_evidence_but_binds_the_merged_head(
     monkeypatch.setenv("PLAN_ID", "different-caller")
     # agents:launch loads the same stream reader with stdlib Python 3.9.
     monkeypatch.setitem(sys.modules, "tomllib", None)
+    missing = check(repo)
+    assert len(missing) == 1 and "Stage 2" in missing[0]
+    ledger = repo["common"] / "agy-code-review-receipt.json"
+    data = json.loads(ledger.read_bytes())
+    record = data["receipts"][repo["head"]]
+    record["merged_verification"] = dict(
+        record["verification"],
+        tree_sha=git(wt, "rev-parse", "HEAD^{tree}"),
+        commit_sha=git(wt, "rev-parse", "HEAD"),
+    )
+    ledger.write_text(json.dumps(data))
     reasons, facts = pr_reship.check(str(wt), main, runner=runner_for(repo["prs"]))
     assert reasons == []
     assert facts["head"] == git(wt, "rev-parse", "HEAD") != repo["head"]

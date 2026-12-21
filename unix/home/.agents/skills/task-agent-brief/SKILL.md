@@ -152,6 +152,8 @@ Only merge `origin/main` to resolve a conflict or take a required change. Never 
 step 4 shipping gate command so it can check the original receipts. Leave each report at its reviewed
 SHA. A proven main-only merge with a byte-identical PR diff can reuse evidence as described in
 the "Receipt reuse after a main merge" section of `docs/shipping/review-and-receipts.md`.
+When the merged tree changes, repeat Stage 2 `--verify` on that tree (D133). It uses the original
+Stage 1 report and records the new proof separately.
 For a changed diff or an unproven merge, repeat steps 3–5. Stack layers require exact-head evidence.
 
 Done when the clean branch is ready to ship with valid evidence. Main ancestry is not a prerequisite.

@@ -86,7 +86,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `gh pr merge N --auto --merge --match-head-commit <full sha>` (plus `--author-email <owner noreply>` only on a
    branch without a merge queue); cancel with
    `gh pr merge N --disable-auto`. Order matters: at READY the required checks are already green, so requesting
-   `--auto` merges (or enqueues) immediately — before the re-run it would bypass it.
+   `--auto` merges or enqueues immediately. Requesting it early would bypass the lead's remaining checks.
    That form is lead/owner-terminal only, not a Claude-lead form: managed Claude policy allows a Claude lead only
    the `--merge` form above (never `--auto`), and `pr:finish` does not request auto-merge.
    On a queue branch the `--merge` form is itself the enrollment; `pr:finish` then waits for the real merge (below).
