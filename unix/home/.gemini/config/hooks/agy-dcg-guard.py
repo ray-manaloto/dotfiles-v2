@@ -67,7 +67,14 @@ def _recovery_or_deny(cmd: str, reason: str) -> int:
 # - `fnox env` alone or with --json or --for (secret values).
 # tasks/py/harness_permissions.py loads this function to model agy and Codex, so the rule lives only here.
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_SUBST = re.compile(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)|`([^`]*)`|[<>]\(([^()]*)\)")
+_HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+# A heredoc on a line that runs one of these is read as code, whatever its delimiter quoting.
+_CODE_READER = re.compile(
+    r"(?:^|[\s;&|(`/])(?:bash|sh|zsh|dash|ksh|eval|source|xargs)(?=\s|$)|(?:^|[\s;&|(])\.(?=\s)"
+)
+_KEYWORDS = frozenset(
+    {"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until"}
+)
 _OPS = frozenset("();&|\n")
 _WRAPPERS = {
     "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-U", "-r", "-t"},
@@ -106,6 +113,114 @@ _GH_API_PATHS = (
 )
 
 
+def _match_close(text: str, start: int) -> int:
+    """Index of the `)` closing the `(` before `start`, honouring quotes, escapes and nesting; -1 if none."""
+    depth, quote, i = 1, "", start
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and quote != "'" and i + 1 < len(text):
+            i += 1
+        elif quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _substitutions(text: str) -> list[str] | None:
+    """Bodies of `$(...)`, `<(...)`, `>(...)` and backticks the shell would run: none inside single quotes.
+    None when they are unbalanced."""
+    bodies: list[str] = []
+    quote, i, n = "", 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and quote != "'" and i + 1 < n:
+            i += 2
+            continue
+        if quote == "'":
+            quote = "" if ch == "'" else quote
+            i += 1
+            continue
+        if (ch == "$" or (ch in "<>" and not quote)) and text[i + 1 : i + 2] == "(":
+            end = _match_close(text, i + 2)
+            if end < 0:
+                return None
+            if not text.startswith("((", i + 1):  # `$((1+2))` is arithmetic
+                bodies.append(text[i + 2 : end])
+            i = end + 1
+            continue
+        if ch == "`":
+            end = i + 1
+            while end < n and text[end] != "`":
+                end += 2 if text[end] == "\\" else 1
+            if end >= n:
+                return None
+            bodies.append(text[i + 1 : end])
+            i = end + 1
+            continue
+        if quote and ch == quote:
+            quote = ""
+        elif not quote and ch in "'\"":
+            quote = ch
+        i += 1
+    return None if quote else bodies
+
+
+def _split_heredocs(cmd: str) -> tuple[str, list[str], list[str]]:
+    """The command without heredoc bodies; the bodies whose substitutions still run (unquoted delimiter); and the
+    bodies a shell, eval, source or xargs on the same line reads as code.
+
+    Any other quoted-delimiter body (`<<'EOF'`) is data only, so commit and PR text that mentions a command is not
+    code."""
+    kept: list[str] = []
+    live: list[str] = []
+    code: list[str] = []
+    pending: list[
+        tuple[str, bool, bool, bool]
+    ] = []  # (delimiter, quoted, strip tabs, read as code)
+    body: list[str] = []
+
+    def close(quoted: bool, as_code: bool) -> None:
+        text = "\n".join(body)
+        if as_code:
+            code.append(text)
+        elif not quoted:
+            live.append(text)
+
+    for line in cmd.split("\n"):
+        if pending:
+            delim, quoted, strip, as_code = pending[0]
+            if (line.lstrip("\t") if strip else line) == delim:
+                close(quoted, as_code)
+                body = []
+                pending.pop(0)
+            else:
+                body.append(line)
+            continue
+        kept.append(line)
+        as_code = bool(_CODE_READER.search(line))
+        for match in _HEREDOC.finditer(line):
+            pending.append(
+                (
+                    match.group(2),
+                    bool(match.group(1)),
+                    match.group(0).startswith("<<-"),
+                    as_code,
+                )
+            )
+    if pending:
+        close(pending[0][1], pending[0][3])
+    return "\n".join(kept), live, code
+
+
 def _segments(cmd: str) -> list[list[str]] | None:
     """Simple commands of `cmd` as argv lists, quotes removed as the shell would; None when quoting is unbalanced."""
     lexer = shlex.shlex(cmd, posix=True, punctuation_chars="();&|\n")
@@ -130,6 +245,9 @@ def _unwrap(argv: list[str]) -> tuple[list[str], bool, list[str]]:
     gh_host, bodies = False, []
     while argv:
         word = argv[0]
+        if word in _KEYWORDS:
+            argv = argv[1:]
+            continue
         if _ASSIGN.match(word):
             gh_host = gh_host or word.startswith("GH_HOST=")
             argv = argv[1:]
@@ -176,6 +294,10 @@ def _git_violation(argv: list[str]) -> str | None:
         sub == "subtree" and "push" in rest[1:]
     ):
         return "a direct git push (ship through pr:ship)"
+    if (
+        i > 1 and "push" in rest
+    ):  # Claude's `git -* push*`: a push word after a global option
+        return "a direct git push (ship through pr:ship)"
     if sub == "config" and any("alias." in word for word in rest[1:]):
         return "a git alias definition can hide a push"
     return None
@@ -206,7 +328,11 @@ def _gh_violation(argv: list[str], gh_host: bool) -> str | None:
     if (
         noun == "pr"
         and verb == "close"
-        and any(f == "-d" or f.startswith("--delete-branch") for f in flags)
+        and any(
+            (f.startswith("-d") and not f.startswith("--"))
+            or f.startswith("--delete-branch")
+            for f in flags
+        )
     ):
         return "`gh pr close -d` deletes a branch"
     if noun == "release" and verb in ("create", "upload", "edit", "delete"):
@@ -264,6 +390,8 @@ def _argv_violation(argv: list[str], depth: int) -> str | None:
                 if found:
                     return found
         return None
+    if base == "export" and any(word.startswith("GH_HOST=") for word in argv[1:]):
+        return "an exported GH_HOST sends later gh calls to another host"
     if base == "fnox" and argv[1:2] == ["env"]:
         tail = argv[2:]
         if not tail or tail[0].startswith(("--json", "--for")):
@@ -276,8 +404,21 @@ def parity_violation(cmd: str, depth: int = 0) -> str | None:
     """Why `cmd` breaks a parity rule above, or None."""
     if depth > 4:
         return "nested shell code too deep to check"
-    for match in _SUBST.finditer(cmd):
-        body = next((g for g in match.groups() if g is not None), "")
+    cmd = cmd.replace("\\\n", "")  # a backslash-newline joins lines
+    cmd, live_bodies, code_bodies = _split_heredocs(cmd)
+    for body in code_bodies:
+        found = parity_violation(body, depth + 1)
+        if found:
+            return found
+    bodies = []
+    for text in (cmd, *live_bodies):
+        found_bodies = _substitutions(text)
+        if found_bodies is None:
+            found_bodies = [] if text is not cmd else None
+        if found_bodies is None:
+            break
+        bodies += found_bodies
+    for body in bodies:
         found = parity_violation(body, depth + 1)
         if found:
             return found

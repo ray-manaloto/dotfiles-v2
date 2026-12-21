@@ -401,6 +401,21 @@ PARITY_DENY = [
     "fnox env",
     "fnox env --json",
     "git push 'unbalanced",
+    # round 2: shell keywords and groups, continuations, exported GH_HOST, clustered flags, heredocs a shell reads
+    "{ git push; }",
+    "if true; then git push; fi",
+    "while true; do git push; done",
+    "! git push",
+    "f() { git push; }; f",
+    "git \\\npush",
+    "export GH_HOST=x",
+    "gh pr close 1 -dx",
+    "git -C x lfs push",
+    "cat <<EOF\n$(git push)\nEOF",
+    'echo "`git push`"',
+    "bash <<'EOF'\ngit push\nEOF",
+    "cat <<'EOF' | sh\ngit push\nEOF",
+    "ssh pc bash -s <<'EOF'\ngit -C x push\nEOF",
 ]
 PARITY_ALLOW = [
     "git status",
@@ -416,6 +431,13 @@ PARITY_ALLOW = [
     "gh repo edit --description x",
     "fnox env --describe",
     "git config user.name",
+    # round 2: quoted text and quoted-delimiter heredocs are data, not code
+    "git commit -F - <<'EOF'\nfix: don't call `git push` directly\nEOF",
+    "git commit -m 'use `git push` rarely'",
+    "gh issue comment 1 --body 'use `gh secret set` rarely'",
+    "gh pr create --title t --body \"$(cat <<'EOF'\nuse `gh secret set` never\nEOF\n)\"",
+    "cat > x.sh <<'EOF'\ngit push\nEOF",
+    "git stash push",
 ]
 
 
