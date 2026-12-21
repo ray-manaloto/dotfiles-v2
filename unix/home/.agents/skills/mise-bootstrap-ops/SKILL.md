@@ -275,3 +275,17 @@ metadata:
   user-scope `~/.local/bin/mise` (doctor check `mise-sanctioned-path`); uninstall any base-image Homebrew `mise`
   formula (`brew uninstall --force mise`) so `/opt/homebrew/bin/mise` stays
   absent.
+
+## 13. Docker Desktop on the Mac host (D171)
+
+- **Converge with the task, never by hand:** `mise run docker:desktop-converge` (logic in
+  `lib/docker_desktop.py`). In one window it updates Docker Desktop when `docker desktop update --check-only`
+  reports a release, applies the declared `~/.docker/daemon.json` (`assets/docker/desktop-daemon-gc.json`, merged by
+  `config.macos.toml`) with `mise dot apply`, and runs `docker desktop restart` only when the engine's
+  `buildx inspect` GC rules differ. Never hand-edit `daemon.json` or restart Desktop outside it.
+- **It defers, never kills:** it prints `DEFERRED` and exits 0 (75 with `--strict`) while a lock-step sync holds
+  `runner.lock`, a build holds `docker-build.lock`, a running container has a live exec or SSH session, or a running
+  container has restart policy `no`. `--check` reports the update check, drift and blockers and changes nothing.
+- **Where it runs:** `[tasks.bootstrap]` and `maintenance:daily` (applying runs) call it; it skips off the Mac
+  host. The doctor rows `mac-docker-gc-policy` (file and engine) and `mac-docker-desktop-update` (warns on a
+  release) report what is left.

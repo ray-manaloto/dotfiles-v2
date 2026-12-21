@@ -91,9 +91,18 @@ hint = "Declare/load the job: merge the pitchfork config, then restart the super
 
 # D171 (#1212): Docker Desktop's BuildKit GC keeps exec.cachemount records (mise downloads, uv, cargo, apt) on their
 # own 7-day rule, so the 20 GB cap stops evicting them after every image build. Repo part runs everywhere; the live
-# comparison of ~/.docker/daemon.json runs on the Mac host only and fails on any difference.
+# comparison of ~/.docker/daemon.json and the running engine's GC rules runs on the Mac host only and fails on any
+# difference; `mise run docker:desktop-converge` fixes it (daily via maintenance:daily).
 [doctor.checks.mac-docker-gc-policy]
-description = "Docker Desktop's declared BuildKit GC policy keeps build cache mounts, and on the Mac host ~/.docker/daemon.json carries it"
+description = "Docker Desktop's declared BuildKit GC policy keeps build cache mounts, and on the Mac host ~/.docker/daemon.json and the engine carry it"
 run = "python3 -I -B tasks/py/mac_docker_gc_check.py"
 timeout = "30s"
-hint = "Keep unix/home/.config/mise/assets/docker/desktop-daemon-gc.json and its config.macos.toml merge entry; on the Mac host apply it with `mise -C ~ dot apply --yes ~/.docker/daemon.json && docker desktop restart` in an owner-approved window (the restart stops running containers). Details: `mise run doctor:explain mac-docker-gc-policy`."
+hint = "Keep unix/home/.config/mise/assets/docker/desktop-daemon-gc.json and its config.macos.toml merge entry; on the Mac host run `mise run docker:desktop-converge` (it updates Docker Desktop, applies the file and restarts once; it defers while a sync, a build or a live container session runs). Details: `mise run doctor:explain mac-docker-gc-policy`."
+
+# D171 (#1212): the Mac host runs the latest Docker Desktop; docker:desktop-converge applies a release in its guarded
+# window (maintenance:daily runs it every day).
+[doctor.checks.mac-docker-desktop-update]
+description = "On the Mac host, Docker Desktop has no newer release available (warns)"
+run = "python3 -I -B unix/home/.config/mise/lib/docker_desktop.py check-update"
+timeout = "150s"
+hint = "Run `mise run docker:desktop-converge` on the Mac host: it updates Docker Desktop in the same guarded window that applies ~/.docker/daemon.json. Details: `mise run doctor:explain mac-docker-desktop-update`."

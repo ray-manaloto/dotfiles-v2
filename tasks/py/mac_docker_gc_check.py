@@ -6,9 +6,9 @@ Repo part (every scope): `assets/docker/desktop-daemon-gc.json` declares an enab
 `~/.docker/daemon.json`.
 
 Live part (the Mac host only; skipped in CI, repo scope, containers, the VM, other hosts and where Docker Desktop's
-daemon.json is absent): the live file carries every declared key (the merge replaces the policy array
-and sets the declared keys). A difference fails: Docker Desktop reads the file only at start, and the restart
-stops running containers, so apply it in an owner-approved window.
+daemon.json is absent): the live file carries every declared key and the running engine's `buildx inspect`
+GC rules equal the declared ones (Docker Desktop reads the file only at start). A difference fails; the
+converge task `docker:desktop-converge` (lib/docker_desktop.py) fixes it in a guarded window.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ ROOT = Path.cwd()
 ASSET = ROOT / "unix/home/.config/mise/assets/docker/desktop-daemon-gc.json"
 MACOS_CONFIG = ROOT / "unix/home/.config/mise/config.macos.toml"
 ENTRY = '"~/.docker/daemon.json/buildkit-gc"'
-APPLY = "mise -C ~ dot apply --yes ~/.docker/daemon.json && docker desktop restart"
+APPLY = "mise run docker:desktop-converge"
 
 
 def say(line: str) -> None:
@@ -87,31 +87,18 @@ def main() -> int:
             "OK mac-docker-gc-policy: declared policy keeps cache mounts; live check runs on the Mac host only"
         )
         return 0
-    declared = json.loads(ASSET.read_text(encoding="utf-8"))
-    live_path = Path.home() / ".docker/daemon.json"
-    try:
-        live = json.loads(live_path.read_text(encoding="utf-8"))
-        if not isinstance(live, dict):
-            raise ValueError("not a JSON object")
-    except (OSError, ValueError) as exc:
-        say(f"FAIL mac-docker-gc-policy: cannot read {live_path}: {exc}")
-        return 1
-    # The merge sets every declared key and replaces arrays (builder.gc.policy) whole.
-    gc = declared["builder"]["gc"]
-    live_builder = live.get("builder")
-    live_gc = live_builder.get("gc") if isinstance(live_builder, dict) else None
-    live_gc = live_gc if isinstance(live_gc, dict) else {}
-    drift = sorted(f"builder.gc.{k}" for k in gc if live_gc.get(k) != gc[k])
-    drift += sorted(
-        k for k in declared if k != "builder" and live.get(k) != declared[k]
-    )
+    # The comparison lives in the converge task's lib, so the doctor row and the task agree on drift.
+    sys.path.insert(0, str(ROOT / "unix/home/.config/mise/lib"))
+    import docker_desktop
+
+    drift = docker_desktop.live_drift(json.loads(ASSET.read_text(encoding="utf-8")))
     if not drift:
         say(
-            "OK mac-docker-gc-policy: ~/.docker/daemon.json carries the declared BuildKit GC policy"
+            "OK mac-docker-gc-policy: ~/.docker/daemon.json and the running engine carry the declared BuildKit GC policy"
         )
         return 0
-    why = f"~/.docker/daemon.json differs from the declared file in: {', '.join(drift)}"
-    fix = f"apply it in an owner-approved window (the restart stops running containers): {APPLY}"
+    why = "; ".join(drift)
+    fix = f"run {APPLY} (it defers while a sync, a build or a live container session is running)"
     say(f"FAIL mac-docker-gc-policy: {why}; {fix}")
     return 1
 

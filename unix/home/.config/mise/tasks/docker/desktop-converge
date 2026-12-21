@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#MISE description="Mac host: update Docker Desktop, apply the declared ~/.docker/daemon.json and restart only when the engine differs (D171)"
+#USAGE flag "--check" help="Report the update check and any daemon.json or engine GC drift; change nothing"
+#USAGE flag "--strict" help="Exit 75 instead of 0 when a running sync, build or live container session defers the window"
+set -euo pipefail
+
+# One window: guard (lock-step runner.lock, docker-build lock, live container sessions, containers that would
+# not restart) -> update when a release is available -> mise dot apply ~/.docker/daemon.json -> one restart when
+# the engine's GC policy differs -> verify. Skips off the Mac host. Logic: lib/docker_desktop.py.
+lib="$(cd "$(dirname "$0")/../.." && pwd)/lib/docker_desktop.py"
+args=(converge)
+[[ ${usage_check:-false} != "true" ]] || args+=(--check)
+[[ ${usage_strict:-false} != "true" ]] || args+=(--strict)
+exec python3 -I -B "${lib}" "${args[@]}"

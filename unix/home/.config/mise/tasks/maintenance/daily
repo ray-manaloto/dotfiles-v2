@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Daily maintenance umbrella: prune stale mise tools, apply agentsview retention and check the owner gh login"
+#MISE description="Daily maintenance umbrella: prune stale mise tools, apply agentsview retention, check the owner gh login and converge Docker Desktop on the Mac"
 #USAGE flag "--dry-run" help="Preview both leaves (default)"
 #USAGE flag "--apply" help="Apply both leaves"
 #USAGE flag "--scheduled" help="Scheduled run: only in the configured local hour (DOTFILES_MAINTENANCE_HOUR, default 4) and on a fleet host"
@@ -63,4 +63,11 @@ mise run host:prune ${mode[@]+"${mode[@]}"} || rc=1
 mise run maintenance:agentsview-retention ${mode[@]+"${mode[@]}"} || rc=1
 # Read-only in every mode: a narrowed or expired owner login fails the run the day it happens (declared list: assets/gh-scopes.json).
 mise run gh:login-check || rc=1
+# Mac host only (it skips elsewhere): latest Docker Desktop plus the declared daemon.json and engine GC policy
+# (D171). A preview checks only; an applying run defers (exit 0) while a sync, build or live session runs.
+if [[ ${#mode[@]} -eq 0 ]]; then
+	mise run docker:desktop-converge --check || rc=1
+else
+	mise run docker:desktop-converge || rc=1
+fi
 exit "${rc}"

@@ -732,6 +732,7 @@ depends = [
   "bootstrap:skills",
   "bootstrap:worktree-root",
   "bootstrap:agy-pwf",
+  "docker:desktop-converge",
 ]
 
 [settings]

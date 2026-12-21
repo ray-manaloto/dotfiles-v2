@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""Converge Docker Desktop on the Mac host to the declared state (D171, #1212): latest release, declared
+`~/.docker/daemon.json`, and an engine running the declared BuildKit GC policy. Stdlib only.
+
+Subcommands:
+  converge [--check] [--strict]  guard, then in one window: update Docker Desktop when a release is available,
+                                 apply the declared daemon.json with `mise dot apply`, and restart only when the
+                                 engine does not already run the declared policy. --check reports and changes
+                                 nothing. A refused guard prints DEFERRED and exits 0 (75 with --strict).
+  drift                          the daemon.json and engine differences, one per line (empty: none).
+  check-update                   doctor row mac-docker-desktop-update: WARN when a release is available.
+
+The guard refuses while a lock-step sync holds `runner.lock`, while a build holds the `docker-build` lock, while
+any running Desktop container has a live exec or SSH session, and while a running container has restart policy
+`no` (the restart would leave it stopped). It holds both locks through the window.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+CONTEXT = "desktop-linux"
+DAEMON_JSON = Path.home() / ".docker/daemon.json"
+LIB = Path(__file__).resolve().parent
+ASSET = LIB.parent / "assets/docker/desktop-daemon-gc.json"
+# `mise dot apply` resolves the `[dotfiles]` entry from the config that owns this lib (unix/home).
+CONFIG_ROOT = LIB.parent.parent.parent
+TASK = "mise run docker:desktop-converge"
+EX_TEMPFAIL = 75
+WAIT_S = int(os.environ.get("DOTFILES_DOCKER_DESKTOP_WAIT_S", "600"))
+LATEST_RE = re.compile(r"^Docker Desktop (\S+) is already the latest version\s*$")
+AVAILABLE_RE = re.compile(r"^Docker Desktop (\S+) is available")
+
+
+def say(line: str) -> None:
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+def run(
+    argv: list[str], timeout: int = 120, cwd: Path | None = None
+) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            cwd=cwd,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, str(exc)
+    return proc.returncode, (proc.stdout + proc.stderr).strip()
+
+
+def docker(*args: str, timeout: int = 120) -> tuple[int, str]:
+    return run(["docker", "--context", CONTEXT, *args], timeout=timeout)
+
+
+def mac_host() -> bool:
+    """The Mac host only: not CI, a container, or the Tart VM."""
+    if (
+        os.environ.get("CI")
+        or platform.system() != "Darwin"
+        or Path("/.dockerenv").exists()
+    ):
+        return False
+    rc, out = run(["sysctl", "-n", "kern.hv_vmm_present"])
+    return rc == 0 and out == "0"
+
+
+# ---- declared versus engine policy -------------------------------------------------------------------------
+
+SIZE_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*([KMGT])i?B$", re.IGNORECASE)
+
+
+def _size(value: str) -> str:
+    """daemon.json sizes are binary (`10GB` is 10GiB), as `buildx inspect` prints them."""
+    m = SIZE_RE.match(value.strip())
+    if not m:
+        return value.strip()
+    num = m.group(1).rstrip("0").rstrip(".") if "." in m.group(1) else m.group(1)
+    return f"{num}{m.group(2).upper()}iB"
+
+
+def _hours(duration: str) -> int | None:
+    m = re.match(r"^(\d+)h", duration.strip())
+    return int(m.group(1)) if m else None
+
+
+def declared_rules(gc: dict) -> list[dict]:
+    rules = []
+    for rule in gc.get("policy", []):
+        filters, keep = [], None
+        for f in rule.get("filter", []):
+            key, _, value = str(f).partition("=")
+            if key == "until":
+                keep = _hours(value)
+            else:
+                filters.append(f"{key}=={value}")
+        space = {
+            k: _size(rule[k])
+            for k in ("maxUsedSpace", "reservedSpace", "minFreeSpace")
+            if k in rule
+        }
+        rules.append(
+            {
+                "all": bool(rule.get("all", False)),
+                "filters": sorted(filters),
+                "keep_h": keep,
+                **space,
+            }
+        )
+    return rules
+
+
+INSPECT_KEYS = {
+    "Max Used Space": "maxUsedSpace",
+    "Reserved Space": "reservedSpace",
+    "Min Free Space": "minFreeSpace",
+}
+
+
+def engine_rules(inspect: str) -> list[dict]:
+    """Parse the `GC Policy rule#N:` blocks of `docker buildx inspect` (it has no JSON format)."""
+    rules: list[dict] = []
+    for line in inspect.splitlines():
+        if re.match(r"^GC Policy rule#\d+:", line):
+            rules.append({"all": False, "filters": [], "keep_h": None})
+            continue
+        if not rules or not line.startswith(" "):
+            if rules and line.strip() and not line.startswith(" "):
+                break
+            continue
+        key, _, value = line.strip().partition(":")
+        value = value.strip()
+        if key == "All":
+            rules[-1]["all"] = value == "true"
+        elif key == "Filters":
+            rules[-1]["filters"] = sorted(value.split())
+        elif key == "Keep Duration":
+            rules[-1]["keep_h"] = _hours(value)
+        elif key in INSPECT_KEYS:
+            rules[-1][INSPECT_KEYS[key]] = _size(value)
+    return rules
+
+
+def file_drift(declared: dict, live: dict) -> list[str]:
+    """Keys of the declared daemon.json the live one does not carry (the merge replaces arrays whole)."""
+    gc = declared["builder"]["gc"]
+    live_builder = live.get("builder")
+    live_gc = live_builder.get("gc") if isinstance(live_builder, dict) else None
+    live_gc = live_gc if isinstance(live_gc, dict) else {}
+    drift = sorted(f"builder.gc.{k}" for k in gc if live_gc.get(k) != gc[k])
+    drift += sorted(
+        k for k in declared if k != "builder" and live.get(k) != declared[k]
+    )
+    return drift
+
+
+def engine_drift(declared: dict, inspect: str) -> list[str]:
+    want = declared_rules(declared["builder"]["gc"])
+    have = engine_rules(inspect)
+    if not have:
+        return ["the engine reports no GC policy rules"]
+    if len(have) != len(want):
+        return [
+            f"the engine runs {len(have)} GC rules, the declared policy has {len(want)}"
+        ]
+    return [
+        f"engine GC rule#{i} is {h}, declared {w}"
+        for i, (w, h) in enumerate(zip(want, have, strict=True))
+        if h != w
+    ]
+
+
+def load_declared() -> dict:
+    return json.loads(ASSET.read_text(encoding="utf-8"))
+
+
+def live_drift(declared: dict) -> list[str]:
+    try:
+        live = json.loads(DAEMON_JSON.read_text(encoding="utf-8"))
+        if not isinstance(live, dict):
+            raise ValueError("not a JSON object")
+    except (OSError, ValueError) as exc:
+        return [f"cannot read ~/.docker/daemon.json: {exc}"]
+    drift = [f"~/.docker/daemon.json {k}" for k in file_drift(declared, live)]
+    rc, inspect = docker("buildx", "inspect", CONTEXT)
+    if rc != 0:
+        return [
+            *drift,
+            f"docker buildx inspect failed: {inspect.splitlines()[-1:] or ['no output']}",
+        ]
+    return drift + engine_drift(declared, inspect)
+
+
+# ---- update ------------------------------------------------------------------------------------------------
+
+
+def parse_update(rc: int, out: str) -> tuple[str, str]:
+    """('latest', version), ('available', version) or ('error', text): anything unrecognised fails closed."""
+    if rc == 0:
+        for line in out.splitlines():
+            if m := LATEST_RE.match(line.strip()):
+                return "latest", m.group(1)
+            if m := AVAILABLE_RE.match(line.strip()):
+                return "available", m.group(1).rstrip(":")
+    return "error", f"rc={rc}: {out[-300:]}"
+
+
+def desktop_version() -> str:
+    rc, out = docker("version", "--format", "{{.Server.Platform.Name}}")
+    return out if rc == 0 else "unknown"
+
+
+def wait_running(deadline_s: int = WAIT_S) -> bool:
+    end = time.monotonic() + deadline_s
+    while time.monotonic() < end:
+        rc, out = run(["docker", "desktop", "status", "--format", "json"])
+        try:
+            running = rc == 0 and json.loads(out).get("Status") == "running"
+        except ValueError:
+            running = False
+        if running and docker("info", "--format", "{{.ServerVersion}}")[0] == 0:
+            return True
+        time.sleep(3)
+    return False
+
+
+# ---- guard -------------------------------------------------------------------------------------------------
+
+
+def _state_dir() -> Path:
+    return (
+        Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+        / "dotfiles-v2"
+    )
+
+
+def _hold(stack: ExitStack, path: Path, what: str) -> str | None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    stack.callback(os.close, fd)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return f"{what} holds {path.name}"
+    stack.callback(fcntl.flock, fd, fcntl.LOCK_UN)
+    return None
+
+
+def session_blockers() -> list[str]:
+    """Running Desktop containers a restart would hurt: live exec/SSH sessions, or restart policy `no`."""
+    rc, out = docker("ps", "-q")
+    if rc != 0:
+        return [f"cannot list containers: {out[-200:]}"]
+    blockers = []
+    for cid in out.split():
+        rc, meta = docker(
+            "container",
+            "inspect",
+            "--format",
+            "{{.Name}}|{{.HostConfig.RestartPolicy.Name}}|{{len .ExecIDs}}",
+            cid,
+        )
+        name, _, rest = meta.partition("|")
+        policy, _, execs = rest.partition("|")
+        if rc != 0 or not execs.isdigit():
+            blockers.append(
+                f"cannot read container {cid}, so live sessions cannot be ruled out"
+            )
+            continue
+        name = name.lstrip("/")
+        rc, top = docker("top", cid, "-eo", "pid,args")
+        ssh = top.count("tailscaled be-child ssh --login-shell") if rc == 0 else -1
+        if ssh < 0:
+            blockers.append(
+                f"{name}: cannot list its processes, so live SSH logins cannot be ruled out"
+            )
+        elif int(execs) or ssh:
+            blockers.append(f"{name}: {execs} exec and {ssh} SSH sessions are live")
+        elif policy in ("", "no"):
+            blockers.append(
+                f"{name}: restart policy '{policy or 'no'}', so a restart would leave it stopped"
+            )
+    return blockers
+
+
+# ---- commands ----------------------------------------------------------------------------------------------
+
+
+def cmd_drift() -> int:
+    for line in live_drift(load_declared()):
+        say(line)
+    return 0
+
+
+def cmd_check_update() -> int:
+    if not mac_host():
+        say("OK mac-docker-desktop-update: runs on the Mac host only")
+        return 0
+    state, detail = parse_update(
+        *run(["docker", "desktop", "update", "--check-only"], timeout=120)
+    )
+    if state == "latest":
+        say(
+            f"OK mac-docker-desktop-update: Docker Desktop {detail} is the latest release"
+        )
+    elif state == "available":
+        say(
+            f"WARN mac-docker-desktop-update: Docker Desktop {detail} is available; run: {TASK}"
+        )
+    else:
+        say(f"WARN mac-docker-desktop-update: cannot read the update check ({detail})")
+    return 0
+
+
+def converge(check: bool, strict: bool) -> int:
+    if not mac_host():
+        say("SKIP docker:desktop-converge: runs on the Mac host only")
+        return 0
+    if run(["docker", "desktop", "version"])[0] != 0:
+        say(
+            "SKIP docker:desktop-converge: the Docker Desktop CLI plugin is not installed"
+        )
+        return 0
+    declared = load_declared()
+    with ExitStack() as stack:
+        busy = [
+            b
+            for b in (
+                _hold(stack, _state_dir() / "lockstep/runner.lock", "a lock-step sync"),
+                _hold(stack, _state_dir() / "docker-build.lock", "a Docker build"),
+            )
+            if b
+        ]
+        blockers = busy + session_blockers()
+        before = desktop_version()
+        say(f"docker:desktop-converge: {before}")
+        state, detail = parse_update(
+            *run(["docker", "desktop", "update", "--check-only"], timeout=120)
+        )
+        if state == "error":
+            say(
+                f"FAIL docker:desktop-converge: cannot read the update check ({detail})"
+            )
+            return 1
+        say(f"docker:desktop-converge: update check: {state} ({detail})")
+        rc, plan = run(
+            ["mise", "dot", "apply", "--dry-run", str(DAEMON_JSON)],
+            cwd=CONFIG_ROOT,
+            timeout=300,
+        )
+        file_change = (
+            rc != 0
+            or f"edit {DAEMON_JSON}" in plan
+            or "edit ~/.docker/daemon.json" in plan
+        )
+        drift = live_drift(declared)
+        for line in drift:
+            say(f"docker:desktop-converge: drift: {line}")
+        for line in blockers:
+            say(f"docker:desktop-converge: would defer: {line}")
+        if check:
+            say("docker:desktop-converge: --check: nothing changed")
+            return 0
+        if state == "latest" and not drift:
+            say(
+                "OK docker:desktop-converge: latest release and the declared GC policy are live"
+            )
+            return 0
+        if blockers:
+            why = "; ".join(blockers)
+            say(
+                f"DEFERRED docker:desktop-converge: refusing to update or restart Docker Desktop: {why}"
+            )
+            return EX_TEMPFAIL if strict else 0
+        if file_change:
+            rc, out = run(
+                ["mise", "dot", "apply", "--yes", str(DAEMON_JSON)],
+                cwd=CONFIG_ROOT,
+                timeout=300,
+            )
+            if rc != 0:
+                say(
+                    f"FAIL docker:desktop-converge: mise dot apply failed: {out[-400:]}"
+                )
+                return 1
+            say("docker:desktop-converge: applied the declared ~/.docker/daemon.json")
+        if state == "available":
+            # The update installs and restarts Docker Desktop, which then reads the applied daemon.json.
+            rc, out = run(["docker", "desktop", "update", "--quiet"], timeout=WAIT_S)
+            if rc != 0 or not wait_running():
+                say(
+                    f"FAIL docker:desktop-converge: update to {detail} did not come back up: {out[-300:]}"
+                )
+                return 1
+            after = desktop_version()
+            if after == before:
+                say(
+                    f"FAIL docker:desktop-converge: still {after} after the update to {detail}"
+                )
+                return 1
+            say(f"docker:desktop-converge: updated {before} -> {after}")
+        if engine_drift(declared, docker("buildx", "inspect", CONTEXT)[1]):
+            rc, out = run(
+                ["docker", "desktop", "restart", "--timeout", str(WAIT_S)],
+                timeout=WAIT_S + 60,
+            )
+            if rc != 0 or not wait_running():
+                say(
+                    f"FAIL docker:desktop-converge: docker desktop restart did not come back up: {out[-300:]}"
+                )
+                return 1
+            say("docker:desktop-converge: restarted Docker Desktop")
+        left = live_drift(declared)
+        if left:
+            say(
+                "FAIL docker:desktop-converge: still differs after the window: "
+                + "; ".join(left)
+            )
+            return 1
+        say(
+            f"OK docker:desktop-converge: {desktop_version()} runs the declared GC policy"
+        )
+        return 0
+
+
+def main(argv: list[str]) -> int:
+    cmd, flags = (argv[0] if argv else "converge"), set(argv[1:])
+    if cmd == "converge":
+        return converge("--check" in flags, "--strict" in flags)
+    if cmd == "drift":
+        return cmd_drift()
+    if cmd == "check-update":
+        return cmd_check_update()
+    say(
+        f"usage: {Path(__file__).name} converge [--check] [--strict] | drift | check-update"
+    )
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
