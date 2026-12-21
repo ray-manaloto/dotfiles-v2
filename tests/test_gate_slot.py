@@ -44,6 +44,7 @@ def env_for(slots: Path, load: float | str = 5, **extra: str) -> dict[str, str]:
         DOTFILES_GATE_PSI_MEM="1",
         DOTFILES_GATE_MEMPRESSURE="1",
         DOTFILES_GATE_CPU_AVAILABLE="50",
+        DOTFILES_GATE_MEM_AVAILABLE="50",
         DOTFILES_GATE_NCPU="10",
         DOTFILES_GATE_DISK_USED="10",
         DOTFILES_GATE_TEST_HOOKS="1",
@@ -359,6 +360,7 @@ def test_host_lane_ceiling_with_ten_stubbed_cores(tmp_path: Path, free: bool) ->
     [
         ({"DOTFILES_GATE_PSI_CPU": "95"}, "cpu pressure 95.0%"),
         ({"DOTFILES_GATE_PSI_MEM": "30"}, "memory pressure 30.0%"),
+        ({"DOTFILES_GATE_MEM_AVAILABLE": "5"}, "available memory 5.0% < 15%"),
         ({"DOTFILES_GATE_MEMPRESSURE": "4"}, "memory pressure level 4"),
         (
             {"DOTFILES_GATE_CPU_AVAILABLE": "2"},
@@ -1504,6 +1506,60 @@ def test_release_held_frees_only_a_valid_inherited_lane(
         os.close(fd)
 
 
+@pytest.mark.parametrize(
+    ("limit", "current", "expected"),
+    [
+        (None, None, 40.0),  # no cgroup files: host meminfo
+        ("max", "1", 40.0),  # unlimited cgroup
+        (
+            str(8 << 30),
+            str(6 << 30),
+            25.0,
+        ),  # 8 GiB guest with 6 GiB used: the cgroup is tighter
+        (
+            str(64 << 30),
+            str(1 << 30),
+            40.0,
+        ),  # a cgroup limit above the host total is ignored
+    ],
+)
+def test_linux_available_memory_uses_the_tighter_of_host_and_cgroup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: str | None,
+    current: str | None,
+    expected: float,
+) -> None:
+    mod = load_module("gate_slot")
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(
+        f"MemTotal:       {16 << 20} kB\nMemFree: 1 kB\nMemAvailable:   {(16 << 20) * 2 // 5} kB\n"
+    )
+    cgroup = tmp_path / "cgroup"
+    cgroup.mkdir()
+    if limit is not None:
+        (cgroup / "memory.max").write_text(limit + "\n")
+        (cgroup / "memory.current").write_text(str(current) + "\n")
+    monkeypatch.delenv("DOTFILES_GATE_MEM_AVAILABLE", raising=False)
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    monkeypatch.setenv("DOTFILES_GATE_PROC_MEMINFO", str(meminfo))
+    monkeypatch.setenv("DOTFILES_GATE_CGROUP", str(cgroup))
+    assert mod.mem_available_percent() == pytest.approx(expected)
+
+
+def test_unreadable_meminfo_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = load_module("gate_slot")
+    (tmp_path / "meminfo").write_text("MemTotal: 1 kB\n")
+    monkeypatch.delenv("DOTFILES_GATE_MEM_AVAILABLE", raising=False)
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    monkeypatch.setenv("DOTFILES_GATE_PROC_MEMINFO", str(tmp_path / "meminfo"))
+    with pytest.raises(SystemExit) as exc:
+        mod.mem_available_percent()
+    assert exc.value.code == 70
+
+
 def test_linux_cpu_budget_ignores_openmp_limits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1608,6 +1664,7 @@ def registry_json(disk_fail_percent: int) -> str:
                 "psi_mem_max": 25,
                 "mem_level_max": 4,
                 "cpu_available_min": 8,
+                "mem_available_min": 15,
                 "load_factor": 2,
             },
         }

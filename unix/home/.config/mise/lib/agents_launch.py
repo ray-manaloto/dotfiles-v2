@@ -71,6 +71,7 @@ ADMISSION_KEYS = (
     "psi_mem_max",
     "mem_level_max",
     "cpu_available_min",
+    "mem_available_min",
     "load_factor",
 )
 
@@ -301,7 +302,7 @@ def resource_admission(
     """(refusals, warnings) for launching one more agent tab under current host pressure.
 
     Utilization-bound: refuses, naming the metric, when a gate_slot signal crosses its threshold
-    (psi_mem, macOS mem_level, psi_cpu, macOS cpu_available, disk use, or load over the load_factor x
+    (psi_mem, Linux mem_available, macOS mem_level, psi_cpu, macOS cpu_available, disk use, or load over the load_factor x
     cores). Signals are absent (None) on platforms that do not publish them and then never refuse,
     exactly as in gate_slot.blocked_reason. `gate_pressure_reason` is gate:slot's own admission-closed
     reason: when no parsed metric names the pressure (for example a DOTFILES_GATE_* threshold
@@ -330,6 +331,11 @@ def resource_admission(
     if psi_mem is not None and psi_mem >= limits["psi_mem_max"]:
         pressure.append(
             f"memory pressure mem-psi {psi_mem:.1f}% >= {limits['psi_mem_max']:g}% (gate_slot threshold)"
+        )
+    mem_available = _num("mem_available")
+    if mem_available is not None and mem_available < limits["mem_available_min"]:
+        pressure.append(
+            f"available memory {mem_available:.1f}% < {limits['mem_available_min']:g}% (gate_slot threshold)"
         )
     mem_level = _num("mem_level")
     if mem_level is not None and mem_level >= limits["mem_level_max"]:

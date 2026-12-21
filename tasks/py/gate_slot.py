@@ -8,6 +8,9 @@ every child that inherits it keeps the lane busy, and the kernel frees the lane 
 Resource signals (a lane is admitted only while none is over its limit; the 1-minute load average is shown, never a gate, because
 it counts runnable threads regardless of nice or QoS and so cannot tell deprioritised background work from real contention):
 * Linux PSI `/proc/pressure/{cpu,memory}` `some avg10` (limits `DOTFILES_GATE_PSI_CPU_MAX`, `DOTFILES_GATE_PSI_MEM_MAX`).
+* Linux available memory as a percent of the total (`/proc/meminfo` MemAvailable, narrowed by a cgroup v2 `memory.max`
+  inside a guest; minimum `DOTFILES_GATE_MEM_AVAILABLE_MIN`). PSI only reports stalls once reclaim has begun; the floor
+  keeps a new lane out before many suites together exhaust memory on a host whose runners run without swap.
 * macOS `kern.memorystatus_vm_pressure_level` (blocks at `DOTFILES_GATE_MEMLEVEL_MAX`; 4 = critical; warn is routine on a busy Mac).
 * macOS CPU availability (idle and nice CPU ticks, minimum `DOTFILES_GATE_CPU_AVAILABLE_MIN`).
 The default for each limit is the fleet registry's `admission` block (`unix/home/.config/mise/assets/fleet-registry.json`), the one
@@ -215,6 +218,40 @@ def psi_some_avg10(kind: str, stub_env: str) -> float | None:
     return float(match.group(1))
 
 
+def mem_available_percent() -> float | None:
+    """Linux available memory as a percent of the total; the tighter of the host and the cgroup v2 limit. None elsewhere."""
+    stub = env_float("DOTFILES_GATE_MEM_AVAILABLE", None)
+    if stub is not None:
+        return min(stub, 100.0)
+    if sys.platform != "linux":
+        return None
+    path = Path(os.environ.get("DOTFILES_GATE_PROC_MEMINFO", "/proc/meminfo"))
+    try:
+        text = path.read_text()
+    except OSError as exc:
+        die(EX_FAIL_CLOSED, f"cannot read Linux memory info: {exc}")
+    fields = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+) kB$", text, re.M))
+    if (
+        "MemTotal" not in fields
+        or "MemAvailable" not in fields
+        or int(fields["MemTotal"]) <= 0
+    ):
+        die(EX_FAIL_CLOSED, f"cannot decode MemTotal and MemAvailable from {path}")
+    total = int(fields["MemTotal"]) * 1024
+    available = int(fields["MemAvailable"]) * 1024
+    # A container sees the host's meminfo; its own cgroup limit is the tighter bound when one is set.
+    cgroup = Path(os.environ.get("DOTFILES_GATE_CGROUP", "/sys/fs/cgroup"))
+    try:
+        limit = (cgroup / "memory.max").read_text().strip()
+        current = (cgroup / "memory.current").read_text().strip()
+    except OSError:
+        limit = current = ""
+    if limit.isdigit() and current.isdigit() and 0 < int(limit) < total:
+        total = int(limit)
+        available = min(available, max(0, int(limit) - int(current)))
+    return 100.0 * available / total
+
+
 def mem_pressure_level() -> int | None:
     """macOS `kern.memorystatus_vm_pressure_level` (1 normal, 2 warn, 4 critical); None elsewhere."""
     stub = env_float("DOTFILES_GATE_MEMPRESSURE", None)
@@ -242,6 +279,7 @@ def signals() -> dict[str, float | None]:
         "load": read_load(),
         "psi_cpu": psi_some_avg10("cpu", "DOTFILES_GATE_PSI_CPU"),
         "psi_mem": psi_some_avg10("memory", "DOTFILES_GATE_PSI_MEM"),
+        "mem_available": mem_available_percent(),
         "mem_level": mem_pressure_level(),
         "cpu_available": mac_cpu_available(),
     }
@@ -276,6 +314,7 @@ ADMISSION_KEYS = (
     "psi_mem_max",
     "mem_level_max",
     "cpu_available_min",
+    "mem_available_min",
     "load_factor",
 )
 
@@ -357,6 +396,8 @@ def describe(sig: dict[str, float | None]) -> str:
         parts.append(f"cpu-psi {sig['psi_cpu']:.1f}%")
     if sig["psi_mem"] is not None:
         parts.append(f"mem-psi {sig['psi_mem']:.1f}%")
+    if sig.get("mem_available") is not None:
+        parts.append(f"mem-available {sig['mem_available']:.1f}%")
     if sig["mem_level"] is not None:
         parts.append(f"mem-pressure-level {int(sig['mem_level'])}")
     return ", ".join(parts)
@@ -370,6 +411,7 @@ def effective_limits() -> dict[str, float | None]:
         ("psi_mem_max", "DOTFILES_GATE_PSI_MEM_MAX"),
         ("mem_level_max", "DOTFILES_GATE_MEMLEVEL_MAX"),
         ("cpu_available_min", "DOTFILES_GATE_CPU_AVAILABLE_MIN"),
+        ("mem_available_min", "DOTFILES_GATE_MEM_AVAILABLE_MIN"),
     ):
         limits[key] = env_float(name, limits[key])
     return limits
@@ -386,6 +428,9 @@ def blocked_reason(
     cpu_max, mem_max = limits["psi_cpu_max"], limits["psi_mem_max"]
     if sig["psi_mem"] is not None and mem_max is not None and sig["psi_mem"] >= mem_max:
         return f"memory pressure {sig['psi_mem']:.1f}% >= {mem_max:g}%"
+    floor, free = limits["mem_available_min"], sig.get("mem_available")
+    if free is not None and floor is not None and free < floor:
+        return f"available memory {free:.1f}% < {floor:g}%"
     level_max = limits["mem_level_max"]
     if (
         sig["mem_level"] is not None

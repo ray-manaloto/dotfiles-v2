@@ -348,6 +348,7 @@ def test_resource_admission_admits_under_low_pressure() -> None:
         ({"mem_level": 4.0}, 1.0, "memory pressure level 4"),
         ({"psi_cpu": 90.0}, 1.0, "psi-cpu 90.0%"),
         ({"cpu_available": 7.9}, 1.0, "idle+nice 7.9%"),
+        ({"mem_available": 14.9}, 1.0, "available memory 14.9%"),
         ({"disk_percent": 95.0}, 1.0, "disk 95% used"),
         ({}, 17.0, "exceeds 2x 8 cores"),
         ({}, None, "load average unavailable"),
@@ -1491,6 +1492,7 @@ GOOD_ADMISSION = {
     "psi_mem_max": 25,
     "mem_level_max": 4,
     "cpu_available_min": 8,
+    "mem_available_min": 15,
     "load_factor": 2,
 }
 
