@@ -312,6 +312,9 @@ def _hold_runner(stack: ExitStack) -> str | None:
 
 
 def _handoff_trigger() -> None:
+    # A trigger that lands after the unlock wins the lock and spawns its own runner: leave that one alone.
+    if sync_running():
+        return
     dirty = _state_dir() / "lockstep/dirty"
     try:
         marker = json.loads(dirty.read_text(encoding="utf-8"))

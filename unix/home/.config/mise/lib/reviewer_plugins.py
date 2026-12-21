@@ -1032,9 +1032,12 @@ def sync(
     with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
         for name, lines in zip(names, pool.map(lambda job: job(), jobs), strict=True):
             log.extend(lines)
-            # Only a harness whose concurrent calls succeeded can have lost one; a failure is reported as is and
-            # never retried (a Codex re-point would remove and roll back again).
-            if lines and not sync_failed(lines):
+            # Only a harness whose concurrent calls ran and succeeded can have lost one; a failure is reported as
+            # is and never retried (a Codex re-point would remove and roll back again), and a SKIP-only pass
+            # (offline, no sign-in) changed nothing.
+            if not sync_failed(lines) and any(
+                not ln.startswith("SKIP") for ln in lines
+            ):
                 acted.append(name)
     if sync_jobs() > 1 and acted:
         log.extend(

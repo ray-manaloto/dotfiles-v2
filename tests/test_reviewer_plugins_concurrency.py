@@ -213,7 +213,8 @@ def test_sync_repairs_serially_after_a_concurrent_pass(monkeypatch, tmp_path) ->
     for first_lines, jobs in (
         ([f"{lib.FAIL}claude plugin install x@mp: rc=1"], ""),
         ([], ""),
-        (pass1, "1"),
+        (["SKIP: codex plugin add x@r: needs a ChatGPT sign-in (codex login)"], ""),
+        (list(pass1), "1"),
     ):
         if jobs:
             monkeypatch.setenv(lib.SYNC_JOBS_ENV, jobs)
