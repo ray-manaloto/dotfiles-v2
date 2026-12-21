@@ -41,13 +41,12 @@ MAIN = "refs/remotes/origin/main"
 # A suite exercises tools and hooks throughout the repo. Unknown inputs therefore
 # invalidate both receipts. These are exclusion-only pathspecs, not a list of
 # every script a gate might load. A rename must check both names.
-GATE_INPUTS = (
-    ":(exclude,top,glob)*.txt",
-    ":(exclude,top)README.md",
-    ":(exclude,top,glob)docs/**/*.md",
-)
+GATE_INPUTS = (":(exclude,top,glob)*.txt",)
 SUITE_INPUTS = (
     *GATE_INPUTS,
+    # Markdown still needs hk: a new link on main can point at a path removed by the PR.
+    ":(exclude,top)README.md",
+    ":(exclude,top,glob)docs/**/*.md",
     ":(exclude,top).editorconfig",
     ":(exclude,top)_typos.toml",
     ":(exclude,top)rumdl.toml",
@@ -284,22 +283,23 @@ def main_merge_sources(
         tree = git("rev-parse", f"{head}^{{tree}}")
         if not tree or git("merge-tree", "--write-tree", first, second) != tree:
             return
-        if (
-            inputs
-            and _git(
-                root,
+        if inputs:
+            compare = (
                 "diff",
                 "--no-ext-diff",
                 "--no-renames",
                 "--quiet",
                 "--ignore-submodules=none",
-                old,
-                second,
-                "--",
-                *inputs,
-            )[0]
-        ):
-            return
+            )
+            if _git(root, *compare, old, second, "--", *inputs)[0]:
+                return
+            # A removed or replaced text file can itself be the target of a
+            # new link in the PR. With rename detection off, moves count too.
+            if (
+                inputs == GATE_INPUTS
+                and _git(root, *compare, "--diff-filter=DT", old, second, "--")[0]
+            ):
+                return
         yield first, old
         head = first
         parts = git("rev-list", "--parents", "-n", "1", head).split()
@@ -633,11 +633,17 @@ def depletion_reviewer(record: dict[str, Any], head: str) -> str | None:
 
 
 def draft_receipt_error(
-    root: Path, common: Path, head: str, *, merge: bool = False, base: str | None = MAIN
+    root: Path,
+    common: Path,
+    head: str,
+    *,
+    merge: bool = False,
+    base: str | None = MAIN,
+    use_env: bool = True,
 ) -> str:
     """Verify the Stage 1 report and its review route at promotion and merge."""
     receipts = load_receipts(common)
-    head = stage_source(root, receipts, head, base, review_only=True)
+    head = stage_source(root, receipts, head, base, review_only=True, use_env=use_env)
     entry = receipts.get(head, {})
     report = entry.get("review_report") or {}
     path = root / (report.get("path") or "")
@@ -710,17 +716,143 @@ def draft_receipt_error(
     return ""
 
 
+def _ready_warnings(
+    prs: list, branches: dict[str, str], common: Path, receipts: dict
+) -> list[str]:
+    """Check local READY branches. Only a missing exact entry needs the merge proof."""
+    warnings = []
+    if len(prs) >= 500:
+        warnings.append("500 or more open PRs, only the first 500 were checked")
+    for pr in prs:
+        branch, head = pr["headRefName"], pr["headRefOid"]
+        if pr["isDraft"] or pr["isCrossRepository"] or branch not in branches:
+            continue
+        entry = receipts.get(head, {})
+        if entry.get("commit_sha") == head and isinstance(
+            entry.get("review_report"), dict
+        ):
+            continue
+        path = branches[branch]
+        if path and pr.get("baseRefName") == "main" and head not in receipts:
+            root = Path(path)
+            if (
+                _git(root, "rev-parse", "HEAD") == (0, head)
+                and not draft_receipt_error(
+                    root, common, head, merge=True, use_env=False
+                )
+                and _git(root, "rev-parse", "HEAD") == (0, head)
+            ):
+                continue
+        warnings.append(
+            f"#{pr['number']} {branch} is READY at {head[:12]} with no Stage 1 receipt for that head"
+        )
+    return warnings
+
+
+def ready_pr_receipts(root: Path) -> int:
+    """Warn-only doctor. A recorded canary uses the same comparison without live GitHub access."""
+    canary = os.environ.get("DOTFILES_DOCTOR_CANARY") == "1" and root.parts[-5:] == (
+        "tests",
+        "fixtures",
+        "doctor-canaries",
+        "ready-pr-receipts",
+        "tree",
+    )
+    prefix = "ready-pr-receipts:"
+    reading = "recorded READY data"
+    try:
+        if canary:
+            data = json.loads((root / "facts.json").read_bytes())
+            warnings = _ready_warnings(
+                data["prs"], data["branches"], root, data["receipts"]
+            )
+        elif os.environ.get("CI") or os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo":
+            sys.stdout.write(f"{prefix} skipped (CI or DOTFILES_DOCTOR_SCOPE=repo)\n")
+            return 0
+        else:
+            reading = "the shared receipt store"
+            rc, path = _git(
+                root, "rev-parse", "--path-format=absolute", "--git-common-dir"
+            )
+            if rc or not path:
+                raise ValueError("cannot locate the shared receipt store")
+            common = Path(path)
+            store = common / RECEIPT_FILENAME
+            try:
+                receipts = json.loads(store.read_bytes()).get("receipts", {})
+            except FileNotFoundError:
+                receipts = {}
+            if not isinstance(receipts, dict):
+                raise ValueError("not a receipt map")
+            reading = "local wt/* branches"
+            rc, listing = _git(
+                root,
+                "for-each-ref",
+                "--format=%(refname:lstrip=2)%00%(worktreepath)",
+                "refs/heads/wt",
+            )
+            if rc:
+                raise ValueError("cannot list local wt/* branches")
+            branches = dict(row.split("\0", 1) for row in listing.splitlines())
+            reading = "open PRs (gh pr list)"
+            result = subprocess.run(
+                [
+                    "gh",
+                    "pr",
+                    "list",
+                    "--state",
+                    "open",
+                    "--limit",
+                    "500",
+                    "--json",
+                    "number,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository",
+                ],
+                cwd=root,
+                env=_git_env(),
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                check=False,
+                timeout=45,
+            )
+            if result.returncode:
+                raise ValueError("gh pr list failed")
+            prs = json.loads(result.stdout)
+            if not isinstance(prs, list):
+                raise ValueError("not a PR list")
+            reading = "READY branch or receipt data"
+            warnings = _ready_warnings(prs, branches, common, receipts)
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        ValueError,
+        AttributeError,
+        KeyError,
+        TypeError,
+    ) as exc:
+        warnings = [f"cannot read {reading} ({type(exc).__name__})"]
+    for warning in warnings:
+        sys.stdout.write(f"WARN {prefix} {warning}\n")
+    if not warnings:
+        sys.stdout.write(
+            f"{prefix} OK, every READY PR on a local wt/* branch has its Stage 1 receipt\n"
+        )
+    return int(canary and bool(warnings))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=".")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--draft-receipt", action="store_true")
     modes.add_argument("--merge-receipt", metavar="SHA")
+    modes.add_argument("--ready-pr-receipts", action="store_true")
     parser.add_argument(
         "--base",
         help="Target branch on origin (default: main, or master for legacy repos)",
     )
     args = parser.parse_args()
+    if args.ready_pr_receipts:
+        return ready_pr_receipts(Path(args.repo).resolve())
     rc, top = _git(Path(args.repo), "rev-parse", "--show-toplevel")
     if rc != 0:
         if args.draft_receipt or args.merge_receipt:

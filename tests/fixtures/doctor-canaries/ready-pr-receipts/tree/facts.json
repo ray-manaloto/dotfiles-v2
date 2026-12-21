@@ -1,0 +1,16 @@
+{
+  "branches": {
+    "wt/demo": ""
+  },
+  "prs": [
+    {
+      "number": 7,
+      "headRefName": "wt/demo",
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseRefName": "main",
+      "isDraft": false,
+      "isCrossRepository": false
+    }
+  ],
+  "receipts": {}
+}

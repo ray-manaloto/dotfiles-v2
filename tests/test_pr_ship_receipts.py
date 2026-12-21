@@ -1083,6 +1083,8 @@ def test_one_gate_through_ship_and_finish(repo, tmp_path, gate_tools, merge):
     [
         ("hk.pkl", True),
         ("rumdl.toml", False),
+        ("docs/links.md", False),
+        ("README.md", False),
         ("tasks/py/schema_first_ast.py", True),
         ("unix/home/.config/mise/lib/mise_config_files.py", True),
         ("unix/home/.gemini/config/hooks/agy-code-review-guard.py", True),
@@ -1116,6 +1118,24 @@ def test_main_changes_gate_inputs_only(repo, gate_tools, name, rerun_suite):
     assert len(count.read_text().splitlines()) == (2 if rerun_suite else 1)
     assert len(Path(env["DOCTOR_CWD_LOG"]).read_text().splitlines()) == 2
     assert call("check") == 0
+
+
+def test_a_text_target_removed_on_main_needs_the_link_check(repo, tmp_path):
+    proof = load_module("pr_ship_receipts")
+    base = repo.commit("notes.txt", "notes\n")
+    repo.git("update-ref", "refs/heads/main", base)
+    source = repo.commit("README.md", "[Notes](notes.txt)\n")
+    receipt = tmp_path / "dotfiles-local-gates-v2"
+    receipt.write_text(source + "\n")
+    repo.git("checkout", "-q", "main")
+    repo.git("mv", "notes.txt", "moved.txt")
+    repo.git("commit", "-q", "-m", "rename notes")
+    repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    repo.git("checkout", "-q", "wt/demo")
+    repo.git("merge", "-q", "-m", "merge main", "origin/main")
+    head = repo.git("rev-parse", "HEAD")
+    assert list(proof.main_merge_sources(repo.work, head)) == [(source, base)]
+    assert not proof.gate_source(repo.work, receipt, head)
 
 
 def test_merged_receipt_uses_target_plan_and_git_directory(repo, tmp_path):
@@ -1308,6 +1328,49 @@ def test_retention_protects_the_original_review_through_consecutive_merges(
     stored[new] = {"commit_sha": new, "tree_sha": "t"}
     guard._write_receipts(common, new, stored)
     assert source not in guard._load_receipts(common)
+
+
+def test_ready_check_distinguishes_a_proven_merge_from_missing_evidence(repo, tmp_path):
+    source = repo.commit("f.txt", "reviewed\n")
+    repo.plan(EMPTY_TABLE)
+    repo.record(source, None)
+    _push_main_ahead(repo, tmp_path)
+    repo.git("merge", "-q", "-m", "merge main", "origin/main")
+    head = repo.git("rev-parse", "HEAD")
+    gh = tmp_path / "gh"
+    gh.write_text('#!/bin/sh\ncat "$READY_ROWS"\n')
+    gh.chmod(0o755)
+    rows = tmp_path / "ready.json"
+    repo.env.update(PATH=f"{tmp_path}:{repo.env['PATH']}", READY_ROWS=str(rows))
+    repo.env.pop("DOTFILES_DOCTOR_SCOPE", None)
+    repo.env.pop("DOTFILES_DOCTOR_CANARY", None)
+    row = {
+        "number": 7,
+        "headRefName": "wt/demo",
+        "headRefOid": head,
+        "isDraft": False,
+        "isCrossRepository": False,
+        "baseRefName": "main",
+    }
+
+    def warnings(*prs):
+        rows.write_text(json.dumps(prs))
+        result = repo.gate("--ready-pr-receipts")
+        assert result.returncode == 0, result.stderr
+        return [line for line in result.stdout.splitlines() if "WARN" in line]
+
+    assert not warnings(row)
+    other = dict(row, headRefOid="b" * 40)
+    assert not warnings(dict(other, isDraft=True), dict(other, isCrossRepository=True))
+    assert "#7 wt/demo" in warnings(other)[0]
+    assert warnings(dict(row, baseRefName="wt/parent"))
+    (repo.work / f".planning/{PLAN}/reviews/stage1.md").write_text("changed")
+    assert warnings(row)
+    assert warnings(*([dict(row, isDraft=True)] * 500))[0].startswith(
+        "WARN ready-pr-receipts: 500"
+    )
+    (repo.work / ".git/agy-code-review-receipt.json").write_text("malformed")
+    assert "cannot read" in warnings(row)[0]
 
 
 def test_pool_and_verification_stay_bound_to_original_head(repo, tmp_path):

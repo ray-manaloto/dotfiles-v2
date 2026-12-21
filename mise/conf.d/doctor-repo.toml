@@ -86,30 +86,12 @@ hint = "Restore the prepush_review.py call before the shipkit exec in tasks/pr/s
 # adapter (libexec/pr-draft/gh) runs `gh pr ready` only after the exact-head receipt check passes, so an open
 # non-draft same-repo PR on a wt/* branch is READY. Only branches with a local wt/* ref are judged: a guest-shipped
 # PR keeps its receipts in the guest's git common dir. The receipt condition is the merge check's
-# (pr_ship_receipts.py draft_receipt_error: the exact head with its review report); docs-only PRs need no Stage 2.
-# The store is read from its file (--slurpfile), never argv: kept wt/* tips can grow it past Linux's 128 KiB argument limit.
+# (pr_ship_receipts.py draft_receipt_error accepts a proven original after a merge of main).
+# Read the store directly, never through argv. Protected tips can grow it past the argument limit.
 [doctor.checks.ready-pr-receipts]
 description = "Warn-only, always passes (mise hides its output; `mise run doctor:explain ready-pr-receipts` prints it): every open READY (non-draft) PR on a local wt/* branch has the Stage 1 receipt the merge check needs (its own review report or a verified original after a merge of main) in the shared receipt store; skipped on CI and in repo scope"
 timeout = "60s"
-run = '''
-if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-}" = repo ]; then echo "ready-pr-receipts: skipped (CI or DOTFILES_DOCTOR_SCOPE=repo)"; exit 0; fi
-store="$(git rev-parse --path-format=absolute --git-common-dir)/agy-code-review-receipt.json"
-if [ ! -e "$store" ]; then store=/dev/null; elif ! jq -e 'type == "object"' "$store" >/dev/null 2>&1; then echo "WARN ready-pr-receipts: cannot read the receipt store"; exit 0; fi
-branches=$(git for-each-ref --format='%(refname:lstrip=2)' refs/heads/wt) || { echo "WARN ready-pr-receipts: cannot list local wt/* branches, READY receipts not checked"; exit 0; }
-local_wt=$(printf '%s' "$branches" | jq -Rsc 'split("\n") | map(select(. != ""))')
-prs=$(gh pr list --state open --limit 500 --json number,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository </dev/null 2>/dev/null) || { echo "WARN ready-pr-receipts: gh pr list failed, READY receipts not checked"; exit 0; }
-[ "$(printf '%s' "$prs" | jq length)" -lt 500 ] || echo "WARN ready-pr-receipts: 500 or more open PRs, only the first 500 were checked"
-missing=$(printf '%s' "$prs" | jq -r --argjson local "$local_wt" --slurpfile s "$store" '($s[0].receipts // {}) as $rc | .[] | select((.isDraft | not) and (.isCrossRepository | not) and (.headRefName as $b | $local | any(. == $b))) | select(($rc[.headRefOid].commit_sha // "") != .headRefOid or ($rc[.headRefOid].review_report | type) != "object") | [.number,.headRefName,.headRefOid,.baseRefName] | @tsv') || { echo "WARN ready-pr-receipts: could not compare PRs with the receipt store"; exit 0; }
-out=$(printf '%s\n' "$missing" | while read -r number branch sha base; do
-    [ -n "$number" ] || continue
-    if [ "$base" = main ] && wt=$(git for-each-ref --format='%(worktreepath)' "refs/heads/$branch") && [ -n "$wt" ] &&
-        (unset PLAN_ID; python3 -I -B tasks/py/pr_ship_receipts.py --repo "$wt" --merge-receipt "$sha" --base main) >/dev/null 2>&1; then
-        continue
-    fi
-    printf 'WARN ready-pr-receipts: #%s %s is READY at %.12s with no Stage 1 receipt for that head\n' "$number" "$branch" "$sha"
-done)
-if [ -n "$out" ]; then printf '%s\n' "$out"; else echo "ready-pr-receipts: OK, every READY PR on a local wt/* branch has its Stage 1 receipt"; fi
-'''
+run = "python3 -I -B tasks/py/pr_ship_receipts.py --ready-pr-receipts"
 hint = "Re-record Stage 1 (the guard's --record --review-report) for the named head in its worktree, and Stage 2 (--verify) unless it is docs-only, then ship it again with `~/.local/bin/dotfiles-sanctioned --slot pr:ship`. Details: `mise run doctor:explain ready-pr-receipts`."
 
 # Warn-only like worktree-stale: `ports:check --warn-only` prints WARN lines and always exits 0.
