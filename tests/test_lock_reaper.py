@@ -324,3 +324,16 @@ def test_lease_check_crash_with_expired_line_is_a_failure(
         ),
     )
     assert not lr.reap_leases("t", lease_py, check=True)
+
+
+def test_default_lease_py_is_the_reapers_own_checkout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("DOTFILES_V2_ROOT", raising=False)
+    found = lr.default_lease_py()
+    assert found is not None and found.is_file()
+    assert found.parent.parent.parent == Path(lr.__file__).resolve().parents[5]
+
+
+def test_git_subcommand_skips_value_options_attr_source() -> None:
+    assert lr.git_subcommand(["git", "--attr-source", "log", "commit"]) == "commit"

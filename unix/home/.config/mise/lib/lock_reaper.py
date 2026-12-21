@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import errno
 import fcntl
 import os
 import shutil
@@ -96,6 +97,9 @@ GIT_LOCATION_ENV = (
     "GIT_GRAFT_FILE",
     "GIT_REPLACE_REF_BASE",
     "GIT_SHALLOW_FILE",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_NO_REPLACE_OBJECTS",
 )
 
 
@@ -129,6 +133,8 @@ def git_subcommand(argv: list[str] | None) -> str | None:
             "--git-dir",
             "--work-tree",
             "--namespace",
+            "--attr-source",
+            "--super-prefix",
             "--config-env",
         ):
             i += 2
@@ -176,7 +182,7 @@ def _proc_scan(proc: str = "/proc") -> Scan:
                 with open(f"{base}/cmdline", "rb") as fh:
                     raw = fh.read()
                 git_argv[pid] = [
-                    a.decode("utf-8", "replace") for a in raw.split(b"\0") if a
+                    a.decode("utf-8", "replace") for a in raw.rstrip(b"\0").split(b"\0")
                 ] or None
             except OSError:
                 git_argv[pid] = None  # unreadable: not provably read-only
@@ -558,6 +564,9 @@ def reap_scratch_dir(caller: str, path: Path, check: bool, now: float) -> bool:
         out(caller, f"REMOVED {path}: {what}")
         return True
     except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTEMPTY):
+            out(caller, f"KEPT {path}: it changed during cleanup ({exc})")
+            return True
         out(caller, f"FAILED {path}: {exc}")
         return False
     finally:
@@ -645,13 +654,11 @@ def default_project_lock_root() -> Path:
 
 def default_lease_py() -> Path | None:
     """lease.py of the dotfiles-v2 checkout this reaper belongs to, never of the repo whose git locks are checked."""
-    here = Path(__file__).resolve()
-    roots = [os.environ.get("DOTFILES_V2_ROOT", "")]
-    if len(here.parents) > 4:
-        roots.append(str(here.parents[4]))
+    roots = [Path(r) for r in [os.environ.get("DOTFILES_V2_ROOT", "")] if r]
+    roots += list(Path(__file__).resolve().parents)
     for root in roots:
-        if root and (Path(root) / "tasks/py/lease.py").is_file():
-            return Path(root) / "tasks/py/lease.py"
+        if (root / "tasks/py/lease.py").is_file():
+            return root / "tasks/py/lease.py"
     return None
 
 
