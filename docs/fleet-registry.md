@@ -99,8 +99,12 @@ used layers that the next large image build needs; a scheduled run enforces it o
 `disk_warn_percent`, and only when the cache is over the cap (both re-checked right before the cap
 runs, after the earlier prunes), under the `docker-build` lock that
 Mac build sites hold through `mac_build_guard`, so a running build makes it skip instead of evicting
-warm layers. The pc timer does not pass the flag: pc builds run from another HOME or inside dev
-containers and share no lock with pc's reclaim. It removes no
+warm layers. The pc timer passes it too and runs hourly (#869, owner ruling 2026-12-20): pc builds run from
+another HOME or inside dev containers and share no lock with pc's reclaim, so a cap there can cost a running build
+warmth, never correctness; below `disk_warn_percent` the hourly run is a cheap check. `--cap-now` drops the disk-level
+condition (the cache must still be over the cap); only `pc:update` passes it, between stopping the containers and
+`omarchy update`, so the nightly snapshot captures a trimmed cache. Drop that step once the `pc-containerd-subvolume`
+row is green. It removes no
 container, image or volume of any kind, dangling images included. Its report lists the removal
 candidates an interactive `host:reclaim --apply` would take; for the full inventory and drift, run
 `fleet:status`. It exits 0 inside a dev container or on a machine that is not a fleet host (see
@@ -112,7 +116,18 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
 | Host | Declared in | When |
 |---|---|---|
 | Mac host and VM | `unix/home/.config/pitchfork/config.toml` (`[daemons.host-reclaim]`, cron) | Daily at 04:41 |
-| pc | `unix/home/.config/mise/config.pc.toml` (`host-reclaim` and `host-reclaim-timer`, installed as `~/.config/systemd/user/dev.mise.host-reclaim.service` and `dev.mise.host-reclaim-timer.timer` by `pc:apply-system`) | 30 min after boot, then daily |
+| pc | `unix/home/.config/mise/config.pc.toml` (`host-reclaim` and `host-reclaim-timer`, installed as `~/.config/systemd/user/dev.mise.host-reclaim.service` and `dev.mise.host-reclaim-timer.timer` by `pc:apply-system`); pc renders the pitchfork config as a template that leaves `[daemons.host-reclaim]` out, so systemd is its only scheduler | Hourly at :37 (+ up to 5 min), `Persistent=true` |
+
+### Event-driven and native BuildKit cleanup on pc (#869)
+
+- **After every image build.** The lock-step sync (`ctr-mac`, `ctr-pc`) and `container:up --project` on pc run
+  `tasks/py/build_cache_cleanup.py`: `buildx prune --max-used-space` (pc: `build_cache_max_used_gb` with
+  `exec.cachemount` records kept, skipped while any record is in use; Mac: 20 GB as before), then `image rm` of the
+  image the build replaced, only when it is dangling and no container uses it.
+- **Declared GC.** `config.pc.toml` declares `/etc/docker/daemon.json` with `builder.gc` (reserve 30GB, max 80GB =
+  the registry cap, min-free 100GB). It is runner-affecting: apply it with
+  `mise run pc:apply-system --apply --allow-runner-change` while the slots are idle; dockerd reads it at start, so
+  restart dockerd in a drained window. The live row `buildkit-gc-policy` compares `docker buildx inspect` with it.
 
 ### Maintenance umbrella
 

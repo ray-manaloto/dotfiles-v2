@@ -19,10 +19,14 @@ cron = { schedule = "0 17 3 * * *", retrigger = "finish" }
 # Daily disk reclaim at 04:41 with built-in prune tools, per the fleet registry (docs/fleet-registry.md).
 # `--scheduled` applies on this host only, never removes volumes, and skips inside dev containers.
 # `--enforce-cap` lets the BuildKit size cap run when disk use is at or above the warn threshold.
+# pc runs host:reclaim hourly from its systemd timer (config.pc.toml) and renders this file as a template, so the
+# tera tags below (inside TOML comments, so the raw file stays valid TOML) leave this daemon out there (#869).
+# {% if not 'pc' in mise_env | default(value=[]) %}
 [daemons.host-reclaim]
 run = 'command -v mise >/dev/null || . "$HOME/.config/pitchfork/mise-missing.sh" || exit 78; mise -C ~ run host:reclaim --scheduled --enforce-cap'
 mise = true
 cron = { schedule = "0 41 4 * * *", retrigger = "finish" }
+# {% endif %}
 
 # Hourly trigger for the daily maintenance umbrella (host:prune --apply plus agentsview retention). The
 # task runs only when due: last success 20h+ old and before the latest DOTFILES_MAINTENANCE_HOUR slot (default

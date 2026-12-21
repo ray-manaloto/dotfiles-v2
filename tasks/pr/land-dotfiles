@@ -79,21 +79,63 @@ try:
     cfg = os.path.realpath(os.path.join(home, ".config", "mise"))
     if cfg != main_root and not cfg.startswith(main_root + os.sep):
         skip("~/.config/mise does not resolve into the main checkout")
+    def legacy_oc_symlink(home_dir, root_dir):
+        oc_path = os.path.join(home_dir, ".config", "opencode", "opencode.json")
+        if not os.path.islink(oc_path):
+            return None, ""
+        raw = os.readlink(oc_path)
+        if not os.path.isabs(raw):
+            raw = os.path.join(os.path.dirname(oc_path), raw)
+        norm = os.path.normpath(raw)
+        expected = os.path.normpath(os.path.join(root_dir, "unix", "home", ".config", "opencode", "opencode.json"))
+        expected_real = os.path.normpath(os.path.join(os.path.realpath(root_dir), "unix", "home", ".config", "opencode", "opencode.json"))
+        if norm in (expected, expected_real) or os.path.realpath(norm) == expected_real:
+            return oc_path, norm
+        return None, ""
+    def has_oc_merge(entries_list):
+        return any(
+            e.get("path") == "~/.config/opencode/opencode.json" and e.get("edit")
+            for e in entries_list
+        )
     es = entries()
     for w in sorted("%s=%s" % (label(e), e.get("state")) for e in es if e.get("state") == "source_missing"):
         print("WARN dotfile source missing (dot apply cannot fix it): %s" % w)
     before = named(es, FAIL_STATES)
+    oc_link, oc_norm = legacy_oc_symlink(home, main_root) if has_oc_merge(es) else (None, "")
+    if oc_link is not None:
+        before = sorted(set(before) | {"~/.config/opencode/opencode.json=legacy_symlink"})
     if not before:
         print("OK dotfiles already match the rendered sources")
         sys.exit(0)
     if not apply:
         print("FAIL dotfiles differ from the rendered sources: %s%s" % (", ".join(before), hint(before)))
         sys.exit(1)
+    # Mac sync skips [bootstrap.hooks.pre-dotfiles]: transition a legacy checkout symlink before merge=true applies.
+    if oc_link is not None:
+        if os.path.isfile(oc_link):
+            import tempfile
+            fd, tmp_oc = tempfile.mkstemp(prefix="opencode.json.", dir=os.path.dirname(oc_link))
+            try:
+                with open(oc_link, "rb") as src, os.fdopen(fd, "wb") as dst:
+                    dst.write(src.read())
+                os.chmod(tmp_oc, 0o600)
+                os.replace(tmp_oc, oc_link)
+            except BaseException:
+                os.unlink(tmp_oc)
+                raise
+        elif not os.path.exists(oc_link):
+            os.unlink(oc_link)
+        else:
+            raise RuntimeError("legacy symlink %s points to a non-regular file (%s)" % (oc_link, oc_norm))
     p = sh("mise", "-C", home, "dot", "apply")
     if p.returncode:
         print("FAIL dot apply failed (rc %d): %s" % (p.returncode, (p.stderr or p.stdout).strip()[-300:]))
         sys.exit(1)
-    after = named(entries(), FAIL_STATES)
+    after_es = entries()
+    after = named(after_es, FAIL_STATES)
+    still_link, _ = legacy_oc_symlink(home, main_root) if has_oc_merge(after_es) else (None, "")
+    if still_link is not None:
+        after = sorted(set(after) | {"~/.config/opencode/opencode.json=legacy_symlink"})
     if after:
         print("FAIL still differ after dot apply: %s%s" % (", ".join(after), hint(after)))
         sys.exit(1)

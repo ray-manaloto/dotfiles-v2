@@ -961,7 +961,8 @@ up_pc() {
 		project_args=(-v "${name}-build:/build" -v "${name}-board:/home/dev/.config/board"
 			-v "${name}-claude:/home/dev/.claude" -v "${name}-codex:/home/dev/.codex"
 			-v "${name}-opencode:/home/dev/.local/share/opencode" -v "${name}-zcode:/home/dev/.zcode"
-			-v "${name}-tailscale:/home/dev/.local/state/tailscale")
+			-v "${name}-tailscale:/home/dev/.local/state/tailscale"
+			--mount "type=volume,src=${name}-agy,dst=/home/dev/.gemini/antigravity-cli,volume-nocopy")
 	fi
 	local cuda="${usage_cuda:-false}"
 	if [[ -n ${project_repo} ]]; then
@@ -1134,10 +1135,10 @@ up_pc() {
 		start_existing_container "${existing_snapshot}" "${pc_docker[@]}" || return 1
 	fi
 
-	if [[ -n ${project_repo} ]]; then
-		"${pc_docker[@]}" exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${guest_id}" \
-			/bin/sh -ec 'chown dev:dev /home/dev/.gemini/antigravity-cli && chmod 700 /home/dev/.gemini/antigravity-cli' || return 1
-	fi
+	# A new agy volume mounts root-owned (volume-nocopy); hand it to dev. A guest created before the dotfiles-v2
+	# guest had the volume may lack the folder: nothing to hand over then.
+	"${pc_docker[@]}" exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${guest_id}" \
+		/bin/sh -ec 'd=/home/dev/.gemini/antigravity-cli; [ ! -d "$d" ] || { chown dev:dev "$d" && chmod 700 "$d"; }' || return 1
 	ensure_tailscale_container "${ts_hostname}" "${pc_docker[@]}"
 	run_phase2_bootstrap "${pc_docker[@]}"
 	ensure_project_checkout "${pc_docker[@]}"
@@ -1154,12 +1155,21 @@ up_pc() {
 	previous_id=""
 	stopped_guest_id=""
 	commit_guest_env
+	local old_image=""
 	if [[ ${old_id} != none ]]; then
+		old_image="$("${pc_docker[@]}" inspect --format '{{.Image}}' "${old_id}" 2>/dev/null)" || old_image=""
 		"${pc_docker[@]}" rm "${old_id}" >/dev/null || return 1
 	fi
 	mv -f "${meta_tmp}" "${meta_file}" || return 1
 	meta_tmp=""
 	clear_pending_recreate
+	if [[ -n ${project_repo} ]]; then
+		# #869: cap pc's build cache at the registry value and drop the image this rebuild replaced (the lock-step
+		# sync does the same for the dotfiles-v2 guest). From the tree this script runs from; never fails the bring-up.
+		python3 -I -B "$(cd "$(dirname "${BASH_SOURCE[0]}")/../py" && pwd)/build_cache_cleanup.py" --host pc \
+			--previous "${old_image}" -- "${pc_docker[@]}" </dev/null ||
+			echo "container:up: WARN post-build cache cleanup failed (see above); the hourly host:reclaim retries" >&2
+	fi
 	if [[ -n ${project_repo} ]]; then
 		# A recreated guest has new Tailscale SSH host keys: refresh the operator's known_hosts entry, verified
 		# against the guest itself. Without a recreate a changed key is refused. Never fails the bring-up.
@@ -1285,6 +1295,7 @@ up_mac() {
 			-v "${name}-opencode:/home/dev/.local/share/opencode" \
 			-v "${name}-zcode:/home/dev/.zcode" \
 			-v "${name}-tailscale:/home/dev/.local/state/tailscale" \
+			--mount "type=volume,src=${name}-agy,dst=/home/dev/.gemini/antigravity-cli,volume-nocopy" \
 			"${want_image}")" || return 1
 	else
 		# Same image: its mise already meets this tree's floor, so the running guest can take the new checkout.
@@ -1292,6 +1303,8 @@ up_mac() {
 		start_existing_container "${existing_snapshot}" env -u DOCKER_HOST docker --context desktop-linux || return 1
 	fi
 
+	env -u DOCKER_HOST docker --context desktop-linux exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${guest_id}" \
+		/bin/sh -ec 'd=/home/dev/.gemini/antigravity-cli; [ ! -d "$d" ] || { chown dev:dev "$d" && chmod 700 "$d"; }' || return 1
 	ensure_tailscale_container "${ts_hostname}" env -u DOCKER_HOST docker --context desktop-linux
 	run_phase2_bootstrap env -u DOCKER_HOST docker --context desktop-linux
 	[[ "$(env -u DOCKER_HOST docker --context desktop-linux inspect --format '{{.State.Running}}' "${guest_id}")" == true ]] || return 1

@@ -32,6 +32,7 @@ SCHEDULED = [
     "llvm",
     "gha-runner",
     "images",
+    "apm-catalog",
 ]
 # Runs on the 1st: every codex-marketplaces bump re-prompts Codex hook approval for the whole plugin.
 MONTHLY = ["codex-marketplaces"]

@@ -612,7 +612,7 @@ def pr_view(args, repo: str) -> dict:
             "-R",
             repo,
             "--json",
-            "state,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,mergeCommit,url,isCrossRepository,files,commits",
+            "state,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,mergeCommit,url,isCrossRepository,files,commits,author",
         ]
     )
 
@@ -866,6 +866,14 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
         return {"kind": "skipped", "detail": "private repository (no patches are sent)"}
     if view.get("isCrossRepository"):
         return {"kind": "skipped", "detail": "fork PR (the workflow declines forks)"}
+    # gh pr view spells the workflow's ray-manaloto-mise-upgrade[bot] as an App.
+    # Do not dispatch a paid fallback for a deliberately skipped automatic review.
+    author = view.get("author") or {}
+    if (
+        author.get("is_bot") is True
+        and author.get("login") == "app/ray-manaloto-mise-upgrade"
+    ):
+        return {"kind": "skipped", "detail": "mise upgrade worker PR (D61)"}
     paths = [f.get("path", "") for f in view.get("files") or []]
     if paths and len(paths) < 100 and all(openai_ignores(p) for p in paths):
         return {"kind": "skipped", "detail": "docs-only change (workflow paths filter)"}

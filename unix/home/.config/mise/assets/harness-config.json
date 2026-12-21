@@ -55,6 +55,13 @@
         ],
         "reason": "settings-reference.md: a ~/.claude.json value of these keys applies only when no settings file sets it, so a copy is inert while ~/.claude/settings.json renders the key."
       }
+    },
+    {
+      "harness": "opencode",
+      "file": "~/.config/opencode/opencode.json",
+      "format": "json",
+      "govern": "all",
+      "reason": "OpenCode user settings moved from a repo symlink to a merge=true fragment (assets/opencode/common.json); every live key must come from a declared fragment so unmanaged edits cannot persist."
     }
   ],
   "allowlist": [

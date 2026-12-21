@@ -80,6 +80,11 @@ files = ["unix/home/.config/mise/config.macos.toml"]
 plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" herdr-mods plan'
 apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" herdr-mods apply'
 
+[deps.apm-catalog.upgrade]
+files = ["unix/home/.config/mise/assets/apm/apm.yml"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" apm-catalog plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" apm-catalog apply'
+
 # Dependency updates: `mise upgrade --pr` opens one pull request per group below, from the mise-upgrade
 # workflow (.github/workflows/mise-upgrade.yml, docs/deps/upgrade-prs.md). The first group that matches a
 # package takes it, and the first tool group in a directory also takes the skill updates, so `tools` comes first
@@ -195,6 +200,12 @@ breaking = "separate"
 [upgrade_prs.groups.codex-marketplaces]
 codex-marketplaces = ["*"]
 
+# Moves the pinned ray-manaloto/skills/catalog semver tag in unix/home/.config/mise/assets/apm/apm.yml (owner repo, no age wait).
+[upgrade_prs.groups.apm-catalog]
+apm-catalog = ["*"]
+minimum_release_age = "0s"
+breaking = "separate"
+
 [task_config]
 includes = ["tasks", "unix/home/.config/mise/tasks"]
 # dotfiles-sanctioned runs tasks from a pinned copy of origin/main; the caller worktree is the task cwd (data).
@@ -276,7 +287,7 @@ description = "Refuse private paths in tracked files, given files, or outgoing c
 env = { PRIVATE_PATTERNS = "{{ vars.private_home }}\n/Users/{{ vars.private_user }}/\n/home/{{ vars.private_user }}/" }
 usage = '''
 flag "--outgoing" help="Scan outgoing commits; without hook input use HK range or unpushed refs"
-flag "--hook-args <hook_args>" help="Pre-push remote name and URL (passed by hk with hook stdin)"
+flag "--hook-args <hook_args>" help="Pre-push remote name and URL (passed by hk with hook stdin); stdin is read only with this flag"
 arg "[file]" var=#true help="Files to scan; default every tracked file"
 '''
 run = "python3 -I -B tasks/py/privacy_scan.py"

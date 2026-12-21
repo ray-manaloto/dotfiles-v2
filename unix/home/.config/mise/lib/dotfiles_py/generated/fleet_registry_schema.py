@@ -102,6 +102,10 @@ class FleetAdmission(BaseModel):
     """
     Hold while macOS idle plus nice CPU is below this percent.
     """
+    mem_available_min: Annotated[StrictFloat, Field(ge=0.0, le=100.0)]
+    """
+    gate:slot holds while Linux available memory (MemAvailable, narrowed by a cgroup v2 memory.max) is below this percent of the total.
+    """
     load_factor: Annotated[StrictFloat, Field(ge=0.0)]
     """
     agents:launch holds while the 1-minute load average exceeds this multiple of the core count.
@@ -132,7 +136,7 @@ class FleetRetention(BaseModel):
     """
     build_cache_max_used_gb: Annotated[StrictInt, Field(ge=1)]
     """
-    BuildKit cache size cap (`docker buildx prune --max-used-space`), least recently used first; it can take records younger than the age bound, so it runs only on an interactive --apply, or on a scheduled run with --enforce-cap when disk use is at or above disk_warn_percent.
+    BuildKit cache size cap (`docker buildx prune --max-used-space`), least recently used first; it can take records younger than the age bound, so it runs only on an interactive --apply, on a scheduled run with --enforce-cap when disk use is at or above disk_warn_percent, or on a scheduled run with --cap-now (the pc:update window) at any disk use. pc's post-build cleanup caps at the same value.
     """
     tart_cache_older_than_days: Annotated[StrictInt, Field(ge=1)]
     """

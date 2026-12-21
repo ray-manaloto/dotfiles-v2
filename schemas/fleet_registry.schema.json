@@ -88,6 +88,7 @@
         "psi_mem_max",
         "mem_level_max",
         "cpu_available_min",
+        "mem_available_min",
         "load_factor"
       ],
       "properties": {
@@ -110,6 +111,12 @@
           "type": "number",
           "minimum": 0,
           "description": "Hold while macOS idle plus nice CPU is below this percent."
+        },
+        "mem_available_min": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "gate:slot holds while Linux available memory (MemAvailable, narrowed by a cgroup v2 memory.max) is below this percent of the total."
         },
         "load_factor": {
           "type": "number",
@@ -150,7 +157,7 @@
         "build_cache_max_used_gb": {
           "type": "integer",
           "minimum": 1,
-          "description": "BuildKit cache size cap (`docker buildx prune --max-used-space`), least recently used first; it can take records younger than the age bound, so it runs only on an interactive --apply, or on a scheduled run with --enforce-cap when disk use is at or above disk_warn_percent."
+          "description": "BuildKit cache size cap (`docker buildx prune --max-used-space`), least recently used first; it can take records younger than the age bound, so it runs only on an interactive --apply, on a scheduled run with --enforce-cap when disk use is at or above disk_warn_percent, or on a scheduled run with --cap-now (the pc:update window) at any disk use. pc's post-build cleanup caps at the same value."
         },
         "tart_cache_older_than_days": {
           "type": "integer",

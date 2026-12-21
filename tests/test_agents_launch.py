@@ -348,6 +348,7 @@ def test_resource_admission_admits_under_low_pressure() -> None:
         ({"mem_level": 4.0}, 1.0, "memory pressure level 4"),
         ({"psi_cpu": 90.0}, 1.0, "psi-cpu 90.0%"),
         ({"cpu_available": 7.9}, 1.0, "idle+nice 7.9%"),
+        ({"mem_available": 14.9}, 1.0, "available memory 14.9%"),
         ({"disk_percent": 95.0}, 1.0, "disk 95% used"),
         ({}, 17.0, "exceeds 2x 8 cores"),
         ({}, None, "load average unavailable"),
@@ -401,13 +402,14 @@ def test_resource_admission_uses_the_gate_reason_when_no_metric_names_it() -> No
 def test_parse_gate_signals_reads_the_status_line() -> None:
     text = (
         "slots dir: /x (load 3.5 (0.4/core, advisory), cpu idle+nice 12.5%, cpu-psi 80.0%, "
-        "mem-psi 20.0%, mem-pressure-level 2; disk / 50% used (fail at 95%); admission: open; 3 lanes)\n"
+        "mem-psi 20.0%, mem-available 63.5%, mem-pressure-level 2; disk / 50% used (fail at 95%); admission: open; 3 lanes)\n"
     )
     assert al.parse_gate_signals(text) == {
         "load": 3.5,
         "cpu_available": 12.5,
         "psi_cpu": 80.0,
         "psi_mem": 20.0,
+        "mem_available": 63.5,
         "mem_level": 2.0,
         "disk_percent": 50.0,
     }
@@ -1491,6 +1493,7 @@ GOOD_ADMISSION = {
     "psi_mem_max": 25,
     "mem_level_max": 4,
     "cpu_available_min": 8,
+    "mem_available_min": 15,
     "load_factor": 2,
 }
 

@@ -48,6 +48,29 @@ checksum_source = "mise-versions"
 url = "https://github.com/vercel-labs/agent-browser/releases/download/v0.45.1/agent-browser-darwin-arm64"
 url_api = "https://api.github.com/repos/vercel-labs/agent-browser/releases/assets/882858427"
 
+[[tools.apm]]
+version = "1.0.0"
+backend = "github:microsoft/apm"
+specifiers = ["1.0.0"]
+
+[tools.apm."platforms.linux-arm64"]
+checksum = "sha256:c479ba3047cee416cae30689239d6ea4ed38d5eada3a7bf71da2d76b44d7c25b"
+checksum_source = "mise-versions"
+url = "https://github.com/microsoft/apm/releases/download/v1.0.0/apm-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/microsoft/apm/releases/assets/902690930"
+
+[tools.apm."platforms.linux-x64"]
+checksum = "sha256:19e4091189cbd644d55b9371a9b5f6b55a627b974d7ca3c59d1176e979e7a50d"
+checksum_source = "mise-versions"
+url = "https://github.com/microsoft/apm/releases/download/v1.0.0/apm-linux-x86_64.tar.gz"
+url_api = "https://api.github.com/repos/microsoft/apm/releases/assets/902690942"
+
+[tools.apm."platforms.macos-arm64"]
+checksum = "sha256:0affcf7bef171c4725374c6b02b4f48d66a9a5b247c6b8b4b5a2ab605b52671f"
+checksum_source = "mise-versions"
+url = "https://github.com/microsoft/apm/releases/download/v1.0.0/apm-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/microsoft/apm/releases/assets/902690943"
+
 [[tools."aqua:anthropics/anthropic-cli"]]
 version = "2.22.0"
 backend = "aqua:anthropics/anthropic-cli"
