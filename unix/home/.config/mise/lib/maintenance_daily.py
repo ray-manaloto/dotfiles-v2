@@ -51,8 +51,8 @@ STEPS: tuple[tuple[str, bool, str], ...] = (
     (
         "host:prune",
         True,
-        "run `mise run host:prune --apply` and fix the first ERROR/FAILED/BLOCKED line; a Permission denied "
-        "under the mise cache is the mise-cache-writable doctor row (its message prints the sudo chown line)",
+        "run `mise run host:prune --apply` and fix the first ERROR/FAILED/BLOCKED line; mise cache entries another user owns "
+        "are a WARN line, not a failure, and the mise-cache-writable doctor row prints their sudo chown fix",
     ),
     (
         "maintenance:agentsview-retention",
@@ -69,8 +69,8 @@ STEPS: tuple[tuple[str, bool, str], ...] = (
 )
 
 RECLAIM_FIX = (
-    "run `mise run host:reclaim --apply` and read its FAILED line; a mise_cache Permission denied is the "
-    "mise-cache-writable doctor row"
+    "run `mise run host:reclaim --apply` and read its FAILED line; mise cache entries another user owns skip "
+    "mise_cache (not a failure) and the mise-cache-writable doctor row prints their sudo chown fix"
 )
 
 
