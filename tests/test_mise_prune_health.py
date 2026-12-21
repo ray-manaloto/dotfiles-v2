@@ -214,3 +214,26 @@ def test_installs_root_follows_mise_precedence(tmp_path: Path, monkeypatch) -> N
     assert DOC.mise_installs_dir() == (
         Path.home() / ".local" / "share" / "mise" / "installs"
     )
+
+
+def test_receipt_spelled_through_a_symlinked_data_dir_is_not_stale(
+    tmp_path: Path,
+) -> None:
+    """#1233: a guest's ~/.local/share/mise -> /opt/mise; a receipt naming the Python through the link
+    names a valid install (mise prunes fine), while a link to a Python outside installs/python stays stale."""
+    real = tmp_path / "opt-mise"
+    installs = real / "installs"
+    _python(installs, "3.13.18")
+    alias = tmp_path / "home-share-mise"
+    alias.symlink_to(real)
+    via_link = str(alias / "installs" / "python" / "3.13.18" / "bin" / "python")
+    outside = tmp_path / "elsewhere" / "bin" / "python"
+    outside.parent.mkdir(parents=True)
+    outside.write_text("", encoding="utf-8")
+    ok = _receipt(installs, "pypi-kaggle", "2.2.5~uv~link", via_link)
+    bad = _receipt(installs, "pypi-modal", "1.7.1~uv~out", str(outside))
+
+    stale = DOC.stale_python_receipts(installs)
+
+    assert {path for path, _target in stale} == {bad}
+    assert ok not in dict(stale)
