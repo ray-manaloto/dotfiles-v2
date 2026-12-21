@@ -101,13 +101,25 @@ def bound_mac_build_lock_wait(env: MutableMapping[str, str] | None = None) -> No
     _cap_lock_wait(target)
 
 
+def effective_step_timeout(env: MutableMapping[str, str] | None = None) -> float:
+    """The step timeout run_step applies: DOTFILES_LOCKSTEP_STEP_TIMEOUT when valid, else STEP_TIMEOUT_S."""
+    source: MutableMapping[str, str] = os.environ if env is None else env
+    try:
+        value = float(source.get("DOTFILES_LOCKSTEP_STEP_TIMEOUT", STEP_TIMEOUT_S))
+    except ValueError:
+        return float(STEP_TIMEOUT_S)
+    return value if 0 < value < float("inf") else float(STEP_TIMEOUT_S)
+
+
 def _cap_lock_wait(env: MutableMapping[str, str]) -> None:
+    # At most a quarter of the effective step timeout, so the build keeps most of the step's budget.
+    cap = min(float(MAC_BUILD_LOCK_WAIT_S), effective_step_timeout(env) / 4)
     try:
         current = float(env.get(MAC_BUILD_LOCK_WAIT_ENV, ""))
     except ValueError:
         current = float("inf")
-    if not 0 <= current <= MAC_BUILD_LOCK_WAIT_S:
-        env[MAC_BUILD_LOCK_WAIT_ENV] = str(MAC_BUILD_LOCK_WAIT_S)
+    if not 0 <= current <= cap:
+        env[MAC_BUILD_LOCK_WAIT_ENV] = f"{cap:g}"
 
 
 # Owner decision 2026-12-19: at most two guest `mise doctor project` runs at once; each run's guest doctors share
@@ -2785,11 +2797,18 @@ def cmd_trigger(args: argparse.Namespace) -> int:
         sys.stdout.write(f"sync:all: {GUEST_OWNER_LINE}\n")
         return 0
     state = state_dir()
-    tmp = state / f".dirty.{os.getpid()}"
-    tmp.write_text(
-        _dirty_payload(args.sha, Path(args.root), args.ref), encoding="utf-8"
-    )
-    os.replace(tmp, dirty_path())
+    if getattr(args, "resume", False):
+        # docker:desktop-converge re-issues a trigger that landed while it held runner.lock. The dirty marker is
+        # the trigger: never rewrite it (a newer pr:land may have written it since), and with none left a runner
+        # already took it.
+        if not dirty_path().exists():
+            return 0
+    else:
+        tmp = state / f".dirty.{os.getpid()}"
+        tmp.write_text(
+            _dirty_payload(args.sha, Path(args.root), args.ref), encoding="utf-8"
+        )
+        os.replace(tmp, dirty_path())
     try:
         warn_last(Path(args.root), sys.stderr)
     except Exception as exc:
@@ -3284,6 +3303,11 @@ def main(argv: list[str] | None = None) -> int:
     p = add("trigger", cmd_trigger)
     p.add_argument("--ref", default="main")
     p.add_argument("--sha", default="")
+    p.add_argument(
+        "--resume",
+        action="store_true",
+        help="Start a runner for the existing dirty marker without rewriting it",
+    )
     p = add("runner", cmd_runner)
     p.add_argument("--ref", default="main")
     p.add_argument("--lock-fd", type=int, required=True)

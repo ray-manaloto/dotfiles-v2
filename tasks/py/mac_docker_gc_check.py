@@ -86,7 +86,13 @@ def main() -> int:
         )
         return 0
     declared = json.loads(ASSET.read_text(encoding="utf-8"))
-    running = docker_desktop.engine_running()
+    status = docker_desktop.desktop_status()
+    if status is None:
+        say(
+            "FAIL mac-docker-gc-policy: cannot read `docker desktop status`, so the running engine cannot be checked"
+        )
+        return 1
+    running = status == "running"
     # The engine check waits for Docker Desktop; the declared file must be live either way.
     drift = (docker_desktop.live_drift if running else docker_desktop.file_only_drift)(
         declared

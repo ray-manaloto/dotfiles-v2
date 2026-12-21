@@ -397,20 +397,21 @@ def test_converge_holds_runner_lock_only_for_the_restart_and_hands_off_a_trigger
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # released afterwards
     finally:
         os.close(fd)
+    # `trigger --resume` starts a runner for the marker as it stands: no rewrite, so a newer pr:land trigger's
+    # sha and CI setting survive (the runner reads them from the marker).
     assert [
-        "mise",
-        "-C",
+        "python3",
+        "-I",
+        "-B",
+        "/repo/tasks/py/lockstep_sync.py",
+        "trigger",
+        "--root",
         "/repo",
-        "run",
-        "sync:all",
-        "--trigger",
         "--ref",
         "main",
+        "--resume",
     ] in calls
-    # No --sha: re-writing the marker with the old sha could undo a newer pr:land trigger.
-    assert not any("--sha" in c for c in calls)
-    # The re-issued trigger keeps the marker's CI gate setting.
-    assert envs[-1] == {"DOTFILES_LOCKSTEP_REQUIRE_CI": "0"}
+    assert envs[-1] is None
     assert "handed the lock-step trigger" in capsys.readouterr().out
 
 

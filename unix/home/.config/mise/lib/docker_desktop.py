@@ -336,22 +336,21 @@ def _handoff_trigger() -> None:
             "WARN docker:desktop-converge: a lock-step trigger arrived during the window; run: mise run sync:all --trigger"
         )
         return
+    # `trigger --resume` starts a runner for the marker as it stands and never rewrites it, so a newer pr:land
+    # trigger written after the read above keeps its sha, ref and CI setting (the runner reads them from it).
     argv = [
-        "mise",
-        "-C",
+        "python3",
+        "-I",
+        "-B",
+        str(Path(repo) / "tasks/py/lockstep_sync.py"),
+        "trigger",
+        "--root",
         repo,
-        "run",
-        "sync:all",
-        "--trigger",
         "--ref",
         str(marker.get("ref") or "main"),
+        "--resume",
     ]
-    # No --sha: `--trigger` rewrites the dirty marker, and a newer pr:land may have written it since it was read
-    # here. Without a sha the runner syncs the ref's tip, which is never older than any trigger.
-    env = None
-    if marker.get("require_ci") is not None:
-        env = {"DOTFILES_LOCKSTEP_REQUIRE_CI": str(marker["require_ci"])}
-    rc, out = run(argv, timeout=120, env=env)
+    rc, out = run(argv, timeout=120)
     say(
         f"docker:desktop-converge: handed the lock-step trigger that arrived during the window to sync:all (rc={rc})"
     )
@@ -577,7 +576,8 @@ def converge(check: bool, strict: bool) -> int:
             )
             return 1
         if engine_drift(declared, inspect):
-            if needs_update and (late := session_blockers()):
+            # Re-read sessions right before every restart: one may have opened since the last check.
+            if late := session_blockers():
                 return defer(late, strict)
             rc, out = run(
                 ["docker", "desktop", "restart", "--timeout", str(WAIT_S)],

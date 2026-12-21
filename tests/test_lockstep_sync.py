@@ -3077,13 +3077,40 @@ def test_a_rerun_whose_detached_child_keeps_stdout_open_does_not_hang(
         ("0", "0"),
         ("x", "900"),
         ("-5", "900"),
+        # A shorter step timeout shortens the cap with it: a quarter of 600 s.
+        ("step=600", "150"),
     ],
 )
 def test_lock_step_caps_the_mac_build_lock_wait_inside_its_step_timeout(
     given, want
 ) -> None:
     mod = _load_lockstep()
-    env = {} if given is None else {mod.MAC_BUILD_LOCK_WAIT_ENV: given}
+    if given == "step=600":
+        env = {"DOTFILES_LOCKSTEP_STEP_TIMEOUT": "600"}
+    else:
+        env = {} if given is None else {mod.MAC_BUILD_LOCK_WAIT_ENV: given}
     mod.bound_mac_build_lock_wait(env)
     assert env[mod.MAC_BUILD_LOCK_WAIT_ENV] == want
     assert mod.MAC_BUILD_LOCK_WAIT_S < mod.STEP_TIMEOUT_S / 2
+
+
+def test_trigger_resume_never_rewrites_the_dirty_marker(lk: Env) -> None:
+    """docker:desktop-converge re-issues a trigger with --resume: the marker a newer pr:land wrote stays as is."""
+    marker = lk.state / "dotfiles-v2/lockstep/dirty"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    body = '{"root": "/x", "ref": "main", "sha": "newer", "require_ci": "0"}'
+    marker.write_text(body, encoding="utf-8")
+    lock = marker.parent / "runner.lock"
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(
+        fd, fcntl.LOCK_EX | fcntl.LOCK_NB
+    )  # a runner is busy: resume spawns nothing
+    try:
+        res = lk.run("trigger", "--resume")
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert marker.read_text(encoding="utf-8") == body
+    finally:
+        os.close(fd)
+    marker.unlink()
+    res = lk.run("trigger", "--resume")
+    assert res.returncode == 0 and not marker.exists()
