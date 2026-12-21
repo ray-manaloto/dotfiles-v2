@@ -8,7 +8,7 @@ Claude needs no render). Rendered per harness by `mise run agents:permissions`:
 - Codex: `unix/home/.codex/rules/parity.rules`, one `forbidden` prefix_rule per Claude deny and ask that has an argv
   prefix form. Codex runs `approval_policy = "never"`, so an ask becomes forbidden (owner ruling 2026-12-20, D164).
 - OpenCode: `permissions` (`shell *` allow, so unmatched commands still run) and one `policies` hard deny per Claude
-  deny and ask in `unix/home/.config/opencode/opencode.json`.
+  deny and ask in `unix/home/.config/mise/assets/opencode/common.json` (merged into opencode.json).
 
 Every harness is then evaluated on every command of `claude-permission-corpus.json`: Claude with the corpus model,
 agy and OpenCode with models of their documented matching, and Codex with a model of execpolicy that is
@@ -49,7 +49,7 @@ AGY = ASSETS / "gemini/antigravity-settings.json"
 CODEX_DIR = REPO / "unix/home/.codex/rules"
 CODEX = CODEX_DIR / "parity.rules"
 CODEX_HAND = (CODEX_DIR / "guards.rules", CODEX_DIR / "workflow.rules")
-OPENCODE = REPO / "unix/home/.config/opencode/opencode.json"
+OPENCODE = ASSETS / "opencode/common.json"
 GAPS = ASSETS / "harness-permission-parity.json"
 
 
@@ -63,7 +63,7 @@ def set_root(root: Path) -> None:
     CODEX_DIR = REPO / "unix/home/.codex/rules"
     CODEX = CODEX_DIR / "parity.rules"
     CODEX_HAND = (CODEX_DIR / "guards.rules", CODEX_DIR / "workflow.rules")
-    OPENCODE = REPO / "unix/home/.config/opencode/opencode.json"
+    OPENCODE = ASSETS / "opencode/common.json"
     GAPS = ASSETS / "harness-permission-parity.json"
 
 

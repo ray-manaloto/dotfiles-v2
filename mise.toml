@@ -80,6 +80,11 @@ files = ["unix/home/.config/mise/config.macos.toml"]
 plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" herdr-mods plan'
 apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" herdr-mods apply'
 
+[deps.apm-catalog.upgrade]
+files = ["unix/home/.config/mise/assets/apm/apm.yml"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" apm-catalog plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" apm-catalog apply'
+
 # Dependency updates: `mise upgrade --pr` opens one pull request per group below, from the mise-upgrade
 # workflow (.github/workflows/mise-upgrade.yml, docs/deps/upgrade-prs.md). The first group that matches a
 # package takes it, and the first tool group in a directory also takes the skill updates, so `tools` comes first
@@ -194,6 +199,12 @@ breaking = "separate"
 # Monthly (the workflow's monthly cron): every bump re-prompts Codex hook approval.
 [upgrade_prs.groups.codex-marketplaces]
 codex-marketplaces = ["*"]
+
+# Moves the pinned ray-manaloto/skills/catalog semver tag in unix/home/.config/mise/assets/apm/apm.yml (owner repo, no age wait).
+[upgrade_prs.groups.apm-catalog]
+apm-catalog = ["*"]
+minimum_release_age = "0s"
+breaking = "separate"
 
 [task_config]
 includes = ["tasks", "unix/home/.config/mise/tasks"]

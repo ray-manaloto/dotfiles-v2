@@ -4,7 +4,6 @@
       "astral-sh": "astral-sh/claude-code-plugins",
       "claude-community": "anthropics/claude-plugins-community",
       "claude-plugins-official": "anthropics/claude-plugins-official",
-      "dotfiles": "ray-manaloto/dotfiles",
       "egm": "google/elephant-goldfish-model",
       "gemini-skills": "google-gemini/gemini-skills",
       "graphify": "Graphify-Labs/graphify-claude-plugin",
@@ -36,8 +35,7 @@
       "plugin-dev@claude-plugins-official",
       "repowise@repowise",
       "skills@ray-manaloto-skills",
-      "tokeneconomizer@tokeneconomizer",
-      "typescript-native-lsp@dotfiles"
+      "tokeneconomizer@tokeneconomizer"
     ],
     "connected_mcps": [
       "plugin:coderabbit:coderabbit",
