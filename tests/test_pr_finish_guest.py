@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from tasks_py_loader import load_module
-from test_pr_finish import NO_NEW, env_for, git, make_fx, pf
+from test_pr_finish import NO_NEW, env_for, git, make_fx, pf, seed_review_receipt
 
 gm = load_module("pr_finish_guest")
 
@@ -195,6 +195,34 @@ def guest_finish(f, mac, *extra, sha="", env=None):
         capture_output=True,
         text=True,
     )
+
+
+def test_guest_finish_checks_receipts_against_the_stack_parent(tmp_path):
+    f, mac = guest_fx(tmp_path)
+    (f.wt / "work.py").write_text("reviewed = True\n")
+    git(f.wt, "add", "work.py")
+    git(f.wt, "commit", "-qm", "reviewed change")
+    source = git(f.wt, "rev-parse", "HEAD")
+    seed_review_receipt(f.main, f.wt, source)
+    (f.main / "notes.txt").write_text("main advanced\n")
+    git(f.main, "add", "notes.txt")
+    git(f.main, "commit", "-qm", "main moved")
+    for ref in ("main", "wt/parent"):
+        git(f.main, "update-ref", f"refs/remotes/origin/{ref}", "HEAD")
+    git(f.wt, "merge", "-qm", "merge main", "origin/main")
+    f.sha = git(f.wt, "rev-parse", "HEAD")
+    (f.fx / "main-shipkit.toml").write_text('[ship]\nrequired_checks = ["CI"]\n')
+    view = json.loads((f.fx / "view.json").read_text())
+    for base in ("main", "wt/parent"):
+        f.put("view.json", dict(view, baseRefName=base, headRefOid=f.sha))
+        f.put(
+            "premerge.json",
+            {"state": "open", "base": {"ref": base}, "head": {"sha": f.sha}},
+        )
+        result = guest_finish(f, mac, *NO_NEW, "--dry-run", "--base", base)
+        assert result.returncode == 0, result.stderr
+        assert ("record Stage 1" in result.stdout + result.stderr) == (base != "main")
+    assert "gh pr merge" not in f.log()
 
 
 def test_guest_dry_run_reads_the_guest_and_changes_nothing(tmp_path):
