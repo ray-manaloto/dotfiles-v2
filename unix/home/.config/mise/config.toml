@@ -529,7 +529,7 @@ if [ -z "${CI:-}" ] && [ "${DOTFILES_ALLOW_WORKTREE_DOTFILES:-}" != "1" ] && com
   done
 fi
 # Validate any APM vendor deployment before touching the legacy Gemini skills tree.
-python3 -I -B "{{ mise_config_dir }}/lib/gemini_legacy_skills.py" --cleanup || exit 1
+python3 -I -B "{{ mise_config_dir }}/lib/gemini_legacy_skills.py" --cleanup --warn-on-refusal || exit "$?"
 # Only bootstrap:skills may migrate the Claude root, after checking its inventory.
 mkdir -p ~/.agents/skills
 # Seed agy's MCP file (what agy itself writes on first sign-in: 0-byte) at 0600 so the permissions-only

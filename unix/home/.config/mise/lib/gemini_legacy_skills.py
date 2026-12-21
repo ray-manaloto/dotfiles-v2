@@ -7,6 +7,7 @@ deliberately leaves alone (for example links a distro such as Omarchy ships ther
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import os
 import re
@@ -69,13 +70,17 @@ _MANIFEST = "6b2aa0b314d0d312eeca58fb1b2b7b2074514684ff821a96ad4688d4d8e5c36d"
 _LOCK = "83d33a2d065766e28fe02573e5b588afc2d94b47792dc7410619463f778f5d50"
 
 
+class InventoryRefusal(ValueError):
+    """An unverified layout detected before any change to the skills tree."""
+
+
 def _read(path: Path) -> bytes | None:
     try:
         mode = path.lstat().st_mode
     except FileNotFoundError:
         return None
     if not stat.S_ISREG(mode):
-        raise ValueError(f"expected regular APM file {path}")
+        raise InventoryRefusal(f"expected regular APM file {path}")
     return path.read_bytes()
 
 
@@ -85,7 +90,7 @@ def _verify_files(home: Path, root: Path, lock: bytes) -> None:
     pattern = r"^    (\.gemini/config/skills/.+): sha256:([a-f0-9]{64})$"
     files = dict(re.findall(pattern, lock.decode(), re.M))
     if ".gemini/config/skills/apm-usage/SKILL.md" not in files:
-        raise ValueError("incomplete APM skill inventory")
+        raise InventoryRefusal("incomplete APM skill inventory")
     dirs = {parent for name in files for parent in (home / name).parents}
     pending = [root]
     while pending:
@@ -95,12 +100,12 @@ def _verify_files(home: Path, root: Path, lock: bytes) -> None:
                 continue
             expected = files.pop(item.relative_to(home).as_posix(), None)
             if not expected:
-                raise ValueError(f"unexpected Gemini skill entry {item}")
+                raise InventoryRefusal(f"unexpected Gemini skill entry {item}")
             data = _read(item)
             if data is None or hashlib.sha256(data).hexdigest() != expected:
-                raise ValueError(f"changed Gemini skill file {item}")
+                raise InventoryRefusal(f"changed Gemini skill file {item}")
     if files:
-        raise ValueError(f"missing skill file {next(iter(files))}")
+        raise InventoryRefusal(f"missing skill file {next(iter(files))}")
 
 
 def _retire(root: Path, shared: Path, cleanup: bool) -> None:
@@ -111,7 +116,9 @@ def _retire(root: Path, shared: Path, cleanup: bool) -> None:
         if cleanup and legacy == [root]:
             root.unlink()
             return
-        raise ValueError(f"unexpected Gemini skills link {root}")
+        raise InventoryRefusal(f"unexpected Gemini skills link {root}")
+    if not root.is_dir():
+        raise InventoryRefusal(f"unexpected Gemini skills file {root}")
     distro = False
     for entry in root.iterdir():
         if entry.is_symlink() and "/omarchy/default/agents/skills/" in os.readlink(
@@ -119,10 +126,10 @@ def _retire(root: Path, shared: Path, cleanup: bool) -> None:
         ):
             distro = True
         elif not cleanup or (entry not in legacy and entry.name != ".DS_Store"):
-            raise ValueError(f"unverified Gemini skill {entry}")
+            raise InventoryRefusal(f"unverified Gemini skill {entry}")
     if not cleanup:
         if not distro:
-            raise ValueError(f"unexpected Gemini skills directory {root}")
+            raise InventoryRefusal(f"unexpected Gemini skills directory {root}")
         return
     for entry in legacy:
         if entry.is_symlink():
@@ -142,7 +149,7 @@ def manage(home: Path, *, cleanup: bool = False) -> None:
     root = home / ".gemini/config/skills"
     for path in (base, root.parent.parent, root.parent):
         if path.is_symlink():
-            raise ValueError(f"unsafe APM or Gemini directory {path}")
+            raise InventoryRefusal(f"unsafe APM or Gemini directory {path}")
     manifest = _read(base / "apm.yml")
     lock = _read(base / "apm.lock.yaml")
     try:
@@ -158,14 +165,22 @@ def manage(home: Path, *, cleanup: bool = False) -> None:
     if root_mode is None and not (spec_ok or lock_ok):
         return  # Unrelated APM project with no Antigravity deployment.
     if not spec_ok or lock is None or not lock_ok:
-        raise ValueError("unverified shared APM manifest or lock")
+        raise InventoryRefusal("unverified shared APM manifest or lock")
     if root_mode is None or not stat.S_ISDIR(root_mode):
-        raise ValueError(f"expected a real Gemini skills directory {root}")
+        raise InventoryRefusal(f"expected a real Gemini skills directory {root}")
     _verify_files(home, root, lock)
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--cleanup", action="store_true")
+    parser.add_argument("--warn-on-refusal", action="store_true")
+    args = parser.parse_args()
     try:
-        manage(Path.home(), cleanup=sys.argv[1:] == ["--cleanup"])
-    except (OSError, ValueError) as exc:
+        manage(Path.home(), cleanup=args.cleanup)
+    except InventoryRefusal as exc:
+        if not args.warn_on_refusal:
+            sys.exit(f"Gemini skills: {exc}")
+        sys.stderr.write(f"WARN: Gemini skills left unchanged: {exc}\n")
+    except OSError as exc:
         sys.exit(f"Gemini skills: {exc}")

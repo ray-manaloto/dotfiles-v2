@@ -41,7 +41,7 @@ agents_dir="${HOME}/.agents/skills"
 mirrors="$(dirname "$0")/../../lib/claude_mirrors.py"
 zcode_dir="${HOME}/.zcode/skills"
 
-python3 -I -B "$(dirname "$0")/../../lib/gemini_legacy_skills.py"
+python3 -I -B "$(dirname "$0")/../../lib/gemini_legacy_skills.py" --warn-on-refusal
 python3 -I -B "${mirrors}" preflight
 mkdir -p "${agents_dir}"
 

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+import tomllib
 from hashlib import sha256
 from pathlib import Path
 
@@ -105,3 +108,35 @@ def test_pinned_inventory_requires_every_vendor_file(
     skill.write_bytes(data)
     gemini.manage(tmp_path, cleanup=cleanup)
     assert skill.read_bytes() == data
+
+
+def test_refusal_preserves_skills_and_allows_later_dotfiles(tmp_path: Path) -> None:
+    agents, _, root = _layout(tmp_path)
+    (root / "alpha").symlink_to(agents / "alpha")
+    (root / "notes").write_text("keep")
+    config = Path(gemini.__file__).parent.parent
+    hook = tomllib.loads((config / "config.toml").read_text())["bootstrap"]["hooks"][
+        "pre-dotfiles"
+    ]["run"]
+    hook = hook.replace("{{ config_root }}", str(tmp_path))
+    result = subprocess.run(
+        ["sh", "-ec", hook.replace("{{ mise_config_dir }}", str(config))],
+        cwd=tmp_path,
+        env={
+            "HOME": str(tmp_path),
+            "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+            "CLAUDE_CONFIG_DIR": str(tmp_path / ".claude"),
+            "CODEX_HOME": str(tmp_path / ".codex"),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "WARN" in result.stderr and "notes" in result.stderr
+    assert (root.parent / "mcp_config.json").is_file()
+    assert {entry.name for entry in root.iterdir()} == {"alpha", "notes"}
+    assert (root / "alpha").readlink() == agents / "alpha"
+    assert (root / "notes").read_text() == "keep"
+    with pytest.raises(gemini.InventoryRefusal):
+        gemini.manage(tmp_path)
