@@ -609,13 +609,39 @@ def _load_receipts(
     return out
 
 
+def _unmerged_wt_tips(common_dir: Path) -> set[str] | None:
+    """Tips of `wt/*` branches (local and origin) not merged into origin/main (or master); None when unreadable.
+
+    Without either base every `wt/*` tip counts as unmerged, since merged state cannot be judged.
+    """
+    merged_filter: list[str] = []
+    for ref in ("refs/remotes/origin/main", "refs/remotes/origin/master"):
+        if _git_output(common_dir, "rev-parse", "--verify", "--quiet", ref)[0] == 0:
+            merged_filter = ["--no-merged", ref]
+            break
+    rc, out = _git_output(
+        common_dir,
+        "for-each-ref",
+        "--format=%(objectname)",
+        *merged_filter,
+        "refs/heads/wt",
+        "refs/remotes/origin/wt",
+    )
+    return set(out.split()) if rc == 0 else None
+
+
 def _write_receipts(
     common_dir: Path, latest_sha: str, receipts: dict[str, dict[str, Any]]
 ) -> Path:
+    # A READY PR waits for the lead's merge with its receipt in this shared store, so an unmerged `wt/*` tip is
+    # never evicted by the count (#1217); the cap applies to the rest. Unreadable branch state evicts nothing.
     keys = list(receipts.keys())
     if len(keys) > MAX_STORED_RECEIPTS:
-        for old_key in keys[:-MAX_STORED_RECEIPTS]:
-            receipts.pop(old_key, None)
+        protected = _unmerged_wt_tips(common_dir)
+        if protected is not None:
+            evictable = [k for k in keys if k not in protected and k != latest_sha]
+            for old_key in evictable[: max(0, len(keys) - MAX_STORED_RECEIPTS)]:
+                receipts.pop(old_key, None)
 
     path = _receipt_path(common_dir)
     payload = {"latest": latest_sha, "receipts": receipts}

@@ -119,7 +119,7 @@ The guard needs a running supervisor. The `dev.mise.pitchfork-supervisor` Launch
 
 | Machine | mise location | Restore |
 |---|---|---|
-| Mac host | `/usr/local/bin/mise` (root-owned) | `bash ~/.config/mise/tasks/host/mise-install`: plain bash that needs no mise. It reads the floor (`min_version`) from the global config and runs jdx's installer, `curl -fsSL https://mise.run \| sudo env MISE_INSTALL_PATH=/usr/local/bin/mise MISE_VERSION=v<floor> sh`. While mise still works, `mise run host:mise-install` moves it forward with `sudo -H mise self-update <floor> --yes --no-plugins` (signature-checked) and never downgrades. |
+| Mac host | `/usr/local/bin/mise` (root-owned) | `bash ~/.config/mise/tasks/host/mise-install`: plain bash that needs no mise. It reads the floor (`min_version`) from the global config and runs jdx's installer, `curl -fsSL https://mise.run \| sudo -H env MISE_INSTALL_PATH=/usr/local/bin/mise MISE_VERSION=v<floor> sh`. While mise still works, `mise run host:mise-install` moves it forward with `sudo -H mise self-update <floor> --yes --no-plugins` (signature-checked) and never downgrades. |
 | VM | `/usr/local/bin/mise` (root-owned) | From the Mac host: `mise run vm:up` (pipes `host:mise-install` to the VM with the floor). |
 | pc | `/usr/local/bin/mise` (root-owned) | From the Mac host: `mise run pc:up` (pipes `host:mise-install` to pc with the floor). pc declares no pitchfork job (only the supervisor `supervisor.auto_start` starts); its systemd units call `/usr/local/bin/mise` directly and fail visibly in `systemctl --user --failed`. |
 | Container | `/usr/local/bin/mise` (image layer) | Rebuild: `mise run container:up`. |

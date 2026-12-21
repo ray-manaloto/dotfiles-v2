@@ -188,8 +188,24 @@ for d in "${MISE_CACHE_DIR:-}" "$resolved" "$os_default"; do
 done
 exit "$bad"
 '''
-hint = "Run the one-line `sudo chown -R \"$(id -un)\" <dir>` the message prints (macOS: ~/Library/Caches/mise; Linux: ~/.cache/mise); it needs the owner's password. Never run mise with sudo. Details: `mise run doctor:explain mise-cache-writable`."
+hint = "Run the one-line `sudo chown -R \"$(id -un)\" <dir>` the message prints (macOS: ~/Library/Caches/mise; Linux: ~/.cache/mise); it needs the owner's password. Never run mise with sudo; on macOS the sudo-resets-home row keeps new ones from appearing. Details: `mise run doctor:explain mise-cache-writable`."
 timeout = "60s"
+
+# The stock macOS sudoers keeps the caller's HOME, so any sudo that reaches mise (sudo mise, sudo <shimmed tool>) writes
+# root-owned entries into the user's mise cache (#1118). config.macos.toml declares the drop-in that turns on
+# always_set_home; mise bootstrap files apply installs it. The file is 0440 root:wheel, so the row checks its owner,
+# mode and size and leaves the content to mise bootstrap.
+[doctor.checks.sudo-resets-home]
+description = "On macOS, the sudoers drop-in that makes sudo use root's HOME (always_set_home) is installed root-owned 0440"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ] || [ "$(uname -s)" != Darwin ]; then echo "SKIP: macOS host check"; exit 0; fi
+f=/etc/sudoers.d/dotfiles-v2-set-home
+if [ "$(stat -f '%u %Lp' "$f" 2>/dev/null)" = "0 440" ] && [ -s "$f" ]; then exit 0; fi
+echo "sudo-resets-home: $f is missing or not root-owned 0440, so sudo keeps your HOME and a sudo that reaches mise writes root-owned entries into your mise cache; install it once (needs your password): mise -C ~ bootstrap files apply --yes" >&2
+exit 1
+'''
+hint = "Run `mise -C ~ bootstrap files apply --yes` from a terminal (it asks for the sudo password and installs every declared system file, this drop-in included). Details: `mise run doctor:explain sudo-resets-home`."
+timeout = "10s"
 
 # #1096: an agent harness's Bash-tool timeout can return while the command runs on, and pr:land / worktree:rm then remove
 # the worktree under it (two scans sat 9h in removed worktrees). One rule everywhere: no process of this user keeps its
