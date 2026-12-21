@@ -9696,7 +9696,8 @@ def _codex_doctor_tolerated(check: Mapping[str, Any]) -> str:
     """Reason a non-ok Codex check is advisory, or "" when it blocks."""
     name = str(check.get("id") or "")
     category = str(check.get("category") or "")
-    if name in CODEX_DOCTOR_ADVISORY_CHECKS:
+    # A recorded check is excused only for its known warning; its fail still blocks.
+    if name in CODEX_DOCTOR_ADVISORY_CHECKS and check.get("status") == "warning":
         return CODEX_DOCTOR_ADVISORY_CHECKS[name]
     if category in CODEX_DOCTOR_ADVISORY_CATEGORIES:
         return f"advisory category {category}"

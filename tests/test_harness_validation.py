@@ -171,6 +171,17 @@ def test_codex_doctor_recorded_advisory_warns() -> None:
     assert len(warnings) == 1 and "node_repl" in warnings[0]
 
 
+def test_codex_doctor_recorded_advisory_fail_still_blocks() -> None:
+    errors, warnings, _ = _doctor().codex_doctor_verdict(
+        _codex(
+            _codex_check("mcp.config", category="mcp", status="fail", summary="down"),
+            overall="fail",
+        )
+    )
+    assert warnings == []
+    assert errors == ["codex-doctor: mcp.config: fail - down"]
+
+
 def test_codex_doctor_rollout_parity_scan_capped_is_tolerated() -> None:
     errors, warnings, _ = _doctor().codex_doctor_verdict(
         _codex(
