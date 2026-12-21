@@ -799,19 +799,21 @@ def main(argv: list[str] | None = None) -> int:
         set_root(args.root.resolve())
     perms = json.loads(SOURCE.read_text(encoding="utf-8"))["permissions"]
     files = rendered_files(perms)
+    if not args.check and not args.print_gaps:
+        # Render first, so a missing or malformed generated file is rewritten rather than parsed.
+        for path, text in files.items():
+            old = path.read_text(encoding="utf-8") if path.exists() else None
+            if old is None or not same_render(path, old, text):
+                path.write_text(text, encoding="utf-8")
+        sys.stdout.write(
+            f"agents:permissions: rendered {', '.join(str(p.relative_to(REPO)) for p in files)}\n"
+        )
+        return 0
     corpus = cpc.load_corpus(REPO)
     agy_rules, codex_rules, policies = committed_rules()
     gaps = parity(perms, corpus, agy_rules, codex_rules, policies)
     if args.print_gaps:
         sys.stdout.write(json.dumps(gaps, indent=2) + "\n")
-        return 0
-    if not args.check:
-        for path, text in files.items():
-            if not same_render(path, path.read_text(encoding="utf-8"), text):
-                path.write_text(text, encoding="utf-8")
-        sys.stdout.write(
-            f"agents:permissions: rendered {', '.join(str(p.relative_to(REPO)) for p in files)}\n"
-        )
         return 0
     errors = [
         f"{p.relative_to(REPO)} differs from the render of {SOURCE.relative_to(REPO)}; run `mise run agents:permissions`"

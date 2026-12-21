@@ -36,7 +36,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/agy-dcg-guard.py\"; in=$(cat); if command -v python3 >/dev/null 2>&1; then PY=python3; else PY=/usr/bin/python3; fi; if [ -f \"$HOOK\" ]; then out=$(printf \"%s\" \"$in\" | \"$PY\" -I -B \"$HOOK\" --parity-only --harness codex 2>/dev/null); case \"$out\" in \"{\"*) printf \"%s\\n\" \"$out\"; exit 0;; esac; fi; case \"$in\" in *git*|*gh*|*herdr-app*|*fnox*) printf \"%s\\n\" \"{\\\"hookSpecificOutput\\\":{\\\"hookEventName\\\":\\\"PreToolUse\\\",\\\"permissionDecision\\\":\\\"deny\\\",\\\"permissionDecisionReason\\\":\\\"parity hook unavailable: restore ~/.gemini/config/hooks/agy-dcg-guard.py and python3 (mise bootstrap) before running git, gh, herdr-app or fnox\\\"}}\";; *) echo \"{}\";; esac'",
+            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/agy-dcg-guard.py\"; in=$(cat); if [ -x /usr/bin/python3 ]; then PY=/usr/bin/python3; else PY=python3; fi; if [ -f \"$HOOK\" ]; then out=$(printf \"%s\" \"$in\" | \"$PY\" -I -B \"$HOOK\" --parity-only --harness codex 2>/dev/null); case \"$out\" in \"{\"*) printf \"%s\\n\" \"$out\"; exit 0;; esac; fi; case \"$in\" in *git*|*gh*|*herdr-app*|*fnox*) printf \"%s\\n\" \"{\\\"hookSpecificOutput\\\":{\\\"hookEventName\\\":\\\"PreToolUse\\\",\\\"permissionDecision\\\":\\\"deny\\\",\\\"permissionDecisionReason\\\":\\\"parity hook unavailable: restore ~/.gemini/config/hooks/agy-dcg-guard.py and python3 (mise bootstrap) before running git, gh, herdr-app or fnox\\\"}}\";; *) echo \"{}\";; esac'",
             "timeout": 10
           }
         ]

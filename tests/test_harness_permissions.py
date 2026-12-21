@@ -190,6 +190,25 @@ def test_herdr_allow_renders_because_the_hook_holds_the_push_rule() -> None:
     assert hp.codex_verdict([], push, codex_hook) == "deny"
 
 
+def test_render_rewrites_a_missing_or_malformed_generated_file(tmp_path: Path) -> None:
+    """`agents:permissions` renders before it parses, so it repairs a deleted or broken parity.rules."""
+    saved = hp.REPO
+    for rel in (hp.SOURCE, hp.AGY, hp.OPENCODE, *hp.CODEX_HAND):
+        dest = tmp_path / rel.relative_to(saved)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(rel.read_text())
+    want = hp.CODEX.read_text()
+    try:
+        for broken in (None, "not a rules file ((("):
+            hp.set_root(tmp_path)
+            if broken is not None:
+                hp.CODEX.write_text(broken)
+            assert hp.main(["--root", str(tmp_path)]) == 0
+            assert hp.CODEX.read_text() == want
+    finally:
+        hp.set_root(saved)
+
+
 def test_hook_is_credited_only_where_it_is_registered(tmp_path: Path) -> None:
     """A checkout that drops the hook or its registration loses the credit, so the parity row goes red."""
     hook = tmp_path / hp.HOOK
