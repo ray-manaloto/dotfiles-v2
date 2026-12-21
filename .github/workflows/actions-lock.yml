@@ -1,0 +1,43 @@
+name: Workflow lockfile
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify actions.lock
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    env:
+      MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the locked GitHub CLI extension
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.14
+          min_version: 2026.12.14
+          cache: false
+          working_directory: unix/home/.config/mise
+          install_args: --locked github:github/gh-actions-lock
+
+      - name: Verify workflow dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh actions-lock --verify

@@ -21,7 +21,7 @@ without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommen
 | `mise` | the mise release at every binary pin site (images, the pc runner, mise-action `version`), never a floor (`bootstrap-pins` provider; the machines install the floor: see "Raising the mise floor") | scheduled | no: a new floor needs a live proof on every environment (#858) |
 | `python` | `uv.lock` (`uv lock --upgrade`, mise's built-in `uv` provider) | scheduled | yes, unless a package's major version moves in `uv.lock` |
 | `npm` | `tasks/doctor/.deps` | scheduled | yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
-| `actions` | GitHub Actions in `.github/workflows` (arbitre, `actions.lock`) | scheduled | yes; a major opens its own pull request, never auto-merged |
+| `actions` | GitHub Actions commit pins and [the workflow lockfile](#workflow-lockfile) in the same pull request | scheduled | yes; a major opens its own pull request, never auto-merged |
 | `docker` | literal `FROM` images in Dockerfiles and workflows (`tests/` excluded) | scheduled | yes |
 | `llvm` | `docker/ubuntu/llvm/mise.toml` and `mise.lock`: the LLVM release tarballs and source within the `"23"` request | scheduled | no: merge after the image build and `cpp:cert` |
 | `llvm-major` | the same, raising the `"23"` request | dispatch only | no: the Dockerfile's `/usr/lib/llvm-<major>` paths move by hand |
@@ -56,6 +56,30 @@ The global config sets no persistent locked mode (owner ruling 2026-12-19, match
 with `--locked` or `MISE_LOCKED=1`. The `mise-install-locked` doctor check fails on a `mise install` in
 `.github/`, `docker/` or any Dockerfile without one. A host `mise install` that does not match the lock rewrites
 the linked `mise.lock`, which `mise-lock-fresh` and hk then report.
+
+## Workflow lockfile
+
+Keep each direct `uses:` pinned to a full commit SHA. After adding, renaming or deleting a workflow or changing an
+action reference, run these commands from the repository root with an authenticated GitHub CLI (D175).
+
+```sh
+gh actions-lock --no-interactive --no-narrow
+gh actions-lock --verify
+```
+
+Review and commit `.github/workflows/actions.lock` with the workflow changes. Running without a path covers the
+whole directory and removes entries for deleted workflows. `gh actions-lock --verify-local` checks coverage
+offline. The `Verify actions.lock` job uses the mise-locked extension to check coverage and upstream provenance
+on pull requests, merge groups and pushes to `main`.
+
+The `actions` group uses mise's `github-actions` provider. Arbitre selects the new commits, then mise runs
+`gh-actions-lock` on the selected changes and checks the result with `--verify-local` before writing the
+workflows and lockfile back. A dry run skips the relock. The upgrade workflow gives these tools the job's read-only token
+because mise removes the App's publishing credentials from provider processes.
+
+The [extension's limits](https://github.com/github/gh-actions-lock#limitations) matter when adding dependencies.
+It follows transitive actions, but excludes cross-repository reusable workflow calls and container images.
+For a local `./` action that calls remote actions, review the change to `$/` with `--migrate-local-actions`.
 
 ## Workflow
 

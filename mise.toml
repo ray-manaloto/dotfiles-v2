@@ -42,6 +42,7 @@ files = [
   "docker/ubuntu/Dockerfile",
   "docker/apt-mirror/Dockerfile",
   "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
+  ".github/workflows/actions-lock.yml",
   ".github/workflows/apt-bump.yml",
   ".github/workflows/apt-mirror.yml",
   ".github/workflows/ci.yml",
