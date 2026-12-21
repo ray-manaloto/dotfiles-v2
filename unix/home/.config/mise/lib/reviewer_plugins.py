@@ -717,8 +717,14 @@ Progress = Callable[[str], None]
 Step = Callable[[], list[str]]
 
 
+# Set for sync()'s serial repair pass (see there).
+_serial = False
+
+
 def sync_jobs() -> int:
     """Concurrent install chains per harness: SYNC_JOBS, or the env override clamped to 1..SYNC_JOBS_MAX."""
+    if _serial:
+        return 1
     raw = os.environ.get(SYNC_JOBS_ENV, "").strip()
     try:
         value = int(raw) if raw else SYNC_JOBS
@@ -954,6 +960,37 @@ def _sync_agy(
     return log
 
 
+def _repair_serially(
+    manifest: dict,
+    host: dict[str, str],
+    bins: dict[str, str],
+    syncers: dict[str, Callable[..., list[str]]],
+    progress: Progress | None,
+) -> list[str]:
+    """Re-read the plugin state and run each harness once more, one CLI call at a time.
+
+    The harness CLIs rewrite shared files (~/.codex/config.toml, Claude's known_marketplaces.json and
+    installed_plugins.json) and are not known to lock them, so a concurrent add can exit 0 yet be lost. Already
+    installed entries are skipped, so this pass only re-runs what is missing and the final state matches a serial run.
+    """
+    global _serial
+    _serial = True
+    try:
+        log: list[str] = []
+        for name, state in _read_states(bins).items():
+            if isinstance(state, StateError):
+                log.append(f"{FAIL}cannot re-read {name} plugin state: {state}")
+                continue
+            log.extend(
+                syncers[name](
+                    manifest[name], host, bins[name], state, progress=progress
+                )
+            )
+        return log
+    finally:
+        _serial = False
+
+
 def sync(
     manifest: dict,
     home: Path,
@@ -971,7 +1008,7 @@ def sync(
     host = _platform(home)
     bins = _harness_bins(manifest, home)
     states = _read_states(bins)
-    syncers = {
+    syncers: dict[str, Callable[..., list[str]]] = {
         "claude": _sync_claude,
         "codex": lambda *a, progress=None: _sync_codex(
             *a, home=home, progress=progress
@@ -992,6 +1029,8 @@ def sync(
     with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
         for lines in pool.map(lambda job: job(), jobs):
             log.extend(lines)
+    if sync_jobs() > 1 and jobs:
+        log.extend(_repair_serially(manifest, host, bins, syncers, progress))
     if plugins_only:
         return log
     log.extend(sync_repowise_guard(home))

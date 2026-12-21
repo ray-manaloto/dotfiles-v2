@@ -541,6 +541,9 @@ def test_sync_skips_remote_plugins_when_the_remote_catalog_times_out(
 def test_sync_still_installs_local_plugins_when_the_remote_catalog_times_out(
     monkeypatch,
 ) -> None:
+    # The fake CLI state never changes, so the serial repair pass (#1212) would re-run every install;
+    # this test asserts the single-pass call sequence.
+    monkeypatch.setenv("DOTFILES_REVIEWER_PLUGINS_JOBS", "1")
     lib = _lib()
     calls: list[list[str]] = []
     monkeypatch.setattr(

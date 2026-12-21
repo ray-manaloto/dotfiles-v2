@@ -3474,6 +3474,9 @@ def test_reviewer_plugins_opencode_live_load_probe(
 def test_reviewer_plugin_gates_match_in_sync_and_check(
     monkeypatch, tmp_path, machine, container, expected
 ) -> None:
+    # The fake CLI state never changes, so the serial repair pass (#1212) would re-run every install;
+    # this test asserts the single-pass call sequence.
+    monkeypatch.setenv("DOTFILES_REVIEWER_PLUGINS_JOBS", "1")
     doc_mod = _load_task_module("doctor_checks")
     lib = doc_mod._load_reviewer_plugins_lib(_reviewer_repo(tmp_path))
     spec = {

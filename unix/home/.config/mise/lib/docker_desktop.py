@@ -202,7 +202,7 @@ def live_drift(declared: dict) -> list[str]:
     if rc != 0:
         return [
             *drift,
-            f"docker buildx inspect failed: {inspect.splitlines()[-1:] or ['no output']}",
+            f"docker buildx inspect failed: {(inspect.splitlines() or ['no output'])[-1]}",
         ]
     return drift + engine_drift(declared, inspect)
 
@@ -447,7 +447,13 @@ def converge(check: bool, strict: bool) -> int:
                 )
                 return 1
             say(f"docker:desktop-converge: updated {before} -> {after}")
-        if engine_drift(declared, docker("buildx", "inspect", CONTEXT)[1]):
+        rc, inspect = docker("buildx", "inspect", CONTEXT)
+        if rc != 0:
+            say(
+                f"FAIL docker:desktop-converge: docker buildx inspect failed: {inspect[-300:]}"
+            )
+            return 1
+        if engine_drift(declared, inspect):
             if late := blockers_now():
                 return defer(late, strict)
             rc, out = run(

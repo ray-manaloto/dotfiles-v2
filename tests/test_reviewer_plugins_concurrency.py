@@ -179,3 +179,35 @@ def test_claude_marketplace_add_raises_claudes_git_timeout(monkeypatch) -> None:
         }
         for t, e in adds
     )
+
+
+def test_sync_repairs_serially_after_a_concurrent_pass(monkeypatch, tmp_path) -> None:
+    """Concurrent CLI writers may lose an entry while exiting 0: sync re-reads the state and runs each harness
+    once more with one CLI call at a time, so the final state matches a serial run."""
+    lib = _lib()
+    monkeypatch.delenv(lib.SYNC_JOBS_ENV, raising=False)
+    monkeypatch.setattr(lib, "gate_errors", lambda spec: [])
+    monkeypatch.setattr(lib, "_platform", lambda home: {})
+    monkeypatch.setattr(
+        lib, "_harness_bins", lambda manifest, home: {"claude": "claude"}
+    )
+    monkeypatch.setattr(lib, "sync_repowise_guard", lambda home: [])
+    reads = iter(["first", "re-read"])
+    monkeypatch.setattr(lib, "_read_states", lambda bins: {"claude": next(reads)})
+    passes: list[tuple[object, int]] = []
+
+    def fake_sync(spec, host, binary, state, progress=None):
+        passes.append((state, lib.sync_jobs()))
+        return ["OK: claude plugin install lost@mp"] if state == "re-read" else []
+
+    monkeypatch.setattr(lib, "_sync_claude", fake_sync)
+    log = lib.sync({"claude": SPEC}, tmp_path)
+    assert passes == [("first", lib.SYNC_JOBS), ("re-read", 1)]
+    assert log == ["OK: claude plugin install lost@mp"]
+    assert lib.sync_jobs() == lib.SYNC_JOBS
+    # Serial runs (JOBS=1) have nothing to repair and make one pass.
+    monkeypatch.setenv(lib.SYNC_JOBS_ENV, "1")
+    reads = iter(["first"])
+    passes.clear()
+    lib.sync({"claude": SPEC}, tmp_path)
+    assert passes == [("first", 1)]

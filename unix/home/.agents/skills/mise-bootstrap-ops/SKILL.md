@@ -286,6 +286,6 @@ metadata:
 - **It defers, never kills:** it prints `DEFERRED` and exits 0 (75 with `--strict`) while a lock-step sync holds
   `runner.lock`, a build holds `docker-build.lock`, a running container has a live exec or SSH session, or a running
   container has restart policy `no`. `--check` reports the update check, drift and blockers and changes nothing.
-- **Where it runs:** `[tasks.bootstrap]` and `maintenance:daily` (applying runs) call it; it skips off the Mac
-  host. The doctor rows `mac-docker-gc-policy` (file and engine) and `mac-docker-desktop-update` (warns on a
+- **Where it runs:** `maintenance:daily` calls it on every fleet host, and it skips off the Mac host. It is
+  not a `[tasks.bootstrap]` dependency: the image build copies only the bootstrap tasks it runs. The doctor rows `mac-docker-gc-policy` (file and engine) and `mac-docker-desktop-update` (warns on a
   release) report what is left.
