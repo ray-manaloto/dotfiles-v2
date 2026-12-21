@@ -83,7 +83,8 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   It also holds the `docker-build` lock (`$XDG_STATE_HOME/dotfiles-v2/docker-build.lock`) exclusively for the build
   (#1212), so Mac builds run one at a time and the scheduled `host:reclaim` size-cap prune skips instead of evicting
   layers in use. A waiting build prints who holds the lock when it starts waiting and every 5 minutes. When the lock
-  stays held past the bounded wait (7200 s, `DOTFILES_MAC_BUILD_LOCK_WAIT_S`), the guard starts nothing and exits 75
+  stays held past the bounded wait (7200 s, `DOTFILES_MAC_BUILD_LOCK_WAIT_S`; a lock-step sync caps it at 900 s so
+  the wait ends inside its 3600 s step timeout), the guard starts nothing and exits 75
   (`EX_TEMPFAIL`, retryable), which the callers report as an ordinary failure.
 - **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
   `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename, so three rapid lands give exactly two

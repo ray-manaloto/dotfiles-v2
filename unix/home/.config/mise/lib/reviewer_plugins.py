@@ -287,7 +287,8 @@ def _run_retried(
         if rc == 0:
             break
         attempts.append(f"attempt {n}: rc={rc} after {took:.1f}s: {_head(out)}")
-        if n == 2 or not retry_if(out):
+        # A timed-out attempt is not retried: a second full timeout would double a hung clone's cost.
+        if n == 2 or rc == TIMEOUT_RC or not retry_if(out):
             break
         time.sleep(RETRY_DELAY_S)
     if rc == 0:

@@ -3066,3 +3066,24 @@ def test_a_rerun_whose_detached_child_keeps_stdout_open_does_not_hang(
     rc = ls.rerun_check([sys.executable, "-c", script], log, tmp_path, timeout=20)
     assert rc == 1 and time.monotonic() - t0 < 10
     assert "rerun| FAIL  the real cause" in log.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("given", "want"),
+    [
+        (None, "900"),
+        ("7200", "900"),
+        ("300", "300"),
+        ("0", "0"),
+        ("x", "900"),
+        ("-5", "900"),
+    ],
+)
+def test_lock_step_caps_the_mac_build_lock_wait_inside_its_step_timeout(
+    given, want
+) -> None:
+    mod = _load_lockstep()
+    env = {} if given is None else {mod.MAC_BUILD_LOCK_WAIT_ENV: given}
+    mod.bound_mac_build_lock_wait(env)
+    assert env[mod.MAC_BUILD_LOCK_WAIT_ENV] == want
+    assert mod.MAC_BUILD_LOCK_WAIT_S < mod.STEP_TIMEOUT_S / 2

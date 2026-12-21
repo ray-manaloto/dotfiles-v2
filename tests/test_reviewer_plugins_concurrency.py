@@ -269,3 +269,17 @@ def test_retry_if_false_stops_after_one_attempt(monkeypatch) -> None:
         retry_if=lambda o: "authentication required" not in o,
     )
     assert rc == 1 and len(calls) == 1 and "attempt 2" not in line
+
+
+def test_a_timed_out_attempt_is_not_retried(monkeypatch) -> None:
+    lib = _lib()
+    monkeypatch.setattr(lib, "RETRY_DELAY_S", 0)
+    calls: list[list[str]] = []
+
+    def run(argv, **_kw):
+        calls.append(argv)
+        return lib.TIMEOUT_RC, "timed out after 900 seconds"
+
+    monkeypatch.setattr(lib, "_run", run)
+    rc, _out, line = lib._run_retried("claude marketplace add o/r", ["claude"])
+    assert rc == lib.TIMEOUT_RC and len(calls) == 1 and "attempt 2" not in line

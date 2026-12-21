@@ -63,6 +63,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import MutableMapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -87,6 +88,28 @@ EX_LEAF_LOST = 70
 EX_BUSY = 75  # another lock-step sync or runner holds runner.lock
 EX_MOVED = 76  # `run --sha`: origin/<ref> moved after its CI was verified
 STEP_TIMEOUT_S = 3600
+# A Mac image build waits for the exclusive docker-build lock (mac_build_guard.py, #1212). Inside a lock-step step
+# that wait must end well before STEP_TIMEOUT_S, so a busy lock exits 75 (retryable) instead of the step being
+# killed at the timeout (124) with no build time left. 900 s leaves 45 minutes for the build itself.
+MAC_BUILD_LOCK_WAIT_ENV = "DOTFILES_MAC_BUILD_LOCK_WAIT_S"
+MAC_BUILD_LOCK_WAIT_S = 900
+
+
+def bound_mac_build_lock_wait(env: MutableMapping[str, str] | None = None) -> None:
+    """Cap the Mac build lock wait every step inherits (an explicit smaller value is kept)."""
+    target: MutableMapping[str, str] = os.environ if env is None else env
+    _cap_lock_wait(target)
+
+
+def _cap_lock_wait(env: MutableMapping[str, str]) -> None:
+    try:
+        current = float(env.get(MAC_BUILD_LOCK_WAIT_ENV, ""))
+    except ValueError:
+        current = float("inf")
+    if not 0 <= current <= MAC_BUILD_LOCK_WAIT_S:
+        env[MAC_BUILD_LOCK_WAIT_ENV] = str(MAC_BUILD_LOCK_WAIT_S)
+
+
 # Owner decision 2026-12-19: at most two guest `mise doctor project` runs at once; each run's guest doctors share
 # these flock slots in the run dir (leaves are separate processes).
 GUEST_DOCTOR_SLOTS = 2
@@ -3212,6 +3235,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    bound_mac_build_lock_wait()
     root_default = str(HERE.parents[2])
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
