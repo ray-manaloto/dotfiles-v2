@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Compare native project doctor on an open PR and main in disposable pc containers and post the result"
+#USAGE flag "--pr <number>" required=#true help="Open dotfiles-v2 pull request targeting main"
+#USAGE flag "--sha <sha>" required=#true help="Expected full PR head commit"
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+exec python3 -I -B "${here}/../py/doctor_canary.py" "${usage_pr:?}" "${usage_sha:?}"

@@ -1864,6 +1864,24 @@ def finish(args) -> int:
                 + " the merge call"
             )
         else:
+            if not args.dry_run and args.base == "main" and repo["name"] == SYNC_REPO:
+                # Always run on the merge side, including for a guest ship.
+                # A previous comment is evidence for readers, never authority.
+                try:
+                    result = run_step(
+                        args,
+                        mise_run(
+                            "doctor:canary", "--pr", str(args.pr), "--sha", args.sha
+                        ),
+                        label="pre-merge pc doctor canary",
+                    )
+                except Fail:
+                    raise Fail(
+                        f"pc doctor canary did not pass for #{args.pr} at {args.sha}. "
+                        "Check the PR comment or rerun doctor:canary for details."
+                    ) from None
+                if result:
+                    say(result.strip())
             if guest and not args.dry_run:
                 # The gates took minutes: the guest worktree must still be exactly what was verified.
                 recheck = guest_call(guest.state, root, branch, args.sha)

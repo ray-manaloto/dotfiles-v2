@@ -196,6 +196,7 @@ esac
     (bindir / "mise").write_text(
         f"""#!/bin/sh
 echo "mise $*" >> '{calls}'
+case "$*" in *doctor:canary*) if [ -e '{fx}/canary-red' ]; then exit 1; fi ;; esac
 case "$*" in *pr:land*) echo "land pin=$PLAN_ID hook=$SHIPKIT_PLAN_ID" >> '{calls}' ;; esac
 case "$*" in *learn:propose*) echo '{{"proposal_id": "prop-fixture1"}}' ;; esac
 case "$*" in *learn:record-review*)
@@ -1378,6 +1379,20 @@ def seed_red_sync(f: Fx) -> None:
         "targets": {"pc": {"status": "failed", "rc": 1}},
     }
     (receipts / "last.json").write_text(json.dumps(red))
+
+
+def test_pc_canary_refuses_merge_only_for_dotfiles_main(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("canary-red", True)
+    f.put("repo.json", {"nameWithOwner": pf.SYNC_REPO, "isPrivate": False})
+    assert finish(f, *NO_NEW, "--dry-run").returncode == 0
+    assert "doctor:canary" not in f.log()
+    refused = finish(f, *NO_NEW)
+    assert refused.returncode == 1 and not merged(f)
+    assert f"{RUN} doctor:canary --pr 9 --sha {f.sha}" in f.log()
+    f.put("repo.json", {"nameWithOwner": "o/r", "isPrivate": False})
+    assert finish(f, *NO_NEW).returncode == 0 and merged(f)
+    assert f.log().count("doctor:canary") == 1
 
 
 def test_red_main_sync_refuses_the_merge_and_the_lead_flag_passes(tmp_path):
