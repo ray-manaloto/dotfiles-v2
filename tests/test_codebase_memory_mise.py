@@ -21,9 +21,9 @@ def _config() -> dict:
 
 
 def test_tool_covers_every_platform() -> None:
-    spec = _config()["tools"][TOOL]
-    assert "os" not in spec, "owner scope: every environment, not macOS only"
-    assert set(spec["platforms"]) == set(PLATFORMS)
+    config = _config()
+    assert "os" not in config["tools"][TOOL], "owner scope: every environment"
+    assert set(config["settings"]["lockfile_platforms"]) == set(PLATFORMS)
 
 
 def test_postinstall_keeps_installer_hook_path_stable() -> None:
