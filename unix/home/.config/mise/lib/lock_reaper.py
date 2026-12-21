@@ -13,8 +13,9 @@ Each leaf removes a lock only on positive proof that nothing holds it, and keeps
   proof: git closes `index.lock` while the pre-commit hook of `git commit -a` runs, so the git process is the holder.
   A git process can target the repo from anywhere (`git -C`, `--git-dir`, `GIT_DIR`), so its cwd does not prove its
   target: while any git process on this host runs a command outside a short list that never takes a lock in an
-  existing repo (`cat-file`, `fsmonitor--daemon`, `clone`, `index-pack`, `upload-pack`, remote transports), every git
-  lock is kept. Assumption: such a process is
+  existing repo (`GIT_READONLY_SUBCOMMANDS`: readers such as `cat-file`, `log`, `rev-parse`, `ls-remote`, plus `clone`,
+  `index-pack`, `fsmonitor--daemon` and remote transports), every git lock is kept. On a busy host this keeps locks
+  often; a later run reaps them. Assumption: such a process is
   visible in this pid namespace; one in another container sharing a bind mount is not seen, and the one-hour floor is
   what covers it.
 * project locks (#891, #1004): `scratchdaemon-*` directories left by lock probes are removed when every `*.flock` in
@@ -61,6 +62,20 @@ GIT_READONLY_SUBCOMMANDS = frozenset(
         # clone writes only into a new, empty directory; index-pack writes pack objects (its fetch parent still counts).
         "clone",
         "index-pack",
+        # Readers that never write the index or a ref (status and diff are absent: they may refresh the index).
+        "ls-remote",
+        "rev-parse",
+        "rev-list",
+        "log",
+        "show",
+        "show-ref",
+        "for-each-ref",
+        "ls-files",
+        "ls-tree",
+        "merge-base",
+        "hash-object",
+        "var",
+        "version",
     }
 )
 # Repository-location overrides (`git rev-parse --local-env-vars`): inherited from a hook, they would point the
@@ -459,8 +474,11 @@ def reap_git(
             out(caller, f"KEPT {lock}: {int(age)}s old, younger than {int(min_age)}s")
             continue
         if busy:
-            pid, cwd = busy[0]
-            out(caller, f"KEPT {lock}: git pid {pid} runs in {cwd}")
+            shown = "; ".join(
+                f"git pid {pid} runs in {where}" for pid, where in busy[:20]
+            )
+            more = f" (+{len(busy) - 20} more)" if len(busy) > 20 else ""
+            out(caller, f"KEPT {lock}: {shown}{more}")
             continue
         try:
             holders = view.holders(lock)
