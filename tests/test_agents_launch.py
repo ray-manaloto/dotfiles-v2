@@ -402,13 +402,14 @@ def test_resource_admission_uses_the_gate_reason_when_no_metric_names_it() -> No
 def test_parse_gate_signals_reads_the_status_line() -> None:
     text = (
         "slots dir: /x (load 3.5 (0.4/core, advisory), cpu idle+nice 12.5%, cpu-psi 80.0%, "
-        "mem-psi 20.0%, mem-pressure-level 2; disk / 50% used (fail at 95%); admission: open; 3 lanes)\n"
+        "mem-psi 20.0%, mem-available 63.5%, mem-pressure-level 2; disk / 50% used (fail at 95%); admission: open; 3 lanes)\n"
     )
     assert al.parse_gate_signals(text) == {
         "load": 3.5,
         "cpu_available": 12.5,
         "psi_cpu": 80.0,
         "psi_mem": 20.0,
+        "mem_available": 63.5,
         "mem_level": 2.0,
         "disk_percent": 50.0,
     }

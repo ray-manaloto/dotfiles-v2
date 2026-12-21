@@ -281,6 +281,7 @@ def parse_gate_signals(text: str) -> dict:
         ("cpu_available", r"cpu idle\+nice (\d+(?:\.\d+)?)%"),
         ("psi_cpu", r"cpu-psi (\d+(?:\.\d+)?)%"),
         ("psi_mem", r"mem-psi (\d+(?:\.\d+)?)%"),
+        ("mem_available", r"mem-available (\d+(?:\.\d+)?)%"),
         ("mem_level", r"mem-pressure-level (\d+(?:\.\d+)?)"),
         ("disk_percent", r"; disk \S+ (\d+(?:\.\d+)?)% used"),
     ):

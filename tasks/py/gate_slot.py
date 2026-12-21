@@ -247,8 +247,16 @@ def mem_available_percent() -> float | None:
     except OSError:
         limit = current = ""
     if limit.isdigit() and current.isdigit() and 0 < int(limit) < total:
+        # memory.current counts page cache the kernel reclaims at the limit; like `docker stats`, the inactive
+        # file pages are not counted as used, or a cache-filled guest would hold every lane with nothing to free.
+        try:
+            stat = (cgroup / "memory.stat").read_text()
+        except OSError:
+            stat = ""
+        match = re.search(r"^inactive_file (\d+)$", stat, re.M)
+        used = max(0, int(current) - (int(match.group(1)) if match else 0))
         total = int(limit)
-        available = min(available, max(0, int(limit) - int(current)))
+        available = min(available, max(0, total - used))
     return 100.0 * available / total
 
 

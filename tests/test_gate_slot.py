@@ -1507,19 +1507,23 @@ def test_release_held_frees_only_a_valid_inherited_lane(
 
 
 @pytest.mark.parametrize(
-    ("limit", "current", "expected"),
+    ("limit", "current", "expected", "inactive"),
     [
-        (None, None, 40.0),  # no cgroup files: host meminfo
-        ("max", "1", 40.0),  # unlimited cgroup
+        (None, None, 40.0, None),  # no cgroup files: host meminfo
+        ("max", "1", 40.0, None),  # unlimited cgroup
+        # 8 GiB guest at 7.5 GiB charged, 4 GiB of it inactive page cache: 3.5 GiB used, 4.5 GiB available.
+        (str(8 << 30), str(15 << 29), 56.25, str(4 << 30)),
         (
             str(8 << 30),
             str(6 << 30),
             25.0,
+            None,
         ),  # 8 GiB guest with 6 GiB used: the cgroup is tighter
         (
             str(64 << 30),
             str(1 << 30),
             40.0,
+            None,
         ),  # a cgroup limit above the host total is ignored
     ],
 )
@@ -1529,6 +1533,7 @@ def test_linux_available_memory_uses_the_tighter_of_host_and_cgroup(
     limit: str | None,
     current: str | None,
     expected: float,
+    inactive: str | None,
 ) -> None:
     mod = load_module("gate_slot")
     meminfo = tmp_path / "meminfo"
@@ -1540,6 +1545,10 @@ def test_linux_available_memory_uses_the_tighter_of_host_and_cgroup(
     if limit is not None:
         (cgroup / "memory.max").write_text(limit + "\n")
         (cgroup / "memory.current").write_text(str(current) + "\n")
+    if inactive is not None:
+        (cgroup / "memory.stat").write_text(
+            f"anon 1\ninactive_file {inactive}\nactive_file 1\n"
+        )
     monkeypatch.delenv("DOTFILES_GATE_MEM_AVAILABLE", raising=False)
     monkeypatch.setattr(mod.sys, "platform", "linux")
     monkeypatch.setenv("DOTFILES_GATE_PROC_MEMINFO", str(meminfo))
