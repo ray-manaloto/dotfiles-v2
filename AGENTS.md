@@ -44,8 +44,10 @@ enforced by an `hk` step or a `mise` doctor check.
 - **Port ledger:** Check `docs/port-ledger.json` (`mise run ports:check`)
   before building anything ported from a sunset repo; update it in the same PR.
 - **Scheduled maintenance:** `maintenance:daily` applies `host:prune` and 90-day
-  agentsview retention at `DOTFILES_MAINTENANCE_HOUR` (default 04:00 local; hourly
-  triggers on Mac/VM pitchfork and the pc timer), and the Mac `host:reclaim`
+  agentsview retention once a day, preferring `DOTFILES_MAINTENANCE_HOUR` (default 04:00 local;
+  hourly triggers on Mac/VM pitchfork and the pc timer; it runs when the last success is 20h+ old and
+  before the latest slot, so a missed slot catches up), records each run, and the doctor rows
+  `maintenance-last-run` and `mise-cache-writable` fail on a failed, stale or blocked run; the Mac `host:reclaim`
   schedule passes `--enforce-cap` so the BuildKit cap runs at >=85% disk under the
   `docker-build` lock (`docs/fleet-registry.md`).
 - **Agent communication:** Queue all OpenWiki / `knowledge-base-v2` addition
@@ -86,11 +88,13 @@ enforced by an `hk` step or a `mise` doctor check.
   and load the `task-agent-brief` skill for the review and receipt steps. The
   `review-receipts`, `betterleaks-commits` and `private-paths-outgoing` pre-push
   steps gate the push.
-- **Land merged work without asking:** After a PR merges, record the
-  `post-task-learn` review for the worktree's `PLAN_ID`, then run
+- **Land merged work without asking:** The task agent records the
+  `post-task-learn` review for the worktree's `PLAN_ID` at READY before stopping.
+  After a PR merges, verify that review and run
   `mise run pr:land` from that worktree (it verifies the merge, fast-forwards
   the main checkout, and removes the worktree and its `wt/*` branch; see
-  `docs/pr-shipping-protocol.md`). Never ask the owner whether to clean up a
+  `docs/pr-shipping-protocol.md`). Automatic watcher landing is off pending
+  #1270. The lead lands merged PRs. Never ask the owner whether to clean up a
   merged worktree; if `pr:land` refuses, fix the cause it names (only the owner
   may approve `--skip-learn-check`).
 

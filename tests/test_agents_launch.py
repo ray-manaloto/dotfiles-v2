@@ -3,6 +3,7 @@ against fake herdr/hc, and the agent-tabs-launched-right audit. Never touches th
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -217,6 +218,27 @@ def test_refuses_a_prompt_that_does_not_name_its_handoff(world: dict) -> None:
         "Do something.\n", encoding="utf-8"
     )
     _refusal(_check(world, space="spc1"), "does not name its handoff")
+
+
+def test_launch_and_watcher_cannot_enter_the_worktree_together(world, monkeypatch):
+    plan = _check(world, space="spc1")
+    assert not plan.reasons
+    monkeypatch.setenv("DOTFILES_TRUSTED_ROOT", str(al.REPO))
+    monkeypatch.setattr(al, "state_dir", lambda: world["state"])
+    monkeypatch.setattr(al, "check", lambda *a, **kw: plan)
+    with (world["worktree"] / ".git").open("rb") as watcher:
+
+        def launch(_plan):
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(watcher, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return 0
+
+        monkeypatch.setattr(al, "launch", launch)
+        fcntl.flock(watcher, fcntl.LOCK_EX)
+        assert al.main(["demo"]) == al.EX_REFUSED
+        fcntl.flock(watcher, fcntl.LOCK_UN)
+        assert al.main(["demo"]) == 0
+        fcntl.flock(watcher, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def test_refuses_without_a_wt_worktree(world: dict) -> None:

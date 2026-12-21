@@ -91,6 +91,18 @@ timeout = "30s"
 run = "tasks/doctor/review-md-eval"
 hint = "Restore a non-empty REVIEW.md at the repo root with no @ include lines, and keep `review.level` in .claude/code-review/eval/config.yaml equal to CLAUDE_LEVEL in tasks/py/prepush_review.py. See docs/shipping/review-and-receipts.md (Pre-push review). Details: `mise run doctor:explain review-md-eval`."
 
+# Warn-only like worktree-stale (#1217). READY is what pr:ship records: it opens every PR as a draft and its draft
+# adapter (libexec/pr-draft/gh) runs `gh pr ready` only after the exact-head receipt check passes, so an open
+# non-draft same-repo PR on a wt/* branch is READY. Only branches with a local wt/* ref are judged: a guest-shipped
+# PR keeps its receipts in the guest's git common dir. The receipt condition is the merge check's
+# (pr_ship_receipts.py draft_receipt_error accepts a proven original after a merge of main).
+# Read the store directly, never through argv. Protected tips can grow it past the argument limit.
+[doctor.checks.ready-pr-receipts]
+description = "Warn-only, always passes (mise hides its output; `mise run doctor:explain ready-pr-receipts` prints it): every open READY (non-draft) PR on a local wt/* branch has the Stage 1 receipt the merge check needs (its own review report or a verified original after a merge of main) in the shared receipt store; skipped on CI and in repo scope"
+timeout = "60s"
+run = "python3 -I -B tasks/py/pr_ship_receipts.py --ready-pr-receipts"
+hint = "Re-record Stage 1 (the guard's --record --review-report) for the named head in its worktree, and Stage 2 (--verify) unless it is docs-only, then ship it again with `~/.local/bin/dotfiles-sanctioned --slot pr:ship`. Details: `mise run doctor:explain ready-pr-receipts`."
+
 # Warn-only like worktree-stale: `ports:check --warn-only` prints WARN lines and always exits 0.
 [doctor.checks.port-ledger]
 description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): docs/port-ledger.json validates, has no duplicates, and every ported/superseded location exists"

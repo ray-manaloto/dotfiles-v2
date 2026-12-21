@@ -28,9 +28,9 @@ mise = true
 cron = { schedule = "0 41 4 * * *", retrigger = "finish" }
 # {% endif %}
 
-# Hourly trigger for the daily maintenance umbrella at DOTFILES_MAINTENANCE_HOUR (default 4, so
-# 04:00 local): host:prune --apply plus agentsview retention. A pitchfork cron cannot read a config
-# key, so the task itself gates on the hour. pc has the same shape in config.pc.toml.
+# Hourly trigger for the daily maintenance umbrella (host:prune --apply plus agentsview retention). The
+# task runs only when due: last success 20h+ old and before the latest DOTFILES_MAINTENANCE_HOUR slot (default
+# 04:00 local), so a slot missed while asleep catches up. pc has the same shape in config.pc.toml.
 [daemons.maintenance-daily]
 run = 'command -v mise >/dev/null || . "$HOME/.config/pitchfork/mise-missing.sh" || exit 78; mise -C ~ run maintenance:daily --scheduled'
 mise = true
@@ -47,7 +47,7 @@ cron = { schedule = "0 11 5 * * *", retrigger = "finish" }
 # `dev.dotfiles-v2.main.changed` event (docs/pr-shipping-protocol.md "Lock-step sync") and starts the coalesced, CI-gated
 # `sync:all --trigger`. `gh event listen` and webhooks cannot see pushes to main without a public ingress, so this polls once per run. `--scheduled` skips non-Mac-host machines.
 [daemons.sync-watch]
-run = 'test ! -d ~/dev/github/ray-manaloto/dotfiles-v2 || { command -v mise >/dev/null || . "$HOME/.config/pitchfork/mise-missing.sh" || exit 78; mise -C ~/dev/github/ray-manaloto/dotfiles-v2 run sync:watch --scheduled; }'
+run = 'test ! -d ~/dev/github/ray-manaloto/dotfiles-v2 || { command -v mise >/dev/null || . "$HOME/.config/pitchfork/mise-missing.sh" || exit 78; mise -C ~/dev/github/ray-manaloto/dotfiles-v2 run sync:watch --scheduled --land-merged; }'
 mise = true
 cron = { schedule = "0 */5 * * * *", retrigger = "finish" }
 

@@ -45,5 +45,5 @@ if [[ $have =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]]; then
 	exec sudo -H "$bin" self-update "$floor" --yes --no-plugins </dev/null
 fi
 [[ -e $bin ]] && echo "host:mise-install: $bin does not run; reinstalling $floor with mise.run" >&2
-curl -fsSL https://mise.run | sudo env MISE_INSTALL_PATH="$bin" MISE_VERSION="v$floor" MISE_INSTALL_HELP=0 sh
+curl -fsSL https://mise.run | sudo -H env MISE_INSTALL_PATH="$bin" MISE_VERSION="v$floor" MISE_INSTALL_HELP=0 sh
 "$bin" --version </dev/null

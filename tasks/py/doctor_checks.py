@@ -57,6 +57,7 @@ FORBIDDEN_PROJECT_RUNTIME_DEPS = frozenset(
         "tombi",
         "datamodel-code-generator",
         "pytest",
+        "pytest-split",
         "pytest-xdist",
         "pytest-cov",
         "dirty-equals",
