@@ -3,10 +3,6 @@
 import json
 from pathlib import Path
 
-SHADOW_NOTE = (
-    'Default {component}/ folder is ignored because the manifest sets "{component}"'
-)
-
 
 def read_object(path: Path, key: str = "", *, optional_key: bool = False) -> dict:
     try:

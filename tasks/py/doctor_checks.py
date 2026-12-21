@@ -8384,6 +8384,7 @@ def _mcp_plugin_declares_server(root: Path, harness: str) -> bool:
         servers = data.get("mcpServers", data)
         return isinstance(servers, dict) and bool(servers)
 
+    # Standalone doctor copies have no mise library. Load it only for plugin checks.
     manifest = _skill_module("plugin_manifest").load(root, harness)
     if declaration := manifest.get("mcpServers"):
         for entry in declaration if isinstance(declaration, list) else [declaration]:
@@ -9288,7 +9289,9 @@ def _plugin_json(
 # detail only when it equals one of these (whitespace and case normalized); any other text stays
 # its own, non-allowlistable finding.
 _PLUGIN_NOTE_RENDERINGS = {
-    "folder-shadowed-by-manifest": _skill_module("plugin_manifest").SHADOW_NOTE,
+    "folder-shadowed-by-manifest": (
+        'Default {component}/ folder is ignored because the manifest sets "{component}"'
+    ),
 }
 
 
