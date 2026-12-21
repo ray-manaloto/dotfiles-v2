@@ -102,6 +102,22 @@ stderr_path = "~/Library/Logs/dev.mise.beszel-agent.err.log"
 # /usr/bin on PATH (zsh/path.zsh does; doctor: rsync-mkpath checks the result).
 "brew:rsync" = "latest"
 
+# The stock macOS /etc/sudoers keeps the caller's HOME (Defaults env_keep += "HOME MAIL") and PATH, so any sudo that
+# reaches mise (`sudo mise ...`, `sudo <tool>` resolving to a mise shim, `sudo npm` through the node shim) runs as root
+# against the user's ~/Library/Caches/mise and leaves root-owned entries that agents cannot prune (#1118). With HOME in
+# env_keep, always_set_home makes sudo use the target user's HOME, as Linux sudo already does (man sudoers). The file
+# name has no dot, which sudo's #includedir would skip. Mac host: the owner applies it once with
+# `mise bootstrap files apply` (asks for the sudo password); the VM gets it from vm:up's full bootstrap
+# (vm:sync applies only dotfiles, tools and the task). Doctor row sudo-resets-home fails while it is missing.
+[bootstrap.files."/etc/sudoers.d/dotfiles-v2-set-home"]
+content = """
+# Managed by dotfiles-v2 (unix/home/.config/mise/config.macos.toml); do not edit.
+Defaults always_set_home
+"""
+owner = "root"
+group = "wheel"
+mode = "0440"
+
 [bootstrap.directories."~/.config/monit"]
 mode = "0700"
 

@@ -88,11 +88,13 @@ enforced by an `hk` step or a `mise` doctor check.
   and load the `task-agent-brief` skill for the review and receipt steps. The
   `review-receipts`, `betterleaks-commits` and `private-paths-outgoing` pre-push
   steps gate the push.
-- **Land merged work without asking:** After a PR merges, record the
-  `post-task-learn` review for the worktree's `PLAN_ID`, then run
+- **Land merged work without asking:** The task agent records the
+  `post-task-learn` review for the worktree's `PLAN_ID` at READY before stopping.
+  After a PR merges, verify that review and run
   `mise run pr:land` from that worktree (it verifies the merge, fast-forwards
   the main checkout, and removes the worktree and its `wt/*` branch; see
-  `docs/pr-shipping-protocol.md`). Never ask the owner whether to clean up a
+  `docs/pr-shipping-protocol.md`). Automatic watcher landing is off pending
+  #1270. The lead lands merged PRs. Never ask the owner whether to clean up a
   merged worktree; if `pr:land` refuses, fix the cause it names (only the owner
   may approve `--skip-learn-check`).
 

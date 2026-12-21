@@ -11,4 +11,4 @@ Scope:
 5. docs/pr-shipping-protocol.md Stage 1, one line: a finding id names one defect for the whole report; a new problem gets a new id.
 
 Red first: add the queue-1 report shape as a fixture in tests/test_agy_code_review_guard.py. Round 1 F1 cites queue.json, round 3 F1 cites docs/agent-streams.md, and round 1 F1 cites a later commit. Today it is refused only by accident (the files mismatch). After the fix it is refused by the id-drift rule and the chronology rule with their own messages, and the hint names the rename commit. The guard is stdlib-only at Python 3.9.6 syntax.
-Rules: merge main, never rebase; gates via gate:slot / gate:pc; pr:ship to READY; the lead merges.
+Rules: merge main, never rebase; gates via `gate:slot` and `pr:ship-gates` per task-agent-brief step 4; pr:ship to READY; the lead merges.
