@@ -210,8 +210,10 @@ The watcher skips a pending Herdr handoff and checks local live tabs by name, la
 (including subdirectories and idle tabs). It also inspects the user's process working directories and executables
 before checking the review. A shared lock on the linked Git file protects agent launches and stays with a leased
 process and its watchdog even if the command changes directory. The watcher needs the exclusive lock. A matching
-lease record also protects the tree if its watchdog cannot verify exit. An older live lease without worktree
-identity defers cleanup until it exits. On incomplete evidence the watcher leaves the tree alone.
+lease record protects the tree from before launch until the whole process group has exited. If startup fails,
+the launcher verifies group exit before removing the record. A reservation with PID 0 means the launcher could
+not establish an identity. It blocks unattended cleanup and needs manual inspection. An older live lease
+without worktree identity defers cleanup until it exits. On incomplete evidence the watcher leaves the tree alone.
 Shipkit checks again before removal. The watcher passes
 neither a terminal identity nor a force or learn override to `pr:land`.
 

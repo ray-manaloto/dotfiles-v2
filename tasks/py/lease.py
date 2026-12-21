@@ -135,9 +135,10 @@ def save(lease: dict) -> None:
     path = lease_path(lease["id"])
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".tmp.{os.getpid()}")
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
-        tmp.write_text(json.dumps(lease, indent=1) + "\n")
-        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w") as pending:
+            pending.write(json.dumps(lease, indent=1) + "\n")
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
@@ -224,6 +225,16 @@ def alive(lease: dict) -> bool:
     return pid_state(lease) == "alive"
 
 
+def remaining_members(pgid: int, started: str | None) -> list[int] | None:
+    """Wait briefly for the whole group after SIGKILL. Only an empty list proves exit."""
+    verify = time.monotonic() + KILL_VERIFY_SECONDS
+    survivors = live_members(pgid, started)
+    while survivors != [] and time.monotonic() < verify:
+        time.sleep(0.1)
+        survivors = live_members(pgid, started)
+    return survivors
+
+
 def kill_lease(lease: dict, reason: str) -> str:
     state = pid_state(lease)
     if state == "gone":
@@ -258,11 +269,7 @@ def kill_lease(lease: dict, reason: str) -> str:
             pass
         except PermissionError as exc:
             kill_error = exc
-        verify = time.time() + KILL_VERIFY_SECONDS
-        survivors = live_members(pgid, started)
-        while (survivors is None or survivors) and time.time() < verify:
-            time.sleep(0.1)
-            survivors = live_members(pgid, started)
+        survivors = remaining_members(pgid, started)
         if survivors is None or survivors:
             # Keep the lease so the survivors stay tracked and a later sweep can retry.
             detail = f"; SIGKILL failed: {kill_error}" if kill_error else ""
@@ -312,33 +319,46 @@ def _start(args: argparse.Namespace, locks: tuple[int, ...]) -> int:
     root.mkdir(parents=True, exist_ok=True)
     log = root / f"{lease_id}.log"
     deadline = time.time() + parse_duration(args.deadline)
-    log.touch(mode=0o600, exist_ok=True)
-    with open(log, "wb") as log_file:
-        proc = subprocess.Popen(
-            argv,
-            pass_fds=locks,
-            stdin=subprocess.DEVNULL,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+    # Reserve the worktree before any child can close its lock or chdir.
+    # pid_state treats an unassigned PID as unknown and never signals it.
+    lease = {
+        "id": lease_id,
+        "name": args.name or " ".join(argv[:2]),
+        "pid": 0,
+        "pgid": 0,
+        "worktrees": [worktree_key(os.fstat(fd)) for fd in locks],
+        "started": None,
+        "command": None,
+        "port": args.port,
+        "deadline": deadline,
+        "log": str(log),
+        "created": time.time(),
+    }
+    if lease_path(lease_id).exists():
+        raise SystemExit("lease: ID already in use, retry startup")
     try:
+        log.touch(mode=0o600, exist_ok=False)
+    except FileExistsError:
+        raise SystemExit("lease: ID already in use, retry startup") from None
+    proc = None
+    try:
+        if locks:
+            save(lease)
+        with open(log, "wb") as log_file:
+            proc = subprocess.Popen(
+                argv,
+                pass_fds=locks,
+                stdin=subprocess.DEVNULL,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
         started = ps_start(proc.pid)
         if not started or not live_members(proc.pid, started):
             raise ProcessLookupError("cannot confirm a live lease group")
-        lease = {
-            "id": lease_id,
-            "name": args.name or " ".join(argv[:2]),
-            "pid": proc.pid,
-            "pgid": proc.pid,  # start_new_session makes the child its group leader
-            "worktrees": [worktree_key(os.fstat(fd)) for fd in locks],
-            "started": started,
-            "command": ps_command(proc.pid),
-            "port": args.port,
-            "deadline": deadline,
-            "log": str(log),
-            "created": time.time(),
-        }
+        lease.update(
+            pid=proc.pid, pgid=proc.pid, started=started, command=ps_command(proc.pid)
+        )
         save(lease)
         subprocess.Popen(
             [sys.executable, "-I", "-B", __file__, "_watch", lease_id],
@@ -351,18 +371,26 @@ def _start(args: argparse.Namespace, locks: tuple[int, ...]) -> int:
     except (OSError, subprocess.SubprocessError) as exc:
         # Our new session leader is still an unreaped child. Its PID cannot
         # be reused until wait(), even if it already left children behind.
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except PermissionError:
-            if group_live(proc.pid):
-                raise
-        proc.wait(timeout=KILL_VERIFY_SECONDS)
+        if proc is not None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                if group_live(proc.pid):
+                    raise
+            proc.wait(timeout=KILL_VERIFY_SECONDS)
+            # A successful group signal and a reaped leader do not prove
+            # that every descendant exited. Keep the reservation on doubt.
+            if remaining_members(proc.pid, lease["started"]) != []:
+                raise SystemExit(
+                    f"lease: startup failed for {lease_id}, cannot confirm group exit "
+                    f"(pgid {proc.pid}). Inspect before cleanup."
+                ) from None
         lease_path(lease_id).unlink(missing_ok=True)
         log.unlink(missing_ok=True)
         raise SystemExit(
-            f"lease: startup failed ({type(exc).__name__}), child stopped"
+            f"lease: startup failed ({type(exc).__name__}), no live group"
         ) from None
     emit(lease_id)
     return 0

@@ -5,8 +5,11 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import select
+import shlex
 import signal
 import subprocess
+import sys
 import time
 from types import SimpleNamespace
 
@@ -128,12 +131,20 @@ def test_watchdog_startup_failure_reaps_child_outside_tree(
         child = spawn(argv, **kwargs)
         children.append(child)
         assert child.stdout is not None
+        assert select.select([child.stdout], [], [], 10)[0]
         assert child.stdout.readline() == b"outside\n"
         return child
 
     monkeypatch.setattr(subprocess, "Popen", observe)
     if failure == "save":
-        monkeypatch.setattr(lease, "save", broken)
+        save = lease.save
+
+        def fail_registration(record):
+            if record["pid"]:
+                broken()
+            save(record)
+
+        monkeypatch.setattr(lease, "save", fail_registration)
     if failure == "rename":
         monkeypatch.setattr(lease.os, "replace", broken)
     if failure == "identity":
@@ -145,7 +156,10 @@ def test_watchdog_startup_failure_reaps_child_outside_tree(
     try:
         with pytest.raises(SystemExit, match="startup"):
             _start(None, capsys, "sh -c 'cd / && echo outside && exec sleep 30'", "30s")
-        assert len(children) == 1 and children[0].returncode is not None
+        if failure == "rename":
+            assert not children  # Cannot reserve the tree before launch.
+        else:
+            assert len(children) == 1 and children[0].returncode is not None
         assert not lease.all_leases()
         assert not list(lease.state_dir().glob("*.tmp.*"))
         with marker.open("rb") as watcher:
@@ -155,6 +169,94 @@ def test_watchdog_startup_failure_reaps_child_outside_tree(
             if child.poll() is None:
                 child.terminate()
             child.wait(timeout=10)
+            child.stdout.close()
+
+
+def test_launch_error_clears_only_its_own_reservation(tmp_path, monkeypatch, capsys):
+    marker = tmp_path / ".git"
+    marker.write_text("gitdir: fixture\n")
+    with pytest.raises(SystemExit, match="startup failed"):
+        _start(None, capsys, "./missing-lease-command")
+    assert not lease.protects_worktree(marker.stat())
+    assert not list(lease.state_dir().iterdir())
+    monkeypatch.setattr(lease.secrets, "token_hex", lambda _: "reserved")
+    existing = lease.state_dir() / "reserved.log"
+    existing.write_text("previous run")
+    with pytest.raises(SystemExit, match="already in use"):
+        _start(None, capsys)
+    assert existing.read_text() == "previous run"
+    record = {
+        "id": "reserved",
+        "pid": 0,
+        "worktrees": [lease.worktree_key(marker.stat())],
+    }
+    lease.save(record)
+    with pytest.raises(SystemExit, match="already in use"):
+        _start(None, capsys)
+    assert lease.load("reserved") == record
+    assert lease.protects_worktree(marker.stat())
+
+
+@pytest.mark.parametrize("failure", ["watchdog", "identity", "unknown"])
+def test_failed_start_keeps_worktree_protected_until_group_exit(
+    tmp_path, monkeypatch, capsys, failure
+):
+    marker = tmp_path / ".git"
+    marker.write_text("gitdir: fixture\n")
+    spawn = subprocess.Popen
+    leaders = []
+
+    def observe(argv, **kwargs):
+        if not kwargs.get("start_new_session"):
+            return spawn(argv, **kwargs)
+        if "_watch" in argv:
+            if failure == "unknown":
+                monkeypatch.setattr(lease, "live_members", lambda *_: None)
+            raise OSError("watchdog unavailable")
+        kwargs.update(stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        child = spawn(argv, **kwargs)
+        leaders.append(child)
+        assert child.stdout is not None
+        assert select.select([child.stdout], [], [], 10)[0]
+        assert child.stdout.readline() == b"outside\n"
+        return child
+
+    # A successful group signal can reach only the leader. The descendant
+    # below has no inherited lock or cwd inside the tree to protect it.
+    def partial_signal(pgid, sig):
+        assert pgid == leaders[0].pid and sig == signal.SIGKILL
+        os.kill(pgid, sig)
+
+    monkeypatch.setattr(subprocess, "Popen", observe)
+    if failure == "identity":
+        monkeypatch.setattr(lease, "ps_start", lambda _: None)
+    if failure != "unknown":
+        monkeypatch.setattr(lease.os, "killpg", partial_signal)
+    program = """
+import os, signal
+signal.alarm(20)
+if os.fork() == 0:
+    signal.alarm(20)
+    os.chdir("/")
+    os.closerange(3, 65536)
+    print("outside", flush=True)
+os.read(0, 1)
+"""
+    try:
+        with pytest.raises(SystemExit, match="cannot confirm group exit"):
+            _start(None, capsys, shlex.join([sys.executable, "-I", "-c", program]))
+        assert leaders[0].returncode is not None
+        assert lease.protects_worktree(marker.stat())
+        (record,) = lease.all_leases()
+        assert lease.pid_state(record) == (
+            "alive" if failure == "watchdog" else "unknown"
+        )
+    finally:
+        for child in leaders:
+            child.stdin.close()
+            child.wait(timeout=10)
+            assert select.select([child.stdout], [], [], 10)[0]
+            assert not child.stdout.read()
             child.stdout.close()
 
 
