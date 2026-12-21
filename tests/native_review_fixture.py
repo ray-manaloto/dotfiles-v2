@@ -45,7 +45,7 @@ def review(result):
     cwd = Path.cwd().parent if mode == "wrong-repo" else Path.cwd()
     meta = dict(id=thread, source="exec", cwd=str(cwd))
     EVENT["payload"]["thread_id"] = "wrong-id" if mode == "wrong-thread" else thread
-    EVENT["payload"]["item"]["review_output"] = result
+    EVENT["payload"]["item"]["review_output"] = result.get("_output", result)
     rows = json.dumps(dict(type="session_meta", payload=meta)) + "\n"
     rows += '{"type":"turn_context"}\n{"type":"response_item"}\n'
     rows += '{"type":"event_msg","payload":{"type":"token_count"}}\n'

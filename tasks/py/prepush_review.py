@@ -157,6 +157,7 @@ def session_review(root: Path, thread: str, found: list[dict], depleted: bool) -
     if len(matches) != 1:
         return "missing or ambiguous Codex review session JSONL"
     exits = 0
+    null_exit = False
     problem = ""
     with matches[0].open("rb") as stream:
         rows = records(stream)
@@ -185,11 +186,13 @@ def session_review(root: Path, thread: str, found: list[dict], depleted: bool) -
                 exits += 1
                 if payload["thread_id"] != thread:
                     problem = "mismatched Codex review event"
+                elif depleted and payload["item"]["review_output"] is None:
+                    null_exit = True
                 elif not collect_review(payload["item"]["review_output"], root, found):
                     problem = "invalid structured Codex review verdict or finding"
             except (KeyError, TypeError):
                 problem = "invalid Codex session JSONL"
-    if depleted and not exits and not problem:
+    if depleted and not problem and (not exits or (exits == 1 and null_exit)):
         return QUOTA_REASON
     if exits != 1 or depleted:
         return "missing, duplicate or conflicting Codex review event"
@@ -408,6 +411,10 @@ def main(argv: list[str] | None = None) -> int:
             "findings": found,
         }
         if why:
+            # Only a complete retry can clear findings from an incomplete verdict.
+            for prior in rounds:
+                if prior.get("key") == key and prior.get("status") == "not_reviewed":
+                    found.extend(f for f in prior.get("findings", []) if f not in found)
             rnd.update(status="not_reviewed", reason=why)
         else:
             rnd.update(status="reviewed", round=len(reviewed) + 1, partial=False)

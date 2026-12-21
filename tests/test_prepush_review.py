@@ -176,13 +176,31 @@ def test_fourth_tree_is_cap_reached_without_a_review_and_does_not_block(
     assert rounds[-1]["status"] == "cap-reached"
 
 
-@pytest.mark.parametrize("error", ["Quota exceeded", "HTTP 429", "Rate limit reached"])
-def test_only_terminal_depletion_is_advisory(repo, tmp_path, capsys, error):
-    codex = fake_codex(tmp_path, [[1, error], CLEAN])
+NULL_QUOTA = dict(_mode="quota", _output=None)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [[1, "Quota exceeded"], [1, "HTTP 429"], [1, "Rate limit reached"], NULL_QUOTA],
+)
+def test_only_terminal_depletion_is_advisory(repo, tmp_path, capsys, reply):
+    codex = fake_codex(tmp_path, [reply, CLEAN])
     assert run(repo, codex) == 0
     assert "advisory under D3/D24" in capsys.readouterr().out
     rec = _recs(repo)[0]
     assert rec["status"] == "not_reviewed" and "round" not in rec
+    assert rec["reason"] == pr.QUOTA_REASON and not rec["findings"]
+    assert run(repo, codex) == 0 and _recs(repo)[0]["round"] == 1
+
+
+def test_incomplete_retries_cannot_clear_findings(repo, tmp_path):
+    bad = dict(EXAMPLE, findings=[P1, {}])
+    codex = fake_codex(tmp_path, [bad, bad, [1, "Not logged in"], NULL_QUOTA, CLEAN])
+    for _ in range(4):
+        assert run(repo, codex) == 3
+        (rec,) = _recs(repo)
+        assert [f["priority"] for f in rec["findings"]] == ["P1"]
+        assert rec["status"] == "not_reviewed" and "round" not in rec
     assert run(repo, codex) == 0 and _recs(repo)[0]["round"] == 1
 
 
@@ -362,6 +380,7 @@ RAW = Path(__file__).parent / "fixtures" / "prepush_review_codex_raw.txt"
         ("1. [P1] Example — a.py:3\n- **[P2] Other** — a.py:4", []),
         (RAW.read_text(), []),
         ("ERROR: HTTP 429 Too Many Requests", []),
+        (dict(_output=None), []),
         (dict(CLEAN, overall_correctness=""), []),
         (dict(CLEAN, overall_correctness="patch is incorrect"), []),
         (dict(CLEAN, findings={}), []),
