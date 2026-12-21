@@ -514,6 +514,17 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check =
       #"rc=0; rg -n --pcre2 --hidden -g '!.git' -g '!*.md' -g '!tests/fixtures/gate-slot-mkdir-v1/**' -g '!openwiki/**' -e '^(?!.*mkdir-lock-ok)(?!\s*(?:#|//))(?:\s*(?:if|elif|while|until)\s(?:(?!\b(?:then|do)\b).)*|.*(?:!|&&|\|\|)\s*\(?\s*)(?<![\w./$-])(?:(?:/usr)?/bin/)?mkdir(?![\w.-])(?!(?:\s+(?:-[-\w=]*|["\x27]?[0-7]{3,4}["\x27]?))*\s+(?:-[a-zA-Z]*p[a-zA-Z]*|--parents)(?![\w-]))' -e '^(?!.*mkdir-lock-ok)(?!\s*(?:#|//)).*(?<![\w./$-])(?:(?:/usr)?/bin/)?mkdir(?![\w.-])(?!(?:\s+(?:-[-\w=]*|["\x27]?[0-7]{3,4}["\x27]?))*\s+(?:-[a-zA-Z]*p[a-zA-Z]*|--parents)(?![\w-]))(?:[^;#|&]|[0-9]?>&[0-9-]?|&>)*(?:\|\||&&)' || rc=$?; [ "$rc" -ne 1 ] || exit 0; echo 'mkdir-lock-lint: a mkdir without -p decides ownership above (a lock or one-time marker). Claim it with bash noclobber, (set -C && : >"$f"), which is O_CREAT|O_EXCL: uutils mkdir 0.10.0 (Ubuntu 26.04) let two racing mkdirs both succeed (#1074). Allow a reviewed line with mkdir-lock-ok: <reason>' >&2; exit 1"#
   }
+  // macOS sudo keeps the caller's HOME (stock sudoers: env_keep += "HOME MAIL"), so a sudo that runs mise without -H
+  // (or -i, or a HOME= assignment) writes root-owned entries into the user's mise cache, which agents then cannot
+  // prune (#1118). One PCRE over every file rg sees, comment lines excepted, binds the exemption to the flagged sudo:
+  // sudo [options] [env VAR=...] <.../mise>, sudo ... <anything> self-update, sudo bash|sh|zsh -c '...mise...', and
+  // `mise.run | sudo`. A sudo on a tool that resolves to a mise shim (sudo npm) is out of a text lint's reach; the
+  // macOS sudoers drop-in (config.macos.toml, doctor row sudo-resets-home) covers it. rg exits 1 when clean; any
+  // other status fails. Allow a reviewed line with `sudo-home-ok: <reason>`.
+  ["sudo-mise-home"] = new Step {
+    check =
+      #"rc=0; rg -n --pcre2 --hidden -g '!.git' -g '!openwiki/**' -g '!.planning/**' -e '^(?!\s*(?:#|//))(?!.*sudo-home-ok)(?:.*(?<![\w./$-])sudo(?:\s+(?!-[a-zA-Z]*[Hi][a-zA-Z]*(?![\w-])|--set-home|--login)(?:-[a-zA-Z]*[ugCDhprtTU]\s+\S+|-[-\w=]+))*(?:\s+env(?:\s+-\S+)*)?(?:\s+(?!HOME=)[A-Za-z_]\w*=\S*)*\s+(?:["\x27]?(?:\$\{?\w+\}?/|[\w.~/-]*/)?mise["\x27]?(?=$|[\s;&|)`"\x27])|["\x27]?(?!-)\S+["\x27]?\s+self-update\b|(?:/bin/)?(?:ba|z)?sh\s+-c\s+["\x27][^"\x27]*(?<![\w./-])mise(?![\w./-]))|.*mise\.run\S*\s*\|\s*sudo(?![\w-])(?![^|;&]*?(?:\s-[a-zA-Z]*[Hi][a-zA-Z]*(?![\w-])|\s--set-home|\s--login|\sHOME=)))' . || rc=$?; [ "$rc" -ne 1 ] || exit 0; echo 'sudo-mise-home: the sudo above runs mise as root with the caller HOME (macOS sudo keeps it), which leaves root-owned entries in the user mise cache (#1118); or rg failed. Use sudo -H (or sudo env HOME=/root on Linux guests); allow a reviewed line with sudo-home-ok: <reason>' >&2; exit 1"#
+  }
   // Skill verification-altitude: every doctor check with a known-bad fixture under
   // tests/fixtures/doctor-canaries/ must fail on it (a check that cannot fail proves nothing), and each
   // registered check that runs `tasks/py/` code needs a canary or an entry in that directory's uncovered.txt ratchet (a one-line shell `run` is exempt).
@@ -635,6 +646,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/local_python_lint.py",
         "tasks/py/gate_slot.py",
         "tasks/py/local_gate_receipt.py",
+        "tasks/py/pr_ship_receipts.py",
         "tasks/py/mac_build_guard.py",
         "tasks/py/ci_changes.py",
         "tasks/py/image_inputs.py",
@@ -998,6 +1010,11 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   }
   ["uv-lock-check"] = fastSteps["uv-lock-check"]
   ["py-deps"] = fastSteps["py-deps"]
+  // Check the whole tree offline, even when a merge or deletion leaves no workflow in the push selection.
+  // Use only the builtin's read-only check. Regeneration belongs in the workflow change.
+  ["actions-lock"] = new Step {
+    check = Builtins.gh_actions_lock.check
+  }
   ["ruff"] = fastSteps["ruff"]
   ["ty"] = fastSteps["ty"]
   ["agnix"] = fastSteps["agnix"]
@@ -1009,6 +1026,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   // Files in the pushed range only (hk pre-push selection), like ruff/ty; the pytest tree test is the whole-tree backstop.
   ["swallowed-lookup-lint"] = fastSteps["swallowed-lookup-lint"]
   ["mkdir-lock-lint"] = fastSteps["mkdir-lock-lint"]
+  ["sudo-mise-home"] = fastSteps["sudo-mise-home"]
   ["check-canaries"] = fastSteps["check-canaries"]
   // #844: net added lines under tests/, tasks/py/doctor_checks.py or the doctor canaries need a `Verification-Justification:`
   // commit trailer. Pre-push only: it reads the pushed commits against origin/main (not the staged tree), so pre-commit

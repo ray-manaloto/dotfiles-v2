@@ -76,7 +76,8 @@ def git(cwd: Path, *cmd: str) -> str:
 
 
 def seed_review_receipt(main: Path, wt: Path, sha: str) -> None:
-    report = wt / ".planning/PID/stage1.md"
+    report = wt / ".planning/PID/reviews/stage1.md"
+    report.parent.mkdir(exist_ok=True)
     report.write_text("independent Stage 1 review")
     receipt = {
         "commit_sha": sha,
@@ -92,7 +93,9 @@ def seed_review_receipt(main: Path, wt: Path, sha: str) -> None:
     )
 
 
-def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
+def make_fx(
+    tmp_path: Path, *, plan_errors: bool = False, branch_change: bool = False
+) -> Fx:
     main, wt = tmp_path / "main", tmp_path / "wt"
     main.mkdir(parents=True)
     subprocess.run(
@@ -104,6 +107,11 @@ def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
     git(main, "add", ".gitignore")
     git(main, "commit", "-q", "-m", "i")
     git(main, "worktree", "add", "-q", "-b", "wt/fixture", str(wt))
+    if branch_change:
+        git(wt, "update-ref", "refs/remotes/origin/main", "main")
+        (wt / "work.py").write_text("value = 1\n")
+        git(wt, "add", "work.py")
+        git(wt, "commit", "-q", "-m", "reviewed change")
     (wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "PID"\n')
     (wt / ".planning/PID").mkdir(parents=True)
     plan = "## Errors Encountered\n| Error | Resolution |\n|---|---|\n"
@@ -176,7 +184,10 @@ case "$*" in
     elif [ "$(cat "$FX/unknown")" -gt 0 ]; then
       echo $(( $(cat "$FX/unknown") - 1 )) > "$FX/unknown"; cat "$FX/view_unknown.json"
     else cat "$FX/view.json"; fi ;;
-  "api graphql"*) cat "$FX/graphql.json" ;;
+  "api graphql"*)
+    if [ -e "$FX/merged" ] && [ -e "$FX/queued-result.json" ]; then cat "$FX/queued-result.json"
+    else cat "$FX/graphql.json"; fi ;;
+  "pr ready"*) exit 0 ;;
   "event listen"*) exit 8 ;;
   "pr checks"*) cat "$FX/checks.json" ;;
   "api"*"/contents/.shipkit.toml?ref=main") cat "$FX/main-shipkit.toml" ;;
@@ -188,7 +199,11 @@ case "$*" in
   "api"*actions/runs/77) jq '.workflow_runs[0]' "$FX/runs.json" ;;
   "api"*workflows/openai-pr-review.yml/runs*) cat "$FX/runs.json" ;;
   "api"*actions/runs/*/artifacts*) cat "$FX/artifacts.json" ;;
-  "pr merge"*) : > "$FX/merged" ;;
+  "pr merge"*)
+    if [ -e "$FX/queued-result.json" ]; then
+      git -C "$FX/../main" merge -q --ff-only "$(jq -r .mergeCommit.oid "$FX/view_merged.json")" || exit 1
+    fi
+    : > "$FX/merged" ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
 """
@@ -255,7 +270,6 @@ def test_merge_rechecks_pool_pass(tmp_path, binding):
     queue.mkdir(parents=True)
     suffix = f.sha[:8] if binding == "short-path" else f.sha
     path = f.wt / f".planning/PID/reviews/agy-stage1-{suffix}.md"
-    path.parent.mkdir()
     path.write_text("reviewed")
     record = {"verdict": "PASS", "report": str(path)}
     if binding != "missing-sha":
@@ -445,6 +459,38 @@ def test_resolve_plan_id_prefers_mise_local_toml(tmp_path, monkeypatch):
 
 
 # ------------------------------------------------------------------ flow, args and the old gates
+
+
+def test_watcher_claim_excludes_finish_before_any_merge_or_ledger_write(tmp_path):
+    f = make_fx(tmp_path)
+    with pf.land_claim(f.main, 9):
+        result = finish(f, *NO_NEW)
+        assert result.returncode == 1 and "already claimed #9" in result.stderr
+        assert not f.log() and f.wt.exists()
+        with pf.land_claim(f.wt, 10):
+            pass
+    with pf.land_claim(f.wt, 9):
+        pass  # a stale file is never an active claim
+    with pf.land_claim(f.main, 10, watcher=True):
+        result = finish(f, *NO_NEW)
+        assert result.returncode == 1 and "already claimed main" in result.stderr
+        assert not f.log() and f.wt.exists()
+
+
+def test_existing_herdr_handoff_excludes_finish_and_watcher(tmp_path):
+    f = make_fx(tmp_path)
+    path = f.state / "dotfiles-v2/land/9.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"pr": 9, "status": "running"}))
+    with pf.land_claim(f.main, None):
+        with (
+            pytest.raises(pf.LandClaimed, match="already claimed main"),
+            pf.land_claim(f.wt, 9, watcher=True),
+        ):
+            pytest.fail("watcher started while the Herdr worker was running")
+        result = finish(f, *NO_NEW)
+    assert result.returncode == 1 and "pr:land --resume 9" in result.stderr
+    assert not f.log() and f.wt.exists()
 
 
 def test_dry_run_merged_skips_merge_and_has_no_side_effects(tmp_path):

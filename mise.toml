@@ -7,6 +7,8 @@ min_version = "2026.12.14"
 # this project config never duplicates project-scoped .agents/.claude skills.
 
 [env]
+# Keep unattended worktree removal off pending the session checks in #1270.
+DOTFILES_SYNC_WATCH_LAND = "0"
 PYTEST_XDIST_AUTO_NUM_WORKERS = { default = "6" }
 # Per-project only, never global config.toml: UV_PYTHON outranks a project's .python-version
 # (uv changelog 0.6.0), so a global value would override ty's 3.13 and hermes' 3.14 pins.
@@ -42,6 +44,7 @@ files = [
   "docker/ubuntu/Dockerfile",
   "docker/apt-mirror/Dockerfile",
   "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
+  ".github/workflows/actions-lock.yml",
   ".github/workflows/apt-bump.yml",
   ".github/workflows/apt-mirror.yml",
   ".github/workflows/ci.yml",

@@ -59,6 +59,8 @@ jobs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       image: ${{ steps.classify.outputs.image }}
       queue_verified: ${{ steps.queue.outputs.verified }}
+      timing_run: ${{ steps.timings.outputs.run }}
+      timing_artifact: ${{ steps.timings.outputs.artifact }}
       deadline_lower_bound: ${{ steps.deadline-clock.outputs.deadline_lower_bound }}
     steps:
       - name: Checkout repository
@@ -136,6 +138,35 @@ jobs:
             echo "No verified merge_group checks for ${GITHUB_SHA}. Running lint and bootstrap."
           fi
 
+      # Pin one immutable timing sample for all shards. Only use data from CI on
+      # main or its merge queue, never from an arbitrary PR or another workflow.
+      - name: Select pytest timings
+        id: timings
+        if: ${{ steps.classify.outputs.docs_only != 'true' && steps.queue.outputs.verified != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The newest sample's image jobs can still be running. Bound the
+          # lookup on this critical path and try the preceding samples too.
+          if samples="$(timeout 15s gh api 'repos/{owner}/{repo}/actions/artifacts?name=pytest-durations&per_page=100' --jq '
+            limit(3; .artifacts[] | select(.expired == false and .workflow_run.repository_id != null and
+              .workflow_run.repository_id == .workflow_run.head_repository_id and
+              (.workflow_run.head_branch == "main" or (.workflow_run.head_branch // "" | startswith("gh-readonly-queue/main/")))) |
+              "\(.workflow_run.id) \(.id)")')"; then
+            while read -r run_id artifact_id; do
+              [[ "${run_id}" =~ ^[1-9][0-9]*$ && "${artifact_id}" =~ ^[1-9][0-9]*$ ]] || continue
+              if timeout 5s gh api "repos/{owner}/{repo}/actions/runs/${run_id}" |
+                jq -e '.path == ".github/workflows/ci.yml" and .conclusion == "success" and
+                  (.event == "merge_group" or (.event == "push" and .head_branch == "main"))' >/dev/null; then
+                echo "Using pytest timings from CI run ${run_id}, artifact ${artifact_id}"
+                printf 'run=%s\nartifact=%s\n' "${run_id}" "${artifact_id}" >> "${GITHUB_OUTPUT}"
+                exit 0
+              fi
+            done <<< "${samples}"
+          fi
+          echo 'No verified CI timing sample available. Using the measured seed.'
+
       - name: Record downstream deadline lower bound
         id: deadline-clock
         if: ${{ always() }}
@@ -143,19 +174,20 @@ jobs:
         timeout-minutes: 1
         run: echo "deadline_lower_bound=$(date +%s)" >> "${GITHUB_OUTPUT}"
 
-  lint-and-test:
-    name: Lint, Gates, and Tests
+  lint-and-gates:
+    name: Lint and gates
     needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true')) }}
+    if: &needs-tests ${{ !cancelled() && !(needs.changes.result == 'success' && (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     permissions:
       contents: read
-    env:
+    env: &ci-tools
       MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
     steps:
-      - name: Verify the dispatched commit
+      - &verify-dispatch
+        name: Verify the dispatched commit
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha != '' }}
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
@@ -164,12 +196,14 @@ jobs:
             printf '%s\n' 'The dispatched commit differs from the autofix commit.' >&2
             exit 1
           fi
-      - name: Checkout repository
+      - &ci-checkout
+        name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up mise
+      - &ci-mise
+        name: Set up mise
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: 2026.12.14
@@ -177,7 +211,8 @@ jobs:
           cache: false
           install: false
 
-      - name: Install locked global tools and locked project dependencies
+      - &ci-install
+        name: Install locked global tools and locked project dependencies
         env:
           # Authenticated GitHub API calls avoid the anonymous 403 rate limit.
           MISE_GITHUB_TOKEN: ${{ github.token }}
@@ -204,7 +239,7 @@ jobs:
         # 60 requests/hour on a hosted runner IP.
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: hk check --all --skip-step private-paths --junit-xml "${RUNNER_TEMP}/hk.xml"
+        run: hk check --all --skip-step private-paths --skip-step pytest --junit-xml "${RUNNER_TEMP}/hk.xml"
 
       - name: Run mise doctor project checks
         env:
@@ -219,6 +254,128 @@ jobs:
           fi
           cat "${DOTFILES_LOCK_DIAGNOSTIC}"
           exit 1
+
+      - name: Collect the unsharded suite
+        run: mise exec -- .venv/bin/python -I -B tasks/py/ci_pytest.py collect "${RUNNER_TEMP}/collection.json"
+
+      - name: Upload the unsharded collection
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pytest-report-collection
+          path: ${{ runner.temp }}/collection.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  # Independent needs results let the gate reject even one skipped or cancelled
+  # runner. All four jobs run the same steps with the index from their job ID.
+  pytest-1:
+    name: Pytest shard 1
+    needs: [changes]
+    if: *needs-tests
+    runs-on: &pytest-runner ubuntu-26.04
+    timeout-minutes: 25
+    permissions: &pytest-read
+      contents: read
+      actions: read # download the selected duration artifact from an earlier CI run
+    env: *ci-tools
+    steps: &pytest-steps
+      - *verify-dispatch
+      - *ci-checkout
+      - *ci-mise
+      - *ci-install
+      - name: Download the selected pytest timings
+        if: ${{ needs.changes.outputs.timing_artifact != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.changes.outputs.timing_run }}
+          artifact-ids: ${{ needs.changes.outputs.timing_artifact }}
+          path: ${{ runner.temp }}/history
+
+      - name: Run pytest shard
+        env:
+          HISTORY: ${{ needs.changes.outputs.timing_artifact != '' && format('{0}/history/durations.json', runner.temp) || '.github/pytest-seed.json' }}
+        run: |
+          mise exec -- uv run --locked --group ci python -I -B tasks/py/ci_pytest.py shard \
+            "${GITHUB_JOB#pytest-}" "${HISTORY}" "${RUNNER_TEMP}/${GITHUB_JOB}.json"
+
+      - name: Upload shard timings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pytest-report-${{ github.job }}
+          path: ${{ runner.temp }}/${{ github.job }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  pytest-2:
+    name: Pytest shard 2
+    needs: [changes]
+    if: *needs-tests
+    runs-on: *pytest-runner
+    timeout-minutes: 25
+    permissions: *pytest-read
+    env: *ci-tools
+    steps: *pytest-steps
+
+  pytest-3:
+    name: Pytest shard 3
+    needs: [changes]
+    if: *needs-tests
+    runs-on: *pytest-runner
+    timeout-minutes: 25
+    permissions: *pytest-read
+    env: *ci-tools
+    steps: *pytest-steps
+
+  pytest-4:
+    name: Pytest shard 4
+    needs: [changes]
+    if: *needs-tests
+    runs-on: *pytest-runner
+    timeout-minutes: 25
+    permissions: *pytest-read
+    env: *ci-tools
+    steps: *pytest-steps
+
+  lint-and-test:
+    name: Lint, Gates, and Tests
+    needs: [changes, lint-and-gates, pytest-1, pytest-2, pytest-3, pytest-4]
+    if: ${{ always() && !(needs.changes.result == 'success' && (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true')) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Require lint and every shard to succeed
+        if: ${{ always() }}
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "${RESULTS}"
+          jq -e 'length == 6 and all(.[]; .result == "success")' <<< "${RESULTS}"
+
+      - *ci-checkout
+      - name: Download the collection and shard reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pytest-report-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/reports
+
+      - name: Verify exact pytest coverage
+        run: python3 -I -B tasks/py/ci_pytest.py verify "${RUNNER_TEMP}/reports" "${RUNNER_TEMP}/durations.json"
+
+      - name: Publish per-test durations for subsequent runs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Keep PR traffic out of the history lookup on busy days.
+          name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push') && 'pytest-durations' || 'pytest-durations-pr' }}
+          path: ${{ runner.temp }}/durations.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
 
   bootstrap-convergence:
     name: Bootstrap Convergence

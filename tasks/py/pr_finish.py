@@ -33,6 +33,7 @@ Runs under mise's `python3` (>= 3.11 for tomllib); stdlib only.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -53,6 +54,8 @@ OWNER_EMAIL = "1428022+sortakool@users.noreply.github.com"
 # The repository this script runs from: the verified export under `dotfiles-sanctioned`, else the checkout already
 # running this code. Every nested task resolves from here (hk step sanctioned-pinned-mise).
 TRUSTED_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = Path("/project")
+PROJECT_REGISTRATION = Path("/run/agent-secrets/repo")
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 # Direct pr:land, the Herdr worker and guest recovery run the same live doctor.
 LAND_ENV_KEYS = (
@@ -1570,7 +1573,23 @@ def validate_args(args) -> list:
     return proposals
 
 
-def read_guest(args, proposals: list):
+def local_project() -> str:
+    """Identify a project by its mounted registration and Git common directory."""
+    if not (PROJECT_ROOT / ".git").is_dir() or Path(main_root_of_cwd()) != PROJECT_ROOT:
+        return ""
+    if not PROJECT_REGISTRATION.is_file() or PROJECT_REGISTRATION.is_symlink():
+        raise Fail("missing or invalid project App lease registration")
+    try:
+        repo = PROJECT_REGISTRATION.read_text(encoding="utf-8").removesuffix("\n")
+    except (OSError, UnicodeError):
+        raise Fail("cannot read the project App lease registration") from None
+    name = "proj-" + repo.partition("/")[2]
+    if not repo or guest_module().project_repo(name) != repo:
+        raise Fail("invalid project App lease registration")
+    return name
+
+
+def read_guest(args, proposals: list, local_root: Path | None = None):
     """The task worktree's facts, read through the guest transport and bound to the READY sha.
 
     Returns (ctx, None) with the verified facts, or (None, exit_code) when the guest already landed and only the Mac
@@ -1599,8 +1618,14 @@ def read_guest(args, proposals: list):
             )
         if args.base == "main":
             main_checkout_preflight(args, main_root)
-    guest = guest_call(mod.Guest, args.guest, TRUSTED_ROOT, repo["name"])
+    guest = guest_call(
+        mod.Guest, args.guest, TRUSTED_ROOT, repo["name"], local_root=local_root
+    )
     entry = guest_call(guest.discover, branch)
+    if local_root:
+        caller = run(["git", "rev-parse", "--show-toplevel"]).strip()
+        if not entry or entry["worktree"] != caller:
+            raise Fail(f"run from the project worktree on {branch}")
     if entry is None:
         msha = (view.get("mergeCommit") or {}).get("oid", "")
         if (
@@ -1633,6 +1658,7 @@ def read_guest(args, proposals: list):
         state["plan_id"],
         # The Stage 1/2 receipts are dotfiles-v2's shipping protocol; a project repository ships under its own gates.
         view.get("state") != "MERGED" and not project,
+        args.base,
     )
     if facts["plan"] is None:
         raise Fail(
@@ -1693,13 +1719,96 @@ def read_guest(args, proposals: list):
     }, None
 
 
+class LandClaimed(Fail):
+    """Another local finisher already holds this PR's claim."""
+
+
+def land_journal_path(pr: int) -> Path:
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    return state / "dotfiles-v2/land" / f"{pr}.json"
+
+
+@contextlib.contextmanager
+def land_claim(root: Path, pr: int | None, *, watcher: bool = False):
+    """Exclude duplicate lands and keep the watcher out while any local finish uses main.
+
+    A Herdr worker holds its own per-PR journal lock and passes None to share the
+    checkout lock with its caller. The worker can outlive that caller.
+    """
+    common = run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ]
+    ).rstrip("\n")
+    # Distinct lead finishes can queue together. Only the watcher requires exclusive
+    # access to main. Keep the lock inodes, so a waiter cannot race an unlink.
+    claims = [(str(pr), fcntl.LOCK_EX)] if pr is not None else []
+    claims.append(("main", fcntl.LOCK_EX if watcher else fcntl.LOCK_SH))
+    with contextlib.ExitStack() as stack:
+        locks = []
+        for key, mode in claims:
+            path = Path(common) / f"dotfiles-land-{key}.lock"
+            target = "main" if key == "main" else f"#{pr}"
+            try:
+                fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+                handle = stack.enter_context(os.fdopen(fd, "r+b"))
+                # A detached worker may be the only remaining owner of the
+                # handoff. Wait for a watcher on another PR before resuming.
+                fcntl.flock(handle, mode if pr is None else mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise LandClaimed(
+                    f"another finisher or sync:watch already claimed {target}"
+                ) from None
+            except OSError as exc:
+                raise Fail(f"cannot claim land for {target}: {exc.strerror}") from None
+            locks.append(fd)
+        yield tuple(locks)
+
+
 def finish(args) -> int:
     proposals = validate_args(args)
+    # Select the repository before consulting the dotfiles-only handoff journal.
+    local = "" if args.guest else local_project()
+    if local:
+        args.guest = local
+    # A dotfiles guest finish updates this checkout too, including on resume.
+    if (
+        args.dry_run
+        or args.base != "main"
+        or (args.guest and guest_module().project_repo(args.guest))
+    ):
+        return _finish(args, proposals, local)
+    # Claim before the merge can become visible, including the queue wait and ledger writes.
+    # The Herdr handoff worker uses its own journal lock and must never wait on its caller.
+    with land_claim(Path.cwd(), args.pr):
+        # A worker writes its journal before it can outlive the original
+        # finisher's PR claim. A retry must not launch another land beside it.
+        try:
+            land_journal_path(args.pr).lstat()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise Fail(
+                f"cannot check Herdr handoff for #{args.pr}: {exc.strerror}"
+            ) from None
+        else:
+            raise LandClaimed(
+                f"existing Herdr handoff for #{args.pr}. Check its status and use pr:land --resume {args.pr} from main."
+            )
+        return _finish(args, proposals)
+
+
+def _finish(args, proposals: list, local: str = "") -> int:
     guest = ledger = receipt = None
     repo: dict = {}
     view: dict = {}
     if args.guest:
-        ctx, done = read_guest(args, proposals)
+        ctx, done = read_guest(args, proposals, PROJECT_ROOT if local else None)
         if ctx is None:
             return done
         guest, ledger, repo, view = (
@@ -1810,6 +1919,8 @@ def finish(args) -> int:
                         root,
                         "--merge-receipt",
                         args.sha,
+                        "--base",
+                        args.base,
                     ]
                 )
         except Fail as exc:
@@ -1991,6 +2102,9 @@ def finish(args) -> int:
         say(f"Stack parent {args.base}; pr:land deferred until the stack reaches main.")
         return 0
     land_error = None
+    if local and not args.dry_run:
+        # Project land removes the caller's worktree. Keep a valid cwd for the final gh read.
+        os.chdir(PROJECT_ROOT)
     try:
         step(mise_run("pr:land", "--pr", str(args.pr)), cwd=root, label="pr:land")
     except Fail as exc:

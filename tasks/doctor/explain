@@ -42,16 +42,22 @@ if name not in found:
 source, spec = found[name]
 print(f"doctor:explain {name} (from {source})", file=sys.stderr)
 # mise doctor also applies these keys; explain runs the bare command, so say so.
-for key in ("depends", "timeout", "os"):
+for key in ("depends", "timeout", "os", "shell"):
     if key in spec:
         print(f"note: doctor applies {key} = {spec[key]!r}; explain does not", file=sys.stderr)
 print(spec["run"])
 PY
 )"
 
+# mise doctor runs a check without its own `shell` under the default inline shell (`sh -o errexit -c` unless the
+# setting changes it); explain runs the same one, or a check that only passes without errexit looks flaky (#1125).
+inline_shell="$(MISE_AUTO_INSTALL=0 mise settings get unix_default_inline_shell_args 2>/dev/null)" || inline_shell=
+[[ -n ${inline_shell} ]] || inline_shell="sh -o errexit -c"
+read -r -a shell_argv <<<"${inline_shell}"
 printf '$ %s\n' "${run}" >&2
+echo "shell: ${inline_shell}" >&2
 set +e
-sh -c "${run}"
+"${shell_argv[@]}" "${run}"
 rc=$?
 set -e
 echo "doctor:explain ${check}: exit ${rc}" >&2
