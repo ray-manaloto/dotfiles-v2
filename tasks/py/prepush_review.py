@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import time
@@ -218,6 +219,15 @@ def main(argv: list[str] | None = None) -> int:
         (r for r in rounds if r.get("key") == key and r.get("status") == "reviewed"),
         None,
     )
+    if rnd is None and rounds and base == "main":
+        proof = runpy.run_path(
+            str(Path(__file__).resolve().with_name("pr_ship_receipts.py"))
+        )
+        rnd = proof["prior_review"](root, git(root, "rev-parse", "HEAD"), rounds, base)
+        if rnd:
+            say(
+                f"pr:review-prepush: unchanged PR diff, using original review {rnd['key']}"
+            )
     if rnd is None:
         reviewed = [r for r in rounds if r.get("status") == "reviewed"]
         if len(reviewed) >= MAX_ROUNDS:

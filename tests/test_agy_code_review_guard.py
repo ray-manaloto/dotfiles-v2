@@ -2092,6 +2092,39 @@ def _verified_push(repo: Path):
     return guard, f"{_REF} {sha} {_REF} {'0' * 40}\n"
 
 
+def test_prepush_reused_review_keeps_findings_on_the_merged_head(prepush_repo: Path):
+    repo = prepush_repo
+    base = _git(repo, "rev-parse", "origin/main")
+    tree = _git(repo, "rev-parse", "HEAD^{tree}")
+    _git(repo, "branch", _BRANCH)
+    _git(repo, "switch", "-q", "--detach", base)
+    main = _commit_file(repo, "other.txt", "unrelated", "advance main")
+    _git(repo, "update-ref", "refs/remotes/origin/main", main)
+    _git(repo, "switch", "-q", _BRANCH)
+    _git(repo, "merge", "-q", "-m", "merge main", "origin/main")
+    merged = _git(repo, "rev-parse", "HEAD^{tree}")
+    assert merged != tree
+    guard, line = _verified_push(repo)
+    clean = _review(tree, base)
+    _save_rounds(repo, clean)
+    assert guard._check_push(repo, line)[0] == 0
+    assert not (repo / ".git" / "fake" / "called").exists()
+
+    # The reused review is on the original tree. Any disposition must name
+    # the incoming merge commit, even when the PR diff is unchanged.
+    blocked = dict(clean, findings=[_P1])
+    earlier = _git(repo, "rev-parse", f"{base}~1")
+    for rows in (
+        [blocked],
+        [blocked, _review(merged, main, status="not_reviewed", reason="quota")],
+        [_review(tree, earlier, findings=[_P1]), clean],
+    ):
+        _save_rounds(repo, *rows)
+        rc, messages = guard._check_push(repo, line)
+        assert rc == 1 and "P1 finding" in messages[0], messages
+        assert f"head={_head(repo)} " in messages[0]
+
+
 def test_prepush_restored_tree_at_cap(prepush_repo: Path):
     repo = prepush_repo
     base = _git(repo, "rev-parse", "origin/main")

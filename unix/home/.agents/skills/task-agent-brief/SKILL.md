@@ -101,8 +101,8 @@ the Pass 2 verdict or the timeout-logged skip, never past the 900s budget.
 
 Start each long command once with the background option and wait for its completion notification; never add `sleep N` shells or `pgrep -f` loops to wait for it (dcg refuses them, section 6).
 
-Done when local shipping gates exit 0 and the tree is clean. Run them before recording review receipts:
-any later commit moves HEAD, so return to step 3 and redo steps 4 and 5.
+Done when local shipping gates exit 0 and the tree is clean. Run them before recording review receipts.
+For subsequent edits return to step 3. Step 7 covers a necessary merge of main.
 
 ## 5. Record Stage 1 and Stage 2
 
@@ -143,15 +143,22 @@ and dcg's own "Safer alternatives". Seven days of blocks, by rule:
 - Push only through `pr:ship`.
 - In a throwaway clone, global `hook.*` gitconfig still runs hk; set `HK=0`, `HK_SKIP_STEPS` or `hook.<name>.enabled=false`.
 
-## 7. Merge origin/main, never rebase
+## 7. Fetch before shipping and keep a mergeable head
 
-`git -C <worktree> fetch origin` before shipping. When main moved, merge `origin/main`
-into the branch (a rebase rewrites the shas the receipts name). Receipts bind to a sha, so after
-the merge repeat steps 4 and 5 for the new HEAD.
+Run `git -C <worktree> fetch origin`. Never merge main just because it moved. A mergeable branch
+can ship and enter the queue while behind. The queue tests it with current main.
 
-Done when `git merge-base --is-ancestor origin/main HEAD` exits 0 and receipts match HEAD.
+Only merge `origin/main` to resolve a conflict or take a required change. Never rebase. Run the
+step 4 shipping gate command so it can check the original receipts. Leave each report at its reviewed
+SHA. A proven main-only merge with a byte-identical PR diff can reuse evidence as described in
+the "Receipt reuse after a main merge" section of `docs/shipping/review-and-receipts.md`.
+When the merged tree changes, repeat Stage 2 `--verify` on that tree (D133). It uses the original
+Stage 1 report and records the new proof separately.
+For a changed diff or an unproven merge, repeat steps 3–5. Stack layers require exact-head evidence.
 
-## 8. Ship, then stop
+Done when the clean branch is ready to ship with valid evidence. Main ancestry is not a prerequisite.
+
+## 8. Ship, record the review at READY, then stop
 
 `~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "<conventional title>" --body-file <file> </dev/null` (`--title` and `--body-file` apply when the branch has no PR yet).
 For an upper layer, add `--base wt/<parent>` using the parent branch from Stage 1.
@@ -164,7 +171,12 @@ other reviewers' remaining P2/medium/low/nit findings in one follow-up issue ins
 mediums are still fixed or rejected, as step 3 says). D110's two-round cap holds;
 at the cap, or after three pushes for one cause, stop and report to the lead.
 
-Done when `pr:ship` prints the READY line. Stop there: the lead or owner runs the merge, learn review and land in one step with
+When `pr:ship` prints READY, run the `post-task-learn` skill in the task worktree. Inspect the plan errors, retries and review findings.
+Record proposals that survive and run `mise run learn:record-review` with the pinned `--plan-id`, `--worktree-slug`, plan path,
+digest and provenance. Use `no_new_proposals` only after a real review with zero survivors. Verify the ledger row has the
+pinned plan ID, a finished outcome and a timestamp at or after the PR's first commit. Report it with the READY sha, then
+stop. If recording fails, report the blocker and preserve the worktree.
+Automatic watcher landing is off pending #1270. The lead or owner merges and finishes with
 `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).
 
 After a land, `pr:land` starts the D20 lock-step sync of `main` to every target in the background (CI-gated, receipt under
@@ -201,6 +213,6 @@ End with a concise report holding:
 - commit sha, PR number and the READY line;
 - review rounds, with each round's open count;
 - gaps left;
-- `/learn` candidates.
+- the recorded `post-task-learn` outcome and any proposals or recording blocker.
 
 Done when each bullet is present; a missing bullet is a defect in the report.
