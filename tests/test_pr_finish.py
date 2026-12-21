@@ -832,6 +832,11 @@ def test_openai_skips_the_upgrade_worker_without_dispatching(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "D61" in result.stdout and "actions/workflows" not in f.log()
 
+
+def test_openai_still_requires_review_for_the_agents_app(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("runs.json", {"workflow_runs": []})
+    view = json.loads((f.fx / "view.json").read_text())
     agent = {"is_bot": True, "login": "app/ray-manaloto-agents"}
     f.put("view.json", {**view, "author": agent})
     assert "OpenAI review missing" in finish(f, *NO_NEW, "--dry-run").stdout
