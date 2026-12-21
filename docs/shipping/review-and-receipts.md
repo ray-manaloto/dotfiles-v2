@@ -7,7 +7,8 @@ Applies to every agent-authored change in this public repository.
 
 - **Option A**: an agent gates, pushes a `wt/*` branch, opens the PR and waits on GitHub events with `~/.local/bin/dotfiles-sanctioned pr:ship`,
   then records its `post-task-learn` review at READY and stops. The lead merges with the owner-sanctioned merge form through `pr:finish` (or the repository's
-  equivalent), under the owner identity. This holds for every task agent in every environment (D103).
+  equivalent). This holds for every task agent in every environment (D103). A mounted repository
+  lease authenticates the merge request as the agents App (D167).
 - **Claude Code `/ship` and `/steward` are retired for this repository.** Their unattended watch fetches, merges and pushes
   with `git -c core.hooksPath=/dev/null`, runs only "the project's own fast checks", and so lands code that never passed this
   repository's gates. They stay available for the owner's own ad-hoc use elsewhere.
@@ -51,7 +52,7 @@ Applies to every agent-authored change in this public repository.
 | Role                                                   | Does                                                                                             | Never                                                                    |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
 | Task agent (any environment)                           | edits in its worktree, runs gates, ships with `pr:ship`, records the review at READY and stops | merge, force-push, delete branches                                       |
-| Lead agent                                             | merges READY PRs with the sanctioned form through `pr:finish`, under the owner identity          | force-push, delete branches, `--squash`, `--rebase`, `--admin`, an auto-merge request before receipts |
+| Lead agent                                             | merges READY PRs with the sanctioned form through `pr:finish`                                    | force-push, delete branches, `--squash`, `--rebase`, `--admin`, an auto-merge request before receipts |
 | Independent reviewer (fresh subagent)                  | reviews the exact diff read-only, reports verified findings                                      | edits files                                                              |
 | Review bots (Greptile, Graphify, CodeRabbit, Repowise) | review once when the PR opens                                                                    | block a merge (advisory; quota-skipped is a pass)                        |
 | Owner                                                  | decisions, OAuth sign-ins                                                                        | routine steps                                                            |

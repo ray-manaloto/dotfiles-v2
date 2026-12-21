@@ -61,7 +61,8 @@ Studio key), Cloud Run, Firebase and Agent Platform, but not Antigravity's own q
 and the promotional credit is spent first.
 [Developer Program benefits](https://developers.google.com/profile/help/benefits)
 
-Agents must not drive `agy` on the owner's consumer login.
+Under D18, lead-launched interactive agy tabs use the owner's consumer login. Headless
+`agy -p` and `agy acp` mapper or judge loops remain prohibited.
 [antigravity-cli#1493](https://github.com/google-antigravity/antigravity-cli/issues/1493) points
 automated use to an API key or Google Cloud credentials instead. Set `"modelProvider": "gemini"` in
 `~/.gemini/antigravity-cli/settings.json` and export `GEMINI_API_KEY`. Use a key restricted to the

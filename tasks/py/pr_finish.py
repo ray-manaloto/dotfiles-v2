@@ -54,6 +54,8 @@ OWNER_EMAIL = "1428022+sortakool@users.noreply.github.com"
 # The repository this script runs from: the verified export under `dotfiles-sanctioned`, else the checkout already
 # running this code. Every nested task resolves from here (hk step sanctioned-pinned-mise).
 TRUSTED_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = Path("/project")
+PROJECT_REGISTRATION = Path("/run/agent-secrets/repo")
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 # Direct pr:land, the Herdr worker and guest recovery run the same live doctor.
 LAND_ENV_KEYS = (
@@ -1571,7 +1573,23 @@ def validate_args(args) -> list:
     return proposals
 
 
-def read_guest(args, proposals: list):
+def local_project() -> str:
+    """Identify a project by its mounted registration and Git common directory."""
+    if not (PROJECT_ROOT / ".git").is_dir() or Path(main_root_of_cwd()) != PROJECT_ROOT:
+        return ""
+    if not PROJECT_REGISTRATION.is_file() or PROJECT_REGISTRATION.is_symlink():
+        raise Fail("missing or invalid project App lease registration")
+    try:
+        repo = PROJECT_REGISTRATION.read_text(encoding="utf-8").removesuffix("\n")
+    except (OSError, UnicodeError):
+        raise Fail("cannot read the project App lease registration") from None
+    name = "proj-" + repo.partition("/")[2]
+    if not repo or guest_module().project_repo(name) != repo:
+        raise Fail("invalid project App lease registration")
+    return name
+
+
+def read_guest(args, proposals: list, local_root: Path | None = None):
     """The task worktree's facts, read through the guest transport and bound to the READY sha.
 
     Returns (ctx, None) with the verified facts, or (None, exit_code) when the guest already landed and only the Mac
@@ -1600,8 +1618,14 @@ def read_guest(args, proposals: list):
             )
         if args.base == "main":
             main_checkout_preflight(args, main_root)
-    guest = guest_call(mod.Guest, args.guest, TRUSTED_ROOT, repo["name"])
+    guest = guest_call(
+        mod.Guest, args.guest, TRUSTED_ROOT, repo["name"], local_root=local_root
+    )
     entry = guest_call(guest.discover, branch)
+    if local_root:
+        caller = run(["git", "rev-parse", "--show-toplevel"]).strip()
+        if not entry or entry["worktree"] != caller:
+            raise Fail(f"run from the project worktree on {branch}")
     if entry is None:
         msha = (view.get("mergeCommit") or {}).get("oid", "")
         if (
@@ -1745,8 +1769,12 @@ def land_claim(root: Path, pr: int | None, *, watcher: bool = False):
 
 def finish(args) -> int:
     proposals = validate_args(args)
+    # Select the repository before consulting the dotfiles-only handoff journal.
+    local = "" if args.guest else local_project()
+    if local:
+        args.guest = local
     if args.dry_run or args.guest or args.base != "main":
-        return _finish(args, proposals)
+        return _finish(args, proposals, local)
     # Claim before the merge can become visible, including the queue wait and ledger writes.
     # The Herdr handoff worker uses its own journal lock and must never wait on its caller.
     with land_claim(Path.cwd(), args.pr):
@@ -1767,12 +1795,12 @@ def finish(args) -> int:
         return _finish(args, proposals)
 
 
-def _finish(args, proposals: list) -> int:
+def _finish(args, proposals: list, local: str = "") -> int:
     guest = ledger = receipt = None
     repo: dict = {}
     view: dict = {}
     if args.guest:
-        ctx, done = read_guest(args, proposals)
+        ctx, done = read_guest(args, proposals, PROJECT_ROOT if local else None)
         if ctx is None:
             return done
         guest, ledger, repo, view = (
@@ -2064,6 +2092,9 @@ def _finish(args, proposals: list) -> int:
         say(f"Stack parent {args.base}; pr:land deferred until the stack reaches main.")
         return 0
     land_error = None
+    if local and not args.dry_run:
+        # Project land removes the caller's worktree. Keep a valid cwd for the final gh read.
+        os.chdir(PROJECT_ROOT)
     try:
         step(mise_run("pr:land", "--pr", str(args.pr)), cwd=root, label="pr:land")
     except Fail as exc:

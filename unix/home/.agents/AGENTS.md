@@ -27,7 +27,8 @@ hosts, Linux containers, and macOS VMs.
 - **Environment parity (D103):** The environment an agent runs in (Mac host, pc, a container, the VM) never changes
   which rules, privileges, workflows, tools or review policies apply; guests exist only for reproducible environments.
   Every task agent takes its PR to READY with `pr:ship`, records its `post-task-learn` review and stops.
-  The lead merges with `pr:finish` (or the repo's equivalent) under the owner identity.
+  The lead merges with `pr:finish` (or the repo's equivalent).
+  A mounted GitHub App lease authenticates the lead's merge request (D167).
   A real technical difference (a GitHub App lease, userspace Tailscale, no Docker
   on the VM) is a mechanism with one owner and one check, not a policy. `mise run doctor project` check
   `env-policy-language` fails on policy keyed to an environment.
