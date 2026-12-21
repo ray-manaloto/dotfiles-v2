@@ -189,16 +189,16 @@ for d in "${MISE_CACHE_DIR:-}" "$resolved" "$os_default"; do
   # vanished entry the hits are re-checked in batches (only then: a large foreign-owned tree stays fast). The re-check
   # keeps its errors: only a vanished entry is ignored, any other error line turns the row red.
   if [ -s "$hitf" ] && grep -q "$enoent" "$errf"; then
-    # A batch maps find's exit 1 to 0 and writes a marker line, which keeps the xargs status portable (GNU xargs returns
-    # 123 for a child's exit 1, BSD xargs returns 1); the error lines that came with it are judged by the filter, and
-    # a marker with no error line at all (find could not even write its stderr) turns the row red.
-    mark='mise-cache-writable: re-check batch exit 1'
-    xrc=0; LC_ALL=C xargs -0 sh -c 'm=$1; shift; find "$@" -prune ! -user "$0" -print0 || { [ "$?" -eq 1 ] && echo "$m"; } >&2' "$uid" "$mark" <"$hitf" >"$hit2" 2>"$err2" || xrc=$?
-    errs2=$(grep -v -e "$enoent" -e "^$mark\$" "$err2") || errs2=
+    # Each batch decides on its own: find's exit 1 with error lines becomes 0 (the lines go on to the filter), which
+    # keeps the xargs status portable (GNU xargs returns 123 for a child's exit 1, BSD xargs returns 1); an exit 1 with
+    # no error line (find could not write its output) or any other status exits 2, so xargs fails and the row is red.
+    batch='e=$(mktemp) || exit 2; s=0; find "$@" -prune ! -user "$0" -print0 2>"$e" || s=$?
+cat "$e" >&2 || s=2; [ "$s" -ne 1 ] || [ -s "$e" ] || { echo "re-check find exited 1 without an error line" >&2; s=2; }
+rm -f "$e"; [ "$s" -le 1 ]'
+    xrc=0; LC_ALL=C xargs -0 sh -c "$batch" "$uid" <"$hitf" >"$hit2" 2>"$err2" || xrc=$?
+    errs2=$(grep -v "$enoent" "$err2") || errs2=
     if [ "$xrc" -ne 0 ]; then errs2="${errs2:+$errs2
 }re-check exited $xrc"; fi
-    if grep -q "^$mark\$" "$err2" && ! grep -v -q "^$mark\$" "$err2"; then errs2="${errs2:+$errs2
-}re-check find exited 1 without an error line"; fi
     if [ -n "$errs2" ]; then errs="${errs:+$errs
 }$errs2"; fi
     cp "$hit2" "$hitf"
