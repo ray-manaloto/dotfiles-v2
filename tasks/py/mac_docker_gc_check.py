@@ -5,8 +5,8 @@ Repo part (every scope): `assets/docker/desktop-daemon-gc.json` declares an enab
 `type=exec.cachemount` rule has an `until=` keep duration, and `config.macos.toml` merges it into
 `~/.docker/daemon.json`.
 
-Live part (the Mac host only; skipped in CI, repo scope, containers, the VM, other hosts and where Docker Desktop's
-daemon.json is absent): the live file carries every declared key and the running engine's `buildx inspect`
+Live part (the Mac host with Docker Desktop installed, by the converge lib's `mac_host`; skipped in CI, repo scope,
+containers, the VM and other hosts; a missing daemon.json is drift): the live file carries every declared key and the running engine's `buildx inspect`
 GC rules equal the declared ones (Docker Desktop reads the file only at start). A difference fails; the
 converge task `docker:desktop-converge` (lib/docker_desktop.py) fixes it in a guarded window.
 """
@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import os
-import platform
 import sys
 from pathlib import Path
 
@@ -64,17 +63,12 @@ def repo_errors() -> list[str]:
     return errors
 
 
-def live_host() -> bool:
-    if os.environ.get("CI") or os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo":
+def live_host(lib) -> bool:
+    """The converge task's own host test (lib.mac_host), so the row and the task agree; a Mac host with Docker
+    Desktop installed is checked even when ~/.docker/daemon.json is missing (that is drift, not a skip)."""
+    if os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo":
         return False
-    if platform.system() != "Darwin" or Path("/.dockerenv").exists():
-        return False
-    home = Path.home()
-    if (home / ".config/dotfiles-v2/vm-env.sh").exists() or "vm" in os.environ.get(
-        "MISE_ENV", ""
-    ):
-        return False
-    return (home / ".docker/daemon.json").exists()
+    return lib.mac_host() and Path("/Applications/Docker.app").exists()
 
 
 def main() -> int:
@@ -82,15 +76,20 @@ def main() -> int:
     if errors:
         say("FAIL mac-docker-gc-policy: " + "; ".join(errors))
         return 1
-    if not live_host():
-        say(
-            "OK mac-docker-gc-policy: declared policy keeps cache mounts; live check runs on the Mac host only"
-        )
-        return 0
     # The comparison lives in the converge task's lib, so the doctor row and the task agree on drift.
     sys.path.insert(0, str(ROOT / "unix/home/.config/mise/lib"))
     import docker_desktop
 
+    if not live_host(docker_desktop):
+        say(
+            "OK mac-docker-gc-policy: declared policy keeps cache mounts; live check runs on the Mac host only"
+        )
+        return 0
+    if not docker_desktop.engine_running():
+        say(
+            "OK mac-docker-gc-policy: Docker Desktop is not running; the engine check runs when it is"
+        )
+        return 0
     drift = docker_desktop.live_drift(json.loads(ASSET.read_text(encoding="utf-8")))
     if not drift:
         say(

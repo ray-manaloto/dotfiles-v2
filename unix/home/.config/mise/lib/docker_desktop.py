@@ -10,9 +10,10 @@ Subcommands:
   drift                          the daemon.json and engine differences, one per line (empty: none).
   check-update                   doctor row mac-docker-desktop-update: WARN when a release is available.
 
-The guard refuses while a lock-step sync holds `runner.lock`, while a build holds the `docker-build` lock, while
-any running Desktop container has a live exec or SSH session, and while a running container has restart policy
-`no` (the restart would leave it stopped). It holds both locks through the window.
+The guard refuses while a lock-step sync holds `runner.lock` (probed, never held), while a build holds the
+`docker-build` lock (held through the window), while any running Desktop container has a live exec or SSH session,
+and while a running container has restart policy `no` (the restart would leave it stopped). The sync and session
+checks run again right before the update and the restart. An unreadable update check warns and does not update.
 """
 
 from __future__ import annotations
@@ -250,6 +251,7 @@ def _state_dir() -> Path:
 
 
 def _hold(stack: ExitStack, path: Path, what: str) -> str | None:
+    """Hold *path* exclusively for the window (the docker-build lock: Mac builds take it shared)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     stack.callback(os.close, fd)
@@ -259,6 +261,28 @@ def _hold(stack: ExitStack, path: Path, what: str) -> str | None:
         return f"{what} holds {path.name}"
     stack.callback(fcntl.flock, fd, fcntl.LOCK_UN)
     return None
+
+
+def sync_running() -> str | None:
+    """Probe the lock-step `runner.lock` without holding it: a held lock would make a `pr:land` trigger skip
+    spawning its runner (cmd_trigger), and nothing would pick the dirty marker up afterwards. The probe is a
+    shared lock released at once; lockstep's own exclusive lock retries past brief shared probes."""
+    path = _state_dir() / "lockstep/runner.lock"
+    if not path.exists():
+        return None
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return "a lock-step sync holds runner.lock"
+    finally:
+        os.close(fd)
+    return None
+
+
+def blockers_now() -> list[str]:
+    """Re-read right before each disruptive step, so a session or sync that started meanwhile defers it."""
+    return [b for b in (sync_running(),) if b] + session_blockers()
 
 
 def session_blockers() -> list[str]:
@@ -327,6 +351,22 @@ def cmd_check_update() -> int:
     return 0
 
 
+def defer(blockers: list[str], strict: bool) -> int:
+    why = "; ".join(blockers)
+    say(
+        f"DEFERRED docker:desktop-converge: refusing to update or restart Docker Desktop: {why}"
+    )
+    return EX_TEMPFAIL if strict else 0
+
+
+def engine_running() -> bool:
+    rc, out = run(["docker", "desktop", "status", "--format", "json"])
+    try:
+        return rc == 0 and json.loads(out).get("Status") == "running"
+    except ValueError:
+        return False
+
+
 def converge(check: bool, strict: bool) -> int:
     if not mac_host():
         say("SKIP docker:desktop-converge: runs on the Mac host only")
@@ -338,25 +378,20 @@ def converge(check: bool, strict: bool) -> int:
         return 0
     declared = load_declared()
     with ExitStack() as stack:
-        busy = [
-            b
-            for b in (
-                _hold(stack, _state_dir() / "lockstep/runner.lock", "a lock-step sync"),
-                _hold(stack, _state_dir() / "docker-build.lock", "a Docker build"),
-            )
-            if b
-        ]
-        blockers = busy + session_blockers()
+        build = _hold(stack, _state_dir() / "docker-build.lock", "a Docker build")
+        blockers = ([build] if build else []) + blockers_now()
         before = desktop_version()
         say(f"docker:desktop-converge: {before}")
         state, detail = parse_update(
             *run(["docker", "desktop", "update", "--check-only"], timeout=120)
         )
         if state == "error":
+            # Advisory, like the mac-docker-desktop-update row: offline or a busy backend must not block the
+            # GC policy (or the Mac bootstrap that runs this task).
             say(
-                f"FAIL docker:desktop-converge: cannot read the update check ({detail})"
+                f"WARN docker:desktop-converge: cannot read the update check ({detail}); not updating"
             )
-            return 1
+            state = "unknown"
         say(f"docker:desktop-converge: update check: {state} ({detail})")
         rc, plan = run(
             ["mise", "dot", "apply", "--dry-run", str(DAEMON_JSON)],
@@ -376,17 +411,13 @@ def converge(check: bool, strict: bool) -> int:
         if check:
             say("docker:desktop-converge: --check: nothing changed")
             return 0
-        if state == "latest" and not drift:
+        if state != "available" and not drift:
             say(
                 "OK docker:desktop-converge: latest release and the declared GC policy are live"
             )
             return 0
         if blockers:
-            why = "; ".join(blockers)
-            say(
-                f"DEFERRED docker:desktop-converge: refusing to update or restart Docker Desktop: {why}"
-            )
-            return EX_TEMPFAIL if strict else 0
+            return defer(blockers, strict)
         if file_change:
             rc, out = run(
                 ["mise", "dot", "apply", "--yes", str(DAEMON_JSON)],
@@ -400,6 +431,8 @@ def converge(check: bool, strict: bool) -> int:
                 return 1
             say("docker:desktop-converge: applied the declared ~/.docker/daemon.json")
         if state == "available":
+            if late := blockers_now():
+                return defer(late, strict)
             # The update installs and restarts Docker Desktop, which then reads the applied daemon.json.
             rc, out = run(["docker", "desktop", "update", "--quiet"], timeout=WAIT_S)
             if rc != 0 or not wait_running():
@@ -415,6 +448,8 @@ def converge(check: bool, strict: bool) -> int:
                 return 1
             say(f"docker:desktop-converge: updated {before} -> {after}")
         if engine_drift(declared, docker("buildx", "inspect", CONTEXT)[1]):
+            if late := blockers_now():
+                return defer(late, strict)
             rc, out = run(
                 ["docker", "desktop", "restart", "--timeout", str(WAIT_S)],
                 timeout=WAIT_S + 60,

@@ -11,9 +11,43 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 LIB = ROOT / "unix/home/.config/mise/lib/docker_desktop.py"
-ASSET = ROOT / "unix/home/.config/mise/assets/docker/desktop-daemon-gc.json"
 
-# `docker buildx inspect` of a docker:29.10.2-dind engine that loaded the declared asset unchanged.
+
+# A declared daemon.json for the comparison logic (inline, so an edit to the real asset never breaks these tests;
+# the mac-docker-gc-policy doctor row owns facts about that file).
+def _rule(types: list[str], until: str | None, space: str, all_: bool = False) -> dict:
+    rule: dict = {
+        "filter": [f"type={t}" for t in types] + ([f"until={until}"] if until else [])
+    }
+    rule["maxUsedSpace" if space.startswith("max:") else "reservedSpace"] = space.split(
+        ":"
+    )[1]
+    if all_:
+        rule["all"] = True
+    return rule
+
+
+DECLARED = {
+    "builder": {
+        "gc": {
+            "enabled": True,
+            "defaultKeepStorage": "20GB",
+            "policy": [
+                _rule(["source.local"], "48h", "max:512MB"),
+                _rule(["source.git.checkout"], "48h", "max:512MB"),
+                _rule(["exec.cachemount"], "168h", "max:10GB"),
+                _rule([], "1440h", "res:20GB"),
+                _rule(["regular"], None, "res:20GB"),
+                _rule(["regular"], None, "res:20GB", all_=True),
+                _rule(["internal"], None, "res:20GB", all_=True),
+                _rule(["frontend"], None, "res:20GB", all_=True),
+            ],
+        }
+    },
+    "experimental": False,
+}
+
+# `docker buildx inspect` of a docker:29.10.2-dind engine that loaded a daemon.json equal to DECLARED.
 DECLARED_INSPECT = """Name:          default
 GC Policy rule#0:
  All:            false
@@ -79,7 +113,7 @@ def _lib():
 
 def test_engine_drift_green_on_declared_engine_red_on_desktop_default() -> None:
     lib = _lib()
-    declared = json.loads(ASSET.read_text(encoding="utf-8"))
+    declared = json.loads(json.dumps(DECLARED))
     assert lib.engine_drift(declared, DECLARED_INSPECT) == []
     assert lib.engine_drift(declared, DEFAULT_INSPECT) == [
         "the engine runs 4 GC rules, the declared policy has 8"
@@ -95,7 +129,7 @@ def test_engine_drift_green_on_declared_engine_red_on_desktop_default() -> None:
 
 def test_file_drift_names_keys_the_live_file_lacks() -> None:
     lib = _lib()
-    declared = json.loads(ASSET.read_text(encoding="utf-8"))
+    declared = json.loads(json.dumps(DECLARED))
     assert lib.file_drift(declared, json.loads(json.dumps(declared))) == []
     desktop = {
         "builder": {"gc": {"defaultKeepStorage": "20GB", "enabled": True}},
@@ -187,6 +221,7 @@ def _converge_world(
     state = {"engine": DEFAULT_INSPECT}
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr(lib, "mac_host", lambda: True)
+    monkeypatch.setattr(lib, "load_declared", lambda: json.loads(json.dumps(DECLARED)))
     monkeypatch.setattr(lib, "session_blockers", lambda: list(blockers))
     monkeypatch.setattr(lib, "desktop_version", lambda: "Docker Desktop 4.103.0 (1)")
     monkeypatch.setattr(lib, "wait_running", lambda deadline_s=1: True)
@@ -200,7 +235,7 @@ def _converge_world(
         if argv[:3] == ["docker", "desktop", "update"]:
             return 0, f"Docker Desktop 4.103.0 is {update}"
         if argv[:3] == ["mise", "dot", "apply"] and "--yes" in argv:
-            (tmp_path / "daemon.json").write_text(ASSET.read_text(encoding="utf-8"))
+            (tmp_path / "daemon.json").write_text(json.dumps(DECLARED))
         if argv[:3] == ["docker", "desktop", "restart"]:
             state["engine"] = DECLARED_INSPECT
         return (
@@ -272,3 +307,59 @@ def test_converge_lock_step_runner_lock_defers(tmp_path, monkeypatch, capsys) ->
     finally:
         os.close(fd)
     assert "a lock-step sync holds runner.lock" in capsys.readouterr().out
+
+
+def test_converge_unreadable_update_check_still_converges(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    lib = _lib()
+    calls = _converge_world(lib, tmp_path, monkeypatch, update="in a mood", blockers=[])
+    assert lib.converge(check=False, strict=True) == 0
+    out = capsys.readouterr().out
+    assert "WARN docker:desktop-converge: cannot read the update check" in out
+    assert not any("--quiet" in c for c in calls)
+    assert any(c[:3] == ["docker", "desktop", "restart"] for c in calls)
+
+
+def test_converge_rechecks_sessions_before_the_restart(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    lib = _lib()
+    calls = _converge_world(
+        lib, tmp_path, monkeypatch, update="already the latest version", blockers=[]
+    )
+    seen = iter([[], ["dotfiles-v2: 1 exec and 0 SSH sessions are live"]])
+    monkeypatch.setattr(lib, "session_blockers", lambda: next(seen))
+    assert lib.converge(check=False, strict=True) == lib.EX_TEMPFAIL
+    assert not any(c[:3] == ["docker", "desktop", "restart"] for c in calls)
+    assert "DEFERRED" in capsys.readouterr().out
+
+
+def test_converge_never_holds_runner_lock(tmp_path, monkeypatch) -> None:
+    """A pr:land trigger during the window must still win runner.lock (it spawns the sync runner)."""
+    import fcntl
+    import os
+
+    lib = _lib()
+    _converge_world(
+        lib, tmp_path, monkeypatch, update="already the latest version", blockers=[]
+    )
+    lock = tmp_path / "dotfiles-v2/lockstep/runner.lock"
+    lock.parent.mkdir(parents=True)
+    lock.touch()
+    held: list[bool] = []
+
+    def probe_restart(*_a, **_k) -> bool:
+        fd = os.open(lock, os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held.append(False)
+        except BlockingIOError:
+            held.append(True)
+        finally:
+            os.close(fd)
+        return True
+
+    monkeypatch.setattr(lib, "wait_running", probe_restart)
+    assert lib.converge(check=False, strict=True) == 0
+    assert held == [False]
