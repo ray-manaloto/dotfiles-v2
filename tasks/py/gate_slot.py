@@ -138,7 +138,8 @@ def ncpu() -> int:
 
 @cache
 def cpu_budget() -> int:
-    """CPUs available to all local gate workers. Reserve half the Linux allocation for other jobs."""
+    """CPUs a suite is sized against: half the Linux allocation, the Mac performance cores. With many busy lanes the
+    total can exceed it; CPU and memory PSI admission, not this number, then protect the other jobs."""
     stub = env_float("DOTFILES_GATE_NCPU", None)
     if stub:
         return max(1, int(stub))

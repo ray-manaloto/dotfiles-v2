@@ -21,7 +21,8 @@ gate still runs after their launcher dies).
   their startup budget. An explicit smaller `PYTEST_XDIST_AUTO_NUM_WORKERS` caps the calculation.
   Outside a gate the project defaults to six workers.
   On the 24-thread remote host it gives twelve lanes; a lone suite gets six workers and twelve busy lanes get one or
-  two each, about 24 in all. The runner containers in the organization's
+  two each, about 24 in all, so with many busy lanes the half-`nproc` reserve is held by CPU and memory PSI
+  admission rather than by the worker sizing. The runner containers in the organization's
   shared group have separate CPU and memory quotas and no host lane mount. The current lint job runs on hosted Ubuntu. Host-side wrappers <!-- env-policy: ok gate lanes are a host resource, a mechanism -->
   coordinate local gates. Runner provisioning and routing follow the separate runner decision in issue #395.
 - **Admission:** the holder count is the primary limit. A free lane admits under the pressure limits (`flock(LOCK_EX | LOCK_NB)`).
@@ -60,7 +61,8 @@ gate still runs after their launcher dies).
   successful push. Other worktrees can use the lane during the remote CI wait. A ship nested inside another gate keeps
   the outer command's lane for its usual lifetime. A standalone gated `pr:ship-gates` on the default remote path
   unlocks its lane once the Mac-local legs finish, since the remote legs only wait on the guest; under `pr:ship`
-  (`DOTFILES_GATE_KEEP_LANE=1`) the lane stays for the push.
+  (`DOTFILES_GATE_KEEP_LANE=1`) the lane stays for the push. The unlock frees the whole inherited lane, so gate
+  `pr:ship-gates` on its own, never inside a wrapper that does more local work after it.
 - **Disk guard (exit 73):** a gate never starts while the data volume is at or above the fleet registry's `disk_fail_percent`
   (95%), the threshold `fleet:status` and the `disk-pressure` doctor check use. Waiting frees nothing, so it refuses at once with the
   free GiB and the `host:reclaim` remediation; a lead grant does not waive it. `--status` shows the disk use. The
