@@ -93,12 +93,14 @@ def test_linked_tree_protected_during_a_lease_even_after_chdir(
         lease_id = _start(None, capsys, "sh -c 'cd / && exec sleep 30'", "30s")
         try:
             assert lease.alive(lease.load(lease_id))
+            assert lease.protects_worktree(marker.stat())
             with pytest.raises(BlockingIOError):
                 fcntl.flock(watcher, fcntl.LOCK_EX | fcntl.LOCK_NB)
         finally:
             lease.main(["kill", "--id", lease_id])
             for child in children:
                 child.wait(timeout=5)
+        assert not lease.protects_worktree(marker.stat())
         fcntl.flock(watcher, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 

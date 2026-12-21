@@ -165,6 +165,39 @@ def all_leases() -> list[dict]:
     return leases
 
 
+def worktree_key(file: os.stat_result) -> str:
+    return f"{file.st_dev}:{file.st_ino}"
+
+
+def protects_worktree(marker: os.stat_result) -> bool:
+    """A failed watchdog leaves a record for sweep, even if a child closed its inherited fd."""
+    key = worktree_key(marker)
+    try:
+        records = list(state_dir().iterdir())
+    except FileNotFoundError:
+        return False
+    for path in records:
+        if path.suffix != ".json":
+            continue
+        try:
+            record = json.loads(path.read_text())
+        except FileNotFoundError:
+            continue  # concurrently removed after verified exit
+        if not isinstance(record, dict):
+            raise ValueError("invalid lease record")
+        if "worktrees" not in record:
+            # Older leases cannot identify their worktrees after chdir.
+            if pid_state(record) != "gone":
+                return True
+            continue
+        keys = record["worktrees"]
+        if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+            raise ValueError("invalid lease worktree identity")
+        if key in keys:
+            return True
+    return False
+
+
 def pid_state(lease: dict) -> str:
     """Track the whole session's group, including members that outlive its leader."""
     pid = int(lease["pid"])
@@ -298,6 +331,7 @@ def _start(args: argparse.Namespace, locks: tuple[int, ...]) -> int:
             "name": args.name or " ".join(argv[:2]),
             "pid": proc.pid,
             "pgid": proc.pid,  # start_new_session makes the child its group leader
+            "worktrees": [worktree_key(os.fstat(fd)) for fd in locks],
             "started": started,
             "command": ps_command(proc.pid),
             "port": args.port,

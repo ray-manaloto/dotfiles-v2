@@ -203,13 +203,16 @@ watcher out while the lead or a surviving Herdr worker finishes any PR on this c
 for the watcher before marking the handoff as running. The watcher skips an active lock-step runner and holds the
 runner lock during a land. It defers a scheduler stop until the doctor returns and the normal runner has received
 any queued sync. This prevents a Pitchfork refresh interrupting its own cron job.
-A worktree the lead already removed needs no action. The kernel releases the locks when their holders exit.
+If the watcher is killed, the timeout process holds its locks until the command exits. The next idle tick hands
+pending sync work to the runner first. A worktree the lead already removed needs no action.
 
 The watcher skips a pending Herdr handoff and checks local live tabs by name, launch and foreground directories
 (including subdirectories and idle tabs). It also inspects the user's process working directories and executables
-before checking the review. A shared lock on the linked Git file protects
-agent launches and stays with a leased process and its watchdog even if the command changes directory. The watcher needs the exclusive
-lock. On incomplete evidence it leaves the worktree alone. Shipkit checks again before removal. The watcher passes
+before checking the review. A shared lock on the linked Git file protects agent launches and stays with a leased
+process and its watchdog even if the command changes directory. The watcher needs the exclusive lock. A matching
+lease record also protects the tree if its watchdog cannot verify exit. An older live lease without worktree
+identity defers cleanup until it exits. On incomplete evidence the watcher leaves the tree alone.
+Shipkit checks again before removal. The watcher passes
 neither a terminal identity nor a force or learn override to `pr:land`.
 
 A missing or stale review leaves the worktree in place. The watcher writes a lead notice under

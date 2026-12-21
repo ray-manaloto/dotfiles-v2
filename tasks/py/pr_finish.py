@@ -1749,6 +1749,7 @@ def land_claim(root: Path, pr: int | None, *, watcher: bool = False):
     claims = [(str(pr), fcntl.LOCK_EX)] if pr is not None else []
     claims.append(("main", fcntl.LOCK_EX if watcher else fcntl.LOCK_SH))
     with contextlib.ExitStack() as stack:
+        locks = []
         for key, mode in claims:
             path = Path(common) / f"dotfiles-land-{key}.lock"
             target = "main" if key == "main" else f"#{pr}"
@@ -1764,7 +1765,8 @@ def land_claim(root: Path, pr: int | None, *, watcher: bool = False):
                 ) from None
             except OSError as exc:
                 raise Fail(f"cannot claim land for {target}: {exc.strerror}") from None
-        yield
+            locks.append(fd)
+        yield tuple(locks)
 
 
 def finish(args) -> int:

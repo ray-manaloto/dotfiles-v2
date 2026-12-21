@@ -6,9 +6,11 @@ import fcntl
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from tasks_py_loader import load_module
@@ -196,11 +198,14 @@ def test_live_tabs_and_processes(tmp_path, monkeypatch, case):
 
 @pytest.fixture
 def merged(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("container", raising=False)
     root, tree = tmp_path.resolve() / "main", tmp_path.resolve() / "linked"
     root.mkdir()
     tree.mkdir()
     state = tmp_path / "state"
     monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setenv("LEASE_STATE_DIR", str(state / "leases"))
     monkeypatch.delenv("PLAN_ID", raising=False)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -402,6 +407,138 @@ def test_single_land_holds_runner_lock_then_hands_off_pending_sync(
     assert not sync.runner_active()
 
 
+def test_guest_never_sweeps_even_from_python_entry_point(merged, monkeypatch):
+    root, _, _, _ = merged
+    monkeypatch.setenv("container", "docker")
+    monkeypatch.setattr(
+        watch, "worktrees", lambda *_: pytest.fail("guest inspected worktrees")
+    )
+    assert watch.sweep(root) == 0
+
+
+def test_retry_hands_off_sync_left_by_a_killed_watcher(merged, monkeypatch):
+    root, _, _, _ = merged
+    sync = watch.lockstep_sync
+    sync.dirty_path().parent.mkdir(parents=True, exist_ok=True)
+    sync.dirty_path().write_text(sync._dirty_payload(HEAD, root, "main"))
+    handed_off = []
+
+    def queue(checkout, ref, fd, **kwargs):
+        assert sync.runner_active()
+        handed_off.append((checkout, ref))
+        return True
+
+    monkeypatch.setattr(sync, "_spawn_runner_with_fd", queue)
+    assert watch.sweep(root) == 0
+    assert handed_off == [(root, "main")]
+
+
+def test_unresolved_lease_at_deadline_prevents_removal_after_watchdog_exit(
+    merged, monkeypatch
+):
+    root, tree, ledger, sent = merged
+    lease = watch.lease
+
+    monkeypatch.setenv("LEASE_STATE_DIR", str(root.parent / "leases"))
+    ledger.write_text(
+        json.dumps({"plan_id": "plan", "outcome": "proposed", "timestamp_unix_ns": 100})
+        + "\n"
+    )
+    marker = (tree / ".git").stat()
+    lease.save(
+        {
+            "id": "unfinished",
+            "deadline": 1,
+            "worktrees": [f"{marker.st_dev}:{marker.st_ino}"],
+        }
+    )
+    monkeypatch.setattr(lease, "pid_state", lambda _: "unknown")
+    assert lease.cmd_watch(SimpleNamespace(id="unfinished")) == 0
+    assert watch.sweep(root) == 0 and tree.exists()
+    lease.lease_path("unfinished").unlink()
+    called = []
+    monkeypatch.setattr(watch, "land", lambda *_: called.append(True) or 0)
+    assert watch.sweep(root) == 0 and called and not sent
+
+
+def test_killed_watcher_keeps_bounded_claims_out_of_mise(merged, monkeypatch):
+    """Kill only the watcher after the command starts. Its supervisor must still own the locks."""
+    root, tree, _, _ = merged
+    monkeypatch.chdir(tree)
+    adapter = root / "mise"
+    adapter.write_text(
+        """#!/usr/bin/env python3
+import os, socket
+with socket.socket(socket.AF_UNIX) as control:
+    control.settimeout(20)
+    control.connect("control")
+    marker = os.stat(".git")
+    inherited = False
+    for fd in range(3, 256):
+        try:
+            inherited |= os.path.samestat(marker, os.fstat(fd))
+        except OSError:
+            pass
+    control.sendall(b"L" if inherited else b"C")
+    control.recv(1)
+"""
+    )
+    adapter.chmod(0o755)
+    monkeypatch.setenv("PATH", str(root) + os.pathsep + os.environ["PATH"])
+    run = """from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+import sync_land as w
+root, tree = Path(sys.argv[2]), Path.cwd()
+head = w.git(tree, "rev-parse", "HEAD")
+w.merged_prs = lambda *_: [(42, "wt/demo", tree, head, head, 100)]
+w.occupied = lambda *_: False
+w.reviewed_plan = lambda *_: "plan"
+w.flag_lead = lambda *_: None
+sys.exit(w.sweep(root))
+"""
+    with socket.socket(socket.AF_UNIX) as server:
+        assert watch.__file__
+        server.settimeout(20)
+        server.bind("control")
+        server.listen()
+        args = [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            run,
+            str(Path(watch.__file__).parent),
+            str(root),
+        ]
+        with subprocess.Popen(args, stdin=subprocess.DEVNULL) as watcher:
+            try:
+                control, _ = server.accept()
+                with control:
+                    control.settimeout(20)
+                    assert control.recv(1) == b"C"
+                    watcher.kill()
+                    watcher.wait(timeout=5)
+                    with (
+                        pytest.raises(watch.pr_finish.LandClaimed),
+                        watch.pr_finish.land_claim(root, 42),
+                    ):
+                        pytest.fail(
+                            "watcher killed, but its unfinished land lost the claim"
+                        )
+                    assert watch.lockstep_sync.runner_active()
+                    with (
+                        (tree / ".git").open("rb") as f,
+                        pytest.raises(BlockingIOError),
+                    ):
+                        fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    control.sendall(b"X")
+                    assert not control.recv(1)
+            finally:
+                if watcher.poll() is None:
+                    watcher.kill()
+
+
 def test_resumed_worker_waits_before_mutating_its_journal(merged, monkeypatch):
     root, _, _, _ = merged
     handoff = watch.pr_land_handoff
@@ -501,7 +638,7 @@ def test_failed_postconditions_need_the_lead(tmp_path, monkeypatch, case):
 
     def run(argv, **kwargs):
         assert case != "missing-tool"
-        assert "pass_fds" not in kwargs
+        assert kwargs["start_new_session"]
         return subprocess.CompletedProcess(argv, 0)
 
     def git(root, cmd, *args):
@@ -514,5 +651,5 @@ def test_failed_postconditions_need_the_lead(tmp_path, monkeypatch, case):
 
     monkeypatch.setattr(watch.subprocess, "run", run)
     monkeypatch.setattr(watch, "git", git)
-    assert watch.land(tmp_path, tree, 42, "plan", BRANCH, MERGED) == 1
+    assert watch.land(tmp_path, tree, 42, "plan", BRANCH, MERGED, ()) == 1
     assert len(alerts) == 1 and alerts[0][0] == 42

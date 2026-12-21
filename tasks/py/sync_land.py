@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib")
 )
+import lease
 import lockstep_sync
 import pr_finish
 import pr_land_handoff
@@ -269,6 +270,7 @@ def land(
     plan: str,
     branch: str,
     merge: str,
+    locks: tuple[int, ...],
 ) -> int:
     """Use main's task and the linked tree as data. Never inherit a self-tab or a bypass."""
     timeout = shutil.which("timeout")
@@ -300,6 +302,14 @@ def land(
             "-k",
             "30",
             "1500",
+            # The bounded timeout process keeps the claims if the watcher
+            # is killed. Close them before mise can pass them to any daemon.
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            "import os, sys; os.closerange(3, int(sys.argv[1])); os.execv(sys.argv[2], sys.argv[2:])",
+            str(max(locks, default=2) + 1),
             mise,
             "-C",
             str(root),
@@ -313,8 +323,7 @@ def land(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        # Keep all four locks in the watcher. Neither mise nor a daemon it
-        # starts can keep a claim after the watcher hands the runner back.
+        pass_fds=locks,
         start_new_session=True,
     )
     # Child diagnostics can include private paths. Report the failed step and actual state.
@@ -352,8 +361,18 @@ def sweep(root: Path) -> int:
         pr_finish.Fail,
     )
     try:
+        if lockstep_sync.guest_signal():
+            return 0
         if lockstep_sync.runner_active():
             sys.stdout.write("sync:watch: deferred land during lock-step sync\n")
+            return 0
+        if lockstep_sync.read_dirty() is not None:
+            # A killed watcher can leave a pending trigger after timeout has
+            # released its last lock. Give it to the normal runner first.
+            runner, status = lockstep_sync.acquire_run_lock(None, wait=False)
+            if runner is None:
+                return 0 if status == lockstep_sync.EX_BUSY else 1
+            lockstep_sync._release_run_lock(runner, root, "main")
             return 0
         candidates = list(merged_prs(root, worktrees(root)))
     except errors as exc:
@@ -364,7 +383,7 @@ def sweep(root: Path) -> int:
     rc = 0
     for pr, branch, tree, head, merge, since in candidates:
         try:
-            with pr_finish.land_claim(root, pr, watcher=True):
+            with pr_finish.land_claim(root, pr, watcher=True) as claims:
                 if worktrees(root).get(branch) != (tree, head):
                     continue  # Already landed by the lead, moved or locked.
                 journal = pr_land_handoff.journal(pr)
@@ -380,6 +399,11 @@ def sweep(root: Path) -> int:
                     fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     if journal.exists():
                         flag_lead(pr, "Existing Herdr handoff. Check pr:land --resume.")
+                        continue
+                    if lease.protects_worktree(os.fstat(marker.fileno())):
+                        sys.stdout.write(
+                            f"sync:watch: skipped #{pr}, outstanding lease\n"
+                        )
                         continue
                     if occupied(tree, branch[3:]):
                         sys.stdout.write(
@@ -408,7 +432,10 @@ def sweep(root: Path) -> int:
                         if runner is None:
                             return rc if status == lockstep_sync.EX_BUSY else 1
                         try:
-                            return land(root, tree, pr, plan, branch, merge) or rc
+                            locks = (*claims, marker.fileno(), runner)
+                            return (
+                                land(root, tree, pr, plan, branch, merge, locks) or rc
+                            )
                         finally:
                             lockstep_sync._release_run_lock(runner, root, "main")
         except (pr_finish.LandClaimed, BlockingIOError):
