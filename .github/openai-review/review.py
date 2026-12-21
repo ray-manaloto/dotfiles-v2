@@ -757,6 +757,13 @@ def run(env, send=None):
     pr_url = f"https://api.github.com/repos/{repo}/pulls/{number}"
     pr = send(pr_url, gh_token)
     base, head, count, private = identity(pr, repo)
+    # A workflow_dispatch has no pull_request payload for the workflow's D61 guard.
+    if (
+        provider == "openai"
+        and (pr.get("user") or {}).get("login") == "ray-manaloto-mise-upgrade[bot]"
+    ):
+        write_summary(env, "D61: skipping review of a mise upgrade worker PR.", usage)
+        return
     note_base = expected_base if automatic else base
     note_head = expected_head or head
     try:

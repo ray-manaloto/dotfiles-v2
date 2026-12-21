@@ -822,6 +822,21 @@ def test_openai_docs_only_fork_and_private_skip_cleanly(tmp_path):
     assert r.returncode == 0 and "private repository" in r.stdout
 
 
+def test_openai_skips_the_upgrade_worker_without_dispatching(tmp_path):
+    f = make_fx(tmp_path)
+    view = json.loads((f.fx / "view.json").read_text())
+    worker = {"is_bot": True, "login": "app/ray-manaloto-mise-upgrade"}
+    f.put("view.json", {**view, "author": worker})
+    f.put("runs.json", {"workflow_runs": []})
+    result = finish(f, *NO_NEW)
+    assert result.returncode == 0, result.stderr
+    assert "D61" in result.stdout and "actions/workflows" not in f.log()
+
+    agent = {"is_bot": True, "login": "app/ray-manaloto-agents"}
+    f.put("view.json", {**view, "author": agent})
+    assert "OpenAI review missing" in finish(f, *NO_NEW, "--dry-run").stdout
+
+
 def test_openai_agent_instruction_markdown_is_still_reviewed(tmp_path):
     f = make_fx(tmp_path)
     f.put("runs.json", {"workflow_runs": []})
