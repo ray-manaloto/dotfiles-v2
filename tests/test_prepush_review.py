@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from native_review_fixture import CLEAN, EXAMPLE, P1
 from tasks_py_loader import load_module
 
 pr = load_module("prepush_review")
@@ -20,7 +21,7 @@ GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_SYSTEM": os.devnull,
 }
-HOOK_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+HOOK_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -36,9 +37,12 @@ def git(cwd: Path, *args: str) -> str:
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch):
-    for var in HOOK_VARS:
+def _isolated(monkeypatch, tmp_path):
+    for var in (*HOOK_VARS, *(k for k in os.environ if k.startswith("XDG_"))):
         monkeypatch.delenv(var, raising=False)
+    for key in ("HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        (tmp_path / key).mkdir()
+        monkeypatch.setenv(key, str(tmp_path / key))
     for key, val in GIT_ENV.items():
         monkeypatch.setenv(key, val)
 
@@ -58,7 +62,7 @@ def repo(tmp_path):
 
 
 def fake_codex(tmp_path: Path, plan: list, name: str = "fakecodex") -> Path:
-    """Call N prints plan[N-1] (a string), or fails when it is ('fail', rc, stderr), or sleeps for 'sleep'."""
+    writer = Path(__file__).with_name("native_review_fixture.py")
     d = tmp_path / name
     d.mkdir(exist_ok=True)
     (d / "plan.json").write_text(json.dumps(plan))
@@ -74,11 +78,11 @@ plan = json.loads((d / "plan.json").read_text())
 item = plan[min(n, len(plan)) - 1]
 if item == "sleep":
     time.sleep(30)
-elif isinstance(item, list):
-    sys.stderr.write(item[2])
-    sys.exit(item[1])
-else:
+elif isinstance(item, str):
     sys.stdout.write(item)
+else:
+    import runpy
+    sys.exit(runpy.run_path({str(writer)!r})["review"](item))
 """
     )
     script.chmod(0o755)
@@ -99,18 +103,7 @@ def edit(repo: Path, text: str) -> None:
     git(repo, "commit", "-q", "-am", "edit")
 
 
-P1 = "Review comment:\n- [P1] Fails open on empty input — {repo}/a.py:3-5\n  body\n"
-P2 = "- [P2] Odd name — a.py:1\n"
-CLEAN = "The patch looks correct.\n"
-
-
-def test_parse_findings_reads_priority_file_line_and_title(tmp_path):
-    text = f"x\n- [P0] Boom — {tmp_path}/src/m.py:10-12\n  detail\n- [P3] Nit - a.py:4\nplain line\n"
-    got = pr.parse_findings(text, tmp_path)
-    assert [(f["priority"], f["file"], f["line"], f["title"]) for f in got] == [
-        ("P0", "src/m.py", 10, "Boom"),
-        ("P3", "a.py", 4, "Nit"),
-    ]
+P2 = dict(P1, priority=2, title="Odd name")
 
 
 def test_base_is_resolved_in_one_place(tmp_path):
@@ -124,20 +117,22 @@ def test_base_is_resolved_in_one_place(tmp_path):
 def test_p1_blocks_and_the_review_runs_against_the_resolved_base_sha(
     repo, tmp_path, capsys
 ):
-    codex = fake_codex(tmp_path, [P1.format(repo=repo)])
+    codex = fake_codex(tmp_path, [EXAMPLE])
     assert run(repo, codex) == 3
     captured = capsys.readouterr()
     assert (
-        "[P1] a.py:3 Fails open on empty input" in captured.out
+        "[P1] tax.py:2 Handle empty inputs" in captured.out
         and "BLOCKED" in captured.err
     )
     assert (
         codex.parent / "argv"
-    ).read_text() == f"review --base {git(repo, 'rev-parse', 'main')}"
+    ).read_text() == f"exec review --json --base {git(repo, 'rev-parse', 'main')}"
 
 
 def test_p2_and_p3_are_recorded_and_printed_but_do_not_block(repo, tmp_path, capsys):
-    codex = fake_codex(tmp_path, [P2 + "- [P3] Typo — a.py:2\n"])
+    codex = fake_codex(
+        tmp_path, [dict(EXAMPLE, findings=[P2, dict(P2, priority=3, title="Typo")])]
+    )
     assert run(repo, codex) == 0
     out = capsys.readouterr().out
     assert (
@@ -159,7 +154,7 @@ def test_receipt_is_keyed_to_the_tree(repo, tmp_path):
 
 
 def test_a_blocked_tree_stays_blocked_without_a_new_review(repo, tmp_path):
-    codex = fake_codex(tmp_path, [P1.format(repo=repo)])
+    codex = fake_codex(tmp_path, [EXAMPLE])
     assert run(repo, codex) == 3 and run(repo, codex) == 3
     assert count(codex) == 1
 
@@ -180,34 +175,24 @@ def test_fourth_tree_is_cap_reached_without_a_review_and_does_not_block(
     assert rounds[-1]["status"] == "cap-reached"
 
 
-@pytest.mark.parametrize(
-    ("plan", "reason"),
-    [
-        ([["fail", 1, "Error: not logged in"]], "not signed in"),
-        ([["fail", 1, "You exceeded your usage limit"]], "quota"),
-        ([["fail", 2, "boom"]], "codex exited 2"),
-    ],
-)
-def test_unavailable_reviewer_is_recorded_and_never_blocks(
-    repo, tmp_path, capsys, plan, reason
-):
-    codex = fake_codex(tmp_path, plan)
+@pytest.mark.parametrize("error", ["Quota exceeded", "HTTP 429", "Rate limit reached"])
+def test_only_terminal_depletion_is_advisory(repo, tmp_path, capsys, error):
+    codex = fake_codex(tmp_path, [[1, error], CLEAN])
     assert run(repo, codex) == 0
-    assert "not reviewed: " in capsys.readouterr().out
-    rec = json.loads(
-        next((repo / ".git" / "prepush-review").glob("*.json")).read_text()
-    )["rounds"][0]
-    assert rec["status"] == "not_reviewed" and reason.lower() in rec["reason"].lower()
+    assert "advisory under D3/D24" in capsys.readouterr().out
+    rec = _recs(repo)[0]
+    assert rec["status"] == "not_reviewed" and "round" not in rec
+    assert run(repo, codex) == 0 and _recs(repo)[0]["round"] == 1
 
 
-def test_missing_codex_and_timeout_do_not_block_and_do_not_spend_a_round(
+def test_missing_codex_and_timeout_refuse_without_spending_a_round(
     repo, tmp_path, capsys, monkeypatch
 ):
-    assert run(repo, tmp_path / "nope") == 0
-    assert "not reviewed: codex is not installed" in capsys.readouterr().out
+    assert run(repo, tmp_path / "nope") == 2
+    assert "codex is not installed" in capsys.readouterr().err
     monkeypatch.setattr(pr, "TIMEOUT_S", 1)
-    assert run(repo, fake_codex(tmp_path, ["sleep"])) == 0
-    assert "not reviewed: timeout" in capsys.readouterr().out
+    assert run(repo, fake_codex(tmp_path, ["sleep"])) == 2
+    assert "timeout" in capsys.readouterr().err
     good = fake_codex(tmp_path, [CLEAN], "good")
     assert run(repo, good) == 0
     rounds = json.loads(
@@ -231,9 +216,8 @@ def test_an_unresolvable_base_is_not_reviewed_and_not_blocking(repo, tmp_path, c
 
 
 def test_empty_codex_output_is_not_a_clean_review(repo, tmp_path, capsys):
-    codex = fake_codex(tmp_path, [""])
-    assert run(repo, codex) == 0
-    assert "not reviewed: codex returned no review text" in capsys.readouterr().out
+    assert run(repo, fake_codex(tmp_path, [""])) == 2
+    assert "no JSONL" in capsys.readouterr().err
 
 
 def test_the_base_moving_does_not_void_the_receipt(repo, tmp_path):
@@ -255,10 +239,6 @@ def test_a_branch_with_no_change_against_the_base_runs_no_review(
     codex = fake_codex(tmp_path, [CLEAN])
     assert run(repo, codex) == 0 and count(codex) == 0
     assert "nothing to review" in capsys.readouterr().out
-
-
-def test_only_top_level_finding_headers_count(tmp_path):
-    assert pr.parse_findings("  - [P1] quoted example — a.py:1\n", tmp_path) == []
 
 
 # ---- the hk pre-push gate (agy-code-review-guard.py) requires a review receipt for the pushed tree
@@ -302,7 +282,7 @@ def test_push_gate_accepts_not_reviewed_with_a_reason_and_refuses_open_p1(
     guard = _guard()
     tree = git(repo, "rev-parse", "HEAD^{tree}")
     common, ref = repo / ".git", "refs/heads/wt/demo"
-    assert run(repo, tmp_path / "nope") == 0  # not reviewed: codex is not installed
+    assert run(repo, fake_codex(tmp_path, [[1, "Quota exceeded"]])) == 0
     assert guard._prepush_review_problems(common, ref, tree) == []
     receipt = next((common / "prepush-review").glob("*.json"))
     data = json.loads(receipt.read_text())
@@ -360,15 +340,69 @@ def test_a_malformed_receipt_is_not_reviewed_and_never_reopens_the_rounds(
     assert not list(_receipt(repo).parent.glob("*.tmp"))
 
 
-def test_a_bold_or_numbered_priority_line_is_never_read_as_clean(
-    repo, tmp_path, capsys
+BAD_MODES = ("bad-session", "bad-stdout", "nonzero", "incomplete", "rerouted")
+UNBOUND = ("missing", "duplicate", "wrong-thread", "wrong-repo")
+BAD_PATH = dict(
+    P1, code_location=dict(P1["code_location"], absolute_file_path="tax.py")
+)
+RAW = Path(__file__).parent / "fixtures" / "prepush_review_codex_raw.txt"
+
+
+@pytest.mark.parametrize(
+    ("reply", "kept"),
+    [
+        *[(dict(CLEAN, _mode=m), []) for m in BAD_MODES + UNBOUND],
+        *[(dict(EXAMPLE, _mode=m), ["P1"]) for m in BAD_MODES],
+        ("I cannot review this change.", []),
+        ("  - [P1] quoted example — a.py:1\n", []),
+        ("Reviewer failed to output a response.", []),
+        ("1. [P1] Example — a.py:3\n- **[P2] Other** — a.py:4", []),
+        (RAW.read_text(), []),
+        ("ERROR: HTTP 429 Too Many Requests", []),
+        (dict(CLEAN, overall_correctness=""), []),
+        (dict(CLEAN, overall_correctness="patch is incorrect"), []),
+        (dict(CLEAN, findings={}), []),
+        (dict(CLEAN, findings=[{}]), []),
+        (dict(CLEAN, findings=[P2, {}]), ["P2"]),
+        (dict(CLEAN, findings=[P1, {}]), ["P1"]),
+        (dict(EXAMPLE, findings=[BAD_PATH, P1, P2]), ["P1", "P2"]),
+        (dict(EXAMPLE, overall_correctness=""), ["P1"]),
+        *[
+            (dict(CLEAN, findings=[dict(P1, priority=p)]), [])
+            for p in (False, "1", -1, 4, 1.0)
+        ],
+        ([-15, "quota exceeded"], []),
+        ([1, "ERROR: Disk quota exceeded"], []),
+        ([1, "401 Unauthorized: check quota"], []),
+        ([1, "failed at line 429"], []),
+        ([1, "HTTP 429\nERROR: permission denied"], []),
+    ],
+)
+def test_incomplete_attempt_keeps_findings_without_a_round(
+    repo, tmp_path, reply, kept, capsys
 ):
-    text = "1. [P1] Fails open — a.py:3\n- **[P2] Other** — a.py:4\n"
-    assert run(repo, fake_codex(tmp_path, [text])) == 0
-    rec = _recs(repo)[-1]
-    assert rec["status"] == "not_reviewed" and "not fully parsed" in rec["reason"]
-    assert Path(rec["reason"].split("raw output: ")[1].rstrip(")")).read_text() == text
-    assert "not reviewed" in capsys.readouterr().out
+    codex = fake_codex(tmp_path, [reply, CLEAN])
+    assert run(repo, codex) == (3 if "P1" in kept else 2)
+    (failed,) = _recs(repo)
+    assert failed["status"] == "not_reviewed" and "round" not in failed
+    captured = capsys.readouterr()
+    assert failed["reason"] and failed["reason"] in captured.err
+    assert [f["priority"] for f in failed["findings"]] == kept
+    assert all(f"[{label}]" in captured.out for label in kept)
+    assert not list(_receipt(repo).parent.glob("*.raw.txt"))
+    assert run(repo, codex) == 0 and _recs(repo)[0]["round"] == 1
+
+
+@pytest.mark.parametrize("priority", [0, 1])
+def test_priority_overrides_positive_verdict_and_quota_prose(repo, tmp_path, priority):
+    finding = dict(P1, title="Crash", body="See [P2] in notes.", priority=priority)
+    reply = dict(CLEAN, findings=[finding], overall_explanation="HTTP 429")
+    assert run(repo, fake_codex(tmp_path, [reply])) == 3
+    rec = _recs(repo)[0]
+    assert rec["round"] == 1 and rec["findings"] == [
+        dict(priority=f"P{priority}", title="Crash", file="tax.py", line=2)
+    ]
+    assert str(repo) not in _receipt(repo).read_text()
 
 
 def test_unresolved_base_and_empty_diff_write_a_receipt_for_the_push_gate(
@@ -406,40 +440,6 @@ def test_push_gate_asks_for_the_review_receipt_only_when_ship_ran_the_step(
     assert any("pre-push review receipt" in x for x in lines) is refused
     if refused:
         assert "pr:ship` again" in "\n".join(lines) and rc == 1
-
-
-def test_a_tag_in_prose_does_not_discard_a_real_p1(repo, tmp_path):
-    text = (
-        "- [P1] Fails open — a.py:3\n"
-        "  The earlier [P1] label from the base is unrelated.\n"
-        "  Also see [P2] in the notes.\n"
-    )
-    assert run(repo, fake_codex(tmp_path, [text])) == 3
-    rec = _recs(repo)[-1]
-    assert rec["status"] == "reviewed" and rec["findings"][0]["priority"] == "P1"
-
-
-def test_a_parsed_p1_still_blocks_when_another_header_is_unparsed(repo, tmp_path):
-    text = "- [P1] Fails open — a.py:3\n1. [P2] Numbered header — a.py:4\n"
-    assert run(repo, fake_codex(tmp_path, [text])) == 3
-    assert _recs(repo)[-1]["partial"] is True
-
-
-def test_the_captured_real_output_parses_completely():
-    raw = Path(__file__).parent / "fixtures" / "prepush_review_codex_raw.txt"
-    text = raw.read_text()
-    assert (
-        len(pr.HEADER_TAG.findall(text))
-        == len(pr.parse_findings(text, Path("/x")))
-        == 7
-    )
-
-
-def test_the_reviewer_no_response_text_is_not_a_clean_review(repo, tmp_path, capsys):
-    codex = fake_codex(tmp_path, ["Reviewer failed to output a response.\n"])
-    assert run(repo, codex) == 0
-    assert "not reviewed: reviewer returned no response" in capsys.readouterr().out
-    assert _recs(repo)[-1]["status"] == "not_reviewed"
 
 
 def test_the_unreadable_receipt_message_names_the_file_to_delete(

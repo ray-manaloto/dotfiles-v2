@@ -223,8 +223,14 @@ two-round cap still holds: at the cap, stop and report to the lead.
 
 ## Pre-push Codex review
 
-`tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) before the push: one `codex review --base <sha>`
+`tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) before the push: one `codex exec review --json --base <sha>`
 pass in the caller's own worktree (the base is `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main`).
+
+Codex 0.179.0 prints `thread.started.thread_id` on stdout and saves the structured result in that thread's
+parent exec session. Keep session persistence enabled. The reader matches the ID and worktree, then reads
+one completed `ExitedReviewMode` item. Rendered text and session recency never determine the result.
+A completed round requires exit 0, one completed turn, a valid `review_output` verdict and a findings array
+with integer priorities 0–3. An incorrect verdict needs at least one finding.
 
 - **The value is the list.** The step prints every finding and writes it to the receipt. Only a P0 or P1 blocks the push (exit 3);
   in the replay all 8 CI-class findings Codex matched were P2, so the block does not catch them. The task agent's READY report
@@ -236,8 +242,11 @@ pass in the caller's own worktree (the base is `--base`, else `.shipkit.toml` `[
   base, empty diff, unreadable receipt) writes a `not reviewed` receipt. An unreadable receipt is replaced atomically and
   marked `rounds_unknown`, which stops further review on that branch instead of reopening the rounds.
 - **Cap:** 3 reviewed rounds per branch. A later tree gets no review and does not block: the receipt is `cap-reached` ("unverified after the round cap: escalate to the lead"), the step prints it, and the READY report must say "round cap reached" with the receipt path. The lead's independent reader verifies the last fixes before merge.
-- **Unavailable** (Codex missing, not signed in, quota, 10-minute timeout, empty output, more finding headers than parsed findings and no parsed P0/P1; a parsed P0/P1 still blocks): `not reviewed: <reason>`, exit 0,
-  printed by `pr:ship`, retried next run, not counted as a round.
+- **Incomplete attempts** consume no round. A missing CLI, sign-in failure, timeout, signal, model reroute or
+  missing, malformed or ambiguous evidence exits 2 with a reason. The receipt keeps every valid finding.
+  A retained P0/P1 exits 3 even after a truncated record or a positive verdict.
+- **Service depletion** alone is advisory under D3/D24. A terminal `turn.failed` quota or rate limit
+  records an unreviewed attempt and exits 0. The next run retries. Quota words in review prose have no effect.
 
 ## Enforcement
 
