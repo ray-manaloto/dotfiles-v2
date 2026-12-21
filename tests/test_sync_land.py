@@ -455,10 +455,13 @@ def test_unresolved_lease_at_deadline_prevents_removal_after_watchdog_exit(
     monkeypatch.setattr(lease, "pid_state", lambda _: "unknown")
     assert lease.cmd_watch(SimpleNamespace(id="unfinished")) == 0
     assert watch.sweep(root) == 0 and tree.exists()
-    lease.lease_path("unfinished").unlink()
+    monkeypatch.setattr(lease, "pid_state", lambda _: "alive")
+    assert watch.sweep(root) == 0 and tree.exists()
+    monkeypatch.setattr(lease, "pid_state", lambda _: "gone")
     called = []
     monkeypatch.setattr(watch, "land", lambda *_: called.append(True) or 0)
     assert watch.sweep(root) == 0 and called and not sent
+    assert lease.lease_path("unfinished").is_file()  # cleanup belongs to lease sweep
 
 
 def test_killed_watcher_keeps_bounded_claims_out_of_mise(merged, monkeypatch):

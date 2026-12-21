@@ -193,7 +193,7 @@ def protects_worktree(marker: os.stat_result) -> bool:
         keys = record["worktrees"]
         if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
             raise ValueError("invalid lease worktree identity")
-        if key in keys:
+        if key in keys and pid_state(record) != "gone":
             return True
     return False
 
