@@ -176,21 +176,31 @@ if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "S
 case "$(uname -s)" in Darwin) os_default="$HOME/Library/Caches/mise" ;; *) os_default="${XDG_CACHE_HOME:-$HOME/.cache}/mise" ;; esac
 resolved=$(MISE_AUTO_INSTALL=0 mise cache path 2>/dev/null) || resolved=
 uid=$(id -u); user=$(id -un); bad=0; seen=
-errf=$(mktemp); trap 'rm -f "$errf"' EXIT
+errf=$(mktemp); hitf=$(mktemp); err2=$(mktemp); hit2=$(mktemp); trap 'rm -f "$errf" "$hitf" "$err2" "$hit2"' EXIT
+enoent=': No such file or directory$'
 for d in "${MISE_CACHE_DIR:-}" "$resolved" "$os_default"; do
   [ -n "$d" ] && [ -d "$d" ] || continue
   case "|$seen|" in *"|$d|"*) continue ;; esac
   seen="$seen|$d"
-  rc=0; list=$(LC_ALL=C find "$d" ! -user "$uid" 2>"$errf") || rc=$?
+  # Hits are NUL-separated, so a name holding a newline stays one entry.
+  rc=0; LC_ALL=C find "$d" ! -user "$uid" -print0 >"$hitf" 2>"$errf" || rc=$?
+  errs=$(grep -v "$enoent" "$errf") || errs=
   # GNU find lists an entry that vanished between readdir and stat as a `! -user` match, so after a scan that saw a
-  # vanished entry each hit is re-checked (only then: one find per hit would time out on a large foreign-owned tree).
-  if grep -q ': No such file or directory$' "$errf"; then
-    list=$(printf '%s\n' "$list" | while IFS= read -r p; do [ -z "$p" ] || LC_ALL=C find "$p" -prune ! -user "$uid" 2>/dev/null || :; done)
+  # vanished entry the hits are re-checked in batches (only then: a large foreign-owned tree stays fast). The re-check
+  # keeps its errors: only a vanished entry is ignored, any other error line turns the row red.
+  if [ -s "$hitf" ] && grep -q "$enoent" "$errf"; then
+    xrc=0; LC_ALL=C xargs -0 sh -c 'exec find "$@" -prune ! -user "$0" -print0' "$uid" <"$hitf" >"$hit2" 2>"$err2" || xrc=$?
+    errs2=$(grep -v "$enoent" "$err2") || errs2=
+    if [ "$xrc" -ne 0 ] && [ "$xrc" -ne 123 ]; then errs2="${errs2:+$errs2
+}re-check exited $xrc"; fi
+    if [ -n "$errs2" ]; then errs="${errs:+$errs
+}$errs2"; fi
+    cp "$hit2" "$hitf"
   fi
-  n=$(printf '%s\n' "$list" | awk 'NF { c++ } END { print c + 0 }')
-  errs=$(grep -v ': No such file or directory$' "$errf") || errs=
+  n=$(tr -cd '\000' <"$hitf" | wc -c | tr -d ' ')
   if [ "$n" -gt 0 ]; then
-    echo "mise-cache-writable: $n entries in $d are not owned by $user (first: $(printf '%s\n' "$list" | head -1)); fix (needs your password): sudo chown -R \"\$(id -un)\" \"$d\"" >&2
+    first=$(tr '\000' '\n' <"$hitf" | head -1)
+    echo "mise-cache-writable: $n entries in $d are not owned by $user (first: $first); fix (needs your password): sudo chown -R \"\$(id -un)\" \"$d\"" >&2
     bad=1
   fi
   if [ -n "$errs" ]; then
