@@ -5,6 +5,8 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import select
+import shlex
 import signal
 import socket
 import subprocess
@@ -431,6 +433,87 @@ def test_retry_hands_off_sync_left_by_a_killed_watcher(merged, monkeypatch):
     monkeypatch.setattr(sync, "_spawn_runner_with_fd", queue)
     assert watch.sweep(root) == 0
     assert handed_off == [(root, "main")]
+
+
+def test_failed_launch_defers_land_until_last_session_member_exits(merged, monkeypatch):
+    root, tree, ledger, sent = merged
+    ledger.write_text(
+        json.dumps({"plan_id": "plan", "outcome": "proposed", "timestamp_unix_ns": 100})
+        + "\n"
+    )
+    # The linked-tree fixture has no other sessions. This child leaves both
+    # the launch directory and the original process group, but not its SID.
+    command = """
+import os, signal
+signal.alarm(60)
+if os.fork() == 0:
+    signal.alarm(60)
+    os.setpgid(0, 0)
+    os.closerange(3, 65536)
+    os.chdir("/")
+    print(os.getpid(), flush=True)
+os.read(0, 1)
+"""
+    spawn = subprocess.Popen
+    leaders = []
+    members = []
+    calls = []
+
+    def fail_watchdog(argv, **kwargs):
+        if not kwargs.get("start_new_session"):
+            return spawn(argv, **kwargs)
+        if "_watch" in argv:
+            raise OSError("watchdog launch failed")
+        kwargs.update(stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        proc = spawn(argv, **kwargs)
+        leaders.append(proc)
+        assert proc.stdout is not None
+        assert select.select([proc.stdout], [], [], 10)[0]
+        members.append(int(proc.stdout.readline(32)))
+        return proc
+
+    monkeypatch.setattr(watch, "land", lambda *args: calls.append(args[2]) or 0)
+    try:
+        with monkeypatch.context() as launch:
+            launch.chdir(tree)
+            launch.setattr(subprocess, "Popen", fail_watchdog)
+            with pytest.raises(SystemExit, match="startup failed"):
+                watch.lease.main(
+                    [
+                        "start",
+                        "--name",
+                        "other-group",
+                        "--deadline",
+                        "60s",
+                        "--cmd",
+                        shlex.join([sys.executable, "-I", "-c", command]),
+                    ]
+                )
+        (leader,) = leaders
+        (member,) = members
+        assert leader.returncode is not None
+        assert os.getpgid(member) == member and os.getsid(member) == leader.pid
+        assert watch.sweep(root) == 0
+        assert calls == [] and tree.exists() and not sent
+        (record,) = watch.lease.all_leases()
+        assert record["sid"] == leader.pid
+        assert watch.lease.protects_worktree((tree / ".git").stat())
+        watch.lease.cmd_sweep(SimpleNamespace(check=False))
+        assert watch.lease.lease_path(record["id"]).exists()
+    finally:
+        for proc in leaders:
+            with proc.stdin, proc.stdout:
+                proc.stdin.close()
+                proc.wait(timeout=10)
+                assert select.select([proc.stdout], [], [], 10)[0]
+                assert not proc.stdout.read(1)
+    # An unrelated PID can vanish between ps and getsid. An incomplete
+    # census must defer that tick. A subsequent clean tick can land.
+    for _ in range(10):
+        assert watch.sweep(root) == 0
+        if calls:
+            break
+    assert calls == [42] and not sent
 
 
 def test_unresolved_lease_at_deadline_prevents_removal_after_watchdog_exit(

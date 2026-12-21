@@ -210,14 +210,17 @@ The watcher skips a pending Herdr handoff and checks local live tabs by name, la
 (including subdirectories and idle tabs). It also inspects the user's process working directories and executables
 before checking the review. A shared lock on the linked Git file protects agent launches and stays with a leased
 process and its watchdog even if the command changes directory. The watcher needs the exclusive lock. A matching
-lease record protects the tree from before launch until the whole process group has exited. If startup fails,
-the launcher verifies group exit before removing the record. A reservation with PID 0 means the launcher could
-not establish an identity. It blocks unattended cleanup and needs manual inspection. An older live lease
-without worktree identity defers cleanup until it exits. On incomplete evidence the watcher leaves the tree alone.
+lease record protects the tree before launch. As soon as the child starts, the launcher records its session
+ID (SID) before looking up metadata. A process in that session still protects the worktree after changing
+process group, closing its inherited lock and leaving the directory. Cleanup checks the entire session even
+after failed startup. Signals target only the verified original process group. If a child creates a new session
+with `setsid()`, its new SID no longer connects it to this lease. The directory, executable and lock checks
+still apply. An unresolved PID 0 reservation blocks cleanup and needs manual inspection. An older live lease
+without worktree identity defers cleanup until it exits. An unreadable process table or SID defers the land.
 Shipkit checks again before removal. The watcher passes
 neither a terminal identity nor a force or learn override to `pr:land`.
 
-A missing or stale review leaves the worktree in place. The watcher writes a lead notice under
+Under [D181](../decisions/decisions-log.md), a missing or stale review leaves the worktree in place. The watcher writes a lead notice under
 `$XDG_STATE_HOME/dotfiles-v2/land/<pr>.watch.md` and retries delivery on a later tick if needed. The review must
 match the pinned plan and have a finished outcome dated at or after the PR's first commit. Check the notice and
 record the missing review before retrying. If the post-land doctor fails, check main and the sync result before

@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -79,6 +80,13 @@ def test_linked_tree_protected_during_a_lease_even_after_chdir(
     monkeypatch.chdir(subdir)
     children = []
     spawn = subprocess.Popen
+    start = lease.ps_start
+
+    def check_reservation(pid):
+        (reserved,) = lease.all_leases()
+        assert reserved["sid"] == os.getsid(pid) == pid
+        assert reserved["started"] is None
+        return start(pid)
 
     def observe(*args, **kwargs):
         child = spawn(*args, **kwargs)
@@ -87,6 +95,7 @@ def test_linked_tree_protected_during_a_lease_even_after_chdir(
         return child
 
     monkeypatch.setattr(subprocess, "Popen", observe)
+    monkeypatch.setattr(lease, "ps_start", check_reservation)
     with marker.open("rb") as watcher:
         fcntl.flock(watcher, fcntl.LOCK_EX)
         with pytest.raises(SystemExit, match="sync:watch"):
@@ -260,8 +269,103 @@ os.read(0, 1)
             child.stdout.close()
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "command",
+        "status",
+        "warning",
+        "missing-self",
+        "malformed",
+        "sid",
+        "vanished",
+        "live",
+        "exited",
+    ],
+)
+def test_session_census_must_prove_vacancy(tmp_path, monkeypatch, case):
+    marker = tmp_path / ".git"
+    marker.touch()
+    record = {
+        "id": "session",
+        "pid": 324,
+        "pgid": 324,
+        "sid": 324,
+        "started": "start",
+        "worktrees": [lease.worktree_key(marker.stat())],
+    }
+    lease.save(record)
+    monkeypatch.setattr(lease, "live_members", lambda *_: [])
+    observer = os.getpid()
+    other = observer + 1
+
+    def census(*args, **kwargs):
+        if case == "command":
+            raise OSError("ps unavailable")
+        table = "" if case == "missing-self" else f"{observer} S\n"
+        table += "truncated\n" if case == "malformed" else f"{other} S\n"
+        table += f"{other + 1} Z\n{other + 2} R\n"
+        return nullcontext(
+            SimpleNamespace(
+                pid=other + 2,
+                returncode=int(case == "status"),
+                communicate=lambda **_: (table, "partial" if case == "warning" else ""),
+            )
+        )
+
+    def getsid(pid):
+        assert pid in (observer, other)  # Exited ps and zombies do not occupy the tree.
+        if pid == other:
+            if case == "sid":
+                raise PermissionError
+            if case == "vanished":
+                raise ProcessLookupError
+            if case == "live":
+                return 324
+        return 111
+
+    monkeypatch.setattr(subprocess, "Popen", census)
+    monkeypatch.setattr(lease.os, "getsid", getsid)
+    assert lease.protects_worktree(marker.stat()) == (case != "exited")
+    assert lease.pid_state(record) == ("gone" if case == "exited" else "unknown")
+
+
+@pytest.mark.parametrize("signal_error", [None, ProcessLookupError, PermissionError])
+def test_kill_cannot_drop_another_group_in_the_lease_session(monkeypatch, signal_error):
+    record = {
+        "id": "linked",
+        "pid": 201,
+        "pgid": 201,
+        "sid": 201,
+        "started": "start",
+        "worktrees": ["1:2"],
+    }
+    lease.save(record)
+    members = [201]
+
+    def terminate(group, sig):
+        assert (group, sig) == (201, signal.SIGTERM)
+        members.clear()
+        if signal_error is not None:
+            raise signal_error
+
+    monkeypatch.setattr(lease, "live_members", lambda *_: members)
+    monkeypatch.setattr(lease, "session_vacant", lambda _: False)
+    monkeypatch.setattr(lease, "KILL_VERIFY_SECONDS", 0.0)
+    monkeypatch.setattr(lease.os, "killpg", terminate)
+    with pytest.raises(SystemExit, match="cannot confirm session exit"):
+        lease.kill_lease(record, "requested")
+    assert lease.load("linked") == record
+
+
 def test_watchdog_tracks_group_members_after_leader_exit(monkeypatch):
-    record = {"id": "linked", "pid": 201, "pgid": 201, "started": "start"}
+    record = {
+        "id": "linked",
+        "pid": 201,
+        "pgid": 201,
+        "started": "start",
+        "worktrees": [],
+    }
     members = [202]
     signals = []
 
@@ -296,7 +400,10 @@ def test_kill_never_signals_a_reused_pid(capsys):
     keeper = subprocess.Popen(["sleep", "60"], start_new_session=True)
     try:
         record.update(
-            pid=keeper.pid, pgid=keeper.pid, started="Thu Jan  1 00:00:00 1970"
+            pid=keeper.pid,
+            pgid=keeper.pid,
+            sid=keeper.pid,
+            started="Thu Jan  1 00:00:00 1970",
         )
         path.write_text(json.dumps(record))
         assert lease.main(["kill", "--id", lease_id]) == 0
@@ -350,6 +457,7 @@ def test_sweep_check_flags_then_kills_an_expired_lease(capsys, monkeypatch):
             "name": "t",
             "pid": pgid,
             "pgid": pgid,
+            "worktrees": [],
             "started": "x",
             "deadline": expired,
         }
@@ -404,7 +512,7 @@ def test_sweep_check_flags_then_kills_an_expired_lease(capsys, monkeypatch):
     ]
 
     def fake_ps(*_a, **_k):
-        return SimpleNamespace(returncode=0, stdout="\n".join(ps_table))
+        return SimpleNamespace(returncode=0, stdout="\n".join(ps_table), stderr="")
 
     monkeypatch.setattr(lease, "live_members", real_live_members)
     monkeypatch.setattr(lease.subprocess, "run", fake_ps)

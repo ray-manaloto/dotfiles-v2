@@ -86,18 +86,24 @@ def live_members(pgid: int, started: str | None = None) -> list[int] | None:
     recorded start time) is given and a process holding pid == pgid has a different start time,
     the group id was reused by an unrelated group and nothing here belongs to the lease.
     """
-    out = subprocess.run(
-        ["ps", "-A", "-o", "pid=,pgid=,stat=,lstart="],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if out.returncode != 0 or not out.stdout.strip():
+    try:
+        out = subprocess.run(
+            ["ps", "-A", "-o", "pid=,pgid=,stat=,lstart="],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return None
+    if out.returncode or out.stderr or not out.stdout.strip():
         return None
     members = []
     for line in out.stdout.splitlines():
         fields = line.split(None, 3)
-        if len(fields) < 4 or fields[1] != str(pgid):
+        if len(fields) < 4 or not fields[0].isdecimal() or not fields[1].isdecimal():
+            return None
+        if fields[1] != str(pgid):
             continue
         if (
             started is not None
@@ -199,16 +205,63 @@ def protects_worktree(marker: os.stat_result) -> bool:
     return False
 
 
+def session_vacant(lease: dict) -> bool:
+    """Require an empty launch session before releasing a worktree reservation.
+
+    Children may change process group and close their marker. Darwin ps's
+    sess field is not the numeric SID. Use getsid for every live process,
+    including other users, and defer cleanup on an incomplete snapshot.
+    """
+    if lease.get("worktrees") == []:
+        return True  # No linked checkout to release.
+    # Older leases also used start_new_session=True.
+    sid = lease.get("sid", lease["pid"])
+    if type(sid) is not int or sid <= 1 or sid != lease["pid"]:
+        return False
+    try:
+        with subprocess.Popen(
+            ["ps", "-A", "-o", "pid=,stat="],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as ps:
+            try:
+                table, errors = ps.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                ps.kill()
+                return False
+        if ps.returncode or errors:
+            return False
+        saw_self = False
+        for row in table.splitlines():
+            number, state = row.split()
+            pid = int(number)
+            if pid == ps.pid or state.startswith("Z"):
+                continue  # The census itself has already exited.
+            process_sid = os.getsid(pid)
+            if process_sid < 0 or process_sid == sid:
+                return False
+            if pid == os.getpid():
+                saw_self = True
+        return saw_self
+    except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
+        return False
+
+
 def pid_state(lease: dict) -> str:
-    """Track the whole session's group, including members that outlive its leader."""
+    """Only signal the verified original group. Other live session members hold the tree."""
     pid = int(lease["pid"])
-    if pid <= 1 or pid != int(lease["pgid"]) or not lease.get("started"):
+    if pid <= 1 or pid != int(lease["pgid"]) or lease.get("sid", pid) != pid:
         return "unknown"
+    if not lease.get("started"):
+        return "gone" if lease.get("sid") and session_vacant(lease) else "unknown"
     # live_members checks the leader's pinned start time for reuse and
     # excludes zombies. A leader-only probe can drop a live child's lease.
     members = live_members(pid, lease["started"])
     if members is None:
         return "unknown"
+    if not members:
+        return "gone" if session_vacant(lease) else "unknown"
     if pid not in members:
         # A later job in some other session can recycle a group number.
         # Only the session created by start_new_session owns our children.
@@ -217,7 +270,7 @@ def pid_state(lease: dict) -> str:
                 return "unknown"
         except OSError:
             return "unknown"
-    return "alive" if members else "gone"
+    return "alive"
 
 
 def alive(lease: dict) -> bool:
@@ -225,14 +278,16 @@ def alive(lease: dict) -> bool:
     return pid_state(lease) == "alive"
 
 
-def remaining_members(pgid: int, started: str | None) -> list[int] | None:
-    """Wait briefly for the whole group after SIGKILL. Only an empty list proves exit."""
+def remaining_members(lease: dict) -> list[int] | None:
+    """Keep the reservation through shutdown until a complete census proves exit."""
     verify = time.monotonic() + KILL_VERIFY_SECONDS
-    survivors = live_members(pgid, started)
-    while survivors != [] and time.monotonic() < verify:
+    while True:
+        survivors = live_members(lease["pgid"], lease["started"])
+        if survivors == [] and not session_vacant(lease):
+            survivors = None
+        if survivors == [] or time.monotonic() >= verify:
+            return survivors
         time.sleep(0.1)
-        survivors = live_members(pgid, started)
-    return survivors
 
 
 def kill_lease(lease: dict, reason: str) -> str:
@@ -246,39 +301,42 @@ def kill_lease(lease: dict, reason: str) -> str:
         )
     pgid = int(lease["pgid"])
     started = lease.get("started")
+    result = "already gone"
+    kill_error = None
     try:
         os.killpg(pgid, signal.SIGTERM)
     except ProcessLookupError:
-        lease_path(lease["id"]).unlink(missing_ok=True)
-        return "already gone"
+        pass
     except PermissionError:
         # macOS refuses killpg with EPERM on a group that holds only an exited, unreaped
         # leader: nothing is left to signal. Any other EPERM is a real failure.
         if group_live(pgid, started):
             raise
-        lease_path(lease["id"]).unlink(missing_ok=True)
-        return "already gone"
-    deadline = time.time() + KILL_GRACE_SECONDS
-    while time.time() < deadline and group_live(pgid, started):
-        time.sleep(0.2)
-    if group_live(pgid, started):
-        kill_error = None
-        try:
-            os.killpg(pgid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except PermissionError as exc:
-            kill_error = exc
-        survivors = remaining_members(pgid, started)
-        if survivors is None or survivors:
-            # Keep the lease so the survivors stay tracked and a later sweep can retry.
-            detail = f"; SIGKILL failed: {kill_error}" if kill_error else ""
-            raise SystemExit(
-                f"lease: {lease['id']}: group {pgid} still has live members after SIGKILL "
-                f"(pids {survivors if survivors is not None else 'unknown: ps unreadable'}){detail}; lease kept"
-            )
+    else:
+        result = f"killed ({reason})"
+        deadline = time.time() + KILL_GRACE_SECONDS
+        while time.time() < deadline and group_live(pgid, started):
+            time.sleep(0.2)
+        if group_live(pgid, started):
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except PermissionError as exc:
+                kill_error = exc
+    survivors = remaining_members(lease)
+    if survivors is None:
+        raise SystemExit(
+            f"lease: {lease['id']}: cannot confirm session exit; lease kept"
+        )
+    if survivors:
+        detail = f"; SIGKILL failed: {kill_error}" if kill_error else ""
+        raise SystemExit(
+            f"lease: {lease['id']}: group {pgid} still has live members after SIGKILL "
+            f"(pids {survivors}){detail}; lease kept"
+        )
     lease_path(lease["id"]).unlink(missing_ok=True)
-    return f"killed ({reason})"
+    return result
 
 
 def port_open(port: int) -> bool:
@@ -326,6 +384,7 @@ def _start(args: argparse.Namespace, locks: tuple[int, ...]) -> int:
         "name": args.name or " ".join(argv[:2]),
         "pid": 0,
         "pgid": 0,
+        "sid": 0,
         "worktrees": [worktree_key(os.fstat(fd)) for fd in locks],
         "started": None,
         "command": None,
@@ -353,12 +412,15 @@ def _start(args: argparse.Namespace, locks: tuple[int, ...]) -> int:
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+        # Popen returns after setsid succeeds. Bind the provisional
+        # reservation immediately, before any fallible metadata lookups.
+        lease.update(pid=proc.pid, pgid=proc.pid, sid=proc.pid)
+        if locks:
+            save(lease)
         started = ps_start(proc.pid)
         if not started or not live_members(proc.pid, started):
             raise ProcessLookupError("cannot confirm a live lease group")
-        lease.update(
-            pid=proc.pid, pgid=proc.pid, started=started, command=ps_command(proc.pid)
-        )
+        lease.update(started=started, command=ps_command(proc.pid))
         save(lease)
         subprocess.Popen(
             [sys.executable, "-I", "-B", __file__, "_watch", lease_id],
@@ -382,9 +444,9 @@ def _start(args: argparse.Namespace, locks: tuple[int, ...]) -> int:
             proc.wait(timeout=KILL_VERIFY_SECONDS)
             # A successful group signal and a reaped leader do not prove
             # that every descendant exited. Keep the reservation on doubt.
-            if remaining_members(proc.pid, lease["started"]) != []:
+            if remaining_members(lease) != []:
                 raise SystemExit(
-                    f"lease: startup failed for {lease_id}, cannot confirm group exit "
+                    f"lease: startup failed for {lease_id}, cannot confirm group exit or session exit "
                     f"(pgid {proc.pid}). Inspect before cleanup."
                 ) from None
         lease_path(lease_id).unlink(missing_ok=True)
