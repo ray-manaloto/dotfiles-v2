@@ -38,7 +38,9 @@ class Recorder:
         self.active = 0
         self.peak = 0
 
-    def __call__(self, argv: list[str], timeout: int = 180) -> tuple[int, str]:
+    def __call__(
+        self, argv: list[str], timeout: int = 180, env: dict[str, str] | None = None
+    ) -> tuple[int, str]:
         target = argv[-1]
         with self.lock:
             self.active += 1
@@ -150,3 +152,30 @@ def test_main_streams_each_line_once(monkeypatch, capsys) -> None:
         "claude plugin install a@m: rc=0",
         "repowise: guard ok",
     ]
+
+
+def test_claude_marketplace_add_raises_claudes_git_timeout(monkeypatch) -> None:
+    """Side-by-side clones share the link; Claude's own 120 s git timeout must not cut a slow one short."""
+    lib = _lib()
+    seen: list[tuple[list[str], int, dict[str, str] | None]] = []
+    monkeypatch.setattr(
+        lib,
+        "_run",
+        lambda argv, timeout=180, env=None: (
+            seen.append((argv, timeout, env)) or (0, "")
+        ),
+    )
+    lib._sync_claude(SPEC, {}, "claude", (set(), {"present"}))
+    adds = [
+        (t, e) for argv, t, e in seen if argv[1:4] == ["plugin", "marketplace", "add"]
+    ]
+    assert adds and all(
+        t == lib.MARKETPLACE_ADD_TIMEOUT_S
+        and e
+        == {
+            "CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS": str(
+                lib.MARKETPLACE_ADD_TIMEOUT_S * 1000
+            )
+        }
+        for t, e in adds
+    )

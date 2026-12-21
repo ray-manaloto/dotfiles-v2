@@ -41,6 +41,9 @@ CODEX_REMOTE_MARKETPLACES = ("openai-curated-remote",)
 COMMIT_REF = re.compile(r"[0-9a-f]{40}")
 # A pinned re-add clones the marketplace repo at that commit (repowise took ~97 s on 2026-11-30).
 MARKETPLACE_ADD_TIMEOUT_S = 900
+# Claude's own git timeout for a marketplace clone (default 120 s). Clones that run side by side share the link, so
+# a slow one (repowise took 95 s alone) passed 120 s in a concurrent sync (#1212): give it the same bound as ours.
+CLAUDE_GIT_TIMEOUT_ENV = "CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS"
 # `_run` reports a timed-out CLI with this rc (GNU timeout's convention), never a generic 1.
 TIMEOUT_RC = 124
 # Why a remote Codex catalog could not be read: a missing ChatGPT sign-in, or a read that timed out.
@@ -209,7 +212,9 @@ def _marketplaces(spec: dict, host: dict[str, str]) -> dict[str, str]:
     return marketplaces
 
 
-def _run_checked(argv: list[str], timeout: int = 180) -> tuple[int, str, bool]:
+def _run_checked(
+    argv: list[str], timeout: int = 180, env: dict[str, str] | None = None
+) -> tuple[int, str, bool]:
     """(rc, output, timed_out). `timed_out` is True only when WE killed the child (TimeoutExpired); a CLI
     that exits 124 by itself is an ordinary failure."""
     try:
@@ -220,6 +225,7 @@ def _run_checked(argv: list[str], timeout: int = 180) -> tuple[int, str, bool]:
             text=True,
             timeout=timeout,
             check=False,
+            env={**os.environ, **env} if env else None,
         )
     except subprocess.TimeoutExpired as exc:
         return TIMEOUT_RC, str(exc), True
@@ -230,8 +236,10 @@ def _run_checked(argv: list[str], timeout: int = 180) -> tuple[int, str, bool]:
     return proc.returncode, proc.stdout, False
 
 
-def _run(argv: list[str], timeout: int = 180) -> tuple[int, str]:
-    rc, out, _ = _run_checked(argv, timeout=timeout)
+def _run(
+    argv: list[str], timeout: int = 180, env: dict[str, str] | None = None
+) -> tuple[int, str]:
+    rc, out, _ = _run_checked(argv, timeout=timeout, env=env)
     return rc, out
 
 
@@ -767,7 +775,11 @@ def _sync_claude(
         if name not in mps:
 
             def add(src: str = src) -> list[str]:
-                rc, out = _run([claude, "plugin", "marketplace", "add", src])
+                rc, out = _run(
+                    [claude, "plugin", "marketplace", "add", src],
+                    timeout=MARKETPLACE_ADD_TIMEOUT_S,
+                    env={CLAUDE_GIT_TIMEOUT_ENV: str(MARKETPLACE_ADD_TIMEOUT_S * 1000)},
+                )
                 return [_result(f"claude marketplace add {src}", rc, out)]
 
             groups.setdefault(name, []).append((f"mp:{name}", add))
