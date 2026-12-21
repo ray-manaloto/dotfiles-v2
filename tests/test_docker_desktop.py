@@ -335,13 +335,16 @@ def test_converge_rechecks_sessions_before_the_restart(
     assert "DEFERRED" in capsys.readouterr().out
 
 
-def test_converge_never_holds_runner_lock(tmp_path, monkeypatch) -> None:
-    """A pr:land trigger during the window must still win runner.lock (it spawns the sync runner)."""
+def test_converge_holds_runner_lock_only_for_the_restart_and_hands_off_a_trigger(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """No sync may start against a restarting engine, and a pr:land trigger that arrived meanwhile (dirty marker,
+    no runner spawned) is re-issued through sync:all --trigger once the lock is released."""
     import fcntl
     import os
 
     lib = _lib()
-    _converge_world(
+    calls = _converge_world(
         lib, tmp_path, monkeypatch, update="already the latest version", blockers=[]
     )
     lock = tmp_path / "dotfiles-v2/lockstep/runner.lock"
@@ -361,5 +364,26 @@ def test_converge_never_holds_runner_lock(tmp_path, monkeypatch) -> None:
         return True
 
     monkeypatch.setattr(lib, "wait_running", probe_restart)
+    (lock.parent / "dirty").write_text(
+        json.dumps({"root": "/repo", "ref": "main", "sha": "abc"})
+    )
     assert lib.converge(check=False, strict=True) == 0
-    assert held == [False]
+    assert held == [True]
+    fd = os.open(lock, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # released afterwards
+    finally:
+        os.close(fd)
+    assert [
+        "mise",
+        "-C",
+        "/repo",
+        "run",
+        "sync:all",
+        "--trigger",
+        "--ref",
+        "main",
+        "--sha",
+        "abc",
+    ] in calls
+    assert "handed the lock-step trigger" in capsys.readouterr().out

@@ -190,14 +190,21 @@ def load_declared() -> dict:
     return json.loads(ASSET.read_text(encoding="utf-8"))
 
 
-def live_drift(declared: dict) -> list[str]:
+def file_only_drift(declared: dict) -> list[str]:
+    """The live ~/.docker/daemon.json against the declared one (no engine needed)."""
     try:
         live = json.loads(DAEMON_JSON.read_text(encoding="utf-8"))
         if not isinstance(live, dict):
             raise ValueError("not a JSON object")
     except (OSError, ValueError) as exc:
         return [f"cannot read ~/.docker/daemon.json: {exc}"]
-    drift = [f"~/.docker/daemon.json {k}" for k in file_drift(declared, live)]
+    return [f"~/.docker/daemon.json {k}" for k in file_drift(declared, live)]
+
+
+def live_drift(declared: dict) -> list[str]:
+    drift = file_only_drift(declared)
+    if drift and drift[0].startswith("cannot read"):
+        return drift
     rc, inspect = docker("buildx", "inspect", CONTEXT)
     if rc != 0:
         return [
@@ -278,6 +285,62 @@ def sync_running() -> str | None:
     finally:
         os.close(fd)
     return None
+
+
+def _hold_runner(stack: ExitStack) -> str | None:
+    """Hold the lock-step `runner.lock` for the disruptive steps only, so no sync starts against a restarting
+    engine. A `pr:land` trigger that fires meanwhile writes the dirty marker and spawns no runner (it sees a sync);
+    on release this re-issues it with `sync:all --trigger`, which then wins the lock and starts the runner."""
+    path = _state_dir() / "lockstep/runner.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    for _ in range(
+        6
+    ):  # lockstep's own probes are brief shared locks (_try_lock_ex retries the same way)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            time.sleep(0.05)
+    else:
+        os.close(fd)
+        return "a lock-step sync holds runner.lock"
+    stack.callback(_handoff_trigger)
+    stack.callback(os.close, fd)
+    stack.callback(fcntl.flock, fd, fcntl.LOCK_UN)
+    return None
+
+
+def _handoff_trigger() -> None:
+    dirty = _state_dir() / "lockstep/dirty"
+    try:
+        marker = json.loads(dirty.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    repo = str(marker.get("root") or "")
+    if not repo:
+        say(
+            "WARN docker:desktop-converge: a lock-step trigger arrived during the window; run: mise run sync:all --trigger"
+        )
+        return
+    argv = [
+        "mise",
+        "-C",
+        repo,
+        "run",
+        "sync:all",
+        "--trigger",
+        "--ref",
+        str(marker.get("ref") or "main"),
+    ]
+    if marker.get("sha"):
+        argv += ["--sha", str(marker["sha"])]
+    rc, out = run(argv, timeout=120)
+    say(
+        f"docker:desktop-converge: handed the lock-step trigger that arrived during the window to sync:all (rc={rc})"
+    )
+    if rc != 0:
+        say(f"WARN docker:desktop-converge: {out[-300:]}")
 
 
 def blockers_now() -> list[str]:
@@ -387,7 +450,7 @@ def converge(check: bool, strict: bool) -> int:
         )
         if state == "error":
             # Advisory, like the mac-docker-desktop-update row: offline or a busy backend must not block the
-            # GC policy (or the Mac bootstrap that runs this task).
+            # GC policy (or the daily maintenance run).
             say(
                 f"WARN docker:desktop-converge: cannot read the update check ({detail}); not updating"
             )
@@ -412,8 +475,13 @@ def converge(check: bool, strict: bool) -> int:
             say("docker:desktop-converge: --check: nothing changed")
             return 0
         if state != "available" and not drift:
+            release = (
+                "the latest release"
+                if state == "latest"
+                else "no update applied (check unreadable)"
+            )
             say(
-                "OK docker:desktop-converge: latest release and the declared GC policy are live"
+                f"OK docker:desktop-converge: {release}; the declared GC policy is live"
             )
             return 0
         if blockers:
@@ -430,9 +498,14 @@ def converge(check: bool, strict: bool) -> int:
                 )
                 return 1
             say("docker:desktop-converge: applied the declared ~/.docker/daemon.json")
-        if state == "available":
-            if late := blockers_now():
-                return defer(late, strict)
+        needs_update = state == "available"
+        # From here to the verify the engine may restart: hold runner.lock so no sync starts meanwhile.
+        if (
+            needs_update
+            or engine_drift(declared, docker("buildx", "inspect", CONTEXT)[1])
+        ) and (late := blockers_now() + [b for b in (_hold_runner(stack),) if b]):
+            return defer(late, strict)
+        if needs_update:
             # The update installs and restarts Docker Desktop, which then reads the applied daemon.json.
             rc, out = run(["docker", "desktop", "update", "--quiet"], timeout=WAIT_S)
             if rc != 0 or not wait_running():
@@ -454,8 +527,6 @@ def converge(check: bool, strict: bool) -> int:
             )
             return 1
         if engine_drift(declared, inspect):
-            if late := blockers_now():
-                return defer(late, strict)
             rc, out = run(
                 ["docker", "desktop", "restart", "--timeout", str(WAIT_S)],
                 timeout=WAIT_S + 60,

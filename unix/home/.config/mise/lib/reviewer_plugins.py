@@ -1016,6 +1016,7 @@ def sync(
         "agy": _sync_agy,
     }
     jobs: list[Callable[[], list[str]]] = []
+    names: list[str] = []
     for name, state in states.items():
         if isinstance(state, StateError):
             log.append(f"{FAIL}cannot read {name} plugin state: {state}")
@@ -1025,12 +1026,26 @@ def sync(
                 manifest[n], host, bins[n], st, progress=progress
             )
         )
+        names.append(name)
     # Harnesses are independent; inside one harness, marketplace chains run with bounded concurrency.
+    acted: list[str] = []
     with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
-        for lines in pool.map(lambda job: job(), jobs):
+        for name, lines in zip(names, pool.map(lambda job: job(), jobs), strict=True):
             log.extend(lines)
-    if sync_jobs() > 1 and jobs:
-        log.extend(_repair_serially(manifest, host, bins, syncers, progress))
+            # Only a harness whose concurrent calls succeeded can have lost one; a failure is reported as is and
+            # never retried (a Codex re-point would remove and roll back again).
+            if lines and not sync_failed(lines):
+                acted.append(name)
+    if sync_jobs() > 1 and acted:
+        log.extend(
+            _repair_serially(
+                {n: manifest[n] for n in acted},
+                host,
+                {n: bins[n] for n in acted},
+                syncers,
+                progress,
+            )
+        )
     if plugins_only:
         return log
     log.extend(sync_repowise_guard(home))

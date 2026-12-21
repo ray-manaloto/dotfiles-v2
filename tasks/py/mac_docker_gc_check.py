@@ -85,15 +85,20 @@ def main() -> int:
             "OK mac-docker-gc-policy: declared policy keeps cache mounts; live check runs on the Mac host only"
         )
         return 0
-    if not docker_desktop.engine_running():
-        say(
-            "OK mac-docker-gc-policy: Docker Desktop is not running; the engine check runs when it is"
-        )
-        return 0
-    drift = docker_desktop.live_drift(json.loads(ASSET.read_text(encoding="utf-8")))
+    declared = json.loads(ASSET.read_text(encoding="utf-8"))
+    running = docker_desktop.engine_running()
+    # The engine check waits for Docker Desktop; the declared file must be live either way.
+    drift = (docker_desktop.live_drift if running else docker_desktop.file_only_drift)(
+        declared
+    )
     if not drift:
+        where = (
+            "and the running engine carry"
+            if running
+            else "carries (Docker Desktop is not running)"
+        )
         say(
-            "OK mac-docker-gc-policy: ~/.docker/daemon.json and the running engine carry the declared BuildKit GC policy"
+            f"OK mac-docker-gc-policy: ~/.docker/daemon.json {where} the declared BuildKit GC policy"
         )
         return 0
     why = "; ".join(drift)

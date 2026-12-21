@@ -195,19 +195,30 @@ def test_sync_repairs_serially_after_a_concurrent_pass(monkeypatch, tmp_path) ->
     reads = iter(["first", "re-read"])
     monkeypatch.setattr(lib, "_read_states", lambda bins: {"claude": next(reads)})
     passes: list[tuple[object, int]] = []
+    pass1 = ["claude plugin install lost@mp: rc=0"]
 
     def fake_sync(spec, host, binary, state, progress=None):
         passes.append((state, lib.sync_jobs()))
-        return ["OK: claude plugin install lost@mp"] if state == "re-read" else []
+        if state == "re-read":
+            return ["claude plugin install lost@mp: rc=0"]
+        return pass1
 
     monkeypatch.setattr(lib, "_sync_claude", fake_sync)
     log = lib.sync({"claude": SPEC}, tmp_path)
     assert passes == [("first", lib.SYNC_JOBS), ("re-read", 1)]
-    assert log == ["OK: claude plugin install lost@mp"]
+    assert log == [*pass1, "claude plugin install lost@mp: rc=0"]
     assert lib.sync_jobs() == lib.SYNC_JOBS
-    # Serial runs (JOBS=1) have nothing to repair and make one pass.
-    monkeypatch.setenv(lib.SYNC_JOBS_ENV, "1")
-    reads = iter(["first"])
-    passes.clear()
-    lib.sync({"claude": SPEC}, tmp_path)
-    assert passes == [("first", 1)]
+    # A failed pass is reported as is and never retried (a Codex re-point would remove and roll back again);
+    # a pass that did nothing has nothing to lose; serial runs (JOBS=1) make one pass.
+    for first_lines, jobs in (
+        ([f"{lib.FAIL}claude plugin install x@mp: rc=1"], ""),
+        ([], ""),
+        (pass1, "1"),
+    ):
+        if jobs:
+            monkeypatch.setenv(lib.SYNC_JOBS_ENV, jobs)
+        pass1[:] = first_lines
+        reads = iter(["first"])
+        passes.clear()
+        lib.sync({"claude": SPEC}, tmp_path)
+        assert [p[0] for p in passes] == ["first"]
