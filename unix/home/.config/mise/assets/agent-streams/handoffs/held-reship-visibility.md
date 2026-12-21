@@ -12,4 +12,4 @@ Red first, from today's real state:
 - (1) a worktree one commit ahead of its PR head;
 - (2) #595's reply body citing 42c9406f against head 24cfe385;
 - (3) #607 non-draft with 779cfb4b local and ac8faf21 pushed.
-Rules: merge main, never rebase; gates via gate:slot / gate:pc; pr:ship to READY; the lead merges. pr_finish.py: serialise with ready-means-finishable and land-refusal-visibility.
+Rules: merge main, never rebase; gates via `gate:slot` and `pr:ship-gates` per task-agent-brief step 4; pr:ship to READY; the lead merges. pr_finish.py: serialise with ready-means-finishable and land-refusal-visibility.

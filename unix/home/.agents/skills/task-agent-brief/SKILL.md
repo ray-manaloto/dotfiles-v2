@@ -81,15 +81,19 @@ the Pass 2 verdict or the timeout-logged skip, never past the 900s budget.
 
 ## 4. Gates and commits
 
-- For changes touching Python or tasks, run `mise run gate:pc` on the committed HEAD before `pr:ship`.
-  It transfers a Git bundle to the Linux container on pc, runs pytest under its shared gate slot,
-  and prints the local JUnit path. Require exit zero on the SHA being shipped.
+- Start on the clean commit under review. Check `git rev-parse --verify HEAD` against that SHA and run
+  `MISE_YES=1 mise run pr:verification-budget </dev/null` before waiting for a lane. Stop on failure.
+  If HEAD changes before or during the gates, restart on the new commit, including the trailer check.
+  The pre-push hook checks the verification budget again.
 - Run the local shipping gates, and `pr:ship`/`pr:finish` (via `--slot` on the launcher, never an env prefix, which prompts), while holding a shared slot:
   `mise run gate:slot -- <cmd>`. Never write your own slot wrapper or touch a lane file by hand (the kernel holds the
   lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view and the pressure signals (admission is by free lane and pressure, never load average; a waiter prints why it waits and gives up after 30 minutes with exit 75, so report that to the lead rather than retrying blindly; a lead `--grant` waives CPU pressure once for a matching label within 15 minutes, with the use logged and lane and memory limits enforced), and the Shared gate slots section of
   `docs/shipping/gate-slots.md` has the protocol. The first gate creates a private slot directory on each host or guest.
-- Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. It runs
-  `hk check --all` (including full pytest with the lane's worker budget) and repo-scoped `mise doctor project`.
+- Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on that same SHA. By default
+  the Linux container on pc runs `hk check --all` (including full pytest) and repo-scoped `mise doctor project`.
+  The remote gate requires a passing pytest step and the full-suite receipt for that SHA. This covers
+  Python and task changes in one run. See `docs/shipping/review-and-receipts.md` for the host checks
+  and explicit local mode.
   The shipping callback and pre-push check the current hk configuration before reusing the receipt for that clean commit. Targeted `py:test` commands
   run independently of the receipt but still take a gate:slot lane themselves (DOTFILES_GATE_NO_AUTO_SLOT=1 opts out; never call bare `uv run pytest`). CI runs its own checks.
 - Run shipping directly as `~/.local/bin/dotfiles-sanctioned --slot pr:ship [flags]` (runs the pinned `main` copy of the task, not
