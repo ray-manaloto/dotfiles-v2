@@ -346,8 +346,8 @@ def _handoff_trigger() -> None:
         "--ref",
         str(marker.get("ref") or "main"),
     ]
-    if marker.get("sha"):
-        argv += ["--sha", str(marker["sha"])]
+    # No --sha: `--trigger` rewrites the dirty marker, and a newer pr:land may have written it since it was read
+    # here. Without a sha the runner syncs the ref's tip, which is never older than any trigger.
     env = None
     if marker.get("require_ci") is not None:
         env = {"DOTFILES_LOCKSTEP_REQUIRE_CI": str(marker["require_ci"])}
@@ -438,12 +438,20 @@ def defer(blockers: list[str], strict: bool) -> int:
     return EX_TEMPFAIL if strict else 0
 
 
-def engine_running() -> bool:
+def desktop_status() -> str | None:
+    """Docker Desktop's status ("running", "stopped", ...), or None when the CLI cannot tell."""
     rc, out = run(["docker", "desktop", "status", "--format", "json"])
+    if rc != 0:
+        return None
     try:
-        return rc == 0 and json.loads(out).get("Status") == "running"
-    except ValueError:
-        return False
+        status = json.loads(out).get("Status")
+    except (ValueError, AttributeError):
+        return None
+    return status if isinstance(status, str) and status else None
+
+
+def engine_running() -> bool:
+    return desktop_status() == "running"
 
 
 def converge(check: bool, strict: bool) -> int:
@@ -456,7 +464,14 @@ def converge(check: bool, strict: bool) -> int:
         )
         return 0
     declared = load_declared()
-    if not engine_running():
+    status = desktop_status()
+    if status is None:
+        # Unknown is not stopped: never apply-and-report-OK on a status the CLI could not read.
+        say(
+            "FAIL docker:desktop-converge: cannot read `docker desktop status`; changed nothing"
+        )
+        return 1
+    if status != "running":
         drift = file_only_drift(declared)
         if check or not drift:
             say(

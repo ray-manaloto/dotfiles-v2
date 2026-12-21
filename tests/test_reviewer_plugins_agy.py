@@ -27,11 +27,22 @@ def _lib():
 
 
 @pytest.mark.parametrize(
-    ("system", "env", "should_restart"),
-    [("macos", "host", True), ("linux", "container", False), ("macos", "vm", False)],
+    ("system", "env", "should_restart", "line"),
+    [
+        ("macos", "host", True, "codex plugin add sample: rc=0"),
+        ("linux", "container", False, "codex plugin add sample: rc=0"),
+        ("macos", "vm", False, "codex plugin add sample: rc=0"),
+        # A success on the retry still changed Codex's plugins.
+        (
+            "macos",
+            "host",
+            True,
+            "codex plugin add sample: rc=0 (retried; attempt 1: rc=1 after 2.0s: boom)",
+        ),
+    ],
 )
 def test_partial_plugin_sync_runs_restart_and_preserves_failure(
-    monkeypatch, system, env, should_restart
+    monkeypatch, system, env, should_restart, line
 ) -> None:
     lib = _lib()
     monkeypatch.setattr(lib, "_platform", lambda _: {"os": system, "env": env})
@@ -40,7 +51,7 @@ def test_partial_plugin_sync_runs_restart_and_preserves_failure(
         lib,
         "sync",
         lambda *args, **kwargs: [
-            "codex plugin add sample: rc=0",
+            line,
             f"{lib.FAIL}unrelated harness failed",
         ],
     )

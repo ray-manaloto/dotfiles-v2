@@ -92,14 +92,19 @@ def test_concurrent_sync_keeps_manifest_order_and_marketplace_first(
         f"{mp_verb} o/other: rc=0",
         *[f"{verb} {pid}: rc=0" for pid in SPEC["plugins"]],
     ]
-    # Concurrency: the fast chains finished while the slow marketplace was still cloning.
-    assert rec.end_index("b@fast") < rec.end_index("o/slow")
+    if harness == "claude":
+        # Concurrency: the fast chains finished while the slow marketplace was still cloning.
+        assert rec.end_index("b@fast") < rec.end_index("o/slow")
+    else:
+        # Codex marketplace mutations run one at a time (one config.toml); the fast add waits for the slow one.
+        assert rec.start_index("o/fast") > rec.end_index("o/slow")
     # Ordering: a plugin never starts before its own marketplace's add has finished.
     for pid, mp in (("a@slow", "o/slow"), ("d@slow", "o/slow"), ("b@fast", "o/fast")):
         assert rec.start_index(pid) > rec.end_index(mp)
     # Every line streamed once, as it finished (so the slow chain's lines come last).
     assert sorted(streamed) == sorted(log)
-    assert streamed[-1].endswith("d@slow: rc=0")
+    if harness == "claude":
+        assert streamed[-1].endswith("d@slow: rc=0")
 
 
 def test_sync_jobs_bounds_concurrency(monkeypatch) -> None:
@@ -283,3 +288,33 @@ def test_a_timed_out_attempt_is_not_retried(monkeypatch) -> None:
     monkeypatch.setattr(lib, "_run", run)
     rc, _out, line = lib._run_retried("claude marketplace add o/r", ["claude"])
     assert rc == lib.TIMEOUT_RC and len(calls) == 1 and "attempt 2" not in line
+
+
+def test_codex_marketplace_mutations_never_overlap(monkeypatch, tmp_path) -> None:
+    """Re-points (remove, add, maybe rollback) of two marketplaces must not interleave in Codex's config.toml."""
+    lib = _lib()
+    monkeypatch.setenv("DOTFILES_REVIEWER_PLUGINS_JOBS", "6")
+    active = 0
+    peak = 0
+    guard = threading.Lock()
+
+    def run(argv, **_kw):
+        nonlocal active, peak
+        with guard:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.05)
+        with guard:
+            active -= 1
+        return 0, "ok"
+
+    monkeypatch.setattr(lib, "_run", run)
+    monkeypatch.setattr(lib, "codex_marketplace_refs", lambda _home: {})
+    monkeypatch.setattr(
+        lib, "_marketplaces", lambda spec, host: {f"m{i}": f"o/r{i}" for i in range(6)}
+    )
+    log = lib._sync_codex(
+        {"plugins": []}, {}, "codex", (set(), set(), {}), home=tmp_path
+    )
+    assert len(log) == 6 and all(line.endswith(": rc=0") for line in log)
+    assert peak == 1

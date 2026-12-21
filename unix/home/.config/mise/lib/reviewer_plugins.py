@@ -860,6 +860,12 @@ def _sync_claude(
     return [line for key in mp_keys + pid_keys for line in lines[key]]
 
 
+# Codex keeps every marketplace in one config.toml, and a re-point is remove, add, maybe rollback. Two of those
+# interleaved could drop or roll back the other's entry, so marketplace mutations run one at a time even when
+# the chains run concurrently; plugin adds stay concurrent and the serial repair pass re-checks them.
+_CODEX_MARKETPLACE_LOCK = threading.Lock()
+
+
 def _codex_marketplace(
     codex: str,
     name: str,
@@ -868,6 +874,17 @@ def _codex_marketplace(
     refs: dict[str, tuple[str, str]] | None,
 ) -> list[str]:
     """Add, or re-point at its pinned ref, one Codex marketplace; returns its log lines."""
+    with _CODEX_MARKETPLACE_LOCK:
+        return _codex_marketplace_locked(codex, name, src, mps, refs)
+
+
+def _codex_marketplace_locked(
+    codex: str,
+    name: str,
+    src: str,
+    mps: set[str],
+    refs: dict[str, tuple[str, str]] | None,
+) -> list[str]:
     log: list[str] = []
     base, want = split_ref(src)
     if name in mps and not want:
@@ -1397,7 +1414,7 @@ def main(argv: list[str] | None = None) -> int:
             _emit(remaining, "reviewer-plugins: up to date")
         changed = any(
             line.startswith(("codex marketplace ", "codex plugin add "))
-            and line.endswith(": rc=0")
+            and (line.endswith(": rc=0") or ": rc=0 (retried; " in line)
             for line in log
         )
         host = _platform(home)
