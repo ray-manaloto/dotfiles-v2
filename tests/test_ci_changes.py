@@ -22,7 +22,7 @@ IMAGE_INPUTS = (ROOT / "tasks/py/image_inputs.py").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("workflow", ["ci.yml", "openai-pr-autofix.yml"])
-def test_hk_runs_the_only_full_suite_in_ci(workflow):
+def test_ci_runs_hk_once_without_repeating_the_local_suite(workflow):
     config = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())
     steps = [
         step.get("run", "") for job in config["jobs"].values() for step in job["steps"]
@@ -681,6 +681,27 @@ def test_queue_reuse_requires_both_jobs_on_the_successful_commit(tmp_path):
     assert not verified(dict(run, jobs=[lint, bootstrap, bootstrap]))
     for result in ("skipped", "cancelled", "failure", None):
         assert not verified(dict(run, jobs=[dict(lint, conclusion=result), bootstrap]))
+
+
+def test_required_lint_step_rejects_one_unsuccessful_shard(tmp_path):
+    script = _workflow_step_run("Require lint and every shard to succeed")
+    jobs = ["changes", "lint-and-gates", "pytest-1", "pytest-2", "pytest-3", "pytest-4"]
+    results = {name: {"result": "success"} for name in jobs}
+
+    def run():
+        return subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", script],
+            cwd=tmp_path,
+            env={"PATH": os.environ["PATH"], "RESULTS": json.dumps(results)},
+            capture_output=True,
+        ).returncode
+
+    assert run() == 0
+    for status in ("failure", "skipped", "cancelled"):
+        results["pytest-3"]["result"] = status
+        assert run() != 0
+    del results["pytest-3"]
+    assert run() != 0
 
 
 @pytest.fixture
