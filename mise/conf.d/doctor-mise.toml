@@ -15,7 +15,59 @@ hint = "Run 'mise deps uv' to sync .venv with uv.lock. Details: `mise run doctor
 [doctor.checks.mise-lock-integrity]
 description = "unix/home/.config/mise/mise.lock and locks/ match config.toml across all platforms"
 timeout = "60s"
-run = 'python3 -I -B tasks/py/doctor_checks.py mise-lock-integrity && MISE_OFFLINE=1 MISE_CONFIG_DIR="$PWD/unix/home/.config/mise" mise -C unix/home/.config/mise lock --check --global'
+run = '''
+set -eu
+python3 -I -B tasks/py/doctor_checks.py mise-lock-integrity
+MISE_OFFLINE=1 MISE_CONFIG_DIR="$PWD/unix/home/.config/mise" mise -C unix/home/.config/mise lock --check --global
+python3 -I -B - <<'PY'
+from pathlib import Path
+import tomllib
+
+# The GitHub backend can lock host binaries under every platform key if an
+# asset template expands too early. Even mise lock --check accepts that lock.
+root = Path("unix/home/.config/mise")
+config = tomllib.loads((root / "config.toml").read_text())
+tools = tomllib.loads((root / "mise.lock").read_text())["tools"]
+platforms = ("linux-arm64", "linux-x64", "macos-arm64")
+if set(config["settings"]["lockfile_platforms"]) != set(platforms):
+    raise SystemExit("expected global lock platforms: " + ", ".join(platforms))
+if "os" in config["tools"]["github:DeusData/codebase-memory-mcp"]:
+    raise SystemExit("codebase-memory-mcp must run on every platform")
+
+gh = ("linux-arm64", "linux-amd64", "darwin-arm64")
+assets = {
+    "DeusData/codebase-memory-mcp": (
+        "codebase-memory-mcp-linux-arm64-portable.tar.gz",
+        "codebase-memory-mcp-linux-amd64-portable.tar.gz",
+        "codebase-memory-mcp-darwin-arm64.tar.gz",
+    ),
+    "Dicklesworthstone/destructive_command_guard": (
+        "dcg-aarch64-unknown-linux-gnu.tar.xz",
+        "dcg-x86_64-unknown-linux-musl.tar.xz",
+        "dcg-aarch64-apple-darwin.tar.xz",
+    ),
+    "github/gh-actions-lock": gh,
+    "github/gh-stack": gh,
+    "microsoft/vcpkg-tool": ("vcpkg-glibc-arm64", "vcpkg-glibc", "vcpkg-macos"),
+    "openai/openai-cli": (
+        "openai_{version}_linux_arm64.tar.gz",
+        "openai_{version}_linux_amd64.tar.gz",
+        "openai_{version}_macos_arm64.zip",
+    ),
+}
+for repo, names in assets.items():
+    entries = tools.get("github:" + repo, [])
+    if len(entries) != 1:
+        raise SystemExit(f"{repo}: expected one shared lock entry, got {len(entries)}")
+    entry = entries[0]
+    for platform, name in zip(platforms, names, strict=True):
+        url = entry.get("platforms." + platform, {}).get("url", "")
+        expected = name.format(version=entry["version"])
+        if url.rsplit("/", 1)[-1] != expected:
+            raise SystemExit(f"{repo} {platform}: expected locked asset {expected}")
+print("Verified one lock entry per GitHub tool and 18 platform assets.")
+PY
+'''
 hint = "Run `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise lock` and ensure 0644 lockfile permissions. Details: `mise run doctor:explain mise-lock-integrity`."
 
 [doctor.checks.mise-lock-fresh]
