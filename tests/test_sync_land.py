@@ -201,6 +201,7 @@ def test_live_tabs_and_processes(tmp_path, monkeypatch, case):
 @pytest.fixture
 def merged(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("DOTFILES_SYNC_WATCH_LAND", "1")
     monkeypatch.delenv("container", raising=False)
     root, tree = tmp_path.resolve() / "main", tmp_path.resolve() / "linked"
     root.mkdir()
@@ -246,6 +247,39 @@ def merged(tmp_path, monkeypatch):
         lambda path: sent.append(Path(path).read_text()) or "sent",
     )
     return root, tree, ledger, sent
+
+
+@pytest.mark.parametrize("value", [None, "0", "true", "invalid"])
+def test_disabled_sweep_never_probes_or_lands(merged, monkeypatch, value):
+    root, tree, ledger, sent = merged
+    if value is None:
+        monkeypatch.delenv("DOTFILES_SYNC_WATCH_LAND")
+    else:
+        monkeypatch.setenv("DOTFILES_SYNC_WATCH_LAND", value)
+    ledger.write_text(
+        json.dumps({"plan_id": "plan", "outcome": "proposed", "timestamp_unix_ns": 100})
+        + "\n"
+    )
+    monkeypatch.setattr(
+        watch,
+        "worktrees",
+        lambda *_: pytest.fail("disabled watcher inspected worktrees"),
+    )
+    assert watch.sweep(root) == 0
+    assert tree.exists() and not sent
+    assert watch.git(root, "rev-parse", BRANCH) == watch.git(tree, "rev-parse", "HEAD")
+
+
+def test_disabled_land_stops_before_resolving_commands(tmp_path, monkeypatch):
+    monkeypatch.delenv("DOTFILES_SYNC_WATCH_LAND", raising=False)
+    monkeypatch.setattr(
+        watch.shutil,
+        "which",
+        lambda *_: pytest.fail("disabled land resolved a command"),
+    )
+    assert (
+        watch.land(tmp_path, tmp_path / "linked", 42, "plan", BRANCH, MERGED, ()) == 1
+    )
 
 
 @pytest.mark.parametrize(
@@ -459,9 +493,16 @@ os.read(0, 1)
     members = []
     calls = []
 
+    def fixture_processes(argv, **kwargs):
+        # Exercise the real session and process group without racing unrelated
+        # host jobs. The census error cases have their own refusal tests.
+        if argv == ["ps", "-A", "-o", "pid=,stat="]:
+            argv = ["ps", "-p", f"{os.getpid()},{members[0]}", "-o", "pid=,stat="]
+        return spawn(argv, **kwargs)
+
     def fail_watchdog(argv, **kwargs):
         if not kwargs.get("start_new_session"):
-            return spawn(argv, **kwargs)
+            return fixture_processes(argv, **kwargs)
         if "_watch" in argv:
             raise OSError("watchdog launch failed")
         kwargs.update(stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -472,6 +513,7 @@ os.read(0, 1)
         members.append(int(proc.stdout.readline(32)))
         return proc
 
+    monkeypatch.setattr(subprocess, "Popen", fixture_processes)
     monkeypatch.setattr(watch, "land", lambda *args: calls.append(args[2]) or 0)
     try:
         with monkeypatch.context() as launch:
@@ -507,8 +549,7 @@ os.read(0, 1)
                 proc.wait(timeout=10)
                 assert select.select([proc.stdout], [], [], 10)[0]
                 assert not proc.stdout.read(1)
-    # An unrelated PID can vanish between ps and getsid. An incomplete
-    # census must defer that tick. A subsequent clean tick can land.
+    # EOF can precede final exit. A complete post-exit census permits a retry.
     for _ in range(10):
         assert watch.sweep(root) == 0
         if calls:
@@ -675,6 +716,7 @@ def test_outliving_handoff_still_excludes_watcher(merged, monkeypatch):
     ],
 )
 def test_only_normal_main_tick_can_land(tmp_path, monkeypatch, mode, dry, ref):
+    monkeypatch.setenv("DOTFILES_SYNC_WATCH_LAND", "1")
     sw = watch.sync_red.sync_watch
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr(sw, "remote_sha", lambda *_: HEAD)
@@ -685,6 +727,7 @@ def test_only_normal_main_tick_can_land(tmp_path, monkeypatch, mode, dry, ref):
 
 
 def test_tick_starting_sync_defers_land_until_next_check(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOTFILES_SYNC_WATCH_LAND", "1")
     sw = watch.sync_red.sync_watch
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr(sw, "remote_sha", lambda *_: HEAD)
@@ -709,6 +752,7 @@ def test_tick_starting_sync_defers_land_until_next_check(tmp_path, monkeypatch):
     "case", ["missing-tool", "tree", "branch", "off-main", "ancestry"]
 )
 def test_failed_postconditions_need_the_lead(tmp_path, monkeypatch, case):
+    monkeypatch.setenv("DOTFILES_SYNC_WATCH_LAND", "1")
     tree = tmp_path / "tree"
     if case == "tree":
         tree.mkdir()

@@ -1,7 +1,7 @@
 """Event-driven trigger for the D20 lock-step sync: notice a new `main`, emit an event, start `sync:all --trigger`.
 
 One check per invocation (a pitchfork cron job or `sync:now` runs it). The scheduled Mac check
-can also land one merged worktree on a tick that does not start a sync.
+can also land one merged worktree on an idle tick if explicitly enabled (off by default).
 `git ls-remote` reads the public remote anonymously over https (no token, no ssh agent). Producer side only: it emits `dev.dotfiles-v2.main.changed`
 through `event_source.emit` (log plus hooks) and leaves every consumer to subscribe there.
 

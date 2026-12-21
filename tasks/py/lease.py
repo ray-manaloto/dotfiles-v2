@@ -37,6 +37,11 @@ KILL_GRACE_SECONDS = 5.0
 KILL_VERIFY_SECONDS = 2.0
 
 
+def watcher_landing_enabled() -> bool:
+    """Only an explicit opt-in may enable unattended worktree removal."""
+    return os.environ.get("DOTFILES_SYNC_WATCH_LAND") == "1"
+
+
 def emit(message: str) -> None:
     sys.stdout.write(message + "\n")
 
@@ -86,9 +91,22 @@ def live_members(pgid: int, started: str | None = None) -> list[int] | None:
     recorded start time) is given and a process holding pid == pgid has a different start time,
     the group id was reused by an unrelated group and nothing here belongs to the lease.
     """
+    # A lease starts a new session, so the SID and original PGID are equal.
+    # Darwin selects a group with -g, Linux selects the launch session with -s.
+    # Also select this process so ps succeeds even after the last member exits.
+    selector = "-g" if sys.platform == "darwin" else "-s"
+    observer = str(os.getpid())
     try:
         out = subprocess.run(
-            ["ps", "-A", "-o", "pid=,pgid=,stat=,lstart="],
+            [
+                "ps",
+                selector,
+                str(pgid),
+                "-p",
+                observer,
+                "-o",
+                "pid=,pgid=,stat=,lstart=",
+            ],
             capture_output=True,
             text=True,
             check=False,
@@ -99,10 +117,13 @@ def live_members(pgid: int, started: str | None = None) -> list[int] | None:
     if out.returncode or out.stderr or not out.stdout.strip():
         return None
     members = []
+    saw_observer = False
     for line in out.stdout.splitlines():
         fields = line.split(None, 3)
         if len(fields) < 4 or not fields[0].isdecimal() or not fields[1].isdecimal():
             return None
+        if fields[0] == observer:
+            saw_observer = True
         if fields[1] != str(pgid):
             continue
         if (
@@ -113,7 +134,7 @@ def live_members(pgid: int, started: str | None = None) -> list[int] | None:
             return []
         if not fields[2].startswith("Z"):
             members.append(int(fields[0]))
-    return members
+    return members if saw_observer else None
 
 
 def group_live(pgid: int, started: str | None = None) -> bool:
@@ -205,15 +226,15 @@ def protects_worktree(marker: os.stat_result) -> bool:
     return False
 
 
-def session_vacant(lease: dict) -> bool:
-    """Require an empty launch session before releasing a worktree reservation.
+def can_release_after_group_exit(lease: dict) -> bool:
+    """Only unattended landing needs a session census beyond the original group.
 
     Children may change process group and close their marker. Darwin ps's
     sess field is not the numeric SID. Use getsid for every live process,
     including other users, and defer cleanup on an incomplete snapshot.
     """
-    if lease.get("worktrees") == []:
-        return True  # No linked checkout to release.
+    if not watcher_landing_enabled() or lease.get("worktrees") == []:
+        return True
     # Older leases also used start_new_session=True.
     sid = lease.get("sid", lease["pid"])
     if type(sid) is not int or sid <= 1 or sid != lease["pid"]:
@@ -249,19 +270,20 @@ def session_vacant(lease: dict) -> bool:
 
 
 def pid_state(lease: dict) -> str:
-    """Only signal the verified original group. Other live session members hold the tree."""
+    """Only signal the verified original group, even during startup rollback."""
     pid = int(lease["pid"])
     if pid <= 1 or pid != int(lease["pgid"]) or lease.get("sid", pid) != pid:
         return "unknown"
-    if not lease.get("started"):
-        return "gone" if lease.get("sid") and session_vacant(lease) else "unknown"
+    started = lease.get("started")
+    if not started and not lease.get("sid"):
+        return "unknown"
     # live_members checks the leader's pinned start time for reuse and
     # excludes zombies. A leader-only probe can drop a live child's lease.
-    members = live_members(pid, lease["started"])
-    if members is None:
+    members = live_members(pid, started)
+    if members is None or (members and not started):
         return "unknown"
     if not members:
-        return "gone" if session_vacant(lease) else "unknown"
+        return "gone" if can_release_after_group_exit(lease) else "unknown"
     if pid not in members:
         # A later job in some other session can recycle a group number.
         # Only the session created by start_new_session owns our children.
@@ -283,7 +305,7 @@ def remaining_members(lease: dict) -> list[int] | None:
     verify = time.monotonic() + KILL_VERIFY_SECONDS
     while True:
         survivors = live_members(lease["pgid"], lease["started"])
-        if survivors == [] and not session_vacant(lease):
+        if survivors == [] and not can_release_after_group_exit(lease):
             survivors = None
         if survivors == [] or time.monotonic() >= verify:
             return survivors

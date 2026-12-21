@@ -23,6 +23,7 @@ lease = load_module("lease")
 @pytest.fixture(autouse=True)
 def _isolated_state(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DOTFILES_SYNC_WATCH_LAND", raising=False)
     monkeypatch.setenv("LEASE_STATE_DIR", str(tmp_path / "leases"))
     children = []
     spawn = subprocess.Popen
@@ -68,6 +69,61 @@ def test_start_status_kill_round_trip(capsys):
     assert lease.main(["kill", "--id", lease_id]) == 0
     assert not lease.alive(record)
     assert lease.all_leases() == []
+
+
+@pytest.mark.parametrize("action", ["kill", "sweep", "rollback"])
+def test_disabled_watcher_keeps_cleanup_group_scoped(
+    tmp_path, monkeypatch, capsys, action
+):
+    """An unrelated PID disappearing during a global census cannot block local cleanup."""
+    (tmp_path / ".git").write_text("gitdir: fixture\n")
+    monkeypatch.setenv("DOTFILES_SYNC_WATCH_LAND", "0")
+    spawn = subprocess.Popen
+    scans = []
+
+    def observe(argv, **kwargs):
+        if argv[0] == "ps" and "-A" in argv:
+            scans.append(argv)
+        return spawn(argv, **kwargs)
+
+    def vanished(_):
+        raise ProcessLookupError("unrelated PID exited")
+
+    monkeypatch.setattr(subprocess, "Popen", observe)
+    monkeypatch.setattr(lease.os, "getsid", vanished)
+    if action == "rollback":
+        monkeypatch.setattr(lease, "ps_command", vanished)
+        with pytest.raises(SystemExit, match="startup failed"):
+            _start(None, capsys)
+    else:
+        lease_id = _start(None, capsys)
+        if action == "sweep":
+            record = lease.load(lease_id)
+            record["deadline"] = time.time() - 1
+            lease.save(record)
+            assert lease.main(["sweep"]) == 0
+        else:
+            assert lease.main(["kill", "--id", lease_id]) == 0
+    assert not lease.all_leases()
+    assert not scans
+
+
+def test_provisional_lease_needs_confirmed_group_exit_when_watcher_off(monkeypatch):
+    record = {
+        "pid": 201,
+        "pgid": 201,
+        "sid": 201,
+        "started": None,
+        "worktrees": ["1:2"],
+    }
+    groups = iter(([201], [202], None, []))
+    monkeypatch.setattr(lease, "live_members", lambda *_: next(groups))
+    assert [lease.pid_state(record) for _ in range(4)] == [
+        "unknown",  # No verified start time. Never signal the leader.
+        "unknown",  # A child in the group still holds the reservation.
+        "unknown",  # Unreadable group.
+        "gone",
+    ]
 
 
 def test_linked_tree_protected_during_a_lease_even_after_chdir(
@@ -284,6 +340,7 @@ os.read(0, 1)
     ],
 )
 def test_session_census_must_prove_vacancy(tmp_path, monkeypatch, case):
+    monkeypatch.setenv("DOTFILES_SYNC_WATCH_LAND", "1")
     marker = tmp_path / ".git"
     marker.touch()
     record = {
@@ -332,6 +389,7 @@ def test_session_census_must_prove_vacancy(tmp_path, monkeypatch, case):
 
 @pytest.mark.parametrize("signal_error", [None, ProcessLookupError, PermissionError])
 def test_kill_cannot_drop_another_group_in_the_lease_session(monkeypatch, signal_error):
+    monkeypatch.setenv("DOTFILES_SYNC_WATCH_LAND", "1")
     record = {
         "id": "linked",
         "pid": 201,
@@ -350,7 +408,7 @@ def test_kill_cannot_drop_another_group_in_the_lease_session(monkeypatch, signal
             raise signal_error
 
     monkeypatch.setattr(lease, "live_members", lambda *_: members)
-    monkeypatch.setattr(lease, "session_vacant", lambda _: False)
+    monkeypatch.setattr(lease, "can_release_after_group_exit", lambda _: False)
     monkeypatch.setattr(lease, "KILL_VERIFY_SECONDS", 0.0)
     monkeypatch.setattr(lease.os, "killpg", terminate)
     with pytest.raises(SystemExit, match="cannot confirm session exit"):
@@ -504,6 +562,7 @@ def test_sweep_check_flags_then_kills_an_expired_lease(capsys, monkeypatch):
     # a group id reused by an unrelated group (pid == pgid, different start time) is not ours;
     # members of our own group whose leader exited are
     ps_table = [
+        f"{os.getpid()} 1 S Sun Dec  6 10:00:00 2026",
         "100 100 S Sun Dec  6 10:00:00 2026",
         "101 100 S Sun Dec  6 10:00:01 2026",
         "200 200 S Mon Dec  7 11:00:00 2026",

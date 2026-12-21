@@ -147,6 +147,7 @@ def _copy_shipkit_hooks(dest_repo: Path) -> None:
         "no-herdr",
         "plan-close",
         "watch-land",
+        "watch-disabled",
         "watch-live",
         "watch-process",
         "watch-after-lead",
@@ -652,6 +653,7 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
 def _watch_fixture(case, main, feature, bin_dir, env, before, merged, git):
     """Real Git, watcher, Shipkit and land hooks. Only the host services and GitHub are fixtures."""
     assert before != merged
+    env["DOTFILES_SYNC_WATCH_LAND"] = "0" if case == "watch-disabled" else "1"
     # Restrict the watcher's process inventory to its real PID. Other gate users may
     # have non-dumpable processes whose /proc links cannot be read. Keep the normal
     # ps fixture for Shipkit and read the watcher's actual cwd via /proc or lsof.
@@ -746,7 +748,12 @@ def _watch_fixture(case, main, feature, bin_dir, env, before, merged, git):
         assert _wait_for_lockstep_receipt(state / "lockstep")["sha"] == merged
     doctor_failed = case == "watch-doctor-fails"
     assert result.returncode == int(doctor_failed), (result.stdout, result.stderr)
-    retained = case in {"watch-live", "watch-process", "watch-no-review"}
+    retained = case in {
+        "watch-disabled",
+        "watch-live",
+        "watch-process",
+        "watch-no-review",
+    }
     end = git("-C", str(main), "rev-parse", "HEAD")
     assert end == (before if retained else merged)
     assert (
@@ -764,7 +771,9 @@ def _watch_fixture(case, main, feature, bin_dir, env, before, merged, git):
         assert "pr:land exited 1" in notice.read_text()
     if retained:
         assert not (main / ".planning").exists()
-        if case in {"watch-live", "watch-process"}:
+        if case == "watch-disabled":
+            assert (state.parent / "agy-learn/reviews.jsonl").read_text()
+        elif case in {"watch-live", "watch-process"}:
             assert "live" in result.stdout
         else:
             assert "Missing current post-task-learn review" in notice.read_text()

@@ -93,8 +93,8 @@ enforced by an `hk` step or a `mise` doctor check.
   After a PR merges, verify that review and run
   `mise run pr:land` from that worktree (it verifies the merge, fast-forwards
   the main checkout, and removes the worktree and its `wt/*` branch; see
-  `docs/pr-shipping-protocol.md`). The scheduled watcher skips live sessions
-  and leaves missing reviews for the lead. Never ask the owner whether to clean up a
+  `docs/pr-shipping-protocol.md`). Automatic watcher landing is off pending
+  #1270. The lead lands merged PRs. Never ask the owner whether to clean up a
   merged worktree; if `pr:land` refuses, fix the cause it names (only the owner
   may approve `--skip-learn-check`).
 

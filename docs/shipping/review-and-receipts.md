@@ -28,8 +28,8 @@ Applies to every agent-authored change in this public repository.
   [PR finish](pr-finish.md#pr-finish); `pr:finish` does not request auto-merge, and managed Claude policy
   allows a Claude lead only the `--merge` form) — never at ship time. A task agent never requests it, and
   nobody requests it on a branch whose receipts are missing. `pr:land` remains mandatory after any auto-merge
-  fires (learn review, plan close, main fast-forward, lock-step sync). The [scheduled watcher](pr-finish.md#landing-merged-worktrees)
-  can land a reviewed local worktree after its sessions end.
+  fires (learn review, plan close, main fast-forward, lock-step sync). The lead lands merged PRs while
+  [automatic watcher landing](pr-finish.md#landing-merged-worktrees) is off pending #1270.
 - **Verified protection truth (2026-12-08)**: classic branch protection returns 404 ("Branch not protected"); the
   single active ruleset `main: required CI` (id 28122634, `~DEFAULT_BRANCH`) enforces deletion blocking,
   `non_fast_forward`, and `required_status_checks` for `Lint, Gates, and Tests`, `Bootstrap Convergence` and

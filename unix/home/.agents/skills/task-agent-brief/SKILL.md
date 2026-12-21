@@ -169,7 +169,7 @@ Record proposals that survive and run `mise run learn:record-review` with the pi
 digest and provenance. Use `no_new_proposals` only after a real review with zero survivors. Verify the ledger row has the
 pinned plan ID, a finished outcome and a timestamp at or after the PR's first commit. Report it with the READY sha, then
 stop. If recording fails, report the blocker and preserve the worktree.
-The watcher leaves unreviewed worktrees for the lead. The lead or owner merges and finishes with
+Automatic watcher landing is off pending #1270. The lead or owner merges and finishes with
 `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).
 
 After a land, `pr:land` starts the D20 lock-step sync of `main` to every target in the background (CI-gated, receipt under

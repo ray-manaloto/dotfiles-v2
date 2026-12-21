@@ -273,6 +273,8 @@ def land(
     locks: tuple[int, ...],
 ) -> int:
     """Use main's task and the linked tree as data. Never inherit a self-tab or a bypass."""
+    if not lease.watcher_landing_enabled():
+        return 1
     timeout = shutil.which("timeout")
     mise = shutil.which("mise")
     if (
@@ -351,6 +353,8 @@ def land(
 
 def sweep(root: Path) -> int:
     """Skip a busy tree, retry next tick, and leave sync scheduling independent of land errors."""
+    if not lease.watcher_landing_enabled():
+        return 0
     root = root.resolve()
     errors = (
         OSError,

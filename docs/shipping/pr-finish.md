@@ -98,7 +98,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    receipts. When an auto-merge fires,
    steps 7-8 (`pr:land`: learn review, plan close, main fast-forward, lock-step sync) are still mandatory —
    `pr:finish` skips the merge for an already-MERGED PR at the same sha, checks the review and runs `pr:land`.
-   The [scheduled watcher](#landing-merged-worktrees) can finish an unattended local land.
+   The lead handles landing while [automatic watcher landing](#landing-merged-worktrees) is off.
    The merge queue is enabled on `main` (2026-12-11; see the decision note in review-and-receipts). The doctor check
    `merge-form-docs` reads the live ruleset and fails when the `merge-form` marker above disagrees with it.
    **`pr:finish` reference** (the lead's single command for steps 6-8 instead of running them by hand):
@@ -192,7 +192,14 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 
 ## Landing merged worktrees
 
-The scheduled Mac `sync:watch --scheduled --land-merged` check can land one linked `wt/*` worktree per tick, even on
+**Automatic watcher landing is off.** The task agent still records the review at READY. The lead merges and
+lands with `pr:finish`. The project setting `DOTFILES_SYNC_WATCH_LAND` in `mise.toml` defaults to `0`. The
+scheduled `--land-merged` flag cannot override it. Only the exact value `1` enables landing. Keep it off until
+[#1270](https://github.com/ray-manaloto/dotfiles-v2/issues/1270) resolves the process detection problems.
+With the setting off, the watcher skips worktree discovery and removal. Lease cleanup checks its own process
+group without a host-wide session scan. The regular sync checks continue.
+
+When enabled, the scheduled Mac `sync:watch --scheduled --land-merged` check can land one linked `wt/*` worktree per tick, even on
 unchanged `main`. It only considers a matching, same-repository PR merged into `main` at the local branch head. It never
 merges a PR. Manual syncs, retries with `--fallback`, forced syncs and dry runs do not land anything.
 
@@ -212,8 +219,9 @@ before checking the review. A shared lock on the linked Git file protects agent 
 process and its watchdog even if the command changes directory. The watcher needs the exclusive lock. A matching
 lease record protects the tree before launch. As soon as the child starts, the launcher records its session
 ID (SID) before looking up metadata. A process in that session still protects the worktree after changing
-process group, closing its inherited lock and leaving the directory. Cleanup checks the entire session even
-after failed startup. Signals target only the verified original process group. If a child creates a new session
+process group, closing its inherited lock and leaving the directory. The current opt-in path checks the
+entire session even after failed startup. Unrelated process exits can block this check and delay lease cleanup
+(#1270). Signals target only the verified original process group. If a child creates a new session
 with `setsid()`, its new SID no longer connects it to this lease. The directory, executable and lock checks
 still apply. An unresolved PID 0 reservation blocks cleanup and needs manual inspection. An older live lease
 without worktree identity defers cleanup until it exits. An unreadable process table or SID defers the land.
