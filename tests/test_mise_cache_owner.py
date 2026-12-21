@@ -10,12 +10,25 @@ import pytest
 import mise_cache_owner as owner
 
 
-def _denied(path: str) -> str:
+def _denied(path: str, wording: str = "failed to remove") -> str:
     """mise's error chain for an entry it could not remove, colored as on a terminal."""
     return (
-        f"Error:\n   0: \x1b[91mfailed to remove: {path}\x1b[0m\n"
+        f"Error:\n   0: \x1b[91m{wording}: {path}\x1b[0m\n"
         "   1: \x1b[91mPermission denied (os error 13)\x1b[0m\n"
     )
+
+
+def test_blocked_paths_reads_every_mise_removal_wording(tmp_path: Path) -> None:
+    for wording in (
+        "failed to remove",
+        "failed rm",
+        "failed to remove_dir",
+        "failed to remove symlink",
+    ):
+        assert owner.blocked_paths(_denied("~/c/a b/1.0", wording), tmp_path) == [
+            tmp_path / "c" / "a b" / "1.0"
+        ], wording
+    assert owner.blocked_paths("failed to read: /x\n", tmp_path) == []
 
 
 def _tree(tmp_path: Path, n: int) -> Path:

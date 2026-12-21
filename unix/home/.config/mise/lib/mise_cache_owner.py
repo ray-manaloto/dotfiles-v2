@@ -16,10 +16,14 @@ import subprocess
 from pathlib import Path
 
 PERMISSION_DENIED = re.compile(r"Permission denied|os error 13")
-# mise's error chain names the entry it could not remove ("0: failed to remove: ~/Library/Caches/mise/ruff/0.15.11"),
-# colored on a terminal and with HOME shown as "~".
+# mise's error chain names the entry it could not remove, colored on a terminal and with HOME shown as "~". The
+# wording depends on what was removed (mise-util file.rs): a whole stale directory "failed to remove: <path>", a
+# single stale file "failed rm: <path>", an empty directory "failed to remove_dir: <path>", a symlink
+# "failed to remove symlink: <path>".
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
-_FAILED_REMOVE = re.compile(r"failed to remove:\s*(\S.*?)\s*$", re.M)
+_FAILED_REMOVE = re.compile(
+    r"failed (?:to remove(?:_dir| symlink)?|rm):\s*(\S.*?)\s*$", re.M
+)
 SHOWN = 3
 
 
