@@ -65,9 +65,15 @@ if ! command -v rsync >/dev/null 2>&1; then
 fi
 
 # Export exactly the pinned commit into a scratch tree. usage-limits/test is not installed.
+# The archive goes to a file first: under pipefail, a tar that stops reading early (bsdtar does not
+# consume git's trailing padding) makes `git archive | tar` die of SIGPIPE (141). A file has no reader
+# to race, and a failed or truncated git archive still stops the run through set -e.
 stage="$(mktemp -d "${TMPDIR:-/tmp}/herdr-mods-stage.XXXXXX")"
 trap 'rm -rf "${stage}"' EXIT
-git -C "${src_repo}" archive "${sha}" mods layouts | tar -x -C "${stage}" --exclude 'mods/usage-limits/test'
+archive="${stage}/.herdr-mods-archive.tar"
+git -C "${src_repo}" archive -o "${archive}" "${sha}" mods layouts
+tar -x -f "${archive}" -C "${stage}" --exclude 'mods/usage-limits/test'
+rm -f "${archive}"
 # rsync -rcp skips symlinks, which would hide them from install and drift check alike.
 [[ -z "$(find "${stage}/mods" "${stage}/layouts" -type l -print -quit)" ]] || fail "commit ${sha} contains a symlink; the installer does not support symlinks"
 for name in ${owned_mods}; do
