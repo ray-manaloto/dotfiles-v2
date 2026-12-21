@@ -683,6 +683,27 @@ def test_queue_reuse_requires_both_jobs_on_the_successful_commit(tmp_path):
         assert not verified(dict(run, jobs=[dict(lint, conclusion=result), bootstrap]))
 
 
+def test_required_lint_step_rejects_one_unsuccessful_shard(tmp_path):
+    script = _workflow_step_run("Require lint and every shard to succeed")
+    jobs = ["changes", "lint-and-gates", "pytest-1", "pytest-2", "pytest-3", "pytest-4"]
+    results = {name: {"result": "success"} for name in jobs}
+
+    def run():
+        return subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", script],
+            cwd=tmp_path,
+            env={"PATH": os.environ["PATH"], "RESULTS": json.dumps(results)},
+            capture_output=True,
+        ).returncode
+
+    assert run() == 0
+    for status in ("failure", "skipped", "cancelled"):
+        results["pytest-3"]["result"] = status
+        assert run() != 0
+    del results["pytest-3"]
+    assert run() != 0
+
+
 @pytest.fixture
 def gate(tmp_path):
     gate_script = _workflow_step_run(

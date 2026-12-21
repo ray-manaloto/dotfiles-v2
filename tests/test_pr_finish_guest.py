@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from tasks_py_loader import load_module
-from test_pr_finish import NO_NEW, env_for, git, make_fx, pf
+from test_pr_finish import NO_NEW, env_for, git, make_fx, pf, seed_review_receipt
 
 gm = load_module("pr_finish_guest")
 
@@ -197,6 +197,34 @@ def guest_finish(f, mac, *extra, sha="", env=None):
     )
 
 
+def test_guest_finish_checks_receipts_against_the_stack_parent(tmp_path):
+    f, mac = guest_fx(tmp_path)
+    (f.wt / "work.py").write_text("reviewed = True\n")
+    git(f.wt, "add", "work.py")
+    git(f.wt, "commit", "-qm", "reviewed change")
+    source = git(f.wt, "rev-parse", "HEAD")
+    seed_review_receipt(f.main, f.wt, source)
+    (f.main / "notes.txt").write_text("main advanced\n")
+    git(f.main, "add", "notes.txt")
+    git(f.main, "commit", "-qm", "main moved")
+    for ref in ("main", "wt/parent"):
+        git(f.main, "update-ref", f"refs/remotes/origin/{ref}", "HEAD")
+    git(f.wt, "merge", "-qm", "merge main", "origin/main")
+    f.sha = git(f.wt, "rev-parse", "HEAD")
+    (f.fx / "main-shipkit.toml").write_text('[ship]\nrequired_checks = ["CI"]\n')
+    view = json.loads((f.fx / "view.json").read_text())
+    for base in ("main", "wt/parent"):
+        f.put("view.json", dict(view, baseRefName=base, headRefOid=f.sha))
+        f.put(
+            "premerge.json",
+            {"state": "open", "base": {"ref": base}, "head": {"sha": f.sha}},
+        )
+        result = guest_finish(f, mac, *NO_NEW, "--dry-run", "--base", base)
+        assert result.returncode == 0, result.stderr
+        assert ("record Stage 1" in result.stdout + result.stderr) == (base != "main")
+    assert "gh pr merge" not in f.log()
+
+
 def test_guest_dry_run_reads_the_guest_and_changes_nothing(tmp_path):
     f, mac = guest_fx(tmp_path)
     r = guest_finish(f, mac, *NO_NEW, "--dry-run")
@@ -211,6 +239,93 @@ def test_guest_dry_run_reads_the_guest_and_changes_nothing(tmp_path):
     )
     assert not (f.state / "agy-learn/reviews.jsonl").exists()
     assert (f.wt / ".planning/PID/task_plan.md").exists()
+
+
+def test_watcher_excludes_guest_finish_on_the_shared_checkout(tmp_path):
+    f, mac = guest_fx(tmp_path)
+    with pf.land_claim(mac, 42, watcher=True):
+        result = guest_finish(f, mac, *NO_NEW)
+    assert result.returncode == 1 and "already claimed main" in result.stderr
+    assert not f.log() and f.wt.exists()
+
+
+def local_project(tmp_path, monkeypatch):
+    f, _ = guest_fx(tmp_path)
+    repo = "ray-manaloto/skills"
+    git(f.main, "remote", "set-url", "origin", f"https://github.com/{repo}.git")
+    f.put("repo.json", {"nameWithOwner": repo, "isPrivate": True})
+    registration = tmp_path / "repo"
+    registration.write_text(repo + "\n")
+    monkeypatch.setattr(pf, "PROJECT_ROOT", f.main)
+    monkeypatch.setattr(pf, "PROJECT_REGISTRATION", registration)
+    monkeypatch.chdir(f.wt)
+    env = env_for(f)
+    for name in ("PATH", "PLAN_ID", "HK", "XDG_STATE_HOME", "PR_FINISH_RETRY_DELAY_S"):
+        monkeypatch.setenv(name, env[name])
+    monkeypatch.setenv("MISE_IGNORED_CONFIG_PATHS", str(f.wt))
+    return f
+
+
+def test_local_project_finishes_with_project_checks_and_land(tmp_path, monkeypatch):
+    f = local_project(tmp_path, monkeypatch)
+    # A dotfiles handoff with the same PR number belongs to a different repo.
+    journal = f.state / "dotfiles-v2/land/9.json"
+    journal.parent.mkdir(parents=True)
+    journal.write_text('{"pr": 9, "status": "running"}')
+    gh = f.bin / "gh"
+    gh.write_text(
+        gh.read_text().replace(
+            '  "pr checks"*)',
+            '  "pr checks"*--required) echo "no required checks reported" >&2; exit 1 ;;\n  "pr checks"*)',
+        )
+    )
+    (f.fx / "main-shipkit.toml").write_text('[ship]\nrequired_checks = ["CI"]\n')
+    assert pf.main(["--pr", "9", "--sha", f.sha, *NO_NEW]) == 0
+    assert journal.read_text() == '{"pr": 9, "status": "running"}'
+    log = f.log()
+    assert "container:shell" not in log and "land-dotfiles" not in log
+    assert "contents/.shipkit.toml?ref=main" in log
+    assert (
+        log.index("gh pr merge 9")
+        < log.index("run learn:record-review")
+        < log.index("mise run pr:land")
+    )
+    assert not f.wt.exists()
+
+
+def test_local_project_binds_registration_and_caller(tmp_path, monkeypatch, capsys):
+    f = local_project(tmp_path, monkeypatch)
+    args = ["--pr", "9", "--sha", f.sha, *NO_NEW]
+    assert pf.main([*args, "--repo", "ray-manaloto/other"]) == 1
+    assert "not --repo" in capsys.readouterr().err
+    git(
+        f.main,
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.com/ray-manaloto/other.git",
+    )
+    assert pf.main(args) == 1
+    assert "refusing a foreign checkout" in capsys.readouterr().err
+    git(
+        f.main,
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.com/ray-manaloto/skills.git",
+    )
+    monkeypatch.chdir(f.main)
+    assert pf.main(args) == 1
+    assert "worktree" in capsys.readouterr().err
+    pf.PROJECT_REGISTRATION.write_text("ray-manaloto/dotfiles-v2\n")
+    assert pf.main(args) == 1
+    assert "invalid project App lease registration" in capsys.readouterr().err
+    pf.PROJECT_REGISTRATION.unlink()
+    assert pf.main(args) == 1
+    assert (
+        "missing or invalid project App lease registration" in capsys.readouterr().err
+    )
+    assert "pr merge" not in f.log()
 
 
 def test_guest_real_run_merges_then_records_and_lands_in_the_guest_then_the_main_checkout(
