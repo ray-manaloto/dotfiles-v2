@@ -2820,6 +2820,10 @@ def cmd_trigger(args: argparse.Namespace) -> int:
             "sync:all: a lock-step sync is running; exactly one more will run against latest main when it ends\n"
         )
         return 0
+    if getattr(args, "resume", False) and not dirty_path().exists():
+        # A finishing runner took the marker between the check above and this lock: nothing is left to run.
+        os.close(fd)
+        return 0
     runner_meta_path().unlink(missing_ok=True)
     ok = False
     try:

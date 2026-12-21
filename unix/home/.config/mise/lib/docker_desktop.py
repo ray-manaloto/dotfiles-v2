@@ -99,9 +99,20 @@ def _size(value: str) -> str:
     return f"{num}{m.group(2).upper()}iB"
 
 
-def _hours(duration: str) -> int | None:
-    m = re.match(r"^(\d+)h", duration.strip())
-    return int(m.group(1)) if m else None
+_DURATION_UNITS = {"h": 3600.0, "m": 60.0, "s": 1.0}
+
+
+def _hours(duration: str) -> float | None:
+    """A Go duration (`168h`, `48h0m0s`, `90m`) in hours, or None when it is not one. Whole seconds only: the
+    engine reports a declared 48h as `48h0m0.00000125s` (BuildKit stores it with rounding error)."""
+    value = duration.strip()
+    if not re.fullmatch(r"(?:\d+(?:\.\d+)?[hms])+", value):
+        return None
+    seconds = sum(
+        float(n) * _DURATION_UNITS[unit]
+        for n, unit in re.findall(r"(\d+(?:\.\d+)?)([hms])", value)
+    )
+    return round(seconds) / 3600
 
 
 def declared_rules(gc: dict) -> list[dict]:
@@ -549,10 +560,15 @@ def converge(check: bool, strict: bool) -> int:
             say("docker:desktop-converge: applied the declared ~/.docker/daemon.json")
         needs_update = state == "available"
         # From here to the verify the engine may restart: hold runner.lock so no sync starts meanwhile.
-        if (
-            needs_update
-            or engine_drift(declared, docker("buildx", "inspect", CONTEXT)[1])
-        ) and (late := blockers_now() + [b for b in (_hold_runner(stack),) if b]):
+        rc, inspect = docker("buildx", "inspect", CONTEXT)
+        if rc != 0:
+            say(
+                f"FAIL docker:desktop-converge: docker buildx inspect failed: {inspect[-300:]}"
+            )
+            return 1
+        if (needs_update or engine_drift(declared, inspect)) and (
+            late := blockers_now() + [b for b in (_hold_runner(stack),) if b]
+        ):
             return defer(late, strict)
         if needs_update:
             # The update installs and restarts Docker Desktop, which then reads the applied daemon.json.

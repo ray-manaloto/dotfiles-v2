@@ -35,6 +35,8 @@ def repo_errors() -> list[str]:
         gc = json.loads(ASSET.read_text(encoding="utf-8"))["builder"]["gc"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return [f"cannot read builder.gc from {ASSET.relative_to(ROOT)}: {exc}"]
+    if not isinstance(gc, dict):
+        return ["builder.gc must be an object"]
     errors = []
     if gc.get("enabled") is not True:
         errors.append("builder.gc.enabled must be true")
@@ -44,7 +46,9 @@ def repo_errors() -> list[str]:
     cache_rules = [
         r
         for r in rules
-        if isinstance(r, dict) and "type=exec.cachemount" in r.get("filter", [])
+        if isinstance(r, dict)
+        and isinstance(r.get("filter", []), list)
+        and "type=exec.cachemount" in r.get("filter", [])
     ]
     if len(cache_rules) != 1 or not any(
         str(f).startswith("until=") for f in cache_rules[0].get("filter", [])
@@ -53,12 +57,21 @@ def repo_errors() -> list[str]:
             "exactly one policy rule must filter type=exec.cachemount with an until= keep duration"
         )
     for rule in rules:
+        if not isinstance(rule, dict) or not isinstance(rule.get("filter", []), list):
+            errors.append(
+                f"policy entry {rule!r} must be an object whose filter is a list"
+            )
+            continue
         # dockerd's daemon.json filters take `key=value` only: a `!=` key is dropped silently, widening the rule.
         if any("!" in str(f).partition("=")[0] for f in rule.get("filter", [])):
             errors.append(
                 f"policy filter {rule.get('filter')} uses a negated key, which dockerd ignores"
             )
-    if ENTRY not in MACOS_CONFIG.read_text(encoding="utf-8"):
+    try:
+        macos = MACOS_CONFIG.read_text(encoding="utf-8")
+    except OSError as exc:
+        return [*errors, f"cannot read {MACOS_CONFIG.relative_to(ROOT)}: {exc}"]
+    if ENTRY not in macos:
         errors.append(f"config.macos.toml must declare {ENTRY} merging the asset")
     return errors
 

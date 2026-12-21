@@ -490,3 +490,33 @@ def test_desktop_status_is_unknown_when_unreadable(monkeypatch, rc, out, want) -
     lib = _lib()
     monkeypatch.setattr(lib, "run", lambda *a, **k: (rc, out))
     assert lib.desktop_status() == want
+
+
+@pytest.mark.parametrize(
+    ("value", "want"),
+    [
+        ("168h", 168.0),
+        ("48h0m0s", 48.0),
+        ("48h0m0.00000125s", 48.0),
+        ("168h0m0.000000125s", 168.0),
+        ("90m", 1.5),
+        ("1h30m", 1.5),
+        ("", None),
+        ("7d", None),
+    ],
+)
+def test_hours_reads_whole_go_durations(value, want) -> None:
+    assert _lib()._hours(value) == want
+
+
+def test_converge_fails_when_buildx_inspect_fails(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    lib = _lib()
+    calls = _converge_world(
+        lib, tmp_path, monkeypatch, update="already the latest version", blockers=[]
+    )
+    monkeypatch.setattr(lib, "docker", lambda *a, timeout=120: (1, "inspect boom"))
+    assert lib.converge(check=False, strict=True) == 1
+    assert not any("--quiet" in c or c[2:3] == ["restart"] for c in calls)
+    assert "docker buildx inspect failed" in capsys.readouterr().out
