@@ -262,7 +262,8 @@ def _state_dir() -> Path:
 
 
 def _hold(stack: ExitStack, path: Path, what: str) -> str | None:
-    """Hold *path* exclusively for the window (the docker-build lock: Mac builds take it shared)."""
+    """Hold *path* exclusively for the window. Mac builds take the docker-build lock exclusively too,
+    and a waiting build prints the line written here (tasks/py/mac_build_guard.py lock_holder)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     stack.callback(os.close, fd)
@@ -271,6 +272,11 @@ def _hold(stack: ExitStack, path: Path, what: str) -> str | None:
     except BlockingIOError:
         return f"{what} holds {path.name}"
     stack.callback(fcntl.flock, fd, fcntl.LOCK_UN)
+    try:
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, f"pid {os.getpid()} docker:desktop-converge\n".encode(), 0)
+    except OSError:
+        pass
     return None
 
 

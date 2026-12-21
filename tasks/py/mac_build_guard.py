@@ -11,8 +11,8 @@
 
 Free space comes from `gate_slot.disk_reading()` (#463's mac-disk-guard reader: `statvfs` of the
 `/System/Volumes/Data` volume on macOS, `f_bavail` bytes). Exit status: the build's own on success or
-build failure, 73 when the guard refused or aborted, 75 when the docker-build lock stayed busy (a
-cache prune was running; nothing started), 64 on usage errors.
+build failure, 73 when the guard refused or aborted, 75 when the docker-build lock stayed busy (another
+Mac build or a cache prune held it past the wait; nothing started), 64 on usage errors.
 """
 
 from __future__ import annotations
@@ -40,9 +40,14 @@ START_GIB = 40.0
 ABORT_GIB = 25.0
 INTERVAL_S = 10.0
 GRACE_S = 20.0
-# A build holds the docker-build lock so a host:reclaim cap prune (fleet/reclaim.py) skips instead
-# of evicting warm layers under it. Waiting is bounded: a build is never blocked forever.
-LOCK_WAIT_S = 300.0
+# A build holds the docker-build lock exclusively (#1212): Mac builds run one at a time instead of
+# splitting Docker Desktop's network and CPU, and a host:reclaim cap prune (fleet/reclaim.py) skips
+# instead of evicting warm layers under a build. The wait covers one full image build and is bounded,
+# so a build is never blocked forever; DOTFILES_MAC_BUILD_LOCK_WAIT_S overrides it. The holder writes
+# one line about itself into the lock file, and a waiter prints it.
+LOCK_WAIT_S = 7200.0
+LOCK_WAIT_ENV = "DOTFILES_MAC_BUILD_LOCK_WAIT_S"
+WAIT_REPORT_S = 300.0
 _STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 HERE = Path(__file__).resolve()
 
@@ -54,12 +59,12 @@ def _build_lock_path() -> Path:
 
 
 def acquire_build_lock(wait: float) -> tuple[int | None, str]:
-    """Take a shared docker-build lock, waiting up to *wait* seconds.
+    """Take the docker-build lock exclusively, waiting up to *wait* seconds.
 
-    Returns ``(fd, "")`` on success and ``(None, reason)`` otherwise. The lock is shared, so
-    concurrent builds never wait for each other; the exclusive holder is the size-cap prune in
-    fleet/reclaim.py. The fd stays open for the life of the build; the kernel releases it when
-    this process ends.
+    Returns ``(fd, "")`` on success and ``(None, reason)`` otherwise. Exclusive, so Mac builds run
+    one at a time; the size-cap prune in fleet/reclaim.py and docker:desktop-converge take it the
+    same way. While waiting it prints the holder's line on entry and every WAIT_REPORT_S. The fd
+    stays open for the life of the build; the kernel releases it when this process ends.
     """
     path = _build_lock_path()
     try:
@@ -67,20 +72,64 @@ def acquire_build_lock(wait: float) -> tuple[int | None, str]:
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError as exc:
         return None, f"cannot open {path}: {exc}"
-    deadline = time.monotonic() + max(wait, 0.0)
+    start = time.monotonic()
+    deadline = start + max(wait, 0.0)
+    next_report = start
     while True:
         try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= deadline:
                 os.close(fd)
-                return None, f"busy after {wait:g}s (a cache prune holds it)"
-            time.sleep(min(0.2, max(deadline - time.monotonic(), 0.0)))
+                return None, f"busy after {wait:g}s (held by {lock_holder(path)})"
+            if now >= next_report:
+                say(
+                    f"waiting for the docker-build lock ({now - start:.0f}s of {wait:g}s): held by {lock_holder(path)}"
+                )
+                next_report = now + WAIT_REPORT_S
+            time.sleep(min(1.0, max(deadline - time.monotonic(), 0.0)))
         except OSError as exc:
             os.close(fd)
             return None, f"cannot lock {path}: {exc}"
         else:
+            record_holder(fd)
             return fd, ""
+
+
+def lock_wait_s() -> float:
+    """The lock wait: LOCK_WAIT_S, or a finite non-negative DOTFILES_MAC_BUILD_LOCK_WAIT_S."""
+    try:
+        value = float(os.environ.get(LOCK_WAIT_ENV, ""))
+    except ValueError:
+        return LOCK_WAIT_S
+    return value if math.isfinite(value) and value >= 0 else LOCK_WAIT_S
+
+
+def record_holder(fd: int) -> None:
+    """Write who holds the lock into the lock file (best effort: the lock itself is the flock)."""
+    line = f"pid {os.getpid()} mac_build_guard build since {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n"
+    with contextlib.suppress(OSError):
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, line.encode(), 0)
+
+
+def lock_holder(path: Path) -> str:
+    """The holder's line from the lock file, or a description of the holders that write none."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        text = ""
+    line = text.splitlines()[0][:200] if text else ""
+    parts = line.split()
+    if len(parts) > 1 and parts[0] == "pid" and parts[1].isdigit():
+        try:
+            os.kill(int(parts[1]), 0)
+        except ProcessLookupError:
+            line = ""  # a finished holder's line; the live holder wrote none
+        except OSError:
+            pass  # alive under another user
+    return line or "a holder that records nothing (the host:reclaim cap prune)"
 
 
 @cache
@@ -166,7 +215,7 @@ def run(
     abort_gib: float = ABORT_GIB,
     interval: float = INTERVAL_S,
     grace: float = GRACE_S,
-    lock_wait: float = LOCK_WAIT_S,
+    lock_wait: float | None = None,
     reader: Callable[[], int | None] = free_bytes,
     restore_signals: bool = True,
 ) -> int:
@@ -182,6 +231,8 @@ def run(
     keeper = f'(while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done; kill -KILL 0) & exec "$@"'
     # Held for the whole build: the scheduled BuildKit cap prune in fleet/reclaim.py takes the
     # same lock exclusively and skips while any build runs.
+    if lock_wait is None:
+        lock_wait = lock_wait_s()
     try:
         lock_fd, lock_problem = acquire_build_lock(lock_wait)
     except KeyboardInterrupt:
@@ -191,8 +242,7 @@ def run(
     if lock_fd is None:
         if lock_problem.startswith("busy"):
             say(
-                f"docker-build lock {lock_problem}; not starting the build while a cache prune "
-                "can evict the layers it needs (retry shortly)"
+                f"docker-build lock {lock_problem}; not starting the build (retry once it is free)"
             )
             return EX_TEMPFAIL
         # Not busy: the lock itself is unusable (state dir unwritable, unsupported filesystem).

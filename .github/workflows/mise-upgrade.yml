@@ -190,6 +190,11 @@ jobs:
           # scripts, a pypi sdist build) still runs in this step and sees GITHUB_TOKEN and GH_TOKEN, which mise needs
           # to push. Keeping the App token and the OIDC request pair from tool installs is open (PR #1062).
           MISE_NO_HOOKS: 1
+          # Lock checksums from the GitHub asset digest, not mise-versions: a checksum marked
+          # checksum_source = "mise-versions" is never reused from the download cache, so the image build
+          # (mise install --locked) downloads it again every time (#1212, doctor mise-lock-cacheable). Version
+          # lookups then use the GitHub API with the App token below.
+          MISE_USE_VERSIONS_HOST: 0
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
