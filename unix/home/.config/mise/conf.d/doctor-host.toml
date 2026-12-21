@@ -20,7 +20,7 @@ timeout = "60s"
 [doctor.checks.trash-retention]
 description = "The Linux Trash holds no unfinished prune or entry older than DOTFILES_TRASH_RETENTION_DAYS + 2 days"
 os = "linux"
-run = 'python3 -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/trash_retention.py" --check'
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else python3 -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/trash_retention.py" --check; fi'
 hint = "Run `mise run host:prune` to preview expired entries. Inspect any unfinished work under Trash/.prune-staging and check the maintenance-daily timer."
 timeout = "30s"
 
