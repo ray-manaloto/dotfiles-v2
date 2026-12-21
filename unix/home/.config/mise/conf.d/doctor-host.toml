@@ -182,8 +182,11 @@ for d in "${MISE_CACHE_DIR:-}" "$resolved" "$os_default"; do
   case "|$seen|" in *"|$d|"*) continue ;; esac
   seen="$seen|$d"
   rc=0; list=$(LC_ALL=C find "$d" ! -user "$uid" 2>"$errf") || rc=$?
-  # GNU find lists an entry that vanished between readdir and stat as a `! -user` match, so each hit is re-checked.
-  list=$(printf '%s\n' "$list" | while IFS= read -r p; do [ -z "$p" ] || LC_ALL=C find "$p" -prune ! -user "$uid" 2>/dev/null || :; done)
+  # GNU find lists an entry that vanished between readdir and stat as a `! -user` match, so after a scan that saw a
+  # vanished entry each hit is re-checked (only then: one find per hit would time out on a large foreign-owned tree).
+  if grep -q ': No such file or directory$' "$errf"; then
+    list=$(printf '%s\n' "$list" | while IFS= read -r p; do [ -z "$p" ] || LC_ALL=C find "$p" -prune ! -user "$uid" 2>/dev/null || :; done)
+  fi
   n=$(printf '%s\n' "$list" | awk 'NF { c++ } END { print c + 0 }')
   errs=$(grep -v ': No such file or directory$' "$errf") || errs=
   if [ "$n" -gt 0 ]; then
