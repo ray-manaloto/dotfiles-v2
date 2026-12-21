@@ -62,7 +62,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    [one batched fix round](review-and-receipts.md#one-batched-fix-round-per-push) (back to step 2 for that commit).
    At most three pushes for one cause; after that, report to the owner.
 
-6. **Merge** (the lead's step, the same for every task agent in every environment, D103): a task agent stops when `pr:ship` prints READY. After READY the lead re-runs `hk check --all` on that exact head with a clean tree, then
+6. **Merge** (the lead's step, D103). When `pr:ship` prints READY, the task agent records the review in step 7, reports it with the exact head and stops.
+   After READY the lead re-runs `hk check --all` on that exact head with a clean tree, then
    <!-- merge-form: queue -->
    `gh pr merge N --merge --match-head-commit <sha>` (the form the owner's auto-mode policy allows). `main` has had a merge
    queue since 2026-12-11 (ruleset `main: required CI`, `merge_queue` rule), so on `main` the call only enqueues the PR
@@ -95,9 +96,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    intent on the PR itself; requesting it earlier would let required CI alone bypass the local gates and review
    receipts. When an auto-merge fires,
    steps 7-8 (`pr:land`: learn review, plan close, main fast-forward, lock-step sync) are still mandatory —
-   `pr:finish` skips the merge for an already-MERGED PR at the same sha, records the review and runs `pr:land`.
-   Without a land dispatcher an auto-merged PR strands exactly those steps: code on `main` while the main
-   checkout, worktree cleanup, plan close and guest syncs lag until someone runs `pr:finish`/`pr:land`.
+   `pr:finish` skips the merge for an already-MERGED PR at the same sha, checks the review and runs `pr:land`.
+   The [scheduled watcher](#landing-merged-worktrees) can finish an unattended local land.
    The merge queue is enabled on `main` (2026-12-11; see the decision note in review-and-receipts). The doctor check
    `merge-form-docs` reads the live ruleset and fails when the `merge-form` marker above disagrees with it.
    **`pr:finish` reference** (the lead's single command for steps 6-8 instead of running them by hand):
@@ -149,9 +149,10 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    and prints the merge sha and the main checkout's branch and head. The repository comes from `gh repo view` (or `--repo`). `--dry-run` runs the read-only checks, prints the OpenAI verdict, turns a learn-input, bot-comment or OpenAI refusal into a warning and carries on past it, so one dry run can surface all three kinds of blocker together instead of one at a time (some other refusals — a head-sha mismatch, failing required checks, not `MERGEABLE`, stack membership — still stop a dry run, and within the learn inputs the first problem found is the one reported), and prints the rest.
    A re-run after a late failure skips the merge and the gates, and does not record the review twice.
 
-7. **Learn**: run the `post-task-learn` skill for the worktree and record its review
+7. **Learn at READY**. The task agent runs the `post-task-learn` skill for the worktree and records its review
    (`mise run learn:record-review --worktree-slug <slug> --plan-id <PLAN_ID> ...`, `no_new_proposals` with provenance when
-   nothing survives). The retro is this step: corrections, failed attempts and bot findings become ledger proposals.
+   nothing survives). Check corrections, failed attempts and bot findings for ledger proposals. The lead verifies the
+   review after merge and can record a missing review during recovery. D7 and the owner-only skip policy still apply.
 
 8. **Land** (no owner prompt): `mise run pr:land` from the merged worktree. It refuses unless the PR is MERGED at the
    worktree's exact head, the tree is clean and the learn review from step 7 is recorded; then it fast-forwards the main
@@ -187,6 +188,28 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `plan_close.py` and `set-active-plan.sh --archive <id> --yes` for `merged-open` plans, and only the archive for a `closed-unarchived` plan (closed, a `Landed: PR #N merged <sha>` line in `progress.md`, verified merged PR), so a failed archive is retried by the next run; it skips a plan whose worktree still exists.
    The warn-only doctor check `landed-plan-open-phases` prints a WARN for each `merged-open` or `closed-unarchived` plan and skips when `gh` is offline.
    Before the blocking doctor, `pr:land` triggers the background lock-step sync of the new `main` to every target (see [Lock-step sync](lockstep-sync.md#lock-step-sync)); it never blocks the land.
+
+## Landing merged worktrees
+
+The scheduled Mac `sync:watch --scheduled --land-merged` check can land one linked `wt/*` worktree per tick, even on
+unchanged `main`. It only considers a matching, same-repository PR merged into `main` at the local branch head. It never
+merges a PR. Manual syncs, retries with `--fallback`, forced syncs and dry runs do not land anything.
+
+The watcher and local `pr:finish` share a nonblocking per-PR lock in Git's common directory. The lead takes it before
+merging. The watcher rechecks the worktree under the lock and skips a pending Herdr handoff or an occupied worktree.
+A worktree the lead already removed needs no action. The kernel releases the lock when its holder exits.
+
+The watcher checks live local Herdr tabs by name and foreground directory (including subdirectories and idle tabs),
+and inspects the user's process working directories and executables. A shared lock on the linked Git file protects
+agent launches and stays with a lease watchdog even if the command changes directory. The watcher needs the exclusive
+lock. On incomplete evidence it leaves the worktree alone. Shipkit checks again before removal. The watcher passes
+neither a terminal identity nor a force or learn override to `pr:land`.
+
+A missing or stale review leaves the worktree in place. The watcher writes a lead notice under
+`$XDG_STATE_HOME/dotfiles-v2/land/<pr>.watch.md` and retries delivery on a later tick if needed. The review must
+match the pinned plan and have a finished outcome dated at or after the PR's first commit. Check the notice and
+record the missing review before retrying. If the post-land doctor fails, check main and the sync result before
+recovering. The worktree may already be gone.
 
 ## Finishing a PR shipped from a guest
 

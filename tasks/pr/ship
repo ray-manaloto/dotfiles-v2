@@ -234,5 +234,9 @@ ship_pid=$!
 wait "${ship_pid}" || ship_rc=$?
 # A forwarded signal interrupts the first wait while shipkit is still exiting: wait again for its real status.
 while kill -0 "${ship_pid}" 2>/dev/null; do wait "${ship_pid}" || ship_rc=$?; done
-[[ ${ship_rc} -eq 0 ]] || report_failed_hooks
+if [[ ${ship_rc} -eq 0 ]]; then
+	printf '%s\n' 'dotfiles-v2 task agent at READY: run post-task-learn and record the review for the pinned PLAN_ID now, then report to the lead and stop. The lead merges and verifies the review after merge.' >&2
+else
+	report_failed_hooks
+fi
 exit "${ship_rc}"

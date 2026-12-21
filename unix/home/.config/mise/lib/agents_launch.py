@@ -1364,7 +1364,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write("agents:launch: dry run, all preconditions hold; would run:\n")
         sys.stdout.write(json.dumps(tab_new_argv(plan)) + "\n")
         return 0
-    return launch(plan)
+    # The watcher takes the same linked Git file exclusively before inspecting live tabs.
+    # Hold it until the new tab is visible to that scan, without blocking unrelated launches.
+    try:
+        marker = (Path(plan.worktree) / ".git").open("rb")
+    except OSError as exc:
+        sys.stderr.write(
+            f"agents:launch: cannot protect the worktree: {exc.strerror}\n"
+        )
+        return EX_REFUSED
+    with marker:
+        try:
+            fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.stderr.write(
+                "agents:launch: refused: sync:watch is landing this worktree\n"
+            )
+            return EX_REFUSED
+        return launch(plan)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import signal
@@ -47,6 +48,44 @@ def test_start_status_kill_round_trip(capsys):
     assert lease.main(["kill", "--id", lease_id]) == 0
     assert not lease.alive(record)
     assert lease.all_leases() == []
+
+
+def test_linked_tree_protected_during_a_lease_even_after_chdir(
+    tmp_path, monkeypatch, capsys
+):
+    marker = tmp_path / ".git"
+    marker.write_text("gitdir: fixture\n")
+    subdir = tmp_path / "subdir"
+    subdir.mkdir()
+    monkeypatch.chdir(subdir)
+    children = []
+    spawn = subprocess.Popen
+
+    def observe(*args, **kwargs):
+        child = spawn(*args, **kwargs)
+        if kwargs.get("start_new_session"):
+            children.append(child)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", observe)
+    with marker.open("rb") as watcher:
+        fcntl.flock(watcher, fcntl.LOCK_EX)
+        with pytest.raises(SystemExit, match="sync:watch"):
+            _start(None, capsys)
+        assert not children
+        fcntl.flock(watcher, fcntl.LOCK_UN)
+        lease_id = _start(None, capsys, "sh -c 'cd / && exec sleep 30'", "30s")
+        try:
+            assert lease.alive(lease.load(lease_id))
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(watcher, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            lease.main(["kill", "--id", lease_id])
+            for child in children:
+                if child.poll() is None:
+                    child.terminate()
+                child.wait(timeout=10)
+        fcntl.flock(watcher, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def test_kill_never_signals_a_reused_pid(capsys):

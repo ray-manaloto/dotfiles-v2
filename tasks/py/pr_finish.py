@@ -33,6 +33,7 @@ Runs under mise's `python3` (>= 3.11 for tomllib); stdlib only.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -1693,8 +1694,51 @@ def read_guest(args, proposals: list):
     }, None
 
 
+class LandClaimed(Fail):
+    """Another local finisher already holds this PR's claim."""
+
+
+@contextlib.contextmanager
+def land_claim(root: Path, pr: int):
+    """One local finisher per PR, including the sync watcher. Never unlink a live lock inode."""
+    common = run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ]
+    ).rstrip("\n")
+    path = Path(common) / f"dotfiles-land-{pr}.lock"
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as exc:
+        raise Fail(f"cannot open landing claim for #{pr}: {exc.strerror}") from None
+    with os.fdopen(fd, "r+b") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise LandClaimed(
+                f"another finisher or sync:watch already claimed #{pr}"
+            ) from None
+        except OSError as exc:
+            raise Fail(f"cannot lock landing claim for #{pr}: {exc.strerror}") from None
+        yield fd
+
+
 def finish(args) -> int:
     proposals = validate_args(args)
+    if args.dry_run or args.guest or args.base != "main":
+        return _finish(args, proposals)
+    # Claim before the merge can become visible, including the queue wait and ledger writes.
+    # The Herdr handoff worker uses its own journal lock and must never wait on its caller.
+    with land_claim(Path.cwd(), args.pr):
+        return _finish(args, proposals)
+
+
+def _finish(args, proposals: list) -> int:
     guest = ledger = receipt = None
     repo: dict = {}
     view: dict = {}

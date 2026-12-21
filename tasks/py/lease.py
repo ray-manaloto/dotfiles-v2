@@ -19,6 +19,8 @@ Subcommands: start, status, wait, kill, list, sweep; `_watch` is internal.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 import secrets
@@ -239,6 +241,26 @@ def port_open(port: int) -> bool:
 
 
 def cmd_start(args: argparse.Namespace) -> int:
+    # Hold the linked worktree's Git file shared from before spawn through the watchdog's
+    # lifetime, even if the leased program changes directory. No path is added to the ledger.
+    cwd = Path.cwd()
+    with contextlib.ExitStack() as stack:
+        locks = []
+        for directory in (cwd, *cwd.parents):
+            marker = directory / ".git"
+            if marker.is_file() and not marker.is_symlink():
+                handle = stack.enter_context(marker.open("rb"))
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise SystemExit(
+                        "lease: sync:watch is landing this worktree"
+                    ) from None
+                locks.append(handle.fileno())
+        return _start(args, tuple(locks))
+
+
+def _start(args: argparse.Namespace, locks: tuple[int, ...]) -> int:
     if not args.cmd:
         raise SystemExit("lease: start needs --cmd")
     argv = shlex.split(args.cmd)
@@ -276,6 +298,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     save(lease)
     subprocess.Popen(
         [sys.executable, "-I", "-B", __file__, "_watch", lease_id],
+        pass_fds=locks,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
