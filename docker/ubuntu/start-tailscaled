@@ -1,11 +1,18 @@
 #!/bin/sh
 set -eu
+# PID 1 must never run mise (#1051). On PATH, `tailscaled` is the mise shim, which loads the bind-mounted
+# /workspace config and dies when the image's mise is below its min_version: a checkout moved by the host
+# crash-looped the guest. Every external command here is an absolute path into the image; PATH itself is
+# left alone because tailscaled's SSH login shells inherit it.
 # Tailscale SSH login shells can start without Docker's launch environment.
 printf '%s\n' "${DOTFILES_TS_PROXY_PORT:?}" >/run/tailscale/proxy-port.tmp
-mv -f /run/tailscale/proxy-port.tmp /run/tailscale/proxy-port
-# Re-validate the harness logins on every start (background, bounded, never blocks).
+/usr/bin/mv -f /run/tailscale/proxy-port.tmp /run/tailscale/proxy-port
+# Re-validate the harness logins on every start (background, bounded, never blocks; it may run mise and fail).
 /usr/local/bin/harness-auth-receipt /workspace || true
-exec tailscaled --tun=userspace-networking \
+# Start the guest's declared pitchfork daemons (background, bounded; a no-op for guests that declare none). It may run
+# mise, so it stays a background child: its failure never reaches PID 1.
+/usr/local/bin/guest-daemons &
+exec /usr/local/libexec/dotfiles-v2/tailscaled --tun=userspace-networking \
 	--statedir=/home/dev/.local/state/tailscale --socket=/var/run/tailscale/tailscaled.sock \
 	--port="${DOTFILES_TS_UDP_PORT:?}" --socks5-server="127.0.0.1:${DOTFILES_TS_PROXY_PORT}" \
 	--outbound-http-proxy-listen="127.0.0.1:${DOTFILES_TS_PROXY_PORT}"

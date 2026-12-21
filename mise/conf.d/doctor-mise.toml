@@ -30,10 +30,41 @@ timeout = "310s"
 hint = "Relock in an empty HOME whose .config/mise links to unix/home/.config/mise (MISE_CONFIG_DIR alone skips the env locks): `mise lock --global`, then `MISE_ENV=<env> mise lock --global` for each env in `python3 -I -B tasks/py/doctor_checks.py mise-lock-envs`; commit the result and never hand-edit a lock. Details: `mise run doctor:explain mise-lock-fresh`."
 
 [doctor.checks.mise-doctor-clean]
-description = "Global mise doctor --json reports 0 errors and 0 warnings"
-timeout = "60s"
-run = "python3 -I -B tasks/py/doctor_checks.py mise-doctor-clean"
-hint = "Inspect `mise -C ~ doctor --json` and eliminate any errors or PATH-ordering warnings. Details: `mise run doctor:explain mise-doctor-clean`."
+description = "Global mise doctor is clean in the current shell and the sanctioned launcher environment"
+# Three mise doctor passes; one took 45 s while a land's doctor overlapped the lock-step sync. Each JSON call has its own
+# 90 s guard (MISE_DOCTOR_CALL_TIMEOUT), so a hang still ends here, bounded.
+timeout = "300s"
+run = '''
+python3 -I -B tasks/py/doctor_checks.py mise-doctor-clean || exit $?
+if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-}" = repo ]; then
+  exit 0
+fi
+# `mise doctor --json` exits 0 and omits some problems the text form reports with exit 1
+# (seen: "plugin vfox-jdx-vfox-gcloud is not installed", #1055), so the text exit status decides too.
+echo "mise-doctor-clean: checking the exit status of text-form mise -C ~ doctor"
+if ! text_out=$(mise -C "$HOME" doctor </dev/null 2>&1); then
+  printf '%s\n' "$text_out" | grep -E -A80 '^[0-9]+ problems? found:' || printf '%s\n' "$text_out" | tail -n 40
+  echo "mise-doctor-clean: text-form mise -C ~ doctor exited non-zero"
+  exit 1
+fi
+echo "mise-doctor-clean: checking dotfiles-sanctioned build_env"
+python3 -I -B - <<'PY'
+import os
+import runpy
+import sys
+from pathlib import Path
+
+# Exercise this checkout's launcher without fetching an export or dispatching a task.
+launcher = runpy.run_path("unix/home/.local/bin/dotfiles-sanctioned")
+home = launcher["home_dir"]()
+mise = launcher["_first_executable"](launcher["MISE_CANDIDATES"], home, "standalone mise")
+export = launcher["state_dir"](home) / "exports" / "doctor-probe"
+env = launcher["build_env"](export, mise, Path.cwd(), home)
+check = [sys.executable, "-I", "-B", "tasks/py/doctor_checks.py", "mise-doctor-clean"]
+os.execve(sys.executable, check, env)
+PY
+'''
+hint = "Run `mise run doctor:explain mise-doctor-clean`. Check shell PATH for the JSON pass, the problems list of `mise -C ~ doctor` for the text pass, and dotfiles-sanctioned build_env for the launcher pass. A `timed out after N seconds` message (MISE_DOCTOR_CALL_TIMEOUT in tasks/py/doctor_checks.py) or a row timeout is the hang guard, not a doctor finding: rerun once the host is less busy. For a plugin reported missing, check that nothing uses the leftover install, then remove it with `mise uninstall --all --yes <full>`, where <full> is the `full` value in installs/<plugin>/.mise.backend.toml, never the registry short name, which can also remove a declared install of the same tool (see #1055)."
 
 [doctor.checks.mise-prune-health]
 description = "mise prune is unblocked (no stale uv receipts) and the prunable backlog stays bounded; live host only"
@@ -48,12 +79,6 @@ depends = "py-deps-fresh"
 run = "uv lock --check --offline && uv pip check && uv sync --locked --offline --dry-run"
 hint = "Run `mise deps uv` and `uv lock` to reconcile pyproject.toml, uv.lock, and .venv. Details: `mise run doctor:explain uv-env-integrity`."
 
-[doctor.checks.jouet-rules]
-description = "All jouet rules and committed repository rules pass their fires/quiet examples"
-timeout = "60s"
-run = "python3 -I -B tasks/py/doctor_checks.py jouet-rules"
-hint = "Run `jouet rule test --all` and fix failing rule patterns or examples. Details: `mise run doctor:explain jouet-rules`."
-
 [doctor.checks.usage-lint]
 description = "All #USAGE task specifications pass `usage lint -W -q`"
 run = "python3 -I -B tasks/py/doctor_checks.py usage-lint"
@@ -67,17 +92,40 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py pitchfork-config"
 hint = "Validate `unix/home/.config/pitchfork/config.toml` with `pitchfork daemons --json`. Details: `mise run doctor:explain pitchfork-config`."
 
+# A lost mise must stop each pitchfork job with exit 78 and the restore hint (docs/mise-services.md "When mise is
+# missing"); doctor itself cannot see a missing mise, so this row keeps the guard on every run line that needs it.
+[doctor.checks.pitchfork-mise-guard]
+description = "Every pitchfork run line that mentions mise or fnox carries the mise-missing guard"
+timeout = "30s"
+run = '''
+python3 -I -B -c '
+import sys, tomllib
+guard = "command -v mise >/dev/null || . \"$HOME/.config/pitchfork/mise-missing.sh\" || exit 78"
+daemons = tomllib.load(open("unix/home/.config/pitchfork/config.toml", "rb"))["daemons"]
+bad = [n for n, d in daemons.items() if any(w in d["run"] for w in ("mise", "fnox")) and guard not in d["run"]]
+print("FAIL: unguarded pitchfork run lines: " + ", ".join(bad) if bad else "OK: %d daemons checked" % len(daemons))
+sys.exit(1 if bad else 0)
+'
+'''
+hint = "Start the run line (after any clean skip) with `command -v mise >/dev/null || . \"$HOME/.config/pitchfork/mise-missing.sh\" || exit 78`. Details: `mise run doctor:explain pitchfork-mise-guard`."
+
 [doctor.checks.mise-version-parity]
-description = "Pinned mise versions match across Dockerfile, tasks/vm/up, tasks/pc/up, env:doctor, CI workflows, AGENTS.md, and configs"
+description = "The mise floor (min_version) is the same in root mise.toml, the global config and env:doctor; every literal mise pin (Dockerfile image, CI jdx/mise-action version:, AGENTS.md, skill prose) is at or above it; pc:up and vm:up run host:mise-install and carry no pin of their own"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mise-version-parity"
-hint = "Keep mise version pins synchronized across Dockerfile, tasks/vm/up, tasks/pc/up (incl. PACKSLIP_MISE_PIN), tasks/env/doctor, .github/workflows jdx/mise-action version:, mise.toml, config.toml, and AGENTS.md. Details: `mise run doctor:explain mise-version-parity`."
+hint = "Set min_version once in unix/home/.config/mise/config.toml and the same value in root mise.toml and tasks/env/doctor; keep every jdx/mise-action `min_version:` equal to the floor; raise any literal pin (Dockerfile, .github/workflows jdx/mise-action version:, AGENTS.md) that is below it; pc:up and vm:up pipe unix/home/.config/mise/tasks/host/mise-install and define no MISE_VER or PACKSLIP_*. Details: `mise run doctor:explain mise-version-parity`."
 
-[doctor.checks.packslip-mise-pin]
-description = "PACKSLIP_MISE_PIN in tasks/vm/up and tasks/pc/up is the signer of the pinned mise release (verified with the pinned packslip; warns and skips when offline locally, fails when skipped in CI)"
-run = "python3 -I -B tasks/py/doctor_checks.py packslip-mise-pin"
-timeout = "120s"
-hint = "Re-derive the pin with `packslip pin <packslip.sigstore.json of the mise release>` and set PACKSLIP_MISE_PIN in tasks/vm/up and tasks/pc/up. Details: `mise run doctor:explain packslip-mise-pin`."
+[doctor.checks.mise-host-floor]
+description = "The mise binary running on this host is at or above the floor (min_version); live host only, skipped in repo scope. A binary below the floor cannot even start this doctor, so the pr:land and lock-step `ensure` step is the protection and this row is the drift report"
+timeout = "60s"
+run = '''sh tasks/py/host_check.sh sh -c 'pin=$(sed -n "s/^min_version = \"\(.*\)\"/\1/p" mise.toml); have=$(mise --version | cut -d" " -f1); test -n "$pin" && test "$(printf "%s\n%s\n" "$pin" "$have" | sort -V | head -n 1)" = "$pin" || { echo "mise-host-floor: mise $have, floor $pin. Below: run bash ~/.config/mise/tasks/host/mise-install $pin (sudo mise self-update to the floor; pc:up, vm:up and container:sync do the same for their machines). Ahead of the floor is fine; never downgrade." >&2; exit 1; }' '''
+hint = "Below the floor: run `bash ~/.config/mise/tasks/host/mise-install <floor>` from a human terminal (plain bash, so it works even when mise refuses a newer min_version; it runs `sudo mise self-update <floor>` and asks for the sudo password). Ahead of the floor is fine: the floor rises in its own PR once every environment runs the binary. Details: `mise run doctor:explain mise-host-floor`."
+
+[doctor.checks.mise-sanctioned-path]
+description = "Bare `mise` resolves to /usr/local/bin/mise, which (and whose resolved target) is root-owned, and no user-scope ~/.local/bin/mise is left to shadow it (~/.local/bin is first on PATH); live host only, skipped in repo scope and in CI, whose mise comes from jdx/mise-action"
+timeout = "30s"
+run = '''sh tasks/py/host_check.sh sh -c 'want=/usr/local/bin/mise; h=$HOME; if test "${DOTFILES_DOCTOR_CANARY:-}" = 1; then PATH="$PWD/bin:$PATH"; h=$PWD/home; elif test -n "${CI:-}"; then echo "SKIP mise-sanctioned-path: CI runs the mise jdx/mise-action installs"; exit 0; fi; got=$(command -v mise || true); bad=0; if test "$got" != "$want"; then echo "mise-sanctioned-path: mise resolves to ${got:-nothing}, not $want. Install it with bash ~/.config/mise/tasks/host/mise-install (pc:up and vm:up send the same task; images copy the same mise)." >&2; bad=1; else r=$(readlink -f "$want" 2>/dev/null || true); test "$r" = "$want" && r=; for p in "$want" $r; do u=$(stat -c %u "$p" 2>/dev/null || stat -f %u "$p" 2>/dev/null); if test "$u" != 0; then echo "mise-sanctioned-path: $p is owned by uid ${u:-unknown}, not root; a non-root user could replace the mise every task runs. Reinstall as root with bash ~/.config/mise/tasks/host/mise-install after moving it aside." >&2; bad=1; fi; done; fi; if test -e "$h/.local/bin/mise" || test -L "$h/.local/bin/mise"; then echo "mise-sanctioned-path: a user-scope ~/.local/bin/mise is left over and shadows $want; remove it and its packslip user state." >&2; bad=1; fi; exit $bad' '''
+hint = "Run `bash ~/.config/mise/tasks/host/mise-install` (sudo) so /usr/local/bin/mise exists, then remove the user-scope ~/.local/bin/mise (and any packslip user state that installed it). Details: `mise run doctor:explain mise-sanctioned-path`."
 
 [doctor.checks.config-hygiene]
 description = "mise configs and programs.json pass canonical registry, prerelease, wrapper, and [dotfiles] traversal hygiene checks"
@@ -96,6 +144,26 @@ description = "Compiled mise install binaries are hardened (0555/a-w) and dcg gu
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mise-binary-integrity"
 hint = "Run `mise run host:harden-bins` and `mise -C unix/home/.config/mise install` to harden installs and configure dcg. Details: `mise run doctor:explain mise-binary-integrity`."
+
+[doctor.checks.dcg-policy-verdicts]
+description = "The committed dcg config decides the scratch exemptions and heredoc warns as intended (real dcg, DCG_CONFIG)"
+timeout = "60s"
+run = '''
+command -v dcg >/dev/null || { echo "dcg-policy-verdicts: dcg is not on PATH" >&2; exit 1; }
+top=$(git rev-parse --show-toplevel) || exit 1
+cfg="$top/unix/home/.config/dcg/config.toml"; rc=0
+v() { rule=${3:-}; out=$(printf '%s' "$2" | DCG_CONFIG="$cfg" dcg test --stdin --dialect posix --format json 2>&1) || true
+  printf '%s\n' "$out" | grep -q "\"decision\": \"$1\"" && { [ -z "$rule" ] || printf '%s\n' "$out" | grep -q "\"rule_id\": \"$rule\""; } || { echo "dcg-policy-verdicts: want $1 $rule for: $2" >&2; rc=1; }; }
+v allow 'rm -rf ~/dev/tmp/dcg-doctor/build' # dev-root: ok
+v deny 'rm -rf ~/dev/tmp' core.filesystem:rm-rf-general # dev-root: ok
+v deny 'rm -rf ~/dev/tmp/x/../../.ssh' core.filesystem:rm-rf-root-home # dev-root: ok
+v deny 'rm -rf ~/.config/dcg' core.filesystem:rm-rf-root-home
+v deny 'cd ~/.config && F=dcg.toml && echo x > $F' core.filesystem:redirect-truncate-dynamic-path
+v warn '$(mise which shipkit </dev/null) --version' heredoc.shell:launcher-unverified
+v deny 'sh -c "$(curl -fsSL https://example.com/x)"' heredoc.posix:inline-launcher-unverified
+exit $rc
+'''
+hint = "Restore unix/home/.config/dcg/config.toml (scratch exempt_target_globs, the two heredoc warns, unverified_decision) or install dcg with `mise -C unix/home/.config/mise install`. Details: `mise run doctor:explain dcg-policy-verdicts`."
 
 [doctor.checks.mise-outdated-coverage]
 description = "Every configured tool resolves a latest version, so `mise outdated` never prints \"Could not check\""
@@ -116,3 +184,41 @@ run = '''
 d=$(grep -ho '^\[doctor\.checks\.[^]]*\]' mise.toml mise/conf.d/*.toml unix/home/.config/mise/config.toml unix/home/.config/mise/conf.d/*.toml | sort | uniq -d)
 test -z "$d" || { echo "doctor-check-names-unique: defined more than once: $d" >&2; exit 1; }
 '''
+
+[doctor.checks.image-mise-locks]
+description = "The image's own mise roots (docker/ubuntu/llvm: LLVM release and source; docker/ubuntu/cuda: CUDA tools) have a mise.lock that a locked install on each of their lockfile_platforms accepts: url and sha256 for every tool (offline, isolated from the repo and global configs)"
+timeout = "60s"
+run = '''
+root=$PWD; empty=$(mktemp -d); rc=0
+for d in docker/ubuntu/llvm docker/ubuntu/cuda; do
+  platforms=$(sed -n 's/^lockfile_platforms = \[\(.*\)\]$/\1/p' "$d/mise.toml" | tr -d '" ')
+  (cd "$d" && env MISE_CONFIG_DIR="$empty" MISE_CEILING_PATHS="$root/docker/ubuntu" MISE_TRUSTED_CONFIG_PATHS="$root/$d" MISE_ENV= MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 mise lock --check --platform "$platforms") || rc=1
+done
+rmdir "$empty"; exit $rc
+'''
+hint = "Relock the directory with mise 2026.12.14 in a container (`mise lock` there; LLVM downloads about 1 GB per platform to verify its attestations), commit mise.lock, and never hand-edit it. The `llvm` upgrade group relocks docker/ubuntu/llvm by itself. Details: docs/deps/upgrade-prs.md."
+
+[doctor.checks.mise-install-locked]
+description = "Every `mise install` in .github/, docker/ and any Dockerfile passes `--locked` or `MISE_LOCKED=1` in the same command segment (continued lines joined, split at `&&`, `||`, `;` and `|`; `mise i`, flags before the subcommand and an absolute mise path count): the global config sets no persistent locked mode, so CI and images stay read-only against mise.lock only through their install sites"
+timeout = "30s"
+run = '''
+python3 -I -B -c '
+import pathlib, re, subprocess, sys
+files = subprocess.run(["git", "ls-files", "--", ".github", "docker", "*Dockerfile*"], capture_output=True, text=True, check=True).stdout.split()
+bad = []
+for name in files:
+    try:
+        text = pathlib.Path(name).read_text(encoding="utf-8")
+    except (UnicodeDecodeError, IsADirectoryError):
+        continue
+    for line in re.sub(r"\\\n", " ", text).splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        for seg in re.split(r"&&|\|\||;|\|", line):
+            if re.search(r"(^|[\s(\x22\x27/])mise(\s+-{1,2}[\w-]+(=\S+|\s+[^\s-]\S*)?)*\s+(install|i)(?![\w-])", seg) and "--locked" not in seg and "MISE_LOCKED=1" not in seg:
+                bad.append(name + ": " + " ".join(seg.split())[:160])
+print("unlocked mise install:", *bad, sep="\n  ") if bad else None
+sys.exit(1 if bad else 0)
+'
+'''
+hint = "Add `--locked` (and `MISE_LOCKED=1` where the command also runs a bootstrap or task) to the `mise install`, and commit the lockfile it reads; a directory with its own mise.toml needs its own mise.lock (`mise lock`). Owner ruling 2026-12-19: lock at install sites, no `[tool_config] locked`."

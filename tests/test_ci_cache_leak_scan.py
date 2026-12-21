@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import shutil
+import subprocess
 import tarfile
 import urllib.request
 from pathlib import Path
@@ -287,3 +288,19 @@ def test_registry_token_sends_the_given_user(monkeypatch: pytest.MonkeyPatch) ->
     assert scan_mod.registry_token("ghcr.io", "o/r", "secret", "octo-actor") == "t"
     sent = base64.b64decode(seen["Authorization"].split()[1]).decode()
     assert sent == "octo-actor:secret"
+
+
+@pytest.mark.parametrize(
+    "body", ['{"schema_version": "1"}', "", "null", '{"findings": 3}']
+)
+def test_a_betterleaks_2_report_without_a_findings_list_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    def run(command: list[str], **kwargs: object):
+        Path(command[command.index("--output") + 1]).write_text(body)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(scan_mod.betterleaks_cli, "major", lambda binary: 2)
+    monkeypatch.setattr(scan_mod.subprocess, "run", run)
+    with pytest.raises(scan_mod.ScanError):
+        scan_mod.betterleaks_findings("bl", "cfg", tmp_path, tmp_path / "report.json")

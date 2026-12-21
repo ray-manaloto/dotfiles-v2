@@ -1,26 +1,82 @@
 #!/usr/bin/env bash
 set -euo pipefail
 main_root="$1"
-(cd "${HOME}" && mise -C "${HOME}" run -q host:trust </dev/null) ||
-	echo "pr:land: WARNING: host:trust failed; run 'mise run host:trust'" >&2
-# Trust managed pinned Codex plugin hooks only (D37, D103); leave other modified/untrusted hooks for explicit review.
-(cd "${HOME}" && mise -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null) ||
-	echo "pr:land: WARNING: codex:hook-trust --repair --managed-plugins-only failed; run 'mise run codex:hook-trust --check'" >&2
+# Callers (pr:finish, the Herdr handoff) can start this from the worktree the land just removed: run every child here,
+# including the detached lock-step runner, from the main checkout so none of them is left in a removed directory (#1106).
+cd "${main_root}"
+if [[ ${2:-} != --doctor-only ]]; then
+	# shipkit fast-forwarded main on its own fetch: if that tip carries a higher min_version than pr:land checked, move the
+	# binary now, before the first mise call below (#1004 B3). `mise --version` still answers on a refused host.
+	floor_failed=0
+	if ! floor_out="$(python3 -I -B "${main_root}/tasks/py/mise_host_floor.py" ensure --repo "${main_root}" --ref HEAD </dev/null 2>&1)"; then
+		# The mise steps below would fail on the version error and bury the cause, so they are skipped. The lock-step
+		# trigger is plain python and still runs; the land then ends non-zero with the command as its last line.
+		floor_failed=1
+		printf '%s\n' "${floor_out}" >&2
+	else
+		printf '%s\n' "${floor_out}"
+	fi
+	if ((floor_failed == 0)); then
+		(cd "${HOME}" && mise -C "${HOME}" run -q host:trust </dev/null) ||
+			echo "pr:land: WARNING: host:trust failed; run 'mise run host:trust'" >&2
+		# Trust managed pinned Codex plugin hooks and the repo-declared user hooks (D37, D103); leave every other modified/untrusted hook for explicit review.
+		(cd "${HOME}" && mise -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null) ||
+			echo "pr:land: WARNING: codex:hook-trust --repair --managed-plugins-only failed; run 'mise run codex:hook-trust --check'" >&2
 
-# D20: sync every target lock-step to the merged main. Detached, coalesced (one more run at most while one is going) and
-# serialised under the gate slot; it never blocks or fails the land. Receipt and status: `mise run sync:all --status`.
-lockstep="${main_root}/tasks/py/lockstep_sync.py"
-if [[ -f ${lockstep} ]]; then
-	if ! python3 -I -B "${lockstep}" trigger --root "${main_root}" --ref main \
-		--sha "$(git -C "${main_root}" rev-parse HEAD)" </dev/null; then
-		echo "pr:land: WARNING: could not trigger the lock-step sync; run 'mise run sync:all'" >&2
+		# Every OS and guest (#869, owner ruling 2026-12-20; the Darwin-only gate from #975 fixed a Mac host-hygiene
+		# failure and had no Linux reason). The landed worktree's config is gone, so forget it and every other missing
+		# tracked config now: the daily `mise prune` can then drop versions only that worktree pinned.
+		mise -C "${main_root}" run host:prune --staging-only --apply </dev/null || echo "pr:land: WARNING: staging prune failed; checking live state" >&2
+		(cd "${HOME}" && mise prune --configs --yes </dev/null) || echo "pr:land: WARNING: 'mise prune --configs' failed; run it by hand" >&2
+	fi
+
+	# D20: sync every target lock-step to the merged main. Detached, coalesced (one more run at most while one is going) and
+	# serialised under the gate slot; it never blocks or fails the land. Receipt and status: `mise run sync:all --status`.
+	lockstep="${main_root}/tasks/py/lockstep_sync.py"
+	if [[ -f ${lockstep} ]]; then
+		if ! python3 -I -B "${lockstep}" trigger --root "${main_root}" --ref main \
+			--sha "$(git -C "${main_root}" rev-parse HEAD)" </dev/null; then
+			echo "pr:land: WARNING: could not trigger the lock-step sync; run 'mise run sync:all'" >&2
+			[[ ${2:-} != --sync-only ]] || exit 1
+		fi
+	else
+		echo "pr:land: WARNING: ${lockstep} is missing; run 'mise run sync:all' by hand" >&2
 		[[ ${2:-} != --sync-only ]] || exit 1
 	fi
-else
-	echo "pr:land: WARNING: ${lockstep} is missing; run 'mise run sync:all' by hand" >&2
-	[[ ${2:-} != --sync-only ]] || exit 1
+
+	if ((floor_failed)); then
+		human_cmd="$(printf '%s\n' "${floor_out}" | sed -n 's/.*runs: //p' | tail -n 1)"
+		if [[ ${floor_out} == *'below the incoming min_version'* ]]; then
+			printf '%s\n' "pr:land: ERROR: the host mise binary is below the landed min_version; the mise steps of the land did not run." >&2
+		else
+			printf '%s\n' "pr:land: ERROR: could not verify the host mise binary against the landed min_version (see above); the mise steps of the land did not run." >&2
+		fi
+		if [[ -n ${human_cmd} ]]; then
+			printf '%s\n' "pr:land: run in a terminal, then resume (handoff lands) or run 'mise run sync:all': ${human_cmd}" >&2
+		else
+			printf '%s\n' "pr:land: fix the cause shown above, then run 'mise run sync:all'" >&2
+		fi
+		exit 1
+	fi
+fi
+[[ ${2:-} != --sync-only ]] || exit 0
+
+# The sync trigger acquires the runner lock before this doctor compares sync history
+# to the new main. A completed run instead has its own current receipt.
+doctor_rc=0
+(
+	cd "${main_root}" || exit 1
+	unset PLAN_ID SHIPKIT_PLAN_ID VIRTUAL_ENV DOTFILES_DOCTOR_SCOPE MISE_PROJECT_ROOT MISE_CONFIG_ROOT
+	export MISE_YES=1
+	echo "pr:land: live doctor on main"
+	timeout 600 mise doctor project </dev/null
+) || doctor_rc=$?
+if ((doctor_rc)); then
+	echo "pr:land: ERROR: live doctor on main failed (rc ${doctor_rc}); merge already landed" >&2
 fi
 
 # shipkit downgrades a failing land-post to a warning, so verify dotfile drift here (read-only) and fail the land.
-[[ ${2:-} != --sync-only ]] || exit 0
-bash "${main_root}/tasks/pr/land-dotfiles" --check "${main_root}"
+if [[ ${2:-} != --doctor-only ]]; then
+	bash "${main_root}/tasks/pr/land-dotfiles" --check "${main_root}"
+fi
+exit "${doctor_rc}"

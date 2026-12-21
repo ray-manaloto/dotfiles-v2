@@ -49,12 +49,28 @@ GREEN = (
     "identity=ok\n"
     "settings=ok\n"
     "land=ok\n"
+    "land_fetch=ok\n"
+    "git_credential=ok\n"
+    "land_names=ok\n"
     "lease_sidecar=ok\n"
 )
 
 
 def test_green_report_has_no_problems() -> None:
     assert judge(GREEN, AGENTS) == []
+
+
+@pytest.mark.parametrize("key", ["land_fetch", "git_credential", "land_names"])
+def test_each_land_route_failure_inside_a_mise_task_is_named(key: str) -> None:
+    """A missing verdict (the probe never ran under mise) fails too, never passes."""
+    for report in (
+        GREEN.replace(f"{key}=ok", f"{key}=fail:gh"),
+        GREEN.replace(f"{key}=ok\n", ""),
+    ):
+        problems = judge(report, AGENTS)
+        assert len(problems) == 1
+        assert "inside a mise task" in problems[0]
+        assert "MISE_DATA_DIR" in problems[0]
 
 
 def test_missing_repo_dir_short_circuits() -> None:

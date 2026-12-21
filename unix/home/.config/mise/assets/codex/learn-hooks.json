@@ -10,6 +10,16 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh -c 'HOOK=\"$HOME/.local/share/claude-mods/compact-rulings/hooks/precompact_rulings.py\"; [ -f \"$HOOK\" ] || { echo \"{}\"; exit 0; }; command -v python3 >/dev/null 2>&1 && PY=python3 || PY=/usr/bin/python3; exec \"$PY\" -I -B \"$HOOK\" --codex-session-start'",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "Stop": [

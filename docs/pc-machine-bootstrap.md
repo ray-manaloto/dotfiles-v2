@@ -577,13 +577,13 @@ This replaces the earlier rule that upgrading pc needs owner approval each time.
 | `/usr/local/sbin/hw-notify` | Carries the report to the owner (via `sudo -n`). |
 | doctor `pc-updates-current` | Red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours. Skipped in repo scope and when pc is unreachable. |
 
-The schedules are mise-declared systemd user timers <!-- env-policy: ok the supervisor that runs pitchfork cron exists only on the Mac host and VM, a mechanism --> like `host-reclaim` and `harness-upgrade`. Apply them with
+The schedules are mise-declared systemd user timers <!-- env-policy: ok only the Mac host and VM declare the launchd job that keeps a pitchfork supervisor running, a mechanism --> like `host-reclaim` and `harness-upgrade`. Apply them with
 `mise run pc:apply-system --apply` (add `--allow-runner-change` for the runner Dockerfile).
 
 `/etc/gha-runner/Dockerfile` is tracked at `unix/home/.config/mise/assets/pc/gha-runner.Dockerfile`
-and Renovate bumps its `RUNNER_VERSION`, `MISE_VERSION`, `SCCACHE_VERSION` and `UV_VERSION`
-(`deps:bulk` carries the regex-managed pins: `RUNNER_VERSION`, `SCCACHE_VERSION`, `UV_VERSION`;
-Renovate's dockerfile manager owns `MISE_VERSION` with its digest). A just-in-time runner cannot turn off self-update: `--disableupdate` is a
+and the mise upgrade groups bump it ([upgrade-prs.md](deps/upgrade-prs.md)): the `gha-runner` group
+moves `RUNNER_VERSION`, `SCCACHE_VERSION` and `UV_VERSION`, and the `mise` group moves `MISE_VERSION` with
+its digest. A just-in-time runner cannot turn off self-update: `--disableupdate` is a
 configure-time flag and JIT configuration has no such field, so the pinned `RUNNER_VERSION` is what keeps
 runners current.
 
@@ -612,7 +612,7 @@ The `linux,pc` bootstrap declares:
 - **Scrutiny:** `scrutiny.service` runs the pinned omnibus image on the tailnet address of pc at
   `SCRUTINY_PORT` (8087), never on the LAN. It has `--device /dev/nvme0` plus `SYS_RAWIO` and
   `SYS_ADMIN` (both required for NVMe by the Scrutiny README), and no `--privileged`. Its config and
-  history live in `/var/lib/scrutiny`. Renovate bumps the image tag and digest.
+  history live in `/var/lib/scrutiny`. The `images` mise upgrade group bumps the image tag and digest.
 - **Monthly scrub:** the upstream `btrfs-scrub@-.timer` scrubs `/` once a month.
 
 Open `http://<pc tailnet address>:8087` and read the NVMe card. The drive is healthy while the status

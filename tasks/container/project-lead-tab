@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+#MISE description="Open the Herdr tab that runs a ray-manaloto project guest's lead (run it as `~/.local/bin/dotfiles-sanctioned container:project-lead-tab <repo> [--name N] [--space ID]`; the launcher refuses any other argument)"
+#USAGE arg "<repo>" help="Repository name under ray-manaloto (letters, digits, '-'); not dotfiles-v2"
+#USAGE flag "--name <name>" help="Tab and session name (default <repo>-lead); letters, digits, '.', '_', '-'"
+#USAGE flag "--space <id>" help="Herdr space id (default: the calling tab's space)"
+#USAGE flag "--dry-run" help="Validate and print the tab.new command without opening a tab"
+# The sanctioned form of `herdr-app do tab.new ... --argv '["mise","run","container:rc","--project","ray-manaloto/<repo>",...]'`.
+# The tab runs the PINNED container:rc (mise -C <export>), never the checkout in the tab's folder. The folder is the caller's
+# worktree, passed as data. Nothing but the three validated values reaches herdr-app.
+set -euo pipefail
+
+repo="${usage_repo:?}"
+name="${usage_name:-${repo}-lead}"
+space="${usage_space:-}"
+if [[ ! ${repo} =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then
+	echo "container:project-lead-tab: <repo> must be letters, digits and '-' only, got '${repo}'" >&2
+	exit 2
+fi
+if [[ $(printf "%s" "${repo}" | tr "[:upper:]" "[:lower:]") == dotfiles-v2 ]]; then
+	echo "container:project-lead-tab: dotfiles-v2 is not a project guest" >&2
+	exit 2
+fi
+if [[ ! ${name} =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]]; then
+	echo "container:project-lead-tab: --name must be letters, digits, '.', '_' and '-' (at most 63), got '${name}'" >&2
+	exit 2
+fi
+if [[ -z ${space} ]]; then
+	if [[ -n ${HC_TERMINAL_ID:-} ]]; then
+		space="$(hc get "${HC_TERMINAL_ID}" --json | jq -r '.labels["herdr.space"] // empty')"
+	fi
+	if [[ -z ${space} ]]; then
+		echo "container:project-lead-tab: no herdr space: run from a herdr tab (HC_TERMINAL_ID) or pass --space <id>" >&2
+		exit 2
+	fi
+fi
+if [[ ! ${space} =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$ ]]; then
+	echo "container:project-lead-tab: --space must be a herdr space id, got '${space}'" >&2
+	exit 2
+fi
+root="${DOTFILES_TRUSTED_ROOT:?container:project-lead-tab runs only through dotfiles-sanctioned}"
+folder="${DOTFILES_CALLER_DIR:?}"
+argv="$(jq -cn --arg root "${root}" --arg project "ray-manaloto/${repo}" --arg name "${name}" \
+	'["mise","-C",$root,"run","container:rc","--project",$project,"--name",$name]')"
+command=(herdr-app "do" tab.new --space "${space}" --name "${name}" --folder "${folder}" --focus false --argv "${argv}")
+if [[ ${usage_dry_run:-false} == "true" ]]; then
+	printf 'container:project-lead-tab: would run:'
+	printf ' %q' "${command[@]}"
+	printf '\n'
+	exit 0
+fi
+exec "${command[@]}"

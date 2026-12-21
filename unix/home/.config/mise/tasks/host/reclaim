@@ -7,6 +7,7 @@
 #USAGE flag "--apply" help="Run the planned prune commands (default: dry-run preview)"
 #USAGE flag "--scheduled" help="Scheduled run: apply on this host only, never volumes; a dev container skips with exit 0"
 #USAGE flag "--enforce-cap" help="With --scheduled: enforce the BuildKit size cap when disk >= warn and cache > cap (default off)"
+#USAGE flag "--cap-now" help="With --scheduled: enforce the BuildKit size cap whenever the cache is over it, at any disk level (the pc:update window, before the snapshot)"
 #USAGE flag "--include-volumes" help="Also remove unused volumes the registry does not declare (never with --scheduled)"
 #USAGE flag "--json" help="Emit schema-validated HostReclaimResponse JSON (one target; not with --target all)"
 #USAGE flag "--registry <path>" help="Registry file (default: ~/.config/mise/assets/fleet-registry.json)"
@@ -58,10 +59,13 @@ if [[ ${usage_target:-host} == "all" ]]; then
 		echo "host:reclaim: --scheduled runs only on the local host (--target host)" >&2
 		exit 2
 	fi
-	if [[ ${usage_enforce_cap:-false} == "true" ]]; then
-		echo "host:reclaim: --enforce-cap needs --scheduled (an interactive --apply already enforces the cap)" >&2
-		exit 2
-	fi
+	for flag in enforce_cap cap_now; do
+		var="usage_${flag}"
+		if [[ ${!var:-false} == "true" ]]; then
+			echo "host:reclaim: --${flag//_/-} needs --scheduled (an interactive --apply already enforces the cap)" >&2
+			exit 2
+		fi
+	done
 	if [[ ${usage_json:-false} == "true" ]]; then
 		echo "host:reclaim: --json needs one target (host, mac, pc or vm); run one leaf per target for JSON" >&2
 		exit 2
@@ -106,6 +110,7 @@ args=(--target "${usage_target:-host}" --host "${usage_host:-pc}")
 [[ ${usage_apply:-false} == "true" ]] && args+=(--apply)
 [[ ${usage_scheduled:-false} == "true" ]] && args+=(--scheduled)
 [[ ${usage_enforce_cap:-false} == "true" ]] && args+=(--enforce-cap)
+[[ ${usage_cap_now:-false} == "true" ]] && args+=(--cap-now)
 [[ ${usage_include_volumes:-false} == "true" ]] && args+=(--include-volumes)
 [[ ${usage_json:-false} == "true" ]] && args+=(--json)
 [[ -n ${usage_registry:-} ]] && args+=(--registry "${usage_registry}")

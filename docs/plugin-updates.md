@@ -24,10 +24,24 @@ Claude user scope.
 --json`, plugin dir from the catalog `source`) against the installed
      `installPath`, and only if clean run `claude plugin update <plugin>@<mkt>
 --scope user`. After the install the new `installPath` is re-diffed against the
-     gated clone snapshot. A mismatch runs `claude plugin disable <plugin>@<mkt>
+     gated clone snapshot (skipping only the root `.in_use/`, which Claude writes into a
+     fresh install within about a second; `__pycache__` stays strict). A mismatch runs `claude plugin disable <plugin>@<mkt>
 --scope user` and exits 1. The clone HEAD SHA is reported; if it is not at or
      after the latest release commit a note says so, without blocking.
-4. The default is a dry-run. `--apply` performs the updates. The dry-run still
+4. When an installed version equals the latest release, its installed commit
+   (Claude `installed_plugins.json` `gitCommitSha` for the user-scope entry, Codex
+   `.codex-marketplace-install.json` `revision`) is compared with the release tag
+   commit. When they differ, the GitHub compare API classifies the installed commit:
+   for Claude, `ahead` of the release commit (Claude installs the clone HEAD, which is
+   often past the tag) is a note only; Codex installs the pinned release commit, so any
+   Codex mismatch is flagged. `behind`, `diverged` or an unresolved relation means
+   upstream reused the version for another tree (v3.34.2 pointed at `5aae0527`, then
+   `3cc19dff`). The plugin is then reported as `version-reused`
+   (exit 3) with a `gh api repos/<repo>/compare/<installed>...<release>` command, and is
+   never reinstalled automatically. An unknown installed commit is a note only. The
+   release tag commit is used rather than the marketplace clone HEAD, which moves with
+   every upstream commit.
+5. The default is a dry-run. `--apply` performs the updates. The dry-run still
    refreshes the Claude marketplace clone so it can compare real content.
 
 ## Strict tree gate
@@ -60,7 +74,7 @@ text substitution or install. Installed versions are validated the same way.
 | ---- | ---------------------------------------------------------------------------------------------------- |
 | 0    | Up to date, or updates applied (or available in a dry-run)                                           |
 | 1    | Error: `gh`, `codex`, or `claude` missing or failing, plugin not installed, or post-install mismatch |
-| 3    | Tree changed beyond version strings: owner review required                                           |
+| 3    | Tree changed beyond version strings, or a version was reused for another commit: owner review required |
 
 On exit 3 the output shows the diff and two commands per harness:
 `mise run plugins:update --plugin <id>` (shows the diff again) and
@@ -74,7 +88,8 @@ harness cannot be reused for the other. `--approve` requires `--plugin` and is r
 ## Schedule and drift check
 
 On the Mac host, the pitchfork daemon `plugins-update` runs
-`mise run plugins:update --apply --scheduled` once a day and logs to
+`mise run plugins:update --apply --scheduled` once a day. Every applying run
+(`--apply` or `--approve`) logs to
 `~/.local/state/plugins-update/plugins-update.log.jsonl`. On exit 3 or exit 1 it
 raises a macOS notification (exit 3 then returns 0). The warn-only doctor check
 `plugin-drift` reports trailing plugins using a 6-hour GitHub cache under

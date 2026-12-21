@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -489,42 +490,88 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
             "FROM ghcr.io/jdx/mise:2026.11.14@sha256:0000 AS mise\n", encoding="utf-8"
         )
         (root / "mise.toml").write_text(
-            'min_version = "2026.11.12"\n', encoding="utf-8"
+            'min_version = "2026.11.16"\n', encoding="utf-8"
         )
         v_errs = doc_mod.check_mise_version_parity(root)
-        assert any("version skew detected" in e for e in v_errs)
+        assert any(
+            "docker/ubuntu/Dockerfile=2026.11.14 is below the floor (min_version) 2026.11.16"
+            in e
+            for e in v_errs
+        )
+        # A literal pin ahead of the floor is valid: the floor trails the binary.
+        (root / "mise.toml").write_text(
+            'min_version = "2026.11.12"\n', encoding="utf-8"
+        )
+        assert doc_mod.check_mise_version_parity(root) == []
 
-        # mise-version-parity also covers pc:up, CI mise-action pins, and the packslip pin
+        # pc:up and vm:up must pipe host:mise-install and carry no pin or installer of their own;
+        # a CI mise-action pin below the floor is reported.
         (root / "mise.toml").write_text(
             'min_version = "2026.11.14"\n', encoding="utf-8"
         )
-        (root / "tasks" / "vm").mkdir(parents=True)
-        (root / "tasks" / "pc").mkdir(parents=True)
-        (root / "tasks" / "vm" / "up").write_text(
-            'MISE_VER="2026.11.14"\nPACKSLIP_MISE_PIN="ps1_aaaa"\n', encoding="utf-8"
-        )
-        (root / "tasks" / "pc" / "up").write_text(
-            'MISE_VER="2026.11.14"\nPACKSLIP_MISE_PIN="ps1_bbbb"\n', encoding="utf-8"
-        )
+        callers = {
+            "tasks/pc/up": 'packslip install x\nbash -s -- "$f" <"$d/tasks/host/mise-install"\n',
+            "tasks/vm/up": 'export MISE_VER="2026.11.14"\n# tasks/host/mise-install\n',
+        }
+        task = root / "unix/home/.config/mise/tasks/host/mise-install"
+        task.parent.mkdir(parents=True)
+        task.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        for rel, body in callers.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(body, encoding="utf-8")
         (root / ".github" / "workflows").mkdir(parents=True)
         (root / ".github" / "workflows" / "ci.yml").write_text(
             "      - uses: jdx/mise-action@abc  # v5\n        with:\n          version: 2026.11.13\n",
             encoding="utf-8",
         )
         p_errs = doc_mod.check_mise_version_parity(root)
-        assert any("PACKSLIP_MISE_PIN skew" in e for e in p_errs)
-        assert any(".github/workflows/ci.yml:1=2026.11.13" in e for e in p_errs)
-        (root / "tasks" / "pc" / "up").write_text(
-            'PACKSLIP_MISE_PIN="ps1_aaaa"\n', encoding="utf-8"
+        assert any(
+            "tasks/vm/up carries its own mise pin or installer (export MISE_VER=)" in e
+            for e in p_errs
         )
         assert any(
-            "missing MISE_VER in tasks/pc/up" in e
+            "tasks/pc/up carries its own mise pin or installer (packslip install)" in e
+            for e in p_errs
+        )
+        # A comment naming the task is not a call.
+        assert any(
+            "tasks/vm/up does not pipe unix/home/.config/mise/tasks/host/mise-install"
+            in e
+            for e in p_errs
+        )
+        assert not any("tasks/pc/up does not pipe" in e for e in p_errs)
+        assert any(
+            ".github/workflows/ci.yml:1=2026.11.13 is below the floor" in e
+            for e in p_errs
+        )
+        # mise-action's min_version is required and is a floor like min_version in the configs (#1047).
+        assert any(
+            "ci.yml:1 uses jdx/mise-action without `min_version:`" in e for e in p_errs
+        )
+        (root / ".github" / "workflows" / "ci.yml").write_text(
+            "      - uses: jdx/mise-action@abc  # v5\n        with:\n          version: 2026.11.14\n"
+            "          min_version: 2026.11.13\n",
+            encoding="utf-8",
+        )
+        assert any(
+            "floor skew detected" in e and "ci.yml:1 min_version=2026.11.13" in e
             for e in doc_mod.check_mise_version_parity(root)
         )
-        for rel in ("tasks/vm/up", "tasks/pc/up", ".github/workflows/ci.yml"):
+        # A missing task with callers present fails; it is never a skip.
+        task.unlink()
+        assert any(
+            "tasks/host/mise-install is gone" in e
+            for e in doc_mod.check_mise_version_parity(root)
+        )
+        task.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        for rel in (*callers, ".github/workflows/ci.yml"):
             (root / rel).unlink()
+        assert any(
+            "tasks/pc/up is gone" in e for e in doc_mod.check_mise_version_parity(root)
+        )
+        shutil.rmtree(root / "unix")
 
-        # pc:doctor must derive the expected mise from tasks/pc/up, and the skill prose is a pin site.
+        # pc:doctor must derive the minimum mise from the floor, and the skill prose is a pin site.
         (root / "tasks" / "pc" / "doctor").write_text(
             "[[ $(mise --version) == 2026.11.14\\ * ]]\n", encoding="utf-8"
         )
@@ -532,36 +579,34 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
             "tasks/pc/doctor hardcodes a mise version" in e
             for e in doc_mod.check_mise_version_parity(root)
         )
+        derive = 'expected=$(mise config get --file "$d/config.toml" min_version)\n'
         # Exporting EXPECTED_MISE_VER without comparing it is not enough.
         (root / "tasks" / "pc" / "doctor").write_text(
-            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$v\"\nexpected=$(sed MISE_VER= up)\n",
+            derive + "printf 'export EXPECTED_MISE_VER=%q\\n' \"$expected\"\n",
             encoding="utf-8",
         )
-        assert any(
-            "must compare `mise --version` to EXPECTED_MISE_VER" in e
-            for e in doc_mod.check_mise_version_parity(root)
-        )
-        # A comment, or a missing derivation, must not satisfy the gate.
+        must = "must check `mise --version` is at least EXPECTED_MISE_VER"
+        assert any(must in e for e in doc_mod.check_mise_version_parity(root))
+        # A comment, an exact-equality compare (it would flag a pc ahead of the floor) or a missing
+        # derivation must not satisfy the gate.
         for body in (
-            "# [[ $(mise --version) == $EXPECTED_MISE_VER ]]\n"
+            '# is-at-least "$EXPECTED_MISE_VER" "$(mise --version)"\n'
             "# printf 'export EXPECTED_MISE_VER=%q\\n' x\n"
-            "# expected=$(sed MISE_VER= up)\n",
-            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$x\"\n"
+            "# " + derive,
+            derive + "printf 'export EXPECTED_MISE_VER=%q\\n' \"$expected\"\n"
             '[[ $(mise --version) == "${EXPECTED_MISE_VER:?}"\\ * ]]\n',
+            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$x\"\n"
+            'is-at-least "${EXPECTED_MISE_VER:?}" "${$(mise --version)%% *}"\n',
         ):
             (root / "tasks" / "pc" / "doctor").write_text(body, encoding="utf-8")
-            assert any(
-                "must compare `mise --version` to EXPECTED_MISE_VER" in e
-                for e in doc_mod.check_mise_version_parity(root)
-            )
+            assert any(must in e for e in doc_mod.check_mise_version_parity(root))
         (root / "tasks" / "pc" / "doctor").write_text(
-            "expected=$(sed -n 's/^MISE_VER=//p' up)\n"
-            "printf 'export EXPECTED_MISE_VER=%q\\n' \"$expected\"\n"
-            '[[ $(mise --version) == "${EXPECTED_MISE_VER:?}"\\ * ]]\n',
+            derive + "printf 'export EXPECTED_MISE_VER=%q\\n' \"$expected\"\n"
+            'is-at-least "${EXPECTED_MISE_VER:?}" "${$(mise --version)%% *}"\n',
             encoding="utf-8",
         )
         assert not any(
-            "hardcodes" in e or "must compare" in e
+            "hardcodes" in e or "must check" in e
             for e in doc_mod.check_mise_version_parity(root)
         )
         skill = root / "unix" / "home" / ".agents" / "skills" / "mise-bootstrap-ops"
@@ -699,6 +744,126 @@ def test_check_mise_lock_integrity_accepts_canonical_npm_registry_tool() -> None
         assert any("aube-lock.yaml" in e for e in missing_errs)
 
 
+def test_mise_lock_integrity_reads_env_lock_aube_sidecars(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An npm tool in an env lock keeps its sidecar under locks/mise.<env>/<tool>/<version>."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    sidecar = mise_dir / "locks/mise.container/npm-tool/1.0.0~abc"
+    sidecar.mkdir(parents=True)
+    for fname in ("package.json", "aube-lock.yaml"):
+        (sidecar / fname).write_text("{}\n", encoding="utf-8")
+        (sidecar / fname).chmod(0o644)
+    (mise_dir / "config.toml").write_text(
+        '[settings]\nlockfile_platforms = ["macos-arm64"]\n', encoding="utf-8"
+    )
+    (mise_dir / "config.container.toml").write_text(
+        '[tools."npm:tool"]\nversion = "1.0.0"\n', encoding="utf-8"
+    )
+    (mise_dir / "mise.lock").write_text("", encoding="utf-8")
+    (mise_dir / "mise.lock").chmod(0o644)
+    env_lock = mise_dir / "mise.container.lock"
+
+    def write_env_lock(path: str) -> None:
+        env_lock.write_text(
+            '[[tools."npm:tool"]]\nversion = "1.0.0"\n'
+            f'aube = {{ path = "{path}", digest = "sha256:00" }}\n',
+            encoding="utf-8",
+        )
+        env_lock.chmod(0o644)
+
+    write_env_lock("locks/mise.container/npm-tool/1.0.0~abc")
+    assert doc_mod.check_mise_lock_integrity(tmp_path) == []
+
+    write_env_lock("../../../../../outside")
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("aube.path escapes repository root" in e for e in errs)
+    assert any(
+        "Unreferenced npm lock directory" in e and "mise.container/npm-tool" in e
+        for e in errs
+    )
+
+    env_lock.write_text('[[tools."npm:tool"]]\nversion = "1.0.0"\n', encoding="utf-8")
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("mise.container.lock missing aube.path for npm:tool" in e for e in errs)
+
+    write_env_lock("locks/mise.container/../npm-tool")
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("must be locks/mise.container/<tool>/<version>" in e for e in errs)
+
+    write_env_lock("locks/mise.other/npm-tool/1.0.0~abc")
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("must be locks/mise.container/<tool>/<version>" in e for e in errs)
+
+    write_env_lock("locks/mise.container/npm-tool/1.0.0~abc")
+    (sidecar / "aube-lock.yaml").unlink()
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("aube-lock.yaml referenced by mise.container.lock" in e for e in errs)
+
+
+def test_mise_lock_integrity_refuses_linked_env_sidecars_and_name_only_namespaces(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A link never stands in for an env-lock sidecar, and locks/mise.<x> is an env namespace only when its lock exists."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    real = mise_dir / "locks/npm-real/1.0.0"
+    real.mkdir(parents=True)
+    for fname in ("package.json", "aube-lock.yaml"):
+        (real / fname).write_text("{}\n", encoding="utf-8")
+        (real / fname).chmod(0o644)
+    (mise_dir / "config.toml").write_text(
+        '[settings]\nlockfile_platforms = ["macos-arm64"]\n', encoding="utf-8"
+    )
+    (mise_dir / "config.container.toml").write_text(
+        '[tools."npm:tool"]\nversion = "1.0.0"\n', encoding="utf-8"
+    )
+    (mise_dir / "mise.lock").write_text("", encoding="utf-8")
+    (mise_dir / "mise.lock").chmod(0o644)
+    env_lock = mise_dir / "mise.container.lock"
+    env_lock.write_text(
+        '[[tools."npm:tool"]]\nversion = "1.0.0"\n'
+        'aube = { path = "locks/mise.container/npm-tool/1.0.0", digest = "sha256:00" }\n',
+        encoding="utf-8",
+    )
+    env_lock.chmod(0o644)
+    pkg = mise_dir / "locks/mise.container/npm-tool"
+    pkg.mkdir(parents=True)
+    # A linked version directory pointing at another real sidecar in the repository.
+    (pkg / "1.0.0").symlink_to(real)
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("goes through a link" in e for e in errs), errs
+
+    # A real directory whose required files are links.
+    (pkg / "1.0.0").unlink()
+    (pkg / "1.0.0").mkdir()
+    for fname in ("package.json", "aube-lock.yaml"):
+        (pkg / "1.0.0" / fname).symlink_to(real / fname)
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any("Missing or linked" in e and "package.json" in e for e in errs), errs
+
+    for fname in ("package.json", "aube-lock.yaml"):
+        (pkg / "1.0.0" / fname).unlink()
+        (pkg / "1.0.0" / fname).write_text("{}\n", encoding="utf-8")
+        (pkg / "1.0.0" / fname).chmod(0o644)
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert not any("mise.container" in e for e in errs), errs
+
+    # An unreferenced flat package named like an env namespace (npm:mise.example) is still an orphan.
+    flat = mise_dir / "locks/mise.example/1.0.0"
+    flat.mkdir(parents=True)
+    (flat / "package.json").write_text("{}\n", encoding="utf-8")
+    (flat / "package.json").chmod(0o644)
+    errs = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any(
+        "Unreferenced npm lock directory" in e and e.endswith("mise.example/1.0.0")
+        for e in errs
+    ), errs
+
+
 def test_mise_lock_integrity_reads_flat_and_folder_global_fragments(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -813,6 +978,15 @@ def test_host_mise_parity_reads_tool_pins_from_folder_fragment(
     errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
 
     assert any("missing global tool uv@0.9.22" in error for error in errors), errors
+
+    # Only an active profile's explicit exclusion exempts a missing pin.
+    (mise_dir / "config.pc.toml").write_text('[settings]\ndisable_tools = ["uv"]\n')
+    monkeypatch.setenv("MISE_ENV", "linux,pc")
+    errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+    assert not errors
+    monkeypatch.setenv("MISE_ENV", "linux,container")
+    errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+    assert any("missing global tool uv@0.9.22" in error for error in errors)
 
 
 def test_live_host_gates_ci_skip_and_mise_audit_fixable(monkeypatch) -> None:
@@ -2415,18 +2589,6 @@ def test_mise_doctor_clean_strips_mise_env_path_entries(monkeypatch) -> None:
         assert calls[-1][0][0] == str(fake_mise)
 
 
-def test_vm_up_normalizes_usr_local_bin_ownership_for_packslip() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    vm_up = (repo_root / "tasks" / "vm" / "up").read_text(encoding="utf-8")
-    install_idx = vm_up.index('"${tmp_dir}/packslip" install github.com/jdx/mise')
-    for snippet in (
-        "sudo install -d -o root -g wheel -m 0755 /usr/local/bin",
-        "sudo chown root:wheel /usr/local /usr/local/bin",
-        "sudo chmod 0755 /usr/local /usr/local/bin",
-    ):
-        assert vm_up.index(snippet) < install_idx
-
-
 def test_doctor_checks_registry_aliases_and_container_lock_and_daemon_health(
     monkeypatch,
 ) -> None:
@@ -2565,7 +2727,7 @@ def _reviewer_repo(tmp_path: Path, mutate=None) -> Path:
         "unix/home/.config/mise/tasks/bootstrap/reviewer-plugins",
         "unix/home/.config/mise/tasks/repowise/guard",
         "unix/home/.config/mise/tasks/repowise/init",
-        "unix/home/.config/opencode/opencode.json",
+        "unix/home/.config/mise/assets/opencode/common.json",
     ]
     for rel in rels:
         dst = tmp_path / rel
@@ -2601,9 +2763,6 @@ def test_mcp_policy_managed_servers(monkeypatch, tmp_path, server, decision) -> 
         root / "unix/home/.config/mise/assets",
         tmp_path / "unix/home/.config/mise/assets",
     )
-    opencode = tmp_path / "unix/home/.config/opencode"
-    opencode.mkdir(parents=True)
-    shutil.copy2(root / "unix/home/.config/opencode/opencode.json", opencode)
     codex = tmp_path / "unix/home/.config/mise/assets/codex/config-common.toml"
     private_value = "private-" + "transport-value"
     # config-common.toml already declares the (disabled) openaiDeveloperDocs table: drop it so the
@@ -2650,7 +2809,7 @@ def test_mcp_policy_accepts_empty_live_config(monkeypatch, tmp_path) -> None:
 @pytest.mark.parametrize(
     "rel",
     [
-        "unix/home/.config/opencode/opencode.json",
+        "unix/home/.config/mise/assets/opencode/common.json",
         # tomllib.loads("") is {}: an empty managed TOML must fail too.
         "unix/home/.config/mise/assets/codex/config-common.toml",
     ],
@@ -2666,9 +2825,6 @@ def test_mcp_policy_still_fails_on_empty_managed_file(
         root / "unix/home/.config/mise/assets",
         tmp_path / "unix/home/.config/mise/assets",
     )
-    opencode = tmp_path / "unix/home/.config/opencode"
-    opencode.mkdir(parents=True)
-    shutil.copy2(root / "unix/home/.config/opencode/opencode.json", opencode)
     (tmp_path / rel).write_text("  \n", encoding="utf-8")
     errors, _ = doc_mod.check_mcp_policy(tmp_path)
     assert any(f"cannot read declarations in {rel}" in e for e in errors)
@@ -2809,8 +2965,7 @@ def test_mcp_policy_checks_claude_denies_and_opencode_v2_layout(
     data = json.loads(permissions.read_text(encoding="utf-8"))
     data["deniedMcpServers"].remove({"serverName": "github"})
     permissions.write_text(json.dumps(data), encoding="utf-8")
-    opencode = tmp_path / "unix/home/.config/opencode/opencode.json"
-    opencode.parent.mkdir(parents=True)
+    opencode = tmp_path / assets / "opencode/common.json"
     opencode.write_text('{"mcp":{"repowise":{"type":"local"}}}', encoding="utf-8")
     errors, _ = doc_mod.check_mcp_policy(tmp_path)
     assert len(errors) == 2
@@ -4512,6 +4667,7 @@ def test_managed_claude_settings_turn_off_connector_plugins() -> None:
     assert data["enabledPlugins"] == {
         "finance@synced": False,
         "productivity@synced": False,
+        "skill-creator@synced": False,
     }
 
 
@@ -4956,7 +5112,7 @@ def test_mise_outdated_coverage_flags_unchecked_tools() -> None:
         "tools": {
             "http:gcloud": {"version": "594.0.1"},
             "http:ok": {"version_list_url": "https://example.test/v.json"},
-            "http:tailscale": {"version": "1.106.3"},
+            "http:webclaw": {"version": "0.6.2"},
             "uv": "0.13.12",
         }
     }
@@ -5494,10 +5650,10 @@ def test_dotfile_group_parity_uses_effective_replacements(tmp_path: Path) -> Non
     ), errors
 
 
-def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
+def test_claude_model_routing_requires_opus_policy_without_advisor(
     tmp_path, monkeypatch
 ) -> None:
-    """The check fails when settings-common.json loses either value, ignores unregistered assets, and passes on the real repo."""
+    """The fragment carries the whole policy, an unregistered asset cannot mask it, and the live subset ignores /model and /effort picks."""
     doc_mod = _load_task_module("doctor_checks")
     monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
     errors, _ = doc_mod.check_claude_model_routing(Path(__file__).resolve().parents[1])
@@ -5505,26 +5661,58 @@ def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     assets = tmp_path / "unix/home/.config/mise/assets/claude"
     assets.mkdir(parents=True)
     common = assets / "settings-common.json"
-    common.write_text(
-        '{"advisorModel": "opus", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "haiku"}}'
-    )
+    good = {
+        "model": "opus",
+        "modelSettings": {
+            m: {"effortLevel": "medium"}
+            for m in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2")
+        },
+        "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "opus"},
+    }
+    # The D148 shape this policy replaces.
+    old = {
+        **good,
+        "model": "sonnet",
+        "advisorModel": "fable",
+        "effortLevel": "medium",
+        "modelSettings": {
+            **good["modelSettings"],
+            "claude-fable-5-2": {"effortLevel": "high"},
+        },
+        "env": {
+            "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
+            "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1",
+        },
+    }
+    common.write_text(json.dumps(old))
     # An unregistered asset with the right values must not mask the real fragment.
-    (assets / "other.json").write_text(
-        '{"advisorModel": "fable", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}}'
-    )
+    (assets / "other.json").write_text(json.dumps(good))
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
     assert [e.split(" expected")[0] for e in errors] == [
-        "claude-model-routing: settings-common.json advisorModel='opus',",
-        "claude-model-routing: settings-common.json env.CLAUDE_CODE_SUBAGENT_MODEL='haiku',",
+        "claude-model-routing: settings-common.json model='sonnet',",
+        "claude-model-routing: settings-common.json modelSettings.claude-fable-5-2.effortLevel='high',",
+        "claude-model-routing: settings-common.json advisorModel='fable',",
+        "claude-model-routing: settings-common.json effortLevel='medium',",
+        "claude-model-routing: settings-common.json env.CLAUDE_CODE_SUBAGENT_MODEL='sonnet',",
+        "claude-model-routing: settings-common.json env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE='1',",
     ], errors
-    common.write_text('{"env": "oops"}')
+    common.write_text('{"env": "oops", "modelSettings": []}')
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
-    assert len(errors) == 2 and all("expected" in e for e in errors), errors
-    common.write_text(
-        '{"advisorModel": "fable", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}}'
-    )
+    assert len(errors) == 5 and all("expected" in e for e in errors), errors
+    common.write_text(json.dumps(good))
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
     assert errors == []
+    # Live: a /model fable pick and its saved effort pass; a leftover advisor does not.
+    live = {
+        **good,
+        "model": "fable",
+        "modelSettings": {"claude-fable-5-2": {"effortLevel": "high"}},
+    }
+    routing_errors = doc_mod._claude_model_routing_errors
+    assert routing_errors("live", live, doc_mod._CLAUDE_MODEL_ROUTING_LIVE) == []
+    assert routing_errors(
+        "live", {**live, "advisorModel": "fable"}, doc_mod._CLAUDE_MODEL_ROUTING_LIVE
+    ) == ["claude-model-routing: live advisorModel='fable', expected absent"]
 
 
 def test_agents_config_links_flags_dangling_symlink(tmp_path: Path) -> None:
@@ -5639,6 +5827,108 @@ def test_pr_ship_refuses_shipkit_without_docs_only_skips(tmp_path) -> None:
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "shipkit >= 0.1.3" in proc.stderr
     assert not (tmp_path / "argv.txt").exists()
+
+
+def test_pr_ship_prints_failed_hook_steps_when_shipkit_refuses(tmp_path) -> None:
+    """A refused push names the failed hk steps and doctor checks of this run, not stale ones (#1004 B1)."""
+    cmd, env = _pr_ship_sandbox(tmp_path, "")
+    fake_bin = _fake_shipkit(tmp_path, with_docs_only_skips=True)
+    (fake_bin / "shipkit").write_text(
+        '#!/bin/sh\n[ "$*" = "pr ship --help" ] && { echo --allow-docs-only-skips; exit 0; }\nexit 1\n',
+        encoding="utf-8",
+    )
+    env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
+    work = env["_WORK"]
+    gd = Path(
+        subprocess.check_output(
+            ["git", "rev-parse", "--absolute-git-dir"], cwd=work, text=True
+        ).strip()
+    )
+    (gd / "hk").mkdir(exist_ok=True)
+    log = gd / "hk" / "output.log"
+    log.write_text(
+        "betterleaks stderr (passed):\nno leaks\n\n"
+        "verification-budget stderr (failed):\nFAIL the cause\n\nsecond line\n\n"
+        "typos stderr (passed):\nclean\n\n"
+        "pytest stderr (failed):\n" + "".join(f"noise {i}\n" for i in range(200)),
+        encoding="utf-8",
+    )
+    doctor = gd / "hk" / "doctor-failures.log"
+    doctor.write_text("FAIL mise-lock-fresh: stale\n", encoding="utf-8")
+    run = lambda: subprocess.run(  # noqa: E731
+        cmd, cwd=work, env=env, capture_output=True, text=True, timeout=120, check=False
+    )
+    # Logs left by an earlier push are older than this run's marker and stay unprinted.
+    for f in (log, doctor):
+        os.utime(f, (1, 1))
+    old = run()
+    assert old.returncode == 1
+    assert "FAIL the cause" not in old.stderr and "mise-lock-fresh" not in old.stderr
+    for f in (log, doctor):
+        os.utime(f, (4_000_000_000, 4_000_000_000))
+    new = run()
+    assert new.returncode == 1
+    # The 200-line body of the last failed step pushes the first step's header out of the 80-line tail,
+    # so the failed step names are listed first, whole.
+    assert "names first:\nverification-budget\npytest\n" in new.stderr
+    assert "noise 199" in new.stderr and "FAIL the cause" not in new.stderr
+    assert "no leaks" not in new.stderr and "clean" not in new.stderr
+    assert (
+        "names first:\nFAIL mise-lock-fresh\nFAIL mise-lock-fresh: stale" in new.stderr
+    )
+
+
+def test_pr_ship_child_has_default_sigint_and_group_int_ends_it(tmp_path) -> None:
+    """A background child of non-interactive bash ignores SIGINT; shipkit must still get the default (#1004)."""
+    cmd, env = _pr_ship_sandbox(tmp_path, "")
+    fake = tmp_path / "bin-int" / "shipkit"
+    fake.parent.mkdir()
+    fake.write_text(
+        f"""#!{sys.executable}
+import signal, subprocess, sys
+if sys.argv[1:] == ["pr", "ship", "--help"]:
+    print("--allow-docs-only-skips")
+    raise SystemExit(0)
+state = "ignored" if signal.getsignal(signal.SIGINT) == signal.SIG_IGN else "default"
+kid = subprocess.Popen(["sleep", "60"])
+open({str(tmp_path / "state")!r}, "w").write(f"{{state}} {{kid.pid}}")
+kid.wait()
+""",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    env["DOTFILES_SHIPKIT_BIN"] = str(fake)
+    proc = subprocess.Popen(
+        cmd, cwd=env["_WORK"], env=env, start_new_session=True,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )  # fmt: skip
+    state_file = tmp_path / "state"
+    for _ in range(100):
+        if state_file.exists() and state_file.read_text(encoding="utf-8").count(" "):
+            break
+        time.sleep(0.1)
+    state, kid = state_file.read_text(encoding="utf-8").split()
+    os.killpg(proc.pid, signal.SIGINT)  # what Ctrl-C does
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        raise
+    assert state == "default"
+    assert proc.returncode != 0
+    # An unreaped zombie still answers kill(pid, 0): poll `ps` for a bounded time and count state Z as gone.
+    deadline = time.monotonic() + 10
+    while True:
+        stat = subprocess.run(
+            ["ps", "-o", "stat=", "-p", kid],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        if not stat or stat.startswith("Z"):
+            break
+        assert time.monotonic() < deadline, f"sleep child {kid} still alive ({stat})"
+        time.sleep(0.1)
 
 
 def test_pr_ship_keeps_cached_gates_skip_explicit(tmp_path) -> None:
@@ -5976,13 +6266,14 @@ def test_pr_ship_git_adapter_maps_signal_to_shell_exit_status(tmp_path) -> None:
     assert observed.read_text(encoding="ascii") == "143"
 
 
-def test_pr_ship_successful_noop_push_releases_lane(tmp_path) -> None:
-    """A successful up-to-date Git push is still the release boundary."""
+@pytest.mark.parametrize("lane", ["s1", "s5", "s12"])
+def test_pr_ship_successful_noop_push_releases_lane(tmp_path, lane: str) -> None:
+    """A successful up-to-date Git push is still the release boundary, on every lane."""
     ship_case = tmp_path / "ship"
     ship_case.mkdir()
     slots = tmp_path / "dev" / "tmp" / "gate-slots"
     slots.mkdir(parents=True)
-    lock_path = slots / "s1.lock"
+    lock_path = slots / f"{lane}.lock"
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     cmd, env = _pr_ship_sandbox(
@@ -5997,7 +6288,7 @@ def test_pr_ship_successful_noop_push_releases_lane(tmp_path) -> None:
     env.update(
         {
             "DOTFILES_GATE_SHIP_HELD": "1",
-            "DOTFILES_GATE_HELD": f"s1:{fd}",
+            "DOTFILES_GATE_HELD": f"{lane}:{fd}",
             "DOTFILES_GATE_SLOTS_DIR": "",
             "HOME": str(tmp_path),
             "usage_max_waits": "1",
@@ -6015,7 +6306,7 @@ def test_pr_ship_successful_noop_push_releases_lane(tmp_path) -> None:
             check=False,
         )
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert _lane_is_free(slots / "s1.lock")
+        assert _lane_is_free(lock_path)
     finally:
         os.close(fd)
 
@@ -6272,7 +6563,7 @@ def _env_fresh_repo(tmp_path, container_lock: str):
 
 
 def test_mise_lock_fresh_detects_a_stale_env_lock(tmp_path) -> None:
-    """A Renovate bump of a container-only pin leaves mise.container.lock stale; mise.lock alone cannot show it."""
+    """A bump of a container-only pin leaves mise.container.lock stale; mise.lock alone cannot show it."""
     doc_mod = _load_task_module("doctor_checks")
     fake = _fake_mise(tmp_path, _ENV_FAKE_MISE)
     repo = _env_fresh_repo(tmp_path, 'tailscale = "1.104.6"\n')
@@ -6300,54 +6591,6 @@ def test_mise_lock_envs_come_from_the_config_files(tmp_path) -> None:
     (mise_dir / "mise.pc.lock").write_text("", encoding="utf-8")
     # container declares tools, pc has only a committed lock, linux declares neither.
     assert doc_mod.mise_lock_envs(mise_dir) == ["container", "pc"]
-
-
-def test_relock_covers_every_committed_env_lock() -> None:
-    """The relock loop must cover each committed mise.<env>.lock, and publish must allow committing it."""
-    doc_mod = _load_task_module("doctor_checks")
-    root = Path(__file__).resolve().parents[1]
-    mise_dir = root / "unix" / "home" / ".config" / "mise"
-    locks = sorted(
-        p.name[len("mise.") : -len(".lock")] for p in mise_dir.glob("mise.*.lock")
-    )
-    assert locks, "expected committed env locks (container, pc)"
-    assert set(locks) <= set(doc_mod.mise_lock_envs(mise_dir))
-    relock = (root / ".github/workflows/renovate-relock.yml").read_text(
-        encoding="utf-8"
-    )
-    assert "doctor_checks.py mise-lock-envs" in relock
-    assert 'MISE_ENV="${env}"' in relock
-    # doctor_checks.py needs the repo's Python (>= 3.15 syntax); the runner's system python3 cannot parse it, and a
-    # process substitution would swallow that failure, so the helper runs through uv into a variable that must be non-empty.
-    assert (
-        "uv run --no-project --python '>=3.15' python -I -B tasks/py/doctor_checks.py mise-lock-envs"
-        in relock
-    )
-    assert 'envs="$(' in relock
-    assert '[[ -z "${envs}" ]]' in relock
-    assert "< <(" not in relock
-    assert (
-        "MISE_GLOBAL_CONFIG_FILE=" not in relock.split("Run the isolated relock", 1)[1]
-    )
-    publish = (root / ".github/workflows/renovate-relock-publish.yml").read_text(
-        encoding="utf-8"
-    )
-    pattern = re.search(r"grep -Evq '([^']+)'", publish)
-    assert pattern
-    allow = re.compile(pattern.group(1))
-    prefix = "unix/home/.config/mise/"
-    for name in ["mise.lock", *(f"mise.{e}.lock" for e in locks)]:
-        assert allow.search(prefix + name), name
-    for bad in (
-        ".github/workflows/ci.yml",
-        prefix + "config.container.toml",
-        prefix + "mise.container.toml",
-        prefix + "mise..lock",
-        prefix + "mise.a/b.lock",
-        prefix + "sub/mise.container.lock",
-        prefix + "mise.container.lock.bak",
-    ):
-        assert not allow.search(bad), bad
 
 
 def _shipkit_resolution_env(tmp_path, override: str | None) -> dict[str, str]:
@@ -6709,6 +6952,19 @@ _APT_MIRROR_FILES = (
     ".github/workflows/apt-mirror.yml",
     ".github/workflows/ci.yml",
 )
+
+
+def test_mirror_digest_masks_only_action_and_mise_pins() -> None:
+    digest = _load_task_module("doctor_checks")._normalized_digest
+    step = f"        uses: jdx/mise-action@{'a' * 40} # v1\n        with:\n          version: 2026.1.1"
+    bumped = step.replace("a" * 40, "b" * 40).replace("# v1", "# v2")
+    assert digest(step) == digest(bumped.replace("2026.1.1", "2026.2.1"))
+    for ref in ("main", "v1", "<sha>"):
+        assert digest(step) != digest(step.replace("a" * 40 + " # v1", ref))
+    other = step.replace("jdx/", "other/")
+    assert digest(step) != digest(other)
+    assert digest(other) != digest(other.replace("2026.1.1", "2026.2.1"))
+    assert digest(step) != digest(step.replace("2026.1.1", "latest"))
 
 
 def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:

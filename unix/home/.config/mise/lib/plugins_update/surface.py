@@ -6,7 +6,8 @@ Rules (deliberately simple; nothing is "understood", only compared):
    new version string, then both trees are compared.
 2. Every file is compared byte for byte, plus mode bits (exec and setuid/setgid/sticky)
    and symlink targets. Only `.git/` at the tree ROOT is skipped, plus caller-named root-level runtime entries
-   (`.in_use/`, installer artifacts) which callers pass for the OLD installed tree only.
+   (`.in_use/`, installer artifacts) which callers pass for installed trees (the old one, and
+   the Claude post-install check, since Claude writes `.in_use/<pid>` right after installing).
 3. A differing file is auto-approved only if it is a regular non-executable doc
    (root README/CHANGELOG/CONTRIBUTORS.md, CITATION.cff, `docs/**/*.md`, or
    `media/**` images) AND neither its path, its basename, `docs/` nor `media/` occurs in any non-doc

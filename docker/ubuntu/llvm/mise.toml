@@ -1,0 +1,19 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+# LLVM for the image: the official llvm/llvm-project release tarball (Dockerfile stage llvm-tarball) and the
+# matching source tarball (stage offload-runtimes). The sibling mise.lock records each platform's url, sha256 and
+# GitHub attestation; the stages install with `mise install --locked`. The `llvm` group of `mise upgrade --pr`
+# (root mise.toml, docs/deps/upgrade-prs.md) moves both within the "23" request; `llvm-major` raises it, which
+# also renames /usr/lib/llvm-23 in the Dockerfile. No asset_pattern for `llvm`: mise picks each platform's
+# LLVM-<version>-Linux-<arch>.tar.zst by itself.
+
+[settings]
+lockfile = true
+lockfile_platforms = ["linux-arm64", "linux-x64"]
+
+[tool_alias]
+llvm = "github:llvm/llvm-project"
+llvm-src = "github:llvm/llvm-project"
+
+[tools]
+llvm = { version = "23", version_prefix = "llvmorg-" }
+llvm-src = { version = "23", version_prefix = "llvmorg-", asset_pattern = "llvm-project-*.src.tar.xz" }

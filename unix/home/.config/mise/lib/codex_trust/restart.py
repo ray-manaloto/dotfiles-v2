@@ -38,6 +38,36 @@ def _run(*args: str, timeout: float = 10) -> str:
     return proc.stdout
 
 
+# Repair errors that only say "trust findings remain": the read-only check reports those.
+TRUST_FINDINGS = {
+    "ERR_UNTRUSTED_OR_MODIFIED",
+    "ERR_UNMIGRATED_STATE",
+    "ERR_LEGACY_BASELINE_DRIFT",
+}
+REPAIR = ["codex:hook-trust", "--repair", "--managed-plugins-only"]
+
+
+def _managed_repair_failure() -> str:
+    """Run the managed repair; name its failure unless that is only trust findings it left for review."""
+    proc = subprocess.run(
+        ["mise", "run", "-q", *REPAIR, "--json"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=900,
+        check=False,
+    )
+    if proc.returncode == 0:
+        return ""
+    try:
+        codes = {str(error["code"]) for error in json.loads(proc.stdout)["errors"]}
+    except (ValueError, KeyError, TypeError):
+        return f"exit {proc.returncode} with no readable result"
+    if codes and codes <= TRUST_FINDINGS:
+        return ""
+    return ", ".join(sorted(codes)) or f"exit {proc.returncode} with no error code"
+
+
 def _json(*args: str) -> Any:
     return json.loads(_run(*args))
 
@@ -278,15 +308,47 @@ def main() -> int:
         or os.getenv("DOTFILES_DOCTOR_SCOPE") == "repo"
         or (detect_local_host(default_runner) != FleetHost.MAC)
     )
+    repair_failure = ""
     if options.plugin_changed and not dry:
         record_trust_change(
             "bootstrap:reviewer-plugins", codex_home=default_codex_home().resolve()
         )
+        # A pinned-plugin bump changes the plugin's hook hashes. Approve the declared plugins that match their
+        # pinned commits before the check below, or every bump fails it; anything else stays for review and
+        # still fails. A repair that changed trust restarts the stale tabs itself, so the scan then finds none.
+        try:
+            repair_failure = _managed_repair_failure()
+        except subprocess.TimeoutExpired:
+            # Its own tab restart may still be running: scanning now could restart the same tabs twice.
+            sys.stderr.write(
+                f"codex:restart-stale: `mise run {' '.join(REPAIR)}` timed out; rerun it, then this task\n"
+            )
+            if options.json:
+                sys.stdout.write("[]\n")
+            return 1
+        if repair_failure:
+            # The repair restarts tabs itself, so its failure can be a failed restart: keep it in the exit status.
+            sys.stderr.write(
+                f"codex:restart-stale: `mise run {' '.join(REPAIR)}` failed: {repair_failure}\n"
+            )
     scan = _json("mise", "run", "-q", "codex:hook-trust", "--stale-sessions", "--json")
     stale = {entry["pid"] for entry in scan["stale_sessions"] if entry["kind"] == "tui"}
     rows = _json("hc", "ls", "--json")["terminals"] if stale else []
+    # Only a restart needs this verdict. With no stale tab the lock-step `codex-hook-trust` step and the doctor check
+    # report trust, after the dotfiles apply has rendered hooks.json (this task runs before it).
     if stale and not dry:
-        _run("mise", "run", "-q", "codex:hook-trust", "--check", "--json", timeout=120)
+        try:
+            check = ["codex:hook-trust", "--check", "--json"]
+            _run("mise", "run", "-q", *check, timeout=120)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            sys.stderr.write(
+                "codex:restart-stale: Codex hook trust has blocking findings (or the check did not finish), so no "
+                "tab was restarted. Review them with `mise run codex:hook-trust --check`, then "
+                "`mise run codex:hook-trust --repair`\n"
+            )
+            if options.json:
+                sys.stdout.write("[]\n")
+            return 1
     results = [
         _tab(row, stale, Path(scan["codex_home"]), dry, options.wait) for row in rows
     ]
@@ -303,7 +365,10 @@ def main() -> int:
     else:
         sys.stdout.write((summary or "No stale Codex tabs") + "\n")
     if summary and not dry:
-        lead = _get("t45n")
+        try:
+            lead = _get("t45n")
+        except RuntimeError:
+            lead = {}  # no lead tab at that address: the restarts above stand, nobody to tell
         if (lead.get("status") or {}).get("app") == "claude-code" and _layout(
             "t45n"
         ) == (
@@ -312,4 +377,6 @@ def main() -> int:
             "dotfiles-v2-lead-claude",
         ):
             _run("hc", "send", "t45n", f"codex-restart: {summary}")
-    return int(any(r.status == RestartStatus.FAILED for r in results))
+    return int(
+        bool(repair_failure) or any(r.status == RestartStatus.FAILED for r in results)
+    )

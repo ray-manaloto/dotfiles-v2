@@ -3,7 +3,7 @@
 unblocks: none
 
 Moving from the diagnosis session to a new session managed by the shepherd. Wave 3: hold until the shepherd
-releases a slot (owner WIP cap of 3, Mac load high). Do not run gates or `pr:ship` before that.
+releases a slot (admission is resource-based: `mise run gate:slot --status --json`; Mac load high). Do not run gates or `pr:ship` before that.
 
 ## Current state
 

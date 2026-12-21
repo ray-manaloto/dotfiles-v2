@@ -18,10 +18,41 @@ hint = "Run `mise run disk:check` for the details. Preview what can go with `mis
 timeout = "60s"
 
 [doctor.checks.mise-fallback-dir]
-description = "In containers, mise's fallback data dir is empty and read-only"
+description = "In containers, mise's fallback data dir resolves to /opt/mise and /etc/mise/miserc.toml selects the container env (an image from before that keeps the empty read-only dir)"
 os = "linux"
-run = '[ "${container:-}" != "docker" ] || [ "${MISE_DATA_DIR:-}" != "/opt/mise" ] || { d="$HOME/.local/share/mise"; [ -d "$d" ] && [ "$(stat -c %a "$d")" = 555 ] && [ -z "$(ls -A "$d")" ] && awk "/^\\[/ { s = (\$0 == \"[plugins.\\\"codex@repowise\\\".mcp_servers.repowise]\") } s && /^enabled *= *false/ { f = 1 } END { exit !f }" "$HOME/.codex/config.toml"; }'
-hint = "Something ran mise without MISE_DATA_DIR (/opt/mise) and started a second toolset in ~/.local/share/mise, or the dir lost its 0555 mode. Rename the whole dir aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`), then rerun `mise bootstrap` for the container; the repowise plugin MCP server must stay disabled (assets/codex/config-container.toml)."
+run = '[ "${container:-}" != "docker" ] || [ "${MISE_DATA_DIR:-}" != "/opt/mise" ] || { d="$HOME/.local/share/mise"; { { [ -L "$d" ] && [ "$(readlink -f "$d")" = /opt/mise ] && grep -Eq "^env *= *\[\"container\"\]" /etc/mise/miserc.toml; } || { [ ! -L "$d" ] && [ -d "$d" ] && [ "$(stat -c %a "$d")" = 555 ] && [ -z "$(ls -A "$d")" ] && echo "mise-fallback-dir: legacy read-only fallback dir; a recreate links it to /opt/mise"; }; } && awk "/^\\[/ { s = (\$0 == \"[plugins.\\\"codex@repowise\\\".mcp_servers.repowise]\") } s && /^enabled *= *false/ { f = 1 } END { exit !f }" "$HOME/.codex/config.toml"; }'
+hint = "~/.local/share/mise must be the image's symlink to /opt/mise with /etc/mise/miserc.toml selecting env [\"container\"] (docker/ubuntu/Dockerfile, config.container.toml), so a launcher that drops MISE_DATA_DIR and MISE_ENV uses the same toolset. A real directory there means something built a second toolset: rename it aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`) and recreate the guest. The repowise plugin MCP server stays disabled (assets/codex/config-container.toml)."
+
+# `skills.auto_sync` links a tool's skill into ~/.agents/skills after every install, for whichever data dir ran it. A
+# probe with a scratch MISE_DATA_DIR but the real HOME repoints the links into the scratch dir (2026-12-19), and
+# `mise skills sync` then skips them as "not a link mise made". Probes isolate HOME as well; this catches a leak.
+[doctor.checks.mise-skill-links]
+description = "Every skill link mise recorded in ~/.agents/skills/.mise-skills.json exists and resolves inside this mise data dir, as does its manifest entry"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ]; then echo "SKIP: host check (DOTFILES_DOCTOR_SCOPE=repo)"; exit 0; fi
+s="$HOME/.agents/skills"; [ -f "$s/.mise-skills.json" ] || { echo "SKIP: no mise skills manifest"; exit 0; }
+d=$(cd "${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}" 2>/dev/null && pwd -P) || { echo "mise-skill-links: the mise data dir is missing" >&2; exit 1; }
+rows=$(jq -r 'if (.links | type) == "object" and (.links | length) > 0 and all(.links[]; type == "string") then .links | to_entries[] | [.key, .value] | @tsv else error("links is not a non-empty object of strings") end' "$s/.mise-skills.json") || { echo "mise-skill-links: cannot read $s/.mise-skills.json" >&2; exit 1; }
+bad=$(printf '%s\n' "$rows" | while IFS="$(printf '\t')" read -r n v; do [ -n "$n" ] || continue
+  for p in "$s/$n" "$v"; do t=$(cd "$p" 2>/dev/null && pwd -P) || t=; case "$t" in ("$d"/*) ;; (*) echo "$n: $p resolves to ${t:-nothing}, not inside $d" ;; esac; done; done)
+[ -z "$bad" ] || { printf 'mise-skill-links:\n%s\n' "$bad" >&2; exit 1; }
+'''
+hint = "Remove each named link (`rm ~/.agents/skills/<name>`), make sure the tool is installed (`mise install --force <tool>@<version>` when its install dir has no binary), then run `mise run bootstrap:skills`: mise relinks only a missing link. Details: `mise run doctor:explain mise-skill-links`."
+timeout = "15s"
+
+# An interrupted install can leave a version dir that holds only mise's `.mise-packslip` resources and no tool
+# (aube, pitchfork and gcloud on 2026-12-19). mise still lists it as installed, and the shim then fails every caller.
+[doctor.checks.mise-installs-not-empty]
+description = "Every installed, globally selected mise tool version has files beyond mise's own .mise-packslip folder"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ]; then echo "SKIP: host check (DOTFILES_DOCTOR_SCOPE=repo)"; exit 0; fi
+dirs=$(mise -C ~ ls --current --installed --json | jq -r '.[][] | .install_path') || { echo "mise-installs-not-empty: cannot list installed tools" >&2; exit 1; }
+[ -n "$dirs" ] || { echo "mise-installs-not-empty: mise lists no installed tool" >&2; exit 1; }
+bad=$(printf '%s\n' "$dirs" | while IFS= read -r d; do [ -n "$(ls -A "$d" 2>/dev/null | grep -v '^\.mise-packslip$')" ] || echo "$d"; done)
+[ -z "$bad" ] || { printf 'mise-installs-not-empty: no tool files in:\n%s\n' "$bad" >&2; exit 1; }
+'''
+hint = "Reinstall each named version: `mise install --force <tool>@<version>`. Details: `mise run doctor:explain mise-installs-not-empty`."
+timeout = "30s"
 
 # Guests only (a mounted agent-secrets folder): the leak-gate patterns agents:secrets-write delivers are linked where
 # tools read them. Checks the link target, mode and size; never reads or prints the patterns.
@@ -111,4 +142,90 @@ bin=$(MISE_AUTO_INSTALL=0 mise -C ~ which shipkit) && got=$("$bin" --version </d
 case " $got " in *" $want "*) ;; *) echo "shipkit-pinned-installed: pinned $want but the resolved binary reports '$got'" >&2; exit 1 ;; esac
 '''
 hint = "Run `mise -C ~/.config/mise install --locked` (the VM and pc get it from `mise run vm:sync` / `pc:sync`); the pin is the github:ray-manaloto/shipkit line in config.toml and the release must ship an asset for this platform."
+timeout = "30s"
+
+# pitchfork never restarts its supervisor after mise installs a new pitchfork, and its version check is only the IPC
+# handshake warning (docs/mise-services.md "Refreshing the supervisor"). Skips repo-scoped runs and CI: those gates must
+# not go red on host state between a merge and its lock-step sync, which refreshes the supervisor.
+[doctor.checks.pitchfork-supervisor-version]
+description = "The running pitchfork supervisor runs the installed pitchfork version (no supervisor running also passes)"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else MISE_AUTO_INSTALL=0 mise -C ~ run -q host:pitchfork-refresh --check; fi'
+hint = "Run `mise -C ~ run host:pitchfork-refresh`: it prints the daemons it stops, restarts the supervisor through its launchd job (kickstart -k) or, for an auto-started one, `pitchfork supervisor start --force`, and fails unless the new one answers on the installed version. Never run `supervisor start --force` against the launchd-managed supervisor. The lock-step sync runs the refresh on every target."
+timeout = "300s"
+
+# Scheduled maintenance must never fail or do nothing silently (#872; owner ruling 2026-12-20: "Red: blocks land").
+# maintenance:daily and host:reclaim each append one JSONL record per run under ~/.local/state/dotfiles-v2/; this row
+# reads them on every fleet host (Mac, pc, VM alike) and skips where no schedule runs (dev containers, repo scope, CI).
+[doctor.checks.maintenance-last-run]
+description = "On a fleet host, the last applying maintenance:daily and host:reclaim runs succeeded and are under 26h old"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else MISE_AUTO_INSTALL=0 mise -C ~ run -q maintenance:daily --check; fi'
+hint = "The message names the failed step and its fix. Re-run with `mise run maintenance:daily --apply` (records the run) or `mise run host:reclaim --apply`; a stale run means the hourly trigger is not firing (pitchfork global/maintenance-daily on Mac and VM, the dev.mise.maintenance-daily timer on pc). Details: `mise run doctor:explain maintenance-last-run`."
+timeout = "60s"
+
+# A root-owned entry in the mise cache (inferred: a past `sudo mise` run) makes `mise cache prune` fail, which failed
+# host:prune and host:reclaim every night on the Mac (2026-12). mise resolves its cache from XDG_CACHE_HOME in a shell
+# but from the OS default under launchd/pitchfork, so the row checks both directories.
+[doctor.checks.mise-cache-writable]
+description = "Every entry in the mise cache directories (mise cache path and the OS default) is owned by this user"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; exit 0; fi
+case "$(uname -s)" in Darwin) os_default="$HOME/Library/Caches/mise" ;; *) os_default="${XDG_CACHE_HOME:-$HOME/.cache}/mise" ;; esac
+resolved=$(MISE_AUTO_INSTALL=0 mise cache path 2>/dev/null) || resolved=
+uid=$(id -u); user=$(id -un); bad=0; seen=
+for d in "${MISE_CACHE_DIR:-}" "$resolved" "$os_default"; do
+  [ -n "$d" ] && [ -d "$d" ] || continue
+  case "|$seen|" in *"|$d|"*) continue ;; esac
+  seen="$seen|$d"
+  list=$(find "$d" ! -user "$uid" 2>/dev/null); rc=$?
+  n=$(printf '%s' "$list" | grep -c .)
+  if [ "$n" -gt 0 ]; then
+    echo "mise-cache-writable: $n entries in $d are not owned by $user (first: $(printf '%s\n' "$list" | head -1)); fix (needs your password): sudo chown -R \"\$(id -un)\" \"$d\"" >&2
+    bad=1
+  elif [ "$rc" -ne 0 ]; then
+    echo "mise-cache-writable: find could not read all of $d (exit $rc), so ownership is unproven; inspect with: find \"$d\" ! -user \"$user\"" >&2
+    bad=1
+  fi
+done
+exit "$bad"
+'''
+hint = "Run the one-line `sudo chown -R \"$(id -un)\" <dir>` the message prints (macOS: ~/Library/Caches/mise; Linux: ~/.cache/mise); it needs the owner's password. Never run mise with sudo. Details: `mise run doctor:explain mise-cache-writable`."
+timeout = "60s"
+
+# #1096: an agent harness's Bash-tool timeout can return while the command runs on, and pr:land / worktree:rm then remove
+# the worktree under it (two scans sat 9h in removed worktrees). One rule everywhere: no process of this user keeps its
+# cwd in a removed directory under the worktree root. Mechanism per OS: /proc/<pid>/cwd on Linux (readlink appends
+# " (deleted)", so the reported path names no directory even when the worktree was recreated), lsof's cwd rows on macOS
+# (which print the old path); on both, a reported cwd that is not a directory is a removed one. Output names the
+# executable only (ps comm), never its arguments, which may carry credentials. Only processes with
+# no controlling terminal count: a harness's Bash-tool command has none, while a landed agent tab (its shell and harness
+# CLI) holds a pty and runs in that removed worktree until the tab is closed, which a lock-step sync right after the land
+# must not fail on.
+[doctor.checks.worktree-orphan-processes]
+description = "No process of this user without a controlling terminal has its working directory in a removed directory under the worktree root"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; exit 0; fi
+wt=$(mise -C ~ env -J | jq -r '.DOTFILES_WORKTREE_ROOT // ""'); [ -n "$wt" ] || { echo "worktree-orphan-processes: no worktree root" >&2; exit 1; }
+wt=$(cd "$wt" 2>/dev/null && pwd -P || printf '%s' "${wt%/}")
+tab=$(printf '\t')
+# Linux: only processes in this mount namespace; a guest sharing the host pid namespace also sees other guests' processes,
+# whose cwds do not exist here.
+if [ -d /proc/self ]; then mnt=$(readlink /proc/self/ns/mnt); rows=$(for p in /proc/[0-9]*; do [ -O "$p" ] || continue; [ "$(readlink "$p/ns/mnt" 2>/dev/null)" = "$mnt" ] || continue; c=$(readlink "$p/cwd" 2>/dev/null) || continue; printf '%s\t%s\n' "${p#/proc/}" "$c"; done)
+else rows=$(lsof -a -u "$(id -un)" -d cwd -Fpn 2>/dev/null | awk '/^p/ { p = substr($0, 2) } /^n/ { print p "\t" substr($0, 2) }'); fi
+# This shell always has a cwd, so no rows means the listing failed (lsof missing or refused): fail closed.
+[ -n "$rows" ] || { echo "worktree-orphan-processes: could not read any process working directory" >&2; exit 1; }
+# The callers of this doctor are not orphans: a headless pr:finish run from the task worktree keeps that removed worktree
+# as the cwd of every ancestor (shell, gate:slot, pr:finish, pr:land) while land-after runs this row (#1106). A walk that
+# stops early excludes fewer pids, so it errs towards a failure.
+callers=' '; p=$$; n=0
+while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && [ "$n" -lt 128 ]; do callers="$callers$p "; p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); n=$((n + 1)); done
+bad=$(printf '%s\n' "$rows" | while IFS="$tab" read -r pid cwd; do
+  case "$callers" in (*" $pid "*) continue ;; esac
+  case "$cwd" in ("$wt"/*) ;; (*) continue ;; esac
+  [ ! -d "$cwd" ] || continue
+  t=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' '); case "$t" in ("?"|"??") ;; (*) continue ;; esac
+  ps -o pid=,etime=,comm= -p "$pid" 2>/dev/null
+done)
+[ -z "$bad" ] || { printf 'worktree-orphan-processes: process outlived its worktree: stop it by pid (pid, elapsed, executable):\n%s\n' "$bad" >&2; exit 1; }
+'''
+hint = "Each listed process runs in a worktree that pr:land or worktree:rm already removed: usually a command an agent's Bash tool timed out on, or a headless agent (claude -p, codex exec) that ran pr:land and has not exited yet (the caller chain of the doctor itself, such as the pr:land that runs it, is never listed). Stop it by pid: `kill <pid>`. The row runs on hosts, the VM and container guests alike; it fails closed when lsof (macOS) or /proc (Linux) lists nothing. Issues #1096, #1106."
 timeout = "30s"

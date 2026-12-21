@@ -1080,7 +1080,7 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
         text=True,
     ).strip()
     assert pre_commit_cmd.endswith("hk run pre-commit --from-hook --staged")
-    assert pre_push_cmd.endswith("doctor project'")
+    assert "doctor project -J" in pre_push_cmd and pre_push_cmd.endswith('exit "$rc"\'')
 
 
 # Pure live-host checks implemented as mise tasks: wrapped by tasks/py/host_check.sh.
@@ -1090,6 +1090,9 @@ WRAPPED_HOST_DOCTOR_CHECKS = (
     "disk-pressure",
     "fleet-drift",
     "drive-quota",
+    "mise-host-floor",
+    "mise-sanctioned-path",
+    "guest-mise-not-below-pin",
 )
 # Python checks that mix committed-file assertions with live-host probes: they skip
 # only the live-host part in repo scope (doctor_checks._live_host_skipped).
@@ -1130,7 +1133,118 @@ def test_host_doctor_checks_skip_in_repo_scope_and_pre_push_sets_it() -> None:
         check=True,
     ).stdout
     assert "DOTFILES_DOCTOR_SCOPE=repo sh -c" in pre_push
-    assert pre_push.rstrip().endswith("doctor project'")
+    assert "doctor project -J" in pre_push
+
+
+def test_pre_push_doctor_hook_prints_only_failures_on_stderr(tmp_path: Path) -> None:
+    """A failed push shows the failed checks last, on stderr, and nothing on stdout (#1004 B1)."""
+    block = global_config(REPO_ROOT / "unix/home/.config/mise")["dotfiles"][
+        "~/.gitconfig/gh-doctor"
+    ]["block"]
+    gitconfig = tmp_path / "gitconfig"
+    gitconfig.write_text(block, encoding="utf-8")
+    report = {
+        "errors": [],
+        "checks": [
+            {"name": "good-one", "description": "d", "status": "pass", "message": None},
+            {
+                "name": "skip-one",
+                "description": "d",
+                "status": "skipped",
+                "message": "n/a",
+            },
+            {
+                "name": "slow-one",
+                "description": "times out",
+                "status": "error",
+                "message": "timed out after 1s",
+                "hint": "raise the timeout",
+            },
+            {
+                "name": "bad-one",
+                "description": "what it checks",
+                "status": "fail",
+                "message": "the cause",
+                "hint": "do this",
+            },
+        ],
+    }
+    (tmp_path / "report.json").write_text(json.dumps(report), encoding="utf-8")
+    fake = tmp_path / "bin" / "mise"
+    fake.parent.mkdir()
+    # `mise doctor project -J` prints the report and exits 1; `mise x jq -- jq ...` runs the real jq.
+    fake.write_text(
+        '#!/bin/sh\n[ "$1" = x ] && { shift 4; exec jq "$@"; }\ncat "$FAKE_REPORT"\nexit 1\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    cmd = subprocess.check_output(
+        [
+            "git",
+            "config",
+            "--file",
+            str(gitconfig),
+            "--get",
+            "hook.gh-doctor-pre-push.command",
+        ],
+        text=True,
+    ).strip()
+    # Own repo, HOME and git config: the hook writes into the git dir of its working directory.
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    env = {
+        "PATH": f"{fake.parent}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_GLOBAL": str(tmp_path / "empty-gitconfig"),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "FAKE_REPORT": str(tmp_path / "report.json"),
+    }
+    proc = subprocess.run(
+        ["sh", "-c", cmd],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert proc.stdout == ""
+    # Every status except pass, skipped and warn is listed, under its own word.
+    expected = [
+        "ERROR slow-one: times out",
+        "  timed out after 1s",
+        "  hint: raise the timeout",
+        "FAIL bad-one: what it checks",
+        "  the cause",
+        "  hint: do this",
+    ]
+    assert proc.stderr.splitlines() == expected
+    saved = repo / ".git" / "hk" / "doctor-failures.log"
+    assert saved.read_text(encoding="utf-8").splitlines() == expected
+    # When jq fails the hook says so and keeps only the report lines that mention a failure, with the original exit code.
+    report["checks"] += [
+        {"name": f"p{i}", "description": "d", "status": "pass", "message": None}
+        for i in range(300)
+    ]
+    (tmp_path / "report.json").write_text(
+        json.dumps(report, indent=1), encoding="utf-8"
+    )
+    fake.write_text(
+        '#!/bin/sh\n[ "$1" = x ] && exit 1\ncat "$FAKE_REPORT"\nexit 1\n',
+        encoding="utf-8",
+    )
+    fallback = subprocess.run(
+        ["sh", "-c", cmd],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    lines = fallback.stderr.splitlines()
+    assert fallback.returncode == 1 and fallback.stdout == ""
+    assert "could not be extracted" in lines[0] and "mise doctor project" in lines[0]
+    assert len(lines) <= 11 and '"status": "fail"' in fallback.stderr
 
 
 def test_host_check_helper_rejects_missing_command() -> None:
@@ -1188,9 +1302,6 @@ def _run_daily(
         "PATH": f"{bin_stub}:/usr/bin:/bin",
         "usage_scheduled": "true",
     }
-    if "TZ" in os.environ:
-        # _current_hour() reads the hour in the test process's timezone; the task must see the same.
-        env["TZ"] = os.environ["TZ"]
     env.update(extra_env)
     return subprocess.run(
         ["bash", str(MISE_TASKS_DIR / "maintenance" / "daily")],
@@ -1199,10 +1310,6 @@ def _run_daily(
         text=True,
         check=False,
     )
-
-
-def _current_hour() -> int:
-    return int(subprocess.check_output(["date", "+%H"], text=True).strip())
 
 
 @pytest.mark.parametrize(
@@ -1215,9 +1322,7 @@ def test_maintenance_daily_scheduled_refuses_an_unprovable_darwin_identity(
     """A failed or odd identity probe fails the run; it never silently counts as a fleet host."""
     bin_stub, home, log = _daily_env(tmp_path)
     _make_stub(bin_stub, "sysctl", sysctl_body)
-    proc = _run_daily(
-        bin_stub, home, {"DOTFILES_MAINTENANCE_HOUR": str(_current_hour())}
-    )
+    proc = _run_daily(bin_stub, home, {})
     assert proc.returncode == 1
     assert message in proc.stderr
     assert not log.exists()
@@ -1254,6 +1359,102 @@ def test_agentsview_retention_dry_run_wins_over_apply(tmp_path: Path) -> None:
     assert not any("--yes" in line for line in runs)
 
 
+def _run_retention_with_owner_daemon(
+    tmp_path: Path, today: str, **flags: str
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run the retention task against a stub agentsview whose daemon owns the archive."""
+    bin_stub = tmp_path / "bin"
+    bin_stub.mkdir()
+    log = tmp_path / "agentsview.log"
+    av = _make_stub(
+        bin_stub,
+        "agentsview",
+        f'printf "%s\\n" "$*" >> "{log}"\n'
+        'case "$*" in\n'
+        '"daemon status") printf "agentsview running\\n  pid:     4242\\n" ;;\n'
+        '"session list"*) echo \'{"total": 7}\' ;;\n'
+        '"session prune"*) echo "fatal: refusing to write directly" >&2; exit 1 ;;\n'
+        "esac\n",
+    )
+    _make_stub(bin_stub, "mise", f'echo "{av}"')
+    # Pin "today" so the deferral date in the task never makes these cases rot.
+    _make_stub(
+        bin_stub,
+        "date",
+        f'if [[ "$*" == "+%Y-%m-%d" ]]; then echo "{today}"; else exec /bin/date "$@"; fi',
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    proc = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "maintenance" / "agentsview-retention")],
+        env={"HOME": str(home), "PATH": f"{bin_stub}:/usr/bin:/bin", **flags},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc, log.read_text(encoding="utf-8").splitlines()
+
+
+def test_agentsview_retention_defers_while_a_daemon_owns_the_archive(
+    tmp_path: Path,
+) -> None:
+    """An applying run never writes past the owning daemon; inside the deferral it says so and passes."""
+    proc, calls = _run_retention_with_owner_daemon(
+        tmp_path, "2000-01-01", usage_apply="true"
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "BLOCKED: agentsview-retention" in proc.stdout
+    assert "pid 4242" in proc.stdout
+    assert "DEFERRED until" in proc.stdout
+    assert not any(c.startswith(("session prune", "db compact")) for c in calls), calls
+
+
+def test_agentsview_retention_fails_once_the_deferral_has_ended(
+    tmp_path: Path,
+) -> None:
+    """After the declared date the blocked prune is a failure again, still without a write."""
+    proc, calls = _run_retention_with_owner_daemon(
+        tmp_path, "9999-12-31", usage_apply="true"
+    )
+    assert proc.returncode == 1
+    assert "BLOCKED: agentsview-retention" in proc.stdout
+    assert "DEFERRED" not in proc.stdout
+    assert "deferral for a daemon-owned archive ended" in proc.stderr
+    assert not any(c.startswith(("session prune", "db compact")) for c in calls), calls
+
+
+def test_agentsview_retention_fails_when_a_stopped_daemon_owns_the_archive_again(
+    tmp_path: Path,
+) -> None:
+    """The deliberate stop-prune-restart run never reports a deferral as success."""
+    proc, calls = _run_retention_with_owner_daemon(
+        tmp_path, "2000-01-01", usage_apply="true", usage_daemon_stopped="true"
+    )
+    assert proc.returncode == 1
+    assert "DEFERRED" not in proc.stdout
+    assert "owns the archive again" in proc.stderr
+    assert not any(c.startswith(("session prune", "db compact")) for c in calls), calls
+
+
+def test_agentsview_retention_preview_reads_through_the_owning_daemon(
+    tmp_path: Path,
+) -> None:
+    """A preview never calls prune (it is refused too); it reports the daemon-side estimates."""
+    proc, calls = _run_retention_with_owner_daemon(
+        tmp_path, "9999-12-31", usage_dry_run="true", usage_apply="true"
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "BLOCKED: agentsview-retention" in proc.stdout
+    if shutil.which("jq", path="/usr/bin:/bin"):
+        assert "estimate: 7 sessions were last active before" in proc.stdout
+        assert any(c.startswith("session list --date-to ") for c in calls), calls
+    else:
+        assert "estimate: unavailable" in proc.stdout
+    assert "db compact --dry-run" in calls
+    assert not any(c.startswith("session prune") for c in calls), calls
+    assert not any("--yes" in c for c in calls), calls
+
+
 def test_host_reclaim_all_rejects_enforce_cap_without_scheduled(
     tmp_path: Path,
 ) -> None:
@@ -1282,31 +1483,63 @@ def test_host_reclaim_all_rejects_enforce_cap_without_scheduled(
 
 
 def test_maintenance_daily_scheduled_applies_both_leaves(tmp_path: Path) -> None:
-    """--scheduled is the schedule's entry point: it must apply, not preview, both leaves."""
+    """--scheduled is the schedule's entry point: with no recorded success it applies both leaves and records the run."""
     bin_stub, home, log = _daily_env(tmp_path)
-    proc = None
-    # Two tries: the hour can tick between reading it and the task's own `date`.
-    for _ in range(2):
-        proc = _run_daily(
-            bin_stub, home, {"DOTFILES_MAINTENANCE_HOUR": str(_current_hour())}
-        )
-        if "!= configured" not in proc.stdout:
-            break
-    assert proc is not None and "!= configured" not in proc.stdout, proc.stdout
+    proc = _run_daily(bin_stub, home, {})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune --apply" in lines
     assert "run maintenance:agentsview-retention --apply" in lines
+    assert "run gh:login-check" in lines
+    record = json.loads(
+        (home / ".local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()[-1]
+    )
+    assert (record["mode"], record["scheduled"], record["outcome"]) == (
+        "apply",
+        True,
+        "ok",
+    )
 
 
-def test_maintenance_daily_scheduled_skips_outside_the_configured_hour(
+def test_maintenance_daily_scheduled_skips_after_a_recent_success(
     tmp_path: Path,
 ) -> None:
+    """A second scheduled trigger after a success (the next hour, or pc's duplicate scheduler) is a no-op."""
     bin_stub, home, log = _daily_env(tmp_path)
-    other = (_current_hour() + 12) % 24
-    proc = _run_daily(bin_stub, home, {"DOTFILES_MAINTENANCE_HOUR": str(other)})
-    assert "SKIP: maintenance:daily --scheduled" in proc.stdout
-    assert "!= configured" in proc.stdout
+    assert _run_daily(bin_stub, home, {}).returncode == 0
+    log.unlink()
+    proc = _run_daily(bin_stub, home, {})
+    assert proc.returncode == 0
+    assert "SKIP: maintenance:daily --scheduled (not due:" in proc.stdout
     assert not log.exists()
+
+
+def test_maintenance_daily_records_a_failed_leaf_and_runs_the_rest(
+    tmp_path: Path,
+) -> None:
+    """One failing leaf fails the run, the other leaves still run, and the record names the failed step."""
+    bin_stub, home, log = _daily_env(tmp_path)
+    _make_stub(
+        bin_stub,
+        "mise",
+        f'printf "%s\\n" "$*" >> "{log}"\ncase "$*" in *host:prune*) echo "mise ERROR denied" >&2; exit 1 ;; esac\nexit 0',
+    )
+    proc = _run_daily(bin_stub, home, {})
+    assert proc.returncode == 1
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert "run maintenance:agentsview-retention --apply" in lines
+    assert "run gh:login-check" in lines
+    record = json.loads(
+        (home / ".local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()[-1]
+    )
+    assert record["outcome"] == "failed"
+    assert record["errors"] == [
+        {"code": "STEP_FAILED", "step": "host:prune", "message": "mise ERROR denied"}
+    ]
 
 
 @pytest.mark.parametrize("flag", ["usage_scheduled", "usage_apply"])
@@ -1321,10 +1554,9 @@ def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
         {
             flag: "true",
             "usage_dry_run": "true",
-            "DOTFILES_MAINTENANCE_HOUR": str(_current_hour()),
         },
     )
-    assert "!= configured" not in proc.stdout, proc.stdout
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune" in lines
     assert "run maintenance:agentsview-retention" in lines

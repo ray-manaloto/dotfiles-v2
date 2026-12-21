@@ -1,0 +1,21 @@
+[
+  {
+    "guest": "proj-knowledge-base-v2",
+    "home_binds": ["dev/kb.noindex"],
+    "state_dirs": {
+      "KB_STATE": "kb",
+      "OPENWIKI_CONFIG_DIR": "openwiki",
+      "CBM_CACHE_DIR": "codebase-memory-mcp",
+      "QMD_CONFIG_DIR": "qmd/config"
+    },
+    "state_files": {
+      "INDEX_PATH": "qmd/cache/index.sqlite"
+    },
+    "env": {
+      "QMD_HOST": "127.0.0.1",
+      "QMD_ALLOWED_HOSTS": "127.0.0.1:{KB_QMD_PORT}"
+    },
+    "tools": ["npm:@tobilu/qmd"],
+    "daemons": [{ "config": "/project/pitchfork.toml", "dir": "/project", "daemon": "qmd-hub" }]
+  }
+]

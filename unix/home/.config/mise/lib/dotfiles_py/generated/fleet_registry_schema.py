@@ -3,7 +3,15 @@
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+)
 
 
 class FleetHost(StrEnum):
@@ -68,6 +76,42 @@ class FleetWorkload(BaseModel):
     """
 
 
+class FleetAdmission(BaseModel):
+    """
+    Resource thresholds for admitting work (gate:slot lanes and agents:launch tabs). Admission is resource-based, never a count of agents: `mise run gate:slot --status` shows the verdict. A held task stays queued.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    psi_cpu_max: Annotated[StrictFloat, Field(ge=0.0)]
+    """
+    Hold while Linux CPU PSI some avg10 is at or above this percent.
+    """
+    psi_mem_max: Annotated[StrictFloat, Field(ge=0.0)]
+    """
+    Hold while Linux memory PSI some avg10 is at or above this percent.
+    """
+    mem_level_max: Annotated[StrictFloat, Field(ge=0.0)]
+    """
+    Hold while the macOS memory pressure level is at or above this (4 = critical).
+    """
+    cpu_available_min: Annotated[StrictFloat, Field(ge=0.0)]
+    """
+    Hold while macOS idle plus nice CPU is below this percent.
+    """
+    mem_available_min: Annotated[StrictFloat, Field(ge=0.0, le=100.0)]
+    """
+    gate:slot holds while Linux available memory (MemAvailable, narrowed by a cgroup v2 memory.max) is below this percent of the total.
+    """
+    load_factor: Annotated[StrictFloat, Field(ge=0.0)]
+    """
+    agents:launch holds while the 1-minute load average exceeds this multiple of the core count.
+    """
+
+
 class FleetRetention(BaseModel):
     """
     Retention policy that host:reclaim applies with built-in prune tools.
@@ -92,7 +136,7 @@ class FleetRetention(BaseModel):
     """
     build_cache_max_used_gb: Annotated[StrictInt, Field(ge=1)]
     """
-    BuildKit cache size cap (`docker buildx prune --max-used-space`), least recently used first; it can take records younger than the age bound, so it runs only on an interactive --apply, or on a scheduled run with --enforce-cap when disk use is at or above disk_warn_percent.
+    BuildKit cache size cap (`docker buildx prune --max-used-space`), least recently used first; it can take records younger than the age bound, so it runs only on an interactive --apply, on a scheduled run with --enforce-cap when disk use is at or above disk_warn_percent, or on a scheduled run with --cap-now (the pc:update window) at any disk use. pc's post-build cleanup caps at the same value.
     """
     tart_cache_older_than_days: Annotated[StrictInt, Field(ge=1)]
     """
@@ -120,4 +164,5 @@ class FleetRegistry(BaseModel):
     )
     field_schema: Annotated[StrictStr, Field(alias="$schema", min_length=1)]
     retention: FleetRetention
+    admission: FleetAdmission
     workloads: Annotated[list[FleetWorkload], Field(min_length=1)]

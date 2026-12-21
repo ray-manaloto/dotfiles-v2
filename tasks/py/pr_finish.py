@@ -46,11 +46,37 @@ import tomllib
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import main_checkout_ff
+
 OWNER_EMAIL = "1428022+sortakool@users.noreply.github.com"
 # The repository this script runs from: the verified export under `dotfiles-sanctioned`, else the checkout already
 # running this code. Every nested task resolves from here (hk step sanctioned-pinned-mise).
 TRUSTED_ROOT = Path(__file__).resolve().parents[2]
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
+# Direct pr:land, the Herdr worker and guest recovery run the same live doctor.
+LAND_ENV_KEYS = (
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "PATH",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+    "XDG_DATA_HOME",
+    "SSH_AUTH_SOCK",
+    "MISE_ENV",
+    "MISE_DATA_DIR",
+    "MISE_CACHE_DIR",
+    "CLAUDE_CONFIG_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "container",
+    "DOTFILES_LOCKSTEP_HOLD",
+)
 PROPOSAL_KEYS = (
     "dedup_key",
     "title",
@@ -121,6 +147,12 @@ def run(
         raise Fail(f"`{' '.join(argv[:4])}` timed out after {timeout}s") from None
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()[:600]
+        if argv[:5] == mise_run("pr:land") or (
+            len(argv) > 1
+            and argv[0] == "bash"
+            and argv[1].endswith("/tasks/pr/land-after")
+        ):
+            detail = (proc.stdout + proc.stderr).strip()
         raise Fail(f"`{' '.join(argv[:4])}` exited {proc.returncode}: {detail}")
     if echo_stderr and proc.stderr.strip():
         sys.stderr.write(proc.stderr)
@@ -157,6 +189,25 @@ def gh_pages(endpoint: str) -> list:
     for page in json_stream(run(["gh", "api", "--paginate", endpoint])):
         items.extend(page if isinstance(page, list) else [page])
     return items
+
+
+SYNC_REPO = "ray-manaloto/dotfiles-v2"  # the repository whose merges the lock-step receipts prove
+
+
+def red_sync_gate(args, repo: dict) -> str:
+    """Refuse to merge while main's last lock-step sync is red (#939; decision logic in sync_red.py).
+
+    Returns the override line (empty when no override was used) for the durable review notes."""
+    if args.base != "main" or repo.get("name") != SYNC_REPO:
+        return ""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import sync_red
+
+    allowed, line = sync_red.gate(args.red_sync_run, args.red_sync_reason)
+    if not allowed:
+        raise Fail(line)
+    say(line)
+    return line if line.startswith("RED-SYNC OVERRIDE") else ""
 
 
 def soft_fail(args, msg: str) -> None:
@@ -516,28 +567,23 @@ def detect_repo(args) -> dict:
 
 
 def resolve_plan_id(root: str) -> str:
-    """PLAN_ID from the worktree's mise.local.toml first, then the inherited environment."""
+    """Only the worktree pin identifies the plan to close."""
     local = Path(root) / "mise.local.toml"
-    if local.is_file():
-        try:
-            data = tomllib.loads(local.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise Fail(f"cannot parse {local.name}: {exc}") from None
-        pinned = (data.get("env") or {}).get("PLAN_ID")
-        if isinstance(pinned, str) and pinned.strip():
-            inherited = os.environ.get("PLAN_ID", "")
-            if inherited and inherited != pinned:
-                say(
-                    f"PLAN_ID {pinned} from the worktree's mise.local.toml "
-                    f"(ignoring inherited {inherited})"
-                )
-            return pinned.strip()
-    plan_id = os.environ.get("PLAN_ID", "").strip()
-    if not plan_id:
-        raise Fail(
-            "PLAN_ID is not set; run from the task worktree (mise.local.toml pins it)"
+    try:
+        data = tomllib.loads(local.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise Fail(f"cannot read PLAN_ID from {local.name}: {exc}") from None
+    env = data.get("env")
+    pinned = env.get("PLAN_ID") if isinstance(env, dict) else None
+    if not isinstance(pinned, str) or not re.fullmatch(
+        r"[A-Za-z0-9_][A-Za-z0-9._-]*", pinned
+    ):
+        raise Fail("mise.local.toml must pin a valid PLAN_ID")
+    if os.environ.get("PLAN_ID") not in (None, "", pinned):
+        sys.stderr.write(
+            f"PLAN_ID {pinned} from the worktree's mise.local.toml (ignoring inherited value)\n"
         )
-    return plan_id
+    return pinned
 
 
 def local_preflight(args, root: str) -> None:
@@ -566,7 +612,7 @@ def pr_view(args, repo: str) -> dict:
             "-R",
             repo,
             "--json",
-            "state,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,mergeCommit,url,isCrossRepository,files,commits",
+            "state,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,mergeCommit,url,isCrossRepository,files,commits,author",
         ]
     )
 
@@ -586,19 +632,31 @@ def check_pr(args, view: dict, repo: str) -> tuple:
     if state != "OPEN":
         raise Fail(f"PR #{args.pr} is {state}, not OPEN")
     upper = args.base != "main"
-    checks = gh_json(
-        [
-            "pr",
-            "checks",
-            str(args.pr),
-            "-R",
-            repo,
-            *([] if upper else ["--required"]),
-            "--json",
-            "name,bucket,state",
-        ]
-    )
-    if upper:
+    checks_argv = [
+        "pr",
+        "checks",
+        str(args.pr),
+        "-R",
+        repo,
+        "--json",
+        "name,bucket,state",
+    ]
+    declared = upper  # judge the checks the repository declares in .shipkit.toml, not GitHub's required set
+    try:
+        checks = gh_json([*checks_argv, *([] if upper else ["--required"])])
+    except Fail as exc:
+        # A project repository on the free plan cannot hold rulesets, so GitHub has no required checks for it: its guest
+        # PRs are judged on the checks its own .shipkit.toml declares (the stack-parent rule), each must exist and pass.
+        if upper or "no required checks reported" not in str(exc):
+            raise
+        if not (args.guest and guest_module().project_repo(args.guest)):
+            raise
+        say(
+            f"{repo} reports no required checks; judging its .shipkit.toml required_checks"
+        )
+        checks = gh_json(checks_argv)
+        declared = True
+    if declared:
         # Stack parents normally have no ruleset. Require the same named CI jobs
         # as pr:ship; GitHub also enforces any protection on the target branch.
         config = run(
@@ -613,13 +671,15 @@ def check_pr(args, view: dict, repo: str) -> tuple:
         try:
             required = tomllib.loads(config)["ship"]["required_checks"]
         except (KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
-            raise Fail(f"cannot read configured stack checks: {exc}") from exc
+            raise Fail(f"cannot read configured required checks: {exc}") from exc
         if (
             not isinstance(required, list)
             or not required
             or not all(isinstance(name, str) and name for name in required)
         ):
-            raise Fail("missing configured required checks for the stack parent")
+            raise Fail(
+                "missing configured required checks (.shipkit.toml [ship] required_checks)"
+            )
         checks = [c for c in checks if c.get("name") in required]
         missing = set(required) - {c["name"] for c in checks}
         if missing:
@@ -744,7 +804,8 @@ def bot_comment_gate(args, issue_comments: list, review_comments: list) -> None:
             args,
             f"{len(open_ones)} bot comment(s) not addressed: {listing}. Fix or reply to "
             "them (reply with `~/.local/bin/dotfiles-sanctioned gh:reply --pr N --comment-id ID --body-file F` "
-            "or `--issue N --body-file F`; see docs/shipping/pr-finish.md), then re-run with "
+            "or `--issue N --body-file F`, adding `--repo ray-manaloto/<name>` outside that repository's checkout; "
+            "see docs/shipping/pr-finish.md), then re-run with "
             "--ack-comments <id,...> for each one you triaged",
         )
     elif pending:
@@ -805,9 +866,39 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
         return {"kind": "skipped", "detail": "private repository (no patches are sent)"}
     if view.get("isCrossRepository"):
         return {"kind": "skipped", "detail": "fork PR (the workflow declines forks)"}
+    # gh pr view spells the workflow's ray-manaloto-mise-upgrade[bot] as an App.
+    # Do not dispatch a paid fallback for a deliberately skipped automatic review.
+    author = view.get("author") or {}
+    if (
+        author.get("is_bot") is True
+        and author.get("login") == "app/ray-manaloto-mise-upgrade"
+    ):
+        return {"kind": "skipped", "detail": "mise upgrade worker PR (D61)"}
     paths = [f.get("path", "") for f in view.get("files") or []]
     if paths and len(paths) < 100 and all(openai_ignores(p) for p in paths):
         return {"kind": "skipped", "detail": "docs-only change (workflow paths filter)"}
+    if args.guest and guest_module().project_repo(args.guest):
+        # The review workflow is dotfiles-v2's; a project repository may not have it (a failed lookup refuses).
+        listed = gh_json(
+            [
+                "workflow",
+                "list",
+                "-R",
+                repo["name"],
+                "--all",
+                "--limit",
+                "1000",
+                "--json",
+                "path",
+            ]
+        )
+        if f".github/workflows/{OPENAI_WORKFLOW}" not in {
+            w.get("path") for w in listed
+        }:
+            return {
+                "kind": "skipped",
+                "detail": f"{repo['name']} has no {OPENAI_WORKFLOW} workflow",
+            }
     out = gh_json(
         [
             "api",
@@ -874,10 +965,18 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
         return verdict
     # The run list can lag the dispatch response. Concurrent finishers and
     # retries in this checkout must watch the same run through that window.
-    git_dir = Path(
-        run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()
-    )
-    marker = git_dir / f"pr-review-{args.pr}-{args.sha}.run"
+    if args.guest and guest_module().project_repo(args.guest):
+        # No dotfiles-v2 checkout is involved: the marker lives in the state directory, named by repository.
+        git_dir = state_dir() / "review-dispatch"
+        git_dir.mkdir(parents=True, exist_ok=True)
+        marker = git_dir / f"{repo['name'].replace('/', '-')}-{args.pr}-{args.sha}.run"
+    else:
+        git_dir = Path(
+            run(
+                ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
+            ).strip()
+        )
+        marker = git_dir / f"pr-review-{args.pr}-{args.sha}.run"
     with marker.open("a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         handle.seek(0)
@@ -1235,7 +1334,8 @@ def guest_step(args, guest, argv: list, label: str) -> str:
         return ""
     say(f"running in guest {guest.name}: {label}")
     out = guest_call(guest.run_task, task, in_worktree=task[0] == "pr:land")
-    for line in out.strip().splitlines()[-12:]:
+    lines = out.strip().splitlines()
+    for line in lines if task[0] == "pr:land" else lines[-12:]:
         say(f"  [{guest.name}] {line}")
     return out
 
@@ -1246,56 +1346,21 @@ def main_root_of_cwd() -> str:
 
 
 def main_checkout_preflight(args, main_root: str) -> None:
-    """The Mac main checkout must be able to fast-forward after the merge: on main and clean."""
-    branch = run(["git", "-C", main_root, "rev-parse", "--abbrev-ref", "HEAD"]).strip()
-    if branch != "main":
-        soft_fail(
-            args,
-            f"the main checkout {main_root} is on {branch}, not main; it cannot fast-forward",
-        )
-    dirty = run(["git", "-C", main_root, "status", "--porcelain"]).strip()
-    if dirty:
-        soft_fail(
-            args,
-            f"the main checkout {main_root} is not clean ({len(dirty.splitlines())} path(s))",
-        )
+    """The Mac main checkout must be able to fast-forward after the merge: on main and clean (main_checkout_ff)."""
+    reason = main_checkout_ff.refusal(main_root, "main")
+    if reason:
+        soft_fail(args, reason)
     if args.dry_run:
         say(
             "dry run: not fetching origin/main; the Mac fast-forward is checked against it in a real run"
         )
         return
-    run(
-        [
-            "git",
-            "-C",
-            main_root,
-            "-c",
-            "core.hooksPath=/dev/null",
-            "fetch",
-            "-q",
-            "--no-tags",
-            "origin",
-            "+refs/heads/main:refs/remotes/origin/main",
-        ]
-    )
-    behind = subprocess.run(
-        [
-            "git",
-            "-C",
-            main_root,
-            "merge-base",
-            "--is-ancestor",
-            "HEAD",
-            "refs/remotes/origin/main",
-        ],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-    )
-    if behind.returncode != 0:
-        soft_fail(
-            args,
-            f"the main checkout {main_root} has commits origin/main lacks; it cannot fast-forward",
-        )
+    failed = main_checkout_ff.fetch(main_root, "main")
+    if failed:
+        raise Fail(failed)
+    reason = main_checkout_ff.refusal(main_root, "main", "refs/remotes/origin/main")
+    if reason:
+        soft_fail(args, reason)
 
 
 def refresh_uv(args, main_root: str, env: dict) -> None:
@@ -1344,6 +1409,7 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
         ],
         label="fetch origin main",
     )
+    tip = "refs/remotes/origin/main"
     if not args.dry_run:
         tip = run([*git, "rev-parse", "refs/remotes/origin/main"]).strip()
         held = subprocess.run(
@@ -1353,16 +1419,35 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
         )
         if held.returncode != 0:
             raise Fail(f"merge commit {msha} is not on the fetched origin/main {tip}")
+    # The fast-forward makes the new min_version live (~/.config/mise resolves into this checkout): move this host's mise
+    # binary to it first, or stop before anything changes (#1004 B3).
+    run_step(
+        args,
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(Path(__file__).resolve().parent / "mise_host_floor.py"),
+            "ensure",
+            "--repo",
+            main_root,
+            "--ref",
+            tip,
+        ],
+        label="mise host floor (binary meets the incoming min_version)",
+        echo_stderr=True,
+    )
     if not args.dry_run:
-        # The preflight ran before the gates: the checkout must still be main and clean right before it moves.
-        now = run([*git, "rev-parse", "--abbrev-ref", "HEAD"]).strip()
-        if now != "main" or run([*git, "status", "--porcelain"]).strip():
+        # The preflight ran before the gates and the floor step can take minutes: the checkout must still be main and clean
+        # immediately before it moves.
+        reason = main_checkout_ff.refusal(main_root, "main")
+        if reason:
             raise Fail(
-                f"the main checkout changed during the finish (on {now}, or dirty); fast-forward it by hand"
+                f"the main checkout changed during the finish ({reason}); fast-forward it by hand"
             )
     run_step(
         args,
-        [*git, "merge", "--ff-only", "refs/remotes/origin/main"],
+        [*git, "merge", "--ff-only", tip],
         label="fast-forward the main checkout",
     )
     if not args.dry_run:
@@ -1372,24 +1457,7 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
                 f"the main checkout is at {head}, not the fetched origin/main {tip} "
                 "(unpublished commits on main?); not running the post-land steps"
             )
-    keep = (
-        "HOME",
-        "USER",
-        "LOGNAME",
-        "PATH",
-        "TMPDIR",
-        "LANG",
-        "LC_ALL",
-        "XDG_CONFIG_HOME",
-        "XDG_STATE_HOME",
-        "XDG_RUNTIME_DIR",
-        "XDG_DATA_HOME",
-        "SSH_AUTH_SOCK",
-        "MISE_ENV",
-        "container",
-        "DOTFILES_LOCKSTEP_HOLD",
-    )
-    clean = {k: os.environ[k] for k in keep if os.environ.get(k)}
+    clean = {k: os.environ[k] for k in LAND_ENV_KEYS if os.environ.get(k)}
     clean["MISE_YES"] = "1"
     run_step(
         args,
@@ -1399,13 +1467,26 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
         echo_stderr=True,
     )
     refresh_uv(args, main_root, clean)
-    run_step(
+    if not args.dry_run:
+        try:
+            run(
+                ["mise", "-C", main_root, "deps", "bun"],
+                cwd=main_root,
+                env=clean,
+                timeout=300,
+            )
+        except (OSError, Fail) as exc:
+            say(
+                f"WARNING: could not refresh main's workflow doctor dependencies ({exc})"
+            )
+    land_output = run_step(
         args,
         ["bash", f"{main_root}/tasks/pr/land-after", main_root],
         label="land-after (host trust, lock-step sync, dotfiles check)",
         env=clean,
         echo_stderr=True,
     )
+    sys.stdout.write(land_output)
     if args.dry_run:
         say(
             f"would print the merge sha and `git -C {main_root}` branch/head after land"
@@ -1440,11 +1521,13 @@ def main(argv: list) -> int:
     ap.add_argument("--allow-openai-findings", action="store_true")
     ap.add_argument("--skip-openai-review", action="store_true")
     ap.add_argument("--openai-review-reason", default="")
+    ap.add_argument("--red-sync-run", default="")
+    ap.add_argument("--red-sync-reason", default="")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument(
         "--guest",
         default="",
-        help="Where the task worktree lives when the PR was shipped from a guest: vm, ctr-pc or ctr-mac",
+        help="Where the task worktree lives when the PR was shipped from a guest: vm, ctr-pc, ctr-mac or proj-<repo> (a project container on pc)",
     )
     args = ap.parse_args(argv)
     try:
@@ -1482,6 +1565,8 @@ def validate_args(args) -> list:
         )
     if reason.startswith("-"):
         raise Fail("--openai-review-reason must not start with '-'")
+    if bool(args.red_sync_run) != bool(args.red_sync_reason.strip()):
+        raise Fail("--red-sync-run and --red-sync-reason go together")
     return proposals
 
 
@@ -1492,19 +1577,28 @@ def read_guest(args, proposals: list):
     main checkout was left to finish.
     """
     mod = guest_module()
+    project = mod.project_repo(args.guest)
+    if project and args.repo and args.repo.lower() != project:
+        raise Fail(
+            f"guest {args.guest} is the project guest of {project}, not --repo {args.repo}"
+        )
+    if project:
+        args.repo = project  # the guest name designates the repository; the cwd is not consulted
     repo = detect_repo(args)
     view = pr_view(args, repo["name"])
     branch = view.get("headRefName") or ""
     if not branch.startswith("wt/"):
         raise Fail(f"PR #{args.pr} head {branch!r} is not a wt/* task branch")
-    main_root = main_root_of_cwd()
-    origin = run(["git", "-C", main_root, "remote", "get-url", "origin"]).strip()
-    if mod.repo_from_url(origin) != repo["name"].lower():
-        raise Fail(
-            f"the main checkout {main_root} is not a checkout of {repo['name']}; run pr:finish --guest from that repository"
-        )
-    if args.base == "main":
-        main_checkout_preflight(args, main_root)
+    main_root = ""
+    if not project:
+        main_root = main_root_of_cwd()
+        origin = run(["git", "-C", main_root, "remote", "get-url", "origin"]).strip()
+        if mod.repo_from_url(origin) != repo["name"].lower():
+            raise Fail(
+                f"the main checkout {main_root} is not a checkout of {repo['name']}; run pr:finish --guest from that repository"
+            )
+        if args.base == "main":
+            main_checkout_preflight(args, main_root)
     guest = guest_call(mod.Guest, args.guest, TRUSTED_ROOT, repo["name"])
     entry = guest_call(guest.discover, branch)
     if entry is None:
@@ -1516,6 +1610,9 @@ def read_guest(args, proposals: list):
             and args.base == "main"
             and guest_call(guest.landed, branch, msha)
         ):
+            if project:
+                say(f"{branch} already landed in guest {args.guest}; nothing is left")
+                return None, 0
             say(
                 f"{branch} already landed in guest {args.guest}; only the main checkout is left"
             )
@@ -1531,7 +1628,11 @@ def read_guest(args, proposals: list):
             f"the guest worktree is not clean (e.g. `{state['dirty'].splitlines()[0]}`)",
         )
     facts = guest_call(
-        guest.facts, args.sha, state["plan_id"], view.get("state") != "MERGED"
+        guest.facts,
+        args.sha,
+        state["plan_id"],
+        # The Stage 1/2 receipts are dotfiles-v2's shipping protocol; a project repository ships under its own gates.
+        view.get("state") != "MERGED" and not project,
     )
     if facts["plan"] is None:
         raise Fail(
@@ -1547,6 +1648,11 @@ def read_guest(args, proposals: list):
         soft_fail(
             args,
             f"guest {args.guest} has no mise task {', '.join(missing)}; the merge would strand the learn and land steps",
+        )
+    if project and not facts["wt_land"]:
+        soft_fail(
+            args,
+            f"guest {args.guest}'s worktree has no mise task pr:land, which a project guest runs from the worktree after the merge",
         )
     if facts["main_ahead"]:
         soft_fail(
@@ -1671,6 +1777,7 @@ def finish(args) -> int:
         say("WARNING (a real run would refuse): " + msg)
     merged, view = check_pr(args, view, repo["name"])
     openai_note = ""
+    override_note = ""
     if first_commit_ns(view) is None:
         msg = (
             f"PR #{args.pr} has no usable commit timestamp, so pr:land's review window "
@@ -1681,7 +1788,15 @@ def finish(args) -> int:
         say("WARNING (a real run would refuse): " + msg)
     if not merged:
         try:
-            if guest:
+            override_note = red_sync_gate(args, repo)
+        except Fail as exc:
+            soft_fail(args, str(exc))
+        try:
+            if guest and guest_module().project_repo(args.guest):
+                say(
+                    f"{repo['name']} ships under its own gates: no dotfiles-v2 Stage 1/2 merge receipt is required"
+                )
+            elif guest:
                 if receipt is None or receipt:
                     raise Fail(receipt or "the guest merge-receipt check did not run")
             else:
@@ -1719,6 +1834,13 @@ def finish(args) -> int:
     def step(argv: list, cwd: str | None = None, label: str = "") -> str:
         if guest and argv[:2] == ["mise", "-C"]:
             return guest_step(args, guest, argv, label or " ".join(argv[4:7]))
+        if label == "pr:land":
+            env = dict(
+                os.environ, MISE_YES="1", PLAN_ID=plan_id, SHIPKIT_PLAN_ID=plan_id
+            )
+            out = run_step(args, argv, cwd=cwd, label=label, env=env, echo_stderr=True)
+            sys.stdout.write(out)
+            return out
         return run_step(args, argv, cwd=cwd, label=label)
 
     if not merged:
@@ -1757,6 +1879,10 @@ def finish(args) -> int:
                     raise Fail(
                         "the guest worktree changed while the gates ran; nothing was merged, re-run pr:finish"
                     )
+            try:  # the bot and review gates took minutes: read the receipts again right before the merge request
+                override_note = red_sync_gate(args, repo) or override_note
+            except Fail as exc:
+                soft_fail(args, str(exc))
             try:
                 step(
                     merge_argv(args.pr, repo["name"], args.sha, queue["enabled"]),
@@ -1805,7 +1931,9 @@ def finish(args) -> int:
         outcome = "proposed" if proposals else "no_new_proposals"
         tail = ": " + args.reason.strip() if args.reason else ""
         step_text = f"pr:finish #{args.pr} ({args.sha[:7]}){tail}"
-        notes = " ".join(p for p in (args.reason.strip(), openai_note) if p)
+        notes = " ".join(
+            p for p in (args.reason.strip(), openai_note, override_note) if p
+        )
         step(
             review_argv(
                 plan_key,
@@ -1862,7 +1990,15 @@ def finish(args) -> int:
     if args.base != "main":
         say(f"Stack parent {args.base}; pr:land deferred until the stack reaches main.")
         return 0
-    step(mise_run("pr:land", "--pr", str(args.pr)), cwd=root, label="pr:land")
+    land_error = None
+    try:
+        step(mise_run("pr:land", "--pr", str(args.pr)), cwd=root, label="pr:land")
+    except Fail as exc:
+        if not guest:
+            raise
+        # Only proceed if the independent checks below confirm the guest already landed.
+        sys.stderr.write(f"{exc}\n")
+        land_error = exc
 
     if guest:
         msha = ""
@@ -1886,7 +2022,17 @@ def finish(args) -> int:
                     f"pr:land ran in guest {args.guest} but {branch} remains or {msha} is not on its main; "
                     "re-run pr:finish after fixing the guest"
                 )
-        return finish_main_checkout(args, main_root, msha)
+        # A project guest has no dotfiles main checkout here: its own pr:land fast-forwarded its main and ran its hooks.
+        result = (
+            0
+            if guest_module().project_repo(args.guest)
+            else finish_main_checkout(args, main_root, msha)
+        )
+        if land_error:
+            raise Fail(
+                "guest land reported failure after the merge; see full output above"
+            )
+        return result
 
     # The worktree is gone after a real land; read everything from the main checkout.
     if args.dry_run:

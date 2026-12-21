@@ -95,65 +95,106 @@ timeout = "120s"
 hint = "Inspect a named plugin with `agy plugin validate ~/.gemini/config/plugins/<name> --strict --json`; reinstall it with `agy plugin install` if files are broken. Details: `mise run doctor:explain agy-plugin-validate`."
 
 [doctor.checks.agy-statusline-cpu-budget]
-description = "agy-statusline renders within its 25 ms CPU budget and a 250 ms wall bound that catches blocking (one call must meet both, in any of up to 8 windows of 15 calls 10 s apart and a 75 s deadline so transient sibling-guest load cannot fail it); SKIP while gate:slot reports the host busy or jq is absent"
+description = "agy-statusline costs under 10 bare jq launches of CPU (each call divided by the `jq -n 1` launches run just before and after it, median of 15, so host load cancels out) and its fastest call returns within a 250 ms wall bound that catches blocking, in any window measured (up to 3); SKIP when jq is absent"
 timeout = "120s"
 run = '''
 set -eu
-status=$(mise run gate:slot --status 2>&1 || true)
-case $status in
-*"admission: open"* | "") ;;
-*"admission:"*) echo "SKIP agy-statusline-cpu-budget: host busy (gate:slot admission closed)"; exit 0 ;;
-esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # The renderer runs with a scratch HOME, so hand it a real jq binary, not a mise shim.
 if [ -x /usr/bin/jq ]; then jq_bin=/usr/bin/jq; else jq_bin=$(mise which jq 2>/dev/null || command -v jq || echo /usr/bin/jq); fi
-JQ_DIR=$(dirname "$jq_bin") AGY_STATUSLINE="$PWD/unix/home/.local/bin/agy-statusline" TMP="$tmp" python3 -I -B - <<'PY'
-import json, os, resource, subprocess, sys, time
+JQ_BIN="$jq_bin" AGY_STATUSLINE="$PWD/unix/home/.local/bin/agy-statusline" TMP="$tmp" python3 -I -B - <<'PY'
+import json, os, resource, statistics, subprocess, sys, time
+# CPU time is not a property of the script alone: on a busy host the same 32.7 M user instructions took 12 ms idle
+# and 20 to 44 ms loaded (clock 4.0 -> 2.5 GHz, SMT sharing), while load average and cpu pressure still read idle
+# (measured 2026-12-19, #1004). So the budget is relative: every renderer call is divided by the mean of two bare
+# `jq -n 1` launches, one just before and one just after it, which slow by the same factor, and the window's
+# figure is the median of those 15 ratios (cheapest-over-cheapest swung 7.1 to 12.0 on a loaded Mac, where a
+# short launch finds a fast core more often than the renderer does; the median of pairs stayed 6.8 to 7.6).
+# Measured 5.1 to 8.0 launches across the Mac, the VM, the Linux host and x86 and arm64 guests, idle and with
+# twice as many busy loops as CPUs; the old 25 ms was 10.6 to 28 launches there. One extra command substitution
+# adds 0.5 to 2.
+BUDGET_JQ_LAUNCHES = 10.0
+WALL_MS = 250.0  # absolute, fastest call: under 110 ms measured under that load; a blocking 0.3 s call is 314 ms or more
 tmp = os.environ["TMP"]
-env = {"HOME": tmp, "XDG_CACHE_HOME": tmp + "/cache", "HERDR_USAGE_AGY_CACHE": tmp + "/cache/q.json", "PATH": os.environ["JQ_DIR"] + ":" + os.environ["PATH"]}
+jq = os.environ["JQ_BIN"]
+env = {"HOME": tmp, "XDG_CACHE_HOME": tmp + "/cache", "HERDR_USAGE_AGY_CACHE": tmp + "/cache/q.json", "PATH": os.path.dirname(jq) + ":" + os.environ["PATH"]}
 payload = json.dumps({"conversation_id": "12345678-abcd-ef01-2345-6789abcdef01", "model": {"id": "m", "display_name": "M"}, "agent_state": "working", "context_window": {"context_window_size": 1048576, "used_percentage": 24.22, "current_usage": {"input_tokens": 200000}}, "quota": {"gemini-5h": {"remaining_fraction": 0.65, "reset_time": "2026-11-30T20:00:00Z"}}})
-calls = []  # (cpu ms, wall ms) of one invocation, kept paired
-# Parallel guests slow every process, CPU time included (SMT, caches, clocks: 12 ms renders measured 25-35 ms
-# while four sibling doctors ran). That load is transient, so a window of 15 calls that misses the budget is
-# retried after a pause, up to 8 windows. Every call is bounded to 5 s and no call or window starts after the
-# 75 s deadline, so the check ends within about 80 s of its start, leaving 40 s of the 120 s timeout for the gate:slot probe. A statusline that is genuinely slow or
-# blocking misses in every window.
-deadline = time.monotonic() + 75
-for window in range(8):
-    window_start = len(calls)
+def measure(argv):
+    # (child cpu ms, wall ms, stdout) of one invocation; a call that blocks for 5 s has no cpu figure and is a wall miss
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    t0 = time.perf_counter()
+    try:
+        out = subprocess.run(argv, cwd=tmp, env=env, input=payload, text=True, capture_output=True, check=True, timeout=5).stdout
+    except subprocess.TimeoutExpired:
+        return None, 5000.0, ""
+    wall_ms = (time.perf_counter() - t0) * 1000
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return (after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime) * 1000, wall_ms, out
+def launch():
+    # child cpu ms of one bare jq launch, or None when it cannot be measured
+    try:
+        return measure([jq, "-n", "1"])[0] or None
+    except (OSError, subprocess.CalledProcessError):
+        return None
+# A window that misses is measured again, up to 3 windows, so one noisy window cannot fail the check. No call
+# starts after the 60 s deadline, which bounds a renderer that blocks in every call well inside the timeout.
+deadline = time.monotonic() + 60
+total = 0
+passed = False
+windows = 0  # windows that produced a verdict
+verdict = None  # (median jq launches, fastest wall ms) of the last window measured
+for window in range(3):
     if window:
-        time.sleep(10)
+        time.sleep(2)
+    calls = []  # (jq launches, cpu ms, wall ms) per renderer call
     for _ in range(15):
         if time.monotonic() > deadline:
             break
-        before = resource.getrusage(resource.RUSAGE_CHILDREN)
-        t0 = time.perf_counter()
+        ref_before = launch()
         try:
-            out = subprocess.run([os.environ["AGY_STATUSLINE"]], cwd=tmp, env=env, input=payload, text=True, capture_output=True, check=True, timeout=5).stdout
-        except subprocess.TimeoutExpired:
-            calls.append((0.0, 5000.0))  # blocked: counts as a wall miss
-            continue
-        wall_ms = (time.perf_counter() - t0) * 1000
-        after = resource.getrusage(resource.RUSAGE_CHILDREN)
-        calls.append(((after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime) * 1000, wall_ms))
+            cpu_ms, wall_ms, out = measure([os.environ["AGY_STATUSLINE"]])
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print("FAIL agy-statusline-cpu-budget: the renderer did not run cleanly: " + str(exc))
+            sys.exit(1)
+        ref_after = launch()
+        total += 1
         if "jq unavailable" in out:
             print("SKIP agy-statusline-cpu-budget: jq is not runnable by the renderer: " + out.strip())
             sys.exit(0)
-        if "[working]" not in out:
+        if cpu_ms is not None and "[working]" not in out:
             print("FAIL agy-statusline-cpu-budget: unexpected renderer output: " + out.strip())
             sys.exit(1)
-    best = min(calls, key=lambda c: (c[0] >= 25 or c[1] >= 250, c[0]))
-    if best[0] < 25 and best[1] < 250:
+        # a blocked call or an unmeasurable launch has no ratio and counts as a miss
+        known = cpu_ms is not None and ref_before and ref_after
+        calls.append((cpu_ms / ((ref_before + ref_after) / 2) if known else float("inf"), cpu_ms, wall_ms))
+    if not calls:
         break
-    if calls[window_start:] and min(c[1] for c in calls[window_start:]) >= 2000:
-        break  # every call of this window took 2 s or more (load alone was never seen above 120 ms): blocked, so retrying only delays the red
-    if time.monotonic() > deadline - 20:
+    windows += 1
+    verdict = (statistics.median(c[0] for c in calls), min(c[2] for c in calls))
+    passed = len(calls) == 15 and verdict[0] < BUDGET_JQ_LAUNCHES and verdict[1] < WALL_MS  # a window the deadline cut short cannot pass
+    if passed:
         break
-if len(calls) > 15 or not (best[0] < 25 and best[1] < 250):
-    print("calls cpu/wall ms: " + " ".join(f"{c[0]:.0f}/{c[1]:.0f}" for c in calls))
-print(f"agy-statusline best of {len(calls)} calls in {window + 1} window(s): child CPU {best[0]:.2f} ms (budget 25 ms), wall {best[1]:.2f} ms (bound 250 ms), both from the same call")
-sys.exit(0 if best[0] < 25 and best[1] < 250 else 1)
+    print("window %d calls, jq launches/cpu ms/wall ms: " % windows + " ".join("%.1f/%s/%.0f" % (c[0], "-" if c[1] is None else "%.0f" % c[1], c[2]) for c in calls))
+    if verdict[1] >= 2000 or time.monotonic() > deadline:
+        break  # every call took 2 s or more (blocked) or time is up: measuring again only delays the red
+if verdict is None:
+    print("FAIL agy-statusline-cpu-budget: no renderer call could be measured")
+    sys.exit(1)
+print("agy-statusline after %d calls in %d window(s): median %.2f bare jq launches of child CPU (budget %.0f), fastest call %.2f ms of wall time (bound %.0f ms)" % (total, windows, verdict[0], BUDGET_JQ_LAUNCHES, verdict[1], WALL_MS))
+sys.exit(0 if passed else 1)
 PY
 '''
-hint = "agy-statusline exceeded 25 ms of CPU or 250 ms of wall time in every call it was given (up to 8 windows, 75 s) (a single call must meet both). Profile unix/home/.local/bin/agy-statusline for new forks or jq passes. Details: `mise run doctor:explain agy-statusline-cpu-budget`."
+hint = "In every window measured (up to 3) agy-statusline cost a median of 10 or more bare jq launches of CPU, or its fastest call took 250 ms or more of wall time. The CPU figure is relative to `jq -n 1` launches run around each call, so host load is not the cause. Profile unix/home/.local/bin/agy-statusline for new forks, jq passes or blocking calls. Details: `mise run doctor:explain agy-statusline-cpu-budget`."
+
+[doctor.checks.agy-hooks-system-python]
+description = "Every agy hooks.json command runs /usr/bin/python3, never a PATH python3 that a project's mise python pin can turn into an auto-install past the hook timeout (agy fails open on a hook timeout)"
+timeout = "30s"
+run = '''jq -e '[.[] | .[] | .[] | (.hooks // [.])[] | .command] | length > 0 and all(startswith("/usr/bin/python3 -I -B ./hooks/"))' unix/home/.gemini/config/hooks.json >/dev/null'''
+hint = "Start every command in unix/home/.gemini/config/hooks.json with `/usr/bin/python3 -I -B ./hooks/`. A bare `python3` resolves to the mise shim, which installs a project's pinned python first (18 s on pc) and agy then runs the tool unchecked after the 10 s hook timeout."
+
+[doctor.checks.agy-permissions-parity]
+description = "agy's gh allow and deny rules in the agy settings asset are the ones rendered from the managed Claude permissions (D103)"
+timeout = "30s"
+run = "mise run -q agy:permissions --check"
+hint = "Run `mise run agy:permissions` after changing gh rules in unix/home/.config/mise/assets/claude/settings-common.json, and commit the rendered unix/home/.config/mise/assets/gemini/antigravity-settings.json. Never hand-edit its permissions."

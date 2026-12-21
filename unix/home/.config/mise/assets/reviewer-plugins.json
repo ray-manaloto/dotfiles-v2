@@ -4,7 +4,6 @@
       "astral-sh": "astral-sh/claude-code-plugins",
       "claude-community": "anthropics/claude-plugins-community",
       "claude-plugins-official": "anthropics/claude-plugins-official",
-      "dotfiles": "ray-manaloto/dotfiles",
       "egm": "google/elephant-goldfish-model",
       "gemini-skills": "google-gemini/gemini-skills",
       "graphify": "Graphify-Labs/graphify-claude-plugin",
@@ -36,8 +35,7 @@
       "plugin-dev@claude-plugins-official",
       "repowise@repowise",
       "skills@ray-manaloto-skills",
-      "tokeneconomizer@tokeneconomizer",
-      "typescript-native-lsp@dotfiles"
+      "tokeneconomizer@tokeneconomizer"
     ],
     "connected_mcps": [
       "plugin:coderabbit:coderabbit",
@@ -55,11 +53,11 @@
       "hyperresearch": "jordan-gibbs/hyperresearch",
       "last30days-skill": "mvanhorn/last30days-skill",
       "mattpocock": "mattpocock/skills",
-      "planning-with-files": "OthmanAdi/planning-with-files@e400c9c974a2c955d3b50ec00e3b5025ecd670ec",
+      "planning-with-files": "OthmanAdi/planning-with-files@3cc19dff50082b3e3bb79b92a48393ce1fcb91ce",
       "ray-manaloto-skills": "ray-manaloto/skills",
-      "repowise": "repowise-dev/repowise@3a604e383248426bf9f42a484f6a495f7ddbf16d",
+      "repowise": "repowise-dev/repowise@1336a2f50a234c06697a561659e58cb426a77b71",
       "skillopt": "microsoft/SkillOpt",
-      "tokeneconomizer": "microsoft/TokenEconomizer@7993da53b42288263e2837c96707a2fc30f90066"
+      "tokeneconomizer": "microsoft/TokenEconomizer@7cdeb264383e9600445b1d86a6d5a4304a540ead"
     },
     "plugins": [
       "coderabbit@openai-curated-remote",
@@ -82,55 +80,55 @@
     "plugins": {
       "astral": "https://github.com/astral-sh/agent-plugins/tree/main/plugins/astral",
       "chrome-devtools-plugin": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/chrome-devtools-plugin/chrome-devtools-plugin.zip?v=a766c294ded1",
-        "sha256": "a766c294ded123e18d60b8ee8a2bd34848839d5b4f86c036bd310dad3b06769b"
+        "archive": "https://www.gstatic.com/antigravity/plugins/chrome-devtools-plugin/chrome-devtools-plugin.zip?v=096c65bf6474",
+        "sha256": "096c65bf64747eb7bc3ed8989de514f68889e8b0c42bdd41848ada6a82ef9cd5"
       },
       "code-review": "https://github.com/gemini-cli-extensions/code-review",
       "coderabbit": {
-        "archive": "https://www.gstatic.com/antigravity/plugins-partners/coderabbit/coderabbit.zip?v=8a7f91a9ec70",
-        "sha256": "8a7f91a9ec706e9a238e73b49e0674f3b6ec9bc1fe34babca904f42bf2aa1723"
+        "archive": "https://www.gstatic.com/antigravity/plugins-partners/coderabbit/coderabbit.zip?v=aa1984634cd8",
+        "sha256": "aa1984634cd8263fb35d7f89f483e7df21648c2da5553dea6359f2a89ab96ce5"
       },
       "egm": "https://github.com/google/elephant-goldfish-model",
       "firebase": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/firebase/firebase.zip?v=bc7a144d0bbe",
-        "sha256": "bc7a144d0bbe164e010822d6659e194caa3ceef3f428419652eaa15d3df92ba1"
+        "archive": "https://www.gstatic.com/antigravity/plugins/firebase/firebase.zip?v=8a75e6a2a42d",
+        "sha256": "8a75e6a2a42d90e4dc066036785bd664a42fe9161893cb66325b4e15d2730db9"
       },
       "gcalendar": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/gcalendar/gcalendar.zip?v=567152f029a3",
-        "sha256": "d88b1dd27ede847152efd0bd36b624627821a7ca1e1ab38dd5dc7cb57b2320a2"
+        "archive": "https://www.gstatic.com/antigravity/plugins/gcalendar/gcalendar.zip?v=e9003e2050a5",
+        "sha256": "e9003e2050a5cb7f34cb917a3c7a6371464033c69fe97e58af8047ace1584c1d"
       },
       "gdocs": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/gdocs/gdocs.zip?v=fc28982dd336",
-        "sha256": "fa449287c412c569b369f37b7c60eceadf9a71a4732799384d7acc32d14c1d3b"
+        "archive": "https://www.gstatic.com/antigravity/plugins/gdocs/gdocs.zip?v=bbfd142cbb33",
+        "sha256": "bbfd142cbb333c8d72a6a8d82b5000bfd8f7226400b9c35f75b8e0887e56a0d2"
       },
       "gdrive": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/gdrive/gdrive.zip?v=23ba8906e988",
-        "sha256": "1df77f48ce7e86aed330312681993c679e525f0afcb4e9ad92db252939018a53"
+        "archive": "https://www.gstatic.com/antigravity/plugins/gdrive/gdrive.zip?v=815de09bdf3e",
+        "sha256": "815de09bdf3e91ee41b7df12b6af3c2f026b3ac2f151d40b58fb7adbe1927c1a"
       },
       "gemini-api": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/gemini-api/gemini-api.zip?v=3f5ee5dcad40",
-        "sha256": "3f5ee5dcad40b67ba20d6c7ebdae518403fea53998fbe13f899733b67b498b96"
+        "archive": "https://www.gstatic.com/antigravity/plugins/gemini-api/gemini-api.zip?v=0d6ea8fb97dd",
+        "sha256": "0d6ea8fb97dd91c3034ad06326cc9032c59810ef89f5ebc5c0815c4279ae8d9c"
       },
       "gmail": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/gmail/gmail.zip?v=e0777bb3de1a",
-        "sha256": "28ee4d4ac29757c9d12984d8b404887a3f2364a80cec0aa56c844bbbe1d4aad1"
+        "archive": "https://www.gstatic.com/antigravity/plugins/gmail/gmail.zip?v=2f51d1577c36",
+        "sha256": "2f51d1577c36fd9c26a455d0beefcde2ea4ac2165e177048f53aa76956cc250c"
       },
       "google-antigravity-sdk": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/google-antigravity-sdk/google-antigravity-sdk.zip?v=fe4811336cca",
-        "sha256": "fe4811336ccaa92eb980c2a536a1274ec97ac2036c4168f1461c64f4f75407c6"
+        "archive": "https://www.gstatic.com/antigravity/plugins/google-antigravity-sdk/google-antigravity-sdk.zip?v=ac888c9bc8cd",
+        "sha256": "ac888c9bc8cdf0965fa3033e33c4e5391b1fdc881b1c8566ced20b41dd33a71f"
       },
       "google-cloud-developer": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/google-cloud-developer/google-cloud-developer.zip?v=9b2581c9f822",
-        "sha256": "9b2581c9f822c6966269f092f1ee59c7f59ae53742d7396996d2de7afd6b001d"
+        "archive": "https://www.gstatic.com/antigravity/plugins/google-cloud-developer/google-cloud-developer.zip?v=9eb50fc006b3",
+        "sha256": "9eb50fc006b388d8c9f58d14e738b5d658e0691fe796728a29badbad1a277de7"
       },
       "graphify": "https://github.com/Graphify-Labs/graphify-antigravity",
       "gsheets": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/gsheets/gsheets.zip?v=8ea9ad6da415",
-        "sha256": "def1932e86153d17772c54d0656e1163599936f103cf43e3964a14dde8b9290a"
+        "archive": "https://www.gstatic.com/antigravity/plugins/gsheets/gsheets.zip?v=dc024364bd66",
+        "sha256": "dc024364bd66877c660dce5ba30acf1bd3ef5c22c6d0a744e3aba99602163c93"
       },
       "gslides": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/gslides/gslides.zip?v=ac4f5cd7b22e",
-        "sha256": "81e541b01626c3a5804cc525678fc133a4b299683668cdffe30838248889db4b"
+        "archive": "https://www.gstatic.com/antigravity/plugins/gslides/gslides.zip?v=d02844ba2a2c",
+        "sha256": "d02844ba2a2c97e68a797bcd723b5657e964218951bb46e58003d4415c518a57"
       },
       "last30days-skill": "https://github.com/mvanhorn/last30days-skill",
       "skills": "https://github.com/ray-manaloto/skills"

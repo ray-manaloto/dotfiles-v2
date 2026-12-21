@@ -5,30 +5,40 @@
 # snapshot instead (docker/ubuntu/apt-mirror-image.sh decides); never from an unpinned archive.
 ARG APT_MIRROR_IMAGE=ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:20261201T192657Z@sha256:7d3e7c74d00b4b75e084906a99f3f1916a163bce0d62e53934643ad7bd398995
 
-FROM ghcr.io/jdx/mise:2026.12.6@sha256:69dd5e24afd791466468353c293028f47ec9e6cf198f27924285c539db8d01ee AS mise
+FROM ghcr.io/jdx/mise:2026.12.14@sha256:68ceb7211167d149314203a33d18f004085412d61b0187b2923b564b43586ea7 AS mise
 
 # hadolint ignore=DL3006
 FROM ${APT_MIRROR_IMAGE} AS apt-mirror
 
-# Install the LLVM 23 toolchain from the checksum-pinned official release tarball (llvm/llvm-project
-# GitHub release asset digests), not apt.llvm.org: that suite keeps only the newest build, so exact apt
-# pins expired in about a day. The tarball is trimmed to what the former apt packages provided (no
-# flang/MLIR/Fortran, static LLVM libraries or developer headers) and lands at /usr/lib/llvm-23, the
-# path the apt packages used, with versioned `<tool>-23` aliases in /usr/local/bin.
+# Install the LLVM 23 toolchain from the official llvm/llvm-project release tarball through mise
+# (docker/ubuntu/llvm/mise.toml; its mise.lock records each platform's url, sha256 and GitHub attestation), not
+# apt.llvm.org: that suite keeps only the newest build, so exact apt pins expired in about a day. The install is
+# trimmed to what the former apt packages provided (no flang/MLIR/Fortran, static LLVM libraries or developer
+# headers) and lands at /usr/lib/llvm-23, the path the apt packages used, with versioned `<tool>-23` aliases in
+# /usr/local/bin. The untrimmed install (about 11 GB) is removed in the same RUN.
 FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd AS llvm-tarball
 
 ARG TARGETARCH
-ARG LLVM_VER=23.1.7
-ARG LLVM_SHA256_AMD64=bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0
-ARG LLVM_SHA256_ARM64=c857d14fc85529a275f37299592886b6e15054200c33694527a07f34fc216260
 
-ENV DEBIAN_FRONTEND=noninteractive
+ENV DEBIAN_FRONTEND=noninteractive \
+    HOME=/opt/llvm/home \
+    MISE_DATA_DIR=/opt/llvm/data \
+    MISE_CACHE_DIR=/opt/llvm/cache \
+    MISE_STATE_DIR=/opt/llvm/state \
+    MISE_CONFIG_DIR=/opt/llvm/global \
+    MISE_TRUSTED_CONFIG_PATHS=/opt/llvm \
+    MISE_ENV="" \
+    MISE_YES=1 \
+    MISE_LOCKED=1
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
+COPY --from=mise /usr/local/bin/mise /usr/local/bin/mise
 COPY --from=mise /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY unix/home/.config/mise/assets/container/apt-snapshot.conf \
     unix/home/.config/mise/assets/container/apt-sources.sh \
     /tmp/apt/
+COPY docker/ubuntu/llvm/mise.toml docker/ubuntu/llvm/mise.lock /opt/llvm/
+WORKDIR /opt/llvm
 
 # apt-sources.sh pins the only apt source to the mirror (or, without one, the snapshot) for APT::Snapshot.
 # hadolint ignore=DL3008
@@ -42,16 +52,26 @@ RUN --mount=type=bind,from=apt-mirror,target=/mirror \
     && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 \
         -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt ca-certificates curl zstd \
     && bash /tmp/apt/apt-sources.sh --final /tmp/apt/apt-snapshot.conf >/dev/null \
-    && rm -rf /var/lib/apt/lists/* \
-    && case "${TARGETARCH}" in \
-        amd64) t="LLVM-${LLVM_VER}-Linux-X64" h="${LLVM_SHA256_AMD64}" ;; \
-        arm64) t="LLVM-${LLVM_VER}-Linux-ARM64" h="${LLVM_SHA256_ARM64}" ;; \
+    && rm -rf /var/lib/apt/lists/*
+
+# `mise install --locked` downloads the asset mise.lock names for this platform and checks its sha256. The
+# provenance marker records the installed version, asset and sha256 (from the lock) for cpp-cert check A7.
+# mise keeps the downloaded release in its cache, a BuildKit cache mount shared with offload-runtimes, so the
+# layer holds only the trimmed tree.
+RUN --mount=type=cache,id=mise-llvm-cache-${TARGETARCH},target=/opt/llvm/cache,sharing=locked \
+    case "${TARGETARCH}" in \
+        amd64) platform=linux-x64 ;; \
+        arm64) platform=linux-arm64 ;; \
         *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
-    && curl -fsSLo /tmp/llvm.tar.zst "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VER}/${t}.tar.zst" \
-    && echo "${h}  /tmp/llvm.tar.zst" | sha256sum -c - \
+    && mise install --locked llvm \
+    && src="$(mise where llvm)" && ver="${src##*/}" \
+    && entry="$(sed -n "/^\[tools\.llvm\.\"platforms\.${platform}\"\]$/,/^\[/p" mise.lock)" \
+    && sha="$(sed -n 's/^checksum = "sha256:\([0-9a-f]\{64\}\)"$/\1/p' <<<"${entry}")" \
+    && url="$(sed -n 's/^url = "\(.*\)"$/\1/p' <<<"${entry}")" && asset="${url##*/}" \
+    && [[ ${ver} == 23.* && -n ${sha} && ${asset} == "LLVM-${ver}-Linux-"*.tar.zst ]] \
     && mkdir -p /out/usr/lib/llvm-23 /out/usr/local/bin \
-    && zstd -dc --long=30 /tmp/llvm.tar.zst | tar -C /out/usr/lib/llvm-23 --strip-components=1 --no-wildcards-match-slash \
+    && tar -C "${src}" -cf - . | tar -C /out/usr/lib/llvm-23 --no-wildcards-match-slash \
         --exclude='*/bin/flang*' --exclude='*/bin/bbc' --exclude='*/bin/fir-*' --exclude='*/bin/f18-*' --exclude='*/bin/tco' \
         --exclude='*/bin/mlir-*' --exclude='*/bin/tblgen-*' --exclude='*/bin/*-tblgen' --exclude='*/bin/clang-sycl-linker' \
         --exclude='*/bin/clang-nvlink-wrapper' --exclude='*/bin/clang-repl' --exclude='*/bin/clang-ssaf-*' \
@@ -65,7 +85,6 @@ RUN --mount=type=bind,from=apt-mirror,target=/mirror \
         --exclude='*/include/mlir*' --exclude='*/include/flang' --exclude='*/include/llvm' --exclude='*/include/llvm-c' \
         --exclude='*/include/clang' --exclude='*/include/clang-c' --exclude='*/include/lld' --exclude='*/include/lldb' \
         --exclude='*/include/polly' -xf - \
-    && rm -f /tmp/llvm.tar.zst \
     && for f in /out/usr/lib/llvm-23/bin/*; do \
         n="${f##*/}"; \
         case "${n}" in *-23) continue ;; esac; \
@@ -73,8 +92,9 @@ RUN --mount=type=bind,from=apt-mirror,target=/mirror \
     done \
     && mkdir -p /out/etc/ld.so.conf.d \
     && { for d in /out/usr/lib/llvm-23/lib/*-unknown-linux-gnu /out/usr/lib/llvm-23/lib; do echo "${d#/out}"; done; } > /out/etc/ld.so.conf.d/llvm-23.conf \
-    && printf 'version=%s\nasset=%s.tar.zst\nsha256=%s\n' "${LLVM_VER}" "${t}" "${h}" > /out/usr/lib/llvm-23/.dotfiles-llvm-tarball \
-    && /out/usr/lib/llvm-23/bin/clang --version | head -1 | grep -F "clang version ${LLVM_VER%%.*}."
+    && printf 'version=%s\nasset=%s\nsha256=%s\n' "${ver}" "${asset}" "${sha}" > /out/usr/lib/llvm-23/.dotfiles-llvm-tarball \
+    && /out/usr/lib/llvm-23/bin/clang --version | head -1 | grep -F "clang version ${ver%%.*}." \
+    && mise uninstall --all llvm
 
 FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd AS development
 
@@ -233,22 +253,37 @@ RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,ui
     && touch /tmp/phase1b/.phase1b-staging \
     && CARGO_TARGET_DIR=/home/dev/.cargo/target MISE_AUTO_INSTALL=0 MISE_CONFIG_DIR=/tmp/phase1b MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1b mise -E container,linux run container:phase1b
 
+# PID 1 never runs mise (#1051): start-tailscaled execs this root-owned copy, not the /opt/mise/shims/tailscaled
+# shim, which loads the bind-mounted /workspace config and dies when the image's mise is below its min_version.
+# A copy, not a link: an in-guest prune or tailscale bump can remove the versioned install directory. The image
+# owns the daemon version; a rebuild updates it.
+USER 0:0
+RUN src="$(readlink -f /opt/mise/installs/http-tailscale/latest)/tailscaled" \
+    && install -D -m 0755 -o root -g root "${src}" /usr/local/libexec/dotfiles-v2/tailscaled \
+    && /usr/local/libexec/dotfiles-v2/tailscaled --version
+USER 1000:1000
+
 WORKDIR /workspace
 ENV DOTFILES_TS_UDP_PORT=0 DOTFILES_TS_PROXY_PORT=1055
 # After the bootstrap layers so this ENV never invalidates their cache; the profile.d file sets the same value.
 ENV VCPKG_ROOT=/opt/mise/installs/github-microsoft-vcpkg-tool/latest
 COPY --chmod=0755 docker/ubuntu/start-tailscaled /usr/local/bin/start-tailscaled
 COPY --chmod=0755 docker/ubuntu/harness-auth-receipt /usr/local/bin/harness-auth-receipt
+COPY --chmod=0755 docker/ubuntu/guest-daemons /usr/local/bin/guest-daemons
+# mise's fallback data dir resolves to the real one, so a launcher that drops MISE_DATA_DIR (shipkit's land hooks, Codex
+# plugin MCP servers) uses the same toolset; /etc/mise/miserc.toml (config.container.toml) restores MISE_ENV=container.
+RUN if [ -d /home/dev/.local/share/mise ] && [ ! -L /home/dev/.local/share/mise ]; then rmdir /home/dev/.local/share/mise; fi \
+    && ln -sfn /opt/mise /home/dev/.local/share/mise
 CMD ["/usr/local/bin/start-tailscaled"]
 
 # Only --target pc-cuda resolves these linux-x64 archives. Copy out the tools
 # clang invokes and their inputs so the final image does not carry two SDKs.
 FROM development AS cuda-extract
 WORKDIR /tmp
-COPY docker/ubuntu/cuda/mise.toml .
+COPY docker/ubuntu/cuda/mise.toml docker/ubuntu/cuda/mise.lock ./
 RUN export HOME=/tmp/cuda-home MISE_CONFIG_DIR=/tmp MISE_TRUSTED_CONFIG_PATHS=/tmp MISE_ENV="" \
     && export MISE_DATA_DIR=/tmp/cuda-home/data MISE_CACHE_DIR=/tmp/cuda-home/cache \
-    && mise install -y \
+    && MISE_LOCKED=1 mise install --locked -y \
     && compiler="$(mise where http:cuda-nvcc)" && runtime="$(mise where http:cuda-cudart)" \
     && dest=/tmp/cuda-12.9 && mkdir -p "$dest/bin" "$dest/nvvm" \
     && cp "$compiler/bin/ptxas" "$compiler/bin/nvlink" "$compiler/bin/fatbinary" "$dest/bin/" \
@@ -263,11 +298,11 @@ RUN export HOME=/tmp/cuda-home MISE_CONFIG_DIR=/tmp MISE_TRUSTED_CONFIG_PATHS=/t
 # nvptx64 device runtime (libomptarget-nvptx.bc). The unfiltered tarball is extracted at /usr/lib/llvm-23 (the
 # final path, so rpaths match) and discarded; only the installed runtimes and the two linker wrappers the
 # trimmed tarball excludes land in /offload-out. The CUDA plugin dlopens libcuda at run time, so building needs
-# no CUDA toolkit or GPU. Version, asset and tarball sha256 come from the llvm-tarball provenance marker, so
-# only LLVM_SRC_SHA256 (the llvm-project-<ver>.src.tar.xz GitHub release asset digest) needs bumping with LLVM_VER.
+# no CUDA toolkit or GPU. The untrimmed tarball and the source (`llvm` and `llvm-src` of docker/ubuntu/llvm, each
+# locked with its sha256 and attestation) are installed here again: llvm-tarball drops its 11 GB install so its
+# cached layer holds only the trimmed tree.
 FROM llvm-tarball AS offload-runtimes
 ARG TARGETARCH
-ARG LLVM_SRC_SHA256=dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN [ "${TARGETARCH}" = amd64 ] || { echo "offload-runtimes: pc-cuda is amd64-only" >&2; exit 1; }
 # hadolint ignore=DL3008
@@ -279,16 +314,11 @@ RUN --mount=type=cache,id=apt-cache-llvm-${TARGETARCH},target=/var/cache/apt,sha
         cmake ninja-build g++ libc6-dev python3 xz-utils zlib1g-dev libzstd-dev libxml2-dev \
     && rm -rf /var/lib/apt/lists/*
 # hadolint ignore=SC2086
-RUN prov=/out/usr/lib/llvm-23/.dotfiles-llvm-tarball \
-    && ver="$(sed -n 's/^version=//p' "${prov}")" asset="$(sed -n 's/^asset=//p' "${prov}")" sha="$(sed -n 's/^sha256=//p' "${prov}")" \
-    && curl -fsSLo /tmp/llvm.tar.zst "https://github.com/llvm/llvm-project/releases/download/llvmorg-${ver}/${asset}" \
-    && echo "${sha}  /tmp/llvm.tar.zst" | sha256sum -c - \
-    && curl -fsSLo /tmp/src.tar.xz "https://github.com/llvm/llvm-project/releases/download/llvmorg-${ver}/llvm-project-${ver}.src.tar.xz" \
-    && echo "${LLVM_SRC_SHA256}  /tmp/src.tar.xz" | sha256sum -c - \
-    && mkdir -p /usr/lib/llvm-23 /src \
-    && zstd -dc --long=30 /tmp/llvm.tar.zst | tar -C /usr/lib/llvm-23 --strip-components=1 -xf - \
-    && tar -C /src --strip-components=1 -xJf /tmp/src.tar.xz \
-    && rm -f /tmp/llvm.tar.zst /tmp/src.tar.xz \
+RUN --mount=type=cache,id=mise-llvm-cache-${TARGETARCH},target=/opt/llvm/cache,sharing=locked \
+    mise install --locked llvm llvm-src \
+    && [ "$(basename "$(mise where llvm-src)")" = "$(basename "$(mise where llvm)")" ] \
+    && mv "$(mise where llvm)" /usr/lib/llvm-23 \
+    && mv "$(mise where llvm-src)" /src \
     && common="-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/lib/llvm-23/bin/clang -DCMAKE_CXX_COMPILER=/usr/lib/llvm-23/bin/clang++ \
         -DLLVM_DIR=/usr/lib/llvm-23/lib/cmake/llvm -DClang_DIR=/usr/lib/llvm-23/lib/cmake/clang -DCMAKE_INSTALL_PREFIX=/usr/lib/llvm-23 \
         -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON -DLLVM_INCLUDE_TESTS=OFF -DLLVM_ENABLE_ASSERTIONS=OFF" \

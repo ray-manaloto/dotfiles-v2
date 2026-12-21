@@ -57,7 +57,7 @@ helpers="$(printf '%s\n' "$trace" | sed -n "s/.*run_command: '\(.*\) get'\$/\1/p
 case "$helpers" in
 *"
 "*) echo "git runs more than one GitHub credential helper; declared: gh auth git-credential" >&2; git config --show-origin --name-only --get-regexp "^credential.*helper" >&2; exit 1 ;;
-"gh auth git-credential" | */gh" auth git-credential") ;;
+"gh auth git-credential" | */gh" auth git-credential" | *"/gh\" auth git-credential") ;;
 *) echo "effective GitHub credential helper: ${helpers%% *} (arguments not shown); declared: gh auth git-credential" >&2; git config --show-origin --name-only --get-regexp "^credential.*helper" >&2; exit 1 ;;
 esac
 [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || { echo "git credential fill hung: killed after 15s" >&2; exit 1; }

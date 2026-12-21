@@ -9,12 +9,12 @@ import contextlib
 import difflib
 import fnmatch
 import hashlib
-import http.client
 import importlib
 import importlib.util
 import json
 import os
 import platform
+import pwd
 import re
 import shlex
 import shutil
@@ -25,8 +25,6 @@ import sys
 import tempfile
 import time
 import tomllib
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -390,6 +388,10 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                 f"Non-secret mise.lock has restrictive mode {oct(lock_mode)} (expected world-readable 0644)"
             )
 
+    # locks/mise.<env>/ holds an env lock's sidecars only while that lock exists; any other locks/ entry is a package.
+    env_lock_namespaces = {
+        p.name.removesuffix(".lock") for p in mise_cfg_root.glob("mise.*.lock")
+    }
     for env_lock in sorted(mise_cfg_root.glob("mise.*.lock")):
         env_mode = env_lock.stat().st_mode & 0o777
         if (env_mode & 0o044) != 0o044:
@@ -408,6 +410,57 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                 "tools", {}
             )
             env_lock_tools = env_lock_data.get("tools", {})
+            # npm tools in an env lock keep their aube sidecars under locks/mise.<env>/<tool>/<version>.
+            for tname, entries in env_lock_tools.items():
+                for entry in entries if isinstance(entries, list) else []:
+                    aube_info = entry.get("aube") if isinstance(entry, dict) else None
+                    rel = aube_info.get("path") if isinstance(aube_info, dict) else None
+                    if not isinstance(rel, str) or not rel:
+                        if isinstance(entry, dict) and str(
+                            entry.get("backend", tname)
+                        ).startswith("npm:"):
+                            errors.append(
+                                f"{env_lock.name} missing aube.path for {tname}"
+                            )
+                        continue
+                    # Refuse a linked path component or file before resolving, so a link never stands in for a
+                    # referenced sidecar.
+                    linked = [
+                        str(Path(*Path(rel).parts[: i + 1]))
+                        for i in range(len(Path(rel).parts))
+                        if (
+                            mise_cfg_root / Path(*Path(rel).parts[: i + 1])
+                        ).is_symlink()
+                    ]
+                    if linked:
+                        errors.append(
+                            f"{env_lock.name} aube.path for {tname} goes through a link: {linked[0]!r}"
+                        )
+                        continue
+                    env_aube = (mise_cfg_root / rel).resolve(strict=False)
+                    if not env_aube.is_relative_to(resolved_root):
+                        errors.append(
+                            f"{env_lock.name} aube.path escapes repository root for {tname}: {rel!r}"
+                        )
+                        continue
+                    rel_parts = Path(rel).parts
+                    if (
+                        len(rel_parts) != 4
+                        or any(part in {"", ".", ".."} for part in rel_parts)
+                        or rel_parts[0] != "locks"
+                        or rel_parts[1] != env_lock.name.removesuffix(".lock")
+                    ):
+                        errors.append(
+                            f"{env_lock.name} aube.path for {tname} must be locks/{env_lock.name.removesuffix('.lock')}/<tool>/<version>: {rel!r}"
+                        )
+                        continue
+                    referenced_aube_dirs.add(env_aube)
+                    for required_file in ("package.json", "aube-lock.yaml"):
+                        required = env_aube / required_file
+                        if required.is_symlink() or not required.is_file():
+                            errors.append(
+                                f"Missing or linked {required.relative_to(resolved_root)} referenced by {env_lock.name}"
+                            )
             for tname, tspec in env_cfg_tools.items():
                 if (
                     not isinstance(env_lock_tools.get(tname), list)
@@ -436,7 +489,16 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                         f"{file_path.resolve(strict=False).relative_to(resolved_root)}"
                     )
         if not npm_lock_unresolved:
-            for pkg_dir in sorted(locks_dir.iterdir()):
+            # locks/<tool>/<version> for mise.lock; locks/mise.<env>/<tool>/<version> for an env lock.
+            pkg_dirs = [
+                nested
+                for top in sorted(locks_dir.iterdir())
+                if top.is_dir()
+                for nested in (
+                    sorted(top.iterdir()) if top.name in env_lock_namespaces else [top]
+                )
+            ]
+            for pkg_dir in pkg_dirs:
                 if not pkg_dir.is_dir():
                     continue
                 for ver_dir in sorted(pkg_dir.iterdir()):
@@ -765,8 +827,21 @@ def check_host_option_a(
         except (OSError, subprocess.SubprocessError, json.JSONDecodeError):  # fmt: skip
             worktree_ls_data = {}
 
+    disabled = []
+    if "pc" in os.environ.get("MISE_ENV", "").split(","):
+        try:
+            disabled = tomllib.loads((mise_dir / "config.pc.toml").read_text())[
+                "settings"
+            ]["disable_tools"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            errors.append(f"host-mise-parity: cannot read pc disabled tools: {exc}")
     if isinstance(ls_data, dict):
         for tool_name, spec in cfg.get("tools", {}).items():
+            if tool_name in disabled:
+                sys.stdout.write(
+                    f"host-option-a: {tool_name} not applicable (disabled by config.pc.toml)\n"
+                )
+                continue
             allowed_os = _tool_os_list(spec)
             if allowed_os and cur_os not in allowed_os:
                 continue
@@ -927,6 +1002,12 @@ def _strip_git_core_from_path(path_value: str, git_exec_path: str = "") -> str:
     return os.pathsep.join(kept)
 
 
+# Hang guard for the `mise -C ~ env/doctor --json` calls of mise-doctor-clean, not a speed limit. Idle they take ~3 s;
+# after a land, the land-after doctor overlaps the Mac lock-step doctor and a container build, and one call took 45 s
+# (load ~100). The former 15 s limit turned that into a false failure on #1065's land.
+MISE_DOCTOR_CALL_TIMEOUT = 90
+
+
 def _mise_env_path_entries(env: Mapping[str, str], home: Path) -> frozenset[str]:
     """PATH entries mise itself adds (`[env]._.path`, tool bins, wrappers), from `mise env --json` on a bare PATH."""
     mise_bin = shutil.which("mise", path=env.get("PATH"))
@@ -942,7 +1023,7 @@ def _mise_env_path_entries(env: Mapping[str, str], home: Path) -> frozenset[str]
             text=True,
             env=probe_env,
             stdin=subprocess.DEVNULL,
-            timeout=15,
+            timeout=MISE_DOCTOR_CALL_TIMEOUT,
             check=False,
         )
         data = json.loads(proc.stdout) if proc.returncode == 0 else {}
@@ -1034,7 +1115,7 @@ def check_mise_doctor_clean(repo_root: Path | None = None) -> tuple[list[str], s
             text=True,
             env=env,
             stdin=subprocess.DEVNULL,
-            timeout=15,
+            timeout=MISE_DOCTOR_CALL_TIMEOUT,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
@@ -1094,14 +1175,20 @@ def _collect_host_tools_and_wrappers(
     declared_wrappers: set[str] = set()
     used_tools: set[str] = set()
 
-    def _collect(cfg_path: Path, *, collect_wrappers: bool = False) -> None:
+    def _collect(
+        cfg_path: Path, *, collect_wrappers: bool = False, owned_only: bool = False
+    ) -> None:
         if not cfg_path.is_file():
             return
         try:
             data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
         except (OSError, tomllib.TOMLDecodeError):  # fmt: skip
             return
-        if collect_wrappers and isinstance(data.get("wrappers"), dict):
+        if (
+            collect_wrappers
+            and isinstance(data.get("wrappers"), dict)
+            and (not owned_only or _project_wrappers().ownership(cfg_path) == "owned")
+        ):
             declared_wrappers.update(str(k) for k in data["wrappers"])
         if isinstance(data.get("tools"), dict):
             used_tools.update(str(k) for k in data["tools"])
@@ -1124,8 +1211,76 @@ def _collect_host_tools_and_wrappers(
                 continue
             if not target.is_file() or _is_ignored_path(target, ignored_prefixes):
                 continue
-            _collect(target)
+            # A live tracked config of an owned project (a lead's project or worktree still in use) owns its
+            # [wrappers]: declared state, not residue. Third-party, ignored and removed configs never count (#140).
+            _collect(target, collect_wrappers=True, owned_only=True)
     return declared_wrappers, used_tools
+
+
+def _project_wrappers() -> Any:
+    """The shared stdlib `project_wrappers` module (also used by host:prune)."""
+    lib_dir = str(Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib")
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
+    import project_wrappers
+
+    return project_wrappers
+
+
+def _orphan_wrapper_detail(wrapper: Path, mise_dir: Path, state_dir: Path) -> str:
+    """Name what created an orphan wrapper (#140): the ignored tracked configs that declare it, or none found."""
+    declarers: list[str] = []
+    gone = 0
+    ignored_prefixes = _load_ignored_prefixes(mise_dir)
+    tracked_dir = state_dir / "tracked-configs"
+    links = sorted(tracked_dir.iterdir()) if tracked_dir.is_dir() else []
+    for link in links:
+        try:
+            target = link.resolve(strict=True)
+        except OSError:
+            gone += 1
+            continue
+        if not target.is_file():
+            continue
+        try:
+            data = tomllib.loads(target.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):  # fmt: skip
+            continue
+        wrappers = data.get("wrappers")
+        if isinstance(wrappers, dict) and wrapper.name in wrappers:
+            pw = _project_wrappers()
+            if _is_ignored_path(target, ignored_prefixes):
+                why = "ignored by miserc ignored_config_paths"
+            else:
+                state, origin = pw.config_origin(target)
+                why = (
+                    "ownership-probe-failed: git could not read its origin"
+                    if state == pw.UNKNOWN
+                    else f"not an owned project: origin {pw.shown_origin(origin)}"
+                )
+            home = Path.home()
+            shown = (
+                f"~/{target.relative_to(home)}"
+                if target.is_relative_to(home)
+                else str(target)
+            )
+            declarers.append(f"{shown} ({why})")
+    try:
+        mtime = time.strftime(
+            "%Y-%m-%dT%H:%M:%S%z", time.localtime(wrapper.lstat().st_mtime)
+        )
+    except OSError:
+        mtime = "unknown"
+    source = (
+        f"declared by {', '.join(declarers)}"
+        if declarers
+        else "no tracked mise config declares it"
+        + (f" ({gone} tracked config link(s) point at removed files)" if gone else "")
+    )
+    return (
+        f"created {mtime}; {source}; fix: `mise run host:prune --apply` removes orphan wrappers. "
+        "Read third-party repos instead of running mise in them"
+    )
 
 
 def find_orphaned_mise_staging_dirs(
@@ -1216,6 +1371,20 @@ def _collect_installed_bin_names(installs_dir: Path) -> set[str]:
     return names
 
 
+# Per-probe limit inside host-hygiene. Measured under the sync's staggered load (two guest doctors at once, pc
+# load 19-46): `zsh -ic 'which vb && vb whoami'` took up to 8.9 s, every mise/pitchfork probe up to 1 s. A
+# timeout is still a failure, and its message names the limit it hit.
+HOST_HYGIENE_PROBE_TIMEOUT_S = 30
+
+
+def _hygiene_timeout(argv: Sequence[str], exc: subprocess.TimeoutExpired) -> str:
+    """A host-hygiene probe that hit its limit: a failure that says it timed out and after how long."""
+    return (
+        f"probe-timed-out: `{' '.join(argv)}` timed out after {exc.timeout:g}s "
+        "(limit HOST_HYGIENE_PROBE_TIMEOUT_S; host load?); the check could not verify this item"
+    )
+
+
 def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
     """Verify clean host shims, wrappers, plugins, pitchfork daemons, vb, local bins, opencode.jsonc, config.local.toml, and skills."""
     if _live_host_skipped():
@@ -1255,9 +1424,11 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
                     capture_output=True,
                     text=True,
                     stdin=subprocess.DEVNULL,
-                    timeout=10,
+                    timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
                     check=False,
                 )
+            except subprocess.TimeoutExpired as exc:
+                return _hygiene_timeout(["mise", "which", name], exc)
             except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
                 return f"broken-shim: {name} ({exc})"
             if proc.returncode != 0:
@@ -1281,12 +1452,14 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
         bin_paths_out = subprocess.check_output(
             ["mise", "-C", str(home), "bin-paths"],
             text=True,
-            timeout=10,
+            timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
         )
         for line in bin_paths_out.splitlines():
             p = line.strip()
             if p and "shims" not in Path(p).parts and not Path(p).is_dir():
                 errors.append(f"broken-global-bin-path: {p}")
+    except subprocess.TimeoutExpired as exc:
+        errors.append(_hygiene_timeout(["mise", "bin-paths"], exc))
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
         errors.append(f"mise-bin-paths-failed: {exc}")
 
@@ -1309,7 +1482,10 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
     if wrappers_dir.is_dir():
         for entry in sorted(wrappers_dir.iterdir()):
             if entry.name != ".DS_Store" and entry.name not in declared_wrappers:
-                errors.append(f"orphaned-command-wrapper: {entry}")
+                errors.append(
+                    f"orphaned-command-wrapper: {entry} "
+                    f"({_orphan_wrapper_detail(entry, host_mise_dir, state_dir)})"
+                )
 
     # 3. Stale unconfigured plugins
     configured_plugin_tokens: set[str] = set()
@@ -1327,22 +1503,59 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
             for line in subprocess.check_output(
                 ["mise", "-C", str(home), "plugins", "ls"],
                 text=True,
-                timeout=10,
+                timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
             ).splitlines()
             if line.strip()
         ]
+    except subprocess.TimeoutExpired as exc:
+        errors.append(_hygiene_timeout(["mise", "plugins", "ls"], exc))
+        reg_plugins = []
     except (OSError, subprocess.SubprocessError):  # fmt: skip
         reg_plugins = []
 
+    def _held_by_versions(name: str) -> str:
+        # Mirrors plugin_keeps_installs in host:prune (#1055): a plugin is kept while installs/<name> holds
+        # versions, unless .mise.backend.toml names a backend-qualified non-plugin `full`; then --apply cannot clear it.
+        tool_dir = data_dir / "installs" / name
+        try:
+            held = any(
+                not e.name.startswith(".") and e.exists() for e in tool_dir.iterdir()
+            )
+        except FileNotFoundError:
+            held = False
+        except OSError:
+            held = True
+        if not held:
+            return ""
+        try:
+            full = tomllib.loads(
+                (tool_dir / ".mise.backend.toml").read_text(encoding="utf-8")
+            ).get("full")
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            full = None
+        if not isinstance(full, str) or ":" not in full:
+            return (
+                f" (versions remain in installs/{name} with no readable backend in .mise.backend.toml, so host:prune"
+                " keeps it: identify the tool's backend with `mise ls` and check nothing uses it before uninstalling)"
+            )
+        if not full.startswith(("vfox:", "vfox-backend:", "asdf:")):
+            return ""
+        return (
+            f" (versions remain in installs/{name}, so host:prune keeps it: check nothing uses them, then"
+            f" `mise uninstall --all --yes {full}`)"
+        )
+
     for plugin in reg_plugins:
         if plugin not in configured_plugin_tokens:
-            errors.append(f"stale-mise-plugin: {plugin}")
+            errors.append(f"stale-mise-plugin: {plugin}{_held_by_versions(plugin)}")
 
     plugins_dir = data_dir / "plugins"
     if plugins_dir.is_dir():
         for pdir in sorted(plugins_dir.iterdir()):
             if pdir.name != ".DS_Store" and pdir.name not in configured_plugin_tokens:
-                errors.append(f"orphaned-plugin-dir: {pdir}")
+                errors.append(
+                    f"orphaned-plugin-dir: {pdir}{_held_by_versions(pdir.name)}"
+                )
 
     # 4. Retired stopped pitchfork daemons
     if shutil.which("pitchfork"):
@@ -1350,9 +1563,12 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
             pf_raw = subprocess.check_output(
                 ["pitchfork", "list", "--json"],
                 text=True,
-                timeout=10,
+                timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
             )
             pf_list = json.loads(pf_raw)
+        except subprocess.TimeoutExpired as exc:
+            errors.append(_hygiene_timeout(["pitchfork", "list", "--json"], exc))
+            pf_list = []
         except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
             errors.append(
                 f"pitchfork-list: failed to query `pitchfork list --json`: {exc}"
@@ -1381,8 +1597,12 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
                 capture_output=True,
                 text=True,
                 stdin=subprocess.DEVNULL,
-                timeout=10,
+                timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
                 check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            errors.append(
+                _hygiene_timeout(["zsh", "-ic", "which vb && vb whoami"], exc)
             )
         except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
             errors.append(
@@ -1404,8 +1624,11 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
                 managed_bin = subprocess.check_output(
                     ["mise", "-C", str(home), "which", tool_bin],
                     text=True,
-                    timeout=10,
+                    timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
                 ).strip()
+            except subprocess.TimeoutExpired as exc:
+                errors.append(_hygiene_timeout(["mise", "which", tool_bin], exc))
+                continue
             except (OSError, subprocess.SubprocessError):  # fmt: skip
                 managed_bin = ""
             if not managed_bin or Path(managed_bin).resolve(
@@ -1505,9 +1728,12 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
         skills_raw = subprocess.check_output(
             ["mise", "-C", str(home), "skills", "ls", "--json"],
             text=True,
-            timeout=10,
+            timeout=HOST_HYGIENE_PROBE_TIMEOUT_S,
         )
         skills_list = json.loads(skills_raw)
+    except subprocess.TimeoutExpired as exc:
+        errors.append(_hygiene_timeout(["mise", "skills", "ls", "--json"], exc))
+        skills_list = []
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
         errors.append(f"skills-ls-failed: {exc}")
         skills_list = []
@@ -1547,55 +1773,6 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
         errors,
         "host hygiene, shims, wrappers, plugins, daemons, vb, local bins, zsh completions, and skills parity verified",
     )
-
-
-def check_jouet_rules(repo_root: Path) -> list[str]:
-    """Run `jouet rule test` on committed repo rules and `--all`."""
-    errors: list[str] = []
-    rules_dir = repo_root / "unix" / "home" / ".config" / "jouet" / "rules"
-    if rules_dir.is_dir():
-        for rule_file in sorted(
-            p
-            for p in rules_dir.rglob("*")
-            if p.suffix in {".toml", ".luau"} and p.is_file()
-        ):
-            try:
-                proc = subprocess.run(
-                    ["jouet", "rule", "test", str(rule_file)],
-                    capture_output=True,
-                    text=True,
-                    stdin=subprocess.DEVNULL,
-                    timeout=15,
-                    check=False,
-                )
-            except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
-                errors.append(
-                    f"jouet-rules: {rule_file.relative_to(repo_root)} failed: {exc}"
-                )
-                continue
-            if proc.returncode != 0:
-                errors.append(
-                    f"jouet-rules: {rule_file.relative_to(repo_root)} failed: "
-                    f"{proc.stderr.strip() or proc.stdout.strip()}"
-                )
-    try:
-        all_proc = subprocess.run(
-            ["jouet", "rule", "test", "--all"],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=30,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
-        errors.append(f"jouet-rules: `jouet rule test --all` failed: {exc}")
-    else:
-        if all_proc.returncode != 0:
-            errors.append(
-                f"jouet-rules: `jouet rule test --all` failed: "
-                f"{all_proc.stderr.strip() or all_proc.stdout.strip()}"
-            )
-    return errors
 
 
 def check_mise_prune_health(repo_root: Path) -> tuple[list[str], list[str], str]:
@@ -2147,10 +2324,10 @@ _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PA
 # workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
 # of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
 _APT_MIRROR_WORKFLOW_SHA256 = (
-    "277493d7b112f472d9d56cef2177bba79063e9b40c4ee083512801012b6ee57c"
+    "ef0ab8642e0d7da9aedd1ed6803e0270ff649f028230ccf60164d8c3f0f52dd7"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
-    "0250ab3fa4983acbfd266299fc10d8a99b2ee15c34a25a20fbb00ca4fb2a022e"
+    "a4beef33201145d58f79795434f3d749cbb762d162003e27e1dc4ea9d98a2b83"
 )
 
 
@@ -2221,13 +2398,35 @@ def _run_instructions(body: str) -> list[str]:
     return runs
 
 
+# Bot-managed values are masked before hashing, so a routine bump does not trip
+# apt-mirror-pin's review gate: a mise CalVer (`version: YYYY.N.N` in a jdx/mise-action step)
+# and an action's commit SHA with its version comment (D154). Every other byte stays pinned.
+# The `mise upgrade --pr` groups (the mise group and the actions group) move those values and
+# cannot recompute this digest, which is no version a provider resolves.
+# Match the reviewed step layout only. Nested run text and unrelated inputs stay pinned.
+_ACTION_PIN = re.compile(
+    r"^(        uses: [A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@)[0-9a-f]{40}(?: # v[0-9]+(?:\.[0-9]+)*)?$"
+)
+
+
 def _normalized_digest(text: str) -> str:
-    """sha256 of *text* without comment-only lines, blank lines and trailing whitespace."""
-    lines = [
-        ln.rstrip()
-        for ln in text.splitlines()
-        if ln.strip() and not ln.lstrip().startswith("#")
-    ]
+    """sha256 of *text* without comment/blank lines, trailing space and bot-managed pins."""
+    lines = []
+    for ln in text.splitlines():
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            continue
+        ln = ln.rstrip()
+        # Literal mask tokens in the source must never impersonate a valid pin.
+        if "<sha>" in ln or "<mise-calver>" in ln:
+            ln = "\\" + ln
+        if lines[-2:] == ["        uses: jdx/mise-action@<sha>", "        with:"]:
+            ln = re.sub(
+                r"^(          version: )[0-9]{4}\.[0-9]+\.[0-9]+$",
+                r"\1<mise-calver>",
+                ln,
+            )
+        ln = _ACTION_PIN.sub(r"\1<sha>", ln)
+        lines.append(ln)
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
@@ -2651,7 +2850,7 @@ def check_experiential_model_available(
     label = "experiential-model-available"
     errors: list[str] = []
     warnings: list[str] = []
-    opencode_rel = "unix/home/.config/opencode/opencode.json"
+    opencode_rel = "unix/home/.config/mise/assets/opencode/common.json"
     opencode_path = repo_root / opencode_rel
     if not opencode_path.is_file():
         errors.append(f"{label}: missing {opencode_rel}")
@@ -3721,6 +3920,18 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
         errors.append(
             f"{label}: job `image-build-export` must keep the `Image Build (<platform>)` name ci_metrics reads"
         )
+    # The lock-step sync treats exactly the export legs' job names as advisory on main's push run (D155).
+    sync_py = repo_root / "tasks" / "py" / "lockstep_sync.py"
+    sync_text = sync_py.read_text(encoding="utf-8") if sync_py.is_file() else ""
+    pinned = re.search(r"^CI_EXPORT_JOB_NAMES = \((.*)\)$", sync_text, re.M)
+    want_names = sorted(
+        f"Image Build ({p})" for p in re.findall(r"(?m)^ +- platform: (\S+)$", text)
+    )
+    if not pinned or sorted(re.findall(r'"([^"]+)"', pinned.group(1))) != want_names:
+        errors.append(
+            f"{label}: CI_EXPORT_JOB_NAMES in tasks/py/lockstep_sync.py must be exactly {want_names} "
+            "(the image-build-export legs of ci.yml)"
+        )
     scanner = _workflow_job(text, "image-cache-leak-scan") or ""
     for needle in (
         _IMAGE_SCAN_IF,
@@ -4023,11 +4234,13 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
 
 
-def _mise_action_with_version(lines: list[str], uses_idx: int) -> str | None:
-    """Return `with.version` of the workflow step whose `uses:` is on `uses_idx`.
+def _mise_action_with_version(
+    lines: list[str], uses_idx: int, key: str = "version"
+) -> str | None:
+    """Return `with.<key>` (default `version`) of the workflow step whose `uses:` is on `uses_idx`.
 
     Keys of a step mapping may come in any order, so this reads the whole step
-    block and only accepts `version:` directly under that step's `with:`.
+    block and only accepts `<key>:` directly under that step's `with:`.
     """
     start = uses_idx
     while start >= 0 and not re.match(r"^\s*-\s", lines[start]):
@@ -4058,378 +4271,25 @@ def _mise_action_with_version(lines: list[str], uses_idx: int) -> str | None:
             child_indent = child_indent or _indent(child)
             if _indent(child) != child_indent:
                 continue
-            m = re.match(r"^\s*version:\s*['\"]?([0-9]{4}\.[0-9]+\.[0-9]+)", child)
+            m = re.match(
+                rf"^\s*{re.escape(key)}:\s*['\"]?([0-9]{{4}}\.[0-9]+\.[0-9]+)", child
+            )
             if m:
                 return m.group(1)
     return None
 
 
-PACKSLIP_NET_TIMEOUT = 20
-PACKSLIP_DOWNLOAD_BUDGET = (
-    30  # seconds per download; two downloads plus verify stay under 120s
-)
-
-
-def _sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _packslip_fetch(url: str, dest: Path) -> None:
-    """Download ``url`` to ``dest`` (HTTPS only); urllib/OS errors go to the caller."""
-    if not url.startswith("https://"):
-        raise ValueError(f"refusing non-HTTPS URL {url}")
-    deadline = time.monotonic() + PACKSLIP_DOWNLOAD_BUDGET
-    with urllib.request.urlopen(url, timeout=PACKSLIP_NET_TIMEOUT) as resp:
-        chunks: list[bytes] = []
-        while chunk := resp.read(1 << 16):
-            chunks.append(chunk)
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"download of {url} exceeded its time budget")
-    dest.write_bytes(b"".join(chunks))
-
-
-def check_packslip_mise_pin(
-    repo_root: Path,
-    *,
-    fetch: Any = None,
-    run: Any = None,
-    cache_dir: Path | None = None,
-) -> tuple[list[str], list[str]]:
-    """Check that PACKSLIP_MISE_PIN signs the pinned mise release; return (errors, warnings).
-
-    Offline part: both provisioning tasks carry a well-formed pin that agrees. Online part:
-    fetch the pinned mise release's packslip bundle and the pinned packslip binary (sha256
-    checked), then run `packslip verify --pin`. A missing network downgrades to a warning;
-    a 404 bundle, a digest mismatch or a failed verify is an error.
-    """
-    fetch = fetch or _packslip_fetch
-    run = run or subprocess.run
-    errors: list[str] = []
-    warnings: list[str] = []
-    vm_text = (repo_root / "tasks" / "vm" / "up").read_text(encoding="utf-8")
-    pc_text = (repo_root / "tasks" / "pc" / "up").read_text(encoding="utf-8")
-
-    def var(text: str, name: str, pattern: str) -> str | None:
-        m = re.search(rf'^{name}="({pattern})"', text, re.MULTILINE)
-        return m.group(1) if m else None
-
-    mise_ver = var(pc_text, "MISE_VER", r"[0-9]{4}\.[0-9]+\.[0-9]+")
-    pins = {
-        "tasks/vm/up": var(vm_text, "PACKSLIP_MISE_PIN", r"ps1_[a-z0-9]{26}"),
-        "tasks/pc/up": var(pc_text, "PACKSLIP_MISE_PIN", r"ps1_[a-z0-9]{26}"),
-    }
-    for rel, found in pins.items():
-        if found is None:
-            errors.append(
-                f"packslip-mise-pin: {rel} lacks a well-formed PACKSLIP_MISE_PIN (ps1_ + 26 chars)"
-            )
-    if mise_ver is None:
-        errors.append("packslip-mise-pin: tasks/pc/up lacks MISE_VER")
-    if len({p for p in pins.values() if p}) > 1:
-        errors.append(
-            f"packslip-mise-pin: PACKSLIP_MISE_PIN differs between tasks: {pins}"
-        )
-    if errors or mise_ver is None:
-        return errors, warnings
-    pin = pins["tasks/pc/up"] or ""
-
-    machine = platform.machine().lower()
-    if sys.platform == "linux" and machine in {"x86_64", "amd64"}:
-        os_arch, src, sha_var = "linux-x64", pc_text, "PACKSLIP_SHA256_LINUX_X64"
-    elif sys.platform == "darwin" and machine in {"arm64", "aarch64"}:
-        os_arch, src, sha_var = "darwin-arm64", vm_text, "PACKSLIP_SHA256_MACOS_ARM64"
-    else:
-        warnings.append(
-            f"WARNING packslip-mise-pin: skipped signer verification on {sys.platform}/{machine} "
-            "(no pinned packslip binary for this platform)"
-        )
-        return errors, warnings
-    packslip_ver = var(src, "PACKSLIP_VER", r"v[0-9]+\.[0-9]+\.[0-9]+")
-    packslip_sha = var(src, sha_var, r"[a-f0-9]{64}")
-    if not packslip_ver or not packslip_sha:
-        errors.append(
-            f"packslip-mise-pin: missing PACKSLIP_VER or {sha_var} in provisioning task"
-        )
-        return errors, warnings
-
-    root = cache_dir or (
-        Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-        / "dotfiles-v2-doctor"
-    )
-    try:
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        binary = root / f"packslip-{packslip_ver}-{os_arch}-{packslip_sha[:12]}"
-        if binary.is_file() and _sha256_file(binary) == packslip_sha:
-            binary.chmod(0o755)
-        else:
-            tmp = binary.with_suffix(f".{os.getpid()}.part")
-            try:
-                fetch(
-                    "https://github.com/jdx/packslip/releases/download/"
-                    f"{packslip_ver}/packslip-{packslip_ver}-{os_arch}",
-                    tmp,
-                )
-            except urllib.error.HTTPError as exc:
-                if exc.code == 404:
-                    errors.append(
-                        f"packslip-mise-pin: packslip {packslip_ver} has no {os_arch} release asset "
-                        "(PACKSLIP_VER is wrong)"
-                    )
-                    return errors, warnings
-                raise
-            if _sha256_file(tmp) != packslip_sha:
-                tmp.unlink(missing_ok=True)
-                errors.append(
-                    f"packslip-mise-pin: downloaded packslip {packslip_ver} does not match {sha_var}"
-                )
-                return errors, warnings
-            tmp.chmod(0o755)
-            tmp.replace(binary)
-        bundle = root / f"mise-{mise_ver}.{os.getpid()}.sigstore.json"
-        try:
-            fetch(
-                f"https://github.com/jdx/mise/releases/download/v{mise_ver}/packslip.sigstore.json",
-                bundle,
-            )
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                errors.append(
-                    f"packslip-mise-pin: mise v{mise_ver} publishes no packslip.sigstore.json, "
-                    "so `packslip install github.com/jdx/mise` cannot succeed"
-                )
-                return errors, warnings
-            raise
-    except (
-        urllib.error.URLError,
-        TimeoutError,
-        OSError,
-        http.client.HTTPException,
-    ) as exc:
-        warnings.append(
-            "WARNING packslip-mise-pin: skipped signer verification "
-            f"(network or cache unavailable: {type(exc).__name__})"
-        )
-        return errors, warnings
-
-    try:
-        try:
-            proc = run(
-                [str(binary), "verify", str(bundle), "--pin", pin],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
-        finally:
-            bundle.unlink(missing_ok=True)
-    except subprocess.TimeoutExpired:
-        warnings.append(
-            "WARNING packslip-mise-pin: skipped signer verification (packslip verify timed out)"
-        )
-        return errors, warnings
-    except OSError as exc:
-        errors.append(f"packslip-mise-pin: cannot execute pinned packslip: {exc}")
-        return errors, warnings
-    head = (proc.stdout or "").splitlines()[:1]
-    want = f"ok: github.com/jdx/mise {mise_ver} "
-    if proc.returncode != 0:
-        detail = (
-            (proc.stderr or proc.stdout or "").strip().splitlines() or ["no output"]
-        )[0]
-        errors.append(
-            f"packslip-mise-pin: PACKSLIP_MISE_PIN {pin} does not verify mise v{mise_ver}: {detail}"
-        )
-    elif not head or not head[0].startswith(want):
-        errors.append(
-            f"packslip-mise-pin: bundle does not describe github.com/jdx/mise {mise_ver}: {head}"
-        )
-    return errors, warnings
-
-
-def _json5_without_comments(text: str) -> str:
-    """Drop // and /* */ comments while keeping string literals (renovate.json5 is JSON5)."""
-    out: list[str] = []
-    i, n = 0, len(text)
-    quote: str | None = None
-    while i < n:
-        ch = text[i]
-        if quote is not None:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if ch == quote:
-                quote = None
-            i += 1
-            continue
-        if ch in "\"'":
-            quote = ch
-            out.append(ch)
-            i += 1
-            continue
-        if text.startswith("//", i):
-            end = text.find("\n", i)
-            i = n if end < 0 else end
-            continue
-        if text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            i = n if end < 0 else end + 2
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _renovate_ignore_paths(text: str) -> list[str] | None:
-    """The strings of renovate.json5's top-level ignorePaths array, or None when absent.
-
-    Renovate honours only the repo-scoped key, and JSON5 keeps the last duplicate, so the last
-    depth-1 occurrence wins; a packageRule-scoped or commented key must not be read. Both the
-    bare and the quoted key spelling are valid JSON5.
-    """
-    code = _json5_without_comments(text)
-    bare_key = re.compile(r"ignorePaths\s*:\s*\[")
-    after_key = re.compile(r"\s*:\s*\[")
-    depth = 0
-    starts: list[int] = []
-    i = 0
-    while i < len(code):
-        ch = code[i]
-        if ch in "\"'":
-            end = i + 1
-            while end < len(code):
-                if code[end] == "\\":
-                    end += 2
-                    continue
-                if code[end] == ch:
-                    break
-                end += 1
-            token = code[i + 1 : end]
-            match = after_key.match(code, end + 1) if token == "ignorePaths" else None
-            if depth == 1 and match is not None:
-                starts.append(match.end())
-                depth += 1
-                i = match.end()
-                continue
-            i = end + 1
-            continue
-        if ch in "{[":
-            depth += 1
-        elif ch in "}]":
-            depth -= 1
-        elif (
-            depth == 1
-            and code.startswith("ignorePaths", i)
-            and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] in "_-"))
-        ):
-            match = bare_key.match(code, i)
-            if match is not None:
-                starts.append(match.end())
-                depth += 1
-                i = match.end()
-                continue
-        i += 1
-    if not starts:
-        return None
-    start = starts[-1]
-    depth = 1
-    in_str = False
-    esc = False
-    end = start
-    while end < len(code):
-        ch = code[end]
-        if in_str:
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == '"':
-                in_str = False
-        elif ch == '"':
-            in_str = True
-        elif ch == "[":
-            depth += 1
-        elif ch == "]":
-            depth -= 1
-            if depth == 0:
-                break
-        end += 1
-    return re.findall(r"""["']([^"']+)["']""", code[start:end])
-
-
-def _renovate_glob_match(path: str, pattern: str) -> bool:
-    """Match a repo-relative path against a Renovate (minimatch) glob.
-
-    `*` matches within one path segment only; `**` matches zero or more whole segments.
-    """
-    segments = path.split("/")
-    parts = pattern.split("/")
-
-    def match(pi: int, si: int) -> bool:
-        while pi < len(parts):
-            if parts[pi] == "**":
-                return any(match(pi + 1, k) for k in range(si, len(segments) + 1))
-            if si >= len(segments) or not fnmatch.fnmatchcase(segments[si], parts[pi]):
-                return False
-            pi += 1
-            si += 1
-        return si == len(segments)
-
-    return match(0, 0)
-
-
-def _renovate_ignores(path: str, patterns: list[str]) -> bool:
-    """Mirror Renovate's ignore: a pattern ignores by plain substring or by minimatch glob."""
-    return any(
-        path.find(pattern) >= 0 or _renovate_glob_match(path, pattern)
-        for pattern in patterns
-    )
-
-
-def check_renovate_canary_ignores(repo_root: Path) -> list[str]:
-    """Renovate never manages a doctor canary.
-
-    Each tree under tests/fixtures/doctor-canaries/ is a known-bad repo that the canary runner
-    (hk step check-canaries) feeds to a check, so a dependency bot rewriting one would rewrite the
-    very fact the canary asserts. The shared Renovate preset deliberately disables
-    :ignoreModulesAndTests, and ignorePaths does not merge upstream, so .github/renovate.json5's
-    own ignorePaths list is the repo's whole policy and must cover every canary.
-    """
-    label = "renovate-canary-ignores"
-    renovate = repo_root / ".github" / "renovate.json5"
-    canaries = repo_root / "tests" / "fixtures" / "doctor-canaries"
-    if not renovate.is_file():
-        return [f"{label}: .github/renovate.json5 is missing"]
-    if not canaries.is_dir():
-        return [f"{label}: tests/fixtures/doctor-canaries is missing"]
-    patterns = _renovate_ignore_paths(renovate.read_text(encoding="utf-8"))
-    if patterns is None:
-        return [f"{label}: .github/renovate.json5 has no ignorePaths"]
-    errors: list[str] = []
-    for tree in sorted(p for p in canaries.iterdir() if p.is_dir()):
-        if not any(p.is_file() for p in (tree / "tree").rglob("*")):
-            # A missing or misnamed tree/ would otherwise pass silently.
-            errors.append(
-                f"{label}: tests/fixtures/doctor-canaries/{tree.name}/tree has no files"
-            )
-            continue
-        # Every committed file must be ignored, not one representative sample: a pattern like
-        # .../canary/**/*.yml would otherwise leave the tree's non-YAML files managed.
-        for path in sorted(p for p in (tree / "tree").rglob("*") if p.is_file()):
-            rel = path.relative_to(repo_root).as_posix()
-            if not _renovate_ignores(rel, patterns):
-                errors.append(
-                    f"{label}: {rel} is not covered by ignorePaths"
-                    f" ({', '.join(patterns) or 'empty'})"
-                )
-    return errors
+# The one install/forward step for the system mise; it reads the floor (min_version) itself (#1044).
+MISE_INSTALL_TASK = "unix/home/.config/mise/tasks/host/mise-install"
+# Tasks that provision a remote machine pipe MISE_INSTALL_TASK to it with the floor.
+MISE_INSTALL_CALLERS = ("tasks/pc/up", "tasks/vm/up")
 
 
 def check_mise_version_parity(repo_root: Path) -> list[str]:
-    """Verify pinned mise versions match across Dockerfile, vm:up, pc:up, env:doctor, CI workflows, AGENTS.md, and configs."""
+    """Verify the mise floors agree, every literal mise pin is at or above the floor, and the provisioning tasks run host:mise-install with no pin of their own."""
     errors: list[str] = []
     observed: dict[str, str] = {}
+    floors: dict[str, str] = {}
 
     dockerfile = repo_root / "docker" / "ubuntu" / "Dockerfile"
     if dockerfile.is_file():
@@ -4444,39 +4304,42 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
                 "mise-version-parity: missing pinned mise image in docker/ubuntu/Dockerfile"
             )
 
-    vm_up = repo_root / "tasks" / "vm" / "up"
-    if vm_up.is_file():
-        m = re.search(
-            r'^MISE_VER="([0-9]+\.[0-9]+\.[0-9]+)"',
-            vm_up.read_text(encoding="utf-8"),
+    # The floor (min_version) is the only mise version the install path knows: pc:up and vm:up pipe
+    # host:mise-install to the remote with the floor and carry no version or packslip pin of their own.
+    # A tree with neither the task nor a caller (a test fixture) has nothing to check; the repo has both,
+    # so a missing task or caller is an error, never a skip.
+    install_tree = (repo_root / MISE_INSTALL_TASK).is_file() or any(
+        (repo_root / rel).is_file() for rel in MISE_INSTALL_CALLERS
+    )
+    if install_tree and not (repo_root / MISE_INSTALL_TASK).is_file():
+        errors.append(
+            f"mise-version-parity: {MISE_INSTALL_TASK} is gone; pc:up and vm:up have no install step"
+        )
+    for rel in MISE_INSTALL_CALLERS if install_tree else ():
+        caller = repo_root / rel
+        if not caller.is_file():
+            errors.append(
+                f"mise-version-parity: {rel} is gone; update MISE_INSTALL_CALLERS"
+            )
+            continue
+        caller_text = re.sub(r"(?m)^\s*#.*$", "", caller.read_text(encoding="utf-8"))
+        # The task must reach the remote as the script on stdin, with the floor as its first argument.
+        if not re.search(
+            r"bash -s -- \S+.*<\s*\S*tasks/host/mise-install", caller_text
+        ):
+            errors.append(
+                f"mise-version-parity: {rel} does not pipe {MISE_INSTALL_TASK} as `bash -s -- <floor> < task`"
+            )
+        own = re.search(
+            r"^[ \t]*(?:(?:export|local|declare|typeset|readonly)[ \t]+(?:-[a-zA-Z]+[ \t]+)*)?(?:MISE_VER|PACKSLIP_[A-Z0-9_]+)=|packslip install",
+            caller_text,
             re.MULTILINE,
         )
-        if m:
-            observed["tasks/vm/up"] = m.group(1)
-        else:
-            errors.append("mise-version-parity: missing MISE_VER in tasks/vm/up")
-
-    pc_up = repo_root / "tasks" / "pc" / "up"
-    if pc_up.is_file():
-        pc_text = pc_up.read_text(encoding="utf-8")
-        m = re.search(r'^MISE_VER="([0-9]+\.[0-9]+\.[0-9]+)"', pc_text, re.MULTILINE)
-        if m:
-            observed["tasks/pc/up"] = m.group(1)
-        else:
-            errors.append("mise-version-parity: missing MISE_VER in tasks/pc/up")
-        if vm_up.is_file():
-            pin_re = re.compile(r'^PACKSLIP_MISE_PIN="(ps1_[a-z0-9]+)"', re.MULTILINE)
-            vm_pin = pin_re.search(vm_up.read_text(encoding="utf-8"))
-            pc_pin = pin_re.search(pc_text)
-            if not vm_pin or not pc_pin:
-                errors.append(
-                    "mise-version-parity: missing PACKSLIP_MISE_PIN in tasks/vm/up or tasks/pc/up"
-                )
-            elif vm_pin.group(1) != pc_pin.group(1):
-                errors.append(
-                    "mise-version-parity: PACKSLIP_MISE_PIN skew between tasks/vm/up "
-                    f"({vm_pin.group(1)}) and tasks/pc/up ({pc_pin.group(1)})"
-                )
+        if own:
+            errors.append(
+                f"mise-version-parity: {rel} carries its own mise pin or installer ({own.group(0).strip()}); "
+                f"the floor (min_version) and {MISE_INSTALL_TASK} own them"
+            )
 
     workflows_dir = repo_root / ".github" / "workflows"
     if workflows_dir.is_dir():
@@ -4492,6 +4355,14 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
                 else:
                     errors.append(
                         f"mise-version-parity: {rel} uses jdx/mise-action without a pinned `version:`"
+                    )
+                # mise-action's own floor (jdx/mise#17206): it must equal the config floors below.
+                floor = _mise_action_with_version(lines, idx, "min_version")
+                if floor:
+                    floors[f"{rel} min_version"] = floor
+                else:
+                    errors.append(
+                        f"mise-version-parity: {rel} uses jdx/mise-action without `min_version:`"
                     )
 
     agents_md = repo_root / "AGENTS.md"
@@ -4533,17 +4404,22 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
         )
         if re.search(r"[0-9]{4}\.[0-9]+\.[0-9]+", pc_doctor_text):
             errors.append(
-                "mise-version-parity: tasks/pc/doctor hardcodes a mise version; derive it from MISE_VER in tasks/pc/up"
+                "mise-version-parity: tasks/pc/doctor hardcodes a mise version; derive it from min_version"
             )
         elif not (
+            # Never downgrade: pc may run a mise ahead of the floor, so the comparison is at-least.
             re.search(
-                r"\$\(mise --version\)\s*==[^\n]*EXPECTED_MISE_VER", pc_doctor_text
+                r"is-at-least\s+\"?\$\{?EXPECTED_MISE_VER[^\n]*\$\(mise --version\)",
+                pc_doctor_text,
             )
             and re.search(r"EXPECTED_MISE_VER=%q", pc_doctor_text)
-            and re.search(r"(?<![A-Z_])MISE_VER=", pc_doctor_text)
+            and re.search(
+                r"mise config get[^\n]*config\.toml[^\n]*min_version", pc_doctor_text
+            )
         ):
             errors.append(
-                "mise-version-parity: tasks/pc/doctor must compare `mise --version` to EXPECTED_MISE_VER, exported from MISE_VER in tasks/pc/up"
+                "mise-version-parity: tasks/pc/doctor must check `mise --version` is at least EXPECTED_MISE_VER "
+                "(is-at-least), read with `mise config get` from min_version of unix/home/.config/mise/config.toml"
             )
 
     env_doctor = repo_root / "tasks" / "env" / "doctor"
@@ -4559,7 +4435,7 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
                 f"mise-version-parity: inconsistent versions in tasks/env/doctor: {sorted(set(ed_vers))}"
             )
         else:
-            observed["tasks/env/doctor"] = ed_vers[0]
+            floors["tasks/env/doctor"] = ed_vers[0]
 
     for rel_toml in ("mise.toml", "unix/home/.config/mise/config.toml"):
         p = repo_root / rel_toml
@@ -4567,14 +4443,27 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
             data = tomllib.loads(p.read_text(encoding="utf-8"))
             mv = data.get("min_version")
             if isinstance(mv, str) and mv:
-                observed[rel_toml] = mv
+                floors[rel_toml] = mv
             else:
                 errors.append(f"mise-version-parity: missing min_version in {rel_toml}")
 
-    unique_vers = set(observed.values())
-    if len(unique_vers) > 1:
-        summary = ", ".join(f"{k}={v}" for k, v in sorted(observed.items()))
-        errors.append(f"mise-version-parity: version skew detected: {summary}")
+    # The floors (root mise.toml, the global config, env:doctor) must agree with each other, and every
+    # literal pin (Dockerfile image, mise-action, prose; the `mise` upgrade group moves the binary pins) must be at
+    # or above the floor.
+    if len(set(floors.values())) > 1:
+        summary = ", ".join(f"{k}={v}" for k, v in sorted(floors.items()))
+        errors.append(f"mise-version-parity: floor skew detected: {summary}")
+    if observed and floors:
+
+        def _key(v: str) -> tuple[int, ...]:
+            return tuple(int(x) for x in v.split("."))
+
+        floor = max(floors.values(), key=_key)
+        for where, pin in sorted(observed.items()):
+            if _key(pin) < _key(floor):
+                errors.append(
+                    f"mise-version-parity: {where}={pin} is below the floor (min_version) {floor}"
+                )
     return errors
 
 
@@ -5742,6 +5631,24 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
                 return [f"egm-deep: restore the managed copy of {target}"], ""
         astra = json.loads((mise_dir / "data/models.json").read_text())["codex"]["astra"]  # fmt: skip
         render = lambda t: t.replace("{{ vars.codex_astra_model }}", astra["model"]).replace("{{ vars.codex_astra_effort }}", astra["effort"])  # fmt: skip  # noqa: E731
+        profiles = assets / "profiles"
+        review = tomllib.loads((profiles / "review.config.toml").read_text())
+        if (
+            review.get("sandbox_mode") != "read-only"
+            or review.get("approval_policy") != "never"
+        ):
+            return ["review requires read-only sandbox and never approval"], ""
+        for path in profiles.rglob("*"):
+            if path.is_dir() or path.relative_to(profiles).as_posix() in {
+                "review.config.toml",
+                "egm-deep.config.toml.tera",
+            }:
+                continue
+            overrides = {"approval_policy", "sandbox_mode"} & tomllib.loads(
+                render(path.read_text())
+            ).keys()
+            if overrides:
+                return [f"{path.name} must inherit {', '.join(sorted(overrides))}"], ""
         profile = tomllib.loads(render((assets / "profiles/egm-deep.config.toml.tera").read_text()))  # fmt: skip
         agents = profile["agents"]
         if not isinstance(agents, dict):
@@ -5859,6 +5766,116 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
+CODEX_DECLARED_HOOK_FILES = ("dcg-hooks.json", "learn-hooks.json")
+
+
+def _deployed_codex_declaration_dir() -> Path:
+    """The deployed Codex hook declaration: `assets/codex` in the account's ~/.config/mise.
+
+    That is the global config dir `[dotfiles]` merges into ~/.codex/hooks.json from. It is taken from the passwd
+    home, never from MISE_CONFIG_DIR, XDG_CONFIG_HOME or HOME: a branch `[env]` or an untracked mise.local.toml can
+    set those without a reviewable diff, and a smaller declaration would weaken the check.
+    """
+    return (
+        Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config" / "mise" / "assets" / "codex"
+    )
+
+
+_GIT_LOCATION_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+
+
+def _is_linked_worktree(repo_root: Path) -> bool:
+    """True only when git names a different main checkout; any git error answers False (the strict mode).
+
+    Git location variables are dropped so an inherited GIT_DIR cannot make a main checkout look like a worktree.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_ENV}
+    try:
+        common_raw = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=5,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):  # fmt: skip
+        return False
+    if not common_raw:
+        return False
+    common = Path(common_raw)
+    if not common.is_absolute():
+        common = repo_root / common
+    common = common.resolve(strict=False)
+    return common.name == ".git" and common.parent != repo_root.resolve(strict=False)
+
+
+def codex_declared_hook_set(
+    assets: Path,
+) -> set[tuple[str, str | None, str, object, bool]] | None:
+    """The (eventName, matcher, command, timeout, async) hooks a Codex declaration dir names, or None if unreadable.
+
+    Mirrors `codex_trust.trust._declared_user_hooks` with the stdlib (the doctor runs on system Python).
+    """
+    out: set[tuple[str, str | None, str, object, bool]] = set()
+    for name in CODEX_DECLARED_HOOK_FILES:
+        try:
+            data = json.loads((assets / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        groups = data.get("hooks") if isinstance(data, dict) else None
+        for event, entries in (groups if isinstance(groups, dict) else {}).items():
+            event_name = event[:1].lower() + event[1:]
+            for entry in entries if isinstance(entries, list) else []:
+                if not isinstance(entry, dict):
+                    continue
+                matcher = entry.get("matcher")
+                handlers = entry.get("hooks")
+                if matcher is not None and not isinstance(matcher, str):
+                    continue
+                for hook in handlers if isinstance(handlers, list) else []:
+                    # Same shape rules as the library; malformed hooks are skipped (the trust check reports them).
+                    if (
+                        not isinstance(hook, dict)
+                        or hook.get("type", "command") != "command"
+                    ):
+                        continue
+                    command = hook.get("command")
+                    timeout = hook.get("timeout", 600)
+                    is_async = hook.get("async", False)
+                    if (
+                        not isinstance(command, str)
+                        or isinstance(timeout, bool)
+                        or not isinstance(timeout, (int, float))
+                        or not isinstance(is_async, bool)
+                    ):
+                        continue
+                    out.add((event_name, matcher, command, timeout, is_async))
+    return out
+
+
+def codex_branch_hook_notes(branch_assets: Path, deployed_assets: Path) -> list[str]:
+    """Info lines for hooks this branch declares differently from the deployed declaration (none if identical)."""
+    branch = codex_declared_hook_set(branch_assets)
+    deployed = codex_declared_hook_set(deployed_assets)
+    if branch is None or deployed is None:
+        return []
+
+    def label(hook: tuple[str, str | None, str, object, bool]) -> str:
+        event, matcher, command, _timeout, _async = hook
+        return f"{event} {matcher or '-'} {command[:60]}"
+
+    notes = [
+        f"declared, deploys after merge: {label(h)}"
+        for h in sorted(branch - deployed, key=repr)
+    ]
+    notes += [
+        f"removed on this branch, stays live until merge: {label(h)}"
+        for h in sorted(deployed - branch, key=repr)
+    ]
+    return notes
+
+
 def _codex_trust_python(repo_root: Path) -> Path | None:
     """Return the locked venv python used to run the codex_trust CLI, or None."""
     venv_py = repo_root / ".venv" / "bin" / "python"
@@ -5952,15 +5969,29 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
         return [], "live Codex hook trust not verified: no config.toml"
     if not shutil.which("codex"):
         return [], "live Codex hook trust not verified: Codex not installed"
+    if not (codex_home / "hooks.json").is_file():
+        return [
+            "codex-hook-trust: the declared user hooks are not rendered (no hooks.json in the Codex home). "
+            "Fix: run `mise dot apply`, then `mise run codex:hook-trust --repair`"
+        ], ""
     venv_py = _codex_trust_python(repo_root)
     if venv_py is None:
         return [
             "codex-hook-trust: cannot verify hook trust, missing .venv/bin/python. Fix: run `uv sync` (or `mise run py-deps-fresh`) in the main checkout"
         ], ""
-    try:
-        proc = _run_codex_trust_cli(
-            repo_root, venv_py, ["hook-trust", "--check", "--json"], 25
+    # A linked worktree judges live hooks against the deployed declaration (the files `[dotfiles]` merges into
+    # hooks.json), so a branch that adds or changes a hook can commit; its delta is reported as info. The main
+    # checkout (doctor, post-merge, post-land sync) stays strict: live must equal its own declaration.
+    check_args = ["hook-trust", "--check", "--json"]
+    branch_notes: list[str] = []
+    if _is_linked_worktree(repo_root):
+        deployed = _deployed_codex_declaration_dir()
+        check_args += ["--declared-dir", str(deployed)]
+        branch_notes = codex_branch_hook_notes(
+            repo_root / "unix/home/.config/mise/assets/codex", deployed
         )
+    try:
+        proc = _run_codex_trust_cli(repo_root, venv_py, check_args, 25)
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
         return [f"codex-hook-trust: failed executing hook-trust --check: {exc}"], ""
     if not proc.stdout.strip():
@@ -6001,6 +6032,7 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
             "codex-hook-trust: response does not match the CodexTrustResponse schema"
         ], ""
     errors, warnings = codex_hook_trust_verdict(proc.returncode, data)
+    warnings = [*branch_notes, *warnings]
     rpc_failed = any(
         isinstance(e, dict) and e.get("code") == "ERR_RPC_FAILED"
         for e in data.get("errors") or []
@@ -6026,7 +6058,7 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
             errors.append(
                 "fix: first confirm the changed plugin bundle matches the pinned, reviewed version "
                 "(`mise run codex:plugin-update <plugin>` shows the hook-surface diff; --repair accepts the installed hash as-is), "
-                "then run `mise run codex:hook-trust --repair` (plugin hooks only; review changed user hooks in Codex /hooks) "
+                "then run `mise run codex:hook-trust --repair` (plugin hooks and the repo-declared user hooks; review any other user hook in Codex /hooks) "
                 "and restart the Codex sessions it lists (docs/codex-hook-trust.md)"
             )
         else:
@@ -6034,8 +6066,13 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
                 "fix: inspect `mise run codex:hook-trust --check --json` (docs/codex-hook-trust.md)"
             )
         return errors, "\n".join(warnings)
+    basis = (
+        " (worktree: live hooks match the deployed declaration)"
+        if "--declared-dir" in check_args
+        else ""
+    )
     return [], "\n".join(
-        ["enabled repo-managed and plugin hook trust passed", *warnings]
+        [f"enabled repo-managed and plugin hook trust passed{basis}", *warnings]
     )
 
 
@@ -7037,6 +7074,7 @@ GATE_EMPTY_DEFAULTS: dict[str, Any] = {
     "depends": [],
     "exclude": [],
     "env": {},
+    "sandbox_writable": [],
 }
 
 
@@ -7059,7 +7097,7 @@ LEAK_GATE_ARGV = [
 
 # hk version whose evaluated Step defaults GATE_INERT_BASELINE was captured from. A bump of the pinned
 # `[tools].hk` must regenerate the dict (`doctor_checks.py gate-baseline`) and update this in the same PR.
-GATE_INERT_BASELINE_HK = "2.16.0"
+GATE_INERT_BASELINE_HK = "2.18.0"
 
 # Pkl of each gated step's required (non-default) fields, per step name, and the Pkl expression it extends
 # (a Builtins entry carries its own non-default fields). `gate-baseline` evaluates both against the pinned hk
@@ -7121,6 +7159,7 @@ _GATE_COMMON: dict[str, Any] = {
     "clean_git_env": False,
     "stomp": False,
     "interactive": False,
+    "sandbox_network": False,
     "hide": False,
     "output_summary": "stderr",
 }
@@ -7393,7 +7432,9 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
                 )
     ship = (repo_root / "tasks" / "pr" / "ship").read_text(encoding="utf-8")
     if not re.search(
-        r'^DOTFILES_PR_SHIP=1 exec "\$\{shipkit_bin\}" pr ship\b', ship, re.MULTILINE
+        r'^DOTFILES_PR_SHIP=1 sh -c .*DOTFILES_DRAFT_PARENT=\$\$.*exec "\$@".* sh "\$\{adapter_pinned:-0\}" "\$\{shipkit_bin\}" pr ship\b',
+        ship,
+        re.MULTILINE,
     ):
         errors.append(
             "ship-protocol: tasks/pr/ship does not mark its own shipkit pr ship push"
@@ -8174,32 +8215,50 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
+# Owner rulings of 2026-12-19 (D161, which supersedes D148): Opus/medium by default, Fable on demand, no advisor,
+# subagents default to Opus. None means the key must be absent. The managed fragment carries the whole policy; the live
+# file is held only to the keys no in-session pick writes, because `/model` and `/effort` save `model` and
+# `modelSettings` to user settings (settings-reference.md#modelsettings) and a `/model fable` session is allowed.
 _CLAUDE_MODEL_ROUTING = (
-    ("advisorModel", "fable"),
-    ("env.CLAUDE_CODE_SUBAGENT_MODEL", "sonnet"),
+    ("model", "opus"),
+    ("modelSettings.claude-opus-5-5.effortLevel", "medium"),
+    ("modelSettings.claude-sonnet-5-5.effortLevel", "medium"),
+    ("modelSettings.claude-fable-5-2.effortLevel", "medium"),
+    ("advisorModel", None),
+    ("effortLevel", None),
+    ("env.CLAUDE_CODE_SUBAGENT_MODEL", "opus"),
+    ("env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE", None),
+)
+_CLAUDE_MODEL_ROUTING_LIVE = (
+    "advisorModel",
+    "effortLevel",
+    "env.CLAUDE_CODE_SUBAGENT_MODEL",
+    "env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
 )
 
 
-def _claude_model_routing_errors(label: str, data: object) -> list[str]:
-    """Owner rule: `/advisor` is Fable and every subagent defaults to Sonnet (native `advisorModel`; no settings key exists for the subagent default, so its env var)."""
+def _claude_model_routing_errors(
+    label: str, data: object, keys: tuple[str, ...] | None = None
+) -> list[str]:
+    """Compare each policy key path (all, or only `keys`) with its pinned value; None requires the key to be absent."""
     if not isinstance(data, dict):
         return [f"claude-model-routing: {label} is not a JSON object"]
-    env = data.get("env")
-    got = {
-        "advisorModel": data.get("advisorModel"),
-        "env.CLAUDE_CODE_SUBAGENT_MODEL": env.get("CLAUDE_CODE_SUBAGENT_MODEL")
-        if isinstance(env, dict)
-        else None,
-    }
-    return [
-        f"claude-model-routing: {label} {key}={got[key]!r}, expected {want!r}"
-        for key, want in _CLAUDE_MODEL_ROUTING
-        if got[key] != want
-    ]
+    errors = []
+    for key, want in _CLAUDE_MODEL_ROUTING:
+        if keys is not None and key not in keys:
+            continue
+        got: object = data
+        for part in key.split("."):
+            got = got.get(part) if isinstance(got, dict) else None
+        if got != want:
+            errors.append(
+                f"claude-model-routing: {label} {key}={got!r}, expected {'absent' if want is None else repr(want)}"
+            )
+    return errors
 
 
 def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
-    """The managed settings-common.json fragment and the live host set advisor=fable and subagent model=sonnet."""
+    """settings-common.json carries the model policy; the live host has no advisor or top-level effortLevel and subagents default to Opus."""
     errors: list[str] = []
     fragment = repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
     merged: dict = {}
@@ -8213,7 +8272,7 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
     if errors or _live_host_skipped():
         return errors, (
             _skip_reason(
-                "managed fragments set advisor=fable, subagent=sonnet; live not probed"
+                "managed fragment sets model=opus, efforts medium, subagent=opus, no advisor; live not probed"
             )
             if not errors
             else ""
@@ -8223,6 +8282,7 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
         errors += _claude_model_routing_errors(
             "~/.claude/settings.json",
             json.loads(settings.read_text(encoding="utf-8")),
+            _CLAUDE_MODEL_ROUTING_LIVE,
         )
     except (OSError, ValueError) as exc:
         errors.append(
@@ -8230,7 +8290,7 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
         )
     return (
         errors,
-        "managed and live Claude settings set advisorModel=fable and CLAUDE_CODE_SUBAGENT_MODEL=sonnet",
+        "managed settings set model=opus with medium effort per model and subagent=opus; managed and live have no advisor",
     )
 
 
@@ -8359,6 +8419,8 @@ def _mcp_plugin_declares_server(root: Path, harness: str) -> bool:
 def _mcp_live_plugins(home: Path, harness: str, names: set[str]) -> set[str]:
     if not names:
         return set()
+    if harness == "opencode":
+        return set(names)
     if harness == "claude":
         registry = home / ".claude/plugins/installed_plugins.json"
         if not registry.is_file():
@@ -8874,7 +8936,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
             scan(path, path.relative_to(repo_root).as_posix(), "claude")
     for rel, harness in (
         (".config/mise/assets/codex/config-common.toml", "codex"),
-        (".config/opencode/opencode.json", "opencode"),
+        (".config/mise/assets/opencode/common.json", "opencode"),
         (".gemini/config/mcp_config.json", "agy"),
         (".claude.json", "claude"),
         (".zcode/cli/setting.json", "zcode"),
@@ -8897,6 +8959,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
         (".claude.json", "claude"),
         (".claude/settings.json", "claude"),
         (".codex/config.toml", "codex"),
+        (".config/opencode/opencode.json", "opencode"),
         (".gemini/config/mcp_config.json", "agy"),
         (".zcode/cli/setting.json", "zcode"),
     ):
@@ -9027,7 +9090,7 @@ def check_reviewer_plugins(repo_root: Path) -> tuple[list[str], str]:
             errors.append(
                 f"reviewer-plugins: connected MCP {mcp} has no matching Claude plugin"
             )
-    oc_path = repo_root / "unix/home/.config/opencode/opencode.json"
+    oc_path = repo_root / "unix/home/.config/mise/assets/opencode/common.json"
     try:
         oc = json.loads(oc_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -9536,7 +9599,13 @@ def check_plugin_load_health(
 # --- harness validation: version-dependent loader validators against this host's state ---
 CODEX_DOCTOR_TIMEOUT_S = 100
 AGY_PLUGIN_LIST_TIMEOUT_S = 60
-HARNESS_VALIDATE_TIMEOUT_S = 20
+# Per `claude plugin validate`. Measured under the sync's staggered load (two guest doctors at once, pc load
+# 19-46): claude-plugins-official took up to 29.7 s, every other marketplace under 3 s. A timeout still fails.
+HARNESS_VALIDATE_TIMEOUT_S = 90
+# Per `agy plugin validate`: under 1 s each in the same measurement (13 declared plugins).
+AGY_PLUGIN_VALIDATE_TIMEOUT_S = 30
+# The repo-scope skill validator runs in hk pre-push, where a timeout is a SKIP: keep it short.
+SKILL_VALIDATE_TIMEOUT_S = 20
 # Codex doctor categories that are advisory by policy: network/desktop/title/updates/system/git
 # warnings cover offline guests, terminal cosmetics and update nags. Everything else blocks.
 CODEX_DOCTOR_ADVISORY_CATEGORIES = frozenset(
@@ -9596,6 +9665,7 @@ def _harness_json(
     Returns (payload, failure, kind) with kind "timeout" or "error" when payload is None.
     Raw output is never returned: it can carry credentials or private paths.
     """
+    started = time.monotonic()
     try:
         proc = runner(
             list(argv),
@@ -9606,7 +9676,12 @@ def _harness_json(
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return None, f"timed out after {timeout:g}s (unverified)", "timeout"
+        elapsed = time.monotonic() - started
+        return (
+            None,
+            f"timed out after {elapsed:.1f}s (limit {timeout:g}s; host load?) (unverified)",
+            "timeout",
+        )
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
         return None, f"could not run ({type(exc).__name__})", "error"
     if not (proc.stdout or "").strip():
@@ -9709,6 +9784,31 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
         # never report a self-contradicting doctor payload as clean. A tolerated
         # error check explains it (WARN), so it is not re-failed here.
         errors.append("codex-doctor: overallStatus is error but no check reports one")
+    # Resolve from the checker even when the canary runs in a fixture-only tree.
+    common = (
+        Path(__file__).resolve().parents[2]
+        / "unix/home/.config/mise/assets/codex/config-common.toml"
+    )
+    try:
+        managed = tomllib.loads(common.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [*errors, "codex-doctor: cannot load config-common.toml"], warnings, ""
+    helper = checks.get("sandbox.helpers")
+    details = helper.get("details") if isinstance(helper, dict) else None
+    for key, field, labels in (
+        ("approval_policy", "approval policy", {"never": "Never"}),
+        ("sandbox_mode", "filesystem sandbox", {"danger-full-access": "unrestricted"}),
+    ):
+        declared = managed.get(key)
+        expected = labels.get(declared) if isinstance(declared, str) else None
+        if expected is None:
+            errors.append(
+                f"codex-doctor: missing or unsupported {key} in config-common.toml"
+            )
+        elif not isinstance(details, dict) or details.get(field) != expected:
+            errors.append(
+                f"codex-doctor: sandbox.helpers {field} missing or differs from managed {key}"
+            )
     if errors:
         return errors, warnings, ""
     tolerated = f"; {len(warnings)} tolerated" if warnings else ""
@@ -9927,7 +10027,7 @@ def check_agy_plugin_validate(
             out, failure, kind = _harness_json(
                 [binary, "plugin", "validate", str(path), "--strict", "--json"],
                 runner,
-                HARNESS_VALIDATE_TIMEOUT_S,
+                AGY_PLUGIN_VALIDATE_TIMEOUT_S,
             )
         if kind:
             errors.append(f"agy-plugin-validate: {name}: validate {failure}")
@@ -10205,7 +10305,7 @@ def check_skill_validate_claude(
     payload, failure, kind = _harness_json(
         [binary, "plugin", "validate", str(skills), "--strict", "--json"],
         runner,
-        HARNESS_VALIDATE_TIMEOUT_S,
+        SKILL_VALIDATE_TIMEOUT_S,
     )
     if kind == "timeout":
         return [], [], f"SKIP: claude plugin validate {failure}"
@@ -10905,12 +11005,10 @@ def parse_outdated_stderr(stderr: str) -> tuple[list[str], list[str]]:
     return no_source, [t for t in unchecked if t not in no_source]
 
 
-# Tracked outside `mise outdated`: Tailscale's release-candidate track has no version listing mise can
-# read; deps:audit and Renovate follow it (docs/deps/renovate.md).
-# Manual-bump http: tools with no latest-version source: tailscale (release-candidate
-# track) and webclaw (a new upstream tag is not installable until this repo's
-# webclaw-browser-release workflow publishes its +browser artifact).
-OUTDATED_UNLISTED_HTTP_TOOLS = frozenset({"http:tailscale", "http:webclaw"})
+# Manual-bump http: tools with no latest-version source: webclaw (a new upstream tag is
+# not installable until this repo's webclaw-browser-release workflow publishes its
+# +browser artifact). tailscale lists its versions from the stable track's JSON index.
+OUTDATED_UNLISTED_HTTP_TOOLS = frozenset({"http:webclaw"})
 
 
 def find_http_tools_without_version_source(config: Mapping[str, Any]) -> list[str]:
@@ -11398,15 +11496,6 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             errors.append(
                 "cpp26-core: Dockerfile org.opencontainers.image.base.digest label missing or mismatches final FROM digest"
             )
-        for arch_var in ("LLVM_SHA256_AMD64", "LLVM_SHA256_ARM64"):
-            if not re.search(rf"^ARG {arch_var}=[a-f0-9]{{64}}$", df_txt, re.MULTILINE):
-                errors.append(
-                    f"cpp26-core: Dockerfile {arch_var} must be a 64-hex sha256"
-                )
-        if not re.search(r"^ARG LLVM_SRC_SHA256=[a-f0-9]{64}$", df_txt, re.MULTILINE):
-            errors.append(
-                "cpp26-core: Dockerfile LLVM_SRC_SHA256 must be a 64-hex sha256"
-            )
         for needle in (
             "AS offload-runtimes",
             "FROM llvm-tarball AS offload-runtimes",
@@ -11416,10 +11505,7 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "-DLLVM_DEFAULT_TARGET_TRIPLE=nvptx64-nvidia-cuda",
             "unresolved shared libraries in the offload runtimes:",
             "AS llvm-tarball",
-            "LLVM_SHA256_AMD64=",
-            "LLVM_SHA256_ARM64=",
-            "sha256sum -c -",
-            ".tar.zst",
+            "COPY docker/ubuntu/llvm/mise.toml docker/ubuntu/llvm/mise.lock /opt/llvm/",
             "COPY --from=llvm-tarball /out/ /",
             "/out/etc/ld.so.conf.d/llvm-23.conf",
             "RUN ldconfig",
@@ -11586,7 +11672,7 @@ def _load_pc_update_module(repo_root: Path) -> ModuleType:
 
 
 def _pc_update_declared(repo_root: Path) -> list[str]:
-    """Committed facts: the three timers and units, the tracked runner Dockerfile and its Renovate coverage."""
+    """Committed facts: the three timers and units, the tracked runner Dockerfile and its upgrade provider."""
     label = "pc-updates-current"
     path = repo_root / "unix/home/.config/mise/config.pc.toml"
     try:
@@ -11611,19 +11697,11 @@ def _pc_update_declared(repo_root: Path) -> list[str]:
             errors.append(
                 f"{label}: {unit}-timer needs an on_calendar schedule in {path.name}"
             )
-    dockerfile = repo_root / "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"
-    renovate = repo_root / ".github/renovate.json5"
+    runner_rel = "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"
+    dockerfile = repo_root / runner_rel
     if not dockerfile.is_file():
         errors.append(
-            f"{label}: unix/home/.config/mise/assets/pc/gha-runner.Dockerfile is not tracked; "
-            "the runner image pins escape Renovate and deps:bulk"
-        )
-    elif not re.search(
-        r"gha-runner\\+\.Dockerfile",
-        renovate.read_text(encoding="utf-8") if renovate.is_file() else "",
-    ):
-        errors.append(
-            f"{label}: .github/renovate.json5 has no manager for gha-runner.Dockerfile"
+            f"{label}: {runner_rel} is not tracked; the runner image pins escape the mise upgrade groups"
         )
     return errors
 
@@ -12129,7 +12207,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fast deterministic dotfiles-v2 gates")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("no-project-tools")
-    sub.add_parser("packslip-mise-pin")
     sub.add_parser("mise-lock-integrity")
     sub.add_parser("mise-lock-fresh")
     sub.add_parser("mise-lock-envs")
@@ -12155,7 +12232,6 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("claude-marketplace-validate")
     sub.add_parser("skill-validate-claude")
     sub.add_parser("pc-updates-current")
-    sub.add_parser("renovate-canary-ignores")
     sub.add_parser("pc-cdi-userns-proc")
     sub.add_parser("ship-protocol")
     p_base = sub.add_parser(
@@ -12172,7 +12248,6 @@ def main(argv: list[str] | None = None) -> int:
     p_base.add_argument("--check", action="store_true")
     sub.add_parser("python-ca-bundle")
     sub.add_parser("mise-outdated-coverage")
-    sub.add_parser("jouet-rules")
     sub.add_parser("usage-lint")
     sub.add_parser("mise-prune-health")
     sub.add_parser("pitchfork-config")
@@ -12263,10 +12338,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "host-hygiene":
         errs, msg = check_host_hygiene(repo_root)
         return _report("host-hygiene", errs, msg)
-    if args.cmd == "jouet-rules":
-        return _report(
-            "jouet-rules", check_jouet_rules(repo_root), "all jouet rules passed"
-        )
     if args.cmd == "usage-lint":
         return _report(
             "usage-lint", check_usage_lint(repo_root), "all #USAGE tasks valid"
@@ -12352,23 +12423,6 @@ def main(argv: list[str] | None = None) -> int:
             "ci-health-contract",
             check_ci_health_contract(repo_root),
             "the Image Build health baseline is well formed and its job is read-only and wired to the script",
-        )
-    if args.cmd == "packslip-mise-pin":
-        pin_errors, pin_warnings = check_packslip_mise_pin(repo_root)
-        for warning in pin_warnings:
-            sys.stdout.write(warning + "\n")
-        if os.environ.get("CI") and pin_warnings:
-            # CI has network: a skipped signer check must not pass as green.
-            pin_errors = [
-                *pin_errors,
-                "packslip-mise-pin: signer verification was skipped in CI (strict mode)",
-            ]
-        return _report(
-            "packslip-mise-pin",
-            pin_errors,
-            "offline pin checks passed"
-            if pin_warnings
-            else "PACKSLIP_MISE_PIN signs the pinned mise release",
         )
     if args.cmd == "mise-version-parity":
         return _report(
@@ -12538,12 +12592,6 @@ def main(argv: list[str] | None = None) -> int:
             "pc-updates-current",
             check_pc_updates_current(repo_root),
             "update timers declared, runner Dockerfile tracked, no relevant update pending past one window plus grace",
-        )
-    if args.cmd == "renovate-canary-ignores":
-        return _report(
-            "renovate-canary-ignores",
-            check_renovate_canary_ignores(repo_root),
-            "every doctor canary is outside Renovate's reach",
         )
     if args.cmd == "codex-catalog-warmer":
         return _report(

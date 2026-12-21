@@ -60,12 +60,12 @@ def _harness(
 # in several write calls, and the concurrent mac and pc daemons would interleave them.
 log_line() {
   tries=0
-  until mkdir "$DOCKER_LOG.lock" 2>/dev/null; do
+  until (set -C && : >"$DOCKER_LOG.lock") 2>/dev/null; do
     tries=$((tries + 1))
     [ "$tries" -lt 100000 ] || { echo 'fake docker: stale docker.log lock' >&2; exit 97; }
   done
   printf '%s\\t%s\\n' "$1" "$2" >>"$DOCKER_LOG"
-  rmdir "$DOCKER_LOG.lock"
+  rm -f "$DOCKER_LOG.lock"
 }
 log_line "${DOCKER_HOST:-desktop}" "$*"
 if [ "${1:-}" = --context ] && [ "${2:-}" = desktop-linux ]; then shift 2; fi
@@ -129,7 +129,35 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
           printf '0\\n'; exit 0 ;;
         '{{index .Config.Labels "io.dotfiles-v2.cuda"}}') printf '%s\\n' "$singleton_cuda"; exit 0 ;;
         '{{.State.Paused}}') [ "${ALREADY_PAUSED:-false}" = true ] && printf 'true\\n' || printf 'false\\n'; exit 0 ;;
+        # Restart backoff as sampled on pc: Running=true, Restarting=true, Pid 0, and docker top/exec/pause refused.
+        # After `update --restart=no` Docker runs the one scheduled restart, then the guest stays exited (also
+        # observed on pc); RESTART_COMES_UP models a guest that comes up and stays up instead.
+        '{{.State.Restarting}}|{{.State.Running}}|{{.State.Pid}}|{{len .ExecIDs}}')
+          if [ "${RESTARTING:-false}" != true ]; then printf 'false|true|4242|0\\n'
+          elif [ ! -e "$RESTART_UPDATED" ]; then printf 'true|true|%s|%s\\n' "${RESTART_PID:-0}" "${RESTART_EXECS:-0}"
+          elif [ "${DIE_MID_SETTLE:-false}" = true ]; then
+            # container:up is killed (TERM) while it polls with restarts off: signal its top-level shell
+            # (command substitutions are forked copies with the same argv).
+            p=$PPID top=
+            for _ in 1 2 3 4; do
+              case "$(ps -o args= -p "$p" 2>/dev/null)" in *tasks/container/up*) top=$p ;; esac
+              p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); [ -n "$p" ] || break
+            done
+            [ -n "$top" ] && kill -TERM "$top" && : >"$TERM_SENT"
+            printf 'true|true|0|0\\n'
+          elif [ "${RESTART_NEVER_SETTLES:-false}" = true ]; then printf 'true|true|0|0\\n'
+          elif [ "${RESTART_COMES_UP:-false}" = true ]; then printf 'false|true|4242|0\\n'
+          else printf 'false|false|0|0\\n'; fi
+          exit 0 ;;
+        '{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.RestartPolicy.MaximumRetryCount}}')
+          printf '%s\\n' "${RESTART_POLICY:-unless-stopped|0}"; exit 0 ;;
+        # The name alone, as the first settle version read it (keeps red runs on that version comparable).
+        '{{.HostConfig.RestartPolicy.Name}}') p="${RESTART_POLICY:-unless-stopped|0}"; printf '%s\\n' "${p%%|*}"; exit 0 ;;
         '{{.State.Running}}')
+          # A guest settled down with restarts off reads as stopped from then on.
+          if [ "${RESTARTING:-false}" = true ] && [ -e "$RESTART_UPDATED" ] && [ "${RESTART_COMES_UP:-false}" != true ]; then
+            printf 'false\\n'; exit 0
+          fi
           printf '%s\\n' "$singleton_running"
           # The snapshot is complete only after its last read.
           if [ -n "${DOCKER_HOST:-}" ] && [ "${RACE_ROLE:-}" = standard ]; then : >"$STANDARD_SNAPSHOT_DONE"; fi
@@ -141,6 +169,19 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
     fi
   fi
   exit 1
+fi
+if [ "${1:-}" = update ]; then
+  case " $* " in *' --restart=no '*)
+    : >"$RESTART_UPDATED"
+    # The daemon applied the change but the client reports a failure (e.g. the ssh transport dropped).
+    [ "${UPDATE_NO_APPLIES_THEN_FAILS:-false}" != true ] || exit 1 ;;
+  esac
+  exit 0
+fi
+if [ "${1:-}" = top ] || [ "${1:-}" = pause ]; then
+  if [ "${RESTARTING:-false}" = true ] && { [ ! -e "$RESTART_UPDATED" ] || [ "${RESTART_COMES_UP:-false}" != true ]; }; then
+    echo "Error response from daemon: Container ${3:-${2:-}} is restarting, wait until the container is running" >&2; exit 1
+  fi
 fi
 if [ "${1:-}" = top ]; then
   # Like Docker, a ps column list without pid is an error.
@@ -164,13 +205,16 @@ if [ "${1:-}" = unpause ]; then
   [ -e "$PAUSED_STATE" ] || exit 1
   rm -f "$PAUSED_STATE"; exit 0
 fi
+if [ "${1:-}" = rm ] && [ "${RM_FAIL:-false}" = true ]; then
+  echo "Error response from daemon: removal failed" >&2; exit 1
+fi
 if [ "${1:-}" = rm ]; then
   # Like Docker, removing a container that is already gone fails. Exactly one
-  # caller can claim an ID because mkdir is atomic: no lock, sleep or retry.
+  # caller can claim an ID because a noclobber create is atomic: no lock, sleep or retry.
   [ -f "$SINGLETON_STATE" ] || exit 1
   IFS='|' read -r rm_id _ <"$SINGLETON_STATE"
   [ "$rm_id" = "${3:-}" ] || exit 1
-  mkdir "${SINGLETON_STATE}.claimed.${rm_id}" 2>/dev/null || exit 1
+  (set -C && : >"${SINGLETON_STATE}.claimed.${rm_id}") 2>/dev/null || exit 1
   tmp_state="${SINGLETON_STATE}.tmp.$$"
   printf 'none|false|false|\\n' >"$tmp_state"
   mv -f "$tmp_state" "$SINGLETON_STATE"
@@ -200,10 +244,15 @@ exit 0
     _write_executable(
         tools / "ssh",
         """#!/bin/sh
+case "$*" in *'checkout -q'*) printf 'ssh %s\\n' "$*" >>"$CHECKOUT_LOG" ;; esac
 case "$*" in
+  *project-locks*) echo LOCKED; cat >/dev/null ;;
   *agents:register*) printf '%s' "$KEYS" ;;
   *'printf "%s" "$HOME"'*) printf '/tmp/pc-home' ;;
   *'test -s'*) exit 0 ;;
+  *'checkout -q -B'*) [ "${CHECKOUT_FAIL:-false}" != true ] || exit 128 ;;
+  *symbolic-ref*) printf 'dddddddddddddddddddddddddddddddddddddddd|main' ;;
+  *FETCH_HEAD*) echo eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee ;;
 esac
 exit 0
 """,
@@ -215,7 +264,16 @@ exit 0
     _write_executable(
         tools / "git",
         f"""#!/bin/sh
-if [ "${{1:-}}" = -C ] && [ "${{2:-}}" = "$HOME/dev/containers/dotfiles-v2" ]; then exit 0; fi
+if [ "${{1:-}}" = -C ] && [ "${{2:-}}" = "$HOME/dev/containers/dotfiles-v2" ]; then
+  case "$*" in *'checkout -q'*) printf 'git %s\\n' "$*" >>"$CHECKOUT_LOG" ;; esac
+  case "$*" in
+    *'checkout -q -B'*) [ "${{CHECKOUT_FAIL:-false}}" != true ] || exit 128 ;;
+    *rev-parse*FETCH_HEAD*) echo {"e" * 40} ;;
+    *'rev-parse -q --verify HEAD'*) echo {"d" * 40} ;;
+    *symbolic-ref*) echo main ;;
+  esac
+  exit 0
+fi
 exec {real_git} "$@"
 """,
     )
@@ -235,6 +293,10 @@ exec {real_git} "$@"
         "STANDARD_SNAPSHOT_DONE": str(standard_snapshot_done),
         "SINGLETON_STATE": str(singleton_state),
         "PAUSED_STATE": str(tmp_path / "paused-state"),
+        "RESTART_UPDATED": str(tmp_path / "restart-updated"),
+        "CHECKOUT_LOG": str(tmp_path / "checkout.log"),
+        "TERM_SENT": str(tmp_path / "term-sent"),
+        "DOTFILES_RESTART_SETTLE_TRIES": "2",
         "KEYS": str(keys),
         "PC_IMAGE_ID": PC_IMAGE_ID,
         "PC_STANDARD_IMAGE_ID": PC_STANDARD_IMAGE_ID,
@@ -377,7 +439,10 @@ def test_queued_mac_build_refuses_a_moved_checkout(tmp_path: Path, moved: bool) 
         "docker/ubuntu/apt-mirror-image.sh",
         "docker/ubuntu/guest-ports.jq",
         "docker/ubuntu/guest-ports.json",
+        "docker/ubuntu/guest-state.jq",
+        "docker/ubuntu/guest-state.json",
         "tasks/lib/apt-cache.sh",
+        "tasks/lib/guest-state.sh",
         "tasks/lib/guest-run-flags.sh",
         "tasks/lib/pc-docker.sh",
         "tasks/lib/project-lock.sh",
@@ -558,6 +623,207 @@ def test_recreate_fails_closed_when_the_session_query_fails(tmp_path: Path) -> N
     assert "WARN" in result.stderr
     assert not any("rm -f" in args for _, args in _records(log))
     assert not _pending(env, "pc").exists()
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_a_crash_looping_guest_with_no_sessions_is_replaced(
+    tmp_path: Path, target: str
+) -> None:
+    # #1051: a guest in restart backoff reports Running=true and the daemon refuses `docker top`.
+    # With restarts turned off it stays down (no process, no exec), so nothing can be lost and the
+    # recreate proceeds. Restarts are stopped before anything is removed.
+    env, log = _harness(tmp_path)
+    result = _run(target, {**env, "SIMULATE_EXISTING": "true", "RESTARTING": "true"})
+
+    commands = [args for _, args in _records(log)]
+    assert any("rm -f existing-container-id" in args for args in commands), (
+        result.stderr
+    )
+    # The mac daemon's lines carry a leading `--context desktop-linux`.
+    verbs = [a.removeprefix("--context desktop-linux ") for a in commands]
+    update = next(i for i, a in enumerate(verbs) if a.startswith("update --restart=no"))
+    assert update < next(i for i, a in enumerate(verbs) if a.startswith("rm -f"))
+    assert not any(a.startswith(("top ", "pause ")) for a in verbs)
+    assert "stayed down" in result.stderr
+    assert "cannot be ruled out" not in result.stderr
+    assert not _pending(env, target).exists()
+
+
+def test_a_crash_looping_guest_that_comes_back_up_goes_through_the_session_checks(
+    tmp_path: Path,
+) -> None:
+    # The P1 race: the guest recovers between the read and the removal. It now comes up and stays up,
+    # so its restart policy is restored and the normal pause-and-count gate finds the session.
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc",
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "RESTARTING": "true",
+            "RESTART_COMES_UP": "true",
+            "ACTIVE_EXECS": "true",
+        },
+    )
+
+    commands = [args for _, args in _records(log)]
+    assert result.returncode == 0, result.stderr
+    assert "WARN recreate deferred: " in result.stderr
+    assert not any("rm -f" in args for args in commands)
+    assert any(a.startswith("update --restart=unless-stopped") for a in commands)
+
+
+def test_a_guest_that_keeps_restarting_with_restarts_off_refuses(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc",
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "RESTARTING": "true",
+            "RESTART_NEVER_SETTLES": "true",
+        },
+    )
+
+    commands = [args for _, args in _records(log)]
+    assert result.returncode != 0
+    assert "still restarting" in result.stderr
+    assert not any("rm -f" in args for args in commands)
+    assert any(a.startswith("update --restart=unless-stopped") for a in commands)
+
+
+@pytest.mark.parametrize(
+    "extra", [{"RESTART_EXECS": "1"}, {"RESTART_PID": "77"}], ids=["exec", "pid"]
+)
+def test_a_restarting_guest_that_reports_a_session_still_refuses(
+    tmp_path: Path, extra: dict[str, str]
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc", {**env, "SIMULATE_EXISTING": "true", "RESTARTING": "true", **extra}
+    )
+
+    assert result.returncode != 0
+    assert "cannot be ruled out" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_a_failed_checkout_keeps_the_old_guest(tmp_path: Path, target: str) -> None:
+    # #1051: the guest checkout moves only after every gate passed and before the old guest is
+    # removed, so a checkout that fails (local changes, branch checked out elsewhere) keeps it.
+    env, log = _harness(tmp_path)
+    result = _run(target, {**env, "SIMULATE_EXISTING": "true", "CHECKOUT_FAIL": "true"})
+
+    assert result.returncode != 0
+    assert "kept the existing" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+
+
+@pytest.mark.parametrize(
+    ("policy", "spec"),
+    [("unless-stopped|0", "unless-stopped"), ("on-failure|5", "on-failure:5")],
+)
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_a_kept_crash_looping_guest_gets_its_exact_policy_back_and_runs_again(
+    tmp_path: Path, target: str, policy: str, spec: str
+) -> None:
+    # Restarts were turned off to settle the guest; when it is then not removed (here the checkout
+    # fails), its exact policy comes back (on-failure keeps its retry limit) and it is started again,
+    # since it was running (in restart backoff) when found.
+    env, log = _harness(tmp_path)
+    result = _run(
+        target,
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "RESTARTING": "true",
+            "CHECKOUT_FAIL": "true",
+            "RESTART_POLICY": policy,
+        },
+    )
+
+    verbs = [a.removeprefix("--context desktop-linux ") for _, a in _records(log)]
+    assert result.returncode != 0
+    assert not any(a.startswith("rm ") for a in verbs)
+    no = verbs.index("update --restart=no existing-container-id")
+    back = verbs.index(f"update --restart={spec} existing-container-id")
+    start = verbs.index("start existing-container-id")
+    assert no < back < start, (verbs, result.stderr)
+
+
+def test_an_update_that_applies_then_reports_failure_still_restores_the_policy(
+    tmp_path: Path,
+) -> None:
+    # Over an ssh DOCKER_HOST the daemon can apply `--restart=no` and the client still exit 1; the record
+    # stays armed, so the guest never keeps `no`.
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc",
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "RESTARTING": "true",
+            "UPDATE_NO_APPLIES_THEN_FAILS": "true",
+            "RESTART_POLICY": "on-failure|5",
+        },
+    )
+
+    verbs = [a for _, a in _records(log)]
+    assert result.returncode != 0
+    assert not any(a.startswith("rm ") for a in verbs)
+    no = verbs.index("update --restart=no existing-container-id")
+    back = verbs.index("update --restart=on-failure:5 existing-container-id")
+    assert no < back, (verbs, result.stderr)
+    # It finished its scheduled restart and stopped: started again, before the record is cleared.
+    assert back < verbs.index("start existing-container-id"), verbs
+
+
+def test_a_run_killed_while_settling_restores_the_restart_policy(
+    tmp_path: Path,
+) -> None:
+    # The restore is armed before restarts go off, so a TERM during the polling loop (EXIT trap)
+    # still gives the guest its policy back and starts it again.
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc",
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "RESTARTING": "true",
+            "DIE_MID_SETTLE": "true",
+            "RESTART_POLICY": "on-failure|5",
+        },
+    )
+
+    verbs = [a for _, a in _records(log)]
+    assert result.returncode != 0
+    assert not any(a.startswith("rm ") for a in verbs)
+    no = verbs.index("update --restart=no existing-container-id")
+    back = verbs.index("update --restart=on-failure:5 existing-container-id")
+    assert no < back, (verbs, result.stderr)
+    # TERM was delivered and the run ended through it, not through the settle timeout.
+    assert Path(env["TERM_SENT"]).exists(), result.stderr
+    assert "still restarting" not in result.stderr
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_a_failed_removal_puts_the_checkout_back_before_the_old_guest_resumes(
+    tmp_path: Path, target: str
+) -> None:
+    # #1051: the checkout moves before `docker rm -f`; when the removal fails the old guest is kept, so
+    # its checkout goes back to the branch and commit it had.
+    env, _log = _harness(tmp_path)
+    result = _run(target, {**env, "SIMULATE_EXISTING": "true", "RM_FAIL": "true"})
+
+    assert result.returncode != 0
+    moves = Path(env["CHECKOUT_LOG"]).read_text(encoding="utf-8").splitlines()
+    assert len(moves) == 2, (moves, result.stderr)
+    assert "d" * 40 not in moves[0], moves
+    # pc's command is shell-quoted for ssh, mac's runs through bash -c.
+    assert moves[1].replace("'", "").endswith(f"checkout -q -B main {'d' * 40}"), moves
 
 
 def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) -> None:

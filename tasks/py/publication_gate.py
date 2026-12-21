@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "unix/home/.config/mise/lib"))
 sys.path.insert(0, str(ROOT / "tasks/py"))
+from betterleaks_cli import directory_scan
 from privacy_scan import given
 
 from env_inventory import build_privacy_context, validate_no_privacy_leaks
@@ -267,9 +268,7 @@ def scan() -> None:
                 break
             result = subprocess.run(
                 [
-                    scanner,
-                    "dir",
-                    "--ignore-gitleaks-allow",
+                    *directory_scan(scanner),
                     "--redact",
                     "--no-banner",
                     "--log-level",

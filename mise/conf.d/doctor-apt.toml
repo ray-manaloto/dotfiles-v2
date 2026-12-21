@@ -1,7 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 
 [doctor.checks.apt-mirror-pin]
-description = "Image apt inputs are hermetic (D87): APT_MIRROR_IMAGE is the digest-pinned apt mirror for APT::Snapshot, every apt RUN mounts it through apt-sources.sh, and the publisher checks the package is private before and after the push"
+description = "Image apt inputs are hermetic (D87). Every apt RUN mounts the pinned APT::Snapshot mirror through apt-sources.sh. The publisher checks package privacy before and after each push. A digest pins the CI resolve and build steps shared by the image reader and exporter."
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py apt-mirror-pin"
 hint = "After moving APT::Snapshot, run the apt-mirror workflow and `mise run deps:apt-mirror pin --digest <sha256:...>`; keep the /mirror bind mount and apt-sources.sh on every apt RUN. Details: `mise run doctor:explain apt-mirror-pin`."

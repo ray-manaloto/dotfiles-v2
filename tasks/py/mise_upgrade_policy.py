@@ -1,0 +1,252 @@
+"""Which `[upgrade_prs]` groups the mise-upgrade workflow runs on each schedule, and which pull requests it auto-merges.
+
+The groups themselves live in the root mise.toml. This file is the one place that says when each runs and whether
+its pull request may merge itself; the workflow reads it, and the `upgrade-prs-groups` doctor check fails when a
+group in mise.toml is missing here or listed twice. Stdlib only: the workflow runs it before any tool is installed.
+
+  mise_upgrade_policy.py groups <scheduled|monthly|dispatch> [GLOB]   print `--group` arguments, one per line
+  mise_upgrade_policy.py automerge BRANCH [DIFF] < PR_BODY        print `arm` or `hold: <reason>`
+  mise_upgrade_policy.py check MISE_TOML [WORKFLOW]               exit 1 when the lists, mise.toml and the workflow disagree
+  mise_upgrade_policy.py rebase-ticked < PR_BODY                       exit 0 when the body's rebase box is ticked
+"""
+
+# ruff: noqa: T201 -- a CLI that prints its answer.
+
+import fnmatch
+import re
+import sys
+import tomllib
+
+BRANCH_PREFIX = "mise/upgrade-"
+
+# Runs on every scheduled run: hourly, or every MISE_UPGRADE_EVERY_HOURS hours (the workflow's gate job).
+# Auto-merge is armed unless the group is in NO_AUTOMERGE.
+SCHEDULED = [
+    "tools",
+    "ollama",
+    "mise",
+    "python",
+    "npm",
+    "actions",
+    "docker",
+    "llvm",
+    "gha-runner",
+    "images",
+    "apm-catalog",
+]
+# Runs on the 1st: every codex-marketplaces bump re-prompts Codex hook approval for the whole plugin.
+MONTHLY = ["codex-marketplaces"]
+# Never scheduled: the owner dispatches the workflow with the group name (docs/deps/upgrade-prs.md).
+HELD = ["held-hk", "held-agentsview", "held-hk-config", "held-herdr-mods", "llvm-major"]
+
+# Opened and kept current, merged by a person after the proof the reason names. Ported from the Renovate rules
+# that set `automerge: false` (.github/renovate.json5 before the migration).
+NO_AUTOMERGE = {
+    "mise": "a new mise release reaches every host's bootstrap; merge after a live proof on every environment "
+    "(#858)",
+    "ollama": "pinned only on pc; CI never installs it, so the pc proves it",
+    "llvm": "the toolchain of every C++ guest; merge after the image build and cpp:cert",
+    "codex-marketplaces": "third-party HEAD code that runs Codex hooks; every bump needs hook re-approval",
+    "held-hk": "knowledge-base-v2's hk-pin-match must follow in lockstep",
+    "held-agentsview": "the pc hub rebuilds its embeddings; owner go-ahead",
+    "held-hk-config": "policy repository: every consumer follows it",
+    "held-herdr-mods": "changes the panels on the owner's Herdr window; owner go-ahead",
+    "llvm-major": "a new LLVM major renames /usr/lib/llvm-<major> in the image and every C++ guest; a person "
+    "moves the paths with the request",
+}
+
+_ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|", re.M)
+
+
+def schedule_groups(schedule, pattern=None):
+    if schedule == "scheduled":
+        names = SCHEDULED
+    elif schedule == "monthly":
+        names = MONTHLY
+    elif schedule == "dispatch":
+        names = SCHEDULED + MONTHLY + HELD if pattern else SCHEDULED + MONTHLY
+    else:
+        raise ValueError(f"unknown schedule {schedule!r}")
+    if pattern:
+        names = [name for name in names if fnmatch.fnmatchcase(name, pattern)]
+        if not names:
+            raise ValueError(f"{pattern!r} matches no group")
+    return names
+
+
+def _major(version):
+    """The first number of a version: a change there is Renovate's update type "major" (0.14 -> 0.15 is not)."""
+    numbers = re.findall(r"\d+", version.split("+")[0])
+    return int(numbers[0]) if numbers else None
+
+
+_COMMIT = re.compile(r"[0-9a-f]{7,40}")
+
+
+def tool_majors(body):
+    """(name, from, to) rows whose major version changes, from both tables of a mise upgrade body.
+
+    `| Tool | From | To |` lists the tools and `| Dependency | From | To | File |` the provider packages (docker
+    images, actions, custom providers). Commit pins have no major and are skipped.
+    """
+    found = []
+    for header in ("| Tool | From | To |", "| Dependency | From | To |"):
+        for section in body.split(header)[1:]:
+            table = section.split("\n\n", 1)[0]
+            for name, old, new in _ROW.findall(table):
+                if name.startswith("---") or old == "-":
+                    continue
+                if _COMMIT.fullmatch(old) and _COMMIT.fullmatch(new):
+                    continue
+                if _major(old) != _major(new):
+                    found.append((name, old, new))
+    return found
+
+
+def lock_majors(diff):
+    """(package, from, to) for each uv.lock package whose major version moves in a unified diff.
+
+    The uv provider refreshes uv.lock as a whole and lists no packages in the pull request body, so the diff is
+    the only record of a major update there (pyproject.toml keeps lower bounds only).
+    """
+    found, name, old, in_lock = [], None, None, False
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            in_lock, name, old = line.endswith("/uv.lock"), None, None
+            continue
+        if not in_lock or line.startswith(("+++", "---")):
+            continue
+        match = re.match(r'^[ +-]name = "([^"]+)"$', line)
+        if match:
+            name, old = match.group(1), None
+            continue
+        match = re.match(r'^([+-])version = "([^"]+)"$', line)
+        if match and name:
+            if match.group(1) == "-":
+                old = match.group(2)
+            elif old is not None:
+                if _major(old) != _major(match.group(2)):
+                    found.append((name, old, match.group(2)))
+                old = None
+    return found
+
+
+REBASE_MARKER = "<!-- mise rebase -->"
+
+
+def rebase_ticked(body):
+    """Whether a mise upgrade body has its rebase box ticked (mise 2026.12.14 upgrade_pr.rs `rebase_ticked`)."""
+    return any(
+        line.strip().startswith(("- [x] ", "- [X] ")) and REBASE_MARKER in line
+        for line in body.splitlines()
+    )
+
+
+def automerge(branch, body, diff=""):
+    if not branch.startswith(BRANCH_PREFIX):
+        return f"hold: {branch} is not a mise upgrade branch"
+    group, _, split = branch[len(BRANCH_PREFIX) :].partition("--")
+    if split:
+        return f"hold: {split} is a breaking update (its own pull request)"
+    if group not in SCHEDULED + MONTHLY + HELD:
+        return f"hold: {group} is not a known group"
+    if group in NO_AUTOMERGE:
+        return f"hold: {NO_AUTOMERGE[group]}"
+    majors = tool_majors(body)
+    if majors:
+        return "hold: major tool update " + ", ".join(
+            f"{n} {a} -> {b}" for n, a, b in majors
+        )
+    majors = lock_majors(diff)
+    if majors:
+        return "hold: major uv.lock update " + ", ".join(
+            f"{n} {a} -> {b}" for n, a, b in majors
+        )
+    return "arm"
+
+
+def check(mise_toml, workflow=None):
+    with open(mise_toml, "rb") as handle:
+        config = tomllib.load(handle)
+    groups = config.get("upgrade_prs", {}).get("groups", {})
+    declared = list(groups)
+    listed = SCHEDULED + MONTHLY + HELD
+    # A custom provider no group names never runs: its pins would go stale unnoticed.
+    providers = [
+        name
+        for name, dep in config.get("deps", {}).items()
+        if isinstance(dep, dict) and "upgrade" in dep
+    ]
+    problems = [
+        f"{name}: in mise.toml but in no schedule list"
+        for name in declared
+        if name not in listed
+    ]
+    problems += [
+        f"{name}: listed but not a group in mise.toml"
+        for name in listed
+        if name not in declared
+    ]
+    problems += [
+        f"{name}: listed {listed.count(name)} times"
+        for name in set(listed)
+        if listed.count(name) > 1
+    ]
+    problems += [
+        f"{name}: NO_AUTOMERGE names no listed group"
+        for name in NO_AUTOMERGE
+        if name not in listed
+    ]
+    problems += [
+        f"{name}: held but auto-merged" for name in HELD if name not in NO_AUTOMERGE
+    ]
+    problems += [
+        f"deps.{name}: custom provider in no upgrade group"
+        for name in providers
+        if not any(isinstance(g, dict) and name in g for g in groups.values())
+    ]
+    if "mise" not in NO_AUTOMERGE:
+        problems.append(
+            "mise: auto-merged, but a new mise release needs a live proof on every environment first (#858)"
+        )
+    if workflow is not None:
+        with open(workflow, encoding="utf-8") as handle:
+            text = handle.read()
+        for call in (
+            "mise_upgrade_policy.py groups",
+            "mise_upgrade_policy.py automerge",
+        ):
+            if call not in text:
+                problems.append(f"{workflow} does not call {call}")
+    return sorted(problems)
+
+
+def main(argv):
+    try:
+        if argv[:1] == ["groups"] and len(argv) in (2, 3):
+            for name in schedule_groups(argv[1], argv[2] if len(argv) == 3 else None):
+                print(f"--group={name}")
+            return 0
+        if argv[:1] == ["automerge"] and len(argv) in (2, 3):
+            diff = ""
+            if len(argv) == 3:
+                with open(argv[2], encoding="utf-8") as handle:
+                    diff = handle.read()
+            print(automerge(argv[1], sys.stdin.read(), diff))
+            return 0
+        if argv == ["rebase-ticked"]:
+            return 0 if rebase_ticked(sys.stdin.read()) else 1
+        if argv[:1] == ["check"] and len(argv) in (2, 3):
+            problems = check(*argv[1:])
+            for problem in problems:
+                print(f"upgrade-prs-groups: {problem}", file=sys.stderr)
+            return 1 if problems else 0
+    except (ValueError, OSError, tomllib.TOMLDecodeError) as exc:
+        print(f"mise_upgrade_policy: {exc}", file=sys.stderr)
+        return 1
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

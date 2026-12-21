@@ -9,7 +9,7 @@
 #USAGE flag "--model <model>" default="opus" help="Reviewer model" {
 #USAGE   choices "opus" "sonnet" "haiku"
 #USAGE }
-#USAGE flag "--effort <level>" help="Reasoning effort passed to claude --effort" {
+#USAGE flag "--effort <level>" default="high" help="Reasoning effort passed to claude --effort (Stage 1 reviews at high)" {
 #USAGE   choices "low" "medium" "high" "xhigh" "max"
 #USAGE }
 #USAGE flag "--max-turns <n>" default="60" help="Turn cap for the reviewer"
@@ -32,6 +32,6 @@ if [[ -n ${usage_prompt_file:-} ]]; then
 	case "${usage_prompt_file}" in /*) pf="${usage_prompt_file}" ;; *) pf="${caller_cwd}/${usage_prompt_file}" ;; esac
 	args+=(--prompt-file "${pf}")
 fi
-[[ -n ${usage_effort:-} ]] && args+=(--effort "${usage_effort}")
+args+=(--effort "${usage_effort:-high}")
 [[ ${usage_dry_run:-false} == "true" ]] && args+=(--dry-run)
 exec python3 -I -B "${repo_root}/unix/home/.config/mise/lib/stage1_review/run.py" "${args[@]}"

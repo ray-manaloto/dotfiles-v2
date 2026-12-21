@@ -1,7 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # ref: https://mise.jdx.dev/configuration.html
 
-min_version = "2026.12.6"
+min_version = "2026.12.14"
 
 # User/global developer tools live in unix/home/.config/mise/config.toml so
 # this project config never duplicates project-scoped .agents/.claude skills.
@@ -36,6 +36,175 @@ run = "uv sync --locked"
 auto = false
 dir = "tasks/doctor/.deps"
 run = "bun install --frozen-lockfile --ignore-scripts"
+
+[deps.bootstrap-pins.upgrade]
+files = [
+  "docker/ubuntu/Dockerfile",
+  "docker/apt-mirror/Dockerfile",
+  "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
+  ".github/workflows/apt-bump.yml",
+  ".github/workflows/apt-mirror.yml",
+  ".github/workflows/ci.yml",
+  ".github/workflows/health.yml",
+  ".github/workflows/mise-upgrade.yml",
+  ".github/workflows/openai-pr-autofix.yml",
+  ".github/workflows/webclaw-browser-release.yml",
+]
+run = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" bootstrap-pins run'
+
+[deps.gha-runner.upgrade]
+files = ["unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" gha-runner plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" gha-runner apply'
+
+[deps.images.upgrade]
+files = [
+  "unix/home/.config/mise/assets/pc/scrutiny.service",
+  "docker/mac-agent/compose.yaml",
+]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" images plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" images apply'
+
+[deps.codex-marketplaces.upgrade]
+files = ["unix/home/.config/mise/assets/reviewer-plugins.json"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" codex-marketplaces plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" codex-marketplaces apply'
+
+[deps.hk-config.upgrade]
+files = ["hk.pkl"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" hk-config plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" hk-config apply'
+
+[deps.herdr-mods.upgrade]
+files = ["unix/home/.config/mise/config.macos.toml"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" herdr-mods plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" herdr-mods apply'
+
+[deps.apm-catalog.upgrade]
+files = ["unix/home/.config/mise/assets/apm/apm.yml"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" apm-catalog plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" apm-catalog apply'
+
+# Dependency updates: `mise upgrade --pr` opens one pull request per group below, from the mise-upgrade
+# workflow (.github/workflows/mise-upgrade.yml, docs/deps/upgrade-prs.md). The first group that matches a
+# package takes it, and the first tool group in a directory also takes the skill updates, so `tools` comes first
+# and leaves the held tools to the groups after it. Preview: `mise upgrade --pr --dry-run --json`.
+# Which groups run on a schedule and which get auto-merge is declared in the workflow and checked by the
+# `upgrade-prs-groups` doctor check.
+[upgrade_prs]
+minimum_release_age = "1h"
+
+# Every tool in unix/home/.config/mise (base and MISE_ENV configs, their lockfiles and the locks/ sidecars),
+# tailscale included (its version list is the stable track's JSON index), except the held tools below and two
+# http: tools bumped by hand: webclaw (installable only after webclaw-browser-release publishes its +browser
+# artifact) and chrome-headless-shell (config.toml "Bump procedure").
+[upgrade_prs.groups.tools]
+dir = "unix/home"
+tools = ["*"]
+exclude_tools = [
+  "hk",
+  "agentsview",
+  "github:kenn-io/agentsview",
+  "ollama",
+  "webclaw",
+  "http:webclaw",
+  "chrome-headless-shell",
+  "http:chrome-headless-shell",
+]
+bump = true
+
+# ollama is pinned only in config.pc.toml; CI never installs it, so the pc proves it (not auto-merged).
+[upgrade_prs.groups.ollama]
+dir = "unix/home"
+tools = ["ollama"]
+bump = true
+
+# Held: never scheduled; dispatch the workflow with the group name to open one.
+# hk: a new hk breaks knowledge-base-v2's hk-pin-match check until it follows in lockstep.
+[upgrade_prs.groups.held-hk]
+dir = "unix/home"
+tools = ["hk"]
+bump = true
+
+# agentsview: the pc hub's daemon runs a long embedding build after each release.
+[upgrade_prs.groups.held-agentsview]
+dir = "unix/home"
+tools = ["agentsview", "github:kenn-io/agentsview"]
+bump = true
+
+# hk-config moves the hk.pkl preset imports to the newest main commit (owner repo, no age wait).
+[upgrade_prs.groups.held-hk-config]
+hk-config = ["*"]
+minimum_release_age = "0s"
+
+# HERDR_MODS_PIN (config.macos.toml) follows the private herdr-mods main: it changes the panels on the owner's Herdr
+# window, so it is dispatched by hand (owner repo, no age wait). The workflow reads the repo with its own token.
+[upgrade_prs.groups.held-herdr-mods]
+herdr-mods = ["*"]
+minimum_release_age = "0s"
+
+# The mise release at every binary pin site (images, the pc runner, mise-action `version`), never a floor: a floor
+# rises in its own pull request once the fleet runs the release (docs/deps/upgrade-prs.md); the machines install the
+# floor with host:mise-install. Never auto-merged: a new release needs a live proof on every environment (#858).
+[upgrade_prs.groups.mise]
+bootstrap-pins = ["*"]
+minimum_release_age = "0s"
+
+# pyproject.toml keeps lower bounds; mise's uv provider refreshes uv.lock as a whole (`uv lock --upgrade`), where
+# the exact versions live. A major version move in uv.lock holds auto-merge (mise_upgrade_policy.lock_majors).
+[upgrade_prs.groups.python]
+uv = ["*"]
+
+[upgrade_prs.groups.npm]
+dir = "tasks/doctor/.deps"
+npm = ["*"]
+bump = true
+# A new major opens its own pull request (mise/upgrade-npm--npm/<package>), which is never auto-merged.
+breaking = "separate"
+
+[upgrade_prs.groups.actions]
+github-actions = ["*"]
+bump = true
+# A new major opens its own pull request (mise/upgrade-actions--github-actions/<action>), never auto-merged.
+breaking = "separate"
+
+[upgrade_prs.groups.docker]
+docker = ["*"]
+exclude_paths = ["tests"]
+# Tag and digest move together with the mise release in the mise group.
+exclude_packages = ["ghcr.io/jdx/mise"]
+
+# LLVM for the image (docker/ubuntu/llvm/mise.toml and mise.lock, read by the Dockerfile llvm-tarball stage):
+# within the "23" request, so the release tarballs, the source tarball and their lock entries move together.
+# The lock records each platform's url, sha256 and GitHub attestation; relocking downloads ~1 GB per platform.
+[upgrade_prs.groups.llvm]
+dir = "docker/ubuntu/llvm"
+tools = ["*"]
+
+# A new LLVM major raises the request, which also renames /usr/lib/llvm-<major> in the Dockerfile: held,
+# dispatched by hand.
+[upgrade_prs.groups.llvm-major]
+dir = "docker/ubuntu/llvm"
+tools = ["*"]
+bump = true
+
+[upgrade_prs.groups.gha-runner]
+gha-runner = ["*"]
+breaking = "separate"
+
+[upgrade_prs.groups.images]
+images = ["*"]
+breaking = "separate"
+
+# Monthly (the workflow's monthly cron): every bump re-prompts Codex hook approval.
+[upgrade_prs.groups.codex-marketplaces]
+codex-marketplaces = ["*"]
+
+# Moves the pinned ray-manaloto/skills/catalog semver tag in unix/home/.config/mise/assets/apm/apm.yml (owner repo, no age wait).
+[upgrade_prs.groups.apm-catalog]
+apm-catalog = ["*"]
+minimum_release_age = "0s"
+breaking = "separate"
 
 [task_config]
 includes = ["tasks", "unix/home/.config/mise/tasks"]
@@ -118,7 +287,7 @@ description = "Refuse private paths in tracked files, given files, or outgoing c
 env = { PRIVATE_PATTERNS = "{{ vars.private_home }}\n/Users/{{ vars.private_user }}/\n/home/{{ vars.private_user }}/" }
 usage = '''
 flag "--outgoing" help="Scan outgoing commits; without hook input use HK range or unpushed refs"
-flag "--hook-args <hook_args>" help="Pre-push remote name and URL (passed by hk with hook stdin)"
+flag "--hook-args <hook_args>" help="Pre-push remote name and URL (passed by hk with hook stdin); stdin is read only with this flag"
 arg "[file]" var=#true help="Files to scan; default every tracked file"
 '''
 run = "python3 -I -B tasks/py/privacy_scan.py"

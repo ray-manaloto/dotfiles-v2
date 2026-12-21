@@ -37,5 +37,16 @@ def test_real_rows_are_counted() -> None:
     assert _count("Tool  Version\nnode  1.0 (missing)\njq  2.0 (missing)\n") == 2
 
 
+def test_lazy_rows_are_not_counted() -> None:
+    # mise 2026.12.14 lists an uninstalled lazy tool in `ls --missing` as `<version> (lazy)`.
+    out = (
+        "Tool  Version  Source  Requested\n"
+        "npm:@tobilu/qmd  2.9.0 (lazy)  ~/.config/mise/config.container.toml  2.9.0\n"
+        "jq  2.0 (missing)\n"
+    )
+    assert _count(out) == 1
+    assert _count("npm:@tobilu/qmd  2.9.0 (lazy)\n") == 0
+
+
 def test_no_bare_here_string_line_count_remains() -> None:
     assert not re.search(r"grep -vc '\^Tool", DOCTOR.read_text(encoding="utf-8"))

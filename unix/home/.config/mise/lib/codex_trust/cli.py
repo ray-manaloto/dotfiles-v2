@@ -124,9 +124,6 @@ def _build_app() -> cyclopts.App:
         stale_sessions: Annotated[
             bool, cyclopts.Parameter(name="--stale-sessions", negative="")
         ] = False,
-        trust_managed_user_hooks: Annotated[
-            bool, cyclopts.Parameter(name="--trust-managed-user-hooks", negative="")
-        ] = False,
         managed_plugins_only: Annotated[
             bool, cyclopts.Parameter(name="--managed-plugins-only", negative="")
         ] = False,
@@ -137,11 +134,17 @@ def _build_app() -> cyclopts.App:
         codex_home: Annotated[
             Path | None, cyclopts.Parameter(name="--codex-home")
         ] = None,
+        declared_dir: Annotated[
+            Path | None, cyclopts.Parameter(name="--declared-dir")
+        ] = None,
     ) -> int:
         """Inspect Codex hooks visible from one cwd, repair plugin hook trust, or list stale sessions."""
         _ = check
-        if trust_managed_user_hooks and not repair:
-            sys.stderr.write("codex-trust: --trust-managed-user-hooks needs --repair\n")
+        if declared_dir is not None and (repair or stale_sessions):
+            # A caller-chosen declaration must never decide which user hooks --repair trusts.
+            sys.stderr.write(
+                "codex-trust: --declared-dir is check-only; --repair trusts the bundled declaration\n"
+            )
             return 2
         if managed_plugins_only and not repair:
             sys.stderr.write("codex-trust: --managed-plugins-only needs --repair\n")
@@ -159,11 +162,12 @@ def _build_app() -> cyclopts.App:
             resp = repair_hook_trust(
                 cwd=cwd,
                 codex_home=codex_home,
-                trust_managed_user_hooks=trust_managed_user_hooks,
                 managed_plugins_only=managed_plugins_only,
             )
         else:
-            resp = inspect_hook_trust(cwd=cwd, codex_home=codex_home)
+            resp = inspect_hook_trust(
+                cwd=cwd, codex_home=codex_home, declared_dir=declared_dir
+            )
         if (
             repair
             and resp.rc == 0

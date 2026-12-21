@@ -3,7 +3,8 @@
 # The host rewrites gh-token.env (a 1-hour GitHub App installation token) every 30 minutes, so the token is
 # read here at each call and handed to the real gh in its environment only: never argv, never an export
 # that a long-lived shell or agent would keep after it expires. git reaches it through the managed
-# `credential.https://github.com.helper = !gh auth git-credential`.
+# `credential.https://github.com.helper`, which names this file by path (a bare `gh` inside a mise task is
+# mise's command-wrapper symlink, which runs before this script and fails without MISE_DATA_DIR).
 _as_tok=""
 read_lease() {
 	[ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ] || return 1
@@ -37,7 +38,8 @@ else
 			fi
 			_as_state=${XDG_STATE_HOME:-${HOME}/.local/state}/agent-secrets
 			_as_marker=${_as_state}/gh-legacy-warned
-			if (umask 077 && mkdir -p "${_as_state}" && mkdir "${_as_marker}") 2>/dev/null || [ ! -d "${_as_marker}" ]; then
+			# Warn once: noclobber creation is atomic where uutils mkdir 0.10.0 was not (#1074); -e keeps an older directory marker.
+			if (umask 077 && mkdir -p "${_as_state}" && set -C && : >"${_as_marker}") 2>/dev/null || [ ! -e "${_as_marker}" ]; then
 				echo "gh: using the legacy raw GitHub lease; refresh the host writer" >&2
 			fi
 		fi
@@ -61,6 +63,15 @@ else
 			exit 1
 		fi
 	fi
+fi
+# git runs this file as its credential helper from shipkit's allowlisted land environment, which drops MISE_DATA_DIR.
+# mise would then fall back to the read-only ~/.local/share/mise and fail, so restore the guest's data
+# directory first, through the one implementation shipkit-land-gh already owns.
+if [ -z "${MISE_DATA_DIR:-}" ] && [ -x "${HOME}/.local/bin/shipkit-land-gh" ] &&
+	_as_data_dir="$("${HOME}/.local/bin/shipkit-land-gh" --shipkit-land-print-mise-data-dir 2>/dev/null)" &&
+	[ -n "${_as_data_dir}" ]; then
+	export MISE_DATA_DIR="${_as_data_dir}"
+	export MISE_CACHE_DIR="${MISE_CACHE_DIR:-${_as_data_dir}/cache}"
 fi
 # Only the managed executable receives the rotating token.
 if _as_real="$(mise -C "${HOME}" which --tool github-cli gh 2>/dev/null)" && [ -x "${_as_real}" ]; then

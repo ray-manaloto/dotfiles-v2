@@ -96,8 +96,6 @@ def test_fragment_keeps_existing_post_tool_use_hooks_and_the_guard() -> None:
     entries = json.loads(FRAGMENT.read_text(encoding="utf-8"))["hooks"]["PostToolUse"]
     commands = [h["command"] for e in entries for h in e["hooks"]]
     assert any("hook-augment" in c for c in commands)
-    assert any("jouet hook claude post-tool-use" in c for c in commands)
-    assert any("jouet hook claude post-edit" in c for c in commands)
     guard = [e for e in entries if "repeat-mcp-error-guard.py" in json.dumps(e)]
     assert len(guard) == 1 and guard[0]["matcher"] == "mcp__.*"
 

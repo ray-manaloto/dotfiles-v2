@@ -5,7 +5,7 @@
   "description": "Desired state of the long-running workloads on the Mac host, pc and the Tart VM, plus the retention policy host:reclaim applies. fleet:status reports drift against it.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["$schema", "retention", "workloads"],
+  "required": ["$schema", "retention", "admission", "workloads"],
   "properties": {
     "$schema": {
       "type": "string",
@@ -13,6 +13,9 @@
     },
     "retention": {
       "$ref": "#/$defs/FleetRetention"
+    },
+    "admission": {
+      "$ref": "#/$defs/FleetAdmission"
     },
     "workloads": {
       "type": "array",
@@ -76,6 +79,52 @@
         }
       }
     },
+    "FleetAdmission": {
+      "type": "object",
+      "description": "Resource thresholds for admitting work (gate:slot lanes and agents:launch tabs). Admission is resource-based, never a count of agents: `mise run gate:slot --status` shows the verdict. A held task stays queued.",
+      "additionalProperties": false,
+      "required": [
+        "psi_cpu_max",
+        "psi_mem_max",
+        "mem_level_max",
+        "cpu_available_min",
+        "mem_available_min",
+        "load_factor"
+      ],
+      "properties": {
+        "psi_cpu_max": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Hold while Linux CPU PSI some avg10 is at or above this percent."
+        },
+        "psi_mem_max": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Hold while Linux memory PSI some avg10 is at or above this percent."
+        },
+        "mem_level_max": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Hold while the macOS memory pressure level is at or above this (4 = critical)."
+        },
+        "cpu_available_min": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Hold while macOS idle plus nice CPU is below this percent."
+        },
+        "mem_available_min": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "gate:slot holds while Linux available memory (MemAvailable, narrowed by a cgroup v2 memory.max) is below this percent of the total."
+        },
+        "load_factor": {
+          "type": "number",
+          "minimum": 0,
+          "description": "agents:launch holds while the 1-minute load average exceeds this multiple of the core count."
+        }
+      }
+    },
     "FleetRetention": {
       "type": "object",
       "description": "Retention policy that host:reclaim applies with built-in prune tools.",
@@ -108,7 +157,7 @@
         "build_cache_max_used_gb": {
           "type": "integer",
           "minimum": 1,
-          "description": "BuildKit cache size cap (`docker buildx prune --max-used-space`), least recently used first; it can take records younger than the age bound, so it runs only on an interactive --apply, or on a scheduled run with --enforce-cap when disk use is at or above disk_warn_percent."
+          "description": "BuildKit cache size cap (`docker buildx prune --max-used-space`), least recently used first; it can take records younger than the age bound, so it runs only on an interactive --apply, on a scheduled run with --enforce-cap when disk use is at or above disk_warn_percent, or on a scheduled run with --cap-now (the pc:update window) at any disk use. pc's post-build cleanup caps at the same value."
         },
         "tart_cache_older_than_days": {
           "type": "integer",
