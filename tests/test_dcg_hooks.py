@@ -416,6 +416,21 @@ PARITY_DENY = [
     "bash <<'EOF'\ngit push\nEOF",
     "cat <<'EOF' | sh\ngit push\nEOF",
     "ssh pc bash -s <<'EOF'\ngit -C x push\nEOF",
+    "echo '<<EOF'\ngit push",  # `<<` inside quotes is not a heredoc that could hide the next line
+    # round 3: fake heredoc operators keep later lines code; heredoc text a shell can read is code
+    'echo "<<EOF"\ngit push',
+    "echo $((1 << N))\ngit push",
+    "echo hi # <<EOF\ngit push",
+    "grep -e '<<EOF' f\ngh secret set X",
+    "bash<<'EOF'\ngit push\nEOF",
+    "cat <<'EOF' | ssh host\ngit push\nEOF",
+    "cat <<'EOF' | $SHELL\ngit push\nEOF",
+    "cat <<'EOF' |\nbash\ngit push\nEOF",
+    "x=$(cat <<'EOF'\ngit push\nEOF\n); eval \"$x\"",
+    "function f { git push; }; f",
+    "coproc git push",
+    "cat <<E.F\nx\nE.F\ngit push",
+    "cat <<'EOF'\ngit push",
 ]
 PARITY_ALLOW = [
     "git status",
@@ -438,6 +453,9 @@ PARITY_ALLOW = [
     "gh pr create --title t --body \"$(cat <<'EOF'\nuse `gh secret set` never\nEOF\n)\"",
     "cat > x.sh <<'EOF'\ngit push\nEOF",
     "git stash push",
+    "git add . && git commit -F - <<'EOF'\ngit push is rare\nEOF",
+    "gh pr create --title 'fix sh bug' --body-file - <<'EOF'\ngit push is rare\nEOF",
+    "cat <<EOF\nplain git push text\nEOF",
 ]
 
 

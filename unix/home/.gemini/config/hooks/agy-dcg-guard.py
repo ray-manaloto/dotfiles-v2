@@ -67,13 +67,29 @@ def _recovery_or_deny(cmd: str, reason: str) -> int:
 # - `fnox env` alone or with --json or --for (secret values).
 # tasks/py/harness_permissions.py loads this function to model agy and Codex, so the rule lives only here.
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
-# A heredoc on a line that runs one of these is read as code, whatever its delimiter quoting.
-_CODE_READER = re.compile(
-    r"(?:^|[\s;&|(`/])(?:bash|sh|zsh|dash|ksh|eval|source|xargs)(?=\s|$)|(?:^|[\s;&|(])\.(?=\s)"
+# `<<` or `<<-`, then a quoted delimiter (any text) or a bare word (no blanks, quotes, operators or `\`).
+_HEREDOC = re.compile(
+    r"<<-?[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|([^\s;&|<>()'\"\\\\]+))"
+)
+# Command words that read text as code: a quoted heredoc anywhere in a command with one of these is code too.
+_CODE_READERS = frozenset(
+    {
+        "bash",
+        "sh",
+        "zsh",
+        "dash",
+        "ksh",
+        "fish",
+        "eval",
+        "source",
+        ".",
+        "ssh",
+        "xargs",
+        "exec",
+    }
 )
 _KEYWORDS = frozenset(
-    {"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until"}
+    {"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until", "coproc"}
 )
 _OPS = frozenset("();&|\n")
 _WRAPPERS = {
@@ -174,51 +190,101 @@ def _substitutions(text: str) -> list[str] | None:
     return None if quote else bodies
 
 
-def _split_heredocs(cmd: str) -> tuple[str, list[str], list[str]]:
-    """The command without heredoc bodies; the bodies whose substitutions still run (unquoted delimiter); and the
-    bodies a shell, eval, source or xargs on the same line reads as code.
+def _quote_at(line: str, quote: str, n: int) -> tuple[str, list[bool]]:
+    """The quote open at the end of `line` (given the one open at its start), and per index whether it is quoted.
 
-    Any other quoted-delimiter body (`<<'EOF'`) is data only, so commit and PR text that mentions a command is not
-    code."""
+    An index counts as quoted when a quote is open before it, so the `'` that opens `<<'EOF'` leaves `<<` unquoted."""
+    inside = [False] * (n + 1)
+    i = 0
+    while i < n:
+        inside[i] = bool(quote)
+        ch = line[i]
+        if ch == "\\" and quote != "'" and i + 1 < n:
+            inside[i + 1] = bool(quote)
+            i += 2
+            continue
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        i += 1
+    return quote, inside
+
+
+def _heredoc_ops(line: str, quote: str) -> tuple[str, list[re.Match]]:
+    """The quote open at the end of `line`, and its real heredoc operators: outside quotes, comments and
+    arithmetic, and not escaped. Anything unsure is left out, so its lines stay code (fails closed)."""
+    quote, inside = _quote_at(line, quote, len(line))
+    found = []
+    for match in _HEREDOC.finditer(line):
+        at = match.start()
+        before = line[:at]
+        if inside[at] or before.endswith("\\") or "$((" in before or "((" in before:
+            continue
+        if re.search(
+            r"(?:^|\s)#",
+            "".join(c if not inside[i] else "x" for i, c in enumerate(before)),
+        ):
+            continue  # inside a comment
+        found.append(match)
+    return quote, found
+
+
+def _split_heredocs(cmd: str) -> tuple[str, list[str], list[str]]:
+    """The command without heredoc bodies, the bodies whose substitutions still run, and the bodies to read as code.
+
+    A terminated body with a quoted delimiter is data, so commit and PR text that mentions a command is not code; an
+    unquoted one keeps only its substitutions. An unterminated body is code. The caller treats every body as code
+    when the command also runs a shell, eval, source, ssh or xargs, which could read the text."""
     kept: list[str] = []
     live: list[str] = []
+    data: list[str] = []
     code: list[str] = []
-    pending: list[
-        tuple[str, bool, bool, bool]
-    ] = []  # (delimiter, quoted, strip tabs, read as code)
+    pending: list[tuple[str, bool, bool]] = []  # (delimiter, quoted, strip tabs)
     body: list[str] = []
-
-    def close(quoted: bool, as_code: bool) -> None:
-        text = "\n".join(body)
-        if as_code:
-            code.append(text)
-        elif not quoted:
-            live.append(text)
-
+    quote = ""  # an open quote carries across command lines
     for line in cmd.split("\n"):
         if pending:
-            delim, quoted, strip, as_code = pending[0]
+            delim, quoted, strip = pending[0]
             if (line.lstrip("\t") if strip else line) == delim:
-                close(quoted, as_code)
+                (data if quoted else live).append("\n".join(body))
                 body = []
                 pending.pop(0)
             else:
                 body.append(line)
             continue
         kept.append(line)
-        as_code = bool(_CODE_READER.search(line))
-        for match in _HEREDOC.finditer(line):
+        quote, ops = _heredoc_ops(line, quote)
+        for match in ops:
+            quoted_delim = match.group(1) or match.group(2)
             pending.append(
                 (
-                    match.group(2),
-                    bool(match.group(1)),
+                    quoted_delim or match.group(3),
+                    bool(quoted_delim),
                     match.group(0).startswith("<<-"),
-                    as_code,
                 )
             )
     if pending:
-        close(pending[0][1], pending[0][3])
-    return "\n".join(kept), live, code
+        code.append(
+            "\n".join(body)
+        )  # unterminated: the shell would read it, so check it
+    return "\n".join(kept), live, code + [_DATA_MARK + d for d in data]
+
+
+_DATA_MARK = "\x00data\x00"
+
+
+def _reads_code(segments: list[list[str]]) -> bool:
+    """True when a command word of `segments` reads text as code (a shell, eval, source, ssh, xargs, `$VAR`)."""
+    for argv in segments:
+        argv, _, _ = _unwrap(argv)
+        word = re.split(r"[<>]", argv[0])[0] if argv else ""  # `bash<<EOF` names bash
+        if argv and (
+            os.path.basename(word) in _CODE_READERS or word.startswith(("$", '"$'))
+        ):
+            return True
+    return False
 
 
 def _segments(cmd: str) -> list[list[str]] | None:
@@ -247,6 +313,9 @@ def _unwrap(argv: list[str]) -> tuple[list[str], bool, list[str]]:
         word = argv[0]
         if word in _KEYWORDS:
             argv = argv[1:]
+            continue
+        if word == "function":
+            argv = argv[2:]
             continue
         if _ASSIGN.match(word):
             gh_host = gh_host or word.startswith("GH_HOST=")
@@ -405,24 +474,37 @@ def parity_violation(cmd: str, depth: int = 0) -> str | None:
     if depth > 4:
         return "nested shell code too deep to check"
     cmd = cmd.replace("\\\n", "")  # a backslash-newline joins lines
-    cmd, live_bodies, code_bodies = _split_heredocs(cmd)
-    for body in code_bodies:
+    cmd, live_bodies, other_bodies = _split_heredocs(cmd)
+    segments = _segments(cmd)
+    # A line left ending in a pipe or `&&` continues after the heredoc, so what reads the text is unknown.
+    reads_code = (
+        segments is None or _reads_code(segments) or cmd.rstrip().endswith(("|", "&"))
+    )
+    for body in other_bodies:
+        if body.startswith(_DATA_MARK):
+            if not reads_code:
+                continue  # quoted heredoc text no shell reads: data
+            body = body[len(_DATA_MARK) :]
         found = parity_violation(body, depth + 1)
         if found:
             return found
+    if reads_code:  # a shell could read unquoted heredoc text too
+        for body in live_bodies:
+            found = parity_violation(body, depth + 1)
+            if found:
+                return found
     bodies = []
     for text in (cmd, *live_bodies):
         found_bodies = _substitutions(text)
         if found_bodies is None:
-            found_bodies = [] if text is not cmd else None
-        if found_bodies is None:
-            break
+            if text is cmd:
+                break
+            found_bodies = []
         bodies += found_bodies
     for body in bodies:
         found = parity_violation(body, depth + 1)
         if found:
             return found
-    segments = _segments(cmd)
     if segments is None:
         loose = cmd.replace('"', "").replace("'", "").replace("\\", "")
         return (
