@@ -388,6 +388,87 @@ def _recs(repo: Path) -> list:
     return json.loads(_receipt(repo).read_text())["rounds"]
 
 
+def _at_cap(repo, tmp_path, last, confirmation):
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    # An earlier P1 must not trigger confirmation if the last round was clean.
+    plan = [P1, CLEAN, last, confirmation]
+    codex = fake_codex(tmp_path, [text.format(repo=repo) for text in plan])
+    assert run(repo, codex) == 3
+    edit(repo, "print(3)\n")
+    assert run(repo, codex) == 0
+    edit(repo, "print(4)\n")
+    assert run(repo, codex) == (0 if last == CLEAN else 3)
+    assert count(codex) == 3
+    return codex
+
+
+def _push_problems(repo):
+    return _guard()._prepush_review_problems(
+        repo / ".git",
+        "refs/heads/wt/demo",
+        git(repo, "rev-parse", "HEAD^{tree}"),
+        root=repo,
+        head=git(repo, "rev-parse", "HEAD"),
+    )
+
+
+def test_cap_confirmation_clean_allows_fixed_tree(repo, tmp_path):
+    codex = _at_cap(repo, tmp_path, P1, CLEAN)
+    edit(repo, "print(5)\n")
+    assert run(repo, codex) == 0
+    assert _push_problems(repo) == []
+    rec = _recs(repo)[-1]
+    assert rec["status"] == "reviewed" and rec["round"] == 4 and not rec["findings"]
+    assert run(repo, codex) == 0 and count(codex) == 4
+
+
+def test_cap_confirmation_fresh_p1_blocks_push(repo, tmp_path):
+    codex = _at_cap(repo, tmp_path, P1, "- [P1] Still broken — a.py:1\n")
+    edit(repo, "print(5)\n")
+    assert run(repo, codex) == 3 and count(codex) == 4
+    rec = _recs(repo)[-1]
+    assert rec["status"] == "reviewed" and rec["round"] == 4
+    assert rec["findings"][0]["title"] == "Still broken"
+    assert "open P0/P1" in _push_problems(repo)[0]
+
+
+def test_cap_confirmation_cannot_repeat_after_another_change(repo, tmp_path):
+    codex = _at_cap(repo, tmp_path, P1.replace("[P1]", "[P0]"), P1)
+    edit(repo, "print(5)\n")
+    assert run(repo, codex) == 3
+    edit(repo, "print(6)\n")
+    assert run(repo, codex) == 0 and count(codex) == 4
+    assert _recs(repo)[-1]["status"] == "cap-reached"
+    assert "open P0/P1" in _push_problems(repo)[0]
+
+
+def test_cap_confirmation_skipped_after_clean_last_round(repo, tmp_path):
+    codex = _at_cap(repo, tmp_path, CLEAN, P1)
+    edit(repo, "print(5)\n")
+    assert run(repo, codex) == 0 and count(codex) == 3
+    assert _recs(repo)[-1]["status"] == "cap-reached"
+    assert _push_problems(repo) == []
+
+
+def test_cap_confirmation_1191_two_fixes_then_merge_main(repo, tmp_path):
+    codex = _at_cap(repo, tmp_path, P1, CLEAN)
+    edit(repo, "print(5)\n")
+    edit(repo, "print(6)\n")
+    git(repo, "checkout", "-q", "main")
+    (repo / "other.txt").write_text("main changed\n")
+    git(repo, "add", "other.txt")
+    git(repo, "commit", "-q", "-m", "advance main")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "checkout", "-q", "wt/demo")
+    git(repo, "merge", "-q", "-m", "merge main", "origin/main")
+    assert run(repo, codex) == 0
+    prior, current = _recs(repo)[-2:]
+    assert prior["findings"][0]["priority"] == "P1"
+    assert current["status"] == "reviewed" and current["findings"] == []
+    assert current["tree"] == git(repo, "rev-parse", "HEAD^{tree}")
+    assert count(codex) == 4 and _push_problems(repo) == []
+
+
 def test_top_level_base_branch_is_not_what_shipkit_reads(tmp_path):
     (tmp_path / ".shipkit.toml").write_text('base_branch = "trunk"\n')
     assert pr.resolve_base(tmp_path, "") == "main"
