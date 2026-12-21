@@ -385,7 +385,8 @@ both, and `theme` is not needed (first runs captured in a scratch copy of a gues
 The image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`, so guest Claude reads `~/.claude/.claude.json` and ignores
 `~/.claude.json`. The container config renders the onboarding flag and the MCP servers into that file.
 It stays because `~/.claude` is the persistent volume and `~/.claude.json` sits outside it, in the container layer a
-recreate discards. A symlink `~/.claude.json -> .claude/.claude.json` would persist it without the variable (Claude Code
+recreate discards; Claude Code's own development-container guide sets `CLAUDE_CONFIG_DIR` to the volume path for this
+reason (code.claude.com/docs/en/devcontainer). A symlink `~/.claude.json -> .claude/.claude.json` would persist it without the variable (Claude Code
 2.1.353 writes through a one-level link and keeps it), but `mise dot apply` refuses to merge into a symlinked target
 (mise 2026.12.14: "target is a symlink; replace it with a copy of the real file before merging"), and every target merges
 the `~/.claude.json/*` entries in `config.toml` (checked in a throwaway guest container, #1176). <!-- env-policy: ok the volume layout is a mechanism; probe:hermetic and its doctor row are the one check -->

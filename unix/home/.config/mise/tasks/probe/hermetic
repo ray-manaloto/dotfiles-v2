@@ -14,7 +14,10 @@
 # LOGNAME, SHELL and any --pass names. HOME, every XDG base dir, CLAUDE_CONFIG_DIR, CODEX_HOME, TMPDIR and every mise
 # config, data, state, cache and system dir point into one scratch dir. Before and after, it fingerprints a listed set of
 # live files and dir listings (not whole dirs: live sessions rewrite .claude.json and transcripts all the time) and fails
-# with exit 70 naming each that changed. Otherwise it exits with the command's status. Must run on macOS /bin/bash 3.2.
+# with exit 70 naming each that changed (a tripwire for the incident shapes, not proof of isolation: the env allowlist is
+# the isolation, and another process writing the same paths also trips it). Otherwise it exits with the command's status.
+# --self-test is the doctor row: its verdict is the canary alone, and a fingerprint change there is only reported.
+# Must run on macOS /bin/bash 3.2.
 # The dcg pack custom.probe_hermetic refuses a bare HOME= override and names this task.
 set -uo pipefail
 
@@ -49,6 +52,10 @@ while [ $# -gt 0 ]; do
 	esac
 	shift
 done
+if [ "${self_test}" = true ] && [ $# -gt 0 ]; then
+	echo "probe:hermetic: --self-test takes no command" >&2
+	exit 2
+fi
 if [ "${self_test}" = false ] && [ $# -eq 0 ]; then
 	echo "probe:hermetic: give the probe command after --, or --self-test" >&2
 	exit 2
@@ -103,8 +110,8 @@ fingerprint_one() {
 	local kind=${1%%:*} p=${1#*:}
 	case "${kind}" in
 	file) if [ -f "${p}" ]; then cksum <"${p}"; else echo absent; fi ;;
-	dir) if [ -d "${p}" ]; then find "${p}" -mindepth 1 -maxdepth 1 | LC_ALL=C sort | cksum; else echo absent; fi ;;
-	tree) if [ -d "${p}" ]; then (cd "${p}" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do
+	dir) if [ -d "${p}" ]; then find "${p}/" -mindepth 1 -maxdepth 1 | LC_ALL=C sort | cksum; else echo absent; fi ;;
+	tree) if [ -d "${p}" ]; then (cd "${p}" && find -L . -type f | LC_ALL=C sort | while IFS= read -r f; do
 		printf '%s ' "${f}"
 		cksum <"${f}"
 	done) | cksum; else echo absent; fi ;;
@@ -133,12 +140,18 @@ scratch=$(mktemp -d /tmp/probe-hermetic.XXXXXXXX) || {
 if [ "${keep}" = true ]; then
 	echo "probe:hermetic: scratch kept at ${scratch}" >&2
 else
-	trap 'rm -rf "${scratch}"' EXIT
+	trap 'chmod -R u+w "${scratch}" 2>/dev/null; rm -rf "${scratch}"' EXIT
 fi
 h=${scratch}/home
 mkdir -p "${h}/.config" "${h}/.local/share" "${h}/.local/state" "${h}/.cache" "${h}/.claude" "${h}/.codex" "${scratch}/tmp" "${scratch}/work" "${scratch}/etc-mise" "${scratch}/share-mise"
 
-# PATH: the current toolset's real bin dirs (shims would resolve against the scratch MISE_DATA_DIR and find nothing),
+[ "${self_test}" = false ] && [ -n "${cwd}" ] || cwd=${scratch}/work
+cd "${cwd}" || {
+	echo "probe:hermetic: cannot enter ${cwd}" >&2
+	exit 2
+}
+
+# PATH: the --cwd toolset's real bin dirs (shims would resolve against the scratch MISE_DATA_DIR and find nothing),
 # then the caller's PATH without mise shims dirs.
 probe_path=""
 if command -v mise >/dev/null 2>&1; then
@@ -148,7 +161,7 @@ if command -v mise >/dev/null 2>&1; then
 fi
 IFS=: read -r -a caller_path <<<"${PATH:-/usr/bin:/bin}"
 for d in "${caller_path[@]+"${caller_path[@]}"}"; do
-	case "${d}" in '' | */shims) continue ;; esac
+	case "${d}" in '' | */shims | [!/]*) continue ;; esac
 	probe_path="${probe_path:+${probe_path}:}${d}"
 done
 
@@ -184,10 +197,6 @@ if [ "${self_test}" = true ]; then
 	set -- /bin/sh -c 'for d in "$CLAUDE_CONFIG_DIR" "$CODEX_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$MISE_DATA_DIR" "$MISE_STATE_DIR" "$HOME/.claude" "$HOME/.codex" "$HOME"; do mkdir -p "$d" && : >"$d/$1" || exit 1; done; if env | grep -v "^PATH=" | grep -F "=$2" >/dev/null; then echo "probe:hermetic: a variable still names the live HOME:" >&2; env | grep -v "^PATH=" | grep -F "=$2" | cut -d= -f1 >&2; exit 1; fi' canary "${nonce}" "${live_home}/"
 fi
 
-[ "${self_test}" = false ] && [ -n "${cwd}" ] || cwd=${scratch}/work
-cd "${cwd}" || {
-	echo "probe:hermetic: cannot enter ${cwd}" >&2; exit 2
-}
 before=$(fingerprint)
 env -i "${envv[@]}" "$@"
 rc=$?
@@ -210,9 +219,15 @@ if [ "${self_test}" = true ]; then
 fi
 
 if [ "${before}" != "${after}" ]; then
-	echo "probe:hermetic: LIVE STATE CHANGED during the probe:" >&2
-	diff <(printf '%s\n' "${before}") <(printf '%s\n' "${after}") | sed -n 's/^> [^\t]*\t/  /p' >&2
-	rc=70
+	changed=$(diff <(printf '%s\n' "${before}") <(printf '%s\n' "${after}") | awk -F'\t' '/^[<>] / { print "  " $2 }' | LC_ALL=C sort -u)
+	if [ "${self_test}" = true ]; then
+		echo "probe:hermetic: note: listed live paths changed while the canary ran (another process; the canary decides):" >&2
+		printf '%s\n' "${changed}" >&2
+	else
+		echo "probe:hermetic: LIVE STATE CHANGED during the probe (command exit ${rc}; another process writing the same paths also shows here):" >&2
+		printf '%s\n' "${changed}" >&2
+		rc=70
+	fi
 fi
 if [ "${self_test}" = true ] && [ "${rc}" -eq 0 ]; then
 	echo "probe:hermetic: self-test ok (canary stayed in scratch; ${#watched[@]} live paths unchanged)"
