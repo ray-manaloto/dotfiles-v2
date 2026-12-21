@@ -798,6 +798,32 @@ def failed_doctor_checks(report: Path) -> list[str] | None:
     )
 
 
+# A doctor row inside env:doctor output: `mise doctor project` text (`FAIL name: ...`, `ERROR name: ... timed out`)
+# and pc:doctor rows, which env:doctor indents. `FAIL  pc:doctor (pc)` and re-run lines (`rerun| `) never match.
+_DOCTOR_ROW = re.compile(r"^\s*(?:FAIL|ERROR)\s+([A-Za-z0-9][\w.-]*):\s")
+# env:doctor's own row: `FAIL  <target>  <message>`, unindented.
+_ENV_DOCTOR_ROW = re.compile(r"^FAIL {2}(\S+) +(\S.*)$")
+# env:doctor rows that only wrap a nested doctor, whose own rows are named instead.
+_DOCTOR_WRAPPER = re.compile(r"^(?:mise doctor project|pc:doctor) failed")
+
+
+def env_doctor_failed_rows(text: str) -> list[str]:
+    """What failed in one env:doctor step's output, in order: each nested doctor row by name, and each env:doctor
+    row of its own (`<target>: <message>`) unless it only wraps a nested doctor whose rows were named."""
+    names: list[str] = []
+    own: list[str] = []
+    wrappers: list[str] = []
+    for line in text.splitlines():
+        if m := _DOCTOR_ROW.match(line):
+            names.append(m.group(1))
+        elif m := _ENV_DOCTOR_ROW.match(line):
+            message = m.group(2)
+            row = f"{m.group(1)}: {message if len(message) <= 80 else message[:77] + '...'}"
+            (wrappers if _DOCTOR_WRAPPER.match(m.group(2)) else own).append(row)
+    found = names + own if names else own + wrappers
+    return list(dict.fromkeys(found))
+
+
 def rerun_check(
     argv: list[str], log, cwd: Path, timeout: float = RERUN_TIMEOUT_S
 ) -> int:
@@ -1376,8 +1402,20 @@ def cmd_target(args: argparse.Namespace) -> int:
                     doctor(
                         label, argv, slot=True
                     )  # a project guest: at most two at once
-                elif step(label, argv):
-                    health_failed.append(label)
+                else:
+                    log.flush()
+                    start = log_path.stat().st_size
+                    if step(label, argv):
+                        health_failed.append(label)
+                        log.flush()
+                        with log_path.open("rb") as fh:
+                            fh.seek(start)
+                            text = fh.read().decode("utf-8", "replace")
+                        rows = env_doctor_failed_rows(text)
+                        failed_checks.extend(rows)
+                        log.write(
+                            f"sync:all: {label} failed; failed rows: {', '.join(rows) or 'none named in its output'}\n"
+                        )
             except (
                 Exception
             ) as exc:  # any health error must leave the rollout verdict intact

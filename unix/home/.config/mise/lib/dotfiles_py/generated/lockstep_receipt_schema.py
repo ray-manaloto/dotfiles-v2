@@ -84,7 +84,7 @@ class LockstepVerdict(BaseModel):
     """
     failed_checks: list[StrictStr] | None = None
     """
-    Health only: the `mise doctor project` checks that failed (their output is re-run into the leaf log).
+    Health only: the `mise doctor project` checks that failed (their output is re-run into the leaf log), or for an `env:doctor` step the doctor rows its output names as failed (`<target>: <message>` for a row of its own).
     """
 
 
