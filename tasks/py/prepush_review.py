@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Independent pre-push review: one `codex review` pass against one resolved base, run by `pr:ship` before the push.
 
-Keeps a receipt keyed to the exact tree (a message-only commit does not void it). Only P0/P1 findings block
-(exit 3); P2/P3 are recorded and printed for the independent reader. At most MAX_ROUNDS
-reviewed rounds per branch; a later tree gets no review and does not block: it is recorded as `cap-reached`
-(unverified, escalate to the lead; the READY report says so). A reviewer that is
-unavailable (missing, not signed in, quota, timeout) is recorded as "not reviewed: <reason>" and exits 0.
+Keeps a receipt keyed to the exact tree (a message-only commit does not void it). P0/P1 findings block
+(exit 3). P2/P3 are recorded and printed for the independent reader. After MAX_ROUNDS,
+a P0/P1 on the last review permits one confirmation on a changed tree. Otherwise later
+trees get `cap-reached` with the last findings for the push guard. An unavailable reviewer
+is advisory except when a fix needs confirmation.
 Runs in the caller's own worktree and needs nothing from it beyond git (an optional `.shipkit.toml` names the base).
 Stdlib only.
 """
@@ -230,7 +230,12 @@ def main(argv: list[str] | None = None) -> int:
             )
     if rnd is None:
         reviewed = [r for r in rounds if r.get("status") == "reviewed"]
-        if len(reviewed) >= MAX_ROUNDS:
+        confirmation = (
+            len(reviewed) == MAX_ROUNDS
+            and reviewed[-1]["tree"] != tree
+            and any(f["priority"] in BLOCKING for f in reviewed[-1]["findings"])
+        )
+        if len(reviewed) >= MAX_ROUNDS and not confirmation:
             rnd = {
                 "key": key,
                 "tree": tree,
@@ -267,6 +272,11 @@ def main(argv: list[str] | None = None) -> int:
             raw.write_text(text, encoding="utf-8")
             why = f"output not fully parsed (raw output: {raw})"
         if why:
+            if confirmation:
+                # An empty not_reviewed receipt would let an unconfirmed fix through.
+                reason = "output not fully parsed" if partial else why
+                say(f"pr:review-prepush: cannot confirm the fix: {reason}", err=True)
+                return 2
             rnd.update(status="not_reviewed", reason=why, findings=[])
         else:
             rnd.update(
