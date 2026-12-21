@@ -135,9 +135,10 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
   per-type `builder.gc.policy` that keeps the 20 GB cap for regular, internal and frontend records and gives
   `exec.cachemount` its own rule (`until=168h`, `maxUsedSpace` 10GB). dockerd's daemon.json filters take
   `key=value` only (a `type!=...` key is dropped silently, widening the rule), so the policy names each type.
-  Apply it in an owner-approved window, since the restart stops running containers:
-  `mise -C ~ dot apply --yes ~/.docker/daemon.json`, then restart Docker Desktop. The row `mac-docker-gc-policy`
-  compares the live file.
+  `mise run docker:desktop-converge` applies it, from bootstrap and from `maintenance:daily`. It updates Docker
+  Desktop when a release is out, applies the file with `mise dot apply`, and restarts once only if the engine's GC
+  rules differ. It defers while a sync, a Mac build or a live container session runs. The row
+  `mac-docker-gc-policy` compares the live file and the engine; `mac-docker-desktop-update` warns on a release.
 
 ### Maintenance umbrella
 
