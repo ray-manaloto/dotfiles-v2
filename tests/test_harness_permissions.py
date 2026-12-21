@@ -161,6 +161,16 @@ def test_splice_opencode_is_idempotent_and_keeps_the_rest() -> None:
     )
     assert hp.splice_opencode(once, perms, pols) == once
     assert json.loads(once)["policies"] == pols
+    # Keys after the pair survive with their formatting, and only the two values change.
+    later = (
+        once.rstrip()[:-1].rstrip() + ',\n  "mcp": { "x": [1, 2] },\n  "zz": true\n}\n'
+    )
+    new = [{"action": "shell", "resource": "*", "effect": "ask"}]
+    again = hp.splice_opencode(later, new, pols)
+    assert again.endswith(',\n  "mcp": { "x": [1, 2] },\n  "zz": true\n}\n')
+    data = json.loads(again)
+    assert list(data) == ["model", "share", "permissions", "policies", "mcp", "zz"]
+    assert data["permissions"] == new and data["policies"] == pols
 
 
 def test_dump_matches_the_repo_hand_style() -> None:

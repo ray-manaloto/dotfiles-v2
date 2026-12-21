@@ -516,16 +516,20 @@ _OC_TAIL = '\n  "permissions": '
 
 
 def splice_opencode(text: str, permissions: list[dict], policies: list[dict]) -> str:
-    """opencode.json with `permissions` and `policies` as its last two keys; the hand-formatted rest is kept as is."""
-    head = (
-        text[: text.index(_OC_TAIL) - 1]
-        if _OC_TAIL in text
-        else text.rstrip()[:-1].rstrip()
-    )
+    """The OpenCode asset with new `permissions` and `policies` values; every other key and its hand formatting is
+    kept as is, including keys after them. The pair is appended when the file has neither."""
     rendered = _dump(
         {"permissions": permissions, "policies": policies}, inline_objects=True
-    )
-    return head + ",\n" + rendered[2:]
+    )[2:-3]  # `  "permissions": ...,\n  "policies": ...` without the braces
+    if _OC_TAIL not in text:
+        return text.rstrip()[:-1].rstrip() + ",\n" + rendered + "\n}\n"
+    start = text.index(_OC_TAIL) + 1
+    decoder = json.JSONDecoder()
+    _, end = decoder.raw_decode(text, start + len(_OC_TAIL) - 1)
+    pol = re.match(r',\s*"policies":\s*', text[end:])
+    if pol:
+        _, end = decoder.raw_decode(text, end + pol.end())
+    return text[:start] + rendered + text[end:]
 
 
 def rendered_files(perms: dict) -> dict[Path, str]:
