@@ -27,4 +27,4 @@ Design, facts and red case (inline; the retro this came from is not in the repos
 4. One line in ~/.agents/review-standards.md:48 (source unix/home/.agents/review-standards.md).
 5. Fix what the lint flags in batches. Leave harmless relays alone.
 Coordinate with #567: its F4 fix should adopt safe_tail once it lands; not blocking #567's own fix.
-Gates via gate:pc; pr:ship to READY; the lead merges.
+Gates via `gate:slot` and `pr:ship-gates` per task-agent-brief step 4; pr:ship to READY; the lead merges.

@@ -1,7 +1,7 @@
 # Handoff: pytest latency (current spec, shepherd, rewritten 2026-12-06)
 
 unblocks: none
-Reports: ~/dev/tmp/egm-pytest-review-report.md (agy EGM review) and ~/dev/tmp/lead-2026-11-30/research-test-diet.md (measured on pc at 22872388, gate:pc 160 s wall).
+The development scratch directory holds `egm-pytest-review-report.md` (agy EGM review) and `lead-2026-11-30/research-test-diet.md` (standalone Linux pytest on pc at 22872388, 160 s wall).
 Owner answers: optimise BOTH pre-push latency and CI time; CI is the backstop; profile on pc first. EGM: the Mac matters too.
 
 ## Owner ruling (verbatim, typed 2026-12-06; recorded in owner-decisions-2026-12-06-guest-firstrun.md)
@@ -13,13 +13,13 @@ Owner answers: optimise BOTH pre-push latency and CI time; CI is the backstop; p
 
 ## Acceptance
 
-- Measured BEFORE and AFTER per module (JUnit times via gate:pc) and full-suite wall time on pc, same SHA lineage, idle machine.
+- Measured BEFORE and AFTER per module (per-test JUnit times from `py:test`) and full-suite wall time on pc, same SHA lineage, idle machine.
 - NO test is deleted to save time unless it sits in a test-diet batch (batches 0-3 are unfrozen; 4+ frozen). Speed comes from fixtures, spawns, sleeps, in-process calls.
 - Each change is its own small PR, verification-altitude applies, pytest only via gate:slot.
 
 ## Phase 0: profile (no repo edits)
 
-- `pytest --durations=50 --dist worksteal` on pc (gate:pc) and on the Mac (via gate:slot), same SHA, idle machine (check uptime and ppid-1 shim loops first; sanctioned-shim-shrink #610 has merged, so the shim loop no longer skews it).
+- In checkouts of the same SHA inside the pc container and on the Mac, run `report=$(mktemp) && mise run py:test -- --durations=50 --junitxml="$report"` on each idle machine. Keep each report. `py:test` takes a gate slot and uses xdist worksteal. The profiling arguments force a fresh run and leave the shipping receipt untouched.
 - CI step timings from the last 5 main runs (betterleaks 38.8 s, isolated-import-lint 31.2 s per EGM; verify).
 - Output: measured-seconds table per bucket (conftest startup, spawn-bound modules, top 50 tests, CI non-pytest steps) in the PR description. Tag [V]/[U].
 
@@ -29,7 +29,7 @@ Owner answers: optimise BOTH pre-push latency and CI time; CI is the backstop; p
 2. tests/test_gh_watch_run.py: 29.2 s / 32 tests.
 3. tests/test_apt_snapshot_guard.py: 24.6 s / 25 tests.
 4. tests/conftest.py:31-78 `_real_tool_dirs()` runs 7 `mise which` subprocesses per xdist worker: resolve once in the controller (pytest_configure / workerinput or env cache). Keep the `mise which` pin rule in its docstring (stale-binary shipkit case).
-5. Unify xdist invocation: hk.pkl:908 fallback through local_gate_receipt.py suite; add `--dist worksteal` to tasks/gate/pc:105 (EGM claim, verify). hk.pkl edits serialise with other streams.
+5. Compare the xdist options in the `hk.pkl` pre-push fallback and `local_gate_receipt.py suite`. Both should use `--dist worksteal`. Coordinate any hk.pkl edits with other streams.
 
 ## Phase 2 (only if phase 0 shows it pays)
 

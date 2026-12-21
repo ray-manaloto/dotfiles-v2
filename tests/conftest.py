@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import types
 from pathlib import Path
 
@@ -82,33 +83,36 @@ def _real_tool_dirs(
 _REAL_TOOL_DIRS = _real_tool_dirs()
 
 
-# Names shipkit's live-agent scan treats as agents (shipkit `is_managed_agent`), plus the Claude native
-# installer's version-named executable (Linux `ps` prints e.g. `2.1.353`), which the scan inspects via /proc.
-_AGENT_PS_FILTER = (
-    r'{ n = $NF; sub(".*/", "", n) } '
-    r"n !~ /^(claude|claude-code|codex|agy|antigravity|opencode)$/ && n !~ /^[0-9][^ ]*\.[^ ]*$/"
-)
-
-
 def _install_agent_free_ps(bin_dir: Path) -> None:
-    """Put a `ps` in `bin_dir` that hides agent-named processes from shipkit's live-agent scan.
+    """Give shipkit just the calling process chain up to this worker.
 
-    The scan lists every process in the machine (`ps -A`) and reads /proc/<pid>/cwd of each agent-named one.
-    Under the gate, that table is shared with every other xdist worker and gate: their short-lived
-    `claude`/`codex` stubs exit between the listing and the read, and the scan refuses with "cannot inspect
-    cwd for PID ..." (shipkit#42). A fixture's own worktree never holds a native agent process (its occupants
-    come from the fake `hc`), so the hidden lines carry no signal for these tests; every other line is the
-    real `ps` output, so caller-ancestry checks still see the real process tree.
+    The fake hc supplies the worktree occupants. Keep real parent links for
+    self-land verification, without racing unrelated processes exiting between
+    a machine-wide listing and shipkit's cwd lookup (shipkit#42).
     """
     real = shutil.which("ps")
     if not real:
         pytest.fail("no ps on PATH")
     if Path(real).parent == bin_dir:
         pytest.fail(f"{bin_dir} already holds a ps")
+    real_ps = shlex.quote(real)
     ps = bin_dir / "ps"
     ps.write_text(
-        "#!/bin/bash\nset -o pipefail\n"
-        f"{shlex.quote(real)} \"$@\" | awk '{_AGENT_PS_FILTER}'\n",
+        f"""#!/bin/sh
+set -eu
+if [ "${{1-}}" != -A ]; then exec {real_ps} "$@"; fi
+[ "$*" = "-A -o pid=,ppid=,stat=,comm=" ] || exit 2
+pid=$PPID
+while [ "$pid" -gt 1 ]; do
+    if [ "$pid" -eq {os.getpid()} ]; then
+        printf '%s 1 S pytest\\n' "$pid"
+        exit 0
+    fi
+    parent=$({real_ps} -p "$pid" -o ppid=)
+    printf '%s %s S fixture\\n' "$pid" "$parent"
+    pid=${{parent##* }}
+done
+""",
         encoding="utf-8",
     )
     ps.chmod(0o755)
@@ -147,7 +151,19 @@ _REAL_SHIPKIT = next(
 )
 
 
+@pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
+    # Concurrent gates can both clean the same pytest-of-*/garbage-* tree
+    # (pytest#15435). Set the controller's base before pytest creates its
+    # temp factory. Respect explicit roots and xdist's per-worker bases.
+    if (
+        os.environ.get("DOTFILES_GATE_HELD")
+        and config.option.basetemp is None
+        and not os.environ.get("PYTEST_DEBUG_TEMPROOT")
+    ):
+        scratch = tempfile.TemporaryDirectory(prefix="gate-")
+        config.add_cleanup(scratch.cleanup)
+        config.option.basetemp = str(Path(scratch.name) / "pytest")
     config.addinivalue_line(
         "markers",
         "real_home: keep the real HOME (read-only use only; the test must not write under it)",
