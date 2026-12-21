@@ -22,7 +22,7 @@ IMAGE_INPUTS = (ROOT / "tasks/py/image_inputs.py").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("workflow", ["ci.yml", "openai-pr-autofix.yml"])
-def test_ci_runs_hk_once_without_repeating_the_local_suite(workflow):
+def test_hk_runs_the_only_full_suite_in_ci(workflow):
     config = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())
     steps = [
         step.get("run", "") for job in config["jobs"].values() for step in job["steps"]

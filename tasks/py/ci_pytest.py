@@ -25,6 +25,11 @@ def read_durations(path: Path) -> dict[str, float]:
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not data:
         raise ValueError(f"missing test durations in {path.name}")
+    if not all(
+        type(value) in (int, float) and math.isfinite(value) and value >= 0
+        for value in data.values()
+    ) or not any(data.values()):
+        raise ValueError(f"invalid test durations in {path.name}")
     return data
 
 
@@ -44,13 +49,7 @@ def combine(collection: list[str], reports: list[dict[str, float]]) -> dict[str,
             f"shards differ from collection: {(expected - selected).total()} missing, "
             f"{(selected - expected).total()} duplicate or unexpected"
         )
-    durations = {node: value for report in reports for node, value in report.items()}
-    if not all(
-        type(value) in (int, float) and math.isfinite(value) and value >= 0
-        for value in durations.values()
-    ):
-        raise ValueError("invalid per-test duration")
-    return durations
+    return {node: value for report in reports for node, value in report.items()}
 
 
 def verify(directory: Path, output: Path) -> None:

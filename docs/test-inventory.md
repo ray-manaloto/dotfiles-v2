@@ -174,13 +174,14 @@ come from a separate serial rerun of the single test, not from the run above.
    each result and compares the combined node IDs with the full collection.
    A missing test fails even if a duplicate keeps the count unchanged.
 
-   The `pytest-durations` artifact contains `durations.json`, a map from
-   pytest node ID to seconds including setup and teardown. Subtests count
-   toward their parent. `Changes` selects one artifact from a successful
-   main or merge-queue CI run for all four jobs. When none is available,
-   the jobs use the 48 slow tests timed locally in `.github/pytest-seed.json`.
-   The CI-only `pytest-split` plugin
-   assigns the longest tests first to the lightest group and estimates
+   The `pytest-durations` artifact (`pytest-durations-pr` for PRs and manual
+   runs) contains `durations.json`, a map from pytest node ID to seconds
+   including setup and teardown. Subtests count toward their parent.
+   `Changes` selects one artifact from a successful main or merge-queue CI
+   run for all four jobs. If the three most recent candidates are unusable,
+   the jobs use 32 slow tests timed on Linux in `.github/pytest-seed.json`.
+   The CI-only `pytest-split` plugin assigns the longest tests first to
+   the lightest group and estimates
    unknown tests from the average of known durations. Measure the whole
    path from the first lint or shard job starting until the required job
    finishes. The required job alone measures only the final checks.

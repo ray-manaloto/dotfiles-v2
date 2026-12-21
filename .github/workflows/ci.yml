@@ -147,21 +147,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if sample="$(timeout 15s gh api 'repos/{owner}/{repo}/actions/artifacts?name=pytest-durations&per_page=100' --jq '
-            first(.artifacts[] | select(.expired == false and
+          # The newest sample's image jobs can still be running. Bound the
+          # lookup on this critical path and try the preceding samples too.
+          if samples="$(timeout 15s gh api 'repos/{owner}/{repo}/actions/artifacts?name=pytest-durations&per_page=100' --jq '
+            limit(3; .artifacts[] | select(.expired == false and .workflow_run.repository_id != null and
               .workflow_run.repository_id == .workflow_run.head_repository_id and
-              (.workflow_run.head_branch == "main" or (.workflow_run.head_branch | startswith("gh-readonly-queue/main/")))) |
-              "\(.workflow_run.id) \(.id)") // empty')" &&
-            [[ "${sample}" =~ ^([1-9][0-9]*)[[:space:]]([1-9][0-9]*)$ ]] &&
-            run_id="${BASH_REMATCH[1]}" && artifact_id="${BASH_REMATCH[2]}" &&
-            timeout 15s gh api "repos/{owner}/{repo}/actions/runs/${run_id}" |
-              jq -e '.path == ".github/workflows/ci.yml" and .conclusion == "success" and
-                (.event == "merge_group" or (.event == "push" and .head_branch == "main"))' >/dev/null; then
-            echo "Using pytest timings from CI run ${run_id}, artifact ${artifact_id}"
-            printf 'run=%s\nartifact=%s\n' "${run_id}" "${artifact_id}" >> "${GITHUB_OUTPUT}"
-          else
-            echo 'No verified CI timing sample available. Using the measured seed.'
+              (.workflow_run.head_branch == "main" or (.workflow_run.head_branch // "" | startswith("gh-readonly-queue/main/")))) |
+              "\(.workflow_run.id) \(.id)")')"; then
+            while read -r run_id artifact_id; do
+              [[ "${run_id}" =~ ^[1-9][0-9]*$ && "${artifact_id}" =~ ^[1-9][0-9]*$ ]] || continue
+              if timeout 5s gh api "repos/{owner}/{repo}/actions/runs/${run_id}" |
+                jq -e '.path == ".github/workflows/ci.yml" and .conclusion == "success" and
+                  (.event == "merge_group" or (.event == "push" and .head_branch == "main"))' >/dev/null; then
+                echo "Using pytest timings from CI run ${run_id}, artifact ${artifact_id}"
+                printf 'run=%s\nartifact=%s\n' "${run_id}" "${artifact_id}" >> "${GITHUB_OUTPUT}"
+                exit 0
+              fi
+            done <<< "${samples}"
           fi
+          echo 'No verified CI timing sample available. Using the measured seed.'
 
       - name: Record downstream deadline lower bound
         id: deadline-clock
@@ -269,7 +273,7 @@ jobs:
     name: Pytest shard 1
     needs: [changes]
     if: *needs-tests
-    runs-on: ubuntu-26.04
+    runs-on: &pytest-runner ubuntu-26.04
     timeout-minutes: 25
     permissions: &pytest-read
       contents: read
@@ -288,7 +292,6 @@ jobs:
           run-id: ${{ needs.changes.outputs.timing_run }}
           artifact-ids: ${{ needs.changes.outputs.timing_artifact }}
           path: ${{ runner.temp }}/history
-          merge-multiple: true
 
       - name: Run pytest shard
         env:
@@ -310,7 +313,7 @@ jobs:
     name: Pytest shard 2
     needs: [changes]
     if: *needs-tests
-    runs-on: ubuntu-26.04
+    runs-on: *pytest-runner
     timeout-minutes: 25
     permissions: *pytest-read
     env: *ci-tools
@@ -320,7 +323,7 @@ jobs:
     name: Pytest shard 3
     needs: [changes]
     if: *needs-tests
-    runs-on: ubuntu-26.04
+    runs-on: *pytest-runner
     timeout-minutes: 25
     permissions: *pytest-read
     env: *ci-tools
@@ -330,7 +333,7 @@ jobs:
     name: Pytest shard 4
     needs: [changes]
     if: *needs-tests
-    runs-on: ubuntu-26.04
+    runs-on: *pytest-runner
     timeout-minutes: 25
     permissions: *pytest-read
     env: *ci-tools
@@ -367,7 +370,8 @@ jobs:
       - name: Publish per-test durations for subsequent runs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pytest-durations
+          # Keep PR traffic out of the history lookup on busy days.
+          name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push') && 'pytest-durations' || 'pytest-durations-pr' }}
           path: ${{ runner.temp }}/durations.json
           if-no-files-found: error
           overwrite: true
