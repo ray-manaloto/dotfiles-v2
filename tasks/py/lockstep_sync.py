@@ -278,10 +278,14 @@ def discover_proj() -> tuple[list[str], str]:
 
 
 def held_targets() -> tuple[dict[str, str], str]:
-    """Return ({target: reason}, source). A hold file or `DOTFILES_LOCKSTEP_HOLD` holds pc by default.
+    """Return ({target: reason}, source) for the current holds.
+
+    For a merge, use `mise run sync:hold --on`. Sanctioned commands honour only the hold file.
+    `dotfiles-sanctioned` drops `DOTFILES_LOCKSTEP_HOLD`. The variable affects only a sync
+    process that receives it directly.
 
     The file may be empty (a bare `touch`), free text (the reason) or JSON {"targets": [...], "reason": "..."}.
-    The env var is `1`/`true` (hold pc) or a comma list of targets.
+    The variable accepts `1` or `true` for the default targets (`pc` and `ctr-pc`) or a comma-separated list.
     """
     held: dict[str, str] = {}
     source = ""
