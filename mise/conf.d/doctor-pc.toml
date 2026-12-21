@@ -104,7 +104,7 @@ timeout = "60s"
 hint = "Run `mise run pc:update --plan` to see what is pending, `mise run pc:update` to update now, or `mise run pc:apply-system --apply` when the detector never ran. Details: `mise run doctor:explain pc-updates-current`."
 
 [doctor.checks.pc-notify-set]
-description = "pc restarts after a file change are native mise `notify` (D160): across every repo mise config (any bootstrap table) only the five disk-health and hw timer files notify, each its own unit, so cooling, runner, fence and firewall units are never restarted by an apply"
+description = "pc restarts after a file change are native mise `notify` (D162): across every repo mise config (any bootstrap table) only the five disk-health and hw timer files notify, each its own unit, so cooling, runner, fence and firewall units are never restarted by an apply"
 timeout = "30s"
 run = '''
 python3 -I -B -c '
