@@ -1425,14 +1425,15 @@ def test_worktree_rm_common_dir_and_dcg_hardening(
             check=True,
             capture_output=True,
         )
-        subprocess.run(
+        removed = subprocess.run(
             ["bash", str(worktree_rm)],
             cwd=wt_repo,
             env={**git_env, "usage_slug": "rm-me", "usage_force": "false"},
             capture_output=True,
             text=True,
-            check=True,
+            check=False,
         )
+        assert removed.returncode == 0, removed.stderr
         assert not wt_two.exists()
 
 
