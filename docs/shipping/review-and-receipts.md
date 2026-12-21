@@ -6,7 +6,7 @@ Applies to every agent-authored change in this public repository.
 ## Decision
 
 - **Option A**: an agent gates, pushes a `wt/*` branch, opens the PR and waits on GitHub events with `~/.local/bin/dotfiles-sanctioned pr:ship`,
-  then stops at READY. The lead merges with the owner-sanctioned merge form through `pr:finish` (or the repository's
+  then records its `post-task-learn` review at READY and stops. The lead merges with the owner-sanctioned merge form through `pr:finish` (or the repository's
   equivalent). This holds for every task agent in every environment (D103). A mounted repository
   lease authenticates the merge request as the agents App (D167).
 - **Claude Code `/ship` and `/steward` are retired for this repository.** Their unattended watch fetches, merges and pushes
@@ -28,8 +28,8 @@ Applies to every agent-authored change in this public repository.
   [PR finish](pr-finish.md#pr-finish); `pr:finish` does not request auto-merge, and managed Claude policy
   allows a Claude lead only the `--merge` form) — never at ship time. A task agent never requests it, and
   nobody requests it on a branch whose receipts are missing. `pr:land` remains mandatory after any auto-merge
-  fires (learn review, plan close, main fast-forward, lock-step sync); an auto-merged PR with no land dispatcher
-  strands its worktree, plan and syncs until `pr:finish`/`pr:land` runs.
+  fires (learn review, plan close, main fast-forward, lock-step sync). The lead lands merged PRs while
+  [automatic watcher landing](pr-finish.md#landing-merged-worktrees) is off pending #1270.
 - **Verified protection truth (2026-12-08)**: classic branch protection returns 404 ("Branch not protected"); the
   single active ruleset `main: required CI` (id 28122634, `~DEFAULT_BRANCH`) enforces deletion blocking,
   `non_fast_forward`, and `required_status_checks` for `Lint, Gates, and Tests`, `Bootstrap Convergence` and
@@ -51,7 +51,7 @@ Applies to every agent-authored change in this public repository.
 
 | Role                                                   | Does                                                                                             | Never                                                                    |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| Task agent (any environment)                           | edits in its own worktree, runs gates, ships `wt/*` with `pr:ship` and stops at READY            | merge, force-push, delete branches                                       |
+| Task agent (any environment)                           | edits in its worktree, runs gates, ships with `pr:ship`, records the review at READY and stops | merge, force-push, delete branches                                       |
 | Lead agent                                             | merges READY PRs with the sanctioned form through `pr:finish`                                    | force-push, delete branches, `--squash`, `--rebase`, `--admin`, an auto-merge request before receipts |
 | Independent reviewer (fresh subagent)                  | reviews the exact diff read-only, reports verified findings                                      | edits files                                                              |
 | Review bots (Greptile, Graphify, CodeRabbit, Repowise) | review once when the PR opens                                                                    | block a merge (advisory; quota-skipped is a pass)                        |

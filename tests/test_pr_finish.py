@@ -461,6 +461,38 @@ def test_resolve_plan_id_prefers_mise_local_toml(tmp_path, monkeypatch):
 # ------------------------------------------------------------------ flow, args and the old gates
 
 
+def test_watcher_claim_excludes_finish_before_any_merge_or_ledger_write(tmp_path):
+    f = make_fx(tmp_path)
+    with pf.land_claim(f.main, 9):
+        result = finish(f, *NO_NEW)
+        assert result.returncode == 1 and "already claimed #9" in result.stderr
+        assert not f.log() and f.wt.exists()
+        with pf.land_claim(f.wt, 10):
+            pass
+    with pf.land_claim(f.wt, 9):
+        pass  # a stale file is never an active claim
+    with pf.land_claim(f.main, 10, watcher=True):
+        result = finish(f, *NO_NEW)
+        assert result.returncode == 1 and "already claimed main" in result.stderr
+        assert not f.log() and f.wt.exists()
+
+
+def test_existing_herdr_handoff_excludes_finish_and_watcher(tmp_path):
+    f = make_fx(tmp_path)
+    path = f.state / "dotfiles-v2/land/9.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"pr": 9, "status": "running"}))
+    with pf.land_claim(f.main, None):
+        with (
+            pytest.raises(pf.LandClaimed, match="already claimed main"),
+            pf.land_claim(f.wt, 9, watcher=True),
+        ):
+            pytest.fail("watcher started while the Herdr worker was running")
+        result = finish(f, *NO_NEW)
+    assert result.returncode == 1 and "pr:land --resume 9" in result.stderr
+    assert not f.log() and f.wt.exists()
+
+
 def test_dry_run_merged_skips_merge_and_has_no_side_effects(tmp_path):
     f = make_fx(tmp_path)
     (f.fx / "merged").write_text("")
