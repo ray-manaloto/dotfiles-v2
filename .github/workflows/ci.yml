@@ -47,16 +47,18 @@ defaults:
 jobs:
   # Path gate: docs-only changes skip the heavy jobs and non-image changes skip the image build.
   # Skipped jobs report as skipped, which satisfies the required checks. Anything uncertain
-  # (merge_group, workflow_dispatch, no base, git failure) runs everything.
+  # (workflow_dispatch, no base, git failure) runs everything. A queue batch uses its full base-to-head diff.
   changes:
     name: Changes
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read # check completed queue jobs on a main push (D155)
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       image: ${{ steps.classify.outputs.image }}
+      queue_verified: ${{ steps.queue.outputs.verified }}
       deadline_lower_bound: ${{ steps.deadline-clock.outputs.deadline_lower_bound }}
     steps:
       - name: Checkout repository
@@ -69,7 +71,7 @@ jobs:
         id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
@@ -83,7 +85,7 @@ jobs:
             exit 0
           }
 
-          if [[ "${EVENT_NAME}" != "pull_request" && "${EVENT_NAME}" != "push" ]] || [[ -z "${BASE_SHA//0/}" ]]; then
+          if [[ "${EVENT_NAME}" != "pull_request" && "${EVENT_NAME}" != "merge_group" && "${EVENT_NAME}" != "push" ]] || [[ -z "${BASE_SHA//0/}" ]]; then
             write_fail_open "event or missing base: running everything"
           fi
 
@@ -110,6 +112,30 @@ jobs:
 
           python3 -I -B "${tmp_dir}/ci_changes.py" --event "${EVENT_NAME}" --base "${BASE_SHA}"
 
+      # D155: reuse only the two shared checks. A green run can include skipped jobs.
+      # A missing proof or an unreadable API leaves both checks enabled. Main still exports the cache.
+      - name: Check merge queue results for this commit
+        id: queue
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.classify.outputs.classified == 'true' && steps.classify.outputs.docs_only == 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if run_id="$(timeout 20s gh run list --workflow ci.yml --event merge_group --commit "${GITHUB_SHA}" \
+              --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')" &&
+            [[ "${run_id}" =~ ^[1-9][0-9]*$ ]] &&
+            timeout 20s gh run view "${run_id}" --json event,headSha,status,conclusion,jobs |
+              jq -e --arg sha "${GITHUB_SHA}" '
+                .event == "merge_group" and .headSha == $sha and .status == "completed" and .conclusion == "success" and
+                ([.jobs[] | select(.name == "Lint, Gates, and Tests" or .name == "Bootstrap Convergence")] |
+                  (map(.name) | sort) == ["Bootstrap Convergence", "Lint, Gates, and Tests"] and
+                  all(.[]; .status == "completed" and .conclusion == "success"))' >/dev/null; then
+            echo "Reusing lint and bootstrap from merge_group run ${run_id} for ${GITHUB_SHA}"
+            echo 'verified=true' >> "${GITHUB_OUTPUT}"
+          else
+            echo "No verified merge_group checks for ${GITHUB_SHA}. Running lint and bootstrap."
+          fi
+
       - name: Record downstream deadline lower bound
         id: deadline-clock
         if: ${{ always() }}
@@ -120,7 +146,7 @@ jobs:
   lint-and-test:
     name: Lint, Gates, and Tests
     needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     permissions:
@@ -197,7 +223,7 @@ jobs:
   bootstrap-convergence:
     name: Bootstrap Convergence
     needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     permissions:
@@ -252,8 +278,12 @@ jobs:
   # it runs the same anchored steps. Pinned by doctor image-build-cache.
   image-build:
     name: Image Build (${{ matrix.platform }})
-    needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export) }}
+    needs: [changes, lint-and-test]
+    if: >-
+      ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') &&
+      needs.lint-and-test.result == 'success' &&
+      !(github.event_name == 'push' && github.ref == 'refs/heads/main') &&
+      !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -572,8 +602,12 @@ jobs:
   image-build-export:
     # Same display name as image-build (only one of them runs per event) so ci_metrics keeps main's builds.
     name: Image Build (${{ matrix.platform }})
-    needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export)) }}
+    needs: [changes, lint-and-test]
+    if: >-
+      ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') &&
+      (needs.lint-and-test.result == 'success' ||
+      (needs.lint-and-test.result == 'skipped' && needs.changes.result == 'success' && needs.changes.outputs.queue_verified == 'true')) &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export)) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -671,7 +705,7 @@ jobs:
   image-build-gate:
     name: Image Build
     if: ${{ always() }}
-    needs: [changes, image-build, image-build-export, image-cache-leak-scan, compose-config]
+    needs: [changes, lint-and-test, image-build, image-build-export, image-cache-leak-scan, compose-config]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
@@ -679,14 +713,17 @@ jobs:
       - name: Require every image build and compose check to pass
         env:
           CHANGES: ${{ needs.changes.result }}
+          LINT: ${{ needs.lint-and-test.result }}
+          SKIP_LINT: ${{ needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true' }}
           IMAGE: ${{ needs.changes.outputs.image }}
           READ_BUILD: ${{ needs.image-build.result }}
           EXPORT_BUILD: ${{ needs.image-build-export.result }}
           LEAK_SCAN: ${{ needs.image-cache-leak-scan.result }}
           COMPOSE: ${{ needs.compose-config.result }}
         run: |
-          echo "changes=${CHANGES} image=${IMAGE} read=${READ_BUILD} export=${EXPORT_BUILD} leak-scan=${LEAK_SCAN} compose=${COMPOSE}"
+          echo "changes=${CHANGES} lint=${LINT} image=${IMAGE} read=${READ_BUILD} export=${EXPORT_BUILD} leak-scan=${LEAK_SCAN} compose=${COMPOSE}"
           [[ "${CHANGES}" == "success" ]] || exit 1
+          [[ "${LINT}" == "success" || ( "${LINT}" == "skipped" && "${SKIP_LINT}" == "true" ) ]] || exit 1
           # Exactly one of the reader and exporter builds runs; the other is skipped by its event condition.
           if [[ "${READ_BUILD}" == "skipped" ]]; then BUILD="${EXPORT_BUILD}";
           elif [[ "${EXPORT_BUILD}" == "skipped" ]]; then BUILD="${READ_BUILD}";
