@@ -18,7 +18,7 @@ HOOK_PATH = (
     / "unix/home/.gemini/config/hooks/agy-code-review-guard.py"
 )
 WORKTREES = 6
-ROUNDS = 5  # 30 receipts in total, under MAX_STORED_RECEIPTS (32)
+ROUNDS = 5  # 30 receipts in total
 
 
 def _load_guard() -> ModuleType:
@@ -129,3 +129,42 @@ def test_lock_timeout_in_hook_and_push_paths_is_a_clear_refusal(
     assert guard.main() == 0
     out = json.loads(capsys.readouterr().out)
     assert out["decision"] == "deny" and "receipt lock" in out["reason"]
+
+
+def _receipt(sha: str) -> dict[str, str]:
+    return {"commit_sha": sha, "tree_sha": "t"}
+
+
+def test_count_cap_never_evicts_an_unmerged_wt_tip(tmp_path: Path) -> None:
+    """#1217: the oldest receipt, an open wt/* tip, survives the cap; a merged wt/* tip does not."""
+    guard = _load_guard()
+    main = tmp_path / "main"
+    main.mkdir()
+    _git(main, "init", "-q", "-b", "main")
+    _git(main, "commit", "-q", "--allow-empty", "-m", "base")
+    _git(main, "branch", "wt/open")
+    _git(main, "branch", "wt/merged")
+    _git(main, "commit", "-q", "--allow-empty", "-m", "open")
+    _git(main, "update-ref", "refs/heads/wt/open", "HEAD")
+    _git(main, "reset", "-q", "--hard", "HEAD~1")
+    _git(main, "commit", "-q", "--allow-empty", "-m", "merged")
+    _git(main, "update-ref", "refs/heads/wt/merged", "HEAD")
+    _git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
+    open_tip = _git(main, "rev-parse", "wt/open")
+    merged_tip = _git(main, "rev-parse", "wt/merged")
+    fakes = [f"{n:040x}" for n in range(40)]
+    receipts = {sha: _receipt(sha) for sha in [open_tip, merged_tip, *fakes]}
+    guard._write_receipts(main / ".git", fakes[-1], receipts)
+    stored = guard._load_receipts(main / ".git")
+    assert len(stored) == guard.MAX_STORED_RECEIPTS
+    assert open_tip in stored and merged_tip not in stored and fakes[-1] in stored
+
+
+def test_unreadable_branch_state_evicts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guard = _load_guard()
+    monkeypatch.setattr(guard, "_git_output", lambda *_a, **_k: (1, ""))
+    receipts = {f"{n:040x}": _receipt(f"{n:040x}") for n in range(40)}
+    guard._write_receipts(tmp_path, f"{39:040x}", receipts)
+    assert len(guard._load_receipts(tmp_path)) == 40
