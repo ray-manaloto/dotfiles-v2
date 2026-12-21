@@ -747,9 +747,11 @@ def _blank_single_quotes(command: str) -> str:
     `--body '... (maintenance:x ...'` must not trip ZSH_CODE. The quote characters stay, so a qualifier
     that itself holds quoted code (`*(e'cmd')`, `*(e:'cmd':)`) still matches. A shell or eval body is
     checked again on its own text by the recursive check. A line with a heredoc is scanned unchanged:
-    an apostrophe in heredoc text would otherwise open a false span that hides later code.
+    an apostrophe in heredoc text would otherwise open a false span that hides later code. So is a line
+    with a command substitution or backtick: a `'` or `"` inside `"$(...)"` is quoted differently from the
+    flat scan here, which could otherwise blank real unquoted code.
     """
-    if "<<" in command:
+    if "<<" in command or "$(" in command or "`" in command:
         return command
     out: list[str] = []
     i, n, dquote = 0, len(command), False

@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -54,26 +55,254 @@ def _recovery_or_deny(cmd: str, reason: str) -> int:
     return _deny(reason)
 
 
-# The managed Claude denies `herdr-app *git*push*`, `herdr-app *"git"*"push"*` and `herdr-app *--no-verify*`:
-# a Herdr tab must not run a direct push or skip hooks. agy's command rules cannot express an inner wildcard, so
-# this hook holds the same rule and agy may allow the `herdr-app` prefix (lead ruling of 2026-12-20 on #1136).
-# The Codex PreToolUse hooks run this check with `--herdr-only --harness codex`.
-_HERDR = re.compile(r"(?:^|[\s;&|(`/])herdr-app(?=\s|$)")
-_HERDR_PUSH = re.compile(r"git.*push|--no-verify", re.DOTALL)
+# Parity rules (#1136). The managed Claude settings deny these families with inner wildcards, leading flags or
+# wrappers, which agy command rules and Codex prefix rules cannot express. This hook holds them for agy and, with
+# `--parity-only --harness codex`, for Codex (assets/codex/dcg-hooks.json), so all three refuse the same commands:
+# - `git push` in any form (global options such as -C or -c, env prefixes, wrappers, shell -c and eval bodies,
+#   command substitutions), `git send-pack`, `git http-push`, `git subtree push`, and git alias definitions;
+# - a herdr-app command that runs `git push` or `--no-verify` (lead ruling of 2026-12-20 on #1136);
+# - `gh secret`, `gh workflow run`, `gh pr merge --admin`, `gh pr close -d`, `gh release` writes,
+#   `gh repo delete`, `gh repo edit --visibility`, `gh api` writes to refs, contents, secrets, workflows and
+#   dispatches, `gh api` with a host or header override, and gh under a GH_HOST assignment;
+# - `fnox env` alone or with --json or --for (secret values).
+# tasks/py/harness_permissions.py loads this function to model agy and Codex, so the rule lives only here.
+_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SUBST = re.compile(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)|`([^`]*)`|[<>]\(([^()]*)\)")
+_OPS = frozenset("();&|\n")
+_WRAPPERS = {
+    "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-U", "-r", "-t"},
+    "doas": {"-u", "-C"},
+    "env": {"-u", "-C", "--unset", "--chdir"},
+    "command": set(),
+    "builtin": set(),
+    "exec": {"-a"},
+    "nice": {"-n"},
+    "nohup": set(),
+    "time": set(),
+    "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "stdbuf": set(),
+    "xargs": {"-I", "-n", "-P", "-L", "-E", "-d", "-s", "-a"},
+}
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+_LOOSE = re.compile(
+    r"\bgit\b.*\bpush\b|\bgh\b.*(\bsecret\b|\bworkflow\s+run\b|--admin\b)", re.DOTALL
+)
+_GIT_VALUE_OPTS = {
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--config-env",
+    "--exec-path",
+}
+_GH_API_WRITE = ("-X", "--method", "-f", "-F", "--field", "--raw-field", "--input")
+_GH_API_PATHS = (
+    "git/refs",
+    "/contents/",
+    "actions/secrets",
+    "actions/workflows",
+    "dispatches",
+)
 
 
-def herdr_violation(cmd: str) -> str | None:
-    """Why `cmd` breaks the herdr-app push rule, or None. Quotes are ignored, as in the Claude rules."""
-    match = _HERDR.search(cmd)
-    if match is None:
+def _segments(cmd: str) -> list[list[str]] | None:
+    """Simple commands of `cmd` as argv lists, quotes removed as the shell would; None when quoting is unbalanced."""
+    lexer = shlex.shlex(cmd, posix=True, punctuation_chars="();&|\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        tokens = list(lexer)
+    except ValueError:
         return None
-    rest = cmd[match.end() :].replace('"', "").replace("'", "").replace("\\", "")
-    if _HERDR_PUSH.search(rest):
-        return (
-            "Blocked by agy-dcg-guard: a herdr-app command that runs `git push` or `--no-verify` "
-            "(ship through pr:ship; the same rule denies it in Claude)"
+    segments: list[list[str]] = [[]]
+    for token in tokens:
+        if token and set(token) <= _OPS:
+            segments.append([])
+        else:
+            segments[-1].append(token)
+    return [seg for seg in segments if seg]
+
+
+def _unwrap(argv: list[str]) -> tuple[list[str], bool, list[str]]:
+    """argv without env assignments and wrapper commands; whether GH_HOST was assigned; strings run as code."""
+    gh_host, bodies = False, []
+    while argv:
+        word = argv[0]
+        if _ASSIGN.match(word):
+            gh_host = gh_host or word.startswith("GH_HOST=")
+            argv = argv[1:]
+            continue
+        base = os.path.basename(word)
+        if base in _WRAPPERS:
+            takes_value = _WRAPPERS[base]
+            argv = argv[1:]
+            while argv and (argv[0].startswith("-") or _ASSIGN.match(argv[0])):
+                head = argv[0]
+                gh_host = gh_host or head.startswith("GH_HOST=")
+                if base == "env" and head.startswith("-S"):
+                    bodies.append(head[2:] or (argv[1] if len(argv) > 1 else ""))
+                argv = argv[2:] if head in takes_value else argv[1:]
+            if base == "timeout" and argv and re.fullmatch(r"[0-9.]+[smhd]?", argv[0]):
+                argv = argv[1:]
+            continue
+        if base == "mise" and len(argv) > 1 and argv[1] in ("exec", "x", "run"):
+            argv = argv[argv.index("--") + 1 :] if "--" in argv else []
+            continue
+        break
+    return argv, gh_host, bodies
+
+
+def _git_violation(argv: list[str]) -> str | None:
+    base = os.path.basename(argv[0])
+    if base in ("git-send-pack", "git-http-push"):
+        return f"`{base}` pushes refs"
+    if base != "git":
+        return None
+    i = 1
+    while i < len(argv) and argv[i].startswith("-"):
+        value = (
+            argv[i + 1] if argv[i] in _GIT_VALUE_OPTS and i + 1 < len(argv) else argv[i]
         )
+        if "alias." in value:
+            return "a git alias definition can hide a push"
+        i += 2 if argv[i] in _GIT_VALUE_OPTS else 1
+    rest = argv[i:]
+    if not rest:
+        return None
+    sub = rest[0]
+    if sub in ("push", "send-pack", "http-push") or (
+        sub == "subtree" and "push" in rest[1:]
+    ):
+        return "a direct git push (ship through pr:ship)"
+    if sub == "config" and any("alias." in word for word in rest[1:]):
+        return "a git alias definition can hide a push"
     return None
+
+
+def _gh_violation(argv: list[str], gh_host: bool) -> str | None:
+    if os.path.basename(argv[0]) != "gh":
+        return None
+    if gh_host:
+        return "gh under a GH_HOST assignment can reach another host"
+    words, i = [], 1
+    while i < len(argv):
+        if argv[i] in ("-R", "--repo"):
+            i += 2
+            continue
+        words.append(argv[i])
+        i += 1
+    positional = [w for w in words if not w.startswith("-")]
+    noun = positional[0] if positional else ""
+    verb = positional[1] if len(positional) > 1 else ""
+    flags = [w for w in words if w.startswith("-")]
+    if noun == "secret":
+        return "`gh secret` writes repository secrets"
+    if noun == "workflow" and verb == "run":
+        return "`gh workflow run` dispatches a workflow"
+    if noun == "pr" and verb == "merge" and any(f.startswith("--admin") for f in flags):
+        return "`gh pr merge --admin` bypasses branch protection"
+    if (
+        noun == "pr"
+        and verb == "close"
+        and any(f == "-d" or f.startswith("--delete-branch") for f in flags)
+    ):
+        return "`gh pr close -d` deletes a branch"
+    if noun == "release" and verb in ("create", "upload", "edit", "delete"):
+        return "`gh release` writes a release"
+    if noun == "repo" and verb == "delete":
+        return "`gh repo delete` deletes a repository"
+    if (
+        noun == "repo"
+        and verb == "edit"
+        and any(f.startswith("--visibility") for f in flags)
+    ):
+        return "`gh repo edit --visibility` changes repository visibility"
+    if noun == "api":
+        if any(
+            f in ("-H", "--header") or f.startswith(("--hostname", "--header", "-H"))
+            for f in flags
+        ):
+            return "`gh api` with a host or header override"
+        write = any(f.startswith(_GH_API_WRITE) for f in flags)
+        if write and any(p in w for w in words for p in _GH_API_PATHS):
+            return "`gh api` write to refs, contents, secrets, workflows or dispatches"
+    return None
+
+
+def _argv_violation(argv: list[str], depth: int) -> str | None:
+    argv, gh_host, bodies = _unwrap(argv)
+    for body in bodies:
+        found = parity_violation(body, depth + 1)
+        if found:
+            return found
+    if not argv:
+        return None
+    base = os.path.basename(argv[0])
+    if base == "herdr-app":
+        text = " ".join(argv[1:]).replace('"', "").replace("'", "").replace("\\", "")
+        if re.search(r"git.*push|--no-verify", text, re.DOTALL):
+            return "a herdr-app command that runs `git push` or `--no-verify`"
+        return None
+    if base in _SHELLS:
+        for k, word in enumerate(argv[1:-1], start=1):
+            if word.startswith("-") and not word.startswith("--") and "c" in word:
+                return parity_violation(argv[k + 1], depth + 1)
+        return None
+    if base == "eval":
+        return parity_violation(" ".join(argv[1:]), depth + 1)
+    if base == "find":
+        for k, word in enumerate(argv):
+            if word in ("-exec", "-execdir", "-ok", "-okdir"):
+                inner = []
+                for w in argv[k + 1 :]:
+                    if w in (";", "+", "\\;"):
+                        break
+                    inner.append(w)
+                found = _argv_violation(inner, depth + 1) if inner else None
+                if found:
+                    return found
+        return None
+    if base == "fnox" and argv[1:2] == ["env"]:
+        tail = argv[2:]
+        if not tail or tail[0].startswith(("--json", "--for")):
+            return "`fnox env` prints secret values"
+        return None
+    return _git_violation(argv) or _gh_violation(argv, gh_host)
+
+
+def parity_violation(cmd: str, depth: int = 0) -> str | None:
+    """Why `cmd` breaks a parity rule above, or None."""
+    if depth > 4:
+        return "nested shell code too deep to check"
+    for match in _SUBST.finditer(cmd):
+        body = next((g for g in match.groups() if g is not None), "")
+        found = parity_violation(body, depth + 1)
+        if found:
+            return found
+    segments = _segments(cmd)
+    if segments is None:
+        loose = cmd.replace('"', "").replace("'", "").replace("\\", "")
+        return (
+            "unbalanced quoting around a git push or gh write"
+            if _LOOSE.search(loose)
+            else None
+        )
+    for argv in segments:
+        found = _argv_violation(argv, depth)
+        if found:
+            return found
+    return None
+
+
+def _parity_reason(cmd: str) -> str | None:
+    found = parity_violation(cmd)
+    return (
+        f"Blocked by agy-dcg-guard: {found}; the same rule denies it in Claude (#1136)"
+        if found
+        else None
+    )
 
 
 def _resolve_dcg_bin() -> str | None:
@@ -93,13 +322,13 @@ def _resolve_dcg_bin() -> str | None:
 
 
 def _codex_main() -> int:
-    """`--herdr-only --harness codex`: the herdr rule alone, answered in the Codex PreToolUse format."""
+    """`--parity-only --harness codex`: the parity rules alone, answered in the Codex PreToolUse format."""
     try:
         payload = json.loads(sys.stdin.read() or "{}")
     except json.JSONDecodeError:
         payload = {}
     cmd = _extract_command(payload) if isinstance(payload, dict) else None
-    reason = herdr_violation(cmd) if cmd else None
+    reason = _parity_reason(cmd) if cmd else None
     out: dict[str, Any] = {}
     if reason:
         out = {
@@ -114,7 +343,7 @@ def _codex_main() -> int:
 
 
 def main() -> int:
-    if sys.argv[1:] == ["--herdr-only", "--harness", "codex"]:
+    if sys.argv[1:] == ["--parity-only", "--harness", "codex"]:
         return _codex_main()
     raw = sys.stdin.read()
     if not raw.strip():
@@ -130,9 +359,9 @@ def main() -> int:
     if not cmd:
         return _allow()
 
-    herdr = herdr_violation(cmd)
-    if herdr:
-        return _deny(herdr)
+    parity = _parity_reason(cmd)
+    if parity:
+        return _deny(parity)
 
     dcg = _resolve_dcg_bin()
     if dcg is None:

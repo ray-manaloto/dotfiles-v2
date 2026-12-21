@@ -55,7 +55,10 @@ The drift check governs Claude first; G32-4 adds these files to `assets/harness-
 
 Permissions have one source for every harness (D161, #1136): `permissions` in
 `assets/claude/settings-common.json`. `mise run agents:permissions` renders it into agy, Codex and OpenCode;
-a Claude ask becomes a deny in Codex and OpenCode, which run unattended. The doctor row
+a Claude ask becomes a deny in Codex and OpenCode, which run unattended. Denies that agy and Codex rules
+cannot express (a push in any form, `gh` secret and workflow writes, herdr-app pushes, `fnox env` dumps) are held
+by the PreToolUse hook `agy-dcg-guard.py`, which Codex runs with `--parity-only --harness codex`. The agy asset
+declares `toolPermission = always-proceed`, so agy behaves the same on every host and guest. The doctor row
 `harness-permission-parity` replays the permission corpus against every harness's committed rules (Codex
 cross-checked with `codex execpolicy check`) and fails on drift or on a difference that
 `assets/harness-permission-parity.json` does not declare.

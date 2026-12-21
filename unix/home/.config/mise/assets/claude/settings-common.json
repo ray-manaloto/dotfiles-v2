@@ -313,6 +313,8 @@
       "Bash(doppler * secrets *)",
       "Bash(gh repo delete*)",
       "Bash(gh repo edit *--visibility*)",
+      "Bash(gh -* repo delete*)",
+      "Bash(gh -* repo edit*--visibility*)",
       "Bash(fnox edit*)",
       "Bash(fnox tui*)",
       "Bash(fnox mcp*)",

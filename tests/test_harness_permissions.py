@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 from tasks_py_loader import load_module
 
@@ -93,7 +95,7 @@ def test_render_agy_keeps_carve_outs_and_renders_asks() -> None:
     )  # the launcher refuses `:::` itself
     assert rules["ask"] == ["command(claude mcp add)"]
     assert "command(gh secret)" in rules["deny"]
-    assert r"command(regex:.*\bgh\s+secret.*)" in rules["deny"]
+    assert r"command(regex:(^|.*[;&|\x28\x60{])\s*gh\s+secret.*)" in rules["deny"]
 
 
 def test_agy_verdict_model() -> None:
@@ -179,8 +181,62 @@ def test_herdr_allow_renders_because_the_hook_holds_the_push_rule() -> None:
     assert "command(herdr-app)" in rules["allow"]
     assert "command(hc)" in rules["allow"]
     push = 'herdr-app do tab.new --argv \'["git","push"]\''
+    agy_hook, codex_hook = hp.hook_rule("agy"), hp.hook_rule("codex")
+    assert agy_hook is not None and codex_hook is not None
+    assert hp.agy_verdict(rules, push, agy_hook) == "deny"  # the hook, not a rule
+    assert hp.agy_verdict(rules, push) == "allow"  # without the hook it would run
+    codex = "herdr-app do tab.new --argv '[\"codex\"]'"
+    assert hp.agy_verdict(rules, codex, agy_hook) == "allow"
+    assert hp.codex_verdict([], push, codex_hook) == "deny"
+
+
+def test_hook_is_credited_only_where_it_is_registered(tmp_path: Path) -> None:
+    """A checkout that drops the hook or its registration loses the credit, so the parity row goes red."""
+    hook = tmp_path / hp.HOOK
+    hook.parent.mkdir(parents=True)
+    hook.write_text((hp.REPO / hp.HOOK).read_text())
+    saved = hp.REPO
+    try:
+        hp.set_root(tmp_path)
+        assert hp.hook_rule("agy") is None and hp.hook_rule("codex") is None
+        for harness, (registry, marker) in hp.HOOK_REGISTRATION.items():
+            (tmp_path / registry).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / registry).write_text(marker)
+            assert hp.hook_rule(harness) is not None
+        hook.unlink()
+        assert hp.hook_rule("agy") is None and hp.hook_rule("codex") is None
+    finally:
+        hp.set_root(saved)
+
+
+def test_hook_only_and_overblock_rules() -> None:
+    perms = {
+        "allow": [],
+        "ask": [],
+        "deny": [
+            "Bash(fnox env)",
+            "Bash(fnox env --json*)",
+            "Bash(gh repo edit *--visibility*)",
+            "Bash(gh secret*)",
+        ],
+    }
+    rules = hp.render_agy(perms)
+    assert not any("fnox" in r for r in rules["deny"])  # the hook holds them exactly
     assert (
-        hp.agy_verdict(rules, push) == "deny"
-    )  # the PreToolUse hook, not a command rule
-    assert hp.agy_verdict(rules, "herdr-app do tab.new --argv '[\"codex\"]'") == "allow"
-    assert hp.codex_verdict([], push) == "deny"
+        "command(gh repo edit)" in rules["deny"]
+    )  # over-block: visibility is always blocked
+    codex = hp.render_codex(perms)
+    assert '"fnox"' not in codex
+    assert 'pattern = ["gh", "repo", "edit"]' in codex
+
+
+def test_raw_line_regex_is_anchored_like_claude() -> None:
+    regex = hp.raw_line_regex("Bash(pkill*)")
+    assert regex is not None
+    text = regex[len("command(regex:") : -1]
+    assert re.search(text, "echo $(pkill x)", re.DOTALL)
+    assert re.search(text, "ls; pkill x", re.DOTALL)
+    assert not re.search(text, "echo $(echo pkill)", re.DOTALL)
+    assert text.count("(") == text.count(
+        ")"
+    )  # agy reads the rule up to its closing parenthesis

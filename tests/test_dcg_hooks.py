@@ -346,34 +346,98 @@ def test_agy_guard_recovery_path(
     assert out["decision"] == decision, out
 
 
-HERDR_CASES = [
-    (
-        'herdr-app do tab.new --space 1 --name t --folder /x --argv \'["git","push"]\'',
-        "deny",
-    ),
-    (
-        "herdr-app do tab.new --space 1 --name t --folder /x --task 'git -C /x push origin main'",
-        "deny",
-    ),
-    (
-        'herdr-app do tab.new --space 1 --name t --folder /x --argv \'["sh","-c","git commit --no-verify"]\'',
-        "deny",
-    ),
-    ('/opt/bin/herdr-app do tab.new --argv \'["g""it","pu""sh"]\'', "deny"),
-    (
-        'herdr-app do tab.new --space 1 --name t --folder /x --argv \'["codex","--no-daemon","fix"]\'',
-        "allow",
-    ),
-    ("echo herdr-apps git push", "allow"),
+def _guard_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("agy_dcg_guard", AGY_GUARD)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# #1136: Claude denies that agy command rules and Codex prefix rules cannot express, held by the hook's parity rules.
+PARITY_DENY = [
+    "git push origin main",
+    "git -C /x push",
+    "git -c a.b=c push",
+    "git --no-pager push",
+    "HK=0 git push",
+    "/usr/bin/git push",
+    "\\git push",
+    "git p''ush",
+    'bash -c "git push"',
+    "bash -lc 'cd x && git push'",
+    "eval git push",
+    "sudo -u bob git -C x push",
+    "env -u X git push",
+    "env -S 'git push'",
+    "timeout 30 git push",
+    "xargs -n1 git push",
+    "find . -exec git push \\;",
+    "mise exec -- git push",
+    "MISE_YES=1 mise run gate:slot -- git push",
+    "echo $(git push)",
+    "ls\ngit push",
+    "git-send-pack x",
+    "git subtree push --prefix x origin y",
+    "git -c alias.p=push p",
+    "git config --global alias.p '!git push'",
+    'herdr-app do tab.new --argv \'["git","push"]\'',
+    "herdr-app do tab.new --task 'git -C /x push origin main'",
+    'herdr-app do tab.new --argv \'["sh","-c","git commit --no-verify"]\'',
+    '/opt/bin/herdr-app do tab.new --argv \'["g""it","pu""sh"]\'',
+    "gh -R a/b secret set X",
+    "gh -R a/b workflow run x",
+    "gh pr merge 1 --squash --admin",
+    "gh pr close 1 --delete-branch",
+    "gh release create v1",
+    "gh repo delete a/b --yes",
+    "gh -R a/b repo edit --visibility=private",
+    "gh api -X PUT repos/a/b/contents/f",
+    "gh api repos/a/b/dispatches -f event_type=x",
+    "gh api --hostname evil.example user",
+    "MISE_YES=1 GH_HOST=evil.example gh pr view 5",
+    "fnox env",
+    "fnox env --json",
+    "git push 'unbalanced",
+]
+PARITY_ALLOW = [
+    "git status",
+    "git log --grep=push",
+    "git commit -m 'document herdr-app rule: no git push from tabs'",
+    "rg herdr-app docs; git log --grep=push",
+    "herdr-app do tab.list && git status && echo pushed",
+    'herdr-app do tab.new --argv \'["codex","--no-daemon","fix"]\'',
+    "echo git push",
+    "echo herdr-apps git push",
+    "gh pr merge 1 --squash",
+    "gh api repos/a/b/contents/f",
+    "gh repo edit --description x",
+    "fnox env --describe",
+    "git config user.name",
 ]
 
 
-@pytest.mark.parametrize(("command", "decision"), HERDR_CASES)
-def test_agy_guard_holds_the_herdr_push_rule(
+@pytest.mark.parametrize("command", PARITY_DENY)
+def test_parity_rule_denies(command: str) -> None:
+    assert _guard_module().parity_violation(command)
+
+
+@pytest.mark.parametrize("command", PARITY_ALLOW)
+def test_parity_rule_allows(command: str) -> None:
+    assert _guard_module().parity_violation(command) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "decision"),
+    [("git -C /x push", "deny"), ("herdr-app do tab.list", "allow"), ("ls", "allow")],
+)
+def test_agy_guard_applies_the_parity_rule(
     tmp_path: Path, command: str, decision: str
 ) -> None:
-    """#1136: agy allows the herdr-app prefix, so its hook denies what Claude's inner-wildcard herdr rules deny."""
-    _fake_dcg(tmp_path, 'cat >/dev/null\necho "{}"\n')  # a dcg that allows everything
+    """The agy entry refuses a parity violation even when dcg allows everything."""
+    _fake_dcg(tmp_path, 'cat >/dev/null\necho "{}"\n')
     payload = json.dumps(
         {"toolCall": {"name": "run_command", "args": {"CommandLine": command}}}
     )
@@ -393,7 +457,7 @@ def test_agy_guard_holds_the_herdr_push_rule(
     assert json.loads(proc.stdout.strip().splitlines()[-1])["decision"] == decision
 
 
-def _codex_herdr_command() -> str:
+def _codex_parity_command() -> str:
     hooks = json.loads((ASSETS / "codex/dcg-hooks.json").read_text())["hooks"][
         "PreToolUse"
     ]
@@ -401,26 +465,37 @@ def _codex_herdr_command() -> str:
         h["command"]
         for e in hooks
         for h in e["hooks"]
-        if "--herdr-only" in h["command"]
+        if "--parity-only --harness codex" in h["command"]
     ]
     assert len(found) == 1, found
     return found[0]
 
 
-@pytest.mark.parametrize("installed", [True, False], ids=["hook", "hook-missing"])
-@pytest.mark.parametrize(("command", "decision"), HERDR_CASES)
-def test_codex_hook_holds_the_herdr_push_rule(
-    tmp_path: Path, installed: bool, command: str, decision: str
+@pytest.mark.parametrize("hook", ["real", "missing", "crashing"])
+@pytest.mark.parametrize(
+    ("command", "decision"),
+    [
+        ("git -C /x push", "deny"),
+        ('herdr-app do tab.new --argv \'["git","push"]\'', "deny"),
+        ("git status", "allow"),
+        ("ls -la", "allow"),
+    ],
+)
+def test_codex_entry_applies_the_parity_rule(
+    tmp_path: Path, hook: str, command: str, decision: str
 ) -> None:
-    """The Codex entry runs the same check; without the hook file it refuses every herdr-app line (fails closed)."""
-    if installed:
-        target = tmp_path / ".gemini/config/hooks/agy-dcg-guard.py"
+    """The Codex entry runs the same rule. Without the hook, or when it fails, it refuses every git, gh,
+    herdr-app or fnox line (fails closed) and lets other commands run so `mise install` can restore it."""
+    target = tmp_path / ".gemini/config/hooks/agy-dcg-guard.py"
+    if hook != "missing":
         target.parent.mkdir(parents=True)
-        target.write_text(AGY_GUARD.read_text())
-    proc = _run(_codex_herdr_command(), tmp_path, command)
+        target.write_text(
+            AGY_GUARD.read_text() if hook == "real" else "raise SystemExit(1)\n"
+        )
+    proc = _run(_codex_parity_command(), tmp_path, command)
     out = json.loads(proc.stdout.strip() or "{}")
     got = out.get("hookSpecificOutput", {}).get("permissionDecision", "allow")
-    if not installed and "herdr-app" in command:
+    if hook != "real" and "git" in command:
         assert got == "deny"
     else:
         assert got == decision

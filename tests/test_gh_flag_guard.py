@@ -190,6 +190,8 @@ DENY = [
     "zsh -c 'ls *(e:\"gh pr close 1 -d\":)'",
     "eval 'ls *(e:\"gh pr close 1 -d\":)'",
     "ls *(e'gh pr close 1 -d')",
+    # a quote inside "$(...)" must not desync the single-quote scan and hide an unquoted qualifier
+    'gh pr view "$(echo \'a"b\')" *(e:evil:) "$(echo \'c"d\')"',
     # round 3: a lex error hiding a disguised gh; ANSI-C text fed to a shell
     'echo "$(echo ")")"; g${E}h pr close -d 1',
     "echo $'\\x67h pr close -d 1' | bash",
