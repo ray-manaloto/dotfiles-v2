@@ -24,6 +24,9 @@ That read is reported alone, because the other checks depend on it.
 - the Stage 1 and local-gate receipts cover HEAD, either directly or through a
   [proven merge of main](review-and-receipts.md#receipt-reuse-after-a-main-merge) with unchanged gate inputs.
   Stage 2 must cover the actual tree. When the merge changed it, run `--verify` there before reshipping.
+- for an open PR, reship reads its target branch and forwards it to shipping. Only a target of `main`
+  permits receipt reuse across a merge. Upper layers require exact-head receipts. An unknown target
+  stops reship. A new PR defaults to `main`.
 - HEAD is not on origin/main already and is not the head of a PR from this branch that was merged into main;
 - HEAD contains the open PR's head, so the push is a fast-forward (it never force-pushes);
 - with no open PR, `--title` and `--body-file` are given.

@@ -198,7 +198,7 @@ def _pr_rows(
             str(limit),
             *extra,
             "--json",
-            "number,headRefName,headRefOid,isCrossRepository",
+            "number,headRefName,headRefOid,baseRefName,isCrossRepository",
         ]
     )
     try:
@@ -211,7 +211,7 @@ def _pr_rows(
 
 
 def open_prs(runner: Runner, origin: str) -> dict | None:
-    """{branch: {"number", "head"}} for the open same-repository PRs of the origin's GitHub repository, or None when
+    """{branch: {"number", "head", "base"}} for the open same-repository PRs of the origin's GitHub repository, or None when
     gh fails, the list may be truncated, or two open PRs share a head branch (the state is then unknown)."""
     rows = _pr_rows(runner, origin, "open", PR_LIMIT)
     if rows is None:
@@ -224,6 +224,7 @@ def open_prs(runner: Runner, origin: str) -> dict | None:
         out[branch] = {
             "number": r.get("number"),
             "head": str(r.get("headRefOid") or ""),
+            "base": r["baseRefName"] if isinstance(r.get("baseRefName"), str) else "",
         }
     return out
 
@@ -269,15 +270,24 @@ def worktree_facts(
     stable = bool(head) and again[0] == 0 and again[1].strip() == head
     clean = code == 0 and not status.strip() and stable
     source, source_tree = head, tree
+    pr = prs.get(wt["branch"])
+    # A new PR defaults to main. An existing PR needs a confirmed main target
+    # before either its review or its local gates can use ancestor evidence.
+    targets_main = pr is None or pr.get("base") == "main"
     here = Path(__file__).resolve()
     proof = {}
-    if stable and here.parts[-6:] == (
-        "unix",
-        "home",
-        ".config",
-        "mise",
-        "lib",
-        "stream_state.py",
+    if (
+        stable
+        and targets_main
+        and here.parts[-6:]
+        == (
+            "unix",
+            "home",
+            ".config",
+            "mise",
+            "lib",
+            "stream_state.py",
+        )
     ):
         helper = here.parents[5] / "tasks/py/pr_ship_receipts.py"
         if helper.is_file():
@@ -324,7 +334,6 @@ def worktree_facts(
     if ancestor not in (0, 1):
         errors.append("git merge-base failed")
     on_base = ancestor == 0
-    pr = prs.get(wt["branch"])
     # Any open same-repository PR whose head is HEAD ships it, whatever its branch is called.
     pr_at_head = bool(head) and any(p.get("head") == head for p in prs.values())
     if (
