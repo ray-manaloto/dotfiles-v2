@@ -21,8 +21,8 @@ That read is reported alone, because the other checks depend on it.
 - the path is a linked worktree of the caller's repository (not the main checkout), on a `wt/*` branch that has an open
   PR or pins a PLAN_ID in its `mise.local.toml`;
 - the tree is clean;
-- the Stage 1 and Stage 2 receipts are at HEAD (the shared receipt store in the git common dir);
-- the local-gate receipt (`pr:ship-gates`: `hk check --all` and the repo doctor) is at HEAD;
+- the Stage 1, Stage 2 and local-gate receipts cover HEAD, either directly or through a
+  [proven merge of main](review-and-receipts.md#receipt-reuse-after-a-main-merge) with unchanged gate inputs;
 - HEAD is not on origin/main already and is not the head of a PR from this branch that was merged into main;
 - HEAD contains the open PR's head, so the push is a fast-forward (it never force-pushes);
 - with no open PR, `--title` and `--body-file` are given.
@@ -36,7 +36,7 @@ With every precondition met, it runs `mise -C <trusted export> run pr:ship --ski
 `PLAN_ID` set to the worktree's pin). This is the same push and READY path as `pr:ship`:
 
 - the receipt gates (`pr_ship_receipts.py`) and the pre-push receipt checks still run;
-- the gates are not rerun, because the pre-push hook reuses the local-gate receipt for the same clean commit;
+- the pre-push hook rechecks the clean worktree and effective hk inputs before reusing the local-gate receipt;
 - no gate:slot lane is taken (`pr:reship` is not a `--slot` task).
 
 `pr:ship` prints the READY line. The lead merges with `pr:finish` as usual.

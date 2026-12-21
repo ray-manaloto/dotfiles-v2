@@ -3,9 +3,8 @@
 
 Run by tasks/pr/ship before `shipkit pr ship`, so `--skip-local-gates` cannot skip it. Two gates:
 
-* stale receipts (4c): the Stage 1/2 receipt was recorded for an ancestor of HEAD (typically right after
-  `git merge origin/main`). Refuse and print the exact re-record commands, reusing the recorded
-  summary/--run/--red-run/--proof.
+* stale receipts (4c): accept original evidence across a proven main-only merge. Refuse other
+  ancestor receipts. The push guard still validates the original report and passing verification.
 * empty Errors table (4a): `.planning/<PLAN_ID>/task_plan.md` has an empty `## Errors Encountered` table
   while the recorded stage1 JSON block lists a critical/high/medium finding in any round, or the branch has
   more than MAX_FIX_COMMITS commits after its first. Prose in the report is never parsed.
@@ -25,18 +24,46 @@ import runpy
 import shlex
 import subprocess
 import sys
-import tomllib
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 MAX_FIX_COMMITS = 3
+MIN_PROOF_LEN = 15  # Same threshold as the push guard and stream_state.
 RECEIPT_FILENAME = "agy-code-review-receipt.json"
 BLOCKING = ("critical", "high", "medium")
 GUARD_REL = "unix/home/.gemini/config/hooks/agy-code-review-guard.py"
 GUARD_CMD = "python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py"
 BLOCK_INFO = "json stage1-findings"
 FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})\s*(.*)$")
+MAIN = "refs/remotes/origin/main"
+SUITE_INPUTS = (
+    "pyproject.toml",
+    "uv.lock",
+    ".python-version",
+    "pytest.ini",
+    ".pytest.ini",
+    "pytest.toml",
+    ".pytest.toml",
+    "tox.ini",
+    "setup.cfg",
+    "conftest.py",
+    "tests",
+    "mise.toml",
+    "tasks/py/local_gate_receipt.py",
+    "tasks/py/pr_ship_receipts.py",
+)
+GATE_INPUTS = (
+    *SUITE_INPUTS,
+    "hk.pkl",
+    "mise/conf.d",
+    "tasks/pr/ship-gates",
+    "tasks/doctor",
+    "tasks/py/doctor_*.py",
+    "tasks/py/remote_gate_legs.py",
+    "libexec/gate",
+)
 
 
 def _git(root: Path, *args: str) -> tuple[int, str]:
@@ -60,7 +87,9 @@ def load_receipts(common_dir: Path) -> dict[str, dict[str, Any]]:
     if not isinstance(receipts, dict):
         return {}
     return {
-        k: v for k, v in receipts.items() if isinstance(k, str) and isinstance(v, dict)
+        k: v if isinstance(v, dict) else {}
+        for k, v in receipts.items()
+        if isinstance(k, str)
     }
 
 
@@ -79,6 +108,9 @@ def _ns(entry: dict[str, Any]) -> int:
 
 def worktree_plan_id(root: Path) -> str:
     """This worktree's PLAN_ID: `[env].PLAN_ID` of its git-ignored mise.local.toml wins over a stale environment."""
+    # The system Python 3.9 hook supplies its own plan ID when loading the proof below.
+    import tomllib
+
     try:
         data = tomllib.loads(
             (root / "mise.local.toml").read_text(encoding="utf-8", errors="replace")
@@ -94,8 +126,15 @@ def worktree_plan_id(root: Path) -> str:
 
 def _in_plan(entry: dict[str, Any], plan_id: str) -> bool:
     report = entry.get("review_report")
-    path = report.get("path") if isinstance(report, dict) else None
-    return isinstance(path, str) and path.startswith(f".planning/{plan_id}/")
+    if not isinstance(report, dict):
+        return False
+    path = report.get("path")
+    return (
+        isinstance(path, str)
+        and plan_id not in ("", ".", "..")
+        and Path(path).parent.parts == (".planning", plan_id, "reviews")
+        and report.get("plan_id", plan_id) == plan_id
+    )
 
 
 def newest_ancestor(
@@ -131,23 +170,169 @@ def newest_ancestor(
     return best
 
 
-def _clean_main_merge(root: Path, merge: str, base: str | None) -> bool:
-    """True when `merge` is a plain two-parent merge of `base` whose tree is exactly what git
-    recomputes from its parents: it brings in only commits already on `base` and adds no change.
+def _branch_diff(root: Path, base: str, head: str) -> bytes:
+    """Compare complete old/new modes, object IDs and path bytes, including gitlinks."""
+    proc = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "--no-replace-objects",
+            "diff-tree",
+            "--no-commit-id",
+            "--raw",
+            "--no-renames",
+            "--no-abbrev",
+            "-r",
+            "-z",
+            "--ignore-submodules=none",
+            base,
+            head,
+            "--",
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        check=False,
+    )
+    return proc.stdout if proc.returncode == 0 else b""
 
-    `git show --cc` is not enough: it omits files resolved to one parent's version, so a conflict
-    taken wholesale from either side, or a merge of a non-main branch, would look empty.
+
+def main_merge_sources(
+    root: Path, head: str, base: str | None = MAIN, *, inputs: tuple[str, ...] = ()
+) -> Iterator[tuple[str, str]]:
+    """Yield (prior head, prior merge base) for each consecutive, equivalent merge.
+
+    Never skip an intervening edit, even if later reverted. Require a unique base on
+    each side and pin main for the walk. A clean automerge alone is insufficient:
+    disjoint edits to one file still change the PR's old and new blob IDs.
     """
-    rc, out = _git(root, "rev-list", "--parents", "-n", "1", merge)
-    parts = out.split()
-    if rc != 0 or len(parts) != 3 or base is None:
-        return False
-    _, first, second = parts
-    if _git(root, "merge-base", "--is-ancestor", second, base)[0] != 0:
-        return False
-    rc, merged = _git(root, "merge-tree", "--write-tree", first, second)
-    rc_tree, tree = _git(root, "rev-parse", f"{merge}^{{tree}}")
-    return rc == 0 and rc_tree == 0 and merged.splitlines()[:1] == [tree]
+    if base not in (MAIN, "origin/main", "main") or not re.fullmatch(
+        "[0-9a-f]{40}", head
+    ):
+        return
+
+    def git(*args: str) -> str:
+        rc, out = _git(root, "--no-replace-objects", *args)
+        return "" if rc else out
+
+    # Most worktrees have a normal commit at HEAD. Stop after one read in that case.
+    parts = git("rev-list", "--parents", "-n", "1", "HEAD").split()
+    if (
+        len(parts) != 3
+        or parts[0] != head
+        or not git("branch", "--show-current").startswith("wt/")
+        or git("rev-parse", "--is-shallow-repository") != "false"
+        or _git(
+            root, "for-each-ref", "--count=1", "--format=%(refname)", "refs/replace"
+        )
+        != (0, "")
+    ):
+        return
+    main = git("rev-parse", "--verify", MAIN + "^{commit}")
+    while main and len(parts) == 3 and parts[0] == head:
+        _, first, second = parts
+        if git("merge-base", "--all", main, head) != second:
+            return
+        old = git("merge-base", "--all", first, second)
+        if not re.fullmatch("[0-9a-f]{40}", old) or old in (first, second):
+            return
+        diff = _branch_diff(root, old, first)
+        if not diff or diff != _branch_diff(root, second, head):
+            return
+        tree = git("rev-parse", f"{head}^{{tree}}")
+        if not tree or git("merge-tree", "--write-tree", first, second) != tree:
+            return
+        if (
+            inputs
+            and _git(
+                root,
+                "--no-replace-objects",
+                "diff",
+                "--no-ext-diff",
+                "--quiet",
+                "--ignore-submodules=none",
+                old,
+                second,
+                "--",
+                *inputs,
+            )[0]
+        ):
+            return
+        yield first, old
+        head = first
+        parts = git("rev-list", "--parents", "-n", "1", head).split()
+
+
+def stage_source(
+    root: Path,
+    receipts: dict,
+    head: str,
+    base: str | None = MAIN,
+    *,
+    plan: str | None = None,
+) -> str:
+    """Select the nearest recorded head. Never bypass a newer or incomplete receipt."""
+    if receipts and head not in receipts:
+        for source, _ in main_merge_sources(root, head, base):
+            if source not in receipts:
+                continue
+            plan_id = worktree_plan_id(root) if plan is None else plan
+            entry = receipts[source]
+            if (
+                not isinstance(entry, dict)
+                or not _in_plan(entry, plan_id)
+                or not _verified(entry)
+            ):
+                break
+            verification = entry["verification"]
+            verified = verification.get("verified_at_unix_ns")
+            proof = verification.get("proof")
+            if (
+                entry.get("commit_sha") == source
+                and isinstance(verified, int)
+                and not isinstance(verified, bool)
+                and 0 < _ns(entry) <= verified
+                and isinstance(verification.get("verified_at"), str)
+                and verification["verified_at"]
+                and isinstance(proof, str)
+                and len(proof.strip()) >= MIN_PROOF_LEN
+            ):
+                return source
+            break
+    return head
+
+
+def gate_source(root: Path, receipt: Path, head: str, base: str = MAIN) -> str:
+    """The commit this worktree actually tested. A miss never creates evidence."""
+    try:
+        raw = receipt.read_bytes()
+    except OSError:
+        return ""
+    if not head or not re.fullmatch(rb"[0-9a-f]{40}\n", raw):
+        return ""
+    source = raw[:-1].decode("ascii")
+    if source == head:
+        return source
+    inputs = SUITE_INPUTS if receipt.name == "dotfiles-local-pytest-v2" else GATE_INPUTS
+    for prior, _ in main_merge_sources(root, head, base, inputs=inputs):
+        if prior == source:
+            return source
+    return ""
+
+
+def prior_review(root: Path, head: str, rounds: list, base: str = MAIN) -> dict | None:
+    """Look up an actual Codex round by both original keys, including blocking rounds."""
+    if rounds:
+        for source, old_base in main_merge_sources(root, head, base):
+            rc, tree = _git(
+                root, "--no-replace-objects", "rev-parse", f"{source}^{{tree}}"
+            )
+            if rc or not tree:
+                return None
+            for row in reversed(rounds):
+                if isinstance(row, dict) and row.get("key") == f"{tree}:{old_base}":
+                    return row if row.get("status") == "reviewed" else None
+    return None
 
 
 def unreviewed_commits(
@@ -166,7 +351,10 @@ def unreviewed_commits(
     rc, out = _git(root, "rev-list", "--first-parent", f"{reviewed}..{head}")
     if rc != 0:
         return ["<unknown>"]
-    return [c for c in out.split() if not _clean_main_merge(root, c, base)]
+    for source, _ in main_merge_sources(root, head, base):
+        if source == reviewed:
+            return []
+    return out.split()
 
 
 def fresh_review_lines(
@@ -190,55 +378,6 @@ def fresh_review_lines(
         "and add a round for the new commits (keep the earlier rounds);",
         "   4. --record --review-report <that report> --summary ..., then --verify --run ... --proof ... for that same commit.",
     ]
-
-
-def reuse_commands(
-    head: str, stage1: dict[str, Any] | None, stage2: dict[str, Any] | None
-) -> list[str]:
-    """The exact commands that re-record the receipts at `head`."""
-    lines: list[str] = []
-    if stage1 is not None:
-        report = stage1.get("review_report")
-        path = report.get("path") if isinstance(report, dict) else None
-        old = stage1["commit_sha"]
-        summary = str(stage1.get("summary") or "re-recorded after merging origin/main")
-        if path:
-            lines.append(
-                f"1. bump the stage1 head (re-review first if the merge touched files the report cites):\n"
-                f'      perl -pi -e \'s/("head":\\s*")\\Q{old}\\E/${{1}}{head}/\' {shlex.quote(str(path))}'
-            )
-            lines.append(
-                f"2. {GUARD_CMD} --record --review-report {shlex.quote(str(path))} "
-                f"--summary {shlex.quote(summary)}"
-            )
-        else:
-            lines.append(
-                f"1. write a Stage 1 report for {head}: {GUARD_CMD} --print-template --head {head} "
-                "--review-report .planning/<PLAN_ID>/reviews/<new file>.md, fill it, then --record --review-report <it> --summary ..."
-            )
-    ver = stage2.get("verification") if stage2 else None
-    runs: list[str] = []
-    if isinstance(ver, dict):
-        for item in ver.get("commands") or []:
-            if isinstance(item, dict) and isinstance(item.get("cmd"), str):
-                runs.append(item["cmd"])
-    if runs and isinstance(ver, dict):
-        verify = f"{GUARD_CMD} --verify " + " ".join(
-            f"--run {shlex.quote(r)}" for r in runs
-        )
-        red = ver.get("red_run")
-        if isinstance(red, dict) and isinstance(red.get("cmd"), str):
-            verify += f" --red-run {shlex.quote(red['cmd'])}"
-        proof = str(
-            ver.get("proof")
-            or "re-run after merging origin/main; same command, new head"
-        )
-        lines.append(f"3. {verify} --proof {shlex.quote(proof)}")
-    else:
-        lines.append(
-            f'3. {GUARD_CMD} --verify --run "<command that drives the change>" --proof "<observed result>"'
-        )
-    return lines
 
 
 def push_would_pass(root: Path, branch: str, head: str, base: str) -> bool:
@@ -284,19 +423,17 @@ def check_stale(
             return fresh_review_lines(
                 head, s1["commit_sha"], delta, base or "origin/main"
             )
-        s2 = newest_ancestor(root, receipts, head, base, want_verified=True) or s1
-        cmds = reuse_commands(head, s1, s2)
-        what = f"The Stage 1 receipt was recorded for {s1['commit_sha'][:7]}, an ancestor of HEAD {head[:7]} (not HEAD itself)"
-    else:
-        s2 = newest_ancestor(root, receipts, head, base, want_verified=True)
-        if s2 is None:
-            return []
-        cmds = [c for c in reuse_commands(head, None, s2) if c.startswith("3.")]
-        what = f"HEAD {head[:7]} has a Stage 1 receipt but its Stage 2 receipt was recorded for ancestor {s2['commit_sha'][:7]}"
+        return [
+            f"Cannot validate original review and verification for {s1['commit_sha'][:7]} "
+            f"at HEAD {head[:7]}. Restore the original evidence or run a fresh review and verification. "
+            "Do not relabel the original report."
+        ]
+    s2 = newest_ancestor(root, receipts, head, base, want_verified=True)
+    if s2 is None:
+        return []
     return [
-        f"{what}. This is normal right after `git merge {base or 'origin/main'}`: receipts bind one exact sha, "
-        "so re-record them for HEAD (the merge stays; never rebase). Run, in order:",
-        *["   " + c for c in cmds],
+        f"HEAD {head[:7]} has a Stage 1 receipt but its Stage 2 receipt was recorded for ancestor {s2['commit_sha'][:7]}. "
+        "Run --verify --run ... --proof ... for the newly recorded review."
     ]
 
 
@@ -374,7 +511,8 @@ def errors_table_rows(text: str) -> int | None:
 def check_errors_table(
     root: Path, common_dir: Path, head: str, base: str | None
 ) -> list[str]:
-    entry = load_receipts(common_dir).get(head)
+    receipts = load_receipts(common_dir)
+    entry = receipts.get(stage_source(root, receipts, head, base))
     report = entry.get("review_report") if entry else None
     if not isinstance(report, dict) or not report.get("path"):
         return []
@@ -448,10 +586,12 @@ def depletion_reviewer(record: dict[str, Any], head: str) -> str | None:
 
 
 def draft_receipt_error(
-    root: Path, common: Path, head: str, *, merge: bool = False
+    root: Path, common: Path, head: str, *, merge: bool = False, base: str | None = MAIN
 ) -> str:
     """Verify the Stage 1 report and its review route at promotion and merge."""
-    entry = load_receipts(common).get(head, {})
+    receipts = load_receipts(common)
+    head = stage_source(root, receipts, head, base)
+    entry = receipts.get(head, {})
     report = entry.get("review_report") or {}
     path = root / (report.get("path") or "")
     queue = Path.home() / "dev/tmp/agy-review-queue"
@@ -464,7 +604,7 @@ def draft_receipt_error(
     passes = [result for result in results if result.get("verdict") == "PASS"]
     if (
         entry.get("commit_sha") != head
-        or entry.get("tree_sha") != _git(root, "rev-parse", "HEAD^{tree}")[1]
+        or entry.get("tree_sha") != _git(root, "rev-parse", f"{head}^{{tree}}")[1]
         or not path.is_file()
         or hashlib.sha256(path.read_bytes()).hexdigest() != report.get("sha256")
     ):
@@ -554,7 +694,7 @@ def main() -> int:
         ):
             break
     else:
-        if args.base is not None:
+        if args.base is not None and not args.merge_receipt:
             parser.error(
                 "expected an existing remote-tracking base distinct from the current branch"
             )
@@ -567,7 +707,7 @@ def main() -> int:
             return 4
         try:
             error = draft_receipt_error(
-                root, Path(common), head, merge=bool(args.merge_receipt)
+                root, Path(common), head, merge=bool(args.merge_receipt), base=base
             )
         except (
             OSError,
@@ -580,6 +720,9 @@ def main() -> int:
             error = f"unreadable draft promotion receipt: {exc}"
         if error:
             sys.stderr.write(f"pr:ship: {error}\n")
+            return 4
+        if _git(root, "rev-parse", "HEAD") != (0, head):
+            sys.stderr.write("pr:ship: local HEAD moved during receipt verification\n")
             return 4
         return 0
     problems = check_stale(root, Path(common), head, branch, base)

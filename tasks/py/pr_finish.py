@@ -1633,6 +1633,7 @@ def read_guest(args, proposals: list):
         state["plan_id"],
         # The Stage 1/2 receipts are dotfiles-v2's shipping protocol; a project repository ships under its own gates.
         view.get("state") != "MERGED" and not project,
+        args.base,
     )
     if facts["plan"] is None:
         raise Fail(
@@ -1810,6 +1811,8 @@ def finish(args) -> int:
                         root,
                         "--merge-receipt",
                         args.sha,
+                        "--base",
+                        args.base,
                     ]
                 )
         except Fail as exc:

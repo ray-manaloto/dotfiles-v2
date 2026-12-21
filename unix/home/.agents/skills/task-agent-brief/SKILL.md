@@ -101,8 +101,8 @@ the Pass 2 verdict or the timeout-logged skip, never past the 900s budget.
 
 Start each long command once with the background option and wait for its completion notification; never add `sleep N` shells or `pgrep -f` loops to wait for it (dcg refuses them, section 6).
 
-Done when local shipping gates exit 0 and the tree is clean. Run them before recording review receipts:
-any later commit moves HEAD, so return to step 3 and redo steps 4 and 5.
+Done when local shipping gates exit 0 and the tree is clean. Run them before recording review receipts.
+For subsequent edits return to step 3. Step 7 covers a necessary merge of main.
 
 ## 5. Record Stage 1 and Stage 2
 
@@ -143,13 +143,18 @@ and dcg's own "Safer alternatives". Seven days of blocks, by rule:
 - Push only through `pr:ship`.
 - In a throwaway clone, global `hook.*` gitconfig still runs hk; set `HK=0`, `HK_SKIP_STEPS` or `hook.<name>.enabled=false`.
 
-## 7. Merge origin/main, never rebase
+## 7. Fetch before shipping and keep a mergeable head
 
-`git -C <worktree> fetch origin` before shipping. When main moved, merge `origin/main`
-into the branch (a rebase rewrites the shas the receipts name). Receipts bind to a sha, so after
-the merge repeat steps 4 and 5 for the new HEAD.
+Run `git -C <worktree> fetch origin`. Never merge main just because it moved. A mergeable branch
+can ship and enter the queue while behind. The queue tests it with current main.
 
-Done when `git merge-base --is-ancestor origin/main HEAD` exits 0 and receipts match HEAD.
+Only merge `origin/main` to resolve a conflict or take a required change. Never rebase. Run the
+step 4 shipping gate command so it can check the original receipts. Leave each report at its reviewed
+SHA. A proven main-only merge with a byte-identical PR diff can reuse evidence as described in
+the "Receipt reuse after a main merge" section of `docs/shipping/review-and-receipts.md`.
+For a changed diff or an unproven merge, repeat steps 3–5. Stack layers require exact-head evidence.
+
+Done when the clean branch is ready to ship with valid evidence. Main ancestry is not a prerequisite.
 
 ## 8. Ship, then stop
 

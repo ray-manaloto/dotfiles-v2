@@ -10,8 +10,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    auto-merge request)
    → local gates → push →
    find or open a draft PR → verify the local Stage 1 receipt for its head → mark ready → wait → bot sweep → verdict.
-   Plain docs can pass the push hook without receipts. Promoting a newly opened draft still requires its
-   exact-head Stage 1 receipt, including for docs. Other harnesses keep their independent Stage 1 review.
+   Plain docs can pass the push hook without receipts. Promoting a draft still requires a valid Stage 1
+   receipt, including for docs. Other harnesses keep their independent Stage 1 review.
    Drafts run the normal CI path classification and required checks on open and update. OpenAI review runs on
    non-draft open, ready-for-review and every push (`synchronize`) to a same-repo PR (D150). Batch review fixes into one push per reviewed head.
    Managed Claude settings deny direct git pushes with rules anchored on the command (`git push`, `git -* push`,
@@ -30,8 +30,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
      `.planning/<plan_id>/reviews/agy-stage1-<full-sha>.md` and returns a sibling `<slug>-<sha8>.result.json`
      with the verdict, full 40-character `sha`, report path and severity counts. Promotion and merge both
      check the full SHA, the recorded report digest and its full-SHA path. A legacy PASS requires a fresh review.
-     Record the passing pool report with its original filename. Promotion requires a review of the current head,
-     including after a clean merge. If the request remains unclaimed for **over 30 minutes**, the shepherd may
+     Record the passing pool report with its original filename. Only a proven unchanged PR diff after a
+     main merge can retain the original review. If a request remains unclaimed for **over 30 minutes**, the shepherd may
      route it to `mise run review:stage1`. Record that report with
      `--summary 'review:stage1 fallback: agy request unclaimed for N seconds'`, replacing N with the
      observed elapsed seconds. A claimed review continues in the pool unless its engine is depleted.
@@ -45,7 +45,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
      report digest, then verifies the recorded timeout or the depleted engines and selected reviewer.
      Promotion binds the accepted quota result's SHA-256 digest to the Stage 1 receipt. The same result
      must still be present at merge, including when a different harness finishes the PR.
-   - *Stale receipt after a merge*: when HEAD has no Stage 1 (or no Stage 2) receipt but an ancestor does, which is normal right after `git merge origin/main`, `pr:ship` refuses up front. When every commit after the receipt's head is a clean merge of `origin/main` (no merge-only conflict resolution), it prints the exact commands: bump the report's `head` (`perl -pi -e 's/<old>/<new>/g' <report>`), `--record --review-report <path> --summary '<recorded summary>'`, and `--verify --run '<recorded run>' [--red-run ...] --proof ...`, reusing what the receipt stored. When this branch has any non-merge commit (or a merge with its own changes) after the receipt's head, it prints no bump command and says a fresh review round is required, because a bumped `head` would attach the old verdict to unreviewed code. A docs-only branch the pre-push step passes is not refused.
+   - *Main moved*: ship a mergeable branch as it stands. A `BEHIND` status alone requires no merge or local gate run. The merge queue tests the result on current main. For a conflict or a required change from main, merge only what is necessary and follow [Receipt reuse after a main merge](review-and-receipts.md#receipt-reuse-after-a-main-merge). Leave the original reports, queue results and receipt SHAs intact.
    - *Empty Errors table*: refuses when `.planning/<PLAN_ID>/task_plan.md` has no data row under `## Errors Encountered` and either the recorded `stage1-findings` JSON lists a critical/high/medium finding in any round, or the branch has more than 3 non-merge commits after its first. The message names the file and says to add a row; a clean first-round review with an empty table passes. Only the JSON block is read, never the prose.
    - *PR head lag after a push* (fixed; learn proposal `prop-1ee41ada06cc`): GitHub can still report the old PR head right after a push, which used to refuse with `#N head is X, expected Y`. `shipkit` 0.1.2 converges the head event-driven (`--head-wait`, accepts 1-600 s, default 60 s) and logs the wait; `tasks/pr/ship` passes `--head-wait 300` (override with `--head-wait <seconds>`) and refuses a `shipkit` that lacks the flag. A genuinely moved head (someone else pushed) still exits 3 after the wait. `pr:finish` and `pr:land` do not call `shipkit pr ship` and need no wait.
 
@@ -62,7 +62,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    [one batched fix round](review-and-receipts.md#one-batched-fix-round-per-push) (back to step 2 for that commit).
    At most three pushes for one cause; after that, report to the owner.
 
-6. **Merge** (the lead's step, the same for every task agent in every environment, D103): a task agent stops when `pr:ship` prints READY. After READY the lead re-runs `hk check --all` on that exact head with a clean tree, then
+6. **Merge** (the lead's step in every environment, D103). The task agent stops at READY. The lead checks the clean READY head, its shipping evidence, bot comments and required checks through `pr:finish`. Do not repeat `hk check --all` on a qualified head, even if the shipkit hint suggests it. The queue runs CI against current main. To enqueue, `pr:finish` runs
    <!-- merge-form: queue -->
    `gh pr merge N --merge --match-head-commit <sha>` (the form the owner's auto-mode policy allows). `main` has had a merge
    queue since 2026-12-11 (ruleset `main: required CI`, `merge_queue` rule), so on `main` the call only enqueues the PR
@@ -81,7 +81,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    merges until a request exists and the active ruleset's three required checks pass (`Lint, Gates, and Tests`,
    `Bootstrap Convergence`, `Image Build`; non-strict, RepositoryRole bypass `always` — see
    [review and receipts](review-and-receipts.md#decision)).
-   The lead requests it only after READY, the step-6 `hk check --all` re-run on the exact head, receipts, the bot
+   The lead requests it only after READY, validation of the receipts, the bot
    sweep and the OpenAI gate pass:
    `gh pr merge N --auto --merge --match-head-commit <full sha>` (plus `--author-email <owner noreply>` only on a
    branch without a merge queue); cancel with

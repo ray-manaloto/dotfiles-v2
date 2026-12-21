@@ -11,6 +11,7 @@ import json
 import os
 import pwd
 import re
+import runpy
 import shlex
 import subprocess
 import sys
@@ -2028,8 +2029,38 @@ def _pushed_paths(repo_root: Path, local_sha: str) -> list[str] | None:
     return [line for line in out.splitlines() if line.strip()]
 
 
+@functools.lru_cache(maxsize=1)
+def _receipt_proof() -> dict:
+    """Only load the proof shipped beside this guard, never from the repo under review."""
+    path = Path(__file__).resolve()
+    if path.parts[-6:] != (
+        "unix",
+        "home",
+        ".gemini",
+        "config",
+        "hooks",
+        "agy-code-review-guard.py",
+    ):
+        return {}
+    helper = path.parents[5] / "tasks/py/pr_ship_receipts.py"
+    return runpy.run_path(str(helper)) if helper.is_file() else {}
+
+
+def _review_source(root: Path, common: Path, head: str) -> str:
+    proof = _receipt_proof()
+    if not proof:
+        return head
+    receipts = proof["load_receipts"](common)
+    return proof["stage_source"](root, receipts, head, plan=_worktree_plan_id(root))
+
+
 def _prepush_review_problems(
-    common_dir: Path, remote_ref: str, tree_sha: str
+    common_dir: Path,
+    remote_ref: str,
+    tree_sha: str,
+    *,
+    root: Path | None = None,
+    head: str = "",
 ) -> list[str]:
     """The pushed tree needs a pre-push review receipt (tasks/py/prepush_review.py): reviewed with no P0/P1, or not reviewed with a reason."""
     branch = (
@@ -2053,6 +2084,17 @@ def _prepush_review_problems(
         for r in rounds
         if isinstance(r, dict) and str(r.get("key", "")).startswith(tree_sha + ":")
     ]
+    if mine and root and head:
+        rc, base = _git_output(
+            root, "merge-base", "--all", "refs/remotes/origin/main", head
+        )
+        if rc == 0:
+            mine = [r for r in mine if r["key"] == f"{tree_sha}:{base}"]
+    if not mine and root and head:
+        lookup = _receipt_proof().get("prior_review")
+        prior = lookup(root, head, rounds) if lookup else None
+        if prior:
+            mine = [prior]
     if not mine:
         return [
             f"no pre-push review receipt for tree {tree_sha[:7]} although pr:ship ran the review step: the branch changed after it; commit, then run `pr:ship` again"
@@ -2289,13 +2331,32 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
             ]
         )
         report_root = _layer_worktree(repo_root, local_ref) if via_stack else repo_root
-        problems += _push_ref_problems(report_root, common_dir, local_sha)
+        allow_main_merge = (
+            via_ship
+            and not via_stack
+            and not upper
+            and (
+                _git_output(repo_root, "symbolic-ref", "-q", "HEAD") == (0, remote_ref)
+            )
+        )
+        source = (
+            _review_source(report_root, common_dir, local_sha)
+            if allow_main_merge
+            else local_sha
+        )
+        problems += _push_ref_problems(report_root, common_dir, source)
         if via_ship and os.environ.get(PREPUSH_REVIEW_ENV) == "1":
             rc_t, tree = _git_output(
                 repo_root, "rev-parse", "--verify", f"{local_sha}^{{tree}}"
             )
             problems += (
-                _prepush_review_problems(common_dir, remote_ref, tree)
+                _prepush_review_problems(
+                    common_dir,
+                    remote_ref,
+                    tree,
+                    root=repo_root if allow_main_merge else None,
+                    head=local_sha,
+                )
                 if rc_t == 0
                 else []
             )
@@ -2308,6 +2369,7 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
         else:
             lines.append(
                 f"review-receipts: {name}@{local_sha[:7]} reviewed and verified"
+                + (f" at {source} (unchanged PR diff)" if source != local_sha else "")
             )
     return rc, lines
 
@@ -2647,6 +2709,18 @@ def _check_command(command: str, initial_cwd: Path | None = None) -> dict[str, A
                 if all(_is_doc_path(path) for path in changed):
                     continue
 
+            if base_override in (
+                None,
+                "",
+                "main",
+                "origin/main",
+                "refs/remotes/origin/main",
+            ):
+                source = _review_source(repo_root, common_dir, target_sha)
+                if source != target_sha and not _push_ref_problems(
+                    repo_root, common_dir, source
+                ):
+                    continue
             if not _has_valid_review_receipt(common_dir, target_sha, target_tree_sha):
                 return _deny(
                     f"code-review-guard (code-review-protocol.md): '{op_label}' requires Stage 1 "
@@ -3139,6 +3213,9 @@ def _run_stop_hook(payload: dict[str, Any]) -> dict[str, Any]:
         sha, tree_sha = target
         changed = _changed_files(r_root, sha)
         if changed and not all(_is_doc_path(p) for p in changed):
+            source = _review_source(r_root, common_dir, sha)
+            if source != sha and not _push_ref_problems(r_root, common_dir, source):
+                continue
             if not _has_valid_review_receipt(common_dir, sha, tree_sha):
                 reasons.append(
                     f"Unpushed commit {sha[:7]} in {r_root} has non-doc changes without Stage 1 --record."

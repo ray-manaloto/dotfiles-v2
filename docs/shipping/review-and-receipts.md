@@ -84,7 +84,8 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       override or a user configuration that disables required checks invalidates the receipt.
       Pre-push reuses pytest when every outgoing head matches the receipt. Other pushes run the ordinary pre-push
       pytest check in the current worktree. The separate review-receipts step checks each pushed stack commit.
-      CI runs its own gates. A new commit or merge requires new evidence.
+      CI runs its own gates. New commits require fresh evidence except for a
+      [proven merge of main](#receipt-reuse-after-a-main-merge).
 
       By default the heavy legs run in the dotfiles-v2 Linux container on the remote host (`DOTFILES_GATE_REMOTE_GUEST`,
       defaulted in `tasks/pr/ship-gates`), so they use no Mac CPU and hold no Mac gate lane: the exact committed HEAD (unpushed commits
@@ -206,6 +207,30 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
      The classification is a heuristic on the command text (quotes and comments are masked) and one script file, not a
      proof; only the last `&&`/`;` statement is judged, so an earlier failing check is not caught; the reviewer still reads
      the proof.
+
+## Receipt reuse after a main merge
+
+Fetch before shipping. Keep a mergeable PR at its reviewed head when main advances.
+`BEHIND` alone calls for neither a merge nor another local run. The lead enqueues that
+head with `pr:finish` once required checks and reviews pass. Queue CI tests the combined result.
+
+If a conflict or required change forces a merge, leave all reports and receipts at their original
+SHAs. Run the shipping gate command again to check which evidence still applies. For a main-targeting
+`wt/*` branch, `pr_ship_receipts.py` walks consecutive first parents back to the evidence. Each hop
+must have two parents, the second the unique merge base with `origin/main`. Git must reproduce
+the merge tree cleanly. Compare the nonempty recursive raw diff from the parents' unique merge
+base to parent one with the diff from parent two to the merge. Paths, modes and full old and new
+object IDs must match byte for byte, including submodules. A clean merge of separate edits to the
+same file can fail this test. A conflict resolution, intervening commit, changed diff or missing
+proof requires fresh evidence. Stack pushes and upper layers still need the exact head.
+
+| Evidence | What runs when the proof succeeds |
+| --- | --- |
+| Stage 1 and Stage 2 | Validate the original plan's report, tree, digest and passing verification. Promotion and finish check reviewer provenance at that original SHA. A newer incomplete receipt takes precedence. Never edit the report's head. |
+| Pre-push Codex review | Use the original tree and merge-base pair. Keep all findings and block P0/P1 as before without spending a round. |
+| Full pytest | Reuse the suite unless main changed its tests, runner, Python version, dependencies or test configuration (`SUITE_INPUTS`). |
+| Combined local gates | Recheck cleanliness, mutable hk inputs and the effective plan. Rerun the combined gate for changes to suite inputs or hk, mise, gate and doctor definitions (`GATE_INPUTS`). The local path can reuse an unaffected pytest result. The remote path issues one bundled result and must run all its legs together on a miss. |
+| Push, CI and enqueue | Always check the actual outgoing ref and run ordinary pre-push safeguards. Required checks, the OpenAI verdict and expected queue head stay bound to the actual PR SHA. CI never uses a local receipt. |
 
 ## One batched fix round per push
 

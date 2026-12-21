@@ -50,17 +50,25 @@ def _env(tmp_path: Path) -> dict[str, str]:
         for k, v in os.environ.items()
         if k not in GIT_HOOK_VARS
         and k not in UNCACHED_TEST_ENV
-        and not k.startswith("DOTFILES_GATE_")
+        and not k.startswith(("DOTFILES_GATE_", "XDG_"))
     }
     return {
         **inherited,
         "HK": "0",
         "PLAN_ID": PLAN,
+        # The suite fixtures replace uv with a counter. Never compete for a real gate lane.
+        "DOTFILES_GATE_NO_AUTO_SLOT": "1",
         "GIT_AUTHOR_NAME": "t",
         "GIT_AUTHOR_EMAIL": "t@example.com",
         "GIT_COMMITTER_NAME": "t",
         "GIT_COMMITTER_EMAIL": "t@example.com",
         "HOME": str(tmp_path / "home"),
+        "CLAUDE_CONFIG_DIR": str(tmp_path / "claude"),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "XDG_DATA_HOME": str(tmp_path / "data"),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "XDG_RUNTIME_DIR": str(tmp_path / "runtime"),
     }
 
 
@@ -423,9 +431,8 @@ def test_legacy_independent_named_engine_receipt_can_promote_and_merge(repo):
     assert repo.gate("--merge-receipt", head).returncode == 0
 
 
-def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
-    repo: Repo, tmp_path: Path
-) -> None:
+@pytest.fixture
+def gate_tools(repo: Repo, tmp_path: Path):
     tools = tmp_path / "tools"
     tools.mkdir()
     hk = tools / "hk"
@@ -489,6 +496,13 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
     env["SUITE_LOG"] = str(count)
     uv.write_text('#!/bin/sh\necho run >> "$SUITE_LOG"\n')
     uv.chmod(0o755)
+    return run, call, env, count, junit, plan, env_plan, tools
+
+
+def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
+    repo: Repo, tmp_path: Path, gate_tools
+) -> None:
+    run, call, env, count, junit, plan, env_plan, tools = gate_tools
     assert call("suite") == 0 and call("suite") == 0
     assert count.read_text().splitlines() == ["run"]
     assert call("check") != 0
@@ -915,55 +929,253 @@ def test_stack_base_excludes_parent_work(repo: Repo, base: str, expected: int) -
     assert result.returncode == expected, result.stderr
 
 
-def test_receipt_for_ancestor_after_merge_prints_rerecord_commands(
-    repo: Repo, tmp_path: Path
-) -> None:
+def test_behind_mergeable_enqueues_the_ready_head(repo, tmp_path, gate_tools):
+    """Run both task entry points with local doubles for Shipkit, GitHub and costly gate commands."""
+    from test_pr_finish import NO_NEW, env_for, finish, git, make_fx
+
+    f = make_fx(tmp_path / "finish", branch_change=True)
+    repo.work = f.wt
+    repo.env.update(PLAN_ID="PID", CODEX_THREAD_ID="", CODEX_SESSION_ID="")
+    repo.plan(EMPTY_TABLE)
+    report = f.wt / ".planning/PID/reviews/stage1.md"
+    report.parent.mkdir()
+    (f.wt / repo.report(f.sha, None)).rename(report)
+    repo.guard(
+        "--record",
+        "--review-report",
+        str(report.relative_to(f.wt)),
+        "--summary",
+        "reviewed",
+    )
+    repo.guard(
+        "--verify",
+        "--run",
+        "test -f work.py",
+        "--proof",
+        "verified work.py on the reviewed branch",
+    )
+    _, call, env, count, junit, *_ = gate_tools
+    junit.write_text(
+        '<testsuite><testcase name="pytest" classname="hk.check"/></testsuite>'
+    )
+    env.update(DOCTOR_RESULT="pass", PLAN_ID="PID")
+    assert call("suite") == call("run") == 0
+    (f.main / "upstream").write_text("main moved\n")
+    git(f.main, "add", "upstream")
+    git(f.main, "commit", "-q", "-m", "main moves")
+    git(f.main, "update-ref", "refs/remotes/origin/main", "HEAD")
+    view = json.loads((f.fx / "view.json").read_text())
+    f.put(
+        "view.json",
+        dict(view, mergeStateStatus="BEHIND", isDraft=True, autoMergeRequest=None),
+    )
+    tree = git(f.main, "merge-tree", "--write-tree", "main", f.sha)
+    merged = git(
+        f.main, "commit-tree", tree, "-p", "main", "-p", f.sha, "-m", "queue result"
+    )
+    f.put("view_merged.json", dict(view, state="MERGED", mergeCommit={"oid": merged}))
+    for file, state in (("graphql.json", "OPEN"), ("queued-result.json", "MERGED")):
+        node = {"isMergeQueueEnabled": True, "headRefOid": f.sha, "state": state}
+        f.put(file, {"data": {"repository": {"pullRequest": node}}})
+    shipkit = f.bin / "shipkit"
+    shipkit.write_text(
+        '#!/bin/sh\nset -eu\nif [ "$3" = --help ]; then echo --allow-docs-only-skips; exit 0; fi\n'
+        'python3 -I -B "$GATE_HELPER" run\n'
+        "gh pr view 9 -R o/r --json state,headRefOid\n"
+        'echo "READY $(git rev-parse HEAD)"\n'
+    )
+    codex = f.bin / "codex"
+    codex.write_text("#!/bin/sh\necho 'The patch looks correct.'\n")
+    for tool in (shipkit, codex):
+        tool.chmod(0o755)
+    env.update(
+        PATH=f"{env['PATH'].split(os.pathsep)[0]}:{f.bin}:{repo.env['PATH']}",
+        DOTFILES_SHIPKIT_BIN=str(shipkit),
+        GATE_HELPER=str(HELPER.with_name("local_gate_receipt.py")),
+        CODEX_THREAD_ID="",
+        CODEX_SESSION_ID="",
+    )
+    shipped = subprocess.run(
+        [str(ROOT / "tasks/pr/ship")], cwd=f.wt, env=env, text=True, capture_output=True
+    )
+    assert shipped.returncode == 0 and f"READY {f.sha}" in shipped.stdout, (
+        shipped.stderr
+    )
+    assert "gh pr ready 9" in f.log()
+    result = finish(f, *NO_NEW, env=env_for(f, HOME=repo.env["HOME"]))
+    assert result.returncode == 0, result.stderr
+    assert f"gh pr merge 9 -R o/r --merge --match-head-commit {f.sha}\n" in f.log()
+    assert (
+        "merged by the queue" in result.stdout
+        and git(f.wt, "rev-parse", "HEAD") == f.sha
+    )
+    assert git(f.main, "rev-parse", "HEAD") == merged
+    assert count.read_text().splitlines() == ["run"]
+    assert len(Path(env["DOCTOR_CWD_LOG"]).read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize("merge", [False, True], ids=["behind", "main-merge"])
+def test_one_gate_through_ship_and_finish(repo, tmp_path, gate_tools, merge):
+    run, call, env, count, junit, *_ = gate_tools
+    junit.write_text(
+        '<testsuite><testcase name="pytest" classname="hk.check"/></testsuite>'
+    )
+    env["DOCTOR_RESULT"] = "pass"
+    repo.commit("work.py", "changed = True\n")
+    source = repo.commit("f.txt", "1\n")
+    repo.plan(EMPTY_TABLE)
+    repo.env.update(
+        DOTFILES_TRUSTED_ROOT=str(ROOT), CODEX_THREAD_ID="", CODEX_SESSION_ID=""
+    )
+    repo.record(source, None)
+    assert call("suite") == call("run") == 0
+    _push_main_ahead(repo, tmp_path)
+    if merge:
+        repo.git("merge", "-q", "--no-ff", "-m", "needed merge", "origin/main")
+    head = repo.git("rev-parse", "HEAD")
+    assert (source != head) == merge
+    assert call("suite") == call("run") == 0
+    assert count.read_text().splitlines() == ["run"]
+    assert len(Path(env["DOCTOR_CWD_LOG"]).read_text().splitlines()) == 1
+    refs = f"refs/heads/wt/demo {head} refs/heads/wt/demo {source}\n"
+    env["DOTFILES_PR_BASE"] = "main"
+    assert call("push", refs) == 0
+    assert call("push", refs.replace(head, "a" * 40)) != 0
+    for args in ((), ("--draft-receipt",), ("--merge-receipt", head)):
+        result = repo.gate(*args)
+        assert result.returncode == 0, result.stderr
+    assert repo.gate("--merge-receipt", "a" * 40).returncode != 0
+    if merge:
+        assert source in run("check").stdout
+        assert call("push", refs.replace("wt/demo", "wt/another")) != 0
+        env["DOTFILES_PR_BASE"] = "wt/parent"
+        assert call("check") != 0
+        env.pop("DOTFILES_PR_BASE")
+        repo.git("update-ref", "refs/remotes/origin/wt/parent", "origin/main")
+        assert repo.gate("--draft-receipt", "--base", "wt/parent").returncode != 0
+        repo.env["PLAN_ID"] = "another-plan"
+        assert repo.gate("--merge-receipt", head).returncode != 0
+        repo.env["PLAN_ID"] = PLAN
+        (repo.work / f".planning/{PLAN}/reviews/stage1.md").write_text("changed")
+        assert repo.gate("--merge-receipt", head).returncode != 0
+    repo.commit("f.txt", "2\n")
+    assert call("check") != 0
+    assert repo.gate("--draft-receipt").returncode != 0
+
+
+@pytest.mark.parametrize(
+    ("name", "rerun_suite"), [("hk.pkl", False), ("uv.lock", True)]
+)
+def test_main_changes_gate_inputs_only(repo, gate_tools, name, rerun_suite):
+    _, call, env, count, junit, *_ = gate_tools
+    junit.write_text(
+        '<testsuite><testcase name="pytest" classname="hk.check"/></testsuite>'
+    )
+    env["DOCTOR_RESULT"] = "pass"
+    source = repo.commit("f.txt", "1\n")
+    repo.plan(EMPTY_TABLE)
+    repo.record(source, None)
+    assert call("suite") == call("run") == 0
+    for path in ("independent", name):
+        repo.git("checkout", "-q", "main")
+        main = repo.commit(path, "new input\n")
+        repo.git("update-ref", "refs/remotes/origin/main", main)
+        repo.git("checkout", "-q", "wt/demo")
+        repo.git("merge", "-q", "-m", "merge main", "origin/main")
+        head = repo.git("rev-parse", "HEAD")
+        assert repo.gate("--merge-receipt", head).returncode == 0
+        assert (call("check") == 0) == (path == "independent")
+    assert call("suite") == call("run") == 0
+    assert len(count.read_text().splitlines()) == (2 if rerun_suite else 1)
+    assert len(Path(env["DOCTOR_CWD_LOG"]).read_text().splitlines()) == 2
+    assert call("check") == 0
+
+
+def test_pool_and_verification_stay_bound_to_original_head(repo, tmp_path):
+    source = repo.commit("work.py", "value = 1\n")
+    repo.plan(EMPTY_TABLE)
+    repo.env["CODEX_THREAD_ID"] = "review-requester"
+    path = Path(repo.report(source, None))
+    report = path.with_name(f"agy-stage1-{source}.md")
+    (repo.work / path).rename(repo.work / report)
+    queue = Path(repo.env["HOME"]) / "dev/tmp/agy-review-queue"
+    queue.mkdir(parents=True)
+    result = queue / f"demo-{source[:8]}.result.json"
+    record = {"sha": source, "verdict": "PASS", "report": str(report)}
+    result.write_text(json.dumps(record))
+    repo.guard("--record", "--review-report", str(report), "--summary", "reviewed")
+    repo.guard(
+        "--verify",
+        "--run",
+        "test -f work.py",
+        "--proof",
+        "observed work.py on the branch",
+    )
+    _push_main_ahead(repo, tmp_path)
+    repo.git("merge", "-q", "-m", "merge main", "origin/main")
+    head = repo.git("rev-parse", "HEAD")
+    assert repo.gate("--draft-receipt").returncode == 0
+    assert repo.gate("--merge-receipt", head).returncode == 0
+    result.write_text(json.dumps(dict(record, sha=head)))
+    assert repo.gate("--merge-receipt", head).returncode != 0
+    result.write_text(json.dumps(record))
+    ledger = repo.work / ".git/agy-code-review-receipt.json"
+    entries = json.loads(ledger.read_bytes())
+    assert list(entries["receipts"]) == [source]
+    entries["receipts"][source]["verification"]["verified_at_unix_ns"] = 1
+    ledger.write_text(json.dumps(entries))
+    assert repo.gate("--draft-receipt").returncode != 0
+
+
+def test_clean_merge_changing_pr_bytes_needs_fresh_evidence(repo, gate_tools):
+    _, call, env, _, junit, *_ = gate_tools
+    junit.write_text(
+        '<testsuite><testcase name="pytest" classname="hk.check"/></testsuite>'
+    )
+    env["DOCTOR_RESULT"] = "pass"
+    base = "start\n" + "context\n" * 10 + "end\n"
+    original = repo.commit("f.txt", base)
+    repo.git("update-ref", "refs/remotes/origin/main", original)
+    head = repo.commit("f.txt", base.replace("start", "branch"))
+    repo.plan(EMPTY_TABLE)
+    repo.record(head, None)
+    assert call("suite") == call("run") == 0
+    repo.git("checkout", "-q", "-b", "upstream", original)
+    main = repo.commit("f.txt", base.replace("end", "main"))
+    repo.git("update-ref", "refs/remotes/origin/main", main)
+    repo.git("checkout", "-q", "wt/demo")
+    repo.git("merge", "-q", "--no-ff", "-m", "automerge", main)
+    assert call("check") != 0
+    assert repo.gate("--draft-receipt").returncode != 0
+    assert "fresh review round is required" in repo.gate().stderr
+
+
+def test_original_report_and_errors_survive_until_new_stage1(repo, tmp_path):
+    repo.env["DOTFILES_TRUSTED_ROOT"] = str(ROOT)
+    repo.commit("work.py", "changed = True\n")
     head = repo.commit("f.txt", "1\n")
     repo.plan(EMPTY_TABLE + "| medium F1 | fixed in head |\n")
-    repo.record(head, head)  # the reviewed head is also the cited fix commit
-    assert repo.gate().returncode == 0
-    # origin/main moves; merge it into the branch (never rebase).
-    other = tmp_path / "other"
-    subprocess.run(
-        ["git", "clone", "-q", str(repo.origin), str(other)], check=True, env=repo.env
-    )
-    (other / "g.txt").write_text("g\n")
-    for args in (
-        ["add", "g.txt"],
-        ["commit", "-q", "-m", "main moves"],
-        ["push", "-q", "origin", "main"],
-    ):
-        subprocess.run(["git", "-C", str(other), *args], check=True, env=repo.env)
-    repo.git("fetch", "-q", "origin")
+    repo.record(head, head)
+    report = repo.work / f".planning/{PLAN}/reviews/stage1.md"
+    original = report.read_bytes()
+    _push_main_ahead(repo, tmp_path)
     repo.git("merge", "-q", "--no-ff", "-m", "merge origin/main", "origin/main")
     new_head = repo.git("rev-parse", "HEAD")
-    red = repo.gate()
-    assert red.returncode == 1, red.stderr
-    assert "ancestor of HEAD" in red.stderr
-    lines = red.stderr.splitlines()
-    cmd = lines[
-        next(i for i, ln in enumerate(lines) if "bump the stage1 head" in ln) + 1
-    ].strip()
-    assert new_head in cmd
-    assert (
-        "--record --review-report" in red.stderr
-        and "--summary 'round 1 clean'" in red.stderr
+    assert repo.gate().returncode == 0
+    assert report.read_bytes() == original
+    repo.plan(EMPTY_TABLE)
+    assert "medium" in repo.gate().stderr
+    report.write_bytes(original + b"changed")
+    denied = repo.gate()
+    assert denied.returncode == 1 and "Do not relabel" in denied.stderr
+    report.write_bytes(original)
+    repo.guard(
+        "--record",
+        "--review-report",
+        repo.report(new_head, None),
+        "--summary",
+        "new review",
     )
-    assert "--verify --run 'test -f f.txt'" in red.stderr  # recorded run command reused
-    # Green: do what it says.
-    rel = f".planning/{PLAN}/reviews/stage1.md"
-    report = repo.work / rel
-    subprocess.run(
-        ["bash", "-c", cmd], cwd=repo.work, check=True
-    )  # the printed command, verbatim
-    bumped = json.loads(
-        report.read_text().split("```json stage1-findings\n")[1].split("```")[0]
-    )
-    assert bumped["head"] == new_head
-    assert (
-        bumped["rounds"][0]["findings"][0]["sha"] == head
-    )  # the fix sha is left alone
-    repo.guard("--record", "--review-report", rel, "--summary", "round 1 clean")
     stage1_only = repo.gate()
     assert (
         stage1_only.returncode == 1
@@ -996,7 +1208,7 @@ def test_table_parser_and_ancestor_free_repo_pass() -> None:
 OTHER_PLAN = "other-plan"
 
 
-def test_rerecord_hint_names_this_worktrees_plan_not_the_newest_receipt(
+def test_merge_uses_this_worktrees_plan_not_the_newest_receipt(
     repo: Repo, tmp_path: Path
 ) -> None:
     """Two worktrees share one common dir; the other plan's receipt is recorded last and lands on main."""
@@ -1039,10 +1251,11 @@ def test_rerecord_hint_names_this_worktrees_plan_not_the_newest_receipt(
     )  # the other branch lands on main
     repo.git("fetch", "-q", "origin")
     repo.git("merge", "-q", "--no-ff", "-m", "merge origin/main", "origin/main")
-    red = repo.gate()
-    assert red.returncode == 1, red.stderr
-    assert f".planning/{PLAN}/reviews/stage1.md" in red.stderr, red.stderr
-    assert OTHER_PLAN not in red.stderr and other_head[:7] not in red.stderr, red.stderr
+    repo.env["DOTFILES_TRUSTED_ROOT"] = str(ROOT)
+    readback = repo.gate("--merge-receipt", repo.git("rev-parse", "HEAD"))
+    assert readback.returncode == 0, readback.stderr
+    (repo.work / f".planning/{PLAN}/reviews/stage1.md").unlink()
+    assert repo.gate("--merge-receipt", repo.git("rev-parse", "HEAD")).returncode != 0
 
 
 def _push_main_ahead(repo: Repo, tmp_path: Path) -> None:

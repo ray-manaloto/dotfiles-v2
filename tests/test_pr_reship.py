@@ -46,6 +46,23 @@ def test_finished_head_over_stale_pr_is_reshippable(repo: dict) -> None:
     assert facts["pr"] == {"number": 607, "head": repo["pr_head"]}
 
 
+def test_reship_uses_original_evidence_but_binds_the_merged_head(repo):
+    main, wt = repo["main"], repo["wt"]
+    with (repo["common"] / "info/exclude").open("a") as exclude:
+        exclude.write("mise.local.toml\n")
+    (wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "p"\n')
+    (main / "f").write_text("independent\n")
+    git(main, "commit", "-q", "-am", "main moved")
+    git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(wt, "merge", "-q", "-m", "merge main", "origin/main")
+    reasons, facts = pr_reship.check(str(wt), main, runner=runner_for(repo["prs"]))
+    assert reasons == []
+    assert facts["head"] == git(wt, "rev-parse", "HEAD") != repo["head"]
+    (wt / "g").write_text("changed\n")
+    git(wt, "commit", "-q", "-am", "unreviewed")
+    assert len(check(repo)) == 3
+
+
 def test_every_missing_precondition_is_named(repo: dict) -> None:
     (repo["common"] / "agy-code-review-receipt.json").unlink()
     Path(

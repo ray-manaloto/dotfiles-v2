@@ -92,7 +92,9 @@ def seed_review_receipt(main: Path, wt: Path, sha: str) -> None:
     )
 
 
-def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
+def make_fx(
+    tmp_path: Path, *, plan_errors: bool = False, branch_change: bool = False
+) -> Fx:
     main, wt = tmp_path / "main", tmp_path / "wt"
     main.mkdir(parents=True)
     subprocess.run(
@@ -104,6 +106,11 @@ def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
     git(main, "add", ".gitignore")
     git(main, "commit", "-q", "-m", "i")
     git(main, "worktree", "add", "-q", "-b", "wt/fixture", str(wt))
+    if branch_change:
+        git(wt, "update-ref", "refs/remotes/origin/main", "main")
+        (wt / "work.py").write_text("value = 1\n")
+        git(wt, "add", "work.py")
+        git(wt, "commit", "-q", "-m", "reviewed change")
     (wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "PID"\n')
     (wt / ".planning/PID").mkdir(parents=True)
     plan = "## Errors Encountered\n| Error | Resolution |\n|---|---|\n"
@@ -176,7 +183,10 @@ case "$*" in
     elif [ "$(cat "$FX/unknown")" -gt 0 ]; then
       echo $(( $(cat "$FX/unknown") - 1 )) > "$FX/unknown"; cat "$FX/view_unknown.json"
     else cat "$FX/view.json"; fi ;;
-  "api graphql"*) cat "$FX/graphql.json" ;;
+  "api graphql"*)
+    if [ -e "$FX/merged" ] && [ -e "$FX/queued-result.json" ]; then cat "$FX/queued-result.json"
+    else cat "$FX/graphql.json"; fi ;;
+  "pr ready"*) exit 0 ;;
   "event listen"*) exit 8 ;;
   "pr checks"*) cat "$FX/checks.json" ;;
   "api"*"/contents/.shipkit.toml?ref=main") cat "$FX/main-shipkit.toml" ;;
@@ -188,7 +198,11 @@ case "$*" in
   "api"*actions/runs/77) jq '.workflow_runs[0]' "$FX/runs.json" ;;
   "api"*workflows/openai-pr-review.yml/runs*) cat "$FX/runs.json" ;;
   "api"*actions/runs/*/artifacts*) cat "$FX/artifacts.json" ;;
-  "pr merge"*) : > "$FX/merged" ;;
+  "pr merge"*)
+    if [ -e "$FX/queued-result.json" ]; then
+      git -C "$FX/../main" merge -q --ff-only "$(jq -r .mergeCommit.oid "$FX/view_merged.json")" || exit 1
+    fi
+    : > "$FX/merged" ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
 """

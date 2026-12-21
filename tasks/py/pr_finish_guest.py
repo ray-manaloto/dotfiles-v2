@@ -288,7 +288,9 @@ class Guest:
         self.plan_id = local_plan_id(got["local"])
         return {"dirty": got["status"].strip(), "plan_id": self.plan_id}
 
-    def facts(self, sha: str, plan_id: str, with_receipt: bool) -> dict:
+    def facts(
+        self, sha: str, plan_id: str, with_receipt: bool, base: str = "main"
+    ) -> dict:
         """The plan bytes, tooling, ledger writability and (before the merge) the merge-receipt verdict."""
         plan = shlex.quote(f"{self.path}/.planning/{plan_id}/task_plan.md")
         body = (
@@ -311,7 +313,7 @@ class Guest:
             # The trusted script text is streamed as `-c`: the guest worktree never supplies the check that judges it.
             source = shlex.quote(RECEIPTS_SCRIPT.read_text(encoding="utf-8"))
             body += (
-                f'sec receipt\nout="$(python3 -I -B -c {source} --repo "$wt" --merge-receipt {shlex.quote(sha)} </dev/null 2>&1)"; rc=$?\n'
+                f'sec receipt\nout="$(python3 -I -B -c {source} --repo "$wt" --merge-receipt {shlex.quote(sha)} --base {shlex.quote(base)} </dev/null 2>&1)"; rc=$?\n'
                 'echo "$rc"\nprintf \'%s\\n\' "$out"\n'
             )
         got = self.sh(body)

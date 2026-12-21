@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -268,7 +269,15 @@ def worktree_facts(
     clean = (
         code == 0 and not status.strip() and again[0] == 0 and again[1].strip() == head
     )
-    stage1, stage2, finished_ns = stage_receipts(receipts, head, tree, path)
+    source, source_tree = head, tree
+    helper = Path(__file__).resolve().parents[5] / "tasks/py/pr_ship_receipts.py"
+    proof = runpy.run_path(str(helper)) if clean and helper.is_file() else {}
+    if proof and head not in receipts and receipts:
+        source = proof["stage_source"](Path(path), receipts, head)
+        if source != head:
+            rc, out = runner(["git", "-C", path, "rev-parse", f"{source}^{{tree}}"])
+            source_tree = out.strip() if rc == 0 else ""
+    stage1, stage2, finished_ns = stage_receipts(receipts, source, source_tree, path)
     code, gate_path = runner(
         [
             "git",
@@ -282,14 +291,18 @@ def worktree_facts(
     )
     if code != 0:
         errors.append("git rev-parse --git-path failed")
-    try:
-        gate = (
-            code == 0
-            and bool(head)
-            and Path(gate_path.strip()).read_bytes() == (head + "\n").encode("ascii")
-        )
-    except OSError:
-        gate = False
+    gate_file = Path(gate_path.strip())
+    if code == 0 and proof:
+        gate = bool(proof["gate_source"](Path(path), gate_file, head))
+    else:
+        try:
+            gate = (
+                code == 0
+                and bool(head)
+                and gate_file.read_bytes() == (head + "\n").encode("ascii")
+            )
+        except OSError:
+            gate = False
     ancestor = (
         runner(["git", "-C", path, "merge-base", "--is-ancestor", head, BASE_REF])[0]
         if head

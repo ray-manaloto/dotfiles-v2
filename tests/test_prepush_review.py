@@ -236,15 +236,56 @@ def test_empty_codex_output_is_not_a_clean_review(repo, tmp_path, capsys):
     assert "not reviewed: codex returned no review text" in capsys.readouterr().out
 
 
-def test_the_base_moving_does_not_void_the_receipt(repo, tmp_path):
-    codex = fake_codex(tmp_path, [CLEAN])
-    assert run(repo, codex) == 0 and count(codex) == 1
+@pytest.mark.parametrize("blocked", [False, True])
+def test_the_base_moving_does_not_void_the_receipt(repo, tmp_path, blocked):
+    codex = fake_codex(tmp_path, [P1.format(repo=repo) if blocked else CLEAN])
+    expected = 3 if blocked else 0
+    assert run(repo, codex) == expected and count(codex) == 1
     git(repo, "checkout", "-q", "main")
     (repo / "other.txt").write_text("x\n")
     git(repo, "add", "other.txt")
     git(repo, "commit", "-q", "-m", "main moves")
     git(repo, "checkout", "-q", "wt/demo")
-    assert run(repo, codex) == 0 and count(codex) == 1
+    assert run(repo, codex) == expected and count(codex) == 1
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "merge", "-q", "-m", "needed merge", "origin/main")
+    assert run(repo, codex) == expected and count(codex) == 1
+    assert len([r for r in _recs(repo) if r["status"] == "reviewed"]) == 1
+    problems = _guard()._prepush_review_problems(
+        repo / ".git",
+        "refs/heads/wt/demo",
+        git(repo, "rev-parse", "HEAD^{tree}"),
+        root=repo,
+        head=git(repo, "rev-parse", "HEAD"),
+    )
+    assert bool(problems) is blocked
+    if blocked:
+        assert "open P0/P1" in problems[0]
+
+
+def test_same_tree_with_different_pr_diff_requires_review(repo, tmp_path):
+    codex = fake_codex(tmp_path, [CLEAN, CLEAN])
+    (repo / "b.py").write_text("print(3)\n")
+    git(repo, "add", "b.py")
+    git(repo, "commit", "-q", "-m", "two files on branch")
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    assert run(repo, codex) == 0
+    git(repo, "checkout", "-q", "main")
+    (repo / "b.py").write_text("print(3)\n")
+    git(repo, "add", "b.py")
+    git(repo, "commit", "-q", "-m", "one already on main")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "checkout", "-q", "wt/demo")
+    git(repo, "merge", "-q", "-m", "merge main", "origin/main")
+    assert git(repo, "rev-parse", "HEAD^{tree}") == tree
+    assert _guard()._prepush_review_problems(
+        repo / ".git",
+        "refs/heads/wt/demo",
+        tree,
+        root=repo,
+        head=git(repo, "rev-parse", "HEAD"),
+    )
+    assert run(repo, codex) == 0 and count(codex) == 2
 
 
 def test_a_branch_with_no_change_against_the_base_runs_no_review(
