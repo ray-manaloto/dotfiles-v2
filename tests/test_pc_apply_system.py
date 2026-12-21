@@ -386,6 +386,7 @@ def test_apply_runs_the_staged_bootstrap_only(tmp_path: Path, host: Path) -> Non
     assert result.returncode == 0, result.stderr
     assert calls == [
         "mise bootstrap --only files,services,firewall --yes",
+        "systemctl daemon-reload",
     ]
     assert "applied; plan is clean" in result.stdout
 

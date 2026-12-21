@@ -550,7 +550,7 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
    check and the stop completing is cancelled by the stop; it never runs beside the apply. A classifier
    crash or unknown exit code also refuses (exit 6).
 4. `--apply` runs one `mise bootstrap --only files,services,firewall` (mise runs `daemon-reload` itself before any
-   service change). One run matters: a file's `notify` reaches its service only in the run that wrote the file, since
+   service change; the task runs one more after the run for a unit file that changed without a service change). One run matters: a file's `notify` reaches its service only in the run that wrote the file, since
    mise 2026.12.14 keeps no record across a separate `--only files` run (measured on pc; jdx/mise#17235 adds the
    record, unreleased). When a user unit differs, the task then runs `--only linux-systemd-units`.
    This part acts on every declared user unit, so the runner guard checks all their names. Restarts are native mise

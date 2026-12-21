@@ -278,6 +278,9 @@ apply_rc=0
 # upstream by jdx/mise#17235, unreleased). mise runs `systemctl daemon-reload` itself before any service change,
 # and stops before the services step when a file fails.
 mise bootstrap --only files,services,firewall --yes </dev/null || apply_rc=$?
+# mise reloads systemd only before a service change; a unit file that changed with no service change (the oneshot
+# hw-watch or hw-heartbeat service) still needs it before its next timer run.
+sudo -n systemctl daemon-reload </dev/null || apply_rc=$?
 if grep -q '^CHANGE [^ ]* linux-systemd-unit:' "$lock_dir/apply-system.decision"; then
 	mise bootstrap --only linux-systemd-units --yes </dev/null || apply_rc=$?
 fi
