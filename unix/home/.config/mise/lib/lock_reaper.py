@@ -11,9 +11,12 @@ Each leaf removes a lock only on positive proof that nothing holds it, and keeps
   `refs/**/*.lock` in a repo's common dir and its linked worktrees. Removed only when older than --git-lock-age, no
   process has it open, and no git process runs with its working directory in that repo. An empty `lsof` alone is not
   proof: git closes `index.lock` while the pre-commit hook of `git commit -a` runs, so the git process is the holder.
-  Assumption: the git process is visible in this pid namespace and runs with its cwd inside the repo (a worktree or
-  the common dir); a git started elsewhere with --git-dir, or in another container sharing a bind mount, is not seen.
-  The one-hour floor is what covers those.
+  A git process can target the repo from anywhere (`git -C`, `--git-dir`, `GIT_DIR`), so its cwd does not prove its
+  target: while any git process on this host runs a command outside a short list that never takes a lock in an
+  existing repo (`cat-file`, `fsmonitor--daemon`, `clone`, `index-pack`, `upload-pack`, remote transports), every git
+  lock is kept. Assumption: such a process is
+  visible in this pid namespace; one in another container sharing a bind mount is not seen, and the one-hour floor is
+  what covers it.
 * project locks (#891, #1004): `scratchdaemon-*` directories left by lock probes are removed when every `*.flock` in
   them is free (taken exclusively and held across the unlinks), nothing in them changed for an hour, and they hold
   only lock files and marker symlinks. A RETAINED marker of a real daemon is never removed: it is written exactly when
@@ -28,6 +31,7 @@ kept lock is not a failure), 1 when a leaf could not run. `sync:all` and `pr:lan
 from __future__ import annotations
 
 import argparse
+import ctypes
 import fcntl
 import os
 import shutil
@@ -45,6 +49,39 @@ SCRATCH_PREFIX = "scratchdaemon-"
 SCRATCH_QUIET_S = 3600
 DEFAULT_GIT_LOCK_AGE_S = 3600
 LEAF_TIMEOUT_S = 60
+# git commands that never take index or ref locks; any other running git keeps every git lock (its target is unknown).
+GIT_READONLY_SUBCOMMANDS = frozenset(
+    {
+        "cat-file",
+        "fsmonitor--daemon",
+        "credential-cache--daemon",
+        "upload-pack",
+        "remote-http",
+        "remote-https",
+        # clone writes only into a new, empty directory; index-pack writes pack objects (its fetch parent still counts).
+        "clone",
+        "index-pack",
+    }
+)
+# Repository-location overrides (`git rev-parse --local-env-vars`): inherited from a hook, they would point the
+# reaper's own git calls at another repo.
+GIT_LOCATION_ENV = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_CONFIG",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+)
 
 
 def out(caller: str, line: str) -> None:
@@ -59,12 +96,46 @@ class Unknown(Exception):
     """The process table could not be read well enough to decide; the caller keeps the lock."""
 
 
-def _proc_scan(
-    proc: str = "/proc",
-) -> tuple[dict[str, set[int]], list[tuple[int, str]]]:
-    """Linux: (open path -> pids, [(pid, cwd) of git processes]) from /proc. Raises Unknown on doubt."""
+def git_subcommand(argv: list[str] | None) -> str | None:
+    """The subcommand a git argv runs (`git -C x commit` -> commit, `git-upload-pack` -> upload-pack); None if unclear."""
+    if not argv:
+        return None
+    name = os.path.basename(argv[0])
+    if name.startswith("git-"):
+        return name[4:]
+    if name != "git":
+        return None
+    i = 1
+    while i < len(argv):
+        arg = argv[i]
+        if arg in (
+            "-C",
+            "-c",
+            "--git-dir",
+            "--work-tree",
+            "--namespace",
+            "--config-env",
+        ):
+            i += 2
+        elif arg.startswith("-"):
+            i += 1
+        else:
+            return arg
+    return None
+
+
+def git_is_readonly(argv: list[str] | None) -> bool:
+    return git_subcommand(argv) in GIT_READONLY_SUBCOMMANDS
+
+
+Scan = tuple[dict[str, set[int]], list[tuple[int, str]], dict[int, list[str] | None]]
+
+
+def _proc_scan(proc: str = "/proc") -> Scan:
+    """Linux: (open path -> pids, [(pid, cwd)] and {pid: argv} of git processes) from /proc. Raises Unknown on doubt."""
     opened: dict[str, set[int]] = {}
     git_cwds: list[tuple[int, str]] = []
+    git_argv: dict[int, list[str] | None] = {}
     try:
         pids = [int(p) for p in os.listdir(proc) if p.isdigit()]
     except OSError as exc:
@@ -86,6 +157,14 @@ def _proc_scan(
                 continue
             except OSError as exc:
                 raise Unknown(f"cannot read the cwd of git pid {pid}: {exc}") from exc
+            try:
+                with open(f"{base}/cmdline", "rb") as fh:
+                    raw = fh.read()
+                git_argv[pid] = [
+                    a.decode("utf-8", "replace") for a in raw.split(b"\0") if a
+                ] or None
+            except OSError:
+                git_argv[pid] = None  # unreadable: not provably read-only
         try:
             fds = os.listdir(f"{base}/fd")
         except FileNotFoundError:
@@ -98,7 +177,7 @@ def _proc_scan(
             except OSError:
                 continue
             opened.setdefault(target, set()).add(pid)
-    return opened, git_cwds
+    return opened, git_cwds, git_argv
 
 
 def _hidepid(proc: str) -> bool:
@@ -142,6 +221,64 @@ def _ps_git_pids() -> set[int]:
     return pids
 
 
+def _kern_procargs(pid: int) -> list[str] | None:
+    """macOS: the exact argv of a pid this user may read (sysctl KERN_PROCARGS2); None when it cannot be read."""
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+        size = ctypes.c_size_t(0)
+        if (
+            libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0
+            or size.value < 4
+        ):
+            return None
+        buf = ctypes.create_string_buffer(size.value)
+        if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+            return None
+    except (OSError, AttributeError):
+        return None
+    raw = buf.raw[: size.value]
+    argc = int.from_bytes(raw[:4], sys.byteorder)
+    # Layout: argc, the exec path, NUL padding, then argc NUL-terminated arguments.
+    rest = raw[4:]
+    end = rest.find(b"\0")
+    if end < 0:
+        return None
+    rest = rest[end:].lstrip(b"\0")
+    args = rest.split(b"\0")[:argc]
+    if len(args) != argc or argc == 0:
+        return None
+    return [a.decode("utf-8", "replace") for a in args]
+
+
+def _ps_git_argv(pids: set[int]) -> dict[int, list[str] | None]:
+    """macOS: the argv of each git pid: exact from sysctl where readable, else `ps` split on blanks, else None."""
+    if not pids:
+        return {}
+    try:
+        res = subprocess.run(
+            ["ps", "-axww", "-o", "pid=,args="],
+            capture_output=True,
+            text=True,
+            timeout=LEAF_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Unknown(f"ps failed: {exc}") from exc
+    if res.returncode != 0:
+        raise Unknown(f"ps exit {res.returncode}: {res.stderr.strip()[:200]}")
+    found: dict[int, list[str] | None] = dict.fromkeys(pids)
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if parts and parts[0].isdigit() and int(parts[0]) in found:
+            found[int(parts[0])] = parts[1:] or None
+    for pid in found:
+        exact = _kern_procargs(pid)
+        if exact is not None:
+            found[pid] = exact
+    return found
+
+
 def _lsof(args: list[str]) -> str:
     lsof = shutil.which("lsof")
     if lsof is None:
@@ -167,9 +304,9 @@ class ProcessView:
 
     def __init__(self, linux: bool | None = None) -> None:
         self.linux = sys.platform.startswith("linux") if linux is None else linux
-        self._scan: tuple[dict[str, set[int]], list[tuple[int, str]]] | None = None
+        self._scan: Scan | None = None
 
-    def _linux(self) -> tuple[dict[str, set[int]], list[tuple[int, str]]]:
+    def _linux(self) -> Scan:
         if self._scan is None:
             self._scan = _proc_scan()
         return self._scan
@@ -200,6 +337,12 @@ class ProcessView:
         if unseen:
             raise Unknown(f"cannot read the cwd of git pid(s) {sorted(unseen)}")
         return rows
+
+    def git_argv(self) -> dict[int, list[str] | None]:
+        """Every git process on this host and its argv (None when it cannot be read)."""
+        if self.linux:
+            return dict(self._linux()[2])
+        return _ps_git_argv(_ps_git_pids())
 
 
 def _ps_git_pids_gone(pids: set[int]) -> list[int]:
@@ -232,7 +375,10 @@ def _git(repo: Path, *args: str) -> str:
         text=True,
         timeout=LEAF_TIMEOUT_S,
         check=False,
-        env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"),
+        env={
+            **{k: v for k, v in os.environ.items() if k not in GIT_LOCATION_ENV},
+            "GIT_OPTIONAL_LOCKS": "0",
+        },
     )
     if res.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {res.stderr.strip()[:200]}")
@@ -282,6 +428,14 @@ def reap_git(
     ]
     try:
         busy = [(pid, cwd) for pid, cwd in view.git_cwds() if _inside(cwd, roots)]
+        # cwd is not identity: `git -C`, --git-dir or GIT_DIR reach this repo from anywhere, so any git that may write
+        # (anything but the read-only list) counts as a possible holder wherever it runs.
+        seen = {p for p, _ in busy}
+        busy += [
+            (pid, f"an unprovable repo ({git_subcommand(argv) or 'argv unreadable'})")
+            for pid, argv in sorted(view.git_argv().items())
+            if pid not in seen and not git_is_readonly(argv)
+        ]
     except Unknown as exc:
         for lock in locks:
             out(
@@ -316,7 +470,7 @@ def reap_git(
         if holders:
             out(caller, f"KEPT {lock}: open by pid {sorted(holders)}")
             continue
-        why = f"{int(age)}s old, no holder, no git process in the repo"
+        why = f"{int(age)}s old, no holder, no git process that may write"
         if check:
             out(caller, f"WOULD REMOVE {lock}: {why}")
             continue
@@ -340,27 +494,31 @@ def reap_git(
 # --- project locks ----------------------------------------------------------------------------------------
 
 
-def reap_scratch_dir(caller: str, path: Path, check: bool, now: float) -> None:
-    try:
-        entries = sorted(path.iterdir())
-        newest = max([path.lstat().st_mtime] + [e.lstat().st_mtime for e in entries])
-    except OSError as exc:
-        out(caller, f"KEPT {path}: cannot read it ({exc})")
-        return
-    if now - newest < SCRATCH_QUIET_S:
-        out(caller, f"KEPT {path}: changed {int(now - newest)}s ago")
-        return
+def reap_scratch_dir(caller: str, path: Path, check: bool, now: float) -> bool:
+    """False when the directory could not be read or cleaned (a kept, held or changed one is not a failure)."""
     flocks: list[Path] = []
     markers: list[Path] = []
+    try:
+        entries = sorted(path.iterdir())
+        modes = {e: e.lstat() for e in entries}
+        newest = max([path.lstat().st_mtime] + [m.st_mtime for m in modes.values()])
+    except FileNotFoundError:
+        return True  # removed meanwhile
+    except OSError as exc:
+        out(caller, f"FAILED {path}: cannot read it ({exc})")
+        return False
+    if now - newest < SCRATCH_QUIET_S:
+        out(caller, f"KEPT {path}: changed {int(now - newest)}s ago")
+        return True
     for entry in entries:
-        mode = entry.lstat().st_mode
+        mode = modes[entry].st_mode
         if stat.S_ISLNK(mode):
             markers.append(entry)
         elif stat.S_ISREG(mode) and entry.name.endswith(".flock"):
             flocks.append(entry)
         else:
             out(caller, f"KEPT {path}: unexpected entry {entry.name}")
-            return
+            return True
     fds: list[int] = []
     try:
         for lock in flocks:
@@ -370,18 +528,20 @@ def reap_scratch_dir(caller: str, path: Path, check: bool, now: float) -> None:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 out(caller, f"KEPT {path}: {lock.name} is held by a live process")
-                return
+                return True
         what = f"{len(flocks)} free lock(s), {len(markers)} marker(s)"
         if check:
             out(caller, f"WOULD REMOVE {path}: {what}")
-            return
+            return True
         # The flocks stay held until every entry is gone, so no run can take one of them meanwhile.
         for entry in markers + flocks:
             entry.unlink()
         path.rmdir()
         out(caller, f"REMOVED {path}: {what}")
+        return True
     except OSError as exc:
-        out(caller, f"KEPT {path}: {exc}")
+        out(caller, f"FAILED {path}: {exc}")
+        return False
     finally:
         for fd in fds:
             os.close(fd)
@@ -396,14 +556,16 @@ def reap_project_locks(caller: str, root: Path, check: bool) -> bool:
     except OSError as exc:
         out(caller, f"project locks in {root}: cannot list ({exc})")
         return False
+    ok = True
     for daemon in daemons:
         if daemon.name.startswith(SCRATCH_PREFIX):
-            reap_scratch_dir(caller, daemon, check, now)
+            ok = reap_scratch_dir(caller, daemon, check, now) and ok
             continue
         try:
             markers = sorted(p for p in daemon.iterdir() if p.is_symlink())
         except OSError as exc:
             out(caller, f"project locks in {daemon}: cannot list ({exc})")
+            ok = False
             continue
         for marker in markers:
             try:
@@ -415,7 +577,7 @@ def reap_project_locks(caller: str, root: Path, check: bool) -> bool:
                 f"KEPT RETAINED {marker} (owner {owner}): a retained project lock means the guest "
                 f"state is unverified; verify the helper, workspace and guest, then on this host: unlink {marker}",
             )
-    return True
+    return ok
 
 
 # --- leases -----------------------------------------------------------------------------------------------
@@ -438,10 +600,16 @@ def reap_leases(caller: str, lease_py: Path, check: bool) -> bool:
     for line in (res.stdout + res.stderr).splitlines():
         if line.strip():
             out(caller, f"leases: {line.strip()}")
-    # --check exits 1 after listing an EXPIRED lease: a report, not a failure. Any other non-zero exit is a failure.
+    # --check exits 1 after listing an EXPIRED lease: a report, not a failure. A crash also exits 1 (a traceback on
+    # stderr), so exit 1 counts as a report only with an EXPIRED line on stdout and nothing on stderr.
     if res.returncode == 0:
         return True
-    return check and res.returncode == 1 and "EXPIRED " in res.stdout
+    return (
+        check
+        and res.returncode == 1
+        and not res.stderr.strip()
+        and any(line.startswith("EXPIRED ") for line in res.stdout.splitlines())
+    )
 
 
 # --- main -------------------------------------------------------------------------------------------------
@@ -455,6 +623,18 @@ def default_project_lock_root() -> Path:
     path = Path(raw).expanduser()
     # Relative like tasks/lib/project-lock.sh, whose remote shell starts in the home directory.
     return path if path.is_absolute() else Path.home() / path
+
+
+def default_lease_py() -> Path | None:
+    """lease.py of the dotfiles-v2 checkout this reaper belongs to, never of the repo whose git locks are checked."""
+    here = Path(__file__).resolve()
+    roots = [os.environ.get("DOTFILES_V2_ROOT", "")]
+    if len(here.parents) > 4:
+        roots.append(str(here.parents[4]))
+    for root in roots:
+        if root and (Path(root) / "tasks/py/lease.py").is_file():
+            return Path(root) / "tasks/py/lease.py"
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -486,10 +666,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     ok = True
     try:
-        lease_py = args.lease_py or (
-            args.repo[0] / "tasks" / "py" / "lease.py" if args.repo else None
-        )
-        if lease_py is not None:
+        lease_py = args.lease_py or default_lease_py()
+        if lease_py is None:
+            out(
+                caller,
+                "leases: skipped (no dotfiles-v2 checkout with tasks/py/lease.py)",
+            )
+        else:
             ok = reap_leases(caller, lease_py, args.check) and ok
         view = ProcessView()
         for repo in args.repo:

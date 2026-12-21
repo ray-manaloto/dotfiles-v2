@@ -33,9 +33,10 @@ def _load_lockstep() -> types.ModuleType:
 
 
 class FakeView(lr.ProcessView):
-    def __init__(self, cwds=(), holders=None, unknown: str = "") -> None:
+    def __init__(self, cwds=(), holders=None, unknown: str = "", argv=None) -> None:
         super().__init__(linux=False)
         self.cwds = list(cwds)
+        self.argv = dict(argv or {})
         self.open = holders or {}
         self.unknown = unknown
 
@@ -43,6 +44,11 @@ class FakeView(lr.ProcessView):
         if self.unknown:
             raise lr.Unknown(self.unknown)
         return self.cwds
+
+    def git_argv(self):
+        if self.unknown:
+            raise lr.Unknown(self.unknown)
+        return dict(self.argv)
 
     def holders(self, path):
         return set(self.open.get(str(path), set()))
@@ -240,4 +246,81 @@ def test_lease_check_exit_one_counts_only_with_an_expired_report(
     monkeypatch.setattr(lr.subprocess, "run", fake("EXPIRED abc name pid=1\n", 1))
     assert lr.reap_leases("t", lease_py, check=True)
     monkeypatch.setattr(lr.subprocess, "run", fake("Traceback\n", 1))
+    assert not lr.reap_leases("t", lease_py, check=True)
+
+
+def test_git_lock_kept_while_a_writing_git_runs_elsewhere(tmp_path: Path) -> None:
+    # `git -C <repo> commit` started from another directory: its cwd is outside, its target is not provable.
+    repo = _repo(tmp_path)
+    lock = _lock(repo / ".git" / "index.lock")
+    view = FakeView(
+        cwds=[(51, "/elsewhere")], argv={51: ["git", "-C", str(repo), "commit"]}
+    )
+    assert lr.reap_git("t", repo, view, 3600, check=False)
+    assert lock.exists()
+    lr.reap_git("t", repo, FakeView(argv={52: None}), 3600, check=False)
+    assert lock.exists()  # argv unreadable: not provably read-only
+    view = FakeView(
+        argv={53: ["git", "cat-file", "--batch"], 54: ["git-upload-pack", "/x"]}
+    )
+    lr.reap_git("t", repo, view, 3600, check=False)
+    assert not lock.exists()
+
+
+def test_git_subcommand_skips_global_options() -> None:
+    argv = ["/usr/bin/git", "-C", "/r", "-c", "a=b", "--no-pager", "commit"]
+    assert lr.git_subcommand(argv) == "commit"
+    assert lr.git_subcommand(["git-remote-https", "origin"]) == "remote-https"
+    assert lr.git_subcommand(["(git)"]) is None
+    assert not lr.git_is_readonly(None)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="KERN_PROCARGS2 is macOS only")
+def test_kern_procargs_reads_exact_argv() -> None:
+    argv = [sys.executable, "-c", "import time; time.sleep(30)", "a b"]
+    proc = subprocess.Popen(argv)
+    try:
+        time.sleep(0.2)
+        got = lr._kern_procargs(proc.pid)
+        assert got is not None and got[1:] == argv[1:]
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_reaper_git_calls_ignore_an_inherited_git_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repo = _repo(tmp_path)
+    other = _repo(tmp_path / "o")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    common = lr._git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    assert Path(common.strip()).resolve() == (repo / ".git").resolve()
+
+
+def test_unreadable_scratch_dir_is_a_failed_leaf(tmp_path: Path) -> None:
+    root = tmp_path / "locks"
+    bad = root / "scratchdaemon-x"
+    bad.mkdir(parents=True)
+    bad.chmod(0)
+    try:
+        if os.access(bad, os.R_OK):
+            pytest.skip("this user ignores permissions")
+        assert not lr.reap_project_locks("t", root, check=True)
+    finally:
+        bad.chmod(0o700)
+
+
+def test_lease_check_crash_with_expired_line_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    lease_py = tmp_path / "lease.py"
+    lease_py.write_text("", encoding="utf-8")
+    monkeypatch.setattr(
+        lr.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(
+            a[0], 1, "EXPIRED x y pid=1\n", "Traceback: boom\n"
+        ),
+    )
     assert not lr.reap_leases("t", lease_py, check=True)
