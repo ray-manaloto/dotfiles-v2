@@ -521,6 +521,23 @@ LOCAL_ADVICE = (
 )
 
 
+def release_lane_for_remote_wait() -> None:
+    """Free an inherited Mac gate lane once the Mac-local legs are done: the remote legs only wait on the guest.
+
+    A standalone `gate:slot -- mise run pr:ship-gates` otherwise held its lane idle for the whole remote run. Under
+    pr:ship (`DOTFILES_GATE_KEEP_LANE=1`, set by tasks/pr/ship-gates) the lane is kept for the push that follows."""
+    if os.environ.get("DOTFILES_GATE_KEEP_LANE") == "1":
+        return
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import gate_slot
+
+    lane = gate_slot.release_held()
+    if lane:
+        sys.stdout.write(
+            f"Released gate lane {lane}: the remote legs use no CPU on this machine.\n"
+        )
+
+
 def run_remote_gates(receipt: Path, repo_root: Path) -> int:
     """Same receipt as run_gates, but hk (all but the host-judging steps) and repo doctor ran in the Linux guest.
 
@@ -555,6 +572,7 @@ def run_remote_gates(receipt: Path, repo_root: Path) -> int:
             with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
                 run_host_steps(env, repo_root, Path(tmp))
                 run_macos_host_tests(env, repo_root, Path(tmp))
+            release_lane_for_remote_wait()
             workdir = legs.make_workdir(receipt.parent / "gate-remote", head)
             reasons, scratch = legs.run_remote_legs(repo_root, head, guest, workdir)
         except legs.RemoteLegsError as exc:
