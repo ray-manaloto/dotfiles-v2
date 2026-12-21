@@ -1,5 +1,5 @@
 {
-  "description": "Fixture for the claude-permission-corpus doctor check (tasks/py/claude_permission_corpus.py). Each row records what the managed Claude Bash permissions must do with one command line: deny (denied), ask (never runs unattended), allow (an allow rule matches and no deny or ask does) or free (not denied and not asked). Verdicts match what headless `claude -p` did in the real-engine probe. D93.",
+  "description": "Expected managed Bash rule matches for the claude-permission-corpus doctor check (D93, D185). Deny blocks a command, ask requires approval, allow matches an allow rule and free matches no rule. The published-file guard and automatic safety check decide separately.",
   "commands": [
     {
       "command": "git push",
@@ -191,11 +191,11 @@
     },
     {
       "command": "gh api repos/ray-manaloto/dotfiles-v2/pulls/564/comments/4813459899/replies -f body=hi",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api repos/ray-manaloto/dotfiles-v2/issues/564/comments -f body=hi",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh issue comment 564 --body hi",
@@ -338,31 +338,31 @@
     },
     {
       "command": "gh api repos/x/y -X POST",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api repos/x/y -XPOST",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api repos/x/y --method DELETE",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api repos/x/y -f a=b",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api repos/x/y -F a=@f",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api repos/x/y --field a=b",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api repos/x/y --raw-field a=b",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh api repos/x/actions/secrets/N --input f.json",
@@ -370,15 +370,15 @@
     },
     {
       "command": "gh api -X GET repos/x/y",
-      "verdict": "ask"
+      "verdict": "free"
     },
     {
       "command": "gh api -f a=b repos/x/y",
-      "verdict": "ask"
+      "verdict": "free"
     },
     {
       "command": "gh api --method PUT repos/x/y",
-      "verdict": "ask"
+      "verdict": "free"
     },
     {
       "command": "bash -lc 'git push'",
@@ -708,7 +708,7 @@
     },
     {
       "command": "gh api repos/x/y/issues -X POST -f title=t",
-      "verdict": "ask"
+      "verdict": "allow"
     },
     {
       "command": "gh -R o/r release create v1",
@@ -790,13 +790,13 @@
     },
     {
       "command": "gh pr edit 12 --body-file /tmp/body.md",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "The gh-flag-guard hook checks the file path before publication (D185)."
     },
     {
       "command": "gh issue create --title t --body-file /tmp/b.md",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "The gh-flag-guard hook checks the file path before publication (D185)."
     },
     {
       "command": "gh run rerun 123 --failed",
@@ -834,18 +834,23 @@
     },
     {
       "command": "gh api repos/ray-manaloto/knowledge-base-v2/pulls/229/comments/4813459899/replies --input /tmp/reply.json",
-      "verdict": "ask",
-      "reason": "Raw gh api writes ask (lead ruling 2026-12-19): they would bypass the merge and repo-admin exclusion; replies use gh:reply."
+      "verdict": "allow",
+      "reason": "Auto mode evaluates this API request (D185)."
     },
     {
       "command": "gh api -X PUT repos/o/r/pulls/5/merge",
-      "verdict": "ask",
-      "reason": "Raw gh api writes ask; an API merge would bypass the auto-mode check."
+      "verdict": "free",
+      "reason": "Auto mode evaluates this API request (D185)."
+    },
+    {
+      "command": "gh api graphql -f 'query={viewer{__typename}}'",
+      "verdict": "free",
+      "reason": "A GraphQL read needs a field flag and has no managed ask (D185)."
     },
     {
       "command": "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'",
-      "verdict": "ask",
-      "reason": "Raw gh api writes ask."
+      "verdict": "free",
+      "reason": "Auto mode evaluates this API request (D185)."
     },
     {
       "command": "gh pr merge 1 --merge",
@@ -969,13 +974,13 @@
     },
     {
       "command": "gh issue comment 1 --body-file secret.txt",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "The gh-flag-guard hook checks the file path before publication (D185)."
     },
     {
       "command": "gh issue comment 1 --body-file=secret.txt",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "The gh-flag-guard hook checks the file path before publication (D185)."
     },
     {
       "command": "gh issue comment 1 -wF secret.txt",
@@ -994,13 +999,13 @@
     },
     {
       "command": "gh issue create --recover secret.json",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "The gh-flag-guard hook checks the file path before publication (D185)."
     },
     {
       "command": "gh issue edit 1 --body-file secret.txt",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "The gh-flag-guard hook checks the file path before publication (D185)."
     },
     {
       "command": "gh pr comment 1 -F secret.txt",
@@ -1014,13 +1019,13 @@
     },
     {
       "command": "gh pr create --recover secret.json",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "The gh-flag-guard hook checks the file path before publication (D185)."
     },
     {
       "command": "gh pr edit 1 --body-file secret.txt",
-      "verdict": "ask",
-      "reason": "Publishes a local file's bytes; never auto-allowed (security review of #1059)."
+      "verdict": "allow",
+      "reason": "The gh-flag-guard hook checks the file path before publication (D185)."
     },
     {
       "command": "gh pr review 1 --comment -F secret.txt",
@@ -1056,38 +1061,38 @@
     },
     {
       "command": "gh api repos/o/r/git/refs/heads/x -iXDELETE",
-      "verdict": "ask",
-      "reason": "A bundled write flag after -i (gh api's only boolean short flag) is still a write; asked (security review of #1059)."
+      "verdict": "allow",
+      "reason": "Bundled flags have no dedicated API write deny. Auto mode evaluates the command (D185)."
     },
     {
       "command": "gh api repos/o/r/pulls/1/merge -iXPUT",
-      "verdict": "ask",
-      "reason": "A bundled write flag after -i (gh api's only boolean short flag) is still a write; asked (security review of #1059)."
+      "verdict": "allow",
+      "reason": "Bundled flags have no dedicated API write deny. Auto mode evaluates the command (D185)."
     },
     {
       "command": "gh api repos/o/r/contents/f -iXPUT",
-      "verdict": "ask",
-      "reason": "A bundled write flag after -i (gh api's only boolean short flag) is still a write; asked (security review of #1059)."
+      "verdict": "allow",
+      "reason": "Bundled flags have no dedicated API write deny. Auto mode evaluates the command (D185)."
     },
     {
       "command": "gh api repos/o/r/issues -ifa=b",
-      "verdict": "ask",
-      "reason": "A bundled write flag after -i (gh api's only boolean short flag) is still a write; asked (security review of #1059)."
+      "verdict": "allow",
+      "reason": "Bundled flags have no dedicated API write deny. Auto mode evaluates the command (D185)."
     },
     {
       "command": "gh api repos/o/r/issues -iiFa=@secret.txt",
-      "verdict": "ask",
-      "reason": "A bundled write flag after -i (gh api's only boolean short flag) is still a write; asked (security review of #1059)."
+      "verdict": "allow",
+      "reason": "Bundled flags have no dedicated API write deny. Auto mode evaluates the command (D185)."
     },
     {
       "command": "gh api -iXDELETE repos/o/r/git/refs/heads/x",
-      "verdict": "ask",
-      "reason": "A bundled write flag after -i (gh api's only boolean short flag) is still a write; asked (security review of #1059)."
+      "verdict": "free",
+      "reason": "Bundled flags have no dedicated API write deny. Auto mode evaluates the command (D185)."
     },
     {
       "command": "gh api repos/o/r -iHAccept:x",
-      "verdict": "ask",
-      "reason": "A bundled write flag after -i (gh api's only boolean short flag) is still a write; asked (security review of #1059)."
+      "verdict": "allow",
+      "reason": "Bundled flags have no dedicated API write deny. Auto mode evaluates the command (D185)."
     },
     {
       "command": "gh api repos/o/r/pulls/1 -i",
