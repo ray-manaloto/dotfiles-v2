@@ -161,6 +161,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
     doctor_fails = case in {"doctor-fails", "watch-doctor-fails"}
     dot_drift = case in {"dotfiles-drift", "self-resume"}
     self_land = case.startswith("self-")
+    resume = case in {"self-resume", "self-notify", "self-sync-retry"}
     origin = tmp_path / "origin"
     main = tmp_path / "main"
     feature = tmp_path / "feature"
@@ -501,7 +502,10 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         return
     if self_land:
         result_dir = tmp_path / "state/dotfiles-v2/land"
-        record = json.loads((result_dir / "1.json").read_text())
+        journal = result_dir / "1.json"
+        # A refusal during --print-self-tab precedes journal creation.
+        assert journal.is_file(), (result.returncode, result.stderr)
+        record = json.loads(journal.read_text())
         trace = (result_dir / "1.log").read_text()
         if case == "self-auth-fails":
             assert result.returncode and record["status"] == "failed"
@@ -516,7 +520,7 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
                     text=True,
                 )
                 assert retry.returncode and feature.exists() and not stopped.exists()
-                current = json.loads((result_dir / "1.json").read_text())
+                current = json.loads(journal.read_text())
                 assert ("--force-live-tabs" in current["args"]) == (force == "true")
             return
         if case == "self-launch-fails":
@@ -524,8 +528,9 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
             assert record["status"] == "failed" and record["error"] in trace
             assert "report lead failed" in hc_log.read_text()
             return
-        if case in {"self-resume", "self-notify", "self-sync-retry"}:
-            assert result.returncode and not feature.exists(), (record, trace)
+        if resume:
+            assert result.returncode, trace
+            assert not feature.exists(), trace
             if case == "self-resume":
                 assert record["status"] == "failed" and "dotfiles not in sync" in trace
                 assert "report lead failed" in hc_log.read_text()
@@ -549,17 +554,17 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
                 )
                 assert result.returncode == 0, result.stderr
             assert hc_log.read_text().count("kill t2") == 1
-            record = json.loads((result_dir / "1.json").read_text())
+            record = json.loads(journal.read_text())
             assert record["status"] == "success" and not record.get(
                 "notification_error"
             )
-            assert "report lead success" in hc_log.read_text()
-            return
-        assert record["status"] == "success", (record, trace)
-        assert record["learn_verified"] and "Starting land #1" in trace
+            assert record["sync_triggered"]
+        else:
+            assert record["status"] == "success", (record, trace)
+            assert record["learn_verified"] and "Starting land #1" in trace
+            result.stdout += trace
+            result.stderr += trace
         assert "report lead success" in hc_log.read_text()
-        result.stdout += trace
-        result.stderr += trace
 
     assert git("-C", str(main), "rev-parse", "HEAD") == local_head
     assert git("-C", str(main), "rev-parse", "origin/main") == merged
@@ -582,6 +587,9 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         assert set(receipt["targets"]) == {"mac", "pc", "ctr-pc", "ctr-mac", "vm"}
         if case in {"self-land", "in-sync"}:
             assert receipt["targets"]["ctr-pc"]["status"] == "held"
+        if resume:
+            # The resume can return while the detached sync still owns the fixture.
+            return
     if ahead:
         assert not lockstep_state.exists()  # a refused land triggers nothing
         assert result.returncode == 3, result.stdout + result.stderr
