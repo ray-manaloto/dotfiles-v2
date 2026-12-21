@@ -2060,15 +2060,17 @@ _DISPOSITIONS = """
 query($branch: String!, $base: String!, $endCursor: String) {
   repository(owner: "ray-manaloto", name: "dotfiles-v2") {
     ref(qualifiedName: "refs/heads/main") { target { oid } }
-    pullRequests(first: 2, states: OPEN, headRefName: $branch, baseRefName: $base) {
-      nodes {
-        number state isCrossRepository headRefName baseRefName
-        comments(first: 100, after: $endCursor) {
-          nodes {
-            author { __typename login ... on User { databaseId } }
-            body lastEditedAt isMinimized
+    branch: ref(qualifiedName: $branch) {
+      associatedPullRequests(first: 2, states: OPEN, baseRefName: $base) {
+        nodes {
+          number state isCrossRepository headRefName baseRefName
+          comments(first: 100, after: $endCursor) {
+            nodes {
+              author { __typename login ... on User { databaseId } }
+              body lastEditedAt includesCreatedEdit isMinimized
+            }
+            pageInfo { hasNextPage endCursor }
           }
-          pageInfo { hasNextPage endCursor }
         }
       }
     }
@@ -2081,47 +2083,53 @@ _DISPOSITION = re.compile(
 )
 
 
-def _lead_dispositions(common_dir: Path, branch: str, head: str) -> set[str]:
-    """Read live owner comments only. Never reuse a disposition after edits or deletion."""
-    base = os.environ.get("DOTFILES_PR_BASE", "main")
+def _github_json(deadline: float, endpoint: str, *args: str) -> Any:
+    """Use the same time budget for comment lookup and all main replay proofs."""
+    timeout = deadline - time.monotonic()
+    if timeout <= 0:
+        raise TimeoutError
     proc = subprocess.run(
-        [
-            "gh",
-            "api",
-            "graphql",
-            "--hostname",
-            "github.com",
-            "--paginate",
-            "--slurp",
-            "-f",
-            f"query={_DISPOSITIONS}",
-            "-f",
-            f"branch={branch}",
-            "-f",
-            f"base={base}",
-        ],
+        ["gh", "api", endpoint, "--hostname", "github.com", *args],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
-        timeout=15,
+        timeout=timeout,
         check=True,
     )
-    pages = json.loads(
+    return json.loads(
         proc.stdout,
         object_pairs_hook=_strict_json_object,
         parse_constant=_reject_json_constant,
     )
+
+
+def _lead_dispositions(branch: str, head: str, blockers: dict[str, str]) -> set[str]:
+    """Read live owner comments only. Never reuse a disposition after edits or deletion."""
+    base = os.environ.get("DOTFILES_PR_BASE") or "main"
+    deadline = time.monotonic() + 15
+    pages = _github_json(
+        deadline,
+        "graphql",
+        "--paginate",
+        "--slurp",
+        "-f",
+        f"query={_DISPOSITIONS}",
+        "-f",
+        f"branch=refs/heads/{branch}",
+        "-f",
+        f"base={base}",
+    )
     if not isinstance(pages, list) or not pages:
         raise ValueError
-    cleared: set[str] = set()
+    proofs: dict[str, set[str]] = {}
     identity = None
     for index, page in enumerate(pages):
         repo = page["data"]["repository"]
         main = repo["ref"]["target"]["oid"]
-        (pr,) = repo["pullRequests"]["nodes"]
+        (pr,) = repo["branch"]["associatedPullRequests"]["nodes"]
         comments = pr["comments"]
         if (
-            page.get("errors")
+            "errors" in page
             or not re.fullmatch(r"[0-9a-f]{40}", main)
             or type(pr["number"]) is not int
             or (identity is not None and identity != (pr["number"], main))
@@ -2140,14 +2148,31 @@ def _lead_dispositions(common_dir: Path, branch: str, head: str) -> set[str]:
                 comment["author"]
                 != {"__typename": "User", "login": "sortakool", "databaseId": 1428022}
                 or comment["lastEditedAt"] is not None
+                or comment["includesCreatedEdit"] is not False
                 or comment["isMinimized"] is not False
             ):
                 continue
             match = _DISPOSITION.fullmatch(comment["body"])
-            if not match or match[2] != head or not match[4].strip():
-                continue
-            if match[3] == main or _commit_exists(common_dir, match[3], main):
-                cleared.add(match[1])
+            if match and match[1] in blockers and match[2] == head and match[4].strip():
+                proofs.setdefault(match[3], set()).add(match[1])
+    cleared = proofs.pop(main, set())
+    for replay, ids in proofs.items():
+        if ids <= cleared:
+            continue
+        # GitHub may have advanced since our last fetch. Ask about the two
+        # immutable commits instead of treating a missing local object as a veto.
+        comparison = _github_json(
+            deadline,
+            f"repos/ray-manaloto/dotfiles-v2/compare/{replay}...{main}?per_page=1",
+        )
+        if "errors" in comparison:
+            raise ValueError
+        if (
+            comparison["base_commit"]["sha"] == replay
+            and comparison["merge_base_commit"]["sha"] == replay
+            and comparison["status"] == "ahead"
+        ):
+            cleared.update(ids)
     return cleared
 
 
@@ -2187,22 +2212,30 @@ def _prepush_blockers(entry: dict[str, Any]) -> dict[str, str]:
 
 def _restored_at_cap(common_dir: Path, base: str, head: str, tree: str) -> bool:
     """A legacy cap may have overwritten T's findings with U's when T returned."""
+    if not _commit_exists(common_dir, base, head):
+        raise ValueError
     rc, history = _git_output(
         common_dir,
         "log",
-        "--first-parent",
-        "--format=%T",
+        "--ancestry-path",
+        "--topo-order",
+        "--format=%H %T %P",
         "--no-show-signature",
         f"{base}..{head}",
     )
-    trees = iter(history.splitlines())
-    if rc or next(trees, None) != tree:
+    if rc or not history:
         raise ValueError
-    # Adjacent message-only commits reuse the review. A return after a different
-    # tree is indistinguishable from the lost-finding case without a fresh review.
-    for previous in trees:
+    # Children precede parents, including on merge paths. A parent with this
+    # tree and a different child proves T -> U -> T. Adjacent T commits are safe.
+    changed_children: set[str] = set()
+    for index, row in enumerate(history.splitlines()):
+        commit, previous, *parents = row.split()
+        if index == 0 and previous != tree:
+            raise ValueError
         if previous != tree:
-            return tree in trees
+            changed_children.update(parents)
+        elif commit in changed_children:
+            return True
     return False
 
 
@@ -2243,14 +2276,19 @@ def _prepush_review_problems(
                 r"[0-9a-f]{40}:(?:[0-9a-f]{40}|none)", entry["key"]
             ):
                 raise ValueError
+            findings = _prepush_blockers(entry)
             if tree != tree_sha:
                 continue
             matched = True
-            for fid, label in _prepush_blockers(entry).items():
+            if entry.get("partial"):
+                # The writer counted more finding headers than it could parse.
+                # No disposition can name the missing findings.
+                return [f"{refused} (partial review needs a complete retry)"]
+            for fid, label in findings.items():
                 blockers[fid] = f"record {index}, {label}"
             if entry["status"] == "cap-reached":
                 capped.add(base)
-        if not blockers and any(
+        if any(
             _restored_at_cap(common_dir, base, local_sha or remote_ref, tree_sha)
             for base in capped
         ):
@@ -2267,7 +2305,7 @@ def _prepush_review_problems(
         return [f"{refused} (open P0/P1 without an exact head)"]
     cleared: set[str] = set()
     try:
-        cleared = _lead_dispositions(common_dir, branch, local_sha)
+        cleared = _lead_dispositions(branch, local_sha, blockers)
     except (
         OSError,
         subprocess.SubprocessError,
