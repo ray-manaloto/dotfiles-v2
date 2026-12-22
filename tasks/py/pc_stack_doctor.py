@@ -67,6 +67,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/etc/docker/daemon.json",
     "file:/etc/systemd/system/acu-trial.service",
     "file:/etc/modules-load.d/nct6775.conf",
+    "file:/etc/snapper/configs/root",
     "file:/etc/systemd/system/h1-pump-full.service",
     "file:/etc/systemd/system/h1-radfan-curve.service",
     "file:/etc/systemd/system/hw-heartbeat.service",
