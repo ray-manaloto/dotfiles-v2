@@ -98,7 +98,7 @@ timeout = "60s"
 hint = "Stop the local server with `agentsview daemon stop`, then run `mise -C ~ run hub:sync-clients`. See docs/agentsview-hub.md. Details: `mise run doctor:explain agentsview-pc-only`."
 
 [doctor.checks.pc-updates-current]
-description = "pc is current (D121-D125, D189): nightly updates are not paused after a failed one, the pc-update timers and the tracked runner Dockerfile are declared, and no relevant update (kernel, firmware, drivers, container runtime, tailscale, mise, Omarchy, security advisory) has been pending past one nightly window plus 6 h, and no reboot has been owed for 24 h; the live read of the pc detector state is skipped in CI and repo scope"
+description = "pc is current (D121-D125, D195): nightly updates are not paused after a failed one, the pc-update timers and the tracked runner Dockerfile are declared, and no relevant update (kernel, firmware, drivers, container runtime, tailscale, mise, Omarchy, security advisory) has been pending past one nightly window plus 6 h, and no reboot has been owed for 24 h; the live read of the pc detector state is skipped in CI and repo scope"
 run = "python3 -I -B tasks/py/doctor_checks.py pc-updates-current"
 timeout = "60s"
 hint = "When paused, check pc first: `mise run pc:update` resumes and replaces the only snapshot. Run `mise run pc:update --plan` to see what is pending, `mise run pc:update` to update now, or `mise run pc:apply-system --apply` when the detector never ran. Details: `mise run doctor:explain pc-updates-current`."

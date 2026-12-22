@@ -597,7 +597,7 @@ pc keeps one root snapshot (#1102) until omacom/omarchy#23872 keeps Docker data 
 `mise run pc:apply-system --apply`.
 
 `omarchy update` takes its snapshot first and then removes the older one. A retry after a failed update would therefore
-delete the last good snapshot, so the nightly runs pause instead (D189):
+delete the last good snapshot, so the nightly runs pause instead (D195):
 
 - The nightly runs pause when `last-report.json` shows a failed run whose `omarchy-update` step failed, or that was cut off
   (`update-failed`) before that step was recorded. An unreadable report pauses too. A missing one does not: no run has
@@ -606,8 +606,10 @@ delete the last good snapshot, so the nightly runs pause instead (D189):
   after it. The notice reports those, and the next try waits 20 hours.
 - To resume, check pc and roll back first if you need the snapshot. Then run `mise run pc:update`. Only a run that does the
   update step ends the pause: a refused or busy run, or one that only recovers a dead run or reboots, keeps it.
-- Known limits: a run killed while it drains, or after a good update but before its report, also pauses. An update that
-  ends ok but leaves a broken system does not.
+- Known limits: a run killed while it drains, or after a good update but before its report, also pauses. So does the
+  recovery of a run that stopped before its update and could not start everything again. While `run.json` exists, the
+  doctor row does not show a pause; the notice does. A run refused at preflight after a hard stop deletes `run.json`, and
+  the pause with it. An update that ends ok but leaves a broken system does not pause.
 
 The schedules are mise-declared systemd user timers <!-- env-policy: ok only the Mac host and VM declare the launchd job that keeps a pitchfork supervisor running, a mechanism --> like `host-reclaim` and `harness-upgrade`. Apply them with
 `mise run pc:apply-system --apply` (add `--allow-runner-change` for the runner Dockerfile).
