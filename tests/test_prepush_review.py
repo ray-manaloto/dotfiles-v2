@@ -482,6 +482,11 @@ def test_an_unproven_codex_review_blocks_the_push(
     [
         None,  # not installed
         ["fail", 1, "Error: Not logged in. Run `codex login` or set CODEX_API_KEY.\n"],
+        [
+            "fail",
+            1,
+            "warning: Untrusted project\nError: Not logged in. Run `codex login`\n",
+        ],
         {"code": 1, "stop": "unexpected status 401 Unauthorized: token is expired."},
         {
             "code": 1,

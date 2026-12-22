@@ -38,9 +38,10 @@ TIMEOUT_S = 600
 BLOCKING = ("P0", "P1")
 # Codex's own texts (protocol/src/error.rs and login/src/auth/manager.rs in codex-rs, 0.179.0). A bare 429 is not confirmed depletion.
 UNAVAILABLE = re.compile(
-    r"(?:Error: )?Not logged in|unexpected status 401|Your access token could not be refreshed"
+    r"^(?:(?:Error: )?Not logged in|unexpected status 401|Your access token could not be refreshed"
     r"|You['\u2019]ve (?:hit your usage|reached your spend) limit|To use Codex with your ChatGPT plan"
-    r"|Your workspace is out of credits|You hit your spend cap|Quota exceeded\.|Your API \w+ has reached its spend limit"
+    r"|Your workspace is out of credits|You hit your spend cap|Quota exceeded\.|Your API \w+ has reached its spend limit)",
+    re.M,  # a warning may be printed before the error
 )
 # Claude /code-review: the reviewer pass pr:ship runs. Keep CLAUDE_LEVEL equal to `review.level` in
 # .claude/code-review/eval/config.yaml (doctor check review-md-eval), so the eval measures this exact reviewer.
@@ -214,7 +215,7 @@ def run_codex(
                 if failed
                 else err.decode(errors="replace").strip()
             )
-            if stop := UNAVAILABLE.match(text):
+            if stop := UNAVAILABLE.search(text):
                 return [], f"Codex could not run: {stop[0]}", False
         need(not code, f"codex exited {code}")
         notes = [str(i.get("message"))[:15] for i in items]
