@@ -84,6 +84,13 @@ def _read(path: Path) -> bytes | None:
     return path.read_bytes()
 
 
+def _is_distro(entry: Path) -> bool:
+    """Omarchy recreates links to its bundled skills in every harness directory."""
+    return entry.is_symlink() and "/omarchy/default/agents/skills/" in os.readlink(
+        entry
+    )
+
+
 def _verify_files(home: Path, root: Path, lock: bytes) -> None:
     # Only parse the byte-pinned renderer's hash lines. Bootstrap runs before
     # the repo's Python dependencies are installed.
@@ -100,6 +107,10 @@ def _verify_files(home: Path, root: Path, lock: bytes) -> None:
                 continue
             expected = files.pop(item.relative_to(home).as_posix(), None)
             if not expected:
+                if item.parent == root and _is_distro(item):
+                    continue
+                if item.name == ".DS_Store" and _read(item) is not None:
+                    continue
                 raise InventoryRefusal(f"unexpected Gemini skill entry {item}")
             data = _read(item)
             if data is None or hashlib.sha256(data).hexdigest() != expected:
@@ -121,9 +132,7 @@ def _retire(root: Path, shared: Path, cleanup: bool) -> None:
         raise InventoryRefusal(f"unexpected Gemini skills file {root}")
     distro = False
     for entry in root.iterdir():
-        if entry.is_symlink() and "/omarchy/default/agents/skills/" in os.readlink(
-            entry
-        ):
+        if _is_distro(entry):
             distro = True
         elif not cleanup or (entry not in legacy and entry.name != ".DS_Store"):
             raise InventoryRefusal(f"unverified Gemini skill {entry}")
@@ -162,7 +171,10 @@ def manage(home: Path, *, cleanup: bool = False) -> None:
         return
     spec_ok = manifest is not None and hashlib.sha256(manifest).hexdigest() == _MANIFEST
     lock_ok = lock is not None and hashlib.sha256(lock).hexdigest() == _LOCK
-    if root_mode is None and not (spec_ok or lock_ok):
+    if not (spec_ok or lock_ok) and (
+        root_mode is None
+        or (stat.S_ISDIR(root_mode) and all(map(_is_distro, root.iterdir())))
+    ):
         return  # Unrelated APM project with no Antigravity deployment.
     if not spec_ok or lock is None or not lock_ok:
         raise InventoryRefusal("unverified shared APM manifest or lock")

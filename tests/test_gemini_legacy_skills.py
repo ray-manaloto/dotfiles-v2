@@ -106,8 +106,20 @@ def test_pinned_inventory_requires_every_vendor_file(
         gemini.manage(tmp_path, cleanup=cleanup)
     assert skill.read_bytes() == b"altered"
     skill.write_bytes(data)
+    distro = skill.parents[1] / "omarchy"
+    distro.symlink_to("/x/omarchy/default/agents/skills/omarchy")
+    (skill.parent / ".DS_Store").write_text("finder")
     gemini.manage(tmp_path, cleanup=cleanup)
-    assert skill.read_bytes() == data
+    assert skill.read_bytes() == data and distro.is_symlink()
+
+    # Distro links alone are no deployment, so an unrelated APM project is fine.
+    (base / "apm.yml").write_text("name: unrelated\n")
+    (base / "apm.lock.yaml").unlink()
+    with pytest.raises(ValueError, match="unverified shared APM"):
+        gemini.manage(tmp_path, cleanup=cleanup)
+    skill.parent.rename(tmp_path / "saved")
+    gemini.manage(tmp_path, cleanup=cleanup)
+    assert distro.is_symlink()
 
 
 def test_refusal_preserves_skills_and_allows_later_dotfiles(tmp_path: Path) -> None:
