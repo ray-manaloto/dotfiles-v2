@@ -226,6 +226,13 @@ def _no_inherited_launcher_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_lock_reaping(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Every test, `real_home` ones included: lockstep_sync.reap_locks would otherwise reap git locks in the real
+    # checkout the suite runs from (#1117). A reaper test that drives the entry point removes it on a scratch repo.
+    monkeypatch.setenv("DOTFILES_LOCK_REAPER", "0")
+
+
+@pytest.fixture(autouse=True)
 def _isolated_home(
     request: pytest.FixtureRequest,
     tmp_path_factory: pytest.TempPathFactory,

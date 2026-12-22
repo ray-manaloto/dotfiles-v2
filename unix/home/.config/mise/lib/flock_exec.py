@@ -1,6 +1,6 @@
 """Run a command while holding a named per-host advisory lock (stdlib only).
 
-    python3 -I -B flock_exec.py [--wait SECONDS] NAME -- COMMAND [ARG...]
+    python3 -I -B flock_exec.py [--wait SECONDS] [--lock-dir DIR] NAME -- COMMAND [ARG...]
 
 macOS ships no flock(1), so mutating sync tasks take `fcntl.flock` through this helper. This process
 keeps the lock descriptor and runs COMMAND as a child that never inherits it (`close_fds`), so the
@@ -28,14 +28,17 @@ from pathlib import Path
 BUSY = 75
 
 
-def lock_path(name: str) -> Path:
+def lock_path(name: str, lock_dir: Path | None = None) -> Path:
+    """`<lock_dir>/<name>.lock`; by default `$XDG_STATE_HOME/dotfiles-v2/<name>.lock`."""
+    if lock_dir is not None:
+        return lock_dir / f"{name}.lock"
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
     return state / "dotfiles-v2" / f"{name}.lock"
 
 
-def acquire(name: str, wait: float) -> int:
+def acquire(name: str, wait: float, lock_dir: Path | None = None) -> int:
     """Open the lock file and take LOCK_EX; return the (non-inheritable) fd, or -1 when still busy."""
-    path = lock_path(name)
+    path = lock_path(name, lock_dir)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     deadline = time.monotonic() + wait
@@ -57,18 +60,27 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--wait", type=float, default=0.0, help="seconds to wait for the lock"
     )
+    ap.add_argument(
+        "--lock-dir",
+        type=Path,
+        help="directory of the lock file (default $XDG_STATE_HOME/dotfiles-v2); must be absolute",
+    )
     ap.add_argument("name", help="lock name, [A-Za-z0-9._-]+")
     ap.add_argument("command", nargs=argparse.REMAINDER)
     args = ap.parse_args(argv)
     if not math.isfinite(args.wait) or args.wait < 0:
         ap.error("--wait must be a finite, non-negative number of seconds")
     cmd = args.command[1:] if args.command[:1] == ["--"] else args.command
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", args.name) or not cmd:
+    if (
+        not re.fullmatch(r"[A-Za-z0-9._-]+", args.name)
+        or not cmd
+        or (args.lock_dir is not None and not args.lock_dir.is_absolute())
+    ):
         ap.print_usage(sys.stderr)
         return 2
-    if acquire(args.name, args.wait) < 0:
+    if acquire(args.name, args.wait, args.lock_dir) < 0:
         sys.stderr.write(
-            f"flock_exec: {args.name} is busy (another run holds {lock_path(args.name)})\n"
+            f"flock_exec: {args.name} is busy (another run holds {lock_path(args.name, args.lock_dir)})\n"
         )
         return BUSY
     # Handlers go in before COMMAND starts; a signal that lands before the child exists is held and

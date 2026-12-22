@@ -46,24 +46,34 @@ RETRY_AFTER_HOURS = 6
 MAX_AGE_HOURS = 26
 TAIL_LINES = 5
 
-# (task, takes the --apply mode flag, one-line fix shown by the doctor row when the step fails)
-STEPS: tuple[tuple[str, bool, str], ...] = (
+# (task, apply flag, preview flag, one-line fix shown by the doctor row on failure)
+STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
     (
         "host:prune",
-        True,
+        "--apply",
+        None,
         "run `mise run host:prune --apply` and fix the first ERROR/FAILED/BLOCKED line; mise cache entries another user owns "
         "are a WARN line, not a failure, and the mise-cache-writable doctor row prints their sudo chown fix",
     ),
     (
         "maintenance:agentsview-retention",
-        True,
+        "--apply",
+        None,
         "restart the agentsview daemon with `mise run agentsview:maintenance --apply` "
         "(stops the daemon, prunes, compacts and restarts it), then re-run `mise run maintenance:daily --apply`",
     ),
     (
+        # The reaper applies by default. A preview must explicitly forbid removal.
+        "host:lock-reap",
+        None,
+        "--check",
+        "run `mise run host:lock-reap --check` to diagnose the failure, then retry `mise run maintenance:daily --apply`",
+    ),
+    (
         # Read-only in every mode: a narrowed or expired owner login fails the run the day it happens.
         "gh:login-check",
-        False,
+        None,
+        None,
         "run `mise run gh:login-check` and follow its hint (assets/gh-scopes.json lists the required scopes)",
     ),
 )
@@ -196,10 +206,10 @@ def gate(
     )
 
 
-def _run_step(task: str, mode: str, takes_mode: bool) -> tuple[int, list[str], float]:
+def _run_step(task: str, flag: str | None) -> tuple[int, list[str], float]:
     argv = ["mise", "run", task]
-    if takes_mode and mode == "apply":
-        argv.append("--apply")
+    if flag is not None:
+        argv.append(flag)
     tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
     started = time.monotonic()
     try:
@@ -250,8 +260,9 @@ def run(mode: str, scheduled: bool, preferred_hour: int, log: Path) -> int:
     started_ns = time.time_ns()
     steps: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
-    for task, takes_mode, fix in STEPS:
-        rc, tail, seconds = _run_step(task, mode, takes_mode)
+    for task, apply_flag, preview_flag, fix in STEPS:
+        flag = apply_flag if mode == "apply" else preview_flag
+        rc, tail, seconds = _run_step(task, flag)
         if rc != 0:
             errors.append(
                 {

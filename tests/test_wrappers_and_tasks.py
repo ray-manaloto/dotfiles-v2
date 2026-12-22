@@ -1636,14 +1636,17 @@ def test_host_reclaim_all_rejects_enforce_cap_without_scheduled(
     assert not log.exists()  # rejected before the fan-out
 
 
-def test_maintenance_daily_scheduled_applies_both_leaves(tmp_path: Path) -> None:
-    """--scheduled is the schedule's entry point: with no recorded success it applies both leaves and records the run."""
+def test_maintenance_daily_scheduled_applies_all_leaves(tmp_path: Path) -> None:
+    """With no recorded success, --scheduled applies all leaves and records the run."""
     bin_stub, home, log = _daily_env(tmp_path)
     proc = _run_daily(bin_stub, home, {})
     assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune --apply" in lines
     assert "run maintenance:agentsview-retention --apply" in lines
+    assert [line for line in lines if "host:lock-reap" in line] == [
+        "run host:lock-reap"
+    ]
     assert "run gh:login-check" in lines
     record = json.loads(
         (home / ".local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl")
@@ -1670,15 +1673,17 @@ def test_maintenance_daily_scheduled_skips_after_a_recent_success(
     assert not log.exists()
 
 
+@pytest.mark.parametrize("failed_task", ["host:prune", "host:lock-reap"])
 def test_maintenance_daily_records_a_failed_leaf_and_runs_the_rest(
     tmp_path: Path,
+    failed_task: str,
 ) -> None:
     """One failing leaf fails the run, the other leaves still run, and the record names the failed step."""
     bin_stub, home, log = _daily_env(tmp_path)
     _make_stub(
         bin_stub,
         "mise",
-        f'printf "%s\\n" "$*" >> "{log}"\ncase "$*" in *host:prune*) echo "mise ERROR denied" >&2; exit 1 ;; esac\nexit 0',
+        f'printf "%s\\n" "$*" >> "{log}"\ncase "$*" in *{failed_task}*) echo "mise ERROR denied" >&2; exit 1 ;; esac\nexit 0',
     )
     proc = _run_daily(bin_stub, home, {})
     assert proc.returncode == 1
@@ -1692,21 +1697,24 @@ def test_maintenance_daily_records_a_failed_leaf_and_runs_the_rest(
     )
     assert record["outcome"] == "failed"
     assert record["errors"] == [
-        {"code": "STEP_FAILED", "step": "host:prune", "message": "mise ERROR denied"}
+        {"code": "STEP_FAILED", "step": failed_task, "message": "mise ERROR denied"}
     ]
 
 
-@pytest.mark.parametrize("flag", ["usage_scheduled", "usage_apply"])
+@pytest.mark.parametrize(
+    ("scheduled", "apply"), [("true", "false"), ("false", "true"), ("true", "true")]
+)
 def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
-    tmp_path: Path, flag: str
+    tmp_path: Path, scheduled: str, apply: str
 ) -> None:
-    """--dry-run is explicit: with --scheduled or --apply it still previews both leaves."""
+    """--dry-run overrides --scheduled and --apply, including the reaper's apply default."""
     bin_stub, home, log = _daily_env(tmp_path)
     proc = _run_daily(
         bin_stub,
         home,
         {
-            flag: "true",
+            "usage_scheduled": scheduled,
+            "usage_apply": apply,
             "usage_dry_run": "true",
         },
     )
@@ -1714,4 +1722,7 @@ def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune" in lines
     assert "run maintenance:agentsview-retention" in lines
+    assert [line for line in lines if "host:lock-reap" in line] == [
+        "run host:lock-reap --check"
+    ]
     assert not any("--apply" in line for line in lines), lines

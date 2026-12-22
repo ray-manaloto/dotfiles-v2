@@ -131,8 +131,9 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
 
 ### Maintenance umbrella
 
-`maintenance:daily` runs `host:prune --apply` and `maintenance:agentsview-retention --apply`
-(90-day agentsview retention, then `db compact`) on the fleet host. Where a running agentsview daemon owns the
+`maintenance:daily` runs `host:prune --apply`, `maintenance:agentsview-retention --apply`
+(90-day agentsview retention, then `db compact`) and `host:lock-reap` (kernel-proven lock cleanup, see "Lock reaper" in
+`docs/shipping/lockstep-sync.md`) on the fleet host. Where a running agentsview daemon owns the
 archive (the hub on `pc`), `session prune` cannot open it and agentsview has no prune through the daemon: the leaf
 prints `BLOCKED` and `DEFERRED until <date>`, prunes and compacts nothing, and an applying run fails once that date has passed
 (refs #1004; the deliberate run is `agentsview:maintenance --apply`, which stops and restarts the daemon). It also runs the read-only

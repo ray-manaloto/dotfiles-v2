@@ -31,8 +31,6 @@ keep=""    # long-running daemons this run stopped; restarted on success and on 
 stopped=0  # set once the first daemon is stopped
 oldpids="" # pids of the daemons this run stopped
 errf=""
-lock=""  # this run's lock file, removed on exit
-guard="" # the takeover guard while this run holds it
 
 tilde() { case "$1" in "${HOME}"/*) printf '%s/%s' '~' "${1#"${HOME}"/}" ;; *) printf '%s' "$1" ;; esac; }
 
@@ -84,13 +82,8 @@ on_exit() {
 			fi
 		done
 	fi
-	# Released last, after the restore, so a second refresh never starts between this run's stop and its recovery. Only
-	# while it is still this run's (its pid, or none yet if a signal came before the write).
-	[ -z "${guard}" ] || rm -f "${guard}"
-	if [ -n "${lock}" ]; then
-		owner="$(cat "${lock}" 2>/dev/null || true)"
-		if [ "${owner}" = "$$" ] || [ -z "${owner}" ]; then rm -f "${lock}"; fi
-	fi
+	# The refresh lock is released after this, when the flock_exec parent exits: a second refresh never starts between
+	# this run's stop and its recovery.
 	exit "${rc}"
 }
 trap on_exit EXIT
@@ -147,7 +140,7 @@ probe() {
 # calls, MISE_TASK_* and usage_* describe this task), keeping the shape a login shell's auto-start gives.
 clean_env() {
 	local n unset_args=""
-	for n in $(env | cut -d= -f1 | grep -E '^(MISE_TASK_[A-Z_]*|__MISE_[A-Z_]*|usage_[A-Za-z0-9_]*|MISE_PROJECT_ROOT|MISE_CONFIG_ROOT|MISE_ORIGINAL_CWD|MISE_LOCKED|MISE_YES)$' || true); do
+	for n in $(env | cut -d= -f1 | grep -E '^(MISE_TASK_[A-Z_]*|__MISE_[A-Z_]*|usage_[A-Za-z0-9_]*|DOTFILES_PITCHFORK_REFRESH_LOCKED|MISE_PROJECT_ROOT|MISE_CONFIG_ROOT|MISE_ORIGINAL_CWD|MISE_LOCKED|MISE_YES)$' || true); do
 		unset_args="${unset_args} -u ${n}"
 	done
 	# shellcheck disable=SC2086 # the names are identifiers; word splitting builds the -u list
@@ -212,74 +205,34 @@ if [ "${check}" = true ]; then
 fi
 # One mutating refresh per supervisor: a second one (a manual run while the sync runs this task) could start a daemon
 # between this run's drain and its restart, or restart the supervisor while this run restores daemons. The lock is a
-# file in the supervisor's own state dir (pitchfork's default: ~/.local/state on macOS, XDG_STATE_HOME on Linux), so
-# each dev container has its own. A run that finds it held waits (up to DOTFILES_PITCHFORK_LOCK_WAIT_S, default 600 s),
-# then probes again: the holder has usually refreshed the supervisor by then.
-# Created with bash's noclobber redirect (open O_CREAT|O_EXCL in bash itself), never `mkdir`: the uutils coreutils
-# mkdir in ubuntu 26.04 and later reports success to several concurrent callers (measured: 37 of 40 rounds).
+# kernel flock taken through flock_exec (lib/flock_exec.py, as host:trust does): this run re-enters itself as the child
+# of the lock holder, so the lock is held for the child's whole life, including its EXIT restore, and the kernel frees
+# it the moment the holder dies by any means. Nothing is ever stale and nothing is removed by age. A run that finds it
+# held waits up to DOTFILES_PITCHFORK_LOCK_WAIT_S (default 600 s), then probes again: the holder has usually refreshed
+# the supervisor by then. The lock file sits in the supervisor's own state dir (pitchfork's default: ~/.local/state on
+# macOS, XDG_STATE_HOME on Linux, or PITCHFORK_STATE_DIR), so every run against one supervisor takes the same lock and
+# each dev container has its own. It is supervisor-refresh.lock, not the old pid file refresh.lock, which an older copy
+# of this task may still create and delete. Known limits: an older copy of this task does not see this lock; and the
+# lock belongs to the flock_exec parent, so a SIGKILL that reaches only that parent (not the process group)
+# frees it while this child may still be restoring daemons. A group-wide kill, a timeout or Ctrl-C takes both.
 if [ "$(uname -s)" = Darwin ]; then
 	state_dir="${PITCHFORK_STATE_DIR:-${HOME}/.local/state/pitchfork}"
 else
 	state_dir="${PITCHFORK_STATE_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/pitchfork}"
 fi
-mkdir -p "${state_dir}" || fail "cannot create ${state_dir}"
-lockf="${state_dir}/refresh.lock"
-
-# Creates $1 exclusively, holding this run's pid; 1 when it exists.
-excl() { (set -C && echo "$$" >"$1") 2>/dev/null; }
-
-# A pid runs if kill -0 reaches it, or is refused for permission (it runs under another uid).
-alive() {
-	local err
-	err="$(kill -0 "$1" 2>&1)" && return 0
-	case "${err}" in *"not permitted"*) return 0 ;; esac
-	return 1
-}
-
-# Returns 0 (holder set) when the lock is stale: its holder is gone (a SIGKILLed run), it has no pid and is over a
-# minute old (killed between create and write), or it is over an hour old (its pid was reused; no refresh lasts that
-# long).
-stale_lock() {
-	holder="$(cat "${lockf}" 2>/dev/null || true)"
-	[ -e "${lockf}" ] || return 1
-	if [ -z "${holder}" ]; then
-		[ -n "$(find "${lockf}" -mmin +1 2>/dev/null)" ]
-	elif alive "${holder}"; then
-		[ -n "$(find "${lockf}" -mmin +60 2>/dev/null)" ]
+if [ -z "${DOTFILES_PITCHFORK_REFRESH_LOCKED:-}" ]; then
+	lock_helper="$(cd "$(dirname "$0")/../../lib" && pwd)/flock_exec.py"
+	[ -f "${lock_helper}" ] || fail "cannot find the lock helper $(tilde "${lock_helper}")"
+	mkdir -p "${state_dir}" || fail "cannot create ${state_dir}"
+	case "${state_dir}" in /*) ;; *) fail "the pitchfork state dir ${state_dir} is not absolute" ;; esac
+	echo "pitchfork-refresh: taking the refresh lock (waits up to ${lock_wait}s for another refresh)"
+	locked_rc=0
+	DOTFILES_PITCHFORK_REFRESH_LOCKED=1 python3 -I -B "${lock_helper}" --wait "${lock_wait}" --lock-dir "${state_dir}" supervisor-refresh -- "$0" "$@" || locked_rc=$?
+	if [ "${locked_rc}" = 75 ]; then
+		fail "another refresh still holds $(tilde "${state_dir}/supervisor-refresh.lock") after ${lock_wait}s; rerun once it ends"
 	fi
-}
-
-# Returns 0 with lock set once this run holds the lock; 1 with holder set while another run holds it. Only the owner's
-# release (its own pid) and a takeover remove the lock, and a takeover runs only under a second exclusive guard file
-# and re-checks staleness there, so two runs never both take over and a fresh lock is never removed.
-take_lock() {
-	holder=""
-	if excl "${lockf}"; then
-		lock="${lockf}"
-		return 0
-	fi
-	stale_lock || return 1
-	if ! excl "${lockf}.takeover"; then
-		# A guard left by a run killed inside it is cleared after a minute.
-		[ -z "$(find "${lockf}.takeover" -mmin +1 2>/dev/null)" ] || rm -f "${lockf}.takeover"
-		return 1
-	fi
-	guard="${lockf}.takeover"
-	if stale_lock; then rm -f "${lockf}"; fi
-	if excl "${lockf}"; then lock="${lockf}"; fi
-	rm -f "${guard}"
-	guard=""
-	[ -n "${lock}" ]
-}
-
-waited=0
-until take_lock; do
-	[ "${waited}" -lt "${lock_wait}" ] ||
-		fail "another refresh${holder:+ (pid ${holder})} still holds $(tilde "${lockf}") after ${lock_wait}s; rerun once it ends"
-	[ "${waited}" -gt 0 ] || echo "pitchfork-refresh: waiting for another refresh${holder:+ (pid ${holder})} to end"
-	sleep 2
-	waited=$((waited + 2))
-done
+	exit "${locked_rc}"
+fi
 # The other run may have refreshed while this one waited.
 probe
 if [ "${sup_status}" = down ]; then

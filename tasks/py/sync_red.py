@@ -112,8 +112,14 @@ def _running(state: Path) -> dict:
 def verdict(state: Path | None = None, running: bool | None = None) -> dict:
     """Read the caller's origin. The sanctioned task itself runs from a git-free export."""
     state = state or lockstep_sync.state_dir(False)
-    if running or (running is None and lockstep_sync.runner_active()):
-        return _running(state)
+    try:
+        if running or (running is None and lockstep_sync.runner_active()):
+            return _running(state)
+    except lockstep_sync.RunnerStateUnknown as exc:
+        return {
+            "kind": "unreadable",
+            "detail": f"{lockstep_sync.runner_unknown_line(exc)} ({_current_holds()})",
+        }
     try:
         row = _latest(state)
         head = None

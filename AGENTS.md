@@ -43,7 +43,7 @@ enforced by an `hk` step or a `mise` doctor check.
   `ROADMAP.md` stays the sole-writer tracked milestone index on `main`.
 - **Port ledger:** Check `docs/port-ledger.json` (`mise run ports:check`)
   before building anything ported from a sunset repo; update it in the same PR.
-- **Scheduled maintenance:** `maintenance:daily` applies `host:prune` and 90-day
+- **Scheduled maintenance:** `maintenance:daily` applies `host:prune`, `host:lock-reap` and 90-day
   agentsview retention once a day, preferring `DOTFILES_MAINTENANCE_HOUR` (default 04:00 local;
   hourly triggers on Mac/VM pitchfork and the pc timer; it runs when the last success is 20h+ old and
   before the latest slot, so a missed slot catches up), records each run, and the doctor rows

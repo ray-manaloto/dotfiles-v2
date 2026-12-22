@@ -131,12 +131,24 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   The merge is never killed mid-write: a SIGTERM or Ctrl-C (a pitchfork restart, a lease kill) waits for it to finish,
   then stops the run, so no stale `index.lock` or half-written tree is left. A stale `index.lock` found later is named in
   the refusal.
+- **Lock reaper:** `unix/home/.config/mise/lib/lock_reaper.py` runs at the start of every foreground lock-step `run`
+  and of every background runner (started by `sync:all --trigger`, `pr:land` and the `sync-watch` cron), before the
+  sync starts git (never for `--status`, never in a guest), and at the start of `pr:land`, and `maintenance:daily` runs it as `host:lock-reap` (owner ruling
+  2026-12-20, #1117). It removes only what the kernel proves unheld: `lease sweep`; a git `index.lock`, `HEAD.lock`,
+  `ORIG_HEAD.lock`, `packed-refs.lock` or `refs/**/*.lock` older than an hour that no process has open while no git
+  process runs in that repo (kept whenever the process view is incomplete: `/proc` with `hidepid`, or a git pid that
+  `ps` lists and `lsof` cannot place); and `scratchdaemon-*` lock-probe directories whose `*.flock` files are all free. A RETAINED
+  project-lock marker of a real daemon is never removed (it means the guest state is unverified) and is printed with the
+  command that clears it. A reaper failure prints a WARNING and the sync or land continues.
 - **Main CI gate:** otherwise only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded
   `success` is synced. Running, queued or missing: wait, coalescing to the newest sha. Cancelled by a newer merge: wait for
   the newer sha. Red or timed out (`DOTFILES_LOCKSTEP_CI_TIMEOUT`): write a `skipped` receipt and a loud warning, no sync.
   `DOTFILES_LOCKSTEP_REQUIRE_CI=0` bypasses the gate and the receipt records `ci_gate: bypassed`. The runner passes the
   verified sha as `run --sha`; `run` exits 76 without syncing when `origin/main` has moved since.
-- **Receipt and state:** `~/.local/state/dotfiles-v2/lockstep/` (`$XDG_STATE_HOME`): `last.json`, `last-success.json`
+- **Receipt and state:** `~/.local/state/dotfiles-v2/lockstep/` (`$XDG_STATE_HOME`; the runner, `--status`, the
+  `lockstep-sync` doctor check and `sync_red` all resolve it through one function, `state_dir()`). `runner.log` rotates to
+  `runner.log.1` past 8 MiB. A `runner.lock` that exists but cannot be probed reports "cannot tell whether a lock-step
+  runner is alive" and fails the doctor check, never "no runner is alive". Files: `last.json`, `last-success.json`
   (an `ok` run on `main` that covers all five fixed targets, each synced or deliberately held; the receipt's `held`
   names the held ones and `sync:all --status` prints `held: ctr-mac`), `receipts/<run_id>.json` (schema `schemas/lockstep_receipt.schema.json`)
   and per-run logs. `pc:sync`, `container:sync` and `vm:sync` take `--sha <40-hex>` and the runner passes the verified sha to
