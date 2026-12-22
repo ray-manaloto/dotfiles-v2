@@ -10,8 +10,8 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
             dispatcher keeps the same contract directly (all leaves always run, per-target buffered logs, exact
             per-target rc, a leaf with no result counts as failed) rather than going through `report.sh`.
 * `trigger` Called by `pr:land`. Writes the dirty marker and starts a detached runner unless one is already
-            running, in which case that runner does exactly one more sync when it finishes (coalescing).
-* `runner`  Internal: the detached loop holds `runner.lock`, runs `run` per dirty generation, and
+            running. The runner skips a repeat when the last full sync already covers that sha.
+* `runner`  Internal: the detached loop holds `runner.lock`, runs `run` for uncovered markers, and
             requests a gate slot for ctr-mac up. Main CI gate: it syncs a sha only
             when `ci.yml`'s push run for exactly that head sha concluded `success` (read-only `gh api`).
             Queued, running, cancelled (superseded) or missing runs are waited on against the newest
@@ -1955,12 +1955,10 @@ def _require_ci_flag(val: str | None = None) -> str:
 
 
 def _dirty_context(
-    raw: str | None, fallback_root: Path, fallback_ref: str
+    raw: str | dict | None, fallback_root: Path, fallback_ref: str
 ) -> tuple[Path, str, str | None]:
-    if not raw:
-        return fallback_root, fallback_ref, None
     try:
-        data = json.loads(raw)
+        data = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:
         return fallback_root, fallback_ref, None
     if not isinstance(data, dict):
@@ -1974,13 +1972,19 @@ def _dirty_context(
 
 
 def _dirty_payload(
-    sha: str, root: Path, ref: str, require_ci: str | None = None
+    sha: str,
+    root: Path,
+    ref: str,
+    require_ci: str | None = None,
+    *,
+    force: bool = False,
 ) -> str:
     return (
         json.dumps(
             {
                 "ts": time.time_ns(),
                 "sha": sha,
+                "force": force or not sha,
                 "root": str(root),
                 "ref": ref,
                 "require_ci": _require_ci_flag(require_ci),
@@ -1988,6 +1992,26 @@ def _dirty_payload(
         )
         + "\n"
     )
+
+
+@contextlib.contextmanager
+def _marker_lock():
+    # runner.lock spans the whole sync. Writers must be able to queue work during it.
+    with (state_dir() / "dirty.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _forced(marker: dict) -> bool:
+    return marker.get("sha") == "" or bool(marker.get("force"))
+
+
+def _mark_dirty(sha: str, root: Path, ref: str) -> None:
+    with _marker_lock():
+        force = _forced(read_json(dirty_path()) or {})
+        tmp = state_dir() / f".dirty.{os.getpid()}"
+        tmp.write_text(_dirty_payload(sha, root, ref, force=force), encoding="utf-8")
+        os.replace(tmp, dirty_path())
 
 
 def _handoff_runner(raw: str, fallback_root: Path, fallback_ref: str, fd: int) -> None:
@@ -2470,9 +2494,7 @@ def _cmd_run_locked(
         if head_tip and head_tip != sha:
             synced_sha = head_tip  # receipt-only note: a HEAD that differs never converges by re-syncing
         if origin_tip and origin_tip != sha:
-            tmp = state_dir() / f".dirty.{os.getpid()}"
-            tmp.write_text(_dirty_payload("unverified", root, ref), encoding="utf-8")
-            os.replace(tmp, dirty_path())
+            _mark_dirty("unverified", root, ref)
     ci_gate, ci_error = args.ci_gate, ""
     if args.sha and "merge_group" in ci_gate:
         # The push run was not awaited: read it once more at the verdict. A shared job still going then is named in
@@ -2800,11 +2822,7 @@ def cmd_trigger(args: argparse.Namespace) -> int:
         sys.stdout.write(f"sync:all: {GUEST_OWNER_LINE}\n")
         return 0
     state = state_dir()
-    tmp = state / f".dirty.{os.getpid()}"
-    tmp.write_text(
-        _dirty_payload(args.sha, Path(args.root), args.ref), encoding="utf-8"
-    )
-    os.replace(tmp, dirty_path())
+    _mark_dirty(args.sha, Path(args.root), args.ref)
     try:
         warn_last(Path(args.root), sys.stderr)
     except Exception as exc:
@@ -2813,7 +2831,8 @@ def cmd_trigger(args: argparse.Namespace) -> int:
     if not _try_lock_ex(fd):
         os.close(fd)
         sys.stdout.write(
-            "sync:all: a lock-step sync is running; exactly one more will run against latest main when it ends\n"
+            "sync:all: a lock-step sync is running. The runner will sync the latest main "
+            "unless the last sync already covers that sha.\n"
         )
         return 0
     runner_meta_path().unlink(missing_ok=True)
@@ -2824,7 +2843,7 @@ def cmd_trigger(args: argparse.Namespace) -> int:
         os.close(fd)
     if ok:
         sys.stdout.write(
-            f"sync:all: lock-step sync started in the background (log: {state / 'runner.log'}, "
+            f"sync:all: lock-step runner started in the background (log: {state / 'runner.log'}, "
             "status: mise run sync:all --status)\n"
         )
     return 0
@@ -2942,25 +2961,58 @@ def claimed_path() -> Path:
 
 def claim_dirty() -> bool:
     """Atomically take the dirty marker. A trigger landing later recreates `dirty`: no wakeup is lost."""
-    try:
-        os.replace(dirty_path(), claimed_path())
-    except FileNotFoundError:
-        return False
-    return True
+    with _marker_lock():
+        try:
+            os.replace(dirty_path(), claimed_path())
+        except FileNotFoundError:
+            return False
+        return True
 
 
 def recover_claim() -> None:
-    """A previous runner died mid-run: redo its claimed marker, never overwriting a newer trigger's `dirty`."""
-    with contextlib.suppress(OSError):
-        if claimed_path().exists() and not dirty_path().exists():
-            os.link(
-                claimed_path(), dirty_path()
-            )  # create-if-absent: fails when a newer `dirty` appeared
-    with contextlib.suppress(OSError):
-        if dirty_path().exists():
-            claimed_path().unlink(
-                missing_ok=True
-            )  # a pending `dirty` supersedes the stale claim
+    """Retry a crashed or superseded claim, keeping any newer context and any unserved force."""
+    with _marker_lock():
+        if not claimed_path().exists():
+            return
+        if not dirty_path().exists():
+            os.replace(claimed_path(), dirty_path())
+            return
+        if _forced(read_json(claimed_path()) or {}):
+            newer = read_json(dirty_path())
+            if newer is not None:
+                write_json(dirty_path(), {**newer, "force": True})
+        claimed_path().unlink()
+
+
+def _covered_by_last_sync(marker: dict, tip: str) -> bool:
+    """Only a repeat land at the same main tip can reuse a completed rollout."""
+    if (
+        _forced(marker)
+        or marker.get("ref") != "main"
+        or marker.get("sha") != tip
+        or not sync_watch.SHA_RE.fullmatch(tip)
+    ):
+        return False
+    state = state_dir()
+    # Even a malformed deferral marker leaves the fixed guest's swap unconfirmed.
+    if any(
+        (state / f"pending-recreate-{key}.json").exists()
+        for key in PENDING_KEYS.values()
+    ):
+        return False
+    last = read_json(state / "last.json") or {}
+    # publish_receipt copies the whole receipt to last-success for all fixed targets.
+    # Holds count there, and naming all five targets still skips project discovery.
+    return (
+        last.get("status") == "ok"
+        and last.get("ref") == "main"
+        and last.get("sha") == tip
+        and isinstance(last.get("run_id"), str)
+        and bool(last["run_id"])
+        and last.get("held", []) == []
+        and last.get("explicit_targets", False) is False
+        and last == read_json(state / "last-success.json")
+    )
 
 
 def cmd_runner(args: argparse.Namespace) -> int:
@@ -2975,18 +3027,17 @@ def cmd_runner(args: argparse.Namespace) -> int:
     try:
         while True:
             while claim_dirty():
-                try:
-                    claimed_raw = claimed_path().read_text(encoding="utf-8")
-                except OSError:
-                    claimed_raw = None
-                run_root, run_ref, run_req_ci = _dirty_context(
-                    claimed_raw, root, args.ref
-                )
-                _write_runner_meta(
-                    git(run_root, "rev-parse", f"origin/{run_ref}") or "unknown",
-                    time.time_ns(),
-                    "land",
-                )
+                marker = read_json(claimed_path()) or {}
+                run_root, run_ref, run_req_ci = _dirty_context(marker, root, args.ref)
+                fetch_error = fetch_tip(run_root, run_ref)
+                tip = git(run_root, "rev-parse", f"origin/{run_ref}") or "unknown"
+                if not fetch_error and _covered_by_last_sync(marker, tip):
+                    sys.stderr.write(
+                        f"sync:all: skipped repeat trigger for {tip[:12]} already covered by the last sync\n"
+                    )
+                    claimed_path().unlink(missing_ok=True)
+                    continue
+                _write_runner_meta(tip, time.time_ns(), "land")
                 try:
                     again = run_once(
                         run_root,
@@ -3008,14 +3059,9 @@ def cmd_runner(args: argparse.Namespace) -> int:
                         )  # fmt: skip
                 finally:
                     runner_meta_path().unlink(missing_ok=True)
-                if again and not dirty_path().exists():
-                    tmp = state_dir() / f".dirty.{os.getpid()}"
-                    tmp.write_text(
-                        _dirty_payload("regate", run_root, run_ref, run_req_ci),
-                        encoding="utf-8",
-                    )
-                    os.replace(tmp, dirty_path())
-                if not again:
+                if again:
+                    recover_claim()
+                else:
                     claimed_path().unlink(missing_ok=True)
             claimed_path().unlink(missing_ok=True)
             runner_meta_path().unlink(missing_ok=True)

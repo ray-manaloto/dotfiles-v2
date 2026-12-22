@@ -709,8 +709,8 @@ def test_three_rapid_triggers_run_exactly_two_syncs(lk: Env) -> None:
         time.sleep(0.05)
     second = lk.run("trigger", "--sha", "b")
     third = lk.run("trigger", "--sha", "c")
-    assert "exactly one more will run" in second.stdout
-    assert "exactly one more will run" in third.stdout
+    assert "unless the last sync already covers that sha" in second.stdout
+    assert "unless the last sync already covers that sha" in third.stdout
     (lk.fake / "block").unlink()
     lk.idle()
     receipts = sorted((lk.state / "dotfiles-v2/lockstep/receipts").glob("*.json"))
@@ -718,6 +718,113 @@ def test_three_rapid_triggers_run_exactly_two_syncs(lk: Env) -> None:
     assert sum(c.split(" --sha")[0].endswith("pc:sync") for c in lk.calls()) == 2
     assert all(json.loads(p.read_text())["trigger"] == "land" for p in receipts)
     assert lk.last()["gate"].startswith("ungated")
+
+
+@pytest.mark.parametrize("status, count", [("ok", 1), ("failed", 2)])
+def test_repeat_trigger_for_same_sha_retries_only_after_failure(
+    lk: Env, status: str, count: int
+) -> None:
+    sha = git(lk.root, "rev-parse", "origin/main")
+    state = lk.state / "dotfiles-v2/lockstep"
+    if status == "failed":
+        (lk.fake / "rc-pc").write_text("3")
+    (lk.fake / "block").write_text("")
+    try:
+        assert "started in the background" in lk.run("trigger", "--sha", sha).stdout
+        _wait_for(lk.fake / "started-pc")
+        assert lk.run("trigger", "--sha", sha).returncode == 0
+        assert (state / "dirty").exists()  # The running sync can still fail.
+    finally:
+        (lk.fake / "block").unlink()
+    lk.idle()
+    receipts = [json.loads(p.read_text()) for p in (state / "receipts").glob("*.json")]
+    assert len(receipts) == count
+    assert all(r["sha"] == sha and r["status"] == status for r in receipts)
+
+
+@pytest.mark.parametrize("case", ["plain", "force", "recreate", "stale", "offline"])
+def test_repeat_skips_only_if_no_work_is_pending(lk: Env, case: str) -> None:
+    first = latest = git(lk.root, "rev-parse", "origin/main")
+    state = lk.state / "dotfiles-v2/lockstep"
+    lk.env["DOTFILES_LOCKSTEP_CI_TIMEOUT"] = "0"
+    (lk.fake / "block").touch()
+    try:
+        assert lk.run("trigger", "--sha", first).returncode == 0
+        _wait_for(lk.fake / "started-pc")
+        if case == "force":
+            assert lk.run("trigger", "--sha", "").returncode == 0
+        elif case == "recreate":
+            (state / "pending-recreate-mac.json").write_text('{"key":"mac"}')
+        elif case in {"stale", "offline"}:
+            origin = lk.tmp / "origin"
+            if case == "stale":
+                git(lk.tmp, "clone", "-q", str(lk.root), str(origin))
+                git(origin, "commit", "-q", "--allow-empty", "-m", "new main")
+                latest = git(origin, "rev-parse", "HEAD")
+            git(lk.root, "remote", "add", "origin", str(origin))
+        assert lk.run("trigger", "--sha", first).returncode == 0
+        assert git(lk.root, "rev-parse", "origin/main") == first
+    finally:
+        (lk.fake / "block").unlink()
+    lk.idle()
+    receipts = [
+        json.loads(p.read_text()) for p in sorted((state / "receipts").glob("*.json"))
+    ]
+    assert receipts[0]["status"] == "ok"
+    assert len(receipts) == (1 if case == "plain" else 2)
+    if case == "offline":
+        assert receipts[-1]["status"] == "skipped"  # Normal CI gate could not fetch.
+    else:
+        assert receipts[-1]["status"] == "ok" and receipts[-1]["sha"] == latest
+
+
+@pytest.mark.parametrize("case", ["same", "newer", "held"])
+def test_watch_during_sync_repeats_only_for_newer_sha_or_held_targets(
+    lk: Env, case: str
+) -> None:
+    # Give the real watcher a local origin and the real trigger in the fake checkout.
+    origin = lk.tmp / "origin"
+    git(lk.tmp, "clone", "-q", str(lk.root), str(origin))
+    git(lk.root, "remote", "add", "origin", str(origin))
+    state = lk.state / "dotfiles-v2/lockstep"
+    first = git(lk.root, "rev-parse", "HEAD")
+    if case == "held":
+        lk.env["DOTFILES_LOCKSTEP_HOLD"] = "1"
+    scripts = lk.root / "tasks/py"
+    scripts.symlink_to(LOCKSTEP.parent)
+    (lk.fake / "block").touch()
+    try:
+        assert lk.run("trigger", "--sha", first).returncode == 0
+        _wait_for(lk.fake / "started-vm")
+        if case == "newer":
+            git(origin, "commit", "-q", "--allow-empty", "-m", "next land")
+        watched = git(origin, "rev-parse", "HEAD")
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(LOCKSTEP.with_name("sync_watch.py")),
+                "--root",
+                str(lk.root),
+            ],
+            env={**lk.env, "DOTFILES_EVENT_HOOKS_DIR": str(lk.tmp / "hooks")},
+            check=True,
+            timeout=30,
+        )
+        assert json.loads((state / "dirty").read_text())["sha"] == watched
+    finally:
+        scripts.unlink()  # Leave the checkout clean for the next fast-forward.
+        (lk.fake / "block").unlink()
+    lk.idle()
+    receipts = [
+        json.loads(p.read_text()) for p in sorted((state / "receipts").glob("*.json"))
+    ]
+    assert [r["sha"] for r in receipts] == (
+        [first] if case == "same" else [first, watched]
+    )
+    assert all(r["status"] == "ok" for r in receipts)
+    assert bool(receipts[0].get("held")) == (case == "held")
 
 
 def test_two_lands_that_move_main_during_one_running_sync_end_at_the_latest_main(
@@ -734,7 +841,7 @@ def test_two_lands_that_move_main_during_one_running_sync_end_at_the_latest_main
         git(lk.root, "commit", "-q", "--allow-empty", "-m", msg)
         git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
         out = lk.run("trigger", "--sha", git(lk.root, "rev-parse", "HEAD")).stdout
-        assert "exactly one more will run" in out
+        assert "unless the last sync already covers that sha" in out
     latest = git(lk.root, "rev-parse", "origin/main")
     (lk.fake / "block").unlink()
     lk.idle()
@@ -2301,7 +2408,7 @@ def test_trigger_during_foreground_run_produces_followup_sync(lk: Env) -> None:
     try:
         _wait_for(lk.fake / "started-pc")
         trig = lk.run("trigger", "--sha", "newland")
-        assert trig.returncode == 0 and "exactly one more will run" in trig.stdout
+        assert trig.returncode == 0 and "a lock-step sync is running" in trig.stdout
         assert (lk.state / "dotfiles-v2/lockstep/dirty").exists()
         (lk.fake / "block").unlink()
         out, err = fg.communicate(timeout=30)
