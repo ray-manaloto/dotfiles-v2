@@ -51,7 +51,7 @@ hint = "Check your SSH key in the agent and on GitHub."
 timeout = "15s"
 
 [doctor.checks.gh-credential-helper]
-description = "The only credential helper git runs for GitHub is the declared `gh auth git-credential`, and a bounded `git credential fill` returns without hanging (a guest base image's Git Credential Manager in ~/.gitconfig shadows it, #930)"
+description = "The only credential helper git runs for GitHub is the declared `gh auth git-credential`, its program exists and is executable (#1278), and a bounded `git credential fill` returns without hanging (a guest base image's Git Credential Manager in ~/.gitconfig shadows it, #930)"
 run = '''
 [ -z "${GITHUB_ACTIONS:-}" ] || { echo "skip: a CI runner never pushes through this helper"; exit 0; }
 t="$(command -v timeout || command -v gtimeout)" || { echo "no timeout(1) on PATH" >&2; exit 1; }
@@ -63,8 +63,37 @@ case "$helpers" in
 *"
 "*) echo "git runs more than one GitHub credential helper; declared: gh auth git-credential" >&2; git config --show-origin --name-only --get-regexp "^credential.*helper" >&2; exit 1 ;;
 "gh auth git-credential" | */gh" auth git-credential" | *"/gh\" auth git-credential") ;;
-*) echo "effective GitHub credential helper: ${helpers%% *} (arguments not shown); declared: gh auth git-credential" >&2; git config --show-origin --name-only --get-regexp "^credential.*helper" >&2; exit 1 ;;
+*) first="${helpers%% *}"; echo "effective GitHub credential helper: ${first%%=*} (arguments not shown); declared: gh auth git-credential" >&2; git config --show-origin --name-only --get-regexp "^credential.*helper" >&2; exit 1 ;;
 esac
+prog="${helpers% auth git-credential}"
+plain=1
+case "$prog" in
+'"'*'"') prog="${prog#\"}"; prog="${prog%\"}" ;;
+*[[:space:]]*) plain="" ;;
+esac
+case "$prog" in
+'$HOME/'* | '${HOME}/'* | '~/'*) prog="$HOME/${prog#*/}" ;;
+esac
+# Anything but one plain path may hold a token (GH_TOKEN=... gh): never print it.
+case "$prog" in
+*[=\"\'\\$]*) plain="" ;;
+esac
+[ -n "$plain" ] || prog="(not one plain path, so not shown)"
+file="$(command -v "$prog")" || file=""
+if [ -z "$file" ] || [ ! -f "$file" ] || [ ! -x "$file" ]; then
+  origin="$(git config --show-origin --name-only --get-regexp '^credential[.](https://github[.]com(:443)?/?[.])?helper$' | tail -n 1)"
+  key="${origin##*[[:space:]]}"
+  from="${origin%[[:space:]]*}"
+  from="${from#file:}"
+  echo "the effective GitHub credential helper is missing or not executable: $prog" >&2
+  echo "set by: $from ($key)" >&2
+  if [ "$from" -ef "${XDG_CONFIG_HOME:-$HOME/.config}/git/config" ]; then
+    echo "this is the managed git config: run a sync to restore the helper file" >&2
+  else
+    echo "remove it with: git config --file '$from' --remove-section '${key%.helper}'" >&2
+  fi
+  exit 1
+fi
 [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || { echo "git credential fill hung: killed after 15s" >&2; exit 1; }
 echo "ok: gh auth git-credential, fill returned (exit $rc)"
 '''
