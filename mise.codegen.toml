@@ -1,0 +1,13 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+# Opt in only for regeneration. Bare `mise deps` in CI must leave drift for hk to detect.
+[deps.codegen]
+auto = false
+sources = [
+  "schemas/**/*.json",
+  "pyproject.toml",
+  "uv.lock",
+  "tasks/py/codegen.py",
+]
+outputs = ["unix/home/.config/mise/lib/dotfiles_py/generated"]
+run = "uv run --offline --locked python -I -B tasks/py/codegen.py"
