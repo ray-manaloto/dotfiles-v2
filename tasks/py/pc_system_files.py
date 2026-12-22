@@ -17,7 +17,7 @@ from pathlib import Path
 CONFIG = Path("unix/home/.config/mise/config.pc.toml")
 STRICT = os.environ.get("PC_FILES_REQUIRE_ALL") == "1"
 UNIT_DIR = "/etc/systemd/system/"
-VENDOR_UNITS = "/usr/lib/systemd/system/"
+SNAPPER_DIR = "/etc/snapper/configs/"
 # What pc provides outside this repository. A unit that names anything else fails, so a typo is not mistaken for a
 # program that is only missing on this machine.
 PC_PROGRAMS = (
@@ -35,9 +35,16 @@ PC_PROGRAMS = (
     "/usr/local/sbin/hw-heartbeat",  # private notification helper, restored by hand
 )
 PC_UNITS = (
+    "basic.target",
     "docker.service",
-    "systemd-modules-load.service",  # absent from container images
+    "multi-user.target",
+    "network-online.target",
+    "shutdown.target",
+    "sysinit.target",
+    "systemd-modules-load.service",
+    "systemd-sysctl.service",
     "tailscale-online.target",
+    "timers.target",
 )
 UNIT_REFS = r"(?m)^(?:After|Before|Requires|Wants|WantedBy|Unit)=(.*)$"
 # Chains ufw creates before it loads before.rules and after.rules.
@@ -98,15 +105,16 @@ def put(path, text, mode=0o644):
 
 def check_unit(source, dest, declared):
     need("systemd-analyze")
+    # The root holds only the stubs and the declared files, never this machine's units: what a runner or a container
+    # happens to have installed cannot change the result.
     with tempfile.TemporaryDirectory() as root:
-        shutil.copytree(VENDOR_UNITS, root + VENDOR_UNITS, symlinks=True)
         for program in PC_PROGRAMS:
             put(Path(root + program), "#!/bin/sh\n", 0o755)
         for unit in PC_UNITS:
             service = "[Service]\nExecStart=/usr/bin/test\n"
             put(
                 Path(root + UNIT_DIR + unit),
-                "[Unit]\nDescription=stub\n"
+                "[Unit]\nDescription=stub\nDefaultDependencies=no\n"
                 + (service if unit.endswith(".service") else ""),
             )
         for target, (path, mode) in declared.items():
@@ -125,9 +133,7 @@ def check_unit(source, dest, declared):
         faults += [
             f"names unknown unit {ref}"
             for ref in refs
-            if not any(
-                os.path.lexists(root + d + ref) for d in (UNIT_DIR, VENDOR_UNITS)
-            )
+            if not os.path.lexists(root + UNIT_DIR + ref)
         ]
     if faults:
         faults.append(
@@ -206,11 +212,16 @@ def check_sysctl(source, _dest, _declared):
 
 
 def check_env(source, dest, _declared):
-    value = r"[0-9]+" if dest == "/etc/disk-health.conf" else r"[A-Za-z0-9_./:,-]*"
+    value = r"[A-Za-z0-9_./:,-]*"
+    if dest == "/etc/disk-health.conf":
+        value = r"[0-9]+"
+    elif dest.startswith(SNAPPER_DIR):
+        # snapper 0.10.6 itself accepts an unclosed quote, an unknown key and any value.
+        value = r'"[^"\\$`]*"'
     for line in source.read_text().splitlines():
         if line and not re.fullmatch(rf"#.*|[A-Z][A-Z0-9_]*={value}", line):
-            raise ValueError(f"not a plain KEY=value line: {line}")
-    return "KEY=value lines (no vendor checker exists)"
+            raise ValueError(f"not a line of the form KEY={value}: {line}")
+    return "KEY=value lines (the vendor has no checker for keys or values)"
 
 
 def check_module(source, _dest, _declared):
@@ -240,7 +251,7 @@ def checker(dest, mode):
         return check_sysctl
     if dest.startswith("/etc/modules-load.d/"):
         return check_module
-    if dest.endswith((".env", "/disk-health.conf")):
+    if dest.endswith((".env", "/disk-health.conf")) or dest.startswith(SNAPPER_DIR):
         return check_env
     if dest.endswith(".py"):
         return check_python
