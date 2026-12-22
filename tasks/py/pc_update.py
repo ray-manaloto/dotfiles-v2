@@ -1119,7 +1119,7 @@ def cmd_run(args) -> int:
             report,
             "refused",
             "pc update refused at preflight",
-            state_path,
+            "",  # keep a dead run's run.json: the next run that is not refused recovers it and records the pause
             send=not args.dry_run,
         )
     prior = read_json(state_path)

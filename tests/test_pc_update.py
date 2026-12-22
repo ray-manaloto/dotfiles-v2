@@ -664,6 +664,20 @@ class _Nights(_Host):
     def last(self):
         return pu.last_report()
 
+    def hard_stop(self):
+        """A night whose update is cut by SIGKILL or a power cut: run.json is left behind, and no report."""
+        disk = []
+
+        def killed():
+            disk.append((self.dir / "run.json").read_text())
+            raise KeyboardInterrupt
+
+        self.during = killed
+        self.night()
+        self.during = None
+        (self.dir / "last-report.json").unlink()
+        (self.dir / "run.json").write_text(disk[0])
+
 
 @pytest.fixture
 def pc(monkeypatch, tmp_path):
@@ -698,24 +712,26 @@ def test_a_good_update_never_pauses(pc, fail):
 
 
 def test_a_hard_stop_during_the_update_is_recovered_without_an_update_and_pauses(pc):
-    disk = {}
-
-    def killed():
-        disk["run.json"] = (pc.dir / "run.json").read_text()
-        raise KeyboardInterrupt
-
-    pc.during = killed
-    pc.night()
-    # What SIGKILL or a power cut leaves behind: run.json, and no report.
-    (pc.dir / "last-report.json").unlink()
-    (pc.dir / "run.json").write_text(disk["run.json"])
-    pc.during = None
+    pc.hard_stop()
     assert pc.night() == 0  # only recovers
     assert pc.last()["errors"][0]["code"] == "update-failed"
     assert pu.update_status(pc.last()) is None
     assert not (pc.dir / "run.json").exists()
     assert "paused" in pc.notices[-1]
     assert [pc.night(), pc.night()] == [0, 0]
+
+
+@pytest.mark.parametrize("refused", [{"scheduled": True}, {}, {"dry_run": True}])
+def test_a_refused_run_after_a_hard_stop_does_not_lose_the_pause(
+    pc, monkeypatch, refused
+):
+    """run.json is the only evidence that the update was cut off."""
+    pc.hard_stop()
+    with monkeypatch.context() as patch:
+        patch.setattr(pu, "preflight", lambda report, mode: False)
+        assert pu.cmd_run(_run_args(**refused)) == pu.EXIT_REFUSED
+    assert [pc.night(), pc.night(), pc.night()] == [0, 0, 0]
+    assert "paused" in pc.notices[-1]
 
 
 def test_a_signal_while_the_reboot_starts_does_not_pause(pc):
