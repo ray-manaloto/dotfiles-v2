@@ -33,6 +33,8 @@ def test_render_skips_carved_out_allows_and_lists_inner_wildcard_denies(
                 "permissions": {
                     "allow": [
                         "Bash(gh pr view *)",
+                        "Bash(gh issue comment *)",
+                        "Bash(gh discussion *)",
                         "Bash(gh api repos/*)",
                         "Bash(git status *)",
                     ],
@@ -46,6 +48,9 @@ def test_render_skips_carved_out_allows_and_lists_inner_wildcard_denies(
     monkeypatch.setattr(mod, "CLAUDE", claude)
     allow, deny, unexpressed = mod.render()
     assert "command(gh pr view)" in allow
+    # An empty ask list for a publishing command does not give agy a file guard.
+    assert "command(gh issue comment)" not in allow
+    assert "command(gh discussion)" not in allow
     # `gh api * -X*` would carve writes out of `gh api repos/*`, which agy cannot express.
     assert "command(gh api repos/)" not in allow
     assert "command(gh secret)" in deny

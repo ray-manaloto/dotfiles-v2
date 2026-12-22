@@ -340,10 +340,20 @@ def unanchored_deny_errors(label: str, permissions: dict) -> list[str]:
     return errors
 
 
+def classification_errors(
+    label: str, settings: dict, check: str = "claude-permission-corpus"
+) -> list[str]:
+    """In auto mode even an allowed shell command must reach the classifier (D185)."""
+    auto = settings.get("autoMode")
+    if isinstance(auto, dict) and auto.get("classifyAllShell") is True:
+        return []
+    return [f"{check}: {label}: autoMode.classifyAllShell must be true (D185)"]
+
+
 def permission_list_errors(
     label: str, permissions: dict, check: str = "claude-permission-corpus"
 ) -> list[str]:
-    """Each present allow/ask/deny list is a list of non-empty strings without repeats."""
+    """Validate the rule lists and reject retired gh asks even without a matching corpus row."""
     errors = []
     for kind in ("allow", "ask", "deny"):
         if kind not in permissions:
@@ -367,6 +377,10 @@ def permission_list_errors(
                     f"{check}: {label}: permissions.{kind} repeats {rule!r}; keep one copy"
                 )
             seen.add(rule)
+        if kind == "ask" and any(re.match(r"Bash\(gh(?:\s|:|\))", r) for r in seen):
+            errors.append(
+                f"{check}: {label}: permissions.ask contains a retired gh rule (D185)"
+            )
     return errors
 
 
@@ -400,7 +414,14 @@ def corpus_errors(label: str, permissions: dict, corpus: dict) -> list[str]:
             )
             continue
         got = verdict(permissions, command)
-        if expected == "free" and got in {"allow", "free"} and not row.get("engine"):
+        # Older free samples permit a matching allow. A gh API sample marked free
+        # must stay unmatched, even for a live rule added outside the managed list.
+        if (
+            expected == "free"
+            and got == "allow"
+            and not row.get("engine")
+            and not command.startswith("gh api ")
+        ):
             continue
         if got != expected:
             culprit = ""
