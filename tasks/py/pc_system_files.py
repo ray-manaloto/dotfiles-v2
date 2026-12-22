@@ -46,7 +46,10 @@ PC_UNITS = (
     "tailscale-online.target",
     "timers.target",
 )
-UNIT_REFS = r"(?m)^(?:After|Before|Requires|Wants|WantedBy|Unit)=(.*)$"
+UNIT_REFS = (
+    r"(?m)^(?:After|Before|Conflicts|OnFailure|OnSuccess|PartOf|RequiredBy|Requires|Unit|Upholds|WantedBy|Wants)"
+    r"=(.*)$"
+)
 # Chains ufw creates before it loads before.rules and after.rules.
 UFW_CHAINS = "ufw-logging-deny ufw-logging-allow ufw-skip-to-policy-input ufw-user-input ufw-user-forward"
 FIREWALL_PROBE = (
@@ -66,7 +69,9 @@ dockerd --config-file "$f" --data-root "$d/data" --exec-root "$d/exec" --pidfile
 p=$!; i=0
 while [ $i -lt 40 ] && kill -0 $p 2>/dev/null && ! grep -q 'API listen on' "$d/log"; do sleep 0.5; i=$((i+1)); done
 rc=0; grep -q 'API listen on' "$d/log" || { rc=1; tail -n 2 "$d/log"; }
-kill $p 2>/dev/null; wait $p 2>/dev/null; exit $rc
+kill $p 2>/dev/null; i=0
+while [ $i -lt 20 ] && kill -0 $p 2>/dev/null; do sleep 0.25; i=$((i+1)); done
+exit $rc  # this shell is process 1 of the namespace: a dockerd that ignored the signal dies with it
 """
 
 
@@ -186,7 +191,7 @@ def check_dockerd(source, _dest, _declared):
         run(*root, "find", tmp, "-mindepth", "1", "-delete")
     if code:
         raise ValueError(f"dockerd does not start with this file:\n{output}")
-    return "dockerd --validate and an isolated start"
+    return "dockerd --validate and an isolated start (dockerd ignores a misspelled nested key)"
 
 
 def check_smartd(source, _dest, _declared):
@@ -236,7 +241,7 @@ def check_python(source, dest, _declared):
     return "python compile"
 
 
-def checker(dest, mode):
+def checker(source, dest, mode):
     if dest in OTHER_STEPS:
         return OTHER_STEPS[dest]
     if dest.startswith(UNIT_DIR):
@@ -255,7 +260,9 @@ def checker(dest, mode):
         return check_env
     if dest.endswith(".py"):
         return check_python
-    if mode in {"0755", "0555"}:
+    # hk's shellcheck step reads only files with a shell shebang.
+    shebang = source.read_bytes().split(b"\n", 1)[0]
+    if mode in {"0755", "0555"} and re.fullmatch(rb"#!.*[/ ](sh|bash)( .*)?", shebang):
         return "shellcheck"
     return None
 
@@ -272,14 +279,20 @@ def main(arguments):
     changed = {Path(name) for name in arguments}
     everything = not changed or bool(changed - {path for path, _ in declared.values()})
     failed = False
+    for dest, entry in files.items():
+        if dest not in declared and entry.get("state") != "absent":
+            failed = True
+            sys.stderr.write(
+                f"FAIL {dest}: declared without a source file, so no checker can read it\n"
+            )
     for dest, (source, mode) in declared.items():
         if not everything and source not in changed:
             continue
-        check = checker(dest, mode)
         try:
+            source.stat()
+            check = checker(source, dest, mode)
             if check is None:
                 raise ValueError("no checker is declared for this destination")
-            source.stat()
             how = (
                 f"hk step {check}"
                 if isinstance(check, str)

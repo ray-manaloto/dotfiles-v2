@@ -63,17 +63,25 @@ case "$helpers" in
 *"
 "*) echo "git runs more than one GitHub credential helper; declared: gh auth git-credential" >&2; git config --show-origin --name-only --get-regexp "^credential.*helper" >&2; exit 1 ;;
 "gh auth git-credential" | */gh" auth git-credential" | *"/gh\" auth git-credential") ;;
-*) echo "effective GitHub credential helper: ${helpers%% *} (arguments not shown); declared: gh auth git-credential" >&2; git config --show-origin --name-only --get-regexp "^credential.*helper" >&2; exit 1 ;;
+*) first="${helpers%% *}"; echo "effective GitHub credential helper: ${first%%=*} (arguments not shown); declared: gh auth git-credential" >&2; git config --show-origin --name-only --get-regexp "^credential.*helper" >&2; exit 1 ;;
 esac
 prog="${helpers% auth git-credential}"
-prog="${prog#\"}"
-prog="${prog%\"}"
+plain=1
 case "$prog" in
-'$HOME/'* | '~/'*) prog="$HOME/${prog#*/}" ;;
+'"'*'"') prog="${prog#\"}"; prog="${prog%\"}" ;;
+*[[:space:]]*) plain="" ;;
 esac
+case "$prog" in
+'$HOME/'* | '${HOME}/'* | '~/'*) prog="$HOME/${prog#*/}" ;;
+esac
+# Anything but one plain path may hold a token (GH_TOKEN=... gh): never print it.
+case "$prog" in
+*[=\"\'\\$]*) plain="" ;;
+esac
+[ -n "$plain" ] || prog="(not one plain path, so not shown)"
 file="$(command -v "$prog")" || file=""
 if [ -z "$file" ] || [ ! -f "$file" ] || [ ! -x "$file" ]; then
-  origin="$(git config --show-origin --name-only --get-regexp '^credential[.](https://github[.]com[.])?helper$' | tail -n 1)"
+  origin="$(git config --show-origin --name-only --get-regexp '^credential[.](https://github[.]com(:443)?/?[.])?helper$' | tail -n 1)"
   key="${origin##*[[:space:]]}"
   from="${origin%[[:space:]]*}"
   from="${from#file:}"
