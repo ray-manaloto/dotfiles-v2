@@ -1096,6 +1096,13 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
         "# custom\n", encoding="utf-8"
     )
 
+    # A legacy Claude wrapper is a personal directory: sync keeps it and --check accepts it.
+    claude_wrapper = fake_home / ".claude" / "skills" / "pwf-status"
+    claude_wrapper.mkdir(parents=True)
+    (claude_wrapper / "SKILL.md").symlink_to(
+        fake_home / ".agents" / "skills" / "pwf-status" / "SKILL.md"
+    )
+
     test_path = f"{Path(sys.executable).parent}:/usr/bin:/bin:/usr/sbin:/sbin"
     apply_proc = subprocess.run(
         ["bash", str(TASKS_DIR / "host" / "sync-gemini")],
@@ -1128,6 +1135,7 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
         check=True,
     )
     assert "OK:" in check_proc.stdout
+    assert (claude_wrapper / "SKILL.md").is_symlink()
 
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
