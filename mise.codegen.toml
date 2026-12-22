@@ -3,20 +3,11 @@
 # Opt in only for regeneration. Bare `mise deps` in CI must leave drift for hk to detect.
 [deps.codegen]
 auto = false
-sources = ["schemas/**/*.json", "pyproject.toml", "uv.lock"]
+sources = [
+  "schemas/**/*.json",
+  "pyproject.toml",
+  "uv.lock",
+  "tasks/py/codegen.py",
+]
 outputs = ["unix/home/.config/mise/lib/dotfiles_py/generated"]
-run = '''
-  set -eu
-  parent=unix/home/.config/mise/lib/dotfiles_py
-  package="$parent/generated"
-  if [ -L "$package" ] || [ "$(cd "$parent" && pwd -P)" != "$(pwd -P)/$parent" ]; then
-    echo "Refusing to regenerate through a symlink" >&2
-    exit 1
-  fi
-  tmp=$(mktemp -d "$parent/.codegen.XXXXXXXX")
-  trap 'rm -rf "$tmp"' EXIT
-  uv run --offline --locked datamodel-codegen --output "$tmp/generated"
-  test -f "$tmp/generated/__init__.py"
-  # Delete stale Python modules only after generation succeeds. Preserve unrelated files.
-  rsync -rc --delete --include='*/' --include='*.py' --exclude='*' "$tmp/generated/" "$package/"
-  '''
+run = "uv run --offline --locked python -I -B tasks/py/codegen.py"
