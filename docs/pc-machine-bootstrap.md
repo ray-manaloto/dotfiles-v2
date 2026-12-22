@@ -186,6 +186,11 @@ Owner rollout sequence:
    after applying to see each slot's memory, CPU count and service state.
    The GitHub App private key stays on pc in `/etc/gha-runner/app.pem`.
 
+   The hk step `pc-system-files` runs the vendor's checker on every declared pc system file
+   (`systemd-analyze`, `iptables-restore`, `dockerd`, `smartd`, `sysctl`). A checker that is absent prints
+   `NOT CHECKED` with the file name; the CI lint job has them all and fails instead. A unit that names a program or
+   unit which only pc provides needs that name in `PC_PROGRAMS` or `PC_UNITS` in `tasks/py/pc_system_files.py`.
+
 4. Reserve room for the candidate first. The four production slots currently use
    all 32 GiB. Qualification requires a reviewed capacity change before adding
    the disabled slot. Its temporary live configuration will show as drift in

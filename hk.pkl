@@ -311,6 +311,18 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/pc_runner_config.py"
   }
+  // #888: the vendor's own checker for each declared pc system file. A missing checker prints NOT CHECKED and the file;
+  // the CI lint job sets PC_FILES_REQUIRE_ALL=1, where that fails. A change outside the assets checks every file.
+  ["pc-system-files"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/config.pc.toml",
+        "unix/home/.config/mise/assets/pc/**",
+        "tasks/py/pc_system_files.py",
+      )
+    exclude = List("**/LICENSE")
+    check = "python3 -I -B tasks/py/pc_system_files.py {{ files }}"
+  }
   ["pitchfork-config"] = new Step {
     glob = List("pitchfork.toml", "unix/home/.config/pitchfork/config.toml")
     check = "python3 -I -B tasks/py/doctor_checks.py pitchfork-config"
@@ -1069,6 +1081,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["usage-lint"] = fastSteps["usage-lint"]
   ["pitchfork-config"] = fastSteps["pitchfork-config"]
   ["pc-runner-config"] = fastSteps["pc-runner-config"]
+  ["pc-system-files"] = fastSteps["pc-system-files"]
   ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]
   ["image-build-cache"] = fastSteps["image-build-cache"]
   ["ci-health-contract"] = fastSteps["ci-health-contract"]
