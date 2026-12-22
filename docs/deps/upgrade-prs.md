@@ -88,12 +88,20 @@ For a local `./` action that calls remote actions, review the change to `$/` wit
 
 The workflow was generated with `mise generate github-action --upgrade-pr` and changed only where its header says.
 
-- **Cadence.** It runs hourly (cron `7 * * * *`; owner ruling 2026-12-19, "i want the dependency update to run
-  hourly (make configurable)"). The repository variable `MISE_UPGRADE_EVERY_HOURS` (default `1`) thins it: the
+- **Cadence.** The workflow requests an hourly run (cron `7 * * * *`, owner ruling 2026-12-19,
+  "i want the dependency update to run hourly (make configurable)"). The repository variable
+  `MISE_UPGRADE_EVERY_HOURS` (default `1`) controls how often it runs. The
   `gate` job runs the groups only in UTC hours that are a multiple of it. `codex-marketplaces` runs with every scheduled
   run on the 1st of the month (UTC). "scheduled" in the table above means every run the gate lets
   through. All runs share one concurrency queue, so only one run at a time moves branches and decides auto-merge;
   a pending run is replaced by a newer one (a replaced owner dispatch needs dispatching again).
+  GitHub [can delay or drop scheduled runs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
+  A missing run in the Actions history is distinct from a run whose Cadence job skipped the upgrade.
+- **Python provider.** The install step links the locked `mise which uv` executable into the temporary directory
+  already on `GITHUB_PATH` for the actions provider. A mise-managed install directory ahead of shims is
+  removed when mise builds the provider's PATH. With the global config disabled for the tools group,
+  the remaining shim has no selected uv version. A dry run only prints the command. To test resolution,
+  run `mise deps upgrade uv` in a disposable checkout with the workflow's environment.
 - **Rebase boxes.** Every pull request mise opens ends with a rebase box. Each scheduled run first redoes, one
   `mise upgrade --pr --pr-rebase <number>` each, every open pull request of this App whose box is ticked, then
   runs the groups (owner ruling 2026-12-19, "Hourly run honors ticked boxes"). The owner can also dispatch the
@@ -122,7 +130,9 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   push brought a major update. Under the `main` merge queue the queue's own merge method applies. The policy reads
   the major versions from both body tables (tools and provider dependencies) and from the `uv.lock` diff. A pull
   request whose tip is not mise's own commit (one parent, and the `Mise-Upgrade-Branch` and `Mise-Upgrade-Tree`
-  trailer lines, as mise's own check) is never armed.
+  trailer lines, as mise's own check) is never armed. After an unsuccessful upgrade, only a previously
+  recorded, unchanged head can be armed. The log gives the final decision after the head and ownership
+  checks. An `arm` decision still requires the subsequent GitHub request to succeed.
 - **Failures.** `mise-upgrade-report.yml` lists every open upgrade pull request whose checks failed, and a failed
   `mise-upgrade` run, in one tracking issue, `mise upgrade: failed checks`. It runs when CI finishes on a
   `mise/upgrade-*` branch and when `mise-upgrade` finishes. The fix lands on `main`; the next run rebuilds the
