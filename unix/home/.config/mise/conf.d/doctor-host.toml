@@ -17,6 +17,13 @@ run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "doc
 hint = "Run `mise run disk:check` for the details. Preview what can go with `mise run host:reclaim`, then add --apply; start the watch with `mise run host:services --apply-files` (docs/disk-watch.md)."
 timeout = "60s"
 
+[doctor.checks.trash-retention]
+description = "The Linux Trash holds no unfinished prune or entry older than DOTFILES_TRASH_RETENTION_DAYS + 2 days"
+os = "linux"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else python3 -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/trash_retention.py" --check; fi'
+hint = "Run `mise run host:prune` to preview expired entries. Inspect any unfinished work under Trash/.prune-staging and check the maintenance-daily timer."
+timeout = "30s"
+
 [doctor.checks.mise-fallback-dir]
 description = "In containers, mise's fallback data dir resolves to /opt/mise and /etc/mise/miserc.toml selects the container env (an image from before that keeps the empty read-only dir)"
 os = "linux"

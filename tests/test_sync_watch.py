@@ -119,7 +119,9 @@ def test_check_triggers_once_per_new_main(tmp_path, monkeypatch):
     # A fake lockstep script records the trigger instead of syncing anything.
     (work / "tasks/py").mkdir(parents=True)
     (work / "tasks/py/lockstep_sync.py").write_text(
-        "import sys, pathlib\npathlib.Path(sys.argv[0]).with_name('calls').open('a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "import sys, pathlib\n"
+        "sha = sys.argv[sys.argv.index('--sha') + 1]\n"
+        "pathlib.Path(sys.argv[0]).with_name('calls').open('a').write(sha + '\\n')\n"
     )
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("DOTFILES_EVENT_HOOKS_DIR", str(tmp_path / "nohooks"))
@@ -137,7 +139,7 @@ def test_check_triggers_once_per_new_main(tmp_path, monkeypatch):
     assert len(events) == 1
     assert json.loads(events[0])["type"] == "dev.dotfiles-v2.main.changed"
     assert sync_watch.check(work, "main", "force", dry_run=False) == 0  # sync:now
-    assert len(calls.read_text().splitlines()) == 2
+    assert calls.read_text().splitlines() == [json.loads(events[0])["data"]["sha"], ""]
 
 
 def test_daemonising_hook_cannot_block_emit(tmp_path, monkeypatch):

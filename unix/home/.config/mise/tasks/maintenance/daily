@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-#MISE description="Daily maintenance umbrella: prune stale mise tools, apply agentsview retention and check the owner gh login; records each run"
-#USAGE flag "--dry-run" help="Preview both leaves (default)"
-#USAGE flag "--apply" help="Apply both leaves"
+#MISE description="Daily maintenance umbrella: prune stale mise tools, apply agentsview retention, reap unheld locks and check the owner gh login; records each run"
+#USAGE flag "--dry-run" help="Preview maintenance, including lock cleanup (default)"
+#USAGE flag "--apply" help="Apply maintenance, including lock cleanup"
 #USAGE flag "--scheduled" help="Scheduled run: on a fleet host, only when due (last success 20h+ old and before the DOTFILES_MAINTENANCE_HOUR slot; a failed run retries after 6h)"
 #USAGE flag "--check" help="Doctor row maintenance-last-run: fail when this host's last applying maintenance:daily or host:reclaim run failed or is older than 26h"
 set -euo pipefail
@@ -62,9 +62,8 @@ if [[ ! ${want} =~ ^[0-9]{1,2}$ ]] || ((10#${want} > 23)); then
 	exit 2
 fi
 
-# --dry-run is explicit and wins over the applying defaults: with --scheduled or --apply it
-# still previews both leaves. host:prune previews by default (it only has --apply), and
-# maintenance:agentsview-retention defaults to --dry-run, so no leaf flag is needed here.
+# --dry-run wins over --scheduled and --apply. The runner passes --check to
+# host:lock-reap in preview mode because the reaper removes unheld locks by default.
 mode=dry-run
 if [[ ${usage_dry_run:-false} == "true" ]]; then
 	mode=dry-run

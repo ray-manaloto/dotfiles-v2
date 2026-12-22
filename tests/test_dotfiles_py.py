@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import io
 import logging
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -125,16 +123,3 @@ def test_dual_sink_structlog_emits_console_and_orjson_jsonl_with_foreign_chain()
             assert NANOSECOND_TIMESTAMP_RE.fullmatch(row["timestamp"])
             assert isinstance(row["timestamp_unix_ns"], int)
         assert second["event"] == "foreign_event"
-
-
-def test_datamodel_codegen_check_passes() -> None:
-    repo_root = Path(__file__).resolve().parent.parent
-    codegen_bin = Path(sys.executable).with_name("datamodel-codegen")
-    proc = subprocess.run(
-        [str(codegen_bin), "--check"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr

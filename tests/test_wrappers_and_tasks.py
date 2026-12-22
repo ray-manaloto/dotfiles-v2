@@ -18,16 +18,132 @@ TASKS_DIR = REPO_ROOT / "tasks"
 MISE_TASKS_DIR = REPO_ROOT / "unix" / "home" / ".config" / "mise" / "tasks"
 
 
-def test_claude_command_override(tmp_path: Path) -> None:
-    from claude_mirrors import _plugin_names
+def _claude_mirrors(home: Path, mode: str) -> subprocess.CompletedProcess[str]:
+    helper = MISE_TASKS_DIR.parent / "lib/claude_mirrors.py"
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(helper), mode],
+        env={"HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude")},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
 
-    for folder in (".claude-plugin", "commands", "extras"):
-        (tmp_path / folder).mkdir()
-    (tmp_path / "commands/retired.md").touch()
-    (tmp_path / "extras/deploy.md").touch()
-    manifest = tmp_path / ".claude-plugin/plugin.json"
-    manifest.write_text('{"commands":["./extras/deploy.md"]}')
-    assert _plugin_names(tmp_path) == {"deploy"}
+
+def test_claude_mirror_preflight_matches_apply(tmp_path: Path) -> None:
+    shared = tmp_path / ".agents/skills"
+    config = tmp_path / ".claude"
+    target = config / "skills"
+    plugin = config / "plugins/demo"
+    (plugin / "skills/tdd").mkdir(parents=True)
+    (plugin / "skills/tdd/SKILL.md").touch()
+    (config / "settings.json").write_text(
+        '{"enabledPlugins":{"demo@builtin":true,"demo@market":true}}'
+    )
+    install = {"scope": "user", "installPath": str(plugin)}
+    (config / "plugins/installed_plugins.json").write_text(
+        json.dumps({"plugins": {"demo@market": [install]}})
+    )
+    for name in ("usage", "openwiki", "tdd", "code-review", "triage", "handoff"):
+        (shared / name).mkdir(parents=True)
+        (shared / name / "SKILL.md").touch()
+    (target / "openwiki").mkdir(parents=True)
+    local = target / "openwiki/SKILL.md"
+    local.write_text("personal")
+    for name in ("usage", "tdd", "code-review"):
+        (target / name).symlink_to(f"../../.agents/skills/{name}")
+
+    preview = _claude_mirrors(tmp_path, "preflight")
+    assert preview.returncode == 0, preview.stderr
+    assert json.loads(preview.stdout) == {
+        "add": ["skills/handoff", "skills/triage"],
+        "remove": ["skills/code-review", "skills/usage"],
+    }
+    for mode in ("shadow", "check"):
+        result = _claude_mirrors(tmp_path, mode)
+        assert result.returncode != 0 and "shadows /code-review" in result.stderr
+    assert sorted(p.name for p in target.iterdir()) == [
+        "code-review",
+        "openwiki",
+        "tdd",
+        "usage",
+    ]
+
+    applied = _claude_mirrors(tmp_path, "apply")
+    assert applied.returncode == 0, applied.stderr
+    assert sorted(p.name for p in target.iterdir()) == [
+        "handoff",
+        "openwiki",
+        "tdd",
+        "triage",
+    ]
+    assert not local.parent.is_symlink() and local.read_text() == "personal"
+    for name in ("handoff", "tdd", "triage"):
+        assert os.readlink(target / name) == f"../../.agents/skills/{name}"
+    for mode in ("shadow", "check"):
+        result = _claude_mirrors(tmp_path, mode)
+        assert result.returncode == 0, result.stderr
+    assert json.loads(_claude_mirrors(tmp_path, "preflight").stdout) == {
+        "add": [],
+        "remove": [],
+    }
+
+
+def test_claude_mirror_preflight_reports_legacy_root(tmp_path: Path) -> None:
+    shared = tmp_path / ".agents/skills/example"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").touch()
+    target = tmp_path / ".claude/skills"
+    target.parent.mkdir()
+    target.symlink_to("../.agents/skills")
+    result = _claude_mirrors(tmp_path, "preflight")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "add": ["skills/example"],
+        "remove": ["skills"],
+    }
+    assert target.is_symlink()
+
+
+@pytest.mark.parametrize("scope", ["user", "project", "local"])
+def test_claude_plugin_does_not_reserve_short_command(
+    tmp_path: Path, scope: str
+) -> None:
+    from claude_mirrors import reconcile
+
+    config = tmp_path / ".claude"
+    plugin = config / "plugins/example"
+    (plugin / "commands").mkdir(parents=True)
+    (plugin / "commands/deploy.md").touch()
+    (config / "settings.json").write_text('{"enabledPlugins":{"example@market":true}}')
+    install = {"scope": scope, "installPath": str(plugin)}
+    (config / "plugins/installed_plugins.json").write_text(
+        json.dumps({"plugins": {"example@market": [install]}})
+    )
+    shared = tmp_path / ".agents/skills/deploy"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").touch()
+    assert reconcile(tmp_path, "apply") == 1
+    assert (config / "skills/deploy").samefile(shared)
+    assert reconcile(tmp_path, "shadow") == 0
+
+
+def test_claude_mirror_leaves_local_directories_unmanaged(tmp_path: Path) -> None:
+    from claude_mirrors import reconcile
+
+    target = tmp_path / ".claude/skills"
+    category = target / "review"
+    (category / "local").mkdir(parents=True)
+    (category / "local/SKILL.md").touch()
+    shared = tmp_path / ".agents/skills/other"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").touch()
+    assert reconcile(tmp_path, "shadow") == 0
+    (category / "SKILL.md").touch()
+    assert reconcile(tmp_path, "apply") == 1
+    assert (target / "other").samefile(shared)
+    assert (category / "local/SKILL.md").is_file()
+    with pytest.raises(ValueError, match="shadows /review"):
+        reconcile(tmp_path, "shadow")
 
 
 def _make_stub(directory: Path, name: str, script_body: str) -> Path:
@@ -1032,28 +1148,40 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
     av_dir = fake_home / ".agents" / "skills" / "agentsview-finding-history"
     av_dir.mkdir(parents=True)
     (av_dir / "SKILL.md").write_text("# agentsview\n", encoding="utf-8")
-    # Real Claude dir (not symlink) fails the agentsview symlink assertion.
+    # Personal directories are unmanaged. A mismatched symlink is still an error.
     claude_av_dir = fake_home / ".claude" / "skills" / "agentsview-finding-history"
     claude_av_dir.mkdir(parents=True)
     (claude_av_dir / "SKILL.md").write_text("# agentsview\n", encoding="utf-8")
+    assert not doc_mod.check_skills_6harness_parity(REPO_ROOT)[0]
+    (claude_av_dir / "SKILL.md").unlink()
+    claude_av_dir.rmdir()
+    claude_av_dir.symlink_to("../../.agents/skills/pwf-status")
     bad_claude_errs, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
     assert any(
         "~/.claude/skills/agentsview-finding-history must symlink" in e
         for e in bad_claude_errs
     )
-    (claude_av_dir / "SKILL.md").unlink()
-    claude_av_dir.rmdir()
+    claude_av_dir.unlink()
     claude_av_dir.symlink_to("../../.agents/skills/agentsview-finding-history")
     clean_errs, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
     assert clean_errs == []
 
     # A malformed skills object must stop reconciliation before removing any link.
     lock = fake_home / ".agents/.skill-lock.json"
+    stale = fake_home / ".claude/skills/retired"
+    stale.symlink_to("../../.agents/skills/retired")
     for invalid in ({}, {"skills": None}, {"skills": []}, {"skills": "bad"}):
         lock.write_text(json.dumps(invalid))
         errors, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
         assert any("skills must be an object" in e for e in errors)
+        failed = _claude_mirrors(fake_home, "apply")
+        assert failed.returncode != 0 and "skills must be an object" in failed.stderr
+        assert os.readlink(stale) == "../../.agents/skills/retired"
     lock.write_text('{"skills":{"local":{}}}')
+    preview = _claude_mirrors(fake_home, "preflight")
+    assert json.loads(preview.stdout) == {"add": [], "remove": ["skills/retired"]}
+    assert _claude_mirrors(fake_home, "apply").returncode == 0
+    assert not stale.is_symlink()
     assert not doc_mod.check_skills_6harness_parity(REPO_ROOT)[0]
 
     # Missing canonical required skill on host fails 6-harness parity.
@@ -1508,14 +1636,17 @@ def test_host_reclaim_all_rejects_enforce_cap_without_scheduled(
     assert not log.exists()  # rejected before the fan-out
 
 
-def test_maintenance_daily_scheduled_applies_both_leaves(tmp_path: Path) -> None:
-    """--scheduled is the schedule's entry point: with no recorded success it applies both leaves and records the run."""
+def test_maintenance_daily_scheduled_applies_all_leaves(tmp_path: Path) -> None:
+    """With no recorded success, --scheduled applies all leaves and records the run."""
     bin_stub, home, log = _daily_env(tmp_path)
     proc = _run_daily(bin_stub, home, {})
     assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune --apply" in lines
     assert "run maintenance:agentsview-retention --apply" in lines
+    assert [line for line in lines if "host:lock-reap" in line] == [
+        "run host:lock-reap"
+    ]
     assert "run gh:login-check" in lines
     record = json.loads(
         (home / ".local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl")
@@ -1542,15 +1673,17 @@ def test_maintenance_daily_scheduled_skips_after_a_recent_success(
     assert not log.exists()
 
 
+@pytest.mark.parametrize("failed_task", ["host:prune", "host:lock-reap"])
 def test_maintenance_daily_records_a_failed_leaf_and_runs_the_rest(
     tmp_path: Path,
+    failed_task: str,
 ) -> None:
     """One failing leaf fails the run, the other leaves still run, and the record names the failed step."""
     bin_stub, home, log = _daily_env(tmp_path)
     _make_stub(
         bin_stub,
         "mise",
-        f'printf "%s\\n" "$*" >> "{log}"\ncase "$*" in *host:prune*) echo "mise ERROR denied" >&2; exit 1 ;; esac\nexit 0',
+        f'printf "%s\\n" "$*" >> "{log}"\ncase "$*" in *{failed_task}*) echo "mise ERROR denied" >&2; exit 1 ;; esac\nexit 0',
     )
     proc = _run_daily(bin_stub, home, {})
     assert proc.returncode == 1
@@ -1564,21 +1697,24 @@ def test_maintenance_daily_records_a_failed_leaf_and_runs_the_rest(
     )
     assert record["outcome"] == "failed"
     assert record["errors"] == [
-        {"code": "STEP_FAILED", "step": "host:prune", "message": "mise ERROR denied"}
+        {"code": "STEP_FAILED", "step": failed_task, "message": "mise ERROR denied"}
     ]
 
 
-@pytest.mark.parametrize("flag", ["usage_scheduled", "usage_apply"])
+@pytest.mark.parametrize(
+    ("scheduled", "apply"), [("true", "false"), ("false", "true"), ("true", "true")]
+)
 def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
-    tmp_path: Path, flag: str
+    tmp_path: Path, scheduled: str, apply: str
 ) -> None:
-    """--dry-run is explicit: with --scheduled or --apply it still previews both leaves."""
+    """--dry-run overrides --scheduled and --apply, including the reaper's apply default."""
     bin_stub, home, log = _daily_env(tmp_path)
     proc = _run_daily(
         bin_stub,
         home,
         {
-            flag: "true",
+            "usage_scheduled": scheduled,
+            "usage_apply": apply,
             "usage_dry_run": "true",
         },
     )
@@ -1586,4 +1722,7 @@ def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune" in lines
     assert "run maintenance:agentsview-retention" in lines
+    assert [line for line in lines if "host:lock-reap" in line] == [
+        "run host:lock-reap --check"
+    ]
     assert not any("--apply" in line for line in lines), lines

@@ -82,6 +82,18 @@ for link in sorted(tracked_dir.iterdir()):
             print(f"WOULD UNTRACK ignored config: {link.name} -> {target}")
 PY
 
+# 0b. Report a Trash failure after the remaining cleanup steps have run.
+trash_rc=0
+if [[ "$(uname -s)" != "Linux" ]]; then
+	echo "SKIP  Trash retention: only the freedesktop Trash on Linux is managed (macOS Trash is out of scope)"
+else
+	trash_mode=--dry-run
+	if [[ ${apply} == "true" ]]; then
+		trash_mode=--apply
+	fi
+	python3 -I -B "${lib_dir}/trash_retention.py" "${trash_mode}" || trash_rc=$?
+fi
+
 configs_failed=false
 # 1. mise prune --configs, mise prune (enabled + disabled backends), cache prune, and mise reshim --force
 if [[ ${apply} == "true" ]]; then
@@ -882,5 +894,9 @@ PY
 if [[ ${configs_failed} == "true" ]]; then
 	echo "FAILED mise prune --configs" >&2
 	((py_rc)) || py_rc=1
+fi
+if ((trash_rc)); then
+	echo "FAILED Trash retention" >&2
+	((py_rc)) || py_rc=${trash_rc}
 fi
 exit "${py_rc}"

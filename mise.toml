@@ -215,12 +215,18 @@ includes = ["tasks", "unix/home/.config/mise/tasks"]
 dir = "{{ get_env(name='DOTFILES_CALLER_DIR', default=config_root) }}"
 
 [tasks."py:codegen"]
-description = "Generate Pydantic v2 models from schemas/**/*.schema.json (or verify with --check)"
-usage = 'flag "--check" help="Fail if generated models differ from schemas"'
-run = [
-  "mise deps uv",
-  'uv run --offline --locked datamodel-codegen ${usage_check:+--check}',
-]
+description = "Regenerate changed schemas, check for drift, or repair generated models"
+usage = '''
+flag "--check" help="Check all generated models without writing them"
+flag "--force" help="Repair edited or missing models even if the inputs are unchanged"
+'''
+run = ["mise deps uv", '''
+  if [ -n "${usage_check:-}" ]; then
+    uv run --offline --locked datamodel-codegen --check
+  else
+    mise -E codegen deps codegen ${usage_force:+--force}
+  fi
+  ''']
 
 [tasks."py:test"]
 description = "Run full Python test suite via pytest-xdist in locked .venv"

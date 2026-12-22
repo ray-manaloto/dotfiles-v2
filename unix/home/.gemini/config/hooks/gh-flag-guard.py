@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude PreToolUse guard for gh flags that permission globs cannot see (security review of #1059).
 
-settings-common.json allows most gh CLI verbs, and an allow skips the auto-mode check. Text globs
+With classifyAllShell enabled, auto mode checks even explicitly allowed gh commands. Text globs
 cannot hold a flag rule, because shell quoting splits it (`--body-""file`, `'-d'`, `-\\d`, `{-d,}`).
 This hook lexes the Bash command the way the shell will (quotes, escapes, line continuations,
 substitutions, redirects) and records, per word, whether any part of it is expanded by the shell.
@@ -63,7 +63,8 @@ READ_ONLY_VERBS = {
     "get",
     "checkout",
 }
-# Commands that only read: search queries, the browser, api (its writes are ask rules), status.
+# These nouns skip the parameter-expansion check below. `gh api` can write to GitHub.
+# Its managed denies and the auto-mode check still apply (D185).
 READ_ONLY_NOUNS = {"search", "browse", "api", "status", "co"}
 PUBLISH_VERBS = {"create", "comment", "edit", "review"}
 FILE_LONG = {"--body-file", "--recover", "--attach"}
@@ -563,9 +564,8 @@ def _check_gh(args: list[Word], cwd: str, preceded: bool, via_xargs: bool) -> No
     publish = (
         noun in ("issue", "pr") and verb in PUBLISH_VERBS
     ) or noun == "discussion"
-    # Any verb that is not read-only can send an argument's text to GitHub (a comment, a title,
-    # a reason, a description), so a `$` parameter expansion could publish an environment
-    # secret. Only read-only verbs, whose values go into an API query, may expand one.
+    # Outside the exceptions above, a parameter expansion in published text
+    # (a comment, title, reason or description) could disclose a secret.
     if noun not in READ_ONLY_NOUNS and verb not in READ_ONLY_VERBS:
         for tok in args:
             if (tok.dq_expand or tok.unquoted_expand) and _param_expansion(tok.src):

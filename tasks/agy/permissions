@@ -20,8 +20,8 @@ So:
 - A Claude deny with an inner wildcard (`gh api*git/refs* -X*`), a leading flag (`gh -R o/r secret set`) or an
   environment prefix (`GH_HOST=x gh ...`) has no plain-line agy form. Those rules are listed by this task (also
   under `--check`), and on plain lines such a command is left to agy's own review: it is never allowed here.
-- allow: a Claude allow renders only when no Claude ask or deny rule could carve a command out of it
-  (`gh pr view *` renders; `gh api repos/*` does not, because `gh api * -X*` asks).
+- allow: omit prefixes overlapping a Claude ask or deny, and keep publication commands that need
+  the file guard out of the allow list until #1154 (D185).
 - ask: not rendered. A declared ask array would replace the Mac host's live ask list.
 
 AGY_ONLY_DENY and AGY_ONLY_ALLOW carry rules that Claude enforces another way (its autoMode `hard_deny`
@@ -42,6 +42,19 @@ ASSETS = REPO / "unix/home/.config/mise/assets"
 CLAUDE = ASSETS / "claude/settings-common.json"
 AGY = ASSETS / "gemini/antigravity-settings.json"
 GH_RULE = re.compile(r"(^|[\s=(-])gh(\s|\*|$)|GH_HOST")
+
+# Claude checks these file paths in gh-flag-guard. Retiring its asks must not grant
+# the corresponding commands to agy before it has the same guard (#1154).
+PUBLISH_WITH_FILE = (
+    "gh discussion",
+    "gh issue comment",
+    "gh issue create",
+    "gh issue edit",
+    "gh pr comment",
+    "gh pr create",
+    "gh pr edit",
+    "gh pr review",
+)
 
 AGY_ONLY_DENY = (
     # Claude autoMode hard_deny: "gh repo delete, repository visibility changes, or GitHub Actions secret writes".
@@ -182,6 +195,7 @@ def render() -> tuple[list[str], list[str], list[str]]:
         if regex is not None and regex not in deny:
             deny.append(regex)
     heads = [h for h in (literal_head(r) for r in gh["ask"] + gh["deny"]) if h]
+    heads.extend(PUBLISH_WITH_FILE)
     allow: list[str] = list(AGY_ONLY_ALLOW)
     for rule in gh["allow"]:
         prefix = agy_prefix(rule)

@@ -43,7 +43,7 @@ enforced by an `hk` step or a `mise` doctor check.
   `ROADMAP.md` stays the sole-writer tracked milestone index on `main`.
 - **Port ledger:** Check `docs/port-ledger.json` (`mise run ports:check`)
   before building anything ported from a sunset repo; update it in the same PR.
-- **Scheduled maintenance:** `maintenance:daily` applies `host:prune` and 90-day
+- **Scheduled maintenance:** `maintenance:daily` applies `host:prune`, `host:lock-reap` and 90-day
   agentsview retention once a day, preferring `DOTFILES_MAINTENANCE_HOUR` (default 04:00 local;
   hourly triggers on Mac/VM pitchfork and the pc timer; it runs when the last success is 20h+ old and
   before the latest slot, so a missed slot catches up), records each run, and the doctor rows
@@ -66,8 +66,8 @@ enforced by an `hk` step or a `mise` doctor check.
   `agentsview skills install --harness agents`, and mirror
   `mise skills sync --global --prune` (`aube`, `communique`, `flint`, `fnox`,
   `hk-configure`, `hk-debug`, `mbx`, `mise`, `packslip`, `pitchfork`) into Claude's
-  skills directory via `bootstrap:skills`. Keep `usage` shared and omit mirrors
-  that shadow built-ins or enabled user plugins.
+  skills directory via `bootstrap:skills`. Keep `usage` shared, omit mirrors that
+  shadow Claude built-ins, and keep short names also provided by namespaced plugins.
 - **Hooks & checks:** Add a doctor check to its topic file `mise/conf.d/doctor-<topic>.toml`
   (never root `mise.toml`; a user-global check goes in
   `unix/home/.config/mise/conf.d/doctor-<topic>.toml`, never its `config.toml`; a name defined twice is silently overridden, so the

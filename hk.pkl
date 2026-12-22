@@ -229,15 +229,19 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["codegen-check"] = new Step {
     depends = List("py-deps")
     exclusive = true
-    glob =
+    local inputs =
       List(
         "schemas/**",
         "unix/home/.config/mise/lib/dotfiles_py/generated/**",
         "**/generated/**",
         "pyproject.toml",
+        "uv.lock",
       )
+    glob = inputs
+    cache = true
+    cache_inputs = inputs
     check = "uv run --offline --locked datamodel-codegen --check"
-    fix = "uv run --offline --locked datamodel-codegen"
+    fix = "mise run py:codegen --force"
   }
   // The PR-review workflows' offline tests sit outside pytest testpaths; run them here so PR CI covers them.
   ["openai-review-tests"] = new Step {
@@ -1047,7 +1051,11 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["skill-validate-claude"] = fastSteps["skill-validate-claude"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
   ["project-harness-overrides"] = fastSteps["project-harness-overrides"]
-  ["codegen-check"] = fastSteps["codegen-check"]
+  // Pre-push parity requires a fresh check even when the local cache is warm.
+  ["codegen-check"] = (fastSteps["codegen-check"] as Step) {
+    cache = false
+    cache_inputs = null
+  }
   ["schema-first-ast"] = fastSteps["schema-first-ast"]
   ["schema-contract-check"] = fastSteps["schema-contract-check"]
   ["pytest"] = (pytestStep) {

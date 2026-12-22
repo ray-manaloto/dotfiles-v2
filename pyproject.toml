@@ -23,7 +23,7 @@ dev = [
 ]
 ci = ["pytest-split>=0.11.0"]
 lint = [
-  "datamodel-code-generator[ruff]>=0.114.0",
+  "datamodel-code-generator[ruff]>=0.115.0",
   "ruff>=0.17.8",
   "ty>=1.5.0",
 ]
@@ -35,35 +35,20 @@ test = [
 ]
 
 [tool.datamodel-codegen]
-preset = "standard-py315-20261123"
+preset = "standard-py315-20261217"
 input-file-type = "jsonschema"
-output-model-type = "pydantic_v2.BaseModel"
-target-python-version = "3.15"
 extra-fields = "forbid"
 enable-faux-immutability = true
-use-frozen-field = true
-use-annotated = true
-use-standard-collections = true
-use-union-operator = true
 use-type-alias = true
-use-subclass-enum = true
-use-specialized-enum = true
-enum-field-as-literal = "none"
+# The preset accepts unknown values on extensible enums. Our responses use closed enums.
 open-enums = "none"
 strict-types = ["str", "bytes", "int", "float", "bool"]
-strict-nullable = true
-field-constraints = true
 use-schema-description = true
 use-field-description = true
 use-field-description-example = true
 reuse-model = true
 reuse-scope = "tree"
-collapse-root-models = true
-use-double-quotes = true
-snake-case-field = true
-allow-population-by-field-name = true
 capitalise-enum-members = true
-disable-timestamp = true
 formatters = ["ruff-check", "ruff-format"]
 input = "schemas"
 output = "unix/home/.config/mise/lib/dotfiles_py/generated"

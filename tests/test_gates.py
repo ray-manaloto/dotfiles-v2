@@ -3050,6 +3050,15 @@ def test_claude_permission_model_allows_a_compound_only_when_every_segment_is() 
     assert errors and all("not non-empty strings" in e for e in errors)
 
 
+def test_claude_live_drift_rejects_retired_gh_asks_without_a_sample() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    managed = {"allow": list(lib.SANCTIONED_ALLOWS), "ask": ["Bash(ghq get *)"]}
+    assert lib.live_drift_errors("live", {"permissions": managed}, managed) == []
+    stale = {**managed, "ask": [*managed["ask"], "Bash(gh discussion *--body-file*)"]}
+    errors = lib.live_drift_errors("live", {"permissions": stale}, managed)
+    assert any("claude-permission-drift" in e and "retired gh" in e for e in errors)
+
+
 def test_claude_live_drift_reports_missing_managed_rules() -> None:
     lib = _load_task_module("claude_permission_corpus")
     managed = {
