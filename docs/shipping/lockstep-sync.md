@@ -147,10 +147,13 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   synced) is re-resolved and retried once at the new tip (a sha-pinned run only follows a tip whose main CI is green;
   otherwise the dirty marker below covers it); any other failure is never retried. A moved `origin/<ref>` just re-dirties the marker so the runner CI-gates and syncs the newer tip. Read it with
   `mise run sync:all --status`.
-- **Pause switch:** `mise run sync:hold --on [--targets pc,ctr-pc] [--reason ...]` (default `pc` and `ctr-pc`, which drives
-  docker on the `pc` host) holds those targets while the rest proceeds; the run is still `ok` (so `last-success` advances and the age/behind
-  warnings stop), the receipt lists `held`, and `HELD` is reported. A run where every target is held is `partial`.
-  `--off` clears it. A bare `touch <state>/hold` or `DOTFILES_LOCKSTEP_HOLD=1` does the same.
+- **Pause switch:** To hold a target for a merge, run `mise run sync:hold --on`. Sanctioned commands honour only
+  the hold file (`<state>/hold`) that this command writes. `mise run sync:hold --off` clears it.
+  `DOTFILES_LOCKSTEP_HOLD=1` affects only a sync process that receives it directly. `dotfiles-sanctioned` drops the variable.
+  By default, `--on` holds `pc` and `ctr-pc` (which drives Docker on `pc`). An empty hold file also holds both targets.
+  Use `--targets` to select other targets and `--reason` to record why. Other targets still sync. An otherwise successful
+  run is `ok`, so `last-success` advances and the age/behind warnings stop. The receipt lists `held` and the runner
+  reports `HELD`. A run where every target is held is `partial`.
 - **Merge proof (#939, #963).** `mise run sync:red` checks the latest full sync of `main` against the live remote head.
   Only `ok` with every fixed target and every discovered project guest `ok` or explicitly `held` passes; it reads each
   target's rollout verdict only, so a red health verdict never blocks a merge. The verdict lists holds.
