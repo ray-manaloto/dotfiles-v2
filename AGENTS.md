@@ -66,8 +66,8 @@ enforced by an `hk` step or a `mise` doctor check.
   `agentsview skills install --harness agents`, and mirror
   `mise skills sync --global --prune` (`aube`, `communique`, `flint`, `fnox`,
   `hk-configure`, `hk-debug`, `mbx`, `mise`, `packslip`, `pitchfork`) into Claude's
-  skills directory via `bootstrap:skills`. Keep `usage` shared and omit mirrors
-  that shadow built-ins or enabled user plugins.
+  skills directory via `bootstrap:skills`. Keep `usage` shared, omit mirrors that
+  shadow Claude built-ins, and keep short names also provided by namespaced plugins.
 - **Hooks & checks:** Add a doctor check to its topic file `mise/conf.d/doctor-<topic>.toml`
   (never root `mise.toml`; a user-global check goes in
   `unix/home/.config/mise/conf.d/doctor-<topic>.toml`, never its `config.toml`; a name defined twice is silently overridden, so the
