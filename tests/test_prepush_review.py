@@ -383,6 +383,7 @@ UNPROVEN = {
     "bad-line-after": {"log": [[END, END + "{\n"]]},
     "truncated-last-line": {"log": [[END, '"dur']]},
     "empty-file": {"log": ""},
+    "nested-too-deep": {"log": "[" * 100_000},
     "only-garbage": {"log": "garbage\n\x00\n"},
     "second-meta-before-verdict": {"log": [[FIRST, META + FIRST]], **P1},
     "second-meta-after-verdict": {"log": [[END, END + META]]},
@@ -484,7 +485,7 @@ def test_an_unproven_codex_review_blocks_the_push(
         {"code": 1, "stop": "unexpected status 401 Unauthorized: token is expired."},
         {
             "code": 1,
-            "stop": "Your token could not be refreshed. Please log out and sign in again.",
+            "stop": "Your access token could not be refreshed because you have since logged out or signed in to another account.",
         },
         {"code": 1, "stop": QUOTA},
         {
@@ -502,6 +503,36 @@ def test_codex_that_could_not_run_does_not_block(repo, tmp_path, capsys, plan):
     (rec,) = _recs(repo)
     assert (rec["status"], rec["partial"]) == ("not_reviewed", False)
     assert _push_problems(repo) == []
+
+
+def test_a_clean_rerun_clears_a_failed_attempt_under_another_base(repo, tmp_path):
+    codex = fake_codex(tmp_path, [{"diff": ["true"]}, CLEAN])
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    (repo / "b.py").write_text("print(3)\n")
+    git(repo, "add", "b.py")
+    git(repo, "commit", "-q", "-m", "b")
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    assert run(repo, codex) == 2 and _push_problems(repo)
+    git(repo, "checkout", "-q", "main")
+    (repo / "b.py").write_text("print(3)\n")
+    git(repo, "add", "b.py")
+    git(repo, "commit", "-q", "-m", "one file is already on main")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "checkout", "-q", "wt/demo")
+    git(repo, "merge", "-q", "-m", "merge main", "origin/main")
+    assert git(repo, "rev-parse", "HEAD^{tree}") == tree
+    assert run(repo, codex) == 0 and count(codex) == 2
+    assert _push_problems(repo) == [] and len(_recs(repo)) == 1
+
+
+def test_a_finding_never_carries_a_path_outside_the_repo(repo):
+    where = {"absolute_file_path": "/elsewhere/a.py", "line_range": {"start": 1}}
+    item = {"priority": 1, "title": "x", "code_location": where}
+    assert pr.codex_finding(item, repo)["file"] == ""
+    for line in (-1, True, "1"):
+        where["line_range"] = {"start": line}
+        with pytest.raises(ValueError, match="malformed finding"):
+            pr.codex_finding(item, repo)
 
 
 def test_an_older_not_reviewed_record_is_accepted_but_never_reused(repo, tmp_path):
@@ -599,6 +630,26 @@ def test_top_level_base_branch_is_not_what_shipkit_reads(tmp_path):
     assert pr.resolve_base(tmp_path, "") == "main"
 
 
+@pytest.mark.parametrize(
+    "garbage", ["[1, 2]", "not json {", '{"rounds": null}', '{"rounds": [1]}']
+)
+def test_a_malformed_receipt_is_not_reviewed_and_never_reopens_the_rounds(
+    repo, tmp_path, garbage, capsys
+):
+    codex = fake_codex(tmp_path, [CLEAN])
+    assert run(repo, codex) == 0 and count(codex) == 1
+    _receipt(repo).write_text(garbage)
+    edit(repo, "print(11)\n")
+    assert run(repo, codex) == 0 and count(codex) == 1  # no new Codex call
+    assert "receipt unreadable" in capsys.readouterr().out
+    data = json.loads(_receipt(repo).read_text())
+    assert data["rounds_unknown"] is True
+    assert data["rounds"][-1]["status"] == "not_reviewed"
+    edit(repo, "print(12)\n")  # a later tree stays closed too
+    assert run(repo, codex) == 0 and count(codex) == 1
+    assert not list(_receipt(repo).parent.glob("*.tmp"))
+
+
 def test_unresolved_base_and_empty_diff_write_a_receipt_for_the_push_gate(
     repo, tmp_path
 ):
@@ -616,6 +667,24 @@ def test_unresolved_base_and_empty_diff_write_a_receipt_for_the_push_gate(
     assert (
         guard._prepush_review_problems(repo / ".git", "refs/heads/wt/empty", tree) == []
     )
+
+
+@pytest.mark.parametrize(("marker", "refused"), [(None, False), ("1", True)])
+def test_push_gate_asks_for_the_review_receipt_only_when_ship_ran_the_step(
+    repo, monkeypatch, marker, refused
+):
+    guard = _guard()
+    monkeypatch.setenv("DOTFILES_PR_SHIP", "1")
+    monkeypatch.delenv("DOTFILES_OWNER_PUSH", raising=False)
+    monkeypatch.delenv("DOTFILES_PREPUSH_REVIEW", raising=False)
+    if marker:
+        monkeypatch.setenv("DOTFILES_PREPUSH_REVIEW", marker)
+    sha = git(repo, "rev-parse", "HEAD")
+    line = f"refs/heads/wt/demo {sha} refs/heads/wt/demo {'0' * 40}\n"
+    rc, lines = guard._check_push(repo, line)
+    assert any("pre-push review receipt" in x for x in lines) is refused
+    if refused:
+        assert "pr:ship` again" in "\n".join(lines) and rc == 1
 
 
 def test_the_unreadable_receipt_message_names_the_file_to_delete(

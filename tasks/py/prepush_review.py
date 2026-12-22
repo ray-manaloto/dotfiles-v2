@@ -36,9 +36,10 @@ MAX_ROUNDS = 3
 CAP_TEXT = "unverified after the round cap: escalate to the lead"
 TIMEOUT_S = 600
 BLOCKING = ("P0", "P1")
-# Codex's own texts (codex-rs/protocol/src/error.rs, 0.179.0). A bare 429 is not confirmed depletion.
+# Codex's own texts (protocol/src/error.rs and login/src/auth/manager.rs in codex-rs, 0.179.0). A bare 429 is not confirmed depletion.
 UNAVAILABLE = re.compile(
-    r"(?:Error: )?Not logged in|unexpected status 401|.*log out and sign in again|You['\u2019]ve hit your usage limit"
+    r"(?:Error: )?Not logged in|unexpected status 401|Your access token could not be refreshed"
+    r"|You['\u2019]ve (?:hit your usage|reached your spend) limit|To use Codex with your ChatGPT plan"
     r"|Your workspace is out of credits|You hit your spend cap|Quota exceeded\.|Your API \w+ has reached its spend limit"
 )
 # Claude /code-review: the reviewer pass pr:ship runs. Keep CLAUDE_LEVEL equal to `review.level` in
@@ -469,9 +470,15 @@ def main(argv: list[str] | None = None) -> int:
                 findings=found,
                 partial=partial,
             )
-        write_receipt(
-            path, branch, [r for r in rounds if r.get("key") != key] + [rnd], unknown
-        )
+        # A rerun replaces every failed attempt on this tree: the guard reads them all, whatever their base.
+        failed = ("not_reviewed", tree, [])
+        kept = [
+            r
+            for r in rounds
+            if r.get("key") != key
+            and (r.get("status"), r.get("tree"), r.get("findings")) != failed
+        ]
+        write_receipt(path, branch, [*kept, rnd], unknown)
     if rnd["status"] == "not_reviewed" and rnd["partial"]:
         say(f"{who}: not reviewed: {rnd['reason']}; run pr:ship again", err=True)
         return 2
