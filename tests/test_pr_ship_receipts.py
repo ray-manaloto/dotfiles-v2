@@ -12,6 +12,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import fake_codex_review
 import pytest
 from proc_group import run_in_group
 from stage1_research import ALTITUDE, research
@@ -248,9 +249,10 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
         )
         repo.guard("--record", "--review-report", str(report), "--summary", summary)
     # tasks/pr/ship runs the pre-push reviewers from PATH; stubs keep the test from starting a billed live review.
-    for reviewer in ("codex", "claude"):
-        (tmp_path / reviewer).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        (tmp_path / reviewer).chmod(0o755)
+    (tmp_path / "claude").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    (tmp_path / "claude").chmod(0o755)
+    fake_codex_review.install(tmp_path)
+    repo.env["CODEX_HOME"] = str(tmp_path / "codex-home")
     calls = tmp_path / "gh.log"
     gh = tmp_path / "gh"
     view = {
@@ -1018,10 +1020,8 @@ def test_behind_mergeable_enqueues_the_ready_head(repo, tmp_path, gate_tools):
         "gh pr view 9 -R o/r --json state,headRefOid\n"
         'echo "READY $(git rev-parse HEAD)"\n'
     )
-    codex = f.bin / "codex"
-    codex.write_text("#!/bin/sh\necho 'The patch looks correct.'\n")
-    for tool in (shipkit, codex):
-        tool.chmod(0o755)
+    shipkit.chmod(0o755)
+    codex = fake_codex_review.install(f.bin)
     (f.bin / "claude").symlink_to(codex)  # no billed live Claude review from a test
     env.update(
         PATH=f"{env['PATH'].split(os.pathsep)[0]}:{f.bin}:{repo.env['PATH']}",
@@ -1029,6 +1029,7 @@ def test_behind_mergeable_enqueues_the_ready_head(repo, tmp_path, gate_tools):
         GATE_HELPER=str(HELPER.with_name("local_gate_receipt.py")),
         CODEX_THREAD_ID="",
         CODEX_SESSION_ID="",
+        CODEX_HOME=str(f.bin / "codex-home"),
     )
     shipped = subprocess.run(
         [str(ROOT / "tasks/pr/ship")], cwd=f.wt, env=env, text=True, capture_output=True
@@ -1313,6 +1314,7 @@ def test_guard_and_streamed_guest_verify_the_main_merge(
     monkeypatch.setenv("DOTFILES_PR_BASE", "main")
     monkeypatch.setenv("DOTFILES_PR_SHIP", "1")
     monkeypatch.setenv("DOTFILES_PREPUSH_REVIEW", "1")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
     repo.commit("work.py", "value = True\n")
     source = repo.commit("f.txt", "reviewed\n")
     repo.plan(EMPTY_TABLE)

@@ -259,7 +259,10 @@ two-round cap still holds: at the cap, stop and report to the lead.
 `tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) twice before the push, in parallel. Both passes
 review the same tree against one base: `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main`.
 
-- **Codex:** one `codex review --base <sha>` pass in the caller's own worktree.
+- **Codex:** one `codex exec review --json --base <sha>` pass in the caller's own worktree. It counts only when its session log is
+  valid, holds exactly one structured verdict and shows the patch of at least one file this branch changed. Anything less (a
+  timeout, a crash, a damaged log, a reviewer that never read the diff) is `not_reviewed` with `partial: true`: no findings are
+  kept, the step exits 2 and the push guard refuses the record. The path of the raw log is printed to the terminal only.
 - **Claude (`--reviewer claude`):** one run of Claude Code's built-in `/code-review`:
   `claude -p "/review high <merge base>..HEAD" --model claude-opus-5-5 --output-format json`.
   - It calls the `/review` alias, because a user skill named `code-review` replaces `/code-review` but not its aliases. The step
@@ -286,13 +289,13 @@ Each pass keeps its own receipt and round count. The rules below apply to each.
   names the receipt path and the independent reader judges the P2s from it. The guard does not check P2 dispositions.
 - **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json` (Codex) and `claude-<branch hash>.json` (Claude), keyed to the
   tree and merge base (a message-only commit reuses it). Where the hk `review-receipts` step runs, a `pr:ship` push needs a
-  Codex receipt for the pushed tree (reviewed with no P0/P1, or not reviewed with a reason) only when that ship ran the step: `tasks/pr/ship`
+  Codex receipt for the pushed tree (reviewed with no P0/P1, or not reviewed with a reason and not `partial`) only when that ship ran the step: `tasks/pr/ship`
   exports `DOTFILES_PREPUSH_REVIEW=1` after it, so a branch shipped by an older ship is not
   refused. Every exit that skips the review (unresolved
   base, empty diff, unreadable receipt) writes a `not reviewed` receipt. An unreadable receipt is replaced atomically and
   marked `rounds_unknown`, which stops further review on that branch instead of reopening the rounds.
 - **Cap:** 3 reviewed rounds per branch. A later tree gets no review and does not block: the receipt is `cap-reached` ("unverified after the round cap: escalate to the lead"), the step prints it, and the READY report must say "round cap reached" with the receipt path. The lead's independent reader verifies the last fixes before merge.
-- **Unavailable** (Codex missing, not signed in, quota, 10-minute timeout, empty output, more finding headers than parsed findings and no parsed P0/P1; a parsed P0/P1 still blocks): `not reviewed: <reason>`, exit 0,
+- **Unavailable** (Codex missing, not signed in, or quota used up before the review began): `not reviewed: <reason>`, exit 0,
   printed by `pr:ship`, retried next run, not counted as a round. For Claude the same applies to a failed run, output
   where the built-in review did not run, and review text with no findings list (the raw text is saved beside the receipt).
   The Claude pass waits at most 300 seconds, and a Codex block ends the ship without waiting for it.

@@ -131,7 +131,7 @@ fi
 # and an empty plan Errors table despite review findings. See docs/pr-shipping-protocol.md.
 python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
 # Independent pre-push reviews (docs/shipping/review-and-receipts.md): Codex and Claude /code-review run in parallel, each with its own
-# receipt. Codex exit 3 = open P0/P1; unavailable or past the round cap = recorded, not blocking. The Claude pass is advisory (D160). Claude's output is buffered so the two
+# receipt. Codex exit 3 = open P0/P1, exit 2 = it ran but its log does not prove a review; unavailable or past the round cap = recorded, not blocking. The Claude pass is advisory (D160). Claude's output is buffered so the two
 # lists do not interleave.
 claude_review_pid=""
 if claude_review_log="$(mktemp)"; then

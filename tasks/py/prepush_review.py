@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Independent pre-push review: one reviewer pass against one resolved base, run by `pr:ship` before the push.
 
-Two reviewers, each with its own receipt: `codex` (one `codex review --base <sha>` pass) and `claude` (Claude Code's built-in
+Two reviewers, each with its own receipt: `codex` (one `codex exec review --json --base <sha>` pass) and `claude` (Claude Code's built-in
 `/code-review` through its `/review` alias, which a same-named user skill cannot shadow, on the merge base..HEAD range; it follows the
 REVIEW.md on origin's default branch). Claude severities are shown as priorities: important -> P1, pre_existing -> P2, nit -> P3.
 The Claude pass is advisory (D160): its findings are recorded and printed, and it always exits 0 on a review.
@@ -10,7 +10,8 @@ Keeps a receipt keyed to the exact tree (a message-only commit does not void it)
 (exit 3). P2/P3 are recorded and printed for the independent reader. After MAX_ROUNDS,
 a P0/P1 on the last review permits one confirmation on a changed tree. Otherwise later
 trees get `cap-reached` with the last findings for the push guard. An unavailable reviewer
-is advisory except when a fix needs confirmation.
+is advisory except when a fix needs confirmation. A Codex run whose session log does not prove a
+complete review is `not_reviewed` with `partial: true`: exit 2, and the push guard refuses it.
 Runs in the caller's own worktree and needs nothing from it beyond git (an optional `.shipkit.toml` names the base).
 Stdlib only.
 """
@@ -35,11 +36,11 @@ MAX_ROUNDS = 3
 CAP_TEXT = "unverified after the round cap: escalate to the lead"
 TIMEOUT_S = 600
 BLOCKING = ("P0", "P1")
-FINDING = re.compile(r"^[-*]?\s*\[(P[0-3])\]\s*(.+)$")
-# A finding header: optional bullet, number or bold marker, then the tag. Tags inside prose do not count.
-HEADER_TAG = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*(?:\*\*|__)?\[P[0-3]\]", re.M)
-NO_RESPONSE = "reviewer failed to output a response"
-WHERE = re.compile(r"^(.*?)\s+[—-]+\s+(\S+?):(\d+)(?:-\d+)?\s*$")
+# Codex's own texts (codex-rs/protocol/src/error.rs, 0.179.0). A bare 429 is not confirmed depletion.
+UNAVAILABLE = re.compile(
+    r"(?:Error: )?Not logged in|unexpected status 401|.*log out and sign in again|You['\u2019]ve hit your usage limit"
+    r"|Your workspace is out of credits|You hit your spend cap|Quota exceeded\.|Your API \w+ has reached its spend limit"
+)
 # Claude /code-review: the reviewer pass pr:ship runs. Keep CLAUDE_LEVEL equal to `review.level` in
 # .claude/code-review/eval/config.yaml (doctor check review-md-eval), so the eval measures this exact reviewer.
 CLAUDE_MODEL = "claude-opus-5-5"
@@ -66,6 +67,7 @@ def git(root: Path, *args: str) -> str:
         ["git", "-C", str(root), *args],
         capture_output=True,
         text=True,
+        errors="replace",
         check=False,
         stdin=subprocess.DEVNULL,
     )
@@ -86,26 +88,53 @@ def resolve_base(root: Path, explicit: str) -> str:
     return configured if isinstance(configured, str) and configured.strip() else "main"
 
 
-def parse_findings(text: str, root: Path) -> list[dict]:
-    """`- [P1] title - path:line` lines of Codex's review text; paths are made repo-relative."""
-    found = []
-    for line in text.splitlines():
-        m = FINDING.match(line)
-        if not m:
-            continue
-        title, path, num = m.group(2).strip(), "", 0
-        w = WHERE.match(title)
-        if w:
-            title, path, num = w.group(1).strip(), w.group(2), int(w.group(3))
-        path = path.removeprefix(str(root) + "/")
-        found.append(
-            {
-                "priority": m.group(1),
-                "file": "" if path.startswith("/") else path,
-                "line": num,
-                "title": title[:300],
-            }
-        )
+def need(ok: object, why: str) -> None:
+    if not ok:
+        raise ValueError(why)
+
+
+def strict_rows(raw: bytes) -> list[dict]:
+    """Every JSONL line; one unreadable line or repeated field makes the whole log unusable."""
+
+    def unique(pairs: list) -> dict:
+        need(len(dict(pairs)) == len(pairs), "repeated field in the Codex log")
+        return dict(pairs)
+
+    return [json.loads(x, object_pairs_hook=unique) for x in raw.splitlines()]
+
+
+def codex_finding(item: dict, root: Path) -> dict:
+    level, where = item["priority"], item["code_location"]
+    line = where["line_range"]["start"]
+    title = item["title"].removeprefix(f"[P{level}] ").strip()[:300]
+    valid = type(level) is int and level in range(4) and type(line) is int and line >= 0
+    need(valid and title, "malformed finding in the Codex verdict")
+    # an absolute path is dropped so a home directory never reaches a report
+    file = re.sub(r"^/.*", "", where["absolute_file_path"].removeprefix(f"{root}/"))
+    return {"priority": f"P{level}", "file": file, "line": line, "title": title}
+
+
+def proven_findings(root: Path, merge_base: str, thread: str, log: Path) -> list[dict]:
+    """The findings of this session's one verdict, only when its log shows that the reviewer read the diff."""
+    rows = strict_rows(log.read_bytes())
+    metas = [r["payload"] for r in rows if r["type"] == "session_meta"]
+    ids = [(m["id"], m["source"], Path(m["cwd"]).resolve()) for m in metas]
+    need(ids == [(thread, "exec", root)], "Codex session identity mismatch")
+    events = [r["payload"] for r in rows if r["type"] == "event_msg"]
+    done = [e for e in events if e["type"] == "item_completed"]
+    exits = [e for e in done if e["item"]["type"] == "ExitedReviewMode"]
+    need([e["thread_id"] for e in exits] == [thread], "not exactly one Codex verdict")
+    out = exits[0]["item"]["review_output"]
+    found = [codex_finding(item, root) for item in out["findings"]]
+    allowed = ["patch is correct", "patch is incorrect"][: 1 + bool(found)]
+    need(out["overall_correctness"] in allowed, "no usable Codex verdict")
+    # Judge the returned patch, not the exit code: a compound command returns the code of its last part.
+    patch = git(root, "diff", merge_base).splitlines()
+    wanted = {x for x in patch if x.startswith("diff --git ")}
+    cmds = [e["item"] for e in done if e["item"]["type"] == "CommandExecution"]
+    ran = [c for c in cmds if c["status"] in ("completed", "failed")]  # not "declined"
+    seen = {x for c in ran for x in c["aggregated_output"].splitlines()}
+    need(wanted & seen, "the Codex log does not show that the reviewer read the diff")
     return found
 
 
@@ -151,31 +180,61 @@ def auth_or_quota(name: str, text: str) -> str:
     return ""
 
 
-def run_codex(root: Path, base_sha: str, codex: str) -> tuple[str, str]:
-    """(output, "") or ("", reason) when the reviewer is unavailable."""
+def run_codex(
+    root: Path, base_sha: str, merge_base: str, codex: str
+) -> tuple[list[dict], str, bool]:
+    """(findings, "", False) or ([], reason, ran); `ran` is False only when Codex could not review at all."""
     try:
         proc = subprocess.run(
-            [codex, "review", "--base", base_sha],
+            [codex, "exec", "review", "--json", "--base", base_sha],
             cwd=root,
             capture_output=True,
-            text=True,
             timeout=TIMEOUT_S,
             check=False,
             stdin=subprocess.DEVNULL,
         )
+        out, err, code = proc.stdout, proc.stderr, proc.returncode
     except FileNotFoundError:
-        return "", "codex is not installed"
-    except subprocess.TimeoutExpired:
-        return "", f"timeout after {TIMEOUT_S}s"
-    if proc.returncode:
-        return "", auth_or_quota(
-            "Codex", proc.stderr
-        ) or f"codex exited {proc.returncode}"
-    if not proc.stdout.strip():
-        return "", "codex returned no review text"
-    if NO_RESPONSE in proc.stdout.lower() and not HEADER_TAG.search(proc.stdout):
-        return "", "reviewer returned no response"
-    return proc.stdout, ""
+        return [], "codex is not installed", False
+    except subprocess.TimeoutExpired as exc:
+        out, err, code = exc.stdout or b"", b"", None
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    ids = set(re.findall(rb'"thread_id": ?"([0-9a-f-]{36})"', out))
+    logs = [p for i in ids for p in home.glob(f"sessions/*/*/*/*-{i.decode()}.jsonl")]
+    try:
+        need(code is not None, f"timeout after {TIMEOUT_S}s")
+        events = strict_rows(out)
+        items = [e["item"] for e in events if e["type"].startswith("item.")]
+        # Every failed review ends with Codex's own message, so a command is the sign that the reviewer ran.
+        if code and not any(i["type"] == "command_execution" for i in items):
+            failed = events and events[-1]["type"] == "turn.failed"
+            text = (
+                events[-1]["error"]["message"]
+                if failed
+                else err.decode(errors="replace").strip()
+            )
+            if stop := UNAVAILABLE.match(text):
+                return [], f"Codex could not run: {stop[0]}", False
+        need(not code, f"codex exited {code}")
+        notes = [str(i.get("message"))[:15] for i in items]
+        need("model rerouted:" not in notes, "Codex switched to another model")
+        threads = [e["thread_id"] for e in events if e["type"] == "thread.started"]
+        ended = events and events[-1]["type"] == "turn.completed"
+        need(ended and len(threads) == 1, "no single completed Codex turn")
+        need(len(logs) == 1, f"{len(logs)} Codex session logs for this review")
+        return proven_findings(root, merge_base, threads[0], logs[0]), "", False
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+    ) as exc:
+        # Terminal only: the path names a home directory, so it never enters the receipt.
+        say(f"pr:review-prepush: raw Codex log: {[str(p) for p in logs]}", err=True)
+        plain = type(exc) is ValueError  # raised by need(), not by a parser
+        return [], str(exc) if plain else "unreadable or incomplete Codex log", True
 
 
 def parse_claude_result(text: str) -> list[dict] | None:
@@ -387,9 +446,7 @@ def main(argv: list[str] | None = None) -> int:
                 raw.write_text(text, encoding="utf-8")
                 why = f"{why} (raw output: {raw})"
         else:
-            text, why = run_codex(root, base_sha, args.codex_bin)
-            found = parse_findings(text, root) if not why else []
-            partial = not why and len(HEADER_TAG.findall(text)) > len(found)
+            found, why, partial = run_codex(root, base_sha, merge_base, args.codex_bin)
         rnd = {
             "key": key,
             "tree": tree,
@@ -398,19 +455,13 @@ def main(argv: list[str] | None = None) -> int:
         }
         if args.reviewer == "claude":
             rnd["rules"] = rules
-        # Partial parsing still blocks on a P0/P1 that was parsed; only "partial and nothing blocking" is not reviewed.
-        if partial and not any(f["priority"] in BLOCKING for f in found):
-            raw = path.with_suffix(".raw.txt")
-            raw.parent.mkdir(parents=True, exist_ok=True)
-            raw.write_text(text, encoding="utf-8")
-            why = f"output not fully parsed (raw output: {raw})"
         if why:
             if confirmation:
                 # An empty not_reviewed receipt would let an unconfirmed fix through.
-                reason = "output not fully parsed" if partial else why
-                say(f"pr:review-prepush: cannot confirm the fix: {reason}", err=True)
+                say(f"pr:review-prepush: cannot confirm the fix: {why}", err=True)
                 return 2
-            rnd.update(status="not_reviewed", reason=why, findings=[])
+            # The push guard, in every deployed version, refuses a record with partial=true.
+            rnd.update(status="not_reviewed", reason=why, findings=[], partial=partial)
         else:
             rnd.update(
                 status="reviewed",
@@ -421,6 +472,9 @@ def main(argv: list[str] | None = None) -> int:
         write_receipt(
             path, branch, [r for r in rounds if r.get("key") != key] + [rnd], unknown
         )
+    if rnd["status"] == "not_reviewed" and rnd["partial"]:
+        say(f"{who}: not reviewed: {rnd['reason']}; run pr:ship again", err=True)
+        return 2
     if rnd["status"] == "not_reviewed":
         say(
             f"{who}: not reviewed: {rnd['reason']} (not blocking; recorded in the receipt)"
