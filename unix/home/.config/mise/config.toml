@@ -17,7 +17,7 @@ firebase = "npm:firebase-tools"
 "aqua:owenlamont/ryl" = "0.30.1"
 age = "1.4.0"
 agent-browser = "0.45.1"
-apm = "1.0.0"
+apm = "1.0.1"
 arbitre = { version = "3.1.0", minimum_release_age = "0s" }
 aube = { version = "2.12.1", workflow = [
   "release-plz.yml@refs/heads/main",
