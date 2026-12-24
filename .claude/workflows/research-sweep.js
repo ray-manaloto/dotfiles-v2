@@ -433,6 +433,12 @@ Output under review:
 ${body}`;
 // END ROUTES
 
+// Cut text for a prompt and say so, so the model never quotes a cut string as whole.
+const cut = (s, n) => {
+  const t = String(s).replace(/\s+/g, " ").trim();
+  return t.length > n ? `${t.slice(0, n)} [cut: ${t.length - n} more chars]` : t;
+};
+
 const A = args || {};
 if (typeof A.question !== "string" || !A.question.trim())
   throw new Error("args.question is required");
@@ -601,7 +607,7 @@ ledger.forEach((l) =>
 const hitList = [...seen.values()].filter((h) => !LINKS.includes(h.url));
 const triage = hitList.length
   ? await guarded(
-      `Rank these deduplicated hits for the question and pick at most ${READ_MAX} to deep-read: primary sources (source code, merged PRs, maintainer answers, release notes, owner decisions) above secondary. List in unverifiedEmpty every route whose empty answer lacked a control arm.\n\nQuestion: ${A.question}\n\n${WEB_NOTE}\n${JSON.stringify(hitList.slice(0, 200))}\n\nRoute ledger: ${JSON.stringify(ledger.map((l) => ({ key: l.key, status: l.status, hits: l.hits.length })))}`,
+      `Rank these deduplicated hits for the question and pick at most ${READ_MAX} to deep-read: primary sources (source code, merged PRs, maintainer answers, release notes, owner decisions) above secondary. List in unverifiedEmpty every route whose empty answer lacked a control arm.\n\nQuestion: ${A.question}\n\n${WEB_NOTE}\n${JSON.stringify(hitList.slice(0, 200))}${hitList.length > 200 ? `\n(Only the first 200 of ${hitList.length} hits are listed.)` : ""}\n\nRoute ledger: ${JSON.stringify(ledger.map((l) => ({ key: l.key, status: l.status, hits: l.hits.length })))}`,
       {
         label: "triage",
         phase: "Triage",
@@ -674,7 +680,8 @@ ${scope}
 
 ${WEB_NOTE}
 Route ledger:
-${JSON.stringify(ledger.map((l) => ({ key: l.key, status: l.status, detail: web(oneLine(l.detail)), hits: l.hits.slice(0, 6).map((h) => ({ url: ref(h.url), title: web(h.title), quote: web(h.quote).slice(0, 300) })) })))}
+${JSON.stringify(ledger.map((l) => ({ key: l.key, status: l.status, detail: web(cut(l.detail, 140)), hitsFound: l.hits.length, hits: l.hits.slice(0, 6).map((h) => ({ url: ref(h.url), title: web(h.title), quote: web(cut(h.quote, 300)) })) })))}
+(hits lists at most 6 of hitsFound per route.)
 
 Unread requested sources (list each in Gaps): ${JSON.stringify(unread)}
 Read claims:

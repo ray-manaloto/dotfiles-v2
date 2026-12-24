@@ -155,14 +155,7 @@ def decide(payload: dict[str, Any]) -> dict[str, Any]:
         "arguments: change the arguments or the approach, use the equivalent CLI, or report the "
         "exact blocker to the lead."
     )
-    return {
-        "decision": "block",
-        "reason": reason,
-        "hookSpecificOutput": {
-            "hookEventName": "PostToolUse",
-            "additionalContext": reason,
-        },
-    }
+    return {"decision": "block", "reason": reason}
 
 
 def main() -> int:

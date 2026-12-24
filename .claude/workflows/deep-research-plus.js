@@ -438,6 +438,12 @@ Output under review:
 ${body}`;
 // END ROUTES
 
+// Cut text for a prompt and say so, so the model never quotes a cut string as whole.
+const cut = (s, n) => {
+  const t = String(s).replace(/\s+/g, " ").trim();
+  return t.length > n ? `${t.slice(0, n)} [cut: ${t.length - n} more chars]` : t;
+};
+
 const ARGS = args && typeof args === "object" ? args : { question: args };
 const QUESTION = (typeof ARGS.question === "string" && ARGS.question.trim()) || "";
 if (!QUESTION) throw new Error('args.question is required (pass {question: "..."} or a string)');
@@ -1026,12 +1032,18 @@ const report = await Promise.resolve()
           : "") +
         "\n\n## Search and fetch failures (list each in caveats)\n" +
         JSON.stringify(searchGaps) +
+        "\n\n## Cut by this run's limits, never checked (state the counts in caveats)\n" +
+        JSON.stringify({
+          claimsNotVerified: verifyDropped,
+          sourcesNotFetched: budgetDropped.length,
+          routeHitsNotUsed: totalRouteHits - routeClaims.length,
+        }) +
         "\n\n## Route ledger\n" +
         JSON.stringify(
           ledger.map((l) => ({
             key: l.key,
             status: l.status,
-            detail: oneLine(l.detail),
+            detail: cut(l.detail, 140),
             hits: l.hits.length,
           })),
         ) +

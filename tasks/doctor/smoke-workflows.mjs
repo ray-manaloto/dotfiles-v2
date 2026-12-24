@@ -85,6 +85,8 @@ function mockRuntime(args, mode) {
     critic: "",
     verifier: "",
     synth: "",
+    triage: "",
+    discover: "",
     reader: "",
     refute: "",
     routePrompts: {},
@@ -109,17 +111,18 @@ function mockRuntime(args, mode) {
         ...value,
         route: key,
         status: "OK",
+        ...(mode === "cuts" ? { summary: "d".repeat(150) } : {}),
         hits:
           mode === "unarmed"
             ? [{ url: " ", title: "x", quote: "x" }]
-            : Array.from({ length: 8 }, (_, i) => ({
+            : Array.from({ length: mode === "cuts" ? 30 : 8 }, (_, i) => ({
                 url:
                   mode === "long-address" && key === "local" && i === 0
                     ? args.longUrl
                     : `https://example.org/${key}/${i}`,
                 title: key + i,
                 claim: key + i,
-                quote: 'An option is "false".',
+                quote: mode === "cuts" ? "q".repeat(310) : 'An option is "false".',
               })),
         controlIndex: 0,
         queryOperation: 0,
@@ -167,6 +170,15 @@ function mockRuntime(args, mode) {
             : {
                 results: [
                   { url: "https://example.com/" + label.slice(7), title: label, relevance: "high" },
+                  ...(mode === "cuts"
+                    ? [
+                        {
+                          url: "https://example.net/" + label.slice(7),
+                          title: "2",
+                          relevance: "low",
+                        },
+                      ]
+                    : []),
                 ],
               };
     if (label.startsWith("fetch:"))
@@ -181,6 +193,7 @@ function mockRuntime(args, mode) {
         : { ...value, refuted: false };
     }
     if (label === "triage") {
+      trace.triage = prompt;
       if (mode === "triage-throw") throw new Error("token budget exhausted");
       if (mode === "triage-injected")
         return {
@@ -223,6 +236,7 @@ function mockRuntime(args, mode) {
         ? null
         : { report: "corrected\n" + prompt.match(/Research checked: [^\n]+/)[0] + "\nnote" };
     if (label.startsWith("eval:")) {
+      if (label === "eval:sweep-discovered") trace.discover = prompt;
       if (mode === "evaluation" && label === "eval:g") return null;
       return label === "eval:g"
         ? {
@@ -258,7 +272,13 @@ function mockRuntime(args, mode) {
     if (label === "verify:owner/tool-x@" + SHA)
       return { ...value, id: label.slice(7), reuse: "adopt" };
     if (label.startsWith("harvest:"))
-      return { ...value, features: [{ ...value.features[0], target_status: "missing" }] };
+      return {
+        ...value,
+        features: Array.from({ length: mode === "cuts" ? 100 : 1 }, () => ({
+          ...value.features[0],
+          target_status: "missing",
+        })),
+      };
     if (label === "verify:srcgrp")
       return {
         items: mode === "missing-verdict" ? [] : [{ ...value.items[0], id: "gap-1", name: "x" }],
@@ -322,6 +342,7 @@ function mockRuntime(args, mode) {
 }
 const modes = {
   "research-sweep": [
+    "cuts",
     "coverage",
     "corrected",
     "unreconciled",
@@ -334,6 +355,7 @@ const modes = {
     "reconcile-throw",
   ],
   "adopt-or-build": [
+    "cuts",
     "evaluation",
     "trial-missing",
     "trial-failed",
@@ -345,8 +367,9 @@ const modes = {
     "unpinned",
     "synth-throw",
   ],
-  "prior-art-harvest": ["missing-verdict", "synth-throw"],
+  "prior-art-harvest": ["cuts", "missing-verdict", "synth-throw"],
   "deep-research-plus": [
+    "cuts",
     "coverage",
     "undecided",
     "empty-angle",
@@ -391,6 +414,7 @@ for (const name of RESEARCH_WORKFLOWS) {
           },
         ];
     }
+    if (mode === "cuts") Object.assign(args, { fetchPerAngle: 1, verifyPerAngle: 1 });
     if (mode === "corrected") args.reportPath = "/example/report.md";
     if (mode === "publish") args.reportPath = "/example/run/report.md";
     if (mode === "run-dir-only") args.runDir = "/example/run";
@@ -453,6 +477,38 @@ for (const name of RESEARCH_WORKFLOWS) {
           p.includes("owner/repo") || p.includes("PRIVATE_CONTEXT"),
           !external,
           tag + " scope " + key,
+        );
+      }
+    }
+    // Whatever a limit cuts, the prompt that uses the rest must say so.
+    if (mode === "cuts") {
+      assert.ok(trace.synth.includes("d".repeat(140) + " [cut: 10 more chars]"), tag + " detail");
+      if (name === "research-sweep")
+        assert.ok(
+          trace.triage.includes("Only the first 200 of 270 hits are listed") &&
+            trace.synth.includes('"hitsFound":30') &&
+            trace.synth.includes("q".repeat(300) + " [cut: 10 more chars]"),
+          tag + " hit list and quotes",
+        );
+      if (name === "adopt-or-build")
+        assert.ok(trace.discover.includes("(60 of 270 hits listed.)"), tag + " hit list");
+      if (name === "prior-art-harvest") {
+        const kept = 100 - Number(trace.synth.match(/"featuresCut":(\d+)/)?.[1]);
+        assert.ok(
+          kept > 0 &&
+            kept < 100 &&
+            trace.synth.includes('"hitsFound":30') &&
+            trace.synth.includes("q".repeat(240) + " [cut: 70 more chars]"),
+          tag + " features, hits and quotes",
+        );
+      }
+      if (name === "deep-research-plus") {
+        const told = JSON.parse(trace.synth.match(/\{"claimsNotVerified":[^}]+\}/)?.[0] ?? "null");
+        assert.deepEqual(
+          told,
+          // 30 route claims over 9 routes at 1 each, 1 of 2 sources in 3 angles, 30 of 270 hits used.
+          { claimsNotVerified: 21, sourcesNotFetched: 3, routeHitsNotUsed: 240 },
+          tag + " counts",
         );
       }
     }

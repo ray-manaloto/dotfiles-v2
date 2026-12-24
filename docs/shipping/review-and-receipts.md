@@ -273,6 +273,7 @@ review the same tree against one base: `--base`, else `.shipkit.toml` `[ship] ba
     stop most clean pushes. The pass always exits 0 on a review, `pr:ship` ignores its exit code, and the push gate does not
     read its receipt. #1133 grows the eval set and measures again; blocking, with its push-gate check, is built only if
     that supports it.
+  - Each round in its receipt keeps the run's cost, duration and tokens per model (`usage`). A timed-out run has none.
   - Its severities are shown as priorities: Important as P1, Pre-existing as P2, Nit as P3.
   - `pr:ship` runs the pass for every agent: Claude, Codex and agy. It needs `claude` installed and signed in on the machine
     that ships. Where it is missing or signed out, the pass is `not reviewed` with that reason, as for Codex.
