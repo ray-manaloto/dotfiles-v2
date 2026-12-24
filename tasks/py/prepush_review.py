@@ -156,7 +156,8 @@ def run_codex(root: Path, base_sha: str, codex: str) -> tuple[str, str]:
     """(output, "") or ("", reason) when the reviewer is unavailable."""
     try:
         proc = subprocess.run(
-            [codex, "review", "--base", base_sha],
+            # The user's config grants full access; a review must never write (#1274).
+            [codex, "-s", "read-only", "review", "--base", base_sha],
             cwd=root,
             capture_output=True,
             text=True,
@@ -416,12 +417,18 @@ def main(argv: list[str] | None = None) -> int:
             raw.write_text(text, encoding="utf-8")
             why = f"output not fully parsed (raw output: {raw})"
         if why:
-            if confirmation:
-                # An empty not_reviewed receipt would let an unconfirmed fix through.
-                reason = "output not fully parsed" if partial else why
-                say(f"pr:review-prepush: cannot confirm the fix: {reason}", err=True)
-                return 2
             rnd.update(status="not_reviewed", reason=why, findings=[])
+            if confirmation:
+                # A reviewer that cannot answer never blocks (D3). These findings belong to the tree before the fix;
+                # in `findings` the push guard would read them as open on this tree.
+                last = reviewed[-1]["findings"]
+                rnd.update(
+                    status="cap-reached",
+                    reason=f"{CAP_TEXT}; cannot confirm the fix: {why}",
+                    open_findings=last,
+                )
+                for f in last:
+                    say(f"  [{f['priority']}] {f['file']}:{f['line']} {f['title']}")
         else:
             rnd.update(
                 status="reviewed",
@@ -432,10 +439,9 @@ def main(argv: list[str] | None = None) -> int:
         write_receipt(
             path, branch, [r for r in rounds if r.get("key") != key] + [rnd], unknown
         )
-    if rnd["status"] == "not_reviewed":
-        say(
-            f"{who}: not reviewed: {rnd['reason']} (not blocking; recorded in the receipt)"
-        )
+    if rnd["status"] != "reviewed":
+        state = rnd["status"].replace("_", " ")
+        say(f"{who}: {state}: {rnd['reason']} (not blocking; recorded in the receipt)")
         return 0
     findings = rnd["findings"]
     say(

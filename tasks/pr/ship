@@ -8,6 +8,7 @@
 #USAGE flag "--max-waits <n>" help="Maximum event waits before giving up"
 #USAGE flag "--author-email <email>" help="Override noreply author email for the merge hint (under a guest GitHub App lease, defaults from guest git identity)"
 #USAGE flag "--preflight" help="Resolve gh, prove gh and git credentials authenticate, then stop (no gates, push or PR)"
+#USAGE flag "--no-ai <reason>" help="Owner only: ship this exact commit without any AI review; the reason goes into a public PR comment"
 #USAGE flag "--head-wait <seconds>" help="Seconds to wait for the PR head to catch up after the push (1-600; shipkit rejects values outside it)" default="300"
 set -euo pipefail
 
@@ -127,14 +128,28 @@ if [[ -z ${author_email} ]]; then
 fi
 [[ -n ${author_email} ]] && args+=(--author-email "${author_email}")
 
+# --no-ai: the owner ships this exact commit without any AI step. The record stands in for the review receipts when the draft
+# becomes ready and in pr:finish; hk, the leak scans and CI still run. dcg refuses the flag in an agent's command.
+no_ai="${usage_no_ai-}"
+if [[ -n ${usage_no_ai+x} ]]; then
+	python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . --record-no-ai="${no_ai}" </dev/null || {
+		echo 'pr:ship: --no-ai needs a reason and a wt/* branch' >&2
+		exit 1
+	}
+	export DOTFILES_OWNER_PUSH=1
+	unset usage_no_ai
+fi
+
 # Receipt gates (not skippable with --skip-local-gates): stale Stage 1/2 receipts after a merge,
 # and an empty plan Errors table despite review findings. See docs/pr-shipping-protocol.md.
-python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
+[[ -n ${no_ai} ]] || python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
 # Independent pre-push reviews (docs/shipping/review-and-receipts.md): Codex and Claude /code-review run in parallel, each with its own
 # receipt. Codex exit 3 = open P0/P1; unavailable or past the round cap = recorded, not blocking. The Claude pass is advisory (D160). Claude's output is buffered so the two
 # lists do not interleave.
 claude_review_pid=""
-if claude_review_log="$(mktemp)"; then
+if [[ -n ${no_ai} ]]; then
+	echo "pr:ship: --no-ai: not reviewed: ${no_ai}" >&2
+elif claude_review_log="$(mktemp)"; then
 	python3 -I -B "${here}/../py/prepush_review.py" --repo . --reviewer claude ${base_args[@]+"${base_args[@]}"} </dev/null >"${claude_review_log}" 2>&1 &
 	claude_review_pid=$!
 	# Stop the billed background pass and drop its log if ship ends early (a background job ignores SIGINT); cleared after wait.
@@ -146,7 +161,7 @@ else
 	echo "pr:review-prepush (claude): skipped: no temp file for its log (not blocking)" >&2
 fi
 codex_review_rc=0
-python3 -I -B "${here}/../py/prepush_review.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || codex_review_rc=$?
+[[ -n ${no_ai} ]] || python3 -I -B "${here}/../py/prepush_review.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || codex_review_rc=$?
 # A Codex block or failure ends the ship here; the EXIT trap stops the Claude pass instead of waiting for it.
 ((codex_review_rc == 0)) || exit "${codex_review_rc}"
 claude_review_rc=0
@@ -260,7 +275,13 @@ ship_pid=$!
 wait "${ship_pid}" || ship_rc=$?
 # A forwarded signal interrupts the first wait while shipkit is still exiting: wait again for its real status.
 while kill -0 "${ship_pid}" 2>/dev/null; do wait "${ship_pid}" || ship_rc=$?; done
-if [[ ${ship_rc} -eq 0 ]]; then
+if [[ ${ship_rc} -eq 0 && -n ${no_ai} ]]; then
+	"${DOTFILES_DRAFT_GH}" pr comment "$(git branch --show-current)" --body "**Not reviewed** (\`pr:ship --no-ai\`, commit ${DOTFILES_DRAFT_HEAD}): ${no_ai}" </dev/null || {
+		echo 'pr:ship: could not write "Not reviewed" on the PR; run the same command again' >&2
+		exit 1
+	}
+	echo "Not reviewed. Merge with: ~/.local/bin/dotfiles-sanctioned pr:finish --pr <N> --sha ${DOTFILES_DRAFT_HEAD}" >&2
+elif [[ ${ship_rc} -eq 0 ]]; then
 	printf '%s\n' 'At READY, run post-task-learn and record the review for the pinned PLAN_ID now. Report to the lead and stop. The lead merges and verifies the review after merge.' >&2
 else
 	report_failed_hooks

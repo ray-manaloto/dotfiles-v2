@@ -293,6 +293,9 @@ Each pass keeps its own receipt and round count. The rules below apply to each.
   base, empty diff, unreadable receipt) writes a `not reviewed` receipt. An unreadable receipt is replaced atomically and
   marked `rounds_unknown`, which stops further review on that branch instead of reopening the rounds.
 - **Cap:** 3 reviewed rounds per branch. A later tree gets no review and does not block: the receipt is `cap-reached` ("unverified after the round cap: escalate to the lead"), the step prints it, and the READY report must say "round cap reached" with the receipt path. The lead's independent reader verifies the last fixes before merge.
+  After an open P0/P1 in the last round, the changed tree gets one confirmation review. When Codex cannot answer it (quota, sign-in, timeout), the receipt is
+  `cap-reached` with those findings under `open_findings`, they are printed, and the push goes on (D3).
+- **Read-only:** the Codex pass runs as `codex -s read-only review`, over the full access the managed config grants (#1274). MCP servers run outside that sandbox.
 - **Unavailable** (Codex missing, not signed in, quota, 10-minute timeout, empty output, more finding headers than parsed findings and no parsed P0/P1; a parsed P0/P1 still blocks): `not reviewed: <reason>`, exit 0,
   printed by `pr:ship`, retried next run, not counted as a round. For Claude the same applies to a failed run, output
   where the built-in review did not run, and review text with no findings list (the raw text is saved beside the receipt).
@@ -304,6 +307,15 @@ Each pass keeps its own receipt and round count. The rules below apply to each.
   The first comparison (2026-12-20, two runs without the file and one with it) showed no gain beyond chance, so the current
   rules are unproven. Keep the rules inline: `/code-review` skips an `@` include of a file in another folder without saying
   so, and the `review-md-eval` doctor check fails on any `@` line.
+
+### Shipping without any AI (`--no-ai`)
+
+`~/.local/bin/dotfiles-sanctioned pr:ship --no-ai "<reason>"`, typed by the owner in their own terminal, starts no reviewer and needs no Stage 1/2 receipt. Tests, leak scans,
+the other pre-push steps and required CI still run. It records the reason, commit and time in `<git-common-dir>/prepush-review/no-ai-<sha>.json`
+and posts "Not reviewed" with the reason as a PR comment, so the reason is public. The record covers that one commit: a new commit needs the
+flag again. Then run `~/.local/bin/dotfiles-sanctioned pr:finish --pr N --sha <sha>`. The worktree still comes from `worktree:new`, which pins the PLAN_ID.
+Agents are refused by the dcg rule `ship-marker-forgery`. That stops accidents, not intent: a script file that calls the task, or a record
+written by hand, is not screened.
 
 ## Enforcement
 

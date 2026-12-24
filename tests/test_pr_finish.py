@@ -758,6 +758,20 @@ def test_openai_failed_run_refuses_then_skip_is_recorded(tmp_path):
     assert merged(f) and "skipped by --skip-openai-review" in f.log()
 
 
+def test_no_ai_record_needs_no_openai_or_learn_override(tmp_path):
+    f = make_fx(tmp_path, plan_errors=True)
+    f.put("runs.json", {"workflow_runs": []})
+    assert finish(f).returncode == 1 and not merged(f)
+    (f.main / ".git/prepush-review").mkdir(parents=True)
+    record = f.main / f".git/prepush-review/no-ai-{f.sha}.json"
+    record.write_text(json.dumps({"commit": f.sha, "reason": "quota is empty"}))
+    r = finish(f)
+    assert r.returncode == 0, r.stderr
+    assert merged(f) and "not reviewed (pr:ship --no-ai): quota is empty" in r.stdout
+    assert "pr:land --pr 9 --skip-learn-check" in f.log()
+    assert "learn:record-review" not in f.log() and "dispatches" not in f.log()
+
+
 def test_openai_missing_run_refuses_then_skip_works(tmp_path):
     f = make_fx(tmp_path)
     f.put("runs.json", {"workflow_runs": []})

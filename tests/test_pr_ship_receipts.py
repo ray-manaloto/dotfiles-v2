@@ -192,6 +192,7 @@ def repo(tmp_path: Path) -> Repo:
         ("stage1", None, False),
         ("stage1", 1800, False),
         ("stage1", 1801, True),
+        ("no-ai", None, True),
     ],
 )
 def test_ship_creates_draft_and_promotes_only_reviewed_head(
@@ -201,7 +202,7 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
     repo.env["CODEX_SESSION_ID"] = ""
     head = repo.commit("README.md", "reviewed content")
     repo.plan(EMPTY_TABLE)
-    if source != "missing":
+    if source not in {"missing", "no-ai"}:
         report = Path(repo.report(head, None))
         if source.startswith("agy"):
             suffix = head[:8] if source in {"agy-short-path", "agy-legacy"} else head
@@ -248,8 +249,11 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
         )
         repo.guard("--record", "--review-report", str(report), "--summary", summary)
     # tasks/pr/ship runs the pre-push reviewers from PATH; stubs keep the test from starting a billed live review.
+    started = tmp_path / "reviewers.log"
     for reviewer in ("codex", "claude"):
-        (tmp_path / reviewer).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        (tmp_path / reviewer).write_text(
+            f'#!/bin/sh\necho x >> "{started}"\nexit 1\n', encoding="utf-8"
+        )
         (tmp_path / reviewer).chmod(0o755)
     calls = tmp_path / "gh.log"
     gh = tmp_path / "gh"
@@ -285,11 +289,17 @@ echo READY
             "CLAUDECODE": "1" if source == "claude" else "",
             "PATH": f"{tmp_path}:{repo.env['PATH']}",
             "DOTFILES_SHIPKIT_BIN": str(shipkit),
+            **({"usage_no_ai": "quota is empty"} if source == "no-ai" else {}),
         },
         text=True,
         capture_output=True,
     )
     commands = calls.read_text().splitlines()
+    assert started.exists() is (source != "no-ai")
+    if source == "no-ai":
+        note = commands.pop()
+        assert note.startswith("pr comment wt/demo --body **Not reviewed**")
+        assert head in note and note.endswith(": quota is empty")
     assert commands[0].startswith("pr create ") and "--draft" in commands[0].split()
     assert commands[1].startswith("pr view ")
     assert commands[2:] == (["pr ready 9 -R org/repo"] if ready else [])
@@ -1331,6 +1341,11 @@ def test_guard_and_streamed_guest_verify_the_main_merge(
     guest = load_module("pr_finish_guest").Guest("vm", ROOT, "o/r", runner=transport)
     guest.path = str(repo.work)
     assert guest.facts(head, PLAN, True)["receipt"] == ""
+    assert guest.facts(head, PLAN, False)["no_ai"] == ""
+    assert repo.gate("--record-no-ai", "quota is empty").returncode == 0
+    waived = guest.facts(head, PLAN, False)["no_ai"]
+    assert json.loads(waived)["reason"] == "quota is empty"
+    (repo.work / f".git/prepush-review/no-ai-{head}.json").unlink()
     assert guest.facts(head, PLAN, True, "wt/parent")["receipt"]
     guard = _guard()
     refs = f"refs/heads/wt/demo {head} refs/heads/wt/demo {source}\n"
@@ -1388,6 +1403,18 @@ def test_guard_and_streamed_guest_verify_the_main_merge(
         assert bool(guard._run_stop_hook(payload)) is damaged
         rc, lines = guard._check_push(repo.work, refs)
         assert bool(rc) is damaged, lines
+
+
+def test_no_ai_record_covers_only_its_own_commit(repo):
+    head = repo.commit("f.txt", "one\n")
+    assert repo.gate("--merge-receipt", head).returncode == 4
+    assert repo.gate("--record-no-ai", " \n").returncode == 4
+    assert repo.gate("--record-no-ai", "quota  is empty").returncode == 0
+    assert repo.gate("--draft-receipt").returncode == 0
+    assert repo.gate("--merge-receipt", head).returncode == 0
+    after = repo.commit("f.txt", "two\n")
+    assert repo.gate("--draft-receipt").returncode == 4
+    assert repo.gate("--merge-receipt", after).returncode == 4
 
 
 def test_retention_protects_the_original_review_through_consecutive_merges(
