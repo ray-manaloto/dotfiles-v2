@@ -110,5 +110,7 @@ Research checked: local used; qmd no-hit; openwiki failed (workspace_required: p
 ```
 
 A FAILED route is a gap you report with its remediation, never a silent skip and never a "nothing found".
+The Workflow scripts print only `last30days used` for a degraded run that still answered. When that route's summary in
+the ledger starts with `Degraded:`, copy the error and the browser visits into this line yourself.
 
 Notes: `adopt-or-build` accepts `reportPath` (an absolute destination; `runDir` is scratch only and never names the report) and returns `publication: "pending-caller"`; publish the report with `scripts/publish-report.py`. Candidate ids are `owner/repo@<40-hex commit>`, so trial receipts match across both invocations; a candidate without a full pinned commit is flagged `unpinned` (id `unpinned-<n>`) and is never shortlisted or trialed.
