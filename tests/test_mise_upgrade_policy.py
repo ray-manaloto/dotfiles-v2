@@ -151,6 +151,7 @@ def test_automerge_verdicts(branch, body, verdict):
         "hk.pkl",
         "mise.toml",
         "pyproject.toml",
+        "unix/home/.config/mise/assets/apm/apm.yml",
         "unix/home/.config/mise/assets/claude/settings-common.json",
         "unix/home/.config/mise/conf.d/doctor-host.toml",
         "unix/home/.config/mise/lib/mise_config_files.py",

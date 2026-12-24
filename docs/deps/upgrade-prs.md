@@ -28,7 +28,7 @@ without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommen
 | `gha-runner` | the pc runner image pins (`RUNNER_VERSION@digest`, `SCCACHE_VERSION`, `UV_VERSION`) | scheduled | no: the CI runner's image waits for a yes (D198); a major opens its own pull request |
 | `images` | the scrutiny unit and the mac-agent compose image (tag and digest) | scheduled | no: service files wait for a yes (D198); a major opens its own pull request |
 | `codex-marketplaces` | the three commit-pinned Codex marketplaces in `reviewer-plugins.json` | monthly (every run on the 1st) | no: every bump re-prompts Codex hook approval |
-| `apm-catalog` | the `ray-manaloto/skills/catalog` semver tag in `unix/home/.config/mise/assets/apm/apm.yml` (own repo, no cooldown) | scheduled | yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
+| `apm-catalog` | the `ray-manaloto/skills/catalog` semver tag in `unix/home/.config/mise/assets/apm/apm.yml` (own repo, no cooldown) | scheduled | no: the catalog brings plugins with hooks and MCP servers, which wait for a yes (D198); a major opens its own pull request (`breaking = "separate"`) |
 
 Preview what each group would open: `MISE_EXPERIMENTAL=1 mise upgrade --pr --dry-run --json`. Run a held group
 by dispatching the workflow with `group` set to its name (a glob also works).
@@ -135,10 +135,11 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   checks. An `arm` decision still requires the subsequent GitHub request to succeed.
 - **Files that wait for a yes (D198).** A pull request is armed only when every path its exact head changes is in
   `VERSION_FILES` in `tasks/py/mise_upgrade_policy.py`: the mise configs, lockfiles and `locks/` sidecars, `uv.lock`,
-  the doctor's `package.json` and `bun.lock`, and the apm catalog tag. Any other path, an empty list and a list
-  GitHub cannot return in full (300 files or more) hold it, and the log names the path. The list decides by path, not
-  content: it relies on the tip being mise's own commit. A draft is never armed; mark it ready and the next run
-  decides it again.
+  and the doctor's `package.json` and `bun.lock`. Any other path, an empty list and a list GitHub cannot return in
+  full (300 files or more) hold it, and the log names the path. The list decides by path, not content: it relies on
+  the tip being mise's own commit. mise may also write a tool's signer fields (`identity_prefix`, `issuer`) into the
+  config, as it does for `packslip`; those merge with the version. A draft is never armed; mark it ready and the next
+  run decides it again.
 - **Tool entries.** `mise upgrade --bump` writes an inline tool entry back on one line. When its array was wrapped,
   `mise fmt` then rejects the pull request, so such an entry is a `[tools.<name>]` table at the end of `[tools]` (hk
   `mise-tool-tables`). Tables come last in the file and so on `PATH`: before moving an entry, check that no other

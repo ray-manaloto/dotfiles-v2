@@ -20,7 +20,7 @@ import tomllib
 BRANCH_PREFIX = "mise/upgrade-"
 
 # Runs on every scheduled run: hourly, or every MISE_UPGRADE_EVERY_HOURS hours (the workflow's gate job).
-# Auto-merge is armed unless the group is in NO_AUTOMERGE.
+# A group's pull request arms only when it is not in NO_AUTOMERGE and changes nothing outside VERSION_FILES.
 SCHEDULED = [
     "tools",
     "ollama",
@@ -57,15 +57,15 @@ NO_AUTOMERGE = {
 
 # D198 (owner, 2026-12-21): permissions and harness settings, guards and hooks, secrets, PR workflow and CI files,
 # and the machine sync wait for a person's yes. So a pull request may merge itself only when every changed path is one
-# of these version pins and lockfiles; any other path, a new one included, holds it. `*` also matches `/`. Dockerfiles
-# are left out: they build the CI runner and the guest that runs the gates.
+# of these version pins and lockfiles; any other path, a new one included, holds it. `*` also matches `/`. Left out
+# on purpose: Dockerfiles (they build the CI runner and the guest that runs the gates) and apm.yml (its catalog tag
+# brings plugins with hooks and MCP servers).
 VERSION_FILES = [
     "unix/home/.config/mise/config.toml",
     "unix/home/.config/mise/config.*.toml",
     "unix/home/.config/mise/mise.lock",
     "unix/home/.config/mise/mise.*.lock",
     "unix/home/.config/mise/locks/*",
-    "unix/home/.config/mise/assets/apm/apm.yml",
     "tasks/doctor/.deps/package.json",
     "tasks/doctor/.deps/bun.lock",
     "uv.lock",
