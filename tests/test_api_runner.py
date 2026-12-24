@@ -57,7 +57,7 @@ def test_only_a_finished_answer_is_a_success(stop_reason, message):
         {"subtype": "success", "is_error": False, "stop_reason": stop_reason}
     )
     assert (error and error.message) == message
-    assert error is None or error.code == ApiRunnerErrorCode.ERR_MODEL_ERROR
+    assert error is None or error.code.value == "ERR_UNFINISHED_REPLY"
 
 
 def test_turn_limit_has_its_own_code():

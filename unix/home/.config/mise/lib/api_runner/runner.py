@@ -222,7 +222,8 @@ def parse_result(
         if not isinstance(stop, str) or not re.fullmatch(r"[a-z_]{1,40}", stop):
             stop = "unknown"
         error = ApiRunnerErrorEntry(
-            code=ApiRunnerErrorCode.ERR_MODEL_ERROR, message=f"stop_reason={stop}"
+            code=ApiRunnerErrorCode.ERR_UNFINISHED_REPLY,
+            message=f"stop_reason={stop}",
         )
     return usage, (str(text) if text is not None else None), error
 

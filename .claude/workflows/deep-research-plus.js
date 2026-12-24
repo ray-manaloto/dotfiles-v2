@@ -677,7 +677,8 @@ if (!scope || !Array.isArray(scope.angles) || !scope.angles.length) {
     error: "Scope agent returned no result; cannot decompose the question.",
   };
 }
-if (scope.angles.length > MAX_ANGLES) {
+const anglesCut = Math.max(0, scope.angles.length - MAX_ANGLES);
+if (anglesCut) {
   log(`scope returned ${scope.angles.length} angles; keeping the first ${MAX_ANGLES} (maxAngles)`);
   scope.angles = scope.angles.slice(0, MAX_ANGLES);
 }
@@ -1034,8 +1035,12 @@ const report = await Promise.resolve()
         JSON.stringify(searchGaps) +
         "\n\n## Cut by this run's limits, never checked (state the counts in caveats)\n" +
         JSON.stringify({
+          anglesNotSearched: anglesCut,
+          // Another angle may have read a source that this one cut, or cut the same one.
+          sourcesNotFetched: new Set(
+            budgetDropped.map((r) => normURL(r.url)).filter((key) => !seen.has(key)),
+          ).size,
           claimsNotVerified: verifyDropped,
-          sourcesNotFetched: budgetDropped.length,
           routeHitsNotUsed: totalRouteHits - routeClaims.length,
         }) +
         "\n\n## Route ledger\n" +

@@ -103,8 +103,8 @@ mise run api:run --pool anthropic --budget-usd 5 --label kb-drafts -- python3 -I
 - **Settlement.** A child can write its real cost as `{"usd": N}` to `$API_LEDGER_SETTLE_FILE`; it
   is taken as-is only when the child exits 0. `api:review` does this when `claude -p` reports a
   positive cost, including a run that claude stopped at `--max-budget-usd`, which still bills the
-  turn that crossed it. The whole budget is charged instead when there is no report, the report is
-  not a finite non-negative number, or the file is a symlink. A child that failed or was killed is
+  turn that crossed it, and a refused or cut reply. The whole budget is charged instead when there is
+  no report, the report is not a finite non-negative number, or the file is a symlink. A child that failed or was killed is
   charged the budget unless its report is higher, so a report can raise that charge but never lower
   it. A run that dies before settling keeps its whole reservation, so the ledger can over-count but
   never under-count. Spend counts in the UTC month of the reservation, even when the run finishes in

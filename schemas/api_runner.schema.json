@@ -25,6 +25,7 @@
         "ERR_UNEXPECTED_TOOLS",
         "ERR_BUDGET_EXCEEDED",
         "ERR_MAX_TURNS",
+        "ERR_UNFINISHED_REPLY",
         "ERR_COMMAND_FAILED",
         "ERR_TIMEOUT",
         "ERR_MODEL_ERROR"

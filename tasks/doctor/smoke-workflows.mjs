@@ -142,7 +142,7 @@ function mockRuntime(args, mode) {
       if (mode === "all-private-angles")
         return { angles: ["a", "b", "c"].map((label) => ({ label, query: "grep " + leak })) };
       return {
-        angles: ["first", "middle", "last"].map((label) => ({
+        angles: ["first", "middle", "last", ...(mode === "cuts" ? ["extra"] : [])].map((label) => ({
           label,
           query: mode === "private-angle" && label === "middle" ? "grep " + leak : label,
         })),
@@ -173,7 +173,11 @@ function mockRuntime(args, mode) {
                   ...(mode === "cuts"
                     ? [
                         {
-                          url: "https://example.net/" + label.slice(7),
+                          // One angle's cut source is read by a later angle; two angles cut the same one.
+                          url:
+                            label === "search:first"
+                              ? "https://example.com/last"
+                              : "https://example.net/shared",
                           title: "2",
                           relevance: "low",
                         },
@@ -495,7 +499,8 @@ for (const name of RESEARCH_WORKFLOWS) {
       if (name === "prior-art-harvest") {
         const kept = 100 - Number(trace.synth.match(/"featuresCut":(\d+)/)?.[1]);
         assert.ok(
-          kept > 0 &&
+          trace.synth.includes("state every featuresCut above 0") &&
+            kept > 0 &&
             kept < 100 &&
             trace.synth.includes('"hitsFound":30') &&
             trace.synth.includes("q".repeat(240) + " [cut: 70 more chars]"),
@@ -503,11 +508,16 @@ for (const name of RESEARCH_WORKFLOWS) {
         );
       }
       if (name === "deep-research-plus") {
-        const told = JSON.parse(trace.synth.match(/\{"claimsNotVerified":[^}]+\}/)?.[0] ?? "null");
+        const told = JSON.parse(trace.synth.match(/\{"anglesNotSearched":[^}]+\}/)?.[0] ?? "null");
         assert.deepEqual(
           told,
-          // 30 route claims over 9 routes at 1 each, 1 of 2 sources in 3 angles, 30 of 270 hits used.
-          { claimsNotVerified: 21, sourcesNotFetched: 3, routeHitsNotUsed: 240 },
+          // 1 of 4 angles, 1 source no angle read, 30 route claims over 9 routes at 1 each, 30 of 270 hits used.
+          {
+            anglesNotSearched: 1,
+            sourcesNotFetched: 1,
+            claimsNotVerified: 21,
+            routeHitsNotUsed: 240,
+          },
           tag + " counts",
         );
       }
