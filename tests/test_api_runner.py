@@ -41,6 +41,47 @@ def test_invalid_result_subtype_is_never_logged_or_classified_as_budget(subtype)
     assert error.message == "unknown"
 
 
+@pytest.mark.parametrize(
+    ("stop_reason", "message"),
+    [
+        ("refusal", "stop_reason=refusal"),
+        ("max_tokens", "stop_reason=max_tokens"),
+        ("tool_use", "stop_reason=tool_use"),
+        ("REVIEW BODY\nleak", "stop_reason=unknown"),
+        (None, "stop_reason=unknown"),
+        ("end_turn", None),
+    ],
+)
+def test_only_a_finished_answer_is_a_success(stop_reason, message):
+    _, _, error = runner.parse_result(
+        {"subtype": "success", "is_error": False, "stop_reason": stop_reason}
+    )
+    assert (error and error.message) == message
+    assert error is None or error.code.value == "ERR_UNFINISHED_REPLY"
+
+
+def test_turn_limit_has_its_own_code():
+    _, _, error = runner.parse_result({"subtype": "error_max_turns", "is_error": True})
+    assert error is not None and error.code.value == "ERR_MAX_TURNS"
+
+
+def test_usage_records_cached_tokens():
+    usage, _, _ = runner.parse_result(
+        {
+            "subtype": "success",
+            "usage": {
+                "input_tokens": 8,
+                "output_tokens": 1430,
+                "cache_read_input_tokens": 223330,
+                "cache_creation_input_tokens": 76990,
+            },
+        }
+    )
+    dumped = usage.model_dump()
+    assert dumped["cache_read_input_tokens"] == 223330
+    assert dumped["cache_creation_input_tokens"] == 76990
+
+
 FAKE = """#!{python}
 import json, os, sys
 prompt = sys.stdin.read()
@@ -63,7 +104,7 @@ if mode == "hang":
     import time; time.sleep(30)
 subtype = {{"budget": "error_max_budget_usd", "model_error": "error_during_execution"}}.get(mode, "success")
 emit({{"type": "result", "subtype": subtype, "is_error": mode in ("budget", "model_error"),
-      "total_cost_usd": 0.0123, "num_turns": 2, "duration_ms": 1500,
+      "stop_reason": "end_turn", "total_cost_usd": 0.0123, "num_turns": 2, "duration_ms": 1500,
       "usage": {{"input_tokens": 100, "output_tokens": 20}}, "result": "REVIEW BODY"}})
 """
 

@@ -430,6 +430,12 @@ Output under review:
 ${body}`;
 // END ROUTES
 
+// Cut text for a prompt and say so, so the model never quotes a cut string as whole.
+const cut = (s, n) => {
+  const t = String(s).replace(/\s+/g, " ").trim();
+  return t.length > n ? `${t.slice(0, n)} [cut: ${t.length - n} more chars]` : t;
+};
+
 const A = args || {};
 if (typeof A.target !== "string" || !A.target.startsWith("/") || A.target.split("/").includes(".."))
   throw new Error('args.target must be an absolute path without ".." segments');
@@ -602,6 +608,8 @@ const harvestP = pipeline(
   (res, s) => {
     if (!res) return null;
     // Enforce maxFeatures at the miner boundary (the prompt asks for highest port value first).
+    res.featuresCut = Math.max(0, res.features.length - MAX_FEATURES);
+    if (res.featuresCut) log(`${s.key}: dropped ${res.featuresCut} features over maxFeatures`);
     res.features = res.features.slice(0, MAX_FEATURES);
     const gaps = res.features
       .map((f, i) => ({ ...f, id: `gap-${i + 1}` }))
@@ -670,25 +678,24 @@ const guarded = (...a) =>
       return null;
     });
 const synthesis = await guarded(
-  `Synthesize a prior-art port plan for ${TARGET}. Inputs are JSON. Dedupe features found in several sources (keep the best source). Use ONLY verified statuses (verified[] overrides res.features; exclude every gap in unverified[] from the confirmed backlog; a verified status of "unknown" is NOT a confirmed port item, list it under open questions). Failed miners (their features are missing): ${JSON.stringify(failedMiners)}. Doc audit outcomes: ${JSON.stringify(docOutcomes)} ("failed" is not "no findings"). Output markdown: (1) BLUF; (2) Port backlog ranked by value/effort, one row per feature: name | source file(s) to adapt | target gap evidence | proposed worktree slug | depends-on, grouped into dependency-ordered waves; (3) Doc fixes table (file:line | kind | fix | code change) when present; (4) "Already present - stop re-requesting"; (5) Routes run and failed.
+  `Synthesize a prior-art port plan for ${TARGET}. Inputs are JSON. Dedupe features found in several sources (keep the best source). Use ONLY verified statuses (verified[] overrides res.features; exclude every gap in unverified[] from the confirmed backlog; a verified status of "unknown" is NOT a confirmed port item, list it under open questions). Failed miners (their features are missing): ${JSON.stringify(failedMiners)}. Doc audit outcomes: ${JSON.stringify(docOutcomes)} ("failed" is not "no findings"). Output markdown: (1) BLUF; (2) Port backlog ranked by value/effort, one row per feature: name | source file(s) to adapt | target gap evidence | proposed worktree slug | depends-on, grouped into dependency-ordered waves; (3) Doc fixes table (file:line | kind | fix | code change) when present; (4) "Already present - stop re-requesting"; (5) Routes run and failed; state every featuresCut above 0 (features a miner found that this run's limit left out). hitsFound is a route's full count; at most 8 are listed.
 The LAST line must be exactly:
 ${CHECKED}
 
 HARVEST:
-${JSON.stringify(mined.map((a) => ({ source: a.source, routes: a.res.routes_run, features: a.res.features, verified: a.verified, unverified: a.unverified })))}
+${JSON.stringify(mined.map((a) => ({ source: a.source, routes: a.res.routes_run, features: a.res.features, featuresCut: a.res.featuresCut, verified: a.verified, unverified: a.unverified })))}
 
 ROUTES:
 ${JSON.stringify(
   ledger.map((l) => ({
     key: l.key,
     status: l.status,
-    detail: oneLine(l.detail),
+    detail: cut(l.detail, 140),
+    hitsFound: l.hits.length,
     hits: l.hits.slice(0, 8).map((h) => ({
       url: h.url,
       title: String(h.title).replace(/[\u0000-\u001f]+/g, " "),
-      quote: String(h.quote)
-        .replace(/[\u0000-\u001f]+/g, " ")
-        .slice(0, 240),
+      quote: cut(String(h.quote).replace(/[\u0000-\u001f]+/g, " "), 240),
     })),
   })),
 )}

@@ -475,6 +475,39 @@ def test_api_review_reports_cost_to_settle_file(tmp_path, monkeypatch) -> None:
     assert ledger.read_settle_report(target) == 0.42
 
 
+def test_api_review_reports_the_cost_of_an_unfinished_reply(
+    tmp_path, monkeypatch
+) -> None:
+    """A refused run is an error but was billed; the ledger must see a cost above the budget."""
+    from api_runner import cli as review_cli
+    from api_runner import runner
+    from dotfiles_py.generated.api_runner_schema import (
+        ApiRunnerModel,
+        ApiRunnerResponse,
+    )
+
+    target = tmp_path / "settle.json"
+    monkeypatch.setenv("API_LEDGER_SETTLE_FILE", str(target))
+    usage, _, error = runner.parse_result(
+        {"subtype": "success", "stop_reason": "refusal", "total_cost_usd": 2.4}
+    )
+    assert error is not None
+    resp = ApiRunnerResponse(
+        mode="review",
+        model=ApiRunnerModel.SONNET,
+        cwd="/",
+        dry_run=False,
+        argv=[],
+        usage=usage,
+        timestamp="20261129T000000.000000000+0000",
+        timestamp_unix_ns=1,
+        errors=[error],
+        returns=[],
+    )
+    review_cli._report_cost(resp, None)
+    assert ledger.read_settle_report(target) == 2.4
+
+
 def test_task_scripts_route_paid_runs_through_ledger() -> None:
     review = (ROOT / "tasks/api/review").read_text()
     code = (ROOT / "tasks/api/code").read_text()

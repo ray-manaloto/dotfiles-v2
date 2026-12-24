@@ -191,6 +191,10 @@ def parse_result(
         duration_ms=int(event.get("duration_ms") or 0),
         input_tokens=_opt_int(usage_raw.get("input_tokens")),
         output_tokens=_opt_int(usage_raw.get("output_tokens")),
+        cache_read_input_tokens=_opt_int(usage_raw.get("cache_read_input_tokens")),
+        cache_creation_input_tokens=_opt_int(
+            usage_raw.get("cache_creation_input_tokens")
+        ),
     )
     text = event.get("result")
     subtype = event.get("subtype")
@@ -202,11 +206,24 @@ def parse_result(
         error = ApiRunnerErrorEntry(
             code=ApiRunnerErrorCode.ERR_BUDGET_EXCEEDED, message=subtype
         )
+    elif subtype == "error_max_turns":
+        error = ApiRunnerErrorEntry(
+            code=ApiRunnerErrorCode.ERR_MAX_TURNS, message=subtype
+        )
     elif event.get("is_error") or subtype != "success":
         error = ApiRunnerErrorEntry(
             code=ApiRunnerErrorCode.ERR_MODEL_ERROR,
             # Never copy result text: it can hold prompt/review content that is logged.
             message=subtype,
+        )
+    elif (stop := event.get("stop_reason")) != "end_turn":
+        # A refusal or a cut reply also ends as "success". A finished prompt run reports "end_turn";
+        # a missing reason means we cannot tell, so it fails closed.
+        if not isinstance(stop, str) or not re.fullmatch(r"[a-z_]{1,40}", stop):
+            stop = "unknown"
+        error = ApiRunnerErrorEntry(
+            code=ApiRunnerErrorCode.ERR_UNFINISHED_REPLY,
+            message=f"stop_reason={stop}",
         )
     return usage, (str(text) if text is not None else None), error
 

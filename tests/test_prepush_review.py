@@ -654,6 +654,23 @@ def test_claude_output_that_is_not_a_built_in_findings_list_is_not_reviewed(
     )
 
 
+@pytest.mark.parametrize("extra", [{}, {"local_command": "other"}, {"is_error": True}])
+def test_claude_receipt_keeps_what_the_review_cost(repo, tmp_path, extra):
+    # Field values from a real `/review` result: turns are 0 and the stop reason is null, so neither is kept.
+    spent = {
+        "total_cost_usd": 0.65,
+        "duration_ms": 30844,
+        "modelUsage": {"claude-opus-5-5": {"outputTokens": 3225, "costUSD": 0.65}},
+    }
+    payload = {**CLAUDE_CLEAN, "num_turns": 0, "stop_reason": None, **spent, **extra}
+    fake = fake_codex(tmp_path, [json.dumps(payload)], name="fakeclaude")
+    assert claude_run(repo, fake) == 0
+    data = json.loads(
+        next((repo / ".git" / "prepush-review").glob("claude-*.json")).read_text()
+    )
+    assert data["rounds"][-1]["usage"] == spent
+
+
 def test_claude_round_is_not_reused_after_review_md_changes_on_the_base(repo, tmp_path):
     fake = fake_codex(tmp_path, [json.dumps(CLAUDE_CLEAN)], name="fakeclaude")
     assert claude_run(repo, fake) == 0 and claude_run(repo, fake) == 0

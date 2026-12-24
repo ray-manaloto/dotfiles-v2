@@ -44,7 +44,8 @@ WHERE = re.compile(r"^(.*?)\s+[—-]+\s+(\S+?):(\d+)(?:-\d+)?\s*$")
 # .claude/code-review/eval/config.yaml (doctor check review-md-eval), so the eval measures this exact reviewer.
 CLAUDE_MODEL = "claude-opus-5-5"
 CLAUDE_LEVEL = "high"
-# Advisory: do not hold a ship for the full reviewer timeout (a high review of a small diff took 20 to 50 s).
+# Advisory: do not hold a ship for the full reviewer timeout. Not a measured value: finished rounds took 64 to 252 s,
+# and 5 of the last 6 rounds hit it (#1364).
 CLAUDE_TIMEOUT_S = 300
 CLAUDE_PRIORITY = {"important": "P1", "pre_existing": "P2", "nit": "P3"}
 JSON_FENCE = re.compile(r"```json[ \t]*\n(.*?)\n[ \t]*```", re.S)
@@ -207,10 +208,16 @@ def parse_claude_result(text: str) -> list[dict] | None:
     return None
 
 
+def claude_usage(out: object) -> dict[str, Any]:
+    """Cost, time and tokens. `/review` runs outside the main loop, so its `usage` and `num_turns` are always 0."""
+    keys = ("total_cost_usd", "duration_ms", "modelUsage")
+    return {k: out[k] for k in keys if k in out} if isinstance(out, dict) else {}
+
+
 def run_claude(
     root: Path, merge_base: str, head: str, claude: str
-) -> tuple[list[dict], str, str]:
-    """(findings, "", raw text) or ([], reason, raw text) when the reviewer is unavailable or unreadable."""
+) -> tuple[list[dict], str, str, dict[str, Any]]:
+    """(findings, "", raw text, usage) or ([], reason, raw text, usage) when the reviewer is unavailable or unreadable."""
     settings = json.dumps({"env": {"CLAUDE_CODE_SUBAGENT_MODEL": CLAUDE_MODEL}})
     try:
         proc = subprocess.run(
@@ -235,13 +242,14 @@ def run_claude(
             stdin=subprocess.DEVNULL,
         )
     except FileNotFoundError:
-        return [], "claude is not installed", ""
+        return [], "claude is not installed", "", {}
     except subprocess.TimeoutExpired:
-        return [], f"timeout after {CLAUDE_TIMEOUT_S}s", ""
+        return [], f"timeout after {CLAUDE_TIMEOUT_S}s", "", {}
     try:
         out = json.loads(proc.stdout)
     except ValueError:
         out = None
+    used = claude_usage(out)
     if proc.returncode or not isinstance(out, dict) or out.get("is_error"):
         said = (
             proc.stderr + " " + str(out.get("result") if isinstance(out, dict) else "")
@@ -250,15 +258,16 @@ def run_claude(
             [],
             auth_or_quota("Claude", said) or f"claude failed (exit {proc.returncode})",
             "",
+            used,
         )
     text = str(out.get("result") or "")
     if out.get("local_command") != "review":
         # Only the built-in /code-review reports `local_command: review`; a skill or prompt run is not this review.
-        return [], "the built-in /code-review did not run", text
+        return [], "the built-in /code-review did not run", text, used
     found = parse_claude_result(text)
     if found is None:
-        return [], "review text has no findings list", text
-    return found, "", text
+        return [], "review text has no findings list", text, used
+    return found, "", text, used
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -377,9 +386,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
         t0 = time.monotonic()
+        used: dict[str, Any] = {}
         if args.reviewer == "claude":
             head = git(root, "rev-parse", "HEAD")
-            found, why, text = run_claude(root, merge_base, head, args.claude_bin)
+            found, why, text, used = run_claude(root, merge_base, head, args.claude_bin)
             partial = False
             if why and text:
                 raw = path.with_suffix(".raw.txt")
@@ -398,6 +408,7 @@ def main(argv: list[str] | None = None) -> int:
         }
         if args.reviewer == "claude":
             rnd["rules"] = rules
+            rnd["usage"] = used
         # Partial parsing still blocks on a P0/P1 that was parsed; only "partial and nothing blocking" is not reviewed.
         if partial and not any(f["priority"] in BLOCKING for f in found):
             raw = path.with_suffix(".raw.txt")
