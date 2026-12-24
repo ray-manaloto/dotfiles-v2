@@ -101,6 +101,14 @@ enforced by an `hk` step or a `mise` doctor check.
 - **Subagents (D205):** Changes go to an agent tab with its own worktree.
   Subagents only read, research or review.
 
+## Code Review Rules
+
+- Review the diff from the merge base. Report only what the patch introduces, exposes or worsens.
+- Each finding names a supported trigger and a concrete consequence. Leave style, cleanup and speculation out.
+- Look first for: identity or ownership guessed by heuristic; state changed before a step that can fail; a check that
+  fails open; a secret or private path printed or logged; behaviour that differs between environments.
+- Only P0 and P1 block.
+
 <!-- OPENWIKI:START -->
 
 ## OpenWiki

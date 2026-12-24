@@ -247,10 +247,6 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
             else f"review:stage1 fallback: agy request unclaimed for {elapsed} seconds"
         )
         repo.guard("--record", "--review-report", str(report), "--summary", summary)
-    # tasks/pr/ship runs the pre-push reviewers from PATH; stubs keep the test from starting a billed live review.
-    for reviewer in ("codex", "claude"):
-        (tmp_path / reviewer).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        (tmp_path / reviewer).chmod(0o755)
     calls = tmp_path / "gh.log"
     gh = tmp_path / "gh"
     view = {
@@ -1276,15 +1272,12 @@ def test_main_merge_compares_full_raw_git_records(repo, tmp_path, change):
     repo.git("update-index", "--add", "--cacheinfo", f"160000,{base},module")
     repo.git("commit", "-q", "-m", "add gitlink")
     source = repo.git("rev-parse", "HEAD")
-    tree = repo.git("rev-parse", "HEAD^{tree}")
     receipt = tmp_path / "dotfiles-local-gates-v2"
     receipt.write_text(source + "\n")
-    review = {"key": f"{tree}:{base}", "status": "reviewed"}
     _push_main_ahead(repo, tmp_path)
     repo.git("merge", "-q", "-m", "merge main", "origin/main")
     head = repo.git("rev-parse", "HEAD")
     assert proof.gate_source(repo.work, receipt, head) == source
-    assert proof.prior_review(repo.work, head, [review]) == review
 
     # Same parents, with an extra edit in the merge commit itself.
     if change == "mode":
@@ -1296,14 +1289,22 @@ def test_main_merge_compares_full_raw_git_records(repo, tmp_path, change):
     repo.git("commit", "-q", "--amend", "--no-edit")
     changed = repo.git("rev-parse", "HEAD")
     assert not proof.gate_source(repo.work, receipt, changed)
-    assert proof.prior_review(repo.work, changed, [review]) is None
+
+
+def _guard():
+    import importlib.util
+
+    path = ROOT / "unix/home/.gemini/config/hooks/agy-code-review-guard.py"
+    spec = importlib.util.spec_from_file_location("guard_under_test", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def test_guard_and_streamed_guest_verify_the_main_merge(
     repo, tmp_path, gate_tools, monkeypatch
 ):
-    from test_prepush_review import CLEAN, _guard, fake_codex, run
-
     _, _, env, *_ = gate_tools
     for key, value in repo.env.items():
         if key.startswith("XDG_") or key in ("PLAN_ID", "HOME", "CLAUDE_CONFIG_DIR"):
@@ -1312,12 +1313,10 @@ def test_guard_and_streamed_guest_verify_the_main_merge(
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("DOTFILES_PR_BASE", "main")
     monkeypatch.setenv("DOTFILES_PR_SHIP", "1")
-    monkeypatch.setenv("DOTFILES_PREPUSH_REVIEW", "1")
     repo.commit("work.py", "value = True\n")
     source = repo.commit("f.txt", "reviewed\n")
     repo.plan(EMPTY_TABLE)
     repo.record(source, None)
-    assert run(repo.work, fake_codex(tmp_path, [CLEAN])) == 0
     _push_main_ahead(repo, tmp_path)
     repo.git("merge", "-q", "-m", "merge main", "origin/main")
     head = repo.git("rev-parse", "HEAD")
@@ -1393,8 +1392,6 @@ def test_guard_and_streamed_guest_verify_the_main_merge(
 def test_retention_protects_the_original_review_through_consecutive_merges(
     repo, tmp_path
 ):
-    from test_prepush_review import _guard
-
     guard = _guard()
     repo.commit("work.py", "value = True\n")
     source = repo.commit("f.txt", "reviewed\n")
@@ -1599,13 +1596,6 @@ def test_clean_merge_changing_pr_bytes_needs_fresh_evidence(
     assert repo.gate("--draft-receipt").returncode != 0
     merged = repo.git("rev-parse", "HEAD")
     assert repo.gate("--merge-receipt", merged).returncode != 0
-    prior = {
-        "key": f"{repo.git('rev-parse', head + '^{tree}')}:{original}",
-        "status": "reviewed",
-    }
-    assert (
-        load_module("pr_ship_receipts").prior_review(repo.work, merged, [prior]) is None
-    )
     assert "fresh review round is required" in repo.gate().stderr
 
 

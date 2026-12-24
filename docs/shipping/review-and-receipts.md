@@ -229,7 +229,6 @@ proof requires fresh evidence. Stack pushes and upper layers still need the exac
 | --- | --- |
 | Stage 1 | Check the original plan, report, tree and digest. Promotion and finish check the review route at the original SHA, including for documentation with no Stage 2. Never bypass a newer receipt or edit the report's head. |
 | Stage 2 | Code pushes and reships require a passing run on the outgoing tree (D133). If the tree changed, repeat `--verify --run ... --proof ...` on the merged head. The guard keeps the latest merged proof alongside the original review and run. A new review clears both runs. |
-| Pre-push Codex review | Use the original tree and merge-base pair. Keep all findings and block P0/P1 as before without spending a round. |
 | Full pytest | Tests read scripts, hooks, schemas, tool settings, hk and Markdown runbooks. Rerun except for an unchanged tree or independent edits and additions to root `*.txt` and root lint settings (`.editorconfig`, `_typos.toml`, `rumdl.toml`, `ryl.toml`, `tombi.toml`). |
 | Combined local gates | Recheck cleanliness, mutable hk inputs and the effective plan. Reuse for unchanged trees or independent edits and additions to root `*.txt`. Rerun hk and doctor for other changes. Local hk can use unaffected pytest evidence. A remote miss reruns all bundled legs because they issue one result. |
 | Standalone Linux gate | Follow the task brief for Python and task changes. A local receipt does not stand in for the committed-head result from `gate:pc`. |
@@ -242,10 +241,9 @@ make a file added on main fail even when both parents passed.
 
 ## One batched fix round per push
 
-Each push draws findings from four or five reviewers, and every fix push re-runs the full gates (D159). After a push:
+Each push draws findings from several reviewers, and every fix push re-runs the full gates (D159). After a push:
 
-1. Wait for every reviewer that runs on that sha: the pre-push Codex review, the advisory pre-push Claude review, the
-   OpenAI advisory review, the bots and Stage 1.
+1. Wait for every reviewer that runs on that sha: the OpenAI advisory review, the bots and Stage 1.
 2. Fix every critical or high (P0/P1) finding, and any medium the lead requires, in one commit.
 3. Re-run the gates once and ship that commit.
 4. List the remaining P2, medium, low and nit findings from the other reviewers in one follow-up issue (`gh:issue`
@@ -253,57 +251,6 @@ Each push draws findings from four or five reviewers, and every fix push re-runs
 
 Stage 1 is unchanged: its critical, high and medium findings are still fixed or rejected before `--record`. D110's
 two-round cap still holds: at the cap, stop and report to the lead.
-
-## Pre-push review
-
-`tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) twice before the push, in parallel. Both passes
-review the same tree against one base: `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main`.
-
-- **Codex:** one `codex review --base <sha>` pass in the caller's own worktree.
-- **Claude (`--reviewer claude`):** one run of Claude Code's built-in `/code-review`:
-  `claude -p "/review high <merge base>..HEAD" --model claude-opus-5-5 --output-format json`.
-  - It calls the `/review` alias, because a user skill named `code-review` replaces `/code-review` but not its aliases. The step
-    accepts the output only when the CLI reports the built-in ran (`local_command: review`).
-  - It pins the reviewer subagent to Opus 5.5 with `--settings`. A user-level `CLAUDE_CODE_SUBAGENT_MODEL` would otherwise pick
-    the model.
-  - It follows the repo-root `REVIEW.md` from origin's default branch (as of the last fetch), never the branch's own copy.
-  - **Advisory (D160):** its findings are printed, written to its receipt and listed in the READY report, and they never
-    block the push. In the 2026-12-20 eval (34 PRs, 3 reviews each, level high, Opus 5.5) a healthy PR drew about 2 Important
-    comments per review and the reviewer caught about 5 of 25 known findings, with or without `REVIEW.md`, so blocking would
-    stop most clean pushes. The pass always exits 0 on a review, `pr:ship` ignores its exit code, and the push gate does not
-    read its receipt. #1133 grows the eval set and measures again; blocking, with its push-gate check, is built only if
-    that supports it.
-  - Each round in its receipt keeps the run's cost, duration and tokens per model (`usage`). A timed-out run has none.
-  - Its severities are shown as priorities: Important as P1, Pre-existing as P2, Nit as P3.
-  - `pr:ship` runs the pass for every agent: Claude, Codex and agy. It needs `claude` installed and signed in on the machine
-    that ships. Where it is missing or signed out, the pass is `not reviewed` with that reason, as for Codex.
-  - The level and model are `CLAUDE_LEVEL` and `CLAUDE_MODEL` in the script. The `review-md-eval` doctor check keeps the level
-    equal to `review.level` in `.claude/code-review/eval/config.yaml`, so `/eval-builder` measures the same reviewer.
-
-Each pass keeps its own receipt and round count. The rules below apply to each.
-
-- **The value is the list.** The step prints every finding and writes it to the receipt. Only a Codex P0 or P1 blocks the push (exit 3);
-  in the replay all 8 CI-class findings Codex matched were P2, so the block does not catch them. The task agent's READY report
-  names the receipt path and the independent reader judges the P2s from it. The guard does not check P2 dispositions.
-- **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json` (Codex) and `claude-<branch hash>.json` (Claude), keyed to the
-  tree and merge base (a message-only commit reuses it). Where the hk `review-receipts` step runs, a `pr:ship` push needs a
-  Codex receipt for the pushed tree (reviewed with no P0/P1, or not reviewed with a reason) only when that ship ran the step: `tasks/pr/ship`
-  exports `DOTFILES_PREPUSH_REVIEW=1` after it, so a branch shipped by an older ship is not
-  refused. Every exit that skips the review (unresolved
-  base, empty diff, unreadable receipt) writes a `not reviewed` receipt. An unreadable receipt is replaced atomically and
-  marked `rounds_unknown`, which stops further review on that branch instead of reopening the rounds.
-- **Cap:** 3 reviewed rounds per branch. A later tree gets no review and does not block: the receipt is `cap-reached` ("unverified after the round cap: escalate to the lead"), the step prints it, and the READY report must say "round cap reached" with the receipt path. The lead's independent reader verifies the last fixes before merge.
-- **Unavailable** (Codex missing, not signed in, quota, 10-minute timeout, empty output, more finding headers than parsed findings and no parsed P0/P1; a parsed P0/P1 still blocks): `not reviewed: <reason>`, exit 0,
-  printed by `pr:ship`, retried next run, not counted as a round. For Claude the same applies to a failed run, output
-  where the built-in review did not run, and review text with no findings list (the raw text is saved beside the receipt).
-  The Claude pass waits at most 300 seconds, and a Codex block ends the ship without waiting for it.
-- **REVIEW.md:** the repo-root `REVIEW.md` holds our recurring defect classes with concrete triggers, and it defines what
-  Important means here. A rule earns its place by a `/eval-builder` run (`claude code-review eval`) on the committed set in
-  `.claude/code-review/eval/`. Tune on the tuning cases, judge by the held-out test totals, and keep a rule only when
-  `show --compare` says it helped. Runs bill to the subscription (D8), so each run needs the owner's yes.
-  The first comparison (2026-12-20, two runs without the file and one with it) showed no gain beyond chance, so the current
-  rules are unproven. Keep the rules inline: `/code-review` skips an `@` include of a file in another folder without saying
-  so, and the `review-md-eval` doctor check fails on any `@` line.
 
 ## Enforcement
 

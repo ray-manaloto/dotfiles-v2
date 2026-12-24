@@ -413,19 +413,6 @@ def gate_source(root: Path, receipt: Path, head: str, base: str = MAIN) -> str:
     return ""
 
 
-def prior_review(root: Path, head: str, rounds: list, base: str = MAIN) -> dict | None:
-    """Look up an actual Codex round by both original keys, including blocking rounds."""
-    if rounds:
-        for source, old_base in main_merge_sources(root, head, base):
-            rc, tree = _git(root, "rev-parse", f"{source}^{{tree}}")
-            if rc or not tree:
-                return None
-            for row in reversed(rounds):
-                if isinstance(row, dict) and row.get("key") == f"{tree}:{old_base}":
-                    return row if row.get("status") == "reviewed" else None
-    return None
-
-
 def unreviewed_commits(
     root: Path, reviewed: str, head: str, base: str | None = "origin/main"
 ) -> list[str]:

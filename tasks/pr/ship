@@ -130,34 +130,6 @@ fi
 # Receipt gates (not skippable with --skip-local-gates): stale Stage 1/2 receipts after a merge,
 # and an empty plan Errors table despite review findings. See docs/pr-shipping-protocol.md.
 python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
-# Independent pre-push reviews (docs/shipping/review-and-receipts.md): Codex and Claude /code-review run in parallel, each with its own
-# receipt. Codex exit 3 = open P0/P1; unavailable or past the round cap = recorded, not blocking. The Claude pass is advisory (D160). Claude's output is buffered so the two
-# lists do not interleave.
-claude_review_pid=""
-if claude_review_log="$(mktemp)"; then
-	python3 -I -B "${here}/../py/prepush_review.py" --repo . --reviewer claude ${base_args[@]+"${base_args[@]}"} </dev/null >"${claude_review_log}" 2>&1 &
-	claude_review_pid=$!
-	# Stop the billed background pass and drop its log if ship ends early (a background job ignores SIGINT); cleared after wait.
-	trap 'kill "${claude_review_pid}" 2>/dev/null || true; rm -f "${claude_review_log}"' EXIT
-	trap 'exit 130' INT
-	trap 'exit 143' TERM
-else
-	# Advisory: a pass that cannot keep its log is skipped; it never stops the ship.
-	echo "pr:review-prepush (claude): skipped: no temp file for its log (not blocking)" >&2
-fi
-codex_review_rc=0
-python3 -I -B "${here}/../py/prepush_review.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || codex_review_rc=$?
-# A Codex block or failure ends the ship here; the EXIT trap stops the Claude pass instead of waiting for it.
-((codex_review_rc == 0)) || exit "${codex_review_rc}"
-claude_review_rc=0
-if [[ -n ${claude_review_pid} ]]; then
-	wait "${claude_review_pid}" || claude_review_rc=$?
-	cat "${claude_review_log}" || true
-	rm -f "${claude_review_log}"
-	trap - EXIT INT TERM
-fi
-# Advisory: whatever the Claude pass exits with, it is printed and never stops the ship.
-((claude_review_rc == 0)) || echo "pr:ship: the advisory Claude pre-push pass exited ${claude_review_rc} (not blocking)" >&2
 
 # Shipkit has no post-push callback. On a direct gate:slot-owned ship invocation,
 # resolve its one top-level push through a tiny Git adapter. The adapter restores PATH before
@@ -221,8 +193,6 @@ unset MISE_IGNORED_CONFIG_PATHS MISE_TRUSTED_CONFIG_PATHS
 # only (UV_PYTHON is its python and would fail a caller whose requires-python differs; the xdist count is its lane budget).
 # dotfiles-v2's own gates lose nothing: its hooks and gates run under `mise x`/`mise run` in this repo, which re-inject them.
 unset UV_PYTHON PYTEST_XDIST_AUTO_NUM_WORKERS DOTFILES_SYNC_WATCH_LAND
-# The push gate requires the review receipt only when this ship ran the step above (an older ship from main cannot write one).
-export DOTFILES_PREPUSH_REVIEW=1
 
 # shipkit shows only the head of a failed pre-push hook's stderr, which hid the cause of three refused pushes (#1003, #1004). When it
 # exits non-zero, print the failed hk steps (hk's own <git dir>/hk/output.log) and the failed doctor checks the pre-push doctor hook

@@ -4203,10 +4203,6 @@ def _pr_ship_sandbox(tmp_path, checks: str) -> tuple[list[str], dict[str, str]]:
     subprocess.run([*git, "remote", "add", "origin", str(origin)], check=True)
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    # tasks/pr/ship runs the pre-push reviewers from PATH; stubs keep the test from starting a billed live review.
-    for reviewer in ("codex", "claude"):
-        (bindir / reviewer).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        (bindir / reviewer).chmod(0o755)
     (tmp_path / "checks.tsv").write_text(checks)
     fake = bindir / "gh"
     fake.write_text(

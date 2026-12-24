@@ -168,18 +168,11 @@ Done when the clean branch is ready to ship with valid evidence. Main ancestry i
 For an upper layer, add `--base wt/<parent>` using the parent branch from Stage 1.
 End the PR body with the footer your harness supplies (step 4).
 After each push run one batched fix round (`docs/shipping/review-and-receipts.md`): wait for every
-reviewer on that sha (pre-push Codex, the OpenAI advisory review, bots, Stage 1); fix every critical/high
+reviewer on that sha (the OpenAI advisory review, bots, Stage 1); fix every critical/high
 (P0/P1) and any medium the lead requires in one commit (back through steps 3 to 5, gates once); list the
 other reviewers' remaining P2/medium/low/nit findings in one follow-up issue instead of reshipping (Stage 1
 mediums are still fixed or rejected, as step 3 says). D110's two-round cap holds;
 at the cap, or after three pushes for one cause, stop and report to the lead.
-
-Before the push, `pr:ship` runs two pre-push reviews in parallel: Codex, and Claude `/code-review`, which follows the
-repo-root `REVIEW.md`. Every harness gets both, because `pr:ship` runs them. A Codex P0/P1 exits 3 and blocks:
-fix it, commit, and go back through steps 3 to 5. The Claude pass is advisory (D160) and never blocks. Fix a Claude finding
-you confirm at its `path:line` in the same batched fix round; never reship for a Claude finding alone. List every Claude
-finding and every Codex P2/P3 from the receipts in the READY report.
-A clean tree is not reviewed again at ship time. See "Pre-push review" in `docs/shipping/review-and-receipts.md`.
 
 When `pr:ship` prints READY, run the `post-task-learn` skill in the task worktree. Inspect the plan errors, retries and review findings.
 Record proposals that survive and run `mise run learn:record-review` with the pinned `--plan-id`, `--worktree-slug`, plan path,

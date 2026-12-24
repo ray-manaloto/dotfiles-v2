@@ -186,10 +186,10 @@ findings.
 
 ## Code Review Rules
 
-- **Scope:** For every reviewer (pre-push Codex and Claude `/code-review`, bots, Stage 1): review the diff from the merge base; report only consequences the patch introduces, exposes or worsens.
+- **Scope:** For every reviewer (Codex on GitHub, bots, Stage 1): review the diff from the merge base; report only consequences the patch introduces, exposes or worsens.
 - **Findings:** State a supported trigger and a concrete consequence. Omit speculative defects, style and cleanup; leave what lint or tests catch to CI.
 - **Recurring classes:** identity or ownership decided by heuristic; state changed before a step that can fail; a parse, lookup or check that fails open; a secret or private path printed or logged; behaviour that differs between environments.
-- **Blocks the push:** P0 or P1 only. Every P2 and P3 is listed in the receipt and READY report for the independent reader; settled items are not raised again.
+- **Blocks the push:** P0 or P1 only. Every P2 and P3 is listed in the READY report for the independent reader; settled items are not raised again.
 
 ## Context7 docs lookup
 

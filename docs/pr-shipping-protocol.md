@@ -17,12 +17,6 @@ See [shipping roles](shipping/review-and-receipts.md#roles).
 
 See [worktree, gate, review, and receipt steps](shipping/review-and-receipts.md#steps) and [shipping, waiting, merging, and landing](shipping/pr-finish.md#pr-finish).
 
-## Pre-push review
-
-See [pre-push review](shipping/review-and-receipts.md#pre-push-review). `pr:ship` runs Codex and Claude `/code-review` (with the
-repo-root `REVIEW.md`) before every push. A Codex P0/P1 blocks. The Claude pass is advisory (D160): it never blocks. The READY
-report lists every Claude finding and every Codex P2/P3.
-
 ## Finishing a PR shipped from a guest
 
 See [pr:finish --guest](shipping/pr-finish.md#finishing-a-pr-shipped-from-a-guest).
