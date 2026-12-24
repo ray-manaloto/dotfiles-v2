@@ -280,16 +280,26 @@ jobs:
           if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
             exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
           fi
-          gh pr list --state open --limit 100 --json number,headRefName,headRefOid,body,autoMergeRequest,author,isCrossRepository \
+          gh pr list --state open --limit 100 --json number,headRefName,headRefOid,body,autoMergeRequest,author,isCrossRepository,isDraft \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
                   | select(.author.login == env.APP_LOGIN)
-                  | [.number, .headRefName, (.autoMergeRequest != null), .headRefOid, (.body | @base64)] | @tsv' |
-          while IFS=$'\t' read -r number branch armed head body; do
+                  | [.number, .headRefName, (.autoMergeRequest != null), .headRefOid, .isDraft, (.body | @base64)] | @tsv' |
+          while IFS=$'\t' read -r number branch armed head draft body; do
+            # The changed paths of this exact head since it left main, a rename's old path included. GitHub lists at
+            # most 300 files, so a full list may be cut short and counts as unreadable.
+            if ! gh api "repos/${GITHUB_REPOSITORY}/compare/main...${head}" \
+              --jq 'if (.files | length) < 300 then .files[] | .filename, (.previous_filename // empty) else error("300 or more files") end' \
+              > "${RUNNER_TEMP}/pr.paths" </dev/null; then
+              verdict="hold: cannot read the list of changed files"
             # No diff (over GitHub's size limit, or an API error) means no uv.lock evidence: hold.
-            if gh pr diff "${number}" > "${RUNNER_TEMP}/pr.diff" </dev/null; then
-              verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge "${branch}" "${RUNNER_TEMP}/pr.diff")"
+            elif gh pr diff "${number}" > "${RUNNER_TEMP}/pr.diff" </dev/null; then
+              verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge "${branch}" "${RUNNER_TEMP}/pr.diff" "${RUNNER_TEMP}/pr.paths")"
             else
               verdict="hold: cannot read the pull request diff"
+            fi
+            # A draft is a person keeping the pull request back.
+            if [[ "${verdict}" == arm && "${draft}" != false ]]; then
+              verdict="hold: draft"
             fi
             before="$(awk -F '\t' -v n="${number}" '$1 == n { print $2 }' "${RUNNER_TEMP}/heads.tsv" 2>/dev/null || true)"
             if [[ "${verdict}" == arm && "${UPGRADE}" != success && "${before}" != "${head}" ]]; then
