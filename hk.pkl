@@ -793,7 +793,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   }
   // #1374: tools check their own files. `validate --strict` also type-checks a mod and its tests against the installed
   // Claude's own API types, so no `bun check` here. hk does not select deleted files: the doctor checks
-  // claude-where-line and compact-rulings-mod catch a missing mod file, also in CI.
+  // claude-where-line and compact-rulings-mod catch a missing mod file that they name, also in CI.
+  // An endless loop in a mod hangs `claude plugin test`, and hk has no time limit per step, so `timeout` ends it.
   // GitHub's runners have no claude, so CI prints NOT CHECKED; elsewhere a missing claude fails.
   ["claude-mods"] = new Step {
     glob = List("\(claudeMods)/**")
@@ -801,13 +802,13 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       #"""
       if ! command -v claude >/dev/null 2>&1; then
         echo 'claude-mods: NOT CHECKED, no claude command here' >&2
-        [ -n "${CI:-}" ]; exit $?
+        [ "${CI:-}" = true ]; exit $?
       fi
       rc=0
       for mod in \#(claudeMods)/*/; do
-        out="$(claude plugin validate --strict "$mod" </dev/null 2>&1)" || { printf '%s\n' "$out" >&2; rc=1; }
+        out="$(timeout -k 5 60 claude plugin validate --strict "$mod" </dev/null 2>&1)" || { printf '%s\n' "$out" "exit $? (124: over 60 s)" >&2; rc=1; }
         if [ -n "$(find "$mod" -name '*.test.ts' -o -name '*.test.tsx')" ]; then
-          out="$(claude plugin test "$mod" </dev/null 2>&1)" || { printf '%s\n' "$out" >&2; rc=1; }
+          out="$(timeout -k 5 60 claude plugin test "$mod" </dev/null 2>&1)" || { printf '%s\n' "$out" "exit $? (124: over 60 s)" >&2; rc=1; }
         fi
       done
       exit $rc
