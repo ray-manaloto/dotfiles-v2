@@ -142,12 +142,14 @@ jobs:
           fi
           mise trust --all
           MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
+          # mise drops install directories ahead of its shims from a provider's PATH. Keep the locked uv
+          # reachable from a separate directory even with the global config disabled in the upgrade step.
+          action_tools="$(mktemp -d)"
           uv_path="$(mise -C unix/home/.config/mise which uv)"
-          dirname "${uv_path}" >> "${GITHUB_PATH}"
+          ln -s "${uv_path}" "${action_tools}/uv"
 
           # mise strips the publishing token from both github-actions provider tools.
           # Supply the job's read-only token at invocation, including for rebase runs.
-          action_tools="$(mktemp -d)"
           for tool in arbitre gh-actions-lock; do
             tool_path="$(mise -C unix/home/.config/mise which "${tool}")"
             ln -s "${tool_path}" "${action_tools}/${tool}.bin"
@@ -278,21 +280,34 @@ jobs:
           if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
             exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
           fi
-          gh pr list --state open --limit 100 --json number,headRefName,headRefOid,body,autoMergeRequest,author,isCrossRepository \
+          gh pr list --state open --limit 100 --json number,headRefName,headRefOid,body,autoMergeRequest,author,isCrossRepository,isDraft \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
                   | select(.author.login == env.APP_LOGIN)
-                  | [.number, .headRefName, (.autoMergeRequest != null), .headRefOid, (.body | @base64)] | @tsv' |
-          while IFS=$'\t' read -r number branch armed head body; do
+                  | [.number, .headRefName, (.autoMergeRequest != null), .headRefOid, .isDraft, (.body | @base64)] | @tsv' |
+          while IFS=$'\t' read -r number branch armed head draft body; do
+            # The changed paths of this exact head since it left main, a rename's old path included. GitHub lists at
+            # most 300 files, so a full list may be cut short and counts as unreadable.
+            if ! gh api "repos/${GITHUB_REPOSITORY}/compare/main...${head}" \
+              --jq 'if (.files | length) < 300 then .files[] | .filename, (.previous_filename // empty) else error("300 or more files") end' \
+              > "${RUNNER_TEMP}/pr.paths" </dev/null; then
+              verdict="hold: cannot read the list of changed files"
             # No diff (over GitHub's size limit, or an API error) means no uv.lock evidence: hold.
-            if gh pr diff "${number}" > "${RUNNER_TEMP}/pr.diff" </dev/null; then
-              verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge "${branch}" "${RUNNER_TEMP}/pr.diff")"
+            elif gh pr diff "${number}" > "${RUNNER_TEMP}/pr.diff" </dev/null; then
+              verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge "${branch}" "${RUNNER_TEMP}/pr.diff" "${RUNNER_TEMP}/pr.paths")"
             else
               verdict="hold: cannot read the pull request diff"
             fi
-            echo "#${number} ${branch} (armed=${armed}): ${verdict}"
+            # A draft is a person keeping the pull request back.
+            if [[ "${verdict}" == arm && "${draft}" != false ]]; then
+              verdict="hold: draft"
+            fi
             before="$(awk -F '\t' -v n="${number}" '$1 == n { print $2 }' "${RUNNER_TEMP}/heads.tsv" 2>/dev/null || true)"
             if [[ "${verdict}" == arm && "${UPGRADE}" != success && "${before}" != "${head}" ]]; then
-              verdict="hold: the upgrade step ended ${UPGRADE} after moving this branch"
+              if [[ -z "${before}" ]]; then
+                verdict="hold: upgrade ended in ${UPGRADE} with no recorded head"
+              else
+                verdict="hold: upgrade ended in ${UPGRADE} after the head changed"
+              fi
             fi
             # Only mise's own tip counts, decided as mise's made_by_mise does: one parent, and a message line equal to
             # Mise-Upgrade-Branch: <this branch> and one equal to Mise-Upgrade-Tree: <the commit's own tree> (so an
@@ -300,14 +315,18 @@ jobs:
             # leaves the branch alone until its rebase box is ticked.
             if [[ "${verdict}" == arm ]]; then
               # shellcheck disable=SC2016 # jq variables, not shell
-              owned="$(BRANCH="${branch}" gh api "repos/${GITHUB_REPOSITORY}/commits/${head}" \
+              if ! owned="$(BRANCH="${branch}" gh api "repos/${GITHUB_REPOSITORY}/commits/${head}" \
                 --jq '.commit.tree.sha as $t | (.commit.message | split("\n") | map(sub("\\s+$"; ""))) as $l
                       | (.parents | length) == 1
                         and any($l[]; . == "Mise-Upgrade-Branch: " + env.BRANCH)
                         and any($l[]; . == "Mise-Upgrade-Tree: " + $t)' \
-                </dev/null 2>/dev/null || true)"
-              [[ "${owned}" == true ]] || verdict="hold: the branch tip is not mise's own commit"
+                </dev/null 2>/dev/null)"; then
+                verdict="hold: cannot read the branch tip"
+              elif [[ "${owned}" != true ]]; then
+                verdict="hold: the branch tip is not mise's own commit"
+              fi
             fi
+            echo "#${number} ${branch} (armed=${armed}): ${verdict}"
             if [[ "${verdict}" == arm && "${armed}" == false ]]; then
               gh pr merge --auto --merge --match-head-commit "${head}" "${number}" </dev/null
             elif [[ "${verdict}" != arm && "${armed}" == true ]]; then

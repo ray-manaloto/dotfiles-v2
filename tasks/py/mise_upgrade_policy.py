@@ -5,7 +5,7 @@ its pull request may merge itself; the workflow reads it, and the `upgrade-prs-g
 group in mise.toml is missing here or listed twice. Stdlib only: the workflow runs it before any tool is installed.
 
   mise_upgrade_policy.py groups <scheduled|monthly|dispatch> [GLOB]   print `--group` arguments, one per line
-  mise_upgrade_policy.py automerge BRANCH [DIFF] < PR_BODY        print `arm` or `hold: <reason>`
+  mise_upgrade_policy.py automerge BRANCH DIFF PATHS < PR_BODY    print `arm` or `hold: <reason>`
   mise_upgrade_policy.py check MISE_TOML [WORKFLOW]               exit 1 when the lists, mise.toml and the workflow disagree
   mise_upgrade_policy.py rebase-ticked < PR_BODY                       exit 0 when the body's rebase box is ticked
 """
@@ -20,7 +20,7 @@ import tomllib
 BRANCH_PREFIX = "mise/upgrade-"
 
 # Runs on every scheduled run: hourly, or every MISE_UPGRADE_EVERY_HOURS hours (the workflow's gate job).
-# Auto-merge is armed unless the group is in NO_AUTOMERGE.
+# A group's pull request arms only when it is not in NO_AUTOMERGE and changes nothing outside VERSION_FILES.
 SCHEDULED = [
     "tools",
     "ollama",
@@ -54,6 +54,22 @@ NO_AUTOMERGE = {
     "llvm-major": "a new LLVM major renames /usr/lib/llvm-<major> in the image and every C++ guest; a person "
     "moves the paths with the request",
 }
+
+# D198 (owner, 2026-12-21): permissions and harness settings, guards and hooks, secrets, PR workflow and CI files,
+# and the machine sync wait for a person's yes. So a pull request may merge itself only when every changed path is one
+# of these version pins and lockfiles; any other path, a new one included, holds it. `*` also matches `/`. Left out
+# on purpose: Dockerfiles (they build the CI runner and the guest that runs the gates) and apm.yml (its catalog tag
+# brings plugins with hooks and MCP servers).
+VERSION_FILES = [
+    "unix/home/.config/mise/config.toml",
+    "unix/home/.config/mise/config.*.toml",
+    "unix/home/.config/mise/mise.lock",
+    "unix/home/.config/mise/mise.*.lock",
+    "unix/home/.config/mise/locks/*",
+    "tasks/doctor/.deps/package.json",
+    "tasks/doctor/.deps/bun.lock",
+    "uv.lock",
+]
 
 _ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|", re.M)
 
@@ -142,7 +158,16 @@ def rebase_ticked(body):
     )
 
 
-def automerge(branch, body, diff=""):
+def needs_yes(paths):
+    """The changed paths that are not a version pin or lockfile (VERSION_FILES)."""
+    return [
+        path
+        for path in paths
+        if not any(fnmatch.fnmatchcase(path, pattern) for pattern in VERSION_FILES)
+    ]
+
+
+def automerge(branch, body, diff, paths):
     if not branch.startswith(BRANCH_PREFIX):
         return f"hold: {branch} is not a mise upgrade branch"
     group, _, split = branch[len(BRANCH_PREFIX) :].partition("--")
@@ -152,6 +177,12 @@ def automerge(branch, body, diff=""):
         return f"hold: {group} is not a known group"
     if group in NO_AUTOMERGE:
         return f"hold: {NO_AUTOMERGE[group]}"
+    if not paths:
+        return "hold: the list of changed files is empty"
+    risky = needs_yes(paths)
+    if risky:
+        more = f" and {len(risky) - 3} more" if len(risky) > 3 else ""
+        return f"hold: needs a person's yes (D198): {', '.join(risky[:3])}{more}"
     majors = tool_majors(body)
     if majors:
         return "hold: major tool update " + ", ".join(
@@ -227,12 +258,12 @@ def main(argv):
             for name in schedule_groups(argv[1], argv[2] if len(argv) == 3 else None):
                 print(f"--group={name}")
             return 0
-        if argv[:1] == ["automerge"] and len(argv) in (2, 3):
-            diff = ""
-            if len(argv) == 3:
-                with open(argv[2], encoding="utf-8") as handle:
-                    diff = handle.read()
-            print(automerge(argv[1], sys.stdin.read(), diff))
+        if argv[:1] == ["automerge"] and len(argv) == 4:
+            with open(argv[2], encoding="utf-8") as handle:
+                diff = handle.read()
+            with open(argv[3], encoding="utf-8") as handle:
+                paths = handle.read().splitlines()
+            print(automerge(argv[1], sys.stdin.read(), diff, paths))
             return 0
         if argv == ["rebase-ticked"]:
             return 0 if rebase_ticked(sys.stdin.read()) else 1
