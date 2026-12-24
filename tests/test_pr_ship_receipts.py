@@ -302,7 +302,10 @@ echo READY
     assert started.exists() is not source.startswith("no-ai")
     if source.startswith("no-ai"):
         note = commands.pop()
-        assert note.startswith("pr comment wt/demo --body **Not reviewed**")
+        origin = repo.git("remote", "get-url", "origin")
+        assert note.startswith(
+            f"pr comment wt/demo -R {origin} --body **Not reviewed**"
+        )
         assert head in note and note.endswith(": quota is empty")
     assert commands[0].startswith("pr create ") and "--draft" in commands[0].split()
     assert commands[1].startswith("pr view ")

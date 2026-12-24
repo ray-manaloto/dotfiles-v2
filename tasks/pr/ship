@@ -277,7 +277,7 @@ wait "${ship_pid}" || ship_rc=$?
 while kill -0 "${ship_pid}" 2>/dev/null; do wait "${ship_pid}" || ship_rc=$?; done
 # Also after a failed wait: the PR is then pushed, maybe already ready, and pr:finish could merge it.
 if [[ -n ${no_ai} ]] && { ((ship_rc == 0)) || [[ $(git rev-parse -q --verify "refs/remotes/origin/$(git branch --show-current)") == "${DOTFILES_DRAFT_HEAD}" ]]; }; then
-	"${DOTFILES_DRAFT_GH}" pr comment "$(git branch --show-current)" --body "**Not reviewed** (\`pr:ship --no-ai\`, commit ${DOTFILES_DRAFT_HEAD}): ${no_ai}" </dev/null || {
+	"${DOTFILES_DRAFT_GH}" pr comment "$(git branch --show-current)" -R "$(git remote get-url origin)" --body "**Not reviewed** (\`pr:ship --no-ai\`, commit ${DOTFILES_DRAFT_HEAD}): ${no_ai}" </dev/null || {
 		echo 'pr:ship: could not write "Not reviewed" on the PR; run the same command again' >&2
 		exit 1
 	}

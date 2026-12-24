@@ -124,7 +124,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `--skip-openai-review --openai-review-reason "<20+ chars>"`; an override is appended to the review notes. Docs-only (the workflow's `paths:` filter, which
    still reviews `AGENTS.md`, `SKILL.md` and `CLAUDE.md`), fork and private cases skip cleanly.
    **A commit shipped with `pr:ship --no-ai`** needs neither override: `pr:finish --pr N --sha <sha>` alone skips the OpenAI gate, records no learn review and
-   calls `pr:land --skip-learn-check`. Required checks, the main sync proof and `--ack-comments` for bot comments still apply. See
+   calls `pr:land --skip-learn-check`. It refuses while the PR has no "Not reviewed" comment for
+   that commit. Required checks, the main sync proof and `--ack-comments` for bot comments still apply. See
    [review and receipts](review-and-receipts.md#shipping-without-any-ai---no-ai).
    **Main sync proof (#939, #963).** For `ray-manaloto/dotfiles-v2` PRs into `main`, the gate reads the remote head before the bot
    and review gates and again before requesting a merge. `mise run sync:red` shows the same proof. A running sync blocks a merge

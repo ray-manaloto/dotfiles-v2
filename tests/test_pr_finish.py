@@ -761,11 +761,18 @@ def test_openai_failed_run_refuses_then_skip_is_recorded(tmp_path):
 def test_no_ai_record_needs_no_openai_or_learn_override(tmp_path):
     f = make_fx(tmp_path, plan_errors=True)
     f.put("runs.json", {"workflow_runs": []})
-    f.put("issues.json", [advisory(f.sha, ["F1 [high] a.py:3", "claim"])])
+    found = advisory(f.sha, ["F1 [high] a.py:3", "claim"])
+    f.put("issues.json", [found])
     assert finish(f).returncode == 1 and not merged(f)
     (f.main / ".git/prepush-review").mkdir(parents=True)
     record = f.main / f".git/prepush-review/no-ai-{f.sha}.json"
+    record.write_text(json.dumps({"commit": "0" * 40, "reason": "quota is empty"}))
+    assert finish(f).returncode == 1 and not merged(f)
     record.write_text(json.dumps({"commit": f.sha, "reason": "quota is empty"}))
+    r = finish(f)
+    assert r.returncode == 1 and "was not reviewed" in r.stderr and not merged(f)
+    said = f"**Not reviewed** (`pr:ship --no-ai`, commit {f.sha}): quota is empty"
+    f.put("issues.json", [found, {"id": 1, "user": {"login": "o"}, "body": said}])
     r = finish(f)
     assert r.returncode == 0, r.stderr
     assert merged(f) and "not reviewed (pr:ship --no-ai): quota is empty" in r.stdout

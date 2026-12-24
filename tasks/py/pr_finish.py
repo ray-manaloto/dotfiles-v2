@@ -1853,7 +1853,8 @@ def _finish(args, proposals: list, local: str = "") -> int:
     plan_sha = hashlib.sha256(plan_bytes).hexdigest()
     errors = count_plan_errors(plan_bytes.decode("utf-8", "replace"))
     # The owner's `pr:ship --no-ai` record of exactly this commit: no OpenAI gate, and no learn review unless one is passed.
-    no_ai = json.loads(no_ai)["reason"] if no_ai else ""
+    waiver = json.loads(no_ai) if no_ai else {}
+    no_ai = waiver["reason"] if waiver.get("commit") == args.sha else ""
     skip_learn = bool(no_ai) and not (args.proposals or args.no_new_proposals)
     if skip_learn:
         errors = 0
@@ -1931,6 +1932,12 @@ def _finish(args, proposals: list, local: str = "") -> int:
         issue_comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
         review_comments = gh_pages(f"repos/{repo['name']}/pulls/{args.pr}/comments")
         bot_comment_gate(args, issue_comments, review_comments)
+        note = f"(`pr:ship --no-ai`, commit {args.sha})"
+        if no_ai and not any(note in (c["body"] or "") for c in issue_comments):
+            soft_fail(
+                args,
+                "the PR does not say that this commit was not reviewed; run the same pr:ship --no-ai again",
+            )
         verdict = (
             {
                 "kind": "skipped",
