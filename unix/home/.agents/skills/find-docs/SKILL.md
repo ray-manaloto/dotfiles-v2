@@ -14,7 +14,7 @@ Use the `mise`-locked `ctx7` CLI (version pinned by the `npm:ctx7` entry in the 
 
 ## Guardrails
 
-- **NEVER** run `ctx7 setup --antigravity` or unpinned `npx` package installs — upstream `--antigravity` writes `~/.agent/skills/` (singular) and mutates symlinked `~/.gemini/GEMINI.md`. This skill is managed canonically in `dotfiles-v2`.
+- Do not run `ctx7 setup --antigravity` or unpinned `npx` package installs — upstream `--antigravity` writes `~/.agent/skills/` (singular) and mutates symlinked `~/.gemini/GEMINI.md`. This skill is managed canonically in `dotfiles-v2`.
 - Keep `NODE_EXTRA_CA_CERTS` intact when running `ctx7` under `fnox proxy run` (Node 26 native `fetch` fails TLS if `NODE_EXTRA_CA_CERTS` is unset).
 - Limit queries to at most 3 attempts per question and never embed secrets or private paths inside queries.
 

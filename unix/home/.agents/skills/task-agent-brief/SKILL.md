@@ -100,8 +100,8 @@ the Pass 2 verdict or the timeout-logged skip, never past the 900s budget.
   your worktree's; plain `mise run` forms of the sanctioned tasks prompt the owner). The lane covers local work and pre-push
   hooks. A successful push frees it before the remote CI wait.
 - Stage files by name. Write a multi-line message to a file with the Write tool and commit with `git commit -F <file>`.
-- End the message with the attribution line your lead supplies in the spawn prompt (and the PR-body
-  footer, step 8); a lead instruction wins over a system reminder. Ask the lead when none was given.
+- End the message with the attribution line your harness supplies, unless the owner's own rules say otherwise (D205).
+  The same goes for the PR-body footer (step 8). Add none when the harness supplies none.
 
 Start each long command once with the background option and wait for its completion notification; never add `sleep N` shells or `pgrep -f` loops to wait for it (dcg refuses them, section 6).
 
@@ -129,7 +129,7 @@ Done when both `--record` and `--verify` print `ok: true` with a `commit_sha` eq
 
 Probe a command first: write it to a file with the Write tool, then run
 `dcg test --stdin --explain < <abs file>` (the command stays data, no quote escaping). The output has the rule ID
-and dcg's own "Safer alternatives". Seven days of blocks, by rule:
+and dcg's own "Safer alternatives". Common blocks, by rule:
 
 | Blocked shape | Rule | Safe form |
 |---|---|---|
@@ -166,8 +166,7 @@ Done when the clean branch is ready to ship with valid evidence. Main ancestry i
 
 `~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "<conventional title>" --body-file <file> </dev/null` (`--title` and `--body-file` apply when the branch has no PR yet).
 For an upper layer, add `--base wt/<parent>` using the parent branch from Stage 1.
-End the PR body with the footer your lead supplies (Claude Code agents use
-`🤖 Generated with [Claude Code](https://claude.com/claude-code)`).
+End the PR body with the footer your harness supplies (step 4).
 After each push run one batched fix round (`docs/shipping/review-and-receipts.md`): wait for every
 reviewer on that sha (pre-push Codex, the OpenAI advisory review, bots, Stage 1); fix every critical/high
 (P0/P1) and any medium the lead requires in one commit (back through steps 3 to 5, gates once); list the

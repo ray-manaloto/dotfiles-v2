@@ -36,7 +36,7 @@ hosts, Linux containers, and macOS VMs.
   `task-agent-brief` skill and follow it. The Stage 1/Stage 2 contract lives in
   dotfiles-v2 `docs/pr-shipping-protocol.md` (Stage 1; generate the report with
   `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template`). Apply
-  `~/.agents/review-standards.md`, and use `/code-review:pr-code-review` on open
+  `~/.agents/review-standards.md`, and use your harness's PR review command (Claude Code: `/code-review:code-review`) on open
   GitHub pull requests. While `opencode/subq-savant-1.4-free` stays listed in
   `opencode models` (temporary `D141`, advisory like free GHA bots per `D3`/`D24`),
   also load `opencode-savant-review` to run ephemeral `savant` subagent passes
@@ -53,8 +53,8 @@ hosts, Linux containers, and macOS VMs.
 - **dcg blocks:** On a block, switch to the safer form (a literal absolute
   redirect path, or a multi-line probe script written to a file with the editor's
   write tool) or ask the owner to approve; never reword the same command.
-- **Tooling scope and ecosystem:** Keep developer tools user-global under
-  `~/.config/mise/config.toml` unless a tool is strictly project-specific.
+- **Tooling scope and ecosystem:** Declare every mise tool in dotfiles-v2 at user/global
+  scope (`~/.config/mise/config.toml`, D205). Other projects declare none; request a missing tool from dotfiles-v2.
   Keep claude.ai connectors off (`disableClaudeAiConnectors`) unless a
   concrete need is shown; prefer the CLI/SDK for research tools (`ctx7`, `exa`,
   `apify`, `firecrawl`, `webclaw`); never prune locally configured MCP servers
@@ -113,8 +113,8 @@ hosts, Linux containers, and macOS VMs.
   (login, browser consent or CAPTCHA) and continue the other sources. The
   `last30days-browser-fallback` skill lists the harness routes and Stage 1 receipt form.
 - **Non-interactive runs and watchdogs:** Pass explicit non-interactive flags
-  (`MISE_YES=1`, `--yes` / `-y`) to long-running commands, and pair any
-  backgrounded build, sync, or upgrade task with a bounded `schedule` watchdog.
+  (`MISE_YES=1`, `--yes` / `-y`) to long-running commands. Start a long build, sync or
+  upgrade once with your harness's background option, give it a deadline, and act on its completion notice.
 - **Background processes are leased:** Long-lived background commands (tunnels,
   servers, watchers) run under `mise run lease -- start --name <name> --deadline
   <duration> --cmd "<command>"`, never a bare `&`, `ssh -N` or `ssh -f` (dcg
