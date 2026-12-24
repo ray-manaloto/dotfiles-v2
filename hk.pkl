@@ -778,7 +778,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check = "python3 -I -B tasks/py/doctor_checks.py skill-validate-claude"
   }
   // #1374: tools check their own files. `validate --strict` also type-checks a mod and its tests against the installed
-  // Claude's own API types, so no `bun check` here. It misses a deleted hooks.json, which `test` catches.
+  // Claude's own API types, so no `bun check` here. hk does not select deleted files: the doctor checks
+  // claude-where-line and compact-rulings-mod catch a missing mod file, also in CI.
   // GitHub's runners have no claude, so CI prints NOT CHECKED; elsewhere a missing claude fails.
   ["claude-mods"] = new Step {
     glob = List("\(claudeMods)/**")

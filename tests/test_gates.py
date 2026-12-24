@@ -6777,7 +6777,7 @@ def test_bootstrap_file_parent_check_needs_declared_dir_for_same_os(
 
 
 def test_claude_where_line_single_owner_and_mod(tmp_path, monkeypatch) -> None:
-    """Each managed key has one owning fragment; the real repo passes."""
+    """Each managed key has one owning fragment and the where-line mod is complete; the real repo passes."""
     doc_mod = _load_task_module("doctor_checks")
     monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
     root = Path(__file__).resolve().parents[1]
@@ -6798,6 +6798,7 @@ def test_claude_where_line_single_owner_and_mod(tmp_path, monkeypatch) -> None:
     assert "CLAUDE_CODE_PLUGIN_DIRS must be set by exactly one fragment" in joined
     assert "env-common.json.tera" in joined and "env-mac.json.tera" in joined
     assert "MAX_CONCURRENT_SUBAGENTS must" not in joined
+    assert "where-line/hooks/register.tsx is missing" in joined
     assert "claude-where is missing or not executable" in joined
 
     # The one owning fragment must actually load where-line.

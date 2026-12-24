@@ -8290,6 +8290,7 @@ _CLAUDE_SINGLE_OWNER_KEYS = (
     "CLAUDE_CODE_PLUGIN_DIRS",
     "statusLine",
 )
+_WHERE_LINE_MOD = "unix/home/.local/share/claude-mods/where-line"
 
 
 def _expected_subagent_cap(home: Path) -> str:
@@ -8301,8 +8302,8 @@ def _expected_subagent_cap(home: Path) -> str:
 
 
 def check_claude_where_line(repo_root: Path) -> tuple[list[str], str]:
-    """One fragment owns the cap, PLUGIN_DIRS and statusLine (hk step claude-mods checks
-    the mod itself); live, every CLAUDE_CODE_PLUGIN_DIRS entry is a mod, statusLine is set and
+    """One fragment owns the cap, PLUGIN_DIRS and statusLine; the where-line mod is
+    complete; live, every CLAUDE_CODE_PLUGIN_DIRS entry is a mod, statusLine is set and
     the cap matches the host."""
     errors: list[str] = []
     assets = repo_root / "unix/home/.config/mise/assets/claude"
@@ -8323,6 +8324,10 @@ def check_claude_where_line(repo_root: Path) -> tuple[list[str], str]:
             errors.append(
                 f"claude-where-line: {name} sets CLAUDE_CODE_PLUGIN_DIRS without the where-line mod"
             )
+    mod = repo_root / _WHERE_LINE_MOD
+    for rel in (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/register.tsx"):
+        if not (mod / rel).is_file():
+            errors.append(f"claude-where-line: {_WHERE_LINE_MOD}/{rel} is missing")
     helper = repo_root / "unix/home/.local/bin/claude-where"
     if not os.access(helper, os.X_OK):
         errors.append(
@@ -8330,7 +8335,9 @@ def check_claude_where_line(repo_root: Path) -> tuple[list[str], str]:
         )
     if errors or _live_host_skipped():
         return errors, (
-            _skip_reason("managed fragments and claude-where verified; live not probed")
+            _skip_reason(
+                "managed fragments and the where-line mod verified; live not probed"
+            )
             if not errors
             else ""
         )
@@ -8367,7 +8374,7 @@ def check_claude_where_line(repo_root: Path) -> tuple[list[str], str]:
         )
     return (
         errors,
-        f"one owner per key, live PLUGIN_DIRS resolve, cap {want}",
+        f"one owner per key, where-line mod present, live PLUGIN_DIRS resolve, cap {want}",
     )
 
 

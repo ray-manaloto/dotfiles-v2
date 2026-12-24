@@ -50,7 +50,7 @@ new cap or the where-line row.
 ## Checks
 
 `mise doctor project` runs `claude-where-line`: one fragment owns each of the cap,
-`CLAUDE_CODE_PLUGIN_DIRS` and `statusLine`; live, every
+`CLAUDE_CODE_PLUGIN_DIRS` and `statusLine`; the mod is complete; live, every
 `CLAUDE_CODE_PLUGIN_DIRS` entry is a mod and the cap matches the host. Test the mod with
 `claude plugin test unix/home/.local/share/claude-mods/where-line` and the helper with
 `tests/test_claude_where.py`. The hk step `claude-mods` validates, type-checks and
