@@ -590,9 +590,30 @@ This replaces the earlier rule that upgrading pc needs owner approval each time.
 | `mise run pc:update --plan` | Runs the detector (refreshing `detect.json`) and prints what a run would do. Stops and restarts nothing. |
 | `mise run pc:update --dry-run` | The same preflight and a report of what would be drained and stopped. Takes Omarchy's lock and refreshes `detect.json`, but stops nothing, writes no run state and sends no notice. |
 | `mise run pc:update` | The update: take Omarchy's lock, drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly and list any that had a live agent, run `omarchy update -y` (never `pacman`), reboot only when the reboot marker or a kernel mismatch says so, then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
-| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active. |
+| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active. A failed run is tried again after 20 hours; a failed or cut-off update pauses the timer (see below). |
 | `/usr/local/sbin/hw-notify` | Carries the report to the owner (via `sudo -n`). |
-| doctor `pc-updates-current` | Red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours. Skipped in repo scope and when pc is unreachable. |
+| doctor `pc-updates-current` | Red while nightly updates are paused. Also red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours. Skipped in repo scope and when pc is unreachable. |
+| doctor `pc-snapshot-limit` | On pc: red when snapper's live limit differs from the declared one, when more snapshots exist than that, or when snapper cannot be read. |
+
+### One root snapshot
+
+pc keeps one root snapshot (#1102) until omacom/omarchy#23872 keeps Docker data out of the root snapshots.
+`/etc/snapper/configs/root` is declared in `config.pc.toml`; the lock-step sync does not apply it, so a change needs
+`mise run pc:apply-system --apply`.
+
+`omarchy update` takes its snapshot first and then removes the older one. A retry after a failed update would therefore
+delete the last good snapshot, so the nightly runs pause instead (D195):
+
+- The nightly runs pause when `last-report.json` shows a failed run whose `omarchy-update` step failed, or that was cut off
+  (`update-failed`) before that step was recorded. An unreadable report pauses too. A missing one does not: no run has
+  finished yet.
+- An update step that ended ok does not pause, even when `pc:doctor`, the ready table, a container or the reboot failed
+  after it. The notice reports those, and the next try waits 20 hours.
+- To resume, check pc and roll back first if you need the snapshot. Then run `mise run pc:update`. Only a run that does the
+  update step ends the pause: a refused or busy run, or one that only recovers a dead run or reboots, keeps it.
+- Known limits: a run killed while it drains, or after a good update but before its report, also pauses. So does the
+  recovery of a run that stopped before its update and could not start everything again. While `run.json` exists, the
+  doctor row does not show a pause; the notice does. An update that ends ok but leaves a broken system does not pause.
 
 The schedules are mise-declared systemd user timers <!-- env-policy: ok only the Mac host and VM declare the launchd job that keeps a pitchfork supervisor running, a mechanism --> like `host-reclaim` and `harness-upgrade`. Apply them with
 `mise run pc:apply-system --apply` (add `--allow-runner-change` for the runner Dockerfile).

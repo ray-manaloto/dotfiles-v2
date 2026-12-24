@@ -11637,7 +11637,12 @@ PC_UPDATE_UNITS = {
     "pc-update-window": "pc:update --scheduled",
     "pc-update-resume": "pc:update --resume",
 }
-PC_UPDATE_STATE = "~/.local/state/dotfiles-v2/pc-update/detect.json"
+PC_UPDATE_STATE = "cat ~/.local/state/dotfiles-v2/pc-update/detect.json"
+# {} when there is no report, and while a run works (run.json): its verification runs this check before it reports.
+PC_UPDATE_LAST = (
+    "cd ~/.local/state/dotfiles-v2/pc-update; "
+    "if [ -e run.json ] || [ ! -e last-report.json ]; then echo {}; else cat last-report.json; fi"
+)
 
 
 def _load_pc_update_module(repo_root: Path) -> ModuleType:
@@ -11686,13 +11691,13 @@ def _pc_update_declared(repo_root: Path) -> list[str]:
     return errors
 
 
-def _pc_update_state_text() -> tuple[str | None, str]:
-    """The detector's state file: read locally on pc, over ssh elsewhere. (None, why) when it cannot be read."""
+def _pc_update_state_text(command: str) -> tuple[str | None, str]:
+    """Output of a read command: run locally on pc, over ssh elsewhere. (None, why) when pc cannot be reached."""
     if "pc" in os.environ.get("MISE_ENV", "").split(","):
-        try:
-            return Path(PC_UPDATE_STATE).expanduser().read_text(encoding="utf-8"), ""
-        except OSError:
-            return "", ""
+        local = subprocess.run(
+            ["sh", "-c", command], capture_output=True, text=True, check=False
+        )
+        return local.stdout, ""
     proc = subprocess.run(
         [
             "ssh",
@@ -11701,7 +11706,7 @@ def _pc_update_state_text() -> tuple[str | None, str]:
             "-o",
             "ConnectTimeout=5",
             "pc",
-            f"cat {PC_UPDATE_STATE}",
+            command,
         ],
         capture_output=True,
         text=True,
@@ -11720,7 +11725,8 @@ def check_pc_updates_current(repo_root: Path) -> list[str]:
     if errors or _live_host_skipped():
         return errors
     try:
-        text, why = _pc_update_state_text()
+        text, why = _pc_update_state_text(PC_UPDATE_STATE)
+        last_text, _ = _pc_update_state_text(PC_UPDATE_LAST)
     except (OSError, subprocess.TimeoutExpired) as exc:
         sys.stdout.write(f"pc-updates-current: skipped, cannot read pc state ({exc})\n")
         return []
@@ -11731,11 +11737,15 @@ def check_pc_updates_current(repo_root: Path) -> list[str]:
         state = json.loads(text) if text.strip() else None
     except ValueError:
         state = None
+    try:
+        last = {} if last_text is None else json.loads(last_text)
+    except ValueError:
+        last = None
     logic = _load_pc_update_module(repo_root)
-    return [
-        f"pc-updates-current: {p}"
-        for p in logic.evaluate_state(state, int(time.time()))
-    ]
+    problems = logic.evaluate_state(state, int(time.time()))
+    if note := logic.pause_note(last):
+        problems = [note, *problems]
+    return [f"pc-updates-current: {p}" for p in problems]
 
 
 _UNSHARE_VALUE_LONG_FLAGS = frozenset(

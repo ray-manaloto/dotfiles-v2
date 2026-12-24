@@ -370,6 +370,22 @@ mode = "0644"
 state = "running"
 enabled = true
 
+# Root snapshots (#1102): Omarchy's own config with a limit of 1 instead of 5, until omacom/omarchy#23872 keeps Docker
+# data out of them. Omarchy writes this file only at install and in one migration, never in `omarchy update`. snapper
+# reads it on every run, so nothing restarts. Doctor: pc-snapshot-limit.
+[bootstrap.directories."/etc/snapper/configs"]
+os = "linux"
+owner = "root"
+group = "root"
+mode = "0755"
+
+[bootstrap.files."/etc/snapper/configs/root"]
+os = "linux"
+source = "assets/pc/snapper-root"
+owner = "root"
+group = "root"
+mode = "0644"
+
 # Disk health for the only drive, the NVMe /dev/nvme0 (docs/pc-machine-bootstrap.md, "Disk health").
 # smartd alerts on media-error and error-log increases, critical warnings and temperature. Scrutiny keeps the
 # SMART history and listens on the tailnet address only. The upstream btrfs-scrub@.timer runs a monthly scrub of /

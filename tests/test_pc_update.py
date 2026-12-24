@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import re
+import subprocess
 from pathlib import Path
 from typing import ClassVar
 
@@ -598,3 +600,280 @@ def test_an_unreadable_container_state_after_a_unit_stop_is_not_taken_as_stopped
     report = pu.new_report("run", "20261214T000005")
     pu.stop_containers(report, False)
     assert ["-t", "30", "acu-trial"] in _calls(host, "docker", "stop")
+
+
+class _Nights(_Host):
+    """pc over several nights: run_update, finish, restore, the recovery and the pause are the real code."""
+
+    def __init__(self, monkeypatch, tmp_path):
+        super().__init__()
+        _patch_run(monkeypatch, tmp_path, self)
+        self.dir, self.updates, self.fail, self.during = tmp_path, 0, set(), None
+        self.notices, self.boot = [], "boot-1"
+        self.reboot = {"required": False, "marker": False, "kernel_mismatch": False}
+        self.found = {
+            "relevant": [{"name": "runc"}],
+            "reboot": self.reboot,
+            "total_pending": 1,
+        }
+        monkeypatch.setenv("OMARCHY_UPDATE_LOCK_FD", "3")
+        monkeypatch.setattr(pu, "OMARCHY_STATE", str(tmp_path / "omarchy"))
+        monkeypatch.setattr(pu, "detect", lambda *a, **k: self.found)
+        monkeypatch.setattr(pu, "reboot_state", lambda *a: self.reboot)
+        monkeypatch.setattr(pu, "slot_units", lambda: [])
+        monkeypatch.setattr(pu, "read_boot_id", lambda: self.boot)
+        monkeypatch.setattr(pu, "verification", self.verify)
+        real = open
+        monkeypatch.setattr(
+            pu,
+            "open",
+            lambda p, *a, **k: (
+                io.StringIO(self.boot) if "boot_id" in str(p) else real(p, *a, **k)
+            ),
+            raising=False,
+        )
+
+    def verify(self, report, checkout):
+        report["verification"] = {
+            "pc-doctor": {"exit": int("doctor" in self.fail), "tail": ""}
+        }
+
+    def sh(self, argv, timeout=60, env=None, pass_fds=(), stdin_null=True):
+        if argv[0] == "omarchy-update":
+            self.updates += 1
+            if self.during:
+                self.during()
+            return int("update" in self.fail), ""
+        if argv[-1] == "reboot" and "reboot" in self.fail:
+            raise SystemExit(143)  # SIGTERM while systemctl returns
+        if argv[:2] == ["docker", "start"] and "restore" in self.fail:
+            return 1, "docker is stopping"
+        if pu.NOTIFY in argv:
+            self.notices.append(argv[-1])
+            return int("notify" in self.fail), ""
+        return super().sh(argv, timeout)
+
+    def night(self):
+        """A scheduled run 21 hours after the last report. Returns how many updates (snapshots) it started."""
+        last, before = self.dir / "last-report.json", self.updates
+        if last.exists():
+            pu.os.utime(last, (pu.time.time() - 21 * 3600,) * 2)
+        pu.cmd_run(_run_args(scheduled=True))
+        return self.updates - before
+
+    def last(self):
+        return pu.last_report()
+
+    def hard_stop(self):
+        """A night whose update is cut by SIGKILL or a power cut: run.json is left behind, and no report."""
+        disk = []
+
+        def killed():
+            disk.append((self.dir / "run.json").read_text())
+            raise KeyboardInterrupt
+
+        self.during = killed
+        self.night()
+        self.during = None
+        (self.dir / "last-report.json").unlink()
+        (self.dir / "run.json").write_text(disk[0])
+
+
+@pytest.fixture
+def pc(monkeypatch, tmp_path):
+    return _Nights(monkeypatch, tmp_path)
+
+
+def test_a_failed_update_pauses_until_a_run_by_hand_updates(pc):
+    pc.fail = {"update"}
+    assert pc.night() == 1
+    assert "paused" in pc.notices[-1]
+    assert [pc.night(), pc.night()] == [0, 0]
+    pc.fail = {"update", "notify"}
+    pu.cmd_run(_run_args())  # by hand, fails again
+    assert pc.night() == 0
+    pc.fail = set()
+    assert pu.cmd_run(_run_args()) == pu.EXIT_OK
+    assert "paused" not in pc.notices[-1]
+    assert pc.night() == 1
+
+
+@pytest.mark.parametrize(
+    "fail", [{"doctor"}, {"restore"}, {"notify"}, {"doctor", "notify"}]
+)
+def test_a_good_update_never_pauses(pc, fail):
+    pc.fail = fail
+    assert pc.night() == 1
+    assert "paused" not in pc.notices[-1]
+    pc.fail = set()
+    pc.night()  # after a failed restore this one only retries the restore
+    assert pu.pause_note(pc.last()) == ""
+    assert pc.night() == 1
+
+
+def test_a_hard_stop_during_the_update_is_recovered_without_an_update_and_pauses(pc):
+    pc.hard_stop()
+    assert pc.night() == 0  # only recovers
+    assert pc.last()["errors"][0]["code"] == "update-failed"
+    assert pu.update_status(pc.last()) is None
+    assert not (pc.dir / "run.json").exists()
+    assert "paused" in pc.notices[-1]
+    assert [pc.night(), pc.night()] == [0, 0]
+
+
+@pytest.mark.parametrize("refused", [{"scheduled": True}, {}, {"dry_run": True}])
+def test_a_refused_run_after_a_hard_stop_does_not_lose_the_pause(
+    pc, monkeypatch, refused
+):
+    """run.json is the only evidence that the update was cut off."""
+    pc.hard_stop()
+    with monkeypatch.context() as patch:
+        patch.setattr(pu, "preflight", lambda report, mode: False)
+        assert pu.cmd_run(_run_args(**refused)) == pu.EXIT_REFUSED
+    assert [pc.night(), pc.night(), pc.night()] == [0, 0, 0]
+    assert "paused" in pc.notices[-1]
+
+
+def test_a_signal_while_the_reboot_starts_does_not_pause(pc):
+    """Round 3 on the earlier version of #1102, and the shape of pc's report 20261209T214051."""
+    pc.reboot.update(required=True, marker=True)
+    pc.fail = {"reboot", "restore"}
+    assert pc.night() == 1
+    pc.reboot.update(required=False, marker=False)
+    pc.fail, pc.boot = set(), "boot-2"
+    pu.cmd_resume(None)
+    assert ["docker", "start", "alpha"] in pc.calls
+    assert pu.pause_note(pc.last()) == ""
+    assert pc.night() == 1
+
+
+@pytest.mark.parametrize("kind", ["refused", "busy", "reboot-only"])
+def test_a_run_by_hand_without_an_update_keeps_the_pause(pc, monkeypatch, kind):
+    pc.fail = {"update"}
+    pc.night()
+    pc.fail, updates = set(), pc.updates
+    with monkeypatch.context() as patch:
+        if kind == "refused":
+            patch.setattr(pu, "preflight", lambda report, mode: False)
+        elif kind == "busy":
+            patch.setattr(
+                pu, "drain", lambda r, cap, stop: pu.fail(r, "drain-cap", "") or False
+            )
+        else:
+            patch.setitem(pc.found, "relevant", [])
+            pc.reboot.update(required=True, marker=True)
+        pu.cmd_run(_run_args())
+        if kind == "reboot-only":
+            pc.reboot.update(required=False, marker=False)
+            pc.boot = "boot-2"
+            pu.cmd_resume(None)
+    assert pc.updates == updates
+    assert "paused" in pc.notices[-1]
+    assert pc.night() == 0
+
+
+@pytest.mark.parametrize("text", ["", "{", "null", "[]"])
+def test_an_unreadable_last_report_pauses(pc, text):
+    """Intended: it may be the report of a failed update. A run by hand replaces it."""
+    (pc.dir / "last-report.json").write_text(text)
+    assert pc.night() == 0
+    pu.cmd_run(_run_args())
+    assert pc.night() == 1
+
+
+def test_a_missing_last_report_does_not_pause(pc):
+    """Intended: no run has finished on this machine yet."""
+    assert pc.night() == 1
+
+
+REPORTS = json.loads(
+    (ROOT / "tests/fixtures/pc_update_reports.json").read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize("stored", REPORTS, ids=lambda r: r["run_id"])
+def test_the_reports_stored_on_pc(pc, stored):
+    """All 14 reports of 6 to 21 December 2026. Only 8 December pauses: cut off before its update step was recorded."""
+    report = {
+        "outcome": stored["outcome"],
+        "steps": [
+            dict(zip(("name", "status"), s.split("="), strict=True))
+            for s in stored["steps"]
+        ],
+        "errors": [{"code": c, "detail": ""} for c in stored["errors"]],
+    }
+    pu.write_json(str(pc.dir / "last-report.json"), report)
+    assert (pc.night() == 0) is (stored["run_id"] == "20261208T020002")
+
+
+def test_the_command_in_the_notice_starts_an_unscheduled_run(tmp_path):
+    """Runs the real task with a fake ssh, so the text cannot go stale."""
+    assert "replaces the only snapshot" in pu.pause_note(None)
+    command = pu.pause_note(None).split("`")[1].split()
+    assert command[:2] == ["mise", "run"]
+    assert len(command) == 3  # no flags: the task would read them through mise only
+    ssh = tmp_path / "ssh"
+    ssh.write_text(f'#!/bin/sh\necho "$@" >>{tmp_path}/calls\n')
+    ssh.chmod(0o755)
+    task = ROOT / "tasks" / command[2].replace(":", "/")
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path)}
+    subprocess.run(["bash", str(task)], env=env, check=True, stdin=subprocess.DEVNULL)
+    call = (tmp_path / "calls").read_text().splitlines()[-1]
+    assert "omarchy-update-lock run" in call
+    assert call.endswith(" - run --drain-cap-minutes 30")
+
+
+@pytest.mark.parametrize(
+    ("last", "running", "red"),
+    [
+        (
+            {
+                "outcome": "failed",
+                "steps": [{"name": "omarchy-update", "status": "failed"}],
+            },
+            False,
+            True,
+        ),
+        (
+            {
+                "outcome": "failed",
+                "steps": [{"name": "omarchy-update", "status": "failed"}],
+            },
+            True,
+            False,
+        ),
+        (
+            {
+                "outcome": "failed",
+                "steps": [{"name": "omarchy-update", "status": "ok"}],
+            },
+            False,
+            False,
+        ),
+        ("", False, True),
+        (None, False, False),
+    ],
+)
+def test_the_doctor_row_shows_the_pause(monkeypatch, tmp_path, last, running, red):
+    """Read on pc itself. Not while a run works: its own verification runs this row."""
+    spec = importlib.util.spec_from_file_location(
+        "dc", ROOT / "tasks/py/doctor_checks.py"
+    )
+    assert spec is not None and spec.loader is not None
+    dc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dc)
+    state = tmp_path / ".local/state/dotfiles-v2/pc-update"
+    state.mkdir(parents=True)
+    now = int(pu.time.time())
+    (state / "detect.json").write_text(json.dumps(_state(checked_at_epoch=now)))
+    if last is not None:
+        (state / "last-report.json").write_text(
+            last if last == "" else json.dumps(last)
+        )
+    if running:
+        (state / "run.json").write_text("{}")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MISE_ENV", "linux,pc")
+    monkeypatch.setattr(dc, "_live_host_skipped", lambda: False)
+    found = dc.check_pc_updates_current(ROOT)
+    assert any(pu.pause_note(None) in line for line in found) is red

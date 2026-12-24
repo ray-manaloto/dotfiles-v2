@@ -98,10 +98,42 @@ timeout = "60s"
 hint = "Stop the local server with `agentsview daemon stop`, then run `mise -C ~ run hub:sync-clients`. See docs/agentsview-hub.md. Details: `mise run doctor:explain agentsview-pc-only`."
 
 [doctor.checks.pc-updates-current]
-description = "pc is current (D121-D125): the pc-update timers and the tracked runner Dockerfile are declared, and no relevant update (kernel, firmware, drivers, container runtime, tailscale, mise, Omarchy, security advisory) has been pending past one nightly window plus 6 h, and no reboot has been owed for 24 h; the live read of the pc detector state is skipped in CI and repo scope"
+description = "pc is current (D121-D125, D195): nightly updates are not paused after a failed one, the pc-update timers and the tracked runner Dockerfile are declared, and no relevant update (kernel, firmware, drivers, container runtime, tailscale, mise, Omarchy, security advisory) has been pending past one nightly window plus 6 h, and no reboot has been owed for 24 h; the live read of the pc detector state is skipped in CI and repo scope"
 run = "python3 -I -B tasks/py/doctor_checks.py pc-updates-current"
 timeout = "60s"
-hint = "Run `mise run pc:update --plan` to see what is pending, `mise run pc:update` to update now, or `mise run pc:apply-system --apply` when the detector never ran. Details: `mise run doctor:explain pc-updates-current`."
+hint = "When paused, check pc first: `mise run pc:update` resumes and replaces the only snapshot. Run `mise run pc:update --plan` to see what is pending, `mise run pc:update` to update now, or `mise run pc:apply-system --apply` when the detector never ran. Details: `mise run doctor:explain pc-updates-current`."
+
+# #1102 (owner ruling 2026-12-21): one root snapshot on pc. Repo part (every scope): the asset declares one limit for
+# both snapper settings. Live part (pc host only, like buildkit-gc-policy): snapper reports the declared limits and holds
+# no more snapshots than that. Anything snapper does not answer is a failure.
+[doctor.checks.pc-snapshot-limit]
+description = "pc declares one snapper limit for root snapshots, and on pc snapper runs with it and holds no more snapshots than it"
+timeout = "60s"
+run = '''
+asset=unix/home/.config/mise/assets/pc/snapper-root
+fail() { echo "FAIL pc-snapshot-limit: $*" >&2; exit 1; }
+want=$(sed -n 's/^NUMBER_LIMIT="\([1-9][0-9]*\)"$/\1/p' "$asset")
+important=$(sed -n 's/^NUMBER_LIMIT_IMPORTANT="\([1-9][0-9]*\)"$/\1/p' "$asset")
+[ -n "$want" ] && [ "$want" = "$important" ] || fail "$asset must set NUMBER_LIMIT and NUMBER_LIMIT_IMPORTANT to the same number"
+if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-}" = repo ] || [ -e /.dockerenv ] || [ ! -e "$HOME/.config/dotfiles-v2/pc-env.sh" ]; then
+  echo "OK pc-snapshot-limit: $want declared; live check runs on the pc host only"
+  exit 0
+fi
+config=$(sudo -n snapper --csvout -c root get-config </dev/null 2>&1) || fail "snapper get-config failed: $config"
+for key in NUMBER_LIMIT NUMBER_LIMIT_IMPORTANT; do
+  live=$(printf '%s\n' "$config" | sed -n "s/^$key,//p")
+  [ "$live" = "$want" ] || fail "live $key is ${live:-unset}, declared $want; run: mise run pc:apply-system --apply"
+done
+list=$(sudo -n snapper --csvout -c root list --columns number </dev/null 2>&1) || fail "snapper list failed: $list"
+# 0 is the running system and is always listed; without it this is not a snapshot list.
+printf '%s\n' "$list" | grep -qx 0 || fail "snapper list is unreadable: $list"
+# mise runs this with errexit, and grep exits 1 when it counts 0
+count=$(printf '%s\n' "$list" | grep -cx '[1-9][0-9]*' || :)
+[ "$count" -le "$want" ] || fail "$count snapshots, declared $want; the hourly snapper-cleanup.timer removes the oldest"
+[ "$count" -gt 0 ] || { echo "OK pc-snapshot-limit: no snapshot yet, limit $want"; exit 0; }
+echo "OK pc-snapshot-limit: $count of $want snapshot(s)"
+'''
+hint = "Apply the declared /etc/snapper/configs/root with `mise run pc:apply-system --apply`; snapper-cleanup.timer then removes the extra snapshots within an hour. Details: `mise run doctor:explain pc-snapshot-limit`."
 
 # #869 (owner ruling 2026-12-20): pc's dockerd runs the declared BuildKit GC. Repo part (every scope): the declared
 # /etc/docker/daemon.json enables builder.gc and caps it at the fleet registry's build_cache_max_used_gb. Live part

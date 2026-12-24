@@ -859,8 +859,41 @@ def failed_verification_note(report: dict) -> str:
     return f" (verification failed: {', '.join(names)})" if names else ""
 
 
+def update_status(report: dict) -> str | None:
+    """Status of the omarchy-update step; None when the run stopped before the step was recorded."""
+    steps = {s["name"]: s["status"] for s in report.get("steps", [])}
+    return steps.get("omarchy-update")
+
+
+def pause_note(last) -> str:
+    """What to tell the owner while scheduled runs are paused, else "". `last` is last-report.json: {} when there is
+    none, None when it cannot be read, which pauses. Every update replaces the only snapshot (#1102)."""
+    if isinstance(last, dict):
+        status = update_status(last)
+        codes = [e["code"] for e in last.get("errors", [])]
+        cut_off = status is None and "update-failed" in codes
+        if last.get("outcome") != "failed" or not (status == "failed" or cut_off):
+            return ""
+    return (
+        "Nightly updates are paused. The next update replaces the only snapshot: check pc, roll back first if it is "
+        "broken, then start one by hand: `mise run pc:update`"
+    )
+
+
+def last_report() -> dict | None:
+    path = os.path.join(STATE_DIR, "last-report.json")
+    return read_json(path) if os.path.lexists(path) else {}
+
+
 def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -> int:
     report["outcome"] = outcome
+    # A refusal changed nothing, and while paused only a run that did the update step replaces the report that pauses.
+    last = last_report()
+    keep = outcome == "refused" or (
+        pause_note(last) and update_status(report) not in ("ok", "failed")
+    )
+    if note := pause_note(last if keep else report):
+        text = f"{text}. {note}"
     report["finished_at"] = ts_ns()
     ret(
         report,
@@ -871,8 +904,7 @@ def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -
     )
     path = os.path.join(STATE_DIR, "reports", f"{report['run_id']}.json")
     write_json(path, report)
-    if outcome != "refused":
-        # A refusal changed nothing: it must not erase the last real run, whose failure drives the backoff.
+    if not keep:
         write_json(os.path.join(STATE_DIR, "last-report.json"), report)
     if os.path.exists(state_path):
         if any(e.get("code") == "restore-failed" for e in report["errors"]):
@@ -880,8 +912,8 @@ def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -
             kept = read_json(state_path)
             if isinstance(kept, dict):
                 kept["phase"] = "draining"
-                # The record on disk predates the drain: carry the units and containers this run stopped.
-                for key in ("drained_units", "stopped_containers"):
+                # The record on disk predates the drain: carry what this run stopped, and its update step.
+                for key in ("drained_units", "stopped_containers", "steps"):
                     kept["report"][key] = list(report[key])
                 write_json(state_path, kept)
         else:
@@ -905,10 +937,13 @@ def refresh_detect(report: dict) -> None:
 
 
 def recent_failure(now_s: float) -> bool:
-    """A scheduled run does not retry for 20 hours after a failed one: every try interrupts runners and containers."""
+    """A scheduled run does not retry for 20 hours after a failed one: every try interrupts runners and containers.
+    After a failed or cut-off update it never retries: only a run by hand does."""
     path = os.path.join(STATE_DIR, "last-report.json")
-    last = read_json(path)
-    if not isinstance(last, dict) or last.get("outcome") != "failed":
+    last = last_report()
+    if pause_note(last):
+        return True
+    if not last or last.get("outcome") != "failed":
         return False
     try:
         return now_s - os.stat(path).st_mtime < FAILURE_BACKOFF_SECONDS
@@ -1084,7 +1119,7 @@ def cmd_run(args) -> int:
             report,
             "refused",
             "pc update refused at preflight",
-            state_path,
+            "",  # keep a dead run's run.json: the next run that is not refused recovers it and records the pause
             send=not args.dry_run,
         )
     prior = read_json(state_path)

@@ -33,6 +33,7 @@ SAFE_FILES = frozenset(
         "/usr/local/sbin/h1-pump-full",
         "/usr/local/sbin/h1-radfan-curve",
         "/etc/modules-load.d/nct6775.conf",
+        "/etc/snapper/configs/root",
     }
 )
 SAFE_DIRECTORIES = frozenset({"/var/lib/scrutiny"})
