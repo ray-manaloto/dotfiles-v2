@@ -275,12 +275,13 @@ ship_pid=$!
 wait "${ship_pid}" || ship_rc=$?
 # A forwarded signal interrupts the first wait while shipkit is still exiting: wait again for its real status.
 while kill -0 "${ship_pid}" 2>/dev/null; do wait "${ship_pid}" || ship_rc=$?; done
-if [[ ${ship_rc} -eq 0 && -n ${no_ai} ]]; then
+# Also after a failed wait: the PR is then pushed, maybe already ready, and pr:finish could merge it.
+if [[ -n ${no_ai} ]] && { ((ship_rc == 0)) || [[ $(git rev-parse -q --verify "refs/remotes/origin/$(git branch --show-current)") == "${DOTFILES_DRAFT_HEAD}" ]]; }; then
 	"${DOTFILES_DRAFT_GH}" pr comment "$(git branch --show-current)" --body "**Not reviewed** (\`pr:ship --no-ai\`, commit ${DOTFILES_DRAFT_HEAD}): ${no_ai}" </dev/null || {
 		echo 'pr:ship: could not write "Not reviewed" on the PR; run the same command again' >&2
 		exit 1
 	}
-	echo "Not reviewed. Merge with: ~/.local/bin/dotfiles-sanctioned pr:finish --pr <N> --sha ${DOTFILES_DRAFT_HEAD}" >&2
+	echo "Not reviewed. Once the required checks pass, merge with: ~/.local/bin/dotfiles-sanctioned pr:finish --pr <N> --sha ${DOTFILES_DRAFT_HEAD}" >&2
 elif [[ ${ship_rc} -eq 0 ]]; then
 	printf '%s\n' 'At READY, run post-task-learn and record the review for the pinned PLAN_ID now. Report to the lead and stop. The lead merges and verifies the review after merge.' >&2
 else

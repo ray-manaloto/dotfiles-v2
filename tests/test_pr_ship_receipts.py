@@ -193,6 +193,7 @@ def repo(tmp_path: Path) -> Repo:
         ("stage1", 1800, False),
         ("stage1", 1801, True),
         ("no-ai", None, True),
+        ("no-ai-late-failure", None, True),
     ],
 )
 def test_ship_creates_draft_and_promotes_only_reviewed_head(
@@ -202,7 +203,7 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
     repo.env["CODEX_SESSION_ID"] = ""
     head = repo.commit("README.md", "reviewed content")
     repo.plan(EMPTY_TABLE)
-    if source not in {"missing", "no-ai"}:
+    if source != "missing" and not source.startswith("no-ai"):
         report = Path(repo.report(head, None))
         if source.startswith("agy"):
             suffix = head[:8] if source in {"agy-short-path", "agy-legacy"} else head
@@ -280,6 +281,9 @@ gh pr create -R org/repo --base main --head wt/demo --title test --body-file bod
 gh pr view 9 -R org/repo --json state,url,headRefName,baseRefName,headRefOid,autoMergeRequest
 echo READY
 """)
+    if source == "no-ai-late-failure":
+        shipkit.write_text(shipkit.read_text() + "exit 5\n")
+        repo.git("update-ref", "refs/remotes/origin/wt/demo", head)
     shipkit.chmod(0o755)
     result = subprocess.run(
         [str(ROOT / "tasks/pr/ship")],
@@ -289,21 +293,22 @@ echo READY
             "CLAUDECODE": "1" if source == "claude" else "",
             "PATH": f"{tmp_path}:{repo.env['PATH']}",
             "DOTFILES_SHIPKIT_BIN": str(shipkit),
-            **({"usage_no_ai": "quota is empty"} if source == "no-ai" else {}),
+            **({"usage_no_ai": "quota is empty"} if source.startswith("no-ai") else {}),
         },
         text=True,
         capture_output=True,
     )
     commands = calls.read_text().splitlines()
-    assert started.exists() is (source != "no-ai")
-    if source == "no-ai":
+    assert started.exists() is not source.startswith("no-ai")
+    if source.startswith("no-ai"):
         note = commands.pop()
         assert note.startswith("pr comment wt/demo --body **Not reviewed**")
         assert head in note and note.endswith(": quota is empty")
     assert commands[0].startswith("pr create ") and "--draft" in commands[0].split()
     assert commands[1].startswith("pr view ")
     assert commands[2:] == (["pr ready 9 -R org/repo"] if ready else [])
-    assert result.returncode == (0 if ready else 4), result.stderr
+    late = 5 if source == "no-ai-late-failure" else 0
+    assert result.returncode == (late if ready else 4), result.stderr
 
 
 @pytest.mark.parametrize(

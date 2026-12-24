@@ -313,7 +313,7 @@ Each pass keeps its own receipt and round count. The rules below apply to each.
 `~/.local/bin/dotfiles-sanctioned pr:ship --no-ai "<reason>"`, typed by the owner in their own terminal, starts no reviewer and needs no Stage 1/2 receipt. Tests, leak scans,
 the other pre-push steps and required CI still run. It records the reason, commit and time in `<git-common-dir>/prepush-review/no-ai-<sha>.json`
 and posts "Not reviewed" with the reason as a PR comment, so the reason is public. The record covers that one commit: a new commit needs the
-flag again. Then run `~/.local/bin/dotfiles-sanctioned pr:finish --pr N --sha <sha>`. The worktree still comes from `worktree:new`, which pins the PLAN_ID.
+flag again. GitHub's own OpenAI review workflow may still run on the PR; `pr:finish` prints what it already found and does not wait for it. Then run `~/.local/bin/dotfiles-sanctioned pr:finish --pr N --sha <sha>`. The worktree still comes from `worktree:new`, which pins the PLAN_ID.
 Agents are refused by the dcg rule `ship-marker-forgery`. That stops accidents, not intent: a script file that calls the task, or a record
 written by hand, is not screened.
 

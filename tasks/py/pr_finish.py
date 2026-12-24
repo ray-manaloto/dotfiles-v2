@@ -1932,7 +1932,17 @@ def _finish(args, proposals: list, local: str = "") -> int:
         review_comments = gh_pages(f"repos/{repo['name']}/pulls/{args.pr}/comments")
         bot_comment_gate(args, issue_comments, review_comments)
         verdict = (
-            {"kind": "skipped", "detail": f"pr:ship --no-ai: {no_ai}"}
+            {
+                "kind": "skipped",
+                "detail": f"pr:ship --no-ai: {no_ai}",
+                # Never waited for and never blocking, but what the workflow already found is shown.
+                "findings": [
+                    f"[{severity}] {where}"
+                    for c in issue_comments
+                    if is_openai_advisory(c) and args.sha in c["body"]
+                    for severity, where in advisory_findings(c["body"])
+                ],
+            }
             if no_ai
             else openai_verdict(args, repo, view, issue_comments)
         )
