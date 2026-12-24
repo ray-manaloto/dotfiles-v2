@@ -106,8 +106,8 @@
         "sha256": "815de09bdf3e91ee41b7df12b6af3c2f026b3ac2f151d40b58fb7adbe1927c1a"
       },
       "gemini-api": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/gemini-api/gemini-api.zip?v=0d6ea8fb97dd",
-        "sha256": "0d6ea8fb97dd91c3034ad06326cc9032c59810ef89f5ebc5c0815c4279ae8d9c"
+        "archive": "https://www.gstatic.com/antigravity/plugins/gemini-api/gemini-api.zip?v=68edffc9dcaa",
+        "sha256": "68edffc9dcaa2b043651cda00823fd37f3f77718f90fb1b22143d205da39dc43"
       },
       "gmail": {
         "archive": "https://www.gstatic.com/antigravity/plugins/gmail/gmail.zip?v=2f51d1577c36",
@@ -118,8 +118,8 @@
         "sha256": "ac888c9bc8cdf0965fa3033e33c4e5391b1fdc881b1c8566ced20b41dd33a71f"
       },
       "google-cloud-developer": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/google-cloud-developer/google-cloud-developer.zip?v=a2aa10b57357",
-        "sha256": "a2aa10b57357f852a70cfaaeeb1b5e152a062a63bea3bc3c6a0accb4a2500b74"
+        "archive": "https://www.gstatic.com/antigravity/plugins/google-cloud-developer/google-cloud-developer.zip?v=7a5a5fd6ba04",
+        "sha256": "7a5a5fd6ba04e70d2a617f383ec2c26bc8b5bb044723b6b0cea4f84009fd67cc"
       },
       "graphify": "https://github.com/Graphify-Labs/graphify-antigravity",
       "gsheets": {

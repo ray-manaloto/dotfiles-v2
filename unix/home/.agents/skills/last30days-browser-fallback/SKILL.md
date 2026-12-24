@@ -24,7 +24,7 @@ The table identifies native browser surfaces when selecting the connected owner 
 
 | Harness | Route to the owner's Chrome |
 | --- | --- |
-| Claude Code | Use the `chrome-browser` skill when available. Select the connected owner profile with `/chrome` and use Claude in Chrome (`mcp__claude-in-chrome__*`). [Claude Chrome integration](https://code.claude.com/docs/en/chrome) |
+| Claude Code | Browse MCP first (`mcp__browse__*`). If it cannot connect, use Claude in Chrome (`mcp__claude-in-chrome__*`) through the `chrome-browser` skill, with the owner profile selected in `/chrome`. [Claude Chrome integration](https://code.claude.com/docs/en/chrome) |
 | Codex | Select `@Chrome` in the bundled Chrome / unified-computer-use integration. In `mcp__cua_repl.js`, select browser `chrome` for the connected profile. The in-app browser has separate session state. |
 | Antigravity CLI | Invoke `/browser` with the Chrome DevTools backend connected to the running profile. The personal App's built-in browser has its own cookie store. [Chrome profiles](https://antigravity.google/docs/ide/separate-chrome-profile) |
 | OpenCode | Use the `browse` MCP and its extension paired in the owner's Chrome. Check `browse status`, open a research tab, then navigate and snapshot. The upstream last30days skill's OpenCode Browse lane explains its X and Reddit inputs. [Browse](https://opencode.ai/product/browse) |

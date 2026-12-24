@@ -231,6 +231,13 @@ jobs:
             exit 1
           fi
 
+      # hk's pc-system-files step runs each vendor checker. The runner has systemd, sysctl and dockerd already.
+      - name: Install the remaining pc system file checkers
+        run: |
+          retry=(-o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60)
+          sudo apt-get update -qq "${retry[@]}"
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${retry[@]}" iptables smartmontools
+
       - name: Run hk check suite
         # private-paths scans for the machine's own $HOME and $USER paths.
         # On the runner those patterns describe the runner account.
@@ -239,6 +246,8 @@ jobs:
         # 60 requests/hour on a hosted runner IP.
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          # Every PR passes here, so a missing checker fails instead of printing NOT CHECKED (#888).
+          PC_FILES_REQUIRE_ALL: '1'
         run: hk check --all --skip-step private-paths --skip-step pytest --junit-xml "${RUNNER_TEMP}/hk.xml"
 
       - name: Run mise doctor project checks

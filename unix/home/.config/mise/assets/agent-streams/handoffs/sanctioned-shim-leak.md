@@ -47,7 +47,7 @@ survive as launchd orphans.
    `PATH="$PWD/libexec/sanctioned:$PATH" timeout 300 .venv/bin/python -m pytest -p no:cacheprovider -q tests/test_dotfiles_sanctioned.py tests/test_container_sync_workspace_ready.py`
    (no -n auto) and `ruff check` those files. Confirm `ps` shows no leftover shim processes you started.
 2. Update .planning/2026-12-06-sanctioned-shim-leak/task_plan.md (phases, Errors table); if edited, run pwf attest-plan.sh --target 2026-12-06-sanctioned-shim-leak.
-3. Commit by file name (message via file + `git commit -F`), ending with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`; commit message should state the root cause above.
+3. Commit by file name (message via file + `git commit -F`), ending with your harness's attribution line; commit message should state the root cause above.
 4. Stage 1 review loop per task-agent-brief (independent reviewer on the exact sha).
 5. HOLD before gates: wait until the shepherd releases a slot, then `mise run gate:slot -- ...pr:ship-gates`, record Stage 1/2,
    `dotfiles-sanctioned --slot pr:ship`, stop at READY. Wave position: set by the shepherd (not assigned to me).

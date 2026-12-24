@@ -60,7 +60,7 @@ metadata:
   official `agentsview-finding-history` installed by `bootstrap:skills` via
   `agentsview skills install --harness agents --force`),
   preserve `NODE_EXTRA_CA_CERTS` under `fnox proxy run` for Node 26 CLIs, and on
-  any machine reaching the network through the Tailscale userspace proxy (Env 2-4) uses `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1`.
+  any machine reaching the network through the Tailscale userspace proxy (Env 2-4) run network commands with `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1`.
 
 ## 4. Non-Root macOS LaunchAgents
 
@@ -106,7 +106,7 @@ metadata:
   or `tailscale nc` times out, inspect `tailscale debug netmap | jq '.PacketFilter'`
   on both peers for `tag:dev-env` ACL rules.
 
-## 7. Phase 10-11 Lessons: System mise, Login Parity & Shim-Mode Doctor
+## 7. System mise, Login Parity & Shim-Mode Doctor
 
 - **No packslip for the mise binary (#1044):** hosts install mise with jdx's `mise.run`
   and move it with `sudo -H mise self-update <floor>` (`host:mise-install`). A
@@ -216,7 +216,7 @@ metadata:
   agents and shells. Dispatched ≠ received: hold recreates and syncs until the queued receipt
   confirms no lock, no in-flight sync, and the target ref.
 
-## 10. Option A `mise bootstrap` Architecture (moved from root `AGENTS.md`)
+## 10. Option A `mise bootstrap` Architecture
 
 - `docker/ubuntu/Dockerfile` copies `mise` from the digest-pinned multi-arch
   `ghcr.io/jdx/mise` image on its first `FROM` line (official `mise` Docker
@@ -240,7 +240,7 @@ metadata:
   `<config-dir>` is the repo's mise config directory: `unix/home` followed by
   `/.config/mise`.
 
-## 11. Tailscale SSH & VM Boundaries (moved from root `AGENTS.md`)
+## 11. Tailscale SSH & VM Boundaries
 
 - Pin Tailscale `>= 1.104.4` (Tailworm `TS-2026-014` forwarding fix).
   Containers run non-root `tailscaled --tun=userspace-networking` (`--init`,
@@ -258,7 +258,7 @@ metadata:
   `gui/$(id -u)` with socket `~/.local/state/tailscale/tailscaled.sock`); it
   cannot run Docker (`kern.hv_support=0`).
 
-## 12. `mise` `[dotfiles]` & Guest Sync Pitfalls (moved from root `AGENTS.md`)
+## 12. `mise` `[dotfiles]` & Guest Sync Pitfalls
 
 - Always anchor `dotfiles.root` in `<config-dir>/config.toml` via
   symlink-resolving Tera syntax (`"{{ config_source | canonicalize | dirname }}/../.."`),
