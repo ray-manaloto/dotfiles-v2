@@ -1013,18 +1013,18 @@ def _audit_hk_preset(repo_root: Path, *, offline: bool) -> list[AuditItem]:
 
     sha_problems: list[str] = []
     cfg_vers = re.findall(
-        r"raw\.githubusercontent\.com/ray-manaloto/hk-config/v([0-9]+\.[0-9]+\.[0-9]+)/",
+        r"ray-manaloto/hk-config[/@]v([0-9]+\.[0-9]+\.[0-9]+)/",
         txt,
     )
-    # SHA-pinned form: raw URLs use a 40-hex commit and a `// hk-config vX.Y.Z` comment names it.
-    if re.search(
-        r"raw\.githubusercontent\.com/ray-manaloto/hk-config/[0-9a-f]{40}/", txt
-    ):
+    # SHA-pinned form: the URIs use a 40-hex commit and a `// hk-config vX.Y.Z` comment names it.
+    if re.search(r"ray-manaloto/hk-config[/@][0-9a-f]{40}/", txt):
         sha_vers = re.findall(
             r"^//\s*hk-config v([0-9]+\.[0-9]+\.[0-9]+)\b", txt, re.MULTILINE
         )
         cfg_vers += sha_vers
-        shas = sorted(set(re.findall(r"ray-manaloto/hk-config/([0-9a-f]{40})/", txt)))
+        shas = sorted(
+            set(re.findall(r"ray-manaloto/hk-config[/@]([0-9a-f]{40})/", txt))
+        )
         if not sha_vers:
             sha_problems.append(
                 f"hk.pkl pins hk-config to {shas[0][:12]} without a `// hk-config vX.Y.Z` comment"

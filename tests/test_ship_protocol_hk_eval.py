@@ -14,6 +14,7 @@ import pytest
 from tasks_py_loader import load_module
 
 ROOT = Path(__file__).resolve().parents[1]
+pytestmark = pytest.mark.usefixtures("hk_config_fetched")
 GATE = '  ["review-receipts"] = new Step {'
 GATED_STEPS = ("review-receipts", "betterleaks-commits", "private-paths-outgoing")
 HEADERS = {
@@ -413,7 +414,7 @@ def hermetic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / "gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     for var in list(os.environ):
-        if var.startswith("HK") or var == "HK":
+        if var.startswith("HK") and var != "HK_CACHE_DIR":
             monkeypatch.delenv(var)
     return home
 

@@ -137,7 +137,8 @@ jobs:
             exit 1
           fi
           # AGPL-3.0-only: convey the license text with the object code.
-          curl -fsSL "https://raw.githubusercontent.com/0xMassi/webclaw/${REV}/LICENSE" -o "${out}/LICENSE"
+          curl -fsSL "https://raw.githubusercontent.com/0xMassi/webclaw/${REV}/LICENSE" -o "${out}/LICENSE" --retry 5 --retry-all-errors --retry-max-time 120 --max-time 120 -w '%{stderr}%{url} HTTP %{http_code}\n'
+          test -s "${out}/LICENSE"
           echo "OUT=${out}" >> "${GITHUB_ENV}"
 
       - name: Package the browser artifact
