@@ -47,6 +47,8 @@ local const miseConfigGlobs =
     "unix/home/.config/mise/conf.d/**/*.toml",
   )
 
+local const claudeMods = "unix/home/.local/share/claude-mods"
+
 local const picked =
   helpers.pick(new Listing {
     "agnix"
@@ -775,6 +777,31 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List("unix/home/.agents/skills/**", "tasks/py/doctor_checks.py")
     check = "python3 -I -B tasks/py/doctor_checks.py skill-validate-claude"
   }
+  // #1374: tools check their own files. `validate --strict` also type-checks a mod and its tests against the installed
+  // Claude's own API types, so no `bun check` here. It misses a deleted hooks.json, which `test` catches.
+  // GitHub's runners have no claude, so CI prints NOT CHECKED; elsewhere a missing claude fails.
+  ["claude-mods"] = new Step {
+    glob = List("\(claudeMods)/**")
+    check =
+      #"""
+      if ! command -v claude >/dev/null 2>&1; then
+        echo 'claude-mods: NOT CHECKED, no claude command here' >&2
+        [ -n "${CI:-}" ]; exit $?
+      fi
+      rc=0
+      for mod in \#(claudeMods)/*/; do
+        out="$(claude plugin validate --strict "$mod" </dev/null 2>&1)" || { printf '%s\n' "$out" >&2; rc=1; }
+        if [ -n "$(find "$mod" -name '*.test.ts' -o -name '*.test.tsx')" ]; then
+          out="$(claude plugin test "$mod" </dev/null 2>&1)" || { printf '%s\n' "$out" >&2; rc=1; }
+        fi
+      done
+      exit $rc
+      """#
+  }
+  ["betterleaks-config"] = new Step {
+    glob = List(".betterleaks.toml")
+    check = "betterleaks config check .betterleaks.toml"
+  }
   ["mcp-policy"] = new Step {
     glob =
       List(
@@ -1061,6 +1088,8 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["pc-updates-current"] = fastSteps["pc-updates-current"]
   ["plugin-load-allowlist"] = fastSteps["plugin-load-allowlist"]
   ["skill-validate-claude"] = fastSteps["skill-validate-claude"]
+  ["claude-mods"] = fastSteps["claude-mods"]
+  ["betterleaks-config"] = fastSteps["betterleaks-config"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
   ["project-harness-overrides"] = fastSteps["project-harness-overrides"]
   // Pre-push parity requires a fresh check even when the local cache is warm.

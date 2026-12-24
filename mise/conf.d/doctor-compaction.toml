@@ -123,7 +123,7 @@ PY
 hint = "Remove the named override (D149; Codex ruling 2026-12-19 'Built-in default + compact_prompt'); keep compact_prompt in assets/codex/config-common.toml in step with INSTRUCTIONS in the compact-rulings mod; then `mise dot apply`. See docs/harness-config.md (Compaction)."
 
 [doctor.checks.compact-rulings-mod]
-description = "The compact-rulings Claude mod is complete, its PreCompact hook prints plain text under 10,000 characters and exits 0, assets/claude/env-common.json.tera loads it on every target, the Codex SessionStart(compact) re-inject hook is declared in learn-hooks.json and answers in the Codex JSON contract, and live CLAUDE_CODE_PLUGIN_DIRS and ~/.codex/hooks.json carry the deployed copies"
+description = "The compact-rulings Claude mod's PreCompact hook prints plain text under 10,000 characters and exits 0, assets/claude/env-common.json.tera loads it on every target, the Codex SessionStart(compact) re-inject hook is declared in learn-hooks.json and answers in the Codex JSON contract, and live CLAUDE_CODE_PLUGIN_DIRS and ~/.codex/hooks.json carry the deployed copies"
 timeout = "30s"
 run = '''
 python3 -I -B - <<'PY'
@@ -138,9 +138,8 @@ errors = []
 rel = "unix/home/.local/share/claude-mods/compact-rulings"
 mod = Path(rel)
 script = mod / "hooks/precompact_rulings.py"
-for part in (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/precompact_rulings.py"):
-    if not (mod / part).is_file():
-        errors.append(f"{rel}/{part} is missing")
+if not script.is_file():
+    errors.append(f"{rel}/hooks/precompact_rulings.py is missing")
 try:
     hooks = json.loads((mod / "hooks/hooks.json").read_text(encoding="utf-8"))
     cmds = [h.get("command", "") for g in hooks["hooks"]["PreCompact"] for h in g["hooks"]]
@@ -234,7 +233,7 @@ if live and not errors:
 if errors:
     print("\n".join(f"compact-rulings-mod: {e}" for e in errors), file=sys.stderr)
     sys.exit(1)
-print("compact-rulings-mod: OK, mod complete, PreCompact prints plain text and exits 0, loaded on every target; Codex SessionStart compact re-inject hook declared and deployed" + ("" if live else " (live skipped: CI or DOTFILES_DOCTOR_SCOPE=repo)"))
+print("compact-rulings-mod: OK, PreCompact prints plain text and exits 0, loaded on every target; Codex SessionStart compact re-inject hook declared and deployed" + ("" if live else " (live skipped: CI or DOTFILES_DOCTOR_SCOPE=repo)"))
 PY
 '''
 hint = "Restore the mod under unix/home/.local/share/claude-mods/compact-rulings, its CLAUDE_CODE_PLUGIN_DIRS entry (before the macOS-only branch) in assets/claude/env-common.json.tera and the SessionStart compact group in assets/codex/learn-hooks.json, then `mise dot apply` and `mise run codex:hook-trust --repair`. See its README."
