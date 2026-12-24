@@ -21,12 +21,12 @@ without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommen
 | `mise` | the mise release at every binary pin site (images, the pc runner, mise-action `version`), never a floor (`bootstrap-pins` provider; the machines install the floor: see "Raising the mise floor") | scheduled | no: a new floor needs a live proof on every environment (#858) |
 | `python` | `uv.lock` (`uv lock --upgrade`, mise's built-in `uv` provider) | scheduled | yes, unless a package's major version moves in `uv.lock` |
 | `npm` | `tasks/doctor/.deps` | scheduled | yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
-| `actions` | GitHub Actions commit pins and [the workflow lockfile](#workflow-lockfile) in the same pull request | scheduled | yes; a major opens its own pull request, never auto-merged |
-| `docker` | literal `FROM` images in Dockerfiles and workflows (`tests/` excluded) | scheduled | yes |
+| `actions` | GitHub Actions commit pins and [the workflow lockfile](#workflow-lockfile) in the same pull request | scheduled | no: workflow files wait for a yes (D198); a major opens its own pull request |
+| `docker` | literal `FROM` images in Dockerfiles and workflows (`tests/` excluded) | scheduled | no: CI and image build files wait for a yes (D198) |
 | `llvm` | `docker/ubuntu/llvm/mise.toml` and `mise.lock`: the LLVM release tarballs and source within the `"23"` request | scheduled | no: merge after the image build and `cpp:cert` |
 | `llvm-major` | the same, raising the `"23"` request | dispatch only | no: the Dockerfile's `/usr/lib/llvm-<major>` paths move by hand |
-| `gha-runner` | the pc runner image pins (`RUNNER_VERSION@digest`, `SCCACHE_VERSION`, `UV_VERSION`) | scheduled | yes; a major opens its own pull request |
-| `images` | the scrutiny unit and the mac-agent compose image (tag and digest) | scheduled | yes; a major opens its own pull request |
+| `gha-runner` | the pc runner image pins (`RUNNER_VERSION@digest`, `SCCACHE_VERSION`, `UV_VERSION`) | scheduled | no: the CI runner's image waits for a yes (D198); a major opens its own pull request |
+| `images` | the scrutiny unit and the mac-agent compose image (tag and digest) | scheduled | no: service files wait for a yes (D198); a major opens its own pull request |
 | `codex-marketplaces` | the three commit-pinned Codex marketplaces in `reviewer-plugins.json` | monthly (every run on the 1st) | no: every bump re-prompts Codex hook approval |
 | `apm-catalog` | the `ray-manaloto/skills/catalog` semver tag in `unix/home/.config/mise/assets/apm/apm.yml` (own repo, no cooldown) | scheduled | yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
 
@@ -133,6 +133,16 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   trailer lines, as mise's own check) is never armed. After an unsuccessful upgrade, only a previously
   recorded, unchanged head can be armed. The log gives the final decision after the head and ownership
   checks. An `arm` decision still requires the subsequent GitHub request to succeed.
+- **Files that wait for a yes (D198).** A pull request is armed only when every path its exact head changes is in
+  `VERSION_FILES` in `tasks/py/mise_upgrade_policy.py`: the mise configs, lockfiles and `locks/` sidecars, `uv.lock`,
+  the doctor's `package.json` and `bun.lock`, and the apm catalog tag. Any other path, an empty list and a list
+  GitHub cannot return in full (300 files or more) hold it, and the log names the path. The list decides by path, not
+  content: it relies on the tip being mise's own commit. A draft is never armed; mark it ready and the next run
+  decides it again.
+- **Tool entries.** `mise upgrade --bump` writes an inline tool entry back on one line. When its array was wrapped,
+  `mise fmt` then rejects the pull request, so such an entry is a `[tools.<name>]` table at the end of `[tools]` (hk
+  `mise-tool-tables`). Tables come last in the file and so on `PATH`: before moving an entry, check that no other
+  tool ships the same command.
 - **Failures.** `mise-upgrade-report.yml` lists every open upgrade pull request whose checks failed, and a failed
   `mise-upgrade` run, in one tracking issue, `mise upgrade: failed checks`. It runs when CI finishes on a
   `mise/upgrade-*` branch and when `mise-upgrade` finishes. The fix lands on `main`; the next run rebuilds the
