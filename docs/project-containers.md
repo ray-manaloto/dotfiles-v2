@@ -561,7 +561,8 @@ bounded only by `max_receipt_age_hours`. Install the toolchain through `sync:all
 `fail` in `unix/home/.config/mise/assets/ready-table-policy.json` to make it fail.
 
 In a project guest, `cpp:cert`'s B2 probe counts a mise shim as active when `mise which` resolves it in
-the home directory or in the `/project` checkout, so the project's own pinned tools are not stray.
+the home directory or in the `/project` checkout, so a tool the project still pins is not stray.
+New tools are declared in dotfiles-v2, not in the project (D205).
 The GCC and Clang C/C++ drivers (`cc`, `c++`, `gcc`, `g++`, `cpp`, `clang`, `clang++`, `clang-cl`, with any
 target prefix or version suffix) never qualify, so a project cannot pin an extra GCC or LLVM driver past B2.
 

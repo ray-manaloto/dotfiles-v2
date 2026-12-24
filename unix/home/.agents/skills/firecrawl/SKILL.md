@@ -21,7 +21,7 @@ Follow the 3-tier CLI pipeline (CLI/SDK preferred over the MCP):
    webclaw "https://mise.jdx.dev/llms.txt" --format markdown
    ```
 
-2. **Tier 1 (JS rendering, search, site map, crawl, PDF/Office): `firecrawl` (`1.30.0`)**
+2. **Tier 1 (JS rendering, search, site map, crawl, PDF/Office): `firecrawl` (version pinned by `npm:firecrawl-cli` in the mise global config)**
    - Direct route (a machine that holds the research profile): invoke via scoped `fnox` research profile (keeps `NODE_EXTRA_CA_CERTS` and `NODE_USE_ENV_PROXY=1` intact for Node 26):
 
    ```sh

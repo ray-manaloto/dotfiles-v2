@@ -88,7 +88,7 @@ const ROUTES = [
     key: "last30days",
     title: "last30days",
     brief:
-      'Invoke the last30days skill on the question (it reports community discussion from the last 30 days; ~100-180 s). Run its doctor/health check when it returns nothing. An HTTP 402 or credit failure is FAILED with remediation "last30days credits exhausted: wait for the reset or top up; do not retry in a loop". Report which sources answered and which lacked keys (never print key values).',
+      "Invoke the last30days skill on the question (it reports community discussion from the last 30 days; ~100-180 s). Run its doctor/health check when it returns nothing. When a source fails with HTTP 402 or 403, exhausted credits or a rate limit, run the `last30days-browser-fallback` skill for that source and do not retry in a loop. The route is OK when any source or the browser pass answered. Then start summary with `Degraded:` and each failed source with its error, and name the browser tool, the sites visited and the outcome. The route is FAILED only when no source answered and the browser pass failed too; put the reason in remediation. Report which sources answered and which lacked keys (never print key values).",
   },
 ];
 // Route receipts refer only to caller-supplied word positions and these public control probes.

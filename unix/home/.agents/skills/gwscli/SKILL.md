@@ -20,7 +20,7 @@ Use the official Google Workspace CLI (`~/.local/bin/gwscli`, installed and upgr
 ## Authentication & Discovery
 
 - **Setup once interactively (human terminal only):** Configure Personal Mode OAuth (`https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true`), run `gwscli auth setup --oauth_client_file=/path/to/client_secret.json`, and then `gwscli auth login` (or narrow scopes with `--bundle=readonly` or specific service/action pairs).
-- **CRITICAL headless rule:** **NEVER** invoke `gwscli auth login` inside scripts or unattended agent turns — it opens a localhost OAuth callback server and hangs headless shells. If an operation returns an auth error, pause and ask the user to run `gwscli auth login ...` locally.
+- **Headless runs:** do not invoke `gwscli auth login` inside scripts or unattended agent turns — it opens a localhost OAuth callback server and hangs headless shells. If an operation returns an auth error, pause and ask the user to run `gwscli auth login ...` locally.
 - **Discovery & schemas:** Inspect exact commands, parameters, and response shapes on demand:
 
 ```sh
