@@ -117,6 +117,16 @@ def failure(text: str, code: int) -> str:
     return f"failed (exit {code})"
 
 
+def withheld(text: str) -> bool:
+    """Might this finding publish a secret? The reviewer may quote one that the push would have leaked. No scanner counts as yes."""
+    config = ["--config", str(TASKS.parent / ".betterleaks.toml")]
+    scan = runpy.run_path(str(TASKS / "py/betterleaks_cli.py"))["stdin_scan"]
+    try:
+        return launch([*scan(), *config], TASKS, 30, text)[0] != 0
+    except (Unproven, OSError):
+        return True
+
+
 def finding(
     root: Path, priority: str, file: object, line: object, title: object
 ) -> dict:
@@ -124,27 +134,17 @@ def finding(
     text = " ".join(str(title or "").replace(f"{root}/", "").split())
     # an absolute path is dropped so a home directory never reaches a report
     path = re.sub(r"^/.*", "", str(file or "").removeprefix(f"{root}/"))
+    if withheld(f"{path}\n{text}"):
+        path, text = (
+            "",
+            "(text withheld: it may quote a secret; see the reviewer's log)",
+        )
     return {
         "priority": priority,
         "file": path,
         "line": line if type(line) is int and line >= 0 else 0,
         "title": text.replace(str(Path.home()), "~")[:300] or "(no title)",
     }
-
-
-def withheld(title: str) -> bool:
-    """Might this finding publish a secret? The reviewer may quote one that the push would have leaked. No scanner counts as yes."""
-    config = str(TASKS.parent / ".betterleaks.toml")
-    try:
-        code, _, _ = launch(
-            ["betterleaks", "stdin", "--redact", "--no-banner", "--config", config],
-            TASKS,
-            30,
-            title,
-        )
-    except (Unproven, OSError):
-        return True
-    return code != 0
 
 
 def rows(text: str) -> list[dict]:
@@ -241,10 +241,10 @@ def run_claude(
     # Only `json` ends in the findings list: `stream-json` turns it into prose. The session log then shows what was read.
     session = str(uuid.uuid4())
     args += ["--output-format", "json", "--session-id", session]
-    # Reading commands only: no edits, no MCP servers, and no code of the branch in the real home folder (#1274). No settings
-    # files either: the user's allow list would let the reviewer close a PR.
+    # Reading commands only: no edits, no MCP servers, and no code of the branch in the real home folder (#1274). Not the user's
+    # settings either: their allow list would let the reviewer close a PR. Without "project" it would not follow REVIEW.md.
     args += ["--tools", "Bash,Read,Grep,Glob", "--strict-mcp-config"]
-    args += ["--setting-sources", ""]
+    args += ["--setting-sources", "project"]
     args += ["--permission-mode", "dontAsk"]
     code, text, err = launch(args, root, CLAUDE_TIMEOUT_S)
     out = json.loads(text) if text.strip() else {}
@@ -261,7 +261,11 @@ def run_claude(
     said = [r["message"]["content"] for r in log if r["type"] == "user"]
     blocks = [b for c in said if isinstance(c, list) for b in c]
     ran = [b for b in blocks if b["type"] == "tool_result"]
-    need_patch(root, merge_base, [str(b.get("content")) for b in ran])
+    shown = [str(b.get("content")) for b in ran]
+    need_patch(root, merge_base, shown)
+    # Only REVIEW.md defines a blocker.
+    rules = git(root, "show", f"{base}:REVIEW.md").split("\n")[0]
+    need(any(rules in x for x in shown), "it did not read REVIEW.md")
     keys = ("total_cost_usd", "duration_ms", "modelUsage")
     return found, {k: out[k] for k in keys if k in out}
 
@@ -335,10 +339,7 @@ def review(
                 root, base_sha, merge_base, binaries[ai]
             )
             entry["ok"] = True
-            for f in got:
-                if withheld(f["title"]):
-                    f["title"] = "(text withheld: it may quote a secret)"
-                found.append(f | {"ai": ai})
+            found += [f | {"ai": ai} for f in got]
             done += 1
         except Unproven as exc:
             entry["reason"] = str(exc)
@@ -495,11 +496,16 @@ def main(argv: list[str] | None = None) -> int:
         rnd = proof["prior_review"](root, head, rounds, base) or rnd
     reviewed = [r for r in rounds if r["status"] == "reviewed"]
     if args.comment:
+        # main may have moved since the review, and the key with it.
+        rnd = rnd or next((r for r in rounds[::-1] if r["tree"] == tree), None)
+        stopped = rnd and next((r for r in rounds if r["key"] == rnd["recheck"]), None)
         with contextlib.suppress(FileNotFoundError):
             waived = json.loads((path.parent / f"no-ai-{head}.json").read_bytes())
             note = f"**Not reviewed** (`pr:ship --no-ai`, commit {head}): "
-            return post(root, branch, head, note + waived["reason"])
-        stopped = rnd and next((r for r in rounds if r["key"] == rnd["recheck"]), None)
+            note += waived["reason"]
+            if rnd and rnd["open_findings"]:  # found before the owner waived it
+                note += "\n\n" + comment(rnd, stopped, head)
+            return post(root, branch, head, note)
         return post(root, branch, head, comment(rnd, stopped, head))
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         say(
@@ -508,9 +514,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 3
     last = reviewed[-1] if reviewed and reviewed[-1]["stopped"] else None
-    if args.answer and last:
-        last.update(answer=" ".join(args.answer.split()), findings=[])
+    held = rnd if rnd and rnd["findings"] else last
+    if args.answer and held:
+        held.update(answer=" ".join(args.answer.split()), findings=[])
         write_receipt(path, branch, rounds)
+    elif args.answer:
+        say(f"{WHO}: no blocker to answer", err=True)
     if rnd is None or rnd["status"] != "reviewed":
         rnd = {"key": key, "tree": tree, "base": base_sha, "stopped": False}
         # The tree of the last stop. It is carried on, because the review after it may never have reached the PR.

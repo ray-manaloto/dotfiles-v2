@@ -40,6 +40,7 @@ With every precondition met, it runs `mise -C <trusted export> run pr:ship --ski
 `PLAN_ID` set to the worktree's pin). This is the same push and READY path as `pr:ship`:
 
 - the receipt gates (`pr_ship_receipts.py`) and the pre-push receipt checks still run;
+- a head that the pre-push review stopped (exit 3) goes through `pr:ship`, which has `--blocker-answer`;
 - the pre-push hook rechecks the clean worktree and effective hk inputs before reusing the local-gate receipt;
 - no gate:slot lane is taken (`pr:reship` is not a `--slot` task).
 

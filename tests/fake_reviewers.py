@@ -124,6 +124,10 @@ def claude(step: dict, damage: str, patch: str, args: list[str]) -> int:
         {"type": "assistant", "message": {"content": [{"type": "tool_use"}]}},
         {"type": "user", "message": {"role": "user", "content": [read]}},
     ]
+    if damage != "no rules":
+        rules = subprocess.run(["git", "show", "main:REVIEW.md"], capture_output=True)
+        shown = {"type": "tool_result", "content": rules.stdout.decode()}
+        log.insert(2, {"type": "user", "message": {"content": [shown]}})
     session = args[args.index("--session-id") + 1]
     folder = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects/p" / session
     if damage not in ("limit", "no log"):

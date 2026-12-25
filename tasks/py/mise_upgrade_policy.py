@@ -83,10 +83,13 @@ RISKY_FILES = [
     "unix/home/.config/mise/assets/harness-config.json",
     "unix/home/.config/mise/assets/mcp-policy.json",
     ".claude/settings*",
+    "tasks/agy/permissions",
+    "tasks/py/guest_lease_permissions.py",
     "hk.pkl",
     "unix/home/.codex/rules/*",
     "unix/home/.config/dcg/*",
     "unix/home/*hook*",
+    "unix/home/.config/mise/tasks/host/trust",
     "unix/home/.local/bin/dotfiles-sanctioned",
     ".betterleaks.toml",
     "fnox.toml",
@@ -103,7 +106,9 @@ RISKY_FILES = [
     "tasks/py/gate_slot.py",
     "tasks/py/mise_upgrade_policy.py",
     "tasks/py/pr*",
+    "tasks/py/*leak*",
     "tasks/*sync*",
+    "tasks/pc/apply-system",
 ]
 
 _ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|", re.M)

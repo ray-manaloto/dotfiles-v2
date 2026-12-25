@@ -168,7 +168,7 @@ Done when the clean branch is ready to ship with valid evidence. Main ancestry i
 For an upper layer, add `--base wt/<parent>` using the parent branch from Stage 1.
 End the PR body with the footer your harness supplies (step 4).
 After each push run one batched fix round (`docs/shipping/review-and-receipts.md`): wait for every
-reviewer on that sha (pre-push Codex, the OpenAI advisory review, bots, Stage 1); fix every critical/high
+reviewer on that sha (the pre-push review, the OpenAI advisory review, bots, Stage 1); fix every critical/high
 (P0/P1) and any medium the lead requires in one commit (back through steps 3 to 5, gates once); list the
 other reviewers' remaining P2/medium/low/nit findings in one follow-up issue instead of reshipping (Stage 1
 mediums are still fixed or rejected, as step 3 says). D110's two-round cap holds;

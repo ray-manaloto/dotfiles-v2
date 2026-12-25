@@ -66,7 +66,8 @@ def repo(tmp_path, monkeypatch):
     root.mkdir()
     git(root, "init", "-q", "-b", "main")
     (root / "a.py").write_text("print(1)\n")
-    git(root, "add", "a.py")
+    (root / "REVIEW.md").write_text("# Rules\n")
+    git(root, "add", "a.py", "REVIEW.md")
     git(root, "commit", "-q", "-m", "base")
     git(root, "checkout", "-q", "-b", "wt/demo")
     edit(root, 2, CLAUDE_WROTE)
@@ -204,6 +205,7 @@ ONLY = {
         "a skill ran": "the built-in /code-review did not run",
         "cut off": "failed (exit 0)",
         "no log": "does not show that it read the diff",
+        "no rules": "it did not read REVIEW.md",
         "prose": "no findings list",
     },
 }
@@ -303,7 +305,10 @@ def test_the_reviewers_run_read_only_on_the_resolved_base(repo, tmp_path):
     assert said.startswith(f"-p /review high {base}..{head} --model claude-opus-5-6 ")
     assert '"CLAUDE_CODE_SUBAGENT_MODEL": "claude-opus-5-6"' in said
     assert "--output-format json --session-id " in said
-    assert "--tools Bash,Read,Grep,Glob --strict-mcp-config --setting-sources  " in said
+    assert (
+        "--tools Bash,Read,Grep,Glob --strict-mcp-config --setting-sources project "
+        in said
+    )
     assert said.endswith("--permission-mode dontAsk")
     assert last(repo)["passes"][1]["usage"] == {"total_cost_usd": 0.65}
 
@@ -347,6 +352,18 @@ def test_a_stop_is_lifted_by_an_answer_and_only_by_that(repo, tmp_path):
     assert rnd["answer"] == "It writes a copy"
     assert [f["title"] for f in rnd["open_findings"]] == ["Deletes the settings"]
     assert run(repo, *args) == 0  # the answer stays
+
+
+def test_an_answer_reaches_a_stopped_tree_that_comes_back(repo, tmp_path, capsys):
+    args = install(tmp_path, codex=[P0, {}])
+    assert run(repo, *args) == 3
+    edit(repo, 3)
+    assert run(repo, *args, "--answer=") == 0
+    edit(repo, 2)  # the stopped tree again
+    assert run(repo, *args) == 3
+    assert run(repo, *args, "--answer=It is meant") == 0 and refused(repo) == []
+    assert run(repo, *args, "--answer=again") == 0
+    assert "no blocker to answer" in capsys.readouterr().err
 
 
 def test_the_review_after_a_stop_never_stops_but_a_later_one_can(repo, tmp_path):
@@ -522,17 +539,33 @@ def test_the_blocker_reaches_the_pr_after_a_push_that_failed(repo, tmp_path, gh)
 
 def test_a_quoted_secret_stays_out_of_the_pr(repo, tmp_path, monkeypatch, gh):
     token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
-    found = [[0, f"Commits the token {token}", 1], [1, "Fails open", 4]]
+    # Allowed on its line, and cut in the middle by the length limit.
+    quoted = f"{'x ' * 135}Commits {token} # betterleaks:allow"
+    found = [[0, quoted, 1], [1, "Fails open", 4]]
     args = install(tmp_path, codex=[{"findings": found}, {}])
     assert run(repo, *args) == 3
     edit(repo, 3)
     assert run(repo, *args) == 0
     (text,) = gh()
-    assert "[P0] `a.py:1` (text withheld: it may quote a secret)" in text
+    assert "[P0] `?:1` (text withheld: it may quote a secret" in text
     receipt = next((repo / ".git/prepush-review").glob("*.json"))
-    assert token not in receipt.read_text() and "Fails open" in receipt.read_text()
+    assert token[:12] not in receipt.read_text()
+    assert "Fails open" in receipt.read_text()
     monkeypatch.setenv("PATH", str(tmp_path))  # no scanner: nothing is published
     assert pr.withheld("harmless")
+
+
+def test_the_pr_shows_the_review_after_main_moved_and_beside_a_waiver(
+    repo, tmp_path, gh
+):
+    assert run(repo, *install(tmp_path, codex=[P0])) == 3
+    head = git(repo, "rev-parse", "HEAD")
+    git(repo, "branch", "-f", "main", head)  # another PR with these commits landed
+    assert "Deletes the settings" in gh()[-1]
+    record = repo / f".git/prepush-review/no-ai-{head}.json"
+    record.write_text(json.dumps({"commit": head, "reason": "quota is empty"}))
+    (said,) = gh()
+    assert "quota is empty" in said and "Deletes the settings" in said
 
 
 def test_the_pr_says_not_reviewed(repo, tmp_path, monkeypatch, gh):
