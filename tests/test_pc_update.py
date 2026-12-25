@@ -875,6 +875,115 @@ def test_pc_may_restart_alone_only_with_every_proof(boot, change, reason):
     assert reason in held and bool(held) is bool(reason)
 
 
+OPTIONS = "cryptdevice=PARTUUID=pc:root:allow-discards root=/dev/mapper/root rw"
+SNAPSHOT = f"cmdline: {OPTIONS} rootflags=subvol=/29"
+# The shape of pc's own file on 25 December 2026, with the key in its boot image.
+LIMINE = f"""### Read more
+timeout: 1
+default_entry: 2
+hash_mismatch_panic: no
+
+/+Omarchy
+comment: machine-id=1 order-priority=50
+  //linux-omarchy
+  comment: Kernel version: new
+  protocol: efi
+  path: boot():/EFI/Linux/omarchy.efi#5b87
+  cmdline: {OPTIONS} rd.luks.key=1=/crypto_keyfile.bin quiet
+
+     //Snapshots
+     ///29 │ 2026-12-25 02:01:19
+     ////linux-omarchy
+     protocol: efi
+     path: boot():/1/limine_history/omarchy.efi_sha256_1#0273
+     {SNAPSHOT}
+
+/EFI fallback
+protocol: efi
+path: boot():/EFI/BOOT/BOOTX64.EFI
+"""
+STUBS = {
+    "bootctl": f'printf "  Version: new\\n  Cmdline: {OPTIONS}\\n"',
+    "findfs": '[ "$1" = PARTUUID=pc ] && echo "$DISK"',
+    "b2sum": 'cat >/dev/null; echo "5b87  -"',
+    "mount": "",
+    "lsinitcpio": "mkdir -p hooks; touch hooks/encrypt crypto_keyfile.bin",
+    "cryptsetup": "",
+}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "reason"),
+    [
+        ("", "", ""),
+        ("#5b87", "", ""),
+        ("  cmdline:", "\tKERNEL_CMDLINE:", ""),
+        ("default_entry: 2", "default_entry: 4", "does not start this boot image"),
+        ("default_entry: 2", "default_entry: 1", "folder"),
+        ("default_entry: 2", "default_entry: 9", "exactly one path"),
+        ("default_entry: 2", "default_entry: Omarchy", "fixed number"),
+        ("default_entry: 2\n", "", "fixed number"),
+        ("timeout: 1", "timeout: 1\ndefault_entry: 4", "two lines"),
+        ("timeout: 1", "timeout: 1\n\tRemember_Last_Entry: yes", "fixed number"),
+        ("timeout: 1", "timeout: no", "timeout"),
+        ("timeout: 1\n", "", "timeout"),
+        ("/+Omarchy", "/Omarchy", "does not start this boot image"),
+        ("/+Omarchy", "/+Omarchy\n//Other\nprotocol: efi\npath: x", "does not start"),
+        ("  //linux-omarchy\n", "  ///linux-omarchy\n", "without a parent"),
+        ("omarchy.efi#5b87", "old.efi#5b87", "does not start this boot image"),
+        ("#5b87", "#0273", "checksum is old"),
+        ("path: boot():/EFI/Linux", "path: x\npath: boot():/EFI/Linux", "one path"),
+        ("  protocol: efi\n", "", "a protocol"),
+        ("/EFI fallback\nprotocol: efi", "/x\nprotocol: bios", "may hide"),
+        ("/EFI fallback", "/x\nif_arch: aarch64", "may hide"),
+        ("timeout: 1", "${A}=1\ntimeout: 1", "macros"),
+        (SNAPSHOT, f"{SNAPSHOT}\n\tkernel_cmdline: quiet", "exactly one disk"),
+        (SNAPSHOT, f"{SNAPSHOT}\n\tCmdline: quiet", "exactly one disk"),
+        (SNAPSHOT, f"{SNAPSHOT} cryptkey=rootfs:/x", "somewhere else"),
+        (SNAPSHOT, SNAPSHOT.replace("=pc:", "=other:"), "another disk"),
+        (SNAPSHOT, SNAPSHOT.replace(":root:", ":cryptroot:"), "another name"),
+        (SNAPSHOT, SNAPSHOT.replace("root=/dev/mapper/root", ""), "another name"),
+        (SNAPSHOT, f"{SNAPSHOT} root=/dev/sda2", "another name"),
+        ("file", "boot/EFI/limine/limine.conf", "one limine.conf"),
+        ("file", "boot/limine/Limine.conf", "one limine.conf"),
+        ("file", "efivars/LoaderEntryOneShot-4a67", "its own entry"),
+        ("file", "efivars/LoaderConfigTimeoutOneShot-4a67", "its own entry"),
+    ],
+)
+def test_the_restart_proof_reads_limine_conf_as_limine_does(tmp_path, old, new, reason):
+    """Runs the real shell text; only the paths and the programs that need pc are replaced."""
+    text = LIMINE
+    if old == "file":
+        (tmp_path / new).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / new).touch()
+    else:
+        assert old in LIMINE
+        text = LIMINE.replace(old, new, 1)
+    for folder in ("bin", "mnt", "efivars", "boot/EFI/Linux"):
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    for name, body in STUBS.items():
+        (tmp_path / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tmp_path / "bin" / name).chmod(0o755)
+    disk = tmp_path / "disk"
+    for file in (disk, tmp_path / "boot/EFI/Linux/omarchy.efi"):
+        file.touch()
+    (tmp_path / "boot/limine.conf").write_text(text, encoding="utf-8")
+    proof = pu.RESTART_PROOF
+    for path in ("/sys/firmware/efi/efivars", "/boot", "/mnt"):
+        proof = proof.replace(path, str(tmp_path / Path(path).name))
+    env = {"PATH": f"{tmp_path}/bin:{os.environ['PATH']}", "DISK": str(disk)}
+    done = subprocess.run(
+        ["sh", "-c", proof, "sh", "new", str(disk)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert reason in done.stdout, done
+    assert (done.returncode, done.stderr) == (1 if reason else 0, "")
+    assert bool(done.stdout) is bool(reason)
+
+
 def test_an_unknown_kernel_keeps_the_age_of_an_owed_restart(boot, monkeypatch):
     monkeypatch.setattr(pu.os, "uname", lambda: argparse.Namespace(release="old"))
     owed = pu.reboot_state(NOW)

@@ -207,7 +207,8 @@ def kernel_mismatch() -> bool | None:
 # only in a private memory mount that disappears with this shell: TMPDIR too, because lsinitcpio first copies the whole
 # image there. passphrase-only: a LUKS token must not open the disk instead of the key. Limine hands the options of its
 # own entry to the image, and the image uses those inside it only without them or under Secure Boot (systemd-stub,
-# settle_command_line): every line must unlock this disk with the default key file. Prints the reason for a no.
+# settle_command_line): every line must unlock this disk with the default key file. limine.conf is read the way Limine
+# 12.11.3 does (common/lib/config.c, common/menu.c); a form pc does not use is a no. Prints the reason for a no.
 RESTART_PROOF = r"""
 no() { echo "$1"; exit 1; }
 set -- "$1" "$2" /boot/EFI/Linux/*.efi
@@ -216,19 +217,61 @@ info=$(bootctl kernel-inspect "$3")
 version=$(echo "$info" | sed -n 's/^ *Version: *//p')
 [ "$version" = "$1" ] || no "the boot image has kernel ${version:-unknown}, installed is $1"
 image=$(echo "$info" | sed -n 's/^ *Cmdline: *//p')
-limine=$(sed -n 's/^ *cmdline: *//Ip' /boot/limine.conf)
+[ "$(find /boot -iname limine.conf)" = /boot/limine.conf ] || no "not exactly one limine.conf"
+[ -d /sys/firmware/efi/efivars ] || no "the boot variables cannot be read"
+[ -z "$(find /sys/firmware/efi/efivars -name 'Loader*OneShot-*')" ] || no "the next start has its own entry or timeout"
+# Prints the path of the entry that starts by default, then the start options of every entry.
+conf=$(awk '
+  function no(why) { print "limine.conf: " why; bad = 1; exit 1 }
+  { gsub(/\r/, ""); gsub(/^[ \t]+|[ \t]+$/, "") }
+  /[$][{]/ { no("macros") }
+  /^\// {
+    match($0, /^\/+/)
+    if (RLENGTH > depth + 1) no("an entry without a parent")
+    if (mine && RLENGTH > depth) no("the default entry is a folder")
+    depth = RLENGTH
+    shown[depth] = depth == 1 || (shown[depth - 1] && open[depth - 1])
+    open[depth] = substr($0, depth + 1, 1) == "+"
+    mine = shown[depth] && ++row == global["default_entry"]
+    next
+  }
+  match($0, /^[A-Za-z_]+:/) {
+    key = tolower(substr($0, 1, RLENGTH - 1)); value = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "", value)
+    if (!depth && key in global) no("two lines " key ":")
+    if (!depth) global[key] = value
+    else if (key ~ /^if_/ || (key == "protocol" && value != "efi")) no("an entry that Limine may hide")
+    else if (key ~ /^(kernel_)?cmdline$/) options = options "\n" value
+    else if (mine && key == "protocol") efi = 1
+    else if (mine && key ~ /path$/) { paths++; if (key == "path") path = value }
+  }
+  END {
+    if (bad) exit 1
+    if (global["default_entry"] !~ /^[0-9]+$/ || "remember_last_entry" in global) no("the default entry is not a fixed number")
+    if (global["timeout"] !~ /^[0-9][0-9]?$/) no("no timeout that starts the default entry")
+    if (paths != 1 || !efi) no("the default entry has not exactly one path and a protocol")
+    print path options
+  }' /boot/limine.conf) || no "${conf:-limine.conf cannot be read}"
+limine=$(printf '%s\n' "$conf" | sed 1d)
 [ -n "$image" ] && [ -n "$limine" ] || no "the start options cannot be read"
 set -f
+# Limine waits for a key when the checksum after # is not the one of the image.
+path="boot():/EFI/Linux/${3##*/}"
+start=$(printf '%s\n' "$conf" | sed q)
+[ "$start" = "$path" ] || [ "$start" = "$path#$(b2sum <"$3" | cut -d' ' -f1)" ] ||
+  no "the default entry does not start this boot image, or its checksum is old"
 printf '%s\n' "$image" "$limine" | while read -r line; do
-  disk=
+  disk= root=
   for word in $line; do
     case $word in
       cryptkey=*) no "the start options take the key from somewhere else (cryptkey=)" ;;
       cryptdevice=*) disk="$disk ${word#cryptdevice=}" ;;
+      root=*) root="$root ${word#root=}" ;;
     esac
   done
   case ${disk# } in "" | *" "*) no "the start options do not name exactly one disk (cryptdevice=)" ;; esac
-  disk=${disk# } disk=${disk%%:*}
+  disk=${disk# } name=${disk#*:}
+  [ "$root" = " /dev/mapper/${name%%:*}" ] || no "the start options unlock the disk under another name than root="
+  disk=${disk%%:*}
   case $disk in *=*) disk=$(findfs "$disk" 2>/dev/null) ;; esac
   [ -n "$disk" ] && [ "$(readlink -f "$disk")" = "$(readlink -f "$2")" ] || no "the start options unlock another disk"
 done || exit 1
