@@ -134,8 +134,9 @@ def public(root: Path, text: str) -> str:
         return (
             "(text withheld: it may quote a secret; the receipt names the session log)"
         )
-    # Any home folder and tailnet name: a review in a guest may quote those of the Mac.
-    return re.sub(r"/(?:Users|home)/[^/\s`'\"]+|[\w.-]+\.ts\.net\b", "~", text)
+    # Any home folder and tailnet name: a review in a guest may quote those of the Mac. Not this repository's unix/home/.
+    private = r"(?:/Users|(?<![\w.-])/home)/[^/\s`'\"]+|[\w.-]+\.ts\.net\b"
+    return re.sub(private, "~", text)
 
 
 def finding(

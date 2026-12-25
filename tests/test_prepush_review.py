@@ -600,6 +600,22 @@ def test_a_quoted_secret_stays_out_of_the_pr(repo, tmp_path, monkeypatch, gh):
     assert pr.withheld("harmless")
 
 
+def test_home_folders_are_masked_but_not_the_repository_s_own_home_directory(tmp_path):
+    for text, shown in (
+        ("a /Users/som" + "eone/x and /home/som" + "eone/y", "a ~/x and ~/y"),
+        ("file:///home/som" + "eone/x", "file://~/x"),
+        ("/host_mnt/Users/som" + "eone/x", "/host_mnt~/x"),
+        ("on h.tail1.ts" + ".net:80", "on ~:80"),
+        (
+            "in unix/home/.config/mise/config.toml",
+            "in unix/home/.config/mise/config.toml",
+        ),
+    ):
+        assert pr.public(tmp_path, text) == shown
+    path = "unix/home/.agents/AGENTS.md"
+    assert pr.finding(tmp_path, "P1", f"{tmp_path}/{path}", 1, "x")["file"] == path
+
+
 def test_the_pr_shows_the_review_after_main_moved_and_beside_a_waiver(
     repo, tmp_path, gh
 ):
