@@ -259,22 +259,22 @@ def gate(
 
 
 def first_errors(receipt: dict) -> list[str]:
-    """One line per failed target: its first FAIL row, else its first failed step."""
+    """One line per failed target: the rollout step that failed, then the first FAIL row of its log.
+
+    The row comes second and is labelled: the log also holds health rows, which can be unrelated."""
     rows: list[str] = []
     for name in failed_targets(receipt):
         res = receipt["targets"][name]
-        found = f"rc={res.get('rc')}"
-        steps = res.get("steps") if isinstance(res.get("steps"), list) else []
-        for st in steps:
-            if isinstance(st, dict) and st.get("rc") not in (0, None):
-                found = f"step {st.get('name')} rc={st.get('rc')}"
-                break
+        rollout = res.get("rollout")
+        steps = rollout.get("failed_steps") if isinstance(rollout, dict) else None
+        row = f"{name}: step {', '.join(map(str, steps or ['unknown']))} rc={res.get('rc')}"
         try:
             text = Path(res["log"]).read_text(encoding="utf-8", errors="replace")
             found = next(ln for ln in text.splitlines() if ln.startswith("FAIL "))
+            row += f", first FAIL in the log: {found[5:].strip()[:120]}"
         except (KeyError, OSError, TypeError, StopIteration):
             pass
-        rows.append(f"{name}: {found[:160]}")
+        rows.append(row)
     return rows
 
 
