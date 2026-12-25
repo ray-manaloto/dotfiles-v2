@@ -368,7 +368,9 @@ def review(
     }
 
 
-def comment(rnd: dict | None, stopped: dict | None, head: str) -> str:
+def comment(
+    rnd: dict | None, stopped: dict | None, head: str, rounds: list[dict]
+) -> str:
     """The public text for one commit."""
     lines = [f"**Review before the push**, commit {head}", ""]
     if rnd is None:
@@ -403,6 +405,18 @@ def comment(rnd: dict | None, stopped: dict | None, head: str) -> str:
         lines += ["", "**Blocker that stopped the push once:**", *listed(held)]
         lines.append(f"- Answer: {answer}")
         found = [f for f in found if rnd is not stopped or f not in held]
+    # A later stop takes the place of an earlier one above; whoever merges still sees what was overruled.
+    shown = [(f["file"], f["title"]) for f in found if ok and "answered" in f]
+    earlier = [
+        {**f, "answered": r["answer"]}
+        for r in rounds
+        if r["stopped"] and r.get("answer") and r is not stopped
+        for f in r["open_findings"]
+        if f["priority"] == "P0" and "answered" not in f
+        if (f["file"], f["title"]) not in shown
+    ]
+    if earlier:
+        lines += ["", "**Earlier blockers:**", *listed(earlier)]
     if ok:
         lines += ["", "**Findings:**", *(listed(found) or ["- none"])]
     return "\n".join(lines)
@@ -455,7 +469,7 @@ def load_rounds(path: Path) -> list[dict]:
         rounds = [r for r in rounds if "passes" in r]
         for r in rounds:  # one that lacks a field fails here, not later
             _ = [r[k] for k in ("key", "tree", "stopped", "recheck", "findings")]
-            comment(r, r, "")
+            comment(r, r, "", [])
         return rounds
     except (OSError, ValueError, LookupError, TypeError, AttributeError):
         return []
@@ -547,9 +561,9 @@ def main(argv: list[str] | None = None) -> int:
             note = f"**Not reviewed** (`pr:ship --no-ai`, commit {head}): "
             note += public(root, waived["reason"])
             if rnd and rnd["open_findings"]:  # found before the owner waived it
-                note += "\n\n" + comment(rnd, stopped, head)
+                note += "\n\n" + comment(rnd, stopped, head, rounds)
             return post(root, branch, head, note)
-        return post(root, branch, head, comment(rnd, stopped, head))
+        return post(root, branch, head, comment(rnd, stopped, head, rounds))
     # Open: found in this tree (the merge base may have moved) or by the last review, and not answered.
     last = reviewed[-1] if reviewed else None
     same = [r for r in rounds if r["tree"] == tree]

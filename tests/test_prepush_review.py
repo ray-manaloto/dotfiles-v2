@@ -429,7 +429,7 @@ def test_after_an_answer_only_a_new_blocker_stops(repo, tmp_path, gh):
     assert [f["title"] for f in last(repo)["findings"]] == ["Leaks a key"]
     assert run(repo, *args, "--answer=A test key") == 0 and refused(repo) == []
     held, rest = gh()[-1].split("**Findings:**")  # each blocker beside its own answer
-    assert "Leaks a key" in held and "Answer: A test key" in held
+    assert held.count("Leaks a key") == 1 and "Answer: A test key" in held
     assert "Deletes the settings (Codex) Answered before: It is meant" in rest
     assert "Deletes" not in held and "Leaks" not in rest
     edit(repo, 4)  # both are answered now
@@ -437,6 +437,23 @@ def test_after_an_answer_only_a_new_blocker_stops(repo, tmp_path, gh):
     assert len(calls(tmp_path, X)) == 3
     said = [f["answered"] for f in last(repo)["open_findings"]]
     assert said == ["It is meant", "A test key"]
+
+
+def test_the_pr_names_every_answered_blocker_after_a_second_stop(repo, tmp_path, gh):
+    leak = {"findings": [[0, "Leaks a key", 2]]}
+    args = install(tmp_path, codex=[P0, leak, {}, P0])
+    assert run(repo, *args) == 3
+    # The answer comes with a new commit, whose review finds only another one.
+    edit(repo, 3)
+    assert run(repo, *args, "--answer=It is meant") == 3
+    edit(repo, 4)
+    # The fix of the second one, then a review that finds the first again.
+    for n in (5, 6):
+        assert run(repo, *args) == 0
+        said = gh()[-1]
+        assert said.count("settings (Codex) Answered before: It is meant") == 1
+        assert "Leaks a key (Codex)\n- Answer: the code changed since" in said
+        edit(repo, n)
 
 
 def test_a_blocker_whose_text_is_withheld_is_never_taken_for_an_answered_one(
