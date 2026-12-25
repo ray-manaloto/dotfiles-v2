@@ -99,21 +99,50 @@ def test_codex_doctor_advisory_category_warns() -> None:
     assert "terminal.title" in warnings[0] and "advisory category title" in warnings[0]
 
 
-def test_codex_doctor_overall_error_with_ok_checks_fails() -> None:
+def test_codex_doctor_overall_fail_with_ok_checks_fails() -> None:
     errors, warnings, message = _doctor().codex_doctor_verdict(
-        _codex(_codex_check("app_server.status"), overall="error")
+        _codex(_codex_check("app_server.status"), overall="fail")
     )
     assert (warnings, message) == ([], "")
-    assert errors == ["codex-doctor: overallStatus is error but no check reports one"]
+    assert errors == ["codex-doctor: overallStatus is fail but no check reports one"]
 
 
-def test_codex_doctor_tolerated_error_explains_overall_error() -> None:
+def test_codex_doctor_unknown_vocabulary_fails_closed() -> None:
+    # Codex CheckStatus is ok | warning | fail; "error" was never emitted and must not pass.
+    verdict = _doctor().codex_doctor_verdict
+    errors, _, _ = verdict(_codex(_codex_check("app_server.status"), overall="error"))
+    assert errors == ["codex-doctor: unrecognised overallStatus 'error'"]
+    errors, _, _ = verdict(
+        _codex(_codex_check("auth.credentials", status="error"), overall="warning")
+    )
+    assert errors == ["codex-doctor: auth.credentials: unrecognised status 'error'"]
+
+
+def test_codex_doctor_blocking_fail_names_check_and_remediation() -> None:
+    check = _codex_check(
+        "auth.credentials",
+        category="auth",
+        status="fail",
+        summary="no Codex credentials were found",
+    )
+    check["remediation"] = "Run codex login."
+    errors, warnings, message = _doctor().codex_doctor_verdict(
+        _codex(check, overall="fail")
+    )
+    assert (warnings, message) == ([], "")
+    assert errors == [
+        "codex-doctor: auth.credentials: fail - no Codex credentials were found"
+        " (codex: Run codex login.)"
+    ]
+
+
+def test_codex_doctor_tolerated_fail_explains_overall_fail() -> None:
     errors, warnings, _ = _doctor().codex_doctor_verdict(
         _codex(
             _codex_check(
-                "network.status", category="network", status="error", summary="offline"
+                "network.status", category="network", status="fail", summary="offline"
             ),
-            overall="error",
+            overall="fail",
         )
     )
     assert errors == []
@@ -140,6 +169,17 @@ def test_codex_doctor_recorded_advisory_warns() -> None:
     )
     assert errors == []
     assert len(warnings) == 1 and "node_repl" in warnings[0]
+
+
+def test_codex_doctor_recorded_advisory_fail_still_blocks() -> None:
+    errors, warnings, _ = _doctor().codex_doctor_verdict(
+        _codex(
+            _codex_check("mcp.config", category="mcp", status="fail", summary="down"),
+            overall="fail",
+        )
+    )
+    assert warnings == []
+    assert errors == ["codex-doctor: mcp.config: fail - down"]
 
 
 def test_codex_doctor_rollout_parity_scan_capped_is_tolerated() -> None:

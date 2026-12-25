@@ -9694,7 +9694,8 @@ def _codex_doctor_tolerated(check: Mapping[str, Any]) -> str:
     """Reason a non-ok Codex check is advisory, or "" when it blocks."""
     name = str(check.get("id") or "")
     category = str(check.get("category") or "")
-    if name in CODEX_DOCTOR_ADVISORY_CHECKS:
+    # A recorded check is excused only for its known warning; its fail still blocks.
+    if name in CODEX_DOCTOR_ADVISORY_CHECKS and check.get("status") == "warning":
         return CODEX_DOCTOR_ADVISORY_CHECKS[name]
     if category in CODEX_DOCTOR_ADVISORY_CATEGORIES:
         return f"advisory category {category}"
@@ -9729,7 +9730,8 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
             "",
         )
     overall = payload.get("overallStatus")
-    if overall not in {"ok", "warning", "error"}:
+    # Codex CheckStatus is Ok | Warning | Fail (codex-rs/cli/src/doctor.rs); anything else fails closed.
+    if overall not in {"ok", "warning", "fail"}:
         return (
             [
                 f"codex-doctor: unrecognised overallStatus {_harness_show(overall, 40)!r}"
@@ -9742,7 +9744,7 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
         return ["codex-doctor: checks is not a non-empty object"], [], ""
     errors: list[str] = []
     warnings: list[str] = []
-    saw_error = False
+    saw_fail = False
     for key, check in checks.items():
         if not isinstance(check, dict):
             errors.append(f"codex-doctor: {key}: check is not an object")
@@ -9763,25 +9765,28 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
         status = check["status"]
         if status == "ok":
             continue
-        if status not in {"warning", "error"}:
+        if status not in {"warning", "fail"}:
             errors.append(
                 f"codex-doctor: {key}: unrecognised status "
                 f"{_harness_show(status, 40)!r}"
             )
             continue
         line = f"codex-doctor: {key}: {status} - {_harness_show(check['summary'])}"
-        if status == "error":
-            saw_error = True
+        if status == "fail":
+            saw_fail = True
         reason = _codex_doctor_tolerated(check)
         if reason:
             warnings.append(f"WARN  {line} ({reason})")
         else:
+            remedy = check.get("remediation")
+            if isinstance(remedy, str) and remedy.strip():
+                line += f" (codex: {_harness_show(remedy)})"
             errors.append(line)
-    if overall == "error" and not saw_error:
-        # A recognized overall error that no check explains is still a failure:
+    if overall == "fail" and not saw_fail:
+        # A recognized overall fail that no check explains is still a failure:
         # never report a self-contradicting doctor payload as clean. A tolerated
-        # error check explains it (WARN), so it is not re-failed here.
-        errors.append("codex-doctor: overallStatus is error but no check reports one")
+        # fail check explains it (WARN), so it is not re-failed here.
+        errors.append("codex-doctor: overallStatus is fail but no check reports one")
     # Resolve from the checker even when the canary runs in a fixture-only tree.
     common = (
         Path(__file__).resolve().parents[2]
