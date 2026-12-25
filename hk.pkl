@@ -233,7 +233,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["py-deps"] = new Step {
     glob = List("pyproject.toml", "uv.lock")
     check =
-      "mise deps uv --explain || { echo 'py-deps: .venv is stale for pyproject.toml or uv.lock; run `mise deps uv` in this worktree, then rerun the gates' >&2; exit 1; }"
+      "mise deps uv --explain || { echo 'py-deps: .venv is stale for pyproject.toml, uv.lock or the Python version; run `mise deps uv` in this worktree, then rerun the gates' >&2; exit 1; }"
     fix = "mise deps uv"
   }
   ["ty"] = (Builtins.ty) {

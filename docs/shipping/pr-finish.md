@@ -158,7 +158,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 8. **Land** (no owner prompt): `mise run pr:land` from the merged worktree. It refuses unless the PR is MERGED at the
    worktree's exact head, the tree is clean and the learn review from step 7 is recorded; then it fast-forwards the main
    checkout, checks the merge commit is on `main`, runs `mise deps uv` there when `mise deps uv --explain` reports the
-   `.venv` stale after a `uv.lock` or `pyproject.toml` change (bounded, warn-only, so `py-deps-fresh` passes on the next
+   `.venv` stale after a `uv.lock`, `pyproject.toml` or Python version change (bounded, warn-only, so `py-deps-fresh` passes on the next
    hk run), runs bounded warn-only `mise deps bun` there for the `research-workflows` doctor check, removes the worktree and its `wt/*` branch with `worktree:rm`, runs `learn:heal --check`, and runs the full live
    `mise doctor project` (host scope) on the merged `main`, printing the full output. Failure returns nonzero from land and finish.
    The merge has already happened and recovery sync still starts. It also prints the warn-only `roadmap-drift` lines (a `ROADMAP.md` "Remaining:" entry naming a path now

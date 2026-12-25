@@ -1367,7 +1367,7 @@ def main_checkout_preflight(args, main_root: str) -> None:
 
 
 def refresh_uv(args, main_root: str, env: dict) -> None:
-    """Resync main's .venv when uv.lock or pyproject.toml changed (bounded, warn-only, as the normal land does)."""
+    """Resync main's .venv when uv.lock, pyproject.toml or the Python version changed (bounded, warn-only, as the normal land does)."""
     if args.dry_run:
         say(
             f"would run: mise deps uv (in {main_root}) when `mise deps uv --explain` reports it stale"
@@ -1389,7 +1389,7 @@ def refresh_uv(args, main_root: str, env: dict) -> None:
                 timeout=300,
                 env=env,
             )
-            say("uv.lock or pyproject.toml changed; synced main's .venv (mise deps uv)")
+            say("main's .venv was stale; synced it (mise deps uv)")
     except (OSError, subprocess.TimeoutExpired, Fail) as exc:
         say(
             f"WARNING: could not verify or sync main's .venv ({exc}); run `mise deps uv` in main"
