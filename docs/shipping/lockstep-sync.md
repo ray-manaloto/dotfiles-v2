@@ -173,7 +173,7 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   `hw-notify` (a macOS notification if that fails), and one more when `main` is good again. A red health verdict sends
   nothing. The hourly `maintenance:daily` timers also report a pc checkout behind `main` or a pc out of reach for more
   than 6 hours, and a failed last run of `mise-upgrade.yml`, `health.yml` or `apt-bump.yml`. The `sync-notice-route`
-  doctor check proves the route. Recovering from red
+  doctor check proves the route and fails when the hourly run has not ended well for 12 hours. Recovering from red
   always costs a full sync. A successful `--targets` run skips project discovery and cannot clear a failure, even if it lists all five fixed targets.
   A newer `partial` or `synced-unverified` run blocks even with explicit targets. Run `mise run sync:all` from the up-to-date main checkout.
   The `sync-red` doctor check skips guests and hosts without local sync history. It warns while a runner is live.
