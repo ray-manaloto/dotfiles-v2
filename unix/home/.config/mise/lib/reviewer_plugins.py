@@ -46,9 +46,17 @@ TIMEOUT_RC = 124
 # before answering; on a slow link (the Tart VM, ~230 KB/s) that can outlast the bound, and a killed
 # read writes nothing, so a retry restarts the whole download from zero (G13).
 SIGNIN, UNREACHABLE = "signin", "unreachable"
-# Codex's own HTTP client error when the catalog host cannot be reached or stops answering (its
-# ~30 s request timeout, DNS, refused connection): seen on the VM behind an unresponsive link.
-CODEX_TRANSPORT_ERROR = "error sending request for url"
+# Codex's own error when the catalog host cannot be reached, stops answering, cuts the body off or
+# answers 5xx. `plugin list --json` has no error object and always exits 1 (Codex 0.180.0,
+# RemotePluginCatalogError), so the text is all there is. A 4xx, a denied network policy or bad JSON
+# is not an outage; the \S+ is the URL, so a status quoted inside a 4xx body does not count.
+CODEX_TRANSPORT_ERROR = re.compile(
+    r"error sending request for url"
+    r"|installed plugin inventory fetch exceeded its overall time limit"
+    r"|failed to send remote plugin catalog request to \S+: "
+    r"(?:error decoding response body|request or response body error|route-aware request timed out)"
+    r"|remote plugin catalog request to \S+ failed with status 5\d\d\b"
+)
 # An advisory check line: reported, never a failure.
 DEGRADED = "DEGRADED: "
 # Bound on one remote catalog read. A stale-cache refetch took 137-149 s on 2026-12-04 (VM, host);
@@ -278,7 +286,7 @@ def _json(argv: list[str], timeout: int = 180) -> object:
             f"{label} failed: rc={rc} {out.strip()[-160:]}".rstrip(),
             auth_required="authentication required" in out,
             timed_out=timed_out,
-            transport_error=CODEX_TRANSPORT_ERROR in out,
+            transport_error=CODEX_TRANSPORT_ERROR.search(out) is not None,
         )
     try:
         return json.loads(out)
@@ -431,7 +439,7 @@ def codex_state(codex: str) -> tuple[set[str], set[str], dict[str, str]]:
             if mp in CODEX_REMOTE_MARKETPLACES and data.auth_required:
                 blocked[mp] = SIGNIN
                 continue
-            # A remote catalog read that timed out, or that Codex could not send, is a degraded
+            # A remote catalog read that timed out or failed on the network or server is a degraded
             # result, not a fatal one: the local marketplaces were read, and only the remote
             # plugins go unverified (G13).
             if mp in CODEX_REMOTE_MARKETPLACES and (
@@ -801,8 +809,8 @@ def _sync_codex(
 
 def _unreachable_note(mp: str) -> str:
     return (
-        f"codex remote marketplace {mp} unreachable (catalog read timed out or could not "
-        "connect; re-run when the link is up or the Codex catalog cache is fresh)"
+        f"codex remote marketplace {mp} unreachable (catalog read timed out, could not "
+        "connect or failed on the server; re-run when the link and server are up or the Codex catalog cache is fresh)"
     )
 
 
