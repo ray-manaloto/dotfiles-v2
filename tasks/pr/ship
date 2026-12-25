@@ -162,7 +162,9 @@ else
 	review_rc=0
 	wait "${review_pid}" || review_rc=$?
 	trap - EXIT INT TERM
-	# 3 = a blocker, or uncommitted changes. Any other failure is a broken review step: it never stops the ship, and the PR says so.
+	# 3 = a blocker, or uncommitted changes. Any other failure is a broken review step: the ship goes on and the PR says so, unless
+	# the receipt still holds a blocker that nobody answered.
+	((review_rc == 0 || review_rc == 3)) || "${prepush[@]}" --open-blocker </dev/null || review_rc=$?
 	((review_rc != 3)) || exit 3
 	if ((review_rc == 0)); then
 		# The push gate requires the review receipt only when this ship wrote one.

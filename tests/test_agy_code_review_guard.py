@@ -2125,6 +2125,30 @@ def test_prepush_reused_review_keeps_findings_on_the_merged_head(prepush_repo: P
         assert f"head={_head(repo)} " in messages[0]
 
 
+def test_prepush_review_of_another_pr_diff_or_an_unreadable_base_is_refused(
+    prepush_repo: Path,
+):
+    repo = prepush_repo
+    base = _git(repo, "rev-parse", "origin/main")
+    tree = _git(repo, "rev-parse", "HEAD^{tree}")
+    _commit_file(repo, "app.py", "U", "review U")
+    _commit_file(repo, "app.py", "T", "the reviewed tree again")
+    assert _git(repo, "rev-parse", "HEAD^{tree}") == tree
+    guard, head = _load_guard(), _head(repo)
+    _save_rounds(repo, _review(tree, base))
+
+    def problems() -> list[str]:
+        common = repo / ".git"
+        return guard._prepush_review_problems(common, _REF, tree, head, root=repo)
+
+    assert problems() == []
+    # A part of the branch landed: the same tree is now another PR diff.
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+    assert "no pre-push review receipt" in problems()[0]
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    assert "invalid receipt" in problems()[0]
+
+
 def test_prepush_restored_tree_at_cap(prepush_repo: Path):
     repo = prepush_repo
     base = _git(repo, "rev-parse", "origin/main")

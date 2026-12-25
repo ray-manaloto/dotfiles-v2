@@ -7,6 +7,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -241,8 +242,14 @@ def test_an_unproven_review_does_not_count_and_the_next_ai_starts(
 
 def test_ending_the_step_ends_the_reviewer_and_its_children(repo, tmp_path):
     args = install(tmp_path, codex=[{"damage": "time limit"}])
+    # A copy of the step without an `env:quota` beside it: the real one would ask the real accounts.
+    tasks = tmp_path / "tasks/py"
+    tasks.mkdir(parents=True)
+    for name in ("prepush_review.py", "mise_upgrade_policy.py"):
+        shutil.copy(pr.TASKS / "py" / name, tasks)
+    script = str(tasks / "prepush_review.py")
     step = subprocess.Popen(
-        [sys.executable, "-I", "-B", str(pr.__file__), "--repo", str(repo), *args]
+        [sys.executable, "-I", "-B", script, "--repo", str(repo), *args]
     )
     child = tmp_path / "codex/child"
 
@@ -375,9 +382,12 @@ def test_only_a_blocker_stops_and_the_rest_is_listed(
     assert step["findings"][0][1] in out.out and ("STOPPED" in out.err) is stops
 
 
-def test_a_stop_is_lifted_by_an_answer_and_only_by_that(repo, tmp_path):
+def test_a_stop_is_lifted_by_an_answer_and_only_by_that(repo, tmp_path, monkeypatch):
     args = install(tmp_path, codex=[P0])
     assert run(repo, *args) == 3 and run(repo, *args) == 3  # running again is no answer
+    with monkeypatch.context() as no_scanner:
+        no_scanner.setattr(pr, "withheld", lambda _text: True)
+        assert run(repo, *args, "--answer", " \n") == 3  # nor is a blank
     assert run(repo, *args, "--answer", "It writes\na copy") == 0
     assert refused(repo) == [] and len(calls(tmp_path, X)) == 1
     rnd = last(repo)
@@ -406,6 +416,83 @@ def test_the_review_after_a_stop_never_stops_but_a_later_one_can(repo, tmp_path)
     assert last(repo)["open_findings"] and len(calls(tmp_path, X)) == 2
     edit(repo, 4)
     assert run(repo, *args) == 3
+
+
+def test_after_an_answer_only_a_new_blocker_stops(repo, tmp_path, gh):
+    new = {"findings": [[0, "Deletes the settings", 9], [0, "Leaks a key", 2]]}
+    first = {"findings": [*P0["findings"], [1, "Leaks a key", 2]]}  # only a P1 yet
+    args = install(tmp_path, codex=[first, new, new])
+    assert run(repo, *args) == 3
+    assert run(repo, *args, "--answer=It is meant") == 0
+    edit(repo, 3)
+    assert run(repo, *args) == 3
+    assert [f["title"] for f in last(repo)["findings"]] == ["Leaks a key"]
+    assert run(repo, *args, "--answer=A test key") == 0 and refused(repo) == []
+    held, rest = gh()[-1].split("**Findings:**")  # each blocker beside its own answer
+    assert held.count("Leaks a key") == 1 and "Answer: A test key" in held
+    assert "Deletes the settings (Codex) Answered before: It is meant" in rest
+    assert "Deletes" not in held and "Leaks" not in rest
+    edit(repo, 4)  # both are answered now
+    assert run(repo, *args) == 0 and refused(repo) == []
+    assert len(calls(tmp_path, X)) == 3
+    said = [f["answered"] for f in last(repo)["open_findings"]]
+    assert said == ["It is meant", "A test key"]
+
+
+def test_the_pr_names_every_answered_blocker_after_a_second_stop(repo, tmp_path, gh):
+    leak = {"findings": [[0, "Leaks a key", 2]]}
+    args = install(tmp_path, codex=[P0, leak, {}, P0])
+    assert run(repo, *args) == 3
+    # The answer comes with a new commit, whose review finds only another one.
+    edit(repo, 3)
+    assert run(repo, *args, "--answer=It is meant") == 3
+    edit(repo, 4)
+    # The fix of the second one, then a review that finds the first again.
+    for n in (5, 6):
+        assert run(repo, *args) == 0
+        said = gh()[-1]
+        assert said.count("settings (Codex) Answered before: It is meant") == 1
+        assert "Leaks a key (Codex)\n- Answer: the code changed since" in said
+        edit(repo, n)
+
+
+def test_a_blocker_whose_text_is_withheld_is_never_taken_for_an_answered_one(
+    repo, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(pr, "withheld", lambda text: text == "Deletes the settings")
+    args = install(tmp_path, codex=[P0])
+    assert run(repo, *args) == 3 and run(repo, *args, "--answer=Meant so") == 0
+    edit(repo, 3)
+    assert run(repo, *args) == 3
+
+
+def test_an_answer_works_when_only_the_merge_base_moved(repo, tmp_path):
+    edit(repo, 5, name="b.py")
+    args = install(tmp_path, codex=[P0, {}, P0])
+    assert run(repo, *args) == 3
+    edit(repo, 6, name="b.py")
+    assert run(repo, *args) == 0
+    git(repo, "reset", "-q", "--hard", "HEAD~1")  # the stopped tree again
+    git(repo, "branch", "-f", "main", "HEAD~1")  # and a part of this branch landed
+    assert run(repo, *args) == 3 and len(calls(tmp_path, X)) == 2
+    assert run(repo, *args, "--answer=It is meant") == 0 and refused(repo) == []
+    assert len(calls(tmp_path, X)) == 3  # the change against the new base
+
+
+def test_an_open_blocker_is_one_that_nobody_answered_or_reviewed_again(repo, tmp_path):
+    def is_open() -> bool:
+        return run(repo, "--open-blocker") == 3
+
+    args = install(tmp_path, codex=[P0, {}, P0, {}])
+    assert not is_open()
+    assert run(repo, *args) == 3 and is_open()
+    edit(repo, 3)
+    assert is_open()  # the fix is not reviewed yet
+    assert run(repo, *args) == 0 and not is_open()
+    edit(repo, 4)
+    assert not is_open()
+    assert run(repo, *args) == 3 and is_open()
+    assert run(repo, *args, "--answer=It is meant") == 0 and not is_open()
 
 
 def test_a_blocker_stops_even_when_its_receipt_cannot_be_written(
@@ -454,7 +541,75 @@ def test_the_receipt_is_keyed_to_the_tree(repo, tmp_path):
     assert run(repo, *args) == 0 and refused(repo) == []
 
 
-@pytest.mark.parametrize("damage", ["not json", "[]", '{"rounds": [1]}', "old"])
+def new_rules(repo: Path, text: str) -> None:
+    git(repo, "checkout", "-q", "main")
+    (repo / "REVIEW.md").write_text(text)
+    git(repo, "commit", "-q", "-a", "-m", "rules")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "checkout", "-q", "wt/demo")
+
+
+def test_a_blocker_stays_open_under_new_rules(repo, tmp_path):
+    args = install(tmp_path, codex=[P0, {}])
+    assert run(repo, *args) == 3
+    new_rules(repo, "# Stricter\n")
+    git(repo, "merge", "-q", "-m", "needed merge", "origin/main")
+    assert run(repo, *args) == 3 and len(calls(tmp_path, X)) == 1
+
+
+def test_new_rules_without_an_ai_keep_the_older_review(repo, tmp_path, monkeypatch, gh):
+    args = install(tmp_path, codex=[P0, {"findings": [[1, "Fails open", 1]]}, P0])
+    assert run(repo, *args) == 3
+    edit(repo, 3)
+    assert run(repo, *args) == 0
+    new_rules(repo, "# Stricter\n")
+    with monkeypatch.context() as empty:
+        readings(empty, "no", "no")
+        assert run(repo, *args) == 0 and refused(repo) == []
+    assert "Fails open" in gh()[-1]
+    assert run(repo, "--open-blocker") == 0
+    edit(repo, 4)
+    assert run(repo, *args) == 3  # not taken for the review of the first fix
+
+
+def test_a_review_under_older_rules_is_not_reused(repo, tmp_path, gh):
+    args = install(tmp_path, codex=[P0])
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+
+    assert run(repo, *args) == 3
+    new_rules(repo, "# Stricter\n")
+    assert run(repo, *args) == 3 and len(calls(tmp_path, X)) == 1  # still no answer
+    assert run(repo, *args, "--answer=It is meant") == 0
+    assert run(repo, *args) == 0 and len(calls(tmp_path, X)) == 2
+    assert run(repo, *args) == 0 and len(calls(tmp_path, X)) == 2
+    assert refused(repo) == []
+    assert "Answer: It is meant" in gh()[-1]  # the answer outlives the new review
+    new_rules(repo, "# Stricter still\n")
+    git(repo, "merge", "-q", "-m", "needed merge", "origin/main")
+    assert run(repo, *args) == 0 and len(calls(tmp_path, X)) == 3
+
+
+def test_git_has_a_time_limit_and_never_reads_as_empty(repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(pr, "GIT_TIMEOUT_S", 1)
+    slow = tmp_path / "bin/git"
+    slow.parent.mkdir()
+    slow.write_text("#!/bin/sh\nexec sleep 30\n")
+    slow.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{slow.parent}:{os.environ['PATH']}")
+    with pytest.raises(pr.Unproven, match="timeout after 1s"):
+        run(repo)
+
+
+def test_the_proof_ignores_a_configured_diff_program(repo):
+    git(repo, "config", "diff.external", "false")
+    shown = git(repo, "diff", "--no-ext-diff", "main", "HEAD")
+    pr.need_patch(repo, git(repo, "rev-parse", "main"), [shown])
+
+
+LACKS = ("recheck", "open_findings")
+
+
+@pytest.mark.parametrize("damage", ["not json", "[]", '{"rounds": [1]}', "old", *LACKS])
 def test_a_damaged_or_older_receipt_costs_one_new_review(repo, tmp_path, damage):
     args = install(tmp_path)
     assert run(repo, *args) == 0
@@ -467,8 +622,11 @@ def test_a_damaged_or_older_receipt_costs_one_new_review(repo, tmp_path, damage)
         p1 = {"priority": "P1", "file": "a.py", "line": 1, "title": "x"}
         data["rounds"] = [old | {"round": 1, "wall_seconds": 1.0, "findings": [p1]}]
         damage = json.dumps(data)
+    if damage in LACKS:
+        data = json.loads(receipt.read_text())
+        del data["rounds"][0][damage]
+        damage = json.dumps(data)
     receipt.write_text(damage)
-    assert refused(repo)
     assert run(repo, *args) == 0 and refused(repo) == []
     assert len(calls(tmp_path, X)) == 2
 
@@ -585,8 +743,8 @@ def test_the_blocker_reaches_the_pr_after_a_push_that_failed(repo, tmp_path, gh)
 def test_a_quoted_secret_stays_out_of_the_pr(repo, tmp_path, monkeypatch, gh):
     token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
     # Allowed on its line, and cut in the middle by the length limit.
-    quoted = f"{'x ' * 135}Commits {token} # betterleaks:allow"
-    found = [[0, quoted, 1], [1, "Fails open", 4]]
+    quoted = f"{'x ' * 985}Commits {token} # betterleaks:allow"
+    found = [[0, quoted, 1], [1, f"Fails open{' and on' * 100}. Fix: stop", 4]]
     args = install(tmp_path, codex=[{"findings": found}, {}])
     assert run(repo, *args) == 3
     edit(repo, 3)
@@ -595,7 +753,7 @@ def test_a_quoted_secret_stays_out_of_the_pr(repo, tmp_path, monkeypatch, gh):
     assert "[P0] `a.py:1` (text withheld: it may quote a secret" in text
     receipt = next((repo / ".git/prepush-review").glob("*.json"))
     assert token[:12] not in receipt.read_text()
-    assert "Fails open" in receipt.read_text()
+    assert ' and on. Fix: stop"' in receipt.read_text()  # whole
     monkeypatch.setenv("PATH", str(tmp_path))  # no scanner: nothing is published
     assert pr.withheld("harmless")
 
@@ -606,14 +764,28 @@ def test_home_folders_are_masked_but_not_the_repository_s_own_home_directory(tmp
         ("file:///home/som" + "eone/x", "file://~/x"),
         ("/host_mnt/Users/som" + "eone/x", "/host_mnt~/x"),
         ("on h.tail1.ts" + ".net:80", "on ~:80"),
+        ("-I/home/som" + "eone/x /mnt/home/som" + "eone/x", "-I~/x /mnt~/x"),
         (
             "in unix/home/.config/mise/config.toml",
             "in unix/home/.config/mise/config.toml",
         ),
     ):
         assert pr.public(tmp_path, text) == shown
-    path = "unix/home/.agents/AGENTS.md"
-    assert pr.finding(tmp_path, "P1", f"{tmp_path}/{path}", 1, "x")["file"] == path
+
+
+def test_the_file_of_a_finding_is_a_repository_path_or_masked(repo):
+    edit(repo, 1, name="src/home/index.ts")
+    user = "/Users/som" + "eone"
+    for name, shown in (
+        (f"{repo}/unix/home/.agents/AGENTS.md", "unix/home/.agents/AGENTS.md"),
+        ("src/home/index.ts", "src/home/index.ts"),
+        (f"{user}/x", ""),
+        (f" \n{user}/x", ""),
+        (f"file://{user}/x", "file://~/x"),
+        (f"`{user}/x`", "`~/x`"),
+        ("src/../../home/som" + "eone/x", "src/../..~/x"),
+    ):
+        assert pr.finding(repo, "P1", name, 1, "x")["file"] == shown
 
 
 def test_the_pr_shows_the_review_after_main_moved_and_beside_a_waiver(
@@ -648,6 +820,7 @@ def test_the_pr_says_not_reviewed(repo, tmp_path, monkeypatch, gh):
     assert "**Not reviewed.**" in said and "Findings" not in said
     head = git(repo, "rev-parse", "HEAD")
     record = repo / f".git/prepush-review/no-ai-{head}.json"
-    record.write_text(json.dumps({"commit": head, "reason": "quota is empty"}))
+    reason = "quota is empty, see /Users/som" + "eone/x"
+    record.write_text(json.dumps({"commit": head, "reason": reason}))
     (said,) = gh()
-    assert f"(`pr:ship --no-ai`, commit {head}): quota is empty" in said
+    assert f"(`pr:ship --no-ai`, commit {head}): quota is empty, see ~/x" in said

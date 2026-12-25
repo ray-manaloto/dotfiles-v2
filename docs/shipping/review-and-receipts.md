@@ -272,11 +272,14 @@ against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, 
   are kept, and the next AI starts. Each AI is tried once per run.
 - **Nobody left:** the push goes on (D3). The receipt and the PR say "Not reviewed" with a reason per AI.
 - **Only a blocker stops the push, once** (exit 3). Fix and commit, or run the same `pr:ship` with `--blocker-answer '<why it is wrong>'`.
-  The next review never stops the push again. Uncommitted changes to tracked files also exit 3. No other result stops the ship.
+  The review of a fix does not stop the push again. After an answer only a new blocker stops, once too: one with another file or title
+  than the answered ones, so the same blocker in other words needs an answer again. A blank answer is none. Uncommitted changes to tracked files also exit 3.
+- **When the step breaks** (any other exit code), the push goes on as "not reviewed", unless the receipt holds a blocker that is still
+  open: found in this tree or by the last review, and not answered (`prepush_review.py --open-blocker`).
 - **The PR says it:** one comment per commit, updated by later runs, with who reviewed, which AIs did not and why, the blocker with its
   answer, and every other finding. A finding that the leak scan flags is listed without its text. If it cannot be written, `pr:ship` fails after the push: run the same command again.
 - **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json`, keyed to tree and merge base, so a message-only commit or a clean merge of
-  main reuses the review. `findings` holds only a blocker that still stops, and the hk `review-receipts` step refuses the push while one is
+  main reuses the review, unless `REVIEW.md` on the base changed since and an AI can review again. `findings` holds only a blocker that still stops, and the hk `review-receipts` step refuses the push while one is
   there; everything else is in `open_findings`. `tasks/pr/ship` exports `DOTFILES_PREPUSH_REVIEW=1` only when the step ended well, so the
   push gate asks for the receipt only then. A damaged receipt, or one of the older two-reviewer version, costs one new review.
 - **An older `pr:ship`** (the launcher runs the copy on `main`) writes the older receipt, and the push gate reads both the same way.
