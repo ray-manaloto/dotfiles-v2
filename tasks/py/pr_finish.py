@@ -1540,13 +1540,16 @@ def main(argv: list) -> int:
         return 1
 
 
+ONE_LEARN_INPUT = (
+    "pass exactly one of --proposals <file.json> or --no-new-proposals --reason <text>"
+)
+
+
 def validate_args(args) -> list:
     if not FULL_SHA.match(args.sha):
         raise Fail("--sha must be the full 40-char lowercase sha")
-    if bool(args.proposals) == bool(args.no_new_proposals):
-        raise Fail(
-            "pass exactly one of --proposals <file.json> or --no-new-proposals --reason <text>"
-        )
+    if args.proposals and args.no_new_proposals:
+        raise Fail(ONE_LEARN_INPUT)
     if args.no_new_proposals and len(args.reason.strip()) < 40:
         raise Fail("--no-new-proposals needs --reason of at least 40 characters")
     proposals = load_proposals(args.proposals) if args.proposals else []
@@ -1714,6 +1717,7 @@ def read_guest(args, proposals: list, local_root: Path | None = None):
         "plan_id": state["plan_id"],
         "plan_bytes": facts["plan"],
         "receipt": facts["receipt"],
+        "no_ai": facts["no_ai"],
         "ledger": ledger,
         "main_root": main_root,
     }, None
@@ -1824,6 +1828,7 @@ def _finish(args, proposals: list, local: str = "") -> int:
             ctx["main_root"],
         )
         plan_key = f"{root}/.planning/{plan_id}/task_plan.md"
+        no_ai = ctx["no_ai"]
     else:
         root = run(["git", "rev-parse", "--show-toplevel"]).strip()
         plan_id = resolve_plan_id(root)
@@ -1841,8 +1846,21 @@ def _finish(args, proposals: list, local: str = "") -> int:
             raise Fail(f"plan file {plan_rel} not found")
         plan_key = str(plan_file.resolve())
         plan_bytes = plan_file.read_bytes()
+        common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
+        main_root = str(Path(common.strip()).parent)
+        waived = Path(common.strip()) / f"prepush-review/no-ai-{args.sha}.json"
+        no_ai = waived.read_text(encoding="utf-8") if waived.exists() else ""
     plan_sha = hashlib.sha256(plan_bytes).hexdigest()
     errors = count_plan_errors(plan_bytes.decode("utf-8", "replace"))
+    # The owner's `pr:ship --no-ai` record of exactly this commit: no OpenAI gate, and no learn review unless one is passed.
+    waiver = json.loads(no_ai) if no_ai else {}
+    no_ai = waiver["reason"] if waiver.get("commit") == args.sha else ""
+    skip_learn = bool(no_ai) and not (args.proposals or args.no_new_proposals)
+    if skip_learn:
+        errors = 0
+        say(f"not reviewed (pr:ship --no-ai): {no_ai}")
+    elif not (args.proposals or args.no_new_proposals):
+        raise Fail(ONE_LEARN_INPUT)
     # Learn-input validation is pure-local (plan text, flags, ledger reads):
     # run it here, before any network gate, so a bad --reason/--plan-error-ref
     # surfaces immediately instead of after a bot/OpenAI cycle. In --dry-run
@@ -1858,20 +1876,6 @@ def _finish(args, proposals: list, local: str = "") -> int:
     except Fail as exc:
         soft_fail(args, str(exc))
     if not guest:
-        main_root = str(
-            Path(
-                run(
-                    [
-                        "git",
-                        "-C",
-                        root,
-                        "rev-parse",
-                        "--path-format=absolute",
-                        "--git-common-dir",
-                    ]
-                ).strip()
-            ).parent
-        )
         repo = detect_repo(args)
         view = pr_view(args, repo["name"])
     if args.base != "main" and view.get("isCrossRepository") is not False:
@@ -1928,7 +1932,27 @@ def _finish(args, proposals: list, local: str = "") -> int:
         issue_comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
         review_comments = gh_pages(f"repos/{repo['name']}/pulls/{args.pr}/comments")
         bot_comment_gate(args, issue_comments, review_comments)
-        verdict = openai_verdict(args, repo, view, issue_comments)
+        note = f"(`pr:ship --no-ai`, commit {args.sha})"
+        if no_ai and not any(note in (c["body"] or "") for c in issue_comments):
+            soft_fail(
+                args,
+                "the PR does not say that this commit was not reviewed; run the same pr:ship --no-ai again",
+            )
+        verdict = (
+            {
+                "kind": "skipped",
+                "detail": f"pr:ship --no-ai: {no_ai}",
+                # Never waited for and never blocking, but what the workflow already found is shown.
+                "findings": [
+                    f"[{severity}] {where}"
+                    for c in issue_comments
+                    if is_openai_advisory(c) and args.sha in c["body"]
+                    for severity, where in advisory_findings(c["body"])
+                ],
+            }
+            if no_ai
+            else openai_verdict(args, repo, view, issue_comments)
+        )
         say(
             f"OpenAI review verdict for {args.sha[:12]}: {verdict['kind']} - {verdict['detail']}"
         )
@@ -2033,7 +2057,9 @@ def _finish(args, proposals: list, local: str = "") -> int:
         if not pid:
             raise Fail(f"learn:propose for {item['dedup_key']} printed no proposal_id")
         ids.append(pid)
-    if recorded:
+    if skip_learn:
+        say("no learn review is recorded for a commit shipped with --no-ai")
+    elif recorded:
         say(
             "a pr:land-satisfying review (plan_id, done outcome, since the first commit) "
             "is already recorded; not recording twice"
@@ -2106,7 +2132,9 @@ def _finish(args, proposals: list, local: str = "") -> int:
         # Project land removes the caller's worktree. Keep a valid cwd for the final gh read.
         os.chdir(PROJECT_ROOT)
     try:
-        step(mise_run("pr:land", "--pr", str(args.pr)), cwd=root, label="pr:land")
+        land = mise_run("pr:land", "--pr", str(args.pr))
+        land += ["--skip-learn-check"] if skip_learn else []
+        step(land, cwd=root, label="pr:land")
     except Fail as exc:
         if not guest:
             raise

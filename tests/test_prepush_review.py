@@ -133,7 +133,7 @@ def test_p1_blocks_and_the_review_runs_against_the_resolved_base_sha(
     )
     assert (
         codex.parent / "argv"
-    ).read_text() == f"review --base {git(repo, 'rev-parse', 'main')}"
+    ).read_text() == f"-s read-only review --base {git(repo, 'rev-parse', 'main')}"
 
 
 def test_p2_and_p3_are_recorded_and_printed_but_do_not_block(repo, tmp_path, capsys):
@@ -392,7 +392,9 @@ def _at_cap(repo, tmp_path, last, confirmation):
     git(repo, "update-ref", "refs/remotes/origin/main", "main")
     # An earlier P1 must not trigger confirmation if the last round was clean.
     plan = [P1, CLEAN, last, confirmation]
-    codex = fake_codex(tmp_path, [text.format(repo=repo) for text in plan])
+    codex = fake_codex(
+        tmp_path, [t.format(repo=repo) if isinstance(t, str) else t for t in plan]
+    )
     assert run(repo, codex) == 3
     edit(repo, "print(3)\n")
     assert run(repo, codex) == 0
@@ -430,6 +432,21 @@ def test_cap_confirmation_fresh_p1_blocks_push(repo, tmp_path):
     assert rec["status"] == "reviewed" and rec["round"] == 4
     assert rec["findings"][0]["title"] == "Still broken"
     assert "open P0/P1" in _push_problems(repo)[0]
+
+
+def test_cap_confirmation_without_an_answer_never_blocks(repo, tmp_path, capsys):
+    codex = _at_cap(repo, tmp_path, P1, ["fail", 1, "usage limit reached"])
+    edit(repo, "print(5)\n")
+    assert run(repo, codex) == 0 and count(codex) == 4
+    out = capsys.readouterr().out
+    assert "quota exhausted" in out and "[P1] a.py:3" in out
+    rec = _recs(repo)[-1]
+    assert rec["status"] == "cap-reached" and rec["findings"] == []
+    assert rec["open_findings"][0]["priority"] == "P1"
+    assert _push_problems(repo) == []
+    # Once the reviewer answers again, the same tree still gets its confirmation.
+    codex = fake_codex(tmp_path, [P1.format(repo=repo)], "back")
+    assert run(repo, codex) == 3 and "open P0/P1" in _push_problems(repo)[0]
 
 
 def test_cap_confirmation_cannot_repeat_after_another_change(repo, tmp_path):

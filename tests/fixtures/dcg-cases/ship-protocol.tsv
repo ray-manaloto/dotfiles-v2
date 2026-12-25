@@ -16,6 +16,10 @@ deny	export GIT_CONFIG_NOSYSTEM=1	push-config-redirect
 deny	git config --global alias.p 'push --no-verify'	push-alias-skip-hooks
 deny	export DOTFILES_PR_SHIP=1	ship-marker-forgery
 deny	DOTFILES_OWNER_PUSH=1 git push	ship-marker-forgery
+deny	mise run pr:ship --no-ai "quota is empty"	ship-marker-forgery
+deny	~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "a & b" \n  --no-ai=x	ship-marker-forgery
+deny	usage_no_ai=x bash tasks/pr/ship	ship-marker-forgery
+deny	python3 -I -B tasks/py/pr_ship_receipts.py --record-no-ai x	ship-marker-forgery
 allow	git push origin wt/x
 allow	git -c core.hooksPath=/dev/null fetch origin main
 allow	git config --get core.hooksPath
