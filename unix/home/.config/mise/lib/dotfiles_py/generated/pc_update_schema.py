@@ -320,7 +320,7 @@ class RunReport(BaseModel):
     stopped_containers: list[StrictStr]
     live_agent_containers: list[LiveAgentContainer]
     """
-    Containers stopped (or that a plan would stop) while an agent process ran inside them.
+    Busy guests and why: an agent name, exec session, ssh session, or unreadable. A scheduled run defers for them; a run by hand stops them.
     """
     reboot: Reboot
     verification: Verification

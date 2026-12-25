@@ -9,11 +9,11 @@ Subcommands (every one prints one JSON document that matches schemas/pc_update.s
 * detect: sync a temporary pacman database, classify the pending updates against the relevant set, add the
   arch-audit advisories, the newest Omarchy tag and the newest actions/runner release, and write
   ~/.local/state/dotfiles-v2/pc-update/detect.json (the file the `pc-updates-current` doctor row reads).
-* plan: non-mutating. Print what a run would do right now (busy slots, containers, live agents).
+* plan: non-mutating. Print what a run would do right now (busy slots, containers, busy guests).
 * run: lock, drain the gha-slot runners, stop the containers, `omarchy update -y`, reboot only when required.
   `--dry-run` takes the same lock and runs the same preflight, detector and checks, but stops nothing, updates
   nothing and reboots nothing: it reports which slots are idle or busy, which containers it would stop and which of
-  those hold a live agent.
+  those are busy. `--scheduled` defers while a guest is busy; a run by hand names the busy guests and stops them.
 * resume: after the reboot, bring the host back, run the verification commands and write the report.
 
 The update itself is always `omarchy update -y`; this module never calls pacman to change the system.
@@ -77,7 +77,12 @@ CLASS_RULES = (
     ("omarchy", re.compile(r"^omarchy(-.+)?$")),
 )
 UPDATE_LINE = re.compile(r"^(?P<name>\S+) (?P<old>\S+) -> (?P<new>\S+)$")
-AGENT_PROCESS = re.compile(r"(^|/)(claude|codex|agy|opencode)(\s|$)")
+# The five harnesses a guest supports (tasks/container/guest-smoke). zcode runs as `node .../zcode.js` and `zcode-cli`.
+# `opencode serve --service` is a shared server that stays after its clients are gone; a client is its own process.
+AGENT_PROCESS = re.compile(
+    r"(^|/)(claude|codex|agy|opencode(?! serve --service)|zcode)(\.js|-cli)?(\s|$)"
+)
+SSH_LOGIN = "tailscaled be-child ssh --login-shell"
 SLOT_UNIT = re.compile(r"^gha-slot@[a-z0-9_-]+\.service$")
 ACTIVE_STATES = {"active", "activating", "reloading", "deactivating"}
 CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -475,24 +480,51 @@ def slot_busy(unit: str, containers: list[str]) -> bool | None:
     return False
 
 
-def live_agent_containers(names: list[str]) -> list[dict]:
+def guest_names() -> list[str] | None:
+    """Every running container except the runners' job containers; None when docker cannot list them."""
+    rc, out = sh(["docker", "ps", "--format", "{{.Names}}"], timeout=30)
+    if rc != 0:
+        return None
+    return [
+        n
+        for n in out.split()
+        if CONTAINER_NAME.fullmatch(n) and not n.startswith("pc-x86-")
+    ]
+
+
+def live_agent_containers(names: list[str] | None) -> list[dict]:
+    """The busy guests and why: an exec session, a Tailscale SSH login or an agent process. A guest that cannot be
+    read is busy too, and so is everything when docker cannot list the guests (None). Sessions are counted like
+    count_sessions in tasks/container/up."""
+    if names is None:
+        return [{"container": "every guest", "agents": ["unreadable"]}]
     found = []
     for name in names:
-        rc, out = sh(["docker", "top", name, "-eo", "args"], timeout=20)
-        agents = (
-            sorted(
-                {
-                    m.group(2)
-                    for line in out.splitlines()
-                    if (m := AGENT_PROCESS.search(line.strip()))
-                }
-            )
-            if rc == 0
-            else []
+        rc, execs = sh(
+            ["docker", "container", "inspect", "--format", "{{len .ExecIDs}}", name],
+            timeout=20,
         )
-        if agents:
-            found.append({"container": name, "agents": agents})
+        # docker top rejects a column list without pid ("Couldn't find PID field in ps output").
+        top_rc, top = sh(["docker", "top", name, "-eo", "pid,args"], timeout=20)
+        if rc != 0 or top_rc != 0 or not execs.strip().isdigit():
+            found.append({"container": name, "agents": ["unreadable"]})
+            continue
+        args = [line.strip().partition(" ")[2].strip() for line in top.splitlines()]
+        why = {m.group(2) for a in args if (m := AGENT_PROCESS.search(a))}
+        if int(execs):
+            why.add("exec session")
+        if any(SSH_LOGIN in a for a in args):
+            why.add("ssh session")
+        if why:
+            found.append({"container": name, "agents": sorted(why)})
     return found
+
+
+def busy_text(guests: list[dict]) -> str:
+    return (
+        "; ".join(f"{g['container']} ({', '.join(g['agents'])})" for g in guests)
+        or "none"
+    )
 
 
 def step(report: dict, name: str, status: str, detail: str = "") -> None:
@@ -661,27 +693,33 @@ def wait_running(name: str, seconds: int = 60) -> bool:
         time.sleep(2)
 
 
-def stop_containers(report: dict, dry_run: bool) -> bool:
-    rc, out = sh(["docker", "ps", "--format", "{{.Names}}"], timeout=30)
-    if rc != 0:
-        fail(report, "docker-unavailable", f"docker ps failed: {out.strip()[:200]}")
+def stop_containers(report: dict, dry_run: bool, hold: bool = False) -> bool:
+    """`hold` (a scheduled run) stops nothing and returns False while a guest is busy; a run by hand only names it."""
+    listed = guest_names()
+    if listed is None and not hold:
+        fail(report, "docker-unavailable", "docker ps failed")
         return False
-    names = [
-        n
-        for n in out.split()
-        if CONTAINER_NAME.fullmatch(n) and not n.startswith("pc-x86-")
-    ]
-    agents = live_agent_containers(names)
-    report["live_agent_containers"] = agents
+    names = listed or []
+    busy = live_agent_containers(listed)
+    report["live_agent_containers"] = busy
     if dry_run:
         report["stopped_containers"] = []
         step(
             report,
             "containers",
             "would",
-            f"stop {len(names)} ({', '.join(names) or 'none'}); {len(agents)} hold a live agent",
+            f"busy guests: {busy_text(busy)}; stop {len(names)} ({', '.join(names) or 'none'})",
         )
         return True
+    if busy:
+        step(
+            report,
+            "busy-guests",
+            "skipped" if hold else "ok",
+            f"{'nothing stopped' if hold else 'stopping them anyway'}: {busy_text(busy)}",
+        )
+        if hold:
+            return False  # nothing was stopped and nothing failed: the caller defers
     for name in names:
         # Recorded first: a stop that fails half way still leaves the name for restore().
         report["stopped_containers"].append(name)
@@ -702,12 +740,7 @@ def stop_containers(report: dict, dry_run: bool) -> bool:
         if rc != 0:
             fail(report, "container-stop-failed", f"{name}: {out.strip()[:200]}")
             return False
-    step(
-        report,
-        "containers",
-        "ok",
-        f"stopped {len(names)}; {len(agents)} had a live agent",
-    )
+    step(report, "containers", "ok", f"stopped {len(names)}; {len(busy)} were busy")
     return True
 
 
@@ -887,9 +920,9 @@ def last_report() -> dict | None:
 
 def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -> int:
     report["outcome"] = outcome
-    # A refusal changed nothing, and while paused only a run that did the update step replaces the report that pauses.
+    # A refusal or deferral changed nothing. While paused only a run that did the update step replaces the report.
     last = last_report()
-    keep = outcome == "refused" or (
+    keep = outcome in ("refused", "deferred") or (
         pause_note(last) and update_status(report) not in ("ok", "failed")
     )
     if note := pause_note(last if keep else report):
@@ -897,9 +930,12 @@ def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -
     report["finished_at"] = ts_ns()
     ret(
         report,
-        {"ok": "updated", "busy": "aborted", "refused": "refused"}.get(
-            outcome, "failed"
-        ),
+        {
+            "ok": "updated",
+            "busy": "aborted",
+            "refused": "refused",
+            "deferred": "deferred",
+        }.get(outcome, "failed"),
         text,
     )
     path = os.path.join(STATE_DIR, "reports", f"{report['run_id']}.json")
@@ -922,9 +958,12 @@ def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -
         notify(report, text)
         write_json(path, report)
     sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
-    return {"ok": EXIT_OK, "busy": EXIT_BUSY, "refused": EXIT_REFUSED}.get(
-        outcome, EXIT_FAILED
-    )
+    return {
+        "ok": EXIT_OK,
+        "deferred": EXIT_OK,
+        "busy": EXIT_BUSY,
+        "refused": EXIT_REFUSED,
+    }.get(outcome, EXIT_FAILED)
 
 
 def refresh_detect(report: dict) -> None:
@@ -961,9 +1000,10 @@ def cmd_plan(args) -> int:
     units = slot_units()
     containers = runner_containers() or []
     busy = [u for u in (units or []) if slot_busy(u, containers) is not False]
-    rc, out = sh(["docker", "ps", "--format", "{{.Names}}"], timeout=30)
-    names = [n for n in out.split() if rc == 0 and not n.startswith("pc-x86-")]
-    report["live_agent_containers"] = live_agent_containers(names)
+    listed = guest_names()
+    names = listed or []
+    guests = live_agent_containers(listed)
+    report["live_agent_containers"] = guests
     report["stopped_containers"] = names
     report["drained_units"] = list(units or [])
     reboot = state["reboot"]
@@ -988,7 +1028,7 @@ def cmd_plan(args) -> int:
         report,
         "containers",
         "would",
-        f"stop {len(names)}; live agents in {len(report['live_agent_containers'])}",
+        f"stop {len(names)}; busy guests: {busy_text(guests)}",
     )
     step(report, "omarchy-update", "would", "omarchy update -y (not run by a plan)")
     step(
@@ -1026,8 +1066,14 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
             state_path,
             True,
         )
-    if not stop_containers(report, False):
-        restore(report)
+    if not stop_containers(report, False, hold=args.scheduled):
+        restored = restore(report)
+        if args.scheduled and (guests := report["live_agent_containers"]):
+            if restored:
+                text = f"pc update deferred: {busy_text(guests)}"
+                return finish(report, "deferred", text, state_path, False)
+            text = "pc update held by a busy guest, but the runners did not all start again"
+            return finish(report, "failed", text, state_path, True)
         return finish(
             report,
             "failed",
@@ -1156,15 +1202,22 @@ def cmd_run(args) -> int:
         busy = [
             u for u in (slot_units() or []) if slot_busy(u, containers) is not False
         ]
-        if busy:
+        guests = live_agent_containers(guest_names())
+        report["live_agent_containers"] = guests
+        if busy or guests:
             step(
                 report,
                 "scheduled",
                 "skipped",
-                f"runner job active on {', '.join(busy)}; retried at the next slot",
+                f"runner job active on: {', '.join(busy) or 'none'}; busy guests: {busy_text(guests)}; "
+                "retried at the next slot",
             )
             report["outcome"] = "deferred"
-            ret(report, "deferred", ", ".join(busy))
+            ret(
+                report,
+                "deferred",
+                ", ".join(busy + [g["container"] for g in guests]),
+            )
             sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
             return EXIT_OK
     if args.dry_run:

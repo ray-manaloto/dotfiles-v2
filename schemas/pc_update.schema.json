@@ -217,7 +217,7 @@
         "stopped_containers": { "type": "array", "items": { "type": "string" } },
         "live_agent_containers": {
           "type": "array",
-          "description": "Containers stopped (or that a plan would stop) while an agent process ran inside them.",
+          "description": "Busy guests and why: an agent name, exec session, ssh session, or unreadable. A scheduled run defers for them; a run by hand stops them.",
           "items": {
             "type": "object",
             "additionalProperties": false,
