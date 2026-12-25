@@ -489,6 +489,22 @@ def test_zcode_parser_expired_empty_and_missing(tmp_path: Path) -> None:
     assert missing.probe_ok is False
 
 
+@pytest.mark.parametrize("total", [None, 1000.0, 0])
+def test_zcode_units_without_a_readable_total_are_unknown(
+    tmp_path: Path, total: Any
+) -> None:
+    plans = [{"user_plan_id": "p1", "name": "Start Plan", "status": "active"}]
+    odd = _zbal(1, _epoch(3600)) | {"total_units": total}
+    drained = _zbal(0, _epoch(3600))
+    home = _zcode_home(tmp_path / "a", _zcode_line([odd, drained], plans))
+    reading = quota.probe_zcode(home=home, now=NOW)
+    assert (reading.can_review.value, reading.may_try) == ("unknown", True)
+    assert reading.percent_left is None
+    both = _zcode_line([odd, _zbal(400, _epoch(3600))], plans)
+    home = _zcode_home(tmp_path / "b", both)
+    assert quota.probe_zcode(home=home, now=NOW).can_review.value == "yes"
+
+
 def test_zcode_reads_newest_daily_log_first(tmp_path: Path) -> None:
     plans = [{"user_plan_id": "upl_1", "status": "active"}]
     older = f"{(NOW - timedelta(days=2)).strftime('%Y-%m-%d')}.log"

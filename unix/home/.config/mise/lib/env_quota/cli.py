@@ -33,10 +33,13 @@ def collect(harnesses: Sequence[EnvSmokeHarness]) -> EnvQuotaResponse:
     errors = []
     for harness in harnesses:
         binary = resolve_binary(harness.value) or harness.value
-        if harness == EnvSmokeHarness.AGY:
-            found = quota.probe_agy(binary)
-        else:
-            found = [default_probe(harness, binary, quota.now_utc())]
+        try:
+            if harness == EnvSmokeHarness.AGY:
+                found = quota.probe_agy(binary)
+            else:
+                found = [default_probe(harness, binary, quota.now_utc())]
+        except Exception as exc:  # one odd reply must not hide the other AIs
+            found = [quota.failed(f"{harness.value} probe crashed: {exc!r}")]
         for reading in found:
             readings.append(EnvQuotaHarnessReading(harness=harness, quota=reading))
             if not reading.probe_ok:

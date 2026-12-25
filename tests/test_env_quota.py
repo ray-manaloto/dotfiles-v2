@@ -43,6 +43,18 @@ def test_unknown_quota_is_visible(monkeypatch, capsys, tmp_path):
     assert not data["readings"][0]["quota"]["probe_ok"]
 
 
+def test_one_crashing_probe_leaves_the_other_readings(monkeypatch, tmp_path):
+    def crash(*_a, **_kw):
+        raise OverflowError("int too large to convert to float")
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(cli.quota, "probe_agy", crash)
+    response = cli.collect(cli.parse_harnesses(["agy", "opencode"]))
+    agy, opencode = (row.quota for row in response.readings)
+    assert (agy.can_review.value, agy.probe_ok) == ("unknown", False)
+    assert opencode.probe_ok and len(response.errors) == 1
+
+
 @pytest.mark.parametrize("smoke", [True, False])
 def test_doctor_host_snapshot_before_parallel_targets(tmp_path, smoke):
     calls = tmp_path / "calls"

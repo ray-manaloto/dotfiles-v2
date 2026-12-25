@@ -245,7 +245,7 @@ def run_capture(args: Sequence[str], env: Mapping[str, str], timeout: float) -> 
         return b"".join(chunks)
 
 
-def _failed(reason: str) -> EnvSmokeQuotaReading:
+def failed(reason: str) -> EnvSmokeQuotaReading:
     return EnvSmokeQuotaReading(
         can_review=EnvSmokeCanReview.UNKNOWN,
         may_try=True,
@@ -508,7 +508,7 @@ def probe_claude(
     ) as exc:
         err = sanitize_diagnostic(str(exc))
         logger.warning("claude_quota_probe_failed", error=err)
-        return _failed(f"claude usage failed: {err}")
+        return failed(f"claude usage failed: {err}")
 
 
 # -------------------------------------------------------------------------- codex
@@ -659,7 +659,7 @@ def probe_codex(
     ) as exc:
         err = sanitize_diagnostic(str(exc))
         logger.warning("codex_quota_probe_failed", error=err)
-        return _failed(f"codex rateLimits/read failed: {err}")
+        return failed(f"codex rateLimits/read failed: {err}")
 
 
 # ---------------------------------------------------------------------------- agy
@@ -770,7 +770,7 @@ def probe_agy(
     ) as exc:
         err = sanitize_diagnostic(str(exc))
         logger.warning("agy_quota_probe_failed", error=err)
-        return [_failed(f"agy usage failed: {err}")]
+        return [failed(f"agy usage failed: {err}")]
 
 
 # ----------------------------------------------------------------------- opencode
@@ -837,13 +837,13 @@ def parse_zcode_balance(log_dir: Path, *, now: datetime) -> EnvSmokeQuotaReading
     """Read the newest balance snapshot the desktop app logged; it is as old as its server time."""
     event = zcode_balance_event(log_dir)
     if event is None:
-        return _failed(f"no billing/balance rows in {log_dir}").model_copy(
+        return failed(f"no billing/balance rows in {log_dir}").model_copy(
             update={"may_try": False, "model": ZCODE_SMOKE_MODEL}
         )
     payload = event.get("payload")
     data = payload.get("data") if isinstance(payload, dict) else None
     if event.get("success") is not True or not isinstance(data, dict):
-        return _failed("newest billing/balance response was unsuccessful").model_copy(
+        return failed("newest billing/balance response was unsuccessful").model_copy(
             update={"may_try": False, "model": ZCODE_SMOKE_MODEL}
         )
     plans = [p for p in data.get("plans") or [] if isinstance(p, dict)]
@@ -851,6 +851,7 @@ def parse_zcode_balance(log_dir: Path, *, now: datetime) -> EnvSmokeQuotaReading
     windows: list[EnvSmokeQuotaWindow] = []
     active: list[EnvSmokeQuotaWindow] = []
     current: list[EnvSmokeQuotaWindow] = []
+    usable = False
     for balance in data.get("balances") or []:
         if not isinstance(balance, dict):
             continue
@@ -874,35 +875,37 @@ def parse_zcode_balance(log_dir: Path, *, now: datetime) -> EnvSmokeQuotaReading
         bal_expires = _epoch(balance.get("expires_at"))
         plan_ends = _epoch(plan.get("ends_at"))
         period_end = _epoch(balance.get("period_end"))
-        remaining_pct = (
-            100.0 * left / total
-            if total and left is not None
-            else (100.0 if left else 0.0)
-        )
         effective_expiry = (
             min(t for t in (bal_expires, plan_ends) if t is not None)
             if (bal_expires is not None or plan_ends is not None)
             else None
         )
         reset = iso_time(period_end) if period_end else iso_time(effective_expiry)
+        valid = effective_expiry is None or effective_expiry > now_s
+        spendable = valid and status == "active" and (left or 0) > 0
+        usable = usable or spendable
+        if left and not total:
+            continue  # units left, but no readable total: no percentage to show
+        remaining_pct = 100.0 * left / total if total and left else 0.0
         row = _window(name, remaining_pct, reset, _label(plan.get("name")))
         windows.append(row)
-        if effective_expiry is None or effective_expiry > now_s:
+        if valid:
             current.append(row)
-            if status == "active" and (left or 0) > 0:
-                active.append(row)
+        if spendable:
+            active.append(row)
     # Allowances add up, so the fullest one decides.
     best = max(active, key=lambda w: w.remaining_percent, default=None)
     server_time = iso_time(_epoch(data.get("server_time")))
     return _decide(
         windows,
-        [best] if best else current,
+        [best] if best else ([] if usable else current),
         model=ZCODE_SMOKE_MODEL,
         source="ZCode log",
         now=now,
         read_at=datetime.fromisoformat(server_time) if server_time else None,
-        blocked=None if active else "no active allowance with remaining units",
-        may_try=bool(active),
+        blocked=None if usable else "no active allowance with remaining units",
+        unread=usable and best is None,
+        may_try=usable,
     )
 
 
