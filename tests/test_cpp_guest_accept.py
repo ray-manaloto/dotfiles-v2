@@ -248,6 +248,45 @@ def test_cert_b2_accepts_shims_active_in_the_project_checkout(tmp_path: Path) ->
     )
 
 
+def test_cert_b2_accepts_only_declared_lazy_shims(tmp_path: Path) -> None:
+    """A lazy tool's shim exists before its install (#1427); an undeclared shim or a compiler driver stays stray."""
+    shims = tmp_path / "mise" / "shims"
+    shims.mkdir(parents=True)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name in ("lazytool", "orphan", "gcc"):
+        (shims / name).write_text("#!/bin/sh\n", encoding="utf-8")
+        (shims / name).chmod(0o755)
+    for tool in ("cut", "grep", "mktemp", "rm", "tr", "wc", "readlink", "cat", "jq"):
+        resolved = shutil.which(tool)
+        assert resolved, tool
+        (bindir / tool).symlink_to(resolved)
+    fake = bindir / "mise"
+    fake.write_text(
+        "#!/bin/bash\n"
+        'case "$*" in\n'
+        """'ls --current --json') echo '{"npm:@a/lazy":[{"installed":false,"source":{"path":"/c.toml"}}],"""
+        """"x":[{"installed":false,"source":null}]}' ;;\n"""
+        """'config get -f /c.toml tools."npm:@a/lazy".lazy_bins') echo '["lazytool", "gcc"]' ;;\n"""
+        "*) exit 1 ;;\nesac\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    probes = REPO / "docker/ubuntu/cpp-cert/ubuntu-probes.sh"
+    res = subprocess.run(
+        ["/bin/bash", str(probes), "--probes", str(tmp_path), "--only", "B2"],
+        cwd=tmp_path,
+        env={"PATH": f"{bindir}:{shims}", "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    line = next(ln for ln in res.stdout.splitlines() if ln.startswith("B2 "))
+    stray = line.split("stray shims:", 1)[1].split(";", 1)[0].split()
+    assert sorted(stray) == ["gcc", "orphan"], line
+
+
 def test_cert_b2_rejects_a_stale_worktree_path_recreated_inside_the_checkout(
     tmp_path: Path,
 ) -> None:

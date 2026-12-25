@@ -1,1 +1,2 @@
-mise-sanctioned-path: mise resolves to
+(pc:up and vm:up send the same task; images copy the same mise).
+mise-sanctioned-path: writable by this account:

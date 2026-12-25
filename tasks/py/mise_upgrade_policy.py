@@ -7,7 +7,7 @@ group in mise.toml is missing here or listed twice. Stdlib only: the workflow ru
   mise_upgrade_policy.py groups <scheduled|monthly|dispatch> [GLOB]   print `--group` arguments, one per line
   mise_upgrade_policy.py automerge BRANCH DIFF PATHS < PR_BODY    print `arm` or `hold: <reason>`
   mise_upgrade_policy.py check MISE_TOML [WORKFLOW]               exit 1 when the lists, mise.toml and the workflow disagree
-  mise_upgrade_policy.py rebase-ticked < PR_BODY                       exit 0 when the body's rebase box is ticked
+  mise_upgrade_policy.py rebase-ticked < PR_BODY_AND_COMMENTS          exit 0 when a rebase box in it is ticked
 """
 
 # ruff: noqa: T201 -- a CLI that prints its answer.
@@ -192,7 +192,7 @@ REBASE_MARKER = "<!-- mise rebase -->"
 
 
 def rebase_ticked(body):
-    """Whether a mise upgrade body has its rebase box ticked (mise 2026.12.14 upgrade_pr.rs `rebase_ticked`)."""
+    """Whether a ticked rebase box is in the text (mise upgrade_pr.rs `rebase_ticked`; a comment since 2026.12.16)."""
     return any(
         line.strip().startswith(("- [x] ", "- [X] ")) and REBASE_MARKER in line
         for line in body.splitlines()

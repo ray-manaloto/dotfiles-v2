@@ -28,6 +28,13 @@ run = "python3 -I -B tasks/py/sync_red.py --doctor"
 timeout = "60s"
 hint = "Wait for any running sync. Run `mise run sync:all` from the up-to-date main checkout to prove the head. A targeted retry cannot clear a failure. See `mise run doctor:explain sync-red`."
 
+# Asks pc for the route only; it never sends a message.
+[doctor.checks.sync-notice-route]
+description = "A failed sync can reach the owner's phone: pc's hw-notify and its topic exist, no current message failed to reach it, and the hourly check ended well in the last 12 hours (skipped in CI, repo scope, guests and hosts without local sync history)"
+run = "python3 -I -B tasks/py/tell_owner.py --doctor"
+timeout = "60s"
+hint = "Check that pc is reachable and `/usr/local/sbin/hw-notify` exists there (docs/pc-machine-bootstrap.md). An undelivered message is retried while the trouble lasts, and its `.unsent` marker in ~/.local/state/dotfiles-v2/notices goes away when a message gets through or the trouble is over. An overdue hourly check: run `python3 -I -B tasks/py/tell_owner.py --hourly` to see its error (it can send a due message)."
+
 # Warn-only until the C++-ready plan ends: reads the snapshot `mise run ready:table` stores and never probes (the row runs
 # inside the doctor that ready:table itself runs). Flip it with doctor_mode "fail" in assets/ready-table-policy.json.
 [doctor.checks.cpp-ready-table]

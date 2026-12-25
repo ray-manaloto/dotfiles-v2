@@ -151,7 +151,6 @@ def prepare(main, args):
             "args": args,
             "lockstep_hold": os.environ.get("DOTFILES_LOCKSTEP_HOLD", ""),
             "status": "prepared",
-            "report": True,
             "learn_verified": "--skip-learn-check" not in args,
             "review_receipt": load_receipts(
                 Path(
@@ -174,31 +173,6 @@ def prepare(main, args):
         check_handoff_data(json.dumps(record))
         write_json(path, record)
     return path
-
-
-def notify(record, path):
-    inventory = json.loads(output("hc", "ls", "--json"))
-    tabs = inventory if isinstance(inventory, list) else inventory["terminals"]
-    targets = [
-        tab["address"]
-        for tab in tabs
-        if tab.get("where", "").split(" / ")[-1] == "dotfiles-v2-lead-claude"
-        and tab.get("state") != "finished"
-    ]
-    if len(targets) != 1:
-        raise ValueError("could not identify the lead terminal")
-    # Exit 66: the lead is a Claude tab, so agent-send defers the file to agent-inbox
-    # (the shepherd relays it with SendMessage) instead of typing into the terminal.
-    sent = subprocess.run(
-        ["agent-send", targets[0], "--file", path],
-        check=False,
-        timeout=90,
-        stdin=subprocess.DEVNULL,
-    )
-    if sent.returncode == 66:
-        sys.stderr.write("lead notice deferred to agent-inbox (Claude tab)\n")
-    elif sent.returncode != 0:
-        raise subprocess.CalledProcessError(sent.returncode, sent.args)
 
 
 def finish(record, binary, log, path):
@@ -291,54 +265,36 @@ def finish(record, binary, log, path):
     doctor.check_returncode()
 
 
-def work(path, binary, report):
+def work(path, binary):
     with claim(path):
         record = json.loads(path.read_text())
         if record.get("lockstep_hold"):
             os.environ.setdefault("DOTFILES_LOCKSTEP_HOLD", record["lockstep_hold"])
-        if record["status"] == "success" and not record.get("notification_error"):
+        if record["status"] == "success":
             return 0
         with path.with_suffix(".log").open("a", buffering=1) as log:
             # This process exits after the handoff. Capture inherited child diagnostics too.
             os.dup2(log.fileno(), sys.stderr.fileno())
-            if record["status"] != "success":
-                try:
-                    # The parent's claim ends when its tab exits. Keep the checkout
-                    # protected for the lifetime of this worker, including --resume.
-                    with pr_finish.land_claim(Path(record["main"]), None):
-                        record["status"] = "running"
-                        write_json(path, record)
-                        print(f"Starting land #{record['pr']}", file=log)
-                        finish(record, binary, log, path)
-                except (
-                    OSError,
-                    ValueError,
-                    subprocess.SubprocessError,
-                    pr_finish.Fail,
-                ) as exc:
-                    print(f"Land failed: {exc}", file=log)
-                    record.update(status="failed", error=str(exc))
-                else:
-                    record.pop("error", None)
-                    record["status"] = "success"
-            if report:
-                record["notification_error"] = "pending"
+            try:
+                # The parent's claim ends when its tab exits. Keep the checkout
+                # protected for the lifetime of this worker, including --resume.
+                with pr_finish.land_claim(Path(record["main"]), None):
+                    record["status"] = "running"
+                    write_json(path, record)
+                    print(f"Starting land #{record['pr']}", file=log)
+                    finish(record, binary, log, path)
+            except (
+                OSError,
+                ValueError,
+                subprocess.SubprocessError,
+                pr_finish.Fail,
+            ) as exc:
+                print(f"Land failed: {exc}", file=log)
+                record.update(status="failed", error=str(exc))
+            else:
+                record.pop("error", None)
+                record["status"] = "success"
             write_json(path, record)
-            if report:
-                try:
-                    notify(record, path)
-                    record.pop("notification_error", None)
-                    write_json(path, record)
-                except (
-                    OSError,
-                    KeyError,
-                    ValueError,
-                    subprocess.SubprocessError,
-                ) as exc:
-                    record["notification_error"] = str(exc)
-                    print(f"Lead notification failed: {exc}", file=log)
-                    write_json(path, record)
-                    return 1
             return int(record["status"] != "success")
 
 
@@ -355,9 +311,9 @@ def main(mode, target, binary, *args):
             != Path(git(".", "rev-parse", "--show-toplevel")).resolve()
         ):
             raise ValueError("resume from the original main checkout")
-        return work(path, binary, bool(record.get("report")))
+        return work(path, binary)
     if mode == "worker":
-        return work(journal(target), binary, True)
+        return work(journal(target), binary)
     if mode != "start":
         raise ValueError("unknown landing mode")
     if not environment.get("PATH"):
@@ -422,20 +378,15 @@ def main(mode, target, binary, *args):
                         sys.stdout.write(trace.read())
                         break
             if current["status"] in {"prepared", "running"}:
-                current.update(
-                    status="failed", error=message, notification_error="pending"
-                )
+                current.update(status="failed", error=message)
                 write_json(path, current)
                 print(message, file=log)
                 sys.stderr.write(message + "\n")
-                notify(current, path)
-                current.pop("notification_error")
-                write_json(path, current)
                 return rc or 1
-            return int(
-                current["status"] != "success"
-                or bool(current.get("notification_error"))
-            )
+            if current["status"] != "success":
+                sys.stderr.write(f"Land failed: {current.get('error')}\n")
+                return 1
+            return 0
 
 
 if __name__ == "__main__":

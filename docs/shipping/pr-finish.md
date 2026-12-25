@@ -232,8 +232,8 @@ without worktree identity defers cleanup until it exits. An unreadable process t
 Shipkit checks again before removal. The watcher passes
 neither a terminal identity nor a force or learn override to `pr:land`.
 
-Under [D181](../decisions/decisions-log.md), a missing or stale review leaves the worktree in place. The watcher writes a lead notice under
-`$XDG_STATE_HOME/dotfiles-v2/land/<pr>.watch.md` and retries delivery on a later tick if needed. The review must
+Under [D181](../decisions/decisions-log.md), a missing or stale review leaves the worktree in place. The watcher logs the reason and writes it to
+`$XDG_STATE_HOME/dotfiles-v2/land/<pr>.watch.md`. The review must
 match the pinned plan and have a finished outcome dated at or after the PR's first commit. Check the notice and
 record the missing review before retrying. If the post-land doctor fails, check main and the sync result before
 recovering. The worktree may already be gone.

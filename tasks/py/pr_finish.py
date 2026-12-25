@@ -2136,6 +2136,9 @@ def _finish(args, proposals: list, local: str = "") -> int:
     if local and not args.dry_run:
         # Project land removes the caller's worktree. Keep a valid cwd for the final gh read.
         os.chdir(PROJECT_ROOT)
+    elif not guest and not args.dry_run:
+        # The sync that pr:land starts runs its own doctor: a cwd in the removed worktree reads as an orphan (#1164).
+        os.chdir(main_root)
     try:
         land = mise_run("pr:land", "--pr", str(args.pr))
         land += ["--skip-learn-check"] if skip_learn else []
@@ -2187,7 +2190,6 @@ def _finish(args, proposals: list, local: str = "") -> int:
             f"would print the merge sha and `git -C {main_root}` branch/head after land"
         )
         return 0
-    os.chdir(main_root)  # the worktree is gone after land
     final = gh_json(
         ["pr", "view", str(args.pr), "-R", repo["name"], "--json", "state,mergeCommit"]
     )

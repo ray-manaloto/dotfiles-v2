@@ -104,7 +104,8 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   removed when mise builds the provider's PATH. With the global config disabled for the tools group,
   the remaining shim has no selected uv version. A dry run only prints the command. To test resolution,
   run `mise deps upgrade uv-lock` in a disposable checkout with the workflow's environment.
-- **Rebase boxes.** Every pull request mise opens ends with a rebase box. Each scheduled run first redoes, one
+- **Rebase boxes.** Every pull request mise opens has a rebase box: at the end of its description, or in a comment
+  by the App since mise 2026.12.16. The workflow reads both. Each scheduled run first redoes, one
   `mise upgrade --pr --pr-rebase <number>` each, every open pull request of this App whose box is ticked, then
   runs the groups (owner ruling 2026-12-19, "Hourly run honors ticked boxes"). The owner can also dispatch the
   workflow with `rebase: <number>`. There is no `pull_request` trigger, so editing a pull request never starts a

@@ -582,10 +582,12 @@ def agy_install_archive(
     return _run([agy, "plugin", "install", str(dest)])
 
 
-def agy_state(agy: str) -> set[str]:
+def agy_state(agy: str) -> dict[str, bool]:
+    """Enabled plugins; False for a copy from Claude (same rule as `agy_source` in native_health.jq)."""
     rows = _json([agy, "plugin", "list", "--json"])
     return {
-        str(r.get("name"))
+        str(r.get("name")): r.get("source") != "claude-code"
+        or r.get("name") == "skills"
         for r in (rows if isinstance(rows, list) else [])
         if isinstance(r, dict) and r.get("enabled") is not False
     }
@@ -886,7 +888,7 @@ def _unreachable_note(mp: str) -> str:
 def _sync_agy(spec: dict, host: dict, agy: str, state: Any) -> list[str]:
     log: list[str] = []
     for name, target in spec.get("plugins", {}).items():
-        if name in state or not _applies(spec, name, host):
+        if state.get(name) or not _applies(spec, name, host):
             continue
         # sync is reachable without doctor validation: a malformed target must FAIL with its
         # manifest error, never reach `agy plugin install <stringified dict>` (#271 F1).
@@ -903,6 +905,12 @@ def _sync_agy(spec: dict, host: dict, agy: str, state: Any) -> list[str]:
             rc, out = _run([agy, "plugin", "install", str(target)])
             label = f"agy plugin install {target}"
         log.append(_result(label, rc, out))
+        if rc == 0 and name in state:
+            # agy keeps the claude-code record until an uninstall; the install above proved the source works.
+            rc, out = _run([agy, "plugin", "uninstall", name])
+            log.append(_result(f"agy plugin uninstall {name}", rc, out))
+            if rc == 0:
+                log += _sync_agy({"plugins": {name: target}}, host, agy, {})
     return log
 
 
@@ -1026,9 +1034,9 @@ def check(
         spec = manifest[name]
         if name == "agy":
             errors += [
-                f"agy plugin missing/disabled: {n}"
+                f"agy plugin missing/disabled or imported from Claude: {n}"
                 for n in spec.get("plugins", {})
-                if n not in state and _applies(spec, n, host)
+                if not state.get(n) and _applies(spec, n, host)
             ]
             continue
         have, mps, *rest = state

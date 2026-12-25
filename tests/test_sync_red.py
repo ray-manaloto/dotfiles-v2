@@ -1,4 +1,4 @@
-"""The red-sync merge gate (#939): the verdict, the lead-flag gate and the once-per-run notice."""
+"""The red-sync merge gate (#939): the verdict, the lead-flag gate and the owner notice."""
 
 from __future__ import annotations
 
@@ -206,38 +206,50 @@ def test_lead_flag_needs_the_current_red_run_and_a_real_reason(tmp_path):
     assert ok and "RED-SYNC OVERRIDE" in line and "r1" in line and REASON in line
 
 
-def test_notice_goes_out_once_per_red_run(tmp_path):
-    state = seed(tmp_path)
-    sent: list[str] = []
+def test_the_owner_hears_the_second_failure_of_a_commit_once_and_the_recovery(tmp_path):
     red = receipt("r1", "failed", 1, pc="failed", mac="ok")
     log = tmp_path / "pc.log"
-    log.write_text("PASS a\nFAIL mise-lock-fresh: boom\n")
-    red["targets"]["pc"]["log"] = str(log)
-    assert sr.notify_red(red, state, lambda p: sent.append(p) or "sent") == "sent"
-    assert (
-        sr.notify_red(red, state, lambda p: sent.append(p) or "sent")
-        == "already notified"
+    log.write_text(
+        "FAIL /some/path x\nFAIL mise-lock-fresh: boom token\nFAIL later: x\n"
     )
-    assert len(sent) == 1
-    body = Path(sent[0]).read_text()
-    assert "r1" in body and "pc (rc=1)" in body and "FAIL mise-lock-fresh" in body
-    assert "mise run sync:all`" in body
-    # ok, held-only and non-main runs never page
+    rollout = {"status": "failed", "rc": 1, "failed_steps": ["pc:sync"]}
+    red["targets"]["pc"].update(log=str(log), rollout=rollout)
+    state = seed(tmp_path, red)
+    sent: list[str] = []
+
+    def send(text: str) -> str:
+        sent.append(text)
+        return "sent"
+
+    green = receipt("r9", "ok", 9, **BASE_OK)
+    assert sr.notify_red(red, state, send) == "first failure"
+    assert sr.notify_red(green, state, send) == "nothing new"  # nobody was told
+    seed_more = state / "receipts" / "r2.json"
+    seed_more.write_text(json.dumps({**red, "run_id": "r2"}))
+    assert sr.notify_red(red, state, lambda _: "not sent: x") == "not sent: x"
+    assert sr.notify_red(red, state, send) == "sent"  # the undelivered one is retried
+    assert sr.notify_red(red, state, send) == "nothing new"
+    assert sent[0].endswith(
+        "pc: step pc:sync rc=1, first FAIL in the log: mise-lock-fresh"
+    )
     for quiet in (
-        receipt("r2", "ok", 2),
+        {**green, "explicit_targets": True},
         receipt("r3", "failed", 3, ref="wt/x", pc="failed"),
     ):
-        assert sr.notify_red(quiet, state, lambda p: "sent") == "not red"
+        assert sr.notify_red(quiet, state, send) == "not red"
+    assert sr.notify_red(green, state, send) == "sent" and "good again" in sent[1]
+    assert sr.notify_red(green, state, send) == "nothing new" and len(sent) == 2
 
 
-def test_a_notice_that_did_not_get_through_is_retried(tmp_path):
-    state = seed(tmp_path)
-    red = receipt("r1", "failed", 1, pc="failed")
-    assert (
-        sr.notify_red(red, state, lambda p: "not sent: no lead tab")
-        == "not sent: no lead tab"
-    )
-    assert sr.notify_red(red, state, lambda p: "sent") == "sent"
+def test_failures_before_a_good_sync_do_not_count(tmp_path):
+    """A crash before the commit is known records sha "unknown", so two of them can be unrelated."""
+    crash = {**receipt("r3", "failed", 3), "sha": "unknown", "error": "x"}
+    old = {**crash, "run_id": "r1", "finished_unix_ns": 1}
+    state = seed(tmp_path, old, receipt("r2", "ok", 2, **BASE_OK), crash)
+    assert sr.notify_red(crash, state, lambda _: "sent") == "first failure"
+    again = {**crash, "run_id": "r4", "finished_unix_ns": 4}
+    (state / "receipts" / "r4.json").write_text(json.dumps(again))
+    assert sr.notify_red(again, state, lambda _: "sent") == "sent"
 
 
 def test_a_newer_failure_replaces_the_old_red_run(tmp_path):
@@ -256,17 +268,6 @@ def test_an_explicit_target_list_does_not_prove_discovery(tmp_path):
     crashed = {**receipt("r1", "failed", 1), "error": "discovery failed"}
     explicit = {**receipt("r2", "ok", 2, **BASE_OK), "explicit_targets": True}
     assert kind(seed(tmp_path, crashed, explicit)) == "red"
-
-
-def test_a_failed_notice_write_releases_the_marker(tmp_path):
-    state = seed(tmp_path)
-    (state / "notified" / "r1.md").mkdir(
-        parents=True
-    )  # the notice file cannot be written
-    out = sr.notify_red(
-        receipt("r1", "failed", 1, pc="failed"), state, lambda p: "sent"
-    )
-    assert out.startswith("not sent") and not (state / "notified" / "r1.json").exists()
 
 
 def test_only_the_rollout_verdict_gates_a_merge(tmp_path):

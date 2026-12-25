@@ -333,14 +333,6 @@ last_reviewed = "2026-11-24"
 kb_indexed = false
 
 [[references]]
-repo = "shunk031/dotfiles"
-url = "https://github.com/shunk031/dotfiles"
-category = "mise-bootstrap"
-why_tracked = "Automated dotfiles bootstrap and CI verification."
-last_reviewed = "2026-11-24"
-kb_indexed = false
-
-[[references]]
 repo = "Dicklesworthstone/destructive_command_guard"
 url = "https://github.com/Dicklesworthstone/destructive_command_guard"
 category = "ai-harnesses"
