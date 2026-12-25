@@ -66,7 +66,8 @@ def codex(step: dict, damage: str, patch: str, base: str) -> int:
     }
     text = LOG.read_text().replace('"@VERDICT@"', json.dumps(review))
     text = text.replace("@THREAD@", thread).replace("@CWD@", cwd)
-    text = text.replace('"@DIFF@"', json.dumps(patch)).replace("@BASE@", base)
+    # The patch goes in last: a changed file may hold one of these marks itself.
+    text = text.replace("@BASE@", base).replace('"@DIFF@"', json.dumps(patch))
     if damage == "declined":
         text = text.replace('"status": "failed"', '"status": "declined"')
     if damage == "two verdicts":

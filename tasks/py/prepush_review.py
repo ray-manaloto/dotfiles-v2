@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 TASKS = Path(__file__).resolve().parents[1]
+GIT_TIMEOUT_S = 60
 CODEX_TIMEOUT_S = 600
 # Built-in /code-review. Keep CLAUDE_LEVEL equal to `review.level` in .claude/code-review/eval/config.yaml (doctor check
 # review-md-eval), so the eval measures this exact reviewer.
@@ -37,6 +38,7 @@ CLAUDE_BLOCKER = re.compile(r"\W*BLOCKER\b\W*:")
 JSON_FENCE = re.compile(r"```json[ \t]*\n(.*?)\n[ \t]*```", re.S)
 AUTHOR_MAIL = {"noreply@openai.com": "codex", "noreply@anthropic.com": "claude"}
 WHO = "pr:review-prepush"
+WITHHELD = "(text withheld: it may quote a secret; the receipt names the session log)"
 
 
 class Unproven(Exception):
@@ -53,15 +55,8 @@ def say(text: str, err: bool = False) -> None:
 
 
 def git(root: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(root), *args],
-        capture_output=True,
-        text=True,
-        errors="replace",
-        check=False,
-        stdin=subprocess.DEVNULL,
-    )
-    return proc.stdout.strip() if proc.returncode == 0 else ""
+    code, out, _ = launch(["git", *args], root, GIT_TIMEOUT_S)
+    return "" if code else out.strip()
 
 
 def resolve_base(root: Path, explicit: str) -> str:
@@ -131,11 +126,9 @@ def public(root: Path, text: str) -> str:
     """Text for the PR: one line, no local paths, no secret."""
     text = " ".join(text.replace(f"{root}/", "").split())
     if withheld(text):
-        return (
-            "(text withheld: it may quote a secret; the receipt names the session log)"
-        )
+        return WITHHELD
     # Any home folder and tailnet name: a review in a guest may quote those of the Mac. Not this repository's unix/home/.
-    private = r"(?:/Users|(?<![\w.-])/home)/[^/\s`'\"]+|[\w.-]+\.ts\.net\b"
+    private = r"(?:/Users|(?<!unix)/home)/[^/\s`'\"]+|[\w.-]+\.ts\.net\b"
     return re.sub(private, "~", text)
 
 
@@ -160,8 +153,8 @@ def rows(text: str) -> list[dict]:
 
 def need_patch(root: Path, merge_base: str, shown: list[str]) -> None:
     """The proof of reading: a command's output held the patch header of a file that this branch changed."""
-    patch = git(root, "diff", merge_base, "HEAD").splitlines()
-    wanted = {x for x in patch if x.startswith("diff --git ")}
+    patch = git(root, "diff", "--no-ext-diff", "--no-textconv", merge_base, "HEAD")
+    wanted = {x for x in patch.splitlines() if x.startswith("diff --git ")}
     seen = {x for text in shown for x in text.splitlines()}
     need(wanted & seen, "its log does not show that it read the diff")
 
@@ -452,8 +445,12 @@ def load_rounds(path: Path) -> list[dict]:
     """Earlier rounds. A damaged receipt, or one of the two-reviewer version, only costs a new review."""
     try:
         rounds = json.loads(path.read_text(encoding="utf-8"))["rounds"]
-        return [r for r in rounds if "passes" in r]
-    except (OSError, ValueError, LookupError, TypeError):
+        rounds = [r for r in rounds if "passes" in r]
+        for r in rounds:  # one that lacks a field fails here, not later
+            _ = [r[k] for k in ("key", "tree", "stopped", "recheck", "findings")]
+            comment(r, r, "")
+        return rounds
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
         return []
 
 
@@ -480,6 +477,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--comment", metavar="SHA", help="only write the PR comment for this commit"
     )
+    ap.add_argument(
+        "--open-blocker",
+        action="store_true",
+        help="only exit 3 if a blocker is still open",
+    )
     for ai in REVIEWERS:
         ap.add_argument(f"--{ai}-bin", default=ai, help=f"{ai} executable (tests)")
     args = ap.parse_args(argv)
@@ -500,7 +502,7 @@ def main(argv: list[str] | None = None) -> int:
     rounds = load_rounds(path)
     merge_base = git(root, "merge-base", base_sha, head) if base_sha else ""
     key = f"{tree}:{merge_base or 'none'}"
-    rnd = next((r for r in rounds if r["key"] == key), None)
+    rnd = next((r for r in rounds[::-1] if r["key"] == key), None)
     if (rnd is None or rnd["status"] != "reviewed") and rounds and base == "main":
         proof = runpy.run_path(str(TASKS / "py/pr_ship_receipts.py"))
         # The same PR diff after a clean merge of main keeps its review.
@@ -509,30 +511,47 @@ def main(argv: list[str] | None = None) -> int:
     if args.comment:
         # main may have moved since the review, and the key with it.
         rnd = rnd or next((r for r in rounds[::-1] if r["tree"] == tree), None)
-        stopped = rnd and next((r for r in rounds if r["key"] == rnd["recheck"]), None)
+        stops = [
+            r for r in rounds if rnd and r["stopped"] and r["key"] == rnd["recheck"]
+        ]
+        stopped = stops[-1] if stops else None
         with contextlib.suppress(FileNotFoundError):
             waived = json.loads((path.parent / f"no-ai-{head}.json").read_bytes())
             note = f"**Not reviewed** (`pr:ship --no-ai`, commit {head}): "
-            note += waived["reason"]
+            note += public(root, waived["reason"])
             if rnd and rnd["open_findings"]:  # found before the owner waived it
                 note += "\n\n" + comment(rnd, stopped, head)
             return post(root, branch, head, note)
         return post(root, branch, head, comment(rnd, stopped, head))
+    # Open: found in this tree (the merge base may have moved) or by the last review, and not answered.
+    last = reviewed[-1] if reviewed else None
+    same = [r for r in rounds if r["tree"] == tree]
+    held = next((r for r in (rnd, *same, last) if r and r["findings"]), None)
+    if args.open_blocker:
+        return 3 if held else 0
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         say(
             f"{WHO}: tracked files have uncommitted changes; commit them first (the review must see the tree being pushed)",
             err=True,
         )
         return 3
-    last = reviewed[-1] if reviewed and reviewed[-1]["stopped"] else None
-    held = rnd if rnd and rnd["findings"] else last
-    if args.answer and held:
-        held.update(answer=public(root, args.answer), findings=[])
+    rules = git(root, *spec, f"{base_sha}:REVIEW.md")
+    if rnd and not rnd["findings"]:
+        fresh = rnd["status"] == "reviewed" and rnd.get("rules") == rules
+        rnd = rnd if fresh else None
+    answer = public(root, args.answer) if args.answer.strip() else ""
+    # Without an open one, the answer of the last stop can still be corrected: it is public.
+    target = held or (last if last and last["stopped"] else None)
+    if target and answer:
+        target.update(answer=answer, findings=[])
         write_receipt(path, branch, rounds)
-    elif args.answer:
+    elif held and held["tree"] == tree:
+        rnd = held
+    elif answer:
         say(f"{WHO}: no blocker to answer", err=True)
-    if rnd is None or rnd["status"] != "reviewed":
+    if rnd is None:
         rnd = {"key": key, "tree": tree, "base": base_sha, "stopped": False}
+        rnd["rules"] = rules
         # The tree of the last stop. It is carried on, because the review after it may never have reached the PR.
         rnd["recheck"] = reviewed[-1]["recheck"] if reviewed else ""
         why = "" if merge_base else f"cannot resolve base {base!r}"
@@ -544,10 +563,16 @@ def main(argv: list[str] | None = None) -> int:
         else:
             binaries = {ai: getattr(args, f"{ai}_bin") for ai in REVIEWERS}
             rnd.update(review(root, base_sha, merge_base, binaries))
-        blockers = [f for f in rnd["open_findings"] if f["priority"] == "P0"]
-        if blockers and not last:
+        # Which blocker it is: not its line, which moves with every edit. One in other words stops once more.
+        same_as = ("priority", "file", "title")
+        answered = [f for r in rounds if r.get("answer") for f in r["open_findings"]]
+        known = [[f[k] for k in same_as] for f in answered if f["title"] != WITHHELD]
+        found = [f for f in rnd["open_findings"] if f["priority"] == "P0"]
+        blockers = [f for f in found if [f[k] for k in same_as] not in known]
+        # The review of a fix does not stop the push again.
+        if blockers and not (last and last["findings"]):
             rnd.update(stopped=True, findings=blockers, recheck=key)
-        rounds = [r for r in rounds if r["key"] != key] + [rnd]
+        rounds = [r for r in rounds if r["key"] != key or r.get("answer")] + [rnd]
         try:
             write_receipt(path, branch, rounds)
         except OSError:
@@ -564,7 +589,7 @@ def main(argv: list[str] | None = None) -> int:
     if rnd["findings"]:
         say(
             f"{WHO}: STOPPED by {len(rnd['findings'])} blocker(s): fix and commit, or say why it is wrong with "
-            "`pr:ship --blocker-answer '<why>'`. The next review does not stop the push again.",
+            "`pr:ship --blocker-answer '<why>'`. The review of a fix does not stop the push again.",
             err=True,
         )
         return 3

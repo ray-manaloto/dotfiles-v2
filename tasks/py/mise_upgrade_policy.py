@@ -90,6 +90,8 @@ RISKY_FILES = [
     "unix/home/.codex/rules/*",
     "unix/home/.config/dcg/*",
     "unix/home/*hook*",
+    "unix/home/.config/mise/config.toml",  # both register git and Claude hooks
+    "unix/home/.config/mise/config.macos.toml",
     "unix/home/.config/mise/tasks/host/trust",
     "unix/home/.local/bin/dotfiles-sanctioned",
     ".betterleaks.toml",
