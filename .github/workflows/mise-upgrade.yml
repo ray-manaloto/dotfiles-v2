@@ -240,9 +240,9 @@ jobs:
               # in mise: anyone can comment on a public pull request.
               if ! comments="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${number}/comments?per_page=100" \
                 --jq '.[] | select(.user.login == (env.APP_LOGIN | ltrimstr("app/")) + "[bot]") | .body' </dev/null)"; then
-                echo "cannot read the comments of #${number}, so its rebase box was not checked" >&2
+                echo "cannot read the comments of #${number}, so only the box in its description was checked" >&2
                 rc=1
-                continue
+                comments=""
               fi
               if { printf '%s' "${body}" | base64 -d; printf '\n%s\n' "${comments}"; } |
                 python3 -I -B tasks/py/mise_upgrade_policy.py rebase-ticked; then

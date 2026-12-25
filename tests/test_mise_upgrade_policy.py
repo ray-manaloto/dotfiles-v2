@@ -114,8 +114,16 @@ BOX = "- [{}] <!-- mise rebase --> Tick to have mise redo this pull request\n"
         ("No box.", "upgrade[bot]", BOX.format(" "), False, 0),
         ("No box.", "stranger", BOX.format("x"), False, 0),
         ("No box.", "", "", False, 1),
+        (BOX.format("x"), "", "", True, 1),
     ],
-    ids=["description", "comment", "unticked", "someone-else", "unreadable"],
+    ids=[
+        "description",
+        "comment",
+        "unticked",
+        "someone-else",
+        "unreadable",
+        "description-unreadable-comments",
+    ],
 )
 def test_a_ticked_rebase_box_is_read_in_both_places(
     tmp_path, body, author, comment, redone, code
