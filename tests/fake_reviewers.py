@@ -2,7 +2,8 @@
 
 Call N of an AI plays step N of its plan (the last step repeats). A step is `{"findings": [[priority, title, line], ...]}` plus
 an optional `"damage"`: what is wrong with this review. The Codex log is a real 0.179.0 session log (ids and paths replaced); the
-limit replies are real ones of 0.180.0 and the Claude events have the shape of 2.1.358.
+limit replies are real ones of 0.180.0 and Claude's answer and
+session log have the shape of 2.1.358 with `--output-format json`.
 """
 
 import json
@@ -18,6 +19,8 @@ LIMIT = (
     "You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits "
     "or try again at Dec 26th, 2026 4:01 PM."
 )
+# How `--output-format stream-json` ends the same review: no list, so it cannot count.
+PROSE = "Followed REVIEW.md from the default branch at 1.\n\n1 finding:\n\n1. REVIEW.md `a.py:1`: BLOCKER: x"
 SEVERITY = {0: "important", 1: "important", 2: "pre_existing", 3: "nit"}
 
 
@@ -92,7 +95,7 @@ def codex(step: dict, damage: str, patch: str, base: str) -> int:
     return int(damage in ("limit", "limit in the middle", "crash"))
 
 
-def claude(step: dict, damage: str, patch: str) -> int:
+def claude(step: dict, damage: str, patch: str, args: list[str]) -> int:
     findings = [
         {
             "file": "a.py",
@@ -108,7 +111,7 @@ def claude(step: dict, damage: str, patch: str) -> int:
         "type": "result",
         "is_error": False,
         "local_command": "review",
-        "result": "I reviewed it and it is fine." if damage == "prose" else text,
+        "result": PROSE if damage == "prose" else text,
         "total_cost_usd": 0.65,
     }
     if damage == "a skill ran":
@@ -116,16 +119,19 @@ def claude(step: dict, damage: str, patch: str) -> int:
     if damage in ("limit", "limit in the middle"):
         result |= {"is_error": True, "result": "You've hit your usage limit"}
     read = {"type": "tool_result", "tool_use_id": "t", "content": patch}
-    events = [
-        {"type": "system", "subtype": "init"},
+    log = [
+        {"type": "user", "message": {"role": "user", "content": "the prompt"}},
+        {"type": "assistant", "message": {"content": [{"type": "tool_use"}]}},
         {"type": "user", "message": {"role": "user", "content": [read]}},
-        result,
     ]
-    if damage == "limit":
-        del events[1]
-    if damage == "cut off":
-        del events[2]
-    show(events)
+    session = args[args.index("--session-id") + 1]
+    folder = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects/p" / session
+    if damage not in ("limit", "no log"):
+        (folder / "subagents").mkdir(parents=True)
+        text = "".join(json.dumps(e) + "\n" for e in log)
+        (folder / "subagents/agent-1.jsonl").write_text(text)
+    if damage != "cut off":
+        show([result])
     return int(damage == "crash")
 
 
@@ -158,7 +164,7 @@ def main() -> int:
     patch = " 1 file changed" if damage == "never read the diff" else shown.stdout
     if home.name == "codex":
         return codex(step, damage, patch, args[-1])
-    return claude(step, damage, patch)
+    return claude(step, damage, patch, args)
 
 
 if __name__ == "__main__":

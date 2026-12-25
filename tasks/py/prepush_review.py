@@ -222,13 +222,14 @@ def run_claude(
     settings = json.dumps({"env": {"CLAUDE_CODE_SUBAGENT_MODEL": CLAUDE_MODEL}})
     prompt = f"/review {CLAUDE_LEVEL} {merge_base}..{git(root, 'rev-parse', 'HEAD')}"
     args = [binary, "-p", prompt, "--model", CLAUDE_MODEL, "--settings", settings]
-    args += ["--output-format", "stream-json", "--verbose", "--no-session-persistence"]
+    # Only `json` ends in the findings list: `stream-json` turns it into prose. The session log then shows what was read.
+    session = str(uuid.uuid4())
+    args += ["--output-format", "json", "--session-id", session]
     # Reading commands only: no edits, no MCP servers, and no code of the branch in the real home folder (#1274).
     args += ["--tools", "Bash,Read,Grep,Glob", "--strict-mcp-config"]
     args += ["--permission-mode", "dontAsk"]
     code, text, err = launch(args, root, CLAUDE_TIMEOUT_S)
-    events = rows(text)
-    out = events[-1] if events else {}
+    out = json.loads(text) if text.strip() else {}
     ok = not code and out.get("type") == "result" and out.get("is_error") is False
     need(ok, failure(f"{err} {out.get('result')}", code))
     # Only the built-in review reports this; a skill or prompt run is not this review.
@@ -236,14 +237,13 @@ def run_claude(
     found = parse_claude_result(str(out.get("result") or ""), root)
     if found is None:
         raise Unproven("its text has no findings list")
-    blocks = [
-        block
-        for event in events
-        if event["type"] == "user"
-        for block in event["message"]["content"]
-        if isinstance(block, dict) and block.get("type") == "tool_result"
-    ]
-    need_patch(root, merge_base, [str(b.get("content")) for b in blocks])
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    logs = home.glob(f"projects/*/{session}/subagents/*.jsonl")
+    log = [r for x in logs for r in rows(x.read_text("utf-8", errors="replace"))]
+    said = [r["message"]["content"] for r in log if r["type"] == "user"]
+    blocks = [b for c in said if isinstance(c, list) for b in c]
+    ran = [b for b in blocks if b["type"] == "tool_result"]
+    need_patch(root, merge_base, [str(b.get("content")) for b in ran])
     keys = ("total_cost_usd", "duration_ms", "modelUsage")
     return found, {k: out[k] for k in keys if k in out}
 

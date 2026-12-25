@@ -52,6 +52,7 @@ def _isolated(monkeypatch, tmp_path):
     for key, val in GIT_ENV.items():
         monkeypatch.setenv(key, val)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))
 
 
 def readings(monkeypatch, codex: str = "yes", claude: str = "yes") -> None:
@@ -202,6 +203,7 @@ ONLY = {
     A: {
         "a skill ran": "the built-in /code-review did not run",
         "cut off": "failed (exit 0)",
+        "no log": "does not show that it read the diff",
         "prose": "no findings list",
     },
 }
@@ -278,6 +280,7 @@ def test_the_reviewers_run_read_only_on_the_resolved_base(repo, tmp_path):
     (said,) = calls(tmp_path, A)
     assert said.startswith(f"-p /review high {base}..{head} --model claude-opus-5-6 ")
     assert '"CLAUDE_CODE_SUBAGENT_MODEL": "claude-opus-5-6"' in said
+    assert "--output-format json --session-id " in said
     assert "--tools Bash,Read,Grep,Glob --strict-mcp-config" in said
     assert said.endswith("--permission-mode dontAsk")
     assert last(repo)["passes"][1]["usage"] == {"total_cost_usd": 0.65}
