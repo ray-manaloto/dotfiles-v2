@@ -20,7 +20,6 @@ import lease
 import lockstep_sync
 import pr_finish
 import pr_land_handoff
-import sync_red
 
 import agents_launch
 import mise_staging_prune
@@ -195,17 +194,11 @@ def occupied(tree: Path, slug: str) -> bool:
 
 
 def flag_lead(pr: int, reason: str) -> None:
-    """Keep a private notice if the lead is away. Retry delivery, not a confirmed notification."""
+    """Log the reason and keep it in the PR's private notice file."""
     text = f"sync:watch: PR #{pr} needs the lead. {reason}\n"
     sys.stderr.write(text)
     try:
-        notice = pr_land_handoff.journal(pr).with_suffix(".watch.md")
-        sent = notice.with_suffix(".sent")
-        if sent.is_file() and sent.read_text() == text:
-            return
-        notice.write_text(text)
-        if sync_red.notify_lead(str(notice)) == "sent":
-            sent.write_text(text)
+        pr_land_handoff.journal(pr).with_suffix(".watch.md").write_text(text)
     except (OSError, ValueError):
         sys.stderr.write(f"sync:watch: could not persist lead notice for #{pr}\n")
 

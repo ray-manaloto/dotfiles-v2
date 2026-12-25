@@ -53,6 +53,10 @@ if [[ ${usage_scheduled:-false} == "true" ]]; then
 		exit 0
 	fi
 	scheduled=(--scheduled)
+	# Every hour, before the due gate and its lock: a silent peer or failed scheduled workflow (docs/shipping/lockstep-sync.md).
+	if [[ ${target} != vm && ${usage_dry_run:-false} != "true" ]]; then
+		python3 -I -B "${lib_dir}/../../../../../tasks/py/tell_owner.py" --hourly || echo "maintenance:daily: tell_owner --hourly failed" >&2
+	fi
 fi
 
 # The Mac/VM pitchfork cron and the pc systemd timer fire hourly; the runner decides whether a run is due.

@@ -1561,8 +1561,8 @@ def publish_receipt(receipt: dict) -> None:
         import sync_red
 
         outcome = sync_red.notify_red(receipt, state)
-        if outcome not in {"not red", "already notified"}:
-            sys.stderr.write(f"sync:all: red sync notice for the lead: {outcome}\n")
+        if outcome not in {"not red", "nothing new"}:
+            sys.stderr.write(f"sync:all: owner notice for this sync: {outcome}\n")
 
 
 def verdicts(res: dict) -> str:

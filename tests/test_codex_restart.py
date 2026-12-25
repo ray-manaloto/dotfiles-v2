@@ -38,19 +38,15 @@ elif cmd == "lsof":
         print("n" + str(path))
 elif args[0] == "ls" and cmd == "herdr-app":
     write({"spaces": [{"id":"space","tabs":[{"id":"old","name":"task","terminals":[{"terminal":"t1"}]},
-                                             {"id":"lead","name":"dotfiles-v2-lead-claude","terminals":[{"terminal":"t45n"}]}]}]})
+                                             {"id":"other","name":"other","terminals":[{"terminal":"t9"}]}]}]})
 elif args[0] == "ls":
     write({"terminals":[{"address":"t1","agent":"claude" if case == "other" else "codex"}]})
 elif args[0] == "get":
-    if args[1] == "t45n":
-        if case == "no-lead": sys.exit(3)
-        write({"status":{"app":"claude-code"}, "labels":{"herdr.space":"space","herdr.tab":"lead"}})
-    else:
-        busy = case.startswith("working") and not has("waited")
-        state = "working" if busy or case=="working-timeout" else "idle"
-        argv = ["codex", "--no-daemon"] if case=="no-id" else ["codex","resume",os.environ["RESTART_UUID"],"--no-daemon","-m","model","-c","a=b","-C",str(root)]
-        write({"state":"finished" if has("quit") else "live", "status":{"state":state,"app":"codex"},
-               "cwd":str(root),"foreground":{"pid":101 if case=="fresh" else 100,"argv":argv,"cwd":str(root)}})
+    busy = case.startswith("working") and not has("waited")
+    state = "working" if busy or case=="working-timeout" else "idle"
+    argv = ["codex", "--no-daemon"] if case=="no-id" else ["codex","resume",os.environ["RESTART_UUID"],"--no-daemon","-m","model","-c","a=b","-C",str(root)]
+    write({"state":"finished" if has("quit") else "live", "status":{"state":state,"app":"codex"},
+           "cwd":str(root),"foreground":{"pid":101 if case=="fresh" else 100,"argv":argv,"cwd":str(root)}})
 elif args[0] == "wait":
     touch("waited")
 elif args[0] == "send":
@@ -127,7 +123,6 @@ def _fixture(case, tmp_path, monkeypatch):
     ("case", "rc"),
     [
         ("idle", 0),
-        ("no-lead", 0),
         ("no-stale", 0),
         ("repair-left-findings", 0),
         ("repair-fails", 1),

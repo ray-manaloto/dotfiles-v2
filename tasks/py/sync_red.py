@@ -7,8 +7,8 @@ the runner is active, so a recovery sync can finish its own checks.
 
 from __future__ import annotations
 
-import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -18,11 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lockstep_sync
 import sync_watch
+import tell_owner
 
-LEAD_TAB = "dotfiles-v2-lead-claude"
 MIN_REASON = 20
+FAIL_ROW = re.compile(r"^FAIL +([a-z][a-z0-9_-]{1,59})(?::|\s|$)", re.MULTILINE)
 FULL_SYNC = "run `mise run sync:all` from the up-to-date main checkout"
-ROW_LIMIT = 5
 DISPATCHER = "<dispatcher>"
 
 REVERT_HINT = (
@@ -257,116 +257,63 @@ def gate(
     return False, refusal(v)
 
 
-# --- the lead notice ----------------------------------------------------------------------------------------
+# --- the owner notice ---------------------------------------------------------------------------------------
 
 
-def failing_rows(receipt: dict) -> list[str]:
+def first_errors(receipt: dict) -> list[str]:
+    """One line per failed target: the rollout step that failed, then the name of the first FAIL row in its log.
+
+    The row comes second and is labelled: the log also holds health rows, which can be unrelated. Only a plain check
+    name is taken, because the message passes through a public service and the rest of the row is free text."""
     rows: list[str] = []
     for name in failed_targets(receipt):
         res = receipt["targets"][name]
-        found: list[str] = []
+        rollout = res.get("rollout")
+        steps = rollout.get("failed_steps") if isinstance(rollout, dict) else None
+        row = f"{name}: step {', '.join(map(str, steps or ['unknown']))} rc={res.get('rc')}"
         try:
             text = Path(res["log"]).read_text(encoding="utf-8", errors="replace")
-            found = [ln.strip() for ln in text.splitlines() if ln.startswith("FAIL ")]
         except (KeyError, OSError, TypeError):
-            pass
-        if not found:  # a build or sync step failed before doctor ran: name the failed steps instead
-            steps = res.get("steps") if isinstance(res.get("steps"), list) else []
-            found = [
-                f"step {st.get('name')} rc={st.get('rc')}"
-                for st in steps
-                if isinstance(st, dict) and st.get("rc") not in (0, None)
-            ]
-            found = [f"FAIL {ln}" for ln in found]
-        rows.append(f"{name} (rc={res.get('rc')})")
-        rows.extend(f"  {ln[:200]}" for ln in found[:ROW_LIMIT])
+            text = ""
+        if check := FAIL_ROW.search(text):
+            row += f", first FAIL in the log: {check[1]}"
+        rows.append(row)
     return rows
 
 
-def notify_lead(path: str) -> str:
-    """Send the notice file to the lead tab exactly as pr_land_handoff does. Returns the outcome; never raises."""
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        return "skipped under pytest"
-    try:
-        inv = json.loads(
-            subprocess.run(
-                ["hc", "ls", "--json"], capture_output=True, text=True, timeout=15,
-                stdin=subprocess.DEVNULL, check=True,
-            ).stdout
-        )  # fmt: skip
-        tabs = inv if isinstance(inv, list) else inv["terminals"]
-        targets = [
-            t["address"] for t in tabs
-            if t.get("where", "").split(" / ")[-1] == LEAD_TAB and t.get("state") != "finished"
-        ]  # fmt: skip
-        if len(targets) != 1:
-            return "not sent: could not identify the lead terminal"
-        sent = subprocess.run(
-            ["agent-send", targets[0], "--file", path], check=False, timeout=30,
-            stdin=subprocess.DEVNULL,
-        )  # fmt: skip
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-        return f"not sent: {type(exc).__name__}"
-    # Exit 66: the lead is a Claude tab, so agent-send defers the file to agent-inbox for the shepherd to relay.
-    return (
-        "sent"
-        if sent.returncode in (0, 66)
-        else f"not sent: agent-send exit {sent.returncode}"
-    )
-
-
 def notify_red(
-    receipt: dict, state: Path, send: Callable[[str], str] = notify_lead
+    receipt: dict, state: Path, send: Callable[[str], str] = tell_owner.tell
 ) -> str:
-    """Notify the lead once for a red main run. Returns what happened; never raises."""
-    if receipt.get("ref") != "main" or receipt.get("status") != "failed":
+    """Tell the owner when one commit of main failed twice, and once when main is good again after that."""
+    if receipt.get("ref") != "main":
         return "not red"
-    bad = failed_targets(receipt)
-    if not bad and not receipt.get("error"):
+    sha, status = str(receipt.get("sha", "")), receipt.get("status")
+    if status == "ok" and not receipt.get("explicit_targets"):
+        good = f"The sync of main is good again (at {sha[:12]})."
+        return tell_owner.report("sync-main", "", good, send)
+    if status != "failed":
         return "not red"
-    run_id = str(receipt.get("run_id", "unknown"))
-    marker = state / "notified" / f"{run_id}.json"
-    try:
-        marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with marker.open(
-            "x", encoding="utf-8"
-        ) as fh:  # exclusive: the second caller for this run loses
-            fh.write("{}\n")
-    except FileExistsError:
-        return "already notified"
-    except OSError as exc:
-        marker.unlink(
-            missing_ok=True
-        )  # created but not written or closed: release it so the page can be retried
-        return f"not sent: {type(exc).__name__}"
-    text = "\n".join(
-        [
-            f"RED lock-step sync of main: run {run_id}, sha {str(receipt.get('sha', ''))[:12]}",
-            f"failed targets: {', '.join(bad) or 'none (dispatcher error: ' + str(receipt.get('error', ''))[:200] + ')'}",
-            *failing_rows(receipt),
-            "pr:finish refuses to merge until this is fixed, re-run green or reverted.",
-            f"For a full retry, {FULL_SYNC}.",
-            f"check: mise run sync:red. {REVERT_HINT}.",
-        ]
+    rows = [lockstep_sync.read_json(p) or {} for p in (state / "receipts").glob("*")]
+    # Only since the last good sync: a crash before the commit is known always records "unknown".
+    good_ns = max(
+        (
+            r.get("finished_unix_ns", 0)
+            for r in rows
+            if (r.get("ref"), r.get("status")) == ("main", "ok")
+            and not r.get("explicit_targets")
+        ),
+        default=0,
     )
-    notice = marker.with_suffix(".md")
-    try:
-        notice.write_text(text + "\n", encoding="utf-8")
-    except OSError as exc:
-        marker.unlink(
-            missing_ok=True
-        )  # nothing was sent: the next sync:red retries the page
-        return f"not sent: {type(exc).__name__}"
-    outcome = send(str(notice))
-    if outcome != "sent":
-        marker.unlink(
-            missing_ok=True
-        )  # not delivered: the next `sync:red` (the doctor check) retries it
-    else:
-        marker.write_text(
-            json.dumps({"run_id": run_id, "outcome": outcome}) + "\n", encoding="utf-8"
-        )
-    return outcome
+    tries = sum(
+        (r.get("ref"), r.get("sha"), r.get("status")) == ("main", sha, "failed")
+        for r in rows
+        if r.get("finished_unix_ns", 0) > good_ns
+    )
+    if tries < 2:
+        return "first failure"
+    why = first_errors(receipt) or ["the sync itself stopped, see `mise run sync:red`"]
+    text = f"The sync of main failed twice (commit {sha[:12]}). {'; '.join(why)}"
+    return tell_owner.report("sync-main", sha, text, send)
 
 
 def main(argv: list[str]) -> int:
@@ -399,11 +346,12 @@ def main(argv: list[str]) -> int:
             sys.stdout.write("sync-red: not applicable (no local sync history)\n")
             return 0
     if v["kind"] == "red":
-        outcome = notify_red(
-            v["receipt"], lockstep_sync.state_dir(False)
-        )  # retries a notice that did not get through
-        if outcome not in {"not red", "already notified", "sent"}:
-            sys.stderr.write(f"sync-red: lead notice not sent: {outcome}\n")
+        try:  # retries a notice that did not get through
+            outcome = notify_red(v["receipt"], lockstep_sync.state_dir(False))
+        except OSError as exc:
+            outcome = f"not sent: {type(exc).__name__}"
+        if outcome.startswith("not sent"):
+            sys.stderr.write(f"sync-red: owner notice {outcome}\n")
     if v["kind"] in {"red", "unreadable", "not-proven"}:
         sys.stderr.write(f"sync-red: FAIL {refusal(v)}\n")
         return 1

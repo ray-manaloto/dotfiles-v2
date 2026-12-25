@@ -1,0 +1,179 @@
+"""Tell the owner about a failure on their phone (#1420), with a macOS notification as the fallback.
+
+The phone route is pc's private `hw-notify`: run on pc directly, over ssh from the Mac. It exits 0 when the phone
+message failed or no topic exists, so "sent" also needs a non-empty topic file (never read here) and no complaint in
+its output. `--hourly` runs from maintenance:daily's timers: pc reports its own checkout and the scheduled workflows,
+the Mac reports a silent pc. `--doctor` is the `sync-notice-route` row.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+import urllib.request
+from collections.abc import Callable
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import lockstep_sync
+import sync_watch
+
+ROOT = Path(__file__).resolve().parents[2]
+HW_NOTIFY = "/usr/local/sbin/hw-notify"
+ROUTE = f"test -x {HW_NOTIFY} && sudo -n test -s /etc/hw-watch/ntfy-topic"
+QUIET_SECONDS = 6 * 3600
+GAP_SECONDS = 3 * 3600
+SENDING = "being sent\n"
+# snapshot-canary.yml is left out: it fails now and then and keeps its own tracking issue. An hour that mise-upgrade.yml
+# skips (MISE_UPGRADE_EVERY_HOURS above 1, unset today) would count as a good run here.
+WORKFLOWS = ("mise-upgrade.yml", "health.yml", "apt-bump.yml")
+RUNS = (
+    "https://api.github.com/repos/ray-manaloto/dotfiles-v2/actions/workflows/{}/runs"
+    "?branch=main&status=completed&per_page=1"
+)
+
+
+def run(argv: list[str]) -> tuple[int, str]:
+    """The only way a message leaves this module, closed under pytest."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return 1, "pytest"
+    try:
+        done = subprocess.run(
+            argv, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, type(exc).__name__
+    return done.returncode, done.stdout
+
+
+def on_pc(command: str) -> tuple[int, str]:
+    if lockstep_sync.on_pc_host():
+        return run(["bash", "-c", command])
+    return run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "pc", command])
+
+
+def notices() -> Path:
+    path = lockstep_sync.state_dir(False).parent / "notices"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+def tell(text: str) -> str:
+    """Returns "sent" (phone), "shown on the Mac" or "not sent: <why>".
+
+    The text passes through a public service: callers pass only our own words and names, never log text."""
+    rc, out = on_pc(f"{ROUTE} && sudo -n {HW_NOTIFY} high {shlex.quote(text)}")
+    outcome = "sent"
+    if rc or "hw-notify:" in out:
+        outcome = f"not sent: phone route failed (rc {rc})"
+        script = 'display notification (item 1 of argv) with title "dotfiles-v2"'
+        argv = ["-e", "on run argv", "-e", script, "-e", "end run", text]
+        if sys.platform == "darwin" and run(["/usr/bin/osascript", *argv])[0] == 0:
+            outcome = "shown on the Mac"
+    return outcome
+
+
+def report(key: str, bad: str, text: str, send: Callable[[str], str] = tell) -> str:
+    """One message per new `bad` value of `key`; an empty `bad` means good again. An undelivered one is retried.
+
+    `<key>.unsent` marks a message that did not reach the phone, until one does or the trouble is over. It is written
+    before the send, so a send that is cut off is repeated instead of lost."""
+    unsent = notices() / f"{key}.unsent"
+    with (notices() / f"{key}.told").open("a+", encoding="utf-8") as fh:
+
+        def mark(value: str) -> None:
+            fh.truncate(0)
+            fh.write(value)
+            fh.flush()
+
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        fh.seek(0)
+        told = fh.read()
+        if bad and unsent.is_file() and unsent.read_text(encoding="utf-8") == SENDING:
+            told = ""  # the last send was cut off: nobody was told
+        if told == bad:
+            if not bad:
+                unsent.unlink(missing_ok=True)
+            return "nothing new"
+        if bad:
+            unsent.write_text(SENDING, encoding="utf-8")
+        mark(bad)  # first: a full disk must not repeat a delivered message
+        outcome = send(text) if text else "sent"
+        if outcome.startswith("not sent"):
+            mark(told)
+        if outcome == "sent" or not bad:
+            unsent.unlink(missing_ok=True)
+        else:
+            unsent.write_text(outcome + "\n", encoding="utf-8")
+        return outcome
+
+
+def report_lasting(key: str, bad: str, text: str) -> None:
+    """Report `bad` once hourly checks saw it for longer than QUIET_SECONDS; a gap (sleep) starts the count again."""
+    path = notices() / f"{key}.since.json"
+    old, now = lockstep_sync.read_json(path) or {}, time.time()
+    same = old.get("bad") == bad and now - old.get("last", 0) < GAP_SECONDS
+    since = old["since"] if same else now
+    lockstep_sync.write_json(path, {"bad": bad, "since": since, "last": now})
+    if not bad or now - since > QUIET_SECONDS:
+        report(key, bad, text if bad else "")
+
+
+def hourly() -> None:
+    if not lockstep_sync.on_pc_host():
+        down = "down" if on_pc("true")[0] else ""
+        report_lasting(
+            "pc-down", down, "The Mac has not reached pc for more than 6 hours."
+        )
+        return
+    head = lockstep_sync.git(ROOT, "rev-parse", "HEAD") or "unknown"
+    behind = "" if head == sync_watch.remote_sha(ROOT, "main") else head
+    report_lasting(
+        "pc-behind",
+        behind,
+        f"pc has been behind main for more than 6 hours (at {head[:12]}). Is the Mac off?",
+    )
+    # One workflow an hour, in turn: at most one GitHub call. A failed call raises and changes nothing.
+    name = WORKFLOWS[int(time.time() // 3600) % len(WORKFLOWS)]
+    with urllib.request.urlopen(RUNS.format(name), timeout=20) as reply:
+        conclusion = json.load(reply)["workflow_runs"][0]["conclusion"]
+    sys.stdout.write(f"tell-owner: last run of {name}: {conclusion}\n")
+    if conclusion in {"failure", "timed_out", "startup_failure"}:
+        text = f"GitHub workflow {name}: its last run on main failed."
+        report(f"workflow-{name}", "failed", text)
+    elif conclusion == "success":
+        report(f"workflow-{name}", "", "")
+
+
+def doctor() -> int:
+    # A canary run reads the undelivered marker from the fixture tree and asks no machine.
+    canary = os.environ.get("DOTFILES_DOCTOR_CANARY") == "1"
+    if not canary and (
+        os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo"
+        or os.environ.get("CI")
+        or lockstep_sync.guest_signal()
+        or not (
+            lockstep_sync.on_pc_host()
+            or (lockstep_sync.state_dir(False) / "last.json").exists()
+        )
+    ):
+        sys.stdout.write("sync-notice-route: not applicable (sends no notices)\n")
+        return 0
+    unsent = sorted(p.stem for p in (Path() if canary else notices()).glob("*.unsent"))
+    found = canary or on_pc(ROUTE)[0] == 0
+    bad = not found or bool(unsent)
+    sys.stderr.write(
+        f"sync-notice-route: {'FAIL' if bad else 'ok'}: phone route {'ok' if found else 'missing, or pc is unreachable'}, "
+        f"messages that did not reach the phone: {', '.join(unsent) or 'none'}\n"
+    )
+    return int(bad)
+
+
+if __name__ == "__main__":
+    sys.exit(doctor() if "--doctor" in sys.argv else hourly())

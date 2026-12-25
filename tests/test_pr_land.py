@@ -1,4 +1,3 @@
-import importlib.machinery
 import json
 import os
 import runpy
@@ -139,7 +138,6 @@ def _copy_shipkit_hooks(dest_repo: Path) -> None:
         "self-credential-url",
         "self-resume",
         "self-sync-retry",
-        "self-notify",
         "self-launch-fails",
         "force-live-tabs",
         "scan-error",
@@ -162,7 +160,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
     doctor_fails = case in {"doctor-fails", "watch-doctor-fails"}
     dot_drift = case in {"dotfiles-drift", "self-resume"}
     self_land = case.startswith("self-")
-    resume = case in {"self-resume", "self-notify", "self-sync-retry"}
+    resume = case in {"self-resume", "self-sync-retry"}
     origin = tmp_path / "origin"
     main = tmp_path / "main"
     feature = tmp_path / "feature"
@@ -366,28 +364,18 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         tabs = []
     hc = bin_dir / "hc"
     stopped = tmp_path / "caller-stopped"
-    lead = {"address": "lead", "where": "s / dotfiles-v2-lead-claude", "state": "live"}
+    lead = {"address": "lead", "where": "s / lead", "state": "live"}
     lead_detail = {**lead, "foreground": {"cwd": str(main)}}
     if self_land:
         (main / ".git/agy-code-review-receipt.json").write_text(
             json.dumps({"receipts": {merged: {"commit_sha": merged}}})
         )
         tabs.append(lead)
-    notification_failure = tmp_path / "fail-notice"
-    if case == "self-notify":
-        notification_failure.touch()
     docker = (
         bin_dir / "docker"
     )  # the lock-step run lists proj-* guests; never ask the real pc
     docker.write_text("#!/bin/sh\nexit 0\n")
     docker.chmod(0o755)
-    sender = bin_dir / "agent-send"
-    sender.write_text(
-        f'#!/bin/sh\ntest "$2" = --file && test -f "$3" || exit 1\n'
-        f'echo "report $1 $(jq -r .status "$3")" >> "{hc_log}"\n'
-        f'test ! -f "{notification_failure}"\n'
-    )
-    sender.chmod(0o755)
     hc.write_text(
         '#!/bin/sh\nif [ "$1" = run ]; then\n'
         '  test -z "${GH_TOKEN:-}${HTTPS_PROXY:-}" || exit 12\n'
@@ -405,7 +393,6 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         f"  if [ '{int(self_land)}' = 1 ]; then jq -e '.status == \"running\" and .learn_verified and .review_receipt.commit_sha == \"{merged}\"' "
         f"'{tmp_path}/state/dotfiles-v2/land/1.json' >/dev/null || exit 8; fi\n"
         f"  touch '{stopped}'; fi\n"
-        f"if [ \"$1\" = send ]; then test ! -f '{notification_failure}'; exit $?; fi\n"
         f"if [ \"$1 $2\" = 'rm t2' ]; then test -f '{stopped}'; exit $?; fi\n"
         f"if [ \"$1\" = ls ] && [ -f '{stopped}' ]; then "
         f"printf '%s\\n' '{json.dumps([*tabs[:1], lead])}'; exit 0; fi\n"
@@ -527,24 +514,19 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         if case == "self-launch-fails":
             assert result.returncode == 4 and feature.exists() and not stopped.exists()
             assert record["status"] == "failed" and record["error"] in trace
-            assert "report lead failed" in hc_log.read_text()
             return
         if resume:
             assert result.returncode, trace
             assert not feature.exists(), trace
             if case == "self-resume":
                 assert record["status"] == "failed" and "dotfiles not in sync" in trace
-                assert "report lead failed" in hc_log.read_text()
                 mise.write_text(
                     mise.read_text().replace("if [ 1 = 1 ]", "if [ 0 = 1 ]")
                 )
-            elif case == "self-sync-retry":
+            else:
                 assert record["status"] == "failed" and not record.get("sync_triggered")
                 assert "could not trigger the lock-step sync" in trace
                 sync_failure.unlink()
-            else:
-                assert record["status"] == "success" and record["notification_error"]
-                notification_failure.unlink()
             for _ in range(2):
                 result = subprocess.run(
                     ["bash", str(main / "tasks/pr/land")],
@@ -556,16 +538,13 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
                 assert result.returncode == 0, result.stderr
             assert hc_log.read_text().count("kill t2") == 1
             record = json.loads(journal.read_text())
-            assert record["status"] == "success" and not record.get(
-                "notification_error"
-            )
+            assert record["status"] == "success"
             assert record["sync_triggered"]
         else:
             assert record["status"] == "success", (record, trace)
             assert record["learn_verified"] and "Starting land #1" in trace
             result.stdout += trace
             result.stderr += trace
-        assert "report lead success" in hc_log.read_text()
 
     assert git("-C", str(main), "rev-parse", "HEAD") == local_head
     assert git("-C", str(main), "rev-parse", "origin/main") == merged
@@ -1116,29 +1095,6 @@ def test_land_post_warns_but_does_not_fail_or_apply_for_source_missing(tmp_path)
     assert applies == []
     assert "WARNING: dotfile source missing" in p.stderr
     assert "~/.codex/AGENTS.md=source_missing" in p.stderr
-
-
-@pytest.mark.parametrize(("rc", "ok"), [(0, True), (66, True), (1, False)])
-def test_land_notice_to_a_claude_lead_accepts_deferral(rc, ok, monkeypatch):
-    path = Path(__file__).resolve().parents[1] / "tasks/py/pr_land_handoff.py"
-    loader = importlib.machinery.SourceFileLoader(
-        "pr_land_handoff_under_test", str(path)
-    )
-    module = types.ModuleType(loader.name)
-    module.__file__ = loader.path
-    loader.exec_module(module)
-    lead = {"address": "t1", "where": "s / dotfiles-v2-lead-claude", "state": "live"}
-    monkeypatch.setattr(module, "output", lambda *a: json.dumps([lead]))
-    monkeypatch.setattr(
-        module.subprocess,
-        "run",
-        lambda argv, **k: subprocess.CompletedProcess(argv, rc),
-    )
-    if ok:
-        module.notify({}, "/x/notice.json")
-    else:
-        with pytest.raises(subprocess.CalledProcessError):
-            module.notify({}, "/x/notice.json")
 
 
 def test_shipkit_land_gh_resolves_gh_without_mise_data_dir_in_minimal_helper_env(
