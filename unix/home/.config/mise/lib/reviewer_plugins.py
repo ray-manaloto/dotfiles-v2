@@ -583,11 +583,17 @@ def agy_install_archive(
 
 
 def agy_state(agy: str) -> set[str]:
+    """Enabled plugins, without the declared ones that `agy plugin import claude` replaced.
+
+    Same rule as `agy_source` in tasks/py/native_health.jq: agy lists our own `skills` as claude-code.
+    """
     rows = _json([agy, "plugin", "list", "--json"])
     return {
         str(r.get("name"))
         for r in (rows if isinstance(rows, list) else [])
-        if isinstance(r, dict) and r.get("enabled") is not False
+        if isinstance(r, dict)
+        and r.get("enabled") is not False
+        and (r.get("source") != "claude-code" or r.get("name") == "skills")
     }
 
 
@@ -894,6 +900,8 @@ def _sync_agy(spec: dict, host: dict, agy: str, state: Any) -> list[str]:
         if errs:
             log.extend(f"{FAIL}{err}" for err in errs)
             continue
+        # An install over Claude's copy keeps agy's claude-code record. Fails when nothing is there.
+        _run([agy, "plugin", "uninstall", name])
         archive = agy_archive_spec(target)
         if archive:
             with tempfile.TemporaryDirectory(prefix="agy-plugin-") as tmp:
@@ -1026,7 +1034,7 @@ def check(
         spec = manifest[name]
         if name == "agy":
             errors += [
-                f"agy plugin missing/disabled: {n}"
+                f"agy plugin missing/disabled or imported from Claude: {n}"
                 for n in spec.get("plugins", {})
                 if n not in state and _applies(spec, n, host)
             ]
