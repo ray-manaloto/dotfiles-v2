@@ -852,7 +852,7 @@ jobs:
           MISE_GITHUB_TOKEN: ${{ github.token }}
         run: |
           mise trust --all
-          MISE_YES=1 MISE_LOCKED=1 mise -C unix/home/.config/mise install --locked betterleaks
+          MISE_YES=1 MISE_LOCKED=1 MISE_HTTP_RETRIES=12 mise -C unix/home/.config/mise install --locked betterleaks
           mise -C unix/home/.config/mise exec -- betterleaks version
 
       - name: Scan every exported cache layer

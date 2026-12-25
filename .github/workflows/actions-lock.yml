@@ -35,6 +35,7 @@ jobs:
           # Global postinstall tasks would pull in the whole toolchain.
           # The tool's own postinstall still registers the extension with gh.
           MISE_NO_HOOKS: '1'
+          MISE_HTTP_RETRIES: '12'
         with:
           version: 2026.12.14
           min_version: 2026.12.14
