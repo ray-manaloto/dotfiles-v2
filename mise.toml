@@ -41,6 +41,12 @@ auto = false
 dir = "tasks/doctor/.deps"
 run = "bun install --frozen-lockfile --ignore-scripts"
 
+# Not mise's built-in uv provider: it passes the group's age wait as a fixed `--exclude-newer` date, uv.lock records
+# that date in place of pyproject.toml's `exclude-newer` span, and `uv sync --locked` then refuses the lock (#1398).
+[deps.uv-lock.upgrade]
+files = ["pyproject.toml", "uv.lock"]
+run = "uv lock --upgrade"
+
 [deps.bootstrap-pins.upgrade]
 files = [
   "docker/ubuntu/Dockerfile",
@@ -155,10 +161,11 @@ minimum_release_age = "0s"
 bootstrap-pins = ["*"]
 minimum_release_age = "0s"
 
-# pyproject.toml keeps lower bounds; mise's uv provider refreshes uv.lock as a whole (`uv lock --upgrade`), where
+# pyproject.toml keeps lower bounds; the uv-lock provider refreshes uv.lock as a whole (`uv lock --upgrade`), where
 # the exact versions live. A major version move in uv.lock holds auto-merge (mise_upgrade_policy.lock_majors).
 [upgrade_prs.groups.python]
-uv = ["*"]
+uv-lock = ["*"]
+minimum_release_age = "0s" # uv waits the hour itself: exclude-newer in pyproject.toml
 
 [upgrade_prs.groups.npm]
 dir = "tasks/doctor/.deps"

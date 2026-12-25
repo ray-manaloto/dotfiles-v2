@@ -260,7 +260,7 @@ jobs:
       # closes only the race between listing a pull request and arming it; a push after arming keeps auto-merge
       # until the next run decides again. The
       # policy holds the groups and major updates a person merges; the diff carries uv.lock majors, which the
-      # uv provider does not list in the body. Only this App's own pull requests from this repository count, and
+      # uv-lock provider does not list in the body. Only this App's own pull requests from this repository count, and
       # every one is decided again on each run: mise force-pushes a branch when a newer update arrives, so a pull
       # request armed for a minor update is disarmed when it now carries a major one. The step before the groups
       # already disarmed every armed one, so here `armed` is true only when that step failed. After an upgrade step
@@ -280,10 +280,10 @@ jobs:
           if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
             exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
           fi
-          gh pr list --state open --limit 100 --json number,headRefName,headRefOid,body,autoMergeRequest,author,isCrossRepository,isDraft \
+          gh pr list --state open --limit 100 --json number,headRefName,headRefOid,body,autoMergeRequest,author,isCrossRepository,isDraft,baseRefName \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
                   | select(.author.login == env.APP_LOGIN)
-                  | [.number, .headRefName, (.autoMergeRequest != null), .headRefOid, .isDraft, (.body | @base64)] | @tsv' |
+                  | [.number, .headRefName, (.autoMergeRequest != null), .headRefOid, (.isDraft or .baseRefName != "main"), (.body | @base64)] | @tsv' |
           while IFS=$'\t' read -r number branch armed head draft body; do
             # The changed paths of this exact head since it left main, a rename's old path included. GitHub lists at
             # most 300 files, so a full list may be cut short and counts as unreadable.
@@ -297,9 +297,9 @@ jobs:
             else
               verdict="hold: cannot read the pull request diff"
             fi
-            # A draft is a person keeping the pull request back.
+            # A draft is a person keeping the pull request back; with another base, the paths above are not its changes.
             if [[ "${verdict}" == arm && "${draft}" != false ]]; then
-              verdict="hold: draft"
+              verdict="hold: draft, or its base is not main"
             fi
             before="$(awk -F '\t' -v n="${number}" '$1 == n { print $2 }' "${RUNNER_TEMP}/heads.tsv" 2>/dev/null || true)"
             if [[ "${verdict}" == arm && "${UPGRADE}" != success && "${before}" != "${head}" ]]; then

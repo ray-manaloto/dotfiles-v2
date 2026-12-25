@@ -19,7 +19,7 @@ without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommen
 | `ollama` | `ollama` (pinned only in `config.pc.toml`) | scheduled | no: CI never installs it, so the pc proves it |
 | `held-hk`, `held-agentsview`, `held-hk-config`, `held-herdr-mods` | hk; agentsview; the `hk.pkl` hk-config commit; `HERDR_MODS_PIN` in `config.macos.toml` (private repository, read with its own App token) | dispatch only | no |
 | `mise` | the mise release at every binary pin site (images, the pc runner, mise-action `version`), never a floor (`bootstrap-pins` provider; the machines install the floor: see "Raising the mise floor") | scheduled | no: a new floor needs a live proof on every environment (#858) |
-| `python` | `uv.lock` (`uv lock --upgrade`, mise's built-in `uv` provider) | scheduled | yes, unless a package's major version moves in `uv.lock` |
+| `python` | `uv.lock` (`uv lock --upgrade`, `uv-lock` provider) | scheduled | yes, unless a package's major version moves in `uv.lock` |
 | `npm` | `tasks/doctor/.deps` | scheduled | yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
 | `actions` | GitHub Actions commit pins and [the workflow lockfile](#workflow-lockfile) in the same pull request | scheduled | no: workflow files wait for a yes (D198); a major opens its own pull request |
 | `docker` | literal `FROM` images in Dockerfiles and workflows (`tests/` excluded) | scheduled | no: CI and image build files wait for a yes (D198) |
@@ -37,7 +37,7 @@ by dispatching the workflow with `group` set to its name (a glob also works).
 
 `tasks/py/deps_upgrade_providers.py` holds the `[deps.<name>.upgrade]` providers for the pins no built-in provider
 reads: `bootstrap-pins`, `gha-runner`, `images`, `codex-marketplaces`, `hk-config`, `herdr-mods` and `apm-catalog`. Everything else is a mise
-tool or a built-in provider (`uv`, `npm`, `github-actions`, `docker`).
+tool or a built-in provider (`npm`, `github-actions`, `docker`), except `uv-lock`, which runs one uv command (below).
 
 - **Tailscale** is a mise `http:` tool in `config.container.toml` whose version list is the stable track's JSON
   index (`https://pkgs.tailscale.com/stable/?mode=json`, `.TarballsVersion`). The index names only a version
@@ -47,7 +47,9 @@ tool or a built-in provider (`uv`, `npm`, `github-actions`, `docker`).
   Dockerfile `llvm-tarball` stage runs `mise install --locked` from it and trims the install into
   `/usr/lib/llvm-23`. Relocking downloads each platform's tarball (about 1 GB each) for provenance.
 - **Python**: `pyproject.toml` declares lower bounds (`>=`); `uv.lock` holds the exact versions
-  ([python.md](python.md)).
+  ([python.md](python.md)). The `uv-lock` provider runs `uv lock --upgrade`. The one-hour wait is `exclude-newer` in
+  `pyproject.toml`, so the `python` group sets `minimum_release_age = "0s"`. mise's built-in `uv` provider passes the
+  wait as a fixed date, which `uv sync --locked` then refuses (#1398).
 
 ## Locking
 
@@ -101,7 +103,7 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   already on `GITHUB_PATH` for the actions provider. A mise-managed install directory ahead of shims is
   removed when mise builds the provider's PATH. With the global config disabled for the tools group,
   the remaining shim has no selected uv version. A dry run only prints the command. To test resolution,
-  run `mise deps upgrade uv` in a disposable checkout with the workflow's environment.
+  run `mise deps upgrade uv-lock` in a disposable checkout with the workflow's environment.
 - **Rebase boxes.** Every pull request mise opens ends with a rebase box. Each scheduled run first redoes, one
   `mise upgrade --pr --pr-rebase <number>` each, every open pull request of this App whose box is ticked, then
   runs the groups (owner ruling 2026-12-19, "Hourly run honors ticked boxes"). The owner can also dispatch the
