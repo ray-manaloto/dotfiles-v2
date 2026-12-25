@@ -394,7 +394,7 @@ def parse_claude_usage(usage: Json, *, now: datetime) -> EnvSmokeQuotaReading:
         ("seven_day_opus", "Weekly · Opus", "Opus"),
         ("seven_day_sonnet", "Weekly · Sonnet", "Sonnet"),
     ):
-        if (meter := limits.get(key)) and name not in listed:
+        if (meter := limits.get(key)) is not None and name not in listed:
             used = _number(meter.get("utilization"))
             meters.append((name, scoped_model, None, used, meter.get("resets_at")))
 
@@ -403,7 +403,8 @@ def parse_claude_usage(usage: Json, *, now: datetime) -> EnvSmokeQuotaReading:
         CLAUDE_REVIEW_MODEL: [],
         CLAUDE_SMOKE_MODEL: [],
     }
-    unread = False
+    # Filled limits without this flag contradict each other: never a yes.
+    unread = usage.get("rate_limits_available") is not True
     for name, scoped_model, surface, used, resets_at in meters:
         row = None
         if used is not None:
@@ -528,7 +529,7 @@ def _collect_codex_bucket(
     name = _label(bucket.get("limitName")) or slug or str(key)
     for field in ("primary", "secondary"):
         meter = bucket.get(field)
-        if not meter:
+        if meter is None:  # an empty window ({}) is unreadable, not missing
             continue
         used = _number(meter.get("usedPercent"))
         if used is None:

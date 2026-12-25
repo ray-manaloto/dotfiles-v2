@@ -207,9 +207,17 @@ def test_a_window_without_a_readable_number_is_never_a_yes() -> None:
     codex["rateLimitsByLimitId"]["codex"]["secondary"]["usedPercent"] = None
     agy = _agy_reply(1, 1)
     del agy["command"]["data"]["groups"][0]["buckets"][0]["remaining_fraction"]
+    contradicting = _claude_usage(9) | {"rate_limits_available": False}
+    empty_claude = _claude_usage(9)
+    empty_claude["rate_limits"]["five_hour"] = {}
+    empty_window = _codex_result()
+    empty_window["rateLimitsByLimitId"]["codex"]["secondary"] = {}
     for reading in (
         quota.parse_claude_usage(claude, now=NOW),
+        quota.parse_claude_usage(contradicting, now=NOW),
+        quota.parse_claude_usage(empty_claude, now=NOW),
         quota.parse_codex_rate_limits(codex, now=NOW),
+        quota.parse_codex_rate_limits(empty_window, now=NOW),
         quota.parse_agy_usage(agy, now=NOW)[0],
     ):
         assert reading.can_review.value == "unknown"
@@ -289,6 +297,13 @@ def test_codex_parser_available_and_ignores_unrelated_bucket() -> None:
         "codex · Weekly",
         "gpt-6-pro · 5-hour",
     }
+
+
+def test_codex_null_window_is_a_missing_one() -> None:
+    result = _codex_result()
+    result["rateLimitsByLimitId"]["codex"]["secondary"] = None
+    reading = quota.parse_codex_rate_limits(result, now=NOW)
+    assert reading.can_review.value == "yes"
 
 
 def test_codex_exhausted_or_disallowed_is_no_and_saved_resets_are_shown() -> None:

@@ -187,7 +187,7 @@ case "$*" in
   "api graphql"*)
     if [ -e "$FX/merged" ] && [ -e "$FX/queued-result.json" ]; then cat "$FX/queued-result.json"
     else cat "$FX/graphql.json"; fi ;;
-  "pr ready"*) exit 0 ;;
+  "pr ready"*|"pr comment"*) exit 0 ;;
   "event listen"*) exit 8 ;;
   "pr checks"*) cat "$FX/checks.json" ;;
   "api"*"/contents/.shipkit.toml?ref=main") cat "$FX/main-shipkit.toml" ;;
@@ -766,6 +766,10 @@ def test_no_ai_record_needs_no_openai_or_learn_override(tmp_path):
     assert finish(f).returncode == 1 and not merged(f)
     (f.main / ".git/prepush-review").mkdir(parents=True)
     record = f.main / f".git/prepush-review/no-ai-{f.sha}.json"
+    for broken in ("{", "[]", json.dumps({"commit": f.sha})):
+        record.write_text(broken)
+        r = finish(f)
+        assert r.returncode == 1 and f"no-ai-{f.sha}.json" in r.stderr, r.stderr
     record.write_text(json.dumps({"commit": "0" * 40, "reason": "quota is empty"}))
     assert finish(f).returncode == 1 and not merged(f)
     record.write_text(json.dumps({"commit": f.sha, "reason": "quota is empty"}))

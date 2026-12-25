@@ -15,6 +15,15 @@ Report it as Important even when the trigger is an uncommon input.
 
 Report everything else as a nit. That includes doc wording, naming, structure, and test coverage that adds no failure scenario.
 
+## Which Important findings are blockers
+
+A blocker stops the push. Keep its severity Important and start its summary with `BLOCKER: `. Mark a finding only when both are true:
+
+- **The trigger is normal use:** a command, machine or input we have today reaches it. A race, an odd setting, or a stalled network, full disk or other second failure is not normal use.
+- **The harm is costly or hard to notice:** data or settings are lost or overwritten, a secret or private path leaks, an unattended agent gets wider rights, a command hangs, or a gate lets everything through.
+
+An uncommon input can make a finding Important, never a blocker. A failure that is loud and loses nothing is not a blocker. Most reviews have none; when unsure, leave the mark out.
+
 ## Do not report
 
 - Style, formatting, or anything `hk check` (ruff, shellcheck, tombi, typos, betterleaks) or the test suite would catch.
