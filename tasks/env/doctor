@@ -829,9 +829,9 @@ skip_zcode=""
 eligible=""
 if [[ ${smoke} == "true" ]]; then
 	quota_json="$(mise run env:quota --json </dev/null)"
-	jq -e '([.readings[].harness] | sort) == ["agy","claude","codex","hermes","opencode","zcode"]
-		and all(.readings[]; (.quota.available | type) == "boolean")' <<<"${quota_json}" >/dev/null
-	blocked="$(jq -r '.readings[] | select(.quota.available == false) | [.harness, (.quota.reset // "unknown")] | @tsv' <<<"${quota_json}")"
+	jq -e '([.readings[].harness] | unique) == ["agy","claude","codex","hermes","opencode","zcode"]
+		and all(.readings[]; (.quota.may_try | type) == "boolean")' <<<"${quota_json}" >/dev/null
+	blocked="$(jq -r '.readings | group_by(.harness)[] | select(all(.[]; .quota.may_try == false)) | [.[0].harness, ([.[].quota.resets_at | strings] | min // "unknown")] | @tsv' <<<"${quota_json}")"
 	while IFS=$'\t' read -r harness reset; do
 		[[ -n ${harness} ]] || continue
 		skip="SKIP_QUOTA(${harness} resets ${reset})"
@@ -842,7 +842,7 @@ if [[ ${smoke} == "true" ]]; then
 		zcode) skip_zcode="${skip}" ;;
 		esac
 	done <<<"${blocked}"
-	eligible="$(jq -r '[.readings[] | select(.quota.available) | .harness] | join(",")' <<<"${quota_json}")"
+	eligible="$(jq -r '[.readings[] | select(.quota.may_try) | .harness] | unique | join(",")' <<<"${quota_json}")"
 fi
 
 # Read origin/main once, before targets fork, so every target compares against the same snapshot.

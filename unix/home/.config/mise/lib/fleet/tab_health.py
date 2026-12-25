@@ -208,27 +208,25 @@ def probed_quota(deadline: Deadline) -> tuple[list[str], list[str]]:
             payload.get("readings"), list
         ):
             raise TypeError("expected quota readings list")
-        readings = {
-            row["harness"]: row["quota"]
-            for row in payload["readings"]
-            if isinstance(row, dict)
-            and isinstance(row.get("harness"), str)
-            and isinstance(row.get("quota"), dict)
-        }
+        # Antigravity has one reading per model group.
+        readings: dict[str, list[dict]] = {}
+        for row in payload["readings"]:
+            if isinstance(row, dict) and isinstance(row.get("quota"), dict):
+                readings.setdefault(row["harness"], []).append(row["quota"])
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return [], [
             "agy and codex quota unavailable; inspect mise run env:quota --json"
         ]
     for name in PROBED_HARNESSES:
-        quota = readings.get(name, {})
-        raw_windows = quota.get("windows", [])
+        quotas = readings.get(name, [])
         windows = [
             w
-            for w in (raw_windows if isinstance(raw_windows, list) else [])
+            for quota in quotas
+            for w in quota.get("windows") or []
             if isinstance(w, dict) and isinstance(w.get("label"), str)
         ]
         weekly = [w for w in windows if "Weekly" in w["label"].split(" · ")]
-        if not quota.get("probe_ok") or not weekly:
+        if not all(quota.get("probe_ok") for quota in quotas) or not weekly:
             warnings.append(f"{name} weekly quota unavailable; inspect env:quota")
         for window in windows:
             label = window["label"]

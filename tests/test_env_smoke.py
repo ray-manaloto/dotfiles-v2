@@ -20,6 +20,7 @@ from dotfiles_py.generated.env_smoke_schema import (
     EnvSmokeHarness,
     EnvSmokeMode,
     EnvSmokeQuotaReading,
+    EnvSmokeQuotaWindow,
     EnvSmokeResponse,
     EnvSmokeReturnCode,
     EnvSmokeSkillVerdict,
@@ -57,110 +58,195 @@ def _result(
     )
 
 
+def iso_seconds(offset: int) -> str:
+    return datetime.fromtimestamp(_epoch(offset), UTC).isoformat()
+
+
 def _reading(**kw: Any) -> EnvSmokeQuotaReading:
     base: dict[str, Any] = {
-        "available": True,
+        "can_review": "yes",
+        "may_try": True,
         "probe_ok": True,
-        "checked_at": NOW.isoformat(),
     }
     base.update(kw)
     return EnvSmokeQuotaReading(**base)
 
 
+# ------------------------------------------------------------- yes, no, unknown
+
+
+@pytest.mark.parametrize(
+    ("lefts", "resets_in", "age", "blocked", "verdict"),
+    [
+        ([91], 3600, 0, None, "yes"),
+        ([5], 3600, 299, None, "yes"),
+        ([4.9], 3600, 0, None, "unknown"),
+        ([91], 3600, 301, None, "unknown"),
+        ([91], 3600, None, None, "unknown"),
+        ([91], 3600, -3600, None, "unknown"),
+        ([91], -1, 0, None, "unknown"),
+        ([0], -1, 0, None, "unknown"),
+        ([0], 3600, 3601, None, "unknown"),
+        ([], 3600, 0, None, "unknown"),
+        ([0], 3600, 0, None, "no"),
+        ([91, 0], 3600, 3599, None, "no"),
+        ([91], 3600, 0, "not allowed", "no"),
+    ],
+)
+def test_only_fresh_numbers_with_enough_left_are_a_yes(
+    lefts: list[float],
+    resets_in: int,
+    age: int | None,
+    blocked: str | None,
+    verdict: str,
+) -> None:
+    windows = [
+        EnvSmokeQuotaWindow(
+            label=str(left), remaining_percent=left, reset=_iso(resets_in)
+        )
+        for left in lefts
+    ]
+    reading = quota._decide(
+        windows,
+        windows,
+        model="m",
+        source="s",
+        now=NOW,
+        read_at=None if age is None else NOW - timedelta(seconds=age),
+        blocked=blocked,
+    )
+    assert reading.can_review.value == verdict
+    assert reading.may_try is (verdict != "no")
+    assert reading.age_seconds == (None if age is None else max(0, age))
+    assert reading.percent_left == min(lefts, default=None)
+
+
 # ------------------------------------------------------------------- claude
 
 
-def _claude_usage(
-    weekly_used: float, *, extra: bool | None = None, opus_used: float = 10
-) -> dict[str, Any]:
-    limits: dict[str, Any] = {
-        "limits": [
-            {"group": "session", "percent": 20, "resets_at": _iso(3600)},
-            {"group": "weekly", "percent": weekly_used, "resets_at": _epoch(86400)},
-            {
-                "group": "weekly",
-                "percent": opus_used,
-                "resets_at": _iso(7200),
-                "scope": {"model": {"display_name": "Opus"}},
-            },
-        ],
-        "seven_day": {"utilization": 99, "resets_at": _iso(5)},
+def _claude_usage(weekly_used: float, *, age: int = 0) -> dict[str, Any]:
+    """`get_usage` as 2.1.358 answers it, shortened, with ids and times replaced."""
+    fable = {"model": {"display_name": "Fable", "id": None}, "surface": None}
+    return {
+        "subscription_type": "max",
+        "rate_limits_available": True,
+        "rate_limits": {
+            "five_hour": None,
+            "seven_day": {"utilization": weekly_used, "resets_at": _iso(86400)},
+            "extra_usage": {"is_enabled": False, "disabled_reason": "out_of_credits"},
+            "limits": [
+                {
+                    "kind": "weekly_all",
+                    "group": "weekly",
+                    "percent": weekly_used,
+                    "resets_at": _iso(86400),
+                    "scope": None,
+                },
+                {
+                    "kind": "weekly_scoped",
+                    "group": "weekly",
+                    "percent": 100,
+                    "resets_at": _iso(86400),
+                    "scope": fable,
+                },
+            ],
+            "seven_day_breakdown": {"as_of": _iso(-age)},
+        },
     }
-    if extra is not None:
-        limits["extra_usage"] = {"is_enabled": extra}
-    return {"rate_limits_available": True, "rate_limits": limits}
 
 
-def test_claude_parser_available_and_ignores_other_model_scope() -> None:
-    reading = quota.parse_claude_usage(_claude_usage(40, opus_used=100), now=NOW)
-    assert reading.available is True
-    assert reading.model == "haiku"
-    labels = {w.label: w.remaining_percent for w in reading.windows}
-    assert labels == {"5-hour": 80.0, "Weekly": 60.0, "Weekly · Opus": 0.0}
-
-
-def test_claude_parser_skips_with_reset_from_payload() -> None:
-    reading = quota.parse_claude_usage(_claude_usage(100), now=NOW)
-    assert reading.available is False
-    assert reading.reset == datetime.fromtimestamp(_epoch(86400), UTC).isoformat()
-    assert "Weekly" in (reading.reason or "")
-
-
-def test_claude_parser_extra_usage_overrides_exhaustion() -> None:
-    reading = quota.parse_claude_usage(_claude_usage(100, extra=True), now=NOW)
-    assert reading.available is True
-    assert "extra usage" in (reading.reason or "")
-    assert (
-        quota.parse_claude_usage(_claude_usage(100, extra=False), now=NOW).available
-        is False
+def _probe_claude(usage: dict[str, Any], *, online: bool = True):
+    return quota.probe_claude(
+        "/x/claude",
+        now=NOW,
+        rpc_fn=lambda *_a: {"response": {"response": usage}},
+        reachable=lambda: online,
     )
 
 
-def test_claude_parser_legacy_and_unavailable_limits() -> None:
-    legacy = {
-        "rate_limits_available": True,
-        "rate_limits": {
-            "five_hour": {"utilization": 100, "resets_at": _iso(60)},
-            "seven_day_opus": {"utilization": 100, "resets_at": _iso(90)},
-        },
+def test_claude_reads_the_windows_of_the_review_model() -> None:
+    reading = quota.parse_claude_usage(_claude_usage(9), now=NOW)
+    assert reading.can_review.value == "yes"
+    assert reading.percent_left == 91
+    assert reading.resets_at == _iso(86400)
+    assert {w.label: w.remaining_percent for w in reading.windows} == {
+        "Weekly": 91.0,
+        "Weekly · Fable": 0.0,
     }
-    reading = quota.parse_claude_usage(legacy, now=NOW)
-    assert reading.available is False
-    assert reading.reset == _iso(60)
+    # A setup token or a missing login has no numbers.
     none = quota.parse_claude_usage({"rate_limits_available": False}, now=NOW)
-    assert none.available is True
-    assert none.windows == []
+    assert (none.can_review.value, none.may_try) == ("unknown", True)
 
 
-def test_probe_claude_rpc_shape_and_failure() -> None:
-    seen: dict[str, Any] = {}
+def test_claude_saved_numbers_are_not_new() -> None:
+    old = _probe_claude(_claude_usage(9, age=600))
+    assert (old.can_review.value, old.age_seconds) == ("unknown", 600)
+    assert _probe_claude(_claude_usage(9), online=False).can_review.value == "yes"
+    saved = _claude_usage(9, age=30)
+    assert _probe_claude(saved).can_review.value == "yes"
+    assert _probe_claude(saved, online=False).can_review.value == "unknown"
+    empty = _claude_usage(100, age=30)
+    assert _probe_claude(empty, online=False).can_review.value == "no"
+
+
+def test_claude_smoke_and_review_models_have_their_own_windows() -> None:
+    usage = _claude_usage(9)
+    scoped = usage["rate_limits"]["limits"][1]
+    scoped["scope"]["model"]["display_name"] = "Opus"
+    opus = quota.parse_claude_usage(usage, now=NOW)
+    assert (opus.can_review.value, opus.may_try) == ("no", True)
+    scoped["scope"]["model"]["display_name"] = "Haiku"
+    haiku = quota.parse_claude_usage(usage, now=NOW)
+    assert (haiku.can_review.value, haiku.may_try) == ("yes", False)
+
+
+def test_a_window_without_a_readable_number_is_never_a_yes() -> None:
+    claude = _claude_usage(9)
+    claude["rate_limits"]["limits"][0]["percent"] = "9"
+    codex = _codex_result()
+    codex["rateLimitsByLimitId"]["codex"]["secondary"]["usedPercent"] = None
+    agy = _agy_reply(1, 1)
+    del agy["command"]["data"]["groups"][0]["buckets"][0]["remaining_fraction"]
+    for reading in (
+        quota.parse_claude_usage(claude, now=NOW),
+        quota.parse_codex_rate_limits(codex, now=NOW),
+        quota.parse_agy_usage(agy, now=NOW)[0],
+    ):
+        assert reading.can_review.value == "unknown"
+
+
+def test_a_changed_reply_shape_is_a_failed_reading() -> None:
+    claude = _claude_usage(9)
+    claude["rate_limits"]["seven_day_breakdown"] = "changed"
+    codex = _codex_result() | {"rateLimitResetCredits": [1]}
+    agy = _agy_reply(1, 1, command="changed")
+    for reading in (
+        _probe_claude(claude),
+        quota.probe_codex("/x", now=NOW, rpc_fn=lambda *_a: {"id": 2, "result": codex}),
+        *quota.probe_agy("/x", now=NOW, run_fn=lambda *_a: json.dumps(agy).encode()),
+    ):
+        assert (reading.can_review.value, reading.probe_ok) == ("unknown", False)
+
+
+def test_probe_claude_asks_the_stored_login_without_a_prompt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "setup")
+    assert quota.claude_login("/x/wrapper")[0] == "/x/wrapper"
+    real = _fake_bin(tmp_path / ".local" / "bin", "claude", "exit 0")
+    binary, env = quota.claude_login("/x/wrapper")
+    assert binary == str(real)
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env
 
     def fake_rpc(args, messages, accept):
-        seen["args"] = list(args)
-        seen["messages"] = messages
-        reply = {
-            "type": "control_response",
-            "response": {
-                "request_id": quota.CLAUDE_REQUEST_ID,
-                "response": _claude_usage(10),
-            },
-        }
-        assert accept(reply)
+        assert args == [str(real), *quota.CLAUDE_USAGE_ARGS]
+        assert [m["request"]["subtype"] for m in messages] == ["get_usage"]
         assert not accept({"type": "assistant"})
-        return reply
-
-    reading = quota.probe_claude("/x/claude", now=NOW, rpc_fn=fake_rpc)
-    assert reading.available is True
-    assert seen["args"][:3] == ["/x/claude", "-p", "--safe-mode"]
-    assert "--bare" not in seen["args"]
-    assert seen["messages"][0]["request"]["subtype"] == "get_usage"
-
-    def boom(*_a):
         raise ValueError("meter sent no supported result")
 
-    failed = quota.probe_claude("/x/claude", now=NOW, rpc_fn=boom)
-    assert failed.probe_ok is False
-    assert failed.available is True
+    failed = quota.probe_claude("/x/wrapper", now=NOW, rpc_fn=fake_rpc)
+    assert (failed.can_review.value, failed.probe_ok) == ("unknown", False)
 
 
 # -------------------------------------------------------------------- codex
@@ -196,7 +282,7 @@ def _codex_result(
 
 def test_codex_parser_available_and_ignores_unrelated_bucket() -> None:
     reading = quota.parse_codex_rate_limits(_codex_result(), now=NOW)
-    assert reading.available is True
+    assert reading.can_review.value == "yes"
     assert reading.model == "gpt-6-luna"
     assert {w.label for w in reading.windows} == {
         "codex · 5-hour",
@@ -205,17 +291,22 @@ def test_codex_parser_available_and_ignores_unrelated_bucket() -> None:
     }
 
 
-def test_codex_parser_skips_on_exhausted_window_and_disallowed() -> None:
+def test_codex_exhausted_or_disallowed_is_no_and_saved_resets_are_shown() -> None:
     exhausted = quota.parse_codex_rate_limits(_codex_result(primary=100), now=NOW)
-    assert exhausted.available is False
-    assert exhausted.reset == datetime.fromtimestamp(_epoch(1800), UTC).isoformat()
-    disallowed = quota.parse_codex_rate_limits(_codex_result(allowed=False), now=NOW)
-    assert disallowed.available is False
+    assert exhausted.can_review.value == "no"
+    assert exhausted.resets_at == iso_seconds(1800)
+    assert exhausted.saved_resets is None
+    saved = _codex_result(allowed=False) | {
+        "rateLimitResetCredits": {
+            "availableCount": 1,
+            "credits": [{"status": "available", "expiresAt": _epoch(900)}],
+        }
+    }
+    disallowed = quota.parse_codex_rate_limits(saved, now=NOW)
+    assert disallowed.can_review.value == "no"
     assert disallowed.reason == "ordinaryUsageAllowed=false"
-    legacy = quota.parse_codex_rate_limits(
-        {"rateLimits": {"primary": {"usedPercent": 5}}}, now=NOW
-    )
-    assert legacy.available is True
+    assert disallowed.saved_resets == 1
+    assert disallowed.saved_reset_expires_at == iso_seconds(900)
 
 
 def test_probe_codex_rpc_and_error_reply() -> None:
@@ -229,11 +320,12 @@ def test_probe_codex_rpc_and_error_reply() -> None:
         assert accept({"id": 2})
         return {"id": 2, "result": _codex_result(secondary=100)}
 
-    assert quota.probe_codex("/x/codex", now=NOW, rpc_fn=fake_rpc).available is False
+    reading = quota.probe_codex("/x/codex", now=NOW, rpc_fn=fake_rpc)
+    assert reading.can_review.value == "no"
     err = quota.probe_codex(
-        "/x/codex", now=NOW, rpc_fn=lambda *_a: {"id": 2, "error": {"code": -1}}
+        "/x/codex", now=NOW, rpc_fn=lambda *_a: {"id": 2, "error": {"code": -32603}}
     )
-    assert err.probe_ok is False
+    assert (err.can_review.value, err.probe_ok) == ("unknown", False)
 
 
 # ---------------------------------------------------------------------- agy
@@ -243,6 +335,7 @@ def _agy_reply(gemini: float, other: float, **overrides: Any) -> dict[str, Any]:
     def group(name: str, frac: float) -> dict[str, Any]:
         return {
             "name": name,
+            "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
             "buckets": [
                 {
                     "window": "weekly",
@@ -250,7 +343,7 @@ def _agy_reply(gemini: float, other: float, **overrides: Any) -> dict[str, Any]:
                     "reset_time": _iso(9000),
                 },
                 {"window": "5h", "remaining_fraction": 0.5, "reset_time": _iso(900)},
-                {"window": "5h", "enabled": False, "remaining_fraction": 0.0},
+                {"window": "5h", "disabled": True, "remaining_fraction": 1},
             ],
         }
 
@@ -272,21 +365,19 @@ def _agy_reply(gemini: float, other: float, **overrides: Any) -> dict[str, Any]:
     return reply
 
 
-def test_agy_parser_gemini_available() -> None:
-    reading = quota.parse_agy_usage(_agy_reply(0.4, 0.4), now=NOW)
-    assert reading.available is True
-    assert reading.model == quota.AGY_SMOKE_MODEL
-    assert len(reading.windows) == 4
-
-
-def test_agy_parser_fallback_and_skip() -> None:
-    fallback = quota.parse_agy_usage(_agy_reply(0.0, 0.3), now=NOW)
-    assert fallback.available is True
-    assert fallback.model == quota.AGY_FALLBACK_MODEL
-    assert fallback.reset == _iso(9000)
-    skipped = quota.parse_agy_usage(_agy_reply(0.0, 0.0), now=NOW)
-    assert skipped.available is False
-    assert skipped.reset == _iso(9000)
+def test_agy_has_one_reading_per_model_group() -> None:
+    readings = quota.parse_agy_usage(_agy_reply(0.0, 0.3), now=NOW)
+    assert [(r.group, r.can_review.value, r.percent_left) for r in readings] == [
+        ("Gemini Models", "no", 0),
+        ("Claude and GPT models", "yes", 30),
+    ]
+    assert readings[0].resets_at == _iso(9000)
+    assert [r.model for r in readings] == [
+        quota.AGY_SMOKE_MODEL,
+        "claude-sonnet-5-5-low",
+    ]
+    # A disabled window says nothing about what is left.
+    assert [len(r.windows) for r in readings] == [2, 2]
 
 
 def test_agy_parser_rejects_token_spending_reply() -> None:
@@ -305,15 +396,14 @@ def test_probe_agy_stubs_browser_and_disables_update(tmp_path: Path) -> None:
         seen["path_head"] = env["PATH"].split(os.pathsep)[0]
         return json.dumps(_agy_reply(0.5, 0.5)).encode()
 
-    reading = quota.probe_agy("/x/agy", now=NOW, run_fn=fake_run)
-    assert reading.available is True
-    assert seen["args"][1:3] == ["--print", "/usage"]
-    assert "--log-file" in seen["args"]
+    readings = quota.probe_agy("/x/agy", now=NOW, run_fn=fake_run)
+    assert len(readings) == 2
+    assert seen["args"] == ["/x/agy", "usage", "--json"]
     assert seen["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
     assert seen["stubs"] == ["open", "xdg-open"]
     assert seen["path_head"] == str(Path(seen["env"]["BROWSER"]).parent)
-    bad = quota.probe_agy("/x/agy", now=NOW, run_fn=lambda *_a: b"not json")
-    assert bad.probe_ok is False
+    (bad,) = quota.probe_agy("/x/agy", now=NOW, run_fn=lambda *_a: b"not json")
+    assert (bad.can_review.value, bad.probe_ok) == ("unknown", False)
 
 
 # -------------------------------------------------------------------- zcode
@@ -364,8 +454,10 @@ def test_zcode_parser_active_non_expired(tmp_path: Path) -> None:
         ),
     )
     reading = quota.probe_zcode(home=home, now=NOW)
-    assert reading.available is True
-    assert reading.windows[0].remaining_percent == 40.0
+    assert (reading.can_review.value, reading.may_try) == ("yes", True)
+    assert reading.percent_left == 40.0
+    later = quota.probe_zcode(home=home, now=NOW + timedelta(minutes=30))
+    assert (later.can_review.value, later.age_seconds) == ("unknown", 1800)
     assert reading.model == quota.ZCODE_SMOKE_MODEL
 
 
@@ -375,8 +467,7 @@ def test_zcode_parser_expired_empty_and_missing(tmp_path: Path) -> None:
         home=_zcode_home(tmp_path / "a", _zcode_line([_zbal(400, _epoch(-60))], plans)),
         now=NOW,
     )
-    assert expired.available is False
-    assert expired.reason == "all allowances expired"
+    assert (expired.can_review.value, expired.may_try) == ("no", False)
     # Newest line wins even when an older line in the same file had quota.
     newest_empty = quota.probe_zcode(
         home=_zcode_home(
@@ -386,17 +477,32 @@ def test_zcode_parser_expired_empty_and_missing(tmp_path: Path) -> None:
         ),
         now=NOW,
     )
-    assert newest_empty.available is False
-    assert "no allowances" in (newest_empty.reason or "")
+    assert (newest_empty.can_review.value, newest_empty.may_try) == ("no", False)
     drained = quota.probe_zcode(
         home=_zcode_home(tmp_path / "c", _zcode_line([_zbal(0, _epoch(3600))], plans)),
         now=NOW,
     )
-    assert drained.available is False
-    assert drained.reset == datetime.fromtimestamp(_epoch(3600), UTC).isoformat()
+    assert drained.can_review.value == "no"
+    assert drained.resets_at == iso_seconds(3600)
     missing = quota.probe_zcode(home=tmp_path / "none", now=NOW)
-    assert missing.available is False
+    assert (missing.can_review.value, missing.may_try) == ("unknown", False)
     assert missing.probe_ok is False
+
+
+@pytest.mark.parametrize("total", [None, 1000.0, 0])
+def test_zcode_units_without_a_readable_total_are_unknown(
+    tmp_path: Path, total: Any
+) -> None:
+    plans = [{"user_plan_id": "p1", "name": "Start Plan", "status": "active"}]
+    odd = _zbal(1, _epoch(3600)) | {"total_units": total}
+    drained = _zbal(0, _epoch(3600))
+    home = _zcode_home(tmp_path / "a", _zcode_line([odd, drained], plans))
+    reading = quota.probe_zcode(home=home, now=NOW)
+    assert (reading.can_review.value, reading.may_try) == ("unknown", True)
+    assert reading.percent_left is None
+    both = _zcode_line([odd, _zbal(400, _epoch(3600))], plans)
+    home = _zcode_home(tmp_path / "b", both)
+    assert quota.probe_zcode(home=home, now=NOW).can_review.value == "yes"
 
 
 def test_zcode_reads_newest_daily_log_first(tmp_path: Path) -> None:
@@ -407,7 +513,7 @@ def test_zcode_reads_newest_daily_log_first(tmp_path: Path) -> None:
         tmp_path, _zcode_line([_zbal(10, _epoch(-5))], plans), name=older
     )
     _zcode_home(home, _zcode_line([_zbal(10, _epoch(500))], plans), name=newer)
-    assert quota.probe_zcode(home=home, now=NOW).available is True
+    assert quota.probe_zcode(home=home, now=NOW).may_try is True
 
 
 def test_quota_diagnostic_redacts_current_home(
@@ -427,6 +533,7 @@ def test_quota_stage1_edge_cases(tmp_path: Path) -> None:
     cli_surf = {
         "rate_limits_available": True,
         "rate_limits": {
+            "seven_day_breakdown": {"as_of": _iso(0)},
             "limits": [
                 {
                     "group": "session",
@@ -434,10 +541,11 @@ def test_quota_stage1_edge_cases(tmp_path: Path) -> None:
                     "resets_at": _iso(120),
                     "scope": {"surface": {"display_name": "Claude Code"}},
                 }
-            ]
+            ],
         },
     }
-    assert quota.parse_claude_usage(cli_surf, now=NOW).available is False
+    surface = quota.parse_claude_usage(cli_surf, now=NOW)
+    assert surface.can_review.value == "no"
 
     # Codex unrelated bucket falls back to ordinary `rateLimits`, never promotes unrelated bucket.
     unrelated = {
@@ -449,27 +557,8 @@ def test_quota_stage1_edge_cases(tmp_path: Path) -> None:
             }
         },
     }
-    assert quota.parse_codex_rate_limits(unrelated, now=NOW).available is True
-
-    # Past reset times are treated as stale and do not block execution.
-    stale_codex = {
-        "rateLimits": {
-            "primary": {"usedPercent": 100, "resetsAt": _epoch(-120)},
-        }
-    }
-    assert quota.parse_codex_rate_limits(stale_codex, now=NOW).available is True
-
-    # AGY does not authorize Gemini or GPT fallback when only an unrelated Claude pool is present.
-    claude_only_agy = _agy_reply(0.0, 0.5)
-    claude_only_agy["command"]["data"]["groups"] = [
-        {
-            "name": "Claude Only",
-            "buckets": [
-                {"window": "5h", "remaining_fraction": 0.9, "reset_time": _iso(600)}
-            ],
-        }
-    ]
-    assert quota.parse_agy_usage(claude_only_agy, now=NOW).available is False
+    fallback = quota.parse_codex_rate_limits(unrelated, now=NOW)
+    assert fallback.can_review.value == "yes"
 
     # ZCode plan.ends_at expiry blocks even when balance.expires_at is future; mixed expired+drained retains reset.
     ended_home = _zcode_home(
@@ -479,7 +568,7 @@ def test_quota_stage1_edge_cases(tmp_path: Path) -> None:
             [{"user_plan_id": "upl_1", "status": "active", "ends_at": _epoch(-60)}],
         ),
     )
-    assert quota.probe_zcode(home=ended_home, now=NOW).available is False
+    assert quota.probe_zcode(home=ended_home, now=NOW).may_try is False
 
     mixed_home = _zcode_home(
         tmp_path / "mixed",
@@ -492,9 +581,9 @@ def test_quota_stage1_edge_cases(tmp_path: Path) -> None:
         ),
     )
     mixed_reading = quota.probe_zcode(home=mixed_home, now=NOW)
-    assert mixed_reading.available is False
+    assert mixed_reading.may_try is False
     assert mixed_reading.reason == "no active allowance with remaining units"
-    assert mixed_reading.reset == datetime.fromtimestamp(_epoch(7200), UTC).isoformat()
+    assert mixed_reading.resets_at == iso_seconds(7200)
 
     # Codex RPC error payloads sanitize private data instead of forwarding raw dicts.
     err_reading = quota.probe_codex(
@@ -513,8 +602,8 @@ def test_quota_stage1_edge_cases(tmp_path: Path) -> None:
 
 
 def test_opencode_probe_is_free_tier() -> None:
-    reading = quota.probe_opencode(now=NOW)
-    assert reading.available is True
+    reading = quota.probe_opencode()
+    assert (reading.can_review.value, reading.may_try) == ("unknown", True)
     assert reading.model == "opencode/deepseek-v4.1-flash-free"
 
 
@@ -534,9 +623,9 @@ def test_hermes_model_from_cache_and_fallback(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    reading = quota.probe_hermes(home=tmp_path, now=NOW)
+    reading = quota.probe_hermes(home=tmp_path)
     assert reading.model == "vendor/free-a:free"
-    assert reading.available is True
+    assert (reading.can_review.value, reading.may_try) == ("unknown", True)
     assert (
         quota.hermes_free_model(tmp_path / "missing")[0] == quota.HERMES_FALLBACK_MODEL
     )
@@ -566,7 +655,20 @@ def _fake_bin(directory: Path, name: str, body: str) -> Path:
     return path
 
 
-def test_rpc_and_run_capture_with_fake_processes(tmp_path: Path) -> None:
+def test_a_meter_may_finish_its_work_after_it_answered(tmp_path: Path) -> None:
+    # A login renewal cut off halfway can log the account out.
+    saved = tmp_path / "renewed"
+    fake = _fake_bin(
+        tmp_path,
+        "meter",
+        f"read line; echo '{{\"id\": 2}}'; cat >/dev/null; sleep 0.3; touch '{saved}'",
+    )
+    quota.rpc([str(fake)], [{"id": 1}], lambda m: m.get("id") == 2, timeout=10)
+    assert saved.exists()
+
+
+def test_rpc_and_run_capture_with_fake_processes(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(quota, "EXIT_GRACE_S", 0.1)
     reply = json.dumps({"id": 2, "result": {"ok": True}})
     fake = _fake_bin(
         tmp_path, "meter", f"read line\necho 'garbage'\necho '{reply}'\nsleep 30"
@@ -617,9 +719,7 @@ def test_missing_binary_is_skip_missing() -> None:
 
 
 def test_quota_skip_never_runs_prompt() -> None:
-    reading = _reading(
-        available=False, reset=_iso(60), reason="quota exhausted: Weekly"
-    )
+    reading = _reading(may_try=False, resets_at=_iso(60), reason="nothing left")
     outcome = runner.smoke_harness(
         EnvSmokeHarness.CLAUDE,
         mode=EnvSmokeMode.SMOKE,
@@ -940,10 +1040,10 @@ def test_agy_fallback_model_used_in_command() -> None:
     outcome, calls = _run_one(
         EnvSmokeHarness.AGY,
         _result('{"result":"OK"}'),
-        reading=_reading(model=quota.AGY_FALLBACK_MODEL, reason="fallback"),
+        reading=_reading(model="claude-sonnet-5-5-low"),
     )
     assert outcome.status == EnvSmokeStatus.OK
-    assert calls[0][calls[0].index("--model") + 1] == quota.AGY_FALLBACK_MODEL
+    assert calls[0][calls[0].index("--model") + 1] == "claude-sonnet-5-5-low"
     assert EnvSmokeReturnCode.RET_MODEL_FALLBACK in {r.code for r in outcome.returns}
 
 
@@ -2293,7 +2393,7 @@ def test_parse_harnesses() -> None:
 def test_run_smoke_aggregates_and_rc() -> None:
     def probe(harness, _b, _n):
         if harness == EnvSmokeHarness.CLAUDE:
-            return _reading(available=False, reason="exhausted")
+            return _reading(may_try=False, reason="exhausted")
         return _reading(model="m")
 
     def fake_exec(args, _env, _t):
@@ -2406,7 +2506,7 @@ def test_task_wrapper_help_and_fake_harness_dry_run(tmp_path: Path) -> None:
             "response": {"rate_limits_available": False},
         },
     }
-    _fake_bin(bin_dir, "claude", f"echo '{json.dumps(usage)}'; sleep 30")
+    _fake_bin(bin_dir, "claude", f"echo '{json.dumps(usage)}'; cat >/dev/null")
     codex_reply = {"id": 2, "result": _codex_result(primary=100)}
     _fake_bin(bin_dir, "codex", f"echo '{json.dumps(codex_reply)}'; sleep 30")
     _fake_bin(bin_dir, "agy", f"echo '{json.dumps(_agy_reply(0.5, 0.5))}'")

@@ -33,20 +33,23 @@ def collect(harnesses: Sequence[EnvSmokeHarness]) -> EnvQuotaResponse:
     errors = []
     for harness in harnesses:
         binary = resolve_binary(harness.value) or harness.value
-        reading = default_probe(harness, binary, quota.now_utc())
-        if reading.reason:
-            reading = reading.model_copy(
-                update={"reason": quota.sanitize_diagnostic(reading.reason)}
-            )
-        readings.append(EnvQuotaHarnessReading(harness=harness, quota=reading))
-        if not reading.probe_ok:
-            errors.append(
-                EnvSmokeErrorEntry(
-                    code=EnvSmokeErrorCode.ERR_QUOTA_PROBE_FAILED,
-                    message=reading.reason,
-                    detail={"harness": harness.value},
+        try:
+            if harness == EnvSmokeHarness.AGY:
+                found = quota.probe_agy(binary)
+            else:
+                found = [default_probe(harness, binary, quota.now_utc())]
+        except Exception as exc:  # one odd reply must not hide the other AIs
+            found = [quota.failed(f"{harness.value} probe crashed: {exc!r}")]
+        for reading in found:
+            readings.append(EnvQuotaHarnessReading(harness=harness, quota=reading))
+            if not reading.probe_ok:
+                errors.append(
+                    EnvSmokeErrorEntry(
+                        code=EnvSmokeErrorCode.ERR_QUOTA_PROBE_FAILED,
+                        message=reading.reason,
+                        detail={"harness": harness.value},
+                    )
                 )
-            )
     timestamp, ns = now_ns_pair()
     code = CommonReturnCode.RET_PARTIAL if errors else CommonReturnCode.RET_OK
     return EnvQuotaResponse(
@@ -87,15 +90,25 @@ def report(
         sys.stdout.write(orjson.dumps(response.model_dump(mode="json")).decode() + "\n")
     else:
         for row in response.readings:
-            reading = row.quota
-            if not reading.probe_ok:
-                status = "UNKNOWN"
-            elif reading.available:
-                status = "AVAILABLE"
-            else:
-                status = f"SKIP_QUOTA(resets {reading.reset or 'unknown'})"
-            sys.stdout.write(f"{row.harness.value}: {status} {reading.reason or ''}\n")
+            sys.stdout.write(describe(row) + "\n")
     return 0
+
+
+def describe(row: EnvQuotaHarnessReading) -> str:
+    reading = row.quota
+    parts = [reading.can_review.value.upper()]
+    if reading.percent_left is not None:
+        parts.append(f"{reading.percent_left:.0f}% left")
+    if reading.resets_at:
+        parts.append(f"resets {reading.resets_at}")
+    if reading.age_seconds is not None:
+        parts.append(f"read {reading.age_seconds}s ago from {reading.source}")
+    if reading.saved_resets:
+        expiry = reading.saved_reset_expires_at or "unknown"
+        parts.append(f"{reading.saved_resets} saved reset(s), first expires {expiry}")
+    parts.append(reading.reason or "")
+    name = row.harness.value + (f" ({reading.group})" if reading.group else "")
+    return f"{name}: {', '.join(filter(None, parts))}"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
