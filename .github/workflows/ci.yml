@@ -185,6 +185,8 @@ jobs:
     env: &ci-tools
       MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      # Lint and the pytest shards need no downloaded skill files; Bootstrap Convergence and the image build still fetch them.
+      MISE_SKILLS_FETCH: 'false'
     steps:
       - &verify-dispatch
         name: Verify the dispatched commit
@@ -863,7 +865,7 @@ jobs:
           MISE_GITHUB_TOKEN: ${{ github.token }}
         run: |
           mise trust --all
-          MISE_YES=1 MISE_LOCKED=1 mise -C unix/home/.config/mise install --locked betterleaks
+          MISE_YES=1 MISE_LOCKED=1 MISE_HTTP_RETRIES=12 mise -C unix/home/.config/mise install --locked betterleaks
           mise -C unix/home/.config/mise exec -- betterleaks version
 
       - name: Scan every exported cache layer
