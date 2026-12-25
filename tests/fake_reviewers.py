@@ -118,6 +118,8 @@ def claude(step: dict, damage: str, patch: str, args: list[str]) -> int:
         del result["local_command"]
     if damage in ("limit", "limit in the middle"):
         result |= {"is_error": True, "result": "You've hit your usage limit"}
+    if damage == "read by the Read tool":
+        patch = "".join(f"{n:6}\t{x}\n" for n, x in enumerate(patch.split("\n"), 1))
     read = {"type": "tool_result", "tool_use_id": "t", "content": patch}
     log = [
         {"type": "user", "message": {"role": "user", "content": "the prompt"}},
@@ -125,7 +127,10 @@ def claude(step: dict, damage: str, patch: str, args: list[str]) -> int:
         {"type": "user", "message": {"role": "user", "content": [read]}},
     ]
     if damage != "no rules":
-        rules = subprocess.run(["git", "show", "main:REVIEW.md"], capture_output=True)
+        which = "HEAD" if damage == "own rules" else "main"
+        rules = subprocess.run(
+            ["git", "show", f"{which}:REVIEW.md"], capture_output=True
+        )
         shown = {"type": "tool_result", "content": rules.stdout.decode()}
         log.insert(2, {"type": "user", "message": {"content": [shown]}})
     session = args[args.index("--session-id") + 1]

@@ -83,6 +83,7 @@ RISKY_FILES = [
     "unix/home/.config/mise/assets/harness-config.json",
     "unix/home/.config/mise/assets/mcp-policy.json",
     ".claude/settings*",
+    "unix/home/.config/mise/assets/*allowlist.json",
     "tasks/agy/permissions",
     "tasks/py/guest_lease_permissions.py",
     "hk.pkl",

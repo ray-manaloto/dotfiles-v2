@@ -33,7 +33,7 @@ CLAUDE_LEVEL = "high"
 CLAUDE_TIMEOUT_S = 900
 CLAUDE_PRIORITY = {"important": "P1", "pre_existing": "P2", "nit": "P3"}
 # REVIEW.md: an Important finding whose summary starts with this mark stops the push. The severity field has no fourth level.
-CLAUDE_BLOCKER = re.compile(r"\W*BLOCKER\b")
+CLAUDE_BLOCKER = re.compile(r"\W*BLOCKER\b\W*:")
 JSON_FENCE = re.compile(r"```json[ \t]*\n(.*?)\n[ \t]*```", re.S)
 AUTHOR_MAIL = {"noreply@openai.com": "codex", "noreply@anthropic.com": "claude"}
 WHO = "pr:review-prepush"
@@ -127,23 +127,27 @@ def withheld(text: str) -> bool:
         return True
 
 
+def public(root: Path, text: str) -> str:
+    """Text for the PR: one line, no local paths, no secret."""
+    text = " ".join(text.replace(f"{root}/", "").split())
+    if withheld(text):
+        return (
+            "(text withheld: it may quote a secret; the receipt names the session log)"
+        )
+    return text.replace(str(Path.home()), "~")
+
+
 def finding(
     root: Path, priority: str, file: object, line: object, title: object
 ) -> dict:
     """One finding without local paths; the push guard refuses a receipt with an empty title or a negative line."""
-    text = " ".join(str(title or "").replace(f"{root}/", "").split())
     # an absolute path is dropped so a home directory never reaches a report
     path = re.sub(r"^/.*", "", str(file or "").removeprefix(f"{root}/"))
-    if withheld(f"{path}\n{text}"):
-        path, text = (
-            "",
-            "(text withheld: it may quote a secret; see the reviewer's log)",
-        )
     return {
         "priority": priority,
-        "file": path,
+        "file": public(root, path) if path else "",
         "line": line if type(line) is int and line >= 0 else 0,
-        "title": text.replace(str(Path.home()), "~")[:300] or "(no title)",
+        "title": public(root, str(title or ""))[:300] or "(no title)",
     }
 
 
@@ -200,7 +204,7 @@ def run_codex(root: Path, base: str, merge_base: str, binary: str) -> tuple[list
     ran = [e["item"] for e in items if e["item"]["type"] == "CommandExecution"]
     ran = [c for c in ran if c["status"] in ("completed", "failed")]
     need_patch(root, merge_base, [c["aggregated_output"] for c in ran])
-    return found, {}
+    return found, {"session": threads[0]}
 
 
 def parse_claude_result(text: str, root: Path) -> list[dict] | None:
@@ -234,6 +238,11 @@ def run_claude(
     root: Path, base: str, merge_base: str, binary: str
 ) -> tuple[list, dict]:
     """`/review` is the built-in `/code-review` under a name that a user's skill cannot shadow. It follows origin's REVIEW.md."""
+    # Project settings are loaded below: a branch must not bring its own hooks or permissions to its review.
+    own = root / ".claude/settings.json"
+    known = git(root, "show", f"{merge_base}:.claude/settings.json")
+    same = not own.exists() or own.read_text("utf-8").strip() == known
+    need(same, "the branch changes .claude/settings.json")
     # The review runs as a subagent: pin its model too, over any user-level CLAUDE_CODE_SUBAGENT_MODEL.
     settings = json.dumps({"env": {"CLAUDE_CODE_SUBAGENT_MODEL": CLAUDE_MODEL}})
     prompt = f"/review {CLAUDE_LEVEL} {merge_base}..{git(root, 'rev-parse', 'HEAD')}"
@@ -261,13 +270,14 @@ def run_claude(
     said = [r["message"]["content"] for r in log if r["type"] == "user"]
     blocks = [b for c in said if isinstance(c, list) for b in c]
     ran = [b for b in blocks if b["type"] == "tool_result"]
-    shown = [str(b.get("content")) for b in ran]
+    # The Read tool puts a number and a tab before each line.
+    shown = [re.sub(r"(?m)^ *\d+\t", "", str(b.get("content"))) for b in ran]
     need_patch(root, merge_base, shown)
-    # Only REVIEW.md defines a blocker.
-    rules = git(root, "show", f"{base}:REVIEW.md").split("\n")[0]
-    need(any(rules in x for x in shown), "it did not read REVIEW.md")
+    # Only REVIEW.md defines a blocker, and the branch may have weakened its own copy.
+    rules = git(root, "show", f"{base}:REVIEW.md")
+    need(not rules or rules in map(str.strip, shown), "it did not read REVIEW.md")
     keys = ("total_cost_usd", "duration_ms", "modelUsage")
-    return found, {k: out[k] for k in keys if k in out}
+    return found, {"session": session} | {k: out[k] for k in keys if k in out}
 
 
 # In order of preference when nothing else decides. A new AI needs an entry here, its AUTHOR_MAIL and an `env:quota` reading.
@@ -388,7 +398,8 @@ def comment(rnd: dict | None, stopped: dict | None, head: str) -> str:
     if stopped:
         held = [f for f in stopped["open_findings"] if f["priority"] == "P0"]
         checked = "reviewed again above" if ok else "no AI could check the new version"
-        answer = stopped.get("answer") or f"the code changed since; {checked}"
+        fixed = f"the code changed since; {checked}"
+        answer = stopped.get("answer") or ("none" if rnd is stopped else fixed)
         lines += ["", "**Blocker that stopped the push once:**", *listed(held)]
         lines.append(f"- Answer: {answer}")
         found = [f for f in found if rnd is not stopped or f not in held]
@@ -516,7 +527,7 @@ def main(argv: list[str] | None = None) -> int:
     last = reviewed[-1] if reviewed and reviewed[-1]["stopped"] else None
     held = rnd if rnd and rnd["findings"] else last
     if args.answer and held:
-        held.update(answer=" ".join(args.answer.split()), findings=[])
+        held.update(answer=public(root, args.answer), findings=[])
         write_receipt(path, branch, rounds)
     elif args.answer:
         say(f"{WHO}: no blocker to answer", err=True)
@@ -549,7 +560,7 @@ def main(argv: list[str] | None = None) -> int:
         say(f"{WHO}: NOT REVIEWED: {rnd['reason']} (the push goes on)")
     for f in rnd["open_findings"]:
         say(f"  [{f['priority']}] {f['ai']}: {f['file']}:{f['line']} {f['title']}")
-    say(f"{WHO}: receipt {path} (list every finding in the READY report)")
+    say(f"{WHO}: receipt {path} (list every finding in your report)")
     if rnd["findings"]:
         say(
             f"{WHO}: STOPPED by {len(rnd['findings'])} blocker(s): fix and commit, or say why it is wrong with "
