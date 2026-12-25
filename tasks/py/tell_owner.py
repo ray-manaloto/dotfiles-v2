@@ -11,7 +11,6 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -29,16 +28,12 @@ ROOT = Path(__file__).resolve().parents[2]
 HW_NOTIFY = "/usr/local/sbin/hw-notify"
 ROUTE = f"test -x {HW_NOTIFY} && sudo -n test -s /etc/hw-watch/ntfy-topic"
 QUIET_SECONDS = 6 * 3600
+GAP_SECONDS = 3 * 3600
 # snapshot-canary.yml is left out: it fails now and then and keeps its own tracking issue.
 WORKFLOWS = ("mise-upgrade.yml", "health.yml", "apt-bump.yml")
 RUNS = (
     "https://api.github.com/repos/ray-manaloto/dotfiles-v2/actions/workflows/{}/runs"
     "?branch=main&status=completed&per_page=1"
-)
-# The text passes through a public service: no paths, addresses, host names or anything shaped like a token.
-PRIVATE = re.compile(
-    r"[~/][^\s:,;'\"()]*/[^\s:,;'\"()]*|\S+@[A-Za-z]\S*|\b\d{1,3}(?:\.\d{1,3}){3}\b"
-    r"|(?:[0-9a-fA-F]{0,4}:){3,}[0-9a-fA-F]*|\S+\.(?:ts\.net|local|lan|internal)\b|[\w-]{32,}"
 )
 
 
@@ -68,8 +63,9 @@ def notices() -> Path:
 
 
 def tell(text: str) -> str:
-    """Returns "sent" (phone), "shown on the Mac" or "not sent: <why>"."""
-    text = PRIVATE.sub("<hidden>", text.replace(os.uname().nodename, "<hidden>"))[:400]
+    """Returns "sent" (phone), "shown on the Mac" or "not sent: <why>".
+
+    The text passes through a public service: callers pass only our own words and names, never log text."""
     rc, out = on_pc(f"{ROUTE} && sudo -n {HW_NOTIFY} high {shlex.quote(text)}")
     outcome = "sent"
     if rc or "hw-notify:" in out:
@@ -78,34 +74,48 @@ def tell(text: str) -> str:
         argv = ["-e", "on run argv", "-e", script, "-e", "end run", text]
         if sys.platform == "darwin" and run(["/usr/bin/osascript", *argv])[0] == 0:
             outcome = "shown on the Mac"
-    lockstep_sync.write_json(notices() / "last-send.json", {"outcome": outcome})
     return outcome
 
 
 def report(key: str, bad: str, text: str, send: Callable[[str], str] = tell) -> str:
-    """One message per new `bad` value of `key`; an empty `bad` means good again. An undelivered one is retried."""
+    """One message per new `bad` value of `key`; an empty `bad` means good again. An undelivered one is retried.
+
+    `<key>.unsent` marks a message that did not reach the phone, until one does or the trouble is over."""
+    unsent = notices() / f"{key}.unsent"
     with (notices() / f"{key}.told").open("a+", encoding="utf-8") as fh:
+
+        def mark(value: str) -> None:
+            fh.truncate(0)
+            fh.write(value)
+            fh.flush()
+
         fcntl.flock(fh, fcntl.LOCK_EX)
         fh.seek(0)
-        if fh.read() == bad:
+        told = fh.read()
+        if told == bad:
+            if not bad:
+                unsent.unlink(missing_ok=True)
             return "nothing new"
-        outcome = send(text) if text else "cleared"
-        if not outcome.startswith("not sent"):
-            fh.truncate(0)
-            fh.write(bad)
+        mark(bad)  # first: a full disk must not repeat a delivered message
+        outcome = send(text) if text else "sent"
+        if outcome.startswith("not sent"):
+            mark(told)
+        if outcome == "sent":
+            unsent.unlink(missing_ok=True)
+        else:
+            unsent.write_text(outcome + "\n", encoding="utf-8")
         return outcome
 
 
 def report_lasting(key: str, bad: str, text: str) -> None:
-    """Report `bad` once it stayed the same for longer than QUIET_SECONDS."""
+    """Report `bad` once hourly checks saw it for longer than QUIET_SECONDS; a gap (sleep) starts the count again."""
     path = notices() / f"{key}.since.json"
-    old = lockstep_sync.read_json(path) or {}
-    if old.get("bad") != bad:
-        lockstep_sync.write_json(path, {"bad": bad, "since": time.time()})
-    elif bad and time.time() - old["since"] > QUIET_SECONDS:
-        report(key, bad, text)
-    if not bad:
-        report(key, "", "")
+    old, now = lockstep_sync.read_json(path) or {}, time.time()
+    same = old.get("bad") == bad and now - old.get("last", 0) < GAP_SECONDS
+    since = old["since"] if same else now
+    lockstep_sync.write_json(path, {"bad": bad, "since": since, "last": now})
+    if not bad or now - since > QUIET_SECONDS:
+        report(key, bad, text if bad else "")
 
 
 def hourly() -> None:
@@ -135,7 +145,7 @@ def hourly() -> None:
 
 
 def doctor() -> int:
-    # A canary run reads its recorded outcome from the fixture tree and asks no machine.
+    # A canary run reads the undelivered marker from the fixture tree and asks no machine.
     canary = os.environ.get("DOTFILES_DOCTOR_CANARY") == "1"
     if not canary and (
         os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo"
@@ -148,14 +158,12 @@ def doctor() -> int:
     ):
         sys.stdout.write("sync-notice-route: not applicable (sends no notices)\n")
         return 0
-    folder = Path() if canary else notices()
-    last = lockstep_sync.read_json(folder / "last-send.json") or {}
-    outcome = str(last.get("outcome", "none yet"))
+    unsent = sorted(p.stem for p in (Path() if canary else notices()).glob("*.unsent"))
     found = canary or on_pc(ROUTE)[0] == 0
-    route = "ok" if found else "missing, or pc is unreachable"
-    bad = not found or outcome.startswith("not sent")
+    bad = not found or bool(unsent)
     sys.stderr.write(
-        f"sync-notice-route: {'FAIL' if bad else 'ok'}: phone route {route}, last message: {outcome}\n"
+        f"sync-notice-route: {'FAIL' if bad else 'ok'}: phone route {'ok' if found else 'missing, or pc is unreachable'}, "
+        f"messages that did not reach the phone: {', '.join(unsent) or 'none'}\n"
     )
     return int(bad)
 

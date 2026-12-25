@@ -8,6 +8,7 @@ the runner is active, so a recovery sync can finish its own checks.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -20,6 +21,7 @@ import sync_watch
 import tell_owner
 
 MIN_REASON = 20
+FAIL_ROW = re.compile(r"^FAIL +([a-z][a-z0-9_-]{1,59})(?::|\s|$)", re.MULTILINE)
 FULL_SYNC = "run `mise run sync:all` from the up-to-date main checkout"
 DISPATCHER = "<dispatcher>"
 
@@ -259,9 +261,10 @@ def gate(
 
 
 def first_errors(receipt: dict) -> list[str]:
-    """One line per failed target: the rollout step that failed, then the first FAIL row of its log.
+    """One line per failed target: the rollout step that failed, then the name of the first FAIL row in its log.
 
-    The row comes second and is labelled: the log also holds health rows, which can be unrelated."""
+    The row comes second and is labelled: the log also holds health rows, which can be unrelated. Only a plain check
+    name is taken, because the message passes through a public service and the rest of the row is free text."""
     rows: list[str] = []
     for name in failed_targets(receipt):
         res = receipt["targets"][name]
@@ -270,10 +273,10 @@ def first_errors(receipt: dict) -> list[str]:
         row = f"{name}: step {', '.join(map(str, steps or ['unknown']))} rc={res.get('rc')}"
         try:
             text = Path(res["log"]).read_text(encoding="utf-8", errors="replace")
-            found = next(ln for ln in text.splitlines() if ln.startswith("FAIL "))
-            row += f", first FAIL in the log: {found[5:].strip()[:120]}"
-        except (KeyError, OSError, TypeError, StopIteration):
-            pass
+        except (KeyError, OSError, TypeError):
+            text = ""
+        if check := FAIL_ROW.search(text):
+            row += f", first FAIL in the log: {check[1]}"
         rows.append(row)
     return rows
 
@@ -297,7 +300,7 @@ def notify_red(
     )
     if tries < 2:
         return "first failure"
-    why = first_errors(receipt) or [str(receipt.get("error", ""))[:160]]
+    why = first_errors(receipt) or ["the sync itself stopped, see `mise run sync:red`"]
     text = f"The sync of main failed twice at {sha[:12]}. {'; '.join(why)}"
     return tell_owner.report("sync-main", sha, text, send)
 
@@ -332,9 +335,10 @@ def main(argv: list[str]) -> int:
             sys.stdout.write("sync-red: not applicable (no local sync history)\n")
             return 0
     if v["kind"] == "red":
-        outcome = notify_red(
-            v["receipt"], lockstep_sync.state_dir(False)
-        )  # retries a notice that did not get through
+        try:  # retries a notice that did not get through
+            outcome = notify_red(v["receipt"], lockstep_sync.state_dir(False))
+        except OSError as exc:
+            outcome = f"not sent: {type(exc).__name__}"
         if outcome.startswith("not sent"):
             sys.stderr.write(f"sync-red: owner notice {outcome}\n")
     if v["kind"] in {"red", "unreadable", "not-proven"}:

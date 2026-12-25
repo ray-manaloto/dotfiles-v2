@@ -209,7 +209,9 @@ def test_lead_flag_needs_the_current_red_run_and_a_real_reason(tmp_path):
 def test_the_owner_hears_the_second_failure_of_a_commit_once_and_the_recovery(tmp_path):
     red = receipt("r1", "failed", 1, pc="failed", mac="ok")
     log = tmp_path / "pc.log"
-    log.write_text("PASS a\nFAIL mise-lock-fresh: boom\nFAIL later: x\n")
+    log.write_text(
+        "FAIL /some/path x\nFAIL mise-lock-fresh: boom token\nFAIL later: x\n"
+    )
     rollout = {"status": "failed", "rc": 1, "failed_steps": ["pc:sync"]}
     red["targets"]["pc"].update(log=str(log), rollout=rollout)
     state = seed(tmp_path, red)
@@ -227,7 +229,9 @@ def test_the_owner_hears_the_second_failure_of_a_commit_once_and_the_recovery(tm
     assert sr.notify_red(red, state, lambda _: "not sent: x") == "not sent: x"
     assert sr.notify_red(red, state, send) == "sent"  # the undelivered one is retried
     assert sr.notify_red(red, state, send) == "nothing new"
-    assert "pc: step pc:sync rc=1, first FAIL in the log: mise-lock" in sent[0]
+    assert sent[0].endswith(
+        "pc: step pc:sync rc=1, first FAIL in the log: mise-lock-fresh"
+    )
     for quiet in (
         {**green, "explicit_targets": True},
         receipt("r3", "failed", 3, ref="wt/x", pc="failed"),
