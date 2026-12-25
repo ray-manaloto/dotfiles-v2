@@ -405,8 +405,15 @@ def test_host_prune_cleans_zsh_completions_and_reads_imported_fnox_secrets(
     keep_file.write_text("#compdef mise\n", encoding="utf-8")
     # The retired shell-start generator's output and a full-size orphaned mktemp temp (#1131).
     retired_files = [zcomp / "_mise", zcomp / "_fnox.N8fGzr"]
-    for retired in retired_files:
-        retired.write_text("#compdef x\n", encoding="utf-8")
+    # A temp that a killed `mise completion --install` left; a fresh one may belong to a running install.
+    site = fake_home / ".local" / "share" / "zsh" / "site-functions"
+    site.mkdir(parents=True)
+    retired_files.append(site / "_hk.usage-123-0.tmp")
+    kept_site_files = [site / "_hk", site / "_gh.usage-124-0.tmp"]
+    for path in [*retired_files, *kept_site_files]:
+        path.write_text("#compdef x\n", encoding="utf-8")
+    os.utime(retired_files[-1], (0, 0))
+    os.utime(kept_site_files[0], (0, 0))
 
     fnox_log = tmp_path / "fnox.log"
     _make_stub(
@@ -464,6 +471,22 @@ def test_host_prune_cleans_zsh_completions_and_reads_imported_fnox_secrets(
         assert f"REMOVED retired zsh completion: {retired}" in app.stdout
         assert not retired.exists()
     assert keep_file.is_file()
+    assert all(path.is_file() for path in kept_site_files)
+
+    # Behind a symlinked cache directory the files are not the generator's.
+    moved = zcomp.rename(tmp_path / "elsewhere")
+    zcomp.symlink_to(moved)
+    foreign = moved / "_gh"
+    foreign.write_text("#compdef gh\n", encoding="utf-8")
+    linked = subprocess.run(
+        ["bash", str(prune_task)],
+        env={**env, "usage_apply": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert linked.returncode == 0, linked.stderr
+    assert foreign.is_file()
 
 
 def test_host_prune_codex_otel_leaves_mcp_servers_and_plugins_untouched(

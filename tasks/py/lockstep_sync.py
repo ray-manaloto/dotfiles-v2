@@ -449,16 +449,15 @@ def target_plan(
                 ),
                 # This target runs no `mise bootstrap`, so the bootstrap task that installs mise's zsh completion stubs
                 # (the other targets get it from `--only ...,task`) runs here after the dotfiles apply, which renders the
-                # zsh config that loads them (#1131; doctor zsh-completion-stubs). Idempotent.
+                # zsh config that loads them (#1131). Idempotent. A failure only warns, as in land-after: missing tab
+                # completions must not skip the steps below, and the doctor check zsh-completion-stubs reports them.
                 (
                     "zsh-completions",
                     [
-                        "mise",
-                        "-C",
-                        str(Path.home()),
-                        "run",
-                        "-q",
-                        "bootstrap:zsh-completions",
+                        "bash",
+                        "-c",
+                        'mise -C "$HOME" run -q bootstrap:zsh-completions </dev/null'
+                        " || echo 'WARN bootstrap:zsh-completions failed' >&2",
                     ],
                 ),
                 # Restart the pitchfork supervisor only when it runs another pitchfork than the installed one (this target
