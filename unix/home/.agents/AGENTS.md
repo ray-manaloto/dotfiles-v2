@@ -37,12 +37,7 @@ hosts, Linux containers, and macOS VMs.
   dotfiles-v2 `docs/pr-shipping-protocol.md` (Stage 1; generate the report with
   `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template`). Apply
   `~/.agents/review-standards.md`, and use your harness's PR review command (Claude Code: `/code-review:code-review`) on open
-  GitHub pull requests. While `opencode/subq-savant-1.4-free` stays listed in
-  `opencode models` (temporary `D141`, advisory like free GHA bots per `D3`/`D24`),
-  also load `opencode-savant-review` to run ephemeral `savant` subagent passes
-  (`@egm-adversarial-review` on PR plans and plain-prompt code review pre-push;
-  bare `/review` reserved for human-supervised interactive sessions),
-  auto-skipping on retirement, HTTP 429, or 15m timeout per pass.
+  GitHub pull requests.
 - **Privacy and git hygiene:** Stage changed files explicitly by name (never
   `git add -A` or `git add .`). Never commit secrets, tokens, private
   hostnames (use `pc` or "remote Linux host"), or local `/Users/...` home
