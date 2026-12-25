@@ -153,7 +153,7 @@ if [[ -n ${no_ai} ]]; then
 else
 	# A record left by a failed --no-ai ship of this commit no longer holds: this ship reviews it.
 	rm -f "$(git rev-parse --path-format=absolute --git-common-dir)/prepush-review/no-ai-$(git rev-parse HEAD).json" || exit 1
-	"${prepush[@]}" --answer "${usage_blocker_answer:-}" </dev/null &
+	"${prepush[@]}" --answer="${usage_blocker_answer:-}" </dev/null &
 	review_pid=$!
 	trap 'kill "${review_pid}" 2>/dev/null || true' EXIT
 	trap 'exit 130' INT

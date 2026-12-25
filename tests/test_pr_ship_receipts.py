@@ -355,11 +355,13 @@ def test_ship_stops_for_a_blocker_and_for_no_other_review_result(repo, tmp_path)
 
     assert ship()[:2] == (3, "stopped")
     assert not stale.exists()  # this ship reviews the commit, so the old waiver is gone
-    assert ship(usage_blocker_answer="It writes a copy")[1] == "gate=1"
-    # A review step that breaks: no receipt can be written.
+    assert ship(usage_blocker_answer="--force is meant")[1] == "gate=1"
+    # A review step that breaks: no receipt can be written. A blocker stops all the same.
     (receipt,) = store.glob("*.json")
     receipt.unlink()
     receipt.mkdir()
+    assert ship()[:2] == (3, "stopped")
+    install(tmp_path / "ai")
     _, went, err = ship()
     assert went == "gate=off" and "the review step failed (exit 1)" in err
 

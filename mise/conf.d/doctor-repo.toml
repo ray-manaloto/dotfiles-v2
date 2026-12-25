@@ -68,7 +68,7 @@ timeout = "30s"
 run = '''
 set -eu
 grep -q '^prepush=(.* -I -B "${here}/../py/prepush_review.py" --repo \. ' tasks/pr/ship
-review=$(grep -n '^[[:space:]]*"${prepush\[@\]}" --answer ' tasks/pr/ship | head -n 1 | cut -d: -f1)
+review=$(grep -n '^[[:space:]]*"${prepush\[@\]}" --answer=' tasks/pr/ship | head -n 1 | cut -d: -f1)
 stop=$(grep -n '^[[:space:]]*((review_rc != 3)) || exit 3$' tasks/pr/ship | head -n 1 | cut -d: -f1)
 comment=$(grep -n '^[[:space:]]*"${prepush\[@\]}" --comment ' tasks/pr/ship | head -n 1 | cut -d: -f1)
 exec_line=$(grep -n '^DOTFILES_PR_SHIP=1 sh -c .*DOTFILES_DRAFT_PARENT=\$\$.*exec "\$@".* sh "\${adapter_pinned:-0}" "\${shipkit_bin}" pr ship' tasks/pr/ship | head -n 1 | cut -d: -f1)

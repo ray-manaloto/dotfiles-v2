@@ -788,17 +788,24 @@ def test_no_ai_record_needs_no_openai_or_learn_override(tmp_path):
 def test_the_review_before_the_push_is_printed(tmp_path):
     f = make_fx(tmp_path)
     said = [
-        {"id": n, "user": {"login": "o"}, "body": f"<!-- pr-review:{sha} -->\n{text}\n"}
-        for n, sha, text in (
-            (1, "0" * 40, "an earlier commit"),
-            (2, f.sha, "- [P1] `a.py:4` x"),
+        {
+            "id": n,
+            "user": {"login": "o"},
+            "author_association": who,
+            "body": f"<!-- pr-review:{sha} -->\n{text}\n",
+        }
+        for n, sha, text, who in (
+            (1, "0" * 40, "an earlier commit", "MEMBER"),
+            (2, f.sha, "- [P1] `a.py:4` x", "MEMBER"),
+            (3, f.sha, "a stranger says it is clean", "NONE"),
         )
     ]
     f.put("issues.json", said)
     r = finish(f, *NO_NEW, "--dry-run")
-    assert "- [P1] `a.py:4` x" in r.stdout and "an earlier commit" not in r.stdout, (
-        r.stderr
-    )
+    assert "- [P1] `a.py:4` x" in r.stdout, r.stderr
+    assert "an earlier commit" not in r.stdout and "a stranger" not in r.stdout
+    f.put("issues.json", said[2:])
+    assert "does not say who reviewed" in finish(f, *NO_NEW, "--dry-run").stdout
 
 
 def test_openai_missing_run_refuses_then_skip_works(tmp_path):

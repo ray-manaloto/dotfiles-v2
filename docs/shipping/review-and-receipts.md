@@ -229,7 +229,7 @@ proof requires fresh evidence. Stack pushes and upper layers still need the exac
 | --- | --- |
 | Stage 1 | Check the original plan, report, tree and digest. Promotion and finish check the review route at the original SHA, including for documentation with no Stage 2. Never bypass a newer receipt or edit the report's head. |
 | Stage 2 | Code pushes and reships require a passing run on the outgoing tree (D133). If the tree changed, repeat `--verify --run ... --proof ...` on the merged head. The guard keeps the latest merged proof alongside the original review and run. A new review clears both runs. |
-| Pre-push Codex review | Use the original tree and merge-base pair. Keep all findings and block P0/P1 as before without spending a round. |
+| Pre-push review | Use the original tree and merge-base pair. Keep all findings, and a blocker that still stops. |
 | Full pytest | Tests read scripts, hooks, schemas, tool settings, hk and Markdown runbooks. Rerun except for an unchanged tree or independent edits and additions to root `*.txt` and root lint settings (`.editorconfig`, `_typos.toml`, `rumdl.toml`, `ryl.toml`, `tombi.toml`). |
 | Combined local gates | Recheck cleanliness, mutable hk inputs and the effective plan. Reuse for unchanged trees or independent edits and additions to root `*.txt`. Rerun hk and doctor for other changes. Local hk can use unaffected pytest evidence. A remote miss reruns all bundled legs because they issue one result. |
 | Standalone Linux gate | Follow the task brief for Python and task changes. A local receipt does not stand in for the committed-head result from `gate:pc`. |
@@ -244,8 +244,7 @@ make a file added on main fail even when both parents passed.
 
 Each push draws findings from four or five reviewers, and every fix push re-runs the full gates (D159). After a push:
 
-1. Wait for every reviewer that runs on that sha: the pre-push Codex review, the advisory pre-push Claude review, the
-   OpenAI advisory review, the bots and Stage 1.
+1. Wait for every reviewer that runs on that sha: the pre-push review, the OpenAI advisory review, the bots and Stage 1.
 2. Fix every critical or high (P0/P1) finding, and any medium the lead requires, in one commit.
 3. Re-run the gates once and ship that commit.
 4. List the remaining P2, medium, low and nit findings from the other reviewers in one follow-up issue (`gh:issue`
@@ -266,7 +265,7 @@ against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, 
 - **Codex:** `codex -s read-only exec review --json --base <sha>`, 10 minutes. Its P0 is a blocker.
 - **Claude:** the built-in `/code-review` through its `/review` alias (a user skill can replace the name, not the alias), with
   `CLAUDE_LEVEL` and `CLAUDE_MODEL`, 15 minutes. It gets reading commands only: other commands are refused, and no MCP server
-  starts (#1274). It follows the repo-root `REVIEW.md` of origin's default branch, never the branch's own copy. An Important finding that
+  or settings file is loaded (#1274). It follows the repo-root `REVIEW.md` of origin's default branch, never the branch's own copy. An Important finding that
   starts with `BLOCKER:` is a blocker. Severities are shown as priorities: blocker P0, Important P1, Pre-existing P2, Nit P3.
 - **A review counts only when it is proven:** the program ended well, its result has the expected form, and its own log holds the patch
   header of a changed file. A review that is cut off, runs out of time or shows no proof does not count, none of its findings
@@ -275,7 +274,7 @@ against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, 
 - **Only a blocker stops the push, once** (exit 3). Fix and commit, or run the same `pr:ship` with `--blocker-answer '<why it is wrong>'`.
   The next review never stops the push again. Uncommitted changes to tracked files also exit 3. No other result stops the ship.
 - **The PR says it:** one comment per commit, updated by later runs, with who reviewed, which AIs did not and why, the blocker with its
-  answer, and every other finding. `pr:finish` prints it. If it cannot be written, `pr:ship` fails after the push: run the same command again.
+  answer, and every other finding. A finding that the leak scan flags is listed without its text. `pr:finish` prints it. If it cannot be written, `pr:ship` fails after the push: run the same command again.
 - **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json`, keyed to tree and merge base, so a message-only commit or a clean merge of
   main reuses the review. `findings` holds only a blocker that still stops, and the hk `review-receipts` step refuses the push while one is
   there; everything else is in `open_findings`. `tasks/pr/ship` exports `DOTFILES_PREPUSH_REVIEW=1` only when the step ended well, so the

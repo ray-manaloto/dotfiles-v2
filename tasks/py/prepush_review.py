@@ -79,7 +79,7 @@ def resolve_base(root: Path, explicit: str) -> str:
 
 
 def launch(
-    args: list[str], root: Path, timeout: int, **env: str
+    args: list[str], root: Path, timeout: int, stdin: str = "", **env: str
 ) -> tuple[int, str, str]:
     """(exit code, stdout, stderr). Its whole process group ends with it, so a time limit leaves no billed child behind."""
     try:
@@ -87,7 +87,7 @@ def launch(
             args,
             cwd=root,
             env={**os.environ, **env},
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -98,7 +98,7 @@ def launch(
         raise Unproven("not installed") from None
     with proc:
         try:
-            out, err = proc.communicate(timeout=timeout)
+            out, err = proc.communicate(stdin, timeout=timeout)
         except subprocess.TimeoutExpired:
             raise Unproven(f"timeout after {timeout}s") from None
         finally:
@@ -132,8 +132,24 @@ def finding(
     }
 
 
+def withheld(title: str) -> bool:
+    """Might this finding publish a secret? The reviewer may quote one that the push would have leaked. No scanner counts as yes."""
+    config = str(TASKS.parent / ".betterleaks.toml")
+    try:
+        code, _, _ = launch(
+            ["betterleaks", "stdin", "--redact", "--no-banner", "--config", config],
+            TASKS,
+            30,
+            title,
+        )
+    except (Unproven, OSError):
+        return True
+    return code != 0
+
+
 def rows(text: str) -> list[dict]:
-    return [json.loads(line) for line in text.splitlines()]
+    # Not splitlines(): JSON may hold U+2028 and U+0085 unescaped, and those would split a record.
+    return [json.loads(line) for line in text.split("\n") if line]
 
 
 def need_patch(root: Path, merge_base: str, shown: list[str]) -> None:
@@ -225,8 +241,10 @@ def run_claude(
     # Only `json` ends in the findings list: `stream-json` turns it into prose. The session log then shows what was read.
     session = str(uuid.uuid4())
     args += ["--output-format", "json", "--session-id", session]
-    # Reading commands only: no edits, no MCP servers, and no code of the branch in the real home folder (#1274).
+    # Reading commands only: no edits, no MCP servers, and no code of the branch in the real home folder (#1274). No settings
+    # files either: the user's allow list would let the reviewer close a PR.
     args += ["--tools", "Bash,Read,Grep,Glob", "--strict-mcp-config"]
+    args += ["--setting-sources", ""]
     args += ["--permission-mode", "dontAsk"]
     code, text, err = launch(args, root, CLAUDE_TIMEOUT_S)
     out = json.loads(text) if text.strip() else {}
@@ -293,7 +311,9 @@ def review(
     root: Path, base_sha: str, merge_base: str, binaries: dict[str, str]
 ) -> dict:
     """Ask the AIs in turn until enough proven reviews are in. Returns the parts of the round that say what happened."""
-    paths = git(root, "diff", "--name-only", merge_base, "HEAD").splitlines()
+    # Both names of a moved file, and none of them quoted.
+    names = ("diff", "--name-only", "--no-renames", "-z", merge_base, "HEAD")
+    paths = git(root, *names).split("\0")
     policy = runpy.run_path(str(TASKS / "py/mise_upgrade_policy.py"))
     wanted = 2 if policy["risky"](paths) else 1
     wrote, reading = authors(root, merge_base), read_allowance(root)
@@ -315,7 +335,10 @@ def review(
                 root, base_sha, merge_base, binaries[ai]
             )
             entry["ok"] = True
-            found += [f | {"ai": ai} for f in got]
+            for f in got:
+                if withheld(f["title"]):
+                    f["title"] = "(text withheld: it may quote a secret)"
+                found.append(f | {"ai": ai})
             done += 1
         except Unproven as exc:
             entry["reason"] = str(exc)
@@ -490,7 +513,8 @@ def main(argv: list[str] | None = None) -> int:
         write_receipt(path, branch, rounds)
     if rnd is None or rnd["status"] != "reviewed":
         rnd = {"key": key, "tree": tree, "base": base_sha, "stopped": False}
-        rnd["recheck"] = last["key"] if last else ""
+        # The tree of the last stop. It is carried on, because the review after it may never have reached the PR.
+        rnd["recheck"] = reviewed[-1]["recheck"] if reviewed else ""
         why = "" if merge_base else f"cannot resolve base {base!r}"
         if merge_base and not git(root, "diff", "--name-only", merge_base, "HEAD"):
             why = "nothing to review (no change against the base)"
@@ -504,7 +528,11 @@ def main(argv: list[str] | None = None) -> int:
         if blockers and not last:
             rnd.update(stopped=True, findings=blockers, recheck=key)
         rounds = [r for r in rounds if r["key"] != key] + [rnd]
-        write_receipt(path, branch, rounds)
+        try:
+            write_receipt(path, branch, rounds)
+        except OSError:
+            if not rnd["findings"]:  # a blocker stops without its receipt too
+                raise
     if rnd["status"] == "reviewed":
         names = " and ".join(p["ai"] for p in rnd["passes"] if p["ok"])
         say(f"{WHO}: reviewed by {names}, {len(rnd['open_findings'])} finding(s)")

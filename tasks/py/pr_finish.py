@@ -1937,10 +1937,17 @@ def _finish(args, proposals: list, local: str = "") -> int:
         issue_comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
         review_comments = gh_pages(f"repos/{repo['name']}/pulls/{args.pr}/comments")
         bot_comment_gate(args, issue_comments, review_comments)
-        # Who reviewed before the push, and what they left open.
-        for c in issue_comments:
-            if (c["body"] or "").startswith(f"<!-- pr-review:{args.sha} -->"):
-                say(c["body"].partition("\n")[2])
+        # Who reviewed before the push, and what they left open. Only our own comments: the PR is public.
+        said = [
+            c["body"].partition("\n")[2]
+            for c in issue_comments
+            if (c["body"] or "").startswith(f"<!-- pr-review:{args.sha} -->")
+            and (
+                c["user"]["login"] == AGENT_APP_LOGIN
+                or c.get("author_association") in ("OWNER", "MEMBER", "COLLABORATOR")
+            )
+        ]
+        say(said[-1] if said else "WARN: the PR does not say who reviewed this commit")
         note = f"(`pr:ship --no-ai`, commit {args.sha})"
         if no_ai and not any(note in (c["body"] or "") for c in issue_comments):
             soft_fail(

@@ -5,6 +5,6 @@
 #USAGE flag "--answer <why>" help="Why the blocker of the last stop is wrong"
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-args=(--repo "${usage_repo:-.}" --answer "${usage_answer:-}")
+args=(--repo "${usage_repo:-.}" --answer="${usage_answer:-}")
 [[ -n ${usage_base:-} ]] && args+=(--base "${usage_base}")
 exec python3 -I -B "${here}/../py/prepush_review.py" "${args[@]}" </dev/null

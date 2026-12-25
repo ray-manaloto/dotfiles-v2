@@ -264,6 +264,28 @@ def test_ending_the_step_ends_the_reviewer_and_its_children(repo, tmp_path):
     wait_for(gone)
 
 
+def test_a_log_with_unicode_line_separators_still_counts(repo, tmp_path):
+    (repo / "a.py").write_text('x = "\u2028 \u2029 \x85"\n')
+    git(repo, "commit", "-q", "-a", "-m", "odd characters")
+    edit(repo, 3, name="hk.pkl")
+    assert run(repo, *install(tmp_path)) == 0
+    assert asked(repo) == [(X, True), (A, True)]
+
+
+@pytest.mark.parametrize("name", ["hk.pkl", "tasks/pr/\u00e9"])
+def test_a_risky_file_that_moves_or_has_an_odd_name_gets_two(repo, tmp_path, name):
+    git(repo, "checkout", "-q", "main")
+    edit(repo, 3, name=name)
+    git(repo, "checkout", "-q", "-B", "wt/demo")
+    if name == "hk.pkl":
+        git(repo, "mv", name, "harmless.txt")
+        git(repo, "commit", "-q", "-m", "move")
+    else:
+        edit(repo, 4, name=name)
+    assert run(repo, *install(tmp_path)) == 0
+    assert last(repo)["wanted"] == 2
+
+
 def test_a_missing_program_is_only_a_reason(repo, tmp_path):
     args = install(tmp_path)
     (tmp_path / "codex/codex").unlink()
@@ -281,7 +303,7 @@ def test_the_reviewers_run_read_only_on_the_resolved_base(repo, tmp_path):
     assert said.startswith(f"-p /review high {base}..{head} --model claude-opus-5-6 ")
     assert '"CLAUDE_CODE_SUBAGENT_MODEL": "claude-opus-5-6"' in said
     assert "--output-format json --session-id " in said
-    assert "--tools Bash,Read,Grep,Glob --strict-mcp-config" in said
+    assert "--tools Bash,Read,Grep,Glob --strict-mcp-config --setting-sources  " in said
     assert said.endswith("--permission-mode dontAsk")
     assert last(repo)["passes"][1]["usage"] == {"total_cost_usd": 0.65}
 
@@ -335,6 +357,18 @@ def test_the_review_after_a_stop_never_stops_but_a_later_one_can(repo, tmp_path)
     assert last(repo)["open_findings"] and len(calls(tmp_path, X)) == 2
     edit(repo, 4)
     assert run(repo, *args) == 3
+
+
+def test_a_blocker_stops_even_when_its_receipt_cannot_be_written(
+    repo, tmp_path, monkeypatch
+):
+    def full(*_):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pr, "write_receipt", full)
+    assert run(repo, *install(tmp_path, codex=[P0])) == 3
+    with pytest.raises(OSError, match="disk full"):  # exit 1: the ship goes on
+        run(repo, *install(tmp_path))
 
 
 def test_a_fix_that_no_ai_can_check_does_not_block(repo, tmp_path, monkeypatch):
@@ -474,6 +508,31 @@ def test_the_pr_says_whether_a_fixed_blocker_was_checked(
     (text,) = gh()
     assert "Deletes the settings" in text
     assert f"Answer: the code changed since; {said}" in text
+
+
+def test_the_blocker_reaches_the_pr_after_a_push_that_failed(repo, tmp_path, gh):
+    args = install(tmp_path, codex=[P0, {}])
+    assert run(repo, *args) == 3
+    for value in (3, 4):  # reviewed, but the push of 3 fails: only 4 gets a comment
+        edit(repo, value)
+        assert run(repo, *args) == 0
+    (text,) = gh()
+    assert "Deletes the settings" in text
+
+
+def test_a_quoted_secret_stays_out_of_the_pr(repo, tmp_path, monkeypatch, gh):
+    token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    found = [[0, f"Commits the token {token}", 1], [1, "Fails open", 4]]
+    args = install(tmp_path, codex=[{"findings": found}, {}])
+    assert run(repo, *args) == 3
+    edit(repo, 3)
+    assert run(repo, *args) == 0
+    (text,) = gh()
+    assert "[P0] `a.py:1` (text withheld: it may quote a secret)" in text
+    receipt = next((repo / ".git/prepush-review").glob("*.json"))
+    assert token not in receipt.read_text() and "Fails open" in receipt.read_text()
+    monkeypatch.setenv("PATH", str(tmp_path))  # no scanner: nothing is published
+    assert pr.withheld("harmless")
 
 
 def test_the_pr_says_not_reviewed(repo, tmp_path, monkeypatch, gh):
