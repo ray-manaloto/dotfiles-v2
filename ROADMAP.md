@@ -323,7 +323,7 @@
     `pin-parity`, `mise-lock-drift`, `apt-snapshot` (needs the owner's
     `apt-bump` environment setup), `#318`, `#315`, `agentsview-0491`.
 - [ ] **Backlog (2026-12-01 lead tracker: Codex takeover ship queue):** Codex
-  ran out of weekly quota (resets Fri 2026-12-04 11:07 CST), and Claude agents
+  ran out of weekly quota, and Claude agents
   took over its branches. Ship in dependency order; each step frees the next.
   - [ ] `herdr-check-load-flake` (PR `#399`): `gh-scopes` accepts `admin:org`,
     and the herdr checker timeout under load becomes inconclusive. It unblocks
