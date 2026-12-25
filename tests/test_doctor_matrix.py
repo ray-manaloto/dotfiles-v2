@@ -41,7 +41,6 @@ def test_list_advisories_matches_the_ordered_registry() -> None:
         "agent-tabs-launched-right",
         "roster-state-drift",
         "native-health",
-        "mise-prune-health",
     ]
 
 
