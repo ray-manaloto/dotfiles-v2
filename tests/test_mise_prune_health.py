@@ -78,11 +78,6 @@ def test_receipt_scan_treats_any_non_list_shape_as_unreadable(tmp_path: Path) ->
     assert dict(stale) == {receipt: "<unreadable>" for receipt in receipts}
 
 
-def test_check_is_registered_as_a_mixed_advisory() -> None:
-    """Its WARN backlog must reach doctor:matrix, which replays only registered advisories."""
-    assert "mise-prune-health" in DOC.MIXED_ADVISORY_CHECKS
-
-
 def test_receipt_repairs_groups_variants_by_tool_and_version(tmp_path: Path) -> None:
     installs = tmp_path / "installs"
     stale = [
@@ -96,77 +91,17 @@ def test_receipt_repairs_groups_variants_by_tool_and_version(tmp_path: Path) -> 
     ]
 
 
-def test_mise_prune_error_skips_the_closing_footers() -> None:
-    stderr = (
-        "mise ERROR cannot safely prune: Python receipt /x points to an unknown\n"
-        "mise ERROR Version: 2026.12.6 macos-arm64 (2026-12-09)\n"
-        "mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n"
-    )
-    assert DOC.mise_prune_error(stderr) == (
-        "mise ERROR cannot safely prune: Python receipt /x points to an unknown"
-    )
-    assert DOC.mise_prune_error("mise ERROR Version: 1\n") is None
-
-
 def test_health_fails_on_stale_receipts_and_names_the_repair(tmp_path: Path) -> None:
     stale = [
         (_receipt(tmp_path / "installs", "pipx-cpplint", "2.0.2~uv~aa", "/x"), "/x")
     ]
-    errors, warnings, msg = DOC.mise_prune_health(
-        stale=stale,
-        prunable=(1, "", "mise ERROR cannot safely prune: x"),
-    )
-    assert warnings == [] and msg == ""
+    errors, _msg = DOC.mise_prune_health(stale)
     assert any(
         "mise uninstall --all --yes pipx:cpplint@2.0.2 && mise install pipx:cpplint@2.0.2"
         in error
         for error in errors
     )
-    # The receipt repair already explains the prune failure: no duplicate error line.
-    assert not any("cannot safely prune" in error for error in errors)
-
-
-def test_health_reports_a_prune_error_without_stale_receipts() -> None:
-    errors, _warnings, _msg = DOC.mise_prune_health(
-        stale=[], prunable=(1, "", "mise ERROR boom\nmise ERROR Version: 1\n")
-    )
-    assert errors == ["mise-prune-health: mise ERROR boom"]
-
-
-def test_health_warns_on_a_large_or_deep_backlog(tmp_path: Path) -> None:
-    installs = tmp_path / "installs"
-    rows = [{"install_path": str(installs / f"tool{i}")} for i in range(3)]
-    errors, warnings, msg = DOC.mise_prune_health(
-        stale=[],
-        prunable=(0, json.dumps({"tool": rows}), ""),
-        size_of=lambda _p: 2 * 1024**3,
-    )
-    assert errors == []
-    assert warnings and "3 prunable version(s), ~6.0 GiB" in warnings[0]
-    assert "host:prune --apply" in warnings[0]
-    assert "3 prunable version(s)" in msg
-    many = [{"install_path": "/x"} for _ in range(DOC.MISE_PRUNE_WARN_COUNT)]
-    _errors, warnings, _msg = DOC.mise_prune_health(
-        stale=[], prunable=(0, json.dumps({"tool": many}), ""), size_of=lambda _p: 0
-    )
-    assert warnings and f"{DOC.MISE_PRUNE_WARN_COUNT} prunable" in warnings[0]
-
-
-def test_health_is_quiet_on_a_small_backlog() -> None:
-    errors, warnings, msg = DOC.mise_prune_health(
-        stale=[], prunable=(0, json.dumps({"tool": [{"install_path": "/x"}]}), "")
-    )
-    assert errors == [] and warnings == []
-    assert msg.startswith("1 prunable version(s)")
-
-
-def test_health_rejects_invalid_prunable_output() -> None:
-    errors, _warnings, _msg = DOC.mise_prune_health(stale=[], prunable=(0, "", ""))
-    assert errors and "invalid" in errors[0]
-    errors, _warnings, _msg = DOC.mise_prune_health(
-        stale=[], prunable=(0, json.dumps([1, 2]), "")
-    )
-    assert errors and "expected a mapping of tool to rows" in errors[0]
+    assert DOC.mise_prune_health([])[0] == []
 
 
 def test_health_names_unrepairable_receipts_even_when_others_are_repairable(
@@ -176,9 +111,8 @@ def test_health_names_unrepairable_receipts_even_when_others_are_repairable(
     installs = tmp_path / "installs"
     repairable = _receipt(installs, "pipx-cpplint", "2.0.2~uv~aa", "/gone")
     python_receipt = _receipt(installs, "python", "3.15.3~uv~bb", "/gone")
-    errors, _warnings, _msg = DOC.mise_prune_health(
-        stale=[(repairable, "/gone"), (python_receipt, "/gone")],
-        prunable=(1, "", "mise ERROR cannot safely prune: x\n"),
+    errors, _msg = DOC.mise_prune_health(
+        [(repairable, "/gone"), (python_receipt, "/gone")]
     )
     text = "\n".join(errors)
     assert "pipx:cpplint@2.0.2" in text
@@ -192,15 +126,7 @@ def test_health_reports_stale_python_receipt_without_a_repair_group(
     installs = tmp_path / "installs"
     stale = [(_receipt(installs, "python", "3.15.3~uv~aa", "/x"), "/x")]
     assert DOC.receipt_repairs(stale) == []
-    errors, _warnings, _msg = DOC.mise_prune_health(
-        stale=stale, prunable=(1, "", "mise ERROR cannot safely prune: x\n")
-    )
-    assert any("stale uv receipt(s)" in error for error in errors)
-    assert any("cannot safely prune" in error for error in errors)
-    # Even a probe that unexpectedly succeeds cannot hide the stale receipt.
-    errors, _warnings, _msg = DOC.mise_prune_health(
-        stale=stale, prunable=(0, json.dumps({"tool": []}), "")
-    )
+    errors, _msg = DOC.mise_prune_health(stale)
     assert errors and "stale uv receipt(s)" in errors[0]
 
 

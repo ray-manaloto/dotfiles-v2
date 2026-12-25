@@ -1776,50 +1776,31 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
-def check_mise_prune_health(repo_root: Path) -> tuple[list[str], list[str], str]:
-    """Live-host only: stale uv receipts that block `mise prune`, and the prunable backlog."""
+def check_mise_prune_health(repo_root: Path) -> tuple[list[str], str]:
+    """Live-host only: stale uv receipts that block `mise prune`.
+
+    The prunable backlog is not measured here: `mise ls --prunable` loads every tracked config (about 90 s on
+    the Mac). `maintenance:daily` prunes it, and the maintenance-last-run row fails when that run fails.
+    """
     canary, recorded = _canary_facts(repo_root, "mise-prune-health.json")
     if canary:
         # The canary tree carries recorded facts, so the verdict logic sees a known-bad input
         # without touching the live install tree (verification-altitude).
         if not isinstance(recorded, dict):
-            return ["mise-prune-health: canary recording missing or malformed"], [], ""
-        stale = [
-            (Path(str(row.get("receipt", ""))), str(row.get("target", "")))
-            for row in recorded.get("stale", [])
-            if isinstance(row, dict)
-        ]
-        prunable = recorded.get("prunable") or [1, "", "mise ERROR canary"]
-        if not (isinstance(prunable, list) and len(prunable) == 3):
-            return ["mise-prune-health: canary prunable probe malformed"], [], ""
+            return ["mise-prune-health: canary recording missing or malformed"], ""
         return mise_prune_health(
-            stale=stale, prunable=(int(prunable[0]), str(prunable[1]), str(prunable[2]))
+            [
+                (Path(str(row.get("receipt", ""))), str(row.get("target", "")))
+                for row in recorded.get("stale", [])
+                if isinstance(row, dict)
+            ]
         )
     if _live_host_skipped():
         return (
             [],
-            [],
             f"mise-prune-health skipped ({_skip_reason('live mise install probe')})",
         )
-    stale = stale_python_receipts(mise_installs_dir())
-    mise_cmd = shutil.which("mise") or "mise"
-    try:
-        proc = subprocess.run(
-            [mise_cmd, "-C", str(Path.home()), "ls", "--prunable", "--json"],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=120,
-            check=False,
-        )
-        prunable = (proc.returncode, proc.stdout, proc.stderr)
-    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
-        prunable = (1, "", f"mise ERROR could not run: {exc}")
-    return mise_prune_health(stale=stale, prunable=prunable)
-
-
-MISE_PRUNE_WARN_COUNT = 20
-MISE_PRUNE_WARN_BYTES = 5 * 1024**3
+    return mise_prune_health(stale_python_receipts(mise_installs_dir()))
 
 
 def mise_installs_dir() -> Path:
@@ -1889,59 +1870,11 @@ def receipt_repairs(stale: Sequence[tuple[Path, str]]) -> list[tuple[str, str]]:
     )
 
 
-def mise_prune_error(stderr: str) -> str | None:
-    """The first real `mise ERROR` line, never the closing Version or --verbose hints."""
-    for line in stderr.splitlines():
-        text = line.strip()
-        if not text.startswith("mise ERROR"):
-            continue
-        if "Version:" in text or "Run with --verbose" in text or "MISE_VERBOSE" in text:
-            continue
-        return text
-    return None
-
-
-def _dir_bytes(path: Path) -> int:
-    """Cheap apparent size of one install dir (an upper bound: file sizes, no symlink targets)."""
-    total = 0
-    for root, _dirs, files in os.walk(path):
-        for name in files:
-            try:
-                total += os.lstat(os.path.join(root, name)).st_size
-            except OSError:
-                continue
-    return total
-
-
-def summarize_prunable(
-    rows: Sequence[object], size_of: Callable[[Path], int] = _dir_bytes
-) -> tuple[int, int]:
-    """(count, bytes) over `mise ls --prunable --json` rows, sized by install_path."""
-    count = 0
-    total = 0
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        count += 1
-        raw = row.get("install_path")
-        if not isinstance(raw, str) or not raw:
-            continue
-        try:
-            total += size_of(Path(raw))
-        except OSError:
-            continue
-    return count, total
-
-
 def mise_prune_health(
-    *,
     stale: Sequence[tuple[Path, str]],
-    prunable: tuple[int, str, str],
-    size_of: Callable[[Path], int] = _dir_bytes,
-) -> tuple[list[str], list[str], str]:
-    """Errors (fail), warnings (advisory), and the OK message for the mise-prune-health check."""
+) -> tuple[list[str], str]:
+    """Errors (fail) and the OK message for the mise-prune-health check."""
     errors: list[str] = []
-    warnings: list[str] = []
     repairs = receipt_repairs(stale)
     # A receipt the repair grouping cannot name (e.g. one under installs/python) still blocks
     # every prune, so it is reported by path even when other receipts have a repair.
@@ -1965,38 +1898,7 @@ def mise_prune_health(
             f"`mise prune`: {named}{more}; repair the owning tool with `mise uninstall --all --yes <tool>@<version>` "
             "then `mise install <tool>@<version>`"
         )
-    rc, out, err = prunable
-    if rc != 0:
-        detail = mise_prune_error(err) or f"`mise ls --prunable --json` exited {rc}"
-        if not repairs:
-            errors.append(f"mise-prune-health: {detail}")
-        return errors, warnings, ""
-    try:
-        tools = json.loads(out)
-    except ValueError as exc:
-        errors.append(
-            f"mise-prune-health: invalid `mise ls --prunable --json` output: {exc}"
-        )
-        return errors, warnings, ""
-    if not isinstance(tools, dict) or not all(
-        isinstance(rows, list) for rows in tools.values()
-    ):
-        errors.append(
-            "mise-prune-health: invalid `mise ls --prunable --json` output: expected a mapping of tool to rows"
-        )
-        return errors, warnings, ""
-    rows = [row for tool_rows in tools.values() for row in tool_rows]
-    count, total = summarize_prunable(rows, size_of)
-    if count >= MISE_PRUNE_WARN_COUNT or total >= MISE_PRUNE_WARN_BYTES:
-        warnings.append(
-            f"mise-prune-health: {count} prunable version(s), ~{total / 1024**3:.1f} GiB reclaimable "
-            "(upper bound); run `mise run host:prune --apply`"
-        )
-    return (
-        errors,
-        warnings,
-        f"{count} prunable version(s), ~{total / 1024**3:.1f} GiB reclaimable (upper bound)",
-    )
+    return errors, "no stale uv receipt blocks `mise prune`"
 
 
 def check_usage_lint(repo_root: Path) -> list[str]:
@@ -11433,7 +11335,6 @@ MIXED_ADVISORY_CHECKS: tuple[str, ...] = (
     "agent-tabs-launched-right",
     "roster-state-drift",
     "native-health",
-    "mise-prune-health",
 )
 ADVISORY_TIMEOUT_EXIT = 124
 ADVISORY_KILL_GRACE_SECONDS = 5
@@ -11646,10 +11547,8 @@ def main(argv: list[str] | None = None) -> int:
             "usage-lint", check_usage_lint(repo_root), "all #USAGE tasks valid"
         )
     if args.cmd == "mise-prune-health":
-        errs, warns, msg = check_mise_prune_health(repo_root)
-        for warning in warns:
-            sys.stdout.write(f"WARN  {warning}\n")
-        return _report("mise-prune-health", errs, msg or "warnings only")
+        errs, msg = check_mise_prune_health(repo_root)
+        return _report("mise-prune-health", errs, msg)
     if args.cmd == "pitchfork-config":
         return _report(
             "pitchfork-config",

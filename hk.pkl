@@ -88,6 +88,8 @@ local const tombiGroup = picked["tombi"] as Group
 local const typosStep = picked["typos"] as Step
 
 local const fastSteps: Mapping<String, Step | Group> = (picked) {
+  // About 10,000 lines of notes on a passing run; a failure still prints the file and the rule.
+  ["agnix"] = (picked["agnix"] as Step) { hide = true }
   ["betterleaks"] = (betterleaksStep) {
     exclude = (betterleaksStep.exclude ?? List()) + lockfileExcludes
     env {
@@ -946,7 +948,7 @@ local const pytestStep: Step = new Step {
 
 // Live plugin load health (`claude plugin list --json` notes, the /plugins Errors tab; codex/agy where exposed).
 // Skips with a visible message on CI or when no harness CLI is on PATH; allowlisted notes print WARN. Runs in
-// `hk check`, post-commit (every commit) and, via pluginLoadHealthOnChange, pre-commit when plugin files change.
+// `hk check` and, via pluginLoadHealthOnChange, pre-commit when plugin files change (not on every commit, #998).
 local const pluginLoadHealth: Step = new Step {
   check = "python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
 }
@@ -987,7 +989,7 @@ local const prePushExcluded: Mapping<String, String> = new {
     "pre-push scans the pushed commits instead, via betterleaks-commits (push_leak_scan.py reads every pushed ref)"
   ["private-paths"] = "pre-push scans the outgoing commits instead, via private-paths-outgoing"
   ["plugin-load-health"] =
-    "live host probe (claude, codex, agy CLIs): pre-push stays branch-only, so plugin-load-allowlist covers the committed allowlist at push and post-commit plus mise doctor project run the live check"
+    "live host probe (claude, codex, agy CLIs): pre-push stays branch-only, so plugin-load-allowlist covers the committed allowlist at push and mise doctor project runs the live check"
   ["hygiene"] =
     "whitespace, newline and symlink hygiene: pre-commit fixes it on commit and CI check --all gates it"
   ["oxfmt"] = "formatter only: pre-commit rewrites the files and CI check --all gates them"
@@ -1286,9 +1288,6 @@ hooks {
       ["host-sync-advisory"] {
         check = "python3 -I -B tasks/py/doctor_checks.py post-commit-advisory"
       }
-      // Git ignores post-commit exit status: this step surfaces load notes right after every
-      // commit (visible, never blocking). `mise doctor project` is the blocking enforcer.
-      ["plugin-load-health"] = pluginLoadHealth
     }
   }
   ["pre-push"] {

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import ast
 import bisect
+import functools
 import re
 import subprocess
 import sys
@@ -304,16 +305,22 @@ def scope_hits(
     return hits
 
 
-def unbootstrapped_sibling_imports(root: Path, script: str) -> list[tuple[int, str]]:
+# Many call sites name the same script, and files do not change during a run.
+@functools.cache
+def unbootstrapped_sibling_imports(
+    root: Path, script: str
+) -> tuple[tuple[int, str], ...]:
     path = root / script
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=script)
     except (OSError, SyntaxError, UnicodeDecodeError):
-        return []
+        return ()
     stdlib = set(sys.stdlib_module_names)
     sibs = sibling_names(root, script)
-    return sorted(
-        set(scope_hits(tree.body, [], sibs, stdlib, optional_import_lines(tree)))
+    return tuple(
+        sorted(
+            set(scope_hits(tree.body, [], sibs, stdlib, optional_import_lines(tree)))
+        )
     )
 
 
