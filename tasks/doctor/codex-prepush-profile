@@ -1,0 +1,11 @@
+#!/bin/sh
+#MISE description="Fail when the settings of the Codex review before a push (prepush.config.toml) do not apply on this machine; makes no model call"
+# Run from the repo root (doctor check codex-prepush-profile). The same test runs before each Codex review.
+set -eu
+if [ -n "${DOTFILES_DOCTOR_CANARY:-}" ]; then
+	PATH="${PWD}:${PATH}" # the fixture brings its own codex, which ignores the profile
+elif [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-}" = repo ]; then
+	echo "SKIP: live Codex settings outside repo scope"
+	exit 0
+fi
+exec python3 -I -B "$(dirname "$0")/../py/prepush_review.py" --codex-settings

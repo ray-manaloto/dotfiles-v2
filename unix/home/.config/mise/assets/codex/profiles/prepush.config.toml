@@ -1,0 +1,14 @@
+#:schema https://raw.githubusercontent.com/openai/codex/rust-v0.180.0/codex-rs/core/config.schema.json
+# Only for the review before a push: codex -p prepush, started by run_codex in tasks/py/prepush_review.py (#1449).
+# Codex ignores a missing profile without a word, so that script and the doctor check codex-prepush-profile look for it.
+
+model_reasoning_effort = "medium"
+sandbox_mode = "read-only"
+approval_policy = "never"
+# Replaces the general text of the user settings, which is about worktrees and commits; a review makes neither.
+developer_instructions = "Take the meaning of P0 from the section 'Which Important findings are blockers' of REVIEW.md. Read that file at the base commit with `git show <base>:REVIEW.md`, not the branch's own copy. Mark a finding P0 only when it meets both conditions of that section, and use P1 to P3 for every other finding. If the base has no such section, P0 keeps its usual meaning."
+
+[skills]
+# No list of installed skills: Codex opened one called code-review in 174 of 222 reviews instead of doing its own review.
+# Their names differ between machines, and a name that no longer matches would switch nothing off.
+include_instructions = false

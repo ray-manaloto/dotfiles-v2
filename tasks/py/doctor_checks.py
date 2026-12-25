@@ -5070,14 +5070,13 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
         astra = json.loads((mise_dir / "data/models.json").read_text())["codex"]["astra"]  # fmt: skip
         render = lambda t: t.replace("{{ vars.codex_astra_model }}", astra["model"]).replace("{{ vars.codex_astra_effort }}", astra["effort"])  # fmt: skip  # noqa: E731
         profiles = assets / "profiles"
-        review = tomllib.loads((profiles / "review.config.toml").read_text())
-        if (
-            review.get("sandbox_mode") != "read-only"
-            or review.get("approval_policy") != "never"
-        ):
-            return ["review requires read-only sandbox and never approval"], ""
+        for name in ("prepush", "review"):
+            only = tomllib.loads((profiles / f"{name}.config.toml").read_text())
+            if (only.get("sandbox_mode"), only.get("approval_policy")) != ("read-only", "never"):  # fmt: skip
+                return [f"{name} requires read-only sandbox and never approval"], ""
         for path in profiles.rglob("*"):
             if path.is_dir() or path.relative_to(profiles).as_posix() in {
+                "prepush.config.toml",
                 "review.config.toml",
                 "egm-deep.config.toml.tera",
             }:
@@ -5178,7 +5177,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             config.write_text(base, encoding="utf-8")
             run_check("merged config", startup)
             shutil.copytree(assets / "egm-deep", isolated_home / "egm-deep")
-            for name in ("astra", "egm-deep", "luna", "review", "sol"):
+            for name in ("astra", "egm-deep", "luna", "prepush", "review", "sol"):
                 profile = next((assets / "profiles").glob(f"{name}.config.toml*"), assets / "profiles" / name)  # fmt: skip
                 config.write_text(render(profile.read_text()), encoding="utf-8")
                 run_check(profile.name, startup)
@@ -5200,7 +5199,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             errors.append(str(exc))
     return (
         errors,
-        "native CLI accepted the merged config, five profiles and execpolicy rules",
+        "native CLI accepted the merged config, six profiles and execpolicy rules",
     )
 
 

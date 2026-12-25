@@ -30,6 +30,7 @@ HOOK_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 REF = "refs/heads/wt/demo"
 CLAUDE_WROTE = "change\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 CODEX_WROTE = "change\n\nCo-Authored-By: OpenAI Codex <noreply@openai.com>"
+PROFILE = "prepush.config.toml"
 P0 = {"findings": [[0, "Deletes the settings", 1]]}
 BLOCKER = {"findings": [[1, "BLOCKER: Deletes the settings", 1]]}
 
@@ -53,6 +54,8 @@ def _isolated(monkeypatch, tmp_path):
     for key, val in GIT_ENV.items():
         monkeypatch.setenv(key, val)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    (tmp_path / "codex-home").mkdir()
+    shutil.copy(pr.PROFILES / PROFILE, tmp_path / "codex-home")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))
 
 
@@ -247,6 +250,8 @@ def test_ending_the_step_ends_the_reviewer_and_its_children(repo, tmp_path):
     tasks.mkdir(parents=True)
     for name in ("prepush_review.py", "mise_upgrade_policy.py"):
         shutil.copy(pr.TASKS / "py" / name, tasks)
+    profiles = tmp_path / pr.PROFILES.relative_to(pr.TASKS.parent)
+    shutil.copytree(pr.PROFILES, profiles)
     script = str(tasks / "prepush_review.py")
     step = subprocess.Popen(
         [sys.executable, "-I", "-B", script, "--repo", str(repo), *args]
@@ -337,7 +342,9 @@ def test_the_reviewers_run_read_only_on_the_resolved_base(repo, tmp_path):
     edit(repo, 3, name="hk.pkl")
     assert run(repo, *install(tmp_path)) == 0
     base, head = git(repo, "rev-parse", "main"), git(repo, "rev-parse", "HEAD")
-    assert calls(tmp_path, X) == [f"-s read-only exec review --json --base {base}"]
+    assert calls(tmp_path, X) == [
+        f"-p prepush -s read-only exec review --json --base {base}"
+    ]
     (said,) = calls(tmp_path, A)
     assert said.startswith(f"-p /review high {base}..{head} --model claude-opus-5-6 ")
     assert '"CLAUDE_CODE_SUBAGENT_MODEL": "claude-opus-5-6"' in said
@@ -350,6 +357,41 @@ def test_the_reviewers_run_read_only_on_the_resolved_base(repo, tmp_path):
     codex_used, claude_used = (p["usage"] for p in last(repo)["passes"])
     assert claude_used.pop("session") in said and codex_used["session"]
     assert claude_used == {"total_cost_usd": 0.65}
+
+
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [
+        ("no file", f"its settings ({PROFILE}) are missing or out of date here"),
+        ("old file", f"its settings ({PROFILE}) are missing or out of date here"),
+        ("broken file", f"its settings ({PROFILE}) are missing or out of date here"),
+        ("profile ignored", f"it does not apply {PROFILE}"),
+        ("skills listed", "it still gets the list of installed skills"),
+        ("new list form", "its list of skills has a new form"),
+        ("settings crash", "cannot show its settings (exit 1)"),
+    ],
+)
+def test_codex_reviews_only_with_our_settings(
+    repo, tmp_path, monkeypatch, capsys, damage, reason
+):
+    deployed = tmp_path / "codex-home" / PROFILE
+    if damage == "no file":
+        deployed.unlink()
+    elif damage.endswith("file"):
+        deployed.write_text("x = 1\n" if damage == "old file" else "x = \n")
+    args = install(tmp_path, codex=[{"damage": damage}])
+    assert run(repo, "--codex-settings", *args) == 1
+    assert reason in capsys.readouterr().err
+    readings(monkeypatch, claude="no")
+    assert run(repo, *args) == 0
+    assert last(repo)["status"] == "not_reviewed"
+    assert reason in last(repo)["passes"][-1]["reason"]
+    assert calls(tmp_path, X) == []  # no allowance spent
+
+
+def test_the_settings_check_passes_where_they_apply(repo, tmp_path):
+    assert run(repo, "--codex-settings", *install(tmp_path)) == 0
+    assert calls(tmp_path, X) == []
 
 
 # --- the one stop ---

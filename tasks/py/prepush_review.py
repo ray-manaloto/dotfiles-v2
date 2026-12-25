@@ -27,6 +27,8 @@ from typing import Any
 TASKS = Path(__file__).resolve().parents[1]
 GIT_TIMEOUT_S = 60
 CODEX_TIMEOUT_S = 600
+CODEX_PROFILE = "prepush"
+PROFILES = TASKS.parent / "unix/home/.config/mise/assets/codex/profiles"
 # Built-in /code-review. Keep CLAUDE_LEVEL equal to `review.level` in .claude/code-review/eval/config.yaml (doctor check
 # review-md-eval), so the eval measures this exact reviewer.
 CLAUDE_MODEL = "claude-opus-5-6"
@@ -164,9 +166,41 @@ def need_patch(root: Path, merge_base: str, shown: list[str]) -> None:
     need(wanted & seen, "its log does not show that it read the diff")
 
 
+def codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def need_codex_profile(root: Path, binary: str) -> None:
+    """Our review settings apply here. No model call: Codex only prints what it would tell the model.
+
+    Codex ignores a profile file that it cannot find, without a word, and would then review by the user's general settings.
+    """
+    name = f"{CODEX_PROFILE}.config.toml"
+    want = tomllib.loads((PROFILES / name).read_text(encoding="utf-8"))
+    try:
+        have = tomllib.loads((codex_home() / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        have = None
+    need(have == want, f"its settings ({name}) are missing or out of date here")
+    shown = []
+    for profile in ([], ["-p", CODEX_PROFILE]):
+        args = [binary, *profile, "debug", "prompt-input"]
+        code, out, _ = launch(args, root, GIT_TIMEOUT_S)
+        need(not code, f"cannot show its settings (exit {code})")
+        shown.append(out)
+    said = json.dumps(want["developer_instructions"], ensure_ascii=False)
+    need(said[1:-1] in shown[1], f"it does not apply {name}")
+    # The run without the profile proves that this pattern still finds the list.
+    before, after = (re.findall(r"\(file: [^()]*SKILL\.md\)", x) for x in shown)
+    need(before, "its list of skills has a new form, so nothing shows that it is off")
+    need(not after, "it still gets the list of installed skills")
+
+
 def run_codex(root: Path, base: str, merge_base: str, binary: str) -> tuple[list, dict]:
+    need_codex_profile(root, binary)
     # The user's config grants full access; a review must never write (#1274).
-    args = [binary, "-s", "read-only", "exec", "review", "--json", "--base", base]
+    args = [binary, "-p", CODEX_PROFILE, "-s", "read-only"]
+    args += ["exec", "review", "--json", "--base", base]
     code, out, err = launch(args, root, CODEX_TIMEOUT_S)
     events = rows(out)
     last = events[-1] if events else {}
@@ -176,8 +210,7 @@ def run_codex(root: Path, base: str, merge_base: str, binary: str) -> tuple[list
         last.get("type") == "turn.completed" and len(threads) == 1,
         "no completed review",
     )
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    logs = list(home.glob(f"sessions/*/*/*/*-{uuid.UUID(threads[0])}.jsonl"))
+    logs = list(codex_home().glob(f"sessions/*/*/*/*-{uuid.UUID(threads[0])}.jsonl"))
     need(len(logs) == 1, f"{len(logs)} session logs for this review")
     log = rows(logs[0].read_text(encoding="utf-8", errors="replace"))
     metas = [r["payload"] for r in log if r["type"] == "session_meta"]
@@ -523,12 +556,25 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="only exit 3 if a blocker is still open",
     )
+    ap.add_argument(
+        "--codex-settings",
+        action="store_true",
+        help="only check that the settings of the Codex review apply on this machine (no model call)",
+    )
     for ai in REVIEWERS:
         ap.add_argument(f"--{ai}-bin", default=ai, help=f"{ai} executable (tests)")
     args = ap.parse_args(argv)
     root = Path(
         git(Path(args.repo), "rev-parse", "--show-toplevel") or args.repo
     ).resolve()
+    if args.codex_settings:
+        try:
+            need_codex_profile(root, args.codex_bin)
+        except Unproven as exc:
+            say(f"{WHO}: codex cannot review here: {exc}", err=True)
+            return 1
+        say(f"{WHO}: the settings of the Codex review apply")
+        return 0
     base = resolve_base(root, args.base)
     spec = ("rev-parse", "--verify", "--quiet")
     base_sha = git(root, *spec, f"refs/remotes/origin/{base}^{{commit}}") or git(

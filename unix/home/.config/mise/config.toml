@@ -431,6 +431,7 @@ exclude = ["*"]
 "~/.codex/hooks.json/dcg-hooks" = { source = "assets/codex/dcg-hooks.json", merge = true, permissions = "0600" }
 "~/.codex/hooks.json/learn-hooks" = { source = "assets/codex/learn-hooks.json", merge = true, permissions = "0600" }
 "~/.codex/luna.config.toml" = { source = "assets/codex/profiles/luna.config.toml", mode = "copy", permissions = "0600" }
+"~/.codex/prepush.config.toml" = { source = "assets/codex/profiles/prepush.config.toml", mode = "copy", permissions = "0600" }
 "~/.codex/review.config.toml" = { source = "assets/codex/profiles/review.config.toml", mode = "copy", permissions = "0600" }
 # Codex ignores symlinked .rules entries (`exec_policy.rs`), so deploy with mode = "copy".
 "~/.codex/rules/guards.rules" = { mode = "copy", permissions = "0600" }

@@ -261,7 +261,10 @@ against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, 
   (from the `Co-Authored-By` lines of its commits); the author's own AI goes last, in a new session. An AI whose reading says `no` is
   skipped, and one whose reading is `unknown` comes after every `yes`. When no commit names an AI, nobody is put last and the PR says so.
 - **Risky files get a second AI** if another one is known to have allowance: `RISKY_FILES` in `tasks/py/mise_upgrade_policy.py`.
-- **Codex:** `codex -s read-only exec review --json --base <sha>`, 10 minutes. Its P0 is a blocker.
+- **Codex:** `codex -p prepush -s read-only exec review --json --base <sha>`, 10 minutes. Its P0 is a blocker. The profile
+  `~/.codex/prepush.config.toml` sets the effort, ties P0 to the blocker section of `REVIEW.md` and hides the installed skills. Codex
+  ignores a missing profile without a word, so the step first asks Codex, without a model call, what it would tell the model. When the
+  profile does not apply, Codex does not review and the PR says why. The doctor check `codex-prepush-profile` runs the same test.
 - **Claude:** the built-in `/code-review` through its `/review` alias (a user skill can replace the name, not the alias), with
   `CLAUDE_LEVEL` and `CLAUDE_MODEL`, 15 minutes. It gets reading commands only: other commands are refused, and no MCP server
   and no user settings are loaded, and Claude does not review a repository that has a `.claude/settings.json` (#1274). It follows the repo-root `REVIEW.md` of origin's default branch, never the branch's own copy. An Important finding that
