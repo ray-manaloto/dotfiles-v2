@@ -250,6 +250,16 @@ jobs:
           done
           timeout 30 hk validate
 
+      # tombi downloads each schema once without a retry, then reads it from its cache. A cached schema keeps lint working
+      # while the host is down. This step only fills the cache: hk's tombi step below still fails on any warning.
+      - name: Fetch the TOML schemas
+        run: |
+          for wait in 5 10 20 40 60; do
+            tombi lint --error-on-warnings && exit 0
+            echo "tombi lint failed (exit $?), next try in ${wait} s" >&2
+            sleep "${wait}"
+          done
+
       - name: Run hk check suite
         # private-paths scans for the machine's own $HOME and $USER paths.
         # On the runner those patterns describe the runner account.
