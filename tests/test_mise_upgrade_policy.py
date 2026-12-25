@@ -42,7 +42,7 @@ TOOLS_BODY = """Upgrades tools.
             "hold: the branch tip is not mise's own commit",
         ),
         ("tip", "success", {"OWNED": "error"}, "hold: cannot read the branch tip"),
-        ("tip", "success", {"DRAFT": "true"}, "hold: draft"),
+        ("tip", "success", {"DRAFT": "true"}, "hold: draft, or its base is not main"),
         (
             "tip",
             "success",
@@ -64,7 +64,7 @@ def test_arming_reports_its_final_decision(tmp_path, before, outcome, changes, v
     workflow = yaml.safe_load((root / ".github/workflows/mise-upgrade.yml").read_text())
     steps = workflow["jobs"]["upgrade"]["steps"]
     script = next(
-        step["run"] for step in steps if step["name"] == "Arm or disarm auto-merge"
+        step["run"] for step in steps if step.get("name") == "Arm or disarm auto-merge"
     )
     (tmp_path / "heads.tsv").write_text(f"1085\t{before}\tfalse\n" if before else "")
     fake_gh = r"""

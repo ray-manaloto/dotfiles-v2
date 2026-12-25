@@ -122,7 +122,7 @@ def tool_majors(body):
 def lock_majors(diff):
     """(package, from, to) for each uv.lock package whose major version moves in a unified diff.
 
-    The uv provider refreshes uv.lock as a whole and lists no packages in the pull request body, so the diff is
+    The uv-lock provider refreshes uv.lock as a whole and lists no packages in the pull request body, so the diff is
     the only record of a major update there (pyproject.toml keeps lower bounds only).
     """
     found, name, old, in_lock = [], None, None, False
