@@ -90,7 +90,6 @@ node = "26.15.1"
 "npm:zcode-app-cli" = { version = "4.2.1-55", prerelease = true, minimum_release_age = "0s" }
 osv-scanner = "2.8.0"
 oxfmt = "0.83.0"
-oxlint = "1.98.0"
 packslip = { version = "1.12.1", minimum_release_age = "0s" }
 "packslip:grafana/flint" = "0.22.15"
 pinact = "5.0.2"

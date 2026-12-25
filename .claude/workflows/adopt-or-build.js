@@ -269,7 +269,7 @@ const runRoutes = (question, extra, phaseName, opts, externalQuestion) => {
         label: `route:${r.key}`,
         phase: phaseName,
         schema: ROUTE_SCHEMA,
-        ...(opts || {}),
+        ...opts,
       });
     }),
   );
@@ -376,6 +376,7 @@ const ledgerProof = ({
   controlBound,
 });
 // The route agent orders its evidence by relevance. Take one rank from every route before the next.
+// eslint-disable-next-line no-unused-vars -- not every workflow with this copied block calls it
 const routeHitsByRank = (ledger, limit) => {
   const okRows = ledger.filter((row) => row.status === "OK");
   const hits = [];
@@ -491,7 +492,7 @@ if (
 // The workflow never writes files: it names the destination and the caller publishes it once with
 // the verified writer (research-sweep scripts/publish-report.py).
 const REPORT_PATH = A.reportPath || null;
-const M = { eval: "sonnet", verify: "opus", synth: "opus", critic: "sonnet", ...(A.models || {}) };
+const M = { eval: "sonnet", verify: "opus", synth: "opus", critic: "sonnet", ...A.models };
 const scope = [
   A.repo ? `Primary repo: ${A.repo}.` : "",
   Array.isArray(A.relatedRepos) && A.relatedRepos.length
@@ -611,7 +612,7 @@ const sweepFound = routeHitsByRank(ledger, 60).map((h) => ({
   title: web(h.title),
 }));
 function web(s) {
-  return String(s).replace(/[\u0000-\u001f\u007f]+/g, " ");
+  return String(s).replace(/\p{Cc}+/gu, " ");
 }
 
 phase("Evaluate");
