@@ -137,12 +137,14 @@ def finding(
 ) -> dict:
     """One finding without local paths; the push guard refuses a receipt with an empty title or a negative line."""
     # an absolute path is dropped so a home directory never reaches a report
-    path = re.sub(r"^/.*", "", str(file or "").removeprefix(f"{root}/"))
+    path = re.sub(r"^(/|\.\./).*", "", str(file or "").removeprefix(f"{root}/"))
+    path = " ".join(path.split())
     return {
         "priority": priority,
-        "file": public(root, path) if path else "",
+        "file": WITHHELD if path and withheld(path) else path,
         "line": line if type(line) is int and line >= 0 else 0,
-        "title": public(root, str(title or ""))[:300] or "(no title)",
+        # Long enough for a whole finding with its fix; GitHub takes 65,536 characters per comment.
+        "title": public(root, str(title or ""))[:2000] or "(no title)",
     }
 
 
@@ -463,6 +465,26 @@ def write_receipt(path: Path, branch: str, rounds: list[dict]) -> None:
     os.replace(tmp, path)
 
 
+def report(rnd: dict, path: Path) -> int:
+    """Say what happened; 3 when a blocker stops the push."""
+    if rnd["status"] == "reviewed":
+        names = " and ".join(p["ai"] for p in rnd["passes"] if p["ok"])
+        say(f"{WHO}: reviewed by {names}, {len(rnd['open_findings'])} finding(s)")
+    else:
+        say(f"{WHO}: NOT REVIEWED: {rnd['reason']} (the push goes on)")
+    for f in rnd["open_findings"]:
+        say(f"  [{f['priority']}] {f['ai']}: {f['file']}:{f['line']} {f['title']}")
+    say(f"{WHO}: receipt {path} (list every finding in your report)")
+    if rnd["findings"]:
+        say(
+            f"{WHO}: STOPPED by {len(rnd['findings'])} blocker(s): fix and commit, or say why it is wrong with "
+            "`pr:ship --blocker-answer '<why>'`. The review of a fix does not stop the push again.",
+            err=True,
+        )
+        return 3
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--repo", default=".")
@@ -528,7 +550,7 @@ def main(argv: list[str] | None = None) -> int:
     same = [r for r in rounds if r["tree"] == tree]
     held = next((r for r in (rnd, *same, last) if r and r["findings"]), None)
     if args.open_blocker:
-        return 3 if held else 0
+        return report(held, path) if held else 0
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         say(
             f"{WHO}: tracked files have uncommitted changes; commit them first (the review must see the tree being pushed)",
@@ -536,9 +558,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 3
     rules = git(root, *spec, f"{base_sha}:REVIEW.md")
+    old = rnd if rnd and rnd["status"] == "reviewed" else None
     if rnd and not rnd["findings"]:
-        fresh = rnd["status"] == "reviewed" and rnd.get("rules") == rules
-        rnd = rnd if fresh else None
+        rnd = old if old and old.get("rules") == rules else None
     answer = public(root, args.answer) if args.answer.strip() else ""
     # Without an open one, the answer of the last stop can still be corrected: it is public.
     target = held or (last if last and last["stopped"] else None)
@@ -563,6 +585,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             binaries = {ai: getattr(args, f"{ai}_bin") for ai in REVIEWERS}
             rnd.update(review(root, base_sha, merge_base, binaries))
+        if old and rnd["status"] != "reviewed":
+            return report(old, path)  # better that review than none
         # Which blocker it is: not its line, which moves with every edit. One in other words stops once more.
         same_as = ("priority", "file", "title")
         answered = [f for r in rounds if r.get("answer") for f in r["open_findings"]]
@@ -578,22 +602,7 @@ def main(argv: list[str] | None = None) -> int:
         except OSError:
             if not rnd["findings"]:  # a blocker stops without its receipt too
                 raise
-    if rnd["status"] == "reviewed":
-        names = " and ".join(p["ai"] for p in rnd["passes"] if p["ok"])
-        say(f"{WHO}: reviewed by {names}, {len(rnd['open_findings'])} finding(s)")
-    else:
-        say(f"{WHO}: NOT REVIEWED: {rnd['reason']} (the push goes on)")
-    for f in rnd["open_findings"]:
-        say(f"  [{f['priority']}] {f['ai']}: {f['file']}:{f['line']} {f['title']}")
-    say(f"{WHO}: receipt {path} (list every finding in your report)")
-    if rnd["findings"]:
-        say(
-            f"{WHO}: STOPPED by {len(rnd['findings'])} blocker(s): fix and commit, or say why it is wrong with "
-            "`pr:ship --blocker-answer '<why>'`. The review of a fix does not stop the push again.",
-            err=True,
-        )
-        return 3
-    return 0
+    return report(rnd, path)
 
 
 if __name__ == "__main__":

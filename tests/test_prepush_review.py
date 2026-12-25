@@ -534,6 +534,21 @@ def test_a_blocker_stays_open_under_new_rules(repo, tmp_path):
     assert run(repo, *args) == 3 and len(calls(tmp_path, X)) == 1
 
 
+def test_new_rules_without_an_ai_keep_the_older_review(repo, tmp_path, monkeypatch, gh):
+    args = install(tmp_path, codex=[P0, {"findings": [[1, "Fails open", 1]]}, P0])
+    assert run(repo, *args) == 3
+    edit(repo, 3)
+    assert run(repo, *args) == 0
+    new_rules(repo, "# Stricter\n")
+    with monkeypatch.context() as empty:
+        readings(empty, "no", "no")
+        assert run(repo, *args) == 0 and refused(repo) == []
+    assert "Fails open" in gh()[-1]
+    assert run(repo, "--open-blocker") == 0
+    edit(repo, 4)
+    assert run(repo, *args) == 3  # not taken for the review of the first fix
+
+
 def test_a_review_under_older_rules_is_not_reused(repo, tmp_path, gh):
     args = install(tmp_path, codex=[P0])
     git(repo, "update-ref", "refs/remotes/origin/main", "main")
@@ -705,8 +720,8 @@ def test_the_blocker_reaches_the_pr_after_a_push_that_failed(repo, tmp_path, gh)
 def test_a_quoted_secret_stays_out_of_the_pr(repo, tmp_path, monkeypatch, gh):
     token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
     # Allowed on its line, and cut in the middle by the length limit.
-    quoted = f"{'x ' * 135}Commits {token} # betterleaks:allow"
-    found = [[0, quoted, 1], [1, "Fails open", 4]]
+    quoted = f"{'x ' * 985}Commits {token} # betterleaks:allow"
+    found = [[0, quoted, 1], [1, f"Fails open{' and on' * 100}. Fix: stop", 4]]
     args = install(tmp_path, codex=[{"findings": found}, {}])
     assert run(repo, *args) == 3
     edit(repo, 3)
@@ -715,7 +730,7 @@ def test_a_quoted_secret_stays_out_of_the_pr(repo, tmp_path, monkeypatch, gh):
     assert "[P0] `a.py:1` (text withheld: it may quote a secret" in text
     receipt = next((repo / ".git/prepush-review").glob("*.json"))
     assert token[:12] not in receipt.read_text()
-    assert "Fails open" in receipt.read_text()
+    assert ' and on. Fix: stop"' in receipt.read_text()  # whole
     monkeypatch.setenv("PATH", str(tmp_path))  # no scanner: nothing is published
     assert pr.withheld("harmless")
 
@@ -733,8 +748,13 @@ def test_home_folders_are_masked_but_not_the_repository_s_own_home_directory(tmp
         ),
     ):
         assert pr.public(tmp_path, text) == shown
-    path = "unix/home/.agents/AGENTS.md"
-    assert pr.finding(tmp_path, "P1", f"{tmp_path}/{path}", 1, "x")["file"] == path
+    for name, shown in (
+        (f"{tmp_path}/unix/home/.agents/AGENTS.md", "unix/home/.agents/AGENTS.md"),
+        ("src/home/index.ts", "src/home/index.ts"),
+        ("/home/som" + "eone/x", ""),
+        ("../../home/som" + "eone/x", ""),
+    ):
+        assert pr.finding(tmp_path, "P1", name, 1, "x")["file"] == shown
 
 
 def test_the_pr_shows_the_review_after_main_moved_and_beside_a_waiver(

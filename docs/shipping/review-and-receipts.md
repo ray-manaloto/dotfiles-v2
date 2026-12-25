@@ -279,7 +279,7 @@ against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, 
 - **The PR says it:** one comment per commit, updated by later runs, with who reviewed, which AIs did not and why, the blocker with its
   answer, and every other finding. A finding that the leak scan flags is listed without its text. If it cannot be written, `pr:ship` fails after the push: run the same command again.
 - **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json`, keyed to tree and merge base, so a message-only commit or a clean merge of
-  main reuses the review, unless `REVIEW.md` on the base changed since. `findings` holds only a blocker that still stops, and the hk `review-receipts` step refuses the push while one is
+  main reuses the review, unless `REVIEW.md` on the base changed since and an AI can review again. `findings` holds only a blocker that still stops, and the hk `review-receipts` step refuses the push while one is
   there; everything else is in `open_findings`. `tasks/pr/ship` exports `DOTFILES_PREPUSH_REVIEW=1` only when the step ended well, so the
   push gate asks for the receipt only then. A damaged receipt, or one of the older two-reviewer version, costs one new review.
 - **An older `pr:ship`** (the launcher runs the copy on `main`) writes the older receipt, and the push gate reads both the same way.

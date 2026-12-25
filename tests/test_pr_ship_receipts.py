@@ -360,7 +360,8 @@ def test_ship_stops_for_a_blocker_and_for_no_other_review_result(repo, tmp_path)
     store.chmod(0o500)
     rc, went, err = ship(usage_blocker_answer="--force is meant")
     store.chmod(0o755)
-    assert (rc, went) == (3, "stopped") and "PermissionError" in err
+    assert (rc, went) == (3, "stopped")
+    assert "PermissionError" in err and "STOPPED by 1 blocker" in err
     assert ship(usage_blocker_answer="--force is meant")[1] == "gate=1"
     # A review step that breaks: no receipt can be written. A blocker stops all the same.
     (receipt,) = store.glob("*.json")
