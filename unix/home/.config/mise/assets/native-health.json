@@ -32,7 +32,7 @@
       "id": "claude-marketplaces",
       "argv": ["claude", "plugin", "validate", "{item}", "--strict", "--json"],
       "environments": ["mac", "pc", "container", "vm"],
-      "timeout_s": 90,
+      "timeout_s": 60,
       "output": "json",
       "exit_codes": [0, 1],
       "verdict": "claude_validate",
@@ -111,6 +111,7 @@
       "severity": "fail",
       "known": [
         {
+          "environments": ["mac"],
           "finding": "(astral|code-review|egm|graphify)=from-claude-code",
           "issue": "https://github.com/ray-manaloto/dotfiles-v2/issues/1410",
           "note": "the Mac's copies from a hand-run `agy plugin import claude` on 2026-12-09"

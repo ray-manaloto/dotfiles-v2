@@ -1,1 +1,13 @@
-native-health: failed: claude-doctor, claude-skills, claude-marketplaces, codex-doctor, opencode-config, agy-plugins, agy-plugin-source, dcg-opencode, apm-doctor, aube-doctor, mbx-doctor, tailscale-status, hermes-config
+claude-doctor: invalid-settings, installation-issues
+claude-skills: demo/SKILL.md: description=warning
+claude-marketplaces: plugins.0.source=error
+codex-doctor: auth/auth.credentials=fail, websocket/network.websocket_reachability=warning, approval-policy, filesystem-sandbox
+opencode-config: no-config-document
+agy-plugins: plugin.json=error
+agy-plugin-source: code-review=from-claude-code
+dcg-opencode: opencode_plugin=error
+apm-doctor: network=[x]
+aube-doctor: empty-output
+mbx-doctor: cargo=fail, rustc=fail
+tailscale-status: empty-output
+hermes-config: config-version

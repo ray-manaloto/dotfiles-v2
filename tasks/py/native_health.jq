@@ -20,7 +20,8 @@ def claude_validate:
   [(.manifest, .contents[]?) | .errors[]?] as $errors
   | [.directory.findings[]?] as $directory
   | [$directory[] | select(.blocking == true or .severity == "error")] as $blocking
-  | when((.success | type) != "boolean"; "unrecognised-output")
+  | when((.success | type) != "boolean" or ([(.manifest, .contents[]?) | objects | .errors | type] | any(. != "array"))
+      or ([$directory[] | .severity | IN("error", "warning", "note", "info")] | all | not); "unrecognised-output")
     + [$errors[] | "\(.path // "file")=" + (if (.message // "" | test("is reserved|reads as one of Anthropic's own")) then "reserved-name" else "error" end)]
     + [$blocking[] | "\(.code // .title // "directory")=error"]
     + when(.success == false and ([$errors[], $directory[], ((.manifest, .contents[]?) | .warnings[]?), .advice[]?] | length) == 0; "unexplained-failure");
@@ -55,23 +56,24 @@ def agy_plugins:
     | {name: $n, path: ([$rows[] | select(.name == $n and .enabled != false) | .path][0])}];
 
 def agy_validate:
-  if (.name | type) != "string" and .findings == [] or (.findings | type) != "array" then ["unrecognised-output"]
+  if (.findings | type) != "array" or ((.name | type) != "string" and (any(.findings[]; .severity == "error") | not))
+  then ["unrecognised-output"]
   else [.findings[] | select(.severity | IN("warning", "note") | not) | "\(.file // "plugin")=\(.severity)"] end;
 
 # `agy plugin import claude` replaces a declared plugin with Claude's one of the same name.
 # `skills` is our own repo, which agy itself lists as claude-code.
 def agy_source:
-  if type != "array" or length == 0 then ["unrecognised-output"]
+  if (any(.[]; .source == "antigravity") | not) then ["unrecognised-output"]
   else [.[] | select(.source == "claude-code" and .name != "skills")
     | select(.name as $n | $declared[0].agy.plugins | has($n)) | "\(.name)=from-claude-code"] end;
 
 # With exit code 0, OpenCode leaves out a config file it cannot parse and shows one with wrong types as empty.
 def opencode_config:
-  when(type != "array" or (any(.[]; .type == "document") | not); "no-config-document")
-  + when(any(.[]?; .type == "document" and (.info // {}) == {}); "config-ignored");
+  [.[] | select(.type == "document" and (.path // "" | endswith("/opencode/opencode.json")))] as $managed
+  | when($managed == []; "no-config-document") + when(any($managed[]; (.info // {}) == {}); "config-ignored");
 
 def apm_doctor:
-  when(contains("Environment Diagnostics") | not; "unrecognised-output")
+  when(test("(?m)^\\| network +\\| \\[") | not; "unrecognised-output")
   + [splits("\n") | select(test("^\\| [a-z]")) | capture("^\\| (?<name>[^|]*[^| ]) *\\| *(?<status>[^| ]+)")
     | select(.status | IN("[+]", "[i]", "Status") | not) | "\(.name)=\(.status)"];
 

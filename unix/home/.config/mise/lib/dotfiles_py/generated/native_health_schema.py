@@ -71,6 +71,12 @@ class NativeHealthKnown(BaseModel):
         Field(pattern="^https://github\\.com/[^/]+/[^/]+/(issues|pull)/[0-9]+$"),
     ]
     note: Annotated[StrictStr, Field(min_length=1)]
+    environments: Annotated[
+        list[NativeHealthEnvironment] | None, Field(min_length=1)
+    ] = None
+    """
+    Known only here; anywhere else the finding fails.
+    """
 
 
 type ExitCode = Annotated[StrictInt, Field(ge=0, le=255)]

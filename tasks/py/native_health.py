@@ -6,6 +6,7 @@ pc host runs it without the project venv; `--check-table` (hk) validates the tab
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -13,7 +14,7 @@ import signal
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ASSETS = Path("unix/home/.config/mise/assets")
@@ -22,7 +23,7 @@ SCHEMA = Path("schemas/native_health.schema.json")
 FILTERS = Path(__file__).resolve().parent
 REPO = FILTERS.parents[1]
 SHOWN_FINDINGS = 5
-LISTING_TIMEOUT_S = 60
+LISTING_TIMEOUT_S = 30
 
 
 def environment() -> str:
@@ -50,7 +51,9 @@ def run(argv: list[str], timeout: float) -> tuple[int | None, str, str]:
     try:
         out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
+        # macOS answers EPERM when only the ended leader is left in the group.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
         return None, "", f"timeout-{timeout:g}s"
     return proc.returncode, out.decode(errors="replace"), ""
@@ -98,7 +101,7 @@ def probe(row: dict, repo: Path, path: str = "") -> tuple[int | None, list[str]]
     return code, findings
 
 
-def check_row(row: dict, repo: Path) -> tuple[bool, str]:
+def check_row(row: dict, repo: Path, here: str = "") -> tuple[bool, str]:
     """(passed, printed lines)."""
     started = time.monotonic()
     if "each" not in row:
@@ -113,7 +116,11 @@ def check_row(row: dict, repo: Path) -> tuple[bool, str]:
                 lambda item: probe_item(row, repo, item), items
             ):
                 findings += [f"{name}: {f}" for f in found]
-    known = [(re.compile(k["finding"]), k) for k in row.get("known", [])]
+    known = [
+        (re.compile(k["finding"]), k)
+        for k in row.get("known", [])
+        if here in k.get("environments", [here])
+    ]
     fresh, notes = [], {}
     for finding in findings:
         match = next((k for pattern, k in known if pattern.fullmatch(finding)), None)
@@ -140,11 +147,11 @@ def probe_item(row: dict, repo: Path, item: dict) -> tuple[str, list[str]]:
     return item["name"], probe(row, repo, item["path"])[1]
 
 
-def check_canary(row: dict, tree: Path) -> bool:
-    """True when the row finds a fault in the output recorded from a really broken input."""
+def canary_line(row: dict, tree: Path) -> str:
+    """What the row finds in the output recorded from a really broken input."""
     recorded = (tree / f"{row['id']}.out").read_text(encoding="utf-8")
     found, bad = judge(row["verdict"], recorded, row["output"], REPO)
-    return bool(found or bad)
+    return f"{row['id']}: {bad or shown(found)}\n"
 
 
 def shown(findings: list[str]) -> str:
@@ -166,8 +173,8 @@ def main() -> int:
         jsonschema.Draft202012Validator(schema).validate(json.loads(text))
         return 0
     if os.environ.get("DOTFILES_DOCTOR_CANARY") == "1":
-        red = [r["id"] for r in json.loads(text)["rows"] if check_canary(r, Path.cwd())]
-        sys.stderr.write(f"native-health: failed: {', '.join(red)}\n")
+        rows = json.loads(text)["rows"]
+        sys.stderr.write("".join(canary_line(r, Path.cwd()) for r in rows))
         return 1
     if os.environ.get("CI") or (
         os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo" and not args.row
@@ -184,10 +191,16 @@ def main() -> int:
     for row in rows:
         if row not in active:
             sys.stdout.write(f"----  {row['id']}: not here ({here})\n")
+    failed = []
     with ThreadPoolExecutor(6) as pool:
-        results = list(pool.map(lambda r: check_row(r, REPO), active))
-    sys.stdout.write("".join(f"{line}\n" for _, line in results))
-    failed = [r["id"] for r, (ok, _) in zip(active, results, strict=True) if not ok]
+        # Each row is printed when it ends, so an outer time limit cannot hide the others.
+        jobs = {pool.submit(check_row, r, REPO, here): r["id"] for r in active}
+        for job in as_completed(jobs):
+            passed, lines = job.result()
+            sys.stdout.write(f"{lines}\n")
+            sys.stdout.flush()
+            if not passed:
+                failed.append(jobs[job])
     if failed:
         sys.stderr.write(f"native-health: failed: {', '.join(failed)}\n")
     return 1 if failed else 0

@@ -1,8 +1,9 @@
-"""The native-health runner's own decisions; the filters are proved by the doctor canary's recorded faults."""
+"""The decisions of the native-health runner and of its jq filters."""
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -107,3 +108,126 @@ def test_items_that_are_missing_fail(listing: str, text: str) -> None:
     }
     ok, lines = nh.check_row(row, nh.REPO)
     assert not ok and text in lines
+
+
+def test_known_finding_fails_in_another_environment() -> None:
+    row = ROW | {
+        "argv": ["echo", '{"errors": [1]}'],
+        "known": [KNOWN | {"environments": ["mac"]}],
+    }
+    assert nh.check_row(row, nh.REPO, "mac")[0]
+    assert not nh.check_row(row, nh.REPO, "pc")[0]
+
+
+def codex(status: str = "ok", overall: str = "ok", **fields: Any) -> dict:
+    sandbox = {"approval policy": "Never", "filesystem sandbox": "unrestricted"}
+    checks = {
+        "sandbox.helpers": {
+            "id": "sandbox.helpers",
+            "status": "ok",
+            "details": sandbox,
+        },
+        "state.rollout_db_parity": {
+            "id": "state.rollout_db_parity",
+            "category": "threads",
+            "status": status,
+        }
+        | fields,
+    }
+    return {"schemaVersion": 1, "overallStatus": overall, "checks": checks}
+
+
+CAPPED = {"rollout DB scan cap reached": "true", "rollout DB missing active rows": "0"}
+PARITY = "threads/state.rollout_db_parity"
+DOCUMENT = {
+    "type": "document",
+    "path": "/h/.config/opencode/opencode.json",
+    "info": {"a": 1},
+}
+CLAUDE = {"success": True, "manifest": {"errors": [], "warnings": []}, "contents": []}
+SKILL = {"file": "/s/demo/SKILL.md", "errors": [], "warnings": [{"path": "name"}]}
+AGY = {"name": "p", "findings": [{"severity": "note", "file": "f"}]}
+UNKNOWN = ["unrecognised-output"]
+
+
+@pytest.mark.parametrize(
+    ("verdict", "output", "findings"),
+    [
+        ("codex_doctor", codex(), []),
+        (
+            "codex_doctor",
+            codex("warning", details=CAPPED),
+            [f"{PARITY}=warning(scan-capped)"],
+        ),
+        (
+            "codex_doctor",
+            codex("warning", details=CAPPED | {"rollout DB missing active rows": "2"}),
+            [f"{PARITY}=warning"],
+        ),
+        ("codex_doctor", codex("broken"), [f"{PARITY}=broken"]),
+        ("codex_doctor", codex(overall="fail"), ["unexplained-failure"]),
+        ("codex_doctor", codex(overall="error"), ["overallStatus"]),
+        ("codex_doctor", codex() | {"checks": {}}, ["checks"]),
+        ("claude_validate", CLAUDE, []),
+        ("claude_validate", CLAUDE | {"success": False}, ["unexplained-failure"]),
+        ("claude_validate", CLAUDE | {"manifest": {"errors": "x"}}, UNKNOWN),
+        (
+            "claude_validate",
+            CLAUDE | {"directory": {"findings": [{"severity": "fatal"}]}},
+            UNKNOWN,
+        ),
+        ("claude_validate", CLAUDE | {"contents": [SKILL]}, []),
+        (
+            "claude_skills",
+            CLAUDE | {"contents": [SKILL]},
+            ["demo/SKILL.md: name=warning"],
+        ),
+        ("agy_validate", AGY, []),
+        ("agy_validate", AGY | {"name": None}, UNKNOWN),
+        (
+            "agy_validate",
+            AGY | {"findings": [{"severity": "fatal", "file": "f"}]},
+            ["f=fatal"],
+        ),
+        ("agy_source", [{"name": "code-review"}], UNKNOWN),
+        (
+            "agy_source",
+            [
+                {"name": "gmail", "source": "antigravity"},
+                {"name": "skills", "source": "claude-code"},
+            ],
+            [],
+        ),
+        ("opencode_config", [DOCUMENT], []),
+        ("opencode_config", [DOCUMENT | {"path": None}], ["no-config-document"]),
+        ("opencode_config", [DOCUMENT | {"info": {}}], ["config-ignored"]),
+        ("dcg_opencode", {"checks": []}, ["opencode_plugin=null"]),
+        ("mbx_doctor", {"checks": [{"name": "cargo", "severity": "pass"}]}, []),
+        ("tailscale_status", {"BackendState": "Running", "Health": []}, []),
+        (
+            "tailscale_status",
+            {"BackendState": "Stopped", "Health": ["x"]},
+            ["BackendState=Stopped", "Health=1"],
+        ),
+    ],
+)
+def test_json_filters(verdict: str, output: Any, findings: list[str]) -> None:
+    found, failure = nh.judge(verdict, json.dumps(output), "json", nh.REPO)
+    assert (found or ([failure] if failure else [])) == findings
+
+
+@pytest.mark.parametrize(
+    ("verdict", "output", "findings"),
+    [
+        (
+            "claude_doctor",
+            "Claude Code doctor\nRunning: native\nNo installation issues found.",
+            [],
+        ),
+        ("apm_doctor", "| git | [+] | x |\n| network            | [+]    | y |", []),
+        ("apm_doctor", "Environment Diagnostics", UNKNOWN),
+        ("hermes_config", "  Config version: 54 ✓", []),
+    ],
+)
+def test_text_filters(verdict: str, output: str, findings: list[str]) -> None:
+    assert nh.judge(verdict, output, "text", nh.REPO) == (findings, "")
