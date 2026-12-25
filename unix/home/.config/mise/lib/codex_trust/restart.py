@@ -364,19 +364,6 @@ def main() -> int:
         )
     else:
         sys.stdout.write((summary or "No stale Codex tabs") + "\n")
-    if summary and not dry:
-        try:
-            lead = _get("t45n")
-        except RuntimeError:
-            lead = {}  # no lead tab at that address: the restarts above stand, nobody to tell
-        if (lead.get("status") or {}).get("app") == "claude-code" and _layout(
-            "t45n"
-        ) == (
-            lead["labels"]["herdr.space"],
-            lead["labels"]["herdr.tab"],
-            "dotfiles-v2-lead-claude",
-        ):
-            _run("hc", "send", "t45n", f"codex-restart: {summary}")
     return int(
         bool(repair_failure) or any(r.status == RestartStatus.FAILED for r in results)
     )

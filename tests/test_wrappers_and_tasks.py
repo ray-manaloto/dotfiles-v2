@@ -1488,6 +1488,7 @@ def _run_daily(
         "HOME": str(home),
         "PATH": f"{bin_stub}:/usr/bin:/bin",
         "usage_scheduled": "true",
+        "PYTEST_CURRENT_TEST": "1",  # tell_owner.py --hourly stays off the network
     }
     env.update(extra_env)
     return subprocess.run(
