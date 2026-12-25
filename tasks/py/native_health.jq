@@ -15,9 +15,11 @@ def claude_marketplaces:
   | [$declared[0].claude.marketplaces | keys[] as $n
     | {name: $n, path: ([$rows[] | select(.name == $n) | .installLocation][0])}];
 
+def skill_file: (.file // "?") | split("/")[-2:] | join("/");
+
 # Findings sit in .manifest, in .contents[] (one entry per skill) and in .directory.findings.
 def claude_validate:
-  [(.manifest, .contents[]?) | .errors[]?] as $errors
+  [.manifest.errors[]?, (.contents[]? | skill_file as $file | .errors[]? | .path = "\($file): \(.path // "file")")] as $errors
   | [.directory.findings[]?] as $directory
   | [$directory[] | select(.blocking == true or .severity == "error")] as $blocking
   | when((.success | type) != "boolean" or ([(.manifest, .contents[]?) | objects | .errors | type] | any(. != "array"))
@@ -28,7 +30,7 @@ def claude_validate:
 
 # Our own skills: broken frontmatter is only a warning to Claude, but the skill is then unusable.
 def claude_skills:
-  claude_validate + [.contents[]? | (.file | split("/")[-2:] | join("/")) as $file | .warnings[]? | "\($file): \(.path)=warning"];
+  claude_validate + [.contents[]? | skill_file as $file | .warnings[]? | "\($file): \(.path)=warning"];
 
 # A capped rollout scan is only incomplete; a scan that counted a mismatch is a real one.
 def codex_scan_capped:

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
+import signal
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -120,6 +124,38 @@ def test_known_finding_fails_in_another_environment() -> None:
     assert not nh.check_row(row, nh.REPO, "pc")[0]
 
 
+def test_no_verdict_fails_a_warn_row() -> None:
+    row = ROW | {"severity": "warn"}
+    assert nh.check_row(row | {"argv": ["sh", "-c", "echo '{}'; exit 9"]}, nh.REPO)[0]
+    for argv in (["no-such-tool-1409"], ["true"], ["echo", "text"]):
+        assert not nh.check_row(row | {"argv": argv}, nh.REPO)[0]
+
+
+def test_a_stopped_runner_ends_its_commands(tmp_path: Path) -> None:
+    pid_file = tmp_path / "pid"
+    code = (
+        "import signal, sys; sys.path.insert(0, sys.argv[1]); import native_health as n;"
+        "signal.signal(signal.SIGTERM, n.stop);"
+        "n.run(['sh', '-c', 'echo $$ > ' + sys.argv[2] + '; exec sleep 60'], 60)"
+    )
+    argv = [sys.executable, "-B", "-c", code, str(SCRIPT.parent), str(pid_file)]
+    runner = subprocess.Popen(argv)
+    deadline = time.monotonic() + 10
+    while not (pid_file.is_file() and pid_file.read_text().strip()):
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    runner.terminate()
+    assert runner.wait(10) == 128 + signal.SIGTERM
+    child = int(pid_file.read_text())
+    while time.monotonic() < deadline:
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    raise AssertionError("the command outlived the runner")
+
+
 def codex(status: str = "ok", overall: str = "ok", **fields: Any) -> dict:
     sandbox = {"approval policy": "Never", "filesystem sandbox": "unrestricted"}
     checks = {
@@ -182,6 +218,11 @@ UNKNOWN = ["unrecognised-output"]
             "claude_skills",
             CLAUDE | {"contents": [SKILL]},
             ["demo/SKILL.md: name=warning"],
+        ),
+        (
+            "claude_validate",
+            CLAUDE | {"contents": [SKILL | {"errors": [{"path": "name"}]}]},
+            ["demo/SKILL.md: name=error"],
         ),
         ("agy_validate", AGY, []),
         ("agy_validate", AGY | {"name": None}, UNKNOWN),

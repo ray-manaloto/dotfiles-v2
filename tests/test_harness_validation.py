@@ -512,7 +512,7 @@ def test_savant_agent_models_failure_still_probes_resolved_permissions(
     assert errors == []
     assert any("opencode models" in warning for warning in warnings)
     assert any(
-        "daemon-resolved" in warning and "permission rule" in warning
+        "resolved savant" in warning and "permission rule" in warning
         for warning in warnings
     )
     assert ["--standalone", "models"] in calls and [
@@ -535,7 +535,7 @@ def test_savant_agent_models_timeout_still_probes_resolved_permissions(
     )
     assert errors == []
     assert any("live model probe failed" in warning for warning in warnings)
-    assert any("daemon-resolved" in warning for warning in warnings)
+    assert any("resolved savant" in warning for warning in warnings)
     assert ["--standalone", "debug", "agents"] in calls
 
 
@@ -565,7 +565,7 @@ def test_savant_agent_models_failure_with_clean_agent_is_advisory(
     )
     assert errors == []
     assert any("opencode models" in warning for warning in warnings)
-    assert not any("daemon-resolved" in warning for warning in warnings)
+    assert not any("resolved savant" in warning for warning in warnings)
     assert ["--standalone", "models"] in calls and [
         "--standalone",
         "debug",
@@ -587,7 +587,7 @@ def test_savant_agent_non_list_resolved_permissions_is_advisory(
     )
     assert errors == []
     assert any(
-        "daemon-resolved" in warning and "not comparable" in warning
+        "resolved savant" in warning and "not comparable" in warning
         for warning in warnings
     )
 

@@ -3085,11 +3085,11 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
                 msg = "repo facts verified; model not listed live (see WARN)"
             else:
                 msg = "agent file and sync entries verified; model listed live"
-    # Permission-resolution probe (live only, advisory): when the daemon can
+    # Permission-resolution probe (live only, advisory): when OpenCode can
     # resolve the synced `savant` agent, its resolved permission list is
     # compared to the exact contract and any drift is warned, so an OpenCode
     # schema change that silently drops the block is visible without failing
-    # the check. Absence from the daemon list (not yet synced, stale daemon)
+    # the check. Absence from the list (not yet synced)
     # warns only.
     try:
         dbg = subprocess.run(
@@ -3125,12 +3125,12 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
     if savant is None:
         warnings.append(
             f"{label}: savant not visible to `opencode debug agents` "
-            "(not synced yet or daemon stale); permission resolution unprobed"
+            "(not synced yet?); permission resolution unprobed"
         )
         return errors, warnings, msg
-    # Exact-contract probe (live only, advisory): compare the daemon-resolved
+    # Exact-contract probe (live only, advisory): compare the resolved
     # permission list to the same contract the repo check enforces. Drift is a
-    # warning, never an error: the daemon may be stale or normalize shapes,
+    # warning, never an error: OpenCode may normalize shapes,
     # and the committed file check is the hard gate. No early return past it.
     resolved = savant.get("permissions")
     if isinstance(resolved, list) and all(isinstance(perm, dict) for perm in resolved):
@@ -3143,10 +3143,10 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
             for perm in resolved
         ]
         for line in _savant_permission_drift(resolved_rules):
-            warnings.append(f"{label}: daemon-resolved savant agent {line} (advisory)")
+            warnings.append(f"{label}: resolved savant agent {line} (advisory)")
     else:
         warnings.append(
-            f"{label}: daemon-resolved savant permissions not comparable "
+            f"{label}: resolved savant permissions not comparable "
             f"({type(resolved).__name__}); contract unprobed"
         )
     return errors, warnings, msg

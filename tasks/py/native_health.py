@@ -24,6 +24,11 @@ FILTERS = Path(__file__).resolve().parent
 REPO = FILTERS.parents[1]
 SHOWN_FINDINGS = 5
 LISTING_TIMEOUT_S = 30
+# The command gave no verdict: that fails whatever the row's severity. An unexpected exit code is a verdict.
+NO_VERDICT = re.compile(
+    r"(.*: )?(missing-tool|timeout-.*|empty-output|invalid-json|unrecognised-output)"
+)
+RUNNING: set[int] = set()
 
 
 def environment() -> str:
@@ -48,15 +53,29 @@ def run(argv: list[str], timeout: float) -> tuple[int | None, str, str]:
         )
     except OSError:
         return None, "", "missing-tool"
+    RUNNING.add(proc.pid)
     try:
         out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        # macOS answers EPERM when only the ended leader is left in the group.
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
+        kill_group(proc.pid)
         proc.wait()
         return None, "", f"timeout-{timeout:g}s"
+    finally:
+        RUNNING.discard(proc.pid)
     return proc.returncode, out.decode(errors="replace"), ""
+
+
+def kill_group(pid: int) -> None:
+    # macOS answers EPERM when only the ended leader is left in the group.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, signal.SIGKILL)
+
+
+def stop(signum: int, _frame: object) -> None:
+    """Each command has a session of its own, so a stopped runner must end them itself."""
+    for pid in list(RUNNING):
+        kill_group(pid)
+    os._exit(128 + signum)
 
 
 def judge(expression: str, output: str, kind: str, repo: Path) -> tuple[list, str]:
@@ -102,7 +121,7 @@ def probe(row: dict, repo: Path, path: str = "") -> tuple[int | None, list[str]]
 
 
 def check_row(row: dict, repo: Path, here: str = "") -> tuple[bool, str]:
-    """(passed, printed lines)."""
+    """(passed, printed line)."""
     started = time.monotonic()
     if "each" not in row:
         code, findings = probe(row, repo)
@@ -128,12 +147,13 @@ def check_row(row: dict, repo: Path, here: str = "") -> tuple[bool, str]:
             notes.setdefault(match["issue"], []).append(finding)
         else:
             fresh.append(finding)
-    failed = bool(fresh) and row["severity"] == "fail"
+    failed = any(row["severity"] == "fail" or NO_VERDICT.fullmatch(f) for f in fresh)
     word = "FAIL" if failed else "WARN" if findings else "PASS"
-    lines = [f"{word}  {row['id']} ({note}, {time.monotonic() - started:.1f}s)"]
-    lines += [f"      {shown(fresh)}"] if fresh else []
-    lines += [f"      known {issue}: {shown(found)}" for issue, found in notes.items()]
-    return not failed, "\n".join(lines)
+    # One line per row: doctor:matrix shows only the lines that start with WARN.
+    parts = [shown(fresh)] if fresh else []
+    parts += [f"known {issue}: {shown(found)}" for issue, found in notes.items()]
+    line = f"{word}  {row['id']} ({note}, {time.monotonic() - started:.1f}s)"
+    return not failed, ": ".join([line, "; ".join(parts)] if parts else [line])
 
 
 def list_items(each: dict, repo: Path) -> list[dict]:
@@ -183,6 +203,8 @@ def main() -> int:
             "SKIP  native-health: live tools are not checked in CI or repo scope\n"
         )
         return 0
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, stop)
     here = environment()
     rows = [r for r in json.loads(text)["rows"] if args.row in (None, r["id"])]
     if not rows:

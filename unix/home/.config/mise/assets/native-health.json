@@ -32,7 +32,7 @@
       "id": "claude-marketplaces",
       "argv": ["claude", "plugin", "validate", "{item}", "--strict", "--json"],
       "environments": ["mac", "pc", "container", "vm"],
-      "timeout_s": 60,
+      "timeout_s": 45,
       "output": "json",
       "exit_codes": [0, 1],
       "verdict": "claude_validate",
