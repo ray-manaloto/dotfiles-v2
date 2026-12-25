@@ -221,6 +221,8 @@ class _Host:
             return 1, "stop timed out"
         if argv[:2] == ["docker", "inspect"]:
             return 0, "false"
+        if argv[:3] == ["docker", "container", "inspect"]:
+            return 0, "0"  # no exec session
         return 0, ""
 
 
@@ -877,3 +879,128 @@ def test_the_doctor_row_shows_the_pause(monkeypatch, tmp_path, last, running, re
     monkeypatch.setattr(dc, "_live_host_skipped", lambda: False)
     found = dc.check_pc_updates_current(ROOT)
     assert any(pu.pause_note(None) in line for line in found) is red
+
+
+class _Guests:
+    """Docker's answers about the guests `alpha` and `beta`; `top` fails without a pid column, as the real one does."""
+
+    def __init__(self, inner):
+        self.inner, self.execs, self.procs, self.broken = inner, {}, {}, set()
+
+    def sh(self, argv, timeout=60, **kw):
+        name = argv[-1]
+        if argv[:3] == ["docker", "container", "inspect"]:
+            if (name, "inspect") in self.broken:
+                return 1, "Cannot connect to the Docker daemon"
+            return 0, f"{self.execs.get(name, 0)}\n"
+        if argv[:2] == ["docker", "top"]:
+            name = argv[2]
+            if "pid" not in argv[-1].split(",") or (name, "top") in self.broken:
+                return 1, "Couldn't find PID field in ps output"
+            rows = ["tailscaled --tun=userspace-networking", *self.procs.get(name, [])]
+            return 0, "PID COMMAND\n" + "".join(f" 12 {r}\n" for r in rows)
+        return self.inner(argv, timeout=timeout, **kw)
+
+
+@pytest.fixture
+def guests(pc, monkeypatch):
+    fake = _Guests(pc.sh)
+    monkeypatch.setattr(pu, "sh", fake.sh)
+    return fake
+
+
+SSH = "/x/tailscaled be-child ssh --login-shell=/bin/bash --uid=1000"
+
+
+@pytest.mark.parametrize(
+    ("execs", "procs", "broken", "why"),
+    [
+        (0, [], set(), None),
+        (0, ["/usr/bin/vim /home/dev/.claude/notes"], set(), None),
+        (0, ["claude --resume"], set(), ["claude"]),
+        (0, ["node /opt/bin/codex", "agy -i x"], set(), ["agy", "codex"]),
+        (2, [], set(), ["exec session"]),
+        (0, [SSH], set(), ["ssh session"]),
+        (0, [], {("beta", "top")}, ["unreadable"]),
+        (0, [], {("beta", "inspect")}, ["unreadable"]),
+    ],
+)
+def test_what_makes_a_guest_busy(guests, execs, procs, broken, why):
+    guests.execs, guests.procs, guests.broken = {"beta": execs}, {"beta": procs}, broken
+    expected = [{"container": "beta", "agents": why}] if why else []
+    assert pu.live_agent_containers(["alpha", "beta"]) == expected
+
+
+def _stops(pc):
+    return [c for c in pc.calls if "stop" in c]
+
+
+def test_a_busy_guest_defers_the_night_and_the_next_try_updates(pc, guests, capsys):
+    guests.execs = {"beta": 1}
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    assert report["outcome"] == "deferred"
+    assert "beta (exec session)" in report["steps"][-1]["detail"]
+    assert (pc.updates, _stops(pc)) == (0, [])
+    guests.execs = {}
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+    assert pc.updates == 1
+
+
+@pytest.mark.parametrize("restore_fails", [False, True])
+def test_a_session_that_starts_while_the_runners_drain_stops_nothing(
+    pc, guests, monkeypatch, capsys, restore_fails
+):
+    slot = "gha-slot@a.service"
+
+    def drain(report, cap, stop):
+        report["drained_units"].append(slot)
+        guests.procs = {"alpha": ["claude"]}
+        return True
+
+    def sh(argv, **kw):
+        if argv[-2:] == ["start", slot]:
+            pc.calls.append(argv)
+            return int(restore_fails), ""
+        return guests.sh(argv, **kw)
+
+    monkeypatch.setattr(pu, "drain", drain)
+    monkeypatch.setattr(pu, "sh", sh)
+    code = pu.cmd_run(_run_args(scheduled=True))
+    report = json.loads(capsys.readouterr().out)
+    assert (pc.updates, _stops(pc), report["stopped_containers"]) == (0, [], [])
+    assert ["sudo", "-n", "systemctl", "start", slot] in pc.calls
+    if restore_fails:  # the runners are still down: that is a failure, and the record stays for the next try
+        assert (code, report["outcome"]) == (pu.EXIT_FAILED, "failed")
+        assert (pc.dir / "run.json").exists()
+        return
+    assert (code, report["outcome"], report["errors"]) == (pu.EXIT_OK, "deferred", [])
+    assert "alpha (claude)" in report["returns"][-1]["detail"]
+    assert not (pc.dir / "run.json").exists()
+    assert pu.recent_failure(pu.time.time()) is False
+    monkeypatch.setattr(pu, "drain", lambda report, cap, stop: True)
+    guests.procs = {}
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+    assert pc.updates == 1
+
+
+def test_a_run_by_hand_names_the_busy_guest_and_updates(pc, guests, capsys):
+    guests.procs = {"alpha": ["codex"]}
+    assert pu.cmd_run(_run_args()) == pu.EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    named = [s["detail"] for s in report["steps"] if s["name"] == "busy-guests"]
+    assert named == ["stopping them anyway: alpha (codex)"]
+    assert pc.updates == 1
+
+
+@pytest.mark.parametrize("command", ["plan", "dry-run"])
+def test_plan_and_dry_run_name_the_busy_guest(pc, guests, capsys, command):
+    guests.broken = {("beta", "top")}
+    if command == "plan":
+        pu.cmd_plan(None)
+    else:
+        pu.cmd_run(_run_args(dry_run=True))
+    report = json.loads(capsys.readouterr().out)
+    details = {s["name"]: s["detail"] for s in report["steps"]}
+    assert "busy guests: beta (unreadable)" in details["containers"]
+    assert (pc.updates, _stops(pc)) == (0, [])
