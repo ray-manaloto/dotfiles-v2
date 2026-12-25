@@ -388,6 +388,11 @@ def pc_stack_doctor() -> ModuleType:
     return module
 
 
+def test_failed_command_reports_its_own_message(pc_stack_doctor: ModuleType) -> None:
+    with pytest.raises(ValueError, match=r"exited 3: gha-slot: the cause$"):
+        pc_stack_doctor.run("sh", "-c", "echo 'gha-slot: the cause' >&2; exit 3")
+
+
 def test_guest_lease_age_turns_red_before_a_lease_expires(
     pc_stack_doctor: ModuleType, tmp_path: Path
 ) -> None:

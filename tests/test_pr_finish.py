@@ -211,7 +211,10 @@ esac
     (bindir / "mise").write_text(
         f"""#!/bin/sh
 echo "mise $*" >> '{calls}'
-case "$*" in *pr:land*) echo "land pin=$PLAN_ID hook=$SHIPKIT_PLAN_ID" >> '{calls}' ;; esac
+case "$*" in *pr:land*)
+  echo "land pin=$PLAN_ID hook=$SHIPKIT_PLAN_ID" >> '{calls}'
+  echo "finisher cwd=$(readlink /proc/$PPID/cwd || lsof -a -p $PPID -d cwd -Fn | sed -n 's/^n//p')" >> '{calls}' ;;
+esac
 case "$*" in *learn:propose*) echo '{{"proposal_id": "prop-fixture1"}}' ;; esac
 case "$*" in *learn:record-review*)
   if [ ! -e '{fx}/norecord' ]; then
@@ -1029,6 +1032,8 @@ def test_review_already_recorded_is_not_recorded_twice(tmp_path):
     assert "already recorded" in r.stdout
     assert "learn:record-review" not in f.log() and "learn:propose" not in f.log()
     assert "pr merge" in f.log() and "pr:land" in f.log()
+    # The land removes the worktree while pr:finish waits, so it must not stand in it (#1164).
+    assert f"finisher cwd={f.main.resolve()}\n" in f.log()
 
 
 def test_plan_key_only_row_does_not_count_as_recorded(tmp_path):
