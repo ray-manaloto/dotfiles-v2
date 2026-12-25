@@ -1,11 +1,5 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 
-[doctor.checks.openai-upgrade-worker]
-description = "The automatic OpenAI review skips pull requests authored by the mise upgrade worker (D61)."
-run = '''grep -Fxq "      github.event.pull_request.user.login != 'ray-manaloto-mise-upgrade[bot]' &&" .github/workflows/openai-pr-review.yml'''
-timeout = "30s"
-hint = "Exclude the mise upgrade App by PR author in the automatic review condition. A different actor can synchronize the branch."
-
 [doctor.checks.experiential-model-available]
 description = "The managed OpenCode config declares experiential/gpt-6.3-astra:free and fnox carries exactly one proxy rule for api.experientiallabs.ai; the live `opencode models` listing is probed as a warning outside CI/repo scope"
 timeout = "60s"

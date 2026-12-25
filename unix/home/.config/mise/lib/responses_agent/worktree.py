@@ -7,12 +7,9 @@ import os
 import re
 import stat
 import subprocess
-import sys
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
-from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import BinaryIO
 from uuid import uuid4
 
@@ -22,11 +19,6 @@ LINT_SECONDS = 10
 CHILD_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "NO_COLOR": "1"}
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _RESERVED_FILES = {"mise.toml", "hk.pkl", ".gitattributes", ".gitmodules"}
-# The only executable target code is the reviewed hk-config #6 suite and its module.
-_REVIEW_TEST_FILES = {
-    "review.py": "e09b0d9f316dbfc204e284f9c9cdbebe0d1688072fb4fc3e01f5984c6a459ed2",
-    "test_review.py": "9635c15248f27cc14645787ee70cda906dbc7e861f7273451c66e410ba7cf725",
-}
 
 
 class ScopeError(ValueError):
@@ -210,35 +202,6 @@ class Worktree:
             "-",
             source=source,
         )
-
-    async def test_reviewer(self) -> str:
-        # Copy only verified Git blobs. Do not import from the model's editable tree.
-        with TemporaryDirectory(prefix="responses-review-tests-") as directory:
-            for name, expected in _REVIEW_TEST_FILES.items():
-                data = git(
-                    self.root,
-                    "show",
-                    "--no-textconv",
-                    f"{self.commit}:.github/openai-review/{name}",
-                )
-                if sha256(data).hexdigest() != expected:
-                    raise ScopeError(
-                        "This worktree does not contain the approved reviewer suite."
-                    )
-                (Path(directory) / name).write_bytes(data)
-            return await self._check(
-                "reviewer unittest",
-                sys.executable,
-                "-I",
-                "-B",
-                "-m",
-                "unittest",
-                "discover",
-                "-s",
-                directory,
-                "-p",
-                "test_review.py",
-            )
 
     async def _check(self, label: str, *argv: str, source: bytes = b"") -> str:
         try:

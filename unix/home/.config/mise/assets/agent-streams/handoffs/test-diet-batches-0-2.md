@@ -143,11 +143,11 @@ Inspect each location and strip only real-tree check re-assertions after parity 
 
 Implement `task-script-contracts` hk step with a rule table and `diagnostic_format` (`prePushSteps` forbids `cache = true` per `hk.pkl:973,1001-1035` and `tests/test_hk_prepush_parity.py:159`, so omit `cache = true` or set `cache = false` in `prePushSteps`). Each rule gets a known-bad `hk test` case shown red then green before deleting its corresponding test from this exact 33-test list:
 
-1. `tests/test_api_autofix.py:26` `test_adapter_is_a_shared_pipeline_file`
-2. `tests/test_api_autofix.py:32` `test_paid_call_goes_through_the_openai_ledger_and_fnox`
+1. Removed with its module (D259).
+2. Removed with its module (D259).
 3. `tests/test_api_ledger.py:478` `test_task_scripts_route_paid_runs_through_ledger`
 4. `tests/test_api_runner.py:247` `test_task_wrapper_routes_through_scoped_fnox_profile`
-5. `tests/test_api_triage.py:232` `test_task_reserves_in_the_openai_pilot_group`
+5. Removed with its module (D259).
 6. `tests/test_dev_sccache.py:218` `test_guest_bootstrap_checks_the_cache_after_trust`
 7. `tests/test_doctor_check_timeouts.py:37` `test_container_up_mirrors_runtime_supplementary_groups_before_tailscale`
 8. `tests/test_env_board.py:728` `test_widget_chmods_settings_after_write`

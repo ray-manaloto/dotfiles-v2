@@ -81,9 +81,6 @@ local const pcHardwareScripts =
     "unix/home/.config/mise/assets/pc/h1-radfan-curve",
     "unix/home/.config/mise/assets/pc/hw-watch",
   )
-// KB validates these mirrored schemas with jq. Both repositories enforce the same bytes.
-local const openaiReviewSchemas =
-  List(".github/openai-review/findings.schema.json", ".github/openai-review/repo.schema.json")
 local const tombiGroup = picked["tombi"] as Group
 local const typosStep = picked["typos"] as Step
 
@@ -135,10 +132,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       (oxfmtStep.exclude ?? List())
         + List("**/*.yml", "**/*.yaml")
         + lockfileExcludes
-        + openaiReviewSchemas
-  }
-  ["openai-review-schema-format"] = (Builtins.jq) {
-    glob = openaiReviewSchemas
   }
   ["typos"] = (typosStep) {
     exclude =
@@ -244,11 +237,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     cache_inputs = inputs
     check = "uv run --offline --locked datamodel-codegen --check"
     fix = "mise run py:codegen --force"
-  }
-  // The PR-review workflows' offline tests sit outside pytest testpaths; run them here so PR CI covers them.
-  ["openai-review-tests"] = new Step {
-    glob = List(".github/openai-review/**")
-    check = "python3 -I -B -m unittest discover -s .github/openai-review -p 'test_*.py'"
   }
   ["schema-first-ast"] = new Step {
     glob = List("**/*.py")
@@ -477,8 +465,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   }
   // Never skip review or grant trust on forgeable commit/PR metadata (author names, trailers, bot-looking names) (#99).
   ["metadata-gate-lint"] = new Step {
-    glob = List(".github/openai-review/*.py", ".github/workflows/*.yml")
-    exclude = List(".github/openai-review/test_*.py")
+    glob = List(".github/workflows/*.yml")
     check = "python3 -I -B tasks/py/metadata_gate_lint.py {{ files }}"
   }
   // `doppler configure set token` puts the token in the system keyring; keep it in a 0600 file (#88/#89, #91).
@@ -966,8 +953,6 @@ local const prePushExcluded: Mapping<String, String> = new {
   ["oxfmt"] = "formatter only: pre-commit rewrites the files and CI check --all gates them"
   ["ruff-format"] = "formatter only: pre-commit rewrites the files and CI check --all gates them"
   ["ryl-format"] = "formatter only: pre-commit rewrites the files and CI check --all gates them"
-  ["openai-review-schema-format"] =
-    "formatter only (jq): pre-commit rewrites the schemas and CI check --all gates them"
   ["tombi"] =
     "TOML lint and format: pre-commit fixes it and CI check --all gates it; mise-lock-integrity and config-hygiene cover the load-bearing mise configs at push"
   ["mise"] =
@@ -1151,7 +1136,6 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["py39-compat"] = fastSteps["py39-compat"]
   ["pep758"] = fastSteps["pep758"]
   ["pwf-worktree-plan"] = fastSteps["pwf-worktree-plan"]
-  ["openai-review-tests"] = fastSteps["openai-review-tests"]
   ["credential-helper-path"] = fastSteps["credential-helper-path"]
   ["wrapper-name-callers"] = fastSteps["wrapper-name-callers"]
   ["route-check-activation"] = fastSteps["route-check-activation"]

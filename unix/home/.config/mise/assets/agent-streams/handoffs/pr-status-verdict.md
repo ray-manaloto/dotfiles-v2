@@ -6,7 +6,6 @@ Scope:
 1. `dotfiles-sanctioned pr:status <n>`, read-only. Its only argument is the PR number. It finds the worktree from headRefName (`git worktree list --porcelain`) and needs no ledger arguments. It prints:
    - PR head vs local HEAD (ahead/behind, oldest unpushed commit age);
    - Stage 1, Stage 2 and gate receipts at local HEAD;
-   - OpenAI advisory head vs PR head (stale or current) and its findings;
    - every bot review thread and issue comment with its full reply chain, each sha cited in a reply marked on-PR or local-only;
    - the handoff's first "Current state" bullet, when a handoff is found.
 

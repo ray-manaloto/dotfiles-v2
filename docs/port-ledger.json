@@ -822,11 +822,11 @@
         "path": "prototype sync",
         "sha": null
       },
-      "status": "ported",
-      "location": "tasks/openai-review/sync-kb",
+      "status": "dropped",
+      "location": null,
       "slug": null,
-      "notes": "Synthesis section 4.",
-      "verified": "2026-11-30"
+      "notes": "Was tasks/openai-review/sync-kb. Removed with our OpenAI review (D259).",
+      "verified": "2026-12-25"
     },
     {
       "id": "board-pc-only",

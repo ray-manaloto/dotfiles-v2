@@ -28,7 +28,6 @@ from pydantic import BaseModel, ValidationError
 from dotfiles_py.generated.responses_agent_schema import (
     CodingEditArgs,
     CodingFileArgs,
-    CodingTestArgs,
     CodingUsage,
 )
 from responses_agent.worktree import ScopeError, Worktree
@@ -184,9 +183,6 @@ def coding_tools(worktree: Worktree) -> list[FunctionTool]:
     async def lint(args: CodingFileArgs) -> str:
         return await worktree.lint(args.path)
 
-    async def test_reviewer(_args: CodingTestArgs) -> str:
-        return await worktree.test_reviewer()
-
     return [
         make_tool(
             "read_file", "Read an approved file.", CodingFileArgs, read, claim_call
@@ -196,13 +192,6 @@ def coding_tools(worktree: Worktree) -> list[FunctionTool]:
             "Replace one exact occurrence of old text in an approved file.",
             CodingEditArgs,
             edit,
-            claim_call,
-        ),
-        make_tool(
-            "test_reviewer",
-            "Run the approved offline reviewer unittest suite with fixed arguments.",
-            CodingTestArgs,
-            test_reviewer,
             claim_call,
         ),
         make_tool(

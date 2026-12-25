@@ -20,23 +20,13 @@ SHA = "a" * 40
 
 
 def test_seeded_allowlist_matches_the_workflows_that_need_dispatch():
-    assert {
-        "openai-pr-review.yml",
-        "apt-mirror.yml",
-        "ci.yml",
-        "snapshot-canary.yml",
-    } <= set(WORKFLOWS)
-    assert set(WORKFLOWS["openai-pr-review.yml"]["inputs"]) == {
-        "pr_number",
-        "expected_head",
-    }
+    assert {"apt-mirror.yml", "ci.yml", "snapshot-canary.yml"} <= set(WORKFLOWS)
 
 
 @pytest.mark.parametrize(
     ("workflow", "ref", "fields"),
     [
-        ("openai-pr-review.yml", "main", ["pr_number=564"]),
-        ("openai-pr-review.yml", "main", ["pr_number=564", f"expected_head={SHA}"]),
+        ("ci.yml", "main", [f"expected_sha={SHA}"]),
         ("ci.yml", "main", ["block_snapshot=true", "cold_image_build=false"]),
         ("apt-mirror.yml", "main", []),
         ("snapshot-canary.yml", "main", ["pin=20261201T192657Z", "fail_bps=1"]),
@@ -52,19 +42,18 @@ def test_allowed_requests_validate(workflow, ref, fields):
 @pytest.mark.parametrize(
     ("workflow", "ref", "fields", "why"),
     [
-        ("claude-pr-review.yml", "main", [], "not in gh-dispatch-allowlist"),
+        ("health.yml", "main", [], "not in gh-dispatch-allowlist"),
         ("../ci.yml", "main", [], "not in gh-dispatch-allowlist"),
         ("ci.yml", "wt/x", [], "--ref"),
         ("ci.yml", "main", ["evil=1"], "takes no input"),
         ("apt-mirror.yml", "main", ["ref=main"], "takes no input"),
-        ("openai-pr-review.yml", "main", ["pr_number=5x"], "does not match"),
-        ("openai-pr-review.yml", "main", ["pr_number=5\n"], "does not match"),
-        ("openai-pr-review.yml", "main", ["allow_private_diff=true"], "takes no input"),
-        ("openai-pr-review.yml", "main", ["pr_number"], "key=value"),
+        ("ci.yml", "main", [f"expected_sha={SHA}x"], "does not match"),
+        ("ci.yml", "main", [f"expected_sha={SHA}\n"], "does not match"),
+        ("ci.yml", "main", ["expected_sha"], "key=value"),
         (
-            "openai-pr-review.yml",
+            "ci.yml",
             "main",
-            ["pr_number=1", "pr_number=2"],
+            ["cache_export=true", "cache_export=false"],
             "more than once",
         ),
         ("ci.yml", "main", ["block_snapshot=yes"], "does not match"),
@@ -90,16 +79,11 @@ def test_dispatch_builds_a_pinned_hostname_api_call(monkeypatch):
         )
 
     monkeypatch.setattr(gd.subprocess, "run", fake_run)
-    gd.dispatch(
-        "openai-pr-review.yml", "main", {"pr_number": "564"}, gh="/t/gh", env={"A": "b"}
-    )
+    gd.dispatch("ci.yml", "main", {"cache_export": "true"}, gh="/t/gh", env={"A": "b"})
     cmd = seen["cmd"]
     assert cmd[:4] == ["/t/gh", "api", "--hostname", "github.com"]
-    assert (
-        "repos/ray-manaloto/dotfiles-v2/actions/workflows/openai-pr-review.yml/dispatches"
-        in cmd
-    )
-    assert "inputs[pr_number]=564" in cmd and "ref=main" in cmd
+    assert "repos/ray-manaloto/dotfiles-v2/actions/workflows/ci.yml/dispatches" in cmd
+    assert "inputs[cache_export]=true" in cmd and "ref=main" in cmd
     assert seen["env"] == {"A": "b"}
 
 

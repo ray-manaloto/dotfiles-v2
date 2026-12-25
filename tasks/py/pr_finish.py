@@ -7,10 +7,9 @@ failing closed at each step and skipping the merge when the PR is already MERGED
 
 Everything that can be checked is checked BEFORE the merge: local `HEAD == --sha` and a clean tree,
 the learn inputs (pure-local, so they surface before any network gate), the PR head, the required
-checks and mergeability (a short bounded re-read while GitHub says UNKNOWN), unaddressed bot
-comments, and the OpenAI review disposition for the exact sha. In `--dry-run` a learn, bot-comment
-or OpenAI refusal becomes a warning and the run carries on past it, so one dry run can surface all
-three kinds of blocker together instead of one at a time. A retry after a partial run
+checks and mergeability (a short bounded re-read while GitHub says UNKNOWN), and unaddressed bot
+comments. In `--dry-run` a learn or bot-comment refusal becomes a warning and the run carries on past
+it, so one dry run can surface both kinds of blocker together. A retry after a partial run
 is safe: the merge is skipped when already merged and the
 review is not recorded twice for the same `(plan_key, plan_sha256)`.
 
@@ -104,16 +103,9 @@ REQUIRED_PROPOSAL_KEYS = (
     "retention_class",
 )
 PASSING_BUCKETS = ("pass", "skipping")
-OPENAI_WORKFLOW = "openai-pr-review.yml"
-ADVISORY_HEADING = "## Advisory OpenAI review"
 ACTIONS_BOT = "github-actions[bot]"
 # The agents GitHub App every guest agent replies as (unix/home/.config/fnox/agents.toml). Exactly this login, never any Bot.
 AGENT_APP_LOGIN = "ray-manaloto-agents[bot]"
-BLOCKING_SEVERITIES = ("critical", "high", "medium")
-# Markdown files the OpenAI workflow still reviews (see `paths:` in openai-pr-review.yml).
-REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md", "REVIEW.md")
-FINDING_LINE = re.compile(r"^F\d+ \[(critical|high|medium|low)\] (\S.*)$", re.M | re.I)
-MIN_OVERRIDE_REASON = 20
 MERGEABLE_RETRIES = 4
 MERGEABLE_DELAY_S = 2.0
 
@@ -558,15 +550,15 @@ def mark_shipped_argv(proposal_id: str, merge_sha: str, pr: int) -> list:
 
 
 def detect_repo(args) -> dict:
-    """The repository from `gh repo view` (the checkout's, or --repo), with its privacy."""
+    """The repository from `gh repo view` (the checkout's, or --repo)."""
     argv = ["repo", "view"]
     if args.repo:
         argv.append(args.repo)
-    info = gh_json([*argv, "--json", "nameWithOwner,isPrivate"])
+    info = gh_json([*argv, "--json", "nameWithOwner"])
     name = info.get("nameWithOwner")
     if not isinstance(name, str) or "/" not in name:
         raise Fail(f"gh repo view returned no nameWithOwner: {info}")
-    return {"name": name, "private": bool(info.get("isPrivate"))}
+    return {"name": name}
 
 
 def resolve_plan_id(root: str) -> str:
@@ -615,7 +607,7 @@ def pr_view(args, repo: str) -> dict:
             "-R",
             repo,
             "--json",
-            "state,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,mergeCommit,url,isCrossRepository,files,commits,author",
+            "state,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,mergeCommit,url,isCrossRepository,commits",
         ]
     )
 
@@ -728,11 +720,12 @@ def is_bot(comment: dict) -> bool:
     return user.get("type") == "Bot"
 
 
-def is_openai_advisory(comment: dict) -> bool:
-    """The OpenAI workflow's own issue comments; the OpenAI gate reads those, not the ack list."""
+def is_retired_advisory(comment: dict) -> bool:
+    """A comment by the OpenAI review this repository removed (D259). It never needed an ack and still needs none:
+    PRs opened before the removal carry one, and knowledge-base-v2 and shipkit still run their own copy."""
     body = comment.get("body") or ""
     return (comment.get("user") or {}).get("login") == ACTIONS_BOT and (
-        ADVISORY_HEADING in body
+        "## Advisory OpenAI review" in body
         or body.startswith("## Advisory PR review")
         or body.startswith("not reviewed:")
     )
@@ -746,7 +739,7 @@ def _posted_after(reply: dict, parent: dict) -> bool:
 
 def pending_bot_comments(issue_comments: list, review_comments: list) -> list:
     """Bot comments on the PR that no human, nor our own agent App, replied to later in the same thread (line comments)
-    and that are not OpenAI's own."""
+    and that are not from the retired OpenAI review."""
     by_id = {c.get("id"): c for c in review_comments}
     replied = {
         c.get("in_reply_to_id")
@@ -760,7 +753,7 @@ def pending_bot_comments(issue_comments: list, review_comments: list) -> list:
         for c in comments:
             if (
                 not is_bot(c)
-                or is_openai_advisory(c)
+                or is_retired_advisory(c)
                 or c.get("id") in replied
                 or (c.get("user") or {}).get("login")
                 == AGENT_APP_LOGIN  # our own comments are not review findings
@@ -813,343 +806,6 @@ def bot_comment_gate(args, issue_comments: list, review_comments: list) -> None:
         )
     elif pending:
         say("all unaddressed bot comments acknowledged via --ack-comments")
-
-
-# ---------------------------------------------------------------- OpenAI review disposition
-
-
-def openai_ignores(path: str) -> bool:
-    """Mirror the workflow's `paths:` filter: docs/** and *.md, except AGENTS.md, SKILL.md, CLAUDE.md and REVIEW.md."""
-    if os.path.basename(path) in REVIEWED_MARKDOWN:
-        return False
-    return path.startswith("docs/") or path.endswith(".md")
-
-
-def advisory_findings(body: str) -> list:
-    return [(m.group(1).lower(), m.group(2)) for m in FINDING_LINE.finditer(body)]
-
-
-def run_targets_pr(run: dict, pr: int) -> bool:
-    """A run listing pull requests must list this one; an empty list (fork/target runs) is kept
-    and the artifact name, which carries the PR number, binds it afterwards."""
-    prs = run.get("pull_requests") or []
-    return not prs or any(p.get("number") == pr for p in prs)
-
-
-def partial_review(body: str) -> bool:
-    if "**Not reviewed:" in body:
-        return True
-    if "Skipped files (" not in body:
-        return False
-    sections = re.findall(
-        r"^### Skipped files \(([0-9]+)\)\n\n<pre>\n([^<]*)</pre>$", body, re.M
-    )
-    if len(sections) != 1 or body.count("Skipped files (") != 1:
-        return True
-    count, entries = sections[0]
-    rows = entries.splitlines()
-    return (
-        str(len(rows)) != count
-        or not rows
-        or any(not row.endswith(" (generated-or-lockfile)") for row in rows)
-    )
-
-
-def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
-    """Classify the OpenAI review of the exact --sha.
-
-    kind is one of: skipped, clean, blocking, untriaged, running, failed, missing.
-    """
-    if view.get("baseRefName", "").startswith("wt/"):
-        return {
-            "kind": "skipped",
-            "detail": "stack parent (trusted review workflow targets main)",
-        }
-    if repo["private"]:
-        return {"kind": "skipped", "detail": "private repository (no patches are sent)"}
-    if view.get("isCrossRepository"):
-        return {"kind": "skipped", "detail": "fork PR (the workflow declines forks)"}
-    # gh pr view spells the workflow's ray-manaloto-mise-upgrade[bot] as an App.
-    # Do not dispatch a paid fallback for a deliberately skipped automatic review.
-    author = view.get("author") or {}
-    if (
-        author.get("is_bot") is True
-        and author.get("login") == "app/ray-manaloto-mise-upgrade"
-    ):
-        return {"kind": "skipped", "detail": "mise upgrade worker PR (D61)"}
-    paths = [f.get("path", "") for f in view.get("files") or []]
-    if paths and len(paths) < 100 and all(openai_ignores(p) for p in paths):
-        return {"kind": "skipped", "detail": "docs-only change (workflow paths filter)"}
-    if args.guest and guest_module().project_repo(args.guest):
-        # The review workflow is dotfiles-v2's; a project repository may not have it (a failed lookup refuses).
-        listed = gh_json(
-            [
-                "workflow",
-                "list",
-                "-R",
-                repo["name"],
-                "--all",
-                "--limit",
-                "1000",
-                "--json",
-                "path",
-            ]
-        )
-        if f".github/workflows/{OPENAI_WORKFLOW}" not in {
-            w.get("path") for w in listed
-        }:
-            return {
-                "kind": "skipped",
-                "detail": f"{repo['name']} has no {OPENAI_WORKFLOW} workflow",
-            }
-    out = gh_json(
-        [
-            "api",
-            f"repos/{repo['name']}/actions/workflows/{OPENAI_WORKFLOW}/runs"
-            f"?event=pull_request_target&head_sha={args.sha}&per_page=20",
-        ]
-    )
-    runs = [
-        r
-        for r in out.get("workflow_runs") or []
-        if r.get("head_sha") == args.sha
-        and r.get("conclusion") != "skipped"
-        and run_targets_pr(r, args.pr)
-    ]
-    if runs:
-        latest = max(
-            runs, key=lambda r: r.get("run_started_at") or r.get("created_at", "")
-        )
-        if latest["status"] != "completed" and not args.dry_run:
-            return wait_for_review(args, repo, latest["id"])
-        verdict = classify_review_run(args, repo, issue_comments, latest)
-        # A run at this exact head that was cancelled was superseded by a newer run in the
-        # same per-PR concurrency group (a dispatch); look for that run instead of failing.
-        if verdict["kind"] != "missing" and latest.get("conclusion") != "cancelled":
-            return verdict
-    else:
-        verdict = {
-            "kind": "missing",
-            "detail": f"no {OPENAI_WORKFLOW} run for {args.sha[:12]}",
-        }
-
-    # Dispatches execute trusted main, so GitHub's run head_sha is main's
-    # commit. Identify the request by PR and requested head instead.
-    workflow = f"repos/{repo['name']}/actions/workflows/{OPENAI_WORKFLOW}"
-    title = f"OpenAI review PR {args.pr} head {args.sha}"
-    endpoint = f"{workflow}/runs?event=workflow_dispatch&branch=main&per_page=100"
-    page = 1
-    while True:
-        candidates = gh_json(["api", f"{endpoint}&page={page}"])["workflow_runs"]
-        for candidate in candidates:
-            if candidate.get("head_branch") != "main":
-                continue
-            name = candidate.get("display_title")
-            if (
-                name in {"Manual OpenAI review", "OpenAI PR review"}
-                and candidate.get("conclusion") == "success"
-            ):
-                # Older and ad hoc dispatches omit expected_head from the title.
-                # Only this run's exact PR/head artifact establishes its identity.
-                marks = review_marks(args, repo, candidate)
-                if marks:
-                    return classify_review_run(
-                        args, repo, issue_comments, candidate, marks
-                    )
-            if name == title:
-                if candidate["status"] == "completed" or args.dry_run:
-                    return classify_review_run(args, repo, issue_comments, candidate)
-                return wait_for_review(args, repo, candidate["id"])
-        if len(candidates) < 100:
-            break
-        page += 1
-
-    if args.dry_run or args.skip_openai_review:
-        return verdict
-    # The run list can lag the dispatch response. Concurrent finishers and
-    # retries in this checkout must watch the same run through that window.
-    if args.guest and guest_module().project_repo(args.guest):
-        # No dotfiles-v2 checkout is involved: the marker lives in the state directory, named by repository.
-        git_dir = state_dir() / "review-dispatch"
-        git_dir.mkdir(parents=True, exist_ok=True)
-        marker = git_dir / f"{repo['name'].replace('/', '-')}-{args.pr}-{args.sha}.run"
-    else:
-        git_dir = Path(
-            run(
-                ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
-            ).strip()
-        )
-        marker = git_dir / f"pr-review-{args.pr}-{args.sha}.run"
-    with marker.open("a+") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        handle.seek(0)
-        saved = handle.read().strip()
-        if saved:
-            if not saved.isdecimal():
-                raise Fail("invalid saved OpenAI review run ID")
-            run_id = int(saved)
-        else:
-            response = gh_json(
-                [
-                    "api",
-                    "-X",
-                    "POST",
-                    "-H",
-                    "X-GitHub-Api-Version: 2026-03-10",
-                    f"{workflow}/dispatches",
-                    "-f",
-                    "ref=main",
-                    "-f",
-                    f"inputs[pr_number]={args.pr}",
-                    "-f",
-                    f"inputs[expected_head]={args.sha}",
-                ]
-            )
-            run_id = response.get("workflow_run_id")
-            if type(run_id) is not int or run_id <= 0:
-                raise Fail("dispatch did not return a review run ID")
-            handle.write(str(run_id))
-            handle.flush()
-    return wait_for_review(args, repo, run_id)
-
-
-def wait_for_review(args, repo, run_id):
-    if type(run_id) is not int or run_id <= 0:
-        raise Fail("GitHub returned no valid review run ID")
-    say(f"waiting for OpenAI review run {run_id} of {args.sha[:12]}")
-    run(
-        [
-            *mise_run("gh:watch-run"),
-            "--repo",
-            repo["name"],
-            "--run-id",
-            str(run_id),
-            "--no-exit-status",
-        ]
-    )
-    latest = gh_json(["api", f"repos/{repo['name']}/actions/runs/{run_id}"])
-    comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
-    return classify_review_run(args, repo, comments, latest)
-
-
-def review_marks(args, repo, latest):
-    artifacts = (
-        gh_json(
-            ["api", f"repos/{repo['name']}/actions/runs/{latest['id']}/artifacts"]
-        ).get("artifacts")
-        or []
-    )
-    suffix = re.compile(
-        r"^openai-review-(?:auto|manual)-"
-        + str(int(args.pr))
-        + r"-.+-"
-        + re.escape(args.sha)
-        + r"-(ready|empty|untriaged)$"
-    )
-    return [m.group(1) for a in artifacts if (m := suffix.search(a.get("name", "")))]
-
-
-def classify_review_run(args, repo, issue_comments, latest, marks=None):
-    if latest.get("status") != "completed":
-        return {
-            "kind": "running",
-            "detail": f"run {latest.get('id')} is {latest.get('status')}",
-        }
-    if latest.get("conclusion") != "success":
-        return {
-            "kind": "failed",
-            "detail": f"run {latest.get('id')} concluded {latest.get('conclusion')}",
-        }
-    if marks is None:
-        marks = review_marks(args, repo, latest)
-    advisories = [
-        c
-        for c in issue_comments
-        if (c.get("user") or {}).get("login") == ACTIONS_BOT
-        and f"{ADVISORY_HEADING} for #{args.pr}\n" in (c.get("body") or "")
-        and f"Head: `{args.sha}`" in (c.get("body") or "")
-    ]
-    if "untriaged" in marks:
-        return {
-            "kind": "untriaged",
-            "detail": "the review artifact is marked untriaged",
-        }
-    if advisories:
-        body = advisories[-1].get("body") or ""
-        found = advisory_findings(body)
-        if "See findings.json for the remaining findings" in body:
-            return {
-                "kind": "untriaged",
-                "detail": "the advisory comment is truncated; findings.json holds more",
-            }
-        if partial_review(body):
-            return {
-                "kind": "untriaged",
-                "detail": "the review skipped some changed files (partial review)",
-            }
-        if "ready" in marks and not found:
-            return {
-                "kind": "untriaged",
-                "detail": "the artifact reports findings the advisory comment does not show",
-            }
-        blocking = [
-            f"[{sev}] {rest}" for sev, rest in found if sev in BLOCKING_SEVERITIES
-        ]
-        if blocking:
-            return {
-                "kind": "blocking",
-                "detail": f"{len(blocking)} open critical/high/medium finding(s)",
-                "findings": blocking,
-            }
-        low = len(found)
-        return {
-            "kind": "clean",
-            "detail": "no critical/high/medium findings"
-            + (f" ({low} low)" if low else ""),
-        }
-    if "empty" in marks:
-        return {"kind": "clean", "detail": "the review artifact is empty (no findings)"}
-    return {
-        "kind": "missing",
-        "detail": "the run succeeded but no `Advisory OpenAI review` comment names this head",
-    }
-
-
-def openai_policy(args, verdict: dict) -> str:
-    """Apply the disposition rules. Returns the note recorded in the learn review, or raises Fail."""
-    kind, detail = verdict["kind"], verdict["detail"]
-    reason = args.openai_review_reason.strip()
-    shown = "; ".join(verdict.get("findings") or [])
-    suffix = f": {shown}" if shown else ""
-    if kind in ("skipped", "clean"):
-        say(f"OpenAI review gate: {kind} ({detail})")
-        return f"OpenAI review {kind}: {detail}."
-    if kind == "running":
-        raise Fail(
-            f"OpenAI review is not finished ({detail}); wait for it and re-run, no override exists"
-        )
-    if kind in ("blocking", "untriaged"):
-        if args.allow_openai_findings:
-            say(
-                f"OpenAI review gate: {kind} ({detail}) ALLOWED by --allow-openai-findings"
-            )
-            return (
-                f"OpenAI review {kind} ({detail}{suffix}) allowed by --allow-openai-findings: "
-                f"{reason}."
-            )
-        raise Fail(
-            f"OpenAI review {kind}: {detail}{suffix}. Fix or reject each with evidence, or pass "
-            f'--allow-openai-findings --openai-review-reason "<{MIN_OVERRIDE_REASON}+ chars>"'
-        )
-    # failed or missing
-    if args.skip_openai_review:
-        say(f"OpenAI review gate: {kind} ({detail}) SKIPPED by --skip-openai-review")
-        return f"OpenAI review {kind} ({detail}) skipped by --skip-openai-review: {reason}."
-    raise Fail(
-        f"OpenAI review {kind}: {detail}. Dispatch it with `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow "
-        f"{OPENAI_WORKFLOW} -f pr_number={args.pr} -f expected_head={args.sha}`, or pass --skip-openai-review "
-        f'--openai-review-reason "<{MIN_OVERRIDE_REASON}+ chars>"'
-    )
 
 
 # ---------------------------------------------------------------- learn ledger (read-only checks)
@@ -1521,9 +1177,6 @@ def main(argv: list) -> int:
     ap.add_argument("--plan-error-ref", action="append", default=[])
     ap.add_argument("--closes-proposal", action="append", default=[])
     ap.add_argument("--ack-comments", action="append", default=[])
-    ap.add_argument("--allow-openai-findings", action="store_true")
-    ap.add_argument("--skip-openai-review", action="store_true")
-    ap.add_argument("--openai-review-reason", default="")
     ap.add_argument("--red-sync-run", default="")
     ap.add_argument("--red-sync-reason", default="")
     ap.add_argument("--dry-run", action="store_true")
@@ -1562,15 +1215,6 @@ def validate_args(args) -> list:
         if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", pid):
             raise Fail(f"--closes-proposal {pid!r} is not a proposal id")
     parse_ack_ids(args.ack_comments)
-    override = args.allow_openai_findings or args.skip_openai_review
-    reason = args.openai_review_reason.strip()
-    if override and len(reason) < MIN_OVERRIDE_REASON:
-        raise Fail(
-            f"--allow-openai-findings/--skip-openai-review need --openai-review-reason "
-            f"of at least {MIN_OVERRIDE_REASON} characters"
-        )
-    if reason.startswith("-"):
-        raise Fail("--openai-review-reason must not start with '-'")
     if bool(args.red_sync_run) != bool(args.red_sync_reason.strip()):
         raise Fail("--red-sync-run and --red-sync-reason go together")
     return proposals
@@ -1852,7 +1496,7 @@ def _finish(args, proposals: list, local: str = "") -> int:
         no_ai = waived.read_text(encoding="utf-8") if waived.exists() else ""
     plan_sha = hashlib.sha256(plan_bytes).hexdigest()
     errors = count_plan_errors(plan_bytes.decode("utf-8", "replace"))
-    # The owner's `pr:ship --no-ai` record of exactly this commit: no OpenAI gate, and no learn review unless one is passed.
+    # The owner's `pr:ship --no-ai` record of exactly this commit: no learn review unless one is passed.
     try:
         waiver = json.loads(no_ai) if no_ai else {"commit": "", "reason": ""}
         no_ai = waiver["reason"] if waiver["commit"] == args.sha else ""
@@ -1868,10 +1512,9 @@ def _finish(args, proposals: list, local: str = "") -> int:
         raise Fail(ONE_LEARN_INPUT)
     # Learn-input validation is pure-local (plan text, flags, ledger reads):
     # run it here, before any network gate, so a bad --reason/--plan-error-ref
-    # surfaces immediately instead of after a bot/OpenAI cycle. In --dry-run
+    # surfaces immediately instead of after the bot sweep. In --dry-run
     # soft_fail turns each refusal into a warning and the run carries on, so
-    # one dry run can surface a learn, bot-comment and OpenAI refusal together
-    # instead of one bot/OpenAI cycle at a time.
+    # one dry run can surface a learn and a bot-comment refusal together.
     try:
         if errors and not proposals and len(args.plan_error_ref) == 0:
             raise Fail(
@@ -1894,7 +1537,6 @@ def _finish(args, proposals: list, local: str = "") -> int:
             raise Fail(msg)
         say("WARNING (a real run would refuse): " + msg)
     merged, view = check_pr(args, view, repo["name"])
-    openai_note = ""
     override_note = ""
     if first_commit_ns(view) is None:
         msg = (
@@ -1942,33 +1584,6 @@ def _finish(args, proposals: list, local: str = "") -> int:
             soft_fail(
                 args,
                 "the PR does not say that this commit was not reviewed; run the same pr:ship --no-ai again",
-            )
-        verdict = (
-            {
-                "kind": "skipped",
-                "detail": f"pr:ship --no-ai: {no_ai}",
-                # Never waited for and never blocking, but what the workflow already found is shown.
-                "findings": [
-                    f"[{severity}] {where}"
-                    for c in issue_comments
-                    if is_openai_advisory(c) and args.sha in c["body"]
-                    for severity, where in advisory_findings(c["body"])
-                ],
-            }
-            if no_ai
-            else openai_verdict(args, repo, view, issue_comments)
-        )
-        say(
-            f"OpenAI review verdict for {args.sha[:12]}: {verdict['kind']} - {verdict['detail']}"
-        )
-        for finding in verdict.get("findings") or []:
-            say("  " + finding)
-        try:
-            openai_note = openai_policy(args, verdict)
-        except Fail as exc:
-            soft_fail(args, str(exc))
-            openai_note = (
-                f"OpenAI review {verdict['kind']} (dry-run): {verdict['detail']}."
             )
 
     def step(argv: list, cwd: str | None = None, label: str = "") -> str:
@@ -2019,7 +1634,7 @@ def _finish(args, proposals: list, local: str = "") -> int:
                     raise Fail(
                         "the guest worktree changed while the gates ran; nothing was merged, re-run pr:finish"
                     )
-            try:  # the bot and review gates took minutes: read the receipts again right before the merge request
+            try:  # the gates above took time: read the receipts again right before the merge request
                 override_note = red_sync_gate(args, repo) or override_note
             except Fail as exc:
                 soft_fail(args, str(exc))
@@ -2073,9 +1688,7 @@ def _finish(args, proposals: list, local: str = "") -> int:
         outcome = "proposed" if proposals else "no_new_proposals"
         tail = ": " + args.reason.strip() if args.reason else ""
         step_text = f"pr:finish #{args.pr} ({args.sha[:7]}){tail}"
-        notes = " ".join(
-            p for p in (args.reason.strip(), openai_note, override_note) if p
-        )
+        notes = " ".join(p for p in (args.reason.strip(), override_note) if p)
         step(
             review_argv(
                 plan_key,

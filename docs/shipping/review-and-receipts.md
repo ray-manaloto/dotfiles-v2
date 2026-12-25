@@ -23,7 +23,7 @@ Applies to every agent-authored change in this public repository.
   unaffected.
   Enabling the repository capability does not by itself merge anything: a PR merges only when an auto-merge request
   exists on that PR and its required checks pass. Request auto-merge only after the receipts in [Steps](#steps), the
-  Stage 1/2 gates, the bot sweep and the OpenAI gate pass on the exact head — i.e. only at lead merge time, today
+  Stage 1/2 gates and the bot sweep pass on the exact head — i.e. only at lead merge time, today
   through `pr:finish`'s sanctioned `--merge` call (which enqueues the PR on a queue branch) or as a lead/owner-terminal `--auto` request (see
   [PR finish](pr-finish.md#pr-finish); `pr:finish` does not request auto-merge, and managed Claude policy
   allows a Claude lead only the `--merge` form) — never at ship time. A task agent never requests it, and
@@ -232,7 +232,7 @@ proof requires fresh evidence. Stack pushes and upper layers still need the exac
 | Full pytest | Tests read scripts, hooks, schemas, tool settings, hk and Markdown runbooks. Rerun except for an unchanged tree or independent edits and additions to root `*.txt` and root lint settings (`.editorconfig`, `_typos.toml`, `rumdl.toml`, `ryl.toml`, `tombi.toml`). |
 | Combined local gates | Recheck cleanliness, mutable hk inputs and the effective plan. Reuse for unchanged trees or independent edits and additions to root `*.txt`. Rerun hk and doctor for other changes. Local hk can use unaffected pytest evidence. A remote miss reruns all bundled legs because they issue one result. |
 | Standalone Linux gate | Follow the task brief for Python and task changes. A local receipt does not stand in for the committed-head result from `gate:pc`. |
-| Push, CI and enqueue | Always check the actual outgoing ref and run ordinary pre-push safeguards. Required checks, the OpenAI verdict and expected queue head stay bound to the actual PR SHA. CI never uses a local receipt. |
+| Push, CI and enqueue | Always check the actual outgoing ref and run ordinary pre-push safeguards. Required checks and expected queue head stay bound to the actual PR SHA. CI never uses a local receipt. |
 
 For either local receipt, only ordinary non-executable files can qualify for an exception.
 Renames, deletions and type changes can break links from the other branch. The exceptions also
@@ -241,9 +241,9 @@ make a file added on main fail even when both parents passed.
 
 ## One batched fix round per push
 
-Each push draws findings from four or five reviewers, and every fix push re-runs the full gates (D159). After a push:
+Each push draws findings from several reviewers, and every fix push re-runs the full gates (D159). After a push:
 
-1. Wait for every reviewer that runs on that sha: the pre-push review, the OpenAI advisory review, the bots and Stage 1.
+1. Wait for every reviewer that runs on that sha: the pre-push review, the bots and Stage 1.
 2. Fix every critical or high (P0/P1) finding, and any medium the lead requires, in one commit.
 3. Re-run the gates once and ship that commit.
 4. List the remaining P2, medium, low and nit findings from the other reviewers in one follow-up issue (`gh:issue`
@@ -295,7 +295,7 @@ against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, 
 `~/.local/bin/dotfiles-sanctioned pr:ship --no-ai "<reason>"`, typed by the owner in their own terminal, starts no reviewer and needs no Stage 1/2 receipt. Tests, leak scans,
 the other pre-push steps and required CI still run. It records the reason, commit and time in `<git-common-dir>/prepush-review/no-ai-<sha>.json`
 and posts "Not reviewed" with the reason as a PR comment, so the reason is public. The record covers that one commit: a new commit needs the
-flag again, and a normal `pr:ship` of the same commit removes it. GitHub's own OpenAI review workflow may still run on the PR; `pr:finish` prints what it already found and does not wait for it. Then run `~/.local/bin/dotfiles-sanctioned pr:finish --pr N --sha <sha>`. The worktree still comes from `worktree:new`, which pins the PLAN_ID.
+flag again, and a normal `pr:ship` of the same commit removes it. Then run `~/.local/bin/dotfiles-sanctioned pr:finish --pr N --sha <sha>`. The worktree still comes from `worktree:new`, which pins the PLAN_ID.
 Agents are refused by the dcg rule `ship-marker-forgery`. That stops accidents, not intent: a script file that calls the task, or a record
 written by hand, is not screened.
 

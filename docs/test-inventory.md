@@ -76,9 +76,8 @@ including parametrized cases, at the timing-run base commit above.
 | `tests/test_codex_trust.py` | 9 | 0.16 | keep | |
 | `tests/test_py39_compat.py` | 5 | 0.13 | migrate | hk `py39-compat` is now in `hooks["pre-push"]` (pushed-range files only), `py39-compat` glob parity, new `pin-parity` |
 | `tests/test_env_quota.py` | 6 | 0.13 | keep | |
-| `tests/test_openai_replay.py` | 21 | 0.05 | keep | |
 | `tests/test_push_leak_scan.py` | 12 | 0.00 | keep | |
-| **Total** | **572** | **53.29** | 14 keep, 12 migrate, 1 done | |
+| **Total** | **551** | **53.24** | 13 keep, 12 migrate, 1 done | |
 
 Modules added after the timing run (2026-11-27, not in the totals above):
 
@@ -150,7 +149,7 @@ come from a separate serial rerun of the single test, not from the run above.
 | `test_deps_audit::test_deps_audit_cli_help_and_repo_offline_json` (rc and items part) | 0.58 | `deps:audit --offline` exits 0 on the real repo | migrate | new `deps-audit-offline` (`mise run deps:audit --offline`) |
 | `test_dotfiles_py::test_datamodel_codegen_check_passes` | 0.60 | `datamodel-codegen --check` | done | hk `codegen-check` (also in pre-push) |
 | `test_remote_ssh_lint::test_repo_tasks_are_clean` | 0.06 | lint over `tasks/hub` and `tasks/pc` | migrate | hk `remote-ssh-lint` is now in `hooks["pre-push"]` (pushed-range files only). It still runs over the pushed range only, so this test remains the whole-tree run at push time |
-| `test_metadata_gate_lint::test_repo_workflows_and_review_code_are_clean` | 0.03 | lint over `.github/openai-review/*.py` and workflows | migrate | hk `metadata-gate-lint` is now in `hooks["pre-push"]` (pushed-range files only). The test also lints `.github/openai-review/test_*.py`, which the hk step excludes |
+| `test_metadata_gate_lint::test_repo_workflows_and_review_code_are_clean` | 0.03 | lint over the workflows | migrate | hk `metadata-gate-lint` is now in `hooks["pre-push"]` (pushed-range files only) |
 | `test_py39_compat::test_real_targets_pass_and_globs_match_ruff_override` | 0.07 | the real targets pass, and the hk glob equals ruff `per-file-target-version` | migrate | hk `py39-compat` is now in `hooks["pre-push"]` (pushed-range files only) for the real-targets part. Teach `tasks/py/py39_compat.py` to compare its globs with `pyproject.toml` |
 | `test_py39_compat::test_pc_ollama_pin_matches_pc_lock` | 0.00 | `config.pc.toml` and `mise.pc.lock` agree on the ollama version (the hub-side pins moved to `ray-manaloto/pc-hub`) | migrate | new `pin-parity` |
 
@@ -186,10 +185,7 @@ come from a separate serial rerun of the single test, not from the run above.
    path from the first lint or shard job starting until the required job
    finishes. The required job alone measures only the final checks.
 
-3. **Out of scope.** `.github/openai-review/test_*.py` is run by the hk step
-   `openai-review-tests` (unittest), not by pytest, so it is not listed here.
-
-4. **Suggested new checks.** Each one owns several assertions. Each must run
+3. **Suggested new checks.** Each one owns several assertions. Each must run
    over the whole tree at push time (see the done definition): either as a
    `[doctor.checks]` entry, or as an hk step that is also listed in
    `hooks["pre-push"]`.
