@@ -92,27 +92,53 @@ def repo_key(source: str) -> str:
     return s
 
 
-def codex_marketplace_refs(home: Path) -> dict[str, tuple[str, str]] | None:
-    """Live (raw source, ref) per Codex marketplace (ref "" when unpinned); None when config.toml
-    is unreadable. Compare with `repo_key(source)` so a fork at the same commit still counts as
-    drift; keep the raw source so a rollback restores the exact transport (https or ssh).
+def sparse_args(folders: list[str]) -> list[str]:
+    return [arg for folder in folders for arg in ("--sparse", folder)]
 
-    `codex plugin marketplace list --json` omits the ref, so read config.toml directly. Like the
-    codex binary, `$CODEX_HOME` wins over `home / ".codex"`.
+
+def codex_dir(home: Path) -> Path:
+    """Like the codex binary, `$CODEX_HOME` wins over `home / ".codex"`."""
+    return Path(os.environ.get("CODEX_HOME") or home / ".codex")
+
+
+def codex_marketplace_refs(home: Path) -> dict[str, tuple[str, str, list[str]]] | None:
+    """Live (raw source, ref, folders) per Codex marketplace (ref "" when unpinned, no folders when
+    the whole repo is cloned); None when config.toml is unreadable. Compare with `repo_key(source)`
+    so a fork at the same commit still counts as drift; keep the raw source so a rollback restores
+    the exact transport (https or ssh).
+
+    `codex plugin marketplace list --json` omits the ref, so read config.toml directly.
     """
-    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
     try:
-        live = tomllib.loads((codex_home / "config.toml").read_text(encoding="utf-8"))
+        live = tomllib.loads(
+            (codex_dir(home) / "config.toml").read_text(encoding="utf-8")
+        )
     except (OSError, ValueError):  # fmt: skip
         return None
     mps = live.get("marketplaces")
     if not isinstance(mps, dict):
         return {}
     return {
-        str(name): (str(spec.get("source") or ""), str(spec.get("ref") or ""))
+        str(name): (
+            str(spec.get("source") or ""),
+            str(spec.get("ref") or ""),
+            [str(folder) for folder in spec.get("sparse_paths") or []],
+        )
         for name, spec in mps.items()
         if isinstance(spec, dict)
     }
+
+
+def codex_marketplace_differs(
+    src: str, folders: list[str], live: tuple[str, str, list[str]]
+) -> bool:
+    """Whether a registration differs from the manifest. The commit and repo count only for a pinned
+    source; the folders count for a pinned source and wherever the manifest names some."""
+    base, want = split_ref(src)
+    have_src, have_ref, have_folders = live
+    if want and (have_ref != want or repo_key(have_src) != repo_key(base)):
+        return True
+    return bool(want or folders) and have_folders != folders
 
 
 GUARD_LINE = "Disables the auto-approved Bash rewrite (dotfiles-v2 repowise guard)."
@@ -135,7 +161,14 @@ def gate_errors(spec: dict) -> list[str]:
     gates = spec.get("platforms", {})
     if not isinstance(gates, dict):
         return ["platforms must map declared plugin IDs to platform selectors"]
-    errors = []
+    errors = [
+        f"sparse {name}: needs a declared marketplace and a list of repo folders"
+        for name, folders in spec.get("sparse", {}).items()
+        if name not in spec.get("marketplaces", {})
+        or not isinstance(folders, list)
+        or not folders
+        or any(not isinstance(f, str) or not f or f[0] in "/-" for f in folders)
+    ]
     for name, gate in gates.items():
         if (
             name not in spec.get("plugins", ())
@@ -726,8 +759,9 @@ def _sync_codex(
     log: list[str] = []
     refs = codex_marketplace_refs(home or Path.home())
     for name, src in _marketplaces(spec, host).items():
-        base, want = split_ref(src)
-        if name in mps and not want:
+        want = split_ref(src)[1]
+        folders = spec.get("sparse", {}).get(name, [])
+        if name in mps and not want and not folders:
             continue
         if name in mps and refs is None:
             # Never re-point (remove + re-clone) on a config it could not read: fail closed.
@@ -735,7 +769,8 @@ def _sync_codex(
                 f"{FAIL}codex marketplace {name}: cannot read codex config.toml ref"
             )
             continue
-        old_src, old = (refs or {}).get(name, ("", ""))
+        live = (refs or {}).get(name, ("", "", []))
+        old_src, old, old_folders = live
         if name in mps and not old_src:
             # Codex lists it but config.toml has no usable source: never remove what we could
             # not restore; report the mismatch instead.
@@ -743,15 +778,17 @@ def _sync_codex(
                 f"{FAIL}codex marketplace {name}: no source in codex config.toml; left untouched"
             )
             continue
-        if name in mps and repo_key(old_src) == repo_key(base) and old == want:
+        if name in mps and not codex_marketplace_differs(src, folders, live):
             continue
         if name in mps:
-            # Codex refuses to re-add a marketplace at another ref; `marketplace remove` keeps the
-            # installed plugins, and the re-add re-points them at the pinned commit.
+            # Codex refuses to re-add a marketplace at another ref or with other folders;
+            # `marketplace remove` keeps the installed plugins, and the re-add re-points them.
             rc, out = _run([codex, "plugin", "marketplace", "remove", name])
             log.append(
                 _result(
-                    f"codex marketplace remove {name} (ref {old or 'unpinned'} -> {want})",
+                    f"codex marketplace remove {name} "
+                    f"(ref {old or 'unpinned'} -> {want or 'unpinned'}, "
+                    f"folders {old_folders or 'all'} -> {folders or 'all'})",
                     rc,
                     out,
                 )
@@ -759,7 +796,7 @@ def _sync_codex(
             if rc != 0:
                 continue
         rc, out = _run(
-            [codex, "plugin", "marketplace", "add", src],
+            [codex, "plugin", "marketplace", "add", src, *sparse_args(folders)],
             timeout=MARKETPLACE_ADD_TIMEOUT_S,
         )
         log.append(_result(f"codex marketplace add {src}", rc, out))
@@ -769,10 +806,11 @@ def _sync_codex(
             argv = [codex, "plugin", "marketplace", "add", old_src]
             if old:
                 argv += ["--ref", old]
-            prev = f"{old_src} --ref {old}" if old else old_src
+            argv += sparse_args(old_folders)
+            prev = " ".join(argv[4:])
             rc2, out2 = _run(argv, timeout=MARKETPLACE_ADD_TIMEOUT_S)
             log.append(
-                f"{FAIL}codex marketplace {name}: pinned add failed; "
+                f"{FAIL}codex marketplace {name}: add failed; "
                 + (
                     "rolled back to " + prev
                     if rc2 == 0
@@ -975,27 +1013,37 @@ def check(
         ]
         if name == "codex":
             src_of = _marketplaces(spec, host)
-            pinned = {
-                m: want
+            sparse = spec.get("sparse", {})
+            managed = [
+                m
                 for m, src in src_of.items()
-                if m in mps and (want := split_ref(src)[1])
-            }
-            refs = codex_marketplace_refs(home) if pinned else {}
+                if m in mps and (split_ref(src)[1] or m in sparse)
+            ]
+            refs = codex_marketplace_refs(home) if managed else {}
             if refs is None:
                 errors.append(
-                    "cannot read codex config.toml to verify pinned marketplace refs"
+                    "cannot read codex config.toml to verify marketplace refs and folders"
                 )
                 refs = {}
-            for m, want in pinned.items():
-                have_src, have_ref = refs.get(m, ("", ""))
-                have_repo = repo_key(have_src)
-                want_repo = split_ref(src_of[m])[0]
-                if have_ref != want or have_repo != repo_key(want_repo):
+            for m in managed:
+                live = refs.get(m, ("", "", []))
+                have_src, have_ref, have_folders = live
+                folders = sparse.get(m, [])
+                if codex_marketplace_differs(src_of[m], folders, live):
                     errors.append(
-                        f"codex marketplace {m} at {have_repo or '?'}@{have_ref or 'unpinned'}, "
-                        f"want {want_repo}@{want} "
+                        f"codex marketplace {m} at {repo_key(have_src) or '?'}@{have_ref or 'unpinned'} "
+                        f"folders {have_folders or 'all'}, want {src_of[m]} folders {folders or 'all'} "
                         "(run `mise run bootstrap:reviewer-plugins`)"
                     )
+                    continue
+                # Codex keeps the old plugin version without a warning when its folder moves upstream.
+                clone = codex_dir(home) / ".tmp" / "marketplaces" / m
+                errors += [
+                    f"codex marketplace {m}: no folder {folder} in its clone; if it moved upstream, "
+                    "fix codex.sparse in reviewer-plugins.json"
+                    for folder in folders
+                    if not (clone / folder).is_dir()
+                ]
             # sync reports a remote install that needs a ChatGPT sign-in as a SKIP, so check must
             # not call the same plugin missing while that sign-in is the only thing absent.
             # codex_state already recorded which remote catalogs are blocked: no per-plugin re-query.

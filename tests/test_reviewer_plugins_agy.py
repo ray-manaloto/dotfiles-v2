@@ -691,11 +691,12 @@ OLD = "b" * 40
 
 
 @pytest.mark.parametrize(
-    ("config", "add_rcs", "expect_calls", "expect_fail"),
+    ("config", "folders", "add_rcs", "expect_calls", "expect_fail"),
     [
         # live ref differs: remove, then add at the pin
         (
             f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{OLD}"\n',
+            [],
             [0],
             ["remove m", f"add o/r@{SHA}"],
             None,
@@ -703,6 +704,7 @@ OLD = "b" * 40
         # pinned add fails after remove: roll back to the previous ref
         (
             f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{OLD}"\n',
+            [],
             [1, 0],
             [
                 "remove m",
@@ -714,6 +716,7 @@ OLD = "b" * 40
         # re-pointing a fork fails: roll back to the fork, not the pinned repo
         (
             f'[marketplaces.m]\nsource = "https://github.com/fork/r.git"\nref = "{OLD}"\n',
+            [],
             [1, 0],
             [
                 "remove m",
@@ -725,15 +728,17 @@ OLD = "b" * 40
         # ssh registration: rollback keeps ssh
         (
             f'[marketplaces.m]\nsource = "git@github.com:o/r.git"\nref = "{OLD}"\n',
+            [],
             [1, 0],
             ["remove m", f"add o/r@{SHA}", f"add git@github.com:o/r.git --ref {OLD}"],
             "rolled back",
         ),
         # listed by codex but no source in config.toml: fail closed, never remove
-        (f'[marketplaces.m]\nref = "{OLD}"\n', [0], [], "left untouched"),
+        (f'[marketplaces.m]\nref = "{OLD}"\n', [], [0], [], "left untouched"),
         # already at the pin: nothing to do
         (
             f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{SHA}"\n',
+            [],
             [0],
             [],
             None,
@@ -741,16 +746,45 @@ OLD = "b" * 40
         # a fork at the pinned commit is still drift: re-point to the pinned repo
         (
             f'[marketplaces.m]\nsource = "https://github.com/fork/r.git"\nref = "{SHA}"\n',
+            [],
             [0],
             ["remove m", f"add o/r@{SHA}"],
             None,
         ),
+        # same commit, whole clone: move to the declared folders
+        (
+            f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{SHA}"\n',
+            ["a", "b"],
+            [0],
+            ["remove m", f"add o/r@{SHA} --sparse a --sparse b"],
+            None,
+        ),
+        # moving to other folders fails: the rollback keeps the old folders
+        (
+            f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{OLD}"\nsparse_paths = ["old"]\n',
+            ["a"],
+            [1, 0],
+            [
+                "remove m",
+                f"add o/r@{SHA} --sparse a",
+                f"add https://github.com/o/r.git --ref {OLD} --sparse old",
+            ],
+            "rolled back",
+        ),
+        # the declared folders are already there: nothing to do
+        (
+            f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{SHA}"\nsparse_paths = ["a"]\n',
+            ["a"],
+            [0],
+            [],
+            None,
+        ),
         # unreadable config: fail closed, never remove
-        ("not toml [", [0], [], "cannot read codex config.toml"),
+        ("not toml [", [], [0], [], "cannot read codex config.toml"),
     ],
 )
 def test_sync_codex_repoints_pinned_marketplace(
-    monkeypatch, tmp_path, config, add_rcs, expect_calls, expect_fail
+    monkeypatch, tmp_path, config, folders, add_rcs, expect_calls, expect_fail
 ) -> None:
     lib = _lib()
     (tmp_path / ".codex").mkdir()
@@ -766,8 +800,52 @@ def test_sync_codex_repoints_pinned_marketplace(
     monkeypatch.setattr(lib, "_run", run)
     monkeypatch.setattr(lib, "_marketplaces", lambda spec, host: {"m": f"o/r@{SHA}"})
     log = lib._sync_codex(
-        {"plugins": []}, {}, "codex", (set(), {"m"}, {}), home=tmp_path
+        {"plugins": [], "sparse": {"m": folders} if folders else {}},
+        {},
+        "codex",
+        (set(), {"m"}, {}),
+        home=tmp_path,
     )
     assert calls == expect_calls
     fails = [line for line in log if line.startswith(lib.FAIL)]
     assert (not fails) if expect_fail is None else any(expect_fail in f for f in fails)
+
+
+@pytest.mark.parametrize(
+    ("source", "folders", "live", "on_disk", "want"),
+    [
+        (f"o/r@{SHA}", ["a", "b"], f'ref = "{SHA}"\n', ["a", "b"], "folders all, want"),
+        ("o/r", ["a"], "", ["a"], "folders all, want"),
+        (f"o/r@{SHA}", [], f'ref = "{SHA}"\nsparse_paths = ["a"]\n', ["a"], "want"),
+        ("o/r", ["a"], 'ref = "x"\nsparse_paths = ["a"]\n', ["a"], None),
+        ("o/r", [], 'sparse_paths = ["a"]\n', ["a"], None),
+        ("o/r", ["a", "b"], 'sparse_paths = ["a", "b"]\n', ["a"], "no folder b"),
+    ],
+)
+def test_check_compares_codex_marketplace_folders(
+    monkeypatch, tmp_path, source, folders, live, on_disk, want
+) -> None:
+    lib = _lib()
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    for folder in on_disk:
+        (tmp_path / ".codex/.tmp/marketplaces/m" / folder).mkdir(parents=True)
+    (tmp_path / ".codex/config.toml").write_text(
+        f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\n{live}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(lib, "_harness_bins", lambda manifest, home: {"codex": "codex"})
+    monkeypatch.setattr(lib, "_read_states", lambda b: {"codex": (set(), {"m"}, {})})
+    spec: dict[str, Any] = {"marketplaces": {"m": source}, "plugins": []}
+    if folders:
+        spec["sparse"] = {"m": folders}
+    errs = lib.check({"codex": spec}, tmp_path, plugins_only=True)
+    assert (errs == []) if want is None else (len(errs) == 1 and want in errs[0]), errs
+
+
+@pytest.mark.parametrize(
+    "sparse", [{"typo": ["a"]}, {"m": []}, {"m": "a"}, {"m": ["/a"]}, {"m": ["--x"]}]
+)
+def test_gate_errors_reject_unusable_folders(sparse) -> None:
+    spec = {"marketplaces": {"m": "o/r"}, "plugins": []}
+    assert _lib().gate_errors({**spec, "sparse": {"m": ["a"]}}) == []
+    assert _lib().gate_errors({**spec, "sparse": sparse})

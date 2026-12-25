@@ -59,6 +59,10 @@
       "skillopt": "microsoft/SkillOpt",
       "tokeneconomizer": "microsoft/TokenEconomizer@7cdeb264383e9600445b1d86a6d5a4304a540ead"
     },
+    "sparse": {
+      "last30days-skill": [".agents/plugins"],
+      "repowise": [".agents/plugins", "plugins/codex"]
+    },
     "plugins": [
       "coderabbit@openai-curated-remote",
       "codex@repowise",
