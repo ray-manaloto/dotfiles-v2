@@ -64,7 +64,7 @@ RUN --mount=type=cache,id=mise-llvm-cache-${TARGETARCH},target=/opt/llvm/cache,s
         arm64) platform=linux-arm64 ;; \
         *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
-    && MISE_HTTP_RETRIES=12 mise install --locked llvm \
+    && mise install --locked llvm \
     && src="$(mise where llvm)" && ver="${src##*/}" \
     && entry="$(sed -n "/^\[tools\.llvm\.\"platforms\.${platform}\"\]$/,/^\[/p" mise.lock)" \
     && sha="$(sed -n 's/^checksum = "sha256:\([0-9a-f]\{64\}\)"$/\1/p' <<<"${entry}")" \
