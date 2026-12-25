@@ -2331,7 +2331,7 @@ _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PA
 # workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
 # of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
 _APT_MIRROR_WORKFLOW_SHA256 = (
-    "ef0ab8642e0d7da9aedd1ed6803e0270ff649f028230ccf60164d8c3f0f52dd7"
+    "af8415e4fd8ec47ae3fe80a6b1f322726136d30a60aa3d77b75256296478650d"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
     "a4beef33201145d58f79795434f3d749cbb762d162003e27e1dc4ea9d98a2b83"

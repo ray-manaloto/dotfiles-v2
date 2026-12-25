@@ -249,7 +249,7 @@ for d in docker/ubuntu/llvm docker/ubuntu/cuda; do
 done
 rmdir "$empty"; exit $rc
 '''
-hint = "Relock the directory with mise 2026.12.14 in a container (`mise lock` there; LLVM downloads about 1 GB per platform to verify its attestations), commit mise.lock, and never hand-edit it. The `llvm` upgrade group relocks docker/ubuntu/llvm by itself. Details: docs/deps/upgrade-prs.md."
+hint = "Relock the directory with mise 2026.12.18 in a container (`mise lock` there; LLVM downloads about 1 GB per platform to verify its attestations), commit mise.lock, and never hand-edit it. The `llvm` upgrade group relocks docker/ubuntu/llvm by itself. Details: docs/deps/upgrade-prs.md."
 
 [doctor.checks.mise-install-locked]
 description = "Every `mise install` in .github/, docker/ and any Dockerfile passes `--locked` or `MISE_LOCKED=1` in the same command segment (continued lines joined, split at `&&`, `||`, `;` and `|`; `mise i`, flags before the subcommand and an absolute mise path count): the global config sets no persistent locked mode, so CI and images stay read-only against mise.lock only through their install sites"
