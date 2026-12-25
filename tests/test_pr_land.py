@@ -915,7 +915,7 @@ def test_pr_land_syncs_stale_venv(
     calls = log.read_text(encoding="utf-8").splitlines()
     clean = " venv= root="
     assert calls[0] == "deps uv --explain" + clean, calls
-    synced_line = "uv.lock or pyproject.toml changed; synced main's .venv"
+    synced_line = "main's .venv was stale; synced it"
     assert ("deps uv" + clean in calls) is (expect != "fresh"), calls
     assert (synced_line in result.stdout) is (expect == "synced"), out
     if expect == "synced":

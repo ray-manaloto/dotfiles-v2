@@ -7,10 +7,10 @@ run = "python3 -I -B tasks/py/doctor_checks.py no-project-tools"
 hint = "Declare global tools in unix/home/.config/mise/config.toml and keep dev/lint CLI tools out of [project].dependencies. Details: `mise run doctor:explain no-project-tools`."
 
 [doctor.checks.py-deps-fresh]
-description = "Root .venv matches pyproject.toml and uv.lock via mise deps uv --explain"
+description = "Root .venv matches pyproject.toml, uv.lock and the Python version via mise deps uv --explain"
 timeout = "60s"
 run = "mise deps uv --explain"
-hint = "Run 'mise deps uv' to sync .venv with uv.lock. Details: `mise run doctor:explain py-deps-fresh`."
+hint = "Run 'mise deps uv' to sync .venv with uv.lock and the Python version. Details: `mise run doctor:explain py-deps-fresh`."
 
 [doctor.checks.mise-lock-integrity]
 description = "unix/home/.config/mise/mise.lock and locks/ match config.toml across all platforms"
@@ -130,7 +130,7 @@ timeout = "60s"
 depends = "py-deps-fresh"
 # UV_PYTHON (mise.toml) points a bare `uv pip check` at the global Python; `uv sync --dry-run` exits 0 on drift (#1381).
 run = "uv lock --check --offline && uv pip check --python .venv && uv sync --locked --offline --check"
-hint = "Run `uv lock` if uv.lock is behind pyproject.toml, then `mise deps uv --force` to resync .venv (without --force mise skips it while uv.lock is unchanged, for example after a Python update). Details: `mise run doctor:explain uv-env-integrity`."
+hint = "Run `uv lock` if uv.lock is behind pyproject.toml, then `mise deps uv --force` to resync .venv (without --force mise skips it while uv.lock and the Python version are unchanged, for example when a package is missing). Details: `mise run doctor:explain uv-env-integrity`."
 
 [doctor.checks.usage-lint]
 description = "All #USAGE task specifications pass `usage lint -W -q`"

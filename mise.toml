@@ -33,6 +33,8 @@ profile = "infra"
 [deps.uv]
 auto = false
 run = "uv sync --locked"
+# mise hashes this value but does not track uv's interpreter itself, so a Python update makes .venv stale only through it.
+env = { UV_PYTHON = "{{ env.UV_PYTHON | default(value='') }}" }
 
 [deps.bun]
 auto = false
