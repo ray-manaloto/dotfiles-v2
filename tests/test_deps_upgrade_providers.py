@@ -99,7 +99,7 @@ def test_images_plan_and_apply_rewrite_tag_and_digest():
 
 def test_commits_plan_apply_and_refuse_two_different_pins():
     old, new = "a" * 40, "b" * 40
-    url = "https://raw.githubusercontent.com/ray-manaloto/hk-config/{}/presets.pkl"
+    url = "hk:/git/github.com/ray-manaloto/hk-config@{}/presets.pkl"
     texts = {
         "hk.pkl": url.format(old) + "\n" + url.format(old).replace("presets", "helpers")
     }
