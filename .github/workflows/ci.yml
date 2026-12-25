@@ -185,7 +185,7 @@ jobs:
     env: &ci-tools
       MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-      # Lint and the pytest shards read no tool skill files; Bootstrap Convergence and the image build still fetch them.
+      # Lint and the pytest shards need no downloaded skill files; Bootstrap Convergence and the image build still fetch them.
       MISE_SKILLS_FETCH: 'false'
     steps:
       - &verify-dispatch
