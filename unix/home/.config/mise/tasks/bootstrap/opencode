@@ -24,7 +24,8 @@ fi
 if [[ ! -x ${bin} || ${ver} == 1.* || -z ${ver} ]]; then
 	script="$(mktemp)"
 	trap 'rm -f "${script}"' EXIT
-	curl -fsSLo "${script}" https://opencode.ai/v2/install
+	curl -fsSLo "${script}" https://opencode.ai/v2/install --retry 5 --retry-all-errors --retry-max-time 120 --max-time 120 -w '%{stderr}%{url} HTTP %{http_code}\n'
+	test -s "${script}"
 	PATH="${HOME}/.opencode/bin:${HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin" bash "${script}" --no-modify-path </dev/null
 	ver="$(installed_version)"
 fi

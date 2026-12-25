@@ -176,3 +176,16 @@ description = "The App-trusted mise-upgrade workflow has no pull_request or pull
 run = "if grep -vE '^[[:space:]]*#' .github/workflows/mise-upgrade.yml | grep -nE 'pull_request'; then echo 'mise-upgrade.yml names a pull_request trigger'; exit 1; fi"
 timeout = "30s"
 hint = "Remove the pull_request trigger from .github/workflows/mise-upgrade.yml; the scheduled run already redoes pull requests whose rebase box is ticked, and the owner can dispatch with `rebase`. Details: docs/deps/upgrade-prs.md."
+
+[doctor.checks.bootstrap-download-retry]
+description = "Every download in the bootstrap tasks and the webclaw release workflow retries within a time limit, prints its URL and HTTP status, and is checked for content on the next line, because curl exits 0 without a file when Retry-After is longer than --retry-max-time (#886)"
+timeout = "30s"
+run = '''
+want="--retry 5 --retry-all-errors --retry-max-time 120 --max-time 120 -w '%{stderr}%{url} HTTP %{http_code}" awk '
+  unchecked && !/^[ \t]*test -s / { print unchecked ": no test -s on the next line"; bad = 1 }
+  { unchecked = "" }
+  !/^[ \t]*#/ && /(^|[^[:alnum:]_.-])(curl|wget)([ \t]|$)/ { n++; unchecked = FILENAME ":" FNR; if (!index($0, ENVIRON["want"])) { print unchecked ": retry options missing"; bad = 1 } }
+  END { if (!n) print "no downloads found"; exit bad || !n || unchecked != "" }
+' unix/home/.config/mise/tasks/bootstrap/* .github/workflows/webclaw-browser-release.yml
+'''
+hint = "Copy the curl options and the test -s line from unix/home/.config/mise/tasks/bootstrap/claude."

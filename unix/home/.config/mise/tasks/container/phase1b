@@ -31,6 +31,9 @@ chmod +x "${phase1b_dir}"/tasks/bootstrap/*
 export MISE_CONFIG_DIR="${phase1b_dir}"
 export MISE_TRUSTED_CONFIG_PATHS="${phase1b_dir}"
 export UV_LINK_MODE=copy
+# The vendor installers run their own plain curl; curl reads these retry defaults from CURL_HOME (#886).
+export CURL_HOME="${phase1b_dir}"
+printf '%s\n' 'retry = 5' 'retry-max-time = 120' >"${CURL_HOME}/.curlrc"
 
 bash "${phase1b_dir}/lib/retry-on-download-mismatch.sh" mise -E container,linux install --locked
 mise -E container,linux run bootstrap

@@ -16,10 +16,12 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 import types
 from pathlib import Path
 
 import pytest
+from filelock import FileLock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _REAL_HOME = Path(os.environ.get("HOME", str(Path.home())))
@@ -164,9 +166,40 @@ def pytest_configure(config: pytest.Config) -> None:
         scratch = tempfile.TemporaryDirectory(prefix="gate-")
         config.add_cleanup(scratch.cleanup)
         config.option.basetemp = str(Path(scratch.name) / "pytest")
+    # Every test gets a new HOME, so hk would fetch hk.pkl's hk-config pin again for each one (#1379).
+    # xdist workers inherit the controller's directory.
+    if not hasattr(config, "workerinput"):
+        hk_cache = tempfile.TemporaryDirectory(prefix="hk-cache-")
+        config.add_cleanup(hk_cache.cleanup)
+        os.environ["HK_CACHE_DIR"] = hk_cache.name
     config.addinivalue_line(
         "markers",
         "real_home: keep the real HOME (read-only use only; the test must not write under it)",
+    )
+
+
+@pytest.fixture(scope="session")
+def hk_config_fetched() -> None:
+    """Fetch the committed hk.pkl's imports once per run, with retries; a failure fails, never skips."""
+    if shutil.which("hk") is None:
+        return
+    with FileLock(Path(os.environ["HK_CACHE_DIR"]) / "fetch.lock"):
+        for wait in (2, 5, 10, 0):
+            try:
+                subprocess.run(
+                    ["hk", "validate"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    cwd=REPO_ROOT,
+                    timeout=30,
+                )
+                return
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                error = f"{exc}\n{exc.stderr or ''}"
+            time.sleep(wait)
+    pytest.fail(
+        f"hk cannot load hk.pkl (it fetches hk-config from github.com): {error}"
     )
 
 
