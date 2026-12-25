@@ -17,6 +17,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib")
+)
+from installed_tool import resolve_binary
+
 ASSETS = Path("unix/home/.config/mise/assets")
 TABLE = ASSETS / "native-health.json"
 SCHEMA = Path("schemas/native_health.schema.json")
@@ -41,6 +46,8 @@ def environment() -> str:
 
 def run(argv: list[str], timeout: float) -> tuple[int | None, str, str]:
     """(exit code, stdout, failure). The whole process group ends with the time limit."""
+    # The sanctioned launcher's PATH, which the land and the sync use, has no installer folders (#1413).
+    argv = [resolve_binary(argv[0]) or argv[0], *argv[1:]]
     try:
         proc = subprocess.Popen(
             argv,
