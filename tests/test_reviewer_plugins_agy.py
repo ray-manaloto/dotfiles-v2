@@ -812,6 +812,59 @@ def test_sync_codex_repoints_pinned_marketplace(
 
 
 @pytest.mark.parametrize(
+    ("source", "live_ref", "rcs", "expect_calls", "expect_fail"),
+    [
+        # moved: the installed plugin of that marketplace is installed again, after the add
+        (f"o/r@{SHA}", OLD, [0, 0], ["remove m", f"add o/r@{SHA}", "add p@m"], None),
+        # the plugin add fails: reported, and the new clone stays
+        (f"o/r@{SHA}", OLD, [0, 1], ["remove m", f"add o/r@{SHA}", "add p@m"], "p@m"),
+        # the marketplace add fails and is rolled back: the installed plugin is left alone
+        (
+            f"o/r@{SHA}",
+            OLD,
+            [1, 0],
+            [
+                "remove m",
+                f"add o/r@{SHA}",
+                f"add https://github.com/o/r.git --ref {OLD}",
+            ],
+            "rolled back",
+        ),
+        # nothing moved: no plugin command at all
+        (f"o/r@{SHA}", SHA, [], [], None),
+    ],
+)
+def test_sync_codex_installs_the_plugins_of_a_moved_marketplace_again(
+    monkeypatch, tmp_path, source, live_ref, rcs, expect_calls, expect_fail
+) -> None:
+    lib = _lib()
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex/config.toml").write_text(
+        f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{live_ref}"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    calls: list[str] = []
+    left = iter(rcs)
+
+    def run(argv, timeout=180):
+        calls.append(" ".join(a for a in argv[2:] if a != "marketplace"))
+        return (0 if "remove" in argv else next(left)), "out"
+
+    monkeypatch.setattr(lib, "_run", run)
+    monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
+    spec = {
+        "marketplaces": {"m": source, "other": "o/x"},
+        "plugins": ["p@m", "q@other"],
+    }
+    state = ({"p@m", "q@other"}, {"m", "other"}, {})
+    log = lib._sync_codex(spec, {}, "codex", state, home=tmp_path)
+    assert calls == expect_calls
+    fails = [line for line in log if line.startswith(lib.FAIL)]
+    assert (not fails) if expect_fail is None else any(expect_fail in f for f in fails)
+
+
+@pytest.mark.parametrize(
     ("source", "folders", "live", "on_disk", "want"),
     [
         (f"o/r@{SHA}", ["a", "b"], f'ref = "{SHA}"\n', ["a", "b"], "folders all, want"),

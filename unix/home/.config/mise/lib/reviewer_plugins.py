@@ -757,6 +757,7 @@ def _sync_codex(
 ) -> list[str]:
     installed, mps, blocked = state
     log: list[str] = []
+    moved: set[str] = set()
     refs = codex_marketplace_refs(home or Path.home())
     for name, src in _marketplaces(spec, host).items():
         want = split_ref(src)[1]
@@ -800,6 +801,10 @@ def _sync_codex(
             timeout=MARKETPLACE_ADD_TIMEOUT_S,
         )
         log.append(_result(f"codex marketplace add {src}", rc, out))
+        if rc == 0 and name in mps and want:
+            # Install the pinned plugin version now, not at the next Codex start: the hook approval step
+            # that follows every sync accepts only the version it finds installed.
+            moved.add(name)
         if rc != 0 and name in mps:
             # Roll back to the exact previous registration (raw source, so a fork stays a fork
             # and ssh stays ssh) so installed plugins keep a marketplace.
@@ -819,8 +824,8 @@ def _sync_codex(
             )
     unverified: dict[str, list[str]] = {}
     for pid in spec.get("plugins", []):
-        if pid not in installed and _applies(spec, pid, host):
-            mp = pid.rpartition("@")[2]
+        mp = pid.rpartition("@")[2]
+        if (pid not in installed or mp in moved) and _applies(spec, pid, host):
             if blocked.get(mp) == UNREACHABLE:
                 # `plugin add` would re-download the same catalog and time out the same way.
                 unverified.setdefault(mp, []).append(pid)
@@ -1037,6 +1042,7 @@ def check(
                     )
                     continue
                 # Codex keeps the old plugin version without a warning when its folder moves upstream.
+                # (When the catalog folder moves, it keeps the whole old clone and warns at every start.)
                 clone = codex_dir(home) / ".tmp" / "marketplaces" / m
                 errors += [
                     f"codex marketplace {m}: no folder {folder} in its clone; if it moved upstream, "

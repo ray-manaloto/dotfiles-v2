@@ -143,11 +143,14 @@ alone; guests and CI keep the declaration check.
 
 Codex clones a whole marketplace repository unless `codex.sparse` in `assets/reviewer-plugins.json` names
 the folders it needs. At every start Codex downloads a marketplace again until one download finishes within its
-fixed 30 s limit, so a big repository needs an entry (#1403). Name the catalog folder and the plugin's folder.
+fixed 30 s limit, so a big repository needs an entry (#1403). Name the catalog folder and the plugin's folder, or
+only the catalog folder when the catalog gives a URL for the plugin (`last30days-skill`).
 Leave a plugin whole when it is the repository root (`planning-with-files`), links outside its folder
-(`tokeneconomizer`) or runs files from outside it (`skillopt`). The sync replaces a clone whose folders differ. The
-`reviewer-plugins` doctor check fails on different folders, and on a named folder that is missing because it moved
-upstream; Codex itself then keeps the old plugin version without a warning.
+(`tokeneconomizer`) or runs files from outside it (`skillopt`). The sync replaces a clone whose folders differ and,
+for a commit-pinned marketplace, installs its plugins again, so that the hook approval step after it sees the pinned
+version. The `reviewer-plugins` doctor check fails on different folders, and when a plugin's folder moved upstream,
+where Codex keeps the old plugin version without a warning. It does not see a moved catalog folder: Codex then keeps
+the old clone and warns at every start.
 
 The `session-takeover` plugin is not an npm package: `bootstrap:session-takeover`
 copies the opencode-utils-owned `packages/typescript/src/plugin/session-takeover/*.ts`
