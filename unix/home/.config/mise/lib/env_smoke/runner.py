@@ -1489,13 +1489,14 @@ def default_probe(
         case EnvSmokeHarness.CODEX:
             return quota.probe_codex(binary, now=now)
         case EnvSmokeHarness.AGY:
-            return quota.probe_agy(binary, now=now)
+            readings = quota.probe_agy(binary, now=now)
+            return next((r for r in readings if r.may_try), readings[0])
         case EnvSmokeHarness.OPENCODE:
-            return quota.probe_opencode(now=now)
+            return quota.probe_opencode()
         case EnvSmokeHarness.ZCODE:
             return quota.probe_zcode(now=now)
         case EnvSmokeHarness.HERMES:
-            return quota.probe_hermes(now=now)
+            return quota.probe_hermes()
 
 
 def _harness_env(harness: EnvSmokeHarness, scratch: Path) -> dict[str, str]:
@@ -1556,14 +1557,15 @@ def smoke_harness(
             )
         )
     model = reading.model
-    if reading.model and reading.model == quota.AGY_FALLBACK_MODEL:
+    if harness == EnvSmokeHarness.AGY and model and model != quota.AGY_SMOKE_MODEL:
         returns.append(
             EnvSmokeReturnEntry(
-                code=EnvSmokeReturnCode.RET_MODEL_FALLBACK, message=reading.reason
+                code=EnvSmokeReturnCode.RET_MODEL_FALLBACK,
+                message=f"Gemini has nothing left; using {model}",
             )
         )
-    if not reading.available:
-        reset = f" (reset={reading.reset})" if reading.reset else ""
+    if not reading.may_try:
+        reset = f" (reset={reading.resets_at})" if reading.resets_at else ""
         return _outcome(
             harness,
             EnvSmokeStatus.SKIP_QUOTA,

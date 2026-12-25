@@ -16,13 +16,16 @@ import selectors
 import signal
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import UTC, datetime
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
 from typing import Any
 
 from dotfiles_py.generated.env_smoke_schema import (
+    EnvSmokeCanReview,
     EnvSmokeQuotaReading,
     EnvSmokeQuotaWindow,
 )
@@ -32,6 +35,11 @@ from env_inventory.collector import build_privacy_context, sanitize_text
 logger = get_logger("env_smoke")
 
 PROBE_TIMEOUT_S = 15.0
+# A login renewal cut off halfway can log the account out (anthropics/claude-code#95822).
+EXIT_GRACE_S = 5.0
+FRESH = timedelta(minutes=5)
+STALE = timedelta(minutes=60)
+MIN_PERCENT_LEFT = 5
 MAX_PROBE_BYTES = 4 * 1024 * 1024
 RPC_MAX_LINE = 262_144
 ZCODE_BALANCE_EVENT = "[coding-plan-availability] billing/balance "
@@ -40,9 +48,9 @@ ZCODE_TAIL_BYTES = 1024 * 1024
 ZCODE_LOG_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\.log$")
 
 CLAUDE_SMOKE_MODEL = "haiku"
+CLAUDE_REVIEW_MODEL = "opus"
 CODEX_SMOKE_MODEL = "gpt-6-luna"
 AGY_SMOKE_MODEL = "gemini-4-neon-low"
-AGY_FALLBACK_MODEL = "gpt-oss-120b-medium"
 OPENCODE_SMOKE_MODEL = "opencode/deepseek-v4.1-flash-free"
 ZCODE_SMOKE_MODEL = "account:zai-start-plan/GLM-5.3-Flash"
 HERMES_FALLBACK_MODEL = "upstage/solar-mini4:free"
@@ -101,40 +109,10 @@ def _window(
     )
 
 
-def _earliest(resets: Iterable[str | None]) -> str | None:
-    parsed = []
-    for reset in resets:
-        if not reset:
-            continue
-        try:
-            parsed.append(datetime.fromisoformat(reset))
-        except ValueError:
-            continue
-    return min(parsed).isoformat() if parsed else None
-
-
 def sanitize_diagnostic(text: str) -> str:
     """Scrub private paths, usernames, hostnames, and tokens from diagnostics."""
     ctx = build_privacy_context(runner=lambda *_a, **_kw: (1, "", ""))
     return sanitize_text(text, ctx)
-
-
-def _exhausted(
-    windows: Iterable[EnvSmokeQuotaWindow], *, now: datetime | None = None
-) -> list[EnvSmokeQuotaWindow]:
-    out: list[EnvSmokeQuotaWindow] = []
-    for w in windows:
-        if w.remaining_percent > 0:
-            continue
-        if now is not None and w.reset:
-            try:
-                parsed = datetime.fromisoformat(w.reset)
-                if parsed.tzinfo is not None and parsed <= now:
-                    continue
-            except ValueError:
-                pass
-        out.append(w)
-    return out
 
 
 def clean_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -142,6 +120,16 @@ def clean_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
     if extra:
         env.update(extra)
     return env
+
+
+def finish(process: subprocess.Popen[bytes]) -> None:
+    """Close the input and let the program end by itself before killing its group."""
+    if process.stdin is not None:
+        with contextlib.suppress(OSError):
+            process.stdin.close()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.wait(timeout=EXIT_GRACE_S)
+    killpg(process)
 
 
 def killpg(process: subprocess.Popen[bytes]) -> None:
@@ -209,7 +197,7 @@ def rpc(
                             return message
             raise ValueError("meter sent no supported result")
         finally:
-            killpg(process)
+            finish(process)
 
 
 def run_capture(args: Sequence[str], env: Mapping[str, str], timeout: float) -> bytes:
@@ -250,86 +238,112 @@ def run_capture(args: Sequence[str], env: Mapping[str, str], timeout: float) -> 
                     raise subprocess.TimeoutExpired(list(args), timeout)
             rc = process.wait(timeout=max(0.1, deadline - monotonic()))
         finally:
-            with contextlib.suppress(OSError):
-                stdout_fd.close()
-            killpg(process)
+            finish(process)
         if rc != 0:
             raise ValueError(f"{args[0]} quota command failed rc={rc}")
         return b"".join(chunks)
 
 
-def _unavailable_probe(reason: str, now: datetime) -> EnvSmokeQuotaReading:
+def _failed(reason: str) -> EnvSmokeQuotaReading:
     return EnvSmokeQuotaReading(
-        available=True,
+        can_review=EnvSmokeCanReview.UNKNOWN,
+        may_try=True,
         probe_ok=False,
         reason=sanitize_diagnostic(reason),
-        checked_at=now.isoformat(),
     )
 
 
-def _gate(
+def _unmetered(model: str, reason: str) -> EnvSmokeQuotaReading:
+    """A harness without any allowance reading: worth a try, never a yes."""
+    return EnvSmokeQuotaReading(
+        can_review=EnvSmokeCanReview.UNKNOWN,
+        may_try=True,
+        probe_ok=True,
+        model=model,
+        reason=reason,
+    )
+
+
+def _decide(
     windows: list[EnvSmokeQuotaWindow],
     relevant: list[EnvSmokeQuotaWindow],
     *,
-    model: str,
+    model: str | None,
+    source: str,
     now: datetime,
-    extra_ok: bool = False,
-    blocked_reason: str | None = None,
+    read_at: datetime | None,
+    blocked: str | None = None,
+    **fields: Any,
 ) -> EnvSmokeQuotaReading:
-    exhausted = _exhausted(relevant, now=now)
-    stale_zero = any(w.remaining_percent <= 0 for w in relevant) and not exhausted
-    if blocked_reason:
-        return EnvSmokeQuotaReading(
-            available=False,
-            probe_ok=True,
-            windows=windows,
-            reset=_earliest(w.reset for w in exhausted or relevant),
-            model=model,
-            reason=blocked_reason,
-            checked_at=now.isoformat(),
-        )
-    if exhausted and not extra_ok:
-        labels = ", ".join(w.label for w in exhausted)
-        return EnvSmokeQuotaReading(
-            available=False,
-            probe_ok=True,
-            windows=windows,
-            reset=_earliest(w.reset for w in exhausted),
-            model=model,
-            reason=f"quota exhausted: {labels}",
-            checked_at=now.isoformat(),
-        )
-    if exhausted:
-        reason = "windows exhausted but extra usage enabled"
-    elif stale_zero:
-        reason = "stale exhausted window reset in past; proceeding"
-    elif windows:
-        reason = "quota available"
+    """Answer yes, no or unknown for the ``relevant`` windows read at ``read_at``."""
+    left = min((w.remaining_percent for w in relevant), default=None)
+    # Several windows can be equally low: work resumes only after the last of them resets.
+    resets_at = max(
+        (w.reset for w in relevant if w.remaining_percent == left and w.reset),
+        key=datetime.fromisoformat,
+        default=None,
+    )
+    current = [
+        w for w in relevant if not w.reset or datetime.fromisoformat(w.reset) > now
+    ]
+    age = None if read_at is None else max(timedelta(0), now - read_at)
+    verdict = EnvSmokeCanReview.UNKNOWN
+    if age is None:
+        reason = "the age of the numbers is unknown"
+    elif age > STALE:
+        reason = "the numbers are over 60 minutes old"
+    elif blocked or any(w.remaining_percent <= 0 for w in current):
+        verdict = EnvSmokeCanReview.NO
+        reason = blocked or "nothing left"
+    elif left is None:
+        reason = "no numbers for this login"
+    elif len(current) < len(relevant):
+        reason = "a window has reset since the reading"
+    elif age > FRESH:
+        reason = "the numbers are over 5 minutes old"
+    elif left < MIN_PERCENT_LEFT:
+        reason = f"under {MIN_PERCENT_LEFT}% left"
     else:
-        reason = "no quota windows reported"
-    return EnvSmokeQuotaReading(
-        available=True,
-        probe_ok=True,
-        windows=windows,
-        model=model,
-        reason=reason,
-        checked_at=now.isoformat(),
+        verdict = EnvSmokeCanReview.YES
+        reason = "allowance left"
+    return EnvSmokeQuotaReading.model_validate(
+        {
+            "can_review": verdict,
+            "may_try": verdict != EnvSmokeCanReview.NO,
+            "probe_ok": True,
+            "percent_left": left,
+            "resets_at": resets_at,
+            "read_at": None if read_at is None else read_at.isoformat(),
+            "age_seconds": None if age is None else int(age.total_seconds()),
+            "source": source,
+            "windows": windows,
+            "model": model,
+            "reason": reason,
+            **fields,
+        }
     )
 
 
 # ------------------------------------------------------------------------- claude
 
-CLAUDE_USAGE_ARGS = (
+CLAUDE_REPORT_ARGS = (
     "-p",
     "--safe-mode",
     "--no-session-persistence",
-    "--input-format",
-    "stream-json",
     "--output-format",
     "stream-json",
     "--verbose",
 )
+CLAUDE_USAGE_ARGS = (*CLAUDE_REPORT_ARGS, "--input-format", "stream-json")
 CLAUDE_REQUEST_ID = "env-smoke-quota"
+# With the network cut, `/usage` still listed a 50 s old reading and dropped a 99 s old one (2.1.358). It carries
+# no time, so its rows count as this old.
+CLAUDE_REPORT_AGE = timedelta(seconds=100)
+CLAUDE_TOKEN_VARS = (
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+)
 
 
 def _matches_claude_target(
@@ -347,12 +361,20 @@ def _matches_claude_target(
 
 
 def parse_claude_usage(
-    usage: Json, *, now: datetime, model: str = CLAUDE_SMOKE_MODEL
+    usage: Json,
+    *,
+    now: datetime,
+    read_at: datetime | None = None,
+    source: str = "get_usage",
 ) -> EnvSmokeQuotaReading:
-    """Gate on Claude `get_usage`: skip if any relevant window <= 0 and extraUsage != true."""
-    if usage.get("rate_limits_available") is not True:
-        return _gate([], [], model=model, now=now)
+    """Read the rate limits of `get_usage` or `/usage`; without ``read_at``, use the reply's own time.
+
+    Offline, `get_usage` repeats saved numbers as a success; only `as_of` shows their age.
+    """
     limits = usage.get("rate_limits") or {}
+    if read_at is None:
+        as_of = iso_time((limits.get("seven_day_breakdown") or {}).get("as_of"))
+        read_at = datetime.fromisoformat(as_of) if as_of else None
     windows: list[EnvSmokeQuotaWindow] = []
     relevant: list[EnvSmokeQuotaWindow] = []
     seen: set[str] = set()
@@ -375,7 +397,7 @@ def parse_claude_usage(
         if row:
             windows.append(row)
             seen.add(name)
-            if _matches_claude_target(scoped_model, surface, model):
+            if _matches_claude_target(scoped_model, surface, CLAUDE_REVIEW_MODEL):
                 relevant.append(row)
     legacy = (
         ("five_hour", "5-hour", None),
@@ -392,17 +414,61 @@ def parse_claude_usage(
         if row:
             windows.append(row)
             seen.add(name)
-            if _matches_claude_target(scoped_model, None, model):
+            if _matches_claude_target(scoped_model, None, CLAUDE_REVIEW_MODEL):
                 relevant.append(row)
-    extra = (limits.get("extra_usage") or {}).get("is_enabled")
-    return _gate(windows, relevant, model=model, now=now, extra_ok=extra is True)
+    return _decide(
+        windows,
+        relevant,
+        model=CLAUDE_SMOKE_MODEL,
+        source=source,
+        now=now,
+        read_at=read_at if windows else None,
+        **({} if windows else {"reason": "no numbers for this login"}),
+    )
+
+
+def claude_login(binary: str) -> tuple[str, dict[str, str]]:
+    """The real program and an env without tokens, so that a stored full login answers.
+
+    A guest's `claude` wrapper injects a setup token, and that login has no numbers.
+    """
+    real = Path.home() / ".local" / "bin" / "claude"
+    env = {k: v for k, v in clean_env().items() if k not in CLAUDE_TOKEN_VARS}
+    return (str(real) if os.access(real, os.X_OK) else binary), env
+
+
+def _claude_reachable() -> bool:
+    """Whether Claude's server answers at all; any HTTP status counts. Sends no login."""
+    try:
+        with urllib.request.urlopen("https://api.anthropic.com/", timeout=5):
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _claude_report(out: bytes) -> Json:
+    """The `usage_report` in the stream of `claude -p /usage`; empty when there is none."""
+    for line in out.splitlines():
+        item = json.loads(line)
+        if isinstance(item, dict) and isinstance(item.get("usage_report"), dict):
+            return item["usage_report"]
+    return {}
 
 
 def probe_claude(
-    binary: str, *, now: datetime | None = None, rpc_fn: RpcFn | None = None
+    binary: str,
+    *,
+    now: datetime | None = None,
+    rpc_fn: RpcFn | None = None,
+    run_fn: RunFn | None = None,
+    reachable: Callable[[], bool] = _claude_reachable,
 ) -> EnvSmokeQuotaReading:
     now = now or now_utc()
-    call = rpc_fn or (lambda a, m, acc: rpc(a, m, acc))
+    binary, env = claude_login(binary)
+    call = rpc_fn or (lambda a, m, acc: rpc(a, m, acc, env=env))
+    run = run_fn or run_capture
     try:
         reply = call(
             [binary, *CLAUDE_USAGE_ARGS],
@@ -421,7 +487,32 @@ def probe_claude(
         usage = reply["response"]["response"]
         if not isinstance(usage, dict):
             raise TypeError("usage payload is not an object")
-        return parse_claude_usage(usage, now=now)
+        reading = parse_claude_usage(usage, now=now)
+        if reading.windows and (
+            reading.age_seconds is None or reading.age_seconds > FRESH.total_seconds()
+        ):
+            out = run([binary, *CLAUDE_REPORT_ARGS, "/usage"], env, PROBE_TIMEOUT_S)
+            report = parse_claude_usage(
+                _claude_report(out),
+                now=now,
+                read_at=now - CLAUDE_REPORT_AGE,
+                source="/usage",
+            )
+            if report.windows:
+                reading = report
+        # Claude repeats a reading for about a minute, online or not, so an older one needs its own proof.
+        if (
+            reading.can_review == EnvSmokeCanReview.YES
+            and reading.age_seconds
+            and not reachable()
+        ):
+            return reading.model_copy(
+                update={
+                    "can_review": EnvSmokeCanReview.UNKNOWN,
+                    "reason": "saved numbers; Claude's server does not answer",
+                }
+            )
+        return reading
     except (
         OSError,
         ValueError,
@@ -431,7 +522,7 @@ def probe_claude(
     ) as exc:
         err = sanitize_diagnostic(str(exc))
         logger.warning("claude_quota_probe_failed", error=err)
-        return _unavailable_probe(f"claude get_usage failed: {err}", now)
+        return _failed(f"claude usage failed: {err}")
 
 
 # -------------------------------------------------------------------------- codex
@@ -468,7 +559,7 @@ def _collect_codex_bucket(
 def parse_codex_rate_limits(
     result: Json, *, now: datetime, model: str = CODEX_SMOKE_MODEL
 ) -> EnvSmokeQuotaReading:
-    """Gate on `account/rateLimits/read`: skip if ordinary usage disallowed or window <= 0."""
+    """Read `account/rateLimits/read`: its windows, its own verdict and the saved free resets."""
     by_id = result.get("rateLimitsByLimitId")
     buckets = by_id if isinstance(by_id, dict) and by_id else None
     windows: list[EnvSmokeQuotaWindow] = []
@@ -497,7 +588,24 @@ def parse_codex_rate_limits(
         if result.get("ordinaryUsageAllowed") is False
         else None
     )
-    return _gate(windows, relevant, model=model, now=now, blocked_reason=blocked)
+    saved = result.get("rateLimitResetCredits") or {}
+    expiries = [
+        expiry
+        for credit in saved.get("credits") or []
+        if credit.get("status") == "available"
+        and (expiry := iso_time(credit.get("expiresAt")))
+    ]
+    return _decide(
+        windows,
+        relevant,
+        model=model,
+        source="account/rateLimits/read",
+        now=now,
+        read_at=now,
+        blocked=blocked,
+        saved_resets=_amount(saved.get("availableCount")),
+        saved_reset_expires_at=min(expiries, default=None),
+    )
 
 
 def _format_codex_rpc_error(err: Any) -> str:
@@ -557,21 +665,12 @@ def probe_codex(
     ) as exc:
         err = sanitize_diagnostic(str(exc))
         logger.warning("codex_quota_probe_failed", error=err)
-        return _unavailable_probe(f"codex rateLimits/read failed: {err}", now)
+        return _failed(f"codex rateLimits/read failed: {err}")
 
 
 # ---------------------------------------------------------------------------- agy
 
-AGY_USAGE_ARGS = (
-    "--print",
-    "/usage",
-    "--output-format",
-    "json",
-    "--print-timeout",
-    "10s",
-    "--log-file",
-    "/dev/null",
-)
+AGY_USAGE_ARGS = ("usage", "--json")
 
 
 def agy_env(scratch: Path) -> dict[str, str]:
@@ -591,13 +690,17 @@ def agy_env(scratch: Path) -> dict[str, str]:
     )
 
 
-def _is_agy_gpt_pool(name: str) -> bool:
-    lowered = name.lower()
-    return any(tok in lowered for tok in ("gpt", "oss", "openai"))
+def _agy_model(group: str, description: object) -> str | None:
+    """The smoke model of a group: ours for Gemini, else the last model its description lists."""
+    if "gemini" in group.lower():
+        return AGY_SMOKE_MODEL
+    names = str(description or "").rpartition(":")[2].split(",")
+    slug = re.sub(r"[^a-z0-9]+", "-", names[-1].strip().lower())
+    return f"{slug}-low" if slug else None
 
 
-def parse_agy_usage(reply: Json, *, now: datetime) -> EnvSmokeQuotaReading:
-    """Gate on Gemini pool, falling back to GPT pool's model when Gemini is unavailable."""
+def parse_agy_usage(reply: Json, *, now: datetime) -> list[EnvSmokeQuotaReading]:
+    """One reading per model group of `agy usage --json`, the Gemini group first."""
     report = reply.get("command") or {}
     usage = reply.get("usage") or {}
     if (
@@ -606,18 +709,15 @@ def parse_agy_usage(reply: Json, *, now: datetime) -> EnvSmokeQuotaReading:
         or reply.get("num_turns") not in (0, None)
         or usage.get("total_tokens") not in (0, None)
     ):
-        raise ValueError("agy did not return a zero-token quota-only /usage report")
-    windows: list[EnvSmokeQuotaWindow] = []
-    pools: dict[str, list[EnvSmokeQuotaWindow]] = {}
+        raise ValueError("agy did not return a zero-token usage report")
+    readings: list[EnvSmokeQuotaReading] = []
     for group in (report.get("data") or {}).get("groups") or []:
-        if not isinstance(group, dict):
-            continue
-        name = _label(group.get("name"))
+        name = _label(group.get("name")) if isinstance(group, dict) else None
         if not name:
             continue
-        pool = pools.setdefault(name, [])
+        windows: list[EnvSmokeQuotaWindow] = []
         for bucket in group.get("buckets") or []:
-            if not isinstance(bucket, dict) or bucket.get("enabled") is False:
+            if not isinstance(bucket, dict) or bucket.get("disabled") is True:
                 continue
             period = {"weekly": "Weekly", "5h": "5-hour"}.get(
                 str(bucket.get("window"))
@@ -633,53 +733,35 @@ def parse_agy_usage(reply: Json, *, now: datetime) -> EnvSmokeQuotaReading:
             )
             if row:
                 windows.append(row)
-                pool.append(row)
-    gemini = [
-        w for name, rows in pools.items() if "gemini" in name.lower() for w in rows
-    ]
-    if gemini and not _exhausted(gemini, now=now):
-        return _gate(windows, gemini, model=AGY_SMOKE_MODEL, now=now)
-    if not pools:
-        return _gate([], [], model=AGY_SMOKE_MODEL, now=now)
-    gpt_fallback_pools = [
-        rows
-        for name, rows in pools.items()
-        if _is_agy_gpt_pool(name) and rows and not _exhausted(rows, now=now)
-    ]
-    if gpt_fallback_pools:
-        return EnvSmokeQuotaReading(
-            available=True,
-            probe_ok=True,
-            windows=windows,
-            reset=_earliest(w.reset for w in _exhausted(gemini, now=now)),
-            model=AGY_FALLBACK_MODEL,
-            reason=f"Gemini pool unavailable; falling back to {AGY_FALLBACK_MODEL}",
-            checked_at=now.isoformat(),
+        readings.append(
+            _decide(
+                windows,
+                windows,
+                model=_agy_model(name, group.get("description")),
+                source="agy usage --json",
+                now=now,
+                read_at=now,
+                group=name,
+            )
         )
-    if not gemini:
-        return EnvSmokeQuotaReading(
-            available=False,
-            probe_ok=True,
-            windows=windows,
-            reset=_earliest(w.reset for w in windows),
-            model=AGY_SMOKE_MODEL,
-            reason="no available Gemini or GPT fallback pool reported",
-            checked_at=now.isoformat(),
-        )
-    return _gate(windows, gemini, model=AGY_SMOKE_MODEL, now=now)
+    if not readings:
+        raise ValueError("agy usage lists no model group")
+    return sorted(readings, key=lambda r: r.model != AGY_SMOKE_MODEL)
 
 
 def probe_agy(
     binary: str, *, now: datetime | None = None, run_fn: RunFn | None = None
-) -> EnvSmokeQuotaReading:
+) -> list[EnvSmokeQuotaReading]:
     now = now or now_utc()
     run = run_fn or run_capture
     try:
         with tempfile.TemporaryDirectory(prefix="env-smoke-agy-") as scratch:
-            out = run([binary, *AGY_USAGE_ARGS], agy_env(Path(scratch)), 15.0)
+            out = run(
+                [binary, *AGY_USAGE_ARGS], agy_env(Path(scratch)), PROBE_TIMEOUT_S
+            )
         reply = json.loads(out)
         if not isinstance(reply, dict):
-            raise TypeError("agy /usage reply is not an object")
+            raise TypeError("agy usage reply is not an object")
         return parse_agy_usage(reply, now=now)
     except (
         OSError,
@@ -690,21 +772,14 @@ def probe_agy(
     ) as exc:
         err = sanitize_diagnostic(str(exc))
         logger.warning("agy_quota_probe_failed", error=err)
-        return _unavailable_probe(f"agy /usage failed: {err}", now)
+        return [_failed(f"agy usage failed: {err}")]
 
 
 # ----------------------------------------------------------------------- opencode
 
 
-def probe_opencode(*, now: datetime | None = None) -> EnvSmokeQuotaReading:
-    now = now or now_utc()
-    return EnvSmokeQuotaReading(
-        available=True,
-        probe_ok=True,
-        model=OPENCODE_SMOKE_MODEL,
-        reason="$0 free tier; HTTP 429 is mapped post-hoc to SKIP_RATE_LIMIT",
-        checked_at=now.isoformat(),
-    )
+def probe_opencode() -> EnvSmokeQuotaReading:
+    return _unmetered(OPENCODE_SMOKE_MODEL, "$0 free tier; no reading of what is left")
 
 
 # -------------------------------------------------------------------------- zcode
@@ -761,34 +836,23 @@ def zcode_balance_event(log_dir: Path) -> Json | None:
 
 
 def parse_zcode_balance(log_dir: Path, *, now: datetime) -> EnvSmokeQuotaReading:
-    """Gate on newest balance snapshot: need an active, non-expired, non-empty row."""
+    """Read the newest balance snapshot the desktop app logged; it is as old as its server time."""
     event = zcode_balance_event(log_dir)
-    checked = now.isoformat()
     if event is None:
-        return EnvSmokeQuotaReading(
-            available=False,
-            probe_ok=False,
-            model=ZCODE_SMOKE_MODEL,
-            reason=f"no billing/balance rows in {log_dir}",
-            checked_at=checked,
+        return _failed(f"no billing/balance rows in {log_dir}").model_copy(
+            update={"may_try": False, "model": ZCODE_SMOKE_MODEL}
         )
     payload = event.get("payload")
     data = payload.get("data") if isinstance(payload, dict) else None
     if event.get("success") is not True or not isinstance(data, dict):
-        return EnvSmokeQuotaReading(
-            available=False,
-            probe_ok=False,
-            model=ZCODE_SMOKE_MODEL,
-            reason="newest billing/balance response was unsuccessful",
-            checked_at=checked,
+        return _failed("newest billing/balance response was unsuccessful").model_copy(
+            update={"may_try": False, "model": ZCODE_SMOKE_MODEL}
         )
     plans = [p for p in data.get("plans") or [] if isinstance(p, dict)]
     now_s = now.timestamp()
     windows: list[EnvSmokeQuotaWindow] = []
-    active = 0
-    current_count = 0
-    current_resets: list[str | None] = []
-    expired_at: list[str | None] = []
+    active: list[EnvSmokeQuotaWindow] = []
+    current: list[EnvSmokeQuotaWindow] = []
     for balance in data.get("balances") or []:
         if not isinstance(balance, dict):
             continue
@@ -824,44 +888,25 @@ def parse_zcode_balance(log_dir: Path, *, now: datetime) -> EnvSmokeQuotaReading
         )
         reset = iso_time(period_end) if period_end else iso_time(effective_expiry)
         row = _window(name, remaining_pct, reset, _label(plan.get("name")))
-        if row:
-            windows.append(row)
-        is_expired = (bal_expires is not None and bal_expires <= now_s) or (
-            plan_ends is not None and plan_ends <= now_s
-        )
-        if is_expired:
-            expired_at.append(iso_time(effective_expiry))
-        else:
-            current_count += 1
-            if reset:
-                current_resets.append(reset)
-        if status == "active" and not is_expired and (left or 0) > 0:
-            active += 1
-    if active:
-        return EnvSmokeQuotaReading(
-            available=True,
-            probe_ok=True,
-            windows=windows,
-            model=ZCODE_SMOKE_MODEL,
-            reason=f"{active} active non-expired allowance(s)",
-            checked_at=checked,
-        )
-    if current_count:
-        reason = "no active allowance with remaining units"
-    elif expired_at:
-        reason = "all allowances expired"
-    elif windows:
-        reason = "no active allowance with remaining units"
-    else:
-        reason = "newest billing/balance snapshot lists no allowances"
-    return EnvSmokeQuotaReading(
-        available=False,
-        probe_ok=True,
-        windows=windows,
-        reset=_earliest(current_resets) if current_resets else None,
+        if not row:
+            continue
+        windows.append(row)
+        if effective_expiry is None or effective_expiry > now_s:
+            current.append(row)
+            if status == "active" and (left or 0) > 0:
+                active.append(row)
+    # Allowances add up, so the fullest one decides.
+    best = max(active, key=lambda w: w.remaining_percent, default=None)
+    server_time = iso_time(_epoch(data.get("server_time")))
+    return _decide(
+        windows,
+        [best] if best else current,
         model=ZCODE_SMOKE_MODEL,
-        reason=reason,
-        checked_at=checked,
+        source="ZCode log",
+        now=now,
+        read_at=datetime.fromisoformat(server_time) if server_time else None,
+        blocked=None if active else "no active allowance with remaining units",
+        may_try=bool(active),
     )
 
 
@@ -900,15 +945,8 @@ def hermes_free_model(home: Path | None = None) -> tuple[str, str]:
     return HERMES_FALLBACK_MODEL, "fallback (no freeRecommendedModels)"
 
 
-def probe_hermes(
-    *, home: Path | None = None, now: datetime | None = None
-) -> EnvSmokeQuotaReading:
-    now = now or now_utc()
+def probe_hermes(*, home: Path | None = None) -> EnvSmokeQuotaReading:
     model, source = hermes_free_model(home)
-    return EnvSmokeQuotaReading(
-        available=True,
-        probe_ok=True,
-        model=model,
-        reason=f"free Nous model from {source}",
-        checked_at=now.isoformat(),
+    return _unmetered(
+        model, f"free Nous model from {source}; no reading of what is left"
     )

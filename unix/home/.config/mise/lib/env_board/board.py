@@ -177,7 +177,7 @@ def parse_quota(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
                     "remaining": None,
                     "reset": None,
                     "ok": bool(quota.get("probe_ok")),
-                    "available": bool(quota.get("available")),
+                    "can_review": quota.get("can_review"),
                     "note": quota.get("reason") or "",
                 }
             )
@@ -189,7 +189,7 @@ def parse_quota(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
                     "remaining": window.get("remaining_percent"),
                     "reset": window.get("reset"),
                     "ok": bool(quota.get("probe_ok")),
-                    "available": bool(quota.get("available")),
+                    "can_review": quota.get("can_review"),
                     "note": "",
                 }
             )
@@ -287,7 +287,7 @@ def render(
                 lines.append(f"  {name:<9} UNKNOWN  {row['note']}")
                 continue
             if row["remaining"] is None:
-                state = "ok" if row["available"] else "LIMITED"
+                state = {"yes": "ok", "no": "LIMITED"}.get(row["can_review"], "UNKNOWN")
                 lines.append(f"  {name:<9} {state:<8} {row['note'][:60]}")
                 continue
             pct = float(row["remaining"])
