@@ -227,8 +227,8 @@ jobs:
       - name: Set up mise
         uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          version: 2026.12.14
-          min_version: 2026.12.14
+          version: 2026.12.18
+          min_version: 2026.12.18
           cache: false
           install: false
       - name: Install locked tools and run tests

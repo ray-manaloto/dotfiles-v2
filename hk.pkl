@@ -188,20 +188,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
           )
         exclude = List()
       }
-      // `mise upgrade --bump` writes an inline [tools] entry back on one line; when its array was wrapped, `mise fmt`
-      // then rejects the upgrade pull request (#1345). A [tools.<name>] table keeps its layout.
-      ["mise-tool-tables"] = new Step {
-        glob = miseConfigGlobs
-        check =
-          #"""
-          awk '
-            FNR == 1 { tools = 0 }
-            /^\[/ { tools = /^\[tools\]/ }
-            tools && /= *\{.*\[ *$/ { print FILENAME ":" FNR ": wrapped array in an inline tool entry; write it as a [tools.<name>] table: " $1; bad = 1 }
-            END { exit bad }
-          ' {{ files }}
-          """#
-      }
       ["mise-tasks"] = (miseGroup.steps["mise-tasks"]) {
         glob =
           List("mise.toml", "mise.*.toml", "mise/**", "tasks/**", "unix/home/.config/mise/tasks/**")
@@ -1030,7 +1016,7 @@ local const prePushExcludedMembers: Mapping<String, Set<String>> = new {
       "check-shebang-scripts-are-executable",
       "check-executables-have-shebangs",
     )
-  ["mise"] = Set("mise-fmt", "mise-tasks", "mise-config-dir", "mise-tool-tables")
+  ["mise"] = Set("mise-fmt", "mise-tasks", "mise-config-dir")
   ["shell"] = Set("shfmt", "shellcheck", "shellcheck-pc-imports")
   ["tombi"] = Set("tombi", "tombi-format")
   ["rumdl"] = Set("rumdl", "rumdl-format")

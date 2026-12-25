@@ -37,8 +37,8 @@ jobs:
           MISE_NO_HOOKS: '1'
           MISE_HTTP_RETRIES: '12'
         with:
-          version: 2026.12.14
-          min_version: 2026.12.14
+          version: 2026.12.18
+          min_version: 2026.12.18
           cache: false
           working_directory: unix/home/.config/mise
           install_args: --locked github:github/gh-actions-lock

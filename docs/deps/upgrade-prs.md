@@ -1,6 +1,6 @@
 # Dependency updates: `mise upgrade --pr`
 
-Every dependency this repository pins is updated by `mise upgrade --pr` (mise 2026.12.14 or newer). The
+Every dependency this repository pins is updated by `mise upgrade --pr` (mise 2026.12.18 or newer). The
 `[upgrade_prs]` groups in the root `mise.toml` say what each pull request updates. The
 `.github/workflows/mise-upgrade.yml` workflow runs the groups and opens or updates one pull request per group,
 on branch `mise/upgrade-<group>`. `tasks/py/mise_upgrade_policy.py` decides when each group runs and whether its
@@ -143,10 +143,8 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   the tip being mise's own commit. mise may also write a tool's signer fields (`identity_prefix`, `issuer`) into the
   config, as it does for `packslip`; those merge with the version. A draft is never armed; mark it ready and the next
   run decides it again.
-- **Tool entries.** `mise upgrade --bump` writes an inline tool entry back on one line. When its array was wrapped,
-  `mise fmt` then rejects the pull request, so such an entry is a `[tools.<name>]` table at the end of `[tools]` (hk
-  `mise-tool-tables`). Tables come last in the file and so on `PATH`: before moving an entry, check that no other
-  tool ships the same command.
+- **Tool entries.** A `[tools.<name>]` table comes last in the file and so on `PATH`: before moving an entry between
+  the inline and the table form, check that no other tool ships the same command.
 - **Failures.** `mise-upgrade-report.yml` lists every open upgrade pull request whose checks failed, and a failed
   `mise-upgrade` run, in one tracking issue, `mise upgrade: failed checks`. It runs when CI finishes on a
   `mise/upgrade-*` branch and when `mise-upgrade` finishes. The fix lands on `main`; the next run rebuilds the
@@ -164,7 +162,7 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
 ## First run
 
 1. Dry run: in a clean clone of the commit (not a working tree with changes), inside a pc container with mise
-   2026.12.14, run the groups as the workflow does, with no push, no pull request and no token:
+   2026.12.18, run the groups as the workflow does, with no push, no pull request and no token:
 
    ```sh
    MISE_CONFIG_DIR=<empty dir> MISE_ENV=pc,container MISE_NO_HOOKS=1 MISE_EXPERIMENTAL=1 \
