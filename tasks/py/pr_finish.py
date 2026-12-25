@@ -1853,8 +1853,13 @@ def _finish(args, proposals: list, local: str = "") -> int:
     plan_sha = hashlib.sha256(plan_bytes).hexdigest()
     errors = count_plan_errors(plan_bytes.decode("utf-8", "replace"))
     # The owner's `pr:ship --no-ai` record of exactly this commit: no OpenAI gate, and no learn review unless one is passed.
-    waiver = json.loads(no_ai) if no_ai else {}
-    no_ai = waiver["reason"] if waiver.get("commit") == args.sha else ""
+    try:
+        waiver = json.loads(no_ai) if no_ai else {"commit": "", "reason": ""}
+        no_ai = waiver["reason"] if waiver["commit"] == args.sha else ""
+    except (ValueError, LookupError, TypeError):
+        raise Fail(
+            f"unreadable --no-ai record prepush-review/no-ai-{args.sha}.json: run the same pr:ship again"
+        ) from None
     skip_learn = bool(no_ai) and not (args.proposals or args.no_new_proposals)
     if skip_learn:
         errors = 0

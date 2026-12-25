@@ -71,6 +71,47 @@ VERSION_FILES = [
     "uv.lock",
 ]
 
+# `pr:ship` asks a second AI only for these (tasks/py/prepush_review.py). The five D198 groups, in this order: permissions and
+# harness settings; guards and hooks; secrets; the PR workflow and CI files; the machine sync. Docs and tests are left out. A
+# pull request that merges itself still goes by VERSION_FILES above, where an unlisted path waits.
+RISKY_FILES = [
+    "unix/home/.config/mise/assets/claude*",
+    "unix/home/.config/mise/assets/codex/*",
+    "unix/home/.config/mise/assets/gemini/*",
+    "unix/home/.config/mise/assets/hermes/*",
+    "unix/home/.config/mise/assets/opencode/*",
+    "unix/home/.config/mise/assets/harness-config.json",
+    "unix/home/.config/mise/assets/mcp-policy.json",
+    ".claude/settings*",
+    "unix/home/.config/mise/assets/*allowlist.json",
+    "tasks/agy/permissions",
+    "tasks/py/guest_lease_permissions.py",
+    "hk.pkl",
+    "unix/home/.codex/rules/*",
+    "unix/home/.config/dcg/*",
+    "unix/home/*hook*",
+    "unix/home/.config/mise/tasks/host/trust",
+    "unix/home/.local/bin/dotfiles-sanctioned",
+    ".betterleaks.toml",
+    "fnox.toml",
+    "unix/home/.config/agent-secrets/*",
+    "unix/home/.config/fnox/*",
+    "unix/home/.config/mise/*secret*",
+    ".github/*",
+    ".shipkit.toml",
+    "REVIEW.md",
+    "libexec/*",
+    "tasks/ci/*",
+    "tasks/gate/*",
+    "tasks/pr/*",
+    "tasks/py/gate_slot.py",
+    "tasks/py/mise_upgrade_policy.py",
+    "tasks/py/pr*",
+    "tasks/py/*leak*",
+    "tasks/*sync*",
+    "tasks/pc/apply-system",
+]
+
 _ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|", re.M)
 
 
@@ -167,6 +208,11 @@ def needs_yes(paths):
     ]
 
 
+def risky(paths):
+    """The changed paths in one of the five D198 groups (RISKY_FILES)."""
+    return [p for p in paths if any(fnmatch.fnmatchcase(p, x) for x in RISKY_FILES)]
+
+
 def automerge(branch, body, diff, paths):
     if not branch.startswith(BRANCH_PREFIX):
         return f"hold: {branch} is not a mise upgrade branch"
@@ -179,10 +225,10 @@ def automerge(branch, body, diff, paths):
         return f"hold: {NO_AUTOMERGE[group]}"
     if not paths:
         return "hold: the list of changed files is empty"
-    risky = needs_yes(paths)
-    if risky:
-        more = f" and {len(risky) - 3} more" if len(risky) > 3 else ""
-        return f"hold: needs a person's yes (D198): {', '.join(risky[:3])}{more}"
+    held = needs_yes(paths)
+    if held:
+        more = f" and {len(held) - 3} more" if len(held) > 3 else ""
+        return f"hold: needs a person's yes (D198): {', '.join(held[:3])}{more}"
     majors = tool_majors(body)
     if majors:
         return "hold: major tool update " + ", ".join(

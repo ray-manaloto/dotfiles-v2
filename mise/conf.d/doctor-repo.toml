@@ -63,33 +63,37 @@ timeout = "30s"
 hint = "See docs/shipping/review-and-receipts.md (Enforcement). Restore the hk.pkl review-receipts step, the DOTFILES_PR_SHIP marker in tasks/pr/ship, or the dcg pack, then `mise dot apply`. Details: `mise run doctor:explain ship-protocol`."
 
 [doctor.checks.prepush-review-wired]
-description = "pr:ship runs the pre-push Codex and Claude /code-review passes before its shipkit exec, the review task exists, and the global AGENTS.md has a Code Review Rules section"
+description = "pr:ship runs the pre-push review before its shipkit exec, stops on its exit 3 and writes its PR comment, the review task exists, and the global AGENTS.md has a Code Review Rules section"
 timeout = "30s"
 run = '''
 set -eu
-review=$(grep -n 'py/prepush_review.py" --repo \. \$' tasks/pr/ship | head -n 1 | cut -d: -f1)
-claude=$(grep -n 'py/prepush_review.py" --repo \. --reviewer claude ' tasks/pr/ship | head -n 1 | cut -d: -f1)
+grep -q '^prepush=(.* -I -B "${here}/../py/prepush_review.py" --repo \. ' tasks/pr/ship
+review=$(grep -n '^[[:space:]]*"${prepush\[@\]}" --answer=' tasks/pr/ship | head -n 1 | cut -d: -f1)
+stop=$(grep -n '^[[:space:]]*((review_rc != 3)) || exit 3$' tasks/pr/ship | head -n 1 | cut -d: -f1)
+comment=$(grep -n '^[[:space:]]*"${prepush\[@\]}" --comment ' tasks/pr/ship | head -n 1 | cut -d: -f1)
 exec_line=$(grep -n '^DOTFILES_PR_SHIP=1 sh -c .*DOTFILES_DRAFT_PARENT=\$\$.*exec "\$@".* sh "\${adapter_pinned:-0}" "\${shipkit_bin}" pr ship' tasks/pr/ship | head -n 1 | cut -d: -f1)
 test -n "$review"
-test -n "$claude"
+test -n "$stop"
+test -n "$comment"
 test -n "$exec_line"
 test "$review" -lt "$exec_line"
-marker=$(grep -n '^export DOTFILES_PREPUSH_REVIEW=1$' tasks/pr/ship | head -n 1 | cut -d: -f1)
+marker=$(grep -n '^[[:space:]]*export DOTFILES_PREPUSH_REVIEW=1$' tasks/pr/ship | head -n 1 | cut -d: -f1)
 test -n "$marker"
-test "$review" -lt "$marker"
-test "$claude" -lt "$exec_line"
+test "$review" -lt "$stop"
+test "$stop" -lt "$marker"
+test "$exec_line" -lt "$comment"
 test "$marker" -lt "$exec_line"
 test -x tasks/pr/review-prepush
 ls tasks/*/prepush_review.py >/dev/null
 grep -q '^## Code Review Rules$' unix/home/.agents/AGENTS.md
 '''
-hint = "Restore the two prepush_review.py calls (Codex, and --reviewer claude) and the Codex export marker before the shipkit exec in tasks/pr/ship, tasks/pr/review-prepush, or the '## Code Review Rules' section of unix/home/.agents/AGENTS.md. See docs/shipping/review-and-receipts.md (Pre-push review). Details: `mise run doctor:explain prepush-review-wired`."
+hint = "Restore the prepush_review.py call, its exit-3 stop and the export marker before the shipkit exec in tasks/pr/ship, the --comment call after it, tasks/pr/review-prepush, or the '## Code Review Rules' section of unix/home/.agents/AGENTS.md. See docs/shipping/review-and-receipts.md (Pre-push review). Details: `mise run doctor:explain prepush-review-wired`."
 
 [doctor.checks.review-md-eval]
-description = "REVIEW.md (read by Claude /code-review) is at the repo root with its rules inline, and the code-review eval measures the level the pr:ship Claude pass runs"
+description = "REVIEW.md (read by Claude /code-review) is at the repo root with its rules inline, and the code-review eval names the level and model of the pr:ship Claude review"
 timeout = "30s"
 run = "tasks/doctor/review-md-eval"
-hint = "Restore a non-empty REVIEW.md at the repo root with no @ include lines, and keep `review.level` in .claude/code-review/eval/config.yaml equal to CLAUDE_LEVEL in tasks/py/prepush_review.py. See docs/shipping/review-and-receipts.md (Pre-push review). Details: `mise run doctor:explain review-md-eval`."
+hint = "Restore a non-empty REVIEW.md at the repo root with no @ include lines, and keep `review.level` in .claude/code-review/eval/config.yaml equal to CLAUDE_LEVEL, and its `# model:` line equal to CLAUDE_MODEL, in tasks/py/prepush_review.py. See docs/shipping/review-and-receipts.md (Pre-push review). Details: `mise run doctor:explain review-md-eval`."
 
 # Warn-only like worktree-stale (#1217). READY is what pr:ship records: it opens every PR as a draft and its draft
 # adapter (libexec/pr-draft/gh) runs `gh pr ready` only after the exact-head receipt check passes, so an open
