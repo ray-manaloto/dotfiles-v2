@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
+import pytest
 from tasks_py_loader import load_module
 
 DOC = load_module("doctor_checks")
@@ -76,6 +78,26 @@ def test_receipt_scan_treats_any_non_list_shape_as_unreadable(tmp_path: Path) ->
     stale = DOC.stale_python_receipts(installs)
 
     assert dict(stale) == {receipt: "<unreadable>" for receipt in receipts}
+
+
+def test_a_folder_the_scan_cannot_read_fails_the_check(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Path.glob skips an unreadable folder, so without its own test the check would pass."""
+    if os.geteuid() == 0:
+        pytest.skip("root reads every folder")
+    monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(DOC, "_live_host_skipped", lambda: False)
+    assert DOC.check_mise_prune_health(tmp_path)[0] == []  # no installs yet
+    tool = tmp_path / "installs" / "pipx-cpplint"
+    tool.mkdir(parents=True)
+    for folder in (tool, tool.parent):
+        folder.chmod(0)
+        try:
+            errors, _msg = DOC.check_mise_prune_health(tmp_path)
+        finally:
+            folder.chmod(0o755)
+        assert len(errors) == 1 and f"cannot read {folder}," in errors[0]
 
 
 def test_receipt_repairs_groups_variants_by_tool_and_version(tmp_path: Path) -> None:

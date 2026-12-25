@@ -1777,10 +1777,10 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
 
 
 def check_mise_prune_health(repo_root: Path) -> tuple[list[str], str]:
-    """Live-host only: stale uv receipts that block `mise prune`.
+    """Live-host only: stale uv receipts that block `mise prune`, and folders the scan cannot read.
 
-    The prunable backlog is not measured here: `mise ls --prunable` loads every tracked config (about 90 s on
-    the Mac). `maintenance:daily` prunes it, and the maintenance-last-run row fails when that run fails.
+    Prune itself is not probed: `mise ls --prunable` loads every tracked config (about 90 s on the Mac).
+    On the Mac, the VM and pc `maintenance:daily` prunes, and maintenance-last-run fails when that run fails.
     """
     canary, recorded = _canary_facts(repo_root, "mise-prune-health.json")
     if canary:
@@ -1800,7 +1800,13 @@ def check_mise_prune_health(repo_root: Path) -> tuple[list[str], str]:
             [],
             f"mise-prune-health skipped ({_skip_reason('live mise install probe')})",
         )
-    return mise_prune_health(stale_python_receipts(mise_installs_dir()))
+    installs_dir = mise_installs_dir()
+    errors, msg = mise_prune_health(stale_python_receipts(installs_dir))
+    unreadable = [
+        f"mise-prune-health: cannot read {folder}, so a receipt that blocks `mise prune` may be hidden; fix its owner or mode"
+        for folder in unreadable_install_dirs(installs_dir)
+    ]
+    return unreadable + errors, msg
 
 
 def mise_installs_dir() -> Path:
@@ -1813,6 +1819,18 @@ def mise_installs_dir() -> Path:
     if xdg:
         return Path(xdg).expanduser() / "mise" / "installs"
     return Path.home() / ".local" / "share" / "mise" / "installs"
+
+
+def unreadable_install_dirs(installs_dir: Path) -> list[Path]:
+    """Folders on the way to a uv receipt that this user cannot list: `Path.glob` skips them silently."""
+    folders = [installs_dir]
+    for pattern in ("*", "*/*", "*/*/.mise-uv"):
+        folders += sorted(installs_dir.glob(pattern))
+    return [
+        folder
+        for folder in folders
+        if folder.is_dir() and not os.access(folder, os.R_OK | os.X_OK)
+    ]
 
 
 def stale_python_receipts(installs_dir: Path) -> list[tuple[Path, str]]:
