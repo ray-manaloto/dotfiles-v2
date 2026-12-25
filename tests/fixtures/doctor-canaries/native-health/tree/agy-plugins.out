@@ -1,0 +1,1 @@
+{"dir": "/tmp/nh-broken/agy-bad/p", "manifest": "plugin.json", "agentPluginsSpec": false, "components": {"agents": 0, "hooks": 0, "mcpServers": 0, "rules": 0, "sidecars": 0, "skills": 0, "themes": 0}, "findings": [{"severity": "error", "file": "plugin.json", "message": "line 1, column 10: parsing value: unexpected EOF. The loader skips this plugin"}]}

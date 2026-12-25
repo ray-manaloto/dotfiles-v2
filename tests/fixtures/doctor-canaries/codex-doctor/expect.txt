@@ -1,1 +1,0 @@
-codex-doctor: auth.credentials: fail - no Codex credentials were found

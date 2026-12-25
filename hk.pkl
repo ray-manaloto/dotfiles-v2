@@ -783,13 +783,18 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
   }
-  // Repo scope: the canonical skills every harness reads pass Claude's strict loader validator
-  // (a visible SKIP when the claude CLI is absent, e.g. CI). Validator warnings/advice and a
-  // timeout are WARN/SKIP (host CLI version and load), so pre-push depends only on the branch;
-  // validator errors still fail.
+  // The native-health table matches its schema, and the canonical skills every harness reads pass Claude's strict
+  // validator (that table's claude-skills row; CI has no claude and prints SKIP).
   ["skill-validate-claude"] = new Step {
-    glob = List("unix/home/.agents/skills/**", "tasks/py/doctor_checks.py")
-    check = "python3 -I -B tasks/py/doctor_checks.py skill-validate-claude"
+    glob =
+      List(
+        "unix/home/.agents/skills/**",
+        "tasks/py/native_health.*",
+        "schemas/native_health.schema.json",
+        "unix/home/.config/mise/assets/native-health.json",
+      )
+    check =
+      "uv run --offline --locked python -B tasks/py/native_health.py --check-table && python3 -I -B tasks/py/native_health.py --row claude-skills"
   }
   // #1374: tools check their own files. `validate --strict` also type-checks a mod and its tests against the installed
   // Claude's own API types, so no `bun check` here. `validate` reads a `.d.ts` file for syntax only. hk does not

@@ -1,1 +1,0 @@
-claude-marketplace-validate: demo: plugins[0].source: missing source

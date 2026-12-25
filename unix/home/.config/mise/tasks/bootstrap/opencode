@@ -45,4 +45,9 @@ if [[ ${usage_upgrade:-false} == "true" && (-z ${want} || ${ver} != "${want}") ]
 		echo "WARN: opencode upgrade failed; keeping installed version" >&2
 	fi
 fi
+# Containers on pc share its network, so the default service port belongs to whichever OpenCode came first and every
+# other one fails after 20 s. Each guest already has a proxy port of its own (docker/ubuntu/guest-ports.json); 10000 above it is free.
+if [[ ${container:-} == docker && ${DOTFILES_TS_PROXY_PORT:-} =~ ^10[0-9]{3}$ ]]; then
+	"${bin}" service set port "$((DOTFILES_TS_PROXY_PORT + 10000))" </dev/null
+fi
 "${bin}" --version </dev/null

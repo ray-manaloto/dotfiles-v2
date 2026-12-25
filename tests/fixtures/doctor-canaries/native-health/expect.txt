@@ -1,0 +1,1 @@
+native-health: failed: claude-doctor, claude-skills, claude-marketplaces, codex-doctor, opencode-config, agy-plugins, agy-plugin-source, dcg-opencode, apm-doctor, aube-doctor, mbx-doctor, tailscale-status, hermes-config
