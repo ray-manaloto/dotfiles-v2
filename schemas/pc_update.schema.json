@@ -26,6 +26,7 @@
         "update-failed",
         "reboot-failed",
         "reboot-missing",
+        "reboot-ineffective",
         "notify-failed"
       ]
     },
@@ -82,14 +83,31 @@
         "kernel_mismatch",
         "mismatch_since_epoch_s",
         "pending_since_epoch_s",
-        "required"
+        "required",
+        "held"
       ],
       "properties": {
         "marker": { "type": "boolean" },
-        "kernel_mismatch": { "type": "boolean" },
+        "kernel_mismatch": {
+          "type": ["boolean", "null"],
+          "description": "No package owns the running kernel any more. Null when pacman cannot tell; that is not a reason to restart."
+        },
         "mismatch_since_epoch_s": { "type": ["integer", "null"] },
         "pending_since_epoch_s": { "type": ["integer", "null"] },
-        "required": { "type": "boolean" }
+        "required": { "type": "boolean" },
+        "held": {
+          "type": "string",
+          "description": "Why pc must not restart alone although a restart is required. Empty when it may, or when no restart is required."
+        }
+      }
+    },
+    "Deferral": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["epoch_s", "detail"],
+      "properties": {
+        "epoch_s": { "type": "integer", "minimum": 0 },
+        "detail": { "type": "string" }
       }
     },
     "SourceStatus": { "type": "string", "enum": ["ok", "failed", "unavailable"] },
@@ -108,6 +126,7 @@
         "omarchy_tag",
         "runner_release",
         "reboot",
+        "deferral",
         "errors",
         "returns"
       ],
@@ -160,6 +179,10 @@
           }
         },
         "reboot": { "$ref": "#/$defs/RebootState" },
+        "deferral": {
+          "description": "Why the last scheduled run that deferred did so; null when none has.",
+          "oneOf": [{ "$ref": "#/$defs/Deferral" }, { "type": "null" }]
+        },
         "errors": { "type": "array", "items": { "$ref": "#/$defs/ErrorEntry" } },
         "returns": { "type": "array", "items": { "$ref": "#/$defs/ReturnEntry" } }
       }
@@ -217,7 +240,7 @@
         "stopped_containers": { "type": "array", "items": { "type": "string" } },
         "live_agent_containers": {
           "type": "array",
-          "description": "Busy guests and why: an agent name, exec session, ssh session, or unreadable. A scheduled run defers for them; a run by hand stops them.",
+          "description": "Busy guests and why: an agent or ssh session with the age of its oldest process (`claude 3h`), exec session, or unreadable. A scheduled run defers for them; a run by hand stops them.",
           "items": {
             "type": "object",
             "additionalProperties": false,

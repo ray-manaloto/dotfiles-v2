@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import io
 import json
+import os
 import re
+import signal
 import subprocess
 from pathlib import Path
 from typing import ClassVar
@@ -255,8 +258,6 @@ def test_a_drain_cap_miss_reports_drain_cap_and_stops_nothing_busy(monkeypatch):
 
 
 def _run_args(**kw):
-    import argparse
-
     return argparse.Namespace(
         **{"dry_run": False, "scheduled": False, "drain_cap_minutes": 1, **kw}
     )
@@ -337,8 +338,6 @@ def test_a_dead_draining_run_is_recovered_at_once_not_after_hours(
 
 
 def test_a_termination_signal_waits_for_omarchy_update_to_finish(monkeypatch):
-    import signal
-
     monkeypatch.setenv("OMARCHY_UPDATE_LOCK_FD", "3")
     seen = {}
 
@@ -646,8 +645,11 @@ class _Nights(_Host):
             if self.during:
                 self.during()
             return int("update" in self.fail), ""
-        if argv[-1] == "reboot" and "reboot" in self.fail:
-            raise SystemExit(143)  # SIGTERM while systemctl returns
+        if argv[-1] == "reboot" and self.fail & {"reboot", "systemctl"}:
+            signal.raise_signal(signal.SIGTERM)  # while systemctl returns
+            return (143, "") if "systemctl" in self.fail else (0, "")
+        if argv[-1] == "is-system-running":
+            return (1, "stopping\n") if "reboot" in self.fail else (0, "running\n")
         if argv[:2] == ["docker", "start"] and "restore" in self.fail:
             return 1, "docker is stopping"
         if pu.NOTIFY in argv:
@@ -662,6 +664,9 @@ class _Nights(_Host):
             pu.os.utime(last, (pu.time.time() - 21 * 3600,) * 2)
         pu.cmd_run(_run_args(scheduled=True))
         return self.updates - before
+
+    def saved(self):
+        return json.loads((self.dir / "detect.json").read_text())
 
     def last(self):
         return pu.last_report()
@@ -736,17 +741,162 @@ def test_a_refused_run_after_a_hard_stop_does_not_lose_the_pause(
     assert "paused" in pc.notices[-1]
 
 
-def test_a_signal_while_the_reboot_starts_does_not_pause(pc):
-    """Round 3 on the earlier version of #1102, and the shape of pc's report 20261209T214051."""
+@pytest.mark.parametrize("fail", [{"reboot"}, {"reboot", "systemctl"}])
+def test_a_signal_while_the_reboot_starts_is_not_a_failed_run(pc, fail):
+    """#1354, the shape of pc's report 20261209T214051: the restart itself sends SIGTERM to the run."""
     pc.reboot.update(required=True, marker=True)
-    pc.fail = {"reboot", "restore"}
+    pc.fail = fail
     assert pc.night() == 1
+    assert [
+        "docker",
+        "start",
+        "alpha",
+    ] not in pc.calls  # resume does that after the boot
+    assert pc.notices == []
     pc.reboot.update(required=False, marker=False)
     pc.fail, pc.boot = set(), "boot-2"
     pu.cmd_resume(None)
     assert ["docker", "start", "alpha"] in pc.calls
-    assert pu.pause_note(pc.last()) == ""
+    assert (pc.last()["outcome"], pc.last()["errors"]) == ("ok", [])
     assert pc.night() == 1
+
+
+def test_a_signal_that_stops_the_reboot_command_restores(pc):
+    pc.reboot.update(required=True, marker=True)
+    pc.fail = {"systemctl"}
+    pc.night()
+    assert ["docker", "start", "alpha"] in pc.calls
+    assert pc.last()["errors"][0]["code"] == "reboot-failed"
+
+
+def test_a_restart_that_changes_nothing_is_not_repeated_every_30_minutes(pc):
+    pc.reboot.update(required=True, kernel_mismatch=True)
+    pc.night()
+    pc.boot = "boot-2"
+    pu.cmd_resume(None)
+    assert pc.last()["errors"][0]["code"] == "reboot-ineffective"
+    pu.cmd_run(_run_args(scheduled=True))
+    assert len([c for c in pc.calls if c[-1] == "reboot"]) == 1
+
+
+HELD = "the boot image has no disk key"
+
+
+def test_a_held_restart_alone_stops_nothing(pc, capsys):
+    pc.found["relevant"] = []
+    pc.reboot.update(required=True, kernel_mismatch=True, held=HELD)
+    assert pc.night() == 0
+    assert not [c for c in pc.calls if "stop" in c or "reboot" in c]
+    assert f"restart needed, held: {HELD}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("held_at_start", [HELD, ""])
+def test_a_no_right_before_the_restart_updates_but_does_not_restart(
+    pc, monkeypatch, held_at_start
+):
+    pc.reboot.update(required=True, kernel_mismatch=True, held=held_at_start)
+    monkeypatch.setattr(pu, "reboot_state", lambda *a: {**pc.reboot, "held": HELD})
+    assert pc.night() == 1
+    assert not [c for c in pc.calls if "reboot" in c]
+    assert ["docker", "start", "alpha"] in pc.calls
+    assert f"restart needed, held: {HELD}" in pc.notices[-1]
+
+
+class _Boot:
+    """pc's answers to the kernel test and the gate. `proof` is the exit code and output of RESTART_PROOF."""
+
+    def __init__(self, monkeypatch, tmp_path):
+        self.owned, self.pacman_error = {"new"}, ""
+        self.disks, self.proof = "/dev/x2 crypto_LUKS\n/dev/x \n", (0, "")
+        for release in ("old", "new"):
+            (tmp_path / "modules" / release).mkdir(parents=True)
+        monkeypatch.setattr(pu, "MODULES_DIR", str(tmp_path / "modules"))
+        monkeypatch.setattr(pu, "OMARCHY_STATE", str(tmp_path))
+        monkeypatch.setattr(pu, "sh", self.sh)
+
+    def sh(self, argv, timeout=60, **kw):
+        if "pacman" in argv:
+            if self.pacman_error:
+                return 1, self.pacman_error
+            owned = Path(argv[-1]).parent.name in self.owned
+            return (0, "owned") if owned else (1, f"error: No package owns {argv[-1]}")
+        if argv[0] == "lsblk":
+            return 0, self.disks
+        if "unshare" in argv:
+            assert argv[-2:] == ["new", "/dev/x2"]
+            return self.proof
+        return 0, "/dev/mapper/root\n"
+
+
+@pytest.fixture
+def boot(monkeypatch, tmp_path):
+    return _Boot(monkeypatch, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("running", "marker", "error", "mismatch", "required"),
+    [
+        ("new", False, "", False, False),
+        ("old", False, "", True, True),
+        ("new", True, "", False, True),
+        ("old", False, "error: could not open database", None, False),
+        ("old", True, "error: could not open database", None, True),
+    ],
+)
+def test_when_a_restart_is_needed(
+    boot, monkeypatch, tmp_path, running, marker, error, mismatch, required
+):
+    monkeypatch.setattr(pu.os, "uname", lambda: argparse.Namespace(release=running))
+    if marker:
+        (tmp_path / "reboot-required").touch()
+    boot.pacman_error = error
+    state = pu.reboot_state(NOW)
+    assert (state["kernel_mismatch"], state["required"]) == (mismatch, required)
+    assert bool(state["held"]) is (required and bool(error))
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({}, ""),
+        ({"owned": {"old", "new"}}, "which kernel"),
+        ({"owned": set()}, "which kernel"),
+        ({"pacman_error": "locked"}, "which kernel"),
+        ({"disks": ""}, "which disk"),
+        ({"disks": "/dev/x crypto_LUKS\n/dev/y crypto_LUKS\n"}, "which disk"),
+        ({"proof": (1, f"{HELD}\n")}, HELD),
+        ({"proof": (1, "")}, "exit 1"),
+        ({"proof": (124, "")}, "exit 124"),
+    ],
+)
+def test_pc_may_restart_alone_only_with_every_proof(boot, change, reason):
+    vars(boot).update(change)
+    held = pu.restart_held()
+    assert reason in held and bool(held) is bool(reason)
+
+
+def test_an_unknown_kernel_keeps_the_age_of_an_owed_restart(boot, monkeypatch):
+    monkeypatch.setattr(pu.os, "uname", lambda: argparse.Namespace(release="old"))
+    owed = pu.reboot_state(NOW)
+    boot.pacman_error = "timed out"
+    unknown = pu.reboot_state(NOW + HOUR, owed)
+    assert unknown["pending_since_epoch_s"] is None
+    boot.pacman_error = ""
+    assert pu.reboot_state(NOW + 2 * HOUR, unknown)["pending_since_epoch_s"] == NOW
+    boot.owned = {"old"}
+    assert pu.reboot_state(NOW, owed)["mismatch_since_epoch_s"] is None
+
+
+def test_doctor_names_the_held_restart_and_the_last_deferral():
+    reboot = {"required": True, "pending_since_epoch_s": NOW - 25 * HOUR, "held": HELD}
+    deferral = {"epoch_s": NOW - 3 * HOUR, "detail": "busy guests: beta (claude 3h)"}
+    problems = pu.evaluate_state(_state(reboot=reboot, deferral=deferral), NOW)
+    assert problems[0] == f"restart needed, held: {HELD} (for 25h)"
+    assert "3h ago: busy guests: beta (claude 3h)" in problems[1]
+    assert pu.evaluate_state(_state(deferral=deferral), NOW) == []
+    assert pu.evaluate_state(_state(reboot=reboot), NOW, running=True) == []
+    owed = _state(reboot={**reboot, "held": ""})
+    assert pu.evaluate_state(owed, NOW, running=True)  # only a hold is excused
 
 
 @pytest.mark.parametrize("kind", ["refused", "busy", "reboot-only"])
@@ -825,6 +975,25 @@ def test_the_command_in_the_notice_starts_an_unscheduled_run(tmp_path):
     assert call.endswith(" - run --drain-cap-minutes 30")
 
 
+def test_a_restart_whose_effect_is_unknown_also_waits(pc):
+    pc.reboot.update(required=True, marker=True)
+    pc.night()
+    pc.reboot.update(required=False, marker=False, kernel_mismatch=None)
+    pc.boot = "boot-2"
+    pu.cmd_resume(None)
+    assert pc.last()["errors"][0]["code"] == "reboot-ineffective"
+
+
+def test_a_dry_run_does_not_replace_the_last_deferral(pc, monkeypatch):
+    monkeypatch.setattr(
+        pu,
+        "live_agent_containers",
+        lambda names: [{"container": "beta", "agents": ["claude"]}],
+    )
+    monkeypatch.setattr(pu, "record_deferral", lambda *a: pytest.fail("recorded"))
+    pu.cmd_run(_run_args(scheduled=True, dry_run=True))
+
+
 @pytest.mark.parametrize(
     ("last", "running", "red"),
     [
@@ -866,19 +1035,27 @@ def test_the_doctor_row_shows_the_pause(monkeypatch, tmp_path, last, running, re
     spec.loader.exec_module(dc)
     state = tmp_path / ".local/state/dotfiles-v2/pc-update"
     state.mkdir(parents=True)
-    now = int(pu.time.time())
-    (state / "detect.json").write_text(json.dumps(_state(checked_at_epoch=now)))
+    held = {"required": True, "pending_since_epoch_s": 0, "held": HELD}
+    (state / "detect.json").write_text(json.dumps(_state(reboot=held)))
     if last is not None:
         (state / "last-report.json").write_text(
             last if last == "" else json.dumps(last)
         )
     if running:
         (state / "run.json").write_text("{}")
+        (state / "verifying.json").write_text(str(os.getpid()))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("MISE_ENV", "linux,pc")
     monkeypatch.setattr(dc, "_live_host_skipped", lambda: False)
     found = dc.check_pc_updates_current(ROOT)
     assert any(pu.pause_note(None) in line for line in found) is red
+    assert any(HELD in line for line in found) is not running
+    if running:  # the run died: run.json and its pid stay behind
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        (state / "verifying.json").write_text(str(dead.pid))
+        found = dc.check_pc_updates_current(ROOT)
+        assert any(HELD in line for line in found)
 
 
 class _Guests:
@@ -898,7 +1075,9 @@ class _Guests:
             if "pid" not in argv[-1].split(",") or (name, "top") in self.broken:
                 return 1, "Couldn't find PID field in ps output"
             rows = ["tailscaled --tun=userspace-networking", *self.procs.get(name, [])]
-            return 0, "PID COMMAND\n" + "".join(f" 12 {r}\n" for r in rows)
+            return 0, "PID ELAPSED COMMAND\n" + "".join(
+                f" 12 {60 * 60 * n} {r}\n" for n, r in enumerate(rows)
+            )
         return self.inner(argv, timeout=timeout, **kw)
 
 
@@ -917,14 +1096,18 @@ SSH = "/x/tailscaled be-child ssh --login-shell=/bin/bash --uid=1000"
     [
         (0, [], set(), None),
         (0, ["/usr/bin/vim /home/dev/.claude/notes"], set(), None),
-        (0, ["claude --resume"], set(), ["claude"]),
-        (0, ["node /opt/bin/codex", "agy -i x"], set(), ["agy", "codex"]),
-        (0, ["node /x/zcode-app-cli/bin/zcode.js"], set(), ["zcode"]),
-        (0, ["zcode-cli"], set(), ["zcode"]),
+        (0, ["claude --resume"], set(), ["claude 1h"]),
+        (0, ["claude", "claude"], set(), ["claude 2h"]),
+        (0, ["codex app-server --listen x"], set(), ["codex app-server 1h"]),
+        (0, ["node /opt/bin/codex", "agy -i x"], set(), ["agy 2h", "codex 1h"]),
+        (0, ["node /x/zcode-app-cli/bin/zcode.js"], set(), ["zcode 1h"]),
+        (0, ["node /x/vendor/zcode.cjs"], set(), ["zcode 1h"]),
+        (0, ["node /x/vendor/zcode.mjs"], set(), ["zcode 1h"]),
+        (0, ["zcode-cli"], set(), ["zcode 1h"]),
         (0, ["/x/bin/opencode serve --service"], set(), None),
-        (0, ["opencode run x", "opencode serve --service"], set(), ["opencode"]),
+        (0, ["opencode run x", "opencode serve --service"], set(), ["opencode 1h"]),
         (2, [], set(), ["exec session"]),
-        (0, [SSH], set(), ["ssh session"]),
+        (0, [SSH], set(), ["ssh session 1h"]),
         (0, [], {("beta", "top")}, ["unreadable"]),
         (0, [], {("beta", "inspect")}, ["unreadable"]),
     ],
@@ -954,10 +1137,12 @@ def test_a_busy_guest_defers_the_night_and_the_next_try_updates(
     report = json.loads(capsys.readouterr().out)
     assert report["outcome"] == "deferred"
     assert "beta (exec session)" in report["steps"][-1]["detail"]
+    assert "beta (exec session)" in pc.saved()["deferral"]["detail"]
     assert (pc.updates, _stops(pc), drained) == (0, [], [])
     guests.execs = {}
     assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
     assert pc.updates == 1
+    assert pc.saved()["deferral"] is None
 
 
 @pytest.mark.parametrize("restore_fails", [False, True])
@@ -991,7 +1176,8 @@ def test_a_session_that_starts_while_the_runners_drain_stops_nothing(
         assert "runners did not all start again" in pc.notices[-1]
         return
     assert (code, report["outcome"], report["errors"]) == (pu.EXIT_OK, "deferred", [])
-    assert "alpha (claude)" in report["returns"][-1]["detail"]
+    assert "alpha (claude 1h)" in report["returns"][-1]["detail"]
+    assert "alpha (claude 1h)" in pc.saved()["deferral"]["detail"]
     assert not (pc.dir / "run.json").exists()
     assert pc.last()["run_id"] == "earlier"  # a deferral replaces no report
     assert pc.notices == []
@@ -1006,7 +1192,7 @@ def test_a_run_by_hand_names_the_busy_guest_and_updates(pc, guests, capsys):
     assert pu.cmd_run(_run_args()) == pu.EXIT_OK
     report = json.loads(capsys.readouterr().out)
     named = [s["detail"] for s in report["steps"] if s["name"] == "busy-guests"]
-    assert named == ["stopping them anyway: alpha (codex)"]
+    assert named == ["stopping them anyway: alpha (codex 1h)"]
     assert pc.updates == 1
 
 
