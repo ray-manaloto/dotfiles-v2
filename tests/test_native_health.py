@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -231,3 +232,18 @@ def test_json_filters(verdict: str, output: Any, findings: list[str]) -> None:
 )
 def test_text_filters(verdict: str, output: str, findings: list[str]) -> None:
     assert nh.judge(verdict, output, "text", nh.REPO) == (findings, "")
+
+
+@pytest.mark.parametrize(
+    ("finding", "passes"),
+    [
+        ("reachability/network.provider_reachability=fail", True),
+        ("websocket/network.websocket_reachability=warning", True),
+        ("auth/auth.credentials=fail", False),
+        ("websocket/other=fail", False),
+    ],
+)
+def test_codex_network_findings_only_warn(finding: str, *, passes: bool) -> None:
+    rows = json.loads((nh.REPO / nh.TABLE).read_text(encoding="utf-8"))["rows"]
+    known = next(r["known"] for r in rows if r["id"] == "codex-doctor")
+    assert any(re.fullmatch(k["finding"], finding) for k in known) == passes

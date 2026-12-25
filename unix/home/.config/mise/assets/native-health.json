@@ -5,7 +5,7 @@
       "id": "claude-doctor",
       "argv": ["claude", "doctor"],
       "environments": ["mac", "pc", "container", "vm"],
-      "timeout_s": 30,
+      "timeout_s": 75,
       "output": "text",
       "exit_codes": [0],
       "verdict": "claude_doctor",
@@ -60,9 +60,9 @@
       "severity": "fail",
       "known": [
         {
-          "finding": "(network|desktop|title|updates|system|git)/.*=(warning|fail)",
+          "finding": "((network|desktop|title|updates|system|git)/.*|(reachability|websocket)/network\\..*)=(warning|fail)",
           "issue": "https://github.com/ray-manaloto/dotfiles-v2/issues/1298",
-          "note": "offline guests, terminal cosmetics and update notices"
+          "note": "network trouble on our side or theirs, terminal cosmetics and update notices"
         },
         {
           "finding": "mcp/mcp.config=warning",
