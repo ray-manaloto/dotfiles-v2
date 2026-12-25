@@ -418,7 +418,7 @@ def test_the_review_after_a_stop_never_stops_but_a_later_one_can(repo, tmp_path)
     assert run(repo, *args) == 3
 
 
-def test_after_an_answer_only_a_new_blocker_stops(repo, tmp_path):
+def test_after_an_answer_only_a_new_blocker_stops(repo, tmp_path, gh):
     new = {"findings": [[0, "Deletes the settings", 9], [0, "Leaks a key", 2]]}
     first = {"findings": [*P0["findings"], [1, "Leaks a key", 2]]}  # only a P1 yet
     args = install(tmp_path, codex=[first, new, new])
@@ -428,9 +428,15 @@ def test_after_an_answer_only_a_new_blocker_stops(repo, tmp_path):
     assert run(repo, *args) == 3
     assert [f["title"] for f in last(repo)["findings"]] == ["Leaks a key"]
     assert run(repo, *args, "--answer=A test key") == 0 and refused(repo) == []
+    held, rest = gh()[-1].split("**Findings:**")  # each blocker beside its own answer
+    assert "Leaks a key" in held and "Answer: A test key" in held
+    assert "Deletes the settings (Codex) Answered before: It is meant" in rest
+    assert "Deletes" not in held and "Leaks" not in rest
     edit(repo, 4)  # both are answered now
     assert run(repo, *args) == 0 and refused(repo) == []
     assert len(calls(tmp_path, X)) == 3
+    said = [f["answered"] for f in last(repo)["open_findings"]]
+    assert said == ["It is meant", "A test key"]
 
 
 def test_a_blocker_whose_text_is_withheld_is_never_taken_for_an_answered_one(
@@ -748,13 +754,21 @@ def test_home_folders_are_masked_but_not_the_repository_s_own_home_directory(tmp
         ),
     ):
         assert pr.public(tmp_path, text) == shown
+
+
+def test_the_file_of_a_finding_is_a_repository_path_or_masked(repo):
+    edit(repo, 1, name="src/home/index.ts")
+    user = "/Users/som" + "eone"
     for name, shown in (
-        (f"{tmp_path}/unix/home/.agents/AGENTS.md", "unix/home/.agents/AGENTS.md"),
+        (f"{repo}/unix/home/.agents/AGENTS.md", "unix/home/.agents/AGENTS.md"),
         ("src/home/index.ts", "src/home/index.ts"),
-        ("/home/som" + "eone/x", ""),
-        ("../../home/som" + "eone/x", ""),
+        (f"{user}/x", ""),
+        (f" \n{user}/x", ""),
+        (f"file://{user}/x", "file://~/x"),
+        (f"`{user}/x`", "`~/x`"),
+        ("src/../../home/som" + "eone/x", "src/../..~/x"),
     ):
-        assert pr.finding(tmp_path, "P1", name, 1, "x")["file"] == shown
+        assert pr.finding(repo, "P1", name, 1, "x")["file"] == shown
 
 
 def test_the_pr_shows_the_review_after_main_moved_and_beside_a_waiver(

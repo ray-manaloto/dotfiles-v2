@@ -137,11 +137,14 @@ def finding(
 ) -> dict:
     """One finding without local paths; the push guard refuses a receipt with an empty title or a negative line."""
     # an absolute path is dropped so a home directory never reaches a report
-    path = re.sub(r"^(/|\.\./).*", "", str(file or "").removeprefix(f"{root}/"))
-    path = " ".join(path.split())
+    path = re.sub(r"^/.*", "", str(file or "").strip().removeprefix(f"{root}/"))
+    shown = public(root, path) if path else ""
+    # A tracked path is no home folder, whatever its directories are called.
+    if shown not in (path, WITHHELD) and git(root, "ls-files", "--", path) == path:
+        shown = path
     return {
         "priority": priority,
-        "file": WITHHELD if path and withheld(path) else path,
+        "file": shown,
         "line": line if type(line) is int and line >= 0 else 0,
         # Long enough for a whole finding with its fix; GitHub takes 65,536 characters per comment.
         "title": public(root, str(title or ""))[:2000] or "(no title)",
@@ -386,12 +389,14 @@ def comment(rnd: dict | None, stopped: dict | None, head: str) -> str:
     def listed(found: list[dict]) -> list[str]:
         return [
             f"- [{f['priority']}] `{f['file'] or '?'}:{f['line']}` {f['title']} ({f['ai'].capitalize()})"
+            + (f" Answered before: {f['answered']}" if "answered" in f else "")
             for f in found
         ]
 
     found = rnd["open_findings"]
     if stopped:
         held = [f for f in stopped["open_findings"] if f["priority"] == "P0"]
+        held = [f for f in held if "answered" not in f]
         checked = "reviewed again above" if ok else "no AI could check the new version"
         fixed = f"the code changed since; {checked}"
         answer = stopped.get("answer") or ("none" if rnd is stopped else fixed)
@@ -588,11 +593,19 @@ def main(argv: list[str] | None = None) -> int:
         if old and rnd["status"] != "reviewed":
             return report(old, path)  # better that review than none
         # Which blocker it is: not its line, which moves with every edit. One in other words stops once more.
-        same_as = ("priority", "file", "title")
-        answered = [f for r in rounds if r.get("answer") for f in r["open_findings"]]
-        known = [[f[k] for k in same_as] for f in answered if f["title"] != WITHHELD]
-        found = [f for f in rnd["open_findings"] if f["priority"] == "P0"]
-        blockers = [f for f in found if [f[k] for k in same_as] not in known]
+        known = {
+            (f["priority"], f["file"], f["title"]): f.get("answered") or r["answer"]
+            for r in rounds
+            if r.get("answer")
+            for f in r["open_findings"]
+            if f["title"] != WITHHELD
+        }
+        blockers = []
+        for f in (f for f in rnd["open_findings"] if f["priority"] == "P0"):
+            if answer := known.get((f["priority"], f["file"], f["title"])):
+                f["answered"] = answer
+            else:
+                blockers.append(f)
         # The review of a fix does not stop the push again.
         if blockers and not (last and last["findings"]):
             rnd.update(stopped=True, findings=blockers, recheck=key)
