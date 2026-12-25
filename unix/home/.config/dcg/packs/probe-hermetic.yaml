@@ -1,0 +1,29 @@
+schema_version: 1
+id: custom.probe_hermetic
+name: dotfiles-v2 Hermetic Probe Guardrail
+version: 1.0.0
+description: Refuses a "throwaway HOME" probe that overrides HOME without env -i, because absolute state variables still point at live harness and mise state (#1176).
+
+# Three incidents had one shape: a probe set HOME=<scratch> and nothing else, while CLAUDE_CONFIG_DIR (absolute in the
+# guest image), CODEX_HOME, XDG_*_HOME and MISE_*_DIR kept pointing at live state. It wrote about 69 skills into a
+# guest's live ~/.claude (2026-12-20), deleted ~/.local/bin/mise (2026-12-19) and orphaned 60 mise dotfiles entries
+# (2026-12-20). The rule matches HOME= as a command's environment prefix (at the start of a segment, or after other
+# NAME=value words, `export`, the wrappers `sudo`, `command`, `nohup`, `time`, `nice`, `xargs` and `timeout <n>`, or `env`
+# with options other than -i) and stays quiet when the line uses `env -i` /
+# `env --ignore-environment` or the sanctioned `probe:hermetic` task. Claude and Codex call dcg directly and agy goes
+# through agy-dcg-guard.py, so this one pack covers all three. Not matched: other wrappers and remote forms (`ssh pc HOME=x cmd`), `-e HOME=` (docker), XDG_CONFIG_HOME= and
+# other *_HOME names, and text inside quotes (dcg masks it, so `sh -c 'HOME=x cmd'` passes; a best-effort guard, not a
+# seal). Cases: tests/fixtures/dcg-cases/probe-hermetic.tsv.
+keywords:
+  - HOME=
+
+destructive_patterns:
+  - name: home-override-without-env-i
+    pattern: (?s)\A(?!.*?(?:\benv\s+(?:-\S+\s+)*?(?:-[A-Za-z]*i[A-Za-z]*|--ignore-environment)(?:\s|$)|probe:hermetic)).*?(?:\A|[;&|(\n])\s*(?:(?:export|sudo(?:\s+-\S+)*|command|nohup|time|nice(?:\s+-n)?(?:\s+-?[0-9]+)?|xargs(?:\s+-\S+)*|timeout(?:\s+-\S+(?:\s+[0-9]\S*)?)*\s+[0-9]\S*|env(?:\s+-[A-Za-z-]+(?:\s+[^\s=-][^\s=]*)?)*|[A-Za-z_][A-Za-z0-9_]*=\S*)\s+)*HOME=
+    severity: high
+    description: Blocking a HOME= override without env -i; absolute state variables would still reach live harness and mise state.
+    explanation: >-
+      Overriding HOME alone is not isolation: CLAUDE_CONFIG_DIR, CODEX_HOME, XDG_*_HOME and MISE_*_DIR keep
+      their live values, so the probe writes into the real ~/.claude, ~/.codex or mise state. Run it with
+      `mise run probe:hermetic -- <cmd>` (env -i, every home, XDG, harness and mise variable in one scratch dir,
+      and a before/after check of live state), or start it with `env -i` and set every state variable yourself.

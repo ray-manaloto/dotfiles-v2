@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+#MISE description="Run a probe command hermetically (env -i, scratch HOME, XDG, harness and mise state) and fail when live harness or mise state changed"
+#USAGE flag "--keep" help="Keep the scratch dir and print its path"
+#USAGE flag "--pass <name>" var=#true help="Also pass this variable through, for example HTTPS_PROXY (repeatable; never a home, XDG, harness or mise state variable)"
+#USAGE flag "--cwd <dir>" help="Run the command in this directory (default: a scratch work dir)"
+#USAGE flag "--self-test" help="Run the canary instead of a command: it writes through every state variable and fails if a write reached live state"
+#USAGE arg "[cmd]..." var=#true double_dash="required" help="The probe command and its arguments; put it after --"
+#
+# The one sanctioned way to probe an installer or a config tool (#1176). Overriding HOME alone is not isolation:
+# absolute variables such as CLAUDE_CONFIG_DIR (set by the guest image), CODEX_HOME, XDG_*_HOME and MISE_*_DIR still
+# point at live state, so a "throwaway HOME" probe wrote into a guest's live ~/.claude (2026-12-20), deleted
+# ~/.local/bin/mise (2026-12-19) and orphaned 60 mise dotfiles entries (2026-12-20). This task starts the command with
+# `env -i` and an allowlist: PATH (the toolset's real bin dirs first, mise shims dropped), TERM, LANG, LC_ALL, USER,
+# LOGNAME, SHELL and any --pass names. HOME, every XDG base dir, CLAUDE_CONFIG_DIR, CODEX_HOME, TMPDIR and every mise
+# config, data, state, cache and system dir point into one scratch dir. Before and after, it fingerprints a listed set of
+# live files and dir listings (not whole dirs: live sessions rewrite .claude.json and transcripts all the time) and fails
+# with exit 70 naming each that changed (a tripwire for the incident shapes, not proof of isolation: the env allowlist is
+# the isolation, and another process writing the same paths also trips it). Otherwise it exits with the command's status.
+# --self-test is the doctor row: its verdict is the canary alone, and a fingerprint change there is only reported.
+# Must run on macOS /bin/bash 3.2.
+# The dcg pack custom.probe_hermetic refuses a bare HOME= override and names this task.
+set -uo pipefail
+
+keep=false self_test=false cwd=""
+pass=()
+# mise hands a file task its raw arguments as well as usage_* variables; parse the raw ones so the command keeps its
+# exact words (usage_cmd is one joined string).
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--keep) keep=true ;;
+	--self-test) self_test=true ;;
+	--pass)
+		[ $# -ge 2 ] || {
+			echo "probe:hermetic: --pass needs a variable name" >&2; exit 2
+		}
+		pass+=("$2")
+		shift
+		;;
+	--pass=*) pass+=("${1#--pass=}") ;;
+	--cwd)
+		[ $# -ge 2 ] || {
+			echo "probe:hermetic: --cwd needs a directory" >&2; exit 2
+		}
+		cwd=$2
+		shift
+		;;
+	--cwd=*) cwd=${1#--cwd=} ;;
+	--)
+		shift; break
+		;;
+	*) break ;;
+	esac
+	shift
+done
+if [ "${self_test}" = true ] && [ $# -gt 0 ]; then
+	echo "probe:hermetic: --self-test takes no command" >&2
+	exit 2
+fi
+if [ "${self_test}" = false ] && [ $# -eq 0 ]; then
+	echo "probe:hermetic: give the probe command after --, or --self-test" >&2
+	exit 2
+fi
+for name in "${pass[@]+"${pass[@]}"}"; do
+	case "${name}" in
+	'' | *[!A-Za-z0-9_]* | [0-9]*)
+		echo "probe:hermetic: --pass ${name}: not a variable name" >&2
+		exit 2
+		;;
+	HOME | PATH | TMPDIR | XDG_* | *_HOME | *CONFIG_DIR* | *DATA_DIR* | *STATE_DIR* | *CACHE_DIR* | *CONFIG_FILE* | MISE_* | CLAUDE_* | CODEX_* | ANTIGRAVITY_* | GEMINI_* | ZCODE_* | OPENCODE_* | DOTFILES_*)
+		echo "probe:hermetic: --pass ${name}: home, XDG, harness and mise state variables always point into scratch" >&2
+		exit 2
+		;;
+	esac
+done
+
+live_home=${HOME:?probe:hermetic: HOME is unset}
+live_claude=${CLAUDE_CONFIG_DIR:-${live_home}/.claude}
+live_claude_json=${CLAUDE_CONFIG_DIR:-${live_home}}/.claude.json
+live_codex=${CODEX_HOME:-${live_home}/.codex}
+live_xdg_config=${XDG_CONFIG_HOME:-${live_home}/.config}
+live_xdg_data=${XDG_DATA_HOME:-${live_home}/.local/share}
+live_xdg_state=${XDG_STATE_HOME:-${live_home}/.local/state}
+live_xdg_cache=${XDG_CACHE_HOME:-${live_home}/.cache}
+live_mise_config=${MISE_CONFIG_DIR:-${live_xdg_config}/mise}
+live_mise_data=${MISE_DATA_DIR:-${live_xdg_data}/mise}
+live_mise_state=${MISE_STATE_DIR:-${live_xdg_state}/mise}
+
+# kind:path. file = content checksum; dir = sorted entry names; tree = checksum of every file below; keys = the
+# mcpServers names of a Claude state file.
+watched=(
+	"file:${live_claude}/settings.json"
+	"dir:${live_claude}/skills"
+	"dir:${live_claude}/agents"
+	"dir:${live_claude}/commands"
+	"file:${live_claude}/plugins/installed_plugins.json"
+	"file:${live_claude}/plugins/known_marketplaces.json"
+	"keys:${live_claude_json}"
+	"file:${live_codex}/config.toml"
+	"file:${live_codex}/hooks.json"
+	"dir:${live_codex}/skills"
+	"file:${live_mise_config}/config.toml"
+	"tree:${live_mise_state}/dotfiles"
+	"dir:${live_mise_data}/installs"
+	"dir:${live_home}/.agents/skills"
+	"dir:${live_home}/.local/bin"
+	"file:${live_home}/.gemini/antigravity-cli/settings.json"
+)
+
+fingerprint_one() {
+	local kind=${1%%:*} p=${1#*:}
+	case "${kind}" in
+	file) if [ -f "${p}" ]; then cksum <"${p}"; else echo absent; fi ;;
+	dir) if [ -d "${p}" ]; then find "${p}/" -mindepth 1 -maxdepth 1 | LC_ALL=C sort | cksum; else echo absent; fi ;;
+	tree) if [ -d "${p}" ]; then (cd "${p}" && find -L . -type f | LC_ALL=C sort | while IFS= read -r f; do
+		printf '%s ' "${f}"
+		cksum <"${f}"
+	done) | cksum; else echo absent; fi ;;
+	keys)
+		if [ ! -f "${p}" ]; then
+			echo absent
+		elif command -v jq >/dev/null 2>&1; then
+			jq -c '(.mcpServers // {}) | keys' "${p}" 2>/dev/null | cksum
+		else
+			python3 -I -B -c 'import json,sys; print(sorted((json.load(open(sys.argv[1])).get("mcpServers") or {})))' "${p}" 2>/dev/null | cksum
+		fi
+		;;
+	esac
+}
+
+fingerprint() {
+	local w
+	for w in "${watched[@]}"; do
+		printf '%s\t%s\n' "$(fingerprint_one "${w}")" "${w}"
+	done
+}
+
+scratch=$(mktemp -d /tmp/probe-hermetic.XXXXXXXX) || {
+	echo "probe:hermetic: mktemp failed" >&2; exit 2
+}
+if [ "${keep}" = true ]; then
+	echo "probe:hermetic: scratch kept at ${scratch}" >&2
+else
+	trap 'chmod -R u+w "${scratch}" 2>/dev/null; rm -rf "${scratch}"' EXIT
+fi
+h=${scratch}/home
+mkdir -p "${h}/.config" "${h}/.local/share" "${h}/.local/state" "${h}/.cache" "${h}/.claude" "${h}/.codex" "${scratch}/tmp" "${scratch}/work" "${scratch}/etc-mise" "${scratch}/share-mise"
+
+[ "${self_test}" = false ] && [ -n "${cwd}" ] || cwd=${scratch}/work
+cd "${cwd}" || {
+	echo "probe:hermetic: cannot enter ${cwd}" >&2
+	exit 2
+}
+
+# PATH: the --cwd toolset's real bin dirs (shims would resolve against the scratch MISE_DATA_DIR and find nothing),
+# then the caller's PATH without mise shims dirs.
+probe_path=""
+if command -v mise >/dev/null 2>&1; then
+	while IFS= read -r d; do
+		[ -n "${d}" ] && probe_path="${probe_path:+${probe_path}:}${d}"
+	done < <(MISE_AUTO_INSTALL=0 mise bin-paths 2>/dev/null)
+fi
+IFS=: read -r -a caller_path <<<"${PATH:-/usr/bin:/bin}"
+for d in "${caller_path[@]+"${caller_path[@]}"}"; do
+	case "${d}" in '' | */shims | [!/]*) continue ;; esac
+	probe_path="${probe_path:+${probe_path}:}${d}"
+done
+
+envv=(
+	"PATH=${probe_path}"
+	"HOME=${h}"
+	"TMPDIR=${scratch}/tmp"
+	"XDG_CONFIG_HOME=${h}/.config"
+	"XDG_DATA_HOME=${h}/.local/share"
+	"XDG_STATE_HOME=${h}/.local/state"
+	"XDG_CACHE_HOME=${h}/.cache"
+	"CLAUDE_CONFIG_DIR=${h}/.claude"
+	"CODEX_HOME=${h}/.codex"
+	"MISE_CONFIG_DIR=${h}/.config/mise"
+	"MISE_DATA_DIR=${h}/.local/share/mise"
+	"MISE_STATE_DIR=${h}/.local/state/mise"
+	"MISE_CACHE_DIR=${h}/.cache/mise"
+	"MISE_SYSTEM_CONFIG_DIR=${scratch}/etc-mise"
+	"MISE_SYSTEM_DATA_DIR=${scratch}/share-mise"
+	"MISE_AUTO_INSTALL=0"
+	"MISE_NOT_FOUND_AUTO_INSTALL=0"
+	"PROBE_HERMETIC=1"
+)
+for name in TERM LANG LC_ALL USER LOGNAME SHELL "${pass[@]+"${pass[@]}"}"; do
+	if [ -n "${!name+x}" ]; then envv+=("${name}=${!name}"); fi
+done
+
+if [ "${self_test}" = true ]; then
+	nonce="probe-canary-$$-${RANDOM}${RANDOM}"
+	# The canary writes one file through every state variable, then fails if any variable other than PATH still names
+	# a path under the live HOME.
+	# shellcheck disable=SC2016 # expands in the probe shell
+	set -- /bin/sh -c 'for d in "$CLAUDE_CONFIG_DIR" "$CODEX_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$MISE_DATA_DIR" "$MISE_STATE_DIR" "$HOME/.claude" "$HOME/.codex" "$HOME"; do mkdir -p "$d" && : >"$d/$1" || exit 1; done; if env | grep -v "^PATH=" | grep -F "=$2" >/dev/null; then echo "probe:hermetic: a variable still names the live HOME:" >&2; env | grep -v "^PATH=" | grep -F "=$2" | cut -d= -f1 >&2; exit 1; fi' canary "${nonce}" "${live_home}/"
+fi
+
+before=$(fingerprint)
+env -i "${envv[@]}" "$@"
+rc=$?
+after=$(fingerprint)
+
+if [ "${self_test}" = true ]; then
+	for d in "${live_claude}" "${live_codex}" "${live_xdg_config}" "${live_xdg_data}" "${live_xdg_state}" "${live_xdg_cache}" "${live_mise_data}" "${live_mise_state}" "${live_home}/.claude" "${live_home}/.codex" "${live_home}"; do
+		if [ -e "${d}/${nonce}" ]; then
+			echo "probe:hermetic: LEAK: the canary reached live ${d}/${nonce}" >&2
+			rm -f "${d}/${nonce}"
+			rc=70
+		fi
+	done
+	for d in "${h}/.claude" "${h}/.codex" "${h}/.config" "${h}/.local/share/mise" "${h}"; do
+		[ -e "${d}/${nonce}" ] || {
+			echo "probe:hermetic: the canary did not reach scratch ${d}" >&2
+			[ "${rc}" -ne 0 ] || rc=1
+		}
+	done
+fi
+
+if [ "${before}" != "${after}" ]; then
+	changed=$(diff <(printf '%s\n' "${before}") <(printf '%s\n' "${after}") | awk -F'\t' '/^[<>] / { print "  " $2 }' | LC_ALL=C sort -u)
+	if [ "${self_test}" = true ]; then
+		echo "probe:hermetic: note: listed live paths changed while the canary ran (another process; the canary decides):" >&2
+		printf '%s\n' "${changed}" >&2
+	else
+		echo "probe:hermetic: LIVE STATE CHANGED during the probe (command exit ${rc}; another process writing the same paths also shows here):" >&2
+		printf '%s\n' "${changed}" >&2
+		rc=70
+	fi
+fi
+if [ "${self_test}" = true ] && [ "${rc}" -eq 0 ]; then
+	echo "probe:hermetic: self-test ok (canary stayed in scratch; ${#watched[@]} live paths unchanged)"
+fi
+exit "${rc}"

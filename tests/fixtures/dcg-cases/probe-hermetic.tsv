@@ -1,0 +1,27 @@
+# Expected dcg verdicts for packs/probe-hermetic.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py.
+deny	HOME=/tmp/probe apm install -g	home-override-without-env-i
+deny	HOME=$(mktemp -d) mise dot apply	home-override-without-env-i
+deny	cd /tmp && HOME=/tmp/h packslip install	home-override-without-env-i
+deny	XDG_CONFIG_HOME=/tmp/h/.config HOME=/tmp/h apm install	home-override-without-env-i
+deny	env HOME=/tmp/h apm install	home-override-without-env-i
+deny	env -u CODEX_HOME HOME=/tmp/h codex exec x	home-override-without-env-i
+deny	export HOME=/tmp/h; apm install	home-override-without-env-i
+deny	T=$(mktemp -d); HOME=$T apm install	home-override-without-env-i
+deny	(HOME=/tmp/h apm install)	home-override-without-env-i
+allow	env -i PATH=/usr/bin:/bin HOME=/tmp/h CLAUDE_CONFIG_DIR=/tmp/h/.claude apm install
+allow	env --ignore-environment HOME=/tmp/h /bin/true
+allow	mise run probe:hermetic -- apm install -g
+allow	docker run --rm -e HOME=/home/dev img true
+allow	XDG_CONFIG_HOME=/tmp/c mise ls
+allow	CODEX_HOME=/tmp/c codex --version
+allow	echo "$HOME"
+allow	grep -n HOME= docs/x.md
+deny	timeout 60 env HOME=/tmp/h apm install -g	home-override-without-env-i
+deny	timeout -k 5 60 HOME=/tmp/h apm install	home-override-without-env-i
+deny	sudo HOME=/tmp/h apm install	home-override-without-env-i
+deny	command env HOME=/tmp/h apm install	home-override-without-env-i
+deny	nohup HOME=/tmp/h apm install	home-override-without-env-i
+deny	nice -n 10 HOME=/tmp/h apm install	home-override-without-env-i
+deny	time HOME=/tmp/h apm install	home-override-without-env-i
+allow	timeout 60 env -i PATH=/usr/bin HOME=/tmp/h apm install
+allow	timeout 60 mise run probe:hermetic -- apm install

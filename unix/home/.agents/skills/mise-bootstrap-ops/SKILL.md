@@ -14,6 +14,7 @@ metadata:
 
 ## 1. Linux Container Account & Phase 1a Ordering
 
+- Probe an installer or config tool (`apm`, `packslip`, `mise dot apply`) only with `mise run probe:hermetic -- <cmd>`; a HOME-only override still writes live state through absolute `CLAUDE_CONFIG_DIR`, `XDG_*` and `MISE_*` variables (#1176).
 - Run `container-prune-ubuntu` before `container` creates `dev (1000:1000)`
   (`mise` applies `Present` accounts before `Absent` accounts).
 - Omit `[bootstrap.groups.<user>]` on Ubuntu when removing a user whose

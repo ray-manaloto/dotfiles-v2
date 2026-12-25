@@ -28,3 +28,13 @@ description = "In guests, agy's onboarding cache is complete, so no theme picker
 run = '''for d in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do [ -d "$d" ] || continue; f="$HOME/.gemini/antigravity-cli/cache/onboarding.json"; if grep -Eq '"onboardingComplete": *true' "$f" 2>/dev/null && grep -Eq '"consumerOnboardingComplete": *true' "$f" 2>/dev/null; then exit 0; fi; echo "agy-guest-onboarding: $f is missing or does not mark onboarding complete; agy would show the theme picker and the pre-ticked Terms & Data Use screen" >&2; exit 1; done'''
 hint = "Open a new login shell in the guest (~/.config/agent-secrets/env.sh writes the onboarding cache), or run container:sync. Never click through the Terms & Data Use screen with the box ticked: data sharing is saved with the account."
 timeout = "15s"
+
+# #1176: a probe that overrode HOME only kept inheriting absolute state variables (CLAUDE_CONFIG_DIR in guests, any
+# XDG_* or MISE_* set by the caller) and wrote into live ~/.claude, ~/.local/bin and mise dotfiles state. This row runs
+# the sanctioned entry point's canary on every target: it writes one file through each state variable and fails when one
+# reaches a live dir or a listed live file changes. The dcg pack custom.probe_hermetic sends agents to the same task.
+[doctor.checks.probe-hermetic]
+description = "mise run probe:hermetic isolates a probe: its canary writes through CLAUDE_CONFIG_DIR, CODEX_HOME, every XDG base dir and the mise dirs, and nothing reaches live harness or mise state"
+run = 'mise -C ~ run -q --skip-tools probe:hermetic --self-test'
+hint = "Read the LEAK or LIVE STATE CHANGED lines: a leak means probe:hermetic (unix/home/.config/mise/tasks/probe/hermetic) no longer points that variable into scratch; fix the env allowlist there. Run probes with `mise run probe:hermetic -- <cmd>`, never with a bare HOME= override (#1176)."
+timeout = "60s"
