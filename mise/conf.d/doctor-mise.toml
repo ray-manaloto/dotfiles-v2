@@ -125,10 +125,11 @@ run = "python3 -I -B tasks/py/doctor_checks.py mise-prune-health"
 hint = "Repair each named receipt with `mise uninstall --all --yes <tool>@<version>` then `mise install <tool>@<version>`; preview the backlog with `mise run host:prune`. Details: `mise run doctor:explain mise-prune-health`."
 
 [doctor.checks.uv-env-integrity]
-description = "uv lockfile, environment packages, and locked dry-run sync pass offline checks"
+description = "uv.lock is current and the project .venv is consistent and in sync with it, checked offline"
 timeout = "60s"
 depends = "py-deps-fresh"
-run = "uv lock --check --offline && uv pip check && uv sync --locked --offline --dry-run"
+# UV_PYTHON (mise.toml) points a bare `uv pip check` at the global Python; `uv sync --dry-run` exits 0 on drift (#1381).
+run = "uv lock --check --offline && uv pip check --python .venv && uv sync --locked --offline --check"
 hint = "Run `mise deps uv` and `uv lock` to reconcile pyproject.toml, uv.lock, and .venv. Details: `mise run doctor:explain uv-env-integrity`."
 
 [doctor.checks.usage-lint]
