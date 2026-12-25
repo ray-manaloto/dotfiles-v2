@@ -335,7 +335,6 @@ exclude = ["*"]
 "~/.agents/skills/gh-watch-run" = { source = "gh-watch-run", mode = "symlink", main_checkout = true }
 "~/.agents/skills/gwscli" = { source = "gwscli", mode = "symlink", main_checkout = true }
 "~/.agents/skills/opencode-add-model" = { source = "opencode-add-model", mode = "symlink", main_checkout = true }
-"~/.agents/skills/opencode-savant-review" = { source = "opencode-savant-review", mode = "symlink", main_checkout = true }
 "~/.agents/skills/kaggle-cli" = { source = "kaggle-cli", mode = "symlink", main_checkout = true }
 "~/.agents/skills/last30days-browser-fallback" = { source = "last30days-browser-fallback", mode = "symlink", main_checkout = true }
 "~/.agents/skills/mise-bootstrap-ops" = { source = "mise-bootstrap-ops", mode = "symlink", main_checkout = true }
@@ -390,7 +389,11 @@ exclude = ["*"]
 "~/.config/opencode/AGENTS.md" = { main_checkout = true }
 "~/.config/opencode/agents/verification-altitude-reviewer.md" = { main_checkout = true }
 "~/.config/opencode/opencode.json/common" = { source = "assets/opencode/common.json", merge = true, permissions = "0600" }
-"~/.config/opencode/agents/savant.md" = { main_checkout = true }
+# Retired with the Savant review step (D250): plain `dot apply` leaves the link of a deleted entry dangling. The Claude
+# mirror is listed too because the Mac sync never runs `bootstrap:skills` (#1283). Delete all three once every target synced.
+"~/.agents/skills/opencode-savant-review" = { mode = "absent" }
+"~/.claude/skills/opencode-savant-review" = { mode = "absent" }
+"~/.config/opencode/agents/savant.md" = { mode = "absent" }
 "~/.config/pitchfork/config.toml" = { main_checkout = true }
 "~/.config/pitchfork/opencode-password.sh" = { main_checkout = true }
 "~/.config/pitchfork/mise-missing.sh" = { main_checkout = true }
