@@ -268,7 +268,7 @@ const runRoutes = (question, extra, phaseName, opts, externalQuestion) => {
         label: `route:${r.key}`,
         phase: phaseName,
         schema: ROUTE_SCHEMA,
-        ...(opts || {}),
+        ...opts,
       });
     }),
   );
@@ -375,6 +375,7 @@ const ledgerProof = ({
   controlBound,
 });
 // The route agent orders its evidence by relevance. Take one rank from every route before the next.
+// eslint-disable-next-line no-unused-vars -- not every workflow with this copied block calls it
 const routeHitsByRank = (ledger, limit) => {
   const okRows = ledger.filter((row) => row.status === "OK");
   const hits = [];
@@ -478,9 +479,9 @@ const M = {
   refute: "sonnet",
   adjudicate: "opus",
   critic: "sonnet",
-  ...(A.models || {}),
+  ...A.models,
 };
-const web = (s) => String(s).replace(/[\u0000-\u001f\u007f]+/g, " ");
+const web = (s) => String(s).replace(/\p{Cc}+/gu, " ");
 // A source address is an identity: keep it exact. Only display labels are truncated.
 const ref = (s) => web(s);
 const WEB_NOTE =

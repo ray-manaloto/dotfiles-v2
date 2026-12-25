@@ -241,7 +241,7 @@ const runRoutes = (question, extra, phaseName, opts, externalQuestion) => {
         label: `route:${r.key}`,
         phase: phaseName,
         schema: ROUTE_SCHEMA,
-        ...(opts || {}),
+        ...opts,
       });
     }),
   );
@@ -348,6 +348,7 @@ const ledgerProof = ({
   controlBound,
 });
 // The route agent orders its evidence by relevance. Take one rank from every route before the next.
+// eslint-disable-next-line no-unused-vars -- not every workflow with this copied block calls it
 const routeHitsByRank = (ledger, limit) => {
   const okRows = ledger.filter((row) => row.status === "OK");
   const hits = [];
