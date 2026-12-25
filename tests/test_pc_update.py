@@ -6,6 +6,7 @@ import argparse
 import importlib.util
 import io
 import json
+import os
 import re
 import signal
 import subprocess
@@ -974,6 +975,25 @@ def test_the_command_in_the_notice_starts_an_unscheduled_run(tmp_path):
     assert call.endswith(" - run --drain-cap-minutes 30")
 
 
+def test_a_restart_whose_effect_is_unknown_also_waits(pc):
+    pc.reboot.update(required=True, marker=True)
+    pc.night()
+    pc.reboot.update(required=False, marker=False, kernel_mismatch=None)
+    pc.boot = "boot-2"
+    pu.cmd_resume(None)
+    assert pc.last()["errors"][0]["code"] == "reboot-ineffective"
+
+
+def test_a_dry_run_does_not_replace_the_last_deferral(pc, monkeypatch):
+    monkeypatch.setattr(
+        pu,
+        "live_agent_containers",
+        lambda names: [{"container": "beta", "agents": ["claude"]}],
+    )
+    monkeypatch.setattr(pu, "record_deferral", lambda *a: pytest.fail("recorded"))
+    pu.cmd_run(_run_args(scheduled=True, dry_run=True))
+
+
 @pytest.mark.parametrize(
     ("last", "running", "red"),
     [
@@ -1023,12 +1043,19 @@ def test_the_doctor_row_shows_the_pause(monkeypatch, tmp_path, last, running, re
         )
     if running:
         (state / "run.json").write_text("{}")
+        (state / "verifying.json").write_text(str(os.getpid()))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("MISE_ENV", "linux,pc")
     monkeypatch.setattr(dc, "_live_host_skipped", lambda: False)
     found = dc.check_pc_updates_current(ROOT)
     assert any(pu.pause_note(None) in line for line in found) is red
     assert any(HELD in line for line in found) is not running
+    if running:  # the run died: run.json and its pid stay behind
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        (state / "verifying.json").write_text(str(dead.pid))
+        found = dc.check_pc_updates_current(ROOT)
+        assert any(HELD in line for line in found)
 
 
 class _Guests:

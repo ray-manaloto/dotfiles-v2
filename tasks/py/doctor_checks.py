@@ -10950,11 +10950,12 @@ PC_UPDATE_UNITS = {
     "pc-update-resume": "pc:update --resume",
 }
 PC_UPDATE_STATE = "cat ~/.local/state/dotfiles-v2/pc-update/detect.json"
-# {} when there is no report. While a run works (run.json) only that: its verification runs this check before it reports.
+# {} when there is no report, and while a run works (run.json): its verification runs this check before it reports.
+# `running` only while that verification lives: a dead run leaves run.json behind.
 PC_UPDATE_LAST = (
     "cd ~/.local/state/dotfiles-v2/pc-update; "
-    "if [ -e run.json ]; then echo '{\"running\": true}'; "
-    "elif [ ! -e last-report.json ]; then echo {}; else cat last-report.json; fi"
+    "if kill -0 $(cat verifying.json 2>/dev/null) 2>/dev/null; then echo '{\"running\": true}'; "
+    "elif [ -e run.json ] || [ ! -e last-report.json ]; then echo {}; else cat last-report.json; fi"
 )
 
 

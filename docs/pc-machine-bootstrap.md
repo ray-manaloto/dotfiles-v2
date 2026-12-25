@@ -602,12 +602,14 @@ pc's disk is encrypted, so a restart ends at a password prompt unless the boot i
 - **Needed:** Omarchy's `reboot-required` marker exists, or no package owns the running kernel's modules any more
   (`pacman -Qo`). When pacman cannot tell, that is not a reason to restart; the doctor row says so.
 - **Allowed:** there is exactly one boot image in `/boot/EFI/Linux`, it is for the installed kernel, it contains the
-  `encrypt` hook and `crypto_keyfile.bin`, and that key opens the disk (`cryptsetup open --test-passphrase`). The key is
-  only copied and unpacked in a private memory mount. Anything missing, doubled or unreadable means no.
+  `encrypt` hook and `crypto_keyfile.bin`, and that key opens the disk (`cryptsetup open --test-passphrase`). The start
+  options in the image and in every entry of `/boot/limine.conf` name exactly that disk (`cryptdevice=`) and no other key
+  (`cryptkey=`); Limine's win unless Secure Boot is on. The key is only copied and unpacked in a private memory mount.
+  Anything missing, doubled or unreadable means no.
 - Both are checked when a run starts and again right before the restart. While the answer is no, nothing is stopped for
   the restart, updates still run, and the report says `restart needed, held: <reason>`. A held restart does not make the run itself fail.
 - `mise run pc:update --plan` prints both answers and changes nothing.
-- If a restart is still needed after pc restarted, the run fails, so the next try waits 20 hours.
+- If a restart is still needed after pc restarted, or pacman cannot tell, the run fails, so the next try waits 20 hours.
 
 ### One root snapshot
 

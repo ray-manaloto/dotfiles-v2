@@ -205,13 +205,33 @@ def kernel_mismatch() -> bool | None:
 
 # As root: the one boot image is for the installed kernel ($1), and the key inside it opens the disk ($2). The key exists
 # only in a private memory mount that disappears with this shell: TMPDIR too, because lsinitcpio first copies the whole
-# image there. passphrase-only: a LUKS token must not open the disk instead of the key. Prints the reason for a no.
+# image there. passphrase-only: a LUKS token must not open the disk instead of the key. Limine hands the options of its
+# own entry to the image, and the image uses those inside it only without them or under Secure Boot (systemd-stub,
+# settle_command_line): every line must unlock this disk with the default key file. Prints the reason for a no.
 RESTART_PROOF = r"""
 no() { echo "$1"; exit 1; }
 set -- "$1" "$2" /boot/EFI/Linux/*.efi
 [ $# -eq 3 ] && [ -f "$3" ] || no "not exactly one boot image"
-version=$(bootctl kernel-inspect "$3" | sed -n 's/^ *Version: *//p')
+info=$(bootctl kernel-inspect "$3")
+version=$(echo "$info" | sed -n 's/^ *Version: *//p')
 [ "$version" = "$1" ] || no "the boot image has kernel ${version:-unknown}, installed is $1"
+image=$(echo "$info" | sed -n 's/^ *Cmdline: *//p')
+limine=$(sed -n 's/^ *cmdline: *//Ip' /boot/limine.conf)
+[ -n "$image" ] && [ -n "$limine" ] || no "the start options cannot be read"
+set -f
+printf '%s\n' "$image" "$limine" | while read -r line; do
+  disk=
+  for word in $line; do
+    case $word in
+      cryptkey=*) no "the start options take the key from somewhere else (cryptkey=)" ;;
+      cryptdevice=*) disk="$disk ${word#cryptdevice=}" ;;
+    esac
+  done
+  case ${disk# } in "" | *" "*) no "the start options do not name exactly one disk (cryptdevice=)" ;; esac
+  disk=${disk# } disk=${disk%%:*}
+  case $disk in *=*) disk=$(findfs "$disk" 2>/dev/null) ;; esac
+  [ -n "$disk" ] && [ "$(readlink -f "$disk")" = "$(readlink -f "$2")" ] || no "the start options unlock another disk"
+done || exit 1
 mount -t tmpfs -o mode=0700 none /mnt && cd /mnt || no "no private memory mount"
 TMPDIR=/mnt lsinitcpio -x --cpio "$3" >/dev/null 2>&1 || no "the boot image cannot be read"
 [ -f hooks/encrypt ] || no "the boot image has no encrypt hook"
@@ -463,7 +483,7 @@ def record_deferral(state: dict, detail: str) -> None:
 
 def evaluate_state(state, now_s: int, running: bool = False) -> list[str]:
     """Doctor logic: every reason the pc is not current. An empty list is green. A held restart does not count while a
-    run works: its own verification reads this, and a good update must not end as failed for it."""
+    run verifies itself: it reads this, and a good update must not end as failed for it."""
     if not isinstance(state, dict) or state.get("kind") != "detect":
         return [
             "no detector state: the pc-update detector has never run (apply it with `mise run pc:apply-system --apply`)"
@@ -981,6 +1001,8 @@ def verification(report: dict, checkout: str) -> None:
             "--no-save",
         ],
     }
+    # The doctor row excuses a held restart only while this process lives; a leftover run.json proves nothing.
+    write_json(os.path.join(STATE_DIR, "verifying.json"), os.getpid())
     for name, argv in commands.items():
         rc, out = sh(argv, timeout=900, env={**os.environ, "MISE_YES": "1"})
         report["verification"][name] = {
@@ -988,6 +1010,7 @@ def verification(report: dict, checkout: str) -> None:
             "tail": " | ".join(out.strip().splitlines()[-4:])[:400],
         }
         step(report, name, "ok" if rc == 0 else "failed", f"exit {rc}")
+    os.unlink(os.path.join(STATE_DIR, "verifying.json"))
 
 
 def failed_verification_note(report: dict) -> str:
@@ -1321,7 +1344,8 @@ def cmd_run(args) -> int:
         if busy or guests:
             why = f"runner job active on: {', '.join(busy) or 'none'}; busy guests: {busy_text(guests)}"
             step(report, "scheduled", "skipped", f"{why}; retried at the next slot")
-            record_deferral(state, why)
+            if not args.dry_run:
+                record_deferral(state, why)
             report["outcome"] = "deferred"
             ret(
                 report,
@@ -1456,10 +1480,13 @@ def cmd_resume(args) -> int:
     else:
         fail(report, "docker-unavailable", "docker did not answer within 5 minutes")
     restore(report)
-    if reboot_state(int(time.time()))["required"]:
+    after = reboot_state(int(time.time()))
+    if after["required"] or after["kernel_mismatch"] is None:
         # A failure waits 20 hours: without it pc would restart again every 30 minutes for the same reason.
         fail(
-            report, "reboot-ineffective", "pc restarted, but a restart is still needed"
+            report,
+            "reboot-ineffective",
+            f"pc restarted, but: {reboot_reason(after)}",
         )
     refresh_detect(report)
     verification(report, checkout_dir())
