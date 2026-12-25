@@ -941,12 +941,20 @@ STUBS = {
         (SNAPSHOT, f"{SNAPSHOT}\n\tCmdline: quiet", "exactly one disk"),
         (SNAPSHOT, f"{SNAPSHOT} cryptkey=rootfs:/x", "somewhere else"),
         (SNAPSHOT, SNAPSHOT.replace("=pc:", "=other:"), "another disk"),
+        (SNAPSHOT, SNAPSHOT.replace(": ", ": quiet # "), "quotes or a comment"),
+        (SNAPSHOT, f'{SNAPSHOT} x="a b"', "quotes or a comment"),
+        (SNAPSHOT, SNAPSHOT + " x" * 2000, "too long"),
+        ("timeout: 1", "timeout: 1\n\0", "damaged"),
+        ("b2sum", "exit 1", "cannot be computed"),
+        ("ls", "exit 1", "boot variables"),
+        ("ls", "", "boot variables"),
         (SNAPSHOT, SNAPSHOT.replace(":root:", ":cryptroot:"), "another name"),
         (SNAPSHOT, SNAPSHOT.replace("root=/dev/mapper/root", ""), "another name"),
         (SNAPSHOT, f"{SNAPSHOT} root=/dev/sda2", "another name"),
         ("file", "boot/EFI/limine/limine.conf", "one limine.conf"),
         ("file", "boot/limine/Limine.conf", "one limine.conf"),
         ("file", "efivars/LoaderEntryOneShot-4a67", "its own entry"),
+        ("file", "efivars/BootNext-8be4", "its own entry"),
         ("file", "efivars/LoaderConfigTimeoutOneShot-4a67", "its own entry"),
     ],
 )
@@ -956,17 +964,18 @@ def test_the_restart_proof_reads_limine_conf_as_limine_does(tmp_path, old, new, 
     if old == "file":
         (tmp_path / new).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / new).touch()
-    else:
+    elif old not in ("b2sum", "ls"):
         assert old in LIMINE
         text = LIMINE.replace(old, new, 1)
     for folder in ("bin", "mnt", "efivars", "boot/EFI/Linux"):
         (tmp_path / folder).mkdir(parents=True, exist_ok=True)
-    for name, body in STUBS.items():
+    stubs = STUBS | ({old: new} if old in ("b2sum", "ls") else {})
+    for name, body in stubs.items():
         (tmp_path / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
         (tmp_path / "bin" / name).chmod(0o755)
     disk = tmp_path / "disk"
-    for file in (disk, tmp_path / "boot/EFI/Linux/omarchy.efi"):
-        file.touch()
+    for file in ("disk", "boot/EFI/Linux/omarchy.efi", "efivars/LoaderInfo-4a67"):
+        (tmp_path / file).touch()
     (tmp_path / "boot/limine.conf").write_text(text, encoding="utf-8")
     proof = pu.RESTART_PROOF
     for path in ("/sys/firmware/efi/efivars", "/boot", "/mnt"):

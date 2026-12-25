@@ -218,8 +218,13 @@ version=$(echo "$info" | sed -n 's/^ *Version: *//p')
 [ "$version" = "$1" ] || no "the boot image has kernel ${version:-unknown}, installed is $1"
 image=$(echo "$info" | sed -n 's/^ *Cmdline: *//p')
 [ "$(find /boot -iname limine.conf)" = /boot/limine.conf ] || no "not exactly one limine.conf"
-[ -d /sys/firmware/efi/efivars ] || no "the boot variables cannot be read"
-[ -z "$(find /sys/firmware/efi/efivars -name 'Loader*OneShot-*')" ] || no "the next start has its own entry or timeout"
+vars=$(ls /sys/firmware/efi/efivars) || no "the boot variables cannot be read"
+case $vars in
+  *Loader*OneShot-* | *BootNext-*) no "the next start has its own entry or timeout" ;;
+  *LoaderInfo-*) ;; # Limine always sets it: without it the folder is not mounted
+  *) no "the boot variables cannot be read" ;;
+esac
+tr -d '\000' </boot/limine.conf | cmp -s - /boot/limine.conf || no "limine.conf is damaged"
 # Prints the path of the entry that starts by default, then the start options of every entry.
 conf=$(awk '
   function no(why) { print "limine.conf: " why; bad = 1; exit 1 }
@@ -257,10 +262,14 @@ set -f
 # Limine waits for a key when the checksum after # is not the one of the image.
 path="boot():/EFI/Linux/${3##*/}"
 start=$(printf '%s\n' "$conf" | sed q)
-[ "$start" = "$path" ] || [ "$start" = "$path#$(b2sum <"$3" | cut -d' ' -f1)" ] ||
+sum=$(b2sum <"$3") || no "the checksum of the boot image cannot be computed"
+[ "$start" = "$path" ] || [ "$start" = "$path#${sum%% *}" ] ||
   no "the default entry does not start this boot image, or its checksum is old"
 printf '%s\n' "$image" "$limine" | while read -r line; do
   disk= root=
+  # Limine cuts a longer line. The image reads quoted words as one and nothing after a word that starts with #.
+  case $line in *[\"\']* | \#* | *[[:space:]]\#*) no "the start options have quotes or a comment" ;; esac
+  [ ${#line} -lt 4000 ] || no "the start options are too long"
   for word in $line; do
     case $word in
       cryptkey=*) no "the start options take the key from somewhere else (cryptkey=)" ;;
