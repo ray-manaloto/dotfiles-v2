@@ -425,7 +425,7 @@ PRIVATE_READ_TOKENS = {"ray-manaloto/herdr-mods": "DEPS_UPGRADE_HERDR_MODS_TOKEN
 
 def _commit_pattern(repo):
     if repo == "ray-manaloto/hk-config":
-        return r"(https://raw\.githubusercontent\.com/ray-manaloto/hk-config/)([0-9a-f]{40})(/)"
+        return r"(hk:/git/github\.com/ray-manaloto/hk-config@)([0-9a-f]{40})(/)"
     return rf'("{re.escape(repo)}@)([0-9a-f]{{40}})(")'
 
 
