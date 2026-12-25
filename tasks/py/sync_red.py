@@ -294,14 +294,25 @@ def notify_red(
     if status != "failed":
         return "not red"
     rows = [lockstep_sync.read_json(p) or {} for p in (state / "receipts").glob("*")]
+    # Only since the last good sync: a crash before the commit is known always records "unknown".
+    good_ns = max(
+        (
+            r.get("finished_unix_ns", 0)
+            for r in rows
+            if (r.get("ref"), r.get("status")) == ("main", "ok")
+            and not r.get("explicit_targets")
+        ),
+        default=0,
+    )
     tries = sum(
         (r.get("ref"), r.get("sha"), r.get("status")) == ("main", sha, "failed")
         for r in rows
+        if r.get("finished_unix_ns", 0) > good_ns
     )
     if tries < 2:
         return "first failure"
     why = first_errors(receipt) or ["the sync itself stopped, see `mise run sync:red`"]
-    text = f"The sync of main failed twice at {sha[:12]}. {'; '.join(why)}"
+    text = f"The sync of main failed twice (commit {sha[:12]}). {'; '.join(why)}"
     return tell_owner.report("sync-main", sha, text, send)
 
 

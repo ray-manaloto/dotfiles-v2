@@ -29,7 +29,9 @@ HW_NOTIFY = "/usr/local/sbin/hw-notify"
 ROUTE = f"test -x {HW_NOTIFY} && sudo -n test -s /etc/hw-watch/ntfy-topic"
 QUIET_SECONDS = 6 * 3600
 GAP_SECONDS = 3 * 3600
-# snapshot-canary.yml is left out: it fails now and then and keeps its own tracking issue.
+SENDING = "being sent\n"
+# snapshot-canary.yml is left out: it fails now and then and keeps its own tracking issue. An hour that mise-upgrade.yml
+# skips (MISE_UPGRADE_EVERY_HOURS above 1, unset today) would count as a good run here.
 WORKFLOWS = ("mise-upgrade.yml", "health.yml", "apt-bump.yml")
 RUNS = (
     "https://api.github.com/repos/ray-manaloto/dotfiles-v2/actions/workflows/{}/runs"
@@ -80,7 +82,8 @@ def tell(text: str) -> str:
 def report(key: str, bad: str, text: str, send: Callable[[str], str] = tell) -> str:
     """One message per new `bad` value of `key`; an empty `bad` means good again. An undelivered one is retried.
 
-    `<key>.unsent` marks a message that did not reach the phone, until one does or the trouble is over."""
+    `<key>.unsent` marks a message that did not reach the phone, until one does or the trouble is over. It is written
+    before the send, so a send that is cut off is repeated instead of lost."""
     unsent = notices() / f"{key}.unsent"
     with (notices() / f"{key}.told").open("a+", encoding="utf-8") as fh:
 
@@ -92,15 +95,19 @@ def report(key: str, bad: str, text: str, send: Callable[[str], str] = tell) -> 
         fcntl.flock(fh, fcntl.LOCK_EX)
         fh.seek(0)
         told = fh.read()
+        if bad and unsent.is_file() and unsent.read_text(encoding="utf-8") == SENDING:
+            told = ""  # the last send was cut off: nobody was told
         if told == bad:
             if not bad:
                 unsent.unlink(missing_ok=True)
             return "nothing new"
+        if bad:
+            unsent.write_text(SENDING, encoding="utf-8")
         mark(bad)  # first: a full disk must not repeat a delivered message
         outcome = send(text) if text else "sent"
         if outcome.startswith("not sent"):
             mark(told)
-        if outcome == "sent":
+        if outcome == "sent" or not bad:
             unsent.unlink(missing_ok=True)
         else:
             unsent.write_text(outcome + "\n", encoding="utf-8")

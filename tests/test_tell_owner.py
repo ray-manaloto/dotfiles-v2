@@ -40,6 +40,22 @@ def test_an_unsent_mark_lasts_until_delivery_or_the_end_of_the_trouble():
     assert step("b", "sent") == ("sent", False)
 
 
+def test_a_send_that_is_cut_off_is_repeated():
+    def killed(_: str) -> str:
+        raise SystemExit(143)
+
+    with pytest.raises(SystemExit):
+        to.report("k", "a", "text", killed)
+    assert (to.notices() / "k.unsent").exists()
+    assert to.report("k", "a", "text", lambda _: "not sent: x") == "not sent: x"
+    assert to.report("k", "a", "text", lambda _: "sent") == "sent"
+    assert to.report("k", "a", "text", lambda _: "never") == "nothing new"
+    # an undelivered "good again" leaves no mark: the trouble is over, the next good sync repeats it
+    assert to.report("k", "", "good", lambda _: "not sent: x") == "not sent: x"
+    assert not (to.notices() / "k.unsent").exists()
+    assert to.report("k", "", "good", lambda _: "sent") == "sent"
+
+
 def test_a_message_is_not_sent_when_its_mark_cannot_be_written(monkeypatch):
     (to.notices() / "k.told").mkdir()
     with pytest.raises(OSError):

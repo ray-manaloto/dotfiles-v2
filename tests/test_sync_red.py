@@ -241,6 +241,17 @@ def test_the_owner_hears_the_second_failure_of_a_commit_once_and_the_recovery(tm
     assert sr.notify_red(green, state, send) == "nothing new" and len(sent) == 2
 
 
+def test_failures_before_a_good_sync_do_not_count(tmp_path):
+    """A crash before the commit is known records sha "unknown", so two of them can be unrelated."""
+    crash = {**receipt("r3", "failed", 3), "sha": "unknown", "error": "x"}
+    old = {**crash, "run_id": "r1", "finished_unix_ns": 1}
+    state = seed(tmp_path, old, receipt("r2", "ok", 2, **BASE_OK), crash)
+    assert sr.notify_red(crash, state, lambda _: "sent") == "first failure"
+    again = {**crash, "run_id": "r4", "finished_unix_ns": 4}
+    (state / "receipts" / "r4.json").write_text(json.dumps(again))
+    assert sr.notify_red(again, state, lambda _: "sent") == "sent"
+
+
 def test_a_newer_failure_replaces_the_old_red_run(tmp_path):
     both = {**receipt("r2", "failed", 2, pc="failed"), "error": "discovery failed"}
     state = seed(tmp_path, receipt("r1", "failed", 1, mac="failed"), both)
