@@ -739,7 +739,7 @@ mode = "0755"
 mode = "0700"
 
 [tasks.bootstrap]
-description = "Install idempotent native AI harness CLIs"
+description = "Install idempotent native AI harness CLIs and mise's zsh completion stubs"
 depends = [
   "bootstrap:claude",
   "bootstrap:codex",
@@ -755,6 +755,7 @@ depends = [
   "bootstrap:skills",
   "bootstrap:worktree-root",
   "bootstrap:agy-pwf",
+  "bootstrap:zsh-completions",
 ]
 
 [settings]

@@ -24,7 +24,8 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
 
 Targets (each runs: optional `*:up`, the sync steps, then its own `env:doctor --target <t>`; the union of the
 five per-target doctors is `env:doctor --target all`, and a held pc is never touched by it):
-mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
+mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted,
+then `bootstrap:zsh-completions`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
 vm (`vm:sync`).
 proj-<repo> (a dynamic class: every running `proj-*` guest on pc, discovered per run and synced in place with
 `container:sync --project`, then `mise doctor project` inside it; never recreated, volumes never touched; one failing
@@ -444,6 +445,19 @@ def target_plan(
                         "--apply",
                         "--strict",
                         str(main_root),
+                    ],
+                ),
+                # This target runs no `mise bootstrap`, so the bootstrap task that installs mise's zsh completion stubs
+                # (the other targets get it from `--only ...,task`) runs here after the dotfiles apply, which renders the
+                # zsh config that loads them (#1131). Idempotent. A failure only warns, as in land-after: missing tab
+                # completions must not skip the steps below, and the doctor check zsh-completion-stubs reports them.
+                (
+                    "zsh-completions",
+                    [
+                        "bash",
+                        "-c",
+                        'mise -C "$HOME" run -q bootstrap:zsh-completions </dev/null'
+                        " || echo 'WARN bootstrap:zsh-completions failed' >&2",
                     ],
                 ),
                 # Restart the pitchfork supervisor only when it runs another pitchfork than the installed one (this target

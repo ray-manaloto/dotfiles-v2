@@ -12,6 +12,12 @@ timeout = "180s"
 run = "python3 -I -B tasks/py/doctor_checks.py host-hygiene"
 hint = "Run `mise run host:prune --apply` and `mise run bootstrap:skills` to clear stale host residue. A plugin reported with versions remaining is kept by host:prune: remove those versions as the message says. Details: `mise run doctor:explain host-hygiene`."
 
+[doctor.checks.zsh-completion-stubs]
+description = "mise's own zsh completion stubs for mise, fnox, gh, hk and pitchfork are installed in $XDG_DATA_HOME/zsh/site-functions; live host only"
+run = 'if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ]; then echo "SKIP: host check (CI or DOTFILES_DOCTOR_SCOPE=repo)"; else mise run -q bootstrap:zsh-completions --check; fi'
+timeout = "60s"
+hint = "Run `mise run bootstrap:zsh-completions` (the bootstrap task runs it on every sync; a file mise did not write is refused: inspect it first). Details: `mise run doctor:explain zsh-completion-stubs`."
+
 [doctor.checks.disk-pressure]
 description = "This host's data volume is under the fleet registry thresholds (warn at 85%, fail at 95%); live host only"
 run = "sh tasks/py/host_check.sh mise run fleet:status --target host --check disk"

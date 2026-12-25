@@ -22,6 +22,10 @@ if [[ ${2:-} != --doctor-only ]]; then
 		# Trust managed pinned Codex plugin hooks and the repo-declared user hooks (D37, D103); leave every other modified/untrusted hook for explicit review.
 		(cd "${HOME}" && mise -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null) ||
 			echo "pr:land: WARNING: codex:hook-trust --repair --managed-plugins-only failed; run 'mise run codex:hook-trust --check'" >&2
+		# mise's zsh completion stubs (#1131) come from the bootstrap task, which a Mac host never runs: install them before
+		# the live doctor below checks them (zsh-completion-stubs). Idempotent.
+		(cd "${HOME}" && mise -C "${HOME}" run -q bootstrap:zsh-completions </dev/null) ||
+			echo "pr:land: WARNING: bootstrap:zsh-completions failed; run 'mise run bootstrap:zsh-completions'" >&2
 
 		# Every OS and guest (#869, owner ruling 2026-12-20; the Darwin-only gate from #975 fixed a Mac host-hygiene
 		# failure and had no Linux reason). The landed worktree's config is gone, so forget it and every other missing
