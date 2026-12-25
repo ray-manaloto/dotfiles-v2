@@ -205,7 +205,7 @@ def kernel_mismatch() -> bool | None:
 
 # As root: the one boot image is for the installed kernel ($1), and the key inside it opens the disk ($2). The key exists
 # only in a private memory mount that disappears with this shell: TMPDIR too, because lsinitcpio first copies the whole
-# image there. Prints the reason when the answer is no.
+# image there. passphrase-only: a LUKS token must not open the disk instead of the key. Prints the reason for a no.
 RESTART_PROOF = r"""
 no() { echo "$1"; exit 1; }
 set -- "$1" "$2" /boot/EFI/Linux/*.efi
@@ -216,7 +216,7 @@ mount -t tmpfs -o mode=0700 none /mnt && cd /mnt || no "no private memory mount"
 TMPDIR=/mnt lsinitcpio -x --cpio "$3" >/dev/null 2>&1 || no "the boot image cannot be read"
 [ -f hooks/encrypt ] || no "the boot image has no encrypt hook"
 [ -f crypto_keyfile.bin ] || no "the boot image has no disk key"
-cryptsetup open --test-passphrase --key-file crypto_keyfile.bin "$2" >/dev/null 2>&1 ||
+cryptsetup open --test-passphrase --token-type passphrase-only --key-file crypto_keyfile.bin "$2" >/dev/null 2>&1 ||
   no "the key in the boot image does not open the disk"
 """
 
