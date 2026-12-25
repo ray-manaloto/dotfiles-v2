@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-#MISE description="Independent pre-push review of the current branch (one Codex pass that blocks on P0/P1, or one advisory Claude /code-review pass; tree-keyed receipt, 3-round cap); pr:ship runs both before the push"
+#MISE description="Independent pre-push review of the current branch by the AI with allowance left; only a proven review counts, and only a blocker stops, once (exit 3). pr:ship runs it before the push"
 #USAGE flag "--base <branch>" help="Branch the PR targets (default: .shipkit.toml base_branch, else main)"
 #USAGE flag "--repo <dir>" help="Worktree of the repository being shipped" default="."
-#USAGE flag "--reviewer <reviewer>" help="Which pass runs; each keeps its own receipt" default="codex" {
-#USAGE   choices "codex" "claude"
-#USAGE }
+#USAGE flag "--answer <why>" help="Why the blocker of the last stop is wrong"
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-args=(--repo "${usage_repo:-.}" --reviewer "${usage_reviewer:-codex}")
+args=(--repo "${usage_repo:-.}" --answer "${usage_answer:-}")
 [[ -n ${usage_base:-} ]] && args+=(--base "${usage_base}")
 exec python3 -I -B "${here}/../py/prepush_review.py" "${args[@]}" </dev/null

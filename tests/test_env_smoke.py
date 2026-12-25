@@ -208,11 +208,14 @@ def test_a_window_without_a_readable_number_is_never_a_yes() -> None:
     agy = _agy_reply(1, 1)
     del agy["command"]["data"]["groups"][0]["buckets"][0]["remaining_fraction"]
     contradicting = _claude_usage(9) | {"rate_limits_available": False}
+    empty_claude = _claude_usage(9)
+    empty_claude["rate_limits"]["five_hour"] = {}
     empty_window = _codex_result()
     empty_window["rateLimitsByLimitId"]["codex"]["secondary"] = {}
     for reading in (
         quota.parse_claude_usage(claude, now=NOW),
         quota.parse_claude_usage(contradicting, now=NOW),
+        quota.parse_claude_usage(empty_claude, now=NOW),
         quota.parse_codex_rate_limits(codex, now=NOW),
         quota.parse_codex_rate_limits(empty_window, now=NOW),
         quota.parse_agy_usage(agy, now=NOW)[0],

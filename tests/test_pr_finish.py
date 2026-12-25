@@ -187,7 +187,7 @@ case "$*" in
   "api graphql"*)
     if [ -e "$FX/merged" ] && [ -e "$FX/queued-result.json" ]; then cat "$FX/queued-result.json"
     else cat "$FX/graphql.json"; fi ;;
-  "pr ready"*) exit 0 ;;
+  "pr ready"*|"pr comment"*) exit 0 ;;
   "event listen"*) exit 8 ;;
   "pr checks"*) cat "$FX/checks.json" ;;
   "api"*"/contents/.shipkit.toml?ref=main") cat "$FX/main-shipkit.toml" ;;
@@ -766,6 +766,10 @@ def test_no_ai_record_needs_no_openai_or_learn_override(tmp_path):
     assert finish(f).returncode == 1 and not merged(f)
     (f.main / ".git/prepush-review").mkdir(parents=True)
     record = f.main / f".git/prepush-review/no-ai-{f.sha}.json"
+    for broken in ("{", "[]", json.dumps({"commit": f.sha})):
+        record.write_text(broken)
+        r = finish(f)
+        assert r.returncode == 1 and f"no-ai-{f.sha}.json" in r.stderr, r.stderr
     record.write_text(json.dumps({"commit": "0" * 40, "reason": "quota is empty"}))
     assert finish(f).returncode == 1 and not merged(f)
     record.write_text(json.dumps({"commit": f.sha, "reason": "quota is empty"}))
@@ -779,6 +783,22 @@ def test_no_ai_record_needs_no_openai_or_learn_override(tmp_path):
     assert "[high] a.py:3" in r.stdout  # shown, never blocking
     assert "pr:land --pr 9 --skip-learn-check" in f.log()
     assert "learn:record-review" not in f.log() and "dispatches" not in f.log()
+
+
+def test_the_review_before_the_push_is_printed(tmp_path):
+    f = make_fx(tmp_path)
+    said = [
+        {"id": n, "user": {"login": "o"}, "body": f"<!-- pr-review:{sha} -->\n{text}\n"}
+        for n, sha, text in (
+            (1, "0" * 40, "an earlier commit"),
+            (2, f.sha, "- [P1] `a.py:4` x"),
+        )
+    ]
+    f.put("issues.json", said)
+    r = finish(f, *NO_NEW, "--dry-run")
+    assert "- [P1] `a.py:4` x" in r.stdout and "an earlier commit" not in r.stdout, (
+        r.stderr
+    )
 
 
 def test_openai_missing_run_refuses_then_skip_works(tmp_path):

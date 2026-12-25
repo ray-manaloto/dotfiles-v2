@@ -11,13 +11,12 @@ repo_root="$(cd "${script_dir}/../.." && pwd -P)"
 lib_dir="${repo_root}/unix/home/.config/mise/lib"
 venv_py="${repo_root}/.venv/bin/python"
 if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
-	common_dir="$(git -C "${repo_root}" rev-parse --git-common-dir 2>/dev/null || true)"
+	git_root="${repo_root}"
+	# The pinned copy that pr:ship runs from has no .git: ask through the launcher, a managed link into the main checkout.
+	[[ -e ${repo_root}/.git ]] || git_root="$(dirname "$(readlink -f "${HOME}/.local/bin/dotfiles-sanctioned" 2>/dev/null || echo /)")"
+	common_dir="$(git -C "${git_root}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 	if [[ -n ${common_dir} ]]; then
-		if [[ ${common_dir} == /* ]]; then
-			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
-		else
-			common_root="$(cd "${repo_root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
-		fi
+		common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
 		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
 			venv_py="${common_root}/.venv/bin/python"
 		fi

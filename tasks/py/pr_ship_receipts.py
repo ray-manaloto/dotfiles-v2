@@ -698,8 +698,14 @@ def draft_receipt_error(
 ) -> str:
     """Verify the Stage 1 report and its review route at promotion and merge."""
     waived = no_ai_record(common, head)
-    if waived.exists() and json.loads(waived.read_bytes())["commit"] == head:
-        return ""
+    if waived.exists():
+        try:
+            if json.loads(waived.read_bytes())["commit"] == head:
+                return ""
+        except (ValueError, LookupError, TypeError):
+            return (
+                f"unreadable --no-ai record {waived.name}: run the same pr:ship again"
+            )
     receipts = load_receipts(common)
     head = stage_source(root, receipts, head, base)
     entry = receipts.get(head, {})
@@ -932,7 +938,9 @@ def main() -> int:
         path = no_ai_record(Path(common), head)
         path.parent.mkdir(parents=True, exist_ok=True)
         at = datetime.now(timezone.utc).isoformat()
-        path.write_text(json.dumps({"commit": head, "reason": reason, "at": at}))
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"commit": head, "reason": reason, "at": at}))
+        tmp.replace(path)
         return 0
     bases = [args.base] if args.base is not None else ["main", "master"]
     for name in bases:
