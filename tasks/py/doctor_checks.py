@@ -6917,7 +6917,15 @@ def _hk_user_config_error(pkl: str, env: Mapping[str, str]) -> str:
         return ""
     try:
         out = subprocess.run(
-            [pkl, "eval", "-f", "json", str(path)],
+            [
+                pkl,
+                "eval",
+                "-f",
+                "json",
+                "--external-module-reader",
+                "hk=hk read",
+                str(path),
+            ],
             capture_output=True,
             text=True,
             check=False,
@@ -7327,9 +7335,11 @@ def regenerate_inert_baseline(
     if not re.fullmatch(r"\d+\.\d+\.\d+", hk_version):
         raise RuntimeError(f"not a plain hk version: {hk_version!r}")
     pkg = f"package://github.com/jdx/hk/releases/download/v{hk_version}/hk@{hk_version}"
+    # The running hk serves its own modules without a download; only another version needs its package.
+    base = "hk:/" if hk_version == _installed_hk_version() else f"{pkg}#/"
     src = (
-        f'amends "{pkg}#/Config.pkl"\n'
-        f'import "{pkg}#/Builtins.pkl"\n'
+        f'amends "{base}Config.pkl"\n'
+        f'import "{base}Builtins.pkl"\n'
         f'hooks {{ ["pre-push"] {{ steps {{ ["probe"] = {GATE_BASELINE_STEP_BASE[step]} {{{GATE_BASELINE_STEP_PKL[step]}}} }} }} }}\n'
     )
     with tempfile.TemporaryDirectory() as tmp:
@@ -7337,7 +7347,15 @@ def regenerate_inert_baseline(
         probe.write_text(src, encoding="utf-8")
         try:
             out = subprocess.run(
-                [pkl, "eval", "-f", "json", str(probe)],
+                [
+                    pkl,
+                    "eval",
+                    "-f",
+                    "json",
+                    "--external-module-reader",
+                    "hk=hk read",
+                    str(probe),
+                ],
                 capture_output=True,
                 text=True,
                 check=False,

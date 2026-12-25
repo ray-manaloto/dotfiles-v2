@@ -185,18 +185,22 @@ def hk_config_fetched() -> None:
         return
     with FileLock(Path(os.environ["HK_CACHE_DIR"]) / "fetch.lock"):
         for wait in (2, 5, 10, 0):
-            result = subprocess.run(
-                ["hk", "validate"],
-                capture_output=True,
-                text=True,
-                check=False,
-                cwd=REPO_ROOT,
-                timeout=120,
-            )
-            if result.returncode == 0:
+            try:
+                subprocess.run(
+                    ["hk", "validate"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    cwd=REPO_ROOT,
+                    timeout=30,
+                )
                 return
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                error = f"{exc}\n{exc.stderr or ''}"
             time.sleep(wait)
-    pytest.fail(f"hk cannot load hk.pkl:\n{result.stderr}")
+    pytest.fail(
+        f"hk cannot load hk.pkl (it fetches hk-config from github.com): {error}"
+    )
 
 
 LAUNCHER = REPO_ROOT / "unix/home/.local/bin/dotfiles-sanctioned"

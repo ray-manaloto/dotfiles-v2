@@ -238,6 +238,15 @@ jobs:
           sudo apt-get update -qq "${retry[@]}"
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${retry[@]}" iptables smartmontools
 
+      # hk keeps the shared hk-config settings after this fetch; hk check, its pkl step and the doctor reuse them.
+      - name: Fetch the shared hk settings
+        run: |
+          for wait in 2 5 10 20; do
+            timeout 30 hk validate && exit 0
+            sleep "${wait}"
+          done
+          timeout 30 hk validate
+
       - name: Run hk check suite
         # private-paths scans for the machine's own $HOME and $USER paths.
         # On the runner those patterns describe the runner account.

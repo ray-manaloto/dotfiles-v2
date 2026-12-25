@@ -184,7 +184,7 @@ run = '''
 want="--retry 5 --retry-all-errors --retry-max-time 120 --max-time 120 -w '%{stderr}%{url} HTTP %{http_code}" awk '
   unchecked && !/^[ \t]*test -s / { print unchecked ": no test -s on the next line"; bad = 1 }
   { unchecked = "" }
-  /^[^#]*(curl|wget) / { n++; unchecked = FILENAME ":" FNR; if (!index($0, ENVIRON["want"])) { print unchecked ": retry options missing"; bad = 1 } }
+  !/^[ \t]*#/ && /(^|[^[:alnum:]_.-])(curl|wget)([ \t]|$)/ { n++; unchecked = FILENAME ":" FNR; if (!index($0, ENVIRON["want"])) { print unchecked ": retry options missing"; bad = 1 } }
   END { if (!n) print "no downloads found"; exit bad || !n || unchecked != "" }
 ' unix/home/.config/mise/tasks/bootstrap/* .github/workflows/webclaw-browser-release.yml
 '''
