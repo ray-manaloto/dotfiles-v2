@@ -78,7 +78,7 @@
     },
     {
       "id": "opencode-config",
-      "argv": ["opencode", "debug", "config"],
+      "argv": ["opencode", "debug", "config", "--standalone"],
       "environments": ["mac", "pc", "container", "vm"],
       "timeout_s": 10,
       "output": "json",

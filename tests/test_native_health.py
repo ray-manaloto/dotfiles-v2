@@ -78,6 +78,19 @@ def test_missing_tool_fails() -> None:
     assert not ok and "missing-tool" in lines
 
 
+def test_a_tool_outside_path_is_found_in_its_installer_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sanctioned launcher's PATH has no ~/.opencode/bin and no Hermes folder (#1413)."""
+    tool = tmp_path / ".opencode/bin/installed-tool-1413"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("#!/bin/sh\necho '{\"errors\": []}'\n", encoding="utf-8")
+    tool.chmod(0o755)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    ok, lines = nh.check_row(ROW | {"argv": [tool.name]}, nh.REPO)
+    assert ok, lines
+
+
 def test_timeout_fails_and_ends_the_whole_group() -> None:
     started = time.monotonic()
     ok, lines = nh.check_row(
