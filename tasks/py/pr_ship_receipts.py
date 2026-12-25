@@ -25,7 +25,7 @@ import shlex
 import subprocess
 import sys
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -683,6 +683,11 @@ def depletion_reviewer(record: dict[str, Any], head: str) -> str | None:
     }.get(frozenset(depleted))
 
 
+def no_ai_record(common: Path, head: str) -> Path:
+    """Written by the owner's `pr:ship --no-ai` for exactly this commit."""
+    return common / "prepush-review" / f"no-ai-{head}.json"
+
+
 def draft_receipt_error(
     root: Path,
     common: Path,
@@ -692,6 +697,9 @@ def draft_receipt_error(
     base: str | None = MAIN,
 ) -> str:
     """Verify the Stage 1 report and its review route at promotion and merge."""
+    waived = no_ai_record(common, head)
+    if waived.exists() and json.loads(waived.read_bytes())["commit"] == head:
+        return ""
     receipts = load_receipts(common)
     head = stage_source(root, receipts, head, base)
     entry = receipts.get(head, {})
@@ -896,6 +904,7 @@ def main() -> int:
     modes.add_argument("--draft-receipt", action="store_true")
     modes.add_argument("--merge-receipt", metavar="SHA")
     modes.add_argument("--ready-pr-receipts", action="store_true")
+    modes.add_argument("--record-no-ai", metavar="REASON")
     parser.add_argument(
         "--base",
         help="Target branch on origin (default: main, or master for legacy repos)",
@@ -913,8 +922,17 @@ def main() -> int:
     _, branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
     _, common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not head or not branch.startswith("wt/") or not common:
-        if args.draft_receipt or args.merge_receipt:
+        if args.draft_receipt or args.merge_receipt or args.record_no_ai is not None:
             return 4
+        return 0
+    if args.record_no_ai is not None:
+        reason = " ".join(args.record_no_ai.split())
+        if not reason:
+            return 4
+        path = no_ai_record(Path(common), head)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        at = datetime.now(timezone.utc).isoformat()
+        path.write_text(json.dumps({"commit": head, "reason": reason, "at": at}))
         return 0
     bases = [args.base] if args.base is not None else ["main", "master"]
     for name in bases:
