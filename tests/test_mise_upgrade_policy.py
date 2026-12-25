@@ -103,6 +103,70 @@ def test_arming_reports_its_final_decision(tmp_path, before, outcome, changes, v
     assert result.stdout.splitlines() == expected
 
 
+BOX = "- [{}] <!-- mise rebase --> Tick to have mise redo this pull request\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "author", "comment", "redone", "code"),
+    [
+        (BOX.format("x"), "upgrade[bot]", "", True, 0),
+        ("No box.", "upgrade[bot]", BOX.format("x"), True, 0),
+        ("No box.", "upgrade[bot]", BOX.format(" "), False, 0),
+        ("No box.", "stranger", BOX.format("x"), False, 0),
+        ("No box.", "", "", False, 1),
+    ],
+    ids=["description", "comment", "unticked", "someone-else", "unreadable"],
+)
+def test_a_ticked_rebase_box_is_read_in_both_places(
+    tmp_path, body, author, comment, redone, code
+):
+    """mise 2026.12.16 moved the box from the description to a comment by the App; the groups run either way."""
+    root = Path(__file__).resolve().parents[1]
+    workflow = yaml.safe_load((root / ".github/workflows/mise-upgrade.yml").read_text())
+    script = next(
+        step["run"]
+        for step in workflow["jobs"]["upgrade"]["steps"]
+        if step.get("id") == "upgrade"
+    )
+    fakes = r"""
+    git() { :; }
+    # The runner's bash has mapfile, macOS /bin/bash 3.2 does not.
+    type mapfile >/dev/null 2>&1 || mapfile() { cat >/dev/null; groups=(--group=tools); }
+    mise() { echo "mise $*" | cut -d' ' -f1-5; }
+    gh() {
+        case "$1 $2" in
+            "pr list") printf '7\t%s\n' "$(printf '%s' "$BODY" | base64 | tr -d '\n')" ;;
+            "api --paginate")
+                [[ "$3" == "repos/example/project/issues/7/comments?per_page=100" && "$4" == --jq && -n "$AUTHOR" ]] || return 1
+                jq -n '[{user: {login: env.AUTHOR}, body: env.COMMENT}]' | jq -r "$5" ;;
+            *) exit 2 ;;
+        esac
+    }
+    """
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", fakes + script],
+        cwd=root,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_REPOSITORY": "example/project",
+            "GITHUB_EVENT_NAME": "schedule",
+            "APP_LOGIN": "app/upgrade",
+            "BODY": body,
+            "AUTHOR": author,
+            "COMMENT": comment,
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == code, result.stderr
+    lines = result.stdout.splitlines()
+    assert ("mise upgrade --pr --pr-rebase 7" in lines) is redone
+    assert lines[-1].startswith("mise upgrade --pr --group=")
+
+
 def test_schedules_split_the_groups_and_dispatch_reaches_held_ones():
     assert "held-hk" not in policy.schedule_groups("scheduled")
     assert policy.schedule_groups("monthly") == ["codex-marketplaces"]
@@ -197,6 +261,32 @@ def test_dependency_table_majors_hold_and_commit_pins_do_not():
         + "| --- | --- | --- | --- |\n| a/b | 2451f63cd121 | 3cc19dff5008 | x.json |\n"
     )
     assert policy.tool_majors(pins) == []
+
+
+def test_majors_hold_in_the_tables_of_mise_2026_12_18():
+    """That release adds columns, links and a lockfile table, and shows an action's tag instead of its commit."""
+    body = """| Tool | From | To | Release notes |
+| --- | --- | --- | --- |
+| ruff | 0.17.8 | 0.17.9 | [0.17.9](https://example.com/2) |
+| fd | 10.2.0 | 11.0.0 | [11.0.0](https://example.com/11) |
+
+| Dependency | From | To | Release | Files |
+| --- | --- | --- | --- | --- |
+| actions/checkout | v5.0.0 | v6.0.0 | [v6.0.0](https://example.com/v6) | `.github/workflows/a.yml`, `b.yml` |
+| actions/cache | v5.0.0 | v5.1.0 | [v5.1.0](https://example.com/v5) | `.github/workflows/a.yml` and 2 more |
+
+### Lockfile changes
+
+| Package | From | To | Lockfile |
+| --- | --- | --- | --- |
+| `dep` | `1.0.0` | [`2.0.0`](https://example.com/dep) | `bun.lock` |
+
+### Files
+"""
+    assert policy.tool_majors(body) == [
+        ("fd", "10.2.0", "11.0.0"),
+        ("actions/checkout", "v5.0.0", "v6.0.0"),
+    ]
 
 
 def test_a_new_tool_is_not_a_major_update():

@@ -118,6 +118,20 @@ owner = "root"
 group = "wheel"
 mode = "0440"
 
+# Lets host:mise-install move mise forward without a password, so a new release does not wait for the owner (#1345). Only
+# this exact command, from /, as root: `self-update <version> --yes --no-plugins`. The pattern accepts 2026.12.18 and
+# newer, so going back below it still asks. sudo drops the caller's MISE_* variables, and mise checks the release's
+# signature. {{ env.USER }} is the account that applies it, once, as for the drop-in above.
+[bootstrap.files."/etc/sudoers.d/dotfiles-v2-mise-update"]
+template = true
+content = '''
+# Managed by dotfiles-v2 (unix/home/.config/mise/config.macos.toml); do not edit.
+{{ env.USER }} ALL=(root) CWD=/ NOPASSWD: /usr/local/bin/mise ^self-update (2026\.12\.(1[89]|[2-9][0-9])|20(2[7-9]|[3-9][0-9])\.[0-9]{1,2}\.[0-9]{1,3}) --yes --no-plugins$
+'''
+owner = "root"
+group = "wheel"
+mode = "0440"
+
 [bootstrap.directories."~/.config/monit"]
 mode = "0700"
 
