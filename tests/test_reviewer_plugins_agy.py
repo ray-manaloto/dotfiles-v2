@@ -474,6 +474,61 @@ def test_codex_transport_error_degrades_only_a_remote_catalog(
         assert err.value.transport_error is True
 
 
+CATALOG_URL = "https://catalog.invalid/plugins?pageToken=x"
+SENT = f"failed to send remote plugin catalog request to {CATALOG_URL}: "
+STATUS = f"remote plugin catalog request to {CATALOG_URL} failed with status "
+
+
+@pytest.mark.parametrize("mp", ["openai-curated-remote", "local-mp"])
+@pytest.mark.parametrize(
+    ("cause", "outage"),
+    [
+        (
+            STATUS + '503 Service Unavailable: {"detail":{"retryable":false,'
+            '"message":"Service temporarily unavailable"}}',
+            True,
+        ),
+        (
+            SENT + "error decoding response body\n    1: error decoding response body\n"
+            "    2: request or response body error\n    3: operation timed out",
+            True,
+        ),
+        (STATUS + "403 Forbidden: denied", False),
+        (STATUS + "404 Not Found: upstream failed with status 503", False),
+        (SENT + "too many redirects", False),
+        (
+            f"failed to parse remote plugin catalog response from {CATALOG_URL}: "
+            "expected value at line 1 column 1",
+            False,
+        ),
+    ],
+)
+def test_codex_catalog_outage_degrades_only_a_remote_catalog(
+    monkeypatch, mp, cause, outage
+) -> None:
+    """#1389: a 5xx or a cut-off body is an outage; a 4xx, bad JSON or a local marketplace is not."""
+    lib = _lib()
+    err = (
+        "Error: failed to list remote marketplace plugins\n\nCaused by:\n    0: "
+        + cause
+    )
+
+    def run(argv, **kwargs):
+        if argv[1:3] != ["plugin", "list"]:
+            out = json.dumps({"marketplaces": [{"name": "local-mp"}]})
+            return lib.subprocess.CompletedProcess(argv, 0, out, "")
+        if argv[argv.index("-m") + 1] == mp:
+            return lib.subprocess.CompletedProcess(argv, 1, "", err)
+        return lib.subprocess.CompletedProcess(argv, 0, '{"installed": []}', "")
+
+    monkeypatch.setattr(lib.subprocess, "run", run)
+    if outage and mp == "openai-curated-remote":
+        assert lib.codex_state("codex")[2] == {mp: lib.UNREACHABLE}
+    else:
+        with pytest.raises(lib.StateError):
+            lib.codex_state("codex")
+
+
 def test_codex_state_keeps_a_timed_out_local_marketplace_fatal(monkeypatch) -> None:
     lib = _lib()
     calls: list[list[str]] = []
