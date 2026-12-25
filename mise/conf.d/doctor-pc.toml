@@ -29,7 +29,7 @@ if not (mise_dir / "config.toml").is_file():
     sys.exit("missing required unix/home/.config/mise/config.toml")
 cfg = global_config(mise_dir)
 tools = set(cfg.get("tools", {}))
-for tool in ("aube", "communique", "fnox", "hk", "npm:@vercel/board", "packslip:grafana/flint", "pitchfork", "usage"):
+for tool in ("aube", "communique", "fnox", "hk", "npm:@vercel/board", "pitchfork", "usage"):
     assert tool in tools, f"Missing {tool} in global mise [tools] declarations"
 
 all_dotfiles = dict(cfg.get("dotfiles", {}))

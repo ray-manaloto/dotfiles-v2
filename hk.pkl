@@ -105,10 +105,12 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["editorconfig-checker"] = (Builtins.editorconfig_checker) {
     exclude = lockfileExcludes + rrUpstream
   }
-  ["lychee"] = (Builtins.lychee) {
-    glob = List("**/*.md", "**/*.markdown")
-    exclude = lockfileExcludes
-    check = "lychee --no-progress --offline {{ files }}"
+  // Every tracked page, whichever file changed: a deleted page breaks links in pages the commit leaves alone. No `glob`,
+  // because hk skips a step with one when a commit only deletes files. The list comes from git, because lychee's own
+  // `**/*.md` skips folders that start with a dot; it is read first, because lychee passes on an empty list.
+  ["lychee"] = new Step {
+    check =
+      "pages=$(git -c core.quotepath=off ls-files '*.md' '*.markdown') && printf '%s\\n' \"$pages\" | lychee --no-progress --offline --files-from -"
   }
   ["hygiene"] = (hygieneGroup) {
     steps {

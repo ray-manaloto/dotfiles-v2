@@ -57,4 +57,4 @@ jobs:
           rm -f "${audit_file}" "${audit_err}"
 
       - name: Run online markdown link check
-        run: lychee --no-progress '**/*.md' '**/*.markdown'
+        run: git -c core.quotepath=off ls-files '*.md' '*.markdown' | lychee --no-progress --files-from -

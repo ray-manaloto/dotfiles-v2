@@ -64,7 +64,7 @@ enforced by an `hk` step or a `mise` doctor check.
   `~/.zcode/AGENTS.md`, OpenCode `instructions`, and a `~/.hermes/SOUL.md`
   block). Install the official `agentsview-finding-history` skill via
   `agentsview skills install --harness agents`, and mirror
-  `mise skills sync --global --prune` (`aube`, `communique`, `flint`, `fnox`,
+  `mise skills sync --global --prune` (`aube`, `communique`, `fnox`,
   `hk-configure`, `hk-debug`, `mbx`, `mise`, `packslip`, `pitchfork`) into Claude's
   skills directory via `bootstrap:skills`. Keep `usage` shared, omit mirrors that
   shadow Claude built-ins, and keep short names also provided by namespaced plugins.
