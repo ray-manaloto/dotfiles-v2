@@ -31,6 +31,7 @@ REF = "refs/heads/wt/demo"
 CLAUDE_WROTE = "change\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 CODEX_WROTE = "change\n\nCo-Authored-By: OpenAI Codex <noreply@openai.com>"
 PROFILE = "prepush.config.toml"
+ADVICE_ONLY = pr.ADVICE_ONLY
 P0 = {"findings": [[0, "Deletes the settings", 1]]}
 BLOCKER = {"findings": [[1, "BLOCKER: Deletes the settings", 1]]}
 
@@ -53,6 +54,8 @@ def _isolated(monkeypatch, tmp_path):
         monkeypatch.delenv(var, raising=False)
     for key, val in GIT_ENV.items():
         monkeypatch.setenv(key, val)
+    # The tests of the stop use either AI; test_a_codex_p0_is_listed_but_stops_nothing has the real switch.
+    monkeypatch.setattr(pr, "ADVICE_ONLY", set())
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
     (tmp_path / "codex-home").mkdir()
     shutil.copy(pr.PROFILES / PROFILE, tmp_path / "codex-home")
@@ -422,6 +425,24 @@ def test_only_a_blocker_stops_and_the_rest_is_listed(
     assert bool(rnd["findings"]) is stops
     out = capsys.readouterr()
     assert step["findings"][0][1] in out.out and ("STOPPED" in out.err) is stops
+
+
+@pytest.mark.parametrize("claude_stops", [False, True])
+def test_a_codex_p0_is_listed_but_stops_nothing(
+    repo, tmp_path, monkeypatch, gh, claude_stops
+):
+    monkeypatch.setattr(pr, "ADVICE_ONLY", ADVICE_ONLY)
+    edit(repo, 3, name="hk.pkl")  # risky: both review
+    second = {"findings": [[1, "BLOCKER: Hangs", 2]]} if claude_stops else {}
+    args = install(tmp_path, codex=[P0], claude=[second])
+    assert run(repo, *args) == (3 if claude_stops else 0)
+    assert asked(repo) == [(X, True), (A, True)]
+    assert [f["ai"] for f in last(repo)["findings"]] == [A] * claude_stops
+    assert len(refused(repo)) == claude_stops
+    (said,) = gh()
+    marked = "- **[P0, serious, did not stop the push]** `a.py:1` Deletes the settings"
+    assert marked in said.partition("**Findings:**")[2]
+    assert ("**Blocker that stopped the push once:**" in said) == claude_stops
 
 
 def test_a_stop_is_lifted_by_an_answer_and_only_by_that(repo, tmp_path, monkeypatch):

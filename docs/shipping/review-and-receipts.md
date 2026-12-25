@@ -261,7 +261,8 @@ against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, 
   (from the `Co-Authored-By` lines of its commits); the author's own AI goes last, in a new session. An AI whose reading says `no` is
   skipped, and one whose reading is `unknown` comes after every `yes`. When no commit names an AI, nobody is put last and the PR says so.
 - **Risky files get a second AI** if another one is known to have allowance: `RISKY_FILES` in `tasks/py/mise_upgrade_policy.py`.
-- **Codex:** `codex -p prepush -s read-only exec review --json --effort medium --base <sha>`, 10 minutes. Its P0 is a blocker. The profile
+- **Codex:** `codex -p prepush -s read-only exec review --json --effort medium --base <sha>`, 10 minutes. Its P0 does
+  not stop the push yet: the PR lists it as serious, until the comparison on old PRs has gone well (`ADVICE_ONLY`, #1449). The profile
   `~/.codex/prepush.config.toml` sets the effort, ties P0 to the blocker section of `REVIEW.md` and hides the installed skills. Codex
   ignores a missing profile without a word, so the step first asks Codex, without a model call, what it would tell the model. When the
   profile does not apply, Codex does not review and the PR says why. The doctor check `codex-prepush-profile` runs the same test.
@@ -273,7 +274,7 @@ against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, 
   header of a changed file (for Claude, `REVIEW.md` too). A review that is cut off, runs out of time or shows no proof does not count, none of its findings
   are kept, and the next AI starts. Each AI is tried once per run.
 - **Nobody left:** the push goes on (D3). The receipt and the PR say "Not reviewed" with a reason per AI.
-- **Only a blocker stops the push, once** (exit 3). Fix and commit, or run the same `pr:ship` with `--blocker-answer '<why it is wrong>'`.
+- **Only a blocker stops the push, once** (exit 3); for now only one from Claude. Fix and commit, or run the same `pr:ship` with `--blocker-answer '<why it is wrong>'`.
   The review of a fix does not stop the push again. After an answer only a new blocker stops, once too: one with another file or title
   than the answered ones, so the same blocker in other words needs an answer again. A blank answer is none. Uncommitted changes to tracked files also exit 3.
 - **When the step breaks** (any other exit code), the push goes on as "not reviewed", unless the receipt holds a blocker that is still

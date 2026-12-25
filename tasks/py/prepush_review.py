@@ -318,6 +318,13 @@ def run_claude(
 
 # In order of preference when nothing else decides. A new AI needs an entry here, its AUTHOR_MAIL and an `env:quota` reading.
 REVIEWERS = {"codex": run_codex, "claude": run_claude}
+# The switch of #1449: a P0 of these AIs is listed and stops nothing, until the comparison on old PRs has gone well.
+ADVICE_ONLY = {"codex"}
+
+
+def stops(found: dict) -> bool:
+    """Is this finding a blocker?"""
+    return found["priority"] == "P0" and found["ai"] not in ADVICE_ONLY
 
 
 def authors(root: Path, merge_base: str) -> set[str]:
@@ -406,6 +413,15 @@ def review(
     }
 
 
+def level(found: dict) -> str:
+    serious = found["priority"] == "P0" and not stops(found)
+    return (
+        "**[P0, serious, did not stop the push]**"
+        if serious
+        else f"[{found['priority']}]"
+    )
+
+
 def comment(
     rnd: dict | None, stopped: dict | None, head: str, rounds: list[dict]
 ) -> str:
@@ -428,14 +444,14 @@ def comment(
 
     def listed(found: list[dict]) -> list[str]:
         return [
-            f"- [{f['priority']}] `{f['file'] or '?'}:{f['line']}` {f['title']} ({f['ai'].capitalize()})"
+            f"- {level(f)} `{f['file'] or '?'}:{f['line']}` {f['title']} ({f['ai'].capitalize()})"
             + (f" Answered before: {f['answered']}" if "answered" in f else "")
             for f in found
         ]
 
     found = rnd["open_findings"]
     if stopped:
-        held = [f for f in stopped["open_findings"] if f["priority"] == "P0"]
+        held = [f for f in stopped["open_findings"] if stops(f)]
         held = [f for f in held if "answered" not in f]
         checked = "reviewed again above" if ok else "no AI could check the new version"
         fixed = f"the code changed since; {checked}"
@@ -450,7 +466,7 @@ def comment(
         for r in rounds
         if r["stopped"] and r.get("answer") and r is not stopped
         for f in r["open_findings"]
-        if f["priority"] == "P0" and "answered" not in f
+        if stops(f) and "answered" not in f
         if (f["file"], f["title"]) not in shown
     ]
     if earlier:
@@ -530,7 +546,7 @@ def report(rnd: dict, path: Path) -> int:
     else:
         say(f"{WHO}: NOT REVIEWED: {rnd['reason']} (the push goes on)")
     for f in rnd["open_findings"]:
-        say(f"  [{f['priority']}] {f['ai']}: {f['file']}:{f['line']} {f['title']}")
+        say(f"  {level(f)} {f['ai']}: {f['file']}:{f['line']} {f['title']}")
     say(f"{WHO}: receipt {path} (list every finding in your report)")
     if rnd["findings"]:
         say(
@@ -603,10 +619,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.comment:
         # main may have moved since the review, and the key with it.
         rnd = rnd or next((r for r in rounds[::-1] if r["tree"] == tree), None)
-        stops = [
+        halted = [
             r for r in rounds if rnd and r["stopped"] and r["key"] == rnd["recheck"]
         ]
-        stopped = stops[-1] if stops else None
+        stopped = halted[-1] if halted else None
         with contextlib.suppress(FileNotFoundError):
             waived = json.loads((path.parent / f"no-ai-{head}.json").read_bytes())
             note = f"**Not reviewed** (`pr:ship --no-ai`, commit {head}): "
@@ -666,7 +682,7 @@ def main(argv: list[str] | None = None) -> int:
             if f["title"] != WITHHELD
         }
         blockers = []
-        for f in (f for f in rnd["open_findings"] if f["priority"] == "P0"):
+        for f in (f for f in rnd["open_findings"] if stops(f)):
             if answer := known.get((f["priority"], f["file"], f["title"])):
                 f["answered"] = answer
             else:
