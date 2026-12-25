@@ -50,16 +50,33 @@ def test_a_send_that_is_cut_off_is_repeated():
     assert to.report("k", "a", "text", lambda _: "not sent: x") == "not sent: x"
     assert to.report("k", "a", "text", lambda _: "sent") == "sent"
     assert to.report("k", "a", "text", lambda _: "never") == "nothing new"
+    with pytest.raises(SystemExit):
+        to.report("k", "", "good", killed)
     # an undelivered "good again" leaves no mark: the trouble is over, the next good sync repeats it
     assert to.report("k", "", "good", lambda _: "not sent: x") == "not sent: x"
     assert not (to.notices() / "k.unsent").exists()
     assert to.report("k", "", "good", lambda _: "sent") == "sent"
 
 
-def test_a_message_is_not_sent_when_its_mark_cannot_be_written(monkeypatch):
+def test_a_message_is_not_sent_when_its_mark_cannot_be_written():
     (to.notices() / "k.told").mkdir()
     with pytest.raises(OSError):
         to.report("k", "a", "text", lambda _: pytest.fail("sent without a mark"))
+
+
+def test_an_hourly_check_that_stopped_ending_well_turns_the_row_red(monkeypatch):
+    for name in ("DOTFILES_DOCTOR_SCOPE", "DOTFILES_DOCTOR_CANARY", "CI"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(to.lockstep_sync, "guest_signal", lambda: "")
+    monkeypatch.setattr(to.lockstep_sync, "on_pc_host", lambda: True)
+    monkeypatch.setattr(to, "run", lambda _: (0, ""))
+    now = 1e9
+    monkeypatch.setattr(to.time, "time", lambda: now)
+    assert to.doctor() == 0  # never ended well yet: the count starts here
+    now += 11 * 3600
+    assert to.doctor() == 0
+    now += 2 * 3600
+    assert to.doctor() == 1
 
 
 def test_only_a_state_that_lasts_is_reported(monkeypatch):

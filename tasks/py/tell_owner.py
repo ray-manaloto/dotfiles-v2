@@ -29,6 +29,8 @@ HW_NOTIFY = "/usr/local/sbin/hw-notify"
 ROUTE = f"test -x {HW_NOTIFY} && sudo -n test -s /etc/hw-watch/ntfy-topic"
 QUIET_SECONDS = 6 * 3600
 GAP_SECONDS = 3 * 3600
+# A night with the Mac asleep is shorter; after a longer one the row is red until the next full hour.
+HOURLY_LATE_SECONDS = 12 * 3600
 SENDING = "being sent\n"
 # snapshot-canary.yml is left out: it fails now and then and keeps its own tracking issue. An hour that mise-upgrade.yml
 # skips (MISE_UPGRADE_EVERY_HOURS above 1, unset today) would count as a good run here.
@@ -103,10 +105,12 @@ def report(key: str, bad: str, text: str, send: Callable[[str], str] = tell) -> 
             return "nothing new"
         if bad:
             unsent.write_text(SENDING, encoding="utf-8")
-        mark(bad)  # first: a full disk must not repeat a delivered message
+            mark(bad)  # first: a full disk must not repeat a delivered message
         outcome = send(text) if text else "sent"
         if outcome.startswith("not sent"):
             mark(told)
+        elif not bad:
+            mark("")  # last: a "good again" that is cut off is repeated, at worst twice
         if outcome == "sent" or not bad:
             unsent.unlink(missing_ok=True)
         else:
@@ -142,7 +146,8 @@ def hourly() -> None:
     # One workflow an hour, in turn: at most one GitHub call. A failed call raises and changes nothing.
     name = WORKFLOWS[int(time.time() // 3600) % len(WORKFLOWS)]
     with urllib.request.urlopen(RUNS.format(name), timeout=20) as reply:
-        conclusion = json.load(reply)["workflow_runs"][0]["conclusion"]
+        runs = json.load(reply)["workflow_runs"]
+    conclusion = runs[0]["conclusion"] if runs else "none yet"
     sys.stdout.write(f"tell-owner: last run of {name}: {conclusion}\n")
     if conclusion in {"failure", "timed_out", "startup_failure"}:
         text = f"GitHub workflow {name}: its last run on main failed."
@@ -167,13 +172,25 @@ def doctor() -> int:
         return 0
     unsent = sorted(p.stem for p in (Path() if canary else notices()).glob("*.unsent"))
     found = canary or on_pc(ROUTE)[0] == 0
-    bad = not found or bool(unsent)
+    path = (Path() if canary else notices()) / "hourly.json"
+    last = (lockstep_sync.read_json(path) or {}).get("last")
+    if last is None:
+        # No good end yet: count from the first look, so one that never works turns red too.
+        last = time.time()
+        lockstep_sync.write_json(path, {"last": last})
+    age = time.time() - last
+    late = age > HOURLY_LATE_SECONDS
+    bad = not found or bool(unsent) or late
     sys.stderr.write(
         f"sync-notice-route: {'FAIL' if bad else 'ok'}: phone route {'ok' if found else 'missing, or pc is unreachable'}, "
+        f"hourly check (last good end {age / 3600:.1f} h ago) {'overdue' if late else 'ok'}, "
         f"messages that did not reach the phone: {', '.join(unsent) or 'none'}\n"
     )
     return int(bad)
 
 
 if __name__ == "__main__":
-    sys.exit(doctor() if "--doctor" in sys.argv else hourly())
+    if "--doctor" in sys.argv:
+        sys.exit(doctor())
+    hourly()
+    lockstep_sync.write_json(notices() / "hourly.json", {"last": time.time()})
