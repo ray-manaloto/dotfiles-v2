@@ -131,7 +131,7 @@ def claude(step: dict, damage: str, patch: str, args: list[str]) -> int:
         rules = subprocess.run(
             ["git", "show", f"{which}:REVIEW.md"], capture_output=True
         )
-        shown = {"type": "tool_result", "content": rules.stdout.decode()}
+        shown = {"type": "tool_result", "content": f"abc123\n{rules.stdout.decode()}"}
         log.insert(2, {"type": "user", "message": {"content": [shown]}})
     session = args[args.index("--session-id") + 1]
     folder = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects/p" / session

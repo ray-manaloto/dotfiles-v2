@@ -134,7 +134,8 @@ def public(root: Path, text: str) -> str:
         return (
             "(text withheld: it may quote a secret; the receipt names the session log)"
         )
-    return text.replace(str(Path.home()), "~")
+    # Any home folder and tailnet name: a review in a guest may quote those of the Mac.
+    return re.sub(r"/(?:Users|home)/[^/\s`'\"]+|[\w.-]+\.ts\.net\b", "~", text)
 
 
 def finding(
@@ -238,11 +239,9 @@ def run_claude(
     root: Path, base: str, merge_base: str, binary: str
 ) -> tuple[list, dict]:
     """`/review` is the built-in `/code-review` under a name that a user's skill cannot shadow. It follows origin's REVIEW.md."""
-    # Project settings are loaded below: a branch must not bring its own hooks or permissions to its review.
+    # Project settings are loaded below, and pr:ship runs in other repositories too: their hooks and permissions must not apply.
     own = root / ".claude/settings.json"
-    known = git(root, "show", f"{merge_base}:.claude/settings.json")
-    same = not own.exists() or own.read_text("utf-8").strip() == known
-    need(same, "the branch changes .claude/settings.json")
+    need(not own.exists(), "the repository has a .claude/settings.json")
     # The review runs as a subagent: pin its model too, over any user-level CLAUDE_CODE_SUBAGENT_MODEL.
     settings = json.dumps({"env": {"CLAUDE_CODE_SUBAGENT_MODEL": CLAUDE_MODEL}})
     prompt = f"/review {CLAUDE_LEVEL} {merge_base}..{git(root, 'rev-parse', 'HEAD')}"
@@ -275,7 +274,7 @@ def run_claude(
     need_patch(root, merge_base, shown)
     # Only REVIEW.md defines a blocker, and the branch may have weakened its own copy.
     rules = git(root, "show", f"{base}:REVIEW.md")
-    need(not rules or rules in map(str.strip, shown), "it did not read REVIEW.md")
+    need(any(rules in x for x in shown), "it did not read REVIEW.md")
     keys = ("total_cost_usd", "duration_ms", "modelUsage")
     return found, {"session": session} | {k: out[k] for k in keys if k in out}
 

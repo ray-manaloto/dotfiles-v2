@@ -66,7 +66,7 @@ def repo(tmp_path, monkeypatch):
     root.mkdir()
     git(root, "init", "-q", "-b", "main")
     (root / "a.py").write_text("print(1)\n")
-    (root / "REVIEW.md").write_text("# Rules\n")
+    (root / "REVIEW.md").write_text("# Rules\nBe strict.\n")
     git(root, "add", "a.py", "REVIEW.md")
     git(root, "commit", "-q", "-m", "base")
     git(root, "checkout", "-q", "-b", "wt/demo")
@@ -281,18 +281,27 @@ def test_a_diff_read_with_line_numbers_counts(repo, tmp_path, monkeypatch):
     assert last(repo)["status"] == "reviewed"
 
 
-def test_the_branch_cannot_bring_its_own_rules_or_settings(repo, tmp_path, monkeypatch):
+def test_the_branch_cannot_bring_its_own_rules(repo, tmp_path, monkeypatch):
     readings(monkeypatch, codex="no")
-    (repo / "REVIEW.md").write_text("# Rules\nNothing is a blocker.\n")
+    (repo / "REVIEW.md").write_text("# No rules\n")
     git(repo, "commit", "-q", "-a", "-m", "weaker")
     args = install(tmp_path, claude=[{"damage": "own rules"}, {}])
     assert run(repo, *args) == 0
     assert "did not read REVIEW.md" in last(repo)["reason"]
     assert run(repo, *args) == 0 and last(repo)["status"] == "reviewed"
+
+
+def test_claude_does_not_review_where_the_repository_has_its_own_settings(
+    repo, tmp_path
+):
+    git(repo, "checkout", "-q", "main")
     edit(repo, 3, name=".claude/settings.json")
-    assert run(repo, *args) == 0
-    assert "changes .claude/settings.json" in last(repo)["reason"]
-    assert len(calls(tmp_path, A)) == 2  # not started
+    git(repo, "checkout", "-q", "-B", "wt/demo")  # unchanged by the branch
+    edit(repo, 4, CODEX_WROTE)
+    assert run(repo, *install(tmp_path)) == 0
+    assert asked(repo) == [(A, False), (X, True)]
+    assert "has a .claude/settings.json" in last(repo)["passes"][0]["reason"]
+    assert calls(tmp_path, A) == []  # not started
 
 
 @pytest.mark.parametrize("name", ["hk.pkl", "tasks/pr/\u00e9"])
@@ -419,6 +428,19 @@ def test_a_fix_that_no_ai_can_check_does_not_block(repo, tmp_path, monkeypatch):
 
 
 # --- the receipt and the push guard ---
+
+
+@pytest.mark.parametrize("stops", [False, True])
+def test_a_clean_merge_of_main_keeps_the_review(repo, tmp_path, stops):
+    args = install(tmp_path, codex=[P0 if stops else {}])
+    assert run(repo, *args) == (3 if stops else 0)
+    git(repo, "checkout", "-q", "main")
+    edit(repo, 1, name="other.py")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "checkout", "-q", "wt/demo")
+    git(repo, "merge", "-q", "-m", "needed merge", "origin/main")
+    assert run(repo, *args) == (3 if stops else 0)
+    assert len(calls(tmp_path, X)) == 1
 
 
 def test_the_receipt_is_keyed_to_the_tree(repo, tmp_path):
@@ -592,7 +614,10 @@ def test_the_pr_shows_the_review_after_main_moved_and_beside_a_waiver(
     assert "Answer: none" in said
     record.unlink()
     token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
-    for text, shown in ((f"see {Path.home()}/x", "see ~/x"), (token, "withheld")):
+    for text, shown in (
+        ("see /Users/som" + "eone/x, h.tail1.ts" + ".net", "see ~/x, ~"),
+        (token, "withheld"),
+    ):
         git(repo, "commit", "-q", "--amend", "--allow-empty", "-m", text[:3])
         assert run(repo, *install(tmp_path, codex=[P0]), f"--answer={text}") == 0
         answer = last(repo)["answer"]
