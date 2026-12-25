@@ -919,6 +919,10 @@ SSH = "/x/tailscaled be-child ssh --login-shell=/bin/bash --uid=1000"
         (0, ["/usr/bin/vim /home/dev/.claude/notes"], set(), None),
         (0, ["claude --resume"], set(), ["claude"]),
         (0, ["node /opt/bin/codex", "agy -i x"], set(), ["agy", "codex"]),
+        (0, ["node /x/zcode-app-cli/bin/zcode.js"], set(), ["zcode"]),
+        (0, ["zcode-cli"], set(), ["zcode"]),
+        (0, ["/x/bin/opencode serve --service"], set(), None),
+        (0, ["opencode run x", "opencode serve --service"], set(), ["opencode"]),
         (2, [], set(), ["exec session"]),
         (0, [SSH], set(), ["ssh session"]),
         (0, [], {("beta", "top")}, ["unreadable"]),
@@ -929,6 +933,11 @@ def test_what_makes_a_guest_busy(guests, execs, procs, broken, why):
     guests.execs, guests.procs, guests.broken = {"beta": execs}, {"beta": procs}, broken
     expected = [{"container": "beta", "agents": why}] if why else []
     assert pu.live_agent_containers(["alpha", "beta"]) == expected
+
+
+def test_a_failed_docker_ps_is_not_an_empty_list(monkeypatch):
+    monkeypatch.setattr(pu, "sh", lambda argv, **kw: (1, "Cannot connect"))
+    assert pu.guest_names() is None
 
 
 def _stops(pc):

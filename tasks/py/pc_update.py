@@ -77,7 +77,11 @@ CLASS_RULES = (
     ("omarchy", re.compile(r"^omarchy(-.+)?$")),
 )
 UPDATE_LINE = re.compile(r"^(?P<name>\S+) (?P<old>\S+) -> (?P<new>\S+)$")
-AGENT_PROCESS = re.compile(r"(^|/)(claude|codex|agy|opencode)(\s|$)")
+# The five harnesses a guest supports (tasks/container/guest-smoke). zcode runs as `node .../zcode.js` and `zcode-cli`.
+# `opencode serve --service` is a shared server that stays after its clients are gone; a client is its own process.
+AGENT_PROCESS = re.compile(
+    r"(^|/)(claude|codex|agy|opencode(?! serve --service)|zcode)(\.js|-cli)?(\s|$)"
+)
 SSH_LOGIN = "tailscaled be-child ssh --login-shell"
 SLOT_UNIT = re.compile(r"^gha-slot@[a-z0-9_-]+\.service$")
 ACTIVE_STATES = {"active", "activating", "reloading", "deactivating"}
