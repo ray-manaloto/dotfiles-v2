@@ -493,6 +493,7 @@ STATUS = f"remote plugin catalog request to {CATALOG_URL} failed with status "
             "    2: request or response body error\n    3: operation timed out",
             True,
         ),
+        ("installed plugin inventory fetch exceeded its overall time limit", True),
         (STATUS + "403 Forbidden: denied", False),
         (STATUS + "404 Not Found: upstream failed with status 503", False),
         (SENT + "too many redirects", False),

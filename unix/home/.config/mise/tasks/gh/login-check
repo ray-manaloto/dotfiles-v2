@@ -40,9 +40,9 @@ if [[ -d ${mount} || -n ${AGENT_SECRETS_DIR:-} || ${container:-} == docker ||
 		fail "missing checkout for the registered project"
 	fi
 	export DOTFILES_GH_REQUIRE_LEASE=1
-	# Only the wrapper reads the lease, and a scheduled job's PATH lacks its folder.
+	# Only the wrapper reads the lease, and a scheduled job's PATH lacks its folder. `env` tests the caller's own gh.
 	[[ -x ${HOME}/.config/agent-secrets/bin/gh ]] || fail "missing the gh lease wrapper ~/.config/agent-secrets/bin/gh (run mise dot apply)"
-	export PATH="${HOME}/.config/agent-secrets/bin:${PATH}"
+	[[ ${which} == env ]] || export PATH="${HOME}/.config/agent-secrets/bin:${PATH}"
 elif [[ -n ${GITHUB_ACTIONS:-} && ${which} != env ]]; then
 	echo "SKIP: gh:login-check (CI uses a workflow token)"
 	exit 0

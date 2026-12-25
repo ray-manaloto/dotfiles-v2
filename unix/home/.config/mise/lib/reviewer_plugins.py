@@ -52,6 +52,7 @@ SIGNIN, UNREACHABLE = "signin", "unreachable"
 # is not an outage; the \S+ is the URL, so a status quoted inside a 4xx body does not count.
 CODEX_TRANSPORT_ERROR = re.compile(
     r"error sending request for url"
+    r"|installed plugin inventory fetch exceeded its overall time limit"
     r"|failed to send remote plugin catalog request to \S+: "
     r"(?:error decoding response body|request or response body error|route-aware request timed out)"
     r"|remote plugin catalog request to \S+ failed with status 5\d\d\b"
