@@ -30,13 +30,15 @@ def test_records_the_receipt_and_the_log(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     (workspace / "tasks").mkdir(parents=True)
     bin_dir = _fake_mise(tmp_path, 'echo "  [OK] claude"\necho "  [OK] codex"\n')
+    state = home / ".local/state/dotfiles-v2"
+    state.mkdir(parents=True)
+    log = state / "harness-auth.log"
+    log.touch()  # the script opens the log before it writes, so existing is not enough (#1430)
     subprocess.run(
         [str(SCRIPT), str(workspace)], env=_env(home, bin_dir), check=True, timeout=30
     )
-    state = home / ".local/state/dotfiles-v2"
-    log = state / "harness-auth.log"
     deadline = time.time() + 10
-    while time.time() < deadline and not log.exists():
+    while time.time() < deadline and not log.read_text():
         time.sleep(0.05)
     assert "[OK] claude" in (state / "harness-auth-receipt.txt").read_text()
     assert "preflight ok=2" in log.read_text()
