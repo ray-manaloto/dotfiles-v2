@@ -130,7 +130,7 @@ timeout = "60s"
 depends = "py-deps-fresh"
 # UV_PYTHON (mise.toml) points a bare `uv pip check` at the global Python; `uv sync --dry-run` exits 0 on drift (#1381).
 run = "uv lock --check --offline && uv pip check --python .venv && uv sync --locked --offline --check"
-hint = "Run `mise deps uv` and `uv lock` to reconcile pyproject.toml, uv.lock, and .venv. Details: `mise run doctor:explain uv-env-integrity`."
+hint = "Run `uv lock` if uv.lock is behind pyproject.toml, then `mise deps uv --force` to resync .venv (without --force mise skips it while uv.lock is unchanged, for example after a Python update). Details: `mise run doctor:explain uv-env-integrity`."
 
 [doctor.checks.usage-lint]
 description = "All #USAGE task specifications pass `usage lint -W -q`"
