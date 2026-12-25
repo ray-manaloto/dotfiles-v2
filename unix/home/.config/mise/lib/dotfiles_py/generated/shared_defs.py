@@ -15,4 +15,7 @@ class Thresholds(BaseModel):
     fail_bytes_per_s: Annotated[StrictInt, Field(ge=0)]
 
 
+type Summary = Annotated[StrictStr, Field(min_length=1)]
+
+
 type RequiredItem = Annotated[StrictStr, Field(pattern="^[a-z_]+(:[a-z_]+)?$")]

@@ -1,0 +1,190 @@
+{
+  "$schema": "../../../../../schemas/native_health.schema.json",
+  "rows": [
+    {
+      "id": "claude-doctor",
+      "argv": ["claude", "doctor"],
+      "environments": ["mac", "pc", "container", "vm"],
+      "timeout_s": 75,
+      "output": "text",
+      "exit_codes": [0],
+      "verdict": "claude_doctor",
+      "severity": "fail"
+    },
+    {
+      "id": "claude-skills",
+      "argv": [
+        "claude",
+        "plugin",
+        "validate",
+        "{repo}/unix/home/.agents/skills",
+        "--strict",
+        "--json"
+      ],
+      "environments": ["mac", "pc", "container", "vm"],
+      "timeout_s": 30,
+      "output": "json",
+      "exit_codes": [0, 1],
+      "verdict": "claude_skills",
+      "severity": "fail"
+    },
+    {
+      "id": "claude-marketplaces",
+      "argv": ["claude", "plugin", "validate", "{item}", "--strict", "--json"],
+      "environments": ["mac", "pc", "container", "vm"],
+      "timeout_s": 45,
+      "output": "json",
+      "exit_codes": [0, 1],
+      "verdict": "claude_validate",
+      "severity": "fail",
+      "each": {
+        "argv": ["claude", "plugin", "marketplace", "list", "--json"],
+        "items": "claude_marketplaces"
+      },
+      "known": [
+        {
+          "finding": "claude-community: plugins\\[\\d+\\]\\.name=reserved-name",
+          "issue": "https://github.com/ray-manaloto/dotfiles-v2/issues/1410",
+          "note": "anthropics/claude-plugins-community lists plugins named claude-*, which the validator reserves"
+        }
+      ]
+    },
+    {
+      "id": "codex-doctor",
+      "argv": ["codex", "doctor", "--json"],
+      "environments": ["mac", "pc", "container", "vm"],
+      "timeout_s": 90,
+      "output": "json",
+      "exit_codes": [0, 1],
+      "verdict": "codex_doctor",
+      "severity": "fail",
+      "known": [
+        {
+          "finding": "((network|desktop|title|updates|system|git)/.*|(reachability|websocket)/network\\..*)=(warning|fail)",
+          "issue": "https://github.com/ray-manaloto/dotfiles-v2/issues/1298",
+          "note": "network trouble on our side or theirs, terminal cosmetics and update notices"
+        },
+        {
+          "finding": "mcp/mcp.config=warning",
+          "issue": "https://github.com/ray-manaloto/dotfiles-v2/issues/1298",
+          "note": "node_repl's optional variables exist only inside a Codex session"
+        },
+        {
+          "finding": "threads/state\\.rollout_db_parity=warning\\(scan-capped\\)",
+          "issue": "https://github.com/ray-manaloto/dotfiles-v2/issues/1298",
+          "note": "the scan stopped at its cap and counted no mismatch"
+        }
+      ]
+    },
+    {
+      "id": "opencode-config",
+      "argv": ["opencode", "debug", "config"],
+      "environments": ["mac", "pc", "container", "vm"],
+      "timeout_s": 10,
+      "output": "json",
+      "exit_codes": [0],
+      "verdict": "opencode_config",
+      "severity": "fail"
+    },
+    {
+      "id": "agy-plugins",
+      "argv": ["agy", "plugin", "validate", "{item}", "--strict", "--json"],
+      "environments": ["mac", "pc", "container", "vm"],
+      "timeout_s": 30,
+      "output": "json",
+      "exit_codes": [0, 1],
+      "verdict": "agy_validate",
+      "severity": "fail",
+      "each": {
+        "argv": ["agy", "plugin", "list", "--json"],
+        "items": "agy_plugins"
+      }
+    },
+    {
+      "id": "agy-plugin-source",
+      "argv": ["agy", "plugin", "list", "--json"],
+      "environments": ["mac", "pc", "container", "vm"],
+      "timeout_s": 30,
+      "output": "json",
+      "exit_codes": [0],
+      "verdict": "agy_source",
+      "severity": "fail",
+      "known": [
+        {
+          "environments": ["mac"],
+          "finding": "(astral|code-review|egm|graphify)=from-claude-code",
+          "issue": "https://github.com/ray-manaloto/dotfiles-v2/issues/1410",
+          "note": "the Mac's copies from a hand-run `agy plugin import claude` on 2026-12-09"
+        }
+      ]
+    },
+    {
+      "id": "dcg-opencode",
+      "argv": ["dcg", "doctor", "--format", "json"],
+      "environments": ["mac", "pc", "container", "vm"],
+      "timeout_s": 30,
+      "output": "json",
+      "exit_codes": [0],
+      "verdict": "dcg_opencode",
+      "severity": "fail",
+      "known": [
+        {
+          "finding": "opencode_plugin=error",
+          "issue": "https://github.com/ray-manaloto/dotfiles-v2/issues/1154",
+          "note": "OpenCode has no dcg guard yet"
+        }
+      ]
+    },
+    {
+      "id": "apm-doctor",
+      "argv": ["apm", "doctor"],
+      "environments": ["mac", "pc", "container", "vm"],
+      "timeout_s": 30,
+      "output": "text",
+      "exit_codes": [0, 1],
+      "verdict": "apm_doctor",
+      "severity": "warn",
+      "retries": 1
+    },
+    {
+      "id": "aube-doctor",
+      "argv": ["aube", "doctor", "--json"],
+      "environments": ["mac", "pc", "container", "vm"],
+      "timeout_s": 30,
+      "output": "json",
+      "exit_codes": [0],
+      "verdict": "aube_doctor",
+      "severity": "warn"
+    },
+    {
+      "id": "mbx-doctor",
+      "argv": ["mbx", "doctor", "--json"],
+      "environments": ["mac", "pc", "container", "vm"],
+      "timeout_s": 30,
+      "output": "json",
+      "exit_codes": [0, 1],
+      "verdict": "mbx_doctor",
+      "severity": "warn"
+    },
+    {
+      "id": "tailscale-status",
+      "argv": ["tailscale", "status", "--json"],
+      "environments": ["mac", "pc", "container"],
+      "timeout_s": 30,
+      "output": "json",
+      "exit_codes": [0],
+      "verdict": "tailscale_status",
+      "severity": "warn"
+    },
+    {
+      "id": "hermes-config",
+      "argv": ["hermes", "config", "check"],
+      "environments": ["mac"],
+      "timeout_s": 30,
+      "output": "text",
+      "exit_codes": [0],
+      "verdict": "hermes_config",
+      "severity": "warn"
+    }
+  ]
+}

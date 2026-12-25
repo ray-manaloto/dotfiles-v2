@@ -45,4 +45,13 @@ if [[ ${usage_upgrade:-false} == "true" && (-z ${want} || ${ver} != "${want}") ]
 		echo "WARN: opencode upgrade failed; keeping installed version" >&2
 	fi
 fi
+# Containers on pc share its network, so the default service port belongs to whichever OpenCode came first and every
+# other one fails after 20 s. Each guest already has a proxy port of its own (docker/ubuntu/guest-ports.json); 10000 above it is free.
+if [[ ${container:-} == docker && ${DOTFILES_TS_PROXY_PORT:-} =~ ^10[0-9]{3}$ ]]; then
+	port="$((DOTFILES_TS_PROXY_PORT + 10000))"
+	# `service set` stops a running service, also for an unchanged value, so a sync must not repeat it.
+	if [[ "$("${bin}" service get port </dev/null 2>/dev/null || true)" != "${port}" ]]; then
+		"${bin}" service set port "${port}" </dev/null
+	fi
+fi
 "${bin}" --version </dev/null
