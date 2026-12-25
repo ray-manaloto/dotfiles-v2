@@ -160,7 +160,11 @@ def run(
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ValueError(f"{args[0]}: {type(error).__name__}") from error
     if result.returncode not in accepted:
-        raise ValueError(f"{' '.join(args[:3])} exited {result.returncode}")
+        detail = " ".join(result.stderr.split())[-300:]
+        raise ValueError(
+            f"{' '.join(args[:3])} exited {result.returncode}"
+            + (f": {detail}" if detail else "")
+        )
     return result
 
 
