@@ -161,40 +161,6 @@ class EnvSmokeQuotaWindow(BaseModel):
     """
 
 
-class EnvSmokeQuotaReading(BaseModel):
-    """
-    Zero-token quota pre-flight reading and gate decision for one harness.
-    """
-
-    model_config = ConfigDict(
-        extra="forbid",
-        populate_by_name=True,
-        frozen=True,
-    )
-    available: StrictBool
-    """
-    Whether the smoke prompt may run (quota or free tier available).
-    """
-    probe_ok: StrictBool
-    """
-    Whether the quota meter itself answered with a parseable payload.
-    """
-    windows: Annotated[list[EnvSmokeQuotaWindow], Field(validate_default=True)] = []
-    reset: StrictStr | None = None
-    """
-    Earliest ISO-8601 reset among exhausted windows when unavailable.
-    """
-    model: StrictStr | None = None
-    """
-    Model selected for the smoke prompt after quota evaluation.
-    """
-    reason: StrictStr | None = None
-    checked_at: Annotated[StrictStr, Field(min_length=1)]
-    """
-    ISO-8601 time the quota decision was evaluated against.
-    """
-
-
 class EnvSmokeSkillCheck(BaseModel):
     """
     Detected tool calls for the agentsview-finding-history skill activation check.
@@ -214,6 +180,75 @@ class EnvSmokeSkillCheck(BaseModel):
     """
     MCP tool call names or kinds observed in harness output.
     """
+
+
+class EnvSmokeCanReview(StrEnum):
+    """
+    Whether the allowance is enough for a review. `unknown` is never a yes.
+    """
+
+    YES = "yes"
+    NO = "no"
+    UNKNOWN = "unknown"
+
+
+class EnvSmokeQuotaReading(BaseModel):
+    """
+    Zero-token allowance reading for one harness, or for one model group of a harness.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    can_review: EnvSmokeCanReview
+    may_try: StrictBool
+    """
+    Whether env:smoke may send its one prompt. Says nothing about the allowance: see `can_review`.
+    """
+    probe_ok: StrictBool
+    """
+    Whether the quota meter itself answered with a parseable payload.
+    """
+    group: StrictStr | None = None
+    """
+    Model group this reading covers, when the harness meters groups separately.
+    """
+    percent_left: Annotated[StrictFloat | None, Field(ge=0.0, le=100.0)] = None
+    """
+    Lowest window that applies to the review model.
+    """
+    resets_at: StrictStr | None = None
+    """
+    ISO-8601 reset of that lowest window.
+    """
+    read_at: StrictStr | None = None
+    """
+    ISO-8601 time the provider's numbers date from; `null` when there are none.
+    """
+    age_seconds: Annotated[StrictInt | None, Field(ge=0)] = None
+    """
+    Age of the numbers when the decision was made.
+    """
+    source: StrictStr | None = None
+    """
+    Request, command or file the numbers came from.
+    """
+    saved_resets: Annotated[StrictInt | None, Field(ge=0)] = None
+    """
+    Free resets the account holds (Codex). Never redeemed here.
+    """
+    saved_reset_expires_at: StrictStr | None = None
+    """
+    ISO-8601 expiry of the first saved reset to expire.
+    """
+    windows: Annotated[list[EnvSmokeQuotaWindow], Field(validate_default=True)] = []
+    model: StrictStr | None = None
+    """
+    Model selected for the smoke prompt after quota evaluation.
+    """
+    reason: StrictStr | None = None
 
 
 class EnvSmokeHarnessOutcome(BaseModel):
