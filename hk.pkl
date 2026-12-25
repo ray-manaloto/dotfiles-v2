@@ -838,8 +838,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         echo 'bun-lint: NOT CHECKED, no bun command here; run mise install' >&2
         exit 1
       fi
-      timeout -k 5 60 bun lint -c .oxlintrc.json --no-script --max-warnings 0 --format sarif </dev/null
-      rc=$?
+      rc=0
+      timeout -k 5 60 bun lint -c .oxlintrc.json --no-script --max-warnings 0 --format sarif </dev/null || rc=$?
       [ $rc -ne 124 ] || echo 'bun-lint: stopped after 60 s' >&2
       exit $rc
       """
