@@ -604,7 +604,9 @@ pc's disk is encrypted, so a restart ends at a password prompt unless the boot i
 - **Allowed:** there is exactly one boot image in `/boot/EFI/Linux`, it is for the installed kernel, it contains the
   `encrypt` hook and `crypto_keyfile.bin`, and that key opens the disk (`cryptsetup open --test-passphrase`). The start
   options in the image and in every entry of `/boot/limine.conf` name exactly that disk (`cryptdevice=`) and no other key
-  (`cryptkey=`); Limine's win unless Secure Boot is on. The key is only copied and unpacked in a private memory mount.
+  (`cryptkey=`), and `root=` uses the name that `cryptdevice=` gives it; Limine's win unless Secure Boot is on. The entry
+  that Limine starts by itself (`default_entry`, `timeout`) starts this image, and its checksum in `limine.conf` is current.
+  A second `limine.conf`, or one in an unknown form, means no. The key is only copied and unpacked in a private memory mount.
   Anything missing, doubled or unreadable means no.
 - Both are checked when a run starts and again right before the restart. While the answer is no, nothing is stopped for
   the restart, updates still run, and the report says `restart needed, held: <reason>`. A held restart does not make the run itself fail.
