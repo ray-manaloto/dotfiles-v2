@@ -935,13 +935,17 @@ def _stops(pc):
     return [c for c in pc.calls if "stop" in c]
 
 
-def test_a_busy_guest_defers_the_night_and_the_next_try_updates(pc, guests, capsys):
+def test_a_busy_guest_defers_the_night_and_the_next_try_updates(
+    pc, guests, monkeypatch, capsys
+):
+    drained = []
+    monkeypatch.setattr(pu, "drain", lambda *a, **k: drained.append(a) or True)
     guests.execs = {"beta": 1}
     assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
     report = json.loads(capsys.readouterr().out)
     assert report["outcome"] == "deferred"
     assert "beta (exec session)" in report["steps"][-1]["detail"]
-    assert (pc.updates, _stops(pc)) == (0, [])
+    assert (pc.updates, _stops(pc), drained) == (0, [], [])
     guests.execs = {}
     assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
     assert pc.updates == 1
@@ -952,6 +956,8 @@ def test_a_session_that_starts_while_the_runners_drain_stops_nothing(
     pc, guests, monkeypatch, capsys, restore_fails
 ):
     slot = "gha-slot@a.service"
+    old = pc.dir / "last-report.json"
+    old.write_text(json.dumps({"outcome": "ok", "run_id": "earlier"}))
 
     def drain(report, cap, stop):
         report["drained_units"].append(slot)
@@ -973,11 +979,13 @@ def test_a_session_that_starts_while_the_runners_drain_stops_nothing(
     if restore_fails:  # the runners are still down: that is a failure, and the record stays for the next try
         assert (code, report["outcome"]) == (pu.EXIT_FAILED, "failed")
         assert (pc.dir / "run.json").exists()
+        assert "runners did not all start again" in pc.notices[-1]
         return
     assert (code, report["outcome"], report["errors"]) == (pu.EXIT_OK, "deferred", [])
     assert "alpha (claude)" in report["returns"][-1]["detail"]
     assert not (pc.dir / "run.json").exists()
-    assert pu.recent_failure(pu.time.time()) is False
+    assert pc.last()["run_id"] == "earlier"  # a deferral replaces no report
+    assert pc.notices == []
     monkeypatch.setattr(pu, "drain", lambda report, cap, stop: True)
     guests.procs = {}
     assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
@@ -1004,3 +1012,22 @@ def test_plan_and_dry_run_name_the_busy_guest(pc, guests, capsys, command):
     details = {s["name"]: s["detail"] for s in report["steps"]}
     assert "busy guests: beta (unreadable)" in details["containers"]
     assert (pc.updates, _stops(pc)) == (0, [])
+
+
+@pytest.mark.parametrize("fails_from", [1, 2])
+def test_a_scheduled_run_that_cannot_list_the_guests_defers(
+    pc, guests, monkeypatch, capsys, fails_from
+):
+    """Not a failure: that would block the next tries for 20 hours. Listing 1 is the first check, 2 the second."""
+    listings = []
+
+    def guest_names():
+        listings.append(1)
+        return None if len(listings) >= fails_from else ["alpha"]
+
+    monkeypatch.setattr(pu, "guest_names", guest_names)
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    assert (report["outcome"], report["errors"]) == ("deferred", [])
+    assert "every guest (unreadable)" in json.dumps(report["steps"])
+    assert (len(listings), pc.updates, _stops(pc)) == (fails_from, 0, [])

@@ -488,9 +488,12 @@ def guest_names() -> list[str] | None:
     ]
 
 
-def live_agent_containers(names: list[str]) -> list[dict]:
+def live_agent_containers(names: list[str] | None) -> list[dict]:
     """The busy guests and why: an exec session, a Tailscale SSH login or an agent process. A guest that cannot be
-    read is busy too. Sessions are counted like count_sessions in tasks/container/up."""
+    read is busy too, and so is everything when docker cannot list the guests (None). Sessions are counted like
+    count_sessions in tasks/container/up."""
+    if names is None:
+        return [{"container": "every guest", "agents": ["unreadable"]}]
     found = []
     for name in names:
         rc, execs = sh(
@@ -688,11 +691,12 @@ def wait_running(name: str, seconds: int = 60) -> bool:
 
 def stop_containers(report: dict, dry_run: bool, hold: bool = False) -> bool:
     """`hold` (a scheduled run) stops nothing and returns False while a guest is busy; a run by hand only names it."""
-    names = guest_names()
-    if names is None:
+    listed = guest_names()
+    if listed is None and not hold:
         fail(report, "docker-unavailable", "docker ps failed")
         return False
-    busy = live_agent_containers(names)
+    names = listed or []
+    busy = live_agent_containers(listed)
     report["live_agent_containers"] = busy
     if dry_run:
         report["stopped_containers"] = []
@@ -711,7 +715,7 @@ def stop_containers(report: dict, dry_run: bool, hold: bool = False) -> bool:
             f"{'nothing stopped' if hold else 'stopping them anyway'}: {busy_text(busy)}",
         )
         if hold:
-            return False
+            return False  # nothing was stopped and nothing failed: the caller defers
     for name in names:
         # Recorded first: a stop that fails half way still leaves the name for restore().
         report["stopped_containers"].append(name)
@@ -994,7 +998,7 @@ def cmd_plan(args) -> int:
     busy = [u for u in (units or []) if slot_busy(u, containers) is not False]
     listed = guest_names()
     names = listed or []
-    guests = live_agent_containers(names)
+    guests = live_agent_containers(listed)
     report["live_agent_containers"] = guests
     report["stopped_containers"] = names
     report["drained_units"] = list(units or [])
@@ -1020,8 +1024,7 @@ def cmd_plan(args) -> int:
         report,
         "containers",
         "would",
-        f"stop {len(names)}; busy guests: "
-        f"{'unknown, docker ps failed' if listed is None else busy_text(guests)}",
+        f"stop {len(names)}; busy guests: {busy_text(guests)}",
     )
     step(report, "omarchy-update", "would", "omarchy update -y (not run by a plan)")
     step(
@@ -1061,9 +1064,12 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
         )
     if not stop_containers(report, False, hold=args.scheduled):
         restored = restore(report)
-        if restored and args.scheduled and report["live_agent_containers"]:
-            text = f"pc update deferred: {busy_text(report['live_agent_containers'])}"
-            return finish(report, "deferred", text, state_path, False)
+        if args.scheduled and (guests := report["live_agent_containers"]):
+            if restored:
+                text = f"pc update deferred: {busy_text(guests)}"
+                return finish(report, "deferred", text, state_path, False)
+            text = "pc update held by a busy guest, but the runners did not all start again"
+            return finish(report, "failed", text, state_path, True)
         return finish(
             report,
             "failed",
@@ -1192,7 +1198,7 @@ def cmd_run(args) -> int:
         busy = [
             u for u in (slot_units() or []) if slot_busy(u, containers) is not False
         ]
-        guests = live_agent_containers(guest_names() or [])
+        guests = live_agent_containers(guest_names())
         report["live_agent_containers"] = guests
         if busy or guests:
             step(
