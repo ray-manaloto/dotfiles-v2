@@ -186,6 +186,16 @@ def test_sync_rejects_malformed_agy_archive_instead_of_stringifying_it(
     assert not [r for r in runs if "install" in r], runs
 
 
+def test_sync_replaces_a_plugin_imported_from_claude(tmp_path, monkeypatch) -> None:
+    lib = _lib()
+    runs: list[list[str]] = []
+    rows = [{"name": n, "source": "claude-code"} for n in ("egm", "skills")]
+    _stub_agy_only(lib, monkeypatch, runs, lambda argv: rows)
+    url = "https://github.com/o/r"
+    lib.sync({"agy": {"plugins": {"egm": url, "skills": url}}}, tmp_path)
+    assert [r[2] for r in runs] == ["install", "uninstall", "install"]
+
+
 def test_unreadable_state_fails_the_harness_instead_of_reinstalling(
     tmp_path, monkeypatch
 ) -> None:
