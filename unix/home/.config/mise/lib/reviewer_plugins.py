@@ -248,7 +248,9 @@ def _marketplaces(spec: dict, host: dict[str, str]) -> dict[str, str]:
     return marketplaces
 
 
-def _run_checked(argv: list[str], timeout: int = 180) -> tuple[int, str, bool]:
+def _run_checked(
+    argv: list[str], timeout: int = 180, cwd: Path | None = None
+) -> tuple[int, str, bool]:
     """(rc, output, timed_out). `timed_out` is True only when WE killed the child (TimeoutExpired); a CLI
     that exits 124 by itself is an ordinary failure."""
     try:
@@ -259,6 +261,7 @@ def _run_checked(argv: list[str], timeout: int = 180) -> tuple[int, str, bool]:
             text=True,
             timeout=timeout,
             check=False,
+            cwd=cwd,
         )
     except subprocess.TimeoutExpired as exc:
         return TIMEOUT_RC, str(exc), True
@@ -269,12 +272,35 @@ def _run_checked(argv: list[str], timeout: int = 180) -> tuple[int, str, bool]:
     return proc.returncode, proc.stdout, False
 
 
-def _run(argv: list[str], timeout: int = 180) -> tuple[int, str]:
-    rc, out, _ = _run_checked(argv, timeout=timeout)
+def _run(
+    argv: list[str], timeout: int = 180, cwd: Path | None = None
+) -> tuple[int, str]:
+    rc, out, _ = _run_checked(argv, timeout=timeout, cwd=cwd)
     return rc, out
 
 
+def _opencode_unloaded(
+    oc_bin: str, want: list[str], home: Path
+) -> tuple[int, list[str]]:
+    """(rc, declared plugins that OpenCode does not list).
+
+    The service keeps a helper in the folder it is called from, so this asks from home, never from a worktree
+    (#1397). It loads a folder's plugins after its first answer, so an early miss is asked again.
+    """
+    rc, missing = 0, want
+    for attempt in range(OPENCODE_LIST_TRIES):
+        if attempt:
+            time.sleep(1)
+        rc, out = _run([oc_bin, "plugin", "list"], timeout=60, cwd=home)
+        rows = [line.split() for line in out.splitlines()]
+        missing = [n for n in want if not any(_oc_row_matches(n, r) for r in rows)]
+        if rc != 0 or not missing:
+            break
+    return rc, missing
+
+
 FAIL = "FAIL: "
+OPENCODE_LIST_TRIES = 6
 
 
 def _result(label: str, rc: int, out: str) -> str:
@@ -1112,23 +1138,20 @@ def check(
                     if _applies(spec, name, host) and name in plugins
                 ]
                 if want:
-                    rc, out = _run([oc_bin, "plugin", "list"], timeout=60)
+                    rc, missing = _opencode_unloaded(oc_bin, want, home)
                     if rc != 0:
                         errors.append(
                             f"{DEGRADED}opencode plugin list unavailable (rc={rc}); "
                             f"not verified: {', '.join(want)}"
                         )
                     else:
-                        rows = [line.split() for line in out.splitlines()]
-                        for name in want:
-                            loaded = any(_oc_row_matches(name, toks) for toks in rows)
-                            if not loaded:
-                                errors.append(
-                                    f"opencode plugin not loaded: {name} (declared in "
-                                    "opencode.json but absent from `opencode plugin list`; "
-                                    "start opencode once so it installs the package, "
-                                    "then re-check)"
-                                )
+                        errors += [
+                            f"opencode plugin not loaded: {name} (declared in "
+                            "opencode.json but absent from `opencode plugin list`; "
+                            "start opencode once so it installs the package, "
+                            "then re-check)"
+                            for name in missing
+                        ]
     if plugins_only:
         return errors
     repowise = _bin("repowise", home)

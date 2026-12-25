@@ -3448,13 +3448,15 @@ def test_reviewer_plugins_opencode_live_load_probe(
     monkeypatch.setattr(
         lib, "_bin", lambda name, _h: "opencode" if name == "opencode" else None
     )
-    calls: list[list[str]] = []
+    calls: list[tuple[list[str], Path | None]] = []
 
-    def fake_run(argv, timeout=180):
-        calls.append(argv)
-        return rc, out
+    def fake_run(argv, timeout=180, cwd=None):
+        calls.append((argv, cwd))
+        # OpenCode's first answer in a folder can come before its plugins are loaded.
+        return (rc, out) if rc or len(calls) > 1 else (0, "No plugins found")
 
     monkeypatch.setattr(lib, "_run", fake_run)
+    monkeypatch.setattr(lib.time, "sleep", lambda _s: None)
     monkeypatch.setattr(lib, "repowise_repos", lambda *_a: [])
     manifest = {
         "opencode": {
@@ -3470,7 +3472,9 @@ def test_reviewer_plugins_opencode_live_load_probe(
     if plugins_only:
         assert calls == []
     else:
-        assert calls == [["opencode", "plugin", "list"]]
+        tries = 1 if rc else lib.OPENCODE_LIST_TRIES if needle else 2
+        # From home, so that no helper stays in the folder the check runs in (#1397).
+        assert calls == [(["opencode", "plugin", "list"], home)] * tries
 
 
 @pytest.mark.parametrize(
