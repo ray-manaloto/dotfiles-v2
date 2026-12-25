@@ -3,7 +3,10 @@
 # Run from the repo root (doctor check codex-prepush-profile). The same test runs before each Codex review.
 set -eu
 if [ -n "${DOTFILES_DOCTOR_CANARY:-}" ]; then
-	PATH="${PWD}:${PATH}" # the fixture brings its own codex, which ignores the profile
+	# The fixture brings a codex that ignores the profile. The managed folder stands for a home where the profile is delivered.
+	PATH="${PWD}:${PATH}"
+	CODEX_HOME="$(dirname "$0")/../../unix/home/.config/mise/assets/codex/profiles"
+	export CODEX_HOME
 elif [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-}" = repo ]; then
 	echo "SKIP: live Codex settings outside repo scope"
 	exit 0

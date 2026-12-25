@@ -343,7 +343,7 @@ def test_the_reviewers_run_read_only_on_the_resolved_base(repo, tmp_path):
     assert run(repo, *install(tmp_path)) == 0
     base, head = git(repo, "rev-parse", "main"), git(repo, "rev-parse", "HEAD")
     assert calls(tmp_path, X) == [
-        f"-p prepush -s read-only exec review --json --base {base}"
+        f"-p prepush -s read-only exec review --json --effort medium --base {base}"
     ]
     (said,) = calls(tmp_path, A)
     assert said.startswith(f"-p /review high {base}..{head} --model claude-opus-5-6 ")
@@ -367,7 +367,7 @@ def test_the_reviewers_run_read_only_on_the_resolved_base(repo, tmp_path):
         ("broken file", f"its settings ({PROFILE}) are missing or out of date here"),
         ("profile ignored", f"it does not apply {PROFILE}"),
         ("skills listed", "it still gets the list of installed skills"),
-        ("new list form", "its list of skills has a new form"),
+        ("new list form", "no list of skills even without them"),
         ("settings crash", "cannot show its settings (exit 1)"),
     ],
 )

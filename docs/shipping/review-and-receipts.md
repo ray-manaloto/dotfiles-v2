@@ -261,7 +261,7 @@ against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, 
   (from the `Co-Authored-By` lines of its commits); the author's own AI goes last, in a new session. An AI whose reading says `no` is
   skipped, and one whose reading is `unknown` comes after every `yes`. When no commit names an AI, nobody is put last and the PR says so.
 - **Risky files get a second AI** if another one is known to have allowance: `RISKY_FILES` in `tasks/py/mise_upgrade_policy.py`.
-- **Codex:** `codex -p prepush -s read-only exec review --json --base <sha>`, 10 minutes. Its P0 is a blocker. The profile
+- **Codex:** `codex -p prepush -s read-only exec review --json --effort medium --base <sha>`, 10 minutes. Its P0 is a blocker. The profile
   `~/.codex/prepush.config.toml` sets the effort, ties P0 to the blocker section of `REVIEW.md` and hides the installed skills. Codex
   ignores a missing profile without a word, so the step first asks Codex, without a model call, what it would tell the model. When the
   profile does not apply, Codex does not review and the PR says why. The doctor check `codex-prepush-profile` runs the same test.

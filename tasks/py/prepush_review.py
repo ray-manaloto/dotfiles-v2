@@ -170,8 +170,8 @@ def codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
-def need_codex_profile(root: Path, binary: str) -> None:
-    """Our review settings apply here. No model call: Codex only prints what it would tell the model.
+def need_codex_profile(root: Path, binary: str) -> str:
+    """Our review settings apply here; returns their effort. No model call: Codex only prints what it would tell the model.
 
     Codex ignores a profile file that it cannot find, without a word, and would then review by the user's general settings.
     """
@@ -192,15 +192,20 @@ def need_codex_profile(root: Path, binary: str) -> None:
     need(said[1:-1] in shown[1], f"it does not apply {name}")
     # The run without the profile proves that this pattern still finds the list.
     before, after = (re.findall(r"\(file: [^()]*SKILL\.md\)", x) for x in shown)
-    need(before, "its list of skills has a new form, so nothing shows that it is off")
+    need(
+        before,
+        "no list of skills even without them, or in a new form, so nothing is proven",
+    )
     need(not after, "it still gets the list of installed skills")
+    return want["model_reasoning_effort"]
 
 
 def run_codex(root: Path, base: str, merge_base: str, binary: str) -> tuple[list, dict]:
-    need_codex_profile(root, binary)
+    effort = need_codex_profile(root, binary)
     # The user's config grants full access; a review must never write (#1274).
     args = [binary, "-p", CODEX_PROFILE, "-s", "read-only"]
-    args += ["exec", "review", "--json", "--base", base]
+    # On the command line too: a repository's own .codex/config.toml outranks the profile.
+    args += ["exec", "review", "--json", "--effort", effort, "--base", base]
     code, out, err = launch(args, root, CODEX_TIMEOUT_S)
     events = rows(out)
     last = events[-1] if events else {}
