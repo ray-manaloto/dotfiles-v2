@@ -83,6 +83,7 @@ def _reading(**kw: Any) -> EnvSmokeQuotaReading:
         ([4.9], 3600, 0, None, "unknown"),
         ([91], 3600, 301, None, "unknown"),
         ([91], 3600, None, None, "unknown"),
+        ([91], 3600, -3600, None, "unknown"),
         ([91], -1, 0, None, "unknown"),
         ([0], -1, 0, None, "unknown"),
         ([0], 3600, 3601, None, "unknown"),
@@ -116,7 +117,7 @@ def test_only_fresh_numbers_with_enough_left_are_a_yes(
     )
     assert reading.can_review.value == verdict
     assert reading.may_try is (verdict != "no")
-    assert reading.age_seconds == age
+    assert reading.age_seconds == (None if age is None else max(0, age))
     assert reading.percent_left == min(lefts, default=None)
 
 
@@ -154,13 +155,11 @@ def _claude_usage(weekly_used: float, *, age: int = 0) -> dict[str, Any]:
     }
 
 
-def _probe_claude(usage: dict[str, Any], *, report: Any = None, online: bool = True):
-    line = json.dumps({"type": "assistant", "usage_report": report or {}})
+def _probe_claude(usage: dict[str, Any], *, online: bool = True):
     return quota.probe_claude(
         "/x/claude",
         now=NOW,
         rpc_fn=lambda *_a: {"response": {"response": usage}},
-        run_fn=lambda *_a: line.encode(),
         reachable=lambda: online,
     )
 
@@ -180,18 +179,53 @@ def test_claude_reads_the_windows_of_the_review_model() -> None:
 
 
 def test_claude_saved_numbers_are_not_new() -> None:
-    old = _claude_usage(9, age=600)
-    limits = {"rate_limits": {"limits": old["rate_limits"]["limits"]}}
-    assert _probe_claude(old).age_seconds == 600
-    assert _probe_claude(old).can_review.value == "unknown"
-    fallback = _probe_claude(old, report=limits)
-    assert (fallback.can_review.value, fallback.source) == ("yes", "/usage")
+    old = _probe_claude(_claude_usage(9, age=600))
+    assert (old.can_review.value, old.age_seconds) == ("unknown", 600)
     assert _probe_claude(_claude_usage(9), online=False).can_review.value == "yes"
     saved = _claude_usage(9, age=30)
     assert _probe_claude(saved).can_review.value == "yes"
     assert _probe_claude(saved, online=False).can_review.value == "unknown"
     empty = _claude_usage(100, age=30)
     assert _probe_claude(empty, online=False).can_review.value == "no"
+
+
+def test_claude_smoke_and_review_models_have_their_own_windows() -> None:
+    usage = _claude_usage(9)
+    scoped = usage["rate_limits"]["limits"][1]
+    scoped["scope"]["model"]["display_name"] = "Opus"
+    opus = quota.parse_claude_usage(usage, now=NOW)
+    assert (opus.can_review.value, opus.may_try) == ("no", True)
+    scoped["scope"]["model"]["display_name"] = "Haiku"
+    haiku = quota.parse_claude_usage(usage, now=NOW)
+    assert (haiku.can_review.value, haiku.may_try) == ("yes", False)
+
+
+def test_a_window_without_a_readable_number_is_never_a_yes() -> None:
+    claude = _claude_usage(9)
+    claude["rate_limits"]["limits"][0]["percent"] = "9"
+    codex = _codex_result()
+    codex["rateLimitsByLimitId"]["codex"]["secondary"]["usedPercent"] = None
+    agy = _agy_reply(1, 1)
+    del agy["command"]["data"]["groups"][0]["buckets"][0]["remaining_fraction"]
+    for reading in (
+        quota.parse_claude_usage(claude, now=NOW),
+        quota.parse_codex_rate_limits(codex, now=NOW),
+        quota.parse_agy_usage(agy, now=NOW)[0],
+    ):
+        assert reading.can_review.value == "unknown"
+
+
+def test_a_changed_reply_shape_is_a_failed_reading() -> None:
+    claude = _claude_usage(9)
+    claude["rate_limits"]["seven_day_breakdown"] = "changed"
+    codex = _codex_result() | {"rateLimitResetCredits": [1]}
+    agy = _agy_reply(1, 1, command="changed")
+    for reading in (
+        _probe_claude(claude),
+        quota.probe_codex("/x", now=NOW, rpc_fn=lambda *_a: {"id": 2, "result": codex}),
+        *quota.probe_agy("/x", now=NOW, run_fn=lambda *_a: json.dumps(agy).encode()),
+    ):
+        assert (reading.can_review.value, reading.probe_ok) == ("unknown", False)
 
 
 def test_probe_claude_asks_the_stored_login_without_a_prompt(
@@ -483,6 +517,7 @@ def test_quota_stage1_edge_cases(tmp_path: Path) -> None:
     cli_surf = {
         "rate_limits_available": True,
         "rate_limits": {
+            "seven_day_breakdown": {"as_of": _iso(0)},
             "limits": [
                 {
                     "group": "session",
@@ -490,10 +525,10 @@ def test_quota_stage1_edge_cases(tmp_path: Path) -> None:
                     "resets_at": _iso(120),
                     "scope": {"surface": {"display_name": "Claude Code"}},
                 }
-            ]
+            ],
         },
     }
-    surface = quota.parse_claude_usage(cli_surf, now=NOW, read_at=NOW)
+    surface = quota.parse_claude_usage(cli_surf, now=NOW)
     assert surface.can_review.value == "no"
 
     # Codex unrelated bucket falls back to ordinary `rateLimits`, never promotes unrelated bucket.

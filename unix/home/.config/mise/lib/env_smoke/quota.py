@@ -39,6 +39,7 @@ PROBE_TIMEOUT_S = 15.0
 EXIT_GRACE_S = 5.0
 FRESH = timedelta(minutes=5)
 STALE = timedelta(minutes=60)
+CLOCK_SLACK = timedelta(minutes=1)
 MIN_PERCENT_LEFT = 5
 MAX_PROBE_BYTES = 4 * 1024 * 1024
 RPC_MAX_LINE = 262_144
@@ -101,7 +102,7 @@ def iso_time(value: object) -> str | None:
 
 def _window(
     label: str, remaining: float, reset: str | None, group: str | None = None
-) -> EnvSmokeQuotaWindow | None:
+) -> EnvSmokeQuotaWindow:
     if not 0 <= remaining <= 100:
         remaining = min(100.0, max(0.0, remaining))
     return EnvSmokeQuotaWindow(
@@ -273,9 +274,13 @@ def _decide(
     now: datetime,
     read_at: datetime | None,
     blocked: str | None = None,
+    unread: bool = False,
     **fields: Any,
 ) -> EnvSmokeQuotaReading:
-    """Answer yes, no or unknown for the ``relevant`` windows read at ``read_at``."""
+    """Answer yes, no or unknown for the ``relevant`` windows read at ``read_at``.
+
+    ``unread`` says that a window which applies was reported without a readable number.
+    """
     left = min((w.remaining_percent for w in relevant), default=None)
     # Several windows can be equally low: work resumes only after the last of them resets.
     resets_at = max(
@@ -288,13 +293,17 @@ def _decide(
     ]
     age = None if read_at is None else max(timedelta(0), now - read_at)
     verdict = EnvSmokeCanReview.UNKNOWN
-    if age is None:
+    if read_at is None or age is None:
         reason = "the age of the numbers is unknown"
+    elif read_at - now > CLOCK_SLACK:
+        reason = "the numbers are dated in the future"
     elif age > STALE:
         reason = "the numbers are over 60 minutes old"
     elif blocked or any(w.remaining_percent <= 0 for w in current):
         verdict = EnvSmokeCanReview.NO
         reason = blocked or "nothing left"
+    elif unread:
+        reason = "a window could not be read"
     elif left is None:
         reason = "no numbers for this login"
     elif len(current) < len(relevant):
@@ -326,19 +335,17 @@ def _decide(
 
 # ------------------------------------------------------------------------- claude
 
-CLAUDE_REPORT_ARGS = (
+CLAUDE_USAGE_ARGS = (
     "-p",
     "--safe-mode",
     "--no-session-persistence",
+    "--input-format",
+    "stream-json",
     "--output-format",
     "stream-json",
     "--verbose",
 )
-CLAUDE_USAGE_ARGS = (*CLAUDE_REPORT_ARGS, "--input-format", "stream-json")
 CLAUDE_REQUEST_ID = "env-smoke-quota"
-# With the network cut, `/usage` still listed a 50 s old reading and dropped a 99 s old one (2.1.358). It carries
-# no time, so its rows count as this old.
-CLAUDE_REPORT_AGE = timedelta(seconds=100)
 CLAUDE_TOKEN_VARS = (
     "CLAUDE_CODE_OAUTH_TOKEN",
     "ANTHROPIC_API_KEY",
@@ -360,71 +367,72 @@ def _matches_claude_target(
     return model_ok and surface_ok
 
 
-def parse_claude_usage(
-    usage: Json,
-    *,
-    now: datetime,
-    read_at: datetime | None = None,
-    source: str = "get_usage",
-) -> EnvSmokeQuotaReading:
-    """Read the rate limits of `get_usage` or `/usage`; without ``read_at``, use the reply's own time.
+def parse_claude_usage(usage: Json, *, now: datetime) -> EnvSmokeQuotaReading:
+    """Read the rate limits of `get_usage`, as old as the reply itself says.
 
-    Offline, `get_usage` repeats saved numbers as a success; only `as_of` shows their age.
+    Offline, it repeats saved numbers as a success; only `as_of` shows their age. `/usage` is no
+    fallback: it can list saved numbers too, and carries no time.
     """
     limits = usage.get("rate_limits") or {}
-    if read_at is None:
-        as_of = iso_time((limits.get("seven_day_breakdown") or {}).get("as_of"))
-        read_at = datetime.fromisoformat(as_of) if as_of else None
-    windows: list[EnvSmokeQuotaWindow] = []
-    relevant: list[EnvSmokeQuotaWindow] = []
-    seen: set[str] = set()
+    as_of = iso_time((limits.get("seven_day_breakdown") or {}).get("as_of"))
+    meters: list[tuple[str, str | None, str | None, float | None, Any]] = []
     for meter in limits.get("limits") or []:
-        if not isinstance(meter, dict):
-            continue
-        group = meter.get("group")
+        group = str(meter.get("group"))
         period = {"session": "5-hour", "five_hour": "5-hour", "weekly": "Weekly"}.get(
-            str(group), _label(group)
+            group, group
         )
         scope = meter.get("scope") or {}
         scoped_model = _label((scope.get("model") or {}).get("display_name"))
         surface = _label((scope.get("surface") or {}).get("display_name"))
-        used = _number(meter.get("percent"))
-        if not period or used is None:
-            continue
         name = " · ".join(filter(None, (period, scoped_model or surface)))
-        scope_label = scoped_model or surface
-        row = _window(name, 100 - used, iso_time(meter.get("resets_at")), scope_label)
-        if row:
-            windows.append(row)
-            seen.add(name)
-            if _matches_claude_target(scoped_model, surface, CLAUDE_REVIEW_MODEL):
-                relevant.append(row)
-    legacy = (
+        used = _number(meter.get("percent"))
+        meters.append((name, scoped_model, surface, used, meter.get("resets_at")))
+    listed = {name for name, *_ in meters}
+    for key, name, scoped_model in (
         ("five_hour", "5-hour", None),
         ("seven_day", "Weekly", None),
         ("seven_day_opus", "Weekly · Opus", "Opus"),
         ("seven_day_sonnet", "Weekly · Sonnet", "Sonnet"),
-    )
-    for key, name, scoped_model in legacy:
-        meter = limits.get(key) or {}
-        used = _number(meter.get("utilization")) if isinstance(meter, dict) else None
-        if used is None or name in seen:
-            continue
-        row = _window(name, 100 - used, iso_time(meter.get("resets_at")), scoped_model)
-        if row:
+    ):
+        if (meter := limits.get(key)) and name not in listed:
+            used = _number(meter.get("utilization"))
+            meters.append((name, scoped_model, None, used, meter.get("resets_at")))
+
+    windows: list[EnvSmokeQuotaWindow] = []
+    applies: dict[str, list[EnvSmokeQuotaWindow]] = {
+        CLAUDE_REVIEW_MODEL: [],
+        CLAUDE_SMOKE_MODEL: [],
+    }
+    unread = False
+    for name, scoped_model, surface, used, resets_at in meters:
+        row = None
+        if used is not None:
+            row = _window(
+                name, 100 - used, iso_time(resets_at), scoped_model or surface
+            )
             windows.append(row)
-            seen.add(name)
-            if _matches_claude_target(scoped_model, None, CLAUDE_REVIEW_MODEL):
-                relevant.append(row)
-    return _decide(
-        windows,
-        relevant,
-        model=CLAUDE_SMOKE_MODEL,
-        source=source,
-        now=now,
-        read_at=read_at if windows else None,
-        **({} if windows else {"reason": "no numbers for this login"}),
-    )
+        for model, rows in applies.items():
+            if _matches_claude_target(scoped_model, surface, model):
+                if row:
+                    rows.append(row)
+                elif model == CLAUDE_REVIEW_MODEL:
+                    unread = True
+    if not meters:
+        return _unmetered(CLAUDE_SMOKE_MODEL, "no numbers for this login")
+
+    def decide(model: str, **fields: Any) -> EnvSmokeQuotaReading:
+        return _decide(
+            windows,
+            applies[model],
+            model=CLAUDE_SMOKE_MODEL,
+            source="get_usage",
+            now=now,
+            read_at=datetime.fromisoformat(as_of) if as_of else None,
+            **fields,
+        )
+
+    smoke = decide(CLAUDE_SMOKE_MODEL)
+    return decide(CLAUDE_REVIEW_MODEL, unread=unread, may_try=smoke.may_try)
 
 
 def claude_login(binary: str) -> tuple[str, dict[str, str]]:
@@ -448,27 +456,16 @@ def _claude_reachable() -> bool:
         return False
 
 
-def _claude_report(out: bytes) -> Json:
-    """The `usage_report` in the stream of `claude -p /usage`; empty when there is none."""
-    for line in out.splitlines():
-        item = json.loads(line)
-        if isinstance(item, dict) and isinstance(item.get("usage_report"), dict):
-            return item["usage_report"]
-    return {}
-
-
 def probe_claude(
     binary: str,
     *,
     now: datetime | None = None,
     rpc_fn: RpcFn | None = None,
-    run_fn: RunFn | None = None,
     reachable: Callable[[], bool] = _claude_reachable,
 ) -> EnvSmokeQuotaReading:
     now = now or now_utc()
     binary, env = claude_login(binary)
     call = rpc_fn or (lambda a, m, acc: rpc(a, m, acc, env=env))
-    run = run_fn or run_capture
     try:
         reply = call(
             [binary, *CLAUDE_USAGE_ARGS],
@@ -488,18 +485,6 @@ def probe_claude(
         if not isinstance(usage, dict):
             raise TypeError("usage payload is not an object")
         reading = parse_claude_usage(usage, now=now)
-        if reading.windows and (
-            reading.age_seconds is None or reading.age_seconds > FRESH.total_seconds()
-        ):
-            out = run([binary, *CLAUDE_REPORT_ARGS, "/usage"], env, PROBE_TIMEOUT_S)
-            report = parse_claude_usage(
-                _claude_report(out),
-                now=now,
-                read_at=now - CLAUDE_REPORT_AGE,
-                source="/usage",
-            )
-            if report.windows:
-                reading = report
         # Claude repeats a reading for about a minute, online or not, so an older one needs its own proof.
         if (
             reading.can_review == EnvSmokeCanReview.YES
@@ -514,6 +499,7 @@ def probe_claude(
             )
         return reading
     except (
+        AttributeError,
         OSError,
         ValueError,
         KeyError,
@@ -535,13 +521,18 @@ def _collect_codex_bucket(
     target: list[EnvSmokeQuotaWindow],
     *,
     is_relevant: bool,
-) -> None:
+) -> bool:
+    """Collect a bucket's windows; False when one that applies has no readable number."""
+    complete = True
     slug = _label(bucket.get("normalModelSlug"))
     name = _label(bucket.get("limitName")) or slug or str(key)
     for field in ("primary", "secondary"):
-        meter = bucket.get(field) or {}
-        used = _number(meter.get("usedPercent")) if isinstance(meter, dict) else None
+        meter = bucket.get(field)
+        if not meter:
+            continue
+        used = _number(meter.get("usedPercent"))
         if used is None:
+            complete = complete and not is_relevant
             continue
         mins = meter.get("windowDurationMins")
         period = {300: "5-hour", 10080: "Weekly"}.get(
@@ -550,10 +541,10 @@ def _collect_codex_bucket(
         row = _window(
             f"{name} · {period}", 100 - used, iso_time(meter.get("resetsAt")), name
         )
-        if row:
-            windows.append(row)
-            if is_relevant:
-                target.append(row)
+        windows.append(row)
+        if is_relevant:
+            target.append(row)
+    return complete
 
 
 def parse_codex_rate_limits(
@@ -564,6 +555,7 @@ def parse_codex_rate_limits(
     buckets = by_id if isinstance(by_id, dict) and by_id else None
     windows: list[EnvSmokeQuotaWindow] = []
     relevant: list[EnvSmokeQuotaWindow] = []
+    complete = True
     if buckets is not None:
         for key, bucket in buckets.items():
             if not isinstance(bucket, dict) or not re.fullmatch(
@@ -572,11 +564,11 @@ def parse_codex_rate_limits(
                 continue
             slug = _label(bucket.get("normalModelSlug"))
             is_rel = key == "codex" or (slug is not None and slug == model)
-            _collect_codex_bucket(
+            complete &= _collect_codex_bucket(
                 str(key), bucket, windows, relevant, is_relevant=is_rel
             )
     if not relevant and isinstance(result.get("rateLimits"), dict):
-        _collect_codex_bucket(
+        complete &= _collect_codex_bucket(
             "codex",
             result["rateLimits"],
             windows,
@@ -603,6 +595,7 @@ def parse_codex_rate_limits(
         now=now,
         read_at=now,
         blocked=blocked,
+        unread=not complete,
         saved_resets=_amount(saved.get("availableCount")),
         saved_reset_expires_at=min(expiries, default=None),
     )
@@ -657,6 +650,7 @@ def probe_codex(
             raise TypeError("rateLimits result is not an object")
         return parse_codex_rate_limits(result, now=now)
     except (
+        AttributeError,
         OSError,
         ValueError,
         KeyError,
@@ -716,23 +710,25 @@ def parse_agy_usage(reply: Json, *, now: datetime) -> list[EnvSmokeQuotaReading]
         if not name:
             continue
         windows: list[EnvSmokeQuotaWindow] = []
+        unread = False
         for bucket in group.get("buckets") or []:
-            if not isinstance(bucket, dict) or bucket.get("disabled") is True:
+            if bucket.get("disabled") is True:
                 continue
             period = {"weekly": "Weekly", "5h": "5-hour"}.get(
                 str(bucket.get("window"))
             ) or _label(bucket.get("name"))
             fraction = _number(bucket.get("remaining_fraction"))
             if not period or fraction is None:
+                unread = True
                 continue
-            row = _window(
-                f"{name} · {period}",
-                100 * fraction,
-                iso_time(bucket.get("reset_time")),
-                name,
+            windows.append(
+                _window(
+                    f"{name} · {period}",
+                    100 * fraction,
+                    iso_time(bucket.get("reset_time")),
+                    name,
+                )
             )
-            if row:
-                windows.append(row)
         readings.append(
             _decide(
                 windows,
@@ -741,6 +737,7 @@ def parse_agy_usage(reply: Json, *, now: datetime) -> list[EnvSmokeQuotaReading]
                 source="agy usage --json",
                 now=now,
                 read_at=now,
+                unread=unread,
                 group=name,
             )
         )
@@ -764,6 +761,7 @@ def probe_agy(
             raise TypeError("agy usage reply is not an object")
         return parse_agy_usage(reply, now=now)
     except (
+        AttributeError,
         OSError,
         ValueError,
         KeyError,
@@ -888,8 +886,6 @@ def parse_zcode_balance(log_dir: Path, *, now: datetime) -> EnvSmokeQuotaReading
         )
         reset = iso_time(period_end) if period_end else iso_time(effective_expiry)
         row = _window(name, remaining_pct, reset, _label(plan.get("name")))
-        if not row:
-            continue
         windows.append(row)
         if effective_expiry is None or effective_expiry > now_s:
             current.append(row)

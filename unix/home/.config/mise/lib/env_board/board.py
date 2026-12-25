@@ -190,7 +190,7 @@ def parse_quota(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
                     "reset": window.get("reset"),
                     "ok": bool(quota.get("probe_ok")),
                     "can_review": quota.get("can_review"),
-                    "note": "",
+                    "note": quota.get("reason") or "",
                 }
             )
     return rows
@@ -291,9 +291,12 @@ def render(
                 lines.append(f"  {name:<9} {state:<8} {row['note'][:60]}")
                 continue
             pct = float(row["remaining"])
+            doubt = (
+                f"  UNKNOWN: {row['note']}" if row["can_review"] == "unknown" else ""
+            )
             lines.append(
                 f"  {name:<9} {row['label'][:30]:<30} [{bar(pct)}] {pct:5.1f}%"
-                f"  resets {fmt_until(row['reset'], now)}"
+                f"  resets {fmt_until(row['reset'], now)}{doubt}"
             )
     lines.append("")
 
