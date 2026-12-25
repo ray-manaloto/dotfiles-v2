@@ -33,6 +33,7 @@ class ErrorCode(StrEnum):
     UPDATE_FAILED = "update-failed"
     REBOOT_FAILED = "reboot-failed"
     REBOOT_MISSING = "reboot-missing"
+    REBOOT_INEFFECTIVE = "reboot-ineffective"
     NOTIFY_FAILED = "notify-failed"
 
 
@@ -94,10 +95,27 @@ class RebootState(BaseModel):
         frozen=True,
     )
     marker: StrictBool
-    kernel_mismatch: StrictBool
+    kernel_mismatch: StrictBool | None
+    """
+    No package owns the running kernel any more. Null when pacman cannot tell; that is not a reason to restart.
+    """
     mismatch_since_epoch_s: StrictInt | None
     pending_since_epoch_s: StrictInt | None
     required: StrictBool
+    held: StrictStr
+    """
+    Why pc must not restart alone although a restart is required. Empty when it may, or when no restart is required.
+    """
+
+
+class Deferral(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    epoch_s: Annotated[StrictInt, Field(ge=0)]
+    detail: StrictStr
 
 
 class SourceStatus(StrEnum):
@@ -193,6 +211,10 @@ class DetectState(BaseModel):
     Report-only: the actions/runner release against RUNNER_VERSION in the installed runner Dockerfile.
     """
     reboot: RebootState
+    deferral: Deferral | None
+    """
+    Why the last scheduled run that deferred did so; null when none has.
+    """
     errors: list[ErrorEntry]
     returns: list[ReturnEntry]
 
@@ -320,7 +342,7 @@ class RunReport(BaseModel):
     stopped_containers: list[StrictStr]
     live_agent_containers: list[LiveAgentContainer]
     """
-    Busy guests and why: an agent name, exec session, ssh session, or unreadable. A scheduled run defers for them; a run by hand stops them.
+    Busy guests and why: an agent or ssh session with the age of its oldest process (`claude 3h`), exec session, or unreadable. A scheduled run defers for them; a run by hand stops them.
     """
     reboot: Reboot
     verification: Verification

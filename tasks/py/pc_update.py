@@ -10,7 +10,8 @@ Subcommands (every one prints one JSON document that matches schemas/pc_update.s
   arch-audit advisories, the newest Omarchy tag and the newest actions/runner release, and write
   ~/.local/state/dotfiles-v2/pc-update/detect.json (the file the `pc-updates-current` doctor row reads).
 * plan: non-mutating. Print what a run would do right now (busy slots, containers, busy guests).
-* run: lock, drain the gha-slot runners, stop the containers, `omarchy update -y`, reboot only when required.
+* run: lock, drain the gha-slot runners, stop the containers, `omarchy update -y`, reboot only when required and only
+  when pc can unlock its disk without a person (`restart_held`); otherwise the report says the restart is held.
   `--dry-run` takes the same lock and runs the same preflight, detector and checks, but stops nothing, updates
   nothing and reboots nothing: it reports which slots are idle or busy, which containers it would stop and which of
   those are busy. `--scheduled` defers while a guest is busy; a run by hand names the busy guests and stops them.
@@ -22,6 +23,7 @@ The update itself is always `omarchy update -y`; this module never calls pacman 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import json
 import os
@@ -77,10 +79,11 @@ CLASS_RULES = (
     ("omarchy", re.compile(r"^omarchy(-.+)?$")),
 )
 UPDATE_LINE = re.compile(r"^(?P<name>\S+) (?P<old>\S+) -> (?P<new>\S+)$")
-# The five harnesses a guest supports (tasks/container/guest-smoke). zcode runs as `node .../zcode.js` and `zcode-cli`.
-# `opencode serve --service` is a shared server that stays after its clients are gone; a client is its own process.
+# The five harnesses a guest supports (tasks/container/guest-smoke). zcode runs as `node .../zcode.js`, its child
+# `zcode.cjs`, and `zcode-cli`. `opencode serve --service` is a shared server that stays after its clients are gone; a
+# client is its own process. `codex app-server` counts: it keeps an active turn running after its client has closed.
 AGENT_PROCESS = re.compile(
-    r"(^|/)(claude|codex|agy|opencode(?! serve --service)|zcode)(\.js|-cli)?(\s|$)"
+    r"(^|/)(claude|codex( app-server)?|agy|opencode(?! serve --service)|zcode)(\.[mc]?js|-cli)?(\s|$)"
 )
 SSH_LOGIN = "tailscaled be-child ssh --login-shell"
 SLOT_UNIT = re.compile(r"^gha-slot@[a-z0-9_-]+\.service$")
@@ -186,22 +189,69 @@ def seed_first_seen(
     return first_seen
 
 
-def kernel_mismatch() -> bool:
-    """Omarchy's own test: the running kernel's module tree is gone once the kernel package was replaced."""
-    return not os.path.isfile(
-        os.path.join(MODULES_DIR, os.uname().release, "modules.builtin")
-    )
+def kernel_owned(release: str) -> bool | None:
+    """True while an installed package owns this kernel's modules; None when pacman cannot tell."""
+    path = os.path.join(MODULES_DIR, release, "modules.builtin")
+    rc, out = sh(["env", "LC_ALL=C", "pacman", "-Qo", path], timeout=15)
+    return True if rc == 0 else False if "No package owns" in out else None
+
+
+def kernel_mismatch() -> bool | None:
+    """Omarchy's own test (omarchy-update-restart): no package owns the running kernel any more. Its folder alone
+    proves nothing, because kernel-modules-hook keeps a copy of it until the next boot. None: cannot tell."""
+    owned = kernel_owned(os.uname().release)
+    return None if owned is None else not owned
+
+
+# As root: the one boot image is for the installed kernel ($1), and the key inside it opens the disk ($2). The key exists
+# only in a private memory mount that disappears with this shell. Prints the reason when the answer is no.
+RESTART_PROOF = r"""
+no() { echo "$1"; exit 1; }
+set -- "$1" "$2" /boot/EFI/Linux/*.efi
+[ $# -eq 3 ] && [ -f "$3" ] || no "not exactly one boot image"
+version=$(bootctl kernel-inspect "$3" | sed -n 's/^ *Version: *//p')
+[ "$version" = "$1" ] || no "the boot image has kernel ${version:-unknown}, installed is $1"
+mount -t tmpfs -o mode=0700 none /mnt && cd /mnt || no "no private memory mount"
+lsinitcpio -x --cpio "$3" >/dev/null 2>&1 || no "the boot image cannot be read"
+[ -f hooks/encrypt ] || no "the boot image has no encrypt hook"
+[ -f crypto_keyfile.bin ] || no "the boot image has no disk key"
+cryptsetup open --test-passphrase --key-file crypto_keyfile.bin "$2" >/dev/null 2>&1 ||
+  no "the key in the boot image does not open the disk"
+"""
+
+
+def restart_held() -> str:
+    """Why pc must not restart alone, or "" when it can unlock its disk without a person. Anything unknown is a no."""
+    try:
+        releases = os.listdir(MODULES_DIR)
+    except OSError as exc:
+        return f"cannot list the kernels: {exc}"
+    owned = {release: kernel_owned(release) for release in releases}
+    installed = [release for release, state in owned.items() if state]
+    if None in owned.values() or len(installed) != 1:
+        return "cannot tell which kernel is installed"
+    rc, out = sh(["findmnt", "-nvo", "SOURCE", "/"], timeout=15)
+    if rc == 0:
+        rc, out = sh(["lsblk", "-snro", "PATH,FSTYPE", out.strip()], timeout=15)
+    disks = [x.split()[0] for x in out.splitlines() if x.endswith(" crypto_LUKS")]
+    if rc != 0 or len(disks) != 1:
+        return "cannot tell which disk needs the key"
+    root = ["sudo", "-n", "unshare", "-m", "sh", "-c", RESTART_PROOF, "sh"]
+    rc, out = sh([*root, installed[0], disks[0]], timeout=60)
+    return "" if rc == 0 else (out.strip().splitlines() or [f"exit {rc}"])[-1][:200]
 
 
 def reboot_state(now_s: int, previous: dict | None = None) -> dict:
     """Omarchy's marker or a replaced kernel. `since` is the earliest evidence; a kernel mismatch has no file, so its
-    start is carried over from the previous detector run."""
+    start is carried over from the previous detector run. `held` says why a required restart must wait for a person."""
     marker = os.path.join(OMARCHY_STATE, "reboot-required")
     marker_since = int(os.stat(marker).st_mtime) if os.path.isfile(marker) else None
     mismatch = kernel_mismatch()
     carried = (previous or {}).get("mismatch_since_epoch_s")
     mismatch_since = (
-        (carried if isinstance(carried, int) else now_s) if mismatch else None
+        (carried if isinstance(carried, int) else now_s)
+        if mismatch
+        else None  # unknown is not "needed"
     )
     starts = [t for t in (marker_since, mismatch_since) if t is not None]
     return {
@@ -210,7 +260,20 @@ def reboot_state(now_s: int, previous: dict | None = None) -> dict:
         "mismatch_since_epoch_s": mismatch_since,
         "pending_since_epoch_s": min(starts) if starts else None,
         "required": bool(starts),
+        "held": restart_held() if starts else "",
     }
+
+
+def reboot_reason(reboot: dict) -> str:
+    """`marker` or `kernel mismatch`, and why the restart is held."""
+    if not reboot["required"]:
+        return "kernel unknown" if reboot["kernel_mismatch"] is None else ""
+    reason = "marker" if reboot["marker"] else "kernel mismatch"
+    return f"{reason}; {held}" if (held := held_text(reboot)) else reason
+
+
+def held_text(reboot: dict) -> str:
+    return f"restart needed, held: {reboot['held']}" if reboot.get("held") else ""
 
 
 def advisories() -> dict:
@@ -378,11 +441,18 @@ def detect(now_s: int | None = None) -> dict:
         "omarchy_tag": omarchy_tags(),
         "runner_release": runner_release(),
         "reboot": reboot_state(now_s, previous_doc.get("reboot")),
+        "deferral": previous_doc.get("deferral"),
         "errors": errors,
         "returns": [],
     }
     write_json(os.path.join(STATE_DIR, "detect.json"), document)
     return document
+
+
+def record_deferral(state: dict, detail: str) -> None:
+    """Keep why a scheduled run deferred where the doctor row reads it; the hourly detector carries it over."""
+    state["deferral"] = {"epoch_s": int(time.time()), "detail": detail}
+    write_json(os.path.join(STATE_DIR, "detect.json"), state)
 
 
 def evaluate_state(state, now_s: int) -> list[str]:
@@ -427,9 +497,18 @@ def evaluate_state(state, now_s: int) -> list[str]:
         and since is not None
         and now_s - int(since) > REBOOT_MAX_AGE_SECONDS
     ):
+        hours = (now_s - int(since)) // 3600
         problems.append(
-            f"reboot required for {(now_s - int(since)) // 3600}h (marker or replaced kernel older than 24h)"
+            f"{held_text(reboot)} (for {hours}h)"
+            if held_text(reboot)
+            else f"reboot required for {hours}h (marker or replaced kernel older than 24h)"
         )
+    if "kernel_mismatch" in reboot and reboot["kernel_mismatch"] is None:
+        problems.append("pacman cannot tell whether the running kernel was replaced")
+    deferral = state.get("deferral")
+    if problems and deferral and now_s - deferral["epoch_s"] <= limit:
+        hours = (now_s - deferral["epoch_s"]) // 3600
+        problems.append(f"last nightly run deferred {hours}h ago: {deferral['detail']}")
     return problems
 
 
@@ -505,19 +584,29 @@ def live_agent_containers(names: list[str] | None) -> list[dict]:
             timeout=20,
         )
         # docker top rejects a column list without pid ("Couldn't find PID field in ps output").
-        top_rc, top = sh(["docker", "top", name, "-eo", "pid,args"], timeout=20)
+        top_rc, top = sh(["docker", "top", name, "-eo", "pid,etimes,args"], timeout=20)
         if rc != 0 or top_rc != 0 or not execs.strip().isdigit():
             found.append({"container": name, "agents": ["unreadable"]})
             continue
-        args = [line.strip().partition(" ")[2].strip() for line in top.splitlines()]
-        why = {m.group(2) for a in args if (m := AGENT_PROCESS.search(a))}
+        ages: dict[str, int] = {}  # the oldest process of each kind, in seconds
+        for fields in (line.split(None, 2) for line in top.splitlines()[1:]):
+            args = fields[2] if len(fields) == 3 else ""
+            agent = AGENT_PROCESS.search(args)
+            kind = "ssh session" if SSH_LOGIN in args else agent and agent.group(2)
+            if kind:
+                ages[kind] = max(ages.get(kind, 0), int(fields[1]))
+        why = [f"{kind} {age_text(age)}" for kind, age in ages.items()]
         if int(execs):
-            why.add("exec session")
-        if any(SSH_LOGIN in a for a in args):
-            why.add("ssh session")
+            why.append("exec session")  # docker gives no age for it
         if why:
             found.append({"container": name, "agents": sorted(why)})
     return found
+
+
+def age_text(seconds: int) -> str:
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    return f"{seconds // 3600}h" if seconds < 48 * 3600 else f"{seconds // 86400}d"
 
 
 def busy_text(guests: list[dict]) -> str:
@@ -818,6 +907,21 @@ def trim_caches(report: dict) -> None:
     step(report, "trim-caches", "ok" if rc == 0 else "failed", f"rc={rc} {tail}"[:300])
 
 
+@contextlib.contextmanager
+def signals_noted():
+    """SIGTERM and SIGHUP are only noted in the yielded list while the block runs."""
+    pending: list[int] = []
+    old = {
+        sig: signal.signal(sig, lambda signum, frame: pending.append(signum))
+        for sig in (signal.SIGTERM, signal.SIGHUP)
+    }
+    try:
+        yield pending
+    finally:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+
+
 def run_update(report: dict) -> bool:
     fd = int(os.environ["OMARCHY_UPDATE_LOCK_FD"])
     env = {
@@ -828,21 +932,13 @@ def run_update(report: dict) -> bool:
     }
     # A termination signal must not make subprocess.run SIGKILL the update half way through a pacman
     # transaction: note it, let the update finish, then raise once the child has exited.
-    pending: list[int] = []
-    old = {
-        sig: signal.signal(sig, lambda signum, frame: pending.append(signum))
-        for sig in (signal.SIGTERM, signal.SIGHUP)
-    }
-    try:
+    with signals_noted() as pending:
         rc, out = sh(
             ["omarchy-update", "-y"],
             timeout=UPDATE_TIMEOUT_SECONDS,
             env=env,
             pass_fds=(fd,),
         )
-    finally:
-        for sig, handler in old.items():
-            signal.signal(sig, handler)
     if pending:
         step(report, "omarchy-update", "ok" if rc == 0 else "failed", f"rc={rc}")
         raise SystemExit(128 + pending[0])
@@ -1010,7 +1106,7 @@ def cmd_plan(args) -> int:
     report["reboot"] = {
         "required": reboot["required"],
         "performed": False,
-        "reason": "marker or kernel mismatch now",
+        "reason": reboot_reason(reboot),
     }
     step(
         report,
@@ -1035,7 +1131,8 @@ def cmd_plan(args) -> int:
         report,
         "reboot",
         "would",
-        "only when the marker or a kernel mismatch says so after the update",
+        f"needed now: {'yes' if reboot['required'] else 'no'}; may pc restart alone: "
+        f"{'no, ' + alone if (alone := restart_held()) else 'yes'}; both are checked again after the update",
     )
     report["outcome"] = "ok"
     report["finished_at"] = ts_ns()
@@ -1071,6 +1168,7 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
         if args.scheduled and (guests := report["live_agent_containers"]):
             if restored:
                 text = f"pc update deferred: {busy_text(guests)}"
+                record_deferral(state, f"busy guests: {busy_text(guests)}")
                 return finish(report, "deferred", text, state_path, False)
             text = "pc update held by a busy guest, but the runners did not all start again"
             return finish(report, "failed", text, state_path, True)
@@ -1096,13 +1194,12 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
     report["reboot"] = {
         "required": reboot["required"],
         "performed": False,
-        "reason": "marker"
-        if reboot["marker"]
-        else "kernel mismatch"
-        if reboot["kernel_mismatch"]
-        else "",
+        "reason": reboot_reason(reboot),
     }
-    if updated and reboot["required"]:
+    held = held_text(reboot)
+    if held:
+        step(report, "reboot", "skipped", held)
+    if updated and reboot["required"] and not held:
         with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as handle:
             boot_id = handle.read().strip()
         # The state file says the reboot happened (resume reads it); the live report only says so once
@@ -1128,10 +1225,12 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
                 "since": int(time.time()),
             },
         )
-        rc, out = sh(["sudo", "-n", "systemctl", "reboot"], timeout=60)
-        if rc == 0:
-            report["reboot"]["performed"] = True
-        else:
+        # The restart itself sends SIGTERM to this run: note it, so that an accepted reboot is not recorded as a
+        # failed run (#1354). Only the exit code says whether systemd accepted it.
+        with signals_noted():
+            rc, out = sh(["sudo", "-n", "systemctl", "reboot"], timeout=60)
+            report["reboot"]["performed"] = rc == 0
+        if rc != 0:
             fail(report, "reboot-failed", out.strip()[:200])
             restore(report)
             return finish(
@@ -1150,7 +1249,7 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
         report,
         "ok" if ok else "failed",
         f"pc update {'ok' if ok else 'FAILED'}: {len(report['steps'])} steps"
-        f"{failed_verification_note(report)}",
+        f"{failed_verification_note(report)}{'. ' + held if held else ''}",
         state_path,
         True,
     )
@@ -1184,9 +1283,12 @@ def cmd_run(args) -> int:
             )
         return cmd_resume(args)
     state = detect()
-    reboot_owed = state["reboot"]["required"]
+    # A held restart is not owed yet: otherwise every scheduled run of the night would stop the containers for it.
+    held = held_text(state["reboot"])
+    reboot_owed = state["reboot"]["required"] and not held
     if args.scheduled and not state["relevant"] and not reboot_owed:
-        step(report, "scheduled", "skipped", "nothing relevant is pending")
+        nothing = "nothing relevant is pending"
+        step(report, "scheduled", "skipped", f"{nothing}; {held}" if held else nothing)
         ret(report, "nothing-relevant")
         report["outcome"] = "ok"
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
@@ -1205,13 +1307,9 @@ def cmd_run(args) -> int:
         guests = live_agent_containers(guest_names())
         report["live_agent_containers"] = guests
         if busy or guests:
-            step(
-                report,
-                "scheduled",
-                "skipped",
-                f"runner job active on: {', '.join(busy) or 'none'}; busy guests: {busy_text(guests)}; "
-                "retried at the next slot",
-            )
+            why = f"runner job active on: {', '.join(busy) or 'none'}; busy guests: {busy_text(guests)}"
+            step(report, "scheduled", "skipped", f"{why}; retried at the next slot")
+            record_deferral(state, why)
             report["outcome"] = "deferred"
             ret(
                 report,
@@ -1247,7 +1345,7 @@ def cmd_run(args) -> int:
             report,
             "reboot",
             "would",
-            "only if the marker or a kernel mismatch says so; skipped by --dry-run",
+            f"needed now: {reboot_reason(state['reboot']) or 'no'}; skipped by --dry-run",
         )
         ret(report, "dry-run")
         report["outcome"] = "ok"
@@ -1346,6 +1444,11 @@ def cmd_resume(args) -> int:
     else:
         fail(report, "docker-unavailable", "docker did not answer within 5 minutes")
     restore(report)
+    if reboot_state(int(time.time()))["required"]:
+        # A failure waits 20 hours: without it pc would restart again every 30 minutes for the same reason.
+        fail(
+            report, "reboot-ineffective", "pc restarted, but a restart is still needed"
+        )
     refresh_detect(report)
     verification(report, checkout_dir())
     ok = not report["errors"] and not any(

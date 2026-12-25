@@ -589,11 +589,25 @@ This replaces the earlier rule that upgrading pc needs owner approval each time.
 | `mise run pc:update --detect` | Hourly detector (`pc-update-detect.timer`). Runs `checkupdates` on a temporary database, keeps the relevant classes (kernel, firmware and drivers; container runtime and tailscale; mise and jdx tooling; Omarchy), checks `arch-audit`, Omarchy tags and the `actions/runner` release, and writes `~/.local/state/dotfiles-v2/pc-update/detect.json`. |
 | `mise run pc:update --plan` | Runs the detector (refreshing `detect.json`) and prints what a run would do. Stops and restarts nothing. |
 | `mise run pc:update --dry-run` | The same preflight and a report of what would be drained and stopped. Takes Omarchy's lock and refreshes `detect.json`, but stops nothing, writes no run state and sends no notice. |
-| `mise run pc:update` | The update: take Omarchy's lock, drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly after naming the busy guests (a run by hand stops them anyway), run `omarchy update -y` (never `pacman`), reboot only when the reboot marker or a kernel mismatch says so, then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
+| `mise run pc:update` | The update: take Omarchy's lock, drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly after naming the busy guests (a run by hand stops them anyway), run `omarchy update -y` (never `pacman`), reboot only when it is needed and pc can start alone (see below), then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
 | `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active or a guest is busy: an exec session, a Tailscale SSH login, an agent process, or a guest it cannot read. It checks the guests again right before the first container stops. A failed run is tried again after 20 hours; a failed or cut-off update pauses the timer (see below). |
 | `/usr/local/sbin/hw-notify` | Carries the report to the owner (via `sudo -n`). |
-| doctor `pc-updates-current` | Red while nightly updates are paused. Also red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours. Skipped in repo scope and when pc is unreachable. |
+| doctor `pc-updates-current` | Red while nightly updates are paused. Also red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours (`restart needed, held: <reason>` while the start is unproven). While red, it also names what the last nightly run deferred for: the guest, the kind of session or process, and its age. Skipped in repo scope and when pc is unreachable. |
 | doctor `pc-snapshot-limit` | On pc: red when snapper's live limit differs from the declared one, when more snapshots exist than that, or when snapper cannot be read. |
+
+### Restart only when pc can start alone
+
+pc's disk is encrypted, so a restart ends at a password prompt unless the boot image holds a key (#678).
+
+- **Needed:** Omarchy's `reboot-required` marker exists, or no package owns the running kernel's modules any more
+  (`pacman -Qo`). When pacman cannot tell, that is not a reason to restart; the doctor row says so.
+- **Allowed:** there is exactly one boot image in `/boot/EFI/Linux`, it is for the installed kernel, it contains the
+  `encrypt` hook and `crypto_keyfile.bin`, and that key opens the disk (`cryptsetup open --test-passphrase`). The key is
+  only unpacked in a private memory mount. Anything missing, doubled or unreadable means no.
+- Both are checked when a run starts and again right before the restart. While the answer is no, nothing is stopped for
+  the restart, updates still run, and the report says `restart needed, held: <reason>`.
+- `mise run pc:update --plan` prints both answers and changes nothing.
+- If a restart is still needed after pc restarted, the run fails, so the next try waits 20 hours.
 
 ### One root snapshot
 
