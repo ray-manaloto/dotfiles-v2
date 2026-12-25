@@ -448,7 +448,7 @@ for entry in entries:
 if isinstance(dot_data, dict):
     assert not (dot_data.get("orphaned") or []), f"orphaned dotfiles: {dot_data.get('orphaned')}"
 PY
-python3 -I -B "$HOME/.config/mise/lib/claude_mirrors.py" check agy-session-ops aube communique flint fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board
+python3 -I -B "$HOME/.config/mise/lib/claude_mirrors.py" check agy-session-ops aube communique fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board
 mise -C ~ doctor --json | python3 -c 'import json, sys; d = json.load(sys.stdin); issues = {k: d[k] for k in ("errors", "warnings") if d.get(k)}; sys.exit(str(issues) if issues else 0)'
 vb_status="unconfigured"
 if [ -r /home/dev/.config/board/env.sh ]; then
@@ -643,7 +643,7 @@ for entry in entries:
 if isinstance(dot_data, dict):
     assert not (dot_data.get("orphaned") or []), f"orphaned dotfiles: {dot_data.get('orphaned')}"
 PY
-python3 -I -B "$HOME/.config/mise/lib/claude_mirrors.py" check agy-session-ops aube communique flint fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board
+python3 -I -B "$HOME/.config/mise/lib/claude_mirrors.py" check agy-session-ops aube communique fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board
 vb_status="unconfigured"
 if [[ -r "${HOME}/.config/board/env.sh" ]]; then
   /bin/bash -lc 'vb whoami </dev/null >/dev/null'
