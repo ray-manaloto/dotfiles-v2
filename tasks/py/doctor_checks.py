@@ -10950,10 +10950,11 @@ PC_UPDATE_UNITS = {
     "pc-update-resume": "pc:update --resume",
 }
 PC_UPDATE_STATE = "cat ~/.local/state/dotfiles-v2/pc-update/detect.json"
-# {} when there is no report, and while a run works (run.json): its verification runs this check before it reports.
+# {} when there is no report. While a run works (run.json) only that: its verification runs this check before it reports.
 PC_UPDATE_LAST = (
     "cd ~/.local/state/dotfiles-v2/pc-update; "
-    "if [ -e run.json ] || [ ! -e last-report.json ]; then echo {}; else cat last-report.json; fi"
+    "if [ -e run.json ]; then echo '{\"running\": true}'; "
+    "elif [ ! -e last-report.json ]; then echo {}; else cat last-report.json; fi"
 )
 
 
@@ -11054,7 +11055,8 @@ def check_pc_updates_current(repo_root: Path) -> list[str]:
     except ValueError:
         last = None
     logic = _load_pc_update_module(repo_root)
-    problems = logic.evaluate_state(state, int(time.time()))
+    running = isinstance(last, dict) and last.get("running") is True
+    problems = logic.evaluate_state(state, int(time.time()), running)
     if note := logic.pause_note(last):
         problems = [note, *problems]
     return [f"pc-updates-current: {p}" for p in problems]

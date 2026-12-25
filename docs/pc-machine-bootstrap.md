@@ -603,9 +603,9 @@ pc's disk is encrypted, so a restart ends at a password prompt unless the boot i
   (`pacman -Qo`). When pacman cannot tell, that is not a reason to restart; the doctor row says so.
 - **Allowed:** there is exactly one boot image in `/boot/EFI/Linux`, it is for the installed kernel, it contains the
   `encrypt` hook and `crypto_keyfile.bin`, and that key opens the disk (`cryptsetup open --test-passphrase`). The key is
-  only unpacked in a private memory mount. Anything missing, doubled or unreadable means no.
+  only copied and unpacked in a private memory mount. Anything missing, doubled or unreadable means no.
 - Both are checked when a run starts and again right before the restart. While the answer is no, nothing is stopped for
-  the restart, updates still run, and the report says `restart needed, held: <reason>`.
+  the restart, updates still run, and the report says `restart needed, held: <reason>`. A held restart does not make the run itself fail.
 - `mise run pc:update --plan` prints both answers and changes nothing.
 - If a restart is still needed after pc restarted, the run fails, so the next try waits 20 hours.
 

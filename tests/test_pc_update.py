@@ -644,8 +644,11 @@ class _Nights(_Host):
             if self.during:
                 self.during()
             return int("update" in self.fail), ""
-        if argv[-1] == "reboot" and "reboot" in self.fail:
+        if argv[-1] == "reboot" and self.fail & {"reboot", "systemctl"}:
             signal.raise_signal(signal.SIGTERM)  # while systemctl returns
+            return (143, "") if "systemctl" in self.fail else (0, "")
+        if argv[-1] == "is-system-running":
+            return (1, "stopping\n") if "reboot" in self.fail else (0, "running\n")
         if argv[:2] == ["docker", "start"] and "restore" in self.fail:
             return 1, "docker is stopping"
         if pu.NOTIFY in argv:
@@ -737,10 +740,11 @@ def test_a_refused_run_after_a_hard_stop_does_not_lose_the_pause(
     assert "paused" in pc.notices[-1]
 
 
-def test_a_signal_while_the_reboot_starts_is_not_a_failed_run(pc):
+@pytest.mark.parametrize("fail", [{"reboot"}, {"reboot", "systemctl"}])
+def test_a_signal_while_the_reboot_starts_is_not_a_failed_run(pc, fail):
     """#1354, the shape of pc's report 20261209T214051: the restart itself sends SIGTERM to the run."""
     pc.reboot.update(required=True, marker=True)
-    pc.fail = {"reboot"}
+    pc.fail = fail
     assert pc.night() == 1
     assert [
         "docker",
@@ -754,6 +758,14 @@ def test_a_signal_while_the_reboot_starts_is_not_a_failed_run(pc):
     assert ["docker", "start", "alpha"] in pc.calls
     assert (pc.last()["outcome"], pc.last()["errors"]) == ("ok", [])
     assert pc.night() == 1
+
+
+def test_a_signal_that_stops_the_reboot_command_restores(pc):
+    pc.reboot.update(required=True, marker=True)
+    pc.fail = {"systemctl"}
+    pc.night()
+    assert ["docker", "start", "alpha"] in pc.calls
+    assert pc.last()["errors"][0]["code"] == "reboot-failed"
 
 
 def test_a_restart_that_changes_nothing_is_not_repeated_every_30_minutes(pc):
@@ -853,13 +865,25 @@ def test_when_a_restart_is_needed(
         ({"disks": "/dev/x crypto_LUKS\n/dev/y crypto_LUKS\n"}, "which disk"),
         ({"proof": (1, f"{HELD}\n")}, HELD),
         ({"proof": (1, "")}, "exit 1"),
-        ({"proof": (124, "timed out")}, "timed out"),
+        ({"proof": (124, "")}, "exit 124"),
     ],
 )
 def test_pc_may_restart_alone_only_with_every_proof(boot, change, reason):
     vars(boot).update(change)
     held = pu.restart_held()
     assert reason in held and bool(held) is bool(reason)
+
+
+def test_an_unknown_kernel_keeps_the_age_of_an_owed_restart(boot, monkeypatch):
+    monkeypatch.setattr(pu.os, "uname", lambda: argparse.Namespace(release="old"))
+    owed = pu.reboot_state(NOW)
+    boot.pacman_error = "timed out"
+    unknown = pu.reboot_state(NOW + HOUR, owed)
+    assert unknown["pending_since_epoch_s"] is None
+    boot.pacman_error = ""
+    assert pu.reboot_state(NOW + 2 * HOUR, unknown)["pending_since_epoch_s"] == NOW
+    boot.owned = {"old"}
+    assert pu.reboot_state(NOW, owed)["mismatch_since_epoch_s"] is None
 
 
 def test_doctor_names_the_held_restart_and_the_last_deferral():
@@ -869,6 +893,9 @@ def test_doctor_names_the_held_restart_and_the_last_deferral():
     assert problems[0] == f"restart needed, held: {HELD} (for 25h)"
     assert "3h ago: busy guests: beta (claude 3h)" in problems[1]
     assert pu.evaluate_state(_state(deferral=deferral), NOW) == []
+    assert pu.evaluate_state(_state(reboot=reboot), NOW, running=True) == []
+    owed = _state(reboot={**reboot, "held": ""})
+    assert pu.evaluate_state(owed, NOW, running=True)  # only a hold is excused
 
 
 @pytest.mark.parametrize("kind", ["refused", "busy", "reboot-only"])
@@ -988,8 +1015,8 @@ def test_the_doctor_row_shows_the_pause(monkeypatch, tmp_path, last, running, re
     spec.loader.exec_module(dc)
     state = tmp_path / ".local/state/dotfiles-v2/pc-update"
     state.mkdir(parents=True)
-    now = int(pu.time.time())
-    (state / "detect.json").write_text(json.dumps(_state(checked_at_epoch=now)))
+    held = {"required": True, "pending_since_epoch_s": 0, "held": HELD}
+    (state / "detect.json").write_text(json.dumps(_state(reboot=held)))
     if last is not None:
         (state / "last-report.json").write_text(
             last if last == "" else json.dumps(last)
@@ -1001,6 +1028,7 @@ def test_the_doctor_row_shows_the_pause(monkeypatch, tmp_path, last, running, re
     monkeypatch.setattr(dc, "_live_host_skipped", lambda: False)
     found = dc.check_pc_updates_current(ROOT)
     assert any(pu.pause_note(None) in line for line in found) is red
+    assert any(HELD in line for line in found) is not running
 
 
 class _Guests:
@@ -1087,6 +1115,7 @@ def test_a_busy_guest_defers_the_night_and_the_next_try_updates(
     guests.execs = {}
     assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
     assert pc.updates == 1
+    assert pc.saved()["deferral"] is None
 
 
 @pytest.mark.parametrize("restore_fails", [False, True])

@@ -204,7 +204,8 @@ def kernel_mismatch() -> bool | None:
 
 
 # As root: the one boot image is for the installed kernel ($1), and the key inside it opens the disk ($2). The key exists
-# only in a private memory mount that disappears with this shell. Prints the reason when the answer is no.
+# only in a private memory mount that disappears with this shell: TMPDIR too, because lsinitcpio first copies the whole
+# image there. Prints the reason when the answer is no.
 RESTART_PROOF = r"""
 no() { echo "$1"; exit 1; }
 set -- "$1" "$2" /boot/EFI/Linux/*.efi
@@ -212,7 +213,7 @@ set -- "$1" "$2" /boot/EFI/Linux/*.efi
 version=$(bootctl kernel-inspect "$3" | sed -n 's/^ *Version: *//p')
 [ "$version" = "$1" ] || no "the boot image has kernel ${version:-unknown}, installed is $1"
 mount -t tmpfs -o mode=0700 none /mnt && cd /mnt || no "no private memory mount"
-lsinitcpio -x --cpio "$3" >/dev/null 2>&1 || no "the boot image cannot be read"
+TMPDIR=/mnt lsinitcpio -x --cpio "$3" >/dev/null 2>&1 || no "the boot image cannot be read"
 [ -f hooks/encrypt ] || no "the boot image has no encrypt hook"
 [ -f crypto_keyfile.bin ] || no "the boot image has no disk key"
 cryptsetup open --test-passphrase --key-file crypto_keyfile.bin "$2" >/dev/null 2>&1 ||
@@ -236,8 +237,9 @@ def restart_held() -> str:
     disks = [x.split()[0] for x in out.splitlines() if x.endswith(" crypto_LUKS")]
     if rc != 0 or len(disks) != 1:
         return "cannot tell which disk needs the key"
-    root = ["sudo", "-n", "unshare", "-m", "sh", "-c", RESTART_PROOF, "sh"]
-    rc, out = sh([*root, installed[0], disks[0]], timeout=60)
+    # `timeout` runs as root too: this user may not kill sudo.
+    root = ["sudo", "-n", "timeout", "-k", "5", "50", "unshare", "-m", "sh", "-c"]
+    rc, out = sh([*root, RESTART_PROOF, "sh", installed[0], disks[0]], timeout=90)
     return "" if rc == 0 else (out.strip().splitlines() or [f"exit {rc}"])[-1][:200]
 
 
@@ -249,11 +251,13 @@ def reboot_state(now_s: int, previous: dict | None = None) -> dict:
     mismatch = kernel_mismatch()
     carried = (previous or {}).get("mismatch_since_epoch_s")
     mismatch_since = (
-        (carried if isinstance(carried, int) else now_s)
-        if mismatch
-        else None  # unknown is not "needed"
+        carried if isinstance(carried, int) else now_s if mismatch else None
     )
-    starts = [t for t in (marker_since, mismatch_since) if t is not None]
+    if mismatch is False:
+        mismatch_since = None
+    # Unknown keeps the start time but is not "needed".
+    kernel_since = mismatch_since if mismatch else None
+    starts = [t for t in (marker_since, kernel_since) if t is not None]
     return {
         "marker": marker_since is not None,
         "kernel_mismatch": mismatch,
@@ -450,13 +454,16 @@ def detect(now_s: int | None = None) -> dict:
 
 
 def record_deferral(state: dict, detail: str) -> None:
-    """Keep why a scheduled run deferred where the doctor row reads it; the hourly detector carries it over."""
-    state["deferral"] = {"epoch_s": int(time.time()), "detail": detail}
+    """Keep why a scheduled run deferred where the doctor row reads it; the hourly detector carries it over. "" when a
+    run got past the busy guests."""
+    now_s = int(time.time())
+    state["deferral"] = {"epoch_s": now_s, "detail": detail} if detail else None
     write_json(os.path.join(STATE_DIR, "detect.json"), state)
 
 
-def evaluate_state(state, now_s: int) -> list[str]:
-    """Doctor logic: every reason the pc is not current. An empty list is green."""
+def evaluate_state(state, now_s: int, running: bool = False) -> list[str]:
+    """Doctor logic: every reason the pc is not current. An empty list is green. A held restart does not count while a
+    run works: its own verification reads this, and a good update must not end as failed for it."""
     if not isinstance(state, dict) or state.get("kind") != "detect":
         return [
             "no detector state: the pc-update detector has never run (apply it with `mise run pc:apply-system --apply`)"
@@ -496,6 +503,7 @@ def evaluate_state(state, now_s: int) -> list[str]:
         reboot.get("required")
         and since is not None
         and now_s - int(since) > REBOOT_MAX_AGE_SECONDS
+        and not (running and reboot.get("held"))
     ):
         hours = (now_s - int(since)) // 3600
         problems.append(
@@ -1179,6 +1187,7 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
             state_path,
             True,
         )
+    record_deferral(state, "")
     if state["relevant"] or not reboot_owed:
         trim_caches(report)
         updated = run_update(report)
@@ -1226,9 +1235,12 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
             },
         )
         # The restart itself sends SIGTERM to this run: note it, so that an accepted reboot is not recorded as a
-        # failed run (#1354). Only the exit code says whether systemd accepted it.
+        # failed run (#1354). The signal can also end systemctl after systemd accepted the reboot: ask systemd then.
         with signals_noted():
             rc, out = sh(["sudo", "-n", "systemctl", "reboot"], timeout=60)
+            if rc != 0:
+                manager = sh(["systemctl", "is-system-running"], timeout=20)[1]
+                rc = 0 if manager.startswith("stopping") else rc
             report["reboot"]["performed"] = rc == 0
         if rc != 0:
             fail(report, "reboot-failed", out.strip()[:200])
