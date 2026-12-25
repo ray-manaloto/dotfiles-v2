@@ -792,8 +792,9 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check = "python3 -I -B tasks/py/doctor_checks.py skill-validate-claude"
   }
   // #1374: tools check their own files. `validate --strict` also type-checks a mod and its tests against the installed
-  // Claude's own API types, so no `bun check` here. hk does not select deleted files: the doctor checks
-  // claude-where-line and compact-rulings-mod catch a missing mod file that they name, also in CI.
+  // Claude's own API types, so no `bun check` here. `validate` reads a `.d.ts` file for syntax only. hk does not
+  // select deleted files: the doctor checks claude-where-line and compact-rulings-mod catch a missing mod file that they
+  // name, also in CI.
   // An endless loop in a mod hangs `claude plugin test`, and hk has no time limit per step, so `timeout` ends it.
   // GitHub's runners have no claude, so CI prints NOT CHECKED; elsewhere a missing claude fails.
   ["claude-mods"] = new Step {
@@ -806,13 +807,43 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       fi
       rc=0
       for mod in \#(claudeMods)/*/; do
-        out="$(timeout -k 5 60 claude plugin validate --strict "$mod" </dev/null 2>&1)" || { printf '%s\n' "$out" "exit $? (124: over 60 s)" >&2; rc=1; }
+        out="$(timeout -k 5 60 claude plugin validate --strict "$mod" </dev/null 2>&1)" || { printf '%s\n' "$out" "exit $? (a 124 means: stopped after 60 s)" >&2; rc=1; }
         if [ -n "$(find "$mod" -name '*.test.ts' -o -name '*.test.tsx')" ]; then
-          out="$(timeout -k 5 60 claude plugin test "$mod" </dev/null 2>&1)" || { printf '%s\n' "$out" "exit $? (124: over 60 s)" >&2; rc=1; }
+          out="$(timeout -k 5 60 claude plugin test "$mod" </dev/null 2>&1)" || { printf '%s\n' "$out" "exit $? (a 124 means: stopped after 60 s)" >&2; rc=1; }
         fi
       done
       exit $rc
       """#
+  }
+  // #1404: bun lint reads .oxlintrc.json, so it follows oxlint's rules and accepts the top-level `return` of Claude's
+  // workflow scripts. Lints every JavaScript and TypeScript file, because a config change can affect any of them.
+  // hk does not select deleted files; a deleted config fails in CI, where `-c` names it. Replace the step with
+  // hk's own `bun_lint` once hk 2.19.0 is out (jdx/hk#2110).
+  ["bun-lint"] = new Step {
+    glob =
+      List(
+        "**/*.js",
+        "**/*.mjs",
+        "**/*.cjs",
+        "**/*.jsx",
+        "**/*.ts",
+        "**/*.mts",
+        "**/*.cts",
+        "**/*.tsx",
+        ".oxlintrc.json",
+      )
+    check =
+      """
+      if ! command -v bun >/dev/null 2>&1; then
+        echo 'bun-lint: NOT CHECKED, no bun command here; run mise install' >&2
+        exit 1
+      fi
+      rc=0
+      timeout -k 5 60 bun lint -c .oxlintrc.json --no-script --max-warnings 0 --format sarif </dev/null || rc=$?
+      [ $rc -ne 124 ] || echo 'bun-lint: stopped after 60 s' >&2
+      exit $rc
+      """
+    diagnostic_format = "sarif"
   }
   ["betterleaks-config"] = new Step {
     glob = List(".betterleaks.toml")
@@ -1105,6 +1136,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["plugin-load-allowlist"] = fastSteps["plugin-load-allowlist"]
   ["skill-validate-claude"] = fastSteps["skill-validate-claude"]
   ["claude-mods"] = fastSteps["claude-mods"]
+  ["bun-lint"] = fastSteps["bun-lint"]
   ["betterleaks-config"] = fastSteps["betterleaks-config"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
   ["project-harness-overrides"] = fastSteps["project-harness-overrides"]

@@ -265,7 +265,7 @@ const runRoutes = (question, extra, phaseName, opts, externalQuestion) => {
         label: `route:${r.key}`,
         phase: phaseName,
         schema: ROUTE_SCHEMA,
-        ...(opts || {}),
+        ...opts,
       });
     }),
   );
@@ -372,6 +372,7 @@ const ledgerProof = ({
   controlBound,
 });
 // The route agent orders its evidence by relevance. Take one rank from every route before the next.
+// eslint-disable-next-line no-unused-vars -- not every workflow with this copied block calls it
 const routeHitsByRank = (ledger, limit) => {
   const okRows = ledger.filter((row) => row.status === "OK");
   const hits = [];
@@ -480,7 +481,7 @@ const M = {
   verify: "sonnet",
   synth: "opus",
   critic: "sonnet",
-  ...(A.models || {}),
+  ...A.models,
 };
 
 const FEATURES = {
@@ -694,8 +695,8 @@ ${JSON.stringify(
     hitsFound: l.hits.length,
     hits: l.hits.slice(0, 8).map((h) => ({
       url: h.url,
-      title: String(h.title).replace(/[\u0000-\u001f]+/g, " "),
-      quote: cut(String(h.quote).replace(/[\u0000-\u001f]+/g, " "), 240),
+      title: String(h.title).replace(/\p{Cc}+/gu, " "),
+      quote: cut(String(h.quote).replace(/\p{Cc}+/gu, " "), 240),
     })),
   })),
 )}
