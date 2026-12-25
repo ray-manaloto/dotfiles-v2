@@ -48,6 +48,29 @@ checksum_source = "mise-versions"
 url = "https://github.com/vercel-labs/agent-browser/releases/download/v0.45.1/agent-browser-darwin-arm64"
 url_api = "https://api.github.com/repos/vercel-labs/agent-browser/releases/assets/882858427"
 
+[[tools.apm]]
+version = "1.0.1"
+backend = "github:microsoft/apm"
+specifiers = ["1.0.1"]
+
+[tools.apm."platforms.linux-arm64"]
+checksum = "sha256:f397cd685eed3fd91d3a8ef6a1830e8808e2a3d28add0fd85d71ef0d35b841e0"
+checksum_source = "mise-versions"
+url = "https://github.com/microsoft/apm/releases/download/v1.0.1/apm-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/microsoft/apm/releases/assets/929627990"
+
+[tools.apm."platforms.linux-x64"]
+checksum = "sha256:5e69afbfd676ea8787c77ba43714049f19a3c1d1d45f2b8be0c07a1e10f24cab"
+checksum_source = "mise-versions"
+url = "https://github.com/microsoft/apm/releases/download/v1.0.1/apm-linux-x86_64.tar.gz"
+url_api = "https://api.github.com/repos/microsoft/apm/releases/assets/929627988"
+
+[tools.apm."platforms.macos-arm64"]
+checksum = "sha256:f5cd0ac0fd2fcb15376563c6262e89aaddb34dfb72c7a94c0cfa6206148b4490"
+checksum_source = "mise-versions"
+url = "https://github.com/microsoft/apm/releases/download/v1.0.1/apm-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/microsoft/apm/releases/assets/929627999"
+
 [[tools."aqua:anthropics/anthropic-cli"]]
 version = "2.22.0"
 backend = "aqua:anthropics/anthropic-cli"
@@ -576,7 +599,7 @@ backend = "github:DeusData/codebase-memory-mcp"
 specifiers = ["0.13.0"]
 
 [tools."github:DeusData/codebase-memory-mcp".options]
-asset_pattern = "codebase-memory-mcp-linux-arm64-portable.tar.gz"
+asset_pattern = 'codebase-memory-mcp-{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% if os() == "linux" %}-portable{% endif %}.tar.gz'
 
 [tools."github:DeusData/codebase-memory-mcp"."platforms.linux-arm64"]
 checksum = "sha256:499af48ba7988bb32c5a416bb7eadf1d199224fa9f0f05133d83bb6da300e558"
@@ -584,27 +607,11 @@ url = "https://github.com/DeusData/codebase-memory-mcp/releases/download/v0.13.0
 url_api = "https://api.github.com/repos/DeusData/codebase-memory-mcp/releases/assets/857078957"
 provenance = "github-attestations"
 
-[[tools."github:DeusData/codebase-memory-mcp"]]
-version = "0.13.0"
-backend = "github:DeusData/codebase-memory-mcp"
-specifiers = ["0.13.0"]
-
-[tools."github:DeusData/codebase-memory-mcp".options]
-asset_pattern = "codebase-memory-mcp-linux-amd64-portable.tar.gz"
-
 [tools."github:DeusData/codebase-memory-mcp"."platforms.linux-x64"]
 checksum = "sha256:1d5faa15a19db9237fc5ccba5820f9c8c097b9e5001e28e99df7af98614c7681"
 url = "https://github.com/DeusData/codebase-memory-mcp/releases/download/v0.13.0/codebase-memory-mcp-linux-amd64-portable.tar.gz"
 url_api = "https://api.github.com/repos/DeusData/codebase-memory-mcp/releases/assets/857078930"
 provenance = "github-attestations"
-
-[[tools."github:DeusData/codebase-memory-mcp"]]
-version = "0.13.0"
-backend = "github:DeusData/codebase-memory-mcp"
-specifiers = ["0.13.0"]
-
-[tools."github:DeusData/codebase-memory-mcp".options]
-asset_pattern = "codebase-memory-mcp-darwin-arm64.tar.gz"
 
 [tools."github:DeusData/codebase-memory-mcp"."platforms.macos-arm64"]
 checksum = "sha256:c4ec889c02b6d002173090ac12edd4e4070186b09375650bdf42336be63093ba"
@@ -618,7 +625,7 @@ backend = "github:Dicklesworthstone/destructive_command_guard"
 specifiers = ["0.18.1"]
 
 [tools."github:Dicklesworthstone/destructive_command_guard".options]
-asset_pattern = "dcg-aarch64-unknown-linux-gnu.tar.xz"
+asset_pattern = 'dcg-{% if os() == "macos" %}aarch64-apple-darwin{% elif arch() == "arm64" %}aarch64-unknown-linux-gnu{% else %}x86_64-unknown-linux-musl{% endif %}.tar.xz'
 
 [tools."github:Dicklesworthstone/destructive_command_guard"."platforms.linux-arm64"]
 checksum = "sha256:37f5d83efbcc270bf6d9cf6619a2fce2cfd76c1af7121c5bec75f6bfd8c7733b"
@@ -626,27 +633,11 @@ checksum_source = "mise-versions"
 url = "https://github.com/Dicklesworthstone/destructive_command_guard/releases/download/v0.18.1/dcg-aarch64-unknown-linux-gnu.tar.xz"
 url_api = "https://api.github.com/repos/Dicklesworthstone/destructive_command_guard/releases/assets/838942688"
 
-[[tools."github:Dicklesworthstone/destructive_command_guard"]]
-version = "0.18.1"
-backend = "github:Dicklesworthstone/destructive_command_guard"
-specifiers = ["0.18.1"]
-
-[tools."github:Dicklesworthstone/destructive_command_guard".options]
-asset_pattern = "dcg-x86_64-unknown-linux-musl.tar.xz"
-
 [tools."github:Dicklesworthstone/destructive_command_guard"."platforms.linux-x64"]
 checksum = "sha256:ef067df4607f3abfd2da467a28048b8da6a91790f4ad9b51b9f95c14a70ad53a"
 checksum_source = "mise-versions"
 url = "https://github.com/Dicklesworthstone/destructive_command_guard/releases/download/v0.18.1/dcg-x86_64-unknown-linux-musl.tar.xz"
 url_api = "https://api.github.com/repos/Dicklesworthstone/destructive_command_guard/releases/assets/838942764"
-
-[[tools."github:Dicklesworthstone/destructive_command_guard"]]
-version = "0.18.1"
-backend = "github:Dicklesworthstone/destructive_command_guard"
-specifiers = ["0.18.1"]
-
-[tools."github:Dicklesworthstone/destructive_command_guard".options]
-asset_pattern = "dcg-aarch64-apple-darwin.tar.xz"
 
 [tools."github:Dicklesworthstone/destructive_command_guard"."platforms.macos-arm64"]
 checksum = "sha256:352f2413806c1361b8859f90d4d851fd23bf90001f32a1c49a23dc33ec1f02ab"
@@ -683,7 +674,7 @@ backend = "github:github/gh-actions-lock"
 specifiers = ["0.5.1"]
 
 [tools."github:github/gh-actions-lock".options]
-asset_pattern = "linux-arm64"
+asset_pattern = '{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}'
 
 [tools."github:github/gh-actions-lock"."platforms.linux-arm64"]
 checksum = "sha256:b51f0ba96784950bf945272c7e0d3f9fb4c53d378b37070f8eb6cdbe71b190a8"
@@ -691,27 +682,11 @@ url = "https://github.com/github/gh-actions-lock/releases/download/v0.5.1/linux-
 url_api = "https://api.github.com/repos/github/gh-actions-lock/releases/assets/769472040"
 provenance = "github-attestations"
 
-[[tools."github:github/gh-actions-lock"]]
-version = "0.5.1"
-backend = "github:github/gh-actions-lock"
-specifiers = ["0.5.1"]
-
-[tools."github:github/gh-actions-lock".options]
-asset_pattern = "linux-amd64"
-
 [tools."github:github/gh-actions-lock"."platforms.linux-x64"]
 checksum = "sha256:94009f287cfcc046ff371824824c203a8a44c981ca2dac344052744897c29c3a"
 url = "https://github.com/github/gh-actions-lock/releases/download/v0.5.1/linux-amd64"
 url_api = "https://api.github.com/repos/github/gh-actions-lock/releases/assets/769472046"
 provenance = "github-attestations"
-
-[[tools."github:github/gh-actions-lock"]]
-version = "0.5.1"
-backend = "github:github/gh-actions-lock"
-specifiers = ["0.5.1"]
-
-[tools."github:github/gh-actions-lock".options]
-asset_pattern = "darwin-arm64"
 
 [tools."github:github/gh-actions-lock"."platforms.macos-arm64"]
 checksum = "sha256:223fa3e843a560a23964a5d0e037f500ad42b4e0c57b995f1ec99766355ae11e"
@@ -725,7 +700,7 @@ backend = "github:github/gh-stack"
 specifiers = ["0.3.0"]
 
 [tools."github:github/gh-stack".options]
-asset_pattern = "linux-arm64"
+asset_pattern = '{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}'
 
 [tools."github:github/gh-stack"."platforms.linux-arm64"]
 checksum = "sha256:803ec91eeba9b2ac38827e299a79830fe75ca7284f0c28d60e6a2704bb34ed13"
@@ -733,27 +708,11 @@ url = "https://github.com/github/gh-stack/releases/download/v0.3.0/linux-arm64"
 url_api = "https://api.github.com/repos/github/gh-stack/releases/assets/679826783"
 provenance = "github-attestations"
 
-[[tools."github:github/gh-stack"]]
-version = "0.3.0"
-backend = "github:github/gh-stack"
-specifiers = ["0.3.0"]
-
-[tools."github:github/gh-stack".options]
-asset_pattern = "linux-amd64"
-
 [tools."github:github/gh-stack"."platforms.linux-x64"]
 checksum = "sha256:957e822cfa7e435cd84a297cd96c419b58e51e3ac58be249762c24bd9e45099b"
 url = "https://github.com/github/gh-stack/releases/download/v0.3.0/linux-amd64"
 url_api = "https://api.github.com/repos/github/gh-stack/releases/assets/679826777"
 provenance = "github-attestations"
-
-[[tools."github:github/gh-stack"]]
-version = "0.3.0"
-backend = "github:github/gh-stack"
-specifiers = ["0.3.0"]
-
-[tools."github:github/gh-stack".options]
-asset_pattern = "darwin-arm64"
 
 [tools."github:github/gh-stack"."platforms.macos-arm64"]
 checksum = "sha256:70c0cb11346ad5d4f97a02a5cf5242052254d1775d356dc0759f035457873850"
@@ -791,7 +750,7 @@ specifiers = ["2026-11-30"]
 
 [tools."github:microsoft/vcpkg-tool".options]
 additional_asset_patterns = "vcpkg-standalone-bundle.tar.gz"
-asset_pattern = "vcpkg-glibc-arm64"
+asset_pattern = 'vcpkg-{% if os() == "macos" %}macos{% elif arch() == "arm64" %}glibc-arm64{% else %}glibc{% endif %}'
 
 [tools."github:microsoft/vcpkg-tool"."platforms.linux-arm64"]
 checksum = "sha256:c94e9b3b1b7cc539da60a762c4e0a015d7154e6e4bf8ffe667d4bdea58e20911"
@@ -805,15 +764,6 @@ url = "https://github.com/microsoft/vcpkg-tool/releases/download/2026-11-30/vcpk
 url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/812345749"
 provenance = "github-attestations"
 
-[[tools."github:microsoft/vcpkg-tool"]]
-version = "2026-11-30"
-backend = "github:microsoft/vcpkg-tool"
-specifiers = ["2026-11-30"]
-
-[tools."github:microsoft/vcpkg-tool".options]
-additional_asset_patterns = "vcpkg-standalone-bundle.tar.gz"
-asset_pattern = "vcpkg-glibc"
-
 [tools."github:microsoft/vcpkg-tool"."platforms.linux-x64"]
 checksum = "sha256:3a5511d35669995261b4e9befe2a947d0f30633b5cd7f316cdbe27d21aff7d81"
 url = "https://github.com/microsoft/vcpkg-tool/releases/download/2026-11-30/vcpkg-glibc"
@@ -825,15 +775,6 @@ checksum = "sha256:37cf4ec6b9b671afed71771dcb1e14e7f8d43e33645d964a3b05ac39f1fab
 url = "https://github.com/microsoft/vcpkg-tool/releases/download/2026-11-30/vcpkg-standalone-bundle.tar.gz"
 url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/812345749"
 provenance = "github-attestations"
-
-[[tools."github:microsoft/vcpkg-tool"]]
-version = "2026-11-30"
-backend = "github:microsoft/vcpkg-tool"
-specifiers = ["2026-11-30"]
-
-[tools."github:microsoft/vcpkg-tool".options]
-additional_asset_patterns = "vcpkg-standalone-bundle.tar.gz"
-asset_pattern = "vcpkg-macos"
 
 [tools."github:microsoft/vcpkg-tool"."platforms.macos-arm64"]
 checksum = "sha256:12937c49856d2be825c337cecb39f853d544a9263a3b8b511fe7e38911dacaeb"
@@ -853,7 +794,7 @@ backend = "github:openai/openai-cli"
 specifiers = ["1.66.0"]
 
 [tools."github:openai/openai-cli".options]
-asset_pattern = "openai_*_linux_arm64.tar.gz"
+asset_pattern = 'openai_*_{{ os() }}_{{ arch(x64="amd64") }}.{{ os(macos="zip", linux="tar.gz") }}'
 
 [tools."github:openai/openai-cli"."platforms.linux-arm64"]
 checksum = "sha256:6d31882cef3d1179c673fc29e2f2b99483f7237157163ba5a79e05e5f251339a"
@@ -861,27 +802,11 @@ url = "https://github.com/openai/openai-cli/releases/download/v1.66.0/openai_1.6
 url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/899503608"
 provenance = "github-attestations"
 
-[[tools."github:openai/openai-cli"]]
-version = "1.66.0"
-backend = "github:openai/openai-cli"
-specifiers = ["1.66.0"]
-
-[tools."github:openai/openai-cli".options]
-asset_pattern = "openai_*_linux_amd64.tar.gz"
-
 [tools."github:openai/openai-cli"."platforms.linux-x64"]
 checksum = "sha256:49d189897dc58c7ee456941a85d0210ebad1318266f0b7aac99b759b7354c955"
 url = "https://github.com/openai/openai-cli/releases/download/v1.66.0/openai_1.66.0_linux_amd64.tar.gz"
 url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/899503609"
 provenance = "github-attestations"
-
-[[tools."github:openai/openai-cli"]]
-version = "1.66.0"
-backend = "github:openai/openai-cli"
-specifiers = ["1.66.0"]
-
-[tools."github:openai/openai-cli".options]
-asset_pattern = "openai_*_macos_arm64.zip"
 
 [tools."github:openai/openai-cli"."platforms.macos-arm64"]
 checksum = "sha256:b3aa16acd6747b26598c3d4faf6519afbb5148a9febcff292ecb8839e13d830e"
@@ -1282,29 +1207,6 @@ specifiers = ["0.83.0"]
 
 [tools.oxfmt.provenance]
 repository = "github.com/oxc-project/oxc"
-
-[[tools.oxlint]]
-version = "1.98.0"
-backend = "aqua:oxc-project/oxc/oxlint"
-specifiers = ["1.98.0"]
-
-[tools.oxlint."platforms.linux-arm64"]
-checksum = "sha256:4698e95af76f890d10b1f0df689eec041071329cfc71520e9d4fb358ff9f88fc"
-checksum_source = "mise-versions"
-url = "https://github.com/oxc-project/oxc/releases/download/oxlint_v1.98.0/oxlint-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/oxc-project/oxc/releases/assets/879562542"
-
-[tools.oxlint."platforms.linux-x64"]
-checksum = "sha256:d2164b6549c2caf308ea755ca5aeab486fe7a0132e1bdc7f29d5f9423d1c559f"
-checksum_source = "mise-versions"
-url = "https://github.com/oxc-project/oxc/releases/download/oxlint_v1.98.0/oxlint-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/oxc-project/oxc/releases/assets/879562714"
-
-[tools.oxlint."platforms.macos-arm64"]
-checksum = "sha256:4502b0981bdcb2baf3742da4a360dd27698e203b71efc40356967bbb5e9297e4"
-checksum_source = "mise-versions"
-url = "https://github.com/oxc-project/oxc/releases/download/oxlint_v1.98.0/oxlint-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/oxc-project/oxc/releases/assets/879562565"
 
 [[tools.packslip]]
 version = "1.12.1"

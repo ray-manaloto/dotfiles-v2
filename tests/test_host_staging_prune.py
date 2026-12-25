@@ -90,7 +90,7 @@ def isolated_processes(monkeypatch, tmp_path):
     import mise_staging_prune
 
     monkeypatch.setattr(mise_staging_prune, "_worktree_refs", lambda: iter(()))
-    monkeypatch.setattr(mise_staging_prune, "_linux_process_refs", lambda _: iter(()))
+    monkeypatch.setattr(mise_staging_prune, "_linux_process_refs", lambda *_: iter(()))
     monkeypatch.setattr(mise_staging_prune, "_mac_process_refs", lambda: iter(()))
 
 
@@ -429,7 +429,9 @@ printf '%s\\n' '/bin/zsh -i' '{fx["proc_dir"]}/agentsview serve'
         text=True,
         check=False,
     )
-    assert fail_ps.returncode == 0, fail_ps.stderr
+    # The native prune's reference check could not run: nothing is pruned and the run fails.
+    assert fail_ps.returncode == 1, fail_ps.stderr
+    assert "BLOCKED native tool prune: reference check failed" in fail_ps.stderr
     assert "SKIP  staging-dir prune:" in fail_ps.stdout
     assert fx["orphan_dir"].is_dir()
 
@@ -447,7 +449,10 @@ printf '%s\\n' '/bin/zsh -i' '{fx["proc_dir"]}/agentsview serve'
             )
         finally:
             age_dir.chmod(0o755)
-        assert scandir_prune.returncode == 0, scandir_prune.stderr
+        assert scandir_prune.returncode == 1, scandir_prune.stderr
+        assert (
+            "BLOCKED native tool prune: reference check failed" in scandir_prune.stderr
+        )
         assert "SKIP  staging-dir prune:" in scandir_prune.stdout
         assert fx["orphan_dir"].is_dir()
 
@@ -552,12 +557,32 @@ def test_kernel_process_paths(tmp_path, monkeypatch, platform):
     assert {target for _, target in paths} == {cwd, exe}
 
 
-@pytest.mark.parametrize("same_uid", [False, True])
-def test_process_permission_scope(tmp_path, monkeypatch, same_uid):
+@pytest.mark.parametrize(
+    ("same_uid", "comm", "argv0", "nested", "orphaned"),
+    [
+        (False, "", "", False, True),
+        (True, "sshd-session", "sshd-session: dev [priv]", False, True),
+        (True, "aube", "", False, False),
+        # comm renamed by the process, but argv[0] points into the candidate
+        (True, "renamed", "{orphan}/aube", False, False),
+        # comm names a nested binary (<install>/libexec/bin/<name>)
+        (True, "nested-tool", "", True, False),
+    ],
+)
+def test_process_permission_scope(
+    tmp_path, monkeypatch, same_uid, comm, argv0, nested, orphaned
+):
     monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
     import mise_staging_prune as staging
 
     fx = _setup_mise_fixture(tmp_path)
+    (fx["orphan_dir"] / "aube").chmod(0o755)
+    if nested:
+        tool = fx["orphan_dir"] / "libexec/bin/nested-tool"
+        tool.parent.mkdir(parents=True)
+        tool.write_text("", encoding="utf-8")
+        tool.chmod(0o755)
+    argv0 = argv0.replace("{orphan}", str(fx["orphan_dir"]))
     uid = os.getuid()
     rows = f"101 {uid} S\n102 {uid if same_uid else uid + 1} S\n"
 
@@ -576,19 +601,46 @@ def test_process_permission_scope(tmp_path, monkeypatch, same_uid):
             return Path("/bin/sh")
         return original(path)
 
+    original_read_bytes = Path.read_bytes
+
+    def read_bytes(path):
+        if path == Path("/proc/102/comm"):
+            return f"{comm}\n".encode()
+        if path == Path("/proc/102/cmdline"):
+            return argv0.encode() + b"\0--flag\0"
+        return original_read_bytes(path)
+
     monkeypatch.setattr(staging.sys, "platform", "linux")
     monkeypatch.setattr(staging, "_worktree_refs", lambda: iter(()))
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(Path, "readlink", readlink)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
     orphans, errors = staging.find_orphaned_mise_staging_dirs(
         fx["installs_dir"], fx["home"]
     )
-    if same_uid:
-        assert orphans == []
-        assert "process 102 denied" in errors[0]
-    else:
-        assert errors == []
-        assert fx["orphan_dir"] in orphans
+    # A non-dumpable own-UID process (pc's sshd-session) hides its cwd/exe: it never fails the scan,
+    # and it keeps only a candidate it may run from: a file at any depth named like its comm or
+    # argv[0] basename, or an absolute argv[0] inside the candidate.
+    assert errors == []
+    assert (fx["orphan_dir"] in orphans) is orphaned
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads mode-000 directories")
+def test_uninspectable_match_fails_closed_on_unreadable_tree(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune as staging
+
+    install = tmp_path / "tool/1.0.0"
+    hidden = install / "libexec"
+    hidden.mkdir(parents=True)
+    hidden.chmod(0)
+    try:
+        # An unreadable subtree may hold the program; keep the install rather than guess.
+        executables = staging._executable_names(install)
+        assert executables is None
+        assert staging._may_run_from(install, ("btop",), executables)
+    finally:
+        hidden.chmod(0o755)
 
 
 @pytest.mark.parametrize("protected_version", [False, True])
@@ -1196,3 +1248,141 @@ def test_staging_age_skips_an_unreadable_entry(tmp_path: Path, monkeypatch) -> N
         assert staging._newest_mtime(cand) >= cand.stat().st_mtime
     finally:
         (cand / "locked").chmod(0o700)
+
+
+def test_mise_version_alias_is_not_a_reference(tmp_path: Path, monkeypatch) -> None:
+    """mise's own `installs/<tool>/<prefix> -> ./<version>` links never keep a version; cross-tool links do."""
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune as staging
+
+    home = tmp_path / "home"
+    installs = home / ".local/share/mise/installs"
+    tombi = installs / "tombi"
+    (tombi / "1.11.4").mkdir(parents=True)
+    (tombi / "1.11").symlink_to("./1.11.4")
+    (tombi / "latest").symlink_to("./1.11.4")
+    # A sibling link a person made (not a version prefix) is a real reference.
+    (installs / "taplo" / "1.0.0").mkdir(parents=True)
+    (installs / "taplo" / "pinned").symlink_to("./1.0.0")
+    python = installs / "python" / "3.12.1"
+    python.mkdir(parents=True)
+    pipx = installs / "pipx-tool" / "1.0" / "venv"
+    pipx.mkdir(parents=True)
+    (pipx / "python").symlink_to("../../../python/3.12.1")
+    # A direct child that leaves its tool dir (mise staging, `age/1.3.2 -> ../age-7newbu5w`) still counts.
+    (installs / "age-7newbu5w").mkdir()
+    (installs / "age").mkdir()
+    (installs / "age" / "1.3.2").symlink_to("../age-7newbu5w")
+
+    monkeypatch.setattr(staging, "_worktree_refs", lambda: iter(()))
+    monkeypatch.setattr(staging, "_linux_process_refs", lambda *_: iter(()))
+    monkeypatch.setattr(staging, "_mac_process_refs", lambda: iter(()))
+    monkeypatch.setattr(staging, "_collect_ps_cmdlines", lambda: ([], None))
+    monkeypatch.setattr(staging, "_collect_launchagent_refs", lambda _h: ([], None))
+    kept = staging.install_reference_reasons(
+        installs,
+        home,
+        [
+            tombi / "1.11.4",
+            python,
+            installs / "age-7newbu5w",
+            installs / "taplo" / "1.0.0",
+        ],
+    )
+    assert set(kept) == {
+        python,
+        installs / "age-7newbu5w",
+        installs / "taplo" / "1.0.0",
+    }
+
+
+def test_host_prune_prunes_per_candidate_and_runs_every_section(tmp_path: Path) -> None:
+    """A kept version protects only itself, and a failed cache prune never stops the later sections."""
+    fx = _setup_mise_fixture(tmp_path)
+    installs = fx["installs_dir"]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    kept = installs / "python" / "3.11.0"
+    free = installs / "python" / "3.10.0"
+    alias_only = installs / "tombi" / "1.11.4"
+    node_kept = installs / "node" / "20.1.0"
+    node_free = installs / "node" / "20.0"
+    for path in (kept, free, alias_only, node_kept, node_free):
+        path.mkdir(parents=True)
+    (installs / "tombi" / "1.11").symlink_to("./1.11.4")
+    local_bin = fx["home"] / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    (local_bin / "python3.11").symlink_to(kept)
+    (local_bin / "node20").symlink_to(node_kept)
+    calls = tmp_path / "mise.calls"
+    prunable = {
+        "python": [
+            {"version": "3.11.0", "install_path": str(kept)},
+            {"version": "3.10.0", "install_path": str(free)},
+        ],
+        "tombi": [{"version": "1.11.4", "install_path": str(alias_only)}],
+        "node": [
+            {"version": "20.1.0", "install_path": str(node_kept)},
+            {"version": "20.0", "install_path": str(node_free)},
+        ],
+    }
+    _write_exec(
+        bin_dir / "mise",
+        f"""#!/bin/sh
+printf '%s\\n' "$*" >> '{calls}'
+case " $* " in
+  *" ls --prunable --json "*) printf '%s' '{json.dumps(prunable)}' ;;
+  *" ls --installed --json "*) printf '{{}}' ;;
+  *" doctor --json "*) printf '{{}}' ;;
+  *" cache prune "*) echo "failed to remove: Permission denied (os error 13)" >&2; exit 1 ;;
+  *" uninstall --dry-run python@3.10.0 "*) echo "mise python@3.10.0   remove ~/{free.relative_to(fx["home"])}, ~/.cache/mise/python/3.10.0" >&2 ;;
+  # A fuzzy match (20.0 -> 20.1.0): the dry run names the kept install, so the real run must not happen.
+  *" uninstall --dry-run node@20.0 "*) echo "mise node@20.1.0   remove {node_kept}" >&2 ;;
+  *) exit 0 ;;
+esac
+""",
+    )
+    _write_exec(
+        bin_dir / "lsof",
+        f"#!/bin/sh\nprintf 'p{os.getpid()}\\0\\nfcwd\\0n/\\0\\nftxt\\0n/bin/sh\\0\\n'\n",
+    )
+    _write_exec(
+        bin_dir / "git",
+        f"#!/bin/sh\nprintf 'worktree %s\\0HEAD test\\0detached\\0\\0' '{tmp_path / 'nowhere'}'\n",
+    )
+    _write_exec(
+        bin_dir / "ps",
+        f"""#!/bin/sh
+if [ "$2" = "pid=,uid=,stat=" ]; then echo "{os.getpid()} {os.getuid()} S"; exit 0; fi
+printf '%s\\n' '/bin/zsh -i'
+""",
+    )
+    sys_py_dir = str(Path(shutil.which("python3") or sys.executable).parent)
+    proc = subprocess.run(
+        ["bash", str(_repo_root() / "unix/home/.config/mise/tasks/host/prune")],
+        env={
+            "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin",
+            "HOME": str(fx["home"]),
+            "MISE_DATA_DIR": str(fx["data_dir"]),
+            "MISE_STATE_DIR": str(fx["state_dir"]),
+            "DOTFILES_STAGING_MIN_AGE_S": "0",
+            "usage_apply": "true",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert any(line.endswith("prune --yes tombi") for line in lines), lines
+    assert any(line.endswith("uninstall --yes python@3.10.0") for line in lines), lines
+    assert not any(
+        "python@3.11.0" in line or line.endswith("prune --yes python") for line in lines
+    ), lines
+    assert f"KEEP  installation: {kept}" in proc.stdout
+    assert not any(line.endswith("uninstall --yes node@20.0") for line in lines), lines
+    assert "mise uninstall node@20.0: dry run would not remove exactly" in proc.stderr
+    assert "FAILED mise cache prune: exit 1" in proc.stderr
+    # Sections after the cache prune still ran: reshim and the staging prune.
+    assert any(line.endswith("reshim --force") for line in lines), lines
+    assert f"REMOVED orphaned staging dir: {fx['orphan_dir']}" in proc.stdout

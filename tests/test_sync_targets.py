@@ -107,12 +107,23 @@ def run_payload(
     )
 
 
+def guard_payload(task: Path, tag: str) -> str:
+    """The remote script up to its guards and the git move; exit 0 means every guard passed.
+
+    Later lines call the machine's own mise and brew by absolute path, which no stub on PATH can catch (#1381).
+    """
+    body = task.read_text().split(f"<<'{tag}'\n", 1)[1]
+    guards, marker, _ = body.partition("# mise-floor-guard:begin\n")
+    assert marker, f"{task} lost the marker that ends its guards"
+    return guards
+
+
 def pc_payload() -> str:
-    return PC_SYNC.read_text().split("<<'REMOTE'\n", 1)[1].removesuffix("REMOTE\n")
+    return guard_payload(PC_SYNC, "REMOTE")
 
 
 def vm_payload() -> str:
-    return VM_SYNC.read_text().split("<<'GUEST'\n", 1)[1].split("\nGUEST\n", 1)[0]
+    return guard_payload(VM_SYNC, "GUEST")
 
 
 # --- flock_exec -------------------------------------------------------------------------------
@@ -231,8 +242,7 @@ def test_pc_sync_fast_forwards_when_behind(tmp_path: Path, checkout: Path) -> No
     before = git(checkout, "rev-parse", "HEAD")
     bindir = stubs(tmp_path, flock="exit 0")
     result = run_payload(pc_payload(), tmp_path, bindir)
-    # The checkout has no mise config, so the payload stops after the guards; it must not be 3.
-    assert result.returncode not in (3, 75)
+    assert result.returncode == 0, result.stderr
     assert git(checkout, "rev-parse", "HEAD") != before
     assert git(checkout, "rev-parse", "HEAD") == git(
         checkout, "rev-parse", "origin/main"
@@ -275,9 +285,7 @@ def test_vm_sync_refuses_rewind_unless_allowed(tmp_path: Path, checkout: Path) -
     assert refused.returncode == 3 and "not contained" in refused.stderr
     assert git(checkout, "rev-parse", "HEAD") == head
     allowed = vm_run(tmp_path, checkout, rewind="true")
-    assert (
-        allowed.returncode != 3
-    )  # guard passed; it dies later on the missing guest mise
+    assert allowed.returncode == 0, allowed.stderr
     assert git(checkout, "rev-parse", "HEAD") == git(
         checkout, "rev-parse", "origin/main"
     )
@@ -300,7 +308,7 @@ def test_vm_sync_refuses_older_ref_even_when_head_is_landed(
 
 def test_vm_sync_allows_forward_move(tmp_path: Path, checkout: Path) -> None:
     result = vm_run(tmp_path, checkout, ref="main")
-    assert result.returncode != 3
+    assert result.returncode == 0, result.stderr
     assert git(checkout, "rev-parse", "HEAD") == git(
         checkout, "rev-parse", "origin/main"
     )
@@ -438,7 +446,7 @@ def test_git_ignored_file_is_not_drift(
         result = run_payload(pc_payload(), tmp_path, stubs(tmp_path, flock="exit 0"))
     else:
         result = vm_run(tmp_path, checkout)
-    assert "uncommitted" not in result.stderr, result.stderr
+    assert result.returncode == 0, result.stderr
 
 
 def test_flock_lock_ends_with_command_not_a_backgrounded_grandchild(
@@ -513,7 +521,7 @@ def test_vm_sync_keeps_unchecked_out_local_branch_commits(
     assert refused.returncode == 3 and "local main" in refused.stderr, refused.stderr
     assert git(checkout, "rev-parse", "main").strip() == kept
     allowed = vm_run(tmp_path, checkout, rewind="true")
-    assert allowed.returncode != 3, allowed.stderr
+    assert allowed.returncode == 0, allowed.stderr
 
 
 @pytest.mark.parametrize("mode", ["feature", "detached"])

@@ -20,4 +20,4 @@ Red first, from today's facts:
 - (1) dotfiles-v2-vm-rc at 779cfb4b, with gates and receipts at HEAD and PR head ac8faf21, is re-shippable;
 - (2) launching any staged slug is refused while vm-rc, container-trash and pc-timer-health are unshipped;
 - (3) roster "HOLD; needs gates" against a gate receipt at HEAD is drift.
-Rules: merge main, never rebase; gates via gate:slot / gate:pc; pr:ship to READY; the lead merges. Touches the launcher (#616 code) and pr_ship: serialise with held-reship-visibility.
+Rules: merge main, never rebase; gates via `gate:slot` and `pr:ship-gates` per task-agent-brief step 4; pr:ship to READY; the lead merges. Touches the launcher (#616 code) and pr_ship: serialise with held-reship-visibility.

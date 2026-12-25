@@ -17,7 +17,7 @@ Design, facts and red case: ~/dev/tmp/lead-2026-11-30/retro-2026-12-06-held-owne
 3. The shepherd brief: run it every tick, and send red lines to the lead with their evidence.
 4. Owner priorities: mark `owner_priority` only from verbatim owner text (quote ref required). Today: decisions-findable ("top concern").
 Interim, until this ships: at every tick the shepherd re-reads all held rows and owner-priority rows by hand, and never publishes an order ending in "the rest".
-Gates via gate:pc; pr:ship to READY; the lead merges.
+Gates via `gate:slot` and `pr:ship-gates` per task-agent-brief step 4; pr:ship to READY; the lead merges.
 
 ## v7 addition (lead 18:1x)
 

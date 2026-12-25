@@ -42,6 +42,7 @@ mise_cfg_path = mise_dir / "config.toml"
 if not mise_cfg_path.is_file():
     raise FileNotFoundError(mise_cfg_path)
 sys.path.insert(0, str(mise_dir / "lib"))
+from claude_mirrors import reconcile
 from gemini_legacy_skills import is_legacy_skill_target, legacy_entries
 from mise_config_files import global_config
 
@@ -140,7 +141,7 @@ if os.environ.get("CI") and check_only:
 host_home = Path.home()
 host_cfg = host_home / ".gemini" / "config"
 host_agents_skills = host_home / ".agents" / "skills"
-host_claude_skills = host_home / ".claude" / "skills"
+reconcile(host_home, "check" if check_only else "preflight")
 host_zcode_skills = host_home / ".zcode" / "skills"
 repo_hooks_path = src_cfg / "hooks.json"
 repo_hooks = json.loads(repo_hooks_path.read_text(encoding="utf-8"))
@@ -177,8 +178,6 @@ if check_only:
 
     for legacy in legacy_entries(host_cfg / "skills", host_agents_skills):
         errors.append(f"legacy {legacy} still present (agy discovers ~/.agents/skills natively)")
-    if host_claude_skills.is_symlink():
-        errors.append(f"{host_claude_skills} must be a real directory, not a symlink")
     if host_zcode_skills.is_symlink():
         if host_zcode_skills.resolve(strict=False) == host_agents_skills.resolve(strict=False):
             errors.append(
@@ -191,13 +190,12 @@ if check_only:
 
     for sk in skill_names:
         allowed_skill_srcs = {(src_skills / sk).resolve(), (main_src_skills / sk).resolve()}
-        for root_dir in (host_agents_skills, host_claude_skills):
-            dst = root_dir / sk
-            if not dst.is_symlink():
-                errors.append(f"missing or non-symlink skill dir {dst}")
-                continue
-            if dst.resolve(strict=False) not in allowed_skill_srcs:
-                errors.append(f"drifted skill symlink {dst} -> {dst.resolve(strict=False)}")
+        dst = host_agents_skills / sk
+        if not dst.is_symlink():
+            errors.append(f"missing or non-symlink skill dir {dst}")
+            continue
+        if dst.resolve(strict=False) not in allowed_skill_srcs:
+            errors.append(f"drifted skill symlink {dst} -> {dst.resolve(strict=False)}")
 
     if not host_hooks_path.is_file():
         errors.append(f"missing {host_hooks_path}")
@@ -236,14 +234,6 @@ for rel in managed_rels:
     linked += 1
 
 host_agents_skills.mkdir(parents=True, exist_ok=True)
-if host_claude_skills.is_symlink():
-    if host_claude_skills.resolve(strict=False) == host_agents_skills.resolve(strict=False):
-        host_claude_skills.unlink()
-    else:
-        raise RuntimeError(
-            f"Refusing to replace symlink {host_claude_skills} -> {os.readlink(host_claude_skills)}"
-        )
-host_claude_skills.mkdir(parents=True, exist_ok=True)
 
 # Retire recognized legacy ~/.gemini/GEMINI.md symlinks without touching regular user files.
 legacy_gemini_md = host_home / ".gemini" / "GEMINI.md"
@@ -319,8 +309,8 @@ elif host_zcode_skills.is_dir():
         if exc.errno not in {errno.ENOTEMPTY, errno.EEXIST}:
             raise
 
-def link_skill_dir(src: Path, dst: Path, *, raw_target: str | None = None) -> int:
-    target = raw_target or str(src)
+def link_skill_dir(src: Path, dst: Path) -> int:
+    target = str(src)
     if dst.is_symlink():
         if os.readlink(dst) == target and dst.resolve(strict=False) == src:
             return 0
@@ -341,7 +331,7 @@ skills_linked = 0
 for sk in skill_names:
     src = (src_skills / sk).resolve()
     skills_linked += link_skill_dir(src, host_agents_skills / sk)
-    skills_linked += link_skill_dir(src, host_claude_skills / sk, raw_target=f"../../.agents/skills/{sk}")
+skills_linked += reconcile(host_home, "apply")
 
 host_cfg.mkdir(parents=True, exist_ok=True)
 host_hooks = {}

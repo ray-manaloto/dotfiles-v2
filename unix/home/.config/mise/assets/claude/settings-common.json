@@ -1,6 +1,5 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
-  "advisorModel": "fable",
   "attribution": {
     "sessionUrl": false
   },
@@ -8,12 +7,11 @@
   "autoUpdatesChannel": "latest",
   "cleanupPeriodDays": 30,
   "crossSessionInbound": "accept",
-  "effortLevel": "medium",
   "fallbackModel": ["sonnet"],
-  "model": "sonnet",
+  "model": "opus",
   "modelSettings": {
     "claude-fable-5-2": {
-      "effortLevel": "high"
+      "effortLevel": "medium"
     },
     "claude-opus-5-5": {
       "effortLevel": "medium"
@@ -74,7 +72,7 @@
     "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "3",
     "CLAUDE_CODE_NEW_INIT": "1",
     "CLAUDE_CODE_SUBAGENT_EFFORT": "medium",
-    "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "opus",
     "ENABLE_TOOL_SEARCH": "true"
   },
   "deniedMcpServers": [
@@ -205,8 +203,6 @@
       "Bash(gh variable list *)",
       "Bash(gh gpg-key list *)",
       "Bash(gh ssh-key list *)",
-      "Bash(gh api repos/*)",
-      "Bash(gh api /repos/*)",
       "Bash(gh api rate_limit)",
       "Bash(gh api user)",
       "Bash(gh attestation *)",
@@ -250,42 +246,9 @@
       "Bash(claude plugin marketplace *)",
       "Bash(claude plugins marketplace *)",
       "Bash(claude mcp add *)",
-      "Bash(gh api * -X *)",
       "Edit(~/.claude/plugins/**)",
-      "Bash(gh api * -X*)",
-      "Bash(gh api * --method*)",
-      "Bash(gh api * -f*)",
-      "Bash(gh api * -F*)",
-      "Bash(gh api * --field*)",
-      "Bash(gh api * --raw-field*)",
-      "Bash(gh api * --input*)",
-      "Bash(gh api -X*)",
-      "Bash(gh api --method*)",
-      "Bash(gh api -f*)",
-      "Bash(gh api -F*)",
-      "Bash(gh api --field*)",
-      "Bash(gh api --raw-field*)",
-      "Bash(gh api --input*)",
-      "Bash(gh api * -i*X*)",
-      "Bash(gh api * -i*f*)",
-      "Bash(gh api * -i*F*)",
-      "Bash(gh api * -i*H*)",
-      "Bash(gh api -i*X*)",
-      "Bash(gh api -i*f*)",
-      "Bash(gh api -i*F*)",
-      "Bash(gh api -i*H*)",
       "Bash(mise run * ::: *)",
-      "Bash(~/.local/bin/dotfiles-sanctioned * ::: *)",
-      "Bash(gh issue comment *--body-file*)",
-      "Bash(gh issue create *--body-file*)",
-      "Bash(gh issue edit *--body-file*)",
-      "Bash(gh pr comment *--body-file*)",
-      "Bash(gh pr create *--body-file*)",
-      "Bash(gh pr edit *--body-file*)",
-      "Bash(gh pr review *--body-file*)",
-      "Bash(gh discussion *--body-file*)",
-      "Bash(gh issue create *--recover*)",
-      "Bash(gh pr create *--recover*)"
+      "Bash(~/.local/bin/dotfiles-sanctioned * ::: *)"
     ],
     "defaultMode": "auto",
     "deny": [
@@ -505,6 +468,18 @@
       "Bash(gh api* --raw-field*dispatches*)",
       "Bash(gh api*dispatches* --input*)",
       "Bash(gh api* --input*dispatches*)",
+      "Bash(gh api*/git/refs* -iX*)",
+      "Bash(gh api* -iX*/git/refs*)",
+      "Bash(gh api*/pulls/*/merge* -iX*)",
+      "Bash(gh api* -iX*/pulls/*/merge*)",
+      "Bash(gh api*/contents/* -iX*)",
+      "Bash(gh api* -iX*/contents/*)",
+      "Bash(gh api*/actions/secrets* -iX*)",
+      "Bash(gh api* -iX*/actions/secrets*)",
+      "Bash(gh api*/actions/workflows* -iX*)",
+      "Bash(gh api* -iX*/actions/workflows*)",
+      "Bash(gh api*/dispatches* -iX*)",
+      "Bash(gh api* -iX*/dispatches*)",
       "Bash(gh -* release create*)",
       "Bash(gh -* release upload*)",
       "Bash(gh -* release edit*)",

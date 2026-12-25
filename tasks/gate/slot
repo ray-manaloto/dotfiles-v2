@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run a heavy gate while holding a shared host slot (kernel flock, up to 5 lanes on macOS, 3 on Linux, admitted by holder count and pressure signals); --status shows the kernel's view"
+#MISE description="Run a heavy gate while holding a shared host slot (kernel flock, one lane per two cores, up to 5 on macOS and 12 on Linux, admitted by holder count and pressure signals); --status shows the kernel's view"
 #USAGE flag "--status" help="Read-only: probe each lane with a non-blocking flock; labels are advisory"
 #USAGE flag "--json" help="With --status: print the machine-readable admit/hold verdict (exit 0 admit, 1 hold)"
 #USAGE flag "--timeout <seconds>" help="Give up waiting after this many seconds (exit 75, command not run); default DOTFILES_GATE_MAX_WAIT, 1800"

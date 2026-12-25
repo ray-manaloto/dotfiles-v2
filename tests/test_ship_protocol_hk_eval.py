@@ -14,6 +14,7 @@ import pytest
 from tasks_py_loader import load_module
 
 ROOT = Path(__file__).resolve().parents[1]
+pytestmark = pytest.mark.usefixtures("hk_config_fetched")
 GATE = '  ["review-receipts"] = new Step {'
 GATED_STEPS = ("review-receipts", "betterleaks-commits", "private-paths-outgoing")
 HEADERS = {
@@ -155,10 +156,7 @@ def test_regenerated_baseline_matches_the_dict(step: str) -> None:
     if shutil.which("pkl") is None:
         pytest.skip("pkl is not installed")
     mod = load_module("doctor_checks")
-    try:
-        fresh = mod.regenerate_inert_baseline(mod.GATE_INERT_BASELINE_HK, step)
-    except RuntimeError as exc:  # hk package not fetchable offline
-        pytest.skip(f"cannot evaluate hk Config.pkl: {exc}")
+    fresh = mod.regenerate_inert_baseline(mod.GATE_INERT_BASELINE_HK, step)
     assert fresh == mod.GATE_INERT_BASELINE[step]
 
 
@@ -413,7 +411,7 @@ def hermetic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / "gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     for var in list(os.environ):
-        if var.startswith("HK") or var == "HK":
+        if var.startswith("HK") and var != "HK_CACHE_DIR":
             monkeypatch.delenv(var)
     return home
 
@@ -421,11 +419,7 @@ def hermetic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _user_config(home: Path, body: str) -> Path:
     cfg = home / ".config" / "hk" / "config.pkl"
     cfg.parent.mkdir(parents=True)
-    cfg.write_text(
-        'amends "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Config.pkl"\n'
-        + body
-        + "\n"
-    )
+    cfg.write_text('amends "hk:/Config.pkl"\n' + body + "\n")
     return cfg
 
 
@@ -692,8 +686,6 @@ def test_gate_baseline_check_without_step_covers_every_step(
         pytest.skip("pkl is not installed")
     mod = load_module("doctor_checks")
     clean = _gate_baseline("--check", cwd=ROOT)
-    if clean.returncode != 0 and "cannot" in clean.stderr:
-        pytest.skip(f"cannot evaluate hk Config.pkl: {clean.stderr}")
     assert clean.returncode == 0, clean.stderr
     assert all(step in clean.stdout for step in mod.GATE_STEPS)
     # Mutate only private-paths-outgoing in a scratch copy: the no-step check must fail on it.
@@ -733,8 +725,7 @@ def test_gate_baseline_print_without_step_is_one_pasteable_dict() -> None:
         pytest.skip("pkl is not installed")
     mod = load_module("doctor_checks")
     out = _gate_baseline(cwd=ROOT)
-    if out.returncode != 0:
-        pytest.skip(f"cannot evaluate hk Config.pkl: {out.stderr}")
+    assert out.returncode == 0, out.stderr
     head, _, literal = out.stdout.partition("GATE_INERT_BASELINE = ")
     assert f'GATE_INERT_BASELINE_HK = "{mod.GATE_INERT_BASELINE_HK}"' in head
     import ast

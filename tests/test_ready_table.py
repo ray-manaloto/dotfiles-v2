@@ -118,6 +118,16 @@ def test_doctor_cell_requires_zero_failures_and_permission_drift():
 GOOD = {"launcher": "ok", "mise": "ok", "git": "ok", "gh": "ok", "lease_age": "60"}
 
 
+def test_ready_requires_authenticated_finish_in_guests():
+    checks = doctor(claude_permission_drift="pass")
+    for status in (None, "skipped", "fail", "pass"):
+        if status:
+            checks = doctor(claude_permission_drift="pass", gh_pr_finish_auth=status)
+        result = rt.doctor_cell(checks, "", "0", require_lease=True)
+        assert result["state"] == ("ok" if status == "pass" else "fail")
+        assert "gh-pr-finish-auth" in result["detail"]
+
+
 def test_ship_cell_host_and_guest_branches():
     assert rt.ship_cell("host", GOOD, ("ok", ""))["state"] == "ok"
     assert (

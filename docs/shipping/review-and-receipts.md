@@ -6,8 +6,9 @@ Applies to every agent-authored change in this public repository.
 ## Decision
 
 - **Option A**: an agent gates, pushes a `wt/*` branch, opens the PR and waits on GitHub events with `~/.local/bin/dotfiles-sanctioned pr:ship`,
-  then stops at READY. The lead merges with the owner-sanctioned merge form through `pr:finish` (or the repository's
-  equivalent), under the owner identity. This holds for every task agent in every environment (D103).
+  then records its `post-task-learn` review at READY and stops. The lead merges with the owner-sanctioned merge form through `pr:finish` (or the repository's
+  equivalent). This holds for every task agent in every environment (D103). A mounted repository
+  lease authenticates the merge request as the agents App (D167).
 - **Claude Code `/ship` and `/steward` are retired for this repository.** Their unattended watch fetches, merges and pushes
   with `git -c core.hooksPath=/dev/null`, runs only "the project's own fast checks", and so lands code that never passed this
   repository's gates. They stay available for the owner's own ad-hoc use elsewhere.
@@ -27,8 +28,8 @@ Applies to every agent-authored change in this public repository.
   [PR finish](pr-finish.md#pr-finish); `pr:finish` does not request auto-merge, and managed Claude policy
   allows a Claude lead only the `--merge` form) — never at ship time. A task agent never requests it, and
   nobody requests it on a branch whose receipts are missing. `pr:land` remains mandatory after any auto-merge
-  fires (learn review, plan close, main fast-forward, lock-step sync); an auto-merged PR with no land dispatcher
-  strands its worktree, plan and syncs until `pr:finish`/`pr:land` runs.
+  fires (learn review, plan close, main fast-forward, lock-step sync). The lead lands merged PRs while
+  [automatic watcher landing](pr-finish.md#landing-merged-worktrees) is off pending #1270.
 - **Verified protection truth (2026-12-08)**: classic branch protection returns 404 ("Branch not protected"); the
   single active ruleset `main: required CI` (id 28122634, `~DEFAULT_BRANCH`) enforces deletion blocking,
   `non_fast_forward`, and `required_status_checks` for `Lint, Gates, and Tests`, `Bootstrap Convergence` and
@@ -50,8 +51,8 @@ Applies to every agent-authored change in this public repository.
 
 | Role                                                   | Does                                                                                             | Never                                                                    |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| Task agent (any environment)                           | edits in its own worktree, runs gates, ships `wt/*` with `pr:ship` and stops at READY            | merge, force-push, delete branches                                       |
-| Lead agent                                             | merges READY PRs with the sanctioned form through `pr:finish`, under the owner identity          | force-push, delete branches, `--squash`, `--rebase`, `--admin`, an auto-merge request before receipts |
+| Task agent (any environment)                           | edits in its worktree, runs gates, ships with `pr:ship`, records the review at READY and stops | merge, force-push, delete branches                                       |
+| Lead agent                                             | merges READY PRs with the sanctioned form through `pr:finish`                                    | force-push, delete branches, `--squash`, `--rebase`, `--admin`, an auto-merge request before receipts |
 | Independent reviewer (fresh subagent)                  | reviews the exact diff read-only, reports verified findings                                      | edits files                                                              |
 | Review bots (Greptile, Graphify, CodeRabbit, Repowise) | review once when the PR opens                                                                    | block a merge (advisory; quota-skipped is a pass)                        |
 | Owner                                                  | decisions, OAuth sign-ins                                                                        | routine steps                                                            |
@@ -84,7 +85,8 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       override or a user configuration that disables required checks invalidates the receipt.
       Pre-push reuses pytest when every outgoing head matches the receipt. Other pushes run the ordinary pre-push
       pytest check in the current worktree. The separate review-receipts step checks each pushed stack commit.
-      CI runs its own gates. A new commit or merge requires new evidence.
+      CI runs its own gates. New commits require fresh evidence except for a
+      [proven merge of main](#receipt-reuse-after-a-main-merge).
 
       By default the heavy legs run in the dotfiles-v2 Linux container on the remote host (`DOTFILES_GATE_REMOTE_GUEST`,
       defaulted in `tasks/pr/ship-gates`), so they use no Mac CPU and hold no Mac gate lane: the exact committed HEAD (unpushed commits
@@ -207,12 +209,42 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
      proof; only the last `&&`/`;` statement is judged, so an earlier failing check is not caught; the reviewer still reads
      the proof.
 
+## Receipt reuse after a main merge
+
+Fetch before shipping. Keep a mergeable PR at its reviewed head when main advances.
+`BEHIND` alone calls for neither a merge nor another local run. The lead enqueues that
+head with `pr:finish` once required checks and reviews pass. Queue CI tests the combined result.
+
+If a conflict or required change forces a merge, leave all reports and receipts at their original
+SHAs. Run the shipping gate command again to check which evidence still applies. For a main-targeting
+`wt/*` branch, `pr_ship_receipts.py` walks consecutive first parents back to the evidence. Each hop
+must have two parents, the second the unique merge base with `origin/main`. Git must reproduce
+the merge tree cleanly. Compare the nonempty recursive raw diff from the parents' unique merge
+base to parent one with the diff from parent two to the merge. Paths, modes and full old and new
+object IDs must match byte for byte, including submodules. A clean merge of separate edits to the
+same file can fail this test. A conflict resolution, intervening commit, changed diff or missing
+proof requires fresh evidence. Stack pushes and upper layers still need the exact head.
+
+| Evidence | What runs when the proof succeeds |
+| --- | --- |
+| Stage 1 | Check the original plan, report, tree and digest. Promotion and finish check the review route at the original SHA, including for documentation with no Stage 2. Never bypass a newer receipt or edit the report's head. |
+| Stage 2 | Code pushes and reships require a passing run on the outgoing tree (D133). If the tree changed, repeat `--verify --run ... --proof ...` on the merged head. The guard keeps the latest merged proof alongside the original review and run. A new review clears both runs. |
+| Pre-push review | Use the original tree and merge-base pair. Keep all findings, and a blocker that still stops. |
+| Full pytest | Tests read scripts, hooks, schemas, tool settings, hk and Markdown runbooks. Rerun except for an unchanged tree or independent edits and additions to root `*.txt` and root lint settings (`.editorconfig`, `_typos.toml`, `rumdl.toml`, `ryl.toml`, `tombi.toml`). |
+| Combined local gates | Recheck cleanliness, mutable hk inputs and the effective plan. Reuse for unchanged trees or independent edits and additions to root `*.txt`. Rerun hk and doctor for other changes. Local hk can use unaffected pytest evidence. A remote miss reruns all bundled legs because they issue one result. |
+| Standalone Linux gate | Follow the task brief for Python and task changes. A local receipt does not stand in for the committed-head result from `gate:pc`. |
+| Push, CI and enqueue | Always check the actual outgoing ref and run ordinary pre-push safeguards. Required checks, the OpenAI verdict and expected queue head stay bound to the actual PR SHA. CI never uses a local receipt. |
+
+For either local receipt, only ordinary non-executable files can qualify for an exception.
+Renames, deletions and type changes can break links from the other branch. The exceptions also
+require unchanged gate definitions on the PR (`_same_inputs`). A new test or spelling rule can
+make a file added on main fail even when both parents passed.
+
 ## One batched fix round per push
 
 Each push draws findings from four or five reviewers, and every fix push re-runs the full gates (D159). After a push:
 
-1. Wait for every reviewer that runs on that sha: the pre-push Codex review, the OpenAI advisory review, the bots and
-   Stage 1.
+1. Wait for every reviewer that runs on that sha: the pre-push review, the OpenAI advisory review, the bots and Stage 1.
 2. Fix every critical or high (P0/P1) finding, and any medium the lead requires, in one commit.
 3. Re-run the gates once and ship that commit.
 4. List the remaining P2, medium, low and nit findings from the other reviewers in one follow-up issue (`gh:issue`
@@ -221,23 +253,49 @@ Each push draws findings from four or five reviewers, and every fix push re-runs
 Stage 1 is unchanged: its critical, high and medium findings are still fixed or rejected before `--record`. D110's
 two-round cap still holds: at the cap, stop and report to the lead.
 
-## Pre-push Codex review
+## Pre-push review
 
-`tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) before the push: one `codex review --base <sha>`
-pass in the caller's own worktree (the base is `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main`).
+`tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) once before the push. It reviews the committed tree
+against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, D237).
 
-- **The value is the list.** The step prints every finding and writes it to the receipt. Only a P0 or P1 blocks the push (exit 3);
-  in the replay all 8 CI-class findings Codex matched were P2, so the block does not catch them. The task agent's READY report
-  names the receipt path and the independent reader judges the P2s from it. The guard does not check P2 dispositions.
-- **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json`, keyed to the tree and merge base (a message-only commit
-  reuses it). Where the hk `review-receipts` step runs, a `pr:ship` push needs a receipt for the pushed tree (reviewed with no
-  P0/P1, or not reviewed with a reason) only when that ship ran the step: `tasks/pr/ship` exports `DOTFILES_PREPUSH_REVIEW=1`
-  after it, so a branch with this guard shipped by an older ship is not refused. Every exit that skips the review (unresolved
-  base, empty diff, unreadable receipt) writes a `not reviewed` receipt. An unreadable receipt is replaced atomically and
-  marked `rounds_unknown`, which stops further review on that branch instead of reopening the rounds.
-- **Cap:** 3 reviewed rounds per branch. A later tree gets no review and does not block: the receipt is `cap-reached` ("unverified after the round cap: escalate to the lead"), the step prints it, and the READY report must say "round cap reached" with the receipt path. The lead's independent reader verifies the last fixes before merge.
-- **Unavailable** (Codex missing, not signed in, quota, 10-minute timeout, empty output, more finding headers than parsed findings and no parsed P0/P1; a parsed P0/P1 still blocks): `not reviewed: <reason>`, exit 0,
-  printed by `pr:ship`, retried next run, not counted as a round.
+- **Who reviews:** the step reads `env:quota` once and picks one AI with allowance left. An AI that did not write the change goes first
+  (from the `Co-Authored-By` lines of its commits); the author's own AI goes last, in a new session. An AI whose reading says `no` is
+  skipped, and one whose reading is `unknown` comes after every `yes`. When no commit names an AI, nobody is put last and the PR says so.
+- **Risky files get a second AI** if another one is known to have allowance: `RISKY_FILES` in `tasks/py/mise_upgrade_policy.py`.
+- **Codex:** `codex -s read-only exec review --json --base <sha>`, 10 minutes. Its P0 is a blocker.
+- **Claude:** the built-in `/code-review` through its `/review` alias (a user skill can replace the name, not the alias), with
+  `CLAUDE_LEVEL` and `CLAUDE_MODEL`, 15 minutes. It gets reading commands only: other commands are refused, and no MCP server
+  and no user settings are loaded, and Claude does not review a repository that has a `.claude/settings.json` (#1274). It follows the repo-root `REVIEW.md` of origin's default branch, never the branch's own copy. An Important finding that
+  starts with `BLOCKER:` is a blocker. Severities are shown as priorities: blocker P0, Important P1, Pre-existing P2, Nit P3.
+- **A review counts only when it is proven:** the program ended well, its result has the expected form, and its own log holds the patch
+  header of a changed file (for Claude, `REVIEW.md` too). A review that is cut off, runs out of time or shows no proof does not count, none of its findings
+  are kept, and the next AI starts. Each AI is tried once per run.
+- **Nobody left:** the push goes on (D3). The receipt and the PR say "Not reviewed" with a reason per AI.
+- **Only a blocker stops the push, once** (exit 3). Fix and commit, or run the same `pr:ship` with `--blocker-answer '<why it is wrong>'`.
+  The next review never stops the push again. Uncommitted changes to tracked files also exit 3. No other result stops the ship.
+- **The PR says it:** one comment per commit, updated by later runs, with who reviewed, which AIs did not and why, the blocker with its
+  answer, and every other finding. A finding that the leak scan flags is listed without its text. If it cannot be written, `pr:ship` fails after the push: run the same command again.
+- **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json`, keyed to tree and merge base, so a message-only commit or a clean merge of
+  main reuses the review. `findings` holds only a blocker that still stops, and the hk `review-receipts` step refuses the push while one is
+  there; everything else is in `open_findings`. `tasks/pr/ship` exports `DOTFILES_PREPUSH_REVIEW=1` only when the step ended well, so the
+  push gate asks for the receipt only then. A damaged receipt, or one of the older two-reviewer version, costs one new review.
+- **An older `pr:ship`** (the launcher runs the copy on `main`) writes the older receipt, and the push gate reads both the same way.
+- **REVIEW.md:** the repo-root `REVIEW.md` holds our recurring defect classes with concrete triggers, and it defines what
+  Important means here. A rule earns its place by a `/eval-builder` run (`claude code-review eval`) on the committed set in
+  `.claude/code-review/eval/`. Tune on the tuning cases, judge by the held-out test totals, and keep a rule only when
+  `show --compare` says it helped. Runs bill to the subscription (D8), so each run needs the owner's yes.
+  The first comparison (2026-12-20, two runs without the file and one with it) showed no gain beyond chance, so the current
+  rules are unproven. Keep the rules inline: `/code-review` skips an `@` include of a file in another folder without saying
+  so, and the `review-md-eval` doctor check fails on any `@` line.
+
+### Shipping without any AI (`--no-ai`)
+
+`~/.local/bin/dotfiles-sanctioned pr:ship --no-ai "<reason>"`, typed by the owner in their own terminal, starts no reviewer and needs no Stage 1/2 receipt. Tests, leak scans,
+the other pre-push steps and required CI still run. It records the reason, commit and time in `<git-common-dir>/prepush-review/no-ai-<sha>.json`
+and posts "Not reviewed" with the reason as a PR comment, so the reason is public. The record covers that one commit: a new commit needs the
+flag again, and a normal `pr:ship` of the same commit removes it. GitHub's own OpenAI review workflow may still run on the PR; `pr:finish` prints what it already found and does not wait for it. Then run `~/.local/bin/dotfiles-sanctioned pr:finish --pr N --sha <sha>`. The worktree still comes from `worktree:new`, which pins the PLAN_ID.
+Agents are refused by the dcg rule `ship-marker-forgery`. That stops accidents, not intent: a script file that calls the task, or a record
+written by hand, is not screened.
 
 ## Enforcement
 

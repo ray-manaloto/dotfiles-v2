@@ -1258,6 +1258,18 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
     assert quota_payload["returns"][0]["code"] == "RET_SKIPPED"
     assert quota_payload["errors"][0]["code"] == expected_error
     assert quota_reason in quota_payload["errors"][0]["message"]
+
+    # A file in place of the state directory fails before logging is configured.
+    blocked = subprocess.run(
+        res_quota_json.args,
+        env={**env, "usage_check": "true", "XDG_STATE_HOME": str(policy_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    partial = json.loads(blocked.stdout)
+    assert partial["errors"][0]["code"] == "ERR_QUOTA_FAILED"
+    assert partial["returns"][0]["code"] == "RET_PARTIAL"
     assert list(fake_tmpdir.iterdir()) == []
 
 

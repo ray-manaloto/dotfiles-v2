@@ -1,10 +1,9 @@
 """pr:finish --guest: read a task worktree that lives in a guest (VM or container) through the guest transport.
 
 A task agent in a guest ships its PR to READY there, so the plan, the Stage 1/2 receipts, the review ledger and the
-branch live in the guest's worktree and git dir. The lead merges on the Mac under the lead identity (a guest never holds
-that credential), so `pr:finish --guest <name>` reads those facts through the declared transport (`vm:shell` or
-`container:shell`, the same tasks a human uses), merges as it always does, then records the learn review and runs
-`pr:land` inside the guest, where `shipkit pr land` reads its own ledger.
+branch live in the guest's worktree and git dir. A lead in a project worktree reads those facts locally and merges
+with the mounted App lease. A remote lead uses `pr:finish --guest <name>` and the declared transport (`vm:shell`
+or `container:shell`). Both record the learn review and run `pr:land` where `shipkit pr land` reads its ledger.
 
 Everything here is a read-only script piped to the transport shell, or one named `mise run` task in the verified
 worktree. Each script is bracketed by nonce-marked sections, so login-shell noise is ignored and a missing end marker
@@ -163,11 +162,18 @@ def local_plan_id(local_toml: str) -> str:
 
 class Guest:
     def __init__(
-        self, name: str, trusted_root: Path, repo: str, runner=subprocess.run
+        self,
+        name: str,
+        trusted_root: Path,
+        repo: str,
+        runner=subprocess.run,
+        *,
+        local_root: Path | None = None,
     ) -> None:
         self.args = transport_args(name)  # validates the name
         self.name = name
         self.trusted_root = trusted_root
+        self.local_root = local_root
         self.repo = repo.lower()
         if project_repo(name) and project_repo(name) != self.repo:
             raise GuestError(
@@ -187,14 +193,24 @@ class Guest:
         """
         nonce = secrets.token_hex(8)
         script = f'NONCE={nonce}\nsec() {{ printf "@@%s@@ %s\\n" "$NONCE" "$1"; }}\n{body}\nsec end\n'
+        cmd = ["mise", "-C", str(self.trusted_root), "run", *self.args]
+        env = dict(os.environ, MISE_YES="1")
+        if self.local_root:
+            cmd = ["sh", "-s"]
+            env["MISE_TRUSTED_CONFIG_PATHS"] = str(self.local_root)
+            # The launcher hides the caller. Project task discovery and post-merge land
+            # select the verified worktree explicitly, as in the remote transport.
+            if self.path and env.get("MISE_IGNORED_CONFIG_PATHS") == self.path:
+                del env["MISE_IGNORED_CONFIG_PATHS"]
         try:
             proc = self.runner(
-                ["mise", "-C", str(self.trusted_root), "run", *self.args],
+                cmd,
+                cwd=self.local_root,
                 input=script,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
-                env=dict(os.environ, MISE_YES="1"),
+                env=env,
             )
         except subprocess.TimeoutExpired:
             raise GuestError(
@@ -273,7 +289,7 @@ class Guest:
             self._verify_head(sha)
             + 'sec top\ngit -C "$wt" rev-parse --show-toplevel </dev/null 2>&1\n'
             'sec branch\ngit -C "$wt" rev-parse --abbrev-ref HEAD </dev/null 2>&1\n'
-            'sec status\nGIT_OPTIONAL_LOCKS=0 git -C "$wt" status --porcelain </dev/null 2>&1\n'
+            'sec status\nGIT_OPTIONAL_LOCKS=0 git -C "$wt" status --porcelain </dev/null 2>&1 || echo STATUS_FAILED\n'
             'sec local\nif [ -f "$wt/mise.local.toml" ]; then cat "$wt/mise.local.toml" </dev/null; else echo "@@absent"; fi\n'
         )
         self._require_head(got)
@@ -288,7 +304,9 @@ class Guest:
         self.plan_id = local_plan_id(got["local"])
         return {"dirty": got["status"].strip(), "plan_id": self.plan_id}
 
-    def facts(self, sha: str, plan_id: str, with_receipt: bool) -> dict:
+    def facts(
+        self, sha: str, plan_id: str, with_receipt: bool, base: str = "main"
+    ) -> dict:
         """The plan bytes, tooling, ledger writability and (before the merge) the merge-receipt verdict."""
         plan = shlex.quote(f"{self.path}/.planning/{plan_id}/task_plan.md")
         body = (
@@ -298,12 +316,13 @@ class Guest:
             + 'sec wtland\n(cd "$wt" && MISE_TRUSTED_CONFIG_PATHS="$proj:$wt" mise tasks ls --no-header </dev/null 2>/dev/null | grep -q "^pr:land ") && echo yes || echo no\n'
             + 'sec shipkit\n(cd "$proj" && mise which shipkit </dev/null >/dev/null 2>&1) && echo found || echo missing\n'
             + 'sec mainbranch\ngit -C "$proj" rev-parse --abbrev-ref HEAD </dev/null 2>&1\n'
-            + 'sec maindirty\nGIT_OPTIONAL_LOCKS=0 git -C "$proj" status --porcelain --untracked-files=no </dev/null 2>&1\n'
+            + 'sec maindirty\nGIT_OPTIONAL_LOCKS=0 git -C "$proj" status --porcelain --untracked-files=no </dev/null 2>&1 || echo STATUS_FAILED\n'
             + 'sec mainahead\ngit -C "$proj" merge-base --is-ancestor main refs/remotes/origin/main </dev/null >/dev/null 2>&1 && echo no || echo yes\n'
             + 'sec writable\nd="${XDG_STATE_HOME:-$HOME/.local/state}/agy-learn"\n'
             + 'if [ -d "$d" ]; then p="$d"; else p="$(dirname "$d")"; [ -d "$p" ] || p="$HOME"; fi\n'
             + '[ -w "$p" ] && { [ ! -e "$d/reviews.jsonl" ] || { [ -f "$d/reviews.jsonl" ] && [ -w "$d/reviews.jsonl" ]; }; } '
             + '&& { [ ! -e "$d/proposals.jsonl" ] || { [ -f "$d/proposals.jsonl" ] && [ -w "$d/proposals.jsonl" ]; }; } && echo yes || echo no\n'
+            + f'sec noai\ncat "$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)/prepush-review/no-ai-"{shlex.quote(sha)}.json 2>/dev/null; echo\n'
             + 'sec ghauth\n(cd "$wt" && DOTFILES_CALLER_DIR="$wt" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" '
             + 'mise -C "$proj" exec -- gh auth status </dev/null >/dev/null 2>&1) && echo yes || echo no\n'
         )
@@ -311,7 +330,7 @@ class Guest:
             # The trusted script text is streamed as `-c`: the guest worktree never supplies the check that judges it.
             source = shlex.quote(RECEIPTS_SCRIPT.read_text(encoding="utf-8"))
             body += (
-                f'sec receipt\nout="$(python3 -I -B -c {source} --repo "$wt" --merge-receipt {shlex.quote(sha)} </dev/null 2>&1)"; rc=$?\n'
+                f'sec receipt\nout="$(python3 -I -B -c {source} --repo "$wt" --merge-receipt {shlex.quote(sha)} --base {shlex.quote(base)} </dev/null 2>&1)"; rc=$?\n'
                 'echo "$rc"\nprintf \'%s\\n\' "$out"\n'
             )
         got = self.sh(body)
@@ -327,6 +346,7 @@ class Guest:
             "gh_auth": got["ghauth"].strip() == "yes",
             "writable": got["writable"].strip() == "yes",
             "receipt": None,
+            "no_ai": got["noai"].strip(),
         }
         if got["plan"].strip() == "UNREADABLE":
             raise GuestError("the guest plan file exists but cannot be read")

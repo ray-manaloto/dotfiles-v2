@@ -11,8 +11,8 @@ metadata:
 # Stacked PRs with `gh stack`
 
 A **stack** is an ordered chain of branches; each PR targets the branch below it, so a reviewer sees one layer's diff.
-`gh stack` is mise-managed (`github:github/gh-stack`, pinned in the user-global mise `config.toml`); on macOS doctor check
-`gh-extensions` proves it is linked at the pinned version (that check is `os = "macos"` only). Requires `gh` >= 2.0 and git >= 2.36.
+The user-global mise `config.toml` pins `github:github/gh-stack`. The `gh-extensions` doctor check verifies
+that `gh stack` is linked at the pinned version. Requires `gh` >= 2.0 and git >= 2.36.
 
 ## 1. Decide to stack
 
@@ -51,7 +51,7 @@ Done when `gh stack view` shows each PR open with its base set to the layer belo
 On dotfiles-v2, do **not** use `gh stack merge` (lead or task agent): upstream it merges all layers up to the chosen PR
 in one all-or-nothing call (a merge queue on the base branch takes over the method), but here it would bypass
 `pr:finish`'s expected-head/base, CI-job, learn-receipt and per-layer receipt checks, so it is not a sanctioned merge
-path. The lead merges each layer with `pr:finish` under the owner identity instead (see §5); a task agent ships every
+path. The lead merges each layer with `pr:finish` (see §5). A task agent ships every
 layer to READY with `pr:ship` and stops there, never running `pr:finish`. For a native linked stack, coordinate `gh stack unstack` with
 the owner, re-ship standalone PRs, then finish per layer. (`gh stack merge` remains the upstream mechanism on other
 repos with no equivalent finish gate.)

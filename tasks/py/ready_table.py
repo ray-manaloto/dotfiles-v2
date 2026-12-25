@@ -5,7 +5,7 @@ For mac, pc, vm, ctr-pc, ctr-mac and every running proj-<repo> guest on pc it re
 
 * (a) cpp     C++26 readiness (a runtime host such as pc reads `n/a: runtime host`), read from a stored receipt and its age: `cpp:guest-accept` for a project guest (a repo
               with no /project/CMakePresets.json is exempt), `cpp:smoke` for mac, vm and ctr-pc (pc is a runtime host: `runtime_hosts` in the policy),
-* (b) doctor  `mise doctor project` has no failure and `claude-permission-drift` passed,
+* (b) doctor  `mise doctor project` has no failure, `claude-permission-drift` passed and each guest passed `gh-pr-finish-auth`,
 * (c) ship    an agent there can ship a PR through `dotfiles-sanctioned pr:ship` (launcher, mise, git, the
               GitHub credential route, and for guests the G32-0 `guest-ship-route` check),
 * (d) reach   a Claude remote-control session or a messaging route is registered for the target.
@@ -272,7 +272,11 @@ def remote_control_sessions(lines: list[str]) -> list[str]:
 
 
 def doctor_cell(
-    doctor: dict[str, Any] | None, probe_error: str, rc: str
+    doctor: dict[str, Any] | None,
+    probe_error: str,
+    rc: str,
+    *,
+    require_lease: bool = False,
 ) -> dict[str, Any]:
     if rc != "0" and doctor is not None:
         return cell("fail", f"mise doctor project exited {rc}, not 0")
@@ -292,7 +296,13 @@ def doctor_cell(
     if drift != "pass":
         return cell("fail", f"claude-permission-drift is {drift or 'absent'}, not pass")
     passed = sum(1 for s in checks.values() if s == "pass")
-    return cell("ok", f"0 failed, {passed} passed, claude-permission-drift pass")
+    detail = f"0 failed, {passed} passed, claude-permission-drift pass"
+    if require_lease:
+        auth = checks.get("gh-pr-finish-auth")
+        if auth != "pass":
+            return cell("fail", f"gh-pr-finish-auth is {auth or 'absent'}, not pass")
+        detail += ", gh-pr-finish-auth pass (GitHub App lease)"
+    return cell("ok", detail)
 
 
 def ship_cell(
@@ -1023,6 +1033,7 @@ def probe_target(
             doctor,
             f"mise doctor project gave no JSON (rc {facts.get('doctor_rc', '?')})",
             facts.get("doctor_rc", "?"),
+            require_lease=kind in ("container", "project", "vm"),
         ),
         "ship": cell("exempt", exempt_reason)
         if exempt_reason

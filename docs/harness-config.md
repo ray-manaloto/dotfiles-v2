@@ -24,7 +24,8 @@ walks the governed live files and fails on any key that nothing here renders.
 Compaction runs on Claude Code's own defaults (D149): no `CLAUDE_CODE_AUTO_COMPACT_WINDOW` env pin, no
 `autoCompactWindow` key (top-level or in `modelSettings`), no `idleCompaction` key, and no per-agent window
 in subagent definitions. The documented default is `auto`, "an auto-compact window that Anthropic tunes per
-model"; on current models with a native 1M window it is 400K, so a session compacts near 400K tokens
+model", and a live `modelSettings.<model>.autoCompactWindow` of `"auto"` (what `/autocompact auto` and the
+`/config` row save) is that same default, so `compaction-d149` accepts it and fails only on a size; on current models with a native 1M window it is 400K, so a session compacts near 400K tokens
 (about 367K measured here), or later in some cases
 (<https://code.claude.com/docs/en/model-config.md#context-window-and-auto-compaction>). Idle compaction is
 on by default (<https://code.claude.com/docs/en/settings-reference#idlecompaction>). The env variable would
@@ -41,15 +42,51 @@ the figure toward compaction; the percentage of the model window is `total_input
 context_window_size`. The payload does not expose the trigger token count, so the script takes the
 documented `used_percentage` as given.
 
+### Choosing a model
+
+`assets/claude/settings-common.json` sets the defaults (D161), and the `claude-model-routing` doctor check enforces them:
+
+- `model: opus`, at `medium` effort. Each model's level lives in `modelSettings` (Opus, Sonnet and Fable at
+  `medium`). Claude Code ignores a top-level `effortLevel` in user settings for the 5.x models
+  (<https://code.claude.com/docs/en/settings-reference#effortlevel>), so the fragment sets none.
+- Subagents default to Opus through `env.CLAUDE_CODE_SUBAGENT_MODEL=opus`. `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` stays
+  unset, so an agent definition's own `model:` still wins. Examples are `fleet-agents:scout` on Haiku and the
+  per-stage models pinned in `.claude/workflows/*.js`.
+- Stage 1 reviews run on Opus at `high` effort (`mise run review:stage1` defaults to `--effort high`).
+- Raise effort per task with `/effort high` or `xhigh`, or `ultrathink` for one turn, before switching models.
+
+Use Fable only for a named hard task, such as an architecture plan, a large refactor or a PR stuck after repeated
+attempts. Check first that `mise run env:quota --harness claude --json` shows headroom in its `Weekly · Fable` window:
+Fable may use at most half of the weekly limit and draws it down faster. The reading does not always include that
+window; when it is missing, treat Fable headroom as unconfirmed and stay on Opus (the shared `Weekly` figure says
+nothing about the Fable share). Then pick Fable explicitly:
+
+- for a whole session, with `/model fable`;
+- for a consult, with a read-only subagent spawned with `model: fable`;
+- for a Fable Stage 1 pass, with an Agent-tool reviewer spawned with `model: fable` and `effort: high` (without it,
+  `CLAUDE_CODE_SUBAGENT_EFFORT=medium` applies). `review:stage1` does not offer `fable`, because `claude -p` bills
+  Fable to usage credits without asking.
+
+The advisor is retired (the docs say it turns off on 2027-01-05), so never use `/advisor` or `advisorModel` for a
+consult. The `pre-dotfiles` hook in `unix/home/.config/mise/config.toml` removes the old managed `advisorModel: fable`
+and top-level `effortLevel: medium` from the live file (see Retiring a key below).
+
+Forks (`CLAUDE_CODE_FORK_SUBAGENT=1`) and the built-in Plan subagent inherit the lead's model and ignore
+`CLAUDE_CODE_SUBAGENT_MODEL`, so in a Fable session they spend Fable too.
+
+A `/model` or `/effort` pick is saved to the live file. `claude-model-routing` does not hold the live `model` or
+`modelSettings` to these defaults, but `harness-config-drift` reports the `settings-common` entry as `not-applied`
+until the next `mise dot apply`, which restores the defaults.
+
 ## Other harnesses
 
-The drift check governs Claude first; G32-4 adds these files to `assets/harness-config.json`.
+The drift check governs Claude and OpenCode; G32-4 adds the remaining files to `assets/harness-config.json`.
 
 | Harness | Live file | Rendered from |
 | --- | --- | --- |
 | Codex | `~/.codex/config.toml`, `hooks.json`, profiles, agents, rules | `assets/codex/**` (merge and copy entries in `config.toml`) |
 | agy | `~/.gemini/antigravity-cli/settings.json`, `~/.gemini/config/{mcp_config.json,hooks.json,AGENTS.md}` | `assets/gemini/**` (its `permissions` rendered from the Claude rules by `mise run agy:permissions`, checked by `agy-permissions-parity`), `unix/home/.gemini/config/` |
-| OpenCode | `~/.config/opencode/{opencode.json,AGENTS.md}` | `unix/home/.config/opencode/` |
+| OpenCode | `~/.config/opencode/{opencode.json,AGENTS.md}` | `unix/home/.config/mise/assets/opencode/common.json` (merge), `unix/home/.config/opencode/AGENTS.md` |
 | Hermes | `~/.hermes/config.yaml`, `~/.hermes/SOUL.md` | `assets/hermes/mcp-browse.yaml`, the `SOUL.md` block in `config.toml` |
 | zcode | `~/.zcode/AGENTS.md` | `assets/agents/zcode-AGENTS.md.tera` |
 
@@ -103,6 +140,17 @@ owner browser step, like the Claude guest MCP logins). On the full Mac-host
 path the `reviewer-plugins` doctor check also probes `opencode plugin list`, so
 a declared-but-not-loaded plugin fails instead of passing on the JSON string
 alone; guests and CI keep the declaration check.
+
+Codex clones a whole marketplace repository unless `codex.sparse` in `assets/reviewer-plugins.json` names
+the folders it needs. At every start Codex downloads a marketplace again until one download finishes within its
+fixed 30 s limit, so a big repository needs an entry (#1403). Name the catalog folder and the plugin's folder, or
+only the catalog folder when the catalog gives a URL for the plugin (`last30days-skill`).
+Leave a plugin whole when it is the repository root (`planning-with-files`), links outside its folder
+(`tokeneconomizer`) or runs files from outside it (`skillopt`). The sync replaces a clone whose folders differ and,
+for a commit-pinned marketplace, installs its plugins again, so that the hook approval step after it sees the pinned
+version. The `reviewer-plugins` doctor check fails on different folders, and when a plugin's folder moved upstream,
+where Codex keeps the old plugin version without a warning. It does not see a moved catalog folder: Codex then keeps
+the old clone and warns at every start.
 
 The `session-takeover` plugin is not an npm package: `bootstrap:session-takeover`
 copies the opencode-utils-owned `packages/typescript/src/plugin/session-takeover/*.ts`

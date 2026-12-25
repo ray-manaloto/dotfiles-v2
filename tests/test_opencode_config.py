@@ -7,7 +7,8 @@ import os
 from pathlib import Path
 
 CONFIG = (
-    Path(__file__).resolve().parents[1] / "unix/home/.config/opencode/opencode.json"
+    Path(__file__).resolve().parents[1]
+    / "unix/home/.config/mise/assets/opencode/common.json"
 )
 # The env vars OpenCode reads websearch provider keys from (opencode.ai/docs/websearch).
 PROVIDER_KEY_ENV = (

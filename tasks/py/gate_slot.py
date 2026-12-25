@@ -1,13 +1,16 @@
 """Run a heavy gate while holding one of the shared host slots (kernel flock, no daemon, no reaping).
 
-Lanes `s1` .. `s5` are stable lock files `<dir>/s1.lock` .. `s5.lock`. Concurrency (the holder count: at most five on macOS, one
-lane per two physical cores; at most three on Linux, one per two budgeted CPUs) is the primary limit: any free lane admits a gate. The facade takes `flock(LOCK_EX | LOCK_NB)` on a lane file, makes that descriptor
+Lanes `s1` .. `s12` are stable lock files `<dir>/s1.lock` .. `s12.lock`. Concurrency (the holder count: one lane per two
+cores, at most five on macOS and twelve on Linux) is the primary limit: any free lane admits a gate. The facade takes `flock(LOCK_EX | LOCK_NB)` on a lane file, makes that descriptor
 inheritable and then `exec`s the gate command. No wrapper stays alive: the gate process itself holds the open file description,
 every child that inherits it keeps the lane busy, and the kernel frees the lane when the last holder exits or dies (SIGKILL included).
 
 Resource signals (a lane is admitted only while none is over its limit; the 1-minute load average is shown, never a gate, because
 it counts runnable threads regardless of nice or QoS and so cannot tell deprioritised background work from real contention):
 * Linux PSI `/proc/pressure/{cpu,memory}` `some avg10` (limits `DOTFILES_GATE_PSI_CPU_MAX`, `DOTFILES_GATE_PSI_MEM_MAX`).
+* Linux available memory as a percent of the total (`/proc/meminfo` MemAvailable, or less under any finite cgroup v2
+  `memory.max` from this process's cgroup up; minimum `DOTFILES_GATE_MEM_AVAILABLE_MIN`). PSI only reports stalls once reclaim has begun; the floor
+  keeps a new lane out before many suites together exhaust memory on a host whose runners run without swap.
 * macOS `kern.memorystatus_vm_pressure_level` (blocks at `DOTFILES_GATE_MEMLEVEL_MAX`; 4 = critical; warn is routine on a busy Mac).
 * macOS CPU availability (idle and nice CPU ticks, minimum `DOTFILES_GATE_CPU_AVAILABLE_MIN`).
 The default for each limit is the fleet registry's `admission` block (`unix/home/.config/mise/assets/fleet-registry.json`), the one
@@ -66,8 +69,8 @@ from functools import cache
 from pathlib import Path
 from typing import NoReturn
 
-LANES = ("s1", "s2", "s3", "s4", "s5")
-LINUX_MAX_LANES = 3
+LANES = tuple(f"s{n}" for n in range(1, 13))
+MAC_MAX_LANES = 5
 GRANT_FILE = "bypass-grants.jsonl"
 GRANT_TTL = 900
 MIN_REASON = 20
@@ -138,7 +141,8 @@ def ncpu() -> int:
 
 @cache
 def cpu_budget() -> int:
-    """CPUs available to all local gate workers. Reserve half the Linux allocation for other jobs."""
+    """CPUs a suite is sized against: half the Linux allocation, the Mac performance cores. With many busy lanes the
+    total can exceed it; CPU and memory PSI admission, not this number, then protect the other jobs."""
     stub = env_float("DOTFILES_GATE_NCPU", None)
     if stub:
         return max(1, int(stub))
@@ -214,6 +218,67 @@ def psi_some_avg10(kind: str, stub_env: str) -> float | None:
     return float(match.group(1))
 
 
+def mem_available_percent() -> float | None:
+    """Linux available memory as a percent: the lowest of the host share and the share left under each finite cgroup v2
+    `memory.max` from this process's cgroup up to the mount root. None elsewhere."""
+    stub = env_float("DOTFILES_GATE_MEM_AVAILABLE", None)
+    if stub is not None:
+        return min(stub, 100.0)
+    if sys.platform != "linux":
+        return None
+    path = Path(os.environ.get("DOTFILES_GATE_PROC_MEMINFO", "/proc/meminfo"))
+    try:
+        text = path.read_text()
+    except OSError as exc:
+        die(EX_FAIL_CLOSED, f"cannot read Linux memory info: {exc}")
+    fields = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+) kB$", text, re.M))
+    if (
+        "MemTotal" not in fields
+        or "MemAvailable" not in fields
+        or int(fields["MemTotal"]) <= 0
+    ):
+        die(EX_FAIL_CLOSED, f"cannot decode MemTotal and MemAvailable from {path}")
+    shares = [100.0 * int(fields["MemAvailable"]) / int(fields["MemTotal"])]
+    # A container sees the host's meminfo; a limit on this process's cgroup or any ancestor is a separate bound.
+    mount = Path(os.environ.get("DOTFILES_GATE_CGROUP", "/sys/fs/cgroup"))
+    try:
+        own = Path(
+            os.environ.get("DOTFILES_GATE_PROC_SELF_CGROUP", "/proc/self/cgroup")
+        ).read_text()
+    except OSError:
+        own = ""
+    match = re.search(r"^0::(/\S*)$", own, re.M)
+    level = mount / (match.group(1).lstrip("/") if match else "")
+    while True:
+        share = cgroup_share(level)
+        if share is not None:
+            shares.append(share)
+        if level == mount or mount not in level.parents:
+            break
+        level = level.parent
+    return min(shares)
+
+
+def cgroup_share(level: Path) -> float | None:
+    """Percent left under one cgroup v2 level's finite `memory.max`, or None when it has no finite limit."""
+    try:
+        limit = (level / "memory.max").read_text().strip()
+        current = (level / "memory.current").read_text().strip()
+    except OSError:
+        return None
+    if not (limit.isdigit() and current.isdigit() and int(limit) > 0):
+        return None
+    # memory.current counts page cache the kernel reclaims at the limit; like `docker stats`, the inactive file
+    # pages are not counted as used, or a cache-filled guest would hold every lane with nothing to free.
+    try:
+        stat = (level / "memory.stat").read_text()
+    except OSError:
+        stat = ""
+    match = re.search(r"^inactive_file (\d+)$", stat, re.M)
+    used = max(0, int(current) - (int(match.group(1)) if match else 0))
+    return 100.0 * max(0, int(limit) - used) / int(limit)
+
+
 def mem_pressure_level() -> int | None:
     """macOS `kern.memorystatus_vm_pressure_level` (1 normal, 2 warn, 4 critical); None elsewhere."""
     stub = env_float("DOTFILES_GATE_MEMPRESSURE", None)
@@ -241,6 +306,7 @@ def signals() -> dict[str, float | None]:
         "load": read_load(),
         "psi_cpu": psi_some_avg10("cpu", "DOTFILES_GATE_PSI_CPU"),
         "psi_mem": psi_some_avg10("memory", "DOTFILES_GATE_PSI_MEM"),
+        "mem_available": mem_available_percent(),
         "mem_level": mem_pressure_level(),
         "cpu_available": mac_cpu_available(),
     }
@@ -275,6 +341,7 @@ ADMISSION_KEYS = (
     "psi_mem_max",
     "mem_level_max",
     "cpu_available_min",
+    "mem_available_min",
     "load_factor",
 )
 
@@ -356,6 +423,8 @@ def describe(sig: dict[str, float | None]) -> str:
         parts.append(f"cpu-psi {sig['psi_cpu']:.1f}%")
     if sig["psi_mem"] is not None:
         parts.append(f"mem-psi {sig['psi_mem']:.1f}%")
+    if sig.get("mem_available") is not None:
+        parts.append(f"mem-available {sig['mem_available']:.1f}%")
     if sig["mem_level"] is not None:
         parts.append(f"mem-pressure-level {int(sig['mem_level'])}")
     return ", ".join(parts)
@@ -369,6 +438,7 @@ def effective_limits() -> dict[str, float | None]:
         ("psi_mem_max", "DOTFILES_GATE_PSI_MEM_MAX"),
         ("mem_level_max", "DOTFILES_GATE_MEMLEVEL_MAX"),
         ("cpu_available_min", "DOTFILES_GATE_CPU_AVAILABLE_MIN"),
+        ("mem_available_min", "DOTFILES_GATE_MEM_AVAILABLE_MIN"),
     ):
         limits[key] = env_float(name, limits[key])
     return limits
@@ -385,6 +455,9 @@ def blocked_reason(
     cpu_max, mem_max = limits["psi_cpu_max"], limits["psi_mem_max"]
     if sig["psi_mem"] is not None and mem_max is not None and sig["psi_mem"] >= mem_max:
         return f"memory pressure {sig['psi_mem']:.1f}% >= {mem_max:g}%"
+    floor, free = limits["mem_available_min"], sig.get("mem_available")
+    if free is not None and floor is not None and free < floor:
+        return f"available memory {free:.1f}% < {floor:g}%"
     level_max = limits["mem_level_max"]
     if (
         sig["mem_level"] is not None
@@ -615,10 +688,11 @@ def write_label(fd: int, label: str, cmd: list[str]) -> None:
 
 
 def lane_limit() -> int:
-    """One lane per two physical cores on macOS (efficiency cores included, up to five); Linux keeps three."""
+    """One lane per two cores: macOS physical cores (efficiency cores included, up to five); Linux `nproc`, which
+    is twice the CPU budget (up to twelve). Pressure signals, not this count, hold a gate back on a busy host."""
     if sys.platform == "darwin":
-        return max(1, min(len(LANES), mac_physical_cores() // 2))
-    return max(1, min(LINUX_MAX_LANES, cpu_budget() // 2))
+        return max(1, min(MAC_MAX_LANES, mac_physical_cores() // 2))
+    return max(1, min(len(LANES), cpu_budget()))
 
 
 @cache
@@ -789,6 +863,27 @@ def nested_fd(base: Path) -> tuple[str, int] | None:
     return lane, fd
 
 
+def release_held() -> str | None:
+    """Unlock the lane this process inherited (`DOTFILES_GATE_HELD`) and return its name, or None when there is none.
+
+    For a gate that has finished its local work and only waits on another machine. Unlocking the shared open file
+    description frees the lane for every holder; a nested call that inherits the stale marker re-acquires."""
+    if not os.environ.get(HELD_ENV):
+        return None
+    try:
+        held = nested_fd(lock_dir(create=False))
+    except SystemExit:  # a missing lock dir means no inherited lane
+        return None
+    if held is None:
+        return None
+    lane, fd = held
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        return None
+    return lane
+
+
 def holder_pids(path: Path) -> str | None:
     """Holder pids from lsof; None when lsof is missing or fails (--status says so, never silent)."""
     if shutil.which("lsof") is None:
@@ -933,13 +1028,12 @@ def exec_gate(
     # Never trust an inherited value, including through a valid nested holder.
     env.pop(SHIP_HELD_ENV, None)
     budget = cpu_budget()
-    workers = budget // lane_limit()
-    if sys.platform == "darwin":
-        siblings = sum(
-            lane_state(lane_path(base, other))[0] for other in LANES if other != lane
-        )
-        # Six, four or two workers for zero, one or two busy siblings; never below one when four or five lanes run.
-        workers = max(1, min(max(2, 6 - 2 * siblings), budget // (siblings + 1)))
+    siblings = sum(
+        lane_state(lane_path(base, other))[0] for other in LANES if other != lane
+    )
+    # Six, four or two workers for zero, one or two busy siblings, then the budget shared among the busy lanes
+    # (never below one); pressure signals bound the remaining oversubscription.
+    workers = max(1, min(max(2, 6 - 2 * siblings), budget // (siblings + 1)))
     requested = env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "")
     if requested.isdecimal():
         # An oversized digit string exceeds the interpreter's int limit and keeps the computed cap.

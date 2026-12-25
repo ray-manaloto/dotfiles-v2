@@ -1,10 +1,10 @@
 // hk-config v3.0.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
 amends
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/7e2e6552f3bb9657499b6fec8488d5c9bb821356/presets.pkl"
+  "hk:/git/github.com/ray-manaloto/hk-config@7e2e6552f3bb9657499b6fec8488d5c9bb821356/presets.pkl"
 
 import "hk:/Builtins.pkl"
 import
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/7e2e6552f3bb9657499b6fec8488d5c9bb821356/helpers.pkl"
+  "hk:/git/github.com/ray-manaloto/hk-config@7e2e6552f3bb9657499b6fec8488d5c9bb821356/helpers.pkl"
 
 recheck_after_fix = true
 
@@ -46,6 +46,8 @@ local const miseConfigGlobs =
     "unix/home/.config/mise/conf.d/*.toml",
     "unix/home/.config/mise/conf.d/**/*.toml",
   )
+
+local const claudeMods = "unix/home/.local/share/claude-mods"
 
 local const picked =
   helpers.pick(new Listing {
@@ -186,6 +188,20 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
           )
         exclude = List()
       }
+      // `mise upgrade --bump` writes an inline [tools] entry back on one line; when its array was wrapped, `mise fmt`
+      // then rejects the upgrade pull request (#1345). A [tools.<name>] table keeps its layout.
+      ["mise-tool-tables"] = new Step {
+        glob = miseConfigGlobs
+        check =
+          #"""
+          awk '
+            FNR == 1 { tools = 0 }
+            /^\[/ { tools = /^\[tools\]/ }
+            tools && /= *\{.*\[ *$/ { print FILENAME ":" FNR ": wrapped array in an inline tool entry; write it as a [tools.<name>] table: " $1; bad = 1 }
+            END { exit bad }
+          ' {{ files }}
+          """#
+      }
       ["mise-tasks"] = (miseGroup.steps["mise-tasks"]) {
         glob =
           List("mise.toml", "mise.*.toml", "mise/**", "tasks/**", "unix/home/.config/mise/tasks/**")
@@ -219,7 +235,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["py-deps"] = new Step {
     glob = List("pyproject.toml", "uv.lock")
     check =
-      "mise deps uv --explain || { echo 'py-deps: .venv is stale for pyproject.toml or uv.lock; run `mise deps uv` in this worktree, then rerun the gates' >&2; exit 1; }"
+      "mise deps uv --explain || { echo 'py-deps: .venv is stale for pyproject.toml, uv.lock or the Python version; run `mise deps uv` in this worktree, then rerun the gates' >&2; exit 1; }"
     fix = "mise deps uv"
   }
   ["ty"] = (Builtins.ty) {
@@ -229,15 +245,19 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["codegen-check"] = new Step {
     depends = List("py-deps")
     exclusive = true
-    glob =
+    local inputs =
       List(
         "schemas/**",
         "unix/home/.config/mise/lib/dotfiles_py/generated/**",
         "**/generated/**",
         "pyproject.toml",
+        "uv.lock",
       )
+    glob = inputs
+    cache = true
+    cache_inputs = inputs
     check = "uv run --offline --locked datamodel-codegen --check"
-    fix = "uv run --offline --locked datamodel-codegen"
+    fix = "mise run py:codegen --force"
   }
   // The PR-review workflows' offline tests sit outside pytest testpaths; run them here so PR CI covers them.
   ["openai-review-tests"] = new Step {
@@ -306,6 +326,18 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "hk.pkl",
       )
     check = "python3 -I -B tasks/py/pc_runner_config.py"
+  }
+  // #888: the vendor's own checker for each declared pc system file. A missing checker prints NOT CHECKED and the file;
+  // the CI lint job sets PC_FILES_REQUIRE_ALL=1, where that fails. A change outside the assets checks every file.
+  ["pc-system-files"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/config.pc.toml",
+        "unix/home/.config/mise/assets/pc/**",
+        "tasks/py/pc_system_files.py",
+      )
+    exclude = List("**/LICENSE")
+    check = "python3 -I -B tasks/py/pc_system_files.py {{ files }}"
   }
   ["pitchfork-config"] = new Step {
     glob = List("pitchfork.toml", "unix/home/.config/pitchfork/config.toml")
@@ -514,6 +546,17 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check =
       #"rc=0; rg -n --pcre2 --hidden -g '!.git' -g '!*.md' -g '!tests/fixtures/gate-slot-mkdir-v1/**' -g '!openwiki/**' -e '^(?!.*mkdir-lock-ok)(?!\s*(?:#|//))(?:\s*(?:if|elif|while|until)\s(?:(?!\b(?:then|do)\b).)*|.*(?:!|&&|\|\|)\s*\(?\s*)(?<![\w./$-])(?:(?:/usr)?/bin/)?mkdir(?![\w.-])(?!(?:\s+(?:-[-\w=]*|["\x27]?[0-7]{3,4}["\x27]?))*\s+(?:-[a-zA-Z]*p[a-zA-Z]*|--parents)(?![\w-]))' -e '^(?!.*mkdir-lock-ok)(?!\s*(?:#|//)).*(?<![\w./$-])(?:(?:/usr)?/bin/)?mkdir(?![\w.-])(?!(?:\s+(?:-[-\w=]*|["\x27]?[0-7]{3,4}["\x27]?))*\s+(?:-[a-zA-Z]*p[a-zA-Z]*|--parents)(?![\w-]))(?:[^;#|&]|[0-9]?>&[0-9-]?|&>)*(?:\|\||&&)' || rc=$?; [ "$rc" -ne 1 ] || exit 0; echo 'mkdir-lock-lint: a mkdir without -p decides ownership above (a lock or one-time marker). Claim it with bash noclobber, (set -C && : >"$f"), which is O_CREAT|O_EXCL: uutils mkdir 0.10.0 (Ubuntu 26.04) let two racing mkdirs both succeed (#1074). Allow a reviewed line with mkdir-lock-ok: <reason>' >&2; exit 1"#
   }
+  // macOS sudo keeps the caller's HOME (stock sudoers: env_keep += "HOME MAIL"), so a sudo that runs mise without -H
+  // (or -i, or a HOME= assignment) writes root-owned entries into the user's mise cache, which agents then cannot
+  // prune (#1118). One PCRE over every file rg sees, comment lines excepted, binds the exemption to the flagged sudo:
+  // sudo [options] [env VAR=...] <.../mise>, sudo ... <anything> self-update, sudo bash|sh|zsh -c '...mise...', and
+  // `mise.run | sudo`. A sudo on a tool that resolves to a mise shim (sudo npm) is out of a text lint's reach; the
+  // macOS sudoers drop-in (config.macos.toml, doctor row sudo-resets-home) covers it. rg exits 1 when clean; any
+  // other status fails. Allow a reviewed line with `sudo-home-ok: <reason>`.
+  ["sudo-mise-home"] = new Step {
+    check =
+      #"rc=0; rg -n --pcre2 --hidden -g '!.git' -g '!openwiki/**' -g '!.planning/**' -e '^(?!\s*(?:#|//))(?!.*sudo-home-ok)(?:.*(?<![\w./$-])sudo(?:\s+(?!-[a-zA-Z]*[Hi][a-zA-Z]*(?![\w-])|--set-home|--login)(?:-[a-zA-Z]*[ugCDhprtTU]\s+\S+|-[-\w=]+))*(?:\s+env(?:\s+-\S+)*)?(?:\s+(?!HOME=)[A-Za-z_]\w*=\S*)*\s+(?:["\x27]?(?:\$\{?\w+\}?/|[\w.~/-]*/)?mise["\x27]?(?=$|[\s;&|)`"\x27])|["\x27]?(?!-)\S+["\x27]?\s+self-update\b|(?:/bin/)?(?:ba|z)?sh\s+-c\s+["\x27][^"\x27]*(?<![\w./-])mise(?![\w./-]))|.*mise\.run\S*\s*\|\s*sudo(?![\w-])(?![^|;&]*?(?:\s-[a-zA-Z]*[Hi][a-zA-Z]*(?![\w-])|\s--set-home|\s--login|\sHOME=)))' . || rc=$?; [ "$rc" -ne 1 ] || exit 0; echo 'sudo-mise-home: the sudo above runs mise as root with the caller HOME (macOS sudo keeps it), which leaves root-owned entries in the user mise cache (#1118); or rg failed. Use sudo -H (or sudo env HOME=/root on Linux guests); allow a reviewed line with sudo-home-ok: <reason>' >&2; exit 1"#
+  }
   // Skill verification-altitude: every doctor check with a known-bad fixture under
   // tests/fixtures/doctor-canaries/ must fail on it (a check that cannot fail proves nothing), and each
   // registered check that runs `tasks/py/` code needs a canary or an entry in that directory's uncovered.txt ratchet (a one-line shell `run` is exempt).
@@ -635,6 +678,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/local_python_lint.py",
         "tasks/py/gate_slot.py",
         "tasks/py/local_gate_receipt.py",
+        "tasks/py/pr_ship_receipts.py",
         "tasks/py/mac_build_guard.py",
         "tasks/py/ci_changes.py",
         "tasks/py/image_inputs.py",
@@ -670,9 +714,10 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.config/mise/assets/reviewer-plugins.json",
         "unix/home/.config/mise/lib/reviewer_plugins.py",
         "unix/home/.config/mise/tasks/bootstrap/reviewer-plugins",
+        "unix/home/.config/mise/tasks/bootstrap/repowise-guard",
         "unix/home/.config/mise/tasks/repowise/*",
         "unix/home/.config/mise/tasks/host/prune-codex-otel",
-        "unix/home/.config/opencode/opencode.json",
+        "unix/home/.config/mise/assets/opencode/common.json",
         "tasks/py/doctor_checks.py",
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py reviewer-plugins"
@@ -746,6 +791,64 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List("unix/home/.agents/skills/**", "tasks/py/doctor_checks.py")
     check = "python3 -I -B tasks/py/doctor_checks.py skill-validate-claude"
   }
+  // #1374: tools check their own files. `validate --strict` also type-checks a mod and its tests against the installed
+  // Claude's own API types, so no `bun check` here. `validate` reads a `.d.ts` file for syntax only. hk does not
+  // select deleted files: the doctor checks claude-where-line and compact-rulings-mod catch a missing mod file that they
+  // name, also in CI.
+  // An endless loop in a mod hangs `claude plugin test`, and hk has no time limit per step, so `timeout` ends it.
+  // GitHub's runners have no claude, so CI prints NOT CHECKED; elsewhere a missing claude fails.
+  ["claude-mods"] = new Step {
+    glob = List("\(claudeMods)/**")
+    check =
+      #"""
+      if ! command -v claude >/dev/null 2>&1; then
+        echo 'claude-mods: NOT CHECKED, no claude command here' >&2
+        [ "${CI:-}" = true ]; exit $?
+      fi
+      rc=0
+      for mod in \#(claudeMods)/*/; do
+        out="$(timeout -k 5 60 claude plugin validate --strict "$mod" </dev/null 2>&1)" || { printf '%s\n' "$out" "exit $? (a 124 means: stopped after 60 s)" >&2; rc=1; }
+        if [ -n "$(find "$mod" -name '*.test.ts' -o -name '*.test.tsx')" ]; then
+          out="$(timeout -k 5 60 claude plugin test "$mod" </dev/null 2>&1)" || { printf '%s\n' "$out" "exit $? (a 124 means: stopped after 60 s)" >&2; rc=1; }
+        fi
+      done
+      exit $rc
+      """#
+  }
+  // #1404: bun lint reads .oxlintrc.json, so it follows oxlint's rules and accepts the top-level `return` of Claude's
+  // workflow scripts. Lints every JavaScript and TypeScript file, because a config change can affect any of them.
+  // hk does not select deleted files; a deleted config fails in CI, where `-c` names it. Replace the step with
+  // hk's own `bun_lint` once hk 2.19.0 is out (jdx/hk#2110).
+  ["bun-lint"] = new Step {
+    glob =
+      List(
+        "**/*.js",
+        "**/*.mjs",
+        "**/*.cjs",
+        "**/*.jsx",
+        "**/*.ts",
+        "**/*.mts",
+        "**/*.cts",
+        "**/*.tsx",
+        ".oxlintrc.json",
+      )
+    check =
+      """
+      if ! command -v bun >/dev/null 2>&1; then
+        echo 'bun-lint: NOT CHECKED, no bun command here; run mise install' >&2
+        exit 1
+      fi
+      rc=0
+      timeout -k 5 60 bun lint -c .oxlintrc.json --no-script --max-warnings 0 --format sarif </dev/null || rc=$?
+      [ $rc -ne 124 ] || echo 'bun-lint: stopped after 60 s' >&2
+      exit $rc
+      """
+    diagnostic_format = "sarif"
+  }
+  ["betterleaks-config"] = new Step {
+    glob = List(".betterleaks.toml")
+    check = "betterleaks config check .betterleaks.toml"
+  }
   ["mcp-policy"] = new Step {
     glob =
       List(
@@ -760,7 +863,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.config/mise/assets/codex/config-common.toml",
         "unix/home/.config/mise/assets/mcp-policy.json",
         "unix/home/.config/mise/assets/reviewer-plugins.json",
-        "unix/home/.config/opencode/opencode.json",
+        "unix/home/.config/mise/assets/opencode/common.json",
         "unix/home/.gemini/config/mcp_config.json",
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py mcp-policy"
@@ -922,7 +1025,7 @@ local const prePushExcludedMembers: Mapping<String, Set<String>> = new {
       "check-shebang-scripts-are-executable",
       "check-executables-have-shebangs",
     )
-  ["mise"] = Set("mise-fmt", "mise-tasks", "mise-config-dir")
+  ["mise"] = Set("mise-fmt", "mise-tasks", "mise-config-dir", "mise-tool-tables")
   ["shell"] = Set("shfmt", "shellcheck", "shellcheck-pc-imports")
   ["tombi"] = Set("tombi", "tombi-format")
   ["rumdl"] = Set("rumdl", "rumdl-format")
@@ -997,6 +1100,11 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   }
   ["uv-lock-check"] = fastSteps["uv-lock-check"]
   ["py-deps"] = fastSteps["py-deps"]
+  // Check the whole tree offline, even when a merge or deletion leaves no workflow in the push selection.
+  // Use only the builtin's read-only check. Regeneration belongs in the workflow change.
+  ["actions-lock"] = new Step {
+    check = Builtins.gh_actions_lock.check
+  }
   ["ruff"] = fastSteps["ruff"]
   ["ty"] = fastSteps["ty"]
   ["agnix"] = fastSteps["agnix"]
@@ -1008,6 +1116,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   // Files in the pushed range only (hk pre-push selection), like ruff/ty; the pytest tree test is the whole-tree backstop.
   ["swallowed-lookup-lint"] = fastSteps["swallowed-lookup-lint"]
   ["mkdir-lock-lint"] = fastSteps["mkdir-lock-lint"]
+  ["sudo-mise-home"] = fastSteps["sudo-mise-home"]
   ["check-canaries"] = fastSteps["check-canaries"]
   // #844: net added lines under tests/, tasks/py/doctor_checks.py or the doctor canaries need a `Verification-Justification:`
   // commit trailer. Pre-push only: it reads the pushed commits against origin/main (not the staged tree), so pre-commit
@@ -1026,9 +1135,16 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["pc-updates-current"] = fastSteps["pc-updates-current"]
   ["plugin-load-allowlist"] = fastSteps["plugin-load-allowlist"]
   ["skill-validate-claude"] = fastSteps["skill-validate-claude"]
+  ["claude-mods"] = fastSteps["claude-mods"]
+  ["bun-lint"] = fastSteps["bun-lint"]
+  ["betterleaks-config"] = fastSteps["betterleaks-config"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
   ["project-harness-overrides"] = fastSteps["project-harness-overrides"]
-  ["codegen-check"] = fastSteps["codegen-check"]
+  // Pre-push parity requires a fresh check even when the local cache is warm.
+  ["codegen-check"] = (fastSteps["codegen-check"] as Step) {
+    cache = false
+    cache_inputs = null
+  }
   ["schema-first-ast"] = fastSteps["schema-first-ast"]
   ["schema-contract-check"] = fastSteps["schema-contract-check"]
   ["pytest"] = (pytestStep) {
@@ -1042,6 +1158,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["usage-lint"] = fastSteps["usage-lint"]
   ["pitchfork-config"] = fastSteps["pitchfork-config"]
   ["pc-runner-config"] = fastSteps["pc-runner-config"]
+  ["pc-system-files"] = fastSteps["pc-system-files"]
   ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]
   ["image-build-cache"] = fastSteps["image-build-cache"]
   ["ci-health-contract"] = fastSteps["ci-health-contract"]

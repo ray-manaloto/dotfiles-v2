@@ -61,7 +61,8 @@ Studio key), Cloud Run, Firebase and Agent Platform, but not Antigravity's own q
 and the promotional credit is spent first.
 [Developer Program benefits](https://developers.google.com/profile/help/benefits)
 
-Agents must not drive `agy` on the owner's consumer login.
+Under D18, lead-launched interactive agy tabs use the owner's consumer login. Headless
+`agy -p` and `agy acp` mapper or judge loops remain prohibited.
 [antigravity-cli#1493](https://github.com/google-antigravity/antigravity-cli/issues/1493) points
 automated use to an API key or Google Cloud credentials instead. Set `"modelProvider": "gemini"` in
 `~/.gemini/antigravity-cli/settings.json` and export `GEMINI_API_KEY`. Use a key restricted to the
@@ -102,8 +103,8 @@ mise run api:run --pool anthropic --budget-usd 5 --label kb-drafts -- python3 -I
 - **Settlement.** A child can write its real cost as `{"usd": N}` to `$API_LEDGER_SETTLE_FILE`; it
   is taken as-is only when the child exits 0. `api:review` does this when `claude -p` reports a
   positive cost, including a run that claude stopped at `--max-budget-usd`, which still bills the
-  turn that crossed it. The whole budget is charged instead when there is no report, the report is
-  not a finite non-negative number, or the file is a symlink. A child that failed or was killed is
+  turn that crossed it, and a refused or cut reply. The whole budget is charged instead when there is
+  no report, the report is not a finite non-negative number, or the file is a symlink. A child that failed or was killed is
   charged the budget unless its report is higher, so a report can raise that charge but never lower
   it. A run that dies before settling keeps its whole reservation, so the ledger can over-count but
   never under-count. Spend counts in the UTC month of the reservation, even when the run finishes in
@@ -172,8 +173,17 @@ hosts. Bound those with each provider's project budget or spend limit.
 - **Anthropic:** run `mise run api:balance`. It reads the Console balance and expiry through the browse
   extension, and no cookie leaves Chrome. The Admin API is not available to individual Console accounts
   (see #172).
-- **OpenAI:** open Settings, then Billing, then Credit grants in the platform dashboard. Very small runs
-  don't show up there.
+- **OpenAI:** run `mise run api:openai-balance [--json]`. It opens a background tab on the signed-in
+  billing overview (`platform.openai.com/settings/organization/billing/overview`) through the browse
+  extension, reads only the visible page text and closes the tab. It reads no cookie, local storage or
+  bearer token and never calls `api.openai.com`. `--json` prints `{ok: true, total_usd, next_expiry_usd,
+  next_expiry_at, read_at}` (`next_expiry_at` is a `YYYY-MM-DD` date; the two expiry fields are `null` only
+  for a zero or negative balance) or `{ok: false, error}` with exit status 1. It fails closed on a sign-in page, a layout
+  that does not match, or more than one candidate number, and reads nothing when Chrome is not running.
+  The Mac host is the only place it runs: a guest without the browse CLI exits 1 with
+  `{ok: false, error: "the browse CLI is not installed ..."}`. The usage-limits panel's cache helper (in the panels repo) is to call
+  this task (`mise run -q api:openai-balance --json`) next to `api:balance`; until it does, the daily job (`docs/herdr-mods.md`) refreshes only the Claude balance, so OpenAI is read on demand. The pitchfork job and its
+  `console-balance-job` doctor check are unchanged here. Very small runs do not show up on the page.
 - **Google:** open the Cloud Billing report for the project linked to the credits.
 
 ## Notes

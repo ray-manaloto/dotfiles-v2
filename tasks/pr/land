@@ -27,6 +27,11 @@ floor_guard() {
 		}
 }
 
+# Kernel-proven lock cleanup before the land (owner ruling 2026-12-20, #1117): a stale index.lock in the main checkout
+# would stop the fast-forward. The reaper checks every worktree of this repo; a failure only warns.
+python3 -I -B "${script_dir}/../../unix/home/.config/mise/lib/lock_reaper.py" --caller pr:land --repo "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" </dev/null ||
+	echo "pr:land: WARNING the lock reaper failed (see above); the land continues" >&2
+
 # Harmless extra check on a resume. On a host already below the landed floor mise refuses `mise run pr:land --resume`
 # before this task starts, so this cannot be what repairs it: that state is left with `mise self-update <version> --yes`
 # run in a terminal (docs/shipping/pr-finish.md).

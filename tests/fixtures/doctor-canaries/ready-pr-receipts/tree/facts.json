@@ -1,0 +1,31 @@
+{
+  "branches": {
+    "wt/demo": "fixture",
+    "wt/covered": "fixture"
+  },
+  "prs": [
+    {
+      "number": 7,
+      "headRefName": "wt/demo",
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseRefName": "main",
+      "isDraft": false,
+      "isCrossRepository": false
+    },
+    {
+      "number": 8,
+      "headRefName": "wt/covered",
+      "headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "baseRefName": "main",
+      "isDraft": false,
+      "isCrossRepository": false
+    }
+  ],
+  "receipts": {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": null,
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+      "commit_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "review_report": {}
+    }
+  }
+}

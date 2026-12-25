@@ -7,6 +7,8 @@ min_version = "2026.12.14"
 # this project config never duplicates project-scoped .agents/.claude skills.
 
 [env]
+# Keep unattended worktree removal off pending the session checks in #1270.
+DOTFILES_SYNC_WATCH_LAND = "0"
 PYTEST_XDIST_AUTO_NUM_WORKERS = { default = "6" }
 # Per-project only, never global config.toml: UV_PYTHON outranks a project's .python-version
 # (uv changelog 0.6.0), so a global value would override ty's 3.13 and hermes' 3.14 pins.
@@ -31,17 +33,26 @@ profile = "infra"
 [deps.uv]
 auto = false
 run = "uv sync --locked"
+# mise hashes this value but does not track uv's interpreter itself, so a Python update makes .venv stale only through it.
+env = { UV_PYTHON = "{{ env.UV_PYTHON | default(value='') }}" }
 
 [deps.bun]
 auto = false
 dir = "tasks/doctor/.deps"
 run = "bun install --frozen-lockfile --ignore-scripts"
 
+# Not mise's built-in uv provider: it passes the group's age wait as a fixed `--exclude-newer` date, uv.lock records
+# that date in place of pyproject.toml's `exclude-newer` span, and `uv sync --locked` then refuses the lock (#1398).
+[deps.uv-lock.upgrade]
+files = ["pyproject.toml", "uv.lock"]
+run = "uv lock --upgrade"
+
 [deps.bootstrap-pins.upgrade]
 files = [
   "docker/ubuntu/Dockerfile",
   "docker/apt-mirror/Dockerfile",
   "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
+  ".github/workflows/actions-lock.yml",
   ".github/workflows/apt-bump.yml",
   ".github/workflows/apt-mirror.yml",
   ".github/workflows/ci.yml",
@@ -79,6 +90,11 @@ apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" hk-c
 files = ["unix/home/.config/mise/config.macos.toml"]
 plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" herdr-mods plan'
 apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" herdr-mods apply'
+
+[deps.apm-catalog.upgrade]
+files = ["unix/home/.config/mise/assets/apm/apm.yml"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" apm-catalog plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" apm-catalog apply'
 
 # Dependency updates: `mise upgrade --pr` opens one pull request per group below, from the mise-upgrade
 # workflow (.github/workflows/mise-upgrade.yml, docs/deps/upgrade-prs.md). The first group that matches a
@@ -145,10 +161,11 @@ minimum_release_age = "0s"
 bootstrap-pins = ["*"]
 minimum_release_age = "0s"
 
-# pyproject.toml keeps lower bounds; mise's uv provider refreshes uv.lock as a whole (`uv lock --upgrade`), where
+# pyproject.toml keeps lower bounds; the uv-lock provider refreshes uv.lock as a whole (`uv lock --upgrade`), where
 # the exact versions live. A major version move in uv.lock holds auto-merge (mise_upgrade_policy.lock_majors).
 [upgrade_prs.groups.python]
-uv = ["*"]
+uv-lock = ["*"]
+minimum_release_age = "0s" # uv waits the hour itself: exclude-newer in pyproject.toml
 
 [upgrade_prs.groups.npm]
 dir = "tasks/doctor/.deps"
@@ -195,18 +212,30 @@ breaking = "separate"
 [upgrade_prs.groups.codex-marketplaces]
 codex-marketplaces = ["*"]
 
+# Moves the pinned ray-manaloto/skills/catalog semver tag in unix/home/.config/mise/assets/apm/apm.yml (owner repo, no age wait).
+[upgrade_prs.groups.apm-catalog]
+apm-catalog = ["*"]
+minimum_release_age = "0s"
+breaking = "separate"
+
 [task_config]
 includes = ["tasks", "unix/home/.config/mise/tasks"]
 # dotfiles-sanctioned runs tasks from a pinned copy of origin/main; the caller worktree is the task cwd (data).
 dir = "{{ get_env(name='DOTFILES_CALLER_DIR', default=config_root) }}"
 
 [tasks."py:codegen"]
-description = "Generate Pydantic v2 models from schemas/**/*.schema.json (or verify with --check)"
-usage = 'flag "--check" help="Fail if generated models differ from schemas"'
-run = [
-  "mise deps uv",
-  'uv run --offline --locked datamodel-codegen ${usage_check:+--check}',
-]
+description = "Regenerate changed schemas, check for drift, or repair generated models"
+usage = '''
+flag "--check" help="Check all generated models without writing them"
+flag "--force" help="Repair edited or missing models even if the inputs are unchanged"
+'''
+run = ["mise deps uv", '''
+  if [ -n "${usage_check:-}" ]; then
+    uv run --offline --locked datamodel-codegen --check
+  else
+    mise -E codegen deps codegen ${usage_force:+--force}
+  fi
+  ''']
 
 [tasks."py:test"]
 description = "Run full Python test suite via pytest-xdist in locked .venv"

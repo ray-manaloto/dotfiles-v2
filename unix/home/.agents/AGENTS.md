@@ -26,8 +26,9 @@ hosts, Linux containers, and macOS VMs.
   checks in `docs/project-containers.md` pass inside it (D45).
 - **Environment parity (D103):** The environment an agent runs in (Mac host, pc, a container, the VM) never changes
   which rules, privileges, workflows, tools or review policies apply; guests exist only for reproducible environments.
-  Every task agent takes its PR to READY with `pr:ship` and stops; the lead merges with `pr:finish` (or the repo's
-  equivalent) under the owner identity. A real technical difference (a GitHub App lease, userspace Tailscale, no Docker
+  Every task agent ships with `pr:ship`, records its `post-task-learn` review at READY and stops. The lead merges with
+  `pr:finish` (or the repo's equivalent). A mounted GitHub App lease authenticates the lead's merge request (D167).
+  A real technical difference (a GitHub App lease, userspace Tailscale, no Docker
   on the VM) is a mechanism with one owner and one check, not a policy. `mise run doctor project` check
   `env-policy-language` fails on policy keyed to an environment.
 - **Pre-ship review:** Before pushing, merging into `main`/`master`, opening a
@@ -35,7 +36,7 @@ hosts, Linux containers, and macOS VMs.
   `task-agent-brief` skill and follow it. The Stage 1/Stage 2 contract lives in
   dotfiles-v2 `docs/pr-shipping-protocol.md` (Stage 1; generate the report with
   `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template`). Apply
-  `~/.agents/review-standards.md`, and use `/code-review:pr-code-review` on open
+  `~/.agents/review-standards.md`, and use your harness's PR review command (Claude Code: `/code-review:code-review`) on open
   GitHub pull requests. While `opencode/subq-savant-1.4-free` stays listed in
   `opencode models` (temporary `D141`, advisory like free GHA bots per `D3`/`D24`),
   also load `opencode-savant-review` to run ephemeral `savant` subagent passes
@@ -52,8 +53,8 @@ hosts, Linux containers, and macOS VMs.
 - **dcg blocks:** On a block, switch to the safer form (a literal absolute
   redirect path, or a multi-line probe script written to a file with the editor's
   write tool) or ask the owner to approve; never reword the same command.
-- **Tooling scope and ecosystem:** Keep developer tools user-global under
-  `~/.config/mise/config.toml` unless a tool is strictly project-specific.
+- **Tooling scope and ecosystem:** Declare every mise tool in dotfiles-v2 at user/global
+  scope (`~/.config/mise/config.toml`, D205). Other projects declare none; request a missing tool from dotfiles-v2.
   Keep claude.ai connectors off (`disableClaudeAiConnectors`) unless a
   concrete need is shown; prefer the CLI/SDK for research tools (`ctx7`, `exa`,
   `apify`, `firecrawl`, `webclaw`); never prune locally configured MCP servers
@@ -112,8 +113,8 @@ hosts, Linux containers, and macOS VMs.
   (login, browser consent or CAPTCHA) and continue the other sources. The
   `last30days-browser-fallback` skill lists the harness routes and Stage 1 receipt form.
 - **Non-interactive runs and watchdogs:** Pass explicit non-interactive flags
-  (`MISE_YES=1`, `--yes` / `-y`) to long-running commands, and pair any
-  backgrounded build, sync, or upgrade task with a bounded `schedule` watchdog.
+  (`MISE_YES=1`, `--yes` / `-y`) to long-running commands. Start a long build, sync or
+  upgrade once with your harness's background option, give it a deadline, and act on its completion notice.
 - **Background processes are leased:** Long-lived background commands (tunnels,
   servers, watchers) run under `mise run lease -- start --name <name> --deadline
   <duration> --cmd "<command>"`, never a bare `&`, `ssh -N` or `ssh -f` (dcg
@@ -185,10 +186,10 @@ findings.
 
 ## Code Review Rules
 
-- **Scope:** For every reviewer (pre-push Codex, bots, Stage 1): review the diff from the merge base; report only consequences the patch introduces, exposes or worsens.
+- **Scope:** For every reviewer (pre-push Codex and Claude `/code-review`, bots, Stage 1): review the diff from the merge base; report only consequences the patch introduces, exposes or worsens.
 - **Findings:** State a supported trigger and a concrete consequence. Omit speculative defects, style and cleanup; leave what lint or tests catch to CI.
 - **Recurring classes:** identity or ownership decided by heuristic; state changed before a step that can fail; a parse, lookup or check that fails open; a secret or private path printed or logged; behaviour that differs between environments.
-- **Blocks the push:** P0 or P1 only. Every P2 and P3 is listed in the receipt and READY report for the independent reader; settled items are not raised again.
+- **Blocks the push:** a P0 only (Claude `/code-review`: the `BLOCKER:` mark that `REVIEW.md` defines), once. Every other finding is listed on the PR and in the READY report for the independent reader; settled items are not raised again.
 
 ## Context7 docs lookup
 

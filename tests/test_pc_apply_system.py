@@ -126,6 +126,7 @@ def test_classify_disk_health_apply_restarts_only_its_units(helper: ModuleType) 
             res("file", "/etc/smartd.conf", "update"),
             res("file", "/usr/local/sbin/smartd-notify", "create"),
             res("file", "/etc/disk-health.conf", "create"),
+            res("file", "/etc/snapper/configs/root", "update"),
             res("file", "/etc/systemd/system/scrutiny.service", "create"),
             res("file", "/usr/local/sbin/hw-watch", "update"),
             res("service", "smartd.service", "update"),

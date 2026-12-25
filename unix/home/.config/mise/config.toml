@@ -11,17 +11,11 @@ firebase = "npm:firebase-tools"
 
 [tools]
 "aqua:anthropics/anthropic-cli" = "2.22.0"
-"aqua:docker/buildx" = { version = "0.39.1", os = [
-  "macos",
-], postinstall = { when = "always", run = '''d="$HOME/.local/share/docker/cli-plugins" f="$HOME/.docker/config.json"; mkdir -p "$d" "$HOME/.docker"; ln -sfn "$MISE_TOOL_INSTALL_PATH/docker-cli-plugin-docker-buildx" "$d/docker-buildx"; [ -s "$f" ] || echo '{}' > "$f"; if command -v jq >/dev/null 2>&1; then jq -e --arg d "$d" '.cliPluginsExtraDirs[0] == $d' "$f" >/dev/null || { jq --arg d "$d" '.cliPluginsExtraDirs = [$d] + ((.cliPluginsExtraDirs // []) - [$d])' "$f" > "$f.new" && mv "$f.new" "$f"; }; fi''' } }
 "aqua:owenlamont/ryl" = "0.30.1"
 age = "1.4.0"
 agent-browser = "0.45.1"
+apm = "1.0.1"
 arbitre = { version = "3.1.0", minimum_release_age = "0s" }
-aube = { version = "2.12.1", workflow = [
-  "release-plz.yml@refs/heads/main",
-  "release.yml@refs/heads/main",
-], minimum_release_age = "0s" }
 bat = "0.27.0"
 betterleaks = "2.0.3"
 bottom = "0.15.0"
@@ -53,24 +47,24 @@ fzf = "0.76.0"
 # notes carry the source offer.
 # The `[tools."http:webclaw"]` tables sit at the end of this [tools] section, next to
 # http:chrome-headless-shell, because a TOML table header would capture every following key.
+# Keep one asset_pattern per GitHub tool. In merge mode, mise reorders separate platform
+# patterns when a project installs a missing tool. The raw blocks defer OS and architecture
+# selection to the GitHub backend so cross-platform locks use each target's binaries.
 # codebase-memory-mcp on every environment (mac host, pc host, mac/pc containers, Tart VM). Linux uses the portable
 # (static) tarball, the same asset pc's hub:up used to curl by hand. The agent hooks and MCP entries written by the
 # tool's own `install` command call ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp, so the postinstall keeps
 # that path a symlink to the mise-managed binary; it survives upgrades and the doctor check codebase-memory-mcp-hook-bin
 # fails when it dangles after a prune. Releases ship per-arch tarballs with the bare binary at the archive root.
-"github:DeusData/codebase-memory-mcp" = { version = "0.13.0", minimum_release_age = "0s", platforms = { macos-arm64 = { asset_pattern = "codebase-memory-mcp-darwin-arm64.tar.gz" }, linux-arm64 = { asset_pattern = "codebase-memory-mcp-linux-arm64-portable.tar.gz" }, linux-x64 = { asset_pattern = "codebase-memory-mcp-linux-amd64-portable.tar.gz" } }, postinstall = { when = "always", run = '''d="$HOME/.local/share/codebase-memory-mcp/bin"; b="$MISE_TOOL_INSTALL_PATH/codebase-memory-mcp"; [ -x "$b" ] || b="$(find "$MISE_TOOL_INSTALL_PATH" -type f -name codebase-memory-mcp | head -n 1)"; [ -n "$b" ] || { echo "codebase-memory-mcp binary not found under $MISE_TOOL_INSTALL_PATH" >&2; exit 1; }; mkdir -p "$d" && ln -sfn "$b" "$d/codebase-memory-mcp"''' } }
-"github:Dicklesworthstone/destructive_command_guard" = { version = "0.18.1", bin = "dcg", platforms = { macos-arm64 = { asset_pattern = "dcg-aarch64-apple-darwin.tar.xz" }, linux-arm64 = { asset_pattern = "dcg-aarch64-unknown-linux-gnu.tar.xz" }, linux-x64 = { asset_pattern = "dcg-x86_64-unknown-linux-musl.tar.xz" } } }
+"github:DeusData/codebase-memory-mcp" = { version = "0.13.0", minimum_release_age = "0s", asset_pattern = '{% raw %}codebase-memory-mcp-{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% if os() == "linux" %}-portable{% endif %}.tar.gz{% endraw %}', postinstall = { when = "always", run = '''d="$HOME/.local/share/codebase-memory-mcp/bin"; b="$MISE_TOOL_INSTALL_PATH/codebase-memory-mcp"; [ -x "$b" ] || b="$(find "$MISE_TOOL_INSTALL_PATH" -type f -name codebase-memory-mcp | head -n 1)"; [ -n "$b" ] || { echo "codebase-memory-mcp binary not found under $MISE_TOOL_INSTALL_PATH" >&2; exit 1; }; mkdir -p "$d" && ln -sfn "$b" "$d/codebase-memory-mcp"''' } }
+"github:Dicklesworthstone/destructive_command_guard" = { version = "0.18.1", bin = "dcg", asset_pattern = '{% raw %}dcg-{% if os() == "macos" %}aarch64-apple-darwin{% elif arch() == "arm64" %}aarch64-unknown-linux-gnu{% else %}x86_64-unknown-linux-musl{% endif %}.tar.xz{% endraw %}' }
 "github:agent-sh/agnix" = { version = "0.66.2", minimum_release_age = "0s" }
 # gh extensions: mise owns the pinned binary; the postinstall hook links it into gh's extension dir with a pinned
 # manifest (what `gh extension install --pin` writes), so `gh extension upgrade` leaves it alone and `mise upgrade --pr` bumps
-# the version here. Releases ship bare per-platform binaries, so each platform names its asset and the exe is renamed.
-"github:github/gh-actions-lock" = { version = "0.5.1", rename_exe = "gh-actions-lock", platforms = { macos-arm64 = { asset_pattern = "darwin-arm64" }, linux-arm64 = { asset_pattern = "linux-arm64" }, linux-x64 = { asset_pattern = "linux-amd64" } }, postinstall = { when = "always", run = '''n=gh-actions-lock; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
-"github:github/gh-stack" = { version = "0.3.0", rename_exe = "gh-stack", platforms = { macos-arm64 = { asset_pattern = "darwin-arm64" }, linux-arm64 = { asset_pattern = "linux-arm64" }, linux-x64 = { asset_pattern = "linux-amd64" } }, postinstall = { when = "always", run = '''n=gh-stack; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
+# the version here. Releases ship bare per-platform binaries, so select by OS and architecture and rename the executable.
+"github:github/gh-actions-lock" = { version = "0.5.1", rename_exe = "gh-actions-lock", asset_pattern = '{% raw %}{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% endraw %}', postinstall = { when = "always", run = '''n=gh-actions-lock; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
+"github:github/gh-stack" = { version = "0.3.0", rename_exe = "gh-stack", asset_pattern = '{% raw %}{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% endraw %}', postinstall = { when = "always", run = '''n=gh-stack; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
 "github:kenn-io/agentsview" = { version = "0.52.0", minimum_release_age = "0s" }
-"github:microsoft/vcpkg-tool" = { version = "2026-11-30", additional_asset_patterns = [
-  "vcpkg-standalone-bundle.tar.gz",
-], rename_exe = "vcpkg", platforms = { macos-arm64 = { asset_pattern = "vcpkg-macos" }, linux-x64 = { asset_pattern = "vcpkg-glibc" }, linux-arm64 = { asset_pattern = "vcpkg-glibc-arm64" } } }
-"github:openai/openai-cli" = { version = "1.66.0", bin = "openai", platforms = { macos-arm64 = { asset_pattern = "openai_*_macos_arm64.zip" }, linux-arm64 = { asset_pattern = "openai_*_linux_arm64.tar.gz" }, linux-x64 = { asset_pattern = "openai_*_linux_amd64.tar.gz" } } }
+"github:openai/openai-cli" = { version = "1.66.0", bin = "openai", asset_pattern = '{% raw %}openai_*_{{ os() }}_{{ arch(x64="amd64") }}.{{ os(macos="zip", linux="tar.gz") }}{% endraw %}' }
 "github:ray-manaloto/shipkit" = { version = "0.1.9", minimum_release_age = "0s" }
 ghalint = "1.6.0"
 github-cli = "2.108.0"
@@ -91,37 +85,21 @@ node = "26.15.1"
 "npm:apify-cli" = "1.15.0"
 "npm:ctx7" = { version = "0.13.6", minimum_release_age = "0s" }
 "npm:firecrawl-cli" = { version = "1.32.0", minimum_release_age = "0s" }
-"npm:openwiki" = { version = "0.10.0", allow_builds = [
-  "better-sqlite3",
-], minimum_release_age = "0s" }
 "npm:skills" = { version = "1.11.0", minimum_release_age = "0s" }
 "npm:typescript" = "7.1.2"
 "npm:zcode-app-cli" = { version = "4.2.1-55", prerelease = true, minimum_release_age = "0s" }
 osv-scanner = "2.8.0"
 oxfmt = "0.83.0"
-oxlint = "1.98.0"
 packslip = { version = "1.12.1", minimum_release_age = "0s" }
-# Pin Linux builds in config.container.toml, where the image provides the required libxml2.so.16.
-"packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "21.20261103.0", workflow = "publish.yml@refs/heads/main", os = [
-  "macos/arm64",
-] }
 "packslip:grafana/flint" = "0.22.15"
 pinact = "5.0.2"
 "pypi:gcovr" = { version = "8.9", python = "3.14" }
 "pypi:google-colab-cli" = { version = "0.8.1", python = "3.13" }
-"pypi:kaggle" = { version = "2.2.5", python = "3.13", with = ["six==1.17.0"] }
 "pypi:modal" = { version = "1.7.1", python = "3.13" }
 "pypi:oci-cli" = { version = "3.99.0", python = "3.13" }
 # swig 4.x is SWIG_EXECUTABLE of the clang-p2996 darwin lldb Python build; declared so `mise prune` keeps it.
 # Linux gets swig from apt (config.container-cpp.toml).
 "pypi:swig" = { version = "4.5.1", os = ["macos"] }
-# linux/arm64 (the mac container) is skipped: dependency tree-sitter-gdscript ships no aarch64 Linux
-# wheel, mise's locked pypi install never builds from source, and the container has no compiler.
-# The repowise guard task falls back to stdlib checks without the CLI.
-"pypi:repowise" = { version = "0.64.1", python = "3.13", minimum_release_age = "0s", os = [
-  "macos",
-  "linux/x64",
-] }
 pitchfork = { version = "2.39.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 pkl = "0.33.2"
 pnpm = { version = "12.30.1", os = ["macos"] }
@@ -148,6 +126,49 @@ uv = "0.14.0"
 yt-dlp = "2026.12.12"
 zizmor = "1.33.1"
 zoxide = "0.11.0"
+
+# An entry whose array would wrap is a table (hk mise-tool-tables): `mise upgrade --bump` writes an inline entry back
+# on one line, which `mise fmt` then rejects in the upgrade pull request.
+[tools."aqua:docker/buildx"]
+version = "0.39.1"
+os = ["macos"]
+postinstall = { when = "always", run = '''d="$HOME/.local/share/docker/cli-plugins" f="$HOME/.docker/config.json"; mkdir -p "$d" "$HOME/.docker"; ln -sfn "$MISE_TOOL_INSTALL_PATH/docker-cli-plugin-docker-buildx" "$d/docker-buildx"; [ -s "$f" ] || echo '{}' > "$f"; if command -v jq >/dev/null 2>&1; then jq -e --arg d "$d" '.cliPluginsExtraDirs[0] == $d' "$f" >/dev/null || { jq --arg d "$d" '.cliPluginsExtraDirs = [$d] + ((.cliPluginsExtraDirs // []) - [$d])' "$f" > "$f.new" && mv "$f.new" "$f"; }; fi''' }
+
+[tools.aube]
+version = "2.12.1"
+workflow = ["release-plz.yml@refs/heads/main", "release.yml@refs/heads/main"]
+minimum_release_age = "0s"
+
+[tools."github:microsoft/vcpkg-tool"]
+version = "2026-11-30"
+additional_asset_patterns = ["vcpkg-standalone-bundle.tar.gz"]
+rename_exe = "vcpkg"
+asset_pattern = '{% raw %}vcpkg-{% if os() == "macos" %}macos{% elif arch() == "arm64" %}glibc-arm64{% else %}glibc{% endif %}{% endraw %}'
+
+[tools."npm:openwiki"]
+version = "0.10.0"
+allow_builds = ["better-sqlite3"]
+minimum_release_age = "0s"
+
+# Pin Linux builds in config.container.toml, where the image provides the required libxml2.so.16.
+[tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996"]
+version = "21.20261103.0"
+workflow = "publish.yml@refs/heads/main"
+os = ["macos/arm64"]
+
+[tools."pypi:kaggle"]
+version = "2.2.5"
+python = "3.13"
+with = ["six==1.17.0"]
+
+# linux/arm64 (the mac container) is skipped: dependency tree-sitter-gdscript ships no aarch64 Linux
+# wheel, mise's locked pypi install never builds from source, and the container has no compiler.
+# The repowise guard task falls back to stdlib checks without the CLI.
+[tools."pypi:repowise"]
+version = "0.64.1"
+python = "3.13"
+minimum_release_age = "0s"
+os = ["macos", "linux/x64"]
 
 [tools.gcloud]
 version = "596.0.1"
@@ -220,10 +241,13 @@ codex_astra_effort = "{{ read_json(path='data/models.json')['codex']['astra']['e
 # Never set DO_NOT_TRACK / DISABLE_TELEMETRY here: Claude Code skips feature-flag fetching and
 # drops /ship and /steward (config-hygiene enforces this). Repowise uses its own opt-out below.
 GIT_TERMINAL_PROMPT = "0"
-# Local hour (0-23) when `maintenance:daily` runs (host:prune + agentsview retention). The Mac/VM
-# pitchfork cron and the pc systemd timer fire hourly and the task gates on this hour, so one key
-# controls every host; 4 = 04:00 local.
+# Preferred local hour (0-23) for `maintenance:daily` (host:prune + agentsview retention). The Mac/VM
+# pitchfork cron and the pc systemd timer fire hourly; the task runs when its last success is 20h+ old
+# and before this hour's latest slot, so one key controls every host; 4 = 04:00 local.
 DOTFILES_MAINTENANCE_HOUR = "4"
+# Days a `pc:trash` entry stays in the Linux Trash before `host:prune --apply` removes it (owner, 2026-12-13:
+# "make configurable, default to 30 days"). The doctor check trash-retention fails at this plus 2 days.
+DOTFILES_TRASH_RETENTION_DAYS = "30"
 OPENCODE_BROWSER_AUTO_UPDATE = "off"
 LAST30DAYS_CONFIG_DIR = "{{ vars.last30days_config_dir }}"
 LAST30DAYS_MEMORY_DIR = "{{ vars.last30days_memory_dir }}"
@@ -367,7 +391,7 @@ exclude = ["*"]
 "~/.config/git/ignore" = { main_checkout = true }
 "~/.config/opencode/AGENTS.md" = { main_checkout = true }
 "~/.config/opencode/agents/verification-altitude-reviewer.md" = { main_checkout = true }
-"~/.config/opencode/opencode.json" = { main_checkout = true }
+"~/.config/opencode/opencode.json/common" = { source = "assets/opencode/common.json", merge = true, permissions = "0600" }
 "~/.config/opencode/agents/savant.md" = { main_checkout = true }
 "~/.config/pitchfork/config.toml" = { main_checkout = true }
 "~/.config/pitchfork/opencode-password.sh" = { main_checkout = true }
@@ -443,7 +467,7 @@ exclude = ["*"]
 "~/.gitconfig/gh-doctor" = { block = '''
 [hook "gh-doctor-pre-push"]
 	# Prints only the failed checks (name, description, message, hint) on stderr, last, so a tail of the push output then shows the cause, and saves them to <git dir>/hk/doctor-failures.log for pr:ship. mise reports a check's own stdout/stderr nowhere; the JSON report is its whole account.
-	command = "test \"${HK:-1}\" = \"0\" || env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE DOTFILES_DOCTOR_SCOPE=repo sh -c 'm=\"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\"; g=$(git rev-parse --absolute-git-dir 2>/dev/null); o=$(\"$m\" doctor project -J); rc=$?; test \"$rc\" -eq 0 && exit 0; f=$(printf %s \"$o\" | \"$m\" x jq -- jq -r \"(.errors[]? | tostring), (.checks[] | select(.status | IN(\\\"pass\\\", \\\"skipped\\\", \\\"warn\\\") | not) | ((.status | ascii_upcase) + \\\" \\\" + .name + \\\": \\\" + (.description // \\\"\\\")), (\\\"  \\\" + (.message // \\\"\\\")), (\\\"  hint: \\\" + (.hint // \\\"\\\")))\" 2>/dev/null); test -n \"$f\" || f=$(printf \"mise doctor project exited %s and its failed checks could not be extracted (jq failed); run mise doctor project to list them\\n\" \"$rc\"; printf \"%s\\n\" \"$o\" | grep -iE \"fail|error\" | cut -c1-200 | tail -n 10); printf \"%s\\n\" \"$f\" >&2; test -z \"$g\" || { mkdir -p \"$g/hk\" && printf \"%s\\n\" \"$f\" >\"$g/hk/doctor-failures.log\"; }; exit \"$rc\"'"
+	command = "test \"${HK:-1}\" = \"0\" && exit 0; /usr/bin/python3 -I -S -c 'import os; os.set_blocking(2, True); os.set_blocking(1, True)' </dev/null || :; exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE DOTFILES_DOCTOR_SCOPE=repo sh -c 'm=\"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\"; g=$(git rev-parse --absolute-git-dir 2>/dev/null); o=$(\"$m\" doctor project -J); rc=$?; test \"$rc\" -eq 0 && exit 0; f=$(printf %s \"$o\" | \"$m\" x jq -- jq -r \"(.errors[]? | tostring), (.checks[] | select(.status | IN(\\\"pass\\\", \\\"skipped\\\", \\\"warn\\\") | not) | ((.status | ascii_upcase) + \\\" \\\" + .name + \\\": \\\" + (.description // \\\"\\\")), (\\\"  \\\" + (.message // \\\"\\\")), (\\\"  hint: \\\" + (.hint // \\\"\\\")))\" 2>/dev/null); test -n \"$f\" || f=$(printf \"mise doctor project exited %s and its failed checks could not be extracted (jq failed); run mise doctor project to list them\\n\" \"$rc\"; printf \"%s\\n\" \"$o\" | grep -iE \"fail|error\" | cut -c1-200 | tail -n 10); printf \"%s\\n\" \"$f\" >&2; test -z \"$g\" || { mkdir -p \"$g/hk\" && printf \"%s\\n\" \"$f\" >\"$g/hk/doctor-failures.log\"; }; exit \"$rc\"'"
 	event = pre-push
 ''' }
 "~/.gitconfig/hk" = { block = '''
@@ -463,7 +487,7 @@ exclude = ["*"]
 	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run pre-merge-commit --from-hook
 	event = pre-merge-commit
 [hook "hk-pre-push"]
-	command = test \"${HK:-1}\" = \"0\" || env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run pre-push --from-hook
+	command = "test \"${HK:-1}\" = \"0\" && exit 0; /usr/bin/python3 -I -S -c 'import os; os.set_blocking(2, True); os.set_blocking(1, True)' </dev/null || :; exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run pre-push --from-hook"
 	event = pre-push
 [hook "hk-commit-msg"]
 	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run commit-msg --from-hook
@@ -527,8 +551,8 @@ if [ -z "${CI:-}" ] && [ "${DOTFILES_ALLOW_WORKTREE_DOTFILES:-}" != "1" ] && com
     fi
   done
 fi
-if [ -L ~/.claude/skills ]; then rm -f ~/.claude/skills; fi
-mkdir -p ~/.agents/skills ~/.claude/skills
+# Only bootstrap:skills may migrate the Claude root, after checking its inventory.
+mkdir -p ~/.agents/skills
 # Seed agy's MCP file (what agy itself writes on first sign-in: 0-byte) at 0600 so the permissions-only
 # [dotfiles] entry for it finds its target on a fresh guest; mise applies whole-file entries before the merge
 # edits that would create it, and warns "does not exist; permissions not set" otherwise.
@@ -613,10 +637,16 @@ fi
 # window, so no per-model value was in effect and nothing effective is lost; the pin is removed in the same run, so this
 # fires at most once per host, and a window saved later with /autocompact is never touched. In that run every modelSettings
 # entry loses an autoCompactWindow at a pinned value (200000, 400000, 500000); other values and other keys stay.
+# The same pass retires the advisor and the top-level effortLevel (D161, which supersedes D148): the
+# advisor turns off 2027-01-05 and the owner dropped it, and Claude Code ignores a top-level effortLevel in user settings
+# for the 5.x models (modelSettings holds the per-model levels). Each goes only at the value this repo pinned
+# (advisorModel "fable", effortLevel "medium"); any other value stays and the claude-model-routing check reports it.
 # A symlinked settings.json is skipped: the merge entries deliver a regular 0600 file, and mv would replace a link.
 _cl_set=~/.claude/settings.json
 _cl_jq='def pinned: type == "number" and (. == 200000 or . == 400000 or . == 500000);
   ((.env | type) == "object" and (.env | has("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))) as $pin
+  | (if .advisorModel == "fable" then del(.advisorModel) else . end)
+  | (if .effortLevel == "medium" then del(.effortLevel) else . end)
   | (if (.autoCompactWindow | pinned) then del(.autoCompactWindow) else . end)
   | (if .idleCompaction == false then del(.idleCompaction) else . end)
   | (if $pin and ((.modelSettings | type) == "object") then .modelSettings |= map_values(if type == "object" and (.autoCompactWindow | pinned) then del(.autoCompactWindow) else . end) else . end)
@@ -625,6 +655,28 @@ if [ -f "${_cl_set}" ] && [ ! -L "${_cl_set}" ] && command -v jq >/dev/null 2>&1
   _cl_new="$(mktemp "${_cl_set}.XXXXXX")" &&
     jq "${_cl_jq}" "${_cl_set}" >"${_cl_new}" &&
     mv "${_cl_new}" "${_cl_set}" || rm -f "${_cl_new:-}"
+fi
+# Transition ~/.config/opencode/opencode.json from a legacy checkout symlink to a regular 0600 file
+# before mise dot apply merges fragments into it (prevents apm from writing into dotfiles-v2).
+# Normalize the link target (containers link via .../unix/home/.config/mise/../../.config/opencode/opencode.json),
+# unlink only genuinely dangling legacy links, and fail closed on any error or non-file target.
+if [ -L ~/.config/opencode/opencode.json ]; then
+  _oc_path="${HOME}/.config/opencode/opencode.json"
+  _oc_norm="$(python3 -c 'import os,sys; p=sys.argv[1]; t=os.readlink(p); t=t if os.path.isabs(t) else os.path.join(os.path.dirname(p),t); print(os.path.normpath(t))' "${_oc_path}")" || exit 1
+  case "${_oc_norm}" in
+    */unix/home/.config/opencode/opencode.json)
+      if [ -f "${_oc_path}" ]; then
+        _oc_tmp="$(mktemp "${_oc_path}.XXXXXX")" || exit 1
+        cp -L "${_oc_path}" "${_oc_tmp}" &&
+          chmod 0600 "${_oc_tmp}" &&
+          mv "${_oc_tmp}" "${_oc_path}" || { rm -f "${_oc_tmp:-}"; exit 1; }
+      elif [ ! -e "${_oc_path}" ]; then
+        rm -f "${_oc_path}" || exit 1
+      else
+        echo "ERROR: ${_oc_path} is a legacy symlink pointing to a non-regular file (${_oc_norm}); fix manually" >&2
+        exit 1
+      fi ;;
+  esac
 fi
 '''
 
@@ -693,6 +745,7 @@ depends = [
   "bootstrap:codex",
   "bootstrap:agy",
   "bootstrap:reviewer-plugins",
+  "bootstrap:repowise-guard",
   "bootstrap:herdr-app",
   "bootstrap:herdr-core",
   "bootstrap:herdr-mods",

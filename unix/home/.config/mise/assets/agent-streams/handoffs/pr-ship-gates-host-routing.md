@@ -4,7 +4,7 @@ unblocks: none
 
 ## Why
 
-Owner: shepherd prioritises work by mac/pc hardware, runners and parallelism. Today pr:ship and its local gates always run on the caller host under gate:slot (task-agent-brief section 4; gate:pc is an extra pytest run, not a replacement; #630 `pr:reship` now unblocks already-gated heads). With the Mac saturated (73% sys) two READY-grade PRs (#595, receipt-input-hash) can't ship while pc has capacity. Lead agreed 2026-12-06.
+On 2026-12-06 the shepherd needed to route work by available hardware, runners and parallelism. At the time the shipping gates ran on the caller under `gate:slot`. With the Mac saturated (73% sys), two READY-grade PRs (#595 and receipt-input-hash) could not ship while pc had capacity. Since #821, `pr:ship-gates` runs the heavy checks on pc by default.
 
 ## Scope
 

@@ -598,7 +598,7 @@
       "kind": "plugin",
       "harnesses": ["claude"],
       "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
+      "reason": "Retired from reviewer-plugins.json (sunset ray-manaloto/dotfiles); kept here until Wave 3 cleans up existing host installs.",
       "replacement": "TypeScript native CLI where the dotfiles TypeScript toolchain is provisioned"
     },
     {

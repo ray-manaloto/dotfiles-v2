@@ -19,11 +19,14 @@ case-sensitive, so the details matter. Read `references/v2-provider-config.md` b
   (`baseURL` + model name + env var).
 - Target config: default `~/.config/opencode/opencode.json` (global). If the user names another
   file or says "in this project", use that path.
-- **Managed repos (e.g. dotfiles-v2)**: the live config is often a symlink into a checkout. Resolve
-  it first (`readlink -f ~/.config/opencode/opencode.json`, or `ls -l`). If it resolves into a git
-  checkout:
-  - Edit the managed source **in the current checkout/worktree**, never through the live path and
-    never in a different (main) checkout. A worktree must not write to the main checkout.
+- **Managed repos (e.g. dotfiles-v2)**: the live config is either a `merge = true` file rendered
+  from the managed mise config directory (`assets/opencode/common.json`, deployed by
+  `mise dot apply`) or a symlink into a checkout. Check `mise dot status --json` or
+  `readlink -f ~/.config/opencode/opencode.json` first:
+  - Edit the managed source (`assets/opencode/common.json` under the mise config directory)
+    **in the current checkout/worktree**, never only the live `~/.config/opencode/opencode.json`
+    and never in a different (main) checkout. A worktree must not write to the main checkout.
+  - After merging/landing, deploy with `mise -C ~ dot apply`.
   - Do the same-PR mirror work described in the managed-repo checklist below (docs, config test,
     fnox secret/proxy rule) instead of only editing `opencode.json`.
 - Preserve all unrelated settings and the `$schema` line. If the user says "just show me" /

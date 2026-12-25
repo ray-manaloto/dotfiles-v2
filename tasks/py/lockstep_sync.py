@@ -10,8 +10,8 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
             dispatcher keeps the same contract directly (all leaves always run, per-target buffered logs, exact
             per-target rc, a leaf with no result counts as failed) rather than going through `report.sh`.
 * `trigger` Called by `pr:land`. Writes the dirty marker and starts a detached runner unless one is already
-            running, in which case that runner does exactly one more sync when it finishes (coalescing).
-* `runner`  Internal: the detached loop holds `runner.lock`, runs `run` per dirty generation, and
+            running. The runner skips a repeat when the last full sync already covers that sha.
+* `runner`  Internal: the detached loop holds `runner.lock`, runs `run` for uncovered markers, and
             requests a gate slot for ctr-mac up. Main CI gate: it syncs a sha only
             when `ci.yml`'s push run for exactly that head sha concluded `success` (read-only `gh api`).
             Queued, running, cancelled (superseded) or missing runs are waited on against the newest
@@ -279,10 +279,14 @@ def discover_proj() -> tuple[list[str], str]:
 
 
 def held_targets() -> tuple[dict[str, str], str]:
-    """Return ({target: reason}, source). A hold file or `DOTFILES_LOCKSTEP_HOLD` holds pc by default.
+    """Return ({target: reason}, source) for the current holds.
+
+    For a merge, use `mise run sync:hold --on`. Sanctioned commands honour only the hold file.
+    `dotfiles-sanctioned` drops `DOTFILES_LOCKSTEP_HOLD`. The variable affects only a sync
+    process that receives it directly.
 
     The file may be empty (a bare `touch`), free text (the reason) or JSON {"targets": [...], "reason": "..."}.
-    The env var is `1`/`true` (hold pc) or a comma list of targets.
+    The variable accepts `1` or `true` for the default targets (`pc` and `ctr-pc`) or a comma-separated list.
     """
     held: dict[str, str] = {}
     source = ""
@@ -811,6 +815,32 @@ def failed_doctor_checks(report: Path) -> list[str] | None:
         and c.get("status") in ("fail", "error")
         and isinstance(c.get("name"), str)
     )
+
+
+# A doctor row inside env:doctor output: `mise doctor project` text (`FAIL name: ...`, `ERROR name: ... timed out`)
+# and pc:doctor rows, which env:doctor indents. `FAIL  pc:doctor (pc)` and re-run lines (`rerun| `) never match.
+_DOCTOR_ROW = re.compile(r"^\s*(?:FAIL|ERROR)\s+([A-Za-z0-9][\w.-]*):\s")
+# env:doctor's own row: `FAIL  <target>  <message>`, unindented.
+_ENV_DOCTOR_ROW = re.compile(r"^FAIL {2}(\S+) +(\S.*)$")
+# env:doctor rows that only wrap a nested doctor, whose own rows are named instead.
+_DOCTOR_WRAPPER = re.compile(r"^(?:mise doctor project|pc:doctor) failed")
+
+
+def env_doctor_failed_rows(text: str) -> list[str]:
+    """What failed in one env:doctor step's output, in order: each nested doctor row by name, and each env:doctor
+    row of its own (`<target>: <message>`) unless it only wraps a nested doctor whose rows were named."""
+    names: list[str] = []
+    own: list[str] = []
+    wrappers: list[str] = []
+    for line in text.splitlines():
+        if m := _DOCTOR_ROW.match(line):
+            names.append(m.group(1))
+        elif m := _ENV_DOCTOR_ROW.match(line):
+            message = m.group(2)
+            row = f"{m.group(1)}: {message if len(message) <= 80 else message[:77] + '...'}"
+            (wrappers if _DOCTOR_WRAPPER.match(m.group(2)) else own).append(row)
+    found = names + own if names else own + wrappers
+    return list(dict.fromkeys(found))
 
 
 def rerun_check(
@@ -1391,8 +1421,20 @@ def cmd_target(args: argparse.Namespace) -> int:
                     doctor(
                         label, argv, slot=True
                     )  # a project guest: at most two at once
-                elif step(label, argv):
-                    health_failed.append(label)
+                else:
+                    log.flush()
+                    start = log_path.stat().st_size
+                    if step(label, argv):
+                        health_failed.append(label)
+                        log.flush()
+                        with log_path.open("rb") as fh:
+                            fh.seek(start)
+                            text = fh.read().decode("utf-8", "replace")
+                        rows = env_doctor_failed_rows(text)
+                        failed_checks.extend(rows)
+                        log.write(
+                            f"sync:all: {label} failed; failed rows: {', '.join(rows) or 'none named in its output'}\n"
+                        )
             except (
                 Exception
             ) as exc:  # any health error must leave the rollout verdict intact
@@ -1932,12 +1974,10 @@ def _require_ci_flag(val: str | None = None) -> str:
 
 
 def _dirty_context(
-    raw: str | None, fallback_root: Path, fallback_ref: str
+    raw: str | dict | None, fallback_root: Path, fallback_ref: str
 ) -> tuple[Path, str, str | None]:
-    if not raw:
-        return fallback_root, fallback_ref, None
     try:
-        data = json.loads(raw)
+        data = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:
         return fallback_root, fallback_ref, None
     if not isinstance(data, dict):
@@ -1951,13 +1991,19 @@ def _dirty_context(
 
 
 def _dirty_payload(
-    sha: str, root: Path, ref: str, require_ci: str | None = None
+    sha: str,
+    root: Path,
+    ref: str,
+    require_ci: str | None = None,
+    *,
+    force: bool = False,
 ) -> str:
     return (
         json.dumps(
             {
                 "ts": time.time_ns(),
                 "sha": sha,
+                "force": force or not sha,
                 "root": str(root),
                 "ref": ref,
                 "require_ci": _require_ci_flag(require_ci),
@@ -1965,6 +2011,26 @@ def _dirty_payload(
         )
         + "\n"
     )
+
+
+@contextlib.contextmanager
+def _marker_lock():
+    # runner.lock spans the whole sync. Writers must be able to queue work during it.
+    with (state_dir() / "dirty.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _forced(marker: dict) -> bool:
+    return marker.get("sha") == "" or bool(marker.get("force"))
+
+
+def _mark_dirty(sha: str, root: Path, ref: str) -> None:
+    with _marker_lock():
+        force = _forced(read_json(dirty_path()) or {})
+        tmp = state_dir() / f".dirty.{os.getpid()}"
+        tmp.write_text(_dirty_payload(sha, root, ref, force=force), encoding="utf-8")
+        os.replace(tmp, dirty_path())
 
 
 def _handoff_runner(raw: str, fallback_root: Path, fallback_ref: str, fd: int) -> None:
@@ -2164,6 +2230,44 @@ def refresh_ready_receipts(
     return outcome
 
 
+LOCK_REAPER_TIMEOUT_S = 90
+
+
+def reap_locks(root: Path) -> None:
+    """Kernel-proven lock cleanup (owner ruling 2026-12-20, #1117) before a sync starts git: at the start of every
+    foreground `run` and of every background runner (started by sync:all --trigger, pr:land and the sync-watch cron),
+    on the lead host; a guest never gets here. Any failure only warns: the sync continues."""
+    reaper = root / "unix/home/.config/mise/lib/lock_reaper.py"
+    # DOTFILES_LOCK_REAPER=0 turns it off (the test suite does, so a test runner never reaps the real checkout).
+    if os.environ.get("DOTFILES_LOCK_REAPER") == "0" or not reaper.is_file():
+        return
+    try:
+        rc = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(reaper),
+                "--caller",
+                "sync:all",
+                "--repo",
+                str(root),
+            ],
+            stdin=subprocess.DEVNULL,
+            timeout=LOCK_REAPER_TIMEOUT_S,
+            check=False,
+        ).returncode
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        sys.stderr.write(
+            f"sync:all: WARNING the lock reaper did not finish ({exc}); the sync continues\n"
+        )
+        return
+    if rc != 0:
+        sys.stderr.write(
+            "sync:all: WARNING the lock reaper failed (see above); the sync continues\n"
+        )
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     refuse_in_guest("run the lock-step sync")
     root = Path(args.root)
@@ -2178,6 +2282,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             f"unknown target(s) {bad}; known: {', '.join(TARGETS)}, proj-<repo>",
             2,
         )
+    if args.lock_fd is None:
+        reap_locks(root)
     owned_fd, lock_rc = acquire_run_lock(args.lock_fd, args.wait)
     if lock_rc != 0:
         return lock_rc
@@ -2447,9 +2553,7 @@ def _cmd_run_locked(
         if head_tip and head_tip != sha:
             synced_sha = head_tip  # receipt-only note: a HEAD that differs never converges by re-syncing
         if origin_tip and origin_tip != sha:
-            tmp = state_dir() / f".dirty.{os.getpid()}"
-            tmp.write_text(_dirty_payload("unverified", root, ref), encoding="utf-8")
-            os.replace(tmp, dirty_path())
+            _mark_dirty("unverified", root, ref)
     ci_gate, ci_error = args.ci_gate, ""
     if args.sha and "merge_group" in ci_gate:
         # The push run was not awaited: read it once more at the verdict. A shared job still going then is named in
@@ -2731,12 +2835,29 @@ def gate_note(root: Path) -> tuple[bool, str]:
     return True, "gate:slot"
 
 
+RUNNER_LOG_MAX_BYTES = 8 * 1024 * 1024
+
+
+def rotate_runner_log(path: Path, limit: int = RUNNER_LOG_MAX_BYTES) -> None:
+    """Keep `runner.log` bounded: past `limit` bytes it becomes `runner.log.1` (replacing the older one). Called with
+    runner.lock held, so no live runner opens the file meanwhile; the per-run logs under runs/ keep the details."""
+    try:
+        if path.stat().st_size > limit:
+            os.replace(path, path.with_name(path.name + ".1"))
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        sys.stderr.write(f"sync:all: WARNING could not rotate {path}: {exc}\n")
+
+
 def _spawn_runner_with_fd(
     root: Path, ref: str, fd: int, require_ci: str | None = None
 ) -> bool:
     log = None
     try:
-        log = (state_dir() / "runner.log").open("a", encoding="utf-8")
+        path = state_dir() / "runner.log"
+        rotate_runner_log(path)
+        log = path.open("a", encoding="utf-8")
         subprocess.Popen(
             [
                 sys.executable,
@@ -2777,11 +2898,7 @@ def cmd_trigger(args: argparse.Namespace) -> int:
         sys.stdout.write(f"sync:all: {GUEST_OWNER_LINE}\n")
         return 0
     state = state_dir()
-    tmp = state / f".dirty.{os.getpid()}"
-    tmp.write_text(
-        _dirty_payload(args.sha, Path(args.root), args.ref), encoding="utf-8"
-    )
-    os.replace(tmp, dirty_path())
+    _mark_dirty(args.sha, Path(args.root), args.ref)
     try:
         warn_last(Path(args.root), sys.stderr)
     except Exception as exc:
@@ -2790,7 +2907,8 @@ def cmd_trigger(args: argparse.Namespace) -> int:
     if not _try_lock_ex(fd):
         os.close(fd)
         sys.stdout.write(
-            "sync:all: a lock-step sync is running; exactly one more will run against latest main when it ends\n"
+            "sync:all: a lock-step sync is running. The runner will sync the latest main "
+            "unless the last sync already covers that sha.\n"
         )
         return 0
     runner_meta_path().unlink(missing_ok=True)
@@ -2801,7 +2919,7 @@ def cmd_trigger(args: argparse.Namespace) -> int:
         os.close(fd)
     if ok:
         sys.stdout.write(
-            f"sync:all: lock-step sync started in the background (log: {state / 'runner.log'}, "
+            f"sync:all: lock-step runner started in the background (log: {state / 'runner.log'}, "
             "status: mise run sync:all --status)\n"
         )
     return 0
@@ -2919,25 +3037,58 @@ def claimed_path() -> Path:
 
 def claim_dirty() -> bool:
     """Atomically take the dirty marker. A trigger landing later recreates `dirty`: no wakeup is lost."""
-    try:
-        os.replace(dirty_path(), claimed_path())
-    except FileNotFoundError:
-        return False
-    return True
+    with _marker_lock():
+        try:
+            os.replace(dirty_path(), claimed_path())
+        except FileNotFoundError:
+            return False
+        return True
 
 
 def recover_claim() -> None:
-    """A previous runner died mid-run: redo its claimed marker, never overwriting a newer trigger's `dirty`."""
-    with contextlib.suppress(OSError):
-        if claimed_path().exists() and not dirty_path().exists():
-            os.link(
-                claimed_path(), dirty_path()
-            )  # create-if-absent: fails when a newer `dirty` appeared
-    with contextlib.suppress(OSError):
-        if dirty_path().exists():
-            claimed_path().unlink(
-                missing_ok=True
-            )  # a pending `dirty` supersedes the stale claim
+    """Retry a crashed or superseded claim, keeping any newer context and any unserved force."""
+    with _marker_lock():
+        if not claimed_path().exists():
+            return
+        if not dirty_path().exists():
+            os.replace(claimed_path(), dirty_path())
+            return
+        if _forced(read_json(claimed_path()) or {}):
+            newer = read_json(dirty_path())
+            if newer is not None:
+                write_json(dirty_path(), {**newer, "force": True})
+        claimed_path().unlink()
+
+
+def _covered_by_last_sync(marker: dict, tip: str) -> bool:
+    """Only a repeat land at the same main tip can reuse a completed rollout."""
+    if (
+        _forced(marker)
+        or marker.get("ref") != "main"
+        or marker.get("sha") != tip
+        or not sync_watch.SHA_RE.fullmatch(tip)
+    ):
+        return False
+    state = state_dir()
+    # Even a malformed deferral marker leaves the fixed guest's swap unconfirmed.
+    if any(
+        (state / f"pending-recreate-{key}.json").exists()
+        for key in PENDING_KEYS.values()
+    ):
+        return False
+    last = read_json(state / "last.json") or {}
+    # publish_receipt copies the whole receipt to last-success for all fixed targets.
+    # Holds count there, and naming all five targets still skips project discovery.
+    return (
+        last.get("status") == "ok"
+        and last.get("ref") == "main"
+        and last.get("sha") == tip
+        and isinstance(last.get("run_id"), str)
+        and bool(last["run_id"])
+        and last.get("held", []) == []
+        and last.get("explicit_targets", False) is False
+        and last == read_json(state / "last-success.json")
+    )
 
 
 def cmd_runner(args: argparse.Namespace) -> int:
@@ -2945,6 +3096,8 @@ def cmd_runner(args: argparse.Namespace) -> int:
     fd = args.lock_fd
     root = Path(args.root)
     recover_claim()
+    # In the detached runner, before its first sync starts git: the trigger itself stays fast.
+    reap_locks(root)
     signal.signal(
         signal.SIGTERM, lambda *_: sys.exit(143)
     )  # run finally to unlink runner.json and terminate child run
@@ -2952,18 +3105,17 @@ def cmd_runner(args: argparse.Namespace) -> int:
     try:
         while True:
             while claim_dirty():
-                try:
-                    claimed_raw = claimed_path().read_text(encoding="utf-8")
-                except OSError:
-                    claimed_raw = None
-                run_root, run_ref, run_req_ci = _dirty_context(
-                    claimed_raw, root, args.ref
-                )
-                _write_runner_meta(
-                    git(run_root, "rev-parse", f"origin/{run_ref}") or "unknown",
-                    time.time_ns(),
-                    "land",
-                )
+                marker = read_json(claimed_path()) or {}
+                run_root, run_ref, run_req_ci = _dirty_context(marker, root, args.ref)
+                fetch_error = fetch_tip(run_root, run_ref)
+                tip = git(run_root, "rev-parse", f"origin/{run_ref}") or "unknown"
+                if not fetch_error and _covered_by_last_sync(marker, tip):
+                    sys.stderr.write(
+                        f"sync:all: skipped repeat trigger for {tip[:12]} already covered by the last sync\n"
+                    )
+                    claimed_path().unlink(missing_ok=True)
+                    continue
+                _write_runner_meta(tip, time.time_ns(), "land")
                 try:
                     again = run_once(
                         run_root,
@@ -2985,14 +3137,9 @@ def cmd_runner(args: argparse.Namespace) -> int:
                         )  # fmt: skip
                 finally:
                     runner_meta_path().unlink(missing_ok=True)
-                if again and not dirty_path().exists():
-                    tmp = state_dir() / f".dirty.{os.getpid()}"
-                    tmp.write_text(
-                        _dirty_payload("regate", run_root, run_ref, run_req_ci),
-                        encoding="utf-8",
-                    )
-                    os.replace(tmp, dirty_path())
-                if not again:
+                if again:
+                    recover_claim()
+                else:
                     claimed_path().unlink(missing_ok=True)
             claimed_path().unlink(missing_ok=True)
             runner_meta_path().unlink(missing_ok=True)
@@ -3011,19 +3158,40 @@ def cmd_runner(args: argparse.Namespace) -> int:
 # --- status and doctor -----------------------------------------------------------------------------------
 
 
+class RunnerStateUnknown(OSError):
+    """`runner.lock` exists or may exist but cannot be probed: callers must not report "no runner is alive"."""
+
+
 def runner_active() -> bool:
+    """True while a lock-step runner holds `runner.lock`; False only when the kernel says nobody holds it or the lock
+    file does not exist (no sync ever started here). Any other error raises RunnerStateUnknown (fail closed)."""
     lock = state_dir(False) / "runner.lock"
     try:
-        fd = os.open(lock, os.O_RDWR)
-    except OSError:
+        fd = os.open(lock, os.O_RDONLY)
+    except FileNotFoundError:
         return False
+    except OSError as exc:
+        raise RunnerStateUnknown(
+            exc.errno, f"cannot open {lock}: {exc.strerror or exc}"
+        ) from exc
     try:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return False
     except BlockingIOError:
         return True
+    except OSError as exc:
+        raise RunnerStateUnknown(
+            exc.errno, f"cannot probe {lock}: {exc.strerror or exc}"
+        ) from exc
     finally:
         os.close(fd)
+
+
+def runner_unknown_line(exc: OSError) -> str:
+    return (
+        f"cannot tell whether a lock-step runner is alive ({exc.strerror or exc}); "
+        f"fix the permissions of {state_dir(False)}, then rerun"
+    )
 
 
 NO_SUCCESS_LINE = (
@@ -3064,7 +3232,12 @@ def warn_lines(root: Path, lag: list[str] | None = None) -> list[str]:
         lines.append(
             f"HELD {sorted(held)} via {source}; clear with `mise run sync:hold --off`"
         )
-    if (dirty_path().exists() or claimed_path().exists()) and not runner_active():
+    try:
+        active: bool | None = runner_active()
+    except RunnerStateUnknown as exc:
+        active = None
+        lines.append(runner_unknown_line(exc))
+    if active is False and (dirty_path().exists() or claimed_path().exists()):
         lines.append(
             "a lock-step sync is pending but no runner is alive; run `mise run sync:all`"
         )
@@ -3134,21 +3307,35 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if guest_signal():
         sys.stdout.write(f"lockstep-sync: not applicable (guest: {GUEST_OWNER_LINE})\n")
         return 0
-    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    if not (Path(base) / "dotfiles-v2" / "lockstep").is_dir():
+    # The same resolver the runner uses (state_dir), so the doctor and the runner always read one directory.
+    state = state_dir(False)
+    try:
+        os.stat(state)
+    except FileNotFoundError:
         sys.stdout.write(
             "lockstep-sync: not applicable (this host never ran sync:all)\n"
         )
         return 0
+    except OSError as exc:
+        sys.stderr.write(
+            f"FAIL  lockstep-sync: cannot read {state} ({exc.strerror or exc})\n"
+        )
+        return 1
     good = read_json(state_dir(False) / "last-success.json")
     lag = lag_lines(Path(args.root), good) if good else [NO_SUCCESS_LINE]
     lines = warn_lines(Path(args.root), lag)
     # The lag FAILS the check: a sync that keeps failing must stop the doctor, not scroll by as a WARN. Not while a
     # runner is live: env:doctor runs this check inside the run, and the success that clears the lag is recorded
     # only after every target's doctor, so failing then would make every recovery run fail itself.
-    failing = bool(lag) and not runner_active()
+    try:
+        active: bool | None = runner_active()
+        unknown = ""
+    except RunnerStateUnknown as exc:
+        active, unknown = None, runner_unknown_line(exc)
+    # Unknown fails closed: the doctor never reads an unprobeable runner.lock as "no runner".
+    failing = (bool(lag) and active is False) or active is None
     for line in lines:
-        level = "FAIL" if failing and line in lag else "WARN"
+        level = "FAIL" if failing and (line in lag or line == unknown) else "WARN"
         out = sys.stderr if level == "FAIL" else sys.stdout
         out.write(f"{level}  lockstep-sync: {line}\n")
     if not lines:
@@ -3200,8 +3387,11 @@ def held_crash_loop_lines(held: dict[str, str]) -> list[str]:
 
 def cmd_status(args: argparse.Namespace) -> int:
     state = state_dir(False)
-    if runner_active():
-        sys.stdout.write(f"RUNNING: {_format_runner_holder()}\n")
+    try:
+        if runner_active():
+            sys.stdout.write(f"RUNNING: {_format_runner_holder()}\n")
+    except RunnerStateUnknown as exc:
+        sys.stdout.write(f"RUNNER UNKNOWN: {runner_unknown_line(exc)}\n")
     for name in ("last", "last-success"):
         data = read_json(state / f"{name}.json")
         sys.stdout.write(f"--- {name} ---\n")

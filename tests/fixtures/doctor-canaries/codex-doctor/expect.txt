@@ -1,1 +1,1 @@
-codex-doctor: auth.status: error - not logged in
+codex-doctor: auth.credentials: fail - no Codex credentials were found

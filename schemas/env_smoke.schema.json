@@ -137,17 +137,64 @@
     },
     "EnvSmokeQuotaReading": {
       "type": "object",
-      "description": "Zero-token quota pre-flight reading and gate decision for one harness.",
+      "description": "Zero-token allowance reading for one harness, or for one model group of a harness.",
       "additionalProperties": false,
-      "required": ["available", "probe_ok", "checked_at"],
+      "required": ["can_review", "may_try", "probe_ok"],
       "properties": {
-        "available": {
+        "can_review": {
+          "$ref": "#/$defs/EnvSmokeCanReview"
+        },
+        "may_try": {
           "type": "boolean",
-          "description": "Whether the smoke prompt may run (quota or free tier available)."
+          "description": "Whether env:smoke may send its one prompt. Says nothing about the allowance: see `can_review`."
         },
         "probe_ok": {
           "type": "boolean",
           "description": "Whether the quota meter itself answered with a parseable payload."
+        },
+        "group": {
+          "type": ["string", "null"],
+          "description": "Model group this reading covers, when the harness meters groups separately.",
+          "default": null
+        },
+        "percent_left": {
+          "type": ["number", "null"],
+          "description": "Lowest window that applies to the review model.",
+          "minimum": 0,
+          "maximum": 100,
+          "default": null
+        },
+        "resets_at": {
+          "type": ["string", "null"],
+          "description": "ISO-8601 reset of that lowest window.",
+          "default": null
+        },
+        "read_at": {
+          "type": ["string", "null"],
+          "description": "ISO-8601 time the provider's numbers date from; `null` when there are none.",
+          "default": null
+        },
+        "age_seconds": {
+          "type": ["integer", "null"],
+          "description": "Age of the numbers when the decision was made.",
+          "minimum": 0,
+          "default": null
+        },
+        "source": {
+          "type": ["string", "null"],
+          "description": "Request, command or file the numbers came from.",
+          "default": null
+        },
+        "saved_resets": {
+          "type": ["integer", "null"],
+          "description": "Free resets the account holds (Codex). Never redeemed here.",
+          "minimum": 0,
+          "default": null
+        },
+        "saved_reset_expires_at": {
+          "type": ["string", "null"],
+          "description": "ISO-8601 expiry of the first saved reset to expire.",
+          "default": null
         },
         "windows": {
           "type": "array",
@@ -155,11 +202,6 @@
             "$ref": "#/$defs/EnvSmokeQuotaWindow"
           },
           "default": []
-        },
-        "reset": {
-          "type": ["string", "null"],
-          "description": "Earliest ISO-8601 reset among exhausted windows when unavailable.",
-          "default": null
         },
         "model": {
           "type": ["string", "null"],
@@ -169,11 +211,6 @@
         "reason": {
           "type": ["string", "null"],
           "default": null
-        },
-        "checked_at": {
-          "type": "string",
-          "minLength": 1,
-          "description": "ISO-8601 time the quota decision was evaluated against."
         }
       }
     },
@@ -413,6 +450,11 @@
           "default": []
         }
       }
+    },
+    "EnvSmokeCanReview": {
+      "type": "string",
+      "description": "Whether the allowance is enough for a review. `unknown` is never a yes.",
+      "enum": ["yes", "no", "unknown"]
     }
   }
 }

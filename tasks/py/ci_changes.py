@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Classify a pull request or push for .github/workflows/ci.yml path gating.
+"""Classify a pull request, merge group or push for .github/workflows/ci.yml.
 
-Writes three GitHub step outputs: ``docs_only`` (every changed path is documentation, so the
+Writes GitHub step outputs: ``docs_only`` (every changed path is documentation, so the
 heavy jobs are skipped), ``image`` (a path the image build or the compose validation consumes
-changed) and ``reason``. Any doubt (unknown event, no base, git failure, empty diff) fails
+changed) and ``reason``. Only a conclusive diff sets ``classified=true``, allowing a main push
+to look for prior queue checks. Any doubt (unknown event, no base, git failure, empty diff) fails
 open: everything runs. Stdlib only (Python 3.9 syntax) so the bare runner python works.
 """
 
@@ -21,7 +22,7 @@ from image_inputs import copy_sources, covers
 
 # Agent-instruction markdown is still reviewed; mirrors `paths:` in openai-pr-review.yml and
 # openai_ignores() in pr_finish.py (tests/test_ci_changes.py pins all three together).
-REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md")
+REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md", "REVIEW.md")
 
 # Any edit to the classifier or workflow itself forces a full run.
 FULL_RUN_TRIGGERS = (
@@ -91,7 +92,7 @@ def is_light_docs(path: str) -> bool:
 
     Narrower than is_docs on purpose: docs/** is scanned by hk steps (isolated-import-lint,
     decisions-log) and doctor checks, and markdown under .github/, unix/home/** and tasks/**
-    feeds prompts, dotfiles and tests. AGENTS.md, SKILL.md and CLAUDE.md are never docs.
+    feeds prompts, dotfiles and tests. AGENTS.md, SKILL.md, CLAUDE.md and REVIEW.md are never docs.
     """
     return is_docs(path) and "/" not in path and path.endswith(".md")
 
@@ -182,6 +183,7 @@ def classify(
     docs_only = all(is_light_docs(p) for p in paths) and not reads_image
     if docs_only and base is not None and diff_adds_links(base, paths):
         return {
+            "classified": True,
             "docs_only": False,
             "image": False,
             "reason": f"{len(paths)} root markdown file(s) with added links/URLs",
@@ -194,6 +196,7 @@ def classify(
         }
     image = (not docs_only) and reads_image
     return {
+        "classified": True,
         "docs_only": docs_only,
         "image": image,
         "reason": f"{len(paths)} changed path(s)",
@@ -220,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
         "image": True,
         "reason": f"event {args.event!r}: running everything",
     }
-    if args.event in ("pull_request", "push") and args.base.strip("0"):
+    if args.event in ("pull_request", "merge_group", "push") and args.base.strip("0"):
         try:
             result = classify(changed_paths(args.base), base=args.base)
         except (subprocess.CalledProcessError, OSError, ValueError) as exc:

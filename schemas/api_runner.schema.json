@@ -24,6 +24,8 @@
         "ERR_WRONG_AUTH_SOURCE",
         "ERR_UNEXPECTED_TOOLS",
         "ERR_BUDGET_EXCEEDED",
+        "ERR_MAX_TURNS",
+        "ERR_UNFINISHED_REPLY",
         "ERR_COMMAND_FAILED",
         "ERR_TIMEOUT",
         "ERR_MODEL_ERROR"
@@ -74,6 +76,16 @@
           "default": null
         },
         "output_tokens": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": null
+        },
+        "cache_read_input_tokens": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": null
+        },
+        "cache_creation_input_tokens": {
           "type": ["integer", "null"],
           "minimum": 0,
           "default": null

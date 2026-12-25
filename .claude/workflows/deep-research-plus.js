@@ -92,7 +92,7 @@ const ROUTES = [
     key: "last30days",
     title: "last30days",
     brief:
-      'Invoke the last30days skill on the question (it reports community discussion from the last 30 days; ~100-180 s). Run its doctor/health check when it returns nothing. An HTTP 402 or credit failure is FAILED with remediation "last30days credits exhausted: wait for the reset or top up; do not retry in a loop". Report which sources answered and which lacked keys (never print key values).',
+      "Invoke the last30days skill on the question (it reports community discussion from the last 30 days; ~100-180 s). Run its doctor/health check when it returns nothing. When a source fails with HTTP 402 or 403, exhausted credits or a rate limit, run the `last30days-browser-fallback` skill for that source and do not retry in a loop. The route is OK when any source or the browser pass answered. Then start summary with `Degraded:` and each failed source with its error, and name the browser tool, the sites visited and the outcome. The route is FAILED only when no source answered and the browser pass failed too; put the reason in remediation. Report which sources answered and which lacked keys (never print key values).",
   },
 ];
 // Route receipts refer only to caller-supplied word positions and these public control probes.
@@ -273,7 +273,7 @@ const runRoutes = (question, extra, phaseName, opts, externalQuestion) => {
         label: `route:${r.key}`,
         phase: phaseName,
         schema: ROUTE_SCHEMA,
-        ...(opts || {}),
+        ...opts,
       });
     }),
   );
@@ -380,6 +380,7 @@ const ledgerProof = ({
   controlBound,
 });
 // The route agent orders its evidence by relevance. Take one rank from every route before the next.
+// eslint-disable-next-line no-unused-vars -- not every workflow with this copied block calls it
 const routeHitsByRank = (ledger, limit) => {
   const okRows = ledger.filter((row) => row.status === "OK");
   const hits = [];
@@ -438,6 +439,12 @@ Output under review:
 ${body}`;
 // END ROUTES
 
+// Cut text for a prompt and say so, so the model never quotes a cut string as whole.
+const cut = (s, n) => {
+  const t = String(s).replace(/\s+/g, " ").trim();
+  return t.length > n ? `${t.slice(0, n)} [cut: ${t.length - n} more chars]` : t;
+};
+
 const ARGS = args && typeof args === "object" ? args : { question: args };
 const QUESTION = (typeof ARGS.question === "string" && ARGS.question.trim()) || "";
 if (!QUESTION) throw new Error('args.question is required (pass {question: "..."} or a string)');
@@ -469,7 +476,7 @@ const M = {
   verify: "sonnet",
   synth: "opus",
   critic: "sonnet",
-  ...(ARGS.models || {}),
+  ...ARGS.models,
 };
 
 // Web text reaches later prompts: collapse whitespace, drop control, format and quote-lookalike characters.
@@ -671,7 +678,8 @@ if (!scope || !Array.isArray(scope.angles) || !scope.angles.length) {
     error: "Scope agent returned no result; cannot decompose the question.",
   };
 }
-if (scope.angles.length > MAX_ANGLES) {
+const anglesCut = Math.max(0, scope.angles.length - MAX_ANGLES);
+if (anglesCut) {
   log(`scope returned ${scope.angles.length} angles; keeping the first ${MAX_ANGLES} (maxAngles)`);
   scope.angles = scope.angles.slice(0, MAX_ANGLES);
 }
@@ -1026,12 +1034,22 @@ const report = await Promise.resolve()
           : "") +
         "\n\n## Search and fetch failures (list each in caveats)\n" +
         JSON.stringify(searchGaps) +
+        "\n\n## Cut by this run's limits, never checked (state the counts in caveats)\n" +
+        JSON.stringify({
+          anglesNotSearched: anglesCut,
+          // Another angle may have read a source that this one cut, or cut the same one.
+          sourcesNotFetched: new Set(
+            budgetDropped.map((r) => normURL(r.url)).filter((key) => !seen.has(key)),
+          ).size,
+          claimsNotVerified: verifyDropped,
+          routeHitsNotUsed: totalRouteHits - routeClaims.length,
+        }) +
         "\n\n## Route ledger\n" +
         JSON.stringify(
           ledger.map((l) => ({
             key: l.key,
             status: l.status,
-            detail: oneLine(l.detail),
+            detail: cut(l.detail, 140),
             hits: l.hits.length,
           })),
         ) +

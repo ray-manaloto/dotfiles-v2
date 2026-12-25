@@ -76,7 +76,8 @@ def git(cwd: Path, *cmd: str) -> str:
 
 
 def seed_review_receipt(main: Path, wt: Path, sha: str) -> None:
-    report = wt / ".planning/PID/stage1.md"
+    report = wt / ".planning/PID/reviews/stage1.md"
+    report.parent.mkdir(exist_ok=True)
     report.write_text("independent Stage 1 review")
     receipt = {
         "commit_sha": sha,
@@ -92,7 +93,9 @@ def seed_review_receipt(main: Path, wt: Path, sha: str) -> None:
     )
 
 
-def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
+def make_fx(
+    tmp_path: Path, *, plan_errors: bool = False, branch_change: bool = False
+) -> Fx:
     main, wt = tmp_path / "main", tmp_path / "wt"
     main.mkdir(parents=True)
     subprocess.run(
@@ -104,6 +107,11 @@ def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
     git(main, "add", ".gitignore")
     git(main, "commit", "-q", "-m", "i")
     git(main, "worktree", "add", "-q", "-b", "wt/fixture", str(wt))
+    if branch_change:
+        git(wt, "update-ref", "refs/remotes/origin/main", "main")
+        (wt / "work.py").write_text("value = 1\n")
+        git(wt, "add", "work.py")
+        git(wt, "commit", "-q", "-m", "reviewed change")
     (wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "PID"\n')
     (wt / ".planning/PID").mkdir(parents=True)
     plan = "## Errors Encountered\n| Error | Resolution |\n|---|---|\n"
@@ -176,7 +184,10 @@ case "$*" in
     elif [ "$(cat "$FX/unknown")" -gt 0 ]; then
       echo $(( $(cat "$FX/unknown") - 1 )) > "$FX/unknown"; cat "$FX/view_unknown.json"
     else cat "$FX/view.json"; fi ;;
-  "api graphql"*) cat "$FX/graphql.json" ;;
+  "api graphql"*)
+    if [ -e "$FX/merged" ] && [ -e "$FX/queued-result.json" ]; then cat "$FX/queued-result.json"
+    else cat "$FX/graphql.json"; fi ;;
+  "pr ready"*|"pr comment"*) exit 0 ;;
   "event listen"*) exit 8 ;;
   "pr checks"*) cat "$FX/checks.json" ;;
   "api"*"/contents/.shipkit.toml?ref=main") cat "$FX/main-shipkit.toml" ;;
@@ -188,7 +199,11 @@ case "$*" in
   "api"*actions/runs/77) jq '.workflow_runs[0]' "$FX/runs.json" ;;
   "api"*workflows/openai-pr-review.yml/runs*) cat "$FX/runs.json" ;;
   "api"*actions/runs/*/artifacts*) cat "$FX/artifacts.json" ;;
-  "pr merge"*) : > "$FX/merged" ;;
+  "pr merge"*)
+    if [ -e "$FX/queued-result.json" ]; then
+      git -C "$FX/../main" merge -q --ff-only "$(jq -r .mergeCommit.oid "$FX/view_merged.json")" || exit 1
+    fi
+    : > "$FX/merged" ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
 """
@@ -255,7 +270,6 @@ def test_merge_rechecks_pool_pass(tmp_path, binding):
     queue.mkdir(parents=True)
     suffix = f.sha[:8] if binding == "short-path" else f.sha
     path = f.wt / f".planning/PID/reviews/agy-stage1-{suffix}.md"
-    path.parent.mkdir()
     path.write_text("reviewed")
     record = {"verdict": "PASS", "report": str(path)}
     if binding != "missing-sha":
@@ -445,6 +459,38 @@ def test_resolve_plan_id_prefers_mise_local_toml(tmp_path, monkeypatch):
 
 
 # ------------------------------------------------------------------ flow, args and the old gates
+
+
+def test_watcher_claim_excludes_finish_before_any_merge_or_ledger_write(tmp_path):
+    f = make_fx(tmp_path)
+    with pf.land_claim(f.main, 9):
+        result = finish(f, *NO_NEW)
+        assert result.returncode == 1 and "already claimed #9" in result.stderr
+        assert not f.log() and f.wt.exists()
+        with pf.land_claim(f.wt, 10):
+            pass
+    with pf.land_claim(f.wt, 9):
+        pass  # a stale file is never an active claim
+    with pf.land_claim(f.main, 10, watcher=True):
+        result = finish(f, *NO_NEW)
+        assert result.returncode == 1 and "already claimed main" in result.stderr
+        assert not f.log() and f.wt.exists()
+
+
+def test_existing_herdr_handoff_excludes_finish_and_watcher(tmp_path):
+    f = make_fx(tmp_path)
+    path = f.state / "dotfiles-v2/land/9.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"pr": 9, "status": "running"}))
+    with pf.land_claim(f.main, None):
+        with (
+            pytest.raises(pf.LandClaimed, match="already claimed main"),
+            pf.land_claim(f.wt, 9, watcher=True),
+        ):
+            pytest.fail("watcher started while the Herdr worker was running")
+        result = finish(f, *NO_NEW)
+    assert result.returncode == 1 and "pr:land --resume 9" in result.stderr
+    assert not f.log() and f.wt.exists()
 
 
 def test_dry_run_merged_skips_merge_and_has_no_side_effects(tmp_path):
@@ -712,6 +758,33 @@ def test_openai_failed_run_refuses_then_skip_is_recorded(tmp_path):
     assert merged(f) and "skipped by --skip-openai-review" in f.log()
 
 
+def test_no_ai_record_needs_no_openai_or_learn_override(tmp_path):
+    f = make_fx(tmp_path, plan_errors=True)
+    f.put("runs.json", {"workflow_runs": []})
+    found = advisory(f.sha, ["F1 [high] a.py:3", "claim"])
+    f.put("issues.json", [found])
+    assert finish(f).returncode == 1 and not merged(f)
+    (f.main / ".git/prepush-review").mkdir(parents=True)
+    record = f.main / f".git/prepush-review/no-ai-{f.sha}.json"
+    for broken in ("{", "[]", json.dumps({"commit": f.sha})):
+        record.write_text(broken)
+        r = finish(f)
+        assert r.returncode == 1 and f"no-ai-{f.sha}.json" in r.stderr, r.stderr
+    record.write_text(json.dumps({"commit": "0" * 40, "reason": "quota is empty"}))
+    assert finish(f).returncode == 1 and not merged(f)
+    record.write_text(json.dumps({"commit": f.sha, "reason": "quota is empty"}))
+    r = finish(f)
+    assert r.returncode == 1 and "was not reviewed" in r.stderr and not merged(f)
+    said = f"**Not reviewed** (`pr:ship --no-ai`, commit {f.sha}): quota is empty"
+    f.put("issues.json", [found, {"id": 1, "user": {"login": "o"}, "body": said}])
+    r = finish(f)
+    assert r.returncode == 0, r.stderr
+    assert merged(f) and "not reviewed (pr:ship --no-ai): quota is empty" in r.stdout
+    assert "[high] a.py:3" in r.stdout  # shown, never blocking
+    assert "pr:land --pr 9 --skip-learn-check" in f.log()
+    assert "learn:record-review" not in f.log() and "dispatches" not in f.log()
+
+
 def test_openai_missing_run_refuses_then_skip_works(tmp_path):
     f = make_fx(tmp_path)
     f.put("runs.json", {"workflow_runs": []})
@@ -820,6 +893,26 @@ def test_openai_docs_only_fork_and_private_skip_cleanly(tmp_path):
     f.put("repo.json", {"nameWithOwner": "o/r", "isPrivate": True})
     r = finish(f, *NO_NEW, "--dry-run")
     assert r.returncode == 0 and "private repository" in r.stdout
+
+
+def test_openai_skips_the_upgrade_worker_without_dispatching(tmp_path):
+    f = make_fx(tmp_path)
+    view = json.loads((f.fx / "view.json").read_text())
+    worker = {"is_bot": True, "login": "app/ray-manaloto-mise-upgrade"}
+    f.put("view.json", {**view, "author": worker})
+    f.put("runs.json", {"workflow_runs": []})
+    result = finish(f, *NO_NEW)
+    assert result.returncode == 0, result.stderr
+    assert "D61" in result.stdout and "actions/workflows" not in f.log()
+
+
+def test_openai_still_requires_review_for_the_agents_app(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("runs.json", {"workflow_runs": []})
+    view = json.loads((f.fx / "view.json").read_text())
+    agent = {"is_bot": True, "login": "app/ray-manaloto-agents"}
+    f.put("view.json", {**view, "author": agent})
+    assert "OpenAI review missing" in finish(f, *NO_NEW, "--dry-run").stdout
 
 
 def test_openai_agent_instruction_markdown_is_still_reviewed(tmp_path):

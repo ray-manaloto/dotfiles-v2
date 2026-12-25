@@ -1,1 +1,1 @@
-experiential-model-available: unix/home/.config/opencode/opencode.json has no providers.experiential.models["gpt-6.3-astra:free"] entry
+experiential-model-available: unix/home/.config/mise/assets/opencode/common.json has no providers.experiential.models["gpt-6.3-astra:free"] entry

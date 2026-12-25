@@ -1,66 +1,76 @@
 #!/usr/bin/env bash
-#MISE description="Daily maintenance umbrella: prune stale mise tools, apply agentsview retention and check the owner gh login"
-#USAGE flag "--dry-run" help="Preview both leaves (default)"
-#USAGE flag "--apply" help="Apply both leaves"
-#USAGE flag "--scheduled" help="Scheduled run: only in the configured local hour (DOTFILES_MAINTENANCE_HOUR, default 4) and on a fleet host"
+#MISE description="Daily maintenance umbrella: prune stale mise tools, apply agentsview retention, reap unheld locks and check the owner gh login; records each run"
+#USAGE flag "--dry-run" help="Preview maintenance, including lock cleanup (default)"
+#USAGE flag "--apply" help="Apply maintenance, including lock cleanup"
+#USAGE flag "--scheduled" help="Scheduled run: on a fleet host, only when due (last success 20h+ old and before the DOTFILES_MAINTENANCE_HOUR slot; a failed run retries after 6h)"
+#USAGE flag "--check" help="Doctor row maintenance-last-run: fail when this host's last applying maintenance:daily or host:reclaim run failed or is older than 26h"
 set -euo pipefail
 
-if [[ ${usage_scheduled:-false} == "true" ]]; then
-	# Same fleet-host identity rule as host:reclaim: a dev container or a non-fleet macOS guest skips.
-	fleet_host=false
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+lib_dir="$(cd "${script_dir}/../../lib" && pwd -P)"
+
+# fleet_target prints mac, vm or pc on a fleet host and nothing elsewhere (a dev container, a non-fleet
+# macOS guest). Same identity rule as host:reclaim; a failed probe refuses rather than guesses.
+fleet_target() {
 	case "$(uname -s)" in
 	Darwin)
+		local vmm
 		if ! vmm="$(sysctl -n kern.hv_vmm_present 2>/dev/null)"; then
 			echo "maintenance:daily: kern.hv_vmm_present probe failed; refusing to guess the host identity" >&2
-			exit 1
+			return 1
 		fi
 		case "${vmm}" in
-		0) fleet_host=true ;;
-		1) [[ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]] && fleet_host=true ;;
+		0) echo mac ;;
+		1) [[ ! -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]] || echo vm ;;
 		*)
 			echo "maintenance:daily: unexpected kern.hv_vmm_present='${vmm}'; refusing to guess the host identity" >&2
-			exit 1
+			return 1
 			;;
 		esac
 		;;
 	Linux)
 		if [[ ! -e /.dockerenv && ! -e /run/.containerenv && -f "${HOME}/.config/dotfiles-v2/pc-env.sh" ]]; then
-			fleet_host=true
+			echo pc
 		fi
 		;;
 	esac
-	if [[ ${fleet_host} != "true" ]]; then
+}
+
+if [[ ${usage_check:-false} == "true" ]]; then
+	target="$(fleet_target)" || exit 1
+	if [[ -z ${target} ]]; then
+		echo "SKIP: maintenance-last-run (not a fleet host: scheduled maintenance does not run here)"
+		exit 0
+	fi
+	exec python3 -I -B "${lib_dir}/maintenance_daily.py" check --target "${target}"
+fi
+
+scheduled=()
+if [[ ${usage_scheduled:-false} == "true" ]]; then
+	target="$(fleet_target)" || exit 1
+	if [[ -z ${target} ]]; then
 		echo "SKIP: maintenance:daily --scheduled (not a fleet host)"
 		exit 0
 	fi
-	# The Mac pitchfork cron and the pc systemd timer both fire hourly: the configured local
-	# hour (a dotfiles config key) decides when the work actually runs.
-	want="${DOTFILES_MAINTENANCE_HOUR:-4}"
-	if [[ ! ${want} =~ ^[0-9]{1,2}$ ]] || ((10#${want} > 23)); then
-		echo "maintenance:daily: invalid DOTFILES_MAINTENANCE_HOUR='${want}' (want 0-23)" >&2
-		exit 2
-	fi
-	now=$((10#$(date +%H)))
-	if ((now != 10#${want})); then
-		echo "SKIP: maintenance:daily --scheduled (hour ${now} != configured ${want}; DOTFILES_MAINTENANCE_HOUR)"
-		exit 0
-	fi
+	scheduled=(--scheduled)
 fi
 
-mode=()
-# --dry-run is explicit and wins over the applying defaults: with --scheduled or --apply it
-# still previews both leaves. host:prune previews by default (it only has --apply), and
-# maintenance:agentsview-retention defaults to --dry-run, so no leaf flag is needed here.
+# The Mac/VM pitchfork cron and the pc systemd timer fire hourly; the runner decides whether a run is due.
+want="${DOTFILES_MAINTENANCE_HOUR:-4}"
+if [[ ! ${want} =~ ^[0-9]{1,2}$ ]] || ((10#${want} > 23)); then
+	echo "maintenance:daily: invalid DOTFILES_MAINTENANCE_HOUR='${want}' (want 0-23)" >&2
+	exit 2
+fi
+
+# --dry-run wins over --scheduled and --apply. The runner passes --check to
+# host:lock-reap in preview mode because the reaper removes unheld locks by default.
+mode=dry-run
 if [[ ${usage_dry_run:-false} == "true" ]]; then
-	mode=()
+	mode=dry-run
 elif [[ ${usage_apply:-false} == "true" || ${usage_scheduled:-false} == "true" ]]; then
 	# --scheduled is an applying run (it is the schedule's entry point), exactly like --apply.
-	mode=(--apply)
+	mode=apply
 fi
-rc=0
-# Every leaf runs and the exit aggregates: one broken leaf never hides the others' work.
-mise run host:prune ${mode[@]+"${mode[@]}"} || rc=1
-mise run maintenance:agentsview-retention ${mode[@]+"${mode[@]}"} || rc=1
-# Read-only in every mode: a narrowed or expired owner login fails the run the day it happens (declared list: assets/gh-scopes.json).
-mise run gh:login-check || rc=1
-exit "${rc}"
+# Every leaf runs and the exit aggregates: one broken leaf never hides the others' work. The runner
+# appends one JSONL record per run (format: lib/maintenance_daily.py) that the doctor row reads.
+exec python3 -I -B "${lib_dir}/maintenance_daily.py" run --mode "${mode}" --preferred-hour "$((10#${want}))" ${scheduled[@]+"${scheduled[@]}"}

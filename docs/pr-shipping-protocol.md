@@ -17,6 +17,12 @@ See [shipping roles](shipping/review-and-receipts.md#roles).
 
 See [worktree, gate, review, and receipt steps](shipping/review-and-receipts.md#steps) and [shipping, waiting, merging, and landing](shipping/pr-finish.md#pr-finish).
 
+## Pre-push review
+
+See [pre-push review](shipping/review-and-receipts.md#pre-push-review). Before every push `pr:ship` has one AI with
+allowance left review the change, two for risky files. Only a blocker stops the push, once (D237). The PR comment says who reviewed and
+lists every other finding.
+
 ## Finishing a PR shipped from a guest
 
 See [pr:finish --guest](shipping/pr-finish.md#finishing-a-pr-shipped-from-a-guest).

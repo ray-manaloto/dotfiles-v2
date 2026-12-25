@@ -33,6 +33,7 @@ Runs under mise's `python3` (>= 3.11 for tomllib); stdlib only.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -53,6 +54,8 @@ OWNER_EMAIL = "1428022+sortakool@users.noreply.github.com"
 # The repository this script runs from: the verified export under `dotfiles-sanctioned`, else the checkout already
 # running this code. Every nested task resolves from here (hk step sanctioned-pinned-mise).
 TRUSTED_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = Path("/project")
+PROJECT_REGISTRATION = Path("/run/agent-secrets/repo")
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 # Direct pr:land, the Herdr worker and guest recovery run the same live doctor.
 LAND_ENV_KEYS = (
@@ -108,7 +111,7 @@ ACTIONS_BOT = "github-actions[bot]"
 AGENT_APP_LOGIN = "ray-manaloto-agents[bot]"
 BLOCKING_SEVERITIES = ("critical", "high", "medium")
 # Markdown files the OpenAI workflow still reviews (see `paths:` in openai-pr-review.yml).
-REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md")
+REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md", "REVIEW.md")
 FINDING_LINE = re.compile(r"^F\d+ \[(critical|high|medium|low)\] (\S.*)$", re.M | re.I)
 MIN_OVERRIDE_REASON = 20
 MERGEABLE_RETRIES = 4
@@ -612,7 +615,7 @@ def pr_view(args, repo: str) -> dict:
             "-R",
             repo,
             "--json",
-            "state,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,mergeCommit,url,isCrossRepository,files,commits",
+            "state,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,mergeCommit,url,isCrossRepository,files,commits,author",
         ]
     )
 
@@ -816,7 +819,7 @@ def bot_comment_gate(args, issue_comments: list, review_comments: list) -> None:
 
 
 def openai_ignores(path: str) -> bool:
-    """Mirror the workflow's `paths:` filter: docs/** and *.md, except AGENTS.md, SKILL.md and CLAUDE.md."""
+    """Mirror the workflow's `paths:` filter: docs/** and *.md, except AGENTS.md, SKILL.md, CLAUDE.md and REVIEW.md."""
     if os.path.basename(path) in REVIEWED_MARKDOWN:
         return False
     return path.startswith("docs/") or path.endswith(".md")
@@ -866,6 +869,14 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
         return {"kind": "skipped", "detail": "private repository (no patches are sent)"}
     if view.get("isCrossRepository"):
         return {"kind": "skipped", "detail": "fork PR (the workflow declines forks)"}
+    # gh pr view spells the workflow's ray-manaloto-mise-upgrade[bot] as an App.
+    # Do not dispatch a paid fallback for a deliberately skipped automatic review.
+    author = view.get("author") or {}
+    if (
+        author.get("is_bot") is True
+        and author.get("login") == "app/ray-manaloto-mise-upgrade"
+    ):
+        return {"kind": "skipped", "detail": "mise upgrade worker PR (D61)"}
     paths = [f.get("path", "") for f in view.get("files") or []]
     if paths and len(paths) < 100 and all(openai_ignores(p) for p in paths):
         return {"kind": "skipped", "detail": "docs-only change (workflow paths filter)"}
@@ -1356,7 +1367,7 @@ def main_checkout_preflight(args, main_root: str) -> None:
 
 
 def refresh_uv(args, main_root: str, env: dict) -> None:
-    """Resync main's .venv when uv.lock or pyproject.toml changed (bounded, warn-only, as the normal land does)."""
+    """Resync main's .venv when uv.lock, pyproject.toml or the Python version changed (bounded, warn-only, as the normal land does)."""
     if args.dry_run:
         say(
             f"would run: mise deps uv (in {main_root}) when `mise deps uv --explain` reports it stale"
@@ -1378,7 +1389,7 @@ def refresh_uv(args, main_root: str, env: dict) -> None:
                 timeout=300,
                 env=env,
             )
-            say("uv.lock or pyproject.toml changed; synced main's .venv (mise deps uv)")
+            say("main's .venv was stale; synced it (mise deps uv)")
     except (OSError, subprocess.TimeoutExpired, Fail) as exc:
         say(
             f"WARNING: could not verify or sync main's .venv ({exc}); run `mise deps uv` in main"
@@ -1529,13 +1540,16 @@ def main(argv: list) -> int:
         return 1
 
 
+ONE_LEARN_INPUT = (
+    "pass exactly one of --proposals <file.json> or --no-new-proposals --reason <text>"
+)
+
+
 def validate_args(args) -> list:
     if not FULL_SHA.match(args.sha):
         raise Fail("--sha must be the full 40-char lowercase sha")
-    if bool(args.proposals) == bool(args.no_new_proposals):
-        raise Fail(
-            "pass exactly one of --proposals <file.json> or --no-new-proposals --reason <text>"
-        )
+    if args.proposals and args.no_new_proposals:
+        raise Fail(ONE_LEARN_INPUT)
     if args.no_new_proposals and len(args.reason.strip()) < 40:
         raise Fail("--no-new-proposals needs --reason of at least 40 characters")
     proposals = load_proposals(args.proposals) if args.proposals else []
@@ -1562,7 +1576,23 @@ def validate_args(args) -> list:
     return proposals
 
 
-def read_guest(args, proposals: list):
+def local_project() -> str:
+    """Identify a project by its mounted registration and Git common directory."""
+    if not (PROJECT_ROOT / ".git").is_dir() or Path(main_root_of_cwd()) != PROJECT_ROOT:
+        return ""
+    if not PROJECT_REGISTRATION.is_file() or PROJECT_REGISTRATION.is_symlink():
+        raise Fail("missing or invalid project App lease registration")
+    try:
+        repo = PROJECT_REGISTRATION.read_text(encoding="utf-8").removesuffix("\n")
+    except (OSError, UnicodeError):
+        raise Fail("cannot read the project App lease registration") from None
+    name = "proj-" + repo.partition("/")[2]
+    if not repo or guest_module().project_repo(name) != repo:
+        raise Fail("invalid project App lease registration")
+    return name
+
+
+def read_guest(args, proposals: list, local_root: Path | None = None):
     """The task worktree's facts, read through the guest transport and bound to the READY sha.
 
     Returns (ctx, None) with the verified facts, or (None, exit_code) when the guest already landed and only the Mac
@@ -1591,8 +1621,14 @@ def read_guest(args, proposals: list):
             )
         if args.base == "main":
             main_checkout_preflight(args, main_root)
-    guest = guest_call(mod.Guest, args.guest, TRUSTED_ROOT, repo["name"])
+    guest = guest_call(
+        mod.Guest, args.guest, TRUSTED_ROOT, repo["name"], local_root=local_root
+    )
     entry = guest_call(guest.discover, branch)
+    if local_root:
+        caller = run(["git", "rev-parse", "--show-toplevel"]).strip()
+        if not entry or entry["worktree"] != caller:
+            raise Fail(f"run from the project worktree on {branch}")
     if entry is None:
         msha = (view.get("mergeCommit") or {}).get("oid", "")
         if (
@@ -1625,6 +1661,7 @@ def read_guest(args, proposals: list):
         state["plan_id"],
         # The Stage 1/2 receipts are dotfiles-v2's shipping protocol; a project repository ships under its own gates.
         view.get("state") != "MERGED" and not project,
+        args.base,
     )
     if facts["plan"] is None:
         raise Fail(
@@ -1680,18 +1717,102 @@ def read_guest(args, proposals: list):
         "plan_id": state["plan_id"],
         "plan_bytes": facts["plan"],
         "receipt": facts["receipt"],
+        "no_ai": facts["no_ai"],
         "ledger": ledger,
         "main_root": main_root,
     }, None
 
 
+class LandClaimed(Fail):
+    """Another local finisher already holds this PR's claim."""
+
+
+def land_journal_path(pr: int) -> Path:
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    return state / "dotfiles-v2/land" / f"{pr}.json"
+
+
+@contextlib.contextmanager
+def land_claim(root: Path, pr: int | None, *, watcher: bool = False):
+    """Exclude duplicate lands and keep the watcher out while any local finish uses main.
+
+    A Herdr worker holds its own per-PR journal lock and passes None to share the
+    checkout lock with its caller. The worker can outlive that caller.
+    """
+    common = run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ]
+    ).rstrip("\n")
+    # Distinct lead finishes can queue together. Only the watcher requires exclusive
+    # access to main. Keep the lock inodes, so a waiter cannot race an unlink.
+    claims = [(str(pr), fcntl.LOCK_EX)] if pr is not None else []
+    claims.append(("main", fcntl.LOCK_EX if watcher else fcntl.LOCK_SH))
+    with contextlib.ExitStack() as stack:
+        locks = []
+        for key, mode in claims:
+            path = Path(common) / f"dotfiles-land-{key}.lock"
+            target = "main" if key == "main" else f"#{pr}"
+            try:
+                fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+                handle = stack.enter_context(os.fdopen(fd, "r+b"))
+                # A detached worker may be the only remaining owner of the
+                # handoff. Wait for a watcher on another PR before resuming.
+                fcntl.flock(handle, mode if pr is None else mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise LandClaimed(
+                    f"another finisher or sync:watch already claimed {target}"
+                ) from None
+            except OSError as exc:
+                raise Fail(f"cannot claim land for {target}: {exc.strerror}") from None
+            locks.append(fd)
+        yield tuple(locks)
+
+
 def finish(args) -> int:
     proposals = validate_args(args)
+    # Select the repository before consulting the dotfiles-only handoff journal.
+    local = "" if args.guest else local_project()
+    if local:
+        args.guest = local
+    # A dotfiles guest finish updates this checkout too, including on resume.
+    if (
+        args.dry_run
+        or args.base != "main"
+        or (args.guest and guest_module().project_repo(args.guest))
+    ):
+        return _finish(args, proposals, local)
+    # Claim before the merge can become visible, including the queue wait and ledger writes.
+    # The Herdr handoff worker uses its own journal lock and must never wait on its caller.
+    with land_claim(Path.cwd(), args.pr):
+        # A worker writes its journal before it can outlive the original
+        # finisher's PR claim. A retry must not launch another land beside it.
+        try:
+            land_journal_path(args.pr).lstat()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise Fail(
+                f"cannot check Herdr handoff for #{args.pr}: {exc.strerror}"
+            ) from None
+        else:
+            raise LandClaimed(
+                f"existing Herdr handoff for #{args.pr}. Check its status and use pr:land --resume {args.pr} from main."
+            )
+        return _finish(args, proposals)
+
+
+def _finish(args, proposals: list, local: str = "") -> int:
     guest = ledger = receipt = None
     repo: dict = {}
     view: dict = {}
     if args.guest:
-        ctx, done = read_guest(args, proposals)
+        ctx, done = read_guest(args, proposals, PROJECT_ROOT if local else None)
         if ctx is None:
             return done
         guest, ledger, repo, view = (
@@ -1707,6 +1828,7 @@ def finish(args) -> int:
             ctx["main_root"],
         )
         plan_key = f"{root}/.planning/{plan_id}/task_plan.md"
+        no_ai = ctx["no_ai"]
     else:
         root = run(["git", "rev-parse", "--show-toplevel"]).strip()
         plan_id = resolve_plan_id(root)
@@ -1724,8 +1846,26 @@ def finish(args) -> int:
             raise Fail(f"plan file {plan_rel} not found")
         plan_key = str(plan_file.resolve())
         plan_bytes = plan_file.read_bytes()
+        common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
+        main_root = str(Path(common.strip()).parent)
+        waived = Path(common.strip()) / f"prepush-review/no-ai-{args.sha}.json"
+        no_ai = waived.read_text(encoding="utf-8") if waived.exists() else ""
     plan_sha = hashlib.sha256(plan_bytes).hexdigest()
     errors = count_plan_errors(plan_bytes.decode("utf-8", "replace"))
+    # The owner's `pr:ship --no-ai` record of exactly this commit: no OpenAI gate, and no learn review unless one is passed.
+    try:
+        waiver = json.loads(no_ai) if no_ai else {"commit": "", "reason": ""}
+        no_ai = waiver["reason"] if waiver["commit"] == args.sha else ""
+    except (ValueError, LookupError, TypeError):
+        raise Fail(
+            f"unreadable --no-ai record prepush-review/no-ai-{args.sha}.json: run the same pr:ship again"
+        ) from None
+    skip_learn = bool(no_ai) and not (args.proposals or args.no_new_proposals)
+    if skip_learn:
+        errors = 0
+        say(f"not reviewed (pr:ship --no-ai): {no_ai}")
+    elif not (args.proposals or args.no_new_proposals):
+        raise Fail(ONE_LEARN_INPUT)
     # Learn-input validation is pure-local (plan text, flags, ledger reads):
     # run it here, before any network gate, so a bad --reason/--plan-error-ref
     # surfaces immediately instead of after a bot/OpenAI cycle. In --dry-run
@@ -1741,20 +1881,6 @@ def finish(args) -> int:
     except Fail as exc:
         soft_fail(args, str(exc))
     if not guest:
-        main_root = str(
-            Path(
-                run(
-                    [
-                        "git",
-                        "-C",
-                        root,
-                        "rev-parse",
-                        "--path-format=absolute",
-                        "--git-common-dir",
-                    ]
-                ).strip()
-            ).parent
-        )
         repo = detect_repo(args)
         view = pr_view(args, repo["name"])
     if args.base != "main" and view.get("isCrossRepository") is not False:
@@ -1802,6 +1928,8 @@ def finish(args) -> int:
                         root,
                         "--merge-receipt",
                         args.sha,
+                        "--base",
+                        args.base,
                     ]
                 )
         except Fail as exc:
@@ -1809,7 +1937,27 @@ def finish(args) -> int:
         issue_comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
         review_comments = gh_pages(f"repos/{repo['name']}/pulls/{args.pr}/comments")
         bot_comment_gate(args, issue_comments, review_comments)
-        verdict = openai_verdict(args, repo, view, issue_comments)
+        note = f"(`pr:ship --no-ai`, commit {args.sha})"
+        if no_ai and not any(note in (c["body"] or "") for c in issue_comments):
+            soft_fail(
+                args,
+                "the PR does not say that this commit was not reviewed; run the same pr:ship --no-ai again",
+            )
+        verdict = (
+            {
+                "kind": "skipped",
+                "detail": f"pr:ship --no-ai: {no_ai}",
+                # Never waited for and never blocking, but what the workflow already found is shown.
+                "findings": [
+                    f"[{severity}] {where}"
+                    for c in issue_comments
+                    if is_openai_advisory(c) and args.sha in c["body"]
+                    for severity, where in advisory_findings(c["body"])
+                ],
+            }
+            if no_ai
+            else openai_verdict(args, repo, view, issue_comments)
+        )
         say(
             f"OpenAI review verdict for {args.sha[:12]}: {verdict['kind']} - {verdict['detail']}"
         )
@@ -1914,7 +2062,9 @@ def finish(args) -> int:
         if not pid:
             raise Fail(f"learn:propose for {item['dedup_key']} printed no proposal_id")
         ids.append(pid)
-    if recorded:
+    if skip_learn:
+        say("no learn review is recorded for a commit shipped with --no-ai")
+    elif recorded:
         say(
             "a pr:land-satisfying review (plan_id, done outcome, since the first commit) "
             "is already recorded; not recording twice"
@@ -1983,8 +2133,13 @@ def finish(args) -> int:
         say(f"Stack parent {args.base}; pr:land deferred until the stack reaches main.")
         return 0
     land_error = None
+    if local and not args.dry_run:
+        # Project land removes the caller's worktree. Keep a valid cwd for the final gh read.
+        os.chdir(PROJECT_ROOT)
     try:
-        step(mise_run("pr:land", "--pr", str(args.pr)), cwd=root, label="pr:land")
+        land = mise_run("pr:land", "--pr", str(args.pr))
+        land += ["--skip-learn-check"] if skip_learn else []
+        step(land, cwd=root, label="pr:land")
     except Fail as exc:
         if not guest:
             raise

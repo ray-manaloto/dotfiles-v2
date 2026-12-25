@@ -135,7 +135,7 @@ bootstrap_phase2() {
 		    if [ "${4:-}" = "self-update" ]; then
 		      local bin new
 		      bin="$(command -v "$1")" || bin="$1"
-		      echo "container:sync: guest mise ${have} < ${need}: updating in place with sudo mise self-update ${need}" >&2
+		      echo "container:sync: guest mise ${have} < ${need}: updating in place with sudo -n env HOME=/root mise self-update ${need}" >&2
 		      if sudo -n env HOME=/root MISE_YES=1 "${bin}" self-update "${need}" --yes --no-plugins </dev/null >&2; then
 		        new="$("$1" --version | awk "{print \$1}")" || new=unreadable
 		        if [ "${new}" = "${need}" ]; then

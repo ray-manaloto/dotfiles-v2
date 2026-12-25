@@ -408,7 +408,8 @@ test "${cpath}" = "/home/dev/.config/agent-secrets/bin/claude"
 cver="$(claude --version </dev/null | awk '{print $1}')"
 claude doctor </dev/null 2>&1 | grep -Fq "Running: native"
 test -w /home/dev/.local/share/opencode
-test "$(readlink -f /home/dev/.config/opencode/opencode.json)" = "/workspace/unix/home/.config/opencode/opencode.json"
+test -f /home/dev/.config/opencode/opencode.json
+test ! -L /home/dev/.config/opencode/opencode.json
 test "$(readlink -f /home/dev/.config/opencode/AGENTS.md)" = "/workspace/unix/home/.config/opencode/AGENTS.md"
 test "$(readlink -f /home/dev/.claude/CLAUDE.md)" = "/workspace/unix/home/.claude/CLAUDE.md"
 grep -Fq "## Codex-Specific Instructions" /home/dev/.codex/AGENTS.md
@@ -447,10 +448,7 @@ for entry in entries:
 if isinstance(dot_data, dict):
     assert not (dot_data.get("orphaned") or []), f"orphaned dotfiles: {dot_data.get('orphaned')}"
 PY
-for _sk in agy-session-ops aube communique flint fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board; do
-	test -f "/home/dev/.agents/skills/${_sk}/SKILL.md"
-	test -f "/home/dev/.claude/skills/${_sk}/SKILL.md"
-done
+python3 -I -B "$HOME/.config/mise/lib/claude_mirrors.py" check agy-session-ops aube communique flint fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board
 mise -C ~ doctor --json | python3 -c 'import json, sys; d = json.load(sys.stdin); issues = {k: d[k] for k in ("errors", "warnings") if d.get(k)}; sys.exit(str(issues) if issues else 0)'
 vb_status="unconfigured"
 if [ -r /home/dev/.config/board/env.sh ]; then
@@ -587,9 +585,8 @@ test -L "${HOME}/.config/mise"
 link="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/.config/mise")"
 want="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.config/mise")"
 test "${link}" = "${want}"
-link_oc="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/.config/opencode/opencode.json")"
-want_oc="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.config/opencode/opencode.json")"
-test "${link_oc}" = "${want_oc}"
+test -f "${HOME}/.config/opencode/opencode.json"
+test ! -L "${HOME}/.config/opencode/opencode.json"
 link_oc_agents="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/.config/opencode/AGENTS.md")"
 want_oc_agents="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.config/opencode/AGENTS.md")"
 test "${link_oc_agents}" = "${want_oc_agents}"
@@ -646,10 +643,7 @@ for entry in entries:
 if isinstance(dot_data, dict):
     assert not (dot_data.get("orphaned") or []), f"orphaned dotfiles: {dot_data.get('orphaned')}"
 PY
-for _sk in agy-session-ops aube communique flint fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board; do
-  test -f "${HOME}/.agents/skills/${_sk}/SKILL.md"
-  test -f "${HOME}/.claude/skills/${_sk}/SKILL.md"
-done
+python3 -I -B "$HOME/.config/mise/lib/claude_mirrors.py" check agy-session-ops aube communique flint fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board
 vb_status="unconfigured"
 if [[ -r "${HOME}/.config/board/env.sh" ]]; then
   /bin/bash -lc 'vb whoami </dev/null >/dev/null'
@@ -835,9 +829,9 @@ skip_zcode=""
 eligible=""
 if [[ ${smoke} == "true" ]]; then
 	quota_json="$(mise run env:quota --json </dev/null)"
-	jq -e '([.readings[].harness] | sort) == ["agy","claude","codex","hermes","opencode","zcode"]
-		and all(.readings[]; (.quota.available | type) == "boolean")' <<<"${quota_json}" >/dev/null
-	blocked="$(jq -r '.readings[] | select(.quota.available == false) | [.harness, (.quota.reset // "unknown")] | @tsv' <<<"${quota_json}")"
+	jq -e '([.readings[].harness] | unique) == ["agy","claude","codex","hermes","opencode","zcode"]
+		and all(.readings[]; (.quota.may_try | type) == "boolean")' <<<"${quota_json}" >/dev/null
+	blocked="$(jq -r '.readings | group_by(.harness)[] | select(all(.[]; .quota.may_try == false)) | [.[0].harness, ([.[].quota.resets_at | strings] | min // "unknown")] | @tsv' <<<"${quota_json}")"
 	while IFS=$'\t' read -r harness reset; do
 		[[ -n ${harness} ]] || continue
 		skip="SKIP_QUOTA(${harness} resets ${reset})"
@@ -848,7 +842,7 @@ if [[ ${smoke} == "true" ]]; then
 		zcode) skip_zcode="${skip}" ;;
 		esac
 	done <<<"${blocked}"
-	eligible="$(jq -r '[.readings[] | select(.quota.available) | .harness] | join(",")' <<<"${quota_json}")"
+	eligible="$(jq -r '[.readings[] | select(.quota.may_try) | .harness] | unique | join(",")' <<<"${quota_json}")"
 fi
 
 # Read origin/main once, before targets fork, so every target compares against the same snapshot.

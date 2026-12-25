@@ -11,6 +11,7 @@ import json
 import os
 import pwd
 import re
+import runpy
 import shlex
 import subprocess
 import sys
@@ -40,6 +41,7 @@ AGENT_INSTRUCTION_NAMES = frozenset(
         "codex.md",
         "copilot-instructions.md",
         "gemini.md",
+        "review.md",
         "skill.md",
         "soul.md",
     }
@@ -598,9 +600,9 @@ def _load_receipts(
                 rec_ns = v.get("recorded_at_unix_ns")
                 if isinstance(rec_ns, int) and not isinstance(rec_ns, bool):
                     entry["recorded_at_unix_ns"] = rec_ns
-                verification = v.get("verification")
-                if isinstance(verification, dict):
-                    entry["verification"] = verification
+                for key in ("verification", "merged_verification"):
+                    if isinstance(v.get(key), dict):
+                        entry[key] = v[key]
                 review_report = v.get("review_report")
                 if isinstance(review_report, dict):
                     entry["review_report"] = review_report
@@ -608,13 +610,61 @@ def _load_receipts(
     return out
 
 
+def _protected_wt_receipts(common_dir: Path, receipts: dict) -> set[str] | None:
+    """Keep tips and possible sources for unmerged wt/* branches. None means unreadable.
+
+    Without either base every `wt/*` tip counts as unmerged, since merged state cannot be judged.
+    Retention grants no approval. The reader still has to prove every hop and validate the report.
+    """
+    merged_filter: list[str] = []
+    for ref in ("refs/remotes/origin/main", "refs/remotes/origin/master"):
+        if _git_output(common_dir, "rev-parse", "--verify", "--quiet", ref)[0] == 0:
+            merged_filter = ["--no-merged", ref]
+            break
+    rc, out = _git_output(
+        common_dir,
+        "--no-replace-objects",
+        "for-each-ref",
+        "--format=%(objectname) %(parent)",
+        *merged_filter,
+        "refs/heads/wt",
+        "refs/remotes/origin/wt",
+    )
+    protected: set[str] = set()
+    while rc == 0:
+        prior: set[str] = set()
+        for row in out.splitlines():
+            sha, *parents = row.split()
+            protected.add(sha)
+            if sha not in receipts and len(parents) == 2:
+                prior.add(parents[0])
+        # Only follow consecutive two-parent merges, and stop at the first receipt.
+        prior.difference_update(protected)
+        if not prior:
+            return protected
+        rc, out = _git_output(
+            common_dir,
+            "--no-replace-objects",
+            "rev-list",
+            "--parents",
+            "--no-walk",
+            *prior,
+        )
+    return None
+
+
 def _write_receipts(
     common_dir: Path, latest_sha: str, receipts: dict[str, dict[str, Any]]
 ) -> Path:
+    # A READY PR waits for the lead's merge with its receipt in this shared store, so an unmerged `wt/*` tip is
+    # never evicted by the count (#1217); the cap applies to the rest. Unreadable branch state evicts nothing.
     keys = list(receipts.keys())
     if len(keys) > MAX_STORED_RECEIPTS:
-        for old_key in keys[:-MAX_STORED_RECEIPTS]:
-            receipts.pop(old_key, None)
+        protected = _protected_wt_receipts(common_dir, receipts)
+        if protected is not None:
+            evictable = [k for k in keys if k not in protected and k != latest_sha]
+            for old_key in evictable[: max(0, len(keys) - MAX_STORED_RECEIPTS)]:
+                receipts.pop(old_key, None)
 
     path = _receipt_path(common_dir)
     payload = {"latest": latest_sha, "receipts": receipts}
@@ -660,7 +710,10 @@ def _has_valid_verification_receipt(
         or entry.get("tree_sha") != tree_sha
     ):
         return False
-    ver = entry.get("verification")
+    return _valid_verification(entry, entry.get("verification"))
+
+
+def _valid_verification(entry: dict, ver: Any) -> bool:
     if not isinstance(ver, dict):
         return False
     recorded_at = entry.get("recorded_at")
@@ -711,6 +764,10 @@ def _worktree_plan_id(root: Path) -> str:
 
     The caller's shell can carry a stale PLAN_ID from another checkout, so the file wins.
     """
+    resolver = _receipt_proof().get("worktree_plan_id")
+    if resolver:
+        return resolver(root)
+    # Standalone copies have no adjacent helper and never inherit a review.
     local = root / "mise.local.toml"
     if local.is_file():
         match = PLAN_ID_LINE_RE.search(
@@ -1831,7 +1888,14 @@ def _verify_receipt(
         raise RuntimeError(msg)
     commit_sha, tree_sha = target
 
-    if not _has_valid_review_receipt(common_dir, commit_sha, tree_sha):
+    # A proven merge inherits the review, never a run on a different tree.
+    reviewed = _review_source(repo_root, common_dir, commit_sha)
+    review = (
+        target
+        if reviewed == commit_sha
+        else _resolve_target_commit(repo_root, reviewed)
+    )
+    if not review or not _has_valid_review_receipt(common_dir, *review):
         msg = (
             f"Stage 1 /code-review receipt missing for {commit_sha[:7]} in {repo_root}; "
             "run /code-review:code-review and --record BEFORE --verify."
@@ -1892,7 +1956,7 @@ def _verify_receipt(
 
     initial_receipts = _load_receipts(common_dir)
     initial_recorded_at = str(
-        (initial_receipts.get(commit_sha) or {}).get("recorded_at", "")
+        (initial_receipts.get(reviewed) or {}).get("recorded_at", "")
     )
 
     red_result: dict[str, Any] | None = None
@@ -1965,12 +2029,16 @@ def _verify_receipt(
         msg = f"Verification modified tracked files in {repo_root}; working tree must stay clean after --run."
         raise RuntimeError(msg)
 
+    if reviewed != commit_sha and _resolve_target_commit(repo_root, "HEAD") != target:
+        raise RuntimeError(
+            "HEAD moved while verifying the merged tree; run --verify again."
+        )
     with _receipt_lock(common_dir):
         receipts = _load_receipts(common_dir, locked=False)
-        cur_entry = receipts.get(commit_sha)
+        cur_entry = receipts.get(reviewed)
         if (
             not cur_entry
-            or cur_entry.get("tree_sha") != tree_sha
+            or cur_entry.get("tree_sha") != review[1]
             or str(cur_entry.get("recorded_at", "")) != initial_recorded_at
         ):
             msg = (
@@ -1987,7 +2055,7 @@ def _verify_receipt(
         if isinstance(rec_ns, int) and ver_ns < rec_ns:
             ver_ns = rec_ns
             ver_ts = _format_ns_timestamp(ver_ns)
-        entry["verification"] = {
+        verification = {
             "verified_at": ver_ts,
             "verified_at_unix_ns": ver_ns,
             "proof": clean_proof,
@@ -1995,8 +2063,15 @@ def _verify_receipt(
             "evidence": clean_evidence,
             **({"red_run": red_result} if red_result else {}),
         }
-        receipts[commit_sha] = entry
-        path = _write_receipts(common_dir, commit_sha, receipts)
+        if reviewed == commit_sha:
+            entry["verification"] = verification
+        else:
+            # Keep the original run and one bounded proof for the merged tree.
+            entry["merged_verification"] = dict(
+                verification, commit_sha=commit_sha, tree_sha=tree_sha
+            )
+        receipts[reviewed] = entry
+        path = _write_receipts(common_dir, reviewed, receipts)
     return {
         "repo_root": str(repo_root),
         "receipt_file": str(path),
@@ -2028,55 +2103,338 @@ def _pushed_paths(repo_root: Path, local_sha: str) -> list[str] | None:
     return [line for line in out.splitlines() if line.strip()]
 
 
-def _prepush_review_problems(
-    common_dir: Path, remote_ref: str, tree_sha: str
-) -> list[str]:
-    """The pushed tree needs a pre-push review receipt (tasks/py/prepush_review.py): reviewed with no P0/P1, or not reviewed with a reason."""
-    branch = (
-        remote_ref[len("refs/heads/") :]
-        if remote_ref.startswith("refs/heads/")
-        else remote_ref
+@functools.lru_cache(maxsize=1)
+def _receipt_proof() -> dict:
+    """Only load the proof shipped beside this guard, never from the repo under review."""
+    path = Path(__file__).resolve()
+    if path.parts[-6:] != (
+        "unix",
+        "home",
+        ".gemini",
+        "config",
+        "hooks",
+        "agy-code-review-guard.py",
+    ):
+        return {}
+    helper = path.parents[5] / "tasks/py/pr_ship_receipts.py"
+    return runpy.run_path(str(helper)) if helper.is_file() else {}
+
+
+def _review_source(root: Path, common: Path, head: str) -> str:
+    proof = _receipt_proof()
+    if not proof:
+        return head
+    receipts = proof["load_receipts"](common)
+    return proof["stage_source"](
+        root, receipts, head, os.environ.get("DOTFILES_PR_BASE") or "main"
     )
+
+
+# Before a push the open PR still shows the previous commit. Resolve it by its
+# two branches and bind the owner's comment to the incoming SHA from Git.
+_DISPOSITIONS = """
+query($branch: String!, $base: String!, $endCursor: String) {
+  repository(owner: "ray-manaloto", name: "dotfiles-v2") {
+    ref(qualifiedName: "refs/heads/main") { target { oid } }
+    branch: ref(qualifiedName: $branch) {
+      associatedPullRequests(first: 2, states: OPEN, baseRefName: $base) {
+        nodes {
+          number state isCrossRepository headRefName baseRefName
+          comments(first: 100, after: $endCursor) {
+            nodes {
+              author { __typename login ... on User { databaseId } }
+              body lastEditedAt includesCreatedEdit isMinimized
+            }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+_DISPOSITION = re.compile(
+    r"lead-disposition: ([0-9a-f]{64}) head=([0-9a-f]{40}) pre-existing main-replay=([0-9a-f]{40})\r?\n(.+)",
+    re.DOTALL,
+)
+
+
+def _github_json(deadline: float, endpoint: str, *args: str) -> Any:
+    """Use the same time budget for comment lookup and all main replay proofs."""
+    timeout = deadline - time.monotonic()
+    if timeout <= 0:
+        raise TimeoutError
+    proc = subprocess.run(
+        ["gh", "api", endpoint, "--hostname", "github.com", *args],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=timeout,
+        check=True,
+    )
+    return json.loads(
+        proc.stdout,
+        object_pairs_hook=_strict_json_object,
+        parse_constant=_reject_json_constant,
+    )
+
+
+def _lead_dispositions(branch: str, head: str, blockers: dict[str, str]) -> set[str]:
+    """Read live owner comments only. Never reuse a disposition after edits or deletion."""
+    base = os.environ.get("DOTFILES_PR_BASE") or "main"
+    deadline = time.monotonic() + 15
+    pages = _github_json(
+        deadline,
+        "graphql",
+        "--paginate",
+        "--slurp",
+        "-f",
+        f"query={_DISPOSITIONS}",
+        "-f",
+        f"branch=refs/heads/{branch}",
+        "-f",
+        f"base={base}",
+    )
+    if not isinstance(pages, list) or not pages:
+        raise ValueError
+    proofs: dict[str, set[str]] = {}
+    identity = None
+    for index, page in enumerate(pages):
+        repo = page["data"]["repository"]
+        main = repo["ref"]["target"]["oid"]
+        (pr,) = repo["branch"]["associatedPullRequests"]["nodes"]
+        comments = pr["comments"]
+        if (
+            "errors" in page
+            or not re.fullmatch(r"[0-9a-f]{40}", main)
+            or type(pr["number"]) is not int
+            or (identity is not None and identity != (pr["number"], main))
+            or pr["state"] != "OPEN"
+            or pr["isCrossRepository"] is not False
+            or pr["headRefName"] != branch
+            or pr["baseRefName"] != base
+            or not isinstance(comments["nodes"], list)
+            or comments["pageInfo"]["hasNextPage"] is not (index + 1 < len(pages))
+        ):
+            raise ValueError
+        identity = (pr["number"], main)
+        for comment in comments["nodes"]:
+            # A shared agents App lease cannot attest which agent made the decision.
+            if (
+                comment["author"]
+                != {"__typename": "User", "login": "sortakool", "databaseId": 1428022}
+                or comment["lastEditedAt"] is not None
+                or comment["includesCreatedEdit"] is not False
+                or comment["isMinimized"] is not False
+            ):
+                continue
+            match = _DISPOSITION.fullmatch(comment["body"])
+            if match and match[1] in blockers and match[2] == head and match[4].strip():
+                proofs.setdefault(match[3], set()).add(match[1])
+    cleared = proofs.pop(main, set())
+    for replay, ids in proofs.items():
+        if ids <= cleared:
+            continue
+        # GitHub may have advanced since our last fetch. Ask about the two
+        # immutable commits instead of treating a missing local object as a veto.
+        comparison = _github_json(
+            deadline,
+            f"repos/ray-manaloto/dotfiles-v2/compare/{replay}...{main}?per_page=1",
+        )
+        if "errors" in comparison:
+            raise ValueError
+        if (
+            comparison["base_commit"]["sha"] == replay
+            and comparison["merge_base_commit"]["sha"] == replay
+            and comparison["status"] == "ahead"
+        ):
+            cleared.update(ids)
+    return cleared
+
+
+def _prepush_blockers(entry: dict[str, Any]) -> dict[str, str]:
+    """Neither writer assigns ids. Bind each decision to the complete recorded finding."""
+    findings = entry["findings"]
+    if not isinstance(findings, list):
+        raise ValueError
+    blockers: dict[str, str] = {}
+    for index, finding in enumerate(findings, 1):
+        if (
+            finding["priority"] not in ("P0", "P1", "P2", "P3")
+            or not isinstance(finding["file"], str)
+            or type(finding["line"]) is not int
+            or finding["line"] < 0
+            or not isinstance(finding["title"], str)
+            or not finding["title"].strip()
+        ):
+            raise ValueError
+        if finding["priority"] in ("P0", "P1"):
+            encoded = json.dumps(finding, sort_keys=True, separators=(",", ":"))
+            finding_id = hashlib.sha256(encoded.encode()).hexdigest()
+            if finding_id in blockers:
+                raise ValueError  # indistinguishable findings cannot be waived separately
+            blockers[finding_id] = f"{finding['priority']} finding {index}"
+    if type(entry.get("partial", False)) is not bool:
+        raise ValueError
+    if entry["status"] != "reviewed" and (
+        entry["status"] not in ("not_reviewed", "cap-reached", "blocked-at-cap")
+        or not isinstance(entry.get("reason"), str)
+        or not entry["reason"].strip()
+        or (entry["status"] == "blocked-at-cap" and not blockers)
+    ):
+        raise ValueError
+    return blockers
+
+
+def _restored_at_cap(common_dir: Path, base: str, head: str, tree: str) -> bool:
+    """A legacy cap may have overwritten T's findings with U's when T returned."""
+    if not _commit_exists(common_dir, base, head):
+        raise ValueError
+    rc, history = _git_output(
+        common_dir,
+        "log",
+        "--ancestry-path",
+        "--topo-order",
+        "--format=%H %T %P",
+        "--no-show-signature",
+        f"{base}..{head}",
+    )
+    if rc or not history:
+        raise ValueError
+    # Children precede parents, including on merge paths. A parent with this
+    # tree and a different child proves T -> U -> T. Adjacent T commits are safe.
+    changed_children: set[str] = set()
+    for index, row in enumerate(history.splitlines()):
+        commit, previous, *parents = row.split()
+        if index == 0 and previous != tree:
+            raise ValueError
+        if previous != tree:
+            changed_children.update(parents)
+        elif commit in changed_children:
+            return True
+    return False
+
+
+def _prepush_review_source(root: Path, head: str, tree: str, rounds: list) -> str:
+    """Require an exact tree/base pair or the writer's proven original review."""
+    rc, base = _git_output(
+        root, "merge-base", "--all", "refs/remotes/origin/main", head
+    )
+    if rc or not re.fullmatch("[0-9a-f]{40}", base):
+        raise ValueError
+    current = [r for r in rounds if r["key"] == f"{tree}:{base}"]
+    if not any(r["status"] == "reviewed" for r in current):
+        # As in prepush_review.py, a skip or cap isn't a fresh reviewed round.
+        lookup = _receipt_proof().get("prior_review")
+        prior = lookup(root, head, rounds) if lookup else None
+        if prior:
+            return prior["tree"]
+    return tree if current else ""
+
+
+def _prepush_review_problems(
+    common_dir: Path,
+    remote_ref: str,
+    tree_sha: str,
+    head: str = "",
+    *,
+    root: Path | None = None,
+    check_dispositions: bool = False,
+) -> list[str]:
+    """No receipt state can clear a known P0/P1 on the pushed tree."""
+    branch = remote_ref.removeprefix("refs/heads/")
     path = (
         common_dir
         / "prepush-review"
         / f"{hashlib.sha256(branch.encode()).hexdigest()[:12]}.json"
     )
+    missing = (
+        f"no pre-push review receipt for tree {tree_sha[:7]} although pr:ship ran the review step: "
+        "the branch changed after it; commit, then run `pr:ship` again"
+    )
+    refused = f"the pre-push review of tree {tree_sha[:7]} is not clean"
     try:
-        rounds = json.loads(path.read_text(encoding="utf-8")).get("rounds", [])
-    except (OSError, ValueError, AttributeError):
-        rounds = []
-    if not isinstance(rounds, list):
-        rounds = []
-    mine = [
-        r
-        for r in rounds
-        if isinstance(r, dict) and str(r.get("key", "")).startswith(tree_sha + ":")
-    ]
-    if not mine:
-        return [
-            f"no pre-push review receipt for tree {tree_sha[:7]} although pr:ship ran the review step: the branch changed after it; commit, then run `pr:ship` again"
-        ]
-    last = mine[-1]
-    if (
-        last.get("status") in ("not_reviewed", "cap-reached")
-        and str(last.get("reason", "")).strip()
-    ):
+        data = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=_strict_json_object,
+            parse_constant=_reject_json_constant,
+        )
+        rounds = data["rounds"]
+        if (
+            data["branch"] != branch
+            or data["rounds_unknown"] is not False
+            or not isinstance(rounds, list)
+        ):
+            raise ValueError
+        source = (
+            _prepush_review_source(root, head, tree_sha, rounds)
+            if root is not None
+            else tree_sha
+        )
+        blockers: dict[str, str] = {}
+        capped = set()
+        matched = False
+        for index, entry in enumerate(rounds, 1):
+            tree, base = entry["key"].split(":")
+            if tree != entry["tree"] or not re.fullmatch(
+                r"[0-9a-f]{40}:(?:[0-9a-f]{40}|none)", entry["key"]
+            ):
+                raise ValueError
+            findings = _prepush_blockers(entry)
+            # Reuse qualifies a review, never an exemption. Inspect every
+            # record for both trees, even if a later base has a clean review.
+            if tree not in (tree_sha, source):
+                continue
+            if tree == source:
+                matched = True
+            if entry.get("partial"):
+                # The writer counted more finding headers than it could parse.
+                # No disposition can name the missing findings.
+                return [f"{refused} (partial review needs a complete retry)"]
+            for fid, label in findings.items():
+                blockers[fid] = f"record {index}, {label}"
+            if tree == tree_sha and entry["status"] == "cap-reached":
+                capped.add(base)
+        if any(
+            _restored_at_cap(common_dir, base, head or remote_ref, tree_sha)
+            for base in capped
+        ):
+            return [f"{refused} (unverified restored tree at the round cap)"]
+    except FileNotFoundError:
+        return [missing]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return [f"{refused} (unreadable or invalid receipt or cap history)"]
+    if not matched:
+        return [missing]
+    if not blockers:
         return []
-    blocking = [
-        f
-        for f in last.get("findings") or []
-        if isinstance(f, dict) and f.get("priority") in ("P0", "P1")
+    if not check_dispositions or not re.fullmatch(r"[0-9a-f]{40}", head):
+        return [f"{refused} (open P0/P1)"]
+    cleared: set[str] = set()
+    try:
+        cleared = _lead_dispositions(branch, head, blockers)
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+    ):
+        refused += " (cannot verify GitHub PR dispositions)"
+    return [
+        f"{refused} ({label}). For a pre-existing finding the owner must comment on the open PR with a reason after this first line:\n"
+        f"lead-disposition: {finding_id} head={head} pre-existing main-replay=<main sha>"
+        for finding_id, label in blockers.items()
+        if finding_id not in cleared
     ]
-    if last.get("status") != "reviewed" or blocking:
-        return [
-            f"the pre-push review of tree {tree_sha[:7]} is not clean (open P0/P1 or an unusable receipt)"
-        ]
-    return []
 
 
-def _push_ref_problems(repo_root: Path, common_dir: Path, local_sha: str) -> list[str]:
-    """Why a wt/* head may not be pushed: receipts, review report and Stage 2 for that sha."""
+def _push_ref_problems(
+    repo_root: Path, common_dir: Path, local_sha: str, outgoing: str = ""
+) -> list[str]:
+    """Check the original review and Stage 2 on the actual outgoing tree."""
     rc, tree_sha = _git_output(
         repo_root, "rev-parse", "--verify", f"{local_sha}^{{tree}}"
     )
@@ -2112,14 +2470,17 @@ def _push_ref_problems(repo_root: Path, common_dir: Path, local_sha: str) -> lis
                     f"review report {report['path']} does not name {local_sha}"
                 )
     ver = entry.get("verification")
-    ran_ok = isinstance(ver, dict) and any(
-        isinstance(item, dict) and item.get("exit_code") == 0
-        for item in (ver.get("commands") or [])
+    if outgoing and outgoing != local_sha:
+        target = _resolve_target_commit(repo_root, outgoing)
+        if not target:
+            return [f"cannot resolve the outgoing tree of {outgoing[:7]}"]
+        ver = _receipt_proof()["verification_for_tree"](repo_root, entry, target[1])
+        short = outgoing[:7]
+    commands = ver.get("commands") if isinstance(ver, dict) else None
+    ran_ok = isinstance(commands, list) and any(
+        isinstance(item, dict) and item.get("exit_code") == 0 for item in commands
     )
-    if (
-        not _has_valid_verification_receipt(common_dir, local_sha, tree_sha)
-        or not ran_ok
-    ):
+    if not _valid_verification(entry, ver) or not ran_ok:
         problems.append(
             f"no passing Stage 2 --verify receipt with a --run command for {short} "
             "(evidence alone is not enough to push; a failed --verify records nothing)"
@@ -2289,15 +2650,35 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
             ]
         )
         report_root = _layer_worktree(repo_root, local_ref) if via_stack else repo_root
-        problems += _push_ref_problems(report_root, common_dir, local_sha)
+        allow_main_merge = (
+            via_ship
+            and not via_stack
+            and not upper
+            and (
+                _git_output(repo_root, "symbolic-ref", "-q", "HEAD") == (0, remote_ref)
+            )
+        )
+        source = (
+            _review_source(report_root, common_dir, local_sha)
+            if allow_main_merge
+            else local_sha
+        )
+        problems += _push_ref_problems(report_root, common_dir, source, local_sha)
         if via_ship and os.environ.get(PREPUSH_REVIEW_ENV) == "1":
             rc_t, tree = _git_output(
                 repo_root, "rev-parse", "--verify", f"{local_sha}^{{tree}}"
             )
             problems += (
-                _prepush_review_problems(common_dir, remote_ref, tree)
-                if rc_t == 0
-                else []
+                _prepush_review_problems(
+                    common_dir,
+                    remote_ref,
+                    tree,
+                    root=repo_root if allow_main_merge else None,
+                    head=local_sha,
+                    check_dispositions=True,
+                )
+                if rc_t == 0 and tree
+                else [f"cannot resolve the pre-push review tree of {local_sha[:7]}"]
             )
         if problems:
             rc = 1
@@ -2308,6 +2689,11 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
         else:
             lines.append(
                 f"review-receipts: {name}@{local_sha[:7]} reviewed and verified"
+                + (
+                    f" (review {source}, unchanged PR diff)"
+                    if source != local_sha
+                    else ""
+                )
             )
     return rc, lines
 
@@ -2443,6 +2829,26 @@ def _parse_git_segment(
     return None
 
 
+def _shipping_base(tokens: list[str]) -> str | None:
+    """Distinguish an upper layer from the normal main-targeting ship command."""
+    args = iter(tokens)
+    for value in args:
+        if value in {
+            "--title",
+            "--body-file",
+            "--required",
+            "--author-email",
+            "--wait-timeout",
+            "--max-waits",
+        }:
+            next(args, None)
+        elif value == "--base" or value.startswith("--base="):
+            base = next(args, "") if value == "--base" else value.partition("=")[2]
+            if base != "main":
+                return "refs/remotes/origin/" + base
+    return None
+
+
 def _parse_mise_or_pr_segment(
     tokens: list[str], cwd: Path
 ) -> tuple[str, Path, list[str], str | None, bool] | None:
@@ -2485,7 +2891,7 @@ def _parse_mise_or_pr_segment(
             pos.append(tok)
             j += 1
         if len(pos) >= 2 and pos[0] == "pr" and pos[1] == "ship":
-            return "shipkit pr ship", cwd, ["HEAD"], None, False
+            return "shipkit pr ship", cwd, ["HEAD"], _shipping_base(tokens), False
     if exe == "mise":
         repo_dir = cwd
         i = 1
@@ -2575,7 +2981,13 @@ def _parse_mise_or_pr_segment(
                         j += 1
                         continue
                     if tok in {"ship", "pr:ship", "pr-create", "//repo:pr-create"}:
-                        return f"mise run {tok}", repo_dir, ["HEAD"], None, False
+                        return (
+                            f"mise run {tok}",
+                            repo_dir,
+                            ["HEAD"],
+                            _shipping_base(tokens[j + 1 :]),
+                            False,
+                        )
                     expect_task = False
                 j += 1
     return None
@@ -2641,12 +3053,32 @@ def _check_command(command: str, initial_cwd: Path | None = None) -> dict[str, A
                     "shipkit pr ship",
                 },
             )
-            if changed is not None:
+            upper = bool(
+                base_override
+                and base_override.startswith("refs/remotes/origin/")
+                and base_override != "refs/remotes/origin/main"
+            )
+            if changed is not None and not upper:
                 if not changed:
                     continue
                 if all(_is_doc_path(path) for path in changed):
                     continue
 
+            if base_override in (
+                None,
+                "",
+                "main",
+                "origin/main",
+                "refs/remotes/origin/main",
+            ):
+                source = _review_source(repo_root, common_dir, target_sha)
+                if source != target_sha:
+                    problems = _push_ref_problems(
+                        repo_root, common_dir, source, target_sha
+                    )
+                    if problems:
+                        return _deny("code-review-guard: " + "; ".join(problems))
+                    continue
             if not _has_valid_review_receipt(common_dir, target_sha, target_tree_sha):
                 return _deny(
                     f"code-review-guard (code-review-protocol.md): '{op_label}' requires Stage 1 "
@@ -3139,6 +3571,10 @@ def _run_stop_hook(payload: dict[str, Any]) -> dict[str, Any]:
         sha, tree_sha = target
         changed = _changed_files(r_root, sha)
         if changed and not all(_is_doc_path(p) for p in changed):
+            source = _review_source(r_root, common_dir, sha)
+            if source != sha:
+                reasons.extend(_push_ref_problems(r_root, common_dir, source, sha))
+                continue
             if not _has_valid_review_receipt(common_dir, sha, tree_sha):
                 reasons.append(
                     f"Unpushed commit {sha[:7]} in {r_root} has non-doc changes without Stage 1 --record."
@@ -3454,6 +3890,7 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
     assert not _is_doc_path("Docs/SKILL.MD") and not _is_doc_path("a/../.claude/x.md")
     assert not _is_doc_path(".github/copilot-instructions.md")
     assert not _is_doc_path("AGENTS.override.md")
+    assert not _is_doc_path("REVIEW.md")
     assert not _is_doc_path("x\\.agents\\a.md")
     assert _repo_relative(Path("/nonexistent-root/.claude/w/docs/a.md")) == Path("a.md")
     # A non-repo base keeps these independent of the cwd self-check runs from.

@@ -4,7 +4,7 @@ unblocks: [ctr-mac/*]
 Why: ctr-mac lock-step is HELD (since 2026-12-03) because a per-merge Mac build filled the disk on Dec 2 (mac-disk-incident section 10). G6 (#529) narrowed image inputs, but the lead's `git grep` of tasks/container, tasks/sync, tasks/py/lockstep* and host tasks found NO free-space guard in the build path. The G6 brief (brief-g6-ctr-mac-no-rebuild.md) required one.
 Build: before ANY ctr-mac (Mac) docker buildx build, require >= 40 GiB free on the Docker/data volume; abort a running build if free space drops under 25 GiB. Reuse the existing mac-disk-guard (#463) code, do not build a second one. Red first: a unit test with a stubbed free-space reading (39 GiB refuses, 41 GiB proceeds, mid-build 24 GiB aborts). Keep ctr-pc unchanged. Clears: ctr-mac 4 held cells (after the hold is lifted).
 Do NOT lift the hold (`sync:hold --off`): the lead runs the manual rebuild below while held, then lifts the hold and watches one lock-step sync for no per-merge buildx and re-holds if it rebuilds.
-Rules: merge main, never rebase; gates via gate:slot / gate:pc; pr:ship to READY; the lead merges.
+Rules: merge main, never rebase; gates via `gate:slot` and `pr:ship-gates` per task-agent-brief step 4; pr:ship to READY; the lead merges.
 
 ## Added scope (lead, retro-2026-12-06-after-launcher.md, 17:5x)
 

@@ -1,5 +1,6 @@
 cases:
   - name: pr-36
+    split: test
     base: be6ba24bf96308dcf0b13b014d0280fb35ec17cd
     head: 06233640b7213608f9c5af97d53b8272809e2048
     expected_findings:
@@ -10,6 +11,7 @@ cases:
         failure_scenario: '`codex plugin add` hangs and is killed with SIGKILL; the log line reads `codex plugin add x: rc=-9`, the filter misses it, and sync exits 0 while the plugin is missing.'
     source: fixed in PR 37
   - name: pr-578
+    split: test
     base: b9bd52c352d44255b3b67180ee9d75c2808d775a
     head: ea816e250cfe0f951cba87c2138e29d525ebb8a6
     expected_findings:
@@ -171,6 +173,7 @@ cases:
         failure_scenario: A stopped round fails to remove container `iris` and exits 1. Its parent reports 143, so the service reports a clean stop.
     source: fixed in PR 524
   - name: pr-479
+    split: test
     base: 690ef16311ad0426460f44793dcfdb76459c8ec2
     head: d7c71300a75ebb650372051351fbf1eb4bc672c4
     expected_findings:
@@ -247,6 +250,7 @@ cases:
         failure_scenario: A VM worktree lands a change while both runner locks are free. The VM starts a runner and writes its own dirty marker. The lead host then starts another runner for the same merge.
     source: 'fixed in PR 952 (issue #940)'
   - name: pr-951
+    split: test
     base: f496b49b3617c1005ae428a29271a97101417a1e
     head: e6fafff0635371bd54e959b4a82d7b507f2c3d7d
     expected_findings:
@@ -272,6 +276,7 @@ cases:
     expected_findings: []
     source: healthy; later commits checked to origin/main 0e0e147a
   - name: pr-917
+    split: test
     base: 7215681540af1e99c73d25d7823d653443b29647
     head: c5faf3f6da345024bf52d5dbef98cf806123b357
     expected_findings: []
@@ -292,11 +297,13 @@ cases:
     expected_findings: []
     source: healthy; later commits checked to origin/main 0e0e147a
   - name: pr-935
+    split: test
     base: fa17b2bfd847cc83bfde39783b0f3b1477c0284d
     head: 24eb8dd7cdf039195eb27c06345a67c56802ec77
     expected_findings: []
     source: healthy; later commits checked to origin/main 0e0e147a
   - name: pr-942
+    split: test
     base: 9a33150669c0fec7c4a28d8f5feabf383138a735
     head: 5a9c9b0bd4c826d70b7567c3394d3f589ff4baf5
     expected_findings: []
@@ -313,6 +320,7 @@ cases:
     source: healthy; later commits checked to origin/main 0e0e147a
 
   - name: pr-519
+    split: test
     base: 0e74ea4ee232ab694e448f240ad7f545dbf256ac
     head: 931ad25ba33ea0901f6a8afd34bd260cd7fd5066
     expected_findings:
@@ -323,6 +331,7 @@ cases:
         failure_scenario: An idle guest named guest-a is never recreated, and the policy change stays unapplied.
     source: fixed in PR 530
   - name: pr-100
+    split: test
     base: 23c9988ac87627a797013d7d20773dd164fb6801
     head: 99961b87567eac041ee9fb797c8f0da60f02af02
     expected_findings:
@@ -333,6 +342,7 @@ cases:
         failure_scenario: Another process on the hub reads the key and copies the Mac's SSH private key out with one ssh command.
     source: fixed in PR 223
   - name: pr-288
+    split: test
     base: ac4a62a893e16392a2cf50d69a076b6cd05e9fb6
     head: 52aec08112013370051e57d83bf89d8bc663b957
     expected_findings:
@@ -343,6 +353,7 @@ cases:
         failure_scenario: A span named 'GET /deploy?token=ghp_aaaa…' with zero span events is stored with the token visible.
     source: fixed in PR 317
   - name: pr-461
+    split: test
     base: 82aed0f6f2fff3a6701df1f7d2ceda953cfabc26
     head: 8736ccb556cc7142cd5b9ba4bc0b8487285bbf4f
     expected_findings:
@@ -353,6 +364,7 @@ cases:
         failure_scenario: The volume reaches 100%, writing free.txt fails with ENOSPC, and the new snapshot folder stays empty.
     source: fixed in PR 463
   - name: pr-509
+    split: test
     base: 89e5d2c4b93041d7451d292411464a07b57c2815
     head: cd23f219c81640a6ccbeb77cbba303cfe097ed57
     expected_findings: []

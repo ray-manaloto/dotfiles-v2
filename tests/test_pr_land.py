@@ -2,6 +2,8 @@ import importlib.machinery
 import json
 import os
 import runpy
+import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -144,13 +146,23 @@ def _copy_shipkit_hooks(dest_repo: Path) -> None:
         "no-tabs",
         "no-herdr",
         "plan-close",
+        "watch-land",
+        "watch-disabled",
+        "watch-live",
+        "watch-process",
+        "watch-after-lead",
+        "watch-no-review",
+        "watch-doctor-fails",
     ],
 )
 def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
+    watch = case.startswith("watch-")
+    close_plan = case == "plan-close" or watch
     ahead = case == "ahead"
-    doctor_fails = case == "doctor-fails"
+    doctor_fails = case in {"doctor-fails", "watch-doctor-fails"}
     dot_drift = case in {"dotfiles-drift", "self-resume"}
     self_land = case.startswith("self-")
+    resume = case in {"self-resume", "self-notify", "self-sync-retry"}
     origin = tmp_path / "origin"
     main = tmp_path / "main"
     feature = tmp_path / "feature"
@@ -190,7 +202,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         ).strip()
 
     git("init", "-q", "-b", "main", str(origin))
-    if case == "plan-close":
+    if close_plan:
         # The landed plan is copied into main, so keep it out of the fixture commit.
         (origin / ".gitignore").write_text(".planning/\n", encoding="utf-8")
     # The merged main still lists a shipped path as Remaining: pr:land surfaces the drift.
@@ -238,12 +250,28 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         "- [ ] Work. **Remaining:** `tasks/env/quota`.\n", encoding="utf-8"
     )
     git("-C", str(origin), "add", ".shipkit.toml", "ROADMAP.md", "tasks")
-    if case == "plan-close":
+    if close_plan:
         git("-C", str(origin), "add", ".gitignore")
-    git("-C", str(origin), "commit", "-q", "-m", "Merged PR")
+    if watch:
+        git("-C", str(origin), "commit", "-q", "-m", "Before merge")
+        git("clone", "-q", str(origin), str(main))
+        git("-C", str(origin), "commit", "-q", "--allow-empty", "-m", "Merged PR")
+        git("-C", str(main), "fetch", "-q", "origin")
+    else:
+        git("-C", str(origin), "commit", "-q", "-m", "Merged PR")
+        git("clone", "-q", str(origin), str(main))
     merged = git("-C", str(origin), "rev-parse", "HEAD")
-    git("clone", "-q", str(origin), str(main))
-    git("-C", str(main), "worktree", "add", "-q", "-b", "wt/fixture", str(feature))
+    git(
+        "-C",
+        str(main),
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "wt/fixture",
+        str(feature),
+        merged,
+    )
     with (main / ".git/info/exclude").open("a") as exclude:
         exclude.write("\nmise.local.toml\n")
     (feature / "mise.local.toml").write_text('[env]\nPLAN_ID = "fix-land-test"\n')
@@ -321,7 +349,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
     ]
     # Launch outside the target and change into a subdirectory after launch.
     tabs[1]["cwd"] = str(main)
-    inside = self_land or case in {"busy-tab", "force-live-tabs"}
+    inside = self_land or case in {"busy-tab", "force-live-tabs", "watch-live"}
     nested = feature / "tasks"
     detail = {
         "address": "t2",
@@ -398,7 +426,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
     env.pop("HERDR_TERMINAL", None)
     env.pop("SHIPKIT_LAND_PARENT", None)
     env.pop("usage_force_live_tabs", None)
-    if case == "self-no-learn":
+    if case in {"self-no-learn", "watch-no-review"}:
         reviews.write_text("")
     if self_land:
         env["HC_TERMINAL_ID"] = "t2"
@@ -415,7 +443,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
     if case == "force-live-tabs":
         env["usage_force_live_tabs"] = "true"
     plan_scripts = home / ".agents/skills/planning-with-files/scripts"
-    if case == "plan-close":
+    if close_plan:
         # The writer is stubbed (host state is doctor pwf-plan-close's job); this pins the
         # land-post wiring: shipkit's SHIPKIT_* env reaches plan_close before the plan copy.
         (main / "tasks/py/plan_close.py").write_bytes(
@@ -450,6 +478,10 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         (plan_dir / "progress.md").write_text("# Progress\n")
         (plan_dir / ".attestation").write_text("0" * 64 + "\n")
 
+    if watch:
+        _watch_fixture(case, main, feature, bin_dir, env, local_head, merged, git)
+        return
+
     result = subprocess.run(
         ["bash", str(feature / "tasks/pr/land")],
         cwd=feature,
@@ -471,7 +503,10 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         return
     if self_land:
         result_dir = tmp_path / "state/dotfiles-v2/land"
-        record = json.loads((result_dir / "1.json").read_text())
+        journal = result_dir / "1.json"
+        # A refusal during --print-self-tab precedes journal creation.
+        assert journal.is_file(), (result.returncode, result.stderr)
+        record = json.loads(journal.read_text())
         trace = (result_dir / "1.log").read_text()
         if case == "self-auth-fails":
             assert result.returncode and record["status"] == "failed"
@@ -486,7 +521,7 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
                     text=True,
                 )
                 assert retry.returncode and feature.exists() and not stopped.exists()
-                current = json.loads((result_dir / "1.json").read_text())
+                current = json.loads(journal.read_text())
                 assert ("--force-live-tabs" in current["args"]) == (force == "true")
             return
         if case == "self-launch-fails":
@@ -494,8 +529,9 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
             assert record["status"] == "failed" and record["error"] in trace
             assert "report lead failed" in hc_log.read_text()
             return
-        if case in {"self-resume", "self-notify", "self-sync-retry"}:
-            assert result.returncode and not feature.exists(), (record, trace)
+        if resume:
+            assert result.returncode, trace
+            assert not feature.exists(), trace
             if case == "self-resume":
                 assert record["status"] == "failed" and "dotfiles not in sync" in trace
                 assert "report lead failed" in hc_log.read_text()
@@ -519,17 +555,17 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
                 )
                 assert result.returncode == 0, result.stderr
             assert hc_log.read_text().count("kill t2") == 1
-            record = json.loads((result_dir / "1.json").read_text())
+            record = json.loads(journal.read_text())
             assert record["status"] == "success" and not record.get(
                 "notification_error"
             )
-            assert "report lead success" in hc_log.read_text()
-            return
-        assert record["status"] == "success", (record, trace)
-        assert record["learn_verified"] and "Starting land #1" in trace
+            assert record["sync_triggered"]
+        else:
+            assert record["status"] == "success", (record, trace)
+            assert record["learn_verified"] and "Starting land #1" in trace
+            result.stdout += trace
+            result.stderr += trace
         assert "report lead success" in hc_log.read_text()
-        result.stdout += trace
-        result.stderr += trace
 
     assert git("-C", str(main), "rev-parse", "HEAD") == local_head
     assert git("-C", str(main), "rev-parse", "origin/main") == merged
@@ -552,6 +588,9 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         assert set(receipt["targets"]) == {"mac", "pc", "ctr-pc", "ctr-mac", "vm"}
         if case in {"self-land", "in-sync"}:
             assert receipt["targets"]["ctr-pc"]["status"] == "held"
+        if resume:
+            # The resume can return while the detached sync still owns the fixture.
+            return
     if ahead:
         assert not lockstep_state.exists()  # a refused land triggers nothing
         assert result.returncode == 3, result.stdout + result.stderr
@@ -609,6 +648,144 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
             )
             plan_text = (kept / "task_plan.md").read_text(encoding="utf-8")
             assert plan_text.count("**Status:** complete") == 2, plan_text
+
+
+def _watch_fixture(case, main, feature, bin_dir, env, before, merged, git):
+    """Real Git, watcher, Shipkit and land hooks. Only the host services and GitHub are fixtures."""
+    assert before != merged
+    env["DOTFILES_SYNC_WATCH_LAND"] = "0" if case == "watch-disabled" else "1"
+    # Restrict the watcher's process inventory to its real PID. Other gate users may
+    # have non-dumpable processes whose /proc links cannot be read. Keep the normal
+    # ps fixture for Shipkit and read the watcher's actual cwd via /proc or lsof.
+    ps = shutil.which("ps", path=env["PATH"])
+    assert ps
+    (bin_dir / "ps").write_text(
+        "#!/bin/sh\n"
+        'if [ "$*" = "-axo pid=,uid=,stat=" ]; then\n'
+        '  echo "$PPID $(id -u) S"; exit 0\nfi\n'
+        f'exec {shlex.quote(ps)} "$@"\n'
+    )
+    (bin_dir / "ps").chmod(0o755)
+    if sys.platform == "darwin":
+        lsof = shutil.which("lsof", path=env["PATH"])
+        assert lsof
+        (bin_dir / "lsof").write_text(
+            f'#!/bin/sh\nexec {shlex.quote(lsof)} -p "$PPID" "$@"\n'
+        )
+        (bin_dir / "lsof").chmod(0o755)
+    node = {
+        "number": 1,
+        "headRefName": "wt/fixture",
+        "headRefOid": merged,
+        "state": "MERGED",
+        "baseRefName": "main",
+        "isCrossRepository": False,
+        "mergeCommit": {"oid": merged},
+        "commits": {"nodes": [{"commit": {"committedDate": "1970-01-01T00:00:00Z"}}]},
+    }
+    repo = {
+        "nameWithOwner": "ray-manaloto/dotfiles-v2",
+        "b0": {"nodes": [node], "pageInfo": {"hasNextPage": False}},
+    }
+    response = json.dumps({"data": {"repository": repo}})
+    scoped = bin_dir / "shipkit-land-gh"
+    scoped.write_text(
+        '#!/bin/sh\nif [ "$1 $2" = "api graphql" ]; then\n'
+        f"  printf '%s\\n' '{response}'; exit 0\nfi\n"
+        'exec gh "$@"\n'
+    )
+    calls = main.parent / "land-calls"
+    mise = bin_dir / "mise"
+    mise.write_text(
+        "#!/bin/sh\n"
+        f'if [ "$1 $2" = "which shipkit" ]; then echo "{env["DOTFILES_SHIPKIT_BIN"]}"; exit 0; fi\n'
+        'if [ "$3 $4" = "run pr:land" ]; then\n'
+        f'  test "$2" = "{main}" && test "$5 $6" = "--pr 1" && test "$#" = 6 || exit 23\n'
+        '  test -z "${usage_force_live_tabs:-}${usage_skip_learn_check:-}${HC_TERMINAL_ID:-}${SHIPKIT_LAND_PARENT:-}" || exit 24\n'
+        f'  echo land >> "{calls}"\n'
+        '  cd "$DOTFILES_CALLER_DIR" || exit 25\n'
+        '  export usage_pr="$6"; exec bash "$2/tasks/pr/land"\nfi\n' + mise.read_text()
+    )
+    state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2"
+    # Run the existing lead path first in the no-op case. No watcher has claimed the PR yet.
+    if case == "watch-after-lead":
+        subprocess.run(
+            ["bash", str(LAND)], cwd=feature, env=env, capture_output=True, check=True
+        )
+        assert _wait_for_lockstep_receipt(state / "lockstep")["sha"] == merged
+        assert not feature.exists()
+    start = git("-C", str(main), "rev-parse", "HEAD")
+    assert start == (merged if case == "watch-after-lead" else before)
+    present = feature.is_dir()
+    (state / "lockstep").mkdir(parents=True, exist_ok=True)
+    (state / "lockstep/last-success.json").write_text(json.dumps({"sha": merged}))
+    # Even a previous observation of this head must retry a formerly occupied worktree.
+    (state / "events").mkdir(exist_ok=True)
+    (state / "events/sync-watch.json").write_text(json.dumps({"seen_sha": merged}))
+    env.update(
+        HC_TERMINAL_ID="t2",
+        SHIPKIT_LAND_PARENT="t2",
+        usage_force_live_tabs="true",
+        usage_skip_learn_check="true",
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(REPO_ROOT / "tasks/py/sync_watch.py"),
+            "--root",
+            str(main),
+            "--land-merged",
+        ],
+        cwd=feature / "tasks" if case == "watch-process" else main,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if present and not feature.exists():
+        assert _wait_for_lockstep_receipt(state / "lockstep")["sha"] == merged
+    doctor_failed = case == "watch-doctor-fails"
+    assert result.returncode == int(doctor_failed), (result.stdout, result.stderr)
+    retained = case in {
+        "watch-disabled",
+        "watch-live",
+        "watch-process",
+        "watch-no-review",
+    }
+    end = git("-C", str(main), "rev-parse", "HEAD")
+    assert end == (before if retained else merged)
+    assert (
+        feature.exists()
+        == bool(git("-C", str(main), "branch", "--list", "wt/fixture"))
+        == retained
+    )
+    assert (calls.read_text().splitlines() if calls.exists() else []) == (
+        ["land"] if case == "watch-land" or doctor_failed else []
+    )
+    assert not (state / "land/1.json").exists()
+    notice = state / "land/1.watch.md"
+    assert notice.exists() == (case == "watch-no-review" or doctor_failed)
+    if doctor_failed:
+        assert "pr:land exited 1" in notice.read_text()
+    if retained:
+        assert not (main / ".planning").exists()
+        if case == "watch-disabled":
+            assert (state.parent / "agy-learn/reviews.jsonl").read_text()
+        elif case in {"watch-live", "watch-process"}:
+            assert "live" in result.stdout
+        else:
+            assert "Missing current post-task-learn review" in notice.read_text()
+            assert not (state.parent / "agy-learn/reviews.jsonl").read_text()
+    else:
+        kept = main / ".planning/fix-land-test"
+        assert (kept / "task_plan.md").read_text().count("**Status:** complete") == 2
+        assert (kept / "progress.md").read_text().count("Landed: PR #1") == 1
+    sys.stdout.write(
+        f"{case} main={start[:10]}->{end[:10]} merged={merged[:10]} worktree={present}->{feature.is_dir()} "
+        f"branch={'present' if retained else 'absent'} watcher-lands={int(calls.exists())} notice={notice.exists()} rc={result.returncode}\n"
+    )
 
 
 # The fake mise treats main's .venv as fresh while uv.lock + pyproject.toml match the stamp its last
@@ -738,7 +915,7 @@ def test_pr_land_syncs_stale_venv(
     calls = log.read_text(encoding="utf-8").splitlines()
     clean = " venv= root="
     assert calls[0] == "deps uv --explain" + clean, calls
-    synced_line = "uv.lock or pyproject.toml changed; synced main's .venv"
+    synced_line = "main's .venv was stale; synced it"
     assert ("deps uv" + clean in calls) is (expect != "fresh"), calls
     assert (synced_line in result.stdout) is (expect == "synced"), out
     if expect == "synced":

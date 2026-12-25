@@ -15,7 +15,13 @@ if [[ -n ${DOTFILES_PR_SHIP_ORIGINAL_PATH:-} ]]; then
 	PATH=${DOTFILES_PR_SHIP_ORIGINAL_PATH}
 	export PATH
 fi
-unset DOTFILES_PR_SHIP DOTFILES_PR_BASE DOTFILES_GATE_SHIP_HELD
+# Under pr:ship the inherited gate lane also covers the push that follows, so the remote path keeps it; a standalone
+# run frees it once the Mac-local legs finish (local_gate_receipt.release_lane_for_remote_wait).
+if [[ -n ${DOTFILES_PR_SHIP:-} ]]; then
+	export DOTFILES_GATE_KEEP_LANE=1
+fi
+# Keep the target branch for the gate receipt. Upper layers require the exact head.
+unset DOTFILES_PR_SHIP DOTFILES_GATE_SHIP_HELD DOTFILES_OWNER_PUSH
 unset DOTFILES_PR_SHIP_ORIGINAL_PATH DOTFILES_PR_SHIPKIT_PID DOTFILES_PR_SHIP_REPO
 unset DOTFILES_PR_SHIP_BRANCH DOTFILES_PR_SHIP_REAL_GIT DOTFILES_PR_SHIP_ADAPTER_DIR
 unset DOTFILES_DRAFT_PARENT DOTFILES_DRAFT_GIT DOTFILES_DRAFT_GH DOTFILES_DRAFT_ADAPTER DOTFILES_DRAFT_HEAD

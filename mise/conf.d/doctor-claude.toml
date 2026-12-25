@@ -13,10 +13,10 @@ run = "python3 -I -B tasks/py/doctor_checks.py claude-where-line"
 hint = "Keep each key in one fragment (assets/claude/env-common.json.tera owns the cap and PLUGIN_DIRS, settings-common.json owns statusLine), then `mise dot apply`. Details: `mise run doctor:explain claude-where-line`."
 
 [doctor.checks.claude-model-routing]
-description = "Managed and live Claude settings set the advisor to Fable (advisorModel) and every subagent's default model to Sonnet (env CLAUDE_CODE_SUBAGENT_MODEL)"
+description = "Managed Claude settings default to Opus with medium effort per model (modelSettings for Opus, Sonnet and Fable) and subagents to Opus (env CLAUDE_CODE_SUBAGENT_MODEL, no _FORCE); managed and live settings carry no advisorModel and no top-level effortLevel"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py claude-model-routing"
-hint = "Set advisorModel=fable and env.CLAUDE_CODE_SUBAGENT_MODEL=sonnet in unix/home/.config/mise/assets/claude/settings-common.json, then `mise dot apply`. A subagent definition's own `model:` or the Agent tool's model parameter still wins over the env var. Details: `mise run doctor:explain claude-model-routing`."
+hint = "Fix unix/home/.config/mise/assets/claude/settings-common.json (model=opus; modelSettings effortLevel=medium for claude-opus-5-5, claude-sonnet-5-5 and claude-fable-5-2; env.CLAUDE_CODE_SUBAGENT_MODEL=opus; no advisorModel, top-level effortLevel or CLAUDE_CODE_SUBAGENT_MODEL_FORCE), then `mise dot apply` (its pre-dotfiles hook removes a live advisorModel=fable and effortLevel=medium; remove any other value by hand, or pick No advisor in /advisor). A `/model` or `/effort` pick is not checked live. See docs/harness-config.md (Choosing a model). Details: `mise run doctor:explain claude-model-routing`."
 
 [doctor.checks.claude-marketplace-validate]
 description = "Every declared Claude marketplace's cached manifest passes `claude plugin validate --strict --json` at its live install location; manifest errors fail (recorded upstream debt prints WARN), warnings/advice print WARN; SKIP when claude is absent"

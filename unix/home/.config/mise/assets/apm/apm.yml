@@ -1,0 +1,6 @@
+name: dotfiles-v2-apm
+version: 1.0.0
+description: User-global apm plugin, skill, and uniform MCP catalog for dotfiles-v2
+dependencies:
+  apm:
+    - ray-manaloto/skills/catalog#v1.1.0

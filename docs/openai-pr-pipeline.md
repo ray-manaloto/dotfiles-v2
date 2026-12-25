@@ -1,8 +1,11 @@
 # OpenAI PR review and autofix
 
-The pipeline reviews same-repository public PRs targeting `main` when they
-open, reopen, or receive a push. Documentation-only changes and fork PRs
-skip automatic review. A new head cancels the previous review. Manual review
+The pipeline reviews ready, same-repository public PRs targeting `main` when
+they open, leave draft, or receive a push. Documentation-only changes and
+fork PRs skip automatic review. D61 excludes PRs authored by the mise upgrade
+App, even when a human pushes to the branch. `pr:finish` skips its fallback
+for these PRs and manual dispatch stops before collecting patches.
+A new head cancels the previous review. Manual review
 remains available from the default branch, including explicit private opt-in.
 GitHub loads both automatic workflows from the trusted base on `main` through
 `pull_request_target`.

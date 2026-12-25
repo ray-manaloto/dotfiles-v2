@@ -43,7 +43,63 @@ def test_finished_head_over_stale_pr_is_reshippable(repo: dict) -> None:
         str(repo["wt"]), repo["main"], runner=runner_for(repo["prs"])
     )
     assert reasons == []
-    assert facts["pr"] == {"number": 607, "head": repo["pr_head"]}
+    assert facts["pr"] == {"number": 607, "head": repo["pr_head"], "base": "main"}
+
+
+@pytest.mark.parametrize(
+    "pin",
+    [
+        None,
+        '[env]\nPLAN_ID = "p"\n',
+        "[tools]\nPLAN_ID='wrong'\n[env]\nPLAN_ID='p' # pin\n",
+    ],
+)
+def test_reship_uses_original_evidence_but_binds_the_merged_head(
+    repo, monkeypatch, pin
+):
+    main, wt = repo["main"], repo["wt"]
+    with (repo["common"] / "info/exclude").open("a") as exclude:
+        exclude.write("mise.local.toml\n")
+    if pin:
+        (wt / "mise.local.toml").write_text(pin)
+    git(main, "update-ref", "refs/remotes/origin/wt/parent", "HEAD")
+    (main / "notes.txt").write_text("independent\n")
+    git(main, "add", "notes.txt")
+    git(main, "commit", "-q", "-am", "main moved")
+    git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(wt, "merge", "-q", "-m", "merge main", "origin/main")
+    monkeypatch.setenv("PLAN_ID", "different-caller")
+    # agents:launch loads the same stream reader with stdlib Python 3.9.
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    missing = check(repo)
+    assert len(missing) == 1 and "Stage 2" in missing[0]
+    ledger = repo["common"] / "agy-code-review-receipt.json"
+    data = json.loads(ledger.read_bytes())
+    record = data["receipts"][repo["head"]]
+    record["merged_verification"] = dict(
+        record["verification"],
+        tree_sha=git(wt, "rev-parse", "HEAD^{tree}"),
+        commit_sha=git(wt, "rev-parse", "HEAD"),
+    )
+    ledger.write_text(json.dumps(data))
+    reasons, facts = pr_reship.check(str(wt), main, runner=runner_for(repo["prs"]))
+    assert reasons == []
+    assert facts["head"] == git(wt, "rev-parse", "HEAD") != repo["head"]
+    # The new notes file belongs to the PR against wt/parent, but not against main.
+    for target in ("wt/parent", "origin/main", None):
+        row = dict(repo["prs"][0], baseRefName=target)
+        reasons, facts = pr_reship.check(str(wt), main, runner=runner_for([row]))
+        assert reasons
+        assert not facts["stage1"] and not facts["stage2"] and not facts["gate"]
+    (wt / "g").write_text("uncommitted\n")
+    dirty = check(repo)
+    assert len(dirty) == 1 and "not clean" in dirty[0]
+    (wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "other"\n')
+    (wt / "g").write_text("fixed\n")
+    assert len(check(repo)) == 2
+    (wt / "g").write_text("changed\n")
+    git(wt, "commit", "-q", "-am", "unreviewed")
+    assert len(check(repo)) == 3
 
 
 def test_every_missing_precondition_is_named(repo: dict) -> None:
@@ -140,6 +196,16 @@ def test_cli_dry_run_and_direct_run_refusal(repo: dict, tmp_path: Path) -> None:
     assert "run pr:ship --skip-local-gates" in proc.stdout
     proc = _cli(repo, tmp_path, "--dry-run", trusted=str(tmp_path))
     assert proc.returncode == 2 and "dotfiles-sanctioned pr:reship" in proc.stderr
+
+
+def test_reship_forwards_an_open_pr_target_with_exact_receipts(repo, tmp_path):
+    repo["prs"][0]["baseRefName"] = "wt/parent"
+    proc = _cli(repo, tmp_path, "--dry-run", trusted=str(REPO))
+    assert proc.returncode == 0, proc.stderr
+    assert "--base wt/parent" in proc.stdout
+    del repo["prs"][0]["baseRefName"]
+    proc = _cli(repo, tmp_path, "--dry-run", trusted=str(REPO))
+    assert proc.returncode == 2 and "target" in proc.stderr
 
 
 def test_cli_exit_2_lists_reasons(repo: dict, tmp_path: Path) -> None:

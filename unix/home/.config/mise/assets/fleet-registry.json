@@ -14,6 +14,7 @@
     "psi_mem_max": 25,
     "mem_level_max": 4,
     "cpu_available_min": 8,
+    "mem_available_min": 15,
     "load_factor": 2
   },
   "workloads": [

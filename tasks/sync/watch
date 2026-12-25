@@ -3,6 +3,7 @@
 #USAGE flag "--fallback" help="Also retrigger when the last all-target sync still differs from main (retry and missed-check safety net)"
 #USAGE flag "--force" help="Trigger a sync regardless of state"
 #USAGE flag "--scheduled" help="Cron run: only on the Mac host; skips (exit 0) on Linux, dev containers and the VM"
+#USAGE flag "--land-merged" help="Request a scheduled Mac land only if DOTFILES_SYNC_WATCH_LAND=1 (off by default)"
 #USAGE flag "--dry-run" help="Print the decision; emit and trigger nothing"
 # Producer for the reusable event stream: subscribe via tail -F events.jsonl or hooks (tasks/py/event_source.py).
 set -euo pipefail
@@ -15,6 +16,13 @@ if [[ ${usage_scheduled:-false} == "true" ]]; then
 fi
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 args=(--root "${root}")
+if [[ ${usage_land_merged:-false} == "true" ]]; then
+	[[ ${usage_scheduled:-false} == "true" ]] || {
+		echo "sync:watch: --land-merged requires --scheduled" >&2
+		exit 2
+	}
+	[[ "$(sysctl -n kern.hv_vmm_present 2>/dev/null || true)" == "0" ]] && args+=(--land-merged)
+fi
 [[ ${usage_fallback:-false} == "true" ]] && args+=(--fallback)
 [[ ${usage_force:-false} == "true" ]] && args+=(--force)
 [[ ${usage_dry_run:-false} == "true" ]] && args+=(--dry-run)

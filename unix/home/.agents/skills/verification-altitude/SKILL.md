@@ -101,7 +101,7 @@ point here instead of restating the rules.
 
 ## 8. Enforcement: checks and the reviewer agent
 
-Two enforcers ride this policy in OpenCode sessions:
+Two enforcers back this policy in every harness:
 
 - Machine: `check-canaries` and `test-altitude` hk steps (pre-commit / check),
   plus every project doctor row.

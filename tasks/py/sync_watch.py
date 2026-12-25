@@ -1,6 +1,7 @@
 """Event-driven trigger for the D20 lock-step sync: notice a new `main`, emit an event, start `sync:all --trigger`.
 
-One short check per invocation (a pitchfork cron job or `sync:now` runs it); it holds no loop and sleeps never.
+One check per invocation (a pitchfork cron job or `sync:now` runs it). The scheduled Mac check
+can also land one merged worktree on an idle tick if explicitly enabled (off by default).
 `git ls-remote` reads the public remote anonymously over https (no token, no ssh agent). Producer side only: it emits `dev.dotfiles-v2.main.changed`
 through `event_source.emit` (log plus hooks) and leaves every consumer to subscribe there.
 
@@ -108,7 +109,9 @@ def write_state(path: Path, state: dict) -> None:
     os.replace(tmp, path)
 
 
-def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
+def check(
+    root: Path, ref: str, mode: str, dry_run: bool, *, land_merged: bool = False
+) -> int:
     edir = event_source.events_dir()
     lock = os.open(edir / "sync-watch.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
@@ -162,7 +165,8 @@ def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
                     "--ref",
                     ref,
                     "--sha",
-                    sha,
+                    # sync:now must run even at a covered tip.
+                    "" if mode == "force" else sha,
                 ],
                 check=False,
                 timeout=120,
@@ -179,6 +183,10 @@ def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
         event is not None
     ):  # subscribers run after the sync is started, bounded and detached from our pipes
         event_source.run_hooks(event)
+    if land_merged and mode == "event" and ref == "main" and not trigger:
+        import sync_land
+
+        return sync_land.sweep(root)
     return rc
 
 
@@ -190,10 +198,17 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--fallback", action="store_true")
     mode.add_argument("--force", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--land-merged", action="store_true")
     args = parser.parse_args(argv)
     chosen = "force" if args.force else "fallback" if args.fallback else "event"
     try:
-        return check(Path(args.root), args.ref, chosen, args.dry_run)
+        return check(
+            Path(args.root),
+            args.ref,
+            chosen,
+            args.dry_run,
+            land_merged=args.land_merged,
+        )
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         sys.stderr.write(f"sync:watch: {exc}\n")
         return 1

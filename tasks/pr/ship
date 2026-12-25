@@ -8,6 +8,8 @@
 #USAGE flag "--max-waits <n>" help="Maximum event waits before giving up"
 #USAGE flag "--author-email <email>" help="Override noreply author email for the merge hint (under a guest GitHub App lease, defaults from guest git identity)"
 #USAGE flag "--preflight" help="Resolve gh, prove gh and git credentials authenticate, then stop (no gates, push or PR)"
+#USAGE flag "--blocker-answer <why>" help="Why the blocker that stopped the last run is wrong; it goes into the public PR comment"
+#USAGE flag "--no-ai <reason>" help="Owner only: ship this exact commit without any AI review; the reason goes into a public PR comment"
 #USAGE flag "--head-wait <seconds>" help="Seconds to wait for the PR head to catch up after the push (1-600; shipkit rejects values outside it)" default="300"
 set -euo pipefail
 
@@ -68,7 +70,8 @@ fi
 args+=(--head-wait "${usage_head_wait:-300}")
 
 # Resolve the gh every ship call uses once, before anything else (pr-draft adapter, shipkit and git's credential helper).
-DOTFILES_DRAFT_GH="$(command -v gh || true)"
+# Not on the PATH of an outer ship: its draft adapter would find and run itself.
+DOTFILES_DRAFT_GH="$(PATH="${DOTFILES_PR_SHIP_ORIGINAL_PATH:-${PATH}}" command -v gh || true)"
 # A guest with a lease mount: the launcher names the lease shim (DOTFILES_GUEST_GH); never swap it for the real gh.
 if [[ ${DOTFILES_GUEST_GH:-} == "${HOME}/.config/agent-secrets/bin/gh" && -x ${DOTFILES_GUEST_GH} ]]; then
 	DOTFILES_DRAFT_GH="${DOTFILES_GUEST_GH}"
@@ -127,17 +130,54 @@ if [[ -z ${author_email} ]]; then
 fi
 [[ -n ${author_email} ]] && args+=(--author-email "${author_email}")
 
+# --no-ai: the owner ships this exact commit without any AI step. The record stands in for the review receipts when the draft
+# becomes ready and in pr:finish; hk, the leak scans and CI still run. dcg refuses the flag in an agent's command.
+no_ai="${usage_no_ai-}"
+if [[ -n ${usage_no_ai+x} ]]; then
+	python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . --record-no-ai="${no_ai}" </dev/null || {
+		echo 'pr:ship: --no-ai needs a reason and a wt/* branch' >&2
+		exit 1
+	}
+	export DOTFILES_OWNER_PUSH=1
+	unset usage_no_ai
+fi
+
 # Receipt gates (not skippable with --skip-local-gates): stale Stage 1/2 receipts after a merge,
 # and an empty plan Errors table despite review findings. See docs/pr-shipping-protocol.md.
-python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
-# Independent pre-push Codex review (docs/shipping/review-and-receipts.md): exit 3 = open P0/P1; unavailable or past the round cap = recorded, not blocking.
-python3 -I -B "${here}/../py/prepush_review.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit $?
+[[ -n ${no_ai} ]] || python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
+# One independent review before the push, by the AI with allowance left (docs/shipping/review-and-receipts.md). It runs in the background
+# so that the traps can stop the billed reviewer when ship ends early. Python is resolved now: the comment at the end runs after
+# the MISE_* trust variables are gone, when a mise shim may refuse the caller's config.
+prepush=("$(python3 -I -c 'import sys; print(sys.executable)')" -I -B "${here}/../py/prepush_review.py" --repo . ${base_args[@]+"${base_args[@]}"})
+if [[ -n ${no_ai} ]]; then
+	echo "pr:ship: --no-ai: not reviewed: ${no_ai}" >&2
+else
+	# A record left by a failed --no-ai ship of this commit no longer holds: this ship reviews it.
+	rm -f "$(git rev-parse --path-format=absolute --git-common-dir)/prepush-review/no-ai-$(git rev-parse HEAD).json" || exit 1
+	"${prepush[@]}" --answer="${usage_blocker_answer:-}" </dev/null &
+	review_pid=$!
+	trap 'kill "${review_pid}" 2>/dev/null || true' EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	review_rc=0
+	wait "${review_pid}" || review_rc=$?
+	trap - EXIT INT TERM
+	# 3 = a blocker, or uncommitted changes. Any other failure is a broken review step: it never stops the ship, and the PR says so.
+	((review_rc != 3)) || exit 3
+	if ((review_rc == 0)); then
+		# The push gate requires the review receipt only when this ship wrote one.
+		export DOTFILES_PREPUSH_REVIEW=1
+	else
+		echo "pr:ship: the review step failed (exit ${review_rc}); not reviewed, and the push goes on" >&2
+	fi
+fi
+unset usage_blocker_answer
 
 # Shipkit has no post-push callback. On a direct gate:slot-owned ship invocation,
 # resolve its one top-level push through a tiny Git adapter. The adapter restores PATH before
 # execing real Git (so hooks and nested Git calls remain untouched) and releases this inherited
 # lane only after that exact push succeeds. Other ship invocations retain the ordinary PATH.
-if [[ ${DOTFILES_GATE_SHIP_HELD:-} == 1 && ${DOTFILES_GATE_HELD:-} =~ ^s[1-5]:[0-9]+$ ]]; then
+if [[ ${DOTFILES_GATE_SHIP_HELD:-} == 1 && ${DOTFILES_GATE_HELD:-} =~ ^s([1-9]|1[0-2]):[0-9]+$ ]]; then
 	# Consume the one-shot gate-slot capability before invoking shipkit. Only the
 	# scoped PID and inherited lane FD identity remain for the direct push adapter.
 	unset DOTFILES_GATE_SHIP_HELD
@@ -194,9 +234,7 @@ unset MISE_IGNORED_CONFIG_PATHS MISE_TRUSTED_CONFIG_PATHS
 # Also drop every project-scoped [env] key of this repo's root mise.toml (doctor check ship-env-no-leak): they tune dotfiles-v2
 # only (UV_PYTHON is its python and would fail a caller whose requires-python differs; the xdist count is its lane budget).
 # dotfiles-v2's own gates lose nothing: its hooks and gates run under `mise x`/`mise run` in this repo, which re-inject them.
-unset UV_PYTHON PYTEST_XDIST_AUTO_NUM_WORKERS
-# The push gate requires the review receipt only when this ship ran the step above (an older ship from main cannot write one).
-export DOTFILES_PREPUSH_REVIEW=1
+unset UV_PYTHON PYTEST_XDIST_AUTO_NUM_WORKERS DOTFILES_SYNC_WATCH_LAND
 
 # shipkit shows only the head of a failed pre-push hook's stderr, which hid the cause of three refused pushes (#1003, #1004). When it
 # exits non-zero, print the failed hk steps (hk's own <git dir>/hk/output.log) and the failed doctor checks the pre-push doctor hook
@@ -234,5 +272,17 @@ ship_pid=$!
 wait "${ship_pid}" || ship_rc=$?
 # A forwarded signal interrupts the first wait while shipkit is still exiting: wait again for its real status.
 while kill -0 "${ship_pid}" 2>/dev/null; do wait "${ship_pid}" || ship_rc=$?; done
-[[ ${ship_rc} -eq 0 ]] || report_failed_hooks
+# Also after a failed wait: the PR is then pushed, maybe already ready, and pr:finish could merge it.
+if ((ship_rc == 0)) || [[ $(git rev-parse -q --verify "refs/remotes/origin/$(git branch --show-current)") == "${DOTFILES_DRAFT_HEAD}" ]]; then
+	"${prepush[@]}" --comment "${DOTFILES_DRAFT_HEAD}" </dev/null || {
+		echo 'pr:ship: the PR does not say who reviewed it; run the same command again' >&2
+		((ship_rc != 0)) || ship_rc=1
+	}
+	[[ -z ${no_ai} ]] || echo "Not reviewed. Once the required checks pass, merge with: ~/.local/bin/dotfiles-sanctioned pr:finish --pr <N> --sha ${DOTFILES_DRAFT_HEAD}" >&2
+fi
+if ((ship_rc != 0)); then
+	report_failed_hooks
+elif [[ -z ${no_ai} ]]; then
+	printf '%s\n' 'At READY, run post-task-learn and record the review for the pinned PLAN_ID now. Report to the lead and stop. The lead merges and verifies the review after merge.' >&2
+fi
 exit "${ship_rc}"

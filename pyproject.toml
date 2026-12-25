@@ -21,8 +21,9 @@ dev = [
   { include-group = "lint" },
   { include-group = "test" },
 ]
+ci = ["pytest-split>=0.11.0"]
 lint = [
-  "datamodel-code-generator[ruff]>=0.114.0",
+  "datamodel-code-generator[ruff]>=0.115.0",
   "ruff>=0.17.8",
   "ty>=1.5.0",
 ]
@@ -34,35 +35,20 @@ test = [
 ]
 
 [tool.datamodel-codegen]
-preset = "standard-py315-20261123"
+preset = "standard-py315-20261217"
 input-file-type = "jsonschema"
-output-model-type = "pydantic_v2.BaseModel"
-target-python-version = "3.15"
 extra-fields = "forbid"
 enable-faux-immutability = true
-use-frozen-field = true
-use-annotated = true
-use-standard-collections = true
-use-union-operator = true
 use-type-alias = true
-use-subclass-enum = true
-use-specialized-enum = true
-enum-field-as-literal = "none"
+# The preset accepts unknown values on extensible enums. Our responses use closed enums.
 open-enums = "none"
 strict-types = ["str", "bytes", "int", "float", "bool"]
-strict-nullable = true
-field-constraints = true
 use-schema-description = true
 use-field-description = true
 use-field-description-example = true
 reuse-model = true
 reuse-scope = "tree"
-collapse-root-models = true
-use-double-quotes = true
-snake-case-field = true
-allow-population-by-field-name = true
 capitalise-enum-members = true
-disable-timestamp = true
 formatters = ["ruff-check", "ruff-format"]
 input = "schemas"
 output = "unix/home/.config/mise/lib/dotfiles_py/generated"
@@ -84,7 +70,7 @@ target-version = "py313"
 src = ["unix/home/.config/mise/lib"]
 # Run by /usr/bin/python3 (3.9 on macOS) or as stdlib lint steps: keep ruff from emitting newer syntax
 # (#112; the hooks dir also has its own ruff.toml; skill scripts run there too, #90). hk step py39-compat compiles them under 3.9.
-per-file-target-version = { "tasks/offload/oracle/keys" = "py39", "tasks/doctor/guest-harness-trust" = "py39", "tasks/doctor/guest-mcp-auth" = "py39", "tasks/py/ci_image_resource_trace.py" = "py312", "tasks/py/ci_snapshot_canary.py" = "py312", "unix/home/.gemini/config/hooks/*.py" = "py39", "unix/home/.agents/skills/*/scripts/*.py" = "py39", "tasks/py/metadata_gate_lint.py" = "py39", "tasks/py/remote_ssh_lint.py" = "py39", "tasks/py/doppler_token_lint.py" = "py39", "tasks/py/swallowed_lookup_lint.py" = "py39", "tasks/py/pep758_guard.py" = "py39", "tasks/py/usage_flag_parity.py" = "py39", "tasks/py/py39_compat.py" = "py39", "tasks/py/local_python_lint.py" = "py39", "tasks/py/gate_slot.py" = "py39", "tasks/py/local_gate_receipt.py" = "py39", "tasks/py/doctor_checks.py" = "py311", "tasks/py/mac_build_guard.py" = "py39", "tasks/py/ci_changes.py" = "py39", "tasks/py/image_inputs.py" = "py39", "unix/home/.config/mise/lib/project_harness_overrides.py" = "py39", "unix/home/.config/mise/lib/codex_catalog_warm.py" = "py39", "unix/home/.config/mise/lib/stream_state.py" = "py39", "unix/home/.local/bin/agent-send" = "py39" }
+per-file-target-version = { "tasks/offload/oracle/keys" = "py39", "tasks/doctor/guest-harness-trust" = "py39", "tasks/doctor/guest-mcp-auth" = "py39", "tasks/py/ci_image_resource_trace.py" = "py312", "tasks/py/ci_snapshot_canary.py" = "py312", "unix/home/.gemini/config/hooks/*.py" = "py39", "unix/home/.agents/skills/*/scripts/*.py" = "py39", "tasks/py/metadata_gate_lint.py" = "py39", "tasks/py/remote_ssh_lint.py" = "py39", "tasks/py/doppler_token_lint.py" = "py39", "tasks/py/swallowed_lookup_lint.py" = "py39", "tasks/py/pep758_guard.py" = "py39", "tasks/py/usage_flag_parity.py" = "py39", "tasks/py/py39_compat.py" = "py39", "tasks/py/local_python_lint.py" = "py39", "tasks/py/gate_slot.py" = "py39", "tasks/py/local_gate_receipt.py" = "py39", "tasks/py/pr_ship_receipts.py" = "py39", "tasks/py/doctor_checks.py" = "py311", "tasks/py/mac_build_guard.py" = "py39", "tasks/py/ci_changes.py" = "py39", "tasks/py/image_inputs.py" = "py39", "unix/home/.config/mise/lib/project_harness_overrides.py" = "py39", "unix/home/.config/mise/lib/codex_catalog_warm.py" = "py39", "unix/home/.config/mise/lib/stream_state.py" = "py39", "unix/home/.local/bin/agent-send" = "py39" }
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "T201", "TID251", "RUF"]

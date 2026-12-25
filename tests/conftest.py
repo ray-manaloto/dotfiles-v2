@@ -15,10 +15,13 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
+import time
 import types
 from pathlib import Path
 
 import pytest
+from filelock import FileLock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _REAL_HOME = Path(os.environ.get("HOME", str(Path.home())))
@@ -82,33 +85,36 @@ def _real_tool_dirs(
 _REAL_TOOL_DIRS = _real_tool_dirs()
 
 
-# Names shipkit's live-agent scan treats as agents (shipkit `is_managed_agent`), plus the Claude native
-# installer's version-named executable (Linux `ps` prints e.g. `2.1.353`), which the scan inspects via /proc.
-_AGENT_PS_FILTER = (
-    r'{ n = $NF; sub(".*/", "", n) } '
-    r"n !~ /^(claude|claude-code|codex|agy|antigravity|opencode)$/ && n !~ /^[0-9][^ ]*\.[^ ]*$/"
-)
-
-
 def _install_agent_free_ps(bin_dir: Path) -> None:
-    """Put a `ps` in `bin_dir` that hides agent-named processes from shipkit's live-agent scan.
+    """Give shipkit just the calling process chain up to this worker.
 
-    The scan lists every process in the machine (`ps -A`) and reads /proc/<pid>/cwd of each agent-named one.
-    Under the gate, that table is shared with every other xdist worker and gate: their short-lived
-    `claude`/`codex` stubs exit between the listing and the read, and the scan refuses with "cannot inspect
-    cwd for PID ..." (shipkit#42). A fixture's own worktree never holds a native agent process (its occupants
-    come from the fake `hc`), so the hidden lines carry no signal for these tests; every other line is the
-    real `ps` output, so caller-ancestry checks still see the real process tree.
+    The fake hc supplies the worktree occupants. Keep real parent links for
+    self-land verification, without racing unrelated processes exiting between
+    a machine-wide listing and shipkit's cwd lookup (shipkit#42).
     """
     real = shutil.which("ps")
     if not real:
         pytest.fail("no ps on PATH")
     if Path(real).parent == bin_dir:
         pytest.fail(f"{bin_dir} already holds a ps")
+    real_ps = shlex.quote(real)
     ps = bin_dir / "ps"
     ps.write_text(
-        "#!/bin/bash\nset -o pipefail\n"
-        f"{shlex.quote(real)} \"$@\" | awk '{_AGENT_PS_FILTER}'\n",
+        f"""#!/bin/sh
+set -eu
+if [ "${{1-}}" != -A ]; then exec {real_ps} "$@"; fi
+[ "$*" = "-A -o pid=,ppid=,stat=,comm=" ] || exit 2
+pid=$PPID
+while [ "$pid" -gt 1 ]; do
+    if [ "$pid" -eq {os.getpid()} ]; then
+        printf '%s 1 S pytest\\n' "$pid"
+        exit 0
+    fi
+    parent=$({real_ps} -p "$pid" -o ppid=)
+    printf '%s %s S fixture\\n' "$pid" "$parent"
+    pid=${{parent##* }}
+done
+""",
         encoding="utf-8",
     )
     ps.chmod(0o755)
@@ -147,10 +153,53 @@ _REAL_SHIPKIT = next(
 )
 
 
+@pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
+    # Concurrent gates can both clean the same pytest-of-*/garbage-* tree
+    # (pytest#15435). Set the controller's base before pytest creates its
+    # temp factory. Respect explicit roots and xdist's per-worker bases.
+    if (
+        os.environ.get("DOTFILES_GATE_HELD")
+        and config.option.basetemp is None
+        and not os.environ.get("PYTEST_DEBUG_TEMPROOT")
+    ):
+        scratch = tempfile.TemporaryDirectory(prefix="gate-")
+        config.add_cleanup(scratch.cleanup)
+        config.option.basetemp = str(Path(scratch.name) / "pytest")
+    # Every test gets a new HOME, so hk would fetch hk.pkl's hk-config pin again for each one (#1379).
+    # xdist workers inherit the controller's directory.
+    if not hasattr(config, "workerinput"):
+        hk_cache = tempfile.TemporaryDirectory(prefix="hk-cache-")
+        config.add_cleanup(hk_cache.cleanup)
+        os.environ["HK_CACHE_DIR"] = hk_cache.name
     config.addinivalue_line(
         "markers",
         "real_home: keep the real HOME (read-only use only; the test must not write under it)",
+    )
+
+
+@pytest.fixture(scope="session")
+def hk_config_fetched() -> None:
+    """Fetch the committed hk.pkl's imports once per run, with retries; a failure fails, never skips."""
+    if shutil.which("hk") is None:
+        return
+    with FileLock(Path(os.environ["HK_CACHE_DIR"]) / "fetch.lock"):
+        for wait in (2, 5, 10, 0):
+            try:
+                subprocess.run(
+                    ["hk", "validate"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    cwd=REPO_ROOT,
+                    timeout=30,
+                )
+                return
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                error = f"{exc}\n{exc.stderr or ''}"
+            time.sleep(wait)
+    pytest.fail(
+        f"hk cannot load hk.pkl (it fetches hk-config from github.com): {error}"
     )
 
 
@@ -207,6 +256,13 @@ def _no_inherited_launcher_env(monkeypatch: pytest.MonkeyPatch) -> None:
     # Tests that need one of these set it with monkeypatch.
     for name in sorted(_SCRUBBED_ENV):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_lock_reaping(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Every test, `real_home` ones included: lockstep_sync.reap_locks would otherwise reap git locks in the real
+    # checkout the suite runs from (#1117). A reaper test that drives the entry point removes it on a scratch repo.
+    monkeypatch.setenv("DOTFILES_LOCK_REAPER", "0")
 
 
 @pytest.fixture(autouse=True)

@@ -474,6 +474,62 @@ def test_codex_transport_error_degrades_only_a_remote_catalog(
         assert err.value.transport_error is True
 
 
+CATALOG_URL = "https://catalog.invalid/plugins?pageToken=x"
+SENT = f"failed to send remote plugin catalog request to {CATALOG_URL}: "
+STATUS = f"remote plugin catalog request to {CATALOG_URL} failed with status "
+
+
+@pytest.mark.parametrize("mp", ["openai-curated-remote", "local-mp"])
+@pytest.mark.parametrize(
+    ("cause", "outage"),
+    [
+        (
+            STATUS + '503 Service Unavailable: {"detail":{"retryable":false,'
+            '"message":"Service temporarily unavailable"}}',
+            True,
+        ),
+        (
+            SENT + "error decoding response body\n    1: error decoding response body\n"
+            "    2: request or response body error\n    3: operation timed out",
+            True,
+        ),
+        ("installed plugin inventory fetch exceeded its overall time limit", True),
+        (STATUS + "403 Forbidden: denied", False),
+        (STATUS + "404 Not Found: upstream failed with status 503", False),
+        (SENT + "too many redirects", False),
+        (
+            f"failed to parse remote plugin catalog response from {CATALOG_URL}: "
+            "expected value at line 1 column 1",
+            False,
+        ),
+    ],
+)
+def test_codex_catalog_outage_degrades_only_a_remote_catalog(
+    monkeypatch, mp, cause, outage
+) -> None:
+    """#1389: a 5xx or a cut-off body is an outage; a 4xx, bad JSON or a local marketplace is not."""
+    lib = _lib()
+    err = (
+        "Error: failed to list remote marketplace plugins\n\nCaused by:\n    0: "
+        + cause
+    )
+
+    def run(argv, **kwargs):
+        if argv[1:3] != ["plugin", "list"]:
+            out = json.dumps({"marketplaces": [{"name": "local-mp"}]})
+            return lib.subprocess.CompletedProcess(argv, 0, out, "")
+        if argv[argv.index("-m") + 1] == mp:
+            return lib.subprocess.CompletedProcess(argv, 1, "", err)
+        return lib.subprocess.CompletedProcess(argv, 0, '{"installed": []}', "")
+
+    monkeypatch.setattr(lib.subprocess, "run", run)
+    if outage and mp == "openai-curated-remote":
+        assert lib.codex_state("codex")[2] == {mp: lib.UNREACHABLE}
+    else:
+        with pytest.raises(lib.StateError):
+            lib.codex_state("codex")
+
+
 def test_codex_state_keeps_a_timed_out_local_marketplace_fatal(monkeypatch) -> None:
     lib = _lib()
     calls: list[list[str]] = []
@@ -635,11 +691,12 @@ OLD = "b" * 40
 
 
 @pytest.mark.parametrize(
-    ("config", "add_rcs", "expect_calls", "expect_fail"),
+    ("config", "folders", "add_rcs", "expect_calls", "expect_fail"),
     [
         # live ref differs: remove, then add at the pin
         (
             f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{OLD}"\n',
+            [],
             [0],
             ["remove m", f"add o/r@{SHA}"],
             None,
@@ -647,6 +704,7 @@ OLD = "b" * 40
         # pinned add fails after remove: roll back to the previous ref
         (
             f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{OLD}"\n',
+            [],
             [1, 0],
             [
                 "remove m",
@@ -658,6 +716,7 @@ OLD = "b" * 40
         # re-pointing a fork fails: roll back to the fork, not the pinned repo
         (
             f'[marketplaces.m]\nsource = "https://github.com/fork/r.git"\nref = "{OLD}"\n',
+            [],
             [1, 0],
             [
                 "remove m",
@@ -669,15 +728,17 @@ OLD = "b" * 40
         # ssh registration: rollback keeps ssh
         (
             f'[marketplaces.m]\nsource = "git@github.com:o/r.git"\nref = "{OLD}"\n',
+            [],
             [1, 0],
             ["remove m", f"add o/r@{SHA}", f"add git@github.com:o/r.git --ref {OLD}"],
             "rolled back",
         ),
         # listed by codex but no source in config.toml: fail closed, never remove
-        (f'[marketplaces.m]\nref = "{OLD}"\n', [0], [], "left untouched"),
+        (f'[marketplaces.m]\nref = "{OLD}"\n', [], [0], [], "left untouched"),
         # already at the pin: nothing to do
         (
             f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{SHA}"\n',
+            [],
             [0],
             [],
             None,
@@ -685,16 +746,45 @@ OLD = "b" * 40
         # a fork at the pinned commit is still drift: re-point to the pinned repo
         (
             f'[marketplaces.m]\nsource = "https://github.com/fork/r.git"\nref = "{SHA}"\n',
+            [],
             [0],
             ["remove m", f"add o/r@{SHA}"],
             None,
         ),
+        # same commit, whole clone: move to the declared folders
+        (
+            f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{SHA}"\n',
+            ["a", "b"],
+            [0],
+            ["remove m", f"add o/r@{SHA} --sparse a --sparse b"],
+            None,
+        ),
+        # moving to other folders fails: the rollback keeps the old folders
+        (
+            f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{OLD}"\nsparse_paths = ["old"]\n',
+            ["a"],
+            [1, 0],
+            [
+                "remove m",
+                f"add o/r@{SHA} --sparse a",
+                f"add https://github.com/o/r.git --ref {OLD} --sparse old",
+            ],
+            "rolled back",
+        ),
+        # the declared folders are already there: nothing to do
+        (
+            f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{SHA}"\nsparse_paths = ["a"]\n',
+            ["a"],
+            [0],
+            [],
+            None,
+        ),
         # unreadable config: fail closed, never remove
-        ("not toml [", [0], [], "cannot read codex config.toml"),
+        ("not toml [", [], [0], [], "cannot read codex config.toml"),
     ],
 )
 def test_sync_codex_repoints_pinned_marketplace(
-    monkeypatch, tmp_path, config, add_rcs, expect_calls, expect_fail
+    monkeypatch, tmp_path, config, folders, add_rcs, expect_calls, expect_fail
 ) -> None:
     lib = _lib()
     (tmp_path / ".codex").mkdir()
@@ -710,8 +800,105 @@ def test_sync_codex_repoints_pinned_marketplace(
     monkeypatch.setattr(lib, "_run", run)
     monkeypatch.setattr(lib, "_marketplaces", lambda spec, host: {"m": f"o/r@{SHA}"})
     log = lib._sync_codex(
-        {"plugins": []}, {}, "codex", (set(), {"m"}, {}), home=tmp_path
+        {"plugins": [], "sparse": {"m": folders} if folders else {}},
+        {},
+        "codex",
+        (set(), {"m"}, {}),
+        home=tmp_path,
     )
     assert calls == expect_calls
     fails = [line for line in log if line.startswith(lib.FAIL)]
     assert (not fails) if expect_fail is None else any(expect_fail in f for f in fails)
+
+
+@pytest.mark.parametrize(
+    ("source", "live_ref", "rcs", "expect_calls", "expect_fail"),
+    [
+        # moved: the installed plugin of that marketplace is installed again, after the add
+        (f"o/r@{SHA}", OLD, [0, 0], ["remove m", f"add o/r@{SHA}", "add p@m"], None),
+        # the plugin add fails: reported, and the new clone stays
+        (f"o/r@{SHA}", OLD, [0, 1], ["remove m", f"add o/r@{SHA}", "add p@m"], "p@m"),
+        # the marketplace add fails and is rolled back: the installed plugin is left alone
+        (
+            f"o/r@{SHA}",
+            OLD,
+            [1, 0],
+            [
+                "remove m",
+                f"add o/r@{SHA}",
+                f"add https://github.com/o/r.git --ref {OLD}",
+            ],
+            "rolled back",
+        ),
+        # nothing moved: no plugin command at all
+        (f"o/r@{SHA}", SHA, [], [], None),
+    ],
+)
+def test_sync_codex_installs_the_plugins_of_a_moved_marketplace_again(
+    monkeypatch, tmp_path, source, live_ref, rcs, expect_calls, expect_fail
+) -> None:
+    lib = _lib()
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex/config.toml").write_text(
+        f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{live_ref}"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    calls: list[str] = []
+    left = iter(rcs)
+
+    def run(argv, timeout=180):
+        calls.append(" ".join(a for a in argv[2:] if a != "marketplace"))
+        return (0 if "remove" in argv else next(left)), "out"
+
+    monkeypatch.setattr(lib, "_run", run)
+    monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
+    spec = {
+        "marketplaces": {"m": source, "other": "o/x"},
+        "plugins": ["p@m", "q@other"],
+    }
+    state = ({"p@m", "q@other"}, {"m", "other"}, {})
+    log = lib._sync_codex(spec, {}, "codex", state, home=tmp_path)
+    assert calls == expect_calls
+    fails = [line for line in log if line.startswith(lib.FAIL)]
+    assert (not fails) if expect_fail is None else any(expect_fail in f for f in fails)
+
+
+@pytest.mark.parametrize(
+    ("source", "folders", "live", "on_disk", "want"),
+    [
+        (f"o/r@{SHA}", ["a", "b"], f'ref = "{SHA}"\n', ["a", "b"], "folders all, want"),
+        ("o/r", ["a"], "", ["a"], "folders all, want"),
+        (f"o/r@{SHA}", [], f'ref = "{SHA}"\nsparse_paths = ["a"]\n', ["a"], "want"),
+        ("o/r", ["a"], 'ref = "x"\nsparse_paths = ["a"]\n', ["a"], None),
+        ("o/r", [], 'sparse_paths = ["a"]\n', ["a"], None),
+        ("o/r", ["a", "b"], 'sparse_paths = ["a", "b"]\n', ["a"], "no folder b"),
+    ],
+)
+def test_check_compares_codex_marketplace_folders(
+    monkeypatch, tmp_path, source, folders, live, on_disk, want
+) -> None:
+    lib = _lib()
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    for folder in on_disk:
+        (tmp_path / ".codex/.tmp/marketplaces/m" / folder).mkdir(parents=True)
+    (tmp_path / ".codex/config.toml").write_text(
+        f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\n{live}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(lib, "_harness_bins", lambda manifest, home: {"codex": "codex"})
+    monkeypatch.setattr(lib, "_read_states", lambda b: {"codex": (set(), {"m"}, {})})
+    spec: dict[str, Any] = {"marketplaces": {"m": source}, "plugins": []}
+    if folders:
+        spec["sparse"] = {"m": folders}
+    errs = lib.check({"codex": spec}, tmp_path, plugins_only=True)
+    assert (errs == []) if want is None else (len(errs) == 1 and want in errs[0]), errs
+
+
+@pytest.mark.parametrize(
+    "sparse", [{"typo": ["a"]}, {"m": []}, {"m": "a"}, {"m": ["/a"]}, {"m": ["--x"]}]
+)
+def test_gate_errors_reject_unusable_folders(sparse) -> None:
+    spec = {"marketplaces": {"m": "o/r"}, "plugins": []}
+    assert _lib().gate_errors({**spec, "sparse": {"m": ["a"]}}) == []
+    assert _lib().gate_errors({**spec, "sparse": sparse})

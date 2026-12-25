@@ -133,9 +133,6 @@ def test_mcp_policy_verifies_expected_guest_servers(monkeypatch, tmp_path) -> No
         REPO_ROOT / "unix/home/.config/mise/assets",
         tmp_path / "unix/home/.config/mise/assets",
     )
-    opencode = tmp_path / "unix/home/.config/opencode"
-    opencode.mkdir(parents=True)
-    shutil.copy2(REPO_ROOT / "unix/home/.config/opencode/opencode.json", opencode)
     target = tmp_path / "tasks/doctor/guest-mcp-auth"
     target.parent.mkdir(parents=True)
 

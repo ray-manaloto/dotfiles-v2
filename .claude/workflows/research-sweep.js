@@ -87,7 +87,7 @@ const ROUTES = [
     key: "last30days",
     title: "last30days",
     brief:
-      'Invoke the last30days skill on the question (it reports community discussion from the last 30 days; ~100-180 s). Run its doctor/health check when it returns nothing. An HTTP 402 or credit failure is FAILED with remediation "last30days credits exhausted: wait for the reset or top up; do not retry in a loop". Report which sources answered and which lacked keys (never print key values).',
+      "Invoke the last30days skill on the question (it reports community discussion from the last 30 days; ~100-180 s). Run its doctor/health check when it returns nothing. When a source fails with HTTP 402 or 403, exhausted credits or a rate limit, run the `last30days-browser-fallback` skill for that source and do not retry in a loop. The route is OK when any source or the browser pass answered. Then start summary with `Degraded:` and each failed source with its error, and name the browser tool, the sites visited and the outcome. The route is FAILED only when no source answered and the browser pass failed too; put the reason in remediation. Report which sources answered and which lacked keys (never print key values).",
   },
 ];
 // Route receipts refer only to caller-supplied word positions and these public control probes.
@@ -268,7 +268,7 @@ const runRoutes = (question, extra, phaseName, opts, externalQuestion) => {
         label: `route:${r.key}`,
         phase: phaseName,
         schema: ROUTE_SCHEMA,
-        ...(opts || {}),
+        ...opts,
       });
     }),
   );
@@ -375,6 +375,7 @@ const ledgerProof = ({
   controlBound,
 });
 // The route agent orders its evidence by relevance. Take one rank from every route before the next.
+// eslint-disable-next-line no-unused-vars -- not every workflow with this copied block calls it
 const routeHitsByRank = (ledger, limit) => {
   const okRows = ledger.filter((row) => row.status === "OK");
   const hits = [];
@@ -433,6 +434,12 @@ Output under review:
 ${body}`;
 // END ROUTES
 
+// Cut text for a prompt and say so, so the model never quotes a cut string as whole.
+const cut = (s, n) => {
+  const t = String(s).replace(/\s+/g, " ").trim();
+  return t.length > n ? `${t.slice(0, n)} [cut: ${t.length - n} more chars]` : t;
+};
+
 const A = args || {};
 if (typeof A.question !== "string" || !A.question.trim())
   throw new Error("args.question is required");
@@ -472,9 +479,9 @@ const M = {
   refute: "sonnet",
   adjudicate: "opus",
   critic: "sonnet",
-  ...(A.models || {}),
+  ...A.models,
 };
-const web = (s) => String(s).replace(/[\u0000-\u001f\u007f]+/g, " ");
+const web = (s) => String(s).replace(/\p{Cc}+/gu, " ");
 // A source address is an identity: keep it exact. Only display labels are truncated.
 const ref = (s) => web(s);
 const WEB_NOTE =
@@ -601,7 +608,7 @@ ledger.forEach((l) =>
 const hitList = [...seen.values()].filter((h) => !LINKS.includes(h.url));
 const triage = hitList.length
   ? await guarded(
-      `Rank these deduplicated hits for the question and pick at most ${READ_MAX} to deep-read: primary sources (source code, merged PRs, maintainer answers, release notes, owner decisions) above secondary. List in unverifiedEmpty every route whose empty answer lacked a control arm.\n\nQuestion: ${A.question}\n\n${WEB_NOTE}\n${JSON.stringify(hitList.slice(0, 200))}\n\nRoute ledger: ${JSON.stringify(ledger.map((l) => ({ key: l.key, status: l.status, hits: l.hits.length })))}`,
+      `Rank these deduplicated hits for the question and pick at most ${READ_MAX} to deep-read: primary sources (source code, merged PRs, maintainer answers, release notes, owner decisions) above secondary. List in unverifiedEmpty every route whose empty answer lacked a control arm.\n\nQuestion: ${A.question}\n\n${WEB_NOTE}\n${JSON.stringify(hitList.slice(0, 200))}${hitList.length > 200 ? `\n(Only the first 200 of ${hitList.length} hits are listed.)` : ""}\n\nRoute ledger: ${JSON.stringify(ledger.map((l) => ({ key: l.key, status: l.status, hits: l.hits.length })))}`,
       {
         label: "triage",
         phase: "Triage",
@@ -674,7 +681,8 @@ ${scope}
 
 ${WEB_NOTE}
 Route ledger:
-${JSON.stringify(ledger.map((l) => ({ key: l.key, status: l.status, detail: web(oneLine(l.detail)), hits: l.hits.slice(0, 6).map((h) => ({ url: ref(h.url), title: web(h.title), quote: web(h.quote).slice(0, 300) })) })))}
+${JSON.stringify(ledger.map((l) => ({ key: l.key, status: l.status, detail: web(cut(l.detail, 140)), hitsFound: l.hits.length, hits: l.hits.slice(0, 6).map((h) => ({ url: ref(h.url), title: web(h.title), quote: web(cut(h.quote, 300)) })) })))}
+(hits lists at most 6 of hitsFound per route.)
 
 Unread requested sources (list each in Gaps): ${JSON.stringify(unread)}
 Read claims:

@@ -23,7 +23,7 @@ mise run deps:audit --json             # Online upstream latest-version & compar
 
 Check every reported category:
 
-1. **`mise` core binary + OCI:** root `mise.toml` `min_version` and global `config.toml` `min_version` (the floor `host:mise-install` installs), Dockerfile digest-pinned `ghcr.io/jdx/mise`, `tasks/env/doctor`, `AGENTS.md`, and `mise-bootstrap-ops` skill.
+1. **`mise` core binary + OCI:** root `mise.toml` `min_version` and global `config.toml` `min_version` (the floor `host:mise-install` installs), Dockerfile digest-pinned `ghcr.io/jdx/mise`, `tasks/env/doctor`, and `mise-bootstrap-ops` skill.
 2. **All global & OS-specific `config*.toml` tools:** macOS, Linux, container, VM, `apt:*`, `brew:*`, `github:*`, `npm:*`, `aqua:*`, `packslip:*`. Verify registry short names (zero backend opt-outs) and `prerelease = true` on hyphenated npm versions.
 3. **`uv` / `pyproject.toml` & `uv.lock`:** inspect `[project].dependencies` and `[dependency-groups]` for security/compatibility bumps (`uv lock --upgrade-package ...` when upgrading).
 4. **OCI base digests:** `ubuntu:26.10` and `ghcr.io/jdx/mise` in Dockerfile (`docker buildx imagetools inspect` before bumping).

@@ -6,11 +6,9 @@
   `0.3.0` in the user-global layer (`unix/home/.config/mise/config.toml`,
   `github:github/gh-stack` with a postinstall that links it into `gh`).
   `command -v gh-stack` resolves to the mise install, `gh extension list`
-  shows `gh stack github/gh-stack v0.3.0`, and on macOS doctor check
-  `gh-extensions` proves the link stays pinned at the mise version (that
-  check is `os = "macos"` only, so Linux containers are not doctor-verified).
-  No project-local install is needed; a machine following this repo's mise
-  config gets it.
+  shows `gh stack github/gh-stack v0.3.0`, and the `gh-extensions` doctor
+  check verifies that the link points to the pinned version.
+  The user-global mise configuration supplies the extension for each project.
 - The agent-facing procedure is the `stacked-prs` skill
   (`unix/home/.agents/skills/stacked-prs/SKILL.md`). This page is the
   canonical workflow; keep the two in step when either changes.
@@ -97,7 +95,7 @@ against a real GitHub remote, never faked locally.
   `--base wt/<parent>`) and stops; it never merges, never runs
   `gh stack merge`, and never requests auto-merge. The lead merges with
   `pr:finish --base wt/<parent>` and the usual head, learn and comment
-  arguments, under the owner identity. Finish checks the expected base and
+  arguments. Finish checks the expected base and
   the configured CI jobs; the privileged OpenAI review workflow runs only
   on main-targeting PRs.
 - Finishing into a parent retains the worktree and defers land. After the

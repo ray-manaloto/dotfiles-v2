@@ -21,8 +21,12 @@ That read is reported alone, because the other checks depend on it.
 - the path is a linked worktree of the caller's repository (not the main checkout), on a `wt/*` branch that has an open
   PR or pins a PLAN_ID in its `mise.local.toml`;
 - the tree is clean;
-- the Stage 1 and Stage 2 receipts are at HEAD (the shared receipt store in the git common dir);
-- the local-gate receipt (`pr:ship-gates`: `hk check --all` and the repo doctor) is at HEAD;
+- the Stage 1 and local-gate receipts cover HEAD, either directly or through a
+  [proven merge of main](review-and-receipts.md#receipt-reuse-after-a-main-merge) with unchanged gate inputs.
+  Stage 2 must cover the actual tree. When the merge changed it, run `--verify` there before reshipping.
+- for an open PR, reship reads its target branch and forwards it to shipping. Only a target of `main`
+  permits receipt reuse across a merge. Upper layers require exact-head receipts. An unknown target
+  stops reship. A new PR defaults to `main`.
 - HEAD is not on origin/main already and is not the head of a PR from this branch that was merged into main;
 - HEAD contains the open PR's head, so the push is a fast-forward (it never force-pushes);
 - with no open PR, `--title` and `--body-file` are given.
@@ -36,15 +40,21 @@ With every precondition met, it runs `mise -C <trusted export> run pr:ship --ski
 `PLAN_ID` set to the worktree's pin). This is the same push and READY path as `pr:ship`:
 
 - the receipt gates (`pr_ship_receipts.py`) and the pre-push receipt checks still run;
-- the gates are not rerun, because the pre-push hook reuses the local-gate receipt for the same clean commit;
+- a head that the pre-push review stopped (exit 3) goes through `pr:ship`, which has `--blocker-answer`;
+- the pre-push hook rechecks the clean worktree and effective hk inputs before reusing the local-gate receipt;
 - no gate:slot lane is taken (`pr:reship` is not a `--slot` task).
 
 `pr:ship` prints the READY line. The lead merges with `pr:finish` as usual.
 
 ## Known limits
 
-- The shared receipt store keeps the newest 32 receipts across all worktrees (`MAX_STORED_RECEIPTS` in the review
-  guard). A finished worktree whose receipts have been dropped from it is no longer `finished-unshipped`, and
+- The shared store protects the receipt of each unmerged `wt/*` tip (local or on origin). For a tip without
+  its own receipt it also protects the first receipt back through consecutive two-parent merges. The reader
+  still has to prove equivalence. Other receipts are dropped oldest first past 32 (`MAX_STORED_RECEIPTS`),
+  and none when the branch state cannot be read (#1217). Doctor row `ready-pr-receipts` warns when a READY PR
+  on a local `wt/*` branch has neither its own Stage 1 receipt nor a proven original in its worktree.
+  A finished worktree whose receipts have been dropped from the store
+  (an earlier commit, or a store written before #1217) is no longer `finished-unshipped`, and
   `pr:reship` names the missing Stage 1 and Stage 2. Re-record Stage 1 from the worktree's existing
   `reviews/stage1.md` (`--record --review-report`), then Stage 2 with a fresh `--verify --run ... --proof ...`.
 - A finished head is told apart from merged work by the local `refs/remotes/origin/main`. A missing ref refuses (fetch

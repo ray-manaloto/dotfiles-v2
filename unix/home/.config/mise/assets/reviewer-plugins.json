@@ -4,7 +4,6 @@
       "astral-sh": "astral-sh/claude-code-plugins",
       "claude-community": "anthropics/claude-plugins-community",
       "claude-plugins-official": "anthropics/claude-plugins-official",
-      "dotfiles": "ray-manaloto/dotfiles",
       "egm": "google/elephant-goldfish-model",
       "gemini-skills": "google-gemini/gemini-skills",
       "graphify": "Graphify-Labs/graphify-claude-plugin",
@@ -36,8 +35,7 @@
       "plugin-dev@claude-plugins-official",
       "repowise@repowise",
       "skills@ray-manaloto-skills",
-      "tokeneconomizer@tokeneconomizer",
-      "typescript-native-lsp@dotfiles"
+      "tokeneconomizer@tokeneconomizer"
     ],
     "connected_mcps": [
       "plugin:coderabbit:coderabbit",
@@ -60,6 +58,10 @@
       "repowise": "repowise-dev/repowise@1336a2f50a234c06697a561659e58cb426a77b71",
       "skillopt": "microsoft/SkillOpt",
       "tokeneconomizer": "microsoft/TokenEconomizer@7cdeb264383e9600445b1d86a6d5a4304a540ead"
+    },
+    "sparse": {
+      "last30days-skill": [".agents/plugins"],
+      "repowise": [".agents/plugins", "plugins/codex"]
     },
     "plugins": [
       "coderabbit@openai-curated-remote",
@@ -108,8 +110,8 @@
         "sha256": "815de09bdf3e91ee41b7df12b6af3c2f026b3ac2f151d40b58fb7adbe1927c1a"
       },
       "gemini-api": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/gemini-api/gemini-api.zip?v=0d6ea8fb97dd",
-        "sha256": "0d6ea8fb97dd91c3034ad06326cc9032c59810ef89f5ebc5c0815c4279ae8d9c"
+        "archive": "https://www.gstatic.com/antigravity/plugins/gemini-api/gemini-api.zip?v=68edffc9dcaa",
+        "sha256": "68edffc9dcaa2b043651cda00823fd37f3f77718f90fb1b22143d205da39dc43"
       },
       "gmail": {
         "archive": "https://www.gstatic.com/antigravity/plugins/gmail/gmail.zip?v=2f51d1577c36",
@@ -120,8 +122,8 @@
         "sha256": "ac888c9bc8cdf0965fa3033e33c4e5391b1fdc881b1c8566ced20b41dd33a71f"
       },
       "google-cloud-developer": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/google-cloud-developer/google-cloud-developer.zip?v=9eb50fc006b3",
-        "sha256": "9eb50fc006b388d8c9f58d14e738b5d658e0691fe796728a29badbad1a277de7"
+        "archive": "https://www.gstatic.com/antigravity/plugins/google-cloud-developer/google-cloud-developer.zip?v=7a5a5fd6ba04",
+        "sha256": "7a5a5fd6ba04e70d2a617f383ec2c26bc8b5bb044723b6b0cea4f84009fd67cc"
       },
       "graphify": "https://github.com/Graphify-Labs/graphify-antigravity",
       "gsheets": {

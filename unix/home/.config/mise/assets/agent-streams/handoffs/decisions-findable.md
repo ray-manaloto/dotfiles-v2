@@ -45,7 +45,7 @@ Verified:
 
 Not verified:
 
-- Full pytest after the fixes. `gate:pc` on `6525ac20` was red: `uniqueItems` rejected by the guard's mini validator, lowercase
+- Full pytest after the fixes. The standalone Linux run on `6525ac20` was red: `uniqueItems` rejected by the guard's mini validator, lowercase
   `d155` needles in `tests/test_agy_history_fallback.py`, a missing `mkdir` in the new receipt tests. All three are fixed in the
   uncommitted edits but unrerun.
 - The rename-bypass fix (`--no-renames`) and its new test; the regenerated embedded schema in the guard; hk on the uncommitted edits.
@@ -63,13 +63,13 @@ supersession (lead ruling 4 below); F9, F10 left as nits.
 
 1. First `git -C <worktree> merge origin/main` (never rebase; the worktree sits on b114a421, main has moved on, so expect conflicts in docs/decisions/decisions-log.md; resolve by keeping both sides, and keep the 18 uncommitted files). Do not start hk, pytest, `pr:ship-gates` or `pr:ship` until the shepherd releases a slot (gate:slot lanes; max 3).
 2. When released: stage the named files (`git -C <worktree> add <files by name>`, never `-A`), then commit with `git -C <worktree> commit -F <file>` ending in
-   `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` **only** if `! git -C <worktree> diff --cached --quiet` or `git -C <worktree> rev-parse --verify -q MERGE_HEAD >/dev/null` succeeds (check `rev-parse --verify -q MERGE_HEAD` rather than `.git/MERGE_HEAD`, because `.git` is a file in linked worktrees, and skip committing when nothing is staged and no merge is open even if unrelated untracked files exist). Fix hk complaints if any (hk is slow: agnix output is long).
-3. `MISE_YES=1 mise run gate:pc </dev/null` on the committed head; require exit 0. Inspect `JUnit:` path on failure.
+   your harness's attribution line **only** if `! git -C <worktree> diff --cached --quiet` or `git -C <worktree> rev-parse --verify -q MERGE_HEAD >/dev/null` succeeds (check `rev-parse --verify -q MERGE_HEAD` rather than `.git/MERGE_HEAD`, because `.git` is a file in linked worktrees, and skip committing when nothing is staged and no merge is open even if unrelated untracked files exist). Fix hk complaints if any (hk is slow: agnix output is long).
+3. Follow task-agent-brief step 4 on the clean commit, starting with `pr:verification-budget` and requiring `pr:ship-gates` to pass. Repeat on any review fix before recording receipts.
 4. Stage 1 round 2: independent read-only reviewer on `git diff origin/main...HEAD` (never `code-review` branch target). Fix only
    critical, high or medium findings after that round (a medium is fixed or rejected with a reason). Fill `research` (8 routes), `verification_altitude` (`both`: hk/doctor check for repo-file facts,
    unit tests for gate logic), then `agy-code-review-guard.py --print-template --head <sha> --review-report <path>`, `--record`,
    `--verify --run ... --proof ...` (Stage 2 must be able to fail; use `--red-run` with the origin/main-tree red proof).
-5. `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null`, then merge `origin/main` (never rebase) if it moved, redo 3-5 for the new head.
+5. Confirm the gates and review receipts match HEAD. If `origin/main` moved, merge it (never rebase) and redo steps 3–5 on the new head.
 6. `~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "feat(decisions): make recorded decisions findable and enforced" --body-file <file> </dev/null`;
    body ends with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Wait on the PR with `gh event listen`, never poll.
 7. PR 2 (fix 6) after PR 1 merges: new worktree, same steps 2-7, red first on `decisions-cross-repo`.

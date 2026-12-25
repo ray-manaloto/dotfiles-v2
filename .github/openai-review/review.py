@@ -41,8 +41,17 @@ MAX_HTTP_BYTES = 4_000_000
 MAX_OUTPUT_TOKENS = 6000
 FINDINGS_SCHEMA = Path(__file__).with_name("findings.schema.json")
 # USD per 1M tokens (input, cached input, output); used only to report run cost.
-PRICES = {MODEL: (2.0, 0.10, 10.0), triage.MODEL: (0.10, 0.10, 0.0)}
-METERED = {OPENAI_ENDPOINT: MODEL, triage.ENDPOINT: triage.MODEL}
+# Claude: the rate for prompts up to 100K tokens. This route sends no cache_control, so nothing is cached.
+PRICES = {
+    MODEL: (2.0, 0.10, 10.0),
+    triage.MODEL: (0.10, 0.10, 0.0),
+    CLAUDE_MODEL: (0.10, 0.01, 0.50),
+}
+METERED = {
+    OPENAI_ENDPOINT: MODEL,
+    triage.ENDPOINT: triage.MODEL,
+    CLAUDE_ENDPOINT: CLAUDE_MODEL,
+}
 SHA = re.compile(r"[0-9a-f]{40}")
 HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 HUNK_HEADER = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)")
@@ -598,7 +607,7 @@ def safe_comment(number, head, findings, skipped, omitted=0):
 
 
 def metered(send, usage):
-    """Wrap send so every OpenAI response's token usage is summed per model."""
+    """Wrap send so every model response's token usage is summed per model."""
 
     def wrapped(url, token, **kwargs):
         result = send(url, token, **kwargs)
@@ -757,6 +766,13 @@ def run(env, send=None):
     pr_url = f"https://api.github.com/repos/{repo}/pulls/{number}"
     pr = send(pr_url, gh_token)
     base, head, count, private = identity(pr, repo)
+    # A workflow_dispatch has no pull_request payload for the workflow's D61 guard.
+    if (
+        provider == "openai"
+        and (pr.get("user") or {}).get("login") == "ray-manaloto-mise-upgrade[bot]"
+    ):
+        write_summary(env, "D61: skipping review of a mise upgrade worker PR.", usage)
+        return
     note_base = expected_base if automatic else base
     note_head = expected_head or head
     try:
@@ -910,7 +926,7 @@ def write_summary(env, comment, usage):
     cost = {"usage": usage, "cost_usd": usage_cost(usage)}
     with Path(env["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         summary.write(comment)
-        summary.write(f"\n\nOpenAI usage: `{json.dumps(cost, sort_keys=True)}`\n")
+        summary.write(f"\n\nModel usage: `{json.dumps(cost, sort_keys=True)}`\n")
 
 
 def main():

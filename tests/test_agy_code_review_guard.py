@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -1922,3 +1923,441 @@ def test_stage2_ignores_quoted_operators_and_comments(
 ) -> None:
     got, why = _load_guard()._stage2_command_class(repo, command)
     assert got == kind, why
+
+
+# --- The push hook reads, but never rewrites, the independent pre-push review. ---
+
+_BRANCH = "wt/demo"
+_REF = f"refs/heads/{_BRANCH}"
+_P1 = {"priority": "P1", "file": "app.py", "line": 2, "title": "Handle empty inputs"}
+
+
+def _prepush_path(repo: Path) -> Path:
+    directory = repo / ".git" / "prepush-review"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / f"{hashlib.sha256(_BRANCH.encode()).hexdigest()[:12]}.json"
+
+
+def _review(tree: str, base: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "key": f"{tree}:{base}",
+        "tree": tree,
+        "base": base,
+        "status": "reviewed",
+        "findings": [],
+        **fields,
+    }
+
+
+def _save_rounds(repo: Path, *rounds: dict[str, Any]) -> None:
+    _prepush_path(repo).write_text(
+        json.dumps(dict(branch=_BRANCH, rounds_unknown=False, rounds=rounds))
+    )
+
+
+@pytest.mark.parametrize("priority", ["P0", "P1"])
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"partial": False},
+        {"partial": True},
+        {"status": "not_reviewed", "reason": "incomplete review"},
+        {"status": "not_reviewed", "reason": "quota exhausted"},
+        {"status": "unknown"},
+        {"status": "cap-reached", "reason": "round cap"},
+        {"status": "blocked-at-cap", "reason": "retained blocker"},
+    ],
+)
+def test_prepush_findings_override_status(tmp_path: Path, priority, state):
+    guard = _load_guard()
+    tree, base = "a" * 40, "b" * 40
+    entry = _review(tree, base, findings=[dict(_P1, priority=priority)], **state)
+    _save_rounds(tmp_path, entry)
+    assert (
+        "not clean" in guard._prepush_review_problems(tmp_path / ".git", _REF, tree)[0]
+    )
+
+
+def test_prepush_only_the_pushed_tree_matters(tmp_path: Path):
+    guard = _load_guard()
+    tree, base = "a" * 40, "b" * 40
+    clean = _review(tree, base)
+    skipped = _review(tree, base, status="not_reviewed", reason="quota exhausted")
+    old = _review("c" * 40, base, findings=[_P1])
+    for current in (
+        clean,
+        skipped,
+        _review(tree, base, findings=[dict(_P1, priority="P2")]),
+    ):
+        _save_rounds(tmp_path, old, current)
+        assert not guard._prepush_review_problems(tmp_path / ".git", _REF, tree)
+    # A clean result on a different base cannot hide this same tree's retained P1.
+    _save_rounds(tmp_path, _review(tree, "d" * 40, findings=[_P1]), old, clean)
+    assert (
+        "open P0/P1" in guard._prepush_review_problems(tmp_path / ".git", _REF, tree)[0]
+    )
+
+
+def test_prepush_damaged_receipt_is_not_advisory(tmp_path: Path):
+    guard = _load_guard()
+    tree, base = "a" * 40, "b" * 40
+    clean = _review(tree, base)
+    path = _prepush_path(tmp_path)
+
+    def refused():
+        problems = guard._prepush_review_problems(tmp_path / ".git", _REF, tree)
+        assert "invalid receipt" in problems[0]
+
+    path.mkdir()  # read error, even for a privileged test runner
+    refused()
+    path.rmdir()
+    _save_rounds(tmp_path, clean)
+    original = path.read_bytes()
+    for bad in (
+        b"{",
+        b"\xff",
+        b"[]",
+        original.replace(b'"wt/demo"', b'"wrong/branch"'),
+        original.replace(b'"rounds_unknown": false', b'"rounds_unknown": true'),
+        original.replace(
+            b'"findings": []', b'"findings": [{"priority":"P1"}], "findings": []'
+        ),
+        original.replace(b'"rounds": [', b'"rounds": [null,'),
+        original.replace(b'"findings": []', b'"findings": NaN'),
+    ):
+        path.write_bytes(bad)
+        refused()
+    for fields in (
+        {"key": tree + ":invalid"},
+        {"findings": None},
+        {"findings": {}},
+        {"findings": [None]},
+        {"findings": [{}]},
+        {"findings": [{"priority": 1}]},
+        {"findings": [dict(_P1, priority="P4")]},
+        {"findings": [dict(_P1, line=-1)]},
+        {"findings": [dict(_P1, line=True)]},
+        {"findings": [dict(_P1, file=3)]},
+        {"findings": [dict(_P1, title=" ")]},
+        {"partial": "false"},
+        {"status": "not_reviewed", "reason": None},
+        {"status": "unknown"},
+        {"status": "blocked-at-cap", "reason": "cap"},
+        {"tree": "e" * 40},
+    ):
+        _save_rounds(tmp_path, {**clean, **fields})
+        refused()
+    _save_rounds(tmp_path, _review("c" * 40, base, findings=None), clean)
+    refused()
+
+
+@pytest.fixture
+def prepush_repo(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for key in tuple(os.environ):
+        if key.startswith("XDG_") or key in (
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+        ):
+            monkeypatch.delenv(key)
+    fake = repo / ".git" / "fake"
+    fake.mkdir()
+    monkeypatch.setenv("HOME", str(fake))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(fake / "claude"))
+    monkeypatch.setenv("DOTFILES_PR_SHIP", "1")
+    monkeypatch.setenv("DOTFILES_PREPUSH_REVIEW", "1")
+    monkeypatch.setenv("DOTFILES_PR_BASE", "main")
+    monkeypatch.delenv("DOTFILES_OWNER_PUSH", raising=False)
+    monkeypatch.setenv("PATH", str(fake) + os.pathsep + os.environ["PATH"])
+    gh = fake / "gh"
+    gh.write_text(
+        '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\n'
+        'printf "%s\\n" "$@" >> called\n'
+        'case "$2" in graphql) cat response ;; */compare/*) cat compare ;; *) exit 2 ;; esac || exit 1\n'
+        "test ! -e offline\n"
+    )
+    gh.chmod(0o755)
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _commit_file(repo, "app.py", "T", "review T")
+    return repo
+
+
+def _verified_push(repo: Path):
+    guard = _load_guard()
+    sha = _head(repo)
+    report = _record(guard, repo, _report(_block(sha, [])))
+    guard._record_receipt(repo, sha, "independent", report["path"])
+    assert _stage2(repo, "test -f app.py")[0]
+    return guard, f"{_REF} {sha} {_REF} {'0' * 40}\n"
+
+
+def test_prepush_reused_review_keeps_findings_on_the_merged_head(prepush_repo: Path):
+    repo = prepush_repo
+    base = _git(repo, "rev-parse", "origin/main")
+    tree = _git(repo, "rev-parse", "HEAD^{tree}")
+    _git(repo, "branch", _BRANCH)
+    _git(repo, "switch", "-q", "--detach", base)
+    main = _commit_file(repo, "other.txt", "unrelated", "advance main")
+    _git(repo, "update-ref", "refs/remotes/origin/main", main)
+    _git(repo, "switch", "-q", _BRANCH)
+    _git(repo, "merge", "-q", "-m", "merge main", "origin/main")
+    merged = _git(repo, "rev-parse", "HEAD^{tree}")
+    assert merged != tree
+    guard, line = _verified_push(repo)
+    clean = _review(tree, base)
+    _save_rounds(repo, clean)
+    assert guard._check_push(repo, line)[0] == 0
+    assert not (repo / ".git" / "fake" / "called").exists()
+
+    # The reused review is on the original tree. Any disposition must name
+    # the incoming merge commit, even when the PR diff is unchanged.
+    blocked = dict(clean, findings=[_P1])
+    earlier = _git(repo, "rev-parse", f"{base}~1")
+    for rows in (
+        [blocked],
+        [blocked, _review(merged, main, status="not_reviewed", reason="quota")],
+        [_review(tree, earlier, findings=[_P1]), clean],
+    ):
+        _save_rounds(repo, *rows)
+        rc, messages = guard._check_push(repo, line)
+        assert rc == 1 and "P1 finding" in messages[0], messages
+        assert f"head={_head(repo)} " in messages[0]
+
+
+def test_prepush_restored_tree_at_cap(prepush_repo: Path):
+    repo = prepush_repo
+    base = _git(repo, "rev-parse", "origin/main")
+    for name in ("A", "B", "U"):
+        _commit_file(repo, "app.py", name, name)
+    tree = _git(repo, "rev-parse", "HEAD^{tree}")
+    cap = _review(tree, base, status="cap-reached", reason="round cap")
+    for review in (
+        cap,
+        _review(tree, base),
+        _review(tree, base, status="not_reviewed", reason="quota"),
+    ):
+        _save_rounds(repo, review)
+        guard, line = _verified_push(repo)
+        assert guard._check_push(repo, line)[0] == 0
+    _git(repo, "commit", "--allow-empty", "-q", "-m", "reuse U")
+    _save_rounds(repo, cap)
+    guard, line = _verified_push(repo)
+    assert guard._check_push(repo, line)[0] == 0
+    assert not (repo / ".git" / "fake" / "called").exists()
+    _commit_file(repo, "app.py", "V", "review V")
+    final = _review(_git(repo, "rev-parse", "HEAD^{tree}"), base)
+    _commit_file(repo, "app.py", "U", "restore U")
+    assert _git(repo, "rev-parse", "HEAD^{tree}") == tree
+    guard, line = _verified_push(repo)
+    # #1250 originally replaced U's incomplete P1 with V's empty list. The held
+    # writer instead preserves that finding under blocked-at-cap.
+    for restored in (cap, dict(cap, status="blocked-at-cap", findings=[_P1])):
+        _save_rounds(repo, final, restored)
+        rc, messages = guard._check_push(repo, line)
+        assert rc == 1 and "pre-push review" in messages[0], messages
+    _save_rounds(
+        repo, _review(tree, _git(repo, "rev-parse", "HEAD~2"), findings=[_P1]), cap
+    )
+    assert "unverified restored" in guard._check_push(repo, line)[1][0]
+    # The restoration can arrive through a merge's second parent.
+    side = _git(repo, "commit-tree", tree, "-p", base, "-p", "HEAD~1", "-m", "merge U")
+    _save_rounds(repo, cap)
+    assert (
+        "unverified restored"
+        in guard._prepush_review_problems(repo / ".git", _REF, tree, side)[0]
+    )
+    _save_rounds(repo, _review(tree, side, status="cap-reached", reason="bad base"))
+    assert "cap history" in guard._check_push(repo, line)[1][0]
+
+
+def test_prepush_partial_review_needs_a_complete_retry(prepush_repo: Path):
+    repo = prepush_repo
+    tree = _git(repo, "rev-parse", "HEAD^{tree}")
+    base = _git(repo, "rev-parse", "origin/main")
+    _, line = _verified_push(repo)
+    for findings in ([], [_P1]):
+        _save_rounds(repo, _review(tree, base, partial=True, findings=findings))
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(HOOK_PATH), "--check-push"],
+            input=line,
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 1 and "partial review" in result.stderr
+    assert not (repo / ".git" / "fake" / "called").exists()
+
+
+def test_prepush_owner_disposition_is_live_and_bound_to_each_finding(
+    prepush_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    repo = prepush_repo
+    fake = repo / ".git" / "fake"
+    main, tree = (
+        _git(repo, "rev-parse", "origin/main"),
+        _git(repo, "rev-parse", "HEAD^{tree}"),
+    )
+    head = _head(repo)
+    guard, line = _verified_push(repo)
+    entry = _review(
+        tree, main, status="not_reviewed", reason="incomplete", findings=[_P1]
+    )
+    _save_rounds(repo, entry)
+    rc, messages = guard._check_push(repo, line)
+    assert rc == 1, messages
+    match = re.search(r"\b[0-9a-f]{64}\b", messages[0])
+    assert match, messages
+    header = f"lead-disposition: {match[0]} head={head} pre-existing main-replay={main}"
+    body = header + "\nReproduced on main with the empty input case."
+    author = {"__typename": "User", "login": "sortakool", "databaseId": 1428022}
+    comment = dict(
+        author=author,
+        body=body,
+        lastEditedAt=None,
+        isMinimized=False,
+        includesCreatedEdit=False,
+    )
+    request = dict(
+        number=12,
+        headRefName=_BRANCH,
+        baseRefName="main",
+        isCrossRepository=False,
+        state="OPEN",
+    )
+
+    def page(comments, more=False, **changes):
+        pr = {
+            **request,
+            **changes,
+            "comments": {
+                "nodes": comments,
+                "pageInfo": {
+                    "hasNextPage": more,
+                    "endCursor": "next" if more else None,
+                },
+            },
+        }
+        return {
+            "data": {
+                "repository": {
+                    "ref": {"target": {"oid": main}},
+                    "branch": {"associatedPullRequests": {"nodes": [pr]}},
+                }
+            }
+        }
+
+    def check(pages, expected):
+        (fake / "response").write_text(json.dumps(pages))
+        rc, messages = guard._check_push(repo, line)
+        assert rc == expected, messages
+
+    good = page([comment])
+    check([good], 0)
+    _save_rounds(repo, _review(tree, main, partial=True, findings=[_P1]))
+    check([good], 1)  # even an exact disposition cannot account for an unparsed sibling
+    _save_rounds(repo, entry)
+    check([page([], more=True), good], 0)
+    first = page([comment], more=True)
+    check([first], 1)
+    check([first, page([], number=99)], 1)
+    check([first, dict(page([]), errors=[{"message": "unavailable"}])], 1)
+    args = (fake / "called").read_text().splitlines()
+    assert (
+        "graphql" in args
+        and "branch=refs/heads/wt/demo" in args
+        and "--paginate" in args
+    )
+    (fake / "offline").touch()
+    check([good], 1)  # the CLI failed even though stdout looked complete
+    (fake / "offline").unlink()
+    (fake / "response").write_bytes(b"{")
+    assert guard._check_push(repo, line)[0] == 1
+    real_run = subprocess.run
+    for error in (FileNotFoundError(), subprocess.TimeoutExpired("gh", 15)):
+
+        def unavailable(cmd, *args, failure=error, **kw):
+            if cmd[0] == "gh":
+                raise failure
+            return real_run(cmd, *args, **kw)
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(subprocess, "run", unavailable)
+            check([good], 1)
+    with monkeypatch.context() as scoped:
+        scoped.setenv("DOTFILES_PR_BASE", "wt/parent")
+        check([page([comment], baseRefName="wt/parent")], 0)
+        check([good], 1)
+        scoped.setenv("DOTFILES_PR_BASE", "")
+        check([good], 0)
+    # main advanced on GitHub while this checkout still holds the older main.
+    upstream = "d" * 40
+    moved = page([comment])
+    moved["data"]["repository"]["ref"]["target"]["oid"] = upstream
+    comparison = dict(
+        status="ahead", base_commit={"sha": main}, merge_base_commit={"sha": main}
+    )
+    (fake / "compare").write_text(json.dumps(comparison))
+    check([moved], 0)
+    assert f"compare/{main}...{upstream}" in (fake / "called").read_text()
+    (fake / "compare").write_text(json.dumps(dict(comparison, status="diverged")))
+    check([moved], 1)
+    check([page([dict(comment, body=body.replace(main, head))])], 1)
+    (fake / "compare").unlink()
+    check([moved], 1)
+    two = page([comment])
+    two["data"]["repository"]["branch"]["associatedPullRequests"]["nodes"].append(
+        request
+    )
+    check([two], 1)
+    # An edited, deleted or unusable comment cannot be reused, even after a pass.
+    for change in (
+        {"author": {"__typename": "Bot", "login": "ray-manaloto-agents"}},
+        {"author": {"__typename": "Bot", "login": "ray-manaloto-agents[bot]"}},
+        {"author": dict(author, login="someone-else")},
+        {"author": dict(author, databaseId=1)},
+        {"author": None},
+        {"isMinimized": True},
+        {"includesCreatedEdit": True},
+        {"lastEditedAt": "2026-12-21T12:00:00Z"},
+        {"body": header},
+        {"body": header + "\n  "},
+        {"body": "quoted\n" + body},
+        {"body": body.replace(head, head[:8])},
+        {"body": body.replace(head, "f" * 40)},
+        {"body": body.replace(main, "e" * 40)},
+    ):
+        check([page([{**comment, **change}])], 1)
+    for pages in (
+        [],
+        [page([])],
+        [page([comment], isCrossRepository=True)],
+        [page([comment], state="CLOSED")],
+        [page([comment], headRefName="wt/other")],
+        [page([comment], baseRefName="other")],
+        [{"data": {"repository": {"ref": {"target": {"oid": main}}, "branch": None}}}],
+        [dict(good, errors=[{"message": "incomplete"}])],
+        [dict(good, errors=[])],
+        [good, None],
+    ):
+        check(pages, 1)
+    _save_rounds(repo, dict(entry, reason=body))
+    check([page([])], 1)
+    _save_rounds(repo, dict(entry, findings=[_P1, dict(_P1, line=3)]))
+    check([good], 1)
+    _, outstanding = guard._check_push(repo, line)
+    assert len(outstanding) == 1 and "finding 2" in outstanding[0]
+    second = re.search(r"\b[0-9a-f]{64}\b", outstanding[0])
+    assert second and second[0] != match[0]
+    other = dict(comment, body=body.replace(match[0], second[0]))
+    check([page([comment, other])], 0)
+    _save_rounds(repo, dict(entry, findings=[_P1, _P1]))
+    check([good], 1)
+    _save_rounds(repo, entry)
+    _git(repo, "commit", "--allow-empty", "-q", "-m", "same tree, new head")
+    # Even when checkout HEAD changes, it is the local SHA in pre-push stdin that matters.
+    check([good], 0)
+    guard, line = _verified_push(repo)
+    check([good], 1)

@@ -47,16 +47,20 @@ defaults:
 jobs:
   # Path gate: docs-only changes skip the heavy jobs and non-image changes skip the image build.
   # Skipped jobs report as skipped, which satisfies the required checks. Anything uncertain
-  # (merge_group, workflow_dispatch, no base, git failure) runs everything.
+  # (workflow_dispatch, no base, git failure) runs everything. A queue batch uses its full base-to-head diff.
   changes:
     name: Changes
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read # check completed queue jobs on a main push (D155)
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       image: ${{ steps.classify.outputs.image }}
+      queue_verified: ${{ steps.queue.outputs.verified }}
+      timing_run: ${{ steps.timings.outputs.run }}
+      timing_artifact: ${{ steps.timings.outputs.artifact }}
       deadline_lower_bound: ${{ steps.deadline-clock.outputs.deadline_lower_bound }}
     steps:
       - name: Checkout repository
@@ -69,7 +73,7 @@ jobs:
         id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
@@ -83,7 +87,7 @@ jobs:
             exit 0
           }
 
-          if [[ "${EVENT_NAME}" != "pull_request" && "${EVENT_NAME}" != "push" ]] || [[ -z "${BASE_SHA//0/}" ]]; then
+          if [[ "${EVENT_NAME}" != "pull_request" && "${EVENT_NAME}" != "merge_group" && "${EVENT_NAME}" != "push" ]] || [[ -z "${BASE_SHA//0/}" ]]; then
             write_fail_open "event or missing base: running everything"
           fi
 
@@ -110,6 +114,59 @@ jobs:
 
           python3 -I -B "${tmp_dir}/ci_changes.py" --event "${EVENT_NAME}" --base "${BASE_SHA}"
 
+      # D155: reuse only the two shared checks. A green run can include skipped jobs.
+      # A missing proof or an unreadable API leaves both checks enabled. Main still exports the cache.
+      - name: Check merge queue results for this commit
+        id: queue
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.classify.outputs.classified == 'true' && steps.classify.outputs.docs_only == 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if run_id="$(timeout 20s gh run list --workflow ci.yml --event merge_group --commit "${GITHUB_SHA}" \
+              --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')" &&
+            [[ "${run_id}" =~ ^[1-9][0-9]*$ ]] &&
+            timeout 20s gh run view "${run_id}" --json event,headSha,status,conclusion,jobs |
+              jq -e --arg sha "${GITHUB_SHA}" '
+                .event == "merge_group" and .headSha == $sha and .status == "completed" and .conclusion == "success" and
+                ([.jobs[] | select(.name == "Lint, Gates, and Tests" or .name == "Bootstrap Convergence")] |
+                  (map(.name) | sort) == ["Bootstrap Convergence", "Lint, Gates, and Tests"] and
+                  all(.[]; .status == "completed" and .conclusion == "success"))' >/dev/null; then
+            echo "Reusing lint and bootstrap from merge_group run ${run_id} for ${GITHUB_SHA}"
+            echo 'verified=true' >> "${GITHUB_OUTPUT}"
+          else
+            echo "No verified merge_group checks for ${GITHUB_SHA}. Running lint and bootstrap."
+          fi
+
+      # Pin one immutable timing sample for all shards. Only use data from CI on
+      # main or its merge queue, never from an arbitrary PR or another workflow.
+      - name: Select pytest timings
+        id: timings
+        if: ${{ steps.classify.outputs.docs_only != 'true' && steps.queue.outputs.verified != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The newest sample's image jobs can still be running. Bound the
+          # lookup on this critical path and try the preceding samples too.
+          if samples="$(timeout 15s gh api 'repos/{owner}/{repo}/actions/artifacts?name=pytest-durations&per_page=100' --jq '
+            limit(3; .artifacts[] | select(.expired == false and .workflow_run.repository_id != null and
+              .workflow_run.repository_id == .workflow_run.head_repository_id and
+              (.workflow_run.head_branch == "main" or (.workflow_run.head_branch // "" | startswith("gh-readonly-queue/main/")))) |
+              "\(.workflow_run.id) \(.id)")')"; then
+            while read -r run_id artifact_id; do
+              [[ "${run_id}" =~ ^[1-9][0-9]*$ && "${artifact_id}" =~ ^[1-9][0-9]*$ ]] || continue
+              if timeout 5s gh api "repos/{owner}/{repo}/actions/runs/${run_id}" |
+                jq -e '.path == ".github/workflows/ci.yml" and .conclusion == "success" and
+                  (.event == "merge_group" or (.event == "push" and .head_branch == "main"))' >/dev/null; then
+                echo "Using pytest timings from CI run ${run_id}, artifact ${artifact_id}"
+                printf 'run=%s\nartifact=%s\n' "${run_id}" "${artifact_id}" >> "${GITHUB_OUTPUT}"
+                exit 0
+              fi
+            done <<< "${samples}"
+          fi
+          echo 'No verified CI timing sample available. Using the measured seed.'
+
       - name: Record downstream deadline lower bound
         id: deadline-clock
         if: ${{ always() }}
@@ -117,19 +174,22 @@ jobs:
         timeout-minutes: 1
         run: echo "deadline_lower_bound=$(date +%s)" >> "${GITHUB_OUTPUT}"
 
-  lint-and-test:
-    name: Lint, Gates, and Tests
+  lint-and-gates:
+    name: Lint and gates
     needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
+    if: &needs-tests ${{ !cancelled() && !(needs.changes.result == 'success' && (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     permissions:
       contents: read
-    env:
+    env: &ci-tools
       MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      # Lint and the pytest shards need no downloaded skill files; Bootstrap Convergence and the image build still fetch them.
+      MISE_SKILLS_FETCH: 'false'
     steps:
-      - name: Verify the dispatched commit
+      - &verify-dispatch
+        name: Verify the dispatched commit
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha != '' }}
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
@@ -138,20 +198,23 @@ jobs:
             printf '%s\n' 'The dispatched commit differs from the autofix commit.' >&2
             exit 1
           fi
-      - name: Checkout repository
+      - &ci-checkout
+        name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up mise
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - &ci-mise
+        name: Set up mise
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           version: 2026.12.14
           min_version: 2026.12.14
           cache: false
           install: false
 
-      - name: Install locked global tools and locked project dependencies
+      - &ci-install
+        name: Install locked global tools and locked project dependencies
         env:
           # Authenticated GitHub API calls avoid the anonymous 403 rate limit.
           MISE_GITHUB_TOKEN: ${{ github.token }}
@@ -170,6 +233,23 @@ jobs:
             exit 1
           fi
 
+      # hk's pc-system-files step runs each vendor checker. The runner has systemd, sysctl and dockerd already.
+      - name: Install the remaining pc system file checkers
+        run: |
+          retry=(-o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60)
+          sudo apt-get update -qq "${retry[@]}"
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${retry[@]}" iptables smartmontools
+
+      # hk keeps the shared hk-config settings after this fetch; hk check, its pkl step and the doctor reuse them.
+      - name: Fetch the shared hk settings
+        run: |
+          for wait in 2 5 10 20; do
+            timeout 30 hk validate && exit 0
+            echo "hk could not load hk.pkl from https://github.com/ray-manaloto/hk-config within 30 s (exit $?)" >&2
+            sleep "${wait}"
+          done
+          timeout 30 hk validate
+
       - name: Run hk check suite
         # private-paths scans for the machine's own $HOME and $USER paths.
         # On the runner those patterns describe the runner account.
@@ -178,7 +258,9 @@ jobs:
         # 60 requests/hour on a hosted runner IP.
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: hk check --all --skip-step private-paths --junit-xml "${RUNNER_TEMP}/hk.xml"
+          # Every PR passes here, so a missing checker fails instead of printing NOT CHECKED (#888).
+          PC_FILES_REQUIRE_ALL: '1'
+        run: hk check --all --skip-step private-paths --skip-step pytest --junit-xml "${RUNNER_TEMP}/hk.xml"
 
       - name: Run mise doctor project checks
         env:
@@ -194,10 +276,132 @@ jobs:
           cat "${DOTFILES_LOCK_DIAGNOSTIC}"
           exit 1
 
+      - name: Collect the unsharded suite
+        run: mise exec -- .venv/bin/python -I -B tasks/py/ci_pytest.py collect "${RUNNER_TEMP}/collection.json"
+
+      - name: Upload the unsharded collection
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pytest-report-collection
+          path: ${{ runner.temp }}/collection.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  # Independent needs results let the gate reject even one skipped or cancelled
+  # runner. All four jobs run the same steps with the index from their job ID.
+  pytest-1:
+    name: Pytest shard 1
+    needs: [changes]
+    if: *needs-tests
+    runs-on: &pytest-runner ubuntu-26.04
+    timeout-minutes: 25
+    permissions: &pytest-read
+      contents: read
+      actions: read # download the selected duration artifact from an earlier CI run
+    env: *ci-tools
+    steps: &pytest-steps
+      - *verify-dispatch
+      - *ci-checkout
+      - *ci-mise
+      - *ci-install
+      - name: Download the selected pytest timings
+        if: ${{ needs.changes.outputs.timing_artifact != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.changes.outputs.timing_run }}
+          artifact-ids: ${{ needs.changes.outputs.timing_artifact }}
+          path: ${{ runner.temp }}/history
+
+      - name: Run pytest shard
+        env:
+          HISTORY: ${{ needs.changes.outputs.timing_artifact != '' && format('{0}/history/durations.json', runner.temp) || '.github/pytest-seed.json' }}
+        run: |
+          mise exec -- uv run --locked --group ci python -I -B tasks/py/ci_pytest.py shard \
+            "${GITHUB_JOB#pytest-}" "${HISTORY}" "${RUNNER_TEMP}/${GITHUB_JOB}.json"
+
+      - name: Upload shard timings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pytest-report-${{ github.job }}
+          path: ${{ runner.temp }}/${{ github.job }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  pytest-2:
+    name: Pytest shard 2
+    needs: [changes]
+    if: *needs-tests
+    runs-on: *pytest-runner
+    timeout-minutes: 25
+    permissions: *pytest-read
+    env: *ci-tools
+    steps: *pytest-steps
+
+  pytest-3:
+    name: Pytest shard 3
+    needs: [changes]
+    if: *needs-tests
+    runs-on: *pytest-runner
+    timeout-minutes: 25
+    permissions: *pytest-read
+    env: *ci-tools
+    steps: *pytest-steps
+
+  pytest-4:
+    name: Pytest shard 4
+    needs: [changes]
+    if: *needs-tests
+    runs-on: *pytest-runner
+    timeout-minutes: 25
+    permissions: *pytest-read
+    env: *ci-tools
+    steps: *pytest-steps
+
+  lint-and-test:
+    name: Lint, Gates, and Tests
+    needs: [changes, lint-and-gates, pytest-1, pytest-2, pytest-3, pytest-4]
+    if: ${{ always() && !(needs.changes.result == 'success' && (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true')) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Require lint and every shard to succeed
+        if: ${{ always() }}
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "${RESULTS}"
+          jq -e 'length == 6 and all(.[]; .result == "success")' <<< "${RESULTS}"
+
+      - *ci-checkout
+      - name: Download the collection and shard reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pytest-report-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/reports
+
+      - name: Verify exact pytest coverage
+        run: python3 -I -B tasks/py/ci_pytest.py verify "${RUNNER_TEMP}/reports" "${RUNNER_TEMP}/durations.json"
+
+      - name: Publish per-test durations for subsequent runs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Keep PR traffic out of the history lookup on busy days.
+          name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push') && 'pytest-durations' || 'pytest-durations-pr' }}
+          path: ${{ runner.temp }}/durations.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
   bootstrap-convergence:
     name: Bootstrap Convergence
     needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     permissions:
@@ -211,7 +415,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up mise
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           version: 2026.12.14
           min_version: 2026.12.14
@@ -229,6 +433,9 @@ jobs:
       - name: Run idempotent 2x mise bootstrap and verify zero missing dotfiles
         run: |
           mise trust --all
+          # The vendor installers run their own plain curl; the image build sets the same defaults (container:phase1b).
+          export CURL_HOME="${RUNNER_TEMP}"
+          printf '%s\n' 'retry = 5' 'retry-max-time = 120' >"${CURL_HOME}/.curlrc"
           # mise bootstrap --from must match the checkout's origin exactly (actions/checkout omits ".git").
           repo_url="$(git config --get remote.origin.url)"
           MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E linux bootstrap \
@@ -252,8 +459,12 @@ jobs:
   # it runs the same anchored steps. Pinned by doctor image-build-cache.
   image-build:
     name: Image Build (${{ matrix.platform }})
-    needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export) }}
+    needs: [changes, lint-and-test]
+    if: >-
+      ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') &&
+      needs.lint-and-test.result == 'success' &&
+      !(github.event_name == 'push' && github.ref == 'refs/heads/main') &&
+      !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -572,8 +783,12 @@ jobs:
   image-build-export:
     # Same display name as image-build (only one of them runs per event) so ci_metrics keeps main's builds.
     name: Image Build (${{ matrix.platform }})
-    needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export)) }}
+    needs: [changes, lint-and-test]
+    if: >-
+      ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') &&
+      (needs.lint-and-test.result == 'success' ||
+      (needs.lint-and-test.result == 'skipped' && needs.changes.result == 'success' && needs.changes.outputs.queue_verified == 'true')) &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export)) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -638,7 +853,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up mise
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           version: 2026.12.14
           min_version: 2026.12.14
@@ -650,7 +865,7 @@ jobs:
           MISE_GITHUB_TOKEN: ${{ github.token }}
         run: |
           mise trust --all
-          MISE_YES=1 MISE_LOCKED=1 mise -C unix/home/.config/mise install --locked betterleaks
+          MISE_YES=1 MISE_LOCKED=1 MISE_HTTP_RETRIES=12 mise -C unix/home/.config/mise install --locked betterleaks
           mise -C unix/home/.config/mise exec -- betterleaks version
 
       - name: Scan every exported cache layer
@@ -671,7 +886,7 @@ jobs:
   image-build-gate:
     name: Image Build
     if: ${{ always() }}
-    needs: [changes, image-build, image-build-export, image-cache-leak-scan, compose-config]
+    needs: [changes, lint-and-test, image-build, image-build-export, image-cache-leak-scan, compose-config]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
@@ -679,14 +894,17 @@ jobs:
       - name: Require every image build and compose check to pass
         env:
           CHANGES: ${{ needs.changes.result }}
+          LINT: ${{ needs.lint-and-test.result }}
+          SKIP_LINT: ${{ needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true' }}
           IMAGE: ${{ needs.changes.outputs.image }}
           READ_BUILD: ${{ needs.image-build.result }}
           EXPORT_BUILD: ${{ needs.image-build-export.result }}
           LEAK_SCAN: ${{ needs.image-cache-leak-scan.result }}
           COMPOSE: ${{ needs.compose-config.result }}
         run: |
-          echo "changes=${CHANGES} image=${IMAGE} read=${READ_BUILD} export=${EXPORT_BUILD} leak-scan=${LEAK_SCAN} compose=${COMPOSE}"
+          echo "changes=${CHANGES} lint=${LINT} image=${IMAGE} read=${READ_BUILD} export=${EXPORT_BUILD} leak-scan=${LEAK_SCAN} compose=${COMPOSE}"
           [[ "${CHANGES}" == "success" ]] || exit 1
+          [[ "${LINT}" == "success" || ( "${LINT}" == "skipped" && "${SKIP_LINT}" == "true" ) ]] || exit 1
           # Exactly one of the reader and exporter builds runs; the other is skipped by its event condition.
           if [[ "${READ_BUILD}" == "skipped" ]]; then BUILD="${EXPORT_BUILD}";
           elif [[ "${EXPORT_BUILD}" == "skipped" ]]; then BUILD="${READ_BUILD}";

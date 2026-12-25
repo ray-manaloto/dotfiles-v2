@@ -57,6 +57,7 @@ FORBIDDEN_PROJECT_RUNTIME_DEPS = frozenset(
         "tombi",
         "datamodel-code-generator",
         "pytest",
+        "pytest-split",
         "pytest-xdist",
         "pytest-cov",
         "dirty-equals",
@@ -1839,8 +1840,12 @@ def stale_python_receipts(installs_dir: Path) -> list[tuple[Path, str]]:
     mise calls such an installation unknown and refuses to prune at all
     ("cannot safely prune"), so one receipt blocks every prune. Alias dirs
     (symlinks such as `latest`) are skipped: their target is scanned.
+    A receipt that spells the data dir through a symlink (a guest's
+    ~/.local/share/mise -> /opt/mise) names the same install, so the
+    root test also compares resolved paths, as mise does.
     """
     valid_root = installs_dir / "python"
+    real_root = valid_root.resolve()
     stale: list[tuple[Path, str]] = []
     for receipt in sorted(installs_dir.glob("*/*/.mise-uv/python.json")):
         version_dir = receipt.parent.parent
@@ -1858,7 +1863,9 @@ def stale_python_receipts(installs_dir: Path) -> list[tuple[Path, str]]:
             stale.append((receipt, "<unreadable>"))
             continue
         path = Path(target)
-        if not path.is_file() or valid_root not in path.parents:
+        if not path.is_file() or (
+            valid_root not in path.parents and real_root not in path.resolve().parents
+        ):
             stale.append((receipt, target))
     return stale
 
@@ -2850,7 +2857,7 @@ def check_experiential_model_available(
     label = "experiential-model-available"
     errors: list[str] = []
     warnings: list[str] = []
-    opencode_rel = "unix/home/.config/opencode/opencode.json"
+    opencode_rel = "unix/home/.config/mise/assets/opencode/common.json"
     opencode_path = repo_root / opencode_rel
     if not opencode_path.is_file():
         errors.append(f"{label}: missing {opencode_rel}")
@@ -4015,8 +4022,8 @@ def check_git_index_locks(
             continue
         errors.append(
             f"git-index-locks: stale {lock} ({int(age)}s old, no process has it open); "
-            f"check `lsof {lock}` and that no git command runs in that worktree, "
-            f"then remove it: rm {lock}"
+            "`mise -C ~ run host:lock-reap` removes it once it is an hour old and no git process "
+            "runs in the repo (it also runs at the start of sync:all and pr:land)"
         )
     return errors
 
@@ -6503,12 +6510,12 @@ def check_agy_rc_health(
     return [], "agy-rc-health: Antigravity Remote Control daemon and token healthy"
 
 
-def _gemini_legacy_skills() -> ModuleType:
-    """Load the legacy-mirror predicate shared with `host:sync-gemini`."""
+def _skill_module(name: str) -> ModuleType:
+    """Load a skill policy shared with host:sync-gemini."""
     lib_dir = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
     sys.path.insert(0, str(lib_dir))
     try:
-        return importlib.import_module("gemini_legacy_skills")
+        return importlib.import_module(name)
     finally:
         sys.path.remove(str(lib_dir))
 
@@ -6564,8 +6571,12 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
 
     agents_skills = home / ".agents" / "skills"
     gemini_skills = home / ".gemini" / "config" / "skills"
-    claude_skills = home / ".claude" / "skills"
-    for legacy in _gemini_legacy_skills().legacy_entries(gemini_skills, agents_skills):
+    try:
+        _skill_module("claude_mirrors").reconcile(home)
+    except (ValueError, OSError) as exc:
+        errors.append(f"skills-6harness-parity: {exc}")
+    gemini = _skill_module("gemini_legacy_skills")
+    for legacy in gemini.legacy_entries(gemini_skills, agents_skills):
         errors.append(
             f"skills-6harness-parity: legacy {legacy} still present; agy reads {agents_skills} natively (run `mise run host:sync-gemini`)"
         )
@@ -6575,34 +6586,12 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
             errors.append(
                 "skills-6harness-parity: ~/.agents/skills/agentsview-finding-history must be a real agentsview-managed dir (run `mise run bootstrap:skills`)"
             )
-        if not (claude_skills / "agentsview-finding-history").is_symlink():
-            errors.append(
-                "skills-6harness-parity: ~/.claude/skills/agentsview-finding-history must symlink to ../../.agents/skills/agentsview-finding-history"
-            )
     for skill in required_skills:
         host_req = agents_skills / skill
         if not (host_req / "SKILL.md").is_file():
             errors.append(
                 f"skills-6harness-parity: missing canonical host skill ~/.agents/skills/{skill}/SKILL.md (run `mise run bootstrap:skills`)"
             )
-    if agents_skills.is_dir():
-        for skill_entry in sorted(agents_skills.iterdir()):
-            if not (skill_entry / "SKILL.md").is_file():
-                continue
-            claude_target = claude_skills / skill_entry.name
-            if claude_target.is_symlink():
-                if claude_target.resolve(strict=False) != skill_entry.resolve(
-                    strict=False
-                ):
-                    errors.append(
-                        f"skills-6harness-parity: ~/.claude/skills/{skill_entry.name} symlink mismatch against {skill_entry}"
-                    )
-            elif not (
-                claude_target.is_dir() and (claude_target / "SKILL.md").is_file()
-            ):
-                errors.append(
-                    f"skills-6harness-parity: ~/.claude/skills/{skill_entry.name} missing/invalid against {skill_entry}"
-                )
     zcode_skills = home / ".zcode" / "skills"
     if zcode_skills.is_symlink():
         if zcode_skills.resolve(strict=False) == agents_skills.resolve(strict=False):
@@ -6928,7 +6917,15 @@ def _hk_user_config_error(pkl: str, env: Mapping[str, str]) -> str:
         return ""
     try:
         out = subprocess.run(
-            [pkl, "eval", "-f", "json", str(path)],
+            [
+                pkl,
+                "eval",
+                "-f",
+                "json",
+                "--external-module-reader",
+                "hk=hk read",
+                str(path),
+            ],
             capture_output=True,
             text=True,
             check=False,
@@ -7338,9 +7335,11 @@ def regenerate_inert_baseline(
     if not re.fullmatch(r"\d+\.\d+\.\d+", hk_version):
         raise RuntimeError(f"not a plain hk version: {hk_version!r}")
     pkg = f"package://github.com/jdx/hk/releases/download/v{hk_version}/hk@{hk_version}"
+    # The running hk serves its own modules without a download; only another version needs its package.
+    base = "hk:/" if hk_version == _installed_hk_version() else f"{pkg}#/"
     src = (
-        f'amends "{pkg}#/Config.pkl"\n'
-        f'import "{pkg}#/Builtins.pkl"\n'
+        f'amends "{base}Config.pkl"\n'
+        f'import "{base}Builtins.pkl"\n'
         f'hooks {{ ["pre-push"] {{ steps {{ ["probe"] = {GATE_BASELINE_STEP_BASE[step]} {{{GATE_BASELINE_STEP_PKL[step]}}} }} }} }}\n'
     )
     with tempfile.TemporaryDirectory() as tmp:
@@ -7348,7 +7347,15 @@ def regenerate_inert_baseline(
         probe.write_text(src, encoding="utf-8")
         try:
             out = subprocess.run(
-                [pkl, "eval", "-f", "json", str(probe)],
+                [
+                    pkl,
+                    "eval",
+                    "-f",
+                    "json",
+                    "--external-module-reader",
+                    "hk=hk read",
+                    str(probe),
+                ],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -8215,32 +8222,50 @@ def check_claude_ship_env(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
+# Owner rulings of 2026-12-19 (D161, which supersedes D148): Opus/medium by default, Fable on demand, no advisor,
+# subagents default to Opus. None means the key must be absent. The managed fragment carries the whole policy; the live
+# file is held only to the keys no in-session pick writes, because `/model` and `/effort` save `model` and
+# `modelSettings` to user settings (settings-reference.md#modelsettings) and a `/model fable` session is allowed.
 _CLAUDE_MODEL_ROUTING = (
-    ("advisorModel", "fable"),
-    ("env.CLAUDE_CODE_SUBAGENT_MODEL", "sonnet"),
+    ("model", "opus"),
+    ("modelSettings.claude-opus-5-5.effortLevel", "medium"),
+    ("modelSettings.claude-sonnet-5-5.effortLevel", "medium"),
+    ("modelSettings.claude-fable-5-2.effortLevel", "medium"),
+    ("advisorModel", None),
+    ("effortLevel", None),
+    ("env.CLAUDE_CODE_SUBAGENT_MODEL", "opus"),
+    ("env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE", None),
+)
+_CLAUDE_MODEL_ROUTING_LIVE = (
+    "advisorModel",
+    "effortLevel",
+    "env.CLAUDE_CODE_SUBAGENT_MODEL",
+    "env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
 )
 
 
-def _claude_model_routing_errors(label: str, data: object) -> list[str]:
-    """Owner rule: `/advisor` is Fable and every subagent defaults to Sonnet (native `advisorModel`; no settings key exists for the subagent default, so its env var)."""
+def _claude_model_routing_errors(
+    label: str, data: object, keys: tuple[str, ...] | None = None
+) -> list[str]:
+    """Compare each policy key path (all, or only `keys`) with its pinned value; None requires the key to be absent."""
     if not isinstance(data, dict):
         return [f"claude-model-routing: {label} is not a JSON object"]
-    env = data.get("env")
-    got = {
-        "advisorModel": data.get("advisorModel"),
-        "env.CLAUDE_CODE_SUBAGENT_MODEL": env.get("CLAUDE_CODE_SUBAGENT_MODEL")
-        if isinstance(env, dict)
-        else None,
-    }
-    return [
-        f"claude-model-routing: {label} {key}={got[key]!r}, expected {want!r}"
-        for key, want in _CLAUDE_MODEL_ROUTING
-        if got[key] != want
-    ]
+    errors = []
+    for key, want in _CLAUDE_MODEL_ROUTING:
+        if keys is not None and key not in keys:
+            continue
+        got: object = data
+        for part in key.split("."):
+            got = got.get(part) if isinstance(got, dict) else None
+        if got != want:
+            errors.append(
+                f"claude-model-routing: {label} {key}={got!r}, expected {'absent' if want is None else repr(want)}"
+            )
+    return errors
 
 
 def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
-    """The managed settings-common.json fragment and the live host set advisor=fable and subagent model=sonnet."""
+    """settings-common.json carries the model policy; the live host has no advisor or top-level effortLevel and subagents default to Opus."""
     errors: list[str] = []
     fragment = repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
     merged: dict = {}
@@ -8254,7 +8279,7 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
     if errors or _live_host_skipped():
         return errors, (
             _skip_reason(
-                "managed fragments set advisor=fable, subagent=sonnet; live not probed"
+                "managed fragment sets model=opus, efforts medium, subagent=opus, no advisor; live not probed"
             )
             if not errors
             else ""
@@ -8264,6 +8289,7 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
         errors += _claude_model_routing_errors(
             "~/.claude/settings.json",
             json.loads(settings.read_text(encoding="utf-8")),
+            _CLAUDE_MODEL_ROUTING_LIVE,
         )
     except (OSError, ValueError) as exc:
         errors.append(
@@ -8271,7 +8297,7 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
         )
     return (
         errors,
-        "managed and live Claude settings set advisorModel=fable and CLAUDE_CODE_SUBAGENT_MODEL=sonnet",
+        "managed settings set model=opus with medium effort per model and subagent=opus; managed and live have no advisor",
     )
 
 
@@ -8382,11 +8408,9 @@ def _mcp_plugin_declares_server(root: Path, harness: str) -> bool:
         servers = data.get("mcpServers", data)
         return isinstance(servers, dict) and bool(servers)
 
-    manifest = root / f".{harness}-plugin/plugin.json"
-    if not manifest.is_file():
-        manifest = root / "plugin.json"
-    if manifest.is_file():
-        declaration = json.loads(manifest.read_text(encoding="utf-8")).get("mcpServers")
+    # Standalone doctor copies have no mise library. Load it only for plugin checks.
+    manifest = _skill_module("plugin_manifest").load(root, harness)
+    if declaration := manifest.get("mcpServers"):
         for entry in declaration if isinstance(declaration, list) else [declaration]:
             if isinstance(entry, dict) and entry:
                 return True
@@ -8400,6 +8424,8 @@ def _mcp_plugin_declares_server(root: Path, harness: str) -> bool:
 def _mcp_live_plugins(home: Path, harness: str, names: set[str]) -> set[str]:
     if not names:
         return set()
+    if harness == "opencode":
+        return set(names)
     if harness == "claude":
         registry = home / ".claude/plugins/installed_plugins.json"
         if not registry.is_file():
@@ -8723,6 +8749,7 @@ def _claude_push_policy_errors(repo_root: Path, label: str, data: dict) -> list[
     except (OSError, ImportError, ValueError) as exc:
         return [f"mcp-policy: cannot load the permission corpus: {exc}"]
     return [
+        *lib.classification_errors(label, data),
         *lib.corpus_errors(label, permissions, corpus),
         *lib.known_gap_errors(label, permissions, corpus),
     ]
@@ -8915,7 +8942,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
             scan(path, path.relative_to(repo_root).as_posix(), "claude")
     for rel, harness in (
         (".config/mise/assets/codex/config-common.toml", "codex"),
-        (".config/opencode/opencode.json", "opencode"),
+        (".config/mise/assets/opencode/common.json", "opencode"),
         (".gemini/config/mcp_config.json", "agy"),
         (".claude.json", "claude"),
         (".zcode/cli/setting.json", "zcode"),
@@ -8938,6 +8965,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
         (".claude.json", "claude"),
         (".claude/settings.json", "claude"),
         (".codex/config.toml", "codex"),
+        (".config/opencode/opencode.json", "opencode"),
         (".gemini/config/mcp_config.json", "agy"),
         (".zcode/cli/setting.json", "zcode"),
     ):
@@ -8952,33 +8980,31 @@ def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
     managed_path = (
         repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
     )
-    if managed_path.is_file():
-        try:
-            managed_perm = json.loads(managed_path.read_text(encoding="utf-8")).get(
-                "permissions", {}
-            )
-            if not isinstance(managed_perm, dict):
-                raise ValueError("permissions is not an object")
-            shape = _load_permission_corpus().permission_list_errors(
-                "managed settings-common.json", managed_perm, "claude-permission-drift"
-            )
-            if shape or not isinstance(managed_perm.get("allow"), list):
-                return shape or [
-                    "claude-permission-drift: managed permissions.allow must be a list of strings"
-                ], ""
-            managed_allow = managed_perm["allow"]
-            sanctioned = _load_permission_corpus().SANCTIONED_ALLOWS
-        except (OSError, ImportError, ValueError, AttributeError) as exc:
-            return [
-                f"claude-permission-drift: cannot read the managed settings: {exc}"
+    try:
+        lib = _load_permission_corpus()
+        settings = json.loads(managed_path.read_text(encoding="utf-8"))
+        managed_perm = settings.get("permissions", {})
+        if not isinstance(managed_perm, dict):
+            raise ValueError("permissions is not an object")
+        label = "managed settings-common.json"
+        check = "claude-permission-drift"
+        shape = lib.permission_list_errors(label, managed_perm, check)
+        if shape or not isinstance(managed_perm.get("allow"), list):
+            return shape or [
+                "claude-permission-drift: managed permissions.allow must be a list of strings"
             ], ""
-        missing = [rule for rule in sanctioned if rule not in managed_allow]
-        if missing:
-            return [
-                f"claude-permission-drift: managed settings lack sanctioned allow {rule!r}; "
-                "add it to settings-common.json so agents can publish without owner approval"
-                for rule in missing
-            ], ""
+        managed_allow = managed_perm["allow"]
+    except (OSError, ImportError, ValueError, AttributeError) as exc:
+        return [f"claude-permission-drift: cannot read the managed settings: {exc}"], ""
+    errors = lib.classification_errors(label, settings, check)
+    errors.extend(
+        f"claude-permission-drift: managed settings lack sanctioned allow {rule!r}; "
+        "add it to settings-common.json so agents can publish without owner approval"
+        for rule in lib.SANCTIONED_ALLOWS
+        if rule not in managed_allow
+    )
+    if errors:
+        return errors, ""
     if _live_host_skipped():
         return [], _skip_reason("Claude permission drift is a live-host check")
     live_settings = Path.home() / ".claude/settings.json"
@@ -8990,13 +9016,6 @@ def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
             ], ""
         return [], "no live ~/.claude/settings.json on this host"
     try:
-        lib = _load_permission_corpus()
-        managed_path = (
-            repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
-        )
-        managed = json.loads(managed_path.read_text(encoding="utf-8")).get(
-            "permissions", {}
-        )
         live = json.loads(live_settings.read_text(encoding="utf-8"))
         if not isinstance(live, dict):
             raise ValueError("live settings are not a JSON object")
@@ -9007,7 +9026,8 @@ def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
         ], ""
     label = "~/.claude/settings.json"
     # Presence is not enough: a stray live ask or deny beats an allow, so the whole corpus is evaluated on the live rules.
-    errors = lib.live_drift_errors(label, live, managed, corpus)
+    errors = lib.classification_errors(label, live, check)
+    errors.extend(lib.live_drift_errors(label, live, managed_perm, corpus))
     return list(dict.fromkeys(errors)), (
         "live Claude permissions carry every managed rule and the sanctioned publish allows"
     )
@@ -9068,7 +9088,7 @@ def check_reviewer_plugins(repo_root: Path) -> tuple[list[str], str]:
             errors.append(
                 f"reviewer-plugins: connected MCP {mcp} has no matching Claude plugin"
             )
-    oc_path = repo_root / "unix/home/.config/opencode/opencode.json"
+    oc_path = repo_root / "unix/home/.config/mise/assets/opencode/common.json"
     try:
         oc = json.loads(oc_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -9674,7 +9694,8 @@ def _codex_doctor_tolerated(check: Mapping[str, Any]) -> str:
     """Reason a non-ok Codex check is advisory, or "" when it blocks."""
     name = str(check.get("id") or "")
     category = str(check.get("category") or "")
-    if name in CODEX_DOCTOR_ADVISORY_CHECKS:
+    # A recorded check is excused only for its known warning; its fail still blocks.
+    if name in CODEX_DOCTOR_ADVISORY_CHECKS and check.get("status") == "warning":
         return CODEX_DOCTOR_ADVISORY_CHECKS[name]
     if category in CODEX_DOCTOR_ADVISORY_CATEGORIES:
         return f"advisory category {category}"
@@ -9709,7 +9730,8 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
             "",
         )
     overall = payload.get("overallStatus")
-    if overall not in {"ok", "warning", "error"}:
+    # Codex CheckStatus is Ok | Warning | Fail (codex-rs/cli/src/doctor.rs); anything else fails closed.
+    if overall not in {"ok", "warning", "fail"}:
         return (
             [
                 f"codex-doctor: unrecognised overallStatus {_harness_show(overall, 40)!r}"
@@ -9722,7 +9744,7 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
         return ["codex-doctor: checks is not a non-empty object"], [], ""
     errors: list[str] = []
     warnings: list[str] = []
-    saw_error = False
+    saw_fail = False
     for key, check in checks.items():
         if not isinstance(check, dict):
             errors.append(f"codex-doctor: {key}: check is not an object")
@@ -9743,25 +9765,28 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
         status = check["status"]
         if status == "ok":
             continue
-        if status not in {"warning", "error"}:
+        if status not in {"warning", "fail"}:
             errors.append(
                 f"codex-doctor: {key}: unrecognised status "
                 f"{_harness_show(status, 40)!r}"
             )
             continue
         line = f"codex-doctor: {key}: {status} - {_harness_show(check['summary'])}"
-        if status == "error":
-            saw_error = True
+        if status == "fail":
+            saw_fail = True
         reason = _codex_doctor_tolerated(check)
         if reason:
             warnings.append(f"WARN  {line} ({reason})")
         else:
+            remedy = check.get("remediation")
+            if isinstance(remedy, str) and remedy.strip():
+                line += f" (codex: {_harness_show(remedy)})"
             errors.append(line)
-    if overall == "error" and not saw_error:
-        # A recognized overall error that no check explains is still a failure:
+    if overall == "fail" and not saw_fail:
+        # A recognized overall fail that no check explains is still a failure:
         # never report a self-contradicting doctor payload as clean. A tolerated
-        # error check explains it (WARN), so it is not re-failed here.
-        errors.append("codex-doctor: overallStatus is error but no check reports one")
+        # fail check explains it (WARN), so it is not re-failed here.
+        errors.append("codex-doctor: overallStatus is fail but no check reports one")
     # Resolve from the checker even when the canary runs in a fixture-only tree.
     common = (
         Path(__file__).resolve().parents[2]
@@ -11635,7 +11660,12 @@ PC_UPDATE_UNITS = {
     "pc-update-window": "pc:update --scheduled",
     "pc-update-resume": "pc:update --resume",
 }
-PC_UPDATE_STATE = "~/.local/state/dotfiles-v2/pc-update/detect.json"
+PC_UPDATE_STATE = "cat ~/.local/state/dotfiles-v2/pc-update/detect.json"
+# {} when there is no report, and while a run works (run.json): its verification runs this check before it reports.
+PC_UPDATE_LAST = (
+    "cd ~/.local/state/dotfiles-v2/pc-update; "
+    "if [ -e run.json ] || [ ! -e last-report.json ]; then echo {}; else cat last-report.json; fi"
+)
 
 
 def _load_pc_update_module(repo_root: Path) -> ModuleType:
@@ -11684,13 +11714,13 @@ def _pc_update_declared(repo_root: Path) -> list[str]:
     return errors
 
 
-def _pc_update_state_text() -> tuple[str | None, str]:
-    """The detector's state file: read locally on pc, over ssh elsewhere. (None, why) when it cannot be read."""
+def _pc_update_state_text(command: str) -> tuple[str | None, str]:
+    """Output of a read command: run locally on pc, over ssh elsewhere. (None, why) when pc cannot be reached."""
     if "pc" in os.environ.get("MISE_ENV", "").split(","):
-        try:
-            return Path(PC_UPDATE_STATE).expanduser().read_text(encoding="utf-8"), ""
-        except OSError:
-            return "", ""
+        local = subprocess.run(
+            ["sh", "-c", command], capture_output=True, text=True, check=False
+        )
+        return local.stdout, ""
     proc = subprocess.run(
         [
             "ssh",
@@ -11699,7 +11729,7 @@ def _pc_update_state_text() -> tuple[str | None, str]:
             "-o",
             "ConnectTimeout=5",
             "pc",
-            f"cat {PC_UPDATE_STATE}",
+            command,
         ],
         capture_output=True,
         text=True,
@@ -11718,7 +11748,8 @@ def check_pc_updates_current(repo_root: Path) -> list[str]:
     if errors or _live_host_skipped():
         return errors
     try:
-        text, why = _pc_update_state_text()
+        text, why = _pc_update_state_text(PC_UPDATE_STATE)
+        last_text, _ = _pc_update_state_text(PC_UPDATE_LAST)
     except (OSError, subprocess.TimeoutExpired) as exc:
         sys.stdout.write(f"pc-updates-current: skipped, cannot read pc state ({exc})\n")
         return []
@@ -11729,11 +11760,15 @@ def check_pc_updates_current(repo_root: Path) -> list[str]:
         state = json.loads(text) if text.strip() else None
     except ValueError:
         state = None
+    try:
+        last = {} if last_text is None else json.loads(last_text)
+    except ValueError:
+        last = None
     logic = _load_pc_update_module(repo_root)
-    return [
-        f"pc-updates-current: {p}"
-        for p in logic.evaluate_state(state, int(time.time()))
-    ]
+    problems = logic.evaluate_state(state, int(time.time()))
+    if note := logic.pause_note(last):
+        problems = [note, *problems]
+    return [f"pc-updates-current: {p}" for p in problems]
 
 
 _UNSHARE_VALUE_LONG_FLAGS = frozenset(

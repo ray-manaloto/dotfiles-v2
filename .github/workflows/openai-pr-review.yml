@@ -14,6 +14,7 @@ on:
       - '**/AGENTS.md'
       - '**/SKILL.md'
       - '**/CLAUDE.md'
+      - '**/REVIEW.md'
   workflow_dispatch:
     inputs:
       pr_number:
@@ -43,9 +44,11 @@ defaults:
 jobs:
   review:
     name: Advisory OpenAI review of one PR's patches
+    # D61 follows the PR author, even when a human synchronizes the upgrade branch.
     if: >-
       ${{ (github.event_name == 'pull_request_target' &&
       !github.event.pull_request.draft &&
+      github.event.pull_request.user.login != 'ray-manaloto-mise-upgrade[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.repository.private) ||
       (github.event_name == 'workflow_dispatch' &&

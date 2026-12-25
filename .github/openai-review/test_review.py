@@ -149,12 +149,24 @@ class ReviewTests(unittest.TestCase):
             self.assertIsNone(review.main())
         note = f"not reviewed: {reason}"
         self.assertIn(note, self.summary.read_text())
-        self.assertIn("OpenAI usage", self.summary.read_text())
+        self.assertIn("Model usage", self.summary.read_text())
         self.assertEqual(
             job_output.read_text().splitlines()[-2:],
             [f"decline_head={head}", f"decline_note={note}"],
         )
         self.assertFalse(output.exists())
+
+    def test_dispatch_skips_upgrade_worker_before_collecting_patches(self):
+        worker = {"type": "Bot", "login": "ray-manaloto-mise-upgrade[bot]"}
+        calls = []
+
+        def send(url, *args):
+            calls.append(url)
+            return dict(pr(), user=worker)
+
+        review.run(self.env, send)
+        self.assertEqual(calls, ["https://api.github.com/repos/example/repo/pulls/5"])
+        self.assertIn("D61", self.summary.read_text())
 
     def test_sends_patches_only_and_escapes_summary(self):
         output = Path(self.directory.name) / "output"
@@ -189,8 +201,8 @@ class ReviewTests(unittest.TestCase):
         )
         comment = (output / "comment.md").read_text()
         self.assertTrue(summary.startswith(comment))
-        self.assertNotIn("OpenAI usage", comment)
-        self.assertIn('OpenAI usage: `{"cost_usd": 0.0, "usage": {}}`', summary)
+        self.assertNotIn("Model usage", comment)
+        self.assertIn('Model usage: `{"cost_usd": 0.0, "usage": {}}`', summary)
 
     def test_shadow_appears_only_in_artifact_and_step_summary(self):
         for posted in (False, True):
@@ -371,6 +383,18 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(len(usage), 2)
         # 1.2M fresh * $2 + 0.8M cached * $0.10 + 0.2M out * $10 + 2M luna * $0.10
         self.assertEqual(review.usage_cost(usage), 4.68)
+
+    def test_metered_send_prices_the_claude_route(self):
+        usage = {}
+        response = {"usage": {"input_tokens": 90_000, "output_tokens": 4_000}}
+        send = review.metered(lambda url, token, **kwargs: response, usage)
+        send(review.CLAUDE_ENDPOINT, "token", body={})
+        self.assertEqual(
+            usage[review.CLAUDE_MODEL],
+            {"input_tokens": 90_000, "cached_tokens": 0, "output_tokens": 4_000},
+        )
+        # 0.09M in * $0.10 + 0.004M out * $0.50
+        self.assertEqual(review.usage_cost(usage), 0.011)
 
     def test_triage_failure_writes_note_with_usage_and_no_findings(self):
         proposed = dict(openai_ok(finding()), usage={"input_tokens": 42})

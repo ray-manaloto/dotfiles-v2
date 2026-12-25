@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+#MISE description="Read the OpenAI API credit balance and next expiry from the signed-in billing page through the browse extension (page text only)"
+#USAGE flag "--json" help="Print JSON: {ok: true, total_usd, next_expiry_usd, next_expiry_at, read_at} or {ok: false, error}"
+# OpenAI has no balance API for an individual account, and the billing page's own API call needs a bearer token, which
+# this task never reads. It opens one background tab on the billing overview in the owner's signed-in Chrome, takes the
+# visible page text (document.body.innerText) and parses it with lib/openai_balance.py, which fails closed. No cookie,
+# local storage or token is read and api.openai.com is never called. Nothing is read when Chrome is not running.
+set -euo pipefail
+
+want_json="${usage_json:-false}"
+page="https://platform.openai.com/settings/organization/billing/overview"
+parser="$(cd "$(dirname "$0")/../.." && pwd -P)/unix/home/.config/mise/lib/openai_balance.py"
+
+fail() {
+	echo "api:openai-balance: $1" >&2
+	if [[ ${want_json} == "true" ]]; then
+		jq -cn --arg e "${1:0:300}" '{ok: false, error: $e}' 2>/dev/null || printf '{"ok":false,"error":"jq is required"}\n'
+	fi
+	exit 1
+}
+command -v jq >/dev/null 2>&1 || fail "jq is required"
+command -v python3 >/dev/null 2>&1 || fail "python3 is required"
+command -v browse >/dev/null 2>&1 || fail "the browse CLI is not installed (run: browse install)"
+[[ -f ${parser} ]] || fail "parser not found: ${parser##*/}"
+
+tab=""
+close_tab() {
+	if [[ -n ${tab} ]]; then
+		browse tabs --json "{\"action\":\"close\",\"tab\":${tab}}" >/dev/null 2>&1 || true
+	fi
+}
+trap close_tab EXIT
+open_args="$(jq -cn --arg u "${page}" '{action: "new", url: $u, group: "openai-balance", allowedOrigins: ["platform.openai.com", "auth.openai.com"]}')"
+opened="$(browse tabs --json "${open_args}" 2>/dev/null)" ||
+	fail "browse could not open a tab (is Chrome running with the browse extension?)"
+new_tab="$(jq -r '.tab // empty' <<<"${opened}" 2>/dev/null || true)"
+[[ ${new_tab} =~ ^[0-9]+$ ]] || fail "browse returned no tab id"
+tab="${new_tab}"
+
+# The app can render the expiry after the balance. Wait up to 25 s for both on a positive balance.
+# Give the parser the same snapshot we checked, even at the deadline. It validates the complete layout.
+read -r -d '' expr <<'JS' || true
+const onPage = () => location.origin === "https://platform.openai.com" && location.pathname.replace(/\/$/, "") === "/settings/organization/billing/overview";
+const ready = text => {
+    const balance = /^API credit balance[ \t]*\n[ \t]*(-?)\$([\d,]+\.\d{2})[ \t]*$/m.exec(text);
+    if (!balance) return false;
+    if (balance[1] === "-" || !/[1-9]/.test(balance[2])) return true;
+    return /^Next expiration:[ \t]*\$[\d,]+\.\d{2} on [A-Z][a-z]{2} \d{1,2}, \d{4}\b/m.test(text);
+};
+for (let i = 0; onPage(); i++) {
+    const text = document.body?.innerText ?? "";
+    if (ready(text) || i === 50) return { url: location.origin + location.pathname, text };
+    await new Promise(r => setTimeout(r, 500));
+}
+return { url: "", text: "" };
+JS
+
+# The app can still be redirecting when the tab reports loaded, which detaches browse mid-command; retry once.
+args="$(jq -cn --argjson t "${tab}" --arg e "${expr}" '{tab: $t, world: "main", expression: $e, timeout: 40000}')"
+out="$(browse eval --json "${args}" 2>/dev/null)" || out="$(browse eval --json "${args}" 2>/dev/null)" || fail "browse eval failed"
+# Close the tab before reporting: a failed close must not read as a clean run (the EXIT trap stays as cleanup).
+browse tabs --json "{\"action\":\"close\",\"tab\":${tab}}" >/dev/null 2>&1 || fail "browse could not close the billing tab"
+tab=""
+result="$(python3 -I -B "${parser}" <<<"${out}")" || {
+	fail "$(jq -r '.error // "unexpected parser output"' <<<"${result}" 2>/dev/null || echo "unexpected parser output")"
+}
+
+if [[ ${want_json} == "true" ]]; then
+	jq -c . <<<"${result}"
+else
+	jq -r '"API credit balance: $\(.total_usd)",
+		(if .next_expiry_at then "Next expiration: $\(.next_expiry_usd) on \(.next_expiry_at)" else "No credit expiring" end),
+		"read at \(.read_at)"' <<<"${result}"
+fi

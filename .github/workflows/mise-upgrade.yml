@@ -4,9 +4,9 @@
 # token (CI runs on the pull requests it opens); no `pull_request: edited` trigger, so each scheduled run honours
 # ticked rebase boxes itself (doctor mise-upgrade-no-pr-trigger); an hourly schedule thinned by the
 # MISE_UPGRADE_EVERY_HOURS repository variable; schedules and auto-merge read from tasks/py/mise_upgrade_policy.py;
-# MISE_ENV and MISE_NO_HOOKS on the run steps; the fleet's runner pin. Failed checks on the open pull requests are
-# reported by mise-upgrade-report.yml. Ported from jdx/mise's dependency-updates.yml: the mise floor, Workflows
-# write on the App token, the repository guard, one queue per rebase request and the 90-minute budget.
+# MISE_ENV and MISE_NO_HOOKS on the run steps, read-only access for action updates and the fleet's runner pin.
+# mise-upgrade-report.yml reports failed checks on open pull requests. The mise floor, Workflows write on the
+# App token, repository guard, rebase queue and 90-minute budget come from jdx/mise's dependency-updates.yml.
 name: mise-upgrade
 
 on:
@@ -119,7 +119,7 @@ jobs:
       # cached older one. `version` is the pin the mise group moves; `min_version` is the repository floor (doctor
       # mise-version-parity), raised only by hand (docs/deps/upgrade-prs.md "Raising the mise floor").
       - name: Set up mise
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           version: 2026.12.14
           min_version: 2026.12.14
@@ -127,7 +127,7 @@ jobs:
           install: false
 
       # Every locked tool of the base config: a bumped npm: or pypi: tool installs only after its aube, node and
-      # python versions are installed, and the python and actions groups run uv and arbitre from PATH.
+      # python versions are installed, and the python and actions groups need their provider tools on PATH.
       - name: Install locked tools
         env:
           MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
@@ -142,10 +142,26 @@ jobs:
           fi
           mise trust --all
           MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
-          for tool in uv arbitre; do
-            tool_path="$(mise -C unix/home/.config/mise which "${tool}")" || exit 1
-            dirname "${tool_path}" >> "${GITHUB_PATH}"
+          # mise drops install directories ahead of its shims from a provider's PATH. Keep the locked uv
+          # reachable from a separate directory even with the global config disabled in the upgrade step.
+          action_tools="$(mktemp -d)"
+          uv_path="$(mise -C unix/home/.config/mise which uv)"
+          ln -s "${uv_path}" "${action_tools}/uv"
+
+          # mise strips the publishing token from both github-actions provider tools.
+          # Supply the job's read-only token at invocation, including for rebase runs.
+          for tool in arbitre gh-actions-lock; do
+            tool_path="$(mise -C unix/home/.config/mise which "${tool}")"
+            ln -s "${tool_path}" "${action_tools}/${tool}.bin"
+            cat > "${action_tools}/${tool}" <<'SH'
+          #!/bin/sh
+          export GH_TOKEN="${DEPS_UPGRADE_READ_TOKEN:?}"
+          export GITHUB_TOKEN="${GH_TOKEN}"
+          exec "${0}.bin" "$@"
+          SH
+            chmod +x "${action_tools}/${tool}"
           done
+          echo "${action_tools}" >> "${GITHUB_PATH}"
 
       # mise force-pushes a branch when a newer update arrives, and an App push leaves GitHub auto-merge armed. So
       # every armed pull request of this App is disarmed before any branch moves; the last step re-arms the ones the
@@ -193,7 +209,7 @@ jobs:
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
-          # Read-only lookups for the custom providers (mise strips GITHUB_TOKEN from them).
+          # Read-only lookups for the custom providers and the actions group.
           DEPS_UPGRADE_READ_TOKEN: ${{ github.token }}
           DEPS_UPGRADE_HERDR_MODS_TOKEN: ${{ steps.herdr.outputs.token }}
           GROUP: ${{ inputs.group }}
@@ -244,7 +260,7 @@ jobs:
       # closes only the race between listing a pull request and arming it; a push after arming keeps auto-merge
       # until the next run decides again. The
       # policy holds the groups and major updates a person merges; the diff carries uv.lock majors, which the
-      # uv provider does not list in the body. Only this App's own pull requests from this repository count, and
+      # uv-lock provider does not list in the body. Only this App's own pull requests from this repository count, and
       # every one is decided again on each run: mise force-pushes a branch when a newer update arrives, so a pull
       # request armed for a minor update is disarmed when it now carries a major one. The step before the groups
       # already disarmed every armed one, so here `armed` is true only when that step failed. After an upgrade step
@@ -264,21 +280,34 @@ jobs:
           if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
             exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
           fi
-          gh pr list --state open --limit 100 --json number,headRefName,headRefOid,body,autoMergeRequest,author,isCrossRepository \
+          gh pr list --state open --limit 100 --json number,headRefName,headRefOid,body,autoMergeRequest,author,isCrossRepository,isDraft,baseRefName \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
                   | select(.author.login == env.APP_LOGIN)
-                  | [.number, .headRefName, (.autoMergeRequest != null), .headRefOid, (.body | @base64)] | @tsv' |
-          while IFS=$'\t' read -r number branch armed head body; do
+                  | [.number, .headRefName, (.autoMergeRequest != null), .headRefOid, (.isDraft or .baseRefName != "main"), (.body | @base64)] | @tsv' |
+          while IFS=$'\t' read -r number branch armed head draft body; do
+            # The changed paths of this exact head since it left main, a rename's old path included. GitHub lists at
+            # most 300 files, so a full list may be cut short and counts as unreadable.
+            if ! gh api "repos/${GITHUB_REPOSITORY}/compare/main...${head}" \
+              --jq 'if (.files | length) < 300 then .files[] | .filename, (.previous_filename // empty) else error("300 or more files") end' \
+              > "${RUNNER_TEMP}/pr.paths" </dev/null; then
+              verdict="hold: cannot read the list of changed files"
             # No diff (over GitHub's size limit, or an API error) means no uv.lock evidence: hold.
-            if gh pr diff "${number}" > "${RUNNER_TEMP}/pr.diff" </dev/null; then
-              verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge "${branch}" "${RUNNER_TEMP}/pr.diff")"
+            elif gh pr diff "${number}" > "${RUNNER_TEMP}/pr.diff" </dev/null; then
+              verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge "${branch}" "${RUNNER_TEMP}/pr.diff" "${RUNNER_TEMP}/pr.paths")"
             else
               verdict="hold: cannot read the pull request diff"
             fi
-            echo "#${number} ${branch} (armed=${armed}): ${verdict}"
+            # A draft is a person keeping the pull request back; with another base, the paths above are not its changes.
+            if [[ "${verdict}" == arm && "${draft}" != false ]]; then
+              verdict="hold: draft, or its base is not main"
+            fi
             before="$(awk -F '\t' -v n="${number}" '$1 == n { print $2 }' "${RUNNER_TEMP}/heads.tsv" 2>/dev/null || true)"
             if [[ "${verdict}" == arm && "${UPGRADE}" != success && "${before}" != "${head}" ]]; then
-              verdict="hold: the upgrade step ended ${UPGRADE} after moving this branch"
+              if [[ -z "${before}" ]]; then
+                verdict="hold: upgrade ended in ${UPGRADE} with no recorded head"
+              else
+                verdict="hold: upgrade ended in ${UPGRADE} after the head changed"
+              fi
             fi
             # Only mise's own tip counts, decided as mise's made_by_mise does: one parent, and a message line equal to
             # Mise-Upgrade-Branch: <this branch> and one equal to Mise-Upgrade-Tree: <the commit's own tree> (so an
@@ -286,14 +315,18 @@ jobs:
             # leaves the branch alone until its rebase box is ticked.
             if [[ "${verdict}" == arm ]]; then
               # shellcheck disable=SC2016 # jq variables, not shell
-              owned="$(BRANCH="${branch}" gh api "repos/${GITHUB_REPOSITORY}/commits/${head}" \
+              if ! owned="$(BRANCH="${branch}" gh api "repos/${GITHUB_REPOSITORY}/commits/${head}" \
                 --jq '.commit.tree.sha as $t | (.commit.message | split("\n") | map(sub("\\s+$"; ""))) as $l
                       | (.parents | length) == 1
                         and any($l[]; . == "Mise-Upgrade-Branch: " + env.BRANCH)
                         and any($l[]; . == "Mise-Upgrade-Tree: " + $t)' \
-                </dev/null 2>/dev/null || true)"
-              [[ "${owned}" == true ]] || verdict="hold: the branch tip is not mise's own commit"
+                </dev/null 2>/dev/null)"; then
+                verdict="hold: cannot read the branch tip"
+              elif [[ "${owned}" != true ]]; then
+                verdict="hold: the branch tip is not mise's own commit"
+              fi
             fi
+            echo "#${number} ${branch} (armed=${armed}): ${verdict}"
             if [[ "${verdict}" == arm && "${armed}" == false ]]; then
               gh pr merge --auto --merge --match-head-commit "${head}" "${number}" </dev/null
             elif [[ "${verdict}" != arm && "${armed}" == true ]]; then

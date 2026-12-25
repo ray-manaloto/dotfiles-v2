@@ -2,51 +2,56 @@
 
 [doctor.checks.gh-env-token]
 description = "No stale GH_TOKEN or GITHUB_TOKEN overrides the gh login"
-run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] || gh api user --silent'
+run = 'mise -C "${MISE_CONFIG_DIR:-$HOME/.config/mise}" run --skip-tools gh:login-check --check env'
 hint = "A bad env token beats the keyring with no fallback. Unset it or restart this process; pass tokens only through fnox proxy run."
 timeout = "15s"
 
 [doctor.checks.gh-keyring]
-description = "The stored gh login works without env tokens"
-run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || [ -n "${GITHUB_ACTIONS:-}" ] || env -u GH_TOKEN -u GITHUB_TOKEN gh api user --silent'
+description = "The keyring or mounted App lease authenticates without inherited tokens"
+run = 'mise -C "${MISE_CONFIG_DIR:-$HOME/.config/mise}" run --skip-tools gh:login-check --check login'
 hint = "Run `gh auth login`. Sandboxed agents without keychain access use agent-secrets."
 timeout = "15s"
 
 [doctor.checks.gh-scopes]
-description = "The stored gh login holds every scope declared in assets/gh-scopes.json (the refresh command is printed on failure)"
-run = "mise -C ~ run --skip-tools gh:login-check --check scopes"
+description = "The login has the declared OAuth scopes or a single-repository App lease with the requested merge permissions"
+run = 'mise -C "${MISE_CONFIG_DIR:-$HOME/.config/mise}" run --skip-tools gh:login-check --check scopes'
 hint = "Run the `gh auth refresh -h github.com -s <scopes>` command printed above; GitHub needs one owner consent click (device flow) to grant a scope. The list is unix/home/.config/mise/assets/gh-scopes.json."
 timeout = "30s"
 depends = "gh-keyring"
 
 [doctor.checks.gh-email-readable]
-description = "The stored gh login reads its own verified primary email (gh api user/emails, verified=true; the address is never printed)"
-run = "mise -C ~ run --skip-tools gh:login-check --check email"
+description = "The commit identity has a verified primary email or the App bot's matching noreply address"
+run = 'mise -C "${MISE_CONFIG_DIR:-$HOME/.config/mise}" run --skip-tools gh:login-check --check email'
 hint = "The login lacks user:email: run the refresh command that `mise run gh:login-check --check scopes` prints (one owner consent click). An unverified primary email is fixed in GitHub settings."
 timeout = "30s"
 depends = "gh-keyring"
 
+[doctor.checks.gh-pr-finish-auth]
+description = "pr:finish can authenticate and read pull requests with the configured GitHub identity"
+run = 'mise -C "${MISE_CONFIG_DIR:-$HOME/.config/mise}" run --skip-tools gh:login-check --check finish'
+hint = "Check the registered repository and refresh its App lease with agents:secrets-write, or restore the stored gh login."
+timeout = "30s"
+depends = "gh-scopes"
+
 [doctor.checks.gh-hosts-file]
 description = "gh keeps its token in the keyring, not in hosts.yml"
-run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || [ ! -e ~/.config/gh/hosts.yml ] || ! grep -q oauth_token ~/.config/gh/hosts.yml'
+run = '''f="${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/gh}/hosts.yml"; [ ! -e "$f" ] || awk '/oauth_token/ { exit 1 }' "$f"'''
 hint = "Run `gh auth logout`, then `gh auth login` so the token moves to the keyring."
 
 [doctor.checks.gh-extensions]
 description = "gh-stack and gh-actions-lock are linked into gh at the mise-pinned versions"
-os = "macos"
 run = '''for t in github/gh-stack github/gh-actions-lock; do n="${t#*/}"; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; v="$(mise current "github:$t")" && [ -n "$v" ] && [ "$(readlink "$d/$n")" = "$(mise where "github:$t")/$n" ] && grep -q '^ispinned: true$' "$d/manifest.yml" && grep -Fqx "tag: v$v" "$d/manifest.yml" || { echo "$t is not linked and pinned at the mise-pinned version" >&2; exit 1; }; done'''
 hint = "Run `mise -C ~/.config/mise install --locked`; the tool's postinstall relinks ~/.local/share/gh/extensions/<name> and rewrites its pinned manifest."
 timeout = "30s"
 
 [doctor.checks.gh-ssh]
-description = "SSH to GitHub authenticates"
-os = "macos"
-run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || ssh -T -o BatchMode=yes -o ConnectTimeout=8 git@github.com 2>&1 | grep -q "successfully authenticated"'
+description = "GitHub's Git transport works with SSH or App-backed HTTPS"
+run = 'mise -C "${MISE_CONFIG_DIR:-$HOME/.config/mise}" run --skip-tools gh:login-check --check transport'
 hint = "Check your SSH key in the agent and on GitHub."
 timeout = "15s"
 
 [doctor.checks.gh-credential-helper]
-description = "The only credential helper git runs for GitHub is the declared `gh auth git-credential`, and a bounded `git credential fill` returns without hanging (a guest base image's Git Credential Manager in ~/.gitconfig shadows it, #930)"
+description = "The only credential helper git runs for GitHub is the declared `gh auth git-credential`, its program exists and is executable (#1278), and a bounded `git credential fill` returns without hanging (a guest base image's Git Credential Manager in ~/.gitconfig shadows it, #930)"
 run = '''
 [ -z "${GITHUB_ACTIONS:-}" ] || { echo "skip: a CI runner never pushes through this helper"; exit 0; }
 t="$(command -v timeout || command -v gtimeout)" || { echo "no timeout(1) on PATH" >&2; exit 1; }
@@ -58,10 +63,39 @@ case "$helpers" in
 *"
 "*) echo "git runs more than one GitHub credential helper; declared: gh auth git-credential" >&2; git config --show-origin --name-only --get-regexp "^credential.*helper" >&2; exit 1 ;;
 "gh auth git-credential" | */gh" auth git-credential" | *"/gh\" auth git-credential") ;;
-*) echo "effective GitHub credential helper: ${helpers%% *} (arguments not shown); declared: gh auth git-credential" >&2; git config --show-origin --name-only --get-regexp "^credential.*helper" >&2; exit 1 ;;
+*) first="${helpers%% *}"; echo "effective GitHub credential helper: ${first%%=*} (arguments not shown); declared: gh auth git-credential" >&2; git config --show-origin --name-only --get-regexp "^credential.*helper" >&2; exit 1 ;;
 esac
+prog="${helpers% auth git-credential}"
+plain=1
+case "$prog" in
+'"'*'"') prog="${prog#\"}"; prog="${prog%\"}" ;;
+*[[:space:]]*) plain="" ;;
+esac
+case "$prog" in
+'$HOME/'* | '${HOME}/'* | '~/'*) prog="$HOME/${prog#*/}" ;;
+esac
+# Anything but one plain path may hold a token (GH_TOKEN=... gh): never print it.
+case "$prog" in
+*[=\"\'\\$]*) plain="" ;;
+esac
+[ -n "$plain" ] || prog="(not one plain path, so not shown)"
+file="$(command -v "$prog")" || file=""
+if [ -z "$file" ] || [ ! -f "$file" ] || [ ! -x "$file" ]; then
+  origin="$(git config --show-origin --name-only --get-regexp '^credential[.](https://github[.]com(:443)?/?[.])?helper$' | tail -n 1)"
+  key="${origin##*[[:space:]]}"
+  from="${origin%[[:space:]]*}"
+  from="${from#file:}"
+  echo "the effective GitHub credential helper is missing or not executable: $prog" >&2
+  echo "set by: $from ($key)" >&2
+  if [ "$from" -ef "${XDG_CONFIG_HOME:-$HOME/.config}/git/config" ]; then
+    echo "this is the managed git config: run a sync to restore the helper file" >&2
+  else
+    echo "remove it with: git config --file '$from' --remove-section '${key%.helper}'" >&2
+  fi
+  exit 1
+fi
 [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || { echo "git credential fill hung: killed after 15s" >&2; exit 1; }
-echo "ok: helper=$helpers, fill returned (exit $rc)"
+echo "ok: gh auth git-credential, fill returned (exit $rc)"
 '''
 hint = "Something in ~/.gitconfig (git-credential-manager configure, osxkeychain, `gh auth setup-git`) resets credential.helper after the managed ~/.config/git/config. In the Tart VM, `mise run vm:sync` retires the base image's Git Credential Manager; elsewhere remove the offending ~/.gitconfig [credential] lines. Details: `mise run doctor:explain gh-credential-helper`."
 timeout = "30s"

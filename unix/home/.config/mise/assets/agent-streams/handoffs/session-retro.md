@@ -19,5 +19,5 @@ Run an evidence-backed retrospective over the requested `WINDOW` (`MERGES_SINCE_
 4. If the retro implements deterministic Tier 1–3 fixes or skill updates directly in this `wt/session-retro` branch:
    - Honor D146 exception gates: ask the owner interactively only before weakening safety guardrails, changing permissions/secrets, deleting an active workflow skill (`unused_30d`), or contradicting an active `D-id`.
    - Condense any superseded prose in `SKILL.md`, `rules/*.md`, or `AGENTS.md` in the same commit.
-   - Pass `mise run gate:pc`, `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null`, independent read-only Stage 1 review + `--record`, Stage 2 `--verify`, and ship with `MISE_YES=1 ~/.local/bin/dotfiles-sanctioned --slot pr:ship </dev/null`.
+   - Follow task-agent-brief step 4 for `pr:verification-budget` and slotted `pr:ship-gates`. Complete the independent read-only Stage 1 review, `--record` and Stage 2 `--verify`, then ship with the sanctioned `--slot pr:ship` command in step 8.
 5. Stop at READY (do not merge) and report proposal IDs, ledger state, and any PR number + head SHA to the live shepherd per `AGENTS.md`.

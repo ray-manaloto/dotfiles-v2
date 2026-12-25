@@ -7,15 +7,67 @@ run = "python3 -I -B tasks/py/doctor_checks.py no-project-tools"
 hint = "Declare global tools in unix/home/.config/mise/config.toml and keep dev/lint CLI tools out of [project].dependencies. Details: `mise run doctor:explain no-project-tools`."
 
 [doctor.checks.py-deps-fresh]
-description = "Root .venv matches pyproject.toml and uv.lock via mise deps uv --explain"
+description = "Root .venv matches pyproject.toml, uv.lock and the Python version via mise deps uv --explain"
 timeout = "60s"
 run = "mise deps uv --explain"
-hint = "Run 'mise deps uv' to sync .venv with uv.lock. Details: `mise run doctor:explain py-deps-fresh`."
+hint = "Run 'mise deps uv' to sync .venv with uv.lock and the Python version. Details: `mise run doctor:explain py-deps-fresh`."
 
 [doctor.checks.mise-lock-integrity]
 description = "unix/home/.config/mise/mise.lock and locks/ match config.toml across all platforms"
 timeout = "60s"
-run = 'python3 -I -B tasks/py/doctor_checks.py mise-lock-integrity && MISE_OFFLINE=1 MISE_CONFIG_DIR="$PWD/unix/home/.config/mise" mise -C unix/home/.config/mise lock --check --global'
+run = '''
+set -eu
+python3 -I -B tasks/py/doctor_checks.py mise-lock-integrity
+MISE_OFFLINE=1 MISE_CONFIG_DIR="$PWD/unix/home/.config/mise" mise -C unix/home/.config/mise lock --check --global
+python3 -I -B - <<'PY'
+from pathlib import Path
+import tomllib
+
+# The GitHub backend can lock host binaries under every platform key if an
+# asset template expands too early. Even mise lock --check accepts that lock.
+root = Path("unix/home/.config/mise")
+config = tomllib.loads((root / "config.toml").read_text())
+tools = tomllib.loads((root / "mise.lock").read_text())["tools"]
+platforms = ("linux-arm64", "linux-x64", "macos-arm64")
+if set(config["settings"]["lockfile_platforms"]) != set(platforms):
+    raise SystemExit("expected global lock platforms: " + ", ".join(platforms))
+if "os" in config["tools"]["github:DeusData/codebase-memory-mcp"]:
+    raise SystemExit("codebase-memory-mcp must run on every platform")
+
+gh = ("linux-arm64", "linux-amd64", "darwin-arm64")
+assets = {
+    "DeusData/codebase-memory-mcp": (
+        "codebase-memory-mcp-linux-arm64-portable.tar.gz",
+        "codebase-memory-mcp-linux-amd64-portable.tar.gz",
+        "codebase-memory-mcp-darwin-arm64.tar.gz",
+    ),
+    "Dicklesworthstone/destructive_command_guard": (
+        "dcg-aarch64-unknown-linux-gnu.tar.xz",
+        "dcg-x86_64-unknown-linux-musl.tar.xz",
+        "dcg-aarch64-apple-darwin.tar.xz",
+    ),
+    "github/gh-actions-lock": gh,
+    "github/gh-stack": gh,
+    "microsoft/vcpkg-tool": ("vcpkg-glibc-arm64", "vcpkg-glibc", "vcpkg-macos"),
+    "openai/openai-cli": (
+        "openai_{version}_linux_arm64.tar.gz",
+        "openai_{version}_linux_amd64.tar.gz",
+        "openai_{version}_macos_arm64.zip",
+    ),
+}
+for repo, names in assets.items():
+    entries = tools.get("github:" + repo, [])
+    if len(entries) != 1:
+        raise SystemExit(f"{repo}: expected one shared lock entry, got {len(entries)}")
+    entry = entries[0]
+    for platform, name in zip(platforms, names, strict=True):
+        url = entry.get("platforms." + platform, {}).get("url", "")
+        expected = name.format(version=entry["version"])
+        if url.rsplit("/", 1)[-1] != expected:
+            raise SystemExit(f"{repo} {platform}: expected locked asset {expected}")
+print("Verified one lock entry per GitHub tool and 18 platform assets.")
+PY
+'''
 hint = "Run `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise lock` and ensure 0644 lockfile permissions. Details: `mise run doctor:explain mise-lock-integrity`."
 
 [doctor.checks.mise-lock-fresh]
@@ -73,11 +125,12 @@ run = "python3 -I -B tasks/py/doctor_checks.py mise-prune-health"
 hint = "Repair each named receipt with `mise uninstall --all --yes <tool>@<version>` then `mise install <tool>@<version>`; preview the backlog with `mise run host:prune`. Details: `mise run doctor:explain mise-prune-health`."
 
 [doctor.checks.uv-env-integrity]
-description = "uv lockfile, environment packages, and locked dry-run sync pass offline checks"
+description = "uv.lock is current and the project .venv is consistent and in sync with it, checked offline"
 timeout = "60s"
 depends = "py-deps-fresh"
-run = "uv lock --check --offline && uv pip check && uv sync --locked --offline --dry-run"
-hint = "Run `mise deps uv` and `uv lock` to reconcile pyproject.toml, uv.lock, and .venv. Details: `mise run doctor:explain uv-env-integrity`."
+# UV_PYTHON (mise.toml) points a bare `uv pip check` at the global Python; `uv sync --dry-run` exits 0 on drift (#1381).
+run = "uv lock --check --offline && uv pip check --python .venv && uv sync --locked --offline --check"
+hint = "Run `uv lock` if uv.lock is behind pyproject.toml, then `mise deps uv --force` to resync .venv (without --force mise skips it while uv.lock and the Python version are unchanged, for example when a package is missing). Details: `mise run doctor:explain uv-env-integrity`."
 
 [doctor.checks.usage-lint]
 description = "All #USAGE task specifications pass `usage lint -W -q`"
@@ -118,8 +171,8 @@ hint = "Set min_version once in unix/home/.config/mise/config.toml and the same 
 [doctor.checks.mise-host-floor]
 description = "The mise binary running on this host is at or above the floor (min_version); live host only, skipped in repo scope. A binary below the floor cannot even start this doctor, so the pr:land and lock-step `ensure` step is the protection and this row is the drift report"
 timeout = "60s"
-run = '''sh tasks/py/host_check.sh sh -c 'pin=$(sed -n "s/^min_version = \"\(.*\)\"/\1/p" mise.toml); have=$(mise --version | cut -d" " -f1); test -n "$pin" && test "$(printf "%s\n%s\n" "$pin" "$have" | sort -V | head -n 1)" = "$pin" || { echo "mise-host-floor: mise $have, floor $pin. Below: run bash ~/.config/mise/tasks/host/mise-install $pin (sudo mise self-update to the floor; pc:up, vm:up and container:sync do the same for their machines). Ahead of the floor is fine; never downgrade." >&2; exit 1; }' '''
-hint = "Below the floor: run `bash ~/.config/mise/tasks/host/mise-install <floor>` from a human terminal (plain bash, so it works even when mise refuses a newer min_version; it runs `sudo mise self-update <floor>` and asks for the sudo password). Ahead of the floor is fine: the floor rises in its own PR once every environment runs the binary. Details: `mise run doctor:explain mise-host-floor`."
+run = '''sh tasks/py/host_check.sh sh -c 'pin=$(sed -n "s/^min_version = \"\(.*\)\"/\1/p" mise.toml); have=$(mise --version | cut -d" " -f1); test -n "$pin" && test "$(printf "%s\n%s\n" "$pin" "$have" | sort -V | head -n 1)" = "$pin" || { echo "mise-host-floor: mise $have, floor $pin. Below: run bash ~/.config/mise/tasks/host/mise-install $pin (sudo -H mise self-update to the floor; pc:up, vm:up and container:sync do the same for their machines). Ahead of the floor is fine; never downgrade." >&2; exit 1; }' '''
+hint = "Below the floor: run `bash ~/.config/mise/tasks/host/mise-install <floor>` from a human terminal (plain bash, so it works even when mise refuses a newer min_version; it runs `sudo -H mise self-update <floor>` and asks for the sudo password). Ahead of the floor is fine: the floor rises in its own PR once every environment runs the binary. Details: `mise run doctor:explain mise-host-floor`."
 
 [doctor.checks.mise-sanctioned-path]
 description = "Bare `mise` resolves to /usr/local/bin/mise, which (and whose resolved target) is root-owned, and no user-scope ~/.local/bin/mise is left to shadow it (~/.local/bin is first on PATH); live host only, skipped in repo scope and in CI, whose mise comes from jdx/mise-action"

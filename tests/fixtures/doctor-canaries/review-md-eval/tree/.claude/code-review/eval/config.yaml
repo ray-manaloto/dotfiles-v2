@@ -1,0 +1,6 @@
+version: 1
+target: claude/code_review
+reps: 3
+review:
+  level: high
+  max_findings: default

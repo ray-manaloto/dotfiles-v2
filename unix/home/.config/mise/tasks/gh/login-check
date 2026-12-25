@@ -1,27 +1,125 @@
 #!/usr/bin/env bash
-#MISE description="Check the owner's stored gh login against the declared scopes (assets/gh-scopes.json) and that it can read its verified email"
+#MISE description="Check the stored GitHub login or the repository's mounted App lease"
 #USAGE flag "--check <which>" default="all" help="Which check to run" {
-#USAGE   choices "all" "scopes" "email"
+#USAGE   choices "all" "scopes" "email" "env" "login" "transport" "finish"
 #USAGE }
 set -uo pipefail
-# The stored owner login only: App installation tokens and CI tokens have no user or email, so they skip.
-if [[ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" || ${container:-} == docker || -n ${GITHUB_ACTIONS:-} ]]; then
-	echo "SKIP: gh:login-check (the credential is an App lease or CI token, not the owner login)"
-	exit 0
-fi
+unset GH_DEBUG
 here="$(cd "$(dirname "$0")" && pwd -P)"
 # GH_SCOPES_FILE points a live probe at another list (to prove the check can fail); unset in normal runs.
 list="${GH_SCOPES_FILE:-${here}/../../assets/gh-scopes.json}"
 which="${usage_check:-all}"
-case "${which}" in all | scopes | email) ;; *)
-	echo "gh:login-check: unknown --check ${which} (want all, scopes or email)" >&2
+case "${which}" in all | scopes | email | env | login | transport | finish) ;; *)
+	echo "gh:login-check: unknown --check ${which}" >&2
 	exit 2
 	;;
 esac
 rc=0
 
+fail() {
+	echo "gh:login-check: $1" >&2
+	exit 1
+}
+
+# The registration and requested permissions are public metadata. Only the gh wrapper reads the token.
+mount=${AGENT_SECRETS_DIR:-/run/agent-secrets}
+if [[ -z ${AGENT_SECRETS_DIR:-} && (-f ${HOME}/.config/dotfiles-v2/vm-env.sh || -d "/Volumes/My Shared Files/agent-secrets") ]]; then
+	mount="/Volumes/My Shared Files/agent-secrets"
+fi
+repo=ray-manaloto/dotfiles-v2
+if [[ -d ${mount} || -n ${AGENT_SECRETS_DIR:-} || ${container:-} == docker ||
+	-f ${HOME}/.config/dotfiles-v2/vm-env.sh || ,${MISE_ENV:-}, == *,container,* || ,${MISE_ENV:-}, == *,vm,* ]]; then
+	[[ ${DOTFILES_GH_TOKEN_OVERRIDE:-} != 1 || -z ${GH_TOKEN:-} ]] || fail "a gh override masks the mounted App lease"
+	[[ -f ${mount}/repo && ! -L ${mount}/repo ]] || fail "missing App lease registration"
+	repo="$(<"${mount}/repo")"
+	[[ ${repo} =~ ^ray-manaloto/[a-z0-9][a-z0-9-]*$ ]] || fail "invalid App lease registration"
+	if [[ -d /project/.git ]]; then
+		origin="$(git -C /project remote get-url origin 2>/dev/null)" || fail "missing project origin"
+		[[ ${origin%.git} == "https://github.com/${repo}" ]] || fail "project origin differs from the App lease registration"
+	elif [[ ${repo} != ray-manaloto/dotfiles-v2 ]]; then
+		fail "missing checkout for the registered project"
+	fi
+	export DOTFILES_GH_REQUIRE_LEASE=1
+	# Only the wrapper reads the lease, and a scheduled job's PATH lacks its folder. `env` tests the caller's own gh.
+	[[ -x ${HOME}/.config/agent-secrets/bin/gh ]] || fail "missing the gh lease wrapper ~/.config/agent-secrets/bin/gh (run mise dot apply)"
+	[[ ${which} == env ]] || export PATH="${HOME}/.config/agent-secrets/bin:${PATH}"
+elif [[ -n ${GITHUB_ACTIONS:-} && ${which} != env ]]; then
+	echo "SKIP: gh:login-check (CI uses a workflow token)"
+	exit 0
+else
+	mount=""
+fi
+
+check_lease() {
+	local covered
+	covered="$(env -u GH_TOKEN -u GITHUB_TOKEN gh api installation/repositories \
+		--jq 'select(.total_count == 1 and (.repositories | length) == 1) | .repositories[0].full_name' 2>/dev/null)" ||
+		fail "cannot read the GitHub App installation"
+	[[ ${covered} == "${repo}" ]] || fail "the App lease must cover exactly the registered repository"
+}
+
+check_permissions() {
+	jq -e --arg lease "gh-${repo#*/}" '.source == "requested" and .lease == $lease and
+		.permissions.contents == "write" and .permissions.pull_requests == "write"' \
+		"${mount}/gh-token.permissions.json" >/dev/null 2>&1 || fail "missing requested App write permissions for contents and pull requests"
+}
+
+case "${which}" in
+env)
+	if [[ -n ${mount} ]]; then
+		gh api installation/repositories --silent 2>/dev/null || fail "effective gh login cannot read the App installation"
+	elif [[ -n ${GH_TOKEN:-}${GITHUB_TOKEN:-} ]]; then
+		gh api user --silent 2>/dev/null || fail "invalid gh environment token"
+	fi
+	exit 0
+	;;
+login)
+	if [[ -n ${mount} ]]; then
+		check_lease
+	else
+		env -u GH_TOKEN -u GITHUB_TOKEN gh api user --silent 2>/dev/null || fail "stored gh login failed"
+	fi
+	exit 0
+	;;
+transport)
+	if [[ -n ${mount} || ${OSTYPE} == linux* ]]; then
+		# Public repositories answer anonymous reads. Require the helper on the first HTTPS request.
+		git help --config | grep -Fxi 'http.proactiveAuth' >/dev/null || fail "Git lacks http.proactiveAuth for authenticated HTTPS reads"
+		GIT_TERMINAL_PROMPT=0 git -c http.emptyAuth=false -c http.proactiveAuth=basic \
+			ls-remote --exit-code "https://github.com/${repo}.git" HEAD >/dev/null 2>&1 ||
+			fail "GitHub HTTPS authentication failed. Check the gh credential helper and login."
+	else
+		# GitHub closes a successful SSH test with exit 1.
+		reply="$(ssh -T -o BatchMode=yes -o ConnectTimeout=8 git@github.com 2>&1 || true)"
+		[[ ${reply} == *"successfully authenticated"* ]] || fail "GitHub SSH authentication failed"
+	fi
+	exit 0
+	;;
+finish)
+	source="gh login"
+	if [[ -n ${mount} ]]; then
+		check_lease
+		check_permissions
+		source="agent-secrets GitHub App lease"
+	fi
+	# shellcheck disable=SC2016 # $name is a GraphQL variable bound by gh.
+	actor="$(gh api graphql -f query='query($name:String!){viewer{login} repository(owner:"ray-manaloto",name:$name){pullRequests(first:1){totalCount}}}' \
+		-f name="${repo#*/}" --jq 'select((.data.repository.pullRequests.totalCount | type) == "number") | .data.viewer.login' 2>/dev/null)" ||
+		fail "pr:finish pull request query failed"
+	[[ -n ${actor} && ${actor} != null ]] || fail "pr:finish needs an authenticated GitHub viewer"
+	[[ -z ${mount} || ${actor} == 'ray-manaloto-agents[bot]' ]] || fail "unexpected App identity"
+	echo "gh-pr-finish-auth: ${source}, authenticated PR read for ${repo}"
+	exit 0
+	;;
+esac
+
 check_scopes() {
 	local have missing refresh
+	if [[ -n ${mount} ]]; then
+		check_permissions
+		if [[ ${which} == all ]]; then check_lease; fi
+		return 0
+	fi
 	if ! have="$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth status --active --no-refresh --hostname github.com --json hosts \
 		--jq '.hosts["github.com"][]? | select(.active) | if .state == "success" and (.scopes | type) == "string" then .scopes else empty end')" || [[ -z ${have} ]]; then
 		echo "gh-scopes: no readable scopes for the active github.com login" >&2
@@ -44,6 +142,11 @@ check_scopes() {
 
 check_email() {
 	local verified
+	if [[ -n ${mount} ]]; then
+		grep -Eq '^[0-9]+\+ray-manaloto-agents\[bot\]@users\.noreply\.github\.com$' "${mount}/git-identity" ||
+			fail "missing App bot noreply identity"
+		return 0
+	fi
 	if ! verified="$(env -u GH_TOKEN -u GITHUB_TOKEN gh api user/emails --jq '[.[] | select(.primary)][0].verified' 2>/dev/null)" || [[ ${verified} != true && ${verified} != false ]]; then
 		echo "gh-email-readable: gh api user/emails failed; the login lacks user:email (run gh:login-check --check scopes for the refresh command)" >&2
 		return 1

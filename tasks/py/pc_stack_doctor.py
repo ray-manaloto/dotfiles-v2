@@ -67,6 +67,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/etc/docker/daemon.json",
     "file:/etc/systemd/system/acu-trial.service",
     "file:/etc/modules-load.d/nct6775.conf",
+    "file:/etc/snapper/configs/root",
     "file:/etc/systemd/system/h1-pump-full.service",
     "file:/etc/systemd/system/h1-radfan-curve.service",
     "file:/etc/systemd/system/hw-heartbeat.service",
@@ -137,7 +138,6 @@ REVIEWER_CLAUDE_PLUGINS = (
     "repowise@repowise",
     "skills@ray-manaloto-skills",
     "tokeneconomizer@tokeneconomizer",
-    "typescript-native-lsp@dotfiles",
 )
 MISE = "/usr/local/bin/mise"
 # pc:sync applies only dotfiles, tools and task; declared files, services and firewall need this task.
