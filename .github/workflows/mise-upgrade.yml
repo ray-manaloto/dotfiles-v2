@@ -236,7 +236,16 @@ jobs:
               --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
                     | select(.author.login == env.APP_LOGIN) | [.number, (.body | @base64)] | @tsv' > "${RUNNER_TEMP}/prs.tsv"
             while IFS=$'\t' read -r number body; do
-              if printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py rebase-ticked; then
+              # mise 2026.12.16 and newer keep the box in a comment instead. Only this App's own comments count, as
+              # in mise: anyone can comment on a public pull request.
+              if ! comments="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${number}/comments?per_page=100" \
+                --jq '.[] | select(.user.login == (env.APP_LOGIN | ltrimstr("app/")) + "[bot]") | .body' </dev/null)"; then
+                echo "cannot read the comments of #${number}, so only the box in its description was checked" >&2
+                rc=1
+                comments=""
+              fi
+              if { printf '%s' "${body}" | base64 -d; printf '\n%s\n' "${comments}"; } |
+                python3 -I -B tasks/py/mise_upgrade_policy.py rebase-ticked; then
                 echo "rebase box ticked on #${number}"
                 mise upgrade --pr --pr-rebase "${number}" </dev/null || rc=1
               fi
