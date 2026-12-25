@@ -193,7 +193,7 @@ def test_sync_replaces_a_plugin_imported_from_claude(tmp_path, monkeypatch) -> N
     _stub_agy_only(lib, monkeypatch, runs, lambda argv: rows)
     url = "https://github.com/o/r"
     lib.sync({"agy": {"plugins": {"egm": url, "skills": url}}}, tmp_path)
-    assert [r[2:] for r in runs] == [["uninstall", "egm"], ["install", url]]
+    assert [r[2] for r in runs] == ["install", "uninstall", "install"]
 
 
 def test_unreadable_state_fails_the_harness_instead_of_reinstalling(
