@@ -2,8 +2,8 @@
 
 Pins and the `APT::Snapshot` ID come from the same verified indexes. The snapshot file
 (`assets/container/apt-snapshot.conf`) is the single source of truth for the ID; only a full,
-unfiltered Ubuntu bump that changes at least one Ubuntu pin moves it, forward only, to the newest
-Date of the Ubuntu release files the new pins were read from.
+unfiltered Ubuntu bump moves it, forward only, to the newest Date of the Ubuntu release files the
+new pins were read from, and only when a Ubuntu pin changes or it is older than `max_snapshot_age`.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from deps_apt_pin.direct import (
@@ -87,6 +88,7 @@ def run_direct(
     file_filters: list[str],
     allow_downgrade: bool,
     indexes_dir: Path | None,
+    max_snapshot_age: int | None = None,
     get: Callable[[str], bytes] = fetch,
 ) -> DirectOutcome:
     out = DirectOutcome()
@@ -265,7 +267,18 @@ def run_direct(
             )
             if live.groups.get(it.package) == "ubuntu"
         )
-        if ubuntu_changes:
+        # Nothing changed, but the date is too old: move it alone, when the archive has a newer one.
+        overdue = (
+            max_snapshot_age is not None
+            and current_id is not None
+            and target_id is not None
+            and current_id
+            < snapshot_id_from_date(
+                datetime.now(UTC) - timedelta(days=max_snapshot_age)
+            )
+            and target_id > current_id
+        )
+        if ubuntu_changes or overdue:
             if snap_text is None:
                 out.errors.append(
                     _err(
@@ -307,7 +320,11 @@ def run_direct(
             )
             return out
         snap_written = True
-        note = f"moved {current_id} -> {target_id} with the Ubuntu pins"
+        note = f"moved {current_id} -> {target_id}" + (
+            " with the Ubuntu pins"
+            if ubuntu_changes
+            else f": older than {max_snapshot_age} days"
+        )
     elif check_only and target_id and current_id and target_id > current_id:
         note = f"archive Date {target_id} is newer than the snapshot (run without --check to move both)"
 

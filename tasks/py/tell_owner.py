@@ -34,7 +34,7 @@ HOURLY_LATE_SECONDS = 12 * 3600
 SENDING = "being sent\n"
 # snapshot-canary.yml is left out: it fails now and then and keeps its own tracking issue. An hour that mise-upgrade.yml
 # skips (MISE_UPGRADE_EVERY_HOURS above 1, unset today) would count as a good run here.
-WORKFLOWS = ("mise-upgrade.yml", "health.yml", "apt-bump.yml")
+WORKFLOWS = ("mise-upgrade.yml", "health.yml")
 RUNS = (
     "https://api.github.com/repos/ray-manaloto/dotfiles-v2/actions/workflows/{}/runs"
     "?branch=main&status=completed&per_page=1"

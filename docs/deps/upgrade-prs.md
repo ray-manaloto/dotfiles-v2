@@ -8,8 +8,7 @@ pull request may merge itself. The `upgrade-prs-groups` doctor check fails when 
 
 Renovate and `deps:bulk` were removed when this replaced them (refs #1004). `.github/renovate.json5` stays as
 `{"enabled": false}` only, because the org-wide Renovate App opens an onboarding pull request in a repository
-without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommended)"; doctor `renovate-disabled`). apt pins stay with
-`.github/workflows/apt-bump.yml` and `mise run deps:apt-pin` ([apt-pins.md](apt-pins.md)).
+without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommended)"; doctor `renovate-disabled`).
 
 ## Groups
 
@@ -25,6 +24,7 @@ without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommen
 | `docker` | literal `FROM` images in Dockerfiles and workflows (`tests/` excluded) | scheduled | no: CI and image build files wait for a yes (D198) |
 | `llvm` | `docker/ubuntu/llvm/mise.toml` and `mise.lock`: the LLVM release tarballs and source within the `"23"` request | scheduled | no: merge after the image build and `cpp:cert` |
 | `llvm-major` | the same, raising the `"23"` request | dispatch only | no: the Dockerfile's `/usr/lib/llvm-<major>` paths move by hand |
+| `apt` | the image's Ubuntu pins and `APT::Snapshot`, then the digest of their mirror ([Daily update](apt-pins.md)) | daily (`APT_EVERY_DAYS`), not while its pull request is open | yes (D287), when only pins, the snapshot and the mirror digest change |
 | `gha-runner` | the pc runner image pins (`RUNNER_VERSION@digest`, `SCCACHE_VERSION`, `UV_VERSION`) | scheduled | no: the CI runner's image waits for a yes (D198); a major opens its own pull request |
 | `images` | the scrutiny unit and the mac-agent compose image (tag and digest) | scheduled | no: service files wait for a yes (D198); a major opens its own pull request |
 | `codex-marketplaces` | the three commit-pinned Codex marketplaces in `reviewer-plugins.json` | monthly (every run on the 1st) | no: every bump re-prompts Codex hook approval |
@@ -37,7 +37,8 @@ by dispatching the workflow with `group` set to its name (a glob also works).
 
 `tasks/py/deps_upgrade_providers.py` holds the `[deps.<name>.upgrade]` providers for the pins no built-in provider
 reads: `bootstrap-pins`, `gha-runner`, `images`, `codex-marketplaces`, `hk-config`, `herdr-mods` and `apm-catalog`. Everything else is a mise
-tool or a built-in provider (`npm`, `github-actions`, `docker`), except `uv-lock`, which runs one uv command (below).
+tool or a built-in provider (`npm`, `github-actions`, `docker`), except `uv-lock`, which runs one uv command (below),
+and `apt`, which runs `deps:apt-pin`.
 
 - **Tailscale** is a mise `http:` tool in `config.container.toml` whose version list is the stable track's JSON
   index (`https://pkgs.tailscale.com/stable/?mode=json`, `.TarballsVersion`). The index names only a version
@@ -133,12 +134,14 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   push brought a major update. Under the `main` merge queue the queue's own merge method applies. The policy reads
   the major versions from both body tables (tools and provider dependencies) and from the `uv.lock` diff. A pull
   request whose tip is not mise's own commit (one parent, and the `Mise-Upgrade-Branch` and `Mise-Upgrade-Tree`
-  trailer lines, as mise's own check) is never armed. After an unsuccessful upgrade, only a previously
+  trailer lines, as mise's own check) is never armed; the `apt` tip must be the App's signed digest commit on top
+  of one. After an unsuccessful upgrade, only a previously
   recorded, unchanged head can be armed. The log gives the final decision after the head and ownership
   checks. An `arm` decision still requires the subsequent GitHub request to succeed.
 - **Files that wait for a yes (D198).** A pull request is armed only when every path its exact head changes is in
   `VERSION_FILES` in `tasks/py/mise_upgrade_policy.py`: the mise configs, lockfiles and `locks/` sidecars, `uv.lock`,
-  and the doctor's `package.json` and `bun.lock`. Any other path, an empty list and a list GitHub cannot return in
+  and the doctor's `package.json` and `bun.lock`. The `apt` group has its own list, `APT_FILES`, and every changed
+  line must also be a pin, the snapshot or the mirror digest (D287). Any other path, an empty list and a list GitHub cannot return in
   full (300 files or more) hold it, and the log names the path. The list decides by path, not content: it relies on
   the tip being mise's own commit. mise may also write a tool's signer fields (`identity_prefix`, `issuer`) into the
   config, as it does for `packslip`; those merge with the version. A draft is never armed; mark it ready and the next
@@ -147,8 +150,9 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   the inline and the table form, check that no other tool ships the same command.
 - **Failures.** `mise-upgrade-report.yml` lists every open upgrade pull request whose checks failed, and a failed
   `mise-upgrade` run, in one tracking issue, `mise upgrade: failed checks`. It runs when CI finishes on a
-  `mise/upgrade-*` branch and when `mise-upgrade` finishes. The fix lands on `main`; the next run rebuilds the
-  branch from it. A commit pushed to a `mise/upgrade-*` branch makes mise leave that branch alone until it merges,
+  `mise/upgrade-*` branch and when `mise-upgrade` finishes, and says how many days each pull request has been open.
+  It also lists the `apt` pull request when it conflicts with `main` or is still open after 2 days.
+  The fix lands on `main`; the next run rebuilds the branch from it (`apt`: after its rebase box is ticked). A commit pushed to a `mise/upgrade-*` branch makes mise leave that branch alone until it merges,
   is deleted, or its rebase box is ticked.
 - The herdr-mods read token is best effort. The App is not installed on `herdr-mods`, so `held-herdr-mods`
   reads the private repository unauthenticated, and fails, until that is decided; every other group still runs.

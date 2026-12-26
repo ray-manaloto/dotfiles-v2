@@ -42,15 +42,30 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TITLE: 'mise upgrade: failed checks'
         run: |
-          # shellcheck disable=SC2016 # jq string interpolation and Markdown backticks, not shell
+          # GitHub answers UNKNOWN while it works out a conflict, as after each merge to main: give it a minute. The
+          # 2-day line below still catches a conflict that stays unknown.
+          for _ in 1 2 3 4 5 6; do
+            state="$(gh pr list --state open --head mise/upgrade-apt --app ray-manaloto-mise-upgrade --json mergeable --jq '.[0].mergeable // empty')"
+            [[ "${state}" == UNKNOWN ]] || break
+            sleep 10
+          done
           # Only the mise-upgrade App's own pull requests from this repository (a fork's branch name is its author's text).
-          gh pr list --state open --limit 100 --app ray-manaloto-mise-upgrade --json number,headRefName,url,statusCheckRollup,isCrossRepository \
+          # shellcheck disable=SC2016 # jq string interpolation and Markdown backticks, not shell
+          gh pr list --state open --limit 100 --app ray-manaloto-mise-upgrade --json number,headRefName,url,createdAt,mergeable,statusCheckRollup,isCrossRepository \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
-                  | {n: .number, b: .headRefName, u: .url,
-                    f: [.statusCheckRollup[]? | select((.conclusion // .state) | IN("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"))
-                        | "\(.name // .context) \(.detailsUrl // .targetUrl)"]}
+                  | (now - (.createdAt | fromdate)) as $age | (.headRefName == "mise/upgrade-apt") as $apt
+                  | {n: .number, b: .headRefName, u: .url, d: ($age / 86400 | floor),
+                    # A new apt pull request is red until its mirror is published, about an hour later.
+                    f: [select(($apt and $age < 21600) | not) | .statusCheckRollup[]? | select((.conclusion // .state) | IN("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"))
+                        | "\(.name // .context) \(.detailsUrl // .targetUrl)"]
+                      # The apt group waits for its pull request, so one that cannot merge must not stay silent.
+                      + (if ($apt | not) then []
+                          elif .mergeable == "CONFLICTING" then ["it conflicts with main: tick its rebase box"]
+                          elif $age >= 172800
+                          then ["no Ubuntu updates until it merges: the last mise-upgrade run says why"]
+                          else [] end)}
                   | select(.f | length > 0)
-                  | "- #\(.n) `\(.b)`\n" + (.f | map("  - " + .) | join("\n"))' > failed.md
+                  | "- #\(.n) `\(.b)`, open for \(.d) days\n" + (.f | map("  - " + .) | join("\n"))' > failed.md
           # The latest run whose upgrade job ran, or whose cadence gate failed (a bad MISE_UPGRADE_EVERY_HOURS stops
           # every run), decides: an hourly run the gate skipped (its run still ends success) or one a newer run
           # replaced says nothing about the groups, so it neither raises nor clears it.
@@ -59,13 +74,14 @@ jobs:
           while read -r run; do
             # shellcheck disable=SC2016 # jq variables, not shell
             job="$(gh run view "${run}" --json jobs,url \
-              --jq '.url as $u | ([.jobs[] | select(.name == "Cadence" and .conclusion == "failure")] | .[0])
+              --jq '.url as $u | ([.jobs[] | select(.conclusion == "failure")
+                            | select(.name == "Cadence" or .name == "Commit the mirror digest" or (.name | startswith("Publish the apt mirror")))] | .[0])
                     // ([.jobs[] | select(.name == "Open mise upgrade pull requests")] | .[0])
                     | select(. != null) | [.conclusion, $u] | @tsv' </dev/null)"
             conclusion="${job%%$'\t'*}"
             [[ -z "${job}" || "${conclusion}" == skipped || "${conclusion}" == cancelled ]] && continue
             if [[ "${conclusion}" != success ]]; then
-              echo "- the latest mise-upgrade run ended ${conclusion}: one or more groups opened no pull request (${job#*$'\t'})" >> failed.md
+              echo "- the latest mise-upgrade run ended ${conclusion}: a group opened no pull request, the apt mirror was not published, or the Ubuntu snapshot is over 14 days old (${job#*$'\t'})" >> failed.md
             fi
             break
           done < runs.txt
@@ -75,5 +91,5 @@ jobs:
             { echo "mise upgrade failures (report run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}):"; echo; cat failed.md; } > body.md
             if [[ -n "${issue}" ]]; then gh issue edit "${issue}" --body-file body.md; else gh issue create --title "${TITLE}" --body-file body.md; fi
           elif [[ -n "${issue}" ]]; then
-            gh issue close "${issue}" --comment "The latest mise-upgrade run passed and no open mise upgrade pull request has a failed check."
+            gh issue close "${issue}" --comment "The latest mise-upgrade run passed and no open mise upgrade pull request is stuck."
           fi

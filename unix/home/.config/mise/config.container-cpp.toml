@@ -6,7 +6,7 @@
 #   not installed here: Dockerfile stage `llvm-tarball` installs the official release tarball (locked in docker/ubuntu/llvm)
 #   to /usr/lib/llvm-23. apt.llvm.org keeps only the newest build, so exact apt pins expired in about a day.
 #   Only the runtime libraries the tarball binaries link against are pinned below (Ubuntu archive group).
-# - Ubuntu archive packages use exact pins maintained via `mise run deps:apt-pin` (the apt-bump workflow opens the bump PRs). The pins are served by the
+# - Ubuntu archive packages use exact pins maintained via `mise run deps:apt-pin` (the `apt` upgrade group opens the bump PRs). The pins are served by the
 #   APT::Snapshot ID in assets/container/apt-snapshot.conf, bumped together with them by `deps:apt-pin`.
 
 [bootstrap.files."/etc/apt/apt.conf.d/90-no-recommends"]

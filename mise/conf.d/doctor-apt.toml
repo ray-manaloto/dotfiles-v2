@@ -12,10 +12,10 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py container-apt-pins"
 hint = "Replace non-exact apt:* values with exact pins via `mise run deps:apt-pin`; declare any missing p2996 build dep in config.container-cpp.toml [bootstrap.packages] first, and pin pypi:swig (os macos) in config.toml. Details: `mise run doctor:explain container-apt-pins`."
 
-# Warn-only: a snapshot pin freezes Ubuntu security fixes until the date moves (the daily apt-bump
-# workflow fails its --check after 14 days; this warns after 7).
+# Warn-only: a snapshot pin freezes Ubuntu security fixes until the date moves (the
+# mise-upgrade workflow fails after 14 days; this warns after 7).
 [doctor.checks.apt-snapshot-age]
 description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): APT::Snapshot in assets/container/apt-snapshot.conf is not older than 7 days"
 run = "python3 -I -B tasks/py/doctor_checks.py apt-snapshot-age"
 timeout = "30s"
-hint = "Run `mise run deps:apt-pin` (the apt-bump workflow opens the PR) to move the snapshot with the Ubuntu pins. Details: `mise run doctor:explain apt-snapshot-age`."
+hint = "Run `mise run deps:apt-pin` (the `apt` upgrade group opens the PR) to move the snapshot with the Ubuntu pins. Details: `mise run doctor:explain apt-snapshot-age`."
