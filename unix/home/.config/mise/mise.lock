@@ -718,6 +718,29 @@ url = "https://github.com/github/gh-stack/releases/download/v0.3.0/darwin-arm64"
 url_api = "https://api.github.com/repos/github/gh-stack/releases/assets/679826707"
 provenance = "github-attestations"
 
+[[tools."github:google-gemini/gemini-api-cli"]]
+version = "0.8.0"
+backend = "github:google-gemini/gemini-api-cli"
+specifiers = ["0.8.0"]
+
+[tools."github:google-gemini/gemini-api-cli"."platforms.linux-arm64"]
+checksum = "sha256:4c60ec4a0fdd3a424d83816b7516b5dd77c72c6e3374addaa7111058c41e37f3"
+checksum_source = "mise-versions"
+url = "https://github.com/google-gemini/gemini-api-cli/releases/download/v0.8.0/gemini-api_Linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/google-gemini/gemini-api-cli/releases/assets/898205709"
+
+[tools."github:google-gemini/gemini-api-cli"."platforms.linux-x64"]
+checksum = "sha256:a16d6f0ce354afb81507a074a2f18434fab9680a348b9a067ae48b771048116e"
+checksum_source = "mise-versions"
+url = "https://github.com/google-gemini/gemini-api-cli/releases/download/v0.8.0/gemini-api_Linux_x86_64.tar.gz"
+url_api = "https://api.github.com/repos/google-gemini/gemini-api-cli/releases/assets/898205708"
+
+[tools."github:google-gemini/gemini-api-cli"."platforms.macos-arm64"]
+checksum = "sha256:6751d5caad233bd79c42eb850789e7a2bec022c3ad5012e9ed41160ee90dedfb"
+checksum_source = "mise-versions"
+url = "https://github.com/google-gemini/gemini-api-cli/releases/download/v0.8.0/gemini-api_Darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/google-gemini/gemini-api-cli/releases/assets/898205710"
+
 [[tools."github:kenn-io/agentsview"]]
 version = "0.52.0"
 backend = "github:kenn-io/agentsview"

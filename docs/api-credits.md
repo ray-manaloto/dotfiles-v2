@@ -145,3 +145,21 @@ when the day begins (UTC). What was spent after the reading is not subtracted: l
 - Before a live run, make sure auto-reload is off and no purchased credit is waiting, so that a run stops
   at zero instead of charging a card.
 - Run hk and `git commit` outside the api-credit proxy. Its strict egress blocks hk's preset fetch.
+
+## Command-line tools
+
+Interactive coding stays on subscriptions; stateless API CLIs are for defined jobs from scripts and CI:
+
+- **`agy`:** interactive coding agent on the Google AI Ultra subscription (D18), not paid from API
+  credits. The deprecated `@google/gemini-cli` (`gemini`) stays out because Google AI Pro and Ultra
+  moved to Antigravity on 18 June 2026.
+- **`gemini-api`:** stateless Gemini API CLI (`github:google-gemini/gemini-api-cli`) for scripted
+  jobs—long PDF and media analysis (`analyze`), image/audio/video generation, transcription,
+  structured decisions (`decide`), and managed agents (`agent`)—billed to Google API credits.
+- **`ant`:** Anthropic API CLI (`aqua:anthropics/anthropic-cli`) for direct Messages and Message
+  Batches calls from scripts, billed to Claude API credits.
+- **`openai`:** OpenAI API CLI (`github:openai/openai-cli`) for direct Responses, Files, and Admin
+  API calls from scripts, billed to OpenAI API credits (never Codex CLI usage).
+
+Every paid call from a script runs through `mise run api:run --pool <google|anthropic|openai>
+--budget-usd <usd> -- ...` so the monthly spending limit and `api:stop` apply.
