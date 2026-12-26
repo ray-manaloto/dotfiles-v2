@@ -151,6 +151,7 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
 - **Failures.** `mise-upgrade-report.yml` lists every open upgrade pull request whose checks failed, and a failed
   `mise-upgrade` run, in one tracking issue, `mise upgrade: failed checks`. It runs when CI finishes on a
   `mise/upgrade-*` branch and when `mise-upgrade` finishes, and says how many days each pull request has been open.
+  It also lists the `apt` pull request when it conflicts with `main` or is still open after 2 days.
   The fix lands on `main`; the next run rebuilds the branch from it (`apt`: after its rebase box is ticked). A commit pushed to a `mise/upgrade-*` branch makes mise leave that branch alone until it merges,
   is deleted, or its rebase box is ticked.
 - The herdr-mods read token is best effort. The App is not installed on `herdr-mods`, so `held-herdr-mods`

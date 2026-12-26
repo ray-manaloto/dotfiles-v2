@@ -337,9 +337,32 @@ def test_stale_check_without_a_snapshot_file_is_an_error(tmp_path: Path) -> None
     (repo / SNAPSHOT_REL).unlink()
     base = ["--repo", str(repo), "--indexes", str(idx), "--check"]
     assert cli_main([*base, "--max-snapshot-age", "14"]) == 2
-    assert (
-        cli_main(["--repo", str(repo), "--max-snapshot-age", "14"]) == 2
-    )  # needs --check
+
+
+def test_the_snapshot_moves_alone_only_when_it_is_too_old(tmp_path: Path) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    assert run(repo, idx, "group=ubuntu").rc == 0  # the pins are current now
+    archive_date, pins = snapshot_of(repo), read_cfg(repo, "config.container.toml")
+    conf = repo / SNAPSHOT_REL
+    old = "20200101T000000Z"
+    conf.write_text(conf.read_text().replace(archive_date, old))
+
+    def bump(max_age: int | None) -> str:
+        resp = run_apt_pin(
+            repo,
+            indexes_dir=idx,
+            resolver=AptPinResolver.DIRECT,
+            group=AptPinGroupSelector.UBUNTU,
+            max_snapshot_age=max_age,
+        )
+        assert resp.rc == 0
+        return snapshot_of(repo)
+
+    assert bump(None) == old
+    assert bump(100_000) == old
+    assert bump(12) == archive_date
+    assert bump(0) == archive_date  # the archive has no newer date
+    assert read_cfg(repo, "config.container.toml") == pins
 
 
 def test_group_llvm_leaves_ubuntu_pins_and_group_ubuntu_leaves_llvm(

@@ -44,11 +44,17 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # jq string interpolation and Markdown backticks, not shell
           # Only the mise-upgrade App's own pull requests from this repository (a fork's branch name is its author's text).
-          gh pr list --state open --limit 100 --app ray-manaloto-mise-upgrade --json number,headRefName,url,createdAt,statusCheckRollup,isCrossRepository \
+          gh pr list --state open --limit 100 --app ray-manaloto-mise-upgrade --json number,headRefName,url,createdAt,mergeable,statusCheckRollup,isCrossRepository \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
                   | {n: .number, b: .headRefName, u: .url, d: ((now - (.createdAt | fromdate)) / 86400 | floor),
                     f: [.statusCheckRollup[]? | select((.conclusion // .state) | IN("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"))
-                        | "\(.name // .context) \(.detailsUrl // .targetUrl)"]}
+                        | "\(.name // .context) \(.detailsUrl // .targetUrl)"]
+                      # The apt group waits for its pull request, so one that cannot merge must not stay silent.
+                      + (if .headRefName != "mise/upgrade-apt" then []
+                          elif .mergeable == "CONFLICTING" then ["it conflicts with main: tick its rebase box"]
+                          elif (now - (.createdAt | fromdate)) >= 172800
+                          then ["no Ubuntu updates until it merges: the last mise-upgrade run says why"]
+                          else [] end)}
                   | select(.f | length > 0)
                   | "- #\(.n) `\(.b)`, open for \(.d) days\n" + (.f | map("  - " + .) | join("\n"))' > failed.md
           # The latest run whose upgrade job ran, or whose cadence gate failed (a bad MISE_UPGRADE_EVERY_HOURS stops
@@ -75,5 +81,5 @@ jobs:
             { echo "mise upgrade failures (report run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}):"; echo; cat failed.md; } > body.md
             if [[ -n "${issue}" ]]; then gh issue edit "${issue}" --body-file body.md; else gh issue create --title "${TITLE}" --body-file body.md; fi
           elif [[ -n "${issue}" ]]; then
-            gh issue close "${issue}" --comment "The latest mise-upgrade run passed and no open mise upgrade pull request has a failed check."
+            gh issue close "${issue}" --comment "The latest mise-upgrade run passed and no open mise upgrade pull request is stuck."
           fi

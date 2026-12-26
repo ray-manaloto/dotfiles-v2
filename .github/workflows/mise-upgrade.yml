@@ -148,10 +148,12 @@ jobs:
           fi
           mise trust --all
           MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
-          # deps:apt-pin (group apt) runs in the project's .venv and checks Ubuntu's signatures.
+          # deps:apt-pin (group apt) runs in the project's .venv and checks Ubuntu's signatures. Without these
+          # packages it fails by itself, so a broken apt source here does not stop the other groups.
           MISE_YES=1 mise deps uv
-          sudo apt-get update -o Acquire::Retries=5
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gnupg gpgv ubuntu-keyring
+          { sudo apt-get update -o Acquire::Retries=5 &&
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gnupg gpgv ubuntu-keyring; } ||
+            echo "::warning::cannot install gnupg, gpgv and ubuntu-keyring; the apt group may fail"
           # mise drops install directories ahead of its shims from a provider's PATH. Keep the locked uv
           # reachable from a separate directory even with the global config disabled in the upgrade step.
           action_tools="$(mktemp -d)"
@@ -335,11 +337,11 @@ jobs:
             # leaves the branch alone until its rebase box is ticked.
             if [[ "${verdict}" == arm ]]; then
               commit="${head}"
-              # The apt pull request has one commit more, the digest from the apt-digest job: signed by GitHub for this
-              # App, and on top of mise's own commit, which is then checked like the others.
+              # The apt pull request has one commit more, the digest from the apt-digest job: made through GitHub's API
+              # (committer web-flow, signed by GitHub) as this App, and on top of mise's own commit, which is then checked like the others.
               if [[ "${branch}" == mise/upgrade-apt ]]; then
                 commit="$(BRANCH="${branch}" gh api "repos/${GITHUB_REPOSITORY}/commits/${head}" \
-                  --jq 'select(.commit.verification.verified and (.parents | length) == 1)
+                  --jq 'select(.commit.verification.verified and .committer.login == "web-flow" and (.parents | length) == 1)
                         | select(.author.login == (env.APP_LOGIN | ltrimstr("app/")) + "[bot]")
                         | select(any(.commit.message | split("\n")[]; . == "Mise-Upgrade-Fixup: " + env.BRANCH))
                         | .parents[0].sha' </dev/null 2>/dev/null || true)"

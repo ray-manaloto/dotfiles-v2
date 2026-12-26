@@ -220,7 +220,10 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
      snapshot and the mirror digest. It merges through the merge queue once the checks pass.
   - While the pull request is open, the group does not run, so it keeps its date and its digest. Tick
     its rebase box to redo it, for example after a conflict with `main` or a fix that landed there.
-  - A red pull request is in the issue `mise upgrade: failed checks` with the days it has been open.
+  - To hold an update back, turn its pull request into a draft. Closing it does not reject it: the next snapshot
+    date makes it a new update to mise, which merges itself.
+  - The issue `mise upgrade: failed checks` lists the pull request when it is red, conflicts with `main` or is
+    still open after 2 days, with the days it has been open.
 - **Per-arch skew & exact-pin guard**: matching candidates across both arches
   stay `"apt:<pkg>" = "<ver>"`; packages whose candidate differs by arch split
   into `"apt:<pkg>:amd64" = { version = "...", os = "linux/x64" }` and
