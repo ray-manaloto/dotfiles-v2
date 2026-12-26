@@ -257,8 +257,7 @@ host and the others inside the container or VM.
 | Claude Remote Control | full `claude auth login`; `mise run container:rc` or `mise run vm:rc` prints the step when it is missing | once | owner | `env -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude auth status` shows a login | D98 |
 | Claude's coderabbit and graphify servers | `mise run container:auth --flow claude-mcp --server <name>`, or `claude mcp login "<name>" --no-browser` inside | once | owner, in a browser | project containers: `mise run doctor:guest-mcp-auth`; elsewhere `claude mcp get "<name>"` | D128 |
 | Codex | `mise run container:auth --flow codex`, or `mise run bootstrap:codex-device-login` inside (both run `codex login --device-auth`); its `auth.json` is never copied | once | owner approves the code | `codex login status` | cs:D151, cs:D155 |
-| Antigravity (`agy`), dotfiles-v2 container and VM | the owner's Google login, seeded from the secrets mount; agy then refreshes its own copy | automatic | nobody | `mise run env:smoke --harness agy --dry-run` inside | D18, D167 |
-| Antigravity (`agy`), project container | its own Google login; the seed is not used there | once | owner | `mise -C /workspace run env:smoke --harness agy --dry-run` inside | cs:D155 |
+| Antigravity (`agy`) | the owner's Google login, seeded from the secrets mount; agy then refreshes its own copy | automatic | nobody | `agy login --status` | D167, D324 |
 | OpenCode | no login: the default model is a free one | automatic | nobody | `jq -r .model ~/.config/opencode/opencode.json` ends in `-free` | cs:D154 |
 | OpenCode's graphify server | `mise run container:auth --flow opencode-graphify`, or `opencode mcp auth graphify` inside | once | owner, in a browser | `opencode auth list` | none |
 | ZCode | project container: `mise run container:auth --flow zcode`; otherwise `mise run env:zcode-login --target <pc, mac or vm>` | once | owner, in a browser | the same command with `--status` | none |
@@ -284,16 +283,19 @@ These are credential-delivery mechanisms; the rules an agent follows are the sam
   `git credential fill` does not return.
 - **Claude:** `CLAUDE_CODE_OAUTH_TOKEN` comes from `claude-oauth-token`; `claude auth status` shows
   `oauth_token`. Never pass `--bare`, which skips OAuth.
-- **agy:** `agy-oauth-token` is a seed (`docs/secrets.md`): it is copied to `~/.gemini/antigravity-cli/antigravity-oauth-token`
-  only when the guest has none or the seed changed; a project guest skips the seed and keeps its own login
-  (`DOTFILES_AGY_GUEST_LOGIN=1`). The guest's refreshed copy, conversation databases,
-  settings, and `brain/` artifacts then live on the project's labelled `-agy` volume.
+- **agy:** `agy-oauth-token` is a seed (`docs/secrets.md`, D324): `agents:secrets-write` writes it for every
+  `proj-*` guest just like `dotfiles-v2` and the VM, `env.sh` exports `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`
+  and copies the seed atomically to `~/.gemini/antigravity-cli/antigravity-oauth-token` only when the guest
+  has none or the seed changed (moving any leftover `antigravity-oauth-token-unified-session` and
+  `antigravity-oauth-token-unified` aside to `*.pre-seed` so the seeded file wins), and the guest's refreshed
+  copy, conversation databases, settings, and `brain/` artifacts live on the project's labelled `-agy` volume.
+  The `agy-login` row in `native-health` (`agy login --status`) turns red whenever a guest is signed out.
   Older guests with this directory in their writable layer are retained for operator migration.
 - Details of the host side: [secrets.md](secrets.md). <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
 ## Harness acceptance for every project guest
 
-Lease mounts automate `gh`/git and the Claude inference token. The remaining
+Lease mounts automate `gh`/git, the Claude inference token, and the agy seed. The remaining
 logins are the owner's, once per guest, persisted on that guest's volumes; credentials are never
 copied in. `container:guest-smoke` proves each harness inside the guest (it runs `env:smoke` there,
 quota-gated, so a Mac-side run proves nothing about the guest), and `container:auth` relays each
