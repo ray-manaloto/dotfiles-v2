@@ -3,7 +3,7 @@ revision = 5
 requires-python = "==3.13.*"
 
 [options]
-exclude-newer = "2026-12-18T23:18:26.466085Z"
+exclude-newer = "2026-12-26T08:47:13.960200801Z"
 
 [[package]]
 name = "aiohappyeyeballs"
@@ -306,7 +306,7 @@ dependencies = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "oci-cli", specifier = "==3.99.0" }]
+requires-dist = [{ name = "oci-cli", specifier = "==3.99.1" }]
 
 [[package]]
 name = "multidict"
@@ -342,7 +342,7 @@ wheels = [
 
 [[package]]
 name = "oci"
-version = "2.195.0"
+version = "2.195.1"
 source = { registry = "https://pypi.org/simple/" }
 dependencies = [
     { name = "aiohttp" },
@@ -357,14 +357,14 @@ dependencies = [
     { name = "pytz" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a1/61/57372b0753924e2000f520982e1ac5fed7169dec28f3582b3f857904d89c/oci-2.195.0.tar.gz", hash = "sha256:1e98cbf8af7ee0025ca9335bfb3e2303500928f22935327764d5337edd72079f", size = 17598035, upload-time = "2026-12-15T07:52:31.906Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/46/2c/35dfd28b1c5d57bf9d6cff8d05d2fb6f48b49b56efd9941d71455992f732/oci-2.195.1.tar.gz", hash = "sha256:8d82d5dfc49b909db86fcd38d9b20165d3a14f697a6c4ea99ff3777953fbf209", size = 17668492, upload-time = "2026-12-22T06:54:22.44Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/44/e0/944b074b47ce16731c79ef437a36c42ff27640cdacee71828026bbe9fdcc/oci-2.195.0-py3-none-any.whl", hash = "sha256:791e8cc7ad6045adf7381c498b4e1ed11ba60f6141a5103385669da3f88f915b", size = 38261597, upload-time = "2026-12-15T07:52:25.416Z" },
+    { url = "https://files.pythonhosted.org/packages/c5/0d/1971f2fc92e89d63f5abf6c2a2e94aee3b41fd941f597eb73e7590a2ca45/oci-2.195.1-py3-none-any.whl", hash = "sha256:ac5eaf771925b983fe781f7d8ad15e2d86d9668fd827298e737ec49e4902a07e", size = 38442217, upload-time = "2026-12-22T06:54:15.09Z" },
 ]
 
 [[package]]
 name = "oci-cli"
-version = "3.99.0"
+version = "3.99.1"
 source = { registry = "https://pypi.org/simple/" }
 dependencies = [
     { name = "arrow" },
@@ -382,9 +382,9 @@ dependencies = [
     { name = "six" },
     { name = "terminaltables" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f5/51/8fa07e067eb5caeef4f4232b4c24c604fde85a958815d99ac23b239ff19b/oci_cli-3.99.0.tar.gz", hash = "sha256:1a8d8f555c815ef790a030588e1572cde4ca39fef3d01a3d75cd7e2972f81fdb", size = 4773173, upload-time = "2026-12-15T10:16:27.46Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/89/20/66a607697a5b193c68e33a8e8c2ff99043af9cd0d1b8ea81d7a8220ae676/oci_cli-3.99.1.tar.gz", hash = "sha256:f60a461e553190cb8993f91f6505a7bab51b272705667099ed648c39ab15a417", size = 4852484, upload-time = "2026-12-22T10:05:54.508Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/da/8a/ecf7e7824836b5d9548275a50ffb5b7eda225df1853b91e4ae9bdc204ec1/oci_cli-3.99.0-py3-none-any.whl", hash = "sha256:2900950e07974b940a46239341325a33c5d7972ad4c2e9753c1ba04f97d6ecb5", size = 5928694, upload-time = "2026-12-15T10:16:24.492Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/aa/981b320d039ebf612a7233c372dd0d71a1603007127b7824b8691e58ae3d/oci_cli-3.99.1-py3-none-any.whl", hash = "sha256:3a1821bcfaf644b01a5dbac22c6bcafccaa76846059bf160bc6c6a9e40a93861", size = 6008408, upload-time = "2026-12-22T10:05:51.485Z" },
 ]
 
 [[package]]
