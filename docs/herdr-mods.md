@@ -66,9 +66,11 @@ once a day at 10:07 local, with no retry. The helper exits 0 even when the read
 fails: it records the reason in `~/.cache/herdr-usage-limits/console-balance.json` (the job and the check pin that path, because mise sets `XDG_CACHE_HOME` to `~/Library/Caches` for its children)
 (`attempted_at`, `error`, last good `reading`), and opens no Chrome tab when Chrome is
 closed. Where the helper is not installed (the VM, a host without the panels) the job
-prints one `skipped:` line and exits 0. The doctor check `console-balance-job` (Mac host
+prints one `skipped:` line and exits 0. After the helper, the job reads the OpenAI balance
+(`api:openai-balance`) into `openai-balance.json` in the same folder; a failed read keeps the
+last good one. `env:quota` shows both. The doctor check `console-balance-job` (Mac host
 only) fails when the pitchfork supervisor does not list the enabled daemon and warns when
-`attempted_at` is missing or older than two days.
+the `attempted_at` of either file is missing or older than two days.
 
 ## Remains here
 

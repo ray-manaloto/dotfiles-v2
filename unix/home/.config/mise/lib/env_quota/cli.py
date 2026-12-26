@@ -23,6 +23,7 @@ from dotfiles_py.generated.env_smoke_schema import (
 )
 from dotfiles_py.logging import configure_logging, get_logger
 from dotfiles_py.time_ns import now_ns_pair
+from env_quota.credits import describe_credit, read_credits
 from env_smoke import quota
 from env_smoke.cli import resolve_env_smoke_state_dir
 from env_smoke.runner import default_probe, parse_harnesses, resolve_binary
@@ -54,6 +55,7 @@ def collect(harnesses: Sequence[EnvSmokeHarness]) -> EnvQuotaResponse:
     code = CommonReturnCode.RET_PARTIAL if errors else CommonReturnCode.RET_OK
     return EnvQuotaResponse(
         readings=readings,
+        credits=read_credits(quota.now_utc()),
         errors=errors,
         returns=[ReturnEntry(code=code)],
         timestamp=timestamp,
@@ -91,6 +93,8 @@ def report(
     else:
         for row in response.readings:
             sys.stdout.write(describe(row) + "\n")
+        for credit in response.credits:
+            sys.stdout.write(describe_credit(credit) + "\n")
     return 0
 
 
