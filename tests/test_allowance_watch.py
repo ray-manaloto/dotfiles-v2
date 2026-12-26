@@ -237,11 +237,40 @@ def test_a_change_only_the_second_reading_shows_holds_back_no_other(watch):
     assert watch(reading("yes", 90, 2), reading("yes", 90, 2))[0] == ["was refilled"]
 
 
-def test_an_odd_second_reading_leaves_the_lowest_percentage_alone(watch):
+def test_an_odd_second_reading_leaves_no_trace(watch):
     watch(reading("yes", 50, 0))
-    told = watch(reading("yes", 50, 1), reading("no", 0, 1))[0]
+    told, sent = watch(reading("yes", 50, 1), reading("no", 0, 1))
     assert told == ["got a saved reset"]
+    assert sent == ["codex got a saved reset: 50% left."]
+    assert watch.events()[-1]["data"]["answer"] == "yes"
     assert watch(reading("yes", 50, 1)) == ([], [])  # nothing was refilled
+    # The other way round: "ran out" is told without the saved reset that only the second reading shows.
+    told, sent = watch(reading("no", 0, 1), reading("no", 0, 2, expires_in=90))
+    assert told == ["ran out"] and sent == ["codex ran out: 0% left."]
+
+
+def test_a_refill_is_told_once_when_the_second_reading_also_ran_out(watch):
+    def two(answer: str, week: float) -> dict:
+        both = reading(answer, 5)
+        both["codex"]["weekly"] = {"Weekly": 50, "Weekly · Fable": week}
+        return both
+
+    watch(two("yes", 5))
+    assert watch(two("yes", 100), two("no", 100))[0] == ["was refilled"]
+    assert watch(two("no", 100), two("no", 100))[0] == ["ran out"]
+
+
+def test_two_readings_that_contradict_each_other_count_for_nothing(watch):
+    watch(reading("yes", 50))
+    assert watch(reading("yes", 90), reading("no", 0)) == ([], [])
+    assert watch(reading("yes", 50)) == ([], [])
+
+
+def test_the_first_numbers_are_a_first_look(watch):
+    count_only = reading("unknown", 0, 1)
+    count_only["codex"] |= {"left": None, "weekly": {}}
+    assert watch(count_only, rc=1) == ([], [])
+    assert watch(reading("no", 0, 1)) == ([], [])
 
 
 def test_a_saved_reset_counts_without_a_percentage(watch, monkeypatch):

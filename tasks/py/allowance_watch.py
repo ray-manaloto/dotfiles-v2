@@ -31,6 +31,11 @@ CONFIRM_SECONDS = 120
 FRESH_SECONDS = 300  # Claude repeats saved numbers when its server is away
 EXPIRY_NOTICE_SECONDS = 48 * 3600
 SILENT = "was refilled"  # an event for agents, no message to the owner
+# A reading has two halves that change on their own: which changes each can show, and its fields.
+HALVES = (
+    ({"ran out", "is back", SILENT}, ("answer", "left", "weekly", "resets_at")),
+    ({"got a saved reset", "has a saved reset that expires soon"}, ("saved", "expires")),
+)  # fmt: skip
 WHERE = "Its saved resets can't be read from here: look under Limit resets at claude.ai/settings/usage."
 
 
@@ -80,7 +85,7 @@ def changes(old: dict | None, new: dict) -> list[str]:
     """What happened to one AI since the stored reading; the first look at an AI only tells of an expiring reset."""
     found = []
     if old:
-        if new["answer"] == "no" and not old["out"]:
+        if new["answer"] == "no" and old["out"] is False:
             found.append("ran out")
         if new["answer"] == "yes" and old["out"]:
             found.append("is back")
@@ -104,6 +109,24 @@ def changes(old: dict | None, new: dict) -> list[str]:
     return found
 
 
+def agreed(old: dict | None, first: dict, second: dict) -> dict | None:
+    """One reading with only the changes that both show; None when the two contradict each other.
+
+    Each half comes from the later reading, or from the first when only the later one shows a change in it. Messages, events
+    and the baseline are all made from the result, so a change that is not confirmed yet leaves no trace in them."""
+    one, two = set(changes(old, first)), set(changes(old, second))
+    both, result = one & two, {}
+    for kinds, fields in HALVES:
+        if two & kinds <= both:
+            source = second
+        elif one & kinds <= both:
+            source = first
+        else:
+            return None
+        result |= {field: source[field] for field in fields}
+    return result
+
+
 def describe(name: str, told: list[str], new: dict) -> str:
     """Our own words, the AI's name and its numbers only: the text passes through a public service."""
     text = f"{name} {' and '.join(told)}"
@@ -119,14 +142,11 @@ def describe(name: str, told: list[str], new: dict) -> str:
 
 
 def store(old: dict | None, new: dict, told: list[str]) -> dict:
-    """The next baseline: the lowest percentage since the last refill, so a slow rise cannot hide.
-
-    A change that was not told keeps its old baseline, so the next run finds it again."""
-    held = set(changes(old, new)) - set(told)
-    old = old or {"out": False, "low": {}, "saved": 0, "warned": None, "seen": 0}
+    """The next baseline: the lowest percentage since the last refill, so a slow rise cannot hide."""
+    # `out` is None until there were numbers: the first of them is a first look, not a change.
+    old = old or {"out": None, "low": {}, "saved": 0, "warned": None, "seen": 0}
     low = dict(old["low"])
-    odd = held & {"ran out", "is back", SILENT}
-    for label, left in ({} if odd else new["weekly"]).items():
+    for label, left in new["weekly"].items():
         # Only the window that was refilled starts again.
         if label not in low or left < low[label] or left - low[label] >= RISE:
             low[label] = left
@@ -134,11 +154,10 @@ def store(old: dict | None, new: dict, told: list[str]) -> dict:
     if "has a saved reset that expires soon" in told:
         warned = datetime.fromisoformat(new["expires"]).timestamp()
     out = new["answer"] == "no" or (old["out"] and new["answer"] != "yes")
-    gift = isinstance(new["saved"], int) and "got a saved reset" not in held
     return {
-        "out": old["out"] if held & {"ran out", "is back"} else out,
+        "out": bool(out) if counted(new) else old["out"],
         "low": low,
-        "saved": new["saved"] if gift else old["saved"],
+        "saved": new["saved"] if isinstance(new["saved"], int) else old["saved"],
         "warned": warned,
         "seen": time.time() if counted(new) else old["seen"],
     }
@@ -196,36 +215,35 @@ def check(
             sys.stderr.write(f"allowance-watch: no reading: {type(exc).__name__}\n")
             now = {}
         ais, found = state["ais"], any(map(counted, now.values()))
-        told = {name: changes(ais.get(name), new) for name, new in now.items()}
-        if any(told.values()):
+        if any(changes(ais.get(name), new) for name, new in now.items()):
             sleep(CONFIRM_SECONDS)
             try:
                 again = read()
             except (OSError, ValueError, LookupError, subprocess.SubprocessError):
                 again = {}
-            # Only a change that both readings show counts. An AI whose readings share none keeps its old baseline.
-            now = {}
-            for name in [n for n in told if n in again]:
-                second = changes(ais.get(name), again[name])
-                both = [change for change in second if change in told[name]]
-                if both or second == told[name]:
-                    now[name], told[name] = again[name], both
+            # Without a second reading that fits, an AI keeps its old baseline and is looked at again next time.
+            pairs = {
+                name: agreed(ais.get(name), new, again[name])
+                for name, new in now.items()
+                if name in again
+            }
+            now = {name: new for name, new in pairs.items() if new}
         if found:
             state["last"] = time.time()
         for name, new in now.items():
-            news = told[name]
-            sys.stdout.write(f"allowance-watch: {name}: {', '.join(news) or 'no change'}\n")  # fmt: skip
+            told = changes(ais.get(name), new)
+            sys.stdout.write(f"allowance-watch: {name}: {', '.join(told) or 'no change'}\n")  # fmt: skip
             if dry_run:
                 continue
-            if news:
+            if told:
                 event_source.emit(
-                    EVENT_TYPE, name, {"changes": news, "text": describe(name, news, new), **new},
+                    EVENT_TYPE, name, {"changes": told, "text": describe(name, told, new), **new},
                 )  # fmt: skip
-                if loud := [change for change in news if change != SILENT]:
+                if loud := [change for change in told if change != SILENT]:
                     state["outbox"].append(
                         {"text": describe(name, loud, new), "shown": False}
                     )
-            ais[name] = store(ais.get(name), new, news)
+            ais[name] = store(ais.get(name), new, told)
             # After each AI and before the send: a run that is cut off repeats one event at worst and loses no message.
             lockstep_sync.write_json(path, state)
         if not dry_run:
