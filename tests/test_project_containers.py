@@ -301,6 +301,7 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     assert (
         mount("agy", "/home/dev/.gemini/antigravity-cli") + ",volume-nocopy" in launch
     )
+    # D324 removed the #462 opt-out flag so project containers receive the host agy seed.
     assert "DOTFILES_AGY_GUEST_LOGIN" not in launch
     # The guest's dotfiles-v2 checkout is its own volume, filled by a throwaway container, never a
     # host checkout the guest could write.
@@ -994,6 +995,82 @@ def test_env_sh_links_the_delivered_patterns_once(tmp_path: Path) -> None:
     link.write_text("owner-file\n")
     source()
     assert not link.is_symlink() and link.read_text() == "owner-file\n"
+
+
+def test_env_sh_agy_seed_migration(tmp_path: Path) -> None:
+    """env.sh seeds agy under a lock, backs up unseeded logins, and moves unified files only on seed install."""
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    seed = secrets / "agy-oauth-token"
+    seed.write_text("seed-v1\n")
+    seed.chmod(0o600)
+    env_sh = REPO_ROOT / "unix/home/.config/agent-secrets/env.sh"
+    copy = tmp_path / "env.sh"
+    copy.write_text(
+        env_sh.read_text(encoding="utf-8").replace(
+            "for _as_dir in /run/agent-secrets",
+            f"for _as_dir in {secrets} /run/agent-secrets",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    home = tmp_path / "home"
+    agy = home / ".gemini/antigravity-cli"
+    agy.mkdir(parents=True)
+    # Pre-D324 project guest: own unseeded token (no .agy-seed.sha256) plus unified files.
+    (agy / "antigravity-oauth-token").write_text("guest-own\n")
+    (agy / "antigravity-oauth-token-unified").write_text("unified-old\n")
+    (agy / "antigravity-oauth-token-unified-session").write_text("1\n")
+
+    def source(target_home: Path = home) -> str:
+        res = subprocess.run(
+            [
+                "/bin/sh",
+                "-c",
+                f'. "{copy}"; printf "%s" "${{AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}}"',
+            ],
+            env={
+                "HOME": str(target_home),
+                "PATH": "/usr/bin:/bin",
+                "DOTFILES_AGY_GUEST_LOGIN": "1",
+            },
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        return res.stdout
+
+    assert source() == "1"
+    assert (agy / "antigravity-oauth-token").read_text() == "seed-v1\n"
+    assert (agy / "antigravity-oauth-token.pre-seed").read_text() == "guest-own\n"
+    assert not (agy / "antigravity-oauth-token-unified-session").exists()
+    assert not (agy / "antigravity-oauth-token-unified").exists()
+    assert (
+        agy / "antigravity-oauth-token-unified.pre-seed"
+    ).read_text() == "unified-old\n"
+    # Steady-state shell preserves a refreshed token AND leaves a manual unified login alone.
+    (agy / "antigravity-oauth-token").write_text("refreshed\n")
+    (agy / "antigravity-oauth-token-unified").write_text("manual-unified\n")
+    (agy / "antigravity-oauth-token-unified-session").write_text("1\n")
+    assert source() == "1"
+    assert (agy / "antigravity-oauth-token").read_text() == "refreshed\n"
+    assert (agy / "antigravity-oauth-token-unified").read_text() == "manual-unified\n"
+    assert (agy / "antigravity-oauth-token-unified-session").exists()
+    # A rotated seed replaces the token and moves unified files aside once more.
+    seed.write_text("seed-v2\n")
+    assert source() == "1"
+    assert (agy / "antigravity-oauth-token").read_text() == "seed-v2\n"
+    assert not (agy / "antigravity-oauth-token-unified").exists()
+    assert not (agy / "antigravity-oauth-token-unified-session").exists()
+    # If recording .agy-seed.sha256 fails, unified files are left untouched.
+    bad_home = tmp_path / "bad-home"
+    bad_agy = bad_home / ".gemini/antigravity-cli"
+    (bad_agy / ".agy-seed.sha256").mkdir(parents=True)
+    (bad_agy / "antigravity-oauth-token-unified").write_text("keep-unified\n")
+    (bad_agy / "antigravity-oauth-token-unified-session").write_text("1\n")
+    assert source(bad_home) == "1"
+    assert (bad_agy / "antigravity-oauth-token-unified").read_text() == "keep-unified\n"
+    assert (bad_agy / "antigravity-oauth-token-unified-session").exists()
 
 
 def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:

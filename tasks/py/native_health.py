@@ -51,7 +51,7 @@ def run(argv: list[str], timeout: float) -> tuple[int | None, str, str]:
     env = {"TERM": "xterm-256color"} | os.environ
     # Guests store agy's token in a file (D324); non-login doctor probes (docker/tart exec, launcher) do not source env.sh.
     if environment() in ("container", "vm"):
-        env.setdefault("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
+        env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
     try:
         proc = subprocess.Popen(
             argv,

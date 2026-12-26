@@ -139,8 +139,8 @@ fi
 	echo "pc:sync: WARN codex:hook-trust --repair --managed-plugins-only failed; the codex-hook-trust check will report it" >&2
 # Deliver updated guest secret files immediately (e.g. agy-oauth-token for proj-*, D324) instead of waiting up to 10 min for the timer.
 if [[ -d "$HOME/.local/state/agent-secrets" && -f "$HOME/.config/fnox/agents.toml" ]]; then
-	/usr/local/bin/mise -C "$HOME" run -q agents:secrets-write </dev/null ||
-		echo "pc:sync: WARN agents:secrets-write failed; the scheduled timer will retry" >&2
+	timeout -k 10 60 /usr/local/bin/mise -C "$HOME" run -q agents:secrets-write </dev/null ||
+		echo "pc:sync: WARN agents:secrets-write failed or timed out; the scheduled timer will retry" >&2
 fi
 /usr/local/bin/mise -C "$checkout" deps </dev/null
 # The merge ran with HK=0; run the post-merge hk steps now that the dotfiles are applied (a failure warns, as it did from the hook).

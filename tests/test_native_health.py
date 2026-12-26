@@ -78,6 +78,15 @@ def test_missing_tool_fails() -> None:
     assert not ok and "missing-tool" in lines
 
 
+def test_guest_run_forces_file_token_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "0")
+    monkeypatch.setattr(nh, "environment", lambda: "container")
+    code, out, failure = nh.run(
+        ["sh", "-c", 'printf "%s" "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE"'], 10
+    )
+    assert (code, out, failure) == (0, "1", "")
+
+
 def test_a_tool_outside_path_is_found_in_its_installer_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
