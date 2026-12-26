@@ -31,7 +31,11 @@ if [[ ${usage_dry_run:-false} == "true" ]]; then
 	exec "${cmd[@]}" --dry-run
 fi
 # Check every input offline first, so a mistake never reserves (and charges) a budget.
-"${cmd[@]}" --dry-run >/dev/null || exec "${cmd[@]}" --dry-run
+checked="$("${cmd[@]}" --dry-run)" || {
+	code=$?
+	printf '%s\n' "${checked}"
+	exit "${code}"
+}
 
 [[ ${usage_pool} != openai ]] || require_public_repo "$(abspath "${usage_worktree}")"
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -57,6 +59,10 @@ def test_meter_stops_before_the_step_that_would_pass_the_budget() -> None:
     assert problem is not None and problem.code.value == "ERR_BUDGET_EXCEEDED"
     last = agent.Meter(1.0)
     assert last.feed(step(0.9, "stop")) is None  # finished: nothing follows
+    over = agent.Meter(1.0)
+    assert over.feed(step(0.2)) is None
+    problem = over.feed(step(0.9, "stop"))
+    assert problem is not None and problem.code.value == "ERR_BUDGET_EXCEEDED"
     usage = last.usage(5)
     assert usage is not None and (usage.total_cost_usd, usage.num_turns) == (0.9, 1)
 
@@ -125,10 +131,13 @@ def test_sandbox_confines_files_and_network(linked: Path, tmp_path: Path) -> Non
     (root / "sub/.venv").mkdir(parents=True)
     (root / "sub/a.txt").write_text("a")
     (common / "info/exclude").write_text(".venv\nmise.local.toml\n")
-    before = agent.ignored_files(root, git_dir)
+    before = agent.ignored_files(root, git_dir=git_dir)
     assert set(before) == {".venv", "sub/.venv"}
-    frozen = [root / ".git", root / ".venv", root / "sub/.venv"]
-    rules = agent.sandbox_profile(tmp_path, root, [run_dir], frozen, [common, Path(sys.base_prefix)], None)  # fmt: skip
+    (root / ".env").write_text("private")
+    frozen = [root / ".git", root / ".venv", root / "sub/.venv", root / ".env"]
+    read = [common, Path(sys.base_prefix)]
+    rules = agent.sandbox_profile(tmp_path, root, [run_dir], frozen, read, None, [root / ".env"])  # fmt: skip
+    look = agent.inspection(tmp_path, root, [common])
     proxy, other = agent.socket.create_server(("127.0.0.1", 0)), agent.socket.create_server(("127.0.0.1", 0))  # fmt: skip
     ports = [s.getsockname()[1] for s in (proxy, other)]
     connect = "exec 3<>/dev/tcp/127.0.0.1/{}"
@@ -157,7 +166,15 @@ def test_sandbox_confines_files_and_network(linked: Path, tmp_path: Path) -> Non
         assert not allowed("mv sub x")
         assert allowed("mv sub/a.txt sub/b.txt && echo x > sub/a.txt && rm sub/b.txt")
         assert not allowed("defaults write dev.api-agent-test a b")
-        assert agent.changes(root, git_dir, before) == [
+        assert not allowed("cat .env")
+        assert allowed("ls -l .env && echo x > /dev/null && head -c 1 /dev/urandom")
+        # Neither the user's terminals nor launchd, which would start a program outside the sandbox.
+        assert not allowed("head -c 0 /dev/ptmx") and not allowed("echo x > /dev/ptmx")
+        label = "dev.api-agent-test"
+        assert not allowed(f"launchctl submit -l {label} -- /usr/bin/true")
+        assert subprocess.run(["launchctl", "list", label], capture_output=True).returncode  # fmt: skip
+        (root / ".env").unlink()
+        assert agent.changes(root, before, [], git_dir=git_dir, wrap=look) == [
             "?? new.txt",
             "?? sub/",
             "!! mise.local.toml",
@@ -249,5 +266,113 @@ def test_a_replaced_git_folder_is_not_trusted_after_the_run(linked: Path) -> Non
     git("-C", root, "config", "filter.x.clean", f"touch {shlex.quote(str(marker))}")
     (root / ".gitattributes").write_text("* filter=x\n")
     (root / "a.txt").write_text("b\n")
-    assert agent.changes(root, git_dir, {}) == [" M a.txt", "?? .gitattributes"]
+    assert agent.changes(root, {}, [], git_dir=git_dir) == [
+        " M a.txt",
+        "?? .gitattributes",
+    ]
     assert not marker.exists()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the sandbox is macOS only")
+def test_git_after_the_run_gives_a_script_of_the_repository_no_power(
+    linked: Path,
+) -> None:
+    """The repository's own filter can be a script in the worktree, which the agent may have changed."""
+    root, git_dir, common = agent.check_worktree(linked)
+    marker = linked.parent / "ran"
+    git("-C", root, "config", "filter.x.clean", "sh filter.sh")
+    (root / "filter.sh").write_text(f"touch {shlex.quote(str(marker))}\ncat\n")
+    (root / ".gitattributes").write_text("*.txt filter=x\n")
+    (root / "a.txt").write_text("b\n")
+    agent.changes(root, {}, [], git_dir=git_dir)
+    assert marker.exists()  # the filter does run
+    marker.unlink()
+    look = agent.inspection(linked.parent, root, [common])
+    assert " M a.txt" in agent.changes(root, {}, [], git_dir=git_dir, wrap=look)
+    assert not marker.exists()
+
+
+def test_git_runs_no_hook_and_ignores_an_inherited_repository(linked: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    hooks, marker = linked.parent / "hooks", linked.parent / "ran"
+    hooks.mkdir()
+    hook = hooks / "post-index-change"
+    hook.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n")
+    hook.chmod(0o755)
+    git("-C", linked, "config", "core.hooksPath", hooks)
+    os.utime(linked / "a.txt", (1, 1))
+    monkeypatch.setenv("GIT_DIR", str(linked.parent / "nowhere"))
+    root, git_dir, _ = agent.check_worktree(linked)
+    assert agent.changes(root, {}, [], git_dir=git_dir) == []
+    assert not marker.exists()
+
+
+def test_a_git_folder_planted_by_the_agent_is_reported(linked: Path) -> None:
+    root, git_dir, _ = agent.check_worktree(linked)
+    (root / "sub").mkdir()
+    (root / "sub/b.txt").write_text("b")
+    git("-C", root, "add", "sub/b.txt")
+    git(
+        "-C",
+        root,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.test",
+        "commit",
+        "-qm",
+        "b",
+    )
+    git("init", "-q", root / "sub")
+    assert "!! sub/.git" in agent.changes(root, {}, [], git_dir=git_dir)
+    assert "!! sub/.git" not in agent.changes(root, {}, ["sub/.git"], git_dir=git_dir)
+
+
+def test_a_repository_with_submodules_is_refused(linked: Path) -> None:
+    head = subprocess.run(["git", "-C", linked, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()  # fmt: skip
+    git("-C", linked, "update-index", "--add", "--cacheinfo", f"160000,{head},mod")
+    git(
+        "-C",
+        linked,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.test",
+        "commit",
+        "-qm",
+        "m",
+    )
+    (linked / "mod").mkdir(exist_ok=True)
+    with pytest.raises(RunnerError, match="submodules"):
+        agent.check_worktree(linked)
+
+
+def test_the_agents_variables_are_not_arguments_and_leave_no_file(
+    tmp_path: Path,
+) -> None:
+    value = "pass" + "-it's $HOME"
+    file = agent.write_env(tmp_path / "env.sh", {"OPENCODE_PASSWORD": value})
+    assert file.stat().st_mode & 0o077 == 0
+    argv = agent.wrapper("api-coding", "RULES", file)
+    assert not [arg for arg in argv if value in arg]
+    inner = [a.replace("/usr/bin/sandbox-exec", str(tmp_path / "box")) for a in argv[argv.index("--") + 1 :]]  # fmt: skip
+    (tmp_path / "box").write_text('#!/bin/sh\nprintf "%s|" "$OPENCODE_PASSWORD" "$@"\n')
+    (tmp_path / "box").chmod(0o500)
+    out = subprocess.run([*inner, "cli", "arg"], env={"HTTPS_PROXY": "http://u:p@127.0.0.1:81/"}, capture_output=True, text=True, check=True).stdout  # fmt: skip
+    assert out == f"{value}|-D|PROXY=localhost:81|-p|RULES|cli|arg|"
+    assert not file.exists()
+
+
+def test_the_time_limit_also_ends_an_orphan_that_holds_the_output(
+    tmp_path: Path,
+) -> None:
+    pid = tmp_path / "pid"
+
+    def reap() -> None:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(pid.read_text()), 9)
+
+    argv = ["/bin/sh", "-c", f"cat >/dev/null; (sleep 30 & echo $! > {shlex.quote(str(pid))})"]  # fmt: skip
+    start = time.monotonic()
+    result = agent.run_opencode(argv, {"PATH": "/usr/bin:/bin"}, tmp_path, "x", 1.0, 1, tmp_path / "err.log", reap)  # fmt: skip
+    assert result.guard_errors[0].code.value == "ERR_TIMEOUT"
+    assert time.monotonic() - start < 10

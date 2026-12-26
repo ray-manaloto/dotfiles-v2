@@ -146,14 +146,16 @@ mise run api:agent --pool openai --worktree ../my-task --prompt-file task.txt --
 - **Containment.** The agent runs behind a strict fnox proxy, inside a macOS sandbox. It can write only the
   worktree and two folders of its own, cannot read the rest of your home folder or the environment of your other
   processes, and reaches nothing but the provider's API. So it cannot fetch packages, push, or use your logins. The
-  worktree's `.git` and every git-ignored file that was there before (`.venv`, `mise.local.toml`) are read-only, and so
-  are the names of the folders above them. When the run ends, everything the agent left running is stopped. In its
+  worktree's `.git` and every git-ignored file that was there before are read-only, and so are the names of the folders
+  above them. The agent cannot read those ignored files either, because they can be private; only `.venv` and `node_modules`
+  stay readable. A repository with submodules is refused. When the run ends, everything the agent left running is stopped. In its
   shell, `mktemp` fails; `$TMPDIR` works.
   fnox's own sandbox is not used, because on macOS it can open either no local port or all of them, and
   OpenCode needs one.
 - **Budget.** `--max-budget-usd` (at most 25) is reserved first. Claude stops itself at the budget. OpenCode has no such
   limit, so the task adds up the cost that OpenCode reports for each step and stops it before the next step of the same
-  size would pass the budget. A step without a cost stops the run. Commands that the agent runs do not get the proxy's
+  size would pass the budget. A single step that costs much more than the one before it can still go over; the run then
+  fails, and the ledger books the real cost. A step without a cost stops the run. Commands that the agent runs do not get the proxy's
   password, so a script or test cannot make paid calls beside the budget. That stops mistakes; an agent that attacks
   its own CLI is not ruled out, so give it no task text from people you do not trust.
 - **Output.** `--json` prints the cost, the changed files (new git-ignored files as `!!`) and the path of the answer.
@@ -165,7 +167,9 @@ The OpenAI organization shares its API inputs and outputs with OpenAI, for all p
 
 - **Privacy.** OpenAI may use what is sent, prompts and code included, to evaluate and train its models. So send only
   public code. `api:agent --pool openai` and `api:code` refuse a worktree whose `origin` is not a public GitHub repository.
-  They cannot see what else is in it, such as private text in the prompt or in commits that are not pushed, and `api:run --pool openai`
+  `api:agent` also closes the repository's git folder to OpenCode, because it holds every local branch; so `git` does not
+  work in its shell.
+  Neither check sees what else is in the worktree, such as private text in the prompt or in commits that are not pushed, and `api:run --pool openai`
   checks nothing.
 - **Credit.** Requests inside the daily allowance cost nothing and do not draw on the credit. The usage page counts them
   as "Data sharing incentive tier". Only what goes beyond the allowance is billed at normal rates.

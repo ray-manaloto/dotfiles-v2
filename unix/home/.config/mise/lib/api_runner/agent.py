@@ -31,9 +31,9 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import cyclopts
 import orjson
@@ -72,6 +72,8 @@ CLAUDE_TOOLS = ("Bash", "Edit", "Glob", "Grep", "Read", "Write")
 DEFAULT_MODEL = {ApiPool.ANTHROPIC: "sonnet", ApiPool.OPENAI: "gpt-6.2-sol"}
 PROFILE = {ApiPool.ANTHROPIC: "api-credit", ApiPool.OPENAI: "api-coding"}
 OPENAI_KEY = "OPENAI_CODING_API_KEY"
+# Git-ignored folders that the agent may read, because its commands need them.
+TOOL_FOLDERS = (".venv", "node_modules")
 SYSTEM_PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 
@@ -79,15 +81,44 @@ def invalid(message: str) -> RunnerError:
     return RunnerError(ApiRunnerErrorCode.ERR_INVALID_INPUT, message)
 
 
-def git(worktree: Path, *args: str, git_dir: Path | None = None) -> str:
-    """`git_dir` pins the git folder, so that a `.git` in the worktree is not looked at."""
+def git(
+    worktree: Path, *args: str, git_dir: Path | None = None, wrap: Sequence[str] = (), excludes: Path | None = None
+) -> str:  # fmt: skip
+    """Run git without hooks and without an index refresh.
+
+    `git_dir` pins the git folder, so that a `.git` in the worktree is not looked at. After an agent's run, `wrap` is the
+    sandbox of `inspection`: a filter of the repository can be a script in the worktree, which the agent may have changed.
+    """
     pin = [f"--git-dir={git_dir}", f"--work-tree={worktree}"] if git_dir else []
-    proc = subprocess.run(
-        ["git", "-c", "core.fsmonitor=false", "-C", str(worktree), *pin, *args], capture_output=True, text=True, check=False
-    )  # fmt: skip
+    settings = ["core.fsmonitor=false", "core.hooksPath=/dev/null"]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {"HK": "0"}  # fmt: skip
+    if wrap:
+        # The user's own git settings are closed there, but their list of ignored files still counts.
+        env |= {"GIT_CONFIG_GLOBAL": "/dev/null", "XDG_CONFIG_HOME": "/nonexistent"}
+        settings.append(f"core.excludesFile={excludes or ''}")
+    try:
+        proc = subprocess.run(
+            [*wrap, "git", "--no-optional-locks", *(x for c in settings for x in ("-c", c)), "-C", str(worktree), *pin, *args],
+            capture_output=True, text=True, check=False, env=env, timeout=120,
+        )  # fmt: skip
+    except subprocess.TimeoutExpired as exc:
+        raise invalid(f"git {args[0]} took too long in the worktree") from exc
     if proc.returncode != 0:
         raise invalid(f"git {args[0]} failed in the worktree")
     return proc.stdout.rstrip("\n")
+
+
+def user_excludes(root: Path) -> Path:
+    """The user's own list of ignored files."""
+    try:
+        name = git(root, "config", "--path", "--get", "core.excludesFile")
+    except RunnerError:
+        name = ""
+    default = (
+        Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        / "git/ignore"
+    )
+    return Path(name) if name else default
 
 
 def check_worktree(path: Path) -> tuple[Path, Path, Path]:
@@ -105,26 +136,46 @@ def check_worktree(path: Path) -> tuple[Path, Path, Path]:
         raise invalid("--worktree is a main checkout; use a linked worktree")
     if git(root, "status", "--porcelain"):
         raise invalid("the worktree has uncommitted changes; commit them first")
+    if any(line.startswith("160000 ") for line in git(root, "ls-files", "--stage").splitlines()):  # fmt: skip
+        raise invalid(
+            "the repository has submodules; changes in them would not be reported"
+        )
     return root, own, common
 
 
-def ignored_files(root: Path, git_dir: Path) -> dict[str, int]:
+def ignored_files(root: Path, **how: Any) -> dict[str, int]:
     """Git-ignored paths and their inodes; a folder that is ignored as a whole is one entry."""
-    listed = git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", git_dir=git_dir)  # fmt: skip
+    listed = git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", **how)  # fmt: skip
     paths = (name.rstrip("/") for name in listed.split("\0") if name)
     return {name: (root / name).lstat().st_ino for name in paths}
 
 
-def changes(root: Path, git_dir: Path, ignored_before: Mapping[str, int]) -> list[str]:
-    """What the caller has to review: `git status` lines, then ignored paths that are new (`!!`)."""
-    new = [f"!! {name}" for name, inode in ignored_files(root, git_dir).items() if ignored_before.get(name) != inode]  # fmt: skip
-    return git(root, "status", "--porcelain", "--ignore-submodules=all", git_dir=git_dir).splitlines() + new  # fmt: skip
+def nested_git(root: Path, skip: Iterable[str]) -> set[str]:
+    """Every `.git` below the root, which `git status` does not show. `skip`: ignored paths, read-only for the agent."""
+    skipped, found = {str(root / name) for name in skip}, set()
+    for folder, dirs, files in os.walk(root):
+        found |= {os.path.relpath(os.path.join(folder, n), root) for n in (*dirs, *files) if n.lower() == ".git"}  # fmt: skip
+        dirs[:] = [d for d in dirs if d.lower() != ".git" and os.path.join(folder, d) not in skipped]  # fmt: skip
+    return found - {".git"}
+
+
+def changes(
+    root: Path, ignored_before: Mapping[str, int], git_before: Iterable[str], **how: Any
+) -> list[str]:
+    """What the caller has to review: `git status` lines, then ignored paths and git folders that are new (`!!`)."""
+    new = {name for name, inode in ignored_files(root, **how).items() if ignored_before.get(name) != inode}  # fmt: skip
+    new |= nested_git(root, ignored_before) - set(git_before)
+    return git(root, "status", "--porcelain", **how).splitlines() + [f"!! {name}" for name in sorted(new)]  # fmt: skip
 
 
 def sandbox_profile(
-    home: Path, root: Path, write: Iterable[Path], frozen: Iterable[Path], read: Iterable[Path], port: int | None
+    home: Path, root: Path, write: Iterable[Path], frozen: Iterable[Path], read: Iterable[Path], port: int | None,
+    hidden: Sequence[Path] = (),
 ) -> str:  # fmt: skip
-    """Seatbelt rules; the last matching rule wins. `port` is the one local port the agent may serve and use."""
+    """Seatbelt rules; the last matching rule wins. `port` is the one local port the agent may serve and use.
+
+    `frozen` is read-only, `hidden` is not readable either.
+    """
     write = [root, *write]
 
     def paths(items: Iterable[Path]) -> str:
@@ -141,16 +192,20 @@ def sandbox_profile(
         f"(literal {orjson.dumps(str(p)).decode()})" for p in sorted(above)
     )
     closed = paths([home, *map(Path, ("/private/tmp", "/private/var/folders", "/Volumes"))])  # fmt: skip
-    # Keychain, clipboard, other apps and the user's preferences.
-    services = ("SecurityServer", "securityd.xpc", "pasteboard.1", "coreservices.appleevents", "cfprefsd.daemon", "cfprefsd.agent")  # fmt: skip
+    # No other system service: keychain, clipboard, other apps, preferences and launchd stay out of reach.
+    services = ("system.opendirectoryd.libinfo", "system.notification_center", "system.logger", "logd", "trustd", "trustd.agent")  # fmt: skip
+    devices = " ".join(f'(literal "/dev/{name}")' for name in ("null", "zero", "random", "urandom", "dtracehelper"))  # fmt: skip
     rules = [
         "(version 1)",
         "(allow default)",
         f"(deny file-read* {closed})",
         f"(allow file-read-metadata {closed})",
         f"(allow file-read* {writable} {paths(read)})",
+        f"(deny file-read-data {paths(hidden)})" if hidden else "",
+        # The user's other terminals, and the disks.
+        '(deny file-read* (regex #"^/dev/(tty|pty|ptmx|cu|disk|rdisk)"))',
         "(deny file-write*)",
-        f'(allow file-write* {writable} (subpath "/dev"))',
+        f'(allow file-write* {writable} {devices} (subpath "/dev/fd"))',
         f"(deny file-write* {paths(frozen)})",
         f"(deny file-write-unlink {fixed})",
         # The environment of the user's other processes can hold tokens.
@@ -160,7 +215,9 @@ def sandbox_profile(
         "(deny mach-priv-task-port)",
         "(deny signal)",
         "(allow signal (target same-sandbox))",
-        f"(deny mach-lookup {' '.join(f'(global-name "com.apple.{name}")' for name in services)})",
+        "(deny job-creation)",
+        "(deny mach-lookup)",
+        f"(allow mach-lookup {' '.join(f'(global-name "com.apple.{name}")' for name in services)})",
         # `open` would start a program outside the sandbox.
         "(deny lsopen)",
         "(deny appleevent-send)",
@@ -174,6 +231,15 @@ def sandbox_profile(
             f'(allow network-outbound (remote ip "localhost:{port}"))',
         ]
     return "\n".join(rules)
+
+
+def inspection(home: Path, root: Path, read: Iterable[Path]) -> list[str]:
+    """The sandbox for looking at the agent's work: it reads the worktree and `read`, and writes and sends nothing."""
+    if sys.platform != "darwin":
+        return []
+    rules = sandbox_profile(home, root, [], [], read, None)
+    rules += '\n(deny file-write*)\n(allow file-write* (literal "/dev/null"))\n(deny network*)'
+    return ["/usr/bin/sandbox-exec", "-D", "PROXY=localhost:1", "-p", rules]
 
 
 def leftovers(own: Path, box: Path, since: float) -> list[psutil.Process]:
@@ -220,12 +286,24 @@ def end_leftovers(own: Path, box: Path, since: float) -> None:
     )
 
 
-def wrapper(profile: str, rules: str, child_env: Mapping[str, str]) -> list[str]:
-    """fnox adds the proxy, CA and placeholder variables; the sandbox learns the proxy's port from them."""
+def write_env(path: Path, env: Mapping[str, str]) -> Path:
+    """The agent's variables as a private file, because every user can read the arguments of a process."""
+    path.touch(mode=0o600)
+    path.write_text("".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items()))
+    return path
+
+
+def wrapper(profile: str, rules: str, env_file: Path) -> list[str]:
+    """fnox adds the proxy, CA and placeholder variables; the sandbox learns the proxy's port from them.
+
+    The file with the agent's variables is gone before the agent starts, so the shells of its tools cannot read it.
+    """
     return [
         "fnox", "--non-interactive", "-c", str(FNOX / f"{profile}.toml"), "-P", profile, "--no-defaults", "proxy", "run", "--",
-        "/bin/sh", "-c", 'port="${HTTPS_PROXY##*:}"; exec /usr/bin/sandbox-exec -D "PROXY=localhost:${port%/}" -p "$0" "$@"', rules,
-        "/usr/bin/env", *(f"{k}={v}" for k, v in child_env.items()),
+        "/bin/sh", "-c",
+        'set -e; . "$1"; /bin/rm "$1"; shift; port="${HTTPS_PROXY##*:}"; '
+        'exec /usr/bin/sandbox-exec -D "PROXY=localhost:${port%/}" -p "$0" "$@"',
+        rules, str(env_file),
     ]  # fmt: skip
 
 
@@ -369,7 +447,7 @@ class Meter:
                 )
             self.cost += cost
             # The next step costs about as much as this one: stop before it would pass the budget.
-            if not self.finished and self.cost + cost > self.budget:
+            if self.cost + (0 if self.finished else cost) > self.budget:
                 return ApiRunnerErrorEntry(
                     code=ApiRunnerErrorCode.ERR_BUDGET_EXCEEDED,
                     message=f"stopped at ${self.cost:.4f} of ${self.budget:.2f}",
@@ -391,8 +469,10 @@ class Meter:
 
 
 def run_opencode(
-    argv: Sequence[str], env: Mapping[str, str], cwd: Path, prompt: str, budget: float, timeout: int, log: Path
+    argv: Sequence[str], env: Mapping[str, str], cwd: Path, prompt: str, budget: float, timeout: int, log: Path,
+    reap: Callable[[], None] = lambda: None,
 ) -> ApiRunnerRunResult:  # fmt: skip
+    """`reap` ends what `kill_tree` cannot find at the time limit: processes whose parent is gone."""
     meter, errors, started = Meter(budget), [], time.monotonic()
     timed_out, read_all = threading.Event(), False
     with log.open("wb") as err:
@@ -403,6 +483,8 @@ def run_opencode(
         def expire() -> None:
             timed_out.set()
             kill_tree(proc)
+            with contextlib.suppress(RunnerError):
+                reap()
 
         watchdog = threading.Timer(timeout, expire)
         watchdog.daemon = True
@@ -508,22 +590,24 @@ def agent(
             shell = run_dir / "bin/bash"
             shell.write_text(tool_shell(root, run_dir))
             shell.chmod(0o500)
-            before = ignored_files(root, git_dir)
+            excludes = user_excludes(root)
+            before = ignored_files(root, git_dir=git_dir)
+            git_before = nested_git(root, before)
             tools = {Path(binary).parent, Path(binary).resolve().parent}
             box = run_dir.resolve()
-            read = [
-                *sorted(tools),
-                Path.home() / ".local/share/mise/installs",
-                common,
-                box,
-            ]
+            read = [*sorted(tools), Path.home() / ".local/share/mise/installs", box]
+            if claude:
+                # OpenAI may train on what it gets, and local branches of other work can be private. So no git there.
+                read.append(common)
             frozen = [root / name for name in (".git", *before)]
+            # Ignored files can be private and go to the provider when the agent reads them. It needs only the tools.
+            hidden = [root / name for name in before if Path(name).name not in TOOL_FOLDERS]  # fmt: skip
             rules = sandbox_profile(
-                Path.home(), root, [box / "home", box / "tmp"], frozen, read, port
-            )
+                Path.home(), root, [box / "home", box / "tmp"], frozen, read, port, hidden
+            )  # fmt: skip
             env, inner = outer_env(os.environ, run_dir), private_env(run_dir)
             inner |= claude_env(run_dir) if claude else opencode_env(model, run_dir)
-            wrap = wrapper(PROFILE[pool], rules, inner)
+            wrap = wrapper(PROFILE[pool], rules, write_env(run_dir / "env.sh", inner))
             # `api:stop`, Ctrl-C and a closed terminal leave through `finally`, so that nothing of the agent stays behind.
             # From then on they are ignored, because another one must not cut the clean-up short.
             before_run = {
@@ -543,18 +627,25 @@ def agent(
                 if handler != signal.SIG_IGN:  # nohup
                     signal.signal(number, stop)
             started = time.time()
+
+            def reap() -> None:
+                end_leftovers(box / "tmp", box, started)
+
             try:
                 result = (
-                    run(spec, prompt, env, tools=CLAUDE_TOOLS, wrap=wrap)
+                    run(spec, prompt, env, tools=CLAUDE_TOOLS, wrap=wrap, reap=reap)
                     if claude
-                    else run_opencode([*wrap, *argv], env, root, prompt, max_budget_usd, timeout_sec, run_dir / "opencode-stderr.log")
+                    else run_opencode([*wrap, *argv], env, root, prompt, max_budget_usd, timeout_sec, run_dir / "opencode-stderr.log", reap)
                 )  # fmt: skip
             finally:
                 ignore_signals()
-                end_leftovers(box / "tmp", box, started)
-                for number, handler in before_run.items():
-                    signal.signal(number, handler)
-            changed = changes(root, git_dir, before)
+                try:
+                    reap()
+                finally:
+                    for number, handler in before_run.items():
+                        signal.signal(number, handler)
+            look = inspection(Path.home(), root, [common, excludes, excludes.resolve()])
+            changed = changes(root, before, git_before, git_dir=git_dir, wrap=look, excludes=excludes)  # fmt: skip
     except (RunnerError, OSError, ValueError) as exc:
         text = str(exc.errors()[0]["msg"]) if isinstance(exc, ValidationError) else str(exc)  # fmt: skip
         entry = exc.entry if isinstance(exc, RunnerError) else ApiRunnerErrorEntry(code=ApiRunnerErrorCode.ERR_INVALID_INPUT, message=text[:300])  # fmt: skip

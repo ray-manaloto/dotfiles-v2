@@ -288,8 +288,12 @@ def run(
     popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
     tools: Sequence[str] = REVIEW_TOOLS,
     wrap: Sequence[str] = (),
+    reap: Callable[[], None] = lambda: None,
 ) -> ApiRunnerRunResult:
-    """Run claude, enforcing guards on the live event stream; never raises."""
+    """Run claude, enforcing guards on the live event stream; never raises.
+
+    `reap` ends what `kill_tree` cannot find at the time limit: processes whose parent is gone.
+    """
     api_key_source: str | None = None
     seen_tools: list[str] = []
     usage: ApiRunnerUsage | None = None
@@ -358,6 +362,8 @@ def run(
         def _expire() -> None:
             timed_out.set()
             kill_tree(proc)
+            with contextlib.suppress(RunnerError):
+                reap()
 
         watchdog = threading.Timer(spec.timeout_sec, _expire)
         watchdog.daemon = True
