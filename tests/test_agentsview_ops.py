@@ -35,9 +35,17 @@ fi
 if [[ "$*" == *"daemon restart"* ]]; then
   echo "${FAKE_INSTALLED_VERSION:-0.51.0}" >"${state}"; exit 0
 fi
-if [[ "$*" == *"session list"* && ${FAKE_OLDER:-7} != unknown ]]; then printf '{"total": %s}' "${FAKE_OLDER:-7}"; exit 0; fi
+if [[ "$*" == *"session list"* && ${FAKE_OLDER:-7} != unknown ]]; then
+  # One session per page: the old ones, then one that started long ago and ended recently.
+  n="${FAKE_OLDER:-7}"; [[ -e ${state}.pruned ]] && n="${FAKE_KEPT:-0}"
+  all="$*" at=0; [[ ${all} =~ --cursor.([0-9]+) ]] && at="${BASH_REMATCH[1]}"
+  if ((at < n)); then printf '{"total": 9, "sessions": [{"ended_at": "2001-01-01T00:00:00Z"}], "next_cursor": "%s"}' "$((at + 1))"
+  else printf '{"total": 9, "sessions": [{"started_at": "2001-01-01T00:00:00Z", "ended_at": "2999-01-01T00:00:00Z"}]}'; fi
+  exit 0
+fi
 if [[ "$*" == *"session prune"* ]]; then
   if [[ -s ${state} ]]; then echo "fatal: refusing to write directly" >&2; exit 1; fi
+  : >"${state}.pruned"
   echo "${FAKE_PRUNED:-Found 7 sessions}"; exit "${FAKE_PRUNE_RC:-0}"
 fi
 if [[ "$*" == *"db compact"* ]]; then echo "${FAKE_COMPACT:-Reclaimed: 1 MB}"; exit "${FAKE_COMPACT_RC:-0}"; fi
@@ -60,6 +68,7 @@ FAKE_SYSTEMCTL = """#!/usr/bin/env bash
 echo "systemctl $*" >>"${FAKE_LOG:?}"
 case "$*" in
 *"show -P MainPID"*) echo "${FAKE_HUB_PID:-1234}" ;;
+*" cat "*) [[ ${FAKE_HUB:-0} == 1 ]] ;;
 *" stop "*) : >"${FAKE_STATE:?}" ;;
 *" start "*) [[ ${FAKE_START_FAIL:-0} == 1 ]] || echo 0.51.0 >"${FAKE_STATE:?}" ;;
 esac
@@ -347,7 +356,7 @@ def _changes(env: dict[str, str]) -> list[str]:
 
 def _hub(tmp_path: Path, clean_days_ago: int | None = 8) -> tuple[dict[str, str], Path]:
     """pc: a running hub that owns the archive, last clean the given number of days ago."""
-    env = _env(tmp_path)
+    env = {**_env(tmp_path), "FAKE_HUB": "1"}
     Path(env["FAKE_STATE"]).write_text("0.51.0\n", encoding="utf-8")
     stamp = (
         Path(env["HOME"])
@@ -370,7 +379,7 @@ CLEAN_UP = ["stop", "prune", "compact", "start"]
         (8, {}, 0, CLEAN_UP, "the hub runs again"),
         (None, {}, 0, CLEAN_UP, "the hub runs again"),
         (3, {}, 0, [], "less than a week old"),
-        (30, {"FAKE_OLDER": "0"}, 0, [], "nothing is older than 365 days"),
+        (30, {"FAKE_OLDER": "0"}, 0, [], "nothing to prune"),
         (8, {"FAKE_HOUR": "09"}, 0, [], "DUE:"),
         (8, {"FAKE_LOCK_TAKEN": "1"}, 0, [], "DUE:"),
         (8, {"FAKE_OLDER": "unknown"}, 0, [], "DUE:"),
@@ -443,4 +452,28 @@ def test_maintenance_never_stops_a_daemon_that_is_not_the_hub(tmp_path: Path) ->
     env, _ = _hub(tmp_path)
     proc = _run(MAINTENANCE, {**env, "FAKE_HUB_PID": "0"}, apply="true")
     assert proc.returncode == 1
+    assert _changes(env) == []
+
+
+def test_scheduled_does_not_stop_the_hub_again_for_sessions_prune_keeps(
+    tmp_path: Path,
+) -> None:
+    env, stamp = _hub(tmp_path)
+    env["FAKE_KEPT"] = "2"
+    assert _run(MAINTENANCE, env, scheduled="true").returncode == 0
+    assert _changes(env) == CLEAN_UP
+    os.utime(stamp, (0, 0))
+    proc = _run(MAINTENANCE, env, scheduled="true")
+    assert proc.returncode == 0, proc.stderr
+    assert "nothing to prune" in proc.stdout
+    assert _changes(env) == CLEAN_UP
+
+
+def test_scheduled_fails_while_the_hub_is_down(tmp_path: Path) -> None:
+    """After a hub that did not come back, the next run must not prune directly and turn green."""
+    env, _ = _hub(tmp_path)
+    Path(env["FAKE_STATE"]).write_text("", encoding="utf-8")
+    proc = _run(MAINTENANCE, env, scheduled="true")
+    assert proc.returncode == 1
+    assert "the hub is not running" in proc.stderr
     assert _changes(env) == []

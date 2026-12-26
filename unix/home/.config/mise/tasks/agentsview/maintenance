@@ -81,29 +81,51 @@ if ! status_out="$("${bin}" daemon status 2>&1)"; then
 	exit 1
 fi
 pid="$(sed -n 's/^ *pid: *//p' <<<"${status_out}" | head -1)"
+hub_unit="dev.mise.agentsview-hub.service"
+
+# Sessions that ended before the cutoff, by the rule prune uses. `--date-to` alone goes by the session start.
+count_older() {
+	local page count last cursor="" total=0
+	while :; do
+		page="$("${bin}" session list --date-to "${cutoff}" --include-automated --include-one-shot --include-children \
+			--sort started:asc --limit 500 ${cursor:+--cursor "${cursor}"} --json 2>/dev/null)" || return 1
+		count="$(jq -er --arg cutoff "${cutoff}" 'if (.total | type) != "number" then error("no total") else
+			[(.sessions // [])[] | [.ended_at, .started_at, .created_at] | map(select(. != null and . != ""))[0]
+			| select(. < $cutoff)] | length end' <<<"${page}" 2>/dev/null)" || return 1
+		total=$((total + count))
+		last="${cursor}"
+		cursor="$(jq -r '.next_cursor // ""' <<<"${page}")" || return 1
+		[[ -n ${cursor} ]] || break
+		[[ ${cursor} != "${last}" ]] || return 1
+	done
+	echo "${total}"
+}
+
 older=""
 if [[ -n ${pid} ]]; then
-	# The daemon's own count goes by the last active day; prune goes by the session end and keeps parents of kept children.
-	# lookup-ok: an unknown count is never read as zero; a scheduled run then waits and says so
-	older="$("${bin}" session list --date-to "$(days_ago "$((days + 1))")" --include-automated --include-one-shot \
-		--include-children --limit 1 --json 2>/dev/null | jq -er '.total | numbers')" || older=""
-	echo "daemon (pid ${pid}) owns the archive; sessions last active before ${cutoff}: ${older:-unknown}"
+	older="$(count_older)" || older="unknown"
+	echo "daemon (pid ${pid}) owns the archive; sessions that ended before ${cutoff}: ${older}"
+elif [[ ${scheduled} == "true" ]] && systemctl --user cat "${hub_unit}" >/dev/null 2>&1; then
+	echo "agentsview:maintenance: the hub is not running; not pruning. Start it: systemctl --user start ${hub_unit}" >&2
+	exit 1
 fi
 
 if [[ ${scheduled} == "true" && -n ${pid} ]]; then
-	# The stamp is the last day the archive was known to hold nothing past the cutoff.
+	# The stamp's time is the last day nothing was left to prune; its content is how many old sessions prune kept,
+	# because newer ones build on them.
 	stamp="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/maintenance/agentsview-clean.stamp"
 	mkdir -p "${stamp%/*}"
 	[[ -e ${stamp} ]] || touch -d "$(days_ago 7)T00:00:00" "${stamp}"
+	kept="$(cat "${stamp}")"
 	hour="$((10#$(date +%H)))"
-	if [[ ${older} == 0 ]]; then
-		touch "${stamp}"
-		echo "nothing is older than ${days} days: the daemon keeps running and nothing is compacted"
+	if [[ ${older} != "unknown" ]] && ((older <= ${kept:-0})); then
+		echo "${older}" >"${stamp}"
+		echo "nothing to prune: the daemon keeps running and nothing is compacted"
 		exit 0
-	elif [[ -n ${older} && -n "$(find "${stamp}" -mtime -6)" ]]; then
+	elif [[ ${older} != "unknown" && -n "$(find "${stamp}" -mtime -6)" ]]; then
 		echo "the last clean-up is less than a week old; nothing to do tonight"
 		exit 0
-	elif [[ -z ${older} ]]; then
+	elif [[ ${older} == "unknown" ]]; then
 		reason="the daemon gave no session count (agentsview:upgrade reports a version mismatch)"
 	elif ((hour < 2 || hour > 4)); then
 		reason="it runs only from 02:00 to 05:00"
@@ -113,7 +135,8 @@ if [[ ${scheduled} == "true" && -n ${pid} ]]; then
 		OMARCHY_PATH=/usr/share/omarchy omarchy-update-lock run \
 			mise run agentsview:maintenance --days "${days}" --apply || rc=$?
 		if ((rc == 0)); then
-			touch "${stamp}"
+			kept="$(count_older)" || kept=0
+			echo "${kept}" >"${stamp}"
 			exit 0
 		fi
 		((rc != 3)) || exit 3
@@ -127,13 +150,19 @@ if [[ ${scheduled} == "true" && -n ${pid} ]]; then
 	exit 0
 fi
 
-hub_unit="dev.mise.agentsview-hub.service"
+hub_answers() {
+	local out main
+	out="$("${bin}" daemon status 2>&1)" || return 1
+	main="$(systemctl --user show -P MainPID "${hub_unit}" 2>/dev/null)" || return 1
+	[[ ${out} == "agentsview running at"* && "$(sed -n 's/^ *pid: *//p' <<<"${out}" | head -1)" == "${main}" ]]
+}
+
 # Never `agentsview daemon start`: it knows only the saved config, not the port, path and URL in the unit.
 start_hub() {
 	local status=$?
 	systemctl --user start "${hub_unit}" || true
 	for _ in {1..60}; do
-		if grep -q '^ *pid:' <<<"$("${bin}" daemon status 2>&1 || true)"; then
+		if hub_answers; then
 			echo "the hub runs again"
 			exit "${status}"
 		fi
@@ -151,8 +180,8 @@ elif [[ -n ${pid} && ${apply} != "true" ]]; then
 	"${bin}" db compact --dry-run
 else
 	if [[ -n ${pid} ]]; then
-		if [[ "$(systemctl --user show -P MainPID "${hub_unit}" 2>/dev/null || true)" != "${pid}" ]]; then
-			echo "agentsview:maintenance: daemon ${pid} is not ${hub_unit}; stop it (agentsview daemon stop) and run this again" >&2
+		if ! hub_answers; then
+			echo "agentsview:maintenance: daemon ${pid} is not a healthy ${hub_unit}; stop or repair it and run this again" >&2
 			exit 1
 		fi
 		echo "stopping the hub"
@@ -173,7 +202,7 @@ else
 			echo "compaction estimate: unavailable"
 		elif grep -q 'insufficient .* space' <<<"${compacted}"; then
 			# agentsview checks the free space before it changes anything.
-			echo "not compacted: too little free disk space; the next clean-up tries again"
+			echo "not compacted: too little free disk space; the next clean-up that prunes compacts again"
 		else
 			exit 1
 		fi
