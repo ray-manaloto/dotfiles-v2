@@ -47,7 +47,7 @@ NO_AUTOMERGE = {
     "ollama": "pinned only on pc; CI never installs it, so the pc proves it",
     "llvm": "the toolchain of every C++ guest; merge after the image build and cpp:cert",
     "codex-marketplaces": "third-party HEAD code that runs Codex hooks; every bump needs hook re-approval",
-    "held-hk": "knowledge-base-v2's hk-pin-match must follow in lockstep",
+    "held-hk": "the hk-pin-match checks of knowledge-base-v2 and cpp-core must follow in lockstep",
     "held-agentsview": "the pc hub rebuilds its embeddings; owner go-ahead",
     "held-hk-config": "policy repository: every consumer follows it",
     "held-herdr-mods": "changes the panels on the owner's Herdr window; owner go-ahead",

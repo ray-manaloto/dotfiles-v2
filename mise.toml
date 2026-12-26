@@ -130,7 +130,7 @@ tools = ["ollama"]
 bump = true
 
 # Held: never scheduled; dispatch the workflow with the group name to open one.
-# hk: a new hk breaks knowledge-base-v2's hk-pin-match check until it follows in lockstep.
+# hk: a new hk breaks the hk-pin-match checks of knowledge-base-v2 and cpp-core until they follow in lockstep.
 [upgrade_prs.groups.held-hk]
 dir = "unix/home"
 tools = ["hk"]
