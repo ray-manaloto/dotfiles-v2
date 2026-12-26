@@ -51,7 +51,7 @@ else
 		flags+=(--scheduled)
 		# Syncs and image builds share Omarchy's lock (tasks/py/pc_update_hold.py): then this night waits for its next slot.
 		rc=0
-		pc_run "$host" "${py[@]}" lock-free <"$helper" || rc=$?
+		[[ ${usage_dry_run:-false} == true ]] || pc_run "$host" "${py[@]}" lock-free <"$helper" || rc=$?
 		[[ $rc != 75 ]] || exit 0
 	fi
 	# Hold the Omarchy update lock for the whole run; the helper refuses to run without the inherited lock fd.

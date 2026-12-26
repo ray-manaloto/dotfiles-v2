@@ -1452,7 +1452,6 @@ def test_project_reuse_keeps_rollback_through_setup(
             pc_docker=(docker_stub) build_args=(docker buildx build) project_mount_options=fixture
             ssh() { echo /fixture; }
             snapshot_container() { echo "guest-id|false|$WAS_RUNNING"; }
-            python3() { :; }  # pc_update_hold.py
             guest_run_flags() { guest_flags=(); }
             take_project_lock() { :; }
             release_project_lock() { :; }

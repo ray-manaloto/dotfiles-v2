@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import IO
 
@@ -24,7 +26,7 @@ def run(tmp_path):
         **os.environ,
         "MISE_ENV": "linux,pc",  # on pc: no ssh
         "XDG_RUNTIME_DIR": str(tmp_path),
-        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "HOME": str(tmp_path),
     }
 
     def start(*command, wait="0", **extra):
@@ -95,7 +97,7 @@ def test_a_stopped_sync_frees_the_lock_after_its_command(run, tmp_path):
 def test_the_resume_after_a_restart_gets_the_lock_first(
     run, tmp_path, phase, uptime, waits
 ):
-    state = tmp_path / "state/dotfiles-v2/pc-update/run.json"
+    state = tmp_path / ".local/state/dotfiles-v2/pc-update/run.json"
     state.parent.mkdir(parents=True)
     state.write_text(f'{{\n  "phase": "{phase}"\n}}\n')
     cut = tmp_path / "cut"  # reads /proc/uptime
@@ -117,3 +119,37 @@ def test_an_offline_pc_starts_nothing(run, tmp_path):
     late = run("echo", "started", wait="60", MISE_ENV="", PATH=path)
     assert late.communicate(timeout=20)[0] == ""
     assert late.returncode == 4
+
+
+@pytest.mark.parametrize(
+    ("second", "expected"), [("LOCKED", (0, "done\n")), ("BUSY", (75, ""))]
+)
+def test_a_lost_session_is_replaced_or_the_command_stops(
+    run, tmp_path, second, expected
+):
+    """The first session answers and ends; the command outlives it only with a new lock."""
+    ssh = tmp_path / "ssh"
+    ssh.write_text(
+        f"#!/bin/sh\n[ -e {tmp_path}/first ] || {{ : >{tmp_path}/first; echo LOCKED; exit; }}\n"
+        f"echo {second}; read _\n"
+    )
+    ssh.chmod(0o755)
+    path = f"{tmp_path}{os.pathsep}{os.environ['PATH']}"
+    late = run("sh", "-c", "sleep 3; echo done", MISE_ENV="", PATH=path)
+    out = late.communicate(timeout=30)[0]
+    assert (late.returncode, out) == expected
+
+
+def test_a_host_that_never_answers_is_offline(monkeypatch):
+    spec = importlib.util.spec_from_file_location("pc_update_hold", HOLD)
+    assert spec and spec.loader
+    hold = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hold)
+    monkeypatch.setattr(hold, "REPLY_S", 0.2)
+    silent = subprocess.Popen(
+        ["sleep", "30"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    monkeypatch.setattr(hold, "session", lambda host: silent)
+    started = time.monotonic()
+    assert hold.acquire("pc", 60) == hold.EX_OFFLINE
+    assert time.monotonic() - started < 15

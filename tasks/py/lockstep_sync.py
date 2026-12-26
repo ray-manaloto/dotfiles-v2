@@ -251,6 +251,10 @@ def known_target(name: str) -> bool:
     return name in TARGETS or is_proj(name)
 
 
+# Before a command: it waits for a running pc:update, and holds the next one off until it is done (#1480).
+PC_HOLD = [sys.executable, "-I", "-B", str(HERE.parent / "pc_update_hold.py"), "--"]
+
+
 def discover_proj() -> tuple[list[str], str]:
     """Running `proj-*` guests on pc: (sorted names, error). An error means discovery itself failed."""
     out = probe(
@@ -2359,6 +2363,8 @@ def _cmd_run_locked(
     discovery_error = ""
     if not explicit and "pc" not in held:
         # Project guests live on pc: a pc hold holds them too, so there is nothing to discover then.
+        # A running pc:update has stopped them: wait for it, or they would be missing without an error.
+        subprocess.run([*PC_HOLD, "true"], stdin=subprocess.DEVNULL, check=False)
         found, discovery_error = discover_proj()
         wanted += found
     wanted = list(dict.fromkeys(wanted))
@@ -2406,12 +2412,7 @@ def _cmd_run_locked(
         nonlocal spawning
         before = (recorded.get(name) or {}).get("pin")
         needs_up = bool(before) and before != pin and not retry  # `up` already ran once
-        # A target on pc waits for a running pc:update, and holds the next one off until it is done (#1480).
-        hold = (
-            [sys.executable, "-I", "-B", str(HERE.parent / "pc_update_hold.py"), "--"]
-            if name in {"pc", "ctr-pc"} or is_proj(name)
-            else []
-        )
+        hold = PC_HOLD if name in {"pc", "ctr-pc"} or is_proj(name) else []
         spawning = True
         try:
             proc = subprocess.Popen(

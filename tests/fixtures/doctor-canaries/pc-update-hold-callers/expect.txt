@@ -1,1 +1,1 @@
-tasks/container/up runs the pc build without the hold
+tasks/container/up runs the pc run without the hold

@@ -104,7 +104,7 @@ timeout = "60s"
 hint = "When paused, check pc first: `mise run pc:update` resumes and replaces the only snapshot. Run `mise run pc:update --plan` to see what is pending, `mise run pc:update` to update now, or `mise run pc:apply-system --apply` when the detector never ran. Details: `mise run doctor:explain pc-updates-current`."
 
 [doctor.checks.pc-update-hold-callers]
-description = "Every sync and image build for pc runs under tasks/py/pc_update_hold.py, so pc:update never starts in the middle of one (#1480)"
+description = "pc:sync, container:up, the cpp:cert pc build and the lock-step targets on pc run under tasks/py/pc_update_hold.py, so pc:update never starts in the middle of one (#1480)"
 timeout = "60s"
 run = '''
 sh -c '
@@ -113,7 +113,7 @@ held() {
   grep -v "^[[:space:]]*#" "$1" | grep -q "pc_update_hold\.py.*$2" || { echo "FAIL pc-update-hold-callers: $1 runs $3 without the hold" >&2; rc=1; }
 }
 held tasks/pc/sync "-- .\$" "the sync"
-held tasks/container/up "pc_build\[" "the pc build"
+held tasks/container/up "BASH_SOURCE" "the pc run"
 held tasks/cpp/cert "bcmd\[" "the pc build"
 held tasks/py/lockstep_sync.py "--" "the pc targets"
 [ $rc = 0 ] && echo "OK pc-update-hold-callers"
