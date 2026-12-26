@@ -97,9 +97,9 @@ metadata:
 - Run `MISE_CONFIG_DIR="$PWD" mise lock --global && chmod 0644 mise.lock` inside
   the managed `.config/mise/` directory so `linux-x64`, `linux-arm64`, and `macos-arm64`
   remain locked (`mise skills sync --global` cannot be combined with `--dir`).
-- Explicit relative `source` paths in `[dotfiles]` resolve from `config.toml`'s
-  directory (`.config/mise/`), while omitted `source` resolves under
-  `dotfiles.root`.
+- Put shared `[dotfiles]` entries in `conf.d/dotfiles.toml`. A relative `source`
+  starts in the declaring file's directory, so use `{{ mise_config_dir }}/assets/`
+  for managed assets. An omitted `source` resolves under `dotfiles.root`.
 - Anchor root ignores (`/.agents/`, `/.claude/`) in `.gitignore` so managed
   `.agents/` skill directories stay trackable.
 - When `tailscale ping` succeeds (`1ms`) while `curl --proxy http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055}`
@@ -157,7 +157,7 @@ metadata:
   fragment to tighten it on every apply:
 
   ```toml
-  "~/.gemini/config/mcp_config.json/openwiki" = { source = "assets/gemini/mcp_config-openwiki.json", merge = true, permissions = "0600" }
+  "~/.gemini/config/mcp_config.json/openwiki" = { source = "{{ mise_config_dir }}/assets/gemini/mcp_config-openwiki.json", merge = true, permissions = "0600" }
   "~/.gemini/config/mcp_config.json" = { permissions = "0600" }
   ```
 

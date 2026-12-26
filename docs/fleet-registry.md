@@ -141,7 +141,7 @@ prints `BLOCKED` and `DEFERRED until <date>`, prunes and compacts nothing, and a
 day's run. On the Mac host its `host:packages` step upgrades the declared Homebrew packages
 (`docs/mise-services.md`). The Mac/VM pitchfork cron and the pc systemd timer both fire **hourly**; the runner
 (`lib/maintenance_daily.py`) takes a lock and runs only when due: the last successful applying run is
-at least 20h old and older than the latest `DOTFILES_MAINTENANCE_HOUR` slot (`config.toml` `[env]`,
+at least 20h old and older than the latest `DOTFILES_MAINTENANCE_HOUR` slot (`conf.d/dotfiles.toml` `[env]`,
 default `4` = 04:00 local). A Mac asleep at 04:00 therefore catches up on wake and drifts back to
 04:00 the next day, a failed run retries 6h later, and pc's duplicate trigger is a no-op. Every leaf
 runs even when an earlier one fails, and each run (preview or apply) appends one record to

@@ -95,10 +95,18 @@ def global_config_paths(config_dir: Path, *, environments: bool = False) -> list
 
 
 def dotfile_source(config_dir: Path, config_file: Path, source: str) -> Path:
-    """Resolve the global asset prefix or a path relative to its declaring file."""
-    if source.startswith("{{ mise_config_dir }}/assets/"):
-        return config_dir / source.removeprefix("{{ mise_config_dir }}/")
-    return config_file.parent / source
+    """Keep a managed source under its explicit config root or its declaring directory."""
+    prefix = "{{ mise_config_dir }}/"
+    root = config_dir if source.startswith(prefix) else config_file.parent
+    relative = Path(source.removeprefix(prefix))
+    path = root / relative
+    if (
+        relative.is_absolute()
+        or ".." in relative.parts
+        or not path.resolve().is_relative_to(root.resolve())
+    ):
+        raise ValueError("dotfile source escapes its directory")
+    return path
 
 
 def project_config_paths(root: Path) -> list[Path]:

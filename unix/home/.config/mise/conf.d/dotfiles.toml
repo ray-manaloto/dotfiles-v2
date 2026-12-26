@@ -4,9 +4,9 @@
 [vars]
 last30days_config_dir = "{{ [xdg_config_home, 'last30days'] | join_path }}"
 last30days_memory_dir = "{% if os() == 'macos' %}{{ [xdg_data_home, 'last30days', 'briefings.noindex'] | join_path }}{% else %}{{ [xdg_data_home, 'last30days', 'briefings'] | join_path }}{% endif %}"
-# Harness model ids: data/models.json is the single source (schemas/models.schema.json); fragments read these as {{ vars.<name> }}.
-codex_astra_model = "{{ read_json(path=mise_config_dir ~ '/data/models.json')['codex']['astra']['model'] }}"
-codex_astra_effort = "{{ read_json(path=mise_config_dir ~ '/data/models.json')['codex']['astra']['effort'] }}"
+# Read the models relative to this fragment. The upgrade job loads it with an empty global config directory.
+codex_astra_model = "{{ read_json(path='../data/models.json')['codex']['astra']['model'] }}"
+codex_astra_effort = "{{ read_json(path='../data/models.json')['codex']['astra']['effort'] }}"
 
 [env]
 # Preferred local hour (0-23) for `maintenance:daily` (host:prune + agentsview retention). The Mac/VM

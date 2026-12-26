@@ -4745,14 +4745,15 @@ def _check_dotfiles_parity(
                 if isinstance(src, str) and src:
                     if src.startswith("~/"):
                         referenced_tilde_sources.append((rel_cfg, src))
-                    elif (
-                        has_real_dotfiles_tree
-                        and ".." not in Path(src).parts
-                        and not reader.dotfile_source(mise_dir, cfg_file, src).exists()
-                    ):
-                        errors.append(
-                            f"config-hygiene: {rel_cfg} [dotfiles].{target_key!r} missing source {src!r}"
-                        )
+                    elif has_real_dotfiles_tree and ".." not in Path(src).parts:
+                        label = f"config-hygiene: {rel_cfg} [dotfiles].{target_key!r}"
+                        try:
+                            path = reader.dotfile_source(mise_dir, cfg_file, src)
+                        except (OSError, ValueError):
+                            errors.append(f"{label} invalid or unsafe source")
+                            continue
+                        if not path.exists():
+                            errors.append(f"{label} missing source {src!r}")
                 elif dspec.get("merge") is True:
                     if has_real_dotfiles_tree:
                         base_rel = _strip_merge_target(target_key)
