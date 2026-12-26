@@ -41,6 +41,10 @@ still running at a scan. A snapshot that fails to start
 leaves its error in `snapshot.err` in the state folder; when that file cannot be opened, `disk:log` exits 1 (so
 monit alerts) and the snapshot's errors go to `disk:log`'s own stderr.
 
+macOS holds monit responsible for what the snapshot's `du` reads, so the snapshot leaves out other apps' private
+data: of `~/Library/Containers` it measures only Docker's folder, and in `~/Library/Caches` it skips `com.apple.*`
+(#1485). monit needs no Full Disk Access; do not grant it.
+
 ## What disk:log can and cannot see
 
 macOS gives a normal user the byte counters of their own processes (`proc_pid_rusage`). Root daemons such as the
