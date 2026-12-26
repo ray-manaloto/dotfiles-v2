@@ -97,6 +97,9 @@ stderr_path = "~/Library/Logs/dev.mise.beszel-agent.err.log"
 # Apply on the Mac host: mise run host:services --apply-files. Check: mise run disk:check (and the global
 # `mise -C ~ doctor project`).
 [bootstrap.packages]
+# Apple's /usr/bin/git trails upstream, security fixes included. `latest` accepts any installed version: the daily
+# host:packages step does the upgrades (docs/mise-services.md).
+"brew:git" = "latest"
 "brew:monit" = "latest"
 # macOS /usr/bin/rsync is openrsync 2.6.9 (no --mkpath); /opt/homebrew/bin must stay ahead of
 # /usr/bin on PATH (zsh/path.zsh does; doctor: rsync-mkpath checks the result).
