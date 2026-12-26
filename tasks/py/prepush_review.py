@@ -27,6 +27,8 @@ from typing import Any
 TASKS = Path(__file__).resolve().parents[1]
 GIT_TIMEOUT_S = 60
 CODEX_TIMEOUT_S = 600
+CODEX_PROFILE = "prepush"
+PROFILES = TASKS.parent / "unix/home/.config/mise/assets/codex/profiles"
 # Built-in /code-review. Keep CLAUDE_LEVEL equal to `review.level` in .claude/code-review/eval/config.yaml (doctor check
 # review-md-eval), so the eval measures this exact reviewer.
 CLAUDE_MODEL = "claude-opus-5-6"
@@ -164,9 +166,46 @@ def need_patch(root: Path, merge_base: str, shown: list[str]) -> None:
     need(wanted & seen, "its log does not show that it read the diff")
 
 
+def codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def need_codex_profile(root: Path, binary: str) -> str:
+    """Our review settings apply here; returns their effort. No model call: Codex only prints what it would tell the model.
+
+    Codex ignores a profile file that it cannot find, without a word, and would then review by the user's general settings.
+    """
+    name = f"{CODEX_PROFILE}.config.toml"
+    want = tomllib.loads((PROFILES / name).read_text(encoding="utf-8"))
+    try:
+        have = tomllib.loads((codex_home() / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        have = None
+    need(have == want, f"its settings ({name}) are missing or out of date here")
+    shown = []
+    for profile in ([], ["-p", CODEX_PROFILE]):
+        args = [binary, *profile, "debug", "prompt-input"]
+        code, out, _ = launch(args, root, GIT_TIMEOUT_S)
+        need(not code, f"cannot show its settings (exit {code})")
+        shown.append(out)
+    said = json.dumps(want["developer_instructions"], ensure_ascii=False)
+    need(said[1:-1] in shown[1], f"it does not apply {name}")
+    # The run without the profile proves that this pattern still finds the list.
+    before, after = (re.findall(r"\(file: [^()]*SKILL\.md\)", x) for x in shown)
+    need(
+        before,
+        "no list of skills even without them, or in a new form, so nothing is proven",
+    )
+    need(not after, "it still gets the list of installed skills")
+    return want["model_reasoning_effort"]
+
+
 def run_codex(root: Path, base: str, merge_base: str, binary: str) -> tuple[list, dict]:
+    effort = need_codex_profile(root, binary)
     # The user's config grants full access; a review must never write (#1274).
-    args = [binary, "-s", "read-only", "exec", "review", "--json", "--base", base]
+    args = [binary, "-p", CODEX_PROFILE, "-s", "read-only"]
+    # On the command line too: a repository's own .codex/config.toml outranks the profile.
+    args += ["exec", "review", "--json", "--effort", effort, "--base", base]
     code, out, err = launch(args, root, CODEX_TIMEOUT_S)
     events = rows(out)
     last = events[-1] if events else {}
@@ -176,8 +215,7 @@ def run_codex(root: Path, base: str, merge_base: str, binary: str) -> tuple[list
         last.get("type") == "turn.completed" and len(threads) == 1,
         "no completed review",
     )
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    logs = list(home.glob(f"sessions/*/*/*/*-{uuid.UUID(threads[0])}.jsonl"))
+    logs = list(codex_home().glob(f"sessions/*/*/*/*-{uuid.UUID(threads[0])}.jsonl"))
     need(len(logs) == 1, f"{len(logs)} session logs for this review")
     log = rows(logs[0].read_text(encoding="utf-8", errors="replace"))
     metas = [r["payload"] for r in log if r["type"] == "session_meta"]
@@ -280,6 +318,13 @@ def run_claude(
 
 # In order of preference when nothing else decides. A new AI needs an entry here, its AUTHOR_MAIL and an `env:quota` reading.
 REVIEWERS = {"codex": run_codex, "claude": run_claude}
+# The switch of #1449: a P0 of these AIs is listed and stops nothing, until the comparison on old PRs has gone well.
+ADVICE_ONLY = {"codex"}
+
+
+def stops(found: dict) -> bool:
+    """Is this finding a blocker?"""
+    return found["priority"] == "P0" and found["ai"] not in ADVICE_ONLY
 
 
 def authors(root: Path, merge_base: str) -> set[str]:
@@ -368,6 +413,15 @@ def review(
     }
 
 
+def level(found: dict) -> str:
+    serious = found["priority"] == "P0" and not stops(found)
+    return (
+        "**[P0, serious, did not stop the push]**"
+        if serious
+        else f"[{found['priority']}]"
+    )
+
+
 def comment(
     rnd: dict | None, stopped: dict | None, head: str, rounds: list[dict]
 ) -> str:
@@ -390,14 +444,14 @@ def comment(
 
     def listed(found: list[dict]) -> list[str]:
         return [
-            f"- [{f['priority']}] `{f['file'] or '?'}:{f['line']}` {f['title']} ({f['ai'].capitalize()})"
+            f"- {level(f)} `{f['file'] or '?'}:{f['line']}` {f['title']} ({f['ai'].capitalize()})"
             + (f" Answered before: {f['answered']}" if "answered" in f else "")
             for f in found
         ]
 
     found = rnd["open_findings"]
     if stopped:
-        held = [f for f in stopped["open_findings"] if f["priority"] == "P0"]
+        held = [f for f in stopped["open_findings"] if stops(f)]
         held = [f for f in held if "answered" not in f]
         checked = "reviewed again above" if ok else "no AI could check the new version"
         fixed = f"the code changed since; {checked}"
@@ -412,7 +466,7 @@ def comment(
         for r in rounds
         if r["stopped"] and r.get("answer") and r is not stopped
         for f in r["open_findings"]
-        if f["priority"] == "P0" and "answered" not in f
+        if stops(f) and "answered" not in f
         if (f["file"], f["title"]) not in shown
     ]
     if earlier:
@@ -492,7 +546,7 @@ def report(rnd: dict, path: Path) -> int:
     else:
         say(f"{WHO}: NOT REVIEWED: {rnd['reason']} (the push goes on)")
     for f in rnd["open_findings"]:
-        say(f"  [{f['priority']}] {f['ai']}: {f['file']}:{f['line']} {f['title']}")
+        say(f"  {level(f)} {f['ai']}: {f['file']}:{f['line']} {f['title']}")
     say(f"{WHO}: receipt {path} (list every finding in your report)")
     if rnd["findings"]:
         say(
@@ -523,12 +577,25 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="only exit 3 if a blocker is still open",
     )
+    ap.add_argument(
+        "--codex-settings",
+        action="store_true",
+        help="only check that the settings of the Codex review apply on this machine (no model call)",
+    )
     for ai in REVIEWERS:
         ap.add_argument(f"--{ai}-bin", default=ai, help=f"{ai} executable (tests)")
     args = ap.parse_args(argv)
     root = Path(
         git(Path(args.repo), "rev-parse", "--show-toplevel") or args.repo
     ).resolve()
+    if args.codex_settings:
+        try:
+            need_codex_profile(root, args.codex_bin)
+        except Unproven as exc:
+            say(f"{WHO}: codex cannot review here: {exc}", err=True)
+            return 1
+        say(f"{WHO}: the settings of the Codex review apply")
+        return 0
     base = resolve_base(root, args.base)
     spec = ("rev-parse", "--verify", "--quiet")
     base_sha = git(root, *spec, f"refs/remotes/origin/{base}^{{commit}}") or git(
@@ -552,10 +619,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.comment:
         # main may have moved since the review, and the key with it.
         rnd = rnd or next((r for r in rounds[::-1] if r["tree"] == tree), None)
-        stops = [
+        halted = [
             r for r in rounds if rnd and r["stopped"] and r["key"] == rnd["recheck"]
         ]
-        stopped = stops[-1] if stops else None
+        stopped = halted[-1] if halted else None
         with contextlib.suppress(FileNotFoundError):
             waived = json.loads((path.parent / f"no-ai-{head}.json").read_bytes())
             note = f"**Not reviewed** (`pr:ship --no-ai`, commit {head}): "
@@ -615,7 +682,7 @@ def main(argv: list[str] | None = None) -> int:
             if f["title"] != WITHHELD
         }
         blockers = []
-        for f in (f for f in rnd["open_findings"] if f["priority"] == "P0"):
+        for f in (f for f in rnd["open_findings"] if stops(f)):
             if answer := known.get((f["priority"], f["file"], f["title"])):
                 f["answered"] = answer
             else:

@@ -91,7 +91,6 @@ node = "26.15.1"
 osv-scanner = "2.8.0"
 oxfmt = "0.83.0"
 packslip = { version = "1.12.1", minimum_release_age = "0s" }
-"packslip:grafana/flint" = "0.22.15"
 pinact = "5.0.2"
 "pypi:gcovr" = { version = "8.9", python = "3.14" }
 "pypi:google-colab-cli" = { version = "0.8.1", python = "3.13" }
@@ -391,7 +390,7 @@ exclude = ["*"]
 "~/.config/opencode/agents/verification-altitude-reviewer.md" = { main_checkout = true }
 "~/.config/opencode/opencode.json/common" = { source = "assets/opencode/common.json", merge = true, permissions = "0600" }
 # Retired with the Savant review step (D250): plain `dot apply` leaves the link of a deleted entry dangling. The Claude
-# mirror is listed too because the Mac sync never runs `bootstrap:skills` (#1283). Delete all three once every target synced.
+# mirror is listed too because the Mac sync did not run `bootstrap:skills` then (#1283). Delete all three once every target synced.
 "~/.agents/skills/opencode-savant-review" = { mode = "absent" }
 "~/.claude/skills/opencode-savant-review" = { mode = "absent" }
 "~/.config/opencode/agents/savant.md" = { mode = "absent" }
@@ -432,6 +431,7 @@ exclude = ["*"]
 "~/.codex/hooks.json/dcg-hooks" = { source = "assets/codex/dcg-hooks.json", merge = true, permissions = "0600" }
 "~/.codex/hooks.json/learn-hooks" = { source = "assets/codex/learn-hooks.json", merge = true, permissions = "0600" }
 "~/.codex/luna.config.toml" = { source = "assets/codex/profiles/luna.config.toml", mode = "copy", permissions = "0600" }
+"~/.codex/prepush.config.toml" = { source = "assets/codex/profiles/prepush.config.toml", mode = "copy", permissions = "0600" }
 "~/.codex/review.config.toml" = { source = "assets/codex/profiles/review.config.toml", mode = "copy", permissions = "0600" }
 # Codex ignores symlinked .rules entries (`exec_policy.rs`), so deploy with mode = "copy".
 "~/.codex/rules/guards.rules" = { mode = "copy", permissions = "0600" }
@@ -840,7 +840,7 @@ lockfile = true
 lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]
 minimum_release_age = "1h"
 pin = true
-prune.forget_unused_after = "30d"
+prune.forget_unused_after = "3d"
 trusted_config_paths = [
   "~/.config/mise",
   "~/dev/github/ray-manaloto",

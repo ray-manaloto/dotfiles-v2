@@ -87,7 +87,7 @@ def is_light_docs(path: str) -> bool:
     """A root-level *.md (ROADMAP.md): no hk, pytest or blocking doctor check reads it
     (only the warn-only roadmap-drift reads ROADMAP.md).
     Accepted gaps: CI-side typos, rumdl and betterleaks on a root *.md edit rely on the local
-    pre-commit and pre-push hooks; added links still force the full run (lychee).
+    pre-commit and pre-push hooks; added links and deleted pages still force the full run (lychee).
 
     Narrower than is_docs on purpose: docs/** is scanned by hk steps (isolated-import-lint,
     decisions-log) and doctor checks, and markdown under .github/, unix/home/** and tasks/**
@@ -158,6 +158,25 @@ def diff_adds_links(base: str, paths: list[str]) -> bool:
     return False
 
 
+def diff_deletes_files(base: str) -> bool:
+    """Return True if the diff removes a file: an unchanged page may still link to it."""
+    return bool(
+        subprocess.run(
+            [
+                "git",
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "--diff-filter=D",
+                base,
+                "HEAD",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+    )
+
+
 def classify(
     paths: list[str], *, base: str | None = None, root: str | Path = "."
 ) -> dict[str, object]:
@@ -186,6 +205,13 @@ def classify(
             "docs_only": False,
             "image": False,
             "reason": f"{len(paths)} root markdown file(s) with added links/URLs",
+        }
+    if docs_only and base is not None and diff_deletes_files(base):
+        return {
+            "classified": True,
+            "docs_only": False,
+            "image": False,
+            "reason": f"{len(paths)} root markdown file(s), at least one deleted",
         }
     if triggers is None and not docs_only:
         return {

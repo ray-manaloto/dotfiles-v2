@@ -30,6 +30,8 @@ HOOK_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 REF = "refs/heads/wt/demo"
 CLAUDE_WROTE = "change\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 CODEX_WROTE = "change\n\nCo-Authored-By: OpenAI Codex <noreply@openai.com>"
+PROFILE = "prepush.config.toml"
+ADVICE_ONLY = pr.ADVICE_ONLY
 P0 = {"findings": [[0, "Deletes the settings", 1]]}
 BLOCKER = {"findings": [[1, "BLOCKER: Deletes the settings", 1]]}
 
@@ -52,7 +54,11 @@ def _isolated(monkeypatch, tmp_path):
         monkeypatch.delenv(var, raising=False)
     for key, val in GIT_ENV.items():
         monkeypatch.setenv(key, val)
+    # The tests of the stop use either AI; test_a_codex_p0_is_listed_but_stops_nothing has the real switch.
+    monkeypatch.setattr(pr, "ADVICE_ONLY", set())
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    (tmp_path / "codex-home").mkdir()
+    shutil.copy(pr.PROFILES / PROFILE, tmp_path / "codex-home")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))
 
 
@@ -247,6 +253,8 @@ def test_ending_the_step_ends_the_reviewer_and_its_children(repo, tmp_path):
     tasks.mkdir(parents=True)
     for name in ("prepush_review.py", "mise_upgrade_policy.py"):
         shutil.copy(pr.TASKS / "py" / name, tasks)
+    profiles = tmp_path / pr.PROFILES.relative_to(pr.TASKS.parent)
+    shutil.copytree(pr.PROFILES, profiles)
     script = str(tasks / "prepush_review.py")
     step = subprocess.Popen(
         [sys.executable, "-I", "-B", script, "--repo", str(repo), *args]
@@ -337,7 +345,9 @@ def test_the_reviewers_run_read_only_on_the_resolved_base(repo, tmp_path):
     edit(repo, 3, name="hk.pkl")
     assert run(repo, *install(tmp_path)) == 0
     base, head = git(repo, "rev-parse", "main"), git(repo, "rev-parse", "HEAD")
-    assert calls(tmp_path, X) == [f"-s read-only exec review --json --base {base}"]
+    assert calls(tmp_path, X) == [
+        f"-p prepush -s read-only exec review --json --effort medium --base {base}"
+    ]
     (said,) = calls(tmp_path, A)
     assert said.startswith(f"-p /review high {base}..{head} --model claude-opus-5-6 ")
     assert '"CLAUDE_CODE_SUBAGENT_MODEL": "claude-opus-5-6"' in said
@@ -350,6 +360,41 @@ def test_the_reviewers_run_read_only_on_the_resolved_base(repo, tmp_path):
     codex_used, claude_used = (p["usage"] for p in last(repo)["passes"])
     assert claude_used.pop("session") in said and codex_used["session"]
     assert claude_used == {"total_cost_usd": 0.65}
+
+
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [
+        ("no file", f"its settings ({PROFILE}) are missing or out of date here"),
+        ("old file", f"its settings ({PROFILE}) are missing or out of date here"),
+        ("broken file", f"its settings ({PROFILE}) are missing or out of date here"),
+        ("profile ignored", f"it does not apply {PROFILE}"),
+        ("skills listed", "it still gets the list of installed skills"),
+        ("new list form", "no list of skills even without them"),
+        ("settings crash", "cannot show its settings (exit 1)"),
+    ],
+)
+def test_codex_reviews_only_with_our_settings(
+    repo, tmp_path, monkeypatch, capsys, damage, reason
+):
+    deployed = tmp_path / "codex-home" / PROFILE
+    if damage == "no file":
+        deployed.unlink()
+    elif damage.endswith("file"):
+        deployed.write_text("x = 1\n" if damage == "old file" else "x = \n")
+    args = install(tmp_path, codex=[{"damage": damage}])
+    assert run(repo, "--codex-settings", *args) == 1
+    assert reason in capsys.readouterr().err
+    readings(monkeypatch, claude="no")
+    assert run(repo, *args) == 0
+    assert last(repo)["status"] == "not_reviewed"
+    assert reason in last(repo)["passes"][-1]["reason"]
+    assert calls(tmp_path, X) == []  # no allowance spent
+
+
+def test_the_settings_check_passes_where_they_apply(repo, tmp_path):
+    assert run(repo, "--codex-settings", *install(tmp_path)) == 0
+    assert calls(tmp_path, X) == []
 
 
 # --- the one stop ---
@@ -380,6 +425,24 @@ def test_only_a_blocker_stops_and_the_rest_is_listed(
     assert bool(rnd["findings"]) is stops
     out = capsys.readouterr()
     assert step["findings"][0][1] in out.out and ("STOPPED" in out.err) is stops
+
+
+@pytest.mark.parametrize("claude_stops", [False, True])
+def test_a_codex_p0_is_listed_but_stops_nothing(
+    repo, tmp_path, monkeypatch, gh, claude_stops
+):
+    monkeypatch.setattr(pr, "ADVICE_ONLY", ADVICE_ONLY)
+    edit(repo, 3, name="hk.pkl")  # risky: both review
+    second = {"findings": [[1, "BLOCKER: Hangs", 2]]} if claude_stops else {}
+    args = install(tmp_path, codex=[P0], claude=[second])
+    assert run(repo, *args) == (3 if claude_stops else 0)
+    assert asked(repo) == [(X, True), (A, True)]
+    assert [f["ai"] for f in last(repo)["findings"]] == [A] * claude_stops
+    assert len(refused(repo)) == claude_stops
+    (said,) = gh()
+    marked = "- **[P0, serious, did not stop the push]** `a.py:1` Deletes the settings"
+    assert marked in said.partition("**Findings:**")[2]
+    assert ("**Blocker that stopped the push once:**" in said) == claude_stops
 
 
 def test_a_stop_is_lifted_by_an_answer_and_only_by_that(repo, tmp_path, monkeypatch):

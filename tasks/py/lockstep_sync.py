@@ -25,7 +25,7 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
 Targets (each runs: optional `*:up`, the sync steps, then its own `env:doctor --target <t>`; the union of the
 five per-target doctors is `env:doctor --target all`, and a held pc is never touched by it):
 mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted,
-then `bootstrap:zsh-completions`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
+then `bootstrap:skills` and `bootstrap:zsh-completions`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
 vm (`vm:sync`).
 proj-<repo> (a dynamic class: every running `proj-*` guest on pc, discovered per run and synced in place with
 `container:sync --project`, then `mise doctor project` inside it; never recreated, volumes never touched; one failing
@@ -445,6 +445,19 @@ def target_plan(
                         "--apply",
                         "--strict",
                         str(main_root),
+                    ],
+                ),
+                # This target runs no `mise bootstrap`, and a config that only loses a tool installs nothing, so no
+                # postinstall runs either: without this step the removed tool's skill link, its Claude mirror and its
+                # manifest entry stay, and the doctor check mise-skill-links fails once the tool is pruned (#1283, #1447).
+                # A failure only warns, as below; that check and skills-6harness-parity report it.
+                (
+                    "skills",
+                    [
+                        "bash",
+                        "-c",
+                        'mise -C "$HOME" run -q bootstrap:skills </dev/null'
+                        " || echo 'WARN bootstrap:skills failed' >&2",
                     ],
                 ),
                 # This target runs no `mise bootstrap`, so the bootstrap task that installs mise's zsh completion stubs

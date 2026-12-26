@@ -9,7 +9,7 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
 
 - **What it runs:** per target, concurrently with a buffered log each: `mac` runs `host:trust`, `reviewer_plugins.py sync`, then
   `land-dotfiles --apply --strict` (applies declared dotfiles from the main checkout and fails while any is missing or drifted, or
-  when the check cannot run); `pc` is `pc:sync` (bootstrap, then `tasks/pc/host-verify`: fails while any declared dotfile is missing, differs or has no source, or a locked global tool is not installed; `env:doctor --target pc-host` runs the same check); `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
+  when the check cannot run), then `bootstrap:skills` (drops the skill links of a removed tool); `pc` is `pc:sync` (bootstrap, then `tasks/pc/host-verify`: fails while any declared dotfile is missing, differs or has no source, or a locked global tool is not installed; `env:doctor --target pc-host` runs the same check); `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
   `vm:sync --ref main`; each runs `env:doctor --target <t>`. The VM and shared containers run
   `mise doctor project` inside that probe. Both hosts also run it as a separate required step in their managed checkout.
   The Mac first runs `host:prune --staging-only --apply` so newly unreferenced staging directories need not wait

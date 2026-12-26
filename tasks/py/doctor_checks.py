@@ -1776,50 +1776,37 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
-def check_mise_prune_health(repo_root: Path) -> tuple[list[str], list[str], str]:
-    """Live-host only: stale uv receipts that block `mise prune`, and the prunable backlog."""
+def check_mise_prune_health(repo_root: Path) -> tuple[list[str], str]:
+    """Live-host only: stale uv receipts that block `mise prune`, and folders the scan cannot read.
+
+    Prune itself is not probed: `mise ls --prunable` loads every tracked config (about 90 s on the Mac).
+    On the Mac, the VM and pc `maintenance:daily` prunes, and maintenance-last-run fails when that run fails.
+    """
     canary, recorded = _canary_facts(repo_root, "mise-prune-health.json")
     if canary:
         # The canary tree carries recorded facts, so the verdict logic sees a known-bad input
         # without touching the live install tree (verification-altitude).
         if not isinstance(recorded, dict):
-            return ["mise-prune-health: canary recording missing or malformed"], [], ""
-        stale = [
-            (Path(str(row.get("receipt", ""))), str(row.get("target", "")))
-            for row in recorded.get("stale", [])
-            if isinstance(row, dict)
-        ]
-        prunable = recorded.get("prunable") or [1, "", "mise ERROR canary"]
-        if not (isinstance(prunable, list) and len(prunable) == 3):
-            return ["mise-prune-health: canary prunable probe malformed"], [], ""
+            return ["mise-prune-health: canary recording missing or malformed"], ""
         return mise_prune_health(
-            stale=stale, prunable=(int(prunable[0]), str(prunable[1]), str(prunable[2]))
+            [
+                (Path(str(row.get("receipt", ""))), str(row.get("target", "")))
+                for row in recorded.get("stale", [])
+                if isinstance(row, dict)
+            ]
         )
     if _live_host_skipped():
         return (
             [],
-            [],
             f"mise-prune-health skipped ({_skip_reason('live mise install probe')})",
         )
-    stale = stale_python_receipts(mise_installs_dir())
-    mise_cmd = shutil.which("mise") or "mise"
-    try:
-        proc = subprocess.run(
-            [mise_cmd, "-C", str(Path.home()), "ls", "--prunable", "--json"],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=120,
-            check=False,
-        )
-        prunable = (proc.returncode, proc.stdout, proc.stderr)
-    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
-        prunable = (1, "", f"mise ERROR could not run: {exc}")
-    return mise_prune_health(stale=stale, prunable=prunable)
-
-
-MISE_PRUNE_WARN_COUNT = 20
-MISE_PRUNE_WARN_BYTES = 5 * 1024**3
+    installs_dir = mise_installs_dir()
+    errors, msg = mise_prune_health(stale_python_receipts(installs_dir))
+    unreadable = [
+        f"mise-prune-health: cannot read {folder}, so a receipt that blocks `mise prune` may be hidden; fix its owner or mode"
+        for folder in unreadable_install_dirs(installs_dir)
+    ]
+    return unreadable + errors, msg
 
 
 def mise_installs_dir() -> Path:
@@ -1832,6 +1819,18 @@ def mise_installs_dir() -> Path:
     if xdg:
         return Path(xdg).expanduser() / "mise" / "installs"
     return Path.home() / ".local" / "share" / "mise" / "installs"
+
+
+def unreadable_install_dirs(installs_dir: Path) -> list[Path]:
+    """Folders on the way to a uv receipt that this user cannot list: `Path.glob` skips them silently."""
+    folders = [installs_dir]
+    for pattern in ("*", "*/*", "*/*/.mise-uv"):
+        folders += sorted(installs_dir.glob(pattern))
+    return [
+        folder
+        for folder in folders
+        if folder.is_dir() and not os.access(folder, os.R_OK | os.X_OK)
+    ]
 
 
 def stale_python_receipts(installs_dir: Path) -> list[tuple[Path, str]]:
@@ -1889,59 +1888,11 @@ def receipt_repairs(stale: Sequence[tuple[Path, str]]) -> list[tuple[str, str]]:
     )
 
 
-def mise_prune_error(stderr: str) -> str | None:
-    """The first real `mise ERROR` line, never the closing Version or --verbose hints."""
-    for line in stderr.splitlines():
-        text = line.strip()
-        if not text.startswith("mise ERROR"):
-            continue
-        if "Version:" in text or "Run with --verbose" in text or "MISE_VERBOSE" in text:
-            continue
-        return text
-    return None
-
-
-def _dir_bytes(path: Path) -> int:
-    """Cheap apparent size of one install dir (an upper bound: file sizes, no symlink targets)."""
-    total = 0
-    for root, _dirs, files in os.walk(path):
-        for name in files:
-            try:
-                total += os.lstat(os.path.join(root, name)).st_size
-            except OSError:
-                continue
-    return total
-
-
-def summarize_prunable(
-    rows: Sequence[object], size_of: Callable[[Path], int] = _dir_bytes
-) -> tuple[int, int]:
-    """(count, bytes) over `mise ls --prunable --json` rows, sized by install_path."""
-    count = 0
-    total = 0
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        count += 1
-        raw = row.get("install_path")
-        if not isinstance(raw, str) or not raw:
-            continue
-        try:
-            total += size_of(Path(raw))
-        except OSError:
-            continue
-    return count, total
-
-
 def mise_prune_health(
-    *,
     stale: Sequence[tuple[Path, str]],
-    prunable: tuple[int, str, str],
-    size_of: Callable[[Path], int] = _dir_bytes,
-) -> tuple[list[str], list[str], str]:
-    """Errors (fail), warnings (advisory), and the OK message for the mise-prune-health check."""
+) -> tuple[list[str], str]:
+    """Errors (fail) and the OK message for the mise-prune-health check."""
     errors: list[str] = []
-    warnings: list[str] = []
     repairs = receipt_repairs(stale)
     # A receipt the repair grouping cannot name (e.g. one under installs/python) still blocks
     # every prune, so it is reported by path even when other receipts have a repair.
@@ -1965,38 +1916,7 @@ def mise_prune_health(
             f"`mise prune`: {named}{more}; repair the owning tool with `mise uninstall --all --yes <tool>@<version>` "
             "then `mise install <tool>@<version>`"
         )
-    rc, out, err = prunable
-    if rc != 0:
-        detail = mise_prune_error(err) or f"`mise ls --prunable --json` exited {rc}"
-        if not repairs:
-            errors.append(f"mise-prune-health: {detail}")
-        return errors, warnings, ""
-    try:
-        tools = json.loads(out)
-    except ValueError as exc:
-        errors.append(
-            f"mise-prune-health: invalid `mise ls --prunable --json` output: {exc}"
-        )
-        return errors, warnings, ""
-    if not isinstance(tools, dict) or not all(
-        isinstance(rows, list) for rows in tools.values()
-    ):
-        errors.append(
-            "mise-prune-health: invalid `mise ls --prunable --json` output: expected a mapping of tool to rows"
-        )
-        return errors, warnings, ""
-    rows = [row for tool_rows in tools.values() for row in tool_rows]
-    count, total = summarize_prunable(rows, size_of)
-    if count >= MISE_PRUNE_WARN_COUNT or total >= MISE_PRUNE_WARN_BYTES:
-        warnings.append(
-            f"mise-prune-health: {count} prunable version(s), ~{total / 1024**3:.1f} GiB reclaimable "
-            "(upper bound); run `mise run host:prune --apply`"
-        )
-    return (
-        errors,
-        warnings,
-        f"{count} prunable version(s), ~{total / 1024**3:.1f} GiB reclaimable (upper bound)",
-    )
+    return errors, "no stale uv receipt blocks `mise prune`"
 
 
 def check_usage_lint(repo_root: Path) -> list[str]:
@@ -5070,14 +4990,13 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
         astra = json.loads((mise_dir / "data/models.json").read_text())["codex"]["astra"]  # fmt: skip
         render = lambda t: t.replace("{{ vars.codex_astra_model }}", astra["model"]).replace("{{ vars.codex_astra_effort }}", astra["effort"])  # fmt: skip  # noqa: E731
         profiles = assets / "profiles"
-        review = tomllib.loads((profiles / "review.config.toml").read_text())
-        if (
-            review.get("sandbox_mode") != "read-only"
-            or review.get("approval_policy") != "never"
-        ):
-            return ["review requires read-only sandbox and never approval"], ""
+        for name in ("prepush", "review"):
+            only = tomllib.loads((profiles / f"{name}.config.toml").read_text())
+            if (only.get("sandbox_mode"), only.get("approval_policy")) != ("read-only", "never"):  # fmt: skip
+                return [f"{name} requires read-only sandbox and never approval"], ""
         for path in profiles.rglob("*"):
             if path.is_dir() or path.relative_to(profiles).as_posix() in {
+                "prepush.config.toml",
                 "review.config.toml",
                 "egm-deep.config.toml.tera",
             }:
@@ -5178,7 +5097,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             config.write_text(base, encoding="utf-8")
             run_check("merged config", startup)
             shutil.copytree(assets / "egm-deep", isolated_home / "egm-deep")
-            for name in ("astra", "egm-deep", "luna", "review", "sol"):
+            for name in ("astra", "egm-deep", "luna", "prepush", "review", "sol"):
                 profile = next((assets / "profiles").glob(f"{name}.config.toml*"), assets / "profiles" / name)  # fmt: skip
                 config.write_text(render(profile.read_text()), encoding="utf-8")
                 run_check(profile.name, startup)
@@ -5200,7 +5119,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             errors.append(str(exc))
     return (
         errors,
-        "native CLI accepted the merged config, five profiles and execpolicy rules",
+        "native CLI accepted the merged config, six profiles and execpolicy rules",
     )
 
 
@@ -10864,7 +10783,6 @@ MIXED_ADVISORY_CHECKS: tuple[str, ...] = (
     "agent-tabs-launched-right",
     "roster-state-drift",
     "native-health",
-    "mise-prune-health",
 )
 ADVISORY_TIMEOUT_EXIT = 124
 ADVISORY_KILL_GRACE_SECONDS = 5
@@ -11076,10 +10994,8 @@ def main(argv: list[str] | None = None) -> int:
             "usage-lint", check_usage_lint(repo_root), "all #USAGE tasks valid"
         )
     if args.cmd == "mise-prune-health":
-        errs, warns, msg = check_mise_prune_health(repo_root)
-        for warning in warns:
-            sys.stdout.write(f"WARN  {warning}\n")
-        return _report("mise-prune-health", errs, msg or "warnings only")
+        errs, msg = check_mise_prune_health(repo_root)
+        return _report("mise-prune-health", errs, msg)
     if args.cmd == "pitchfork-config":
         return _report(
             "pitchfork-config",

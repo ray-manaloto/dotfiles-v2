@@ -119,10 +119,10 @@ PY
 hint = "Run `mise run doctor:explain mise-doctor-clean`. Check shell PATH for the JSON pass, the problems list of `mise -C ~ doctor` for the text pass, and dotfiles-sanctioned build_env for the launcher pass. A `timed out after N seconds` message (MISE_DOCTOR_CALL_TIMEOUT in tasks/py/doctor_checks.py) or a row timeout is the hang guard, not a doctor finding: rerun once the host is less busy. For a plugin reported missing, check that nothing uses the leftover install, then remove it with `mise uninstall --all --yes <full>`, where <full> is the `full` value in installs/<plugin>/.mise.backend.toml, never the registry short name, which can also remove a declared install of the same tool (see #1055)."
 
 [doctor.checks.mise-prune-health]
-description = "mise prune is unblocked (no stale uv receipts) and the prunable backlog stays bounded; live host only"
+description = "No stale uv receipt or unreadable install folder blocks mise prune (prune itself is not run); live host only"
 timeout = "120s"
 run = "python3 -I -B tasks/py/doctor_checks.py mise-prune-health"
-hint = "Repair each named receipt with `mise uninstall --all --yes <tool>@<version>` then `mise install <tool>@<version>`; preview the backlog with `mise run host:prune`. Details: `mise run doctor:explain mise-prune-health`."
+hint = "Repair each named receipt with `mise uninstall --all --yes <tool>@<version>` then `mise install <tool>@<version>`. Details: `mise run doctor:explain mise-prune-health`."
 
 [doctor.checks.uv-env-integrity]
 description = "uv.lock is current and the project .venv is consistent and in sync with it, checked offline"
