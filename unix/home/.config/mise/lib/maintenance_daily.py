@@ -60,6 +60,7 @@ STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
         "agentsview:maintenance",
         "--scheduled",
         None,
+        "if the hub is not running, start it with `systemctl --user start dev.mise.agentsview-hub.service`; otherwise "
         "run `mise run agentsview:maintenance --apply` on this machine and fix the error it prints, "
         "then re-run `mise run maintenance:daily --apply`",
     ),
@@ -439,7 +440,8 @@ def check(
     for step in last.get("steps", []):
         for line in step.get("tail") or []:
             if line.startswith("DUE:"):
-                _say(f"maintenance-last-run: WARN {step.get('name')}: {line}")
+                # doctor:matrix prints the lines that start with WARN.
+                _say(f"WARN  maintenance-last-run: {step.get('name')}: {line}")
     _say(
         f"maintenance-last-run: ok (maintenance:daily and host:reclaim on {target} succeeded within {max_age_hours}h)"
     )

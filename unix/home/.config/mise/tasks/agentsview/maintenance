@@ -83,11 +83,20 @@ fi
 pid="$(sed -n 's/^ *pid: *//p' <<<"${status_out}" | head -1)"
 hub_unit="dev.mise.agentsview-hub.service"
 
+# A call that hangs must end as a failure, so that the hub starts again.
+limited() {
+	local limit="$1" rc=0
+	shift
+	timeout --kill-after=60 "${limit}" "${bin}" "$@" || rc=$?
+	((rc != 124 && rc != 137)) || echo "agentsview:maintenance: stopped after its time limit (${limit}): agentsview $1 $2" >&2
+	return "${rc}"
+}
+
 # Sessions that ended before the cutoff, by the rule prune uses. `--date-to` alone goes by the session start.
 count_older() {
 	local page count last cursor="" total=0
 	while :; do
-		page="$("${bin}" session list --date-to "${cutoff}" --include-automated --include-one-shot --include-children \
+		page="$(limited 60s session list --date-to "${cutoff}" --include-automated --include-one-shot --include-children \
 			--sort started:asc --limit 500 ${cursor:+--cursor "${cursor}"} --json 2>/dev/null)" || return 1
 		count="$(jq -er --arg cutoff "${cutoff}" 'if (.total | type) != "number" then error("no total") else
 			[(.sessions // [])[] | [.ended_at, .started_at, .created_at] | map(select(. != null and . != ""))[0]
@@ -122,7 +131,7 @@ if [[ ${scheduled} == "true" && -n ${pid} ]]; then
 		echo "${older}" >"${stamp}"
 		echo "nothing to prune: the daemon keeps running and nothing is compacted"
 		exit 0
-	elif [[ ${older} != "unknown" && -n "$(find "${stamp}" -mtime -6)" ]]; then
+	elif [[ ${older} != "unknown" && -n "$(find "${stamp}" -newermt "$(days_ago 6)")" ]]; then
 		echo "the last clean-up is less than a week old; nothing to do tonight"
 		exit 0
 	elif [[ ${older} == "unknown" ]]; then
@@ -189,14 +198,15 @@ else
 		systemctl --user stop "${hub_unit}"
 	fi
 	# Only the session archive is touched, never remote-mirrors.
-	pruned="$("${bin}" session prune --before "${cutoff}" "${mode}" 2>&1)" || {
+	pruned="$(limited 10m session prune --before "${cutoff}" "${mode}" 2>&1)" || {
 		echo "${pruned}" >&2
 		exit 1
 	}
 	echo "${pruned}"
 	if grep -q '^No sessions match' <<<"${pruned}"; then
 		echo "nothing was pruned, so nothing is compacted"
-	elif ! compacted="$("${bin}" db compact "${mode}" 2>&1)"; then
+	# One hour: the Mac needs 5 minutes for 20 GB, and pc has 29 GB (December 2026).
+	elif ! compacted="$(limited 1h db compact "${mode}" 2>&1)"; then
 		echo "${compacted}" >&2
 		if [[ ${apply} != "true" ]]; then
 			echo "compaction estimate: unavailable"

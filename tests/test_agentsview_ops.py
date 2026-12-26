@@ -84,6 +84,12 @@ shift
 exec "$@"
 """
 
+FAKE_TIMEOUT = """#!/usr/bin/env bash
+[[ -n ${FAKE_HANG:-} && "$*" == *"${FAKE_HANG}"* ]] && exit 124
+shift 2
+exec "$@"
+"""
+
 
 def _env(tmp_path: Path) -> dict[str, str]:
     bin_dir = tmp_path / "bin"
@@ -94,6 +100,7 @@ def _env(tmp_path: Path) -> dict[str, str]:
         ("systemctl", FAKE_SYSTEMCTL),
         ("date", FAKE_DATE),
         ("omarchy-update-lock", FAKE_LOCK),
+        ("timeout", FAKE_TIMEOUT),
         ("sleep", "#!/bin/sh\n"),
     ):
         path = bin_dir / name
@@ -378,12 +385,15 @@ CLEAN_UP = ["stop", "prune", "compact", "start"]
     [
         (8, {}, 0, CLEAN_UP, "the hub runs again"),
         (None, {}, 0, CLEAN_UP, "the hub runs again"),
-        (3, {}, 0, [], "less than a week old"),
+        (6, {}, 0, [], "less than a week old"),
+        (7, {}, 0, CLEAN_UP, "the hub runs again"),
         (30, {"FAKE_OLDER": "0"}, 0, [], "nothing to prune"),
         (8, {"FAKE_HOUR": "09"}, 0, [], "DUE:"),
         (8, {"FAKE_LOCK_TAKEN": "1"}, 0, [], "DUE:"),
         (8, {"FAKE_OLDER": "unknown"}, 0, [], "DUE:"),
         (8, {"FAKE_PRUNE_RC": "1"}, 0, ["stop", "prune", "start"], "DUE:"),
+        (8, {"FAKE_HANG": "session prune"}, 0, ["stop", "start"], "DUE:"),
+        (8, {"FAKE_HANG": "db compact"}, 0, ["stop", "prune", "start"], "DUE:"),
         (15, {"FAKE_HOUR": "09"}, 1, [], "no clean-up for two weeks"),
         (8, {"FAKE_START_FAIL": "1"}, 3, CLEAN_UP, "the hub did not come back"),
     ],

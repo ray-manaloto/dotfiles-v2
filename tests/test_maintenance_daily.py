@@ -122,7 +122,10 @@ def test_check_shows_a_waiting_clean_up_without_failing(tmp_path: Path, capsys) 
     log = _write(tmp_path / "m.jsonl", json.dumps(_rec(_at(10, 4), steps=[step])))
     reclaim = _write(tmp_path / "r.jsonl", _reclaim_line(_at(10, 4, 41), "pc", []))
     assert md.check(log, reclaim, "pc", now_ns=_at(10, 13)) == 0
-    assert "WARN agentsview:maintenance: DUE: not run" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert out.startswith(
+        "WARN  maintenance-last-run: agentsview:maintenance: DUE: not run"
+    )
 
 
 def test_check_names_the_failed_step_and_its_fix(tmp_path: Path, capsys) -> None:
