@@ -243,6 +243,30 @@ unit's last result and whether the hook is executable.
 
 After merge, `pc:apply-system` installs the files and enables the service through the pc mise configuration. Preview with `mise run pc:apply-system`. The classifier treats new system resources as protected. Once runner slots are idle, use `mise run pc:apply-system --apply --allow-runner-change`. The task checks slot activity and restores previously active slots after the apply.
 
+## Sign-ins in containers and the VM
+
+"Automatic" means nobody types anything. "Once" means once per container, kept on that container's volume (in the VM,
+on its disk). Credentials are never copied from one container to another. "Project container" is `proj-<repo>`; the
+`container:auth` task serves only those and takes `--project ray-manaloto/<repo>`. Run the `mise run` commands on the Mac
+host and the others inside the container or VM.
+
+| Tool | How it signs in | Automatic or once | Who does the step | How to check | Decision |
+|---|---|---|---|---|---|
+| GitHub (`gh`, `git`) | one-hour GitHub App lease in the read-only secrets mount | automatic | nobody | `gh auth status` | D147, D151, cs:D155 |
+| Claude Code | `CLAUDE_CODE_OAUTH_TOKEN` from the secrets mount (a subscription `claude setup-token`) | automatic | nobody | `claude auth status` shows `oauth_token` | D54, cs:D155 |
+| Claude Remote Control | full `claude auth login`; `mise run container:rc` or `mise run vm:rc` prints the step when it is missing | once | owner | `env -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude auth status` shows a login | D98 |
+| Claude's coderabbit and graphify servers | `mise run container:auth --flow claude-mcp --server <name>`, or `claude mcp login "<name>" --no-browser` inside | once | owner, in a browser | project containers: `mise run doctor:guest-mcp-auth`; elsewhere `claude mcp get "<name>"` | D128 |
+| Codex | `mise run container:auth --flow codex`, or `mise run bootstrap:codex-device-login` inside (both run `codex login --device-auth`); its `auth.json` is never copied | once | owner approves the code | `codex login status` | cs:D151, cs:D155 |
+| Antigravity (`agy`), dotfiles-v2 container and VM | the owner's Google login, seeded from the secrets mount; agy then refreshes its own copy | automatic | nobody | `mise run env:smoke --harness agy --dry-run` inside | D18, D167 |
+| Antigravity (`agy`), project container | its own Google login; the seed is not used there | once | owner | `mise -C /workspace run env:smoke --harness agy --dry-run` inside | cs:D155 |
+| OpenCode | no login: the default model is a free one | automatic | nobody | `jq -r .model ~/.config/opencode/opencode.json` ends in `-free` | cs:D154 |
+| OpenCode's graphify server | `mise run container:auth --flow opencode-graphify`, or `opencode mcp auth graphify` inside | once | owner, in a browser | `opencode auth list` | none |
+| ZCode | project container: `mise run container:auth --flow zcode`; otherwise `mise run env:zcode-login --target <pc, mac or vm>` | once | owner, in a browser | the same command with `--status` | none |
+
+Checked on 2026-12-26 in the dotfiles-v2 container on pc: GitHub, Claude Code, Remote Control, Codex, agy, OpenCode and its
+graphify server. The other rows, and everything about the VM and project containers, come from the tasks, the docs and
+the cited decisions.
+
 ## GitHub and Claude logins in a project guest
 
 These are credential-delivery mechanisms; the rules an agent follows are the same as on any machine (D103).
@@ -261,14 +285,15 @@ These are credential-delivery mechanisms; the rules an agent follows are the sam
 - **Claude:** `CLAUDE_CODE_OAUTH_TOKEN` comes from `claude-oauth-token`; `claude auth status` shows
   `oauth_token`. Never pass `--bare`, which skips OAuth.
 - **agy:** `agy-oauth-token` is a seed (`docs/secrets.md`): it is copied to `~/.gemini/antigravity-cli/antigravity-oauth-token`
-  only when the guest has none or the seed changed, and the guest's refreshed copy, conversation databases,
+  only when the guest has none or the seed changed; a project guest skips the seed and keeps its own login
+  (`DOTFILES_AGY_GUEST_LOGIN=1`). The guest's refreshed copy, conversation databases,
   settings, and `brain/` artifacts then live on the project's labelled `-agy` volume.
   Older guests with this directory in their writable layer are retained for operator migration.
 - Details of the host side: [secrets.md](secrets.md). <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
 ## Harness acceptance for every project guest
 
-Lease mounts automate `gh`/git, the Claude inference token, and the agy seed. The remaining
+Lease mounts automate `gh`/git and the Claude inference token. The remaining
 logins are the owner's, once per guest, persisted on that guest's volumes; credentials are never
 copied in. `container:guest-smoke` proves each harness inside the guest (it runs `env:smoke` there,
 quota-gated, so a Mac-side run proves nothing about the guest), and `container:auth` relays each
