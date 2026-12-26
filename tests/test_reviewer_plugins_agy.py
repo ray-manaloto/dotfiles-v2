@@ -406,6 +406,37 @@ def _codex_only(lib, monkeypatch, plugins: list[str]) -> None:
     monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
 
 
+def test_plugin_download_limits_and_failure_log(monkeypatch) -> None:
+    lib = _lib()
+    key = "CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS"
+    monkeypatch.delenv(key, raising=False)
+    calls = []
+    secret = "not" + "-a-real-one"
+
+    def run(argv, **kwargs):
+        env = kwargs.get("env") or lib.os.environ
+        calls.append((kwargs["timeout"], env.get(key)))
+        error = (
+            f"Git clone timed out after 2s\nhttps://user:{secret}@example.org/repo\n"
+            f'{{"access_token": "{secret}"}}\n'
+            f"Authorization: Bearer {secret}\nand the repository exists."
+        )
+        if kwargs.get("stderr") == lib.subprocess.STDOUT:
+            return lib.subprocess.CompletedProcess(argv, 1, error, None)
+        return lib.subprocess.CompletedProcess(argv, 1, *error.rsplit("\n", 1))
+
+    monkeypatch.setattr(lib.subprocess, "run", run)
+    spec = {"marketplaces": {"m": "owner/repo"}, "plugins": ["p@m"]}
+    log = lib._sync_claude(spec, {}, "/bin/claude", (set(), set()))
+    lib._run(["codex", "plugin", "add", "p@m"])
+    lib._run(["agy", "plugin", "install", "https://github.com/owner/repo"])
+    lib._run(["claude", "plugin", "list", "--json"])
+    lib._run(["agy", "plugin", "install", "/tmp/archive"])
+    assert calls == [(900, "600000")] * 2 + [(900, None)] * 2 + [(180, None)] * 2
+    assert lib.sync_failed(log) and "owner/repo: rc=1 Git clone timed out" in log[0]
+    assert "and the repository exists." in log[0] and secret not in log[0]
+
+
 def test_run_reports_a_timeout_with_its_own_rc(monkeypatch) -> None:
     lib = _lib()
 
