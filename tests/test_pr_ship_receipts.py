@@ -323,6 +323,9 @@ def test_ship_stops_for_a_blocker_and_for_no_other_review_result(repo, tmp_path)
 
     repo.env.update(CODEX_THREAD_ID="", CODEX_SESSION_ID="")
     repo.env["CODEX_HOME"] = str(tmp_path / "codex-home")
+    profiles = ROOT / "unix/home/.config/mise/assets/codex/profiles"
+    (tmp_path / "codex-home").mkdir()
+    shutil.copy(profiles / "prepush.config.toml", tmp_path / "codex-home")
     head = repo.commit("a.py", "print(2)\n")
     repo.plan(EMPTY_TABLE)
     report = repo.report(head, None)
@@ -338,7 +341,8 @@ def test_ship_stops_for_a_blocker_and_for_no_other_review_result(repo, tmp_path)
         f'echo "gate=${{DOTFILES_PREPUSH_REVIEW:-off}}" > "{pushed}"\n'
     )
     shipkit.chmod(0o755)
-    install(tmp_path / "ai", codex=[{"findings": [[0, "Deletes the settings", 1]]}])
+    blocker = {"findings": [[1, "BLOCKER: Deletes the settings", 1]]}
+    install(tmp_path / "ai", codex=[{"damage": "limit"}], claude=[blocker])
 
     def ship(**env: str) -> tuple[int, str, str]:
         pushed.unlink(missing_ok=True)

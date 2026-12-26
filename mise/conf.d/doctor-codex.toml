@@ -5,6 +5,12 @@ description = "Host validation of managed config, profiles, and execpolicy rules
 run = "python3 -I -B tasks/py/doctor_checks.py codex-managed-config"
 timeout = "65s"
 
+[doctor.checks.codex-prepush-profile]
+description = "The Codex review before a push gets our settings on this machine: ~/.codex/prepush.config.toml is the managed one, Codex applies it, and the review sees no list of installed skills (no model call)"
+run = "tasks/doctor/codex-prepush-profile"
+timeout = "130s"
+hint = "Codex ignores a missing profile without a word, so pr:ship does not let it review until this passes. Deliver the profile with `mise dot apply` (or the lock-step sync). Details: `mise run doctor:explain codex-prepush-profile`."
+
 [doctor.checks.codex-unmanaged-keys]
 description = "Top-level Codex scalar and array keys in the managed home file are declared or tracked by #970"
 timeout = "30s"

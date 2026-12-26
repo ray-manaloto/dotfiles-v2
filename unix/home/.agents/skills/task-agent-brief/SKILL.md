@@ -164,7 +164,7 @@ at the cap, or after three pushes for one cause, stop and report to the lead.
 Before the push, `pr:ship` has one AI with allowance left review the change (Codex or Claude `/code-review`; two for risky files).
 Only a blocker stops the push, once (exit 3): fix it, commit, and go back through steps 3 to 5, or, when it is wrong, run the same command
 with `--blocker-answer '<why>'`. That text is public. Every other finding is in the PR comment. Fix one you confirm at its `path:line` in
-the same batched fix round; never reship for such a finding alone. List each one in the READY report, a Codex P1 first, with your
+the same batched fix round; never reship for such a finding alone. List each one in the READY report, a Codex P0 or P1 first, with your
 answer. If nobody reviewed, the PR says so and why; say it in the READY report too.
 A clean tree is not reviewed again at ship time. See "Pre-push review" in `docs/shipping/review-and-receipts.md`.
 

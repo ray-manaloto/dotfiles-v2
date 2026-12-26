@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import time
+import tomllib
 import uuid
 from pathlib import Path
 
@@ -43,6 +44,22 @@ def install(directory: Path, codex=({},), claude=({},)) -> list[str]:
 
 def calls(directory: Path, ai: str) -> list[str]:
     return (directory / ai / "calls").read_text().splitlines()
+
+
+def codex_settings(damage: str, profile: bool) -> int:
+    """`codex debug prompt-input`: what the model would be told, cut down to what the review step looks at."""
+    if damage == "settings crash":
+        return 1
+    home = Path(os.environ["CODEX_HOME"])
+    text = "general text"
+    if profile and damage != "profile ignored":
+        ours = tomllib.loads((home / "prepush.config.toml").read_text())
+        text = ours["developer_instructions"]
+    if not profile or damage in ("profile ignored", "skills listed"):
+        where = "" if damage == "new list form" else "(file: r1/code-review/SKILL.md)"
+        text += f"\n- code-review: {where}\n"
+    show([{"role": "developer", "content": [{"text": text}]}])
+    return 0
 
 
 def codex(step: dict, damage: str, patch: str, base: str) -> int:
@@ -151,6 +168,10 @@ def show(events: list[dict]) -> None:
 
 def main() -> int:
     home, args = Path(sys.argv[1]), sys.argv[2:]
+    if args[-1] == "prompt-input":  # not a review, so not a call
+        plan = json.loads((home / "plan.json").read_text())
+        step = plan[min(len(calls(home.parent, "codex")), len(plan) - 1)]
+        return codex_settings(step.get("damage", ""), "-p" in args)
     with (home / "calls").open("a") as log:
         log.write(" ".join(args) + "\n")
     plan = json.loads((home / "plan.json").read_text())

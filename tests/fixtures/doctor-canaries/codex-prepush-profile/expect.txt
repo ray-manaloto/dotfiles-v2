@@ -1,0 +1,1 @@
+it does not apply prepush.config.toml
