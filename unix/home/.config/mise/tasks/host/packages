@@ -83,11 +83,14 @@ rc=0
 failed=false
 HOMEBREW_NO_INSTALL_CLEANUP=1 mise -C ~ bootstrap packages upgrade --manager brew --yes </dev/null || failed=true
 
-# Other formulae load a dependency's libraries by name through opt/<name>/lib; a name that is gone breaks them.
+# Other formulae load a dependency's libraries by install name through opt/<name>/lib; a name that is gone breaks them. A
+# file named otherwise (libzstd.1.6.0.dylib) goes with every update. Without an answer from otool, every name counts.
 for i in "${!names[@]}"; do
 	[[ -n ${old[i]} && "$(cd "${prefix}/opt/${names[i]}" 2>/dev/null && pwd -P)" != "${old[i]}" ]] || continue
 	for lib in "${old[i]}"/lib/*.dylib; do
 		[[ ! -e ${lib} || -e "${prefix}/opt/${names[i]}/lib/${lib##*/}" ]] && continue
+		id="$(/usr/bin/otool -D "${lib}" 2>/dev/null | sed -n 2p || true)"
+		[[ -z ${id} || ${id##*/} == "${lib##*/}" ]] || continue
 		echo "host:packages: ${names[i]} no longer has ${lib##*/}; go back to ${old[i]} (docs/mise-services.md)" | tee -a "${broken}" >&2
 		rc=1
 	done
