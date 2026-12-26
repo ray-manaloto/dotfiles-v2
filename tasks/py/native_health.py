@@ -48,11 +48,15 @@ def run(argv: list[str], timeout: float) -> tuple[int | None, str, str]:
     """(exit code, stdout, failure). The whole process group ends with the time limit."""
     # The sanctioned launcher's PATH, which the land and the sync use, has no installer folders (#1413).
     argv = [resolve_binary(argv[0]) or argv[0], *argv[1:]]
+    env = {"TERM": "xterm-256color"} | os.environ
+    # Guests store agy's token in a file (D324); non-login doctor probes (docker/tart exec, launcher) do not source env.sh.
+    if environment() in ("container", "vm"):
+        env.setdefault("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
     try:
         proc = subprocess.Popen(
             argv,
             cwd=Path.home(),
-            env={"TERM": "xterm-256color"} | os.environ,
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

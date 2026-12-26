@@ -31,36 +31,76 @@ for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 		unset _as_claude
 		export CLAUDE_CODE_OAUTH_TOKEN
 	fi
+	# Every guest uses file-backed agy token storage (closes upstream #2802 on headless Linux and stops
+	# the macOS VM from moving the file into the Keychain).
+	AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
+	export AGY_CLI_FORCE_FILE_TOKEN_STORAGE
 	# agy keeps a writable copy of its login and refreshes it there, so the delivered file is only a seed:
 	# copy it when the guest has none, or when the seed changed (re-login), never on every shell.
-	if [ "${DOTFILES_AGY_GUEST_LOGIN:-}" != 1 ] && [ -s "${_as_dir}/agy-oauth-token" ] && [ -n "${HOME:-}" ] && [ -w "${HOME}" ]; then
+	if [ -f "${_as_dir}/agy-oauth-token" ] && [ ! -L "${_as_dir}/agy-oauth-token" ] &&
+		[ -s "${_as_dir}/agy-oauth-token" ] && [ -n "${HOME:-}" ] && [ -w "${HOME}" ]; then
 		_as_agy="${HOME}/.gemini/antigravity-cli"
-		_as_sum="$( (sha256sum "${_as_dir}/agy-oauth-token" 2>/dev/null || shasum -a 256 "${_as_dir}/agy-oauth-token") | cut -c1-64)"
-		if [ ! -s "${_as_agy}/antigravity-oauth-token" ] ||
-			[ "$(cat "${_as_agy}/.agy-seed.sha256" 2>/dev/null)" != "${_as_sum}" ]; then
-			(umask 077 && mkdir -p "${_as_agy}" && chmod 700 "${_as_agy}" &&
-				cp "${_as_dir}/agy-oauth-token" "${_as_agy}/.antigravity-oauth-token.tmp" &&
-				chmod 600 "${_as_agy}/.antigravity-oauth-token.tmp" &&
-				mv -f "${_as_agy}/.antigravity-oauth-token.tmp" "${_as_agy}/antigravity-oauth-token" &&
-				printf '%s\n' "${_as_sum}" >"${_as_agy}/.agy-seed.sha256") || true
+		_as_sum="$( (sha256sum "${_as_dir}/agy-oauth-token" 2>/dev/null || shasum -a 256 "${_as_dir}/agy-oauth-token" 2>/dev/null) | cut -c1-64)"
+		if [ "${#_as_sum}" -eq 64 ]; then
+			if [ ! -s "${_as_agy}/antigravity-oauth-token" ] ||
+				[ "$(cat "${_as_agy}/.agy-seed.sha256" 2>/dev/null)" != "${_as_sum}" ]; then
+				(
+					umask 077
+					mkdir -p "${_as_agy}" && chmod 700 "${_as_agy}" &&
+						rm -f "${_as_agy}/.antigravity-oauth-token.tmp" &&
+						_as_tmp="$(mktemp "${_as_agy}/.antigravity-oauth-token.XXXXXX")" || exit 1
+					if ! cat "${_as_dir}/agy-oauth-token" >"${_as_tmp}" ||
+						! chmod 600 "${_as_tmp}" ||
+						! mv -f "${_as_tmp}" "${_as_agy}/antigravity-oauth-token"; then
+						rm -f "${_as_tmp}"
+						exit 1
+					fi
+					_as_stmp="$(mktemp "${_as_agy}/.agy-seed.sha256.XXXXXX")" || exit 1
+					if ! printf '%s\n' "${_as_sum}" >"${_as_stmp}" ||
+						! mv -f "${_as_stmp}" "${_as_agy}/.agy-seed.sha256"; then
+						rm -f "${_as_stmp}"
+						exit 1
+					fi
+				) || true
+			fi
+			# agy 1.6.4 slottedTokenStorage prefers antigravity-oauth-token-unified whenever
+			# antigravity-oauth-token-unified-session exists (ignoring antigravity-oauth-token).
+			# Move the session flag first and then the unified token aside only after the current
+			# seed is confirmed on disk; if the session flag cannot be moved, stop before moving
+			# the unified token. Never delete either file.
+			if [ -s "${_as_agy}/antigravity-oauth-token" ] &&
+				[ "$(cat "${_as_agy}/.agy-seed.sha256" 2>/dev/null)" = "${_as_sum}" ]; then
+				(
+					umask 077
+					for _as_u in "${_as_agy}/antigravity-oauth-token-unified-session" "${_as_agy}/antigravity-oauth-token-unified"; do
+						if [ -e "${_as_u}" ] || [ -L "${_as_u}" ]; then
+							_as_bak="${_as_u}.pre-seed"
+							_as_mk=0
+							if [ -e "${_as_bak}" ] || [ -L "${_as_bak}" ]; then
+								_as_bak="$(mktemp "${_as_u}.pre-seed.XXXXXX" 2>/dev/null || true)"
+								_as_mk=1
+							fi
+							if [ -n "${_as_bak}" ] && ! mv -f "${_as_u}" "${_as_bak}" 2>/dev/null && [ "${_as_mk}" -eq 1 ]; then
+								rm -f "${_as_bak}" 2>/dev/null || true
+							fi
+							if [ -e "${_as_u}" ] || [ -L "${_as_u}" ]; then
+								break
+							fi
+						fi
+					done
+				) || true
+			fi
 		fi
-		# macOS guests (the VM) would otherwise use the Keychain, and a Keychain save deletes the file.
-		case "${_as_dir}" in /Volumes/*)
-			AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
-			export AGY_CLI_FORCE_FILE_TOKEN_STORAGE
-			;;
-		esac
 	fi
 	# agy shows a theme picker and a pre-ticked "Terms of Service & Data Use" screen until its onboarding cache
-	# marks onboarding complete; no setting or flag covers it (agy 1.6.1, #1070). That holds for the seeded login and
-	# a guest's own login (DOTFILES_AGY_GUEST_LOGIN=1) alike. The data-sharing answer is saved with the Google
-	# account, not here: skipping the screen keeps whatever the account holds (off per the owner ruling, read in
-	# /config as Enable Telemetry) and stops a guest from offering the ticked box again. Nothing local can set or
-	# read it. agy writes the file all-false on a fresh launch: set the two flags until both are true, then leave it
-	# alone. /usr/bin/python3 keeps every other key (enterpriseOnboardingComplete included); without it the fixed
-	# three-key object is written. Each shell writes its own mktemp file and renames it into place, so concurrent
-	# shells never share a temp file and agy never reads a partial one. The agy-guest-onboarding doctor check
-	# reports a guest that is not complete.
+	# marks onboarding complete; no setting or flag covers it (agy 1.6.1, #1070). The data-sharing answer is
+	# saved with the Google account, not here: skipping the screen keeps whatever the account holds (off per
+	# the owner ruling, read in /config as Enable Telemetry) and stops a guest from offering the ticked box
+	# again. Nothing local can set or read it. agy writes the file all-false on a fresh launch: set the two
+	# flags until both are true, then leave it alone. /usr/bin/python3 keeps every other key
+	# (enterpriseOnboardingComplete included); without it the fixed three-key object is written. Each shell
+	# writes its own mktemp file and renames it into place, so concurrent shells never share a temp file and
+	# agy never reads a partial one. The agy-guest-onboarding doctor check reports a guest that is not complete.
 	if [ -n "${HOME:-}" ] && [ -w "${HOME}" ]; then
 		_as_obd="${HOME}/.gemini/antigravity-cli/cache"
 		_as_ob="${_as_obd}/onboarding.json"

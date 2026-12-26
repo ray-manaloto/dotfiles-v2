@@ -301,7 +301,7 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     assert (
         mount("agy", "/home/dev/.gemini/antigravity-cli") + ",volume-nocopy" in launch
     )
-    assert "-e DOTFILES_AGY_GUEST_LOGIN=1" in launch
+    assert "DOTFILES_AGY_GUEST_LOGIN" not in launch
     # The guest's dotfiles-v2 checkout is its own volume, filled by a throwaway container, never a
     # host checkout the guest could write.
     assert mount("workspace", "/workspace") in launch
@@ -646,7 +646,7 @@ case " $* " in
   *" lease create gh-fixture "*)
     printf "export GH_TOKEN='%s'\\n" "$FIXTURE_VALUE"
     exit "$FIXTURE_STATUS" ;;
-  *" get CLAUDE_CODE_OAUTH_TOKEN "*) echo fixture; exit "${FIXTURE_CLAUDE_STATUS:-0}" ;;
+  *" get CLAUDE_CODE_OAUTH_TOKEN "* | *" get AGY_OAUTH_TOKEN_JSON "*) echo fixture; exit "${FIXTURE_CLAUDE_STATUS:-0}" ;;
   *" get PRIVATE_PATTERNS_TXT "*) echo fixture-pattern; exit 0 ;;
   *) exit 1 ;;
 esac
@@ -818,7 +818,7 @@ sleep 300 </dev/null >/dev/null 2>&1 &
 echo "$!" >>"$FIXTURE_PIDS"
 case " $* " in
   *" lease create gh-fixture "*) printf "export GH_TOKEN='%s'\\n" "$FIXTURE_VALUE" ;;
-  *" get CLAUDE_CODE_OAUTH_TOKEN "*) echo fixture ;;
+  *" get CLAUDE_CODE_OAUTH_TOKEN "* | *" get AGY_OAUTH_TOKEN_JSON "*) echo fixture ;;
   *" get PRIVATE_PATTERNS_TXT "*) echo fixture-pattern ;;
   *) exit 1 ;;
 esac
@@ -889,7 +889,7 @@ def test_lease_writer_delivers_patterns_and_records_requested_permissions(
         """#!/bin/sh
 case " $* " in
   *" lease create gh-fixture "*) printf "export GH_TOKEN='%s'\\n" "$FIXTURE_VALUE" ;;
-  *" get CLAUDE_CODE_OAUTH_TOKEN "*) echo fixture ;;
+  *" get CLAUDE_CODE_OAUTH_TOKEN "* | *" get AGY_OAUTH_TOKEN_JSON "*) echo fixture ;;
   *" get PRIVATE_PATTERNS_TXT "*)
     [ "$FIXTURE_PATTERNS_STATUS" = 0 ] || exit 1
     printf 'fixture-one\\nfixture-two\\n' ;;

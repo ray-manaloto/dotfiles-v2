@@ -282,6 +282,9 @@ def test_json_filters(verdict: str, output: Any, findings: list[str]) -> None:
         ("apm_doctor", "| git | [+] | x |\n| network            | [+]    | y |", []),
         ("apm_doctor", "Environment Diagnostics", UNKNOWN),
         ("hermes_config", "  Config version: 54 ✓", []),
+        ("agy_login", "Signed in as user@example.invalid (Google OAuth).\n", []),
+        ("agy_login", "Signed in as user@example.invalid.\n", []),
+        ("agy_login", "Error: not signed in\n", UNKNOWN),
     ],
 )
 def test_text_filters(verdict: str, output: str, findings: list[str]) -> None:

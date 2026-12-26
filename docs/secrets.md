@@ -30,7 +30,7 @@ permission and branch rules when the lead requests a merge.
   home, `/Users/<user>/` and `/home/<user>/`: a guest's own home is the public image account, so its `privacy:scan`
   refuses these host paths instead and exits 2 when no file is delivered (#1115). After each mint it records the requested permissions in
   `gh-token.permissions.json` (not secret; fnox does not return the token's own permissions object).
-  `doctor:online` compares that file with the declared set, then reads issues, Actions runs, check runs and commit statuses with the guest's own token. The writer skips a guest when both GitHub files match and are under 30 minutes old.
+  `doctor:online` compares that file with the declared set, then reads issues, Actions runs, check runs and commit statuses with the guest's own token. Every registered guest (including `proj-*` project containers, D324) gets `agy-oauth-token`; a missing `AGY_OAUTH_TOKEN_JSON` is logged and fails the guest's run while keeping any existing file. The writer skips a guest when `private-paths` and `agy-oauth-token` are present and both GitHub files match and are under 30 minutes old.
   `--out <dir>` writes elsewhere for side-by-side checks.
 - **GitHub lease migration:** The writer publishes the same repository lease in the legacy raw
   `gh-token` and the keyed `gh-token.env`. Each file is replaced by rename with mode 0600.
@@ -46,7 +46,7 @@ permission and branch rules when the lead requests a merge.
   The raw writer can retire in a later change once `mise run doctor:guest-gh-lease-readers` reports
   zero raw-only consumers and accounts for every registered guest.
 - **Schedule:** pc runs the `dev.mise.agents-secrets-timer.timer` systemd timer, which starts `dev.mise.agents-secrets.service` (`config.pc.toml`); the Mac host runs
-  the `dev.mise.agents-secrets` LaunchAgent (`config.macos.toml`), both every 10 minutes. Apply with
+  the `dev.mise.agents-secrets` LaunchAgent (`config.macos.toml`), both every 10 minutes. `pc:sync` also invokes `agents:secrets-write` right after bootstrap, and `container:up` / `container:sync` apply `env.sh` after bootstrap so guests need no interactive login shell. Apply with
   `pc:sync` and `host:services`.
 - **Registration:** `container:up` and `vm:up` call `mise run agents:register <guest> <owner/repo>`,
   which prints the folder to mount. `--unregister` requires the expected repository and removes its registration and issued credential files.
@@ -82,12 +82,11 @@ permission and branch rules when the lead requests a merge.
   leaves a correct one alone, replaces a stale or dangling one, and keeps a regular file. `env.sh` also creates
   the link at login when the path is free. The user-level doctor check `agent-private-patterns` reports a link
   that is missing, points elsewhere, is not mode 600 or is empty, without reading the patterns.
-- `agy-oauth-token` is a seed. It is copied to `~/.gemini/antigravity-cli/antigravity-oauth-token`
-  (0600 in a 0700 folder) only when the guest has none or the seed changed, so agy keeps refreshing
-  its own copy. The VM sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so agy does not move it into the
-  Keychain.
+- `agy-oauth-token` is a seed delivered to every registered guest (including `proj-*` project containers and the VM, D324). `env.sh` copies it atomically through a per-shell `mktemp` file to `~/.gemini/antigravity-cli/antigravity-oauth-token`
+  (0600 in a 0700 folder) only when the guest has none or the seed changed (`.agy-seed.sha256` is also renamed atomically), so agy keeps refreshing
+  its own copy. Every guest exports `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (closing headless Linux keyring fallback `#2802` and preventing macOS VM Keychain migration), and once the seeded file is in place `env.sh` moves any leftover `antigravity-oauth-token-unified-session` and `antigravity-oauth-token-unified` files aside to `*.pre-seed` (never deleting them) so `agy 1.6.4`'s slotted token storage reads the seeded file. The `agy-login` row in `native-health` runs `agy login --status` on the Mac, containers and the VM (omitting the bare `pc` runtime host, D39/D120).
 - `env.sh` also marks agy's onboarding cache (`~/.gemini/antigravity-cli/cache/onboarding.json`) complete,
-  with the seeded login or the guest's own (`DOTFILES_AGY_GUEST_LOGIN=1`), so a guest agy shows neither the theme picker nor the pre-ticked "Terms of Service & Data Use"
+  so a guest agy shows neither the theme picker nor the pre-ticked "Terms of Service & Data Use"
   screen (#1070). agy 1.6.1 has no setting or flag for either. It sets only the two flags, keeping every other
   key, through `/usr/bin/python3`, and falls back to a fixed three-key file when that is missing; each shell
   renames its own temp file into place. The data-sharing answer is saved with the Google
