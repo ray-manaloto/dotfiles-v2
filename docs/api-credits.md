@@ -156,6 +156,20 @@ mise run api:agent --pool openai --worktree ../my-task --prompt-file task.txt --
   its own CLI is not ruled out, so give it no task text from people you do not trust.
 - **Output.** `--json` prints the cost, the changed files (new git-ignored files as `!!`) and the path of the answer.
 
+### OpenAI's free daily tokens come before the credit
+
+The OpenAI organization shares its API inputs and outputs with OpenAI, for all projects, and gets free tokens every day for it
+([terms](https://help.openai.com/en/articles/10306912), read on 2026-12-26). This has three effects:
+
+- **Privacy.** OpenAI may use what is sent, prompts and code included, to evaluate and train its models. So send only
+  code that may become public.
+- **Credit.** Requests inside the daily allowance cost nothing and do not draw on the credit. The usage page counts them
+  as "Data sharing incentive tier". Only what goes beyond the allowance is billed at normal rates.
+- **Ledger.** `api:run` books the list price that OpenCode reports, also for free requests. So the ledger can show more
+  than OpenAI charges; a new balance reading corrects the free credit, not the monthly cap.
+
+The setting is on OpenAI's page under Organization, Data controls, Sharing. Only the owner changes it.
+
 `api:code` (see [responses-coding-profile.md](responses-coding-profile.md)) stays for edits to a fixed list of files.
 
 ## Checking a balance
