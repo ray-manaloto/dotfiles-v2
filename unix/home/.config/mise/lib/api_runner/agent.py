@@ -133,7 +133,10 @@ def sandbox_profile(
     writable = paths(write)
     frozen = list(frozen)
     # Renaming a folder above a read-only path would put that path out of the rules' reach, so those folders stay too.
-    above = {p for f in frozen for p in f.parents if p.is_relative_to(root)} | {root}
+    # So do the writable folders: the worktree, which must not be swapped, and the run's own, which `leftovers` asks for.
+    above = {p for f in frozen for p in f.parents if p.is_relative_to(root)} | set(
+        write
+    )
     fixed = " ".join(
         f"(literal {orjson.dumps(str(p)).decode()})" for p in sorted(above)
     )
@@ -149,7 +152,6 @@ def sandbox_profile(
         "(deny file-write*)",
         f'(allow file-write* {writable} (subpath "/dev"))',
         f"(deny file-write* {paths(frozen)})",
-        # The worktree folder is one of them: the agent could put another folder in its place.
         f"(deny file-write-unlink {fixed})",
         # The environment of the user's other processes can hold tokens.
         '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
@@ -174,11 +176,12 @@ def sandbox_profile(
     return "\n".join(rules)
 
 
-def leftovers(own: Path, home: Path, since: float) -> list[psutil.Process]:
+def leftovers(own: Path, box: Path, since: float) -> list[psutil.Process]:
     """The live processes of this run's sandbox, whatever their parent, session or environment.
 
-    Asks the kernel: only this sandbox may write `own`, the run's private folder, but not `home`. A run that ended can
-    leave a server or watcher behind, which would go on writing the worktree while somebody reviews it.
+    Asks the kernel: this sandbox may write `own`, the run's private folder, but not `box`, the folder around it. A wider
+    sandbox may write both, any other one neither. A run that ended can leave a server or watcher behind, which would go
+    on writing the worktree while somebody reviews it.
     """
     if sys.platform != "darwin":
         return []
@@ -197,15 +200,15 @@ def leftovers(own: Path, home: Path, since: float) -> list[psutil.Process]:
     found = []
     for proc in psutil.process_iter():
         with contextlib.suppress(psutil.Error):
-            if proc.pid not in ours and proc.create_time() >= since - 1 and denied(proc.pid, home) and not denied(proc.pid, own):  # fmt: skip
+            if proc.pid not in ours and proc.create_time() >= since - 1 and denied(proc.pid, box) and not denied(proc.pid, own):  # fmt: skip
                 found.append(proc)
     return found
 
 
-def end_leftovers(own: Path, home: Path, since: float) -> None:
+def end_leftovers(own: Path, box: Path, since: float) -> None:
     """Kill what is left of the run. Repeats, because a process can start another one meanwhile."""
     for _ in range(20):
-        if not (left := leftovers(own, home, since)):
+        if not (left := leftovers(own, box, since)):
             return
         for proc in left:
             with contextlib.suppress(psutil.Error):
@@ -521,8 +524,24 @@ def agent(
             env, inner = outer_env(os.environ, run_dir), private_env(run_dir)
             inner |= claude_env(run_dir) if claude else opencode_env(model, run_dir)
             wrap = wrapper(PROFILE[pool], rules, inner)
-            # `api:stop` ends the run with SIGTERM; leave through `finally`, so that nothing of the agent stays behind.
-            signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
+            # `api:stop`, Ctrl-C and a closed terminal leave through `finally`, so that nothing of the agent stays behind.
+            # From then on they are ignored, because another one must not cut the clean-up short.
+            before_run = {
+                s: signal.getsignal(s)
+                for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+            }
+
+            def ignore_signals() -> None:
+                for number in before_run:
+                    signal.signal(number, signal.SIG_IGN)
+
+            def stop(number: int, _frame: object) -> None:
+                ignore_signals()
+                sys.exit(128 + number)
+
+            for number, handler in before_run.items():
+                if handler != signal.SIG_IGN:  # nohup
+                    signal.signal(number, stop)
             started = time.time()
             try:
                 result = (
@@ -531,7 +550,10 @@ def agent(
                     else run_opencode([*wrap, *argv], env, root, prompt, max_budget_usd, timeout_sec, run_dir / "opencode-stderr.log")
                 )  # fmt: skip
             finally:
-                end_leftovers(box / "tmp", Path.home(), started)
+                ignore_signals()
+                end_leftovers(box / "tmp", box, started)
+                for number, handler in before_run.items():
+                    signal.signal(number, handler)
             changed = changes(root, git_dir, before)
     except (RunnerError, OSError, ValueError) as exc:
         text = str(exc.errors()[0]["msg"]) if isinstance(exc, ValidationError) else str(exc)  # fmt: skip

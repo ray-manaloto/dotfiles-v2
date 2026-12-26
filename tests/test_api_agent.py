@@ -117,8 +117,9 @@ def test_a_timeout_ends_the_whole_process_tree(tmp_path: Path) -> None:
 @pytest.mark.skipif(sys.platform != "darwin", reason="the sandbox is macOS only")
 def test_sandbox_confines_files_and_network(linked: Path, tmp_path: Path) -> None:
     root, git_dir, common = agent.check_worktree(linked)
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
+    box = tmp_path / "box"
+    run_dir = box / "tmp"
+    run_dir.mkdir(parents=True)
     (tmp_path / "secret").write_text("x")
     (root / ".venv").mkdir()
     (root / "sub/.venv").mkdir(parents=True)
@@ -165,17 +166,22 @@ def test_sandbox_confines_files_and_network(linked: Path, tmp_path: Path) -> Non
         since = time.time()
         detach = f"{q(sys.executable)} -I -c 'import subprocess as s; s.Popen([\"/bin/sleep\", \"30\"], start_new_session=True, env={{}})' >/dev/null 2>&1"  # fmt: skip
         assert allowed(detach)
+        # Without its private folder the process could not be recognised; a symlink could point to another run's.
+        assert not allowed('rm -rf "$HOME"')
+        assert not allowed('mv "$HOME" gone')
+        assert allowed('echo x > "$HOME/f" && rm "$HOME/f"')
         outside = subprocess.Popen(["/bin/sleep", "30"])
+        wider = f'(version 1)(allow default)(deny file-write*)(allow file-write* (subpath "{tmp_path}"))'
+        unrelated = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", wider, "/bin/sleep", "30"])  # fmt: skip
         try:
-            assert [p.name() for p in agent.leftovers(run_dir, tmp_path, since)] == [
-                "sleep"
-            ]
-            agent.end_leftovers(run_dir, tmp_path, since)
-            assert agent.leftovers(run_dir, tmp_path, since) == []
-            assert outside.poll() is None
+            assert [p.name() for p in agent.leftovers(run_dir, box, since)] == ["sleep"]
+            agent.end_leftovers(run_dir, box, since)
+            assert agent.leftovers(run_dir, box, since) == []
+            assert outside.poll() is None and unrelated.poll() is None
         finally:
-            outside.kill()
-            outside.wait()
+            for proc in (outside, unrelated):
+                proc.kill()
+                proc.wait()
         other = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"], env={"MARK": "marker" + "-value"})  # fmt: skip
         try:
             # `ps` is refused as a set-user-id program, so ask the kernel directly.
