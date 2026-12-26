@@ -131,12 +131,12 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
 
 ### Maintenance umbrella
 
-`maintenance:daily` runs `host:prune --apply`, `maintenance:agentsview-retention --apply`
-(90-day agentsview retention, then `db compact`) and `host:lock-reap` (kernel-proven lock cleanup, see "Lock reaper" in
-`docs/shipping/lockstep-sync.md`) on the fleet host. Where a running agentsview daemon owns the
-archive (the hub on `pc`), `session prune` cannot open it and agentsview has no prune through the daemon: the leaf
-prints `BLOCKED` and `DEFERRED until <date>`, prunes and compacts nothing, and an applying run fails once that date has passed
-(refs #1004; the deliberate run is `agentsview:maintenance --apply`, which stops and restarts the daemon). It also runs the read-only
+`maintenance:daily` runs `host:prune --apply`, `agentsview:maintenance --scheduled`
+(prune, then `db compact` when something was pruned) and `host:lock-reap` (kernel-proven lock cleanup, see "Lock reaper" in
+`docs/shipping/lockstep-sync.md`) on the fleet host. `DOTFILES_AGENTSVIEW_RETENTION_DAYS` holds each machine's limit: 365 days in
+`config.pc.toml`, 90 in `config.macos.toml` (D288). On `pc` the hub owns the archive, so the clean-up stops the hub's systemd
+unit: at most once a week, from 02:00 to 05:00, under the Omarchy update lock, and only when a session is past the limit.
+One that could not run prints `DUE`, which `maintenance-last-run` repeats as a warning; after two weeks it fails the run. It also runs the read-only
 `gh:login-check` (owner `gh` login scopes and email probe, `docs/secrets.md`), so a narrowed or expired login fails the
 day's run. On the Mac host its `host:packages` step upgrades the declared Homebrew packages
 (`docs/mise-services.md`). The Mac/VM pitchfork cron and the pc systemd timer both fire **hourly**; the runner

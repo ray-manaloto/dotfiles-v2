@@ -6,6 +6,8 @@
 [env]
 # Also loaded on the Tart VM (auto_env adds macos there).
 SCCACHE_DIR = { default = "{{ xdg_cache_home }}/sccache" }
+# Days `agentsview:maintenance` keeps AI sessions on the Mac and the VM; pc keeps a year (config.pc.toml, D288).
+DOTFILES_AGENTSVIEW_RETENTION_DAYS = "90"
 HERMES_TUI_DIR = "{{ env.HOME }}/.local/share/hermes-cli.noindex/tui"
 # The Herdr panels (and layouts/main-stats.json) installed by `mise run bootstrap:herdr-mods` and verified by the
 # herdr-mods-drift doctor check: <owner>/<repo>@<full commit>. The one place this pin is declared; bumped by a reviewed PR (docs/deps/upgrade-prs.md).
