@@ -246,7 +246,7 @@ exit 0
         """#!/bin/sh
 case "$*" in *'checkout -q'*) printf 'ssh %s\\n' "$*" >>"$CHECKOUT_LOG" ;; esac
 case "$*" in
-  *project-locks*) echo LOCKED; cat >/dev/null ;;
+  *project-locks* | *omarchy-update.lock*) echo LOCKED; cat >/dev/null ;;
   *agents:register*) printf '%s' "$KEYS" ;;
   *'printf "%s" "$HOME"'*) printf '/tmp/pc-home' ;;
   *'test -s'*) exit 0 ;;

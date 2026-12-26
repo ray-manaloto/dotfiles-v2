@@ -172,7 +172,7 @@ class Env:
             + '}}|false" ;; *"image rm"*) exit "${FAKE_RM_RC:-0}" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
             + '}" ;; *"buildx prune"*) exit "${FAKE_PRUNE_RC:-0}" ;; esac',
-            "ssh": 'echo "hostname pc"',
+            "ssh": 'case "$*" in *omarchy-update.lock*) echo LOCKED; cat >/dev/null; exit 0 ;; esac; echo "hostname pc"',
             "tart": 'echo "$*" >> "$FAKE_DIR/tart_exec"; exit "${FAKE_VERIFY_RC:-0}"',
             "curl": "exit 1",
         }.items():

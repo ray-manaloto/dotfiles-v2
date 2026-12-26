@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -651,21 +652,71 @@ def guest_names() -> list[str] | None:
     ]
 
 
+def exec_sessions(name: str) -> int | None:
+    """Exec sessions in a guest without Docker's own health check, which is one while it runs (#1480). None when the
+    guest cannot be read; an exec that cannot be read counts as a session."""
+    rc, out = sh(
+        [
+            "docker",
+            "container",
+            "inspect",
+            "--format",
+            "[{{json .ExecIDs}},{{json .Config.Healthcheck}},{{json .Config.Shell}}]",
+            name,
+        ],
+        timeout=20,
+    )
+    if rc != 0:
+        return None
+    try:
+        execs, health, shell = json.loads(out)
+        test = (health or {}).get("Test") or []
+    except (ValueError, TypeError, AttributeError):
+        return None
+    check = test[1:]
+    if test[:1] == ["CMD-SHELL"]:
+        check = [*(shell or ["/bin/sh", "-c"]), *check]
+    count = 0
+    for exec_id in execs or []:
+        rc, out = sh(
+            [
+                "curl",
+                "-sS",
+                "--unix-socket",
+                "/var/run/docker.sock",
+                f"http://localhost/exec/{exec_id}/json",
+            ],
+            timeout=20,
+        )
+        try:
+            seen = json.loads(out) if rc == 0 else {}
+            if seen.get("ExitCode") is not None or str(
+                seen.get("message", "")
+            ).startswith("No such exec instance"):
+                continue  # it ended after the list was read
+            command = [
+                seen["ProcessConfig"]["entrypoint"],
+                *(seen["ProcessConfig"]["arguments"] or []),
+            ]
+        except (ValueError, TypeError, KeyError, AttributeError):
+            command = None
+        if command is None or command != check:
+            count += 1
+    return count
+
+
 def live_agent_containers(names: list[str] | None) -> list[dict]:
     """The busy guests and why: an exec session, a Tailscale SSH login or an agent process. A guest that cannot be
-    read is busy too, and so is everything when docker cannot list the guests (None). Sessions are counted like
-    count_sessions in tasks/container/up."""
+    read is busy too, and so is everything when docker cannot list the guests (None). Docker's own
+    health check is not a session (exec_sessions)."""
     if names is None:
         return [{"container": "every guest", "agents": ["unreadable"]}]
     found = []
     for name in names:
-        rc, execs = sh(
-            ["docker", "container", "inspect", "--format", "{{len .ExecIDs}}", name],
-            timeout=20,
-        )
+        execs = exec_sessions(name)
         # docker top rejects a column list without pid ("Couldn't find PID field in ps output").
         top_rc, top = sh(["docker", "top", name, "-eo", "pid,etimes,args"], timeout=20)
-        if rc != 0 or top_rc != 0 or not execs.strip().isdigit():
+        if execs is None or top_rc != 0:
             found.append({"container": name, "agents": ["unreadable"]})
             continue
         ages: dict[str, int] = {}  # the oldest process of each kind, in seconds
@@ -676,7 +727,7 @@ def live_agent_containers(names: list[str] | None) -> list[dict]:
             if kind:
                 ages[kind] = max(ages.get(kind, 0), int(fields[1]))
         why = [f"{kind} {age_text(age)}" for kind, age in ages.items()]
-        if int(execs):
+        if execs:
             why.append("exec session")  # docker gives no age for it
         if why:
             found.append({"container": name, "agents": sorted(why)})
@@ -1555,6 +1606,27 @@ def cmd_resume(args) -> int:
     )
 
 
+def cmd_lock_free(args) -> int:
+    """75 when a sync, an image build or another update holds Omarchy's update lock, and record why the night waits."""
+    path = os.path.join(
+        os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}",
+        "omarchy-update.lock",
+    )
+    try:
+        with open(path, "rb") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        why = "a sync, an image build or another update is running on pc"
+        state = read_json(os.path.join(STATE_DIR, "detect.json"))
+        if isinstance(state, dict):
+            record_deferral(state, why)
+        sys.stdout.write(f"pc:update: deferred, {why}; retried at the next slot\n")
+        return EXIT_LOCKED
+    except OSError:
+        pass  # no lock file yet, or omarchy-update-lock itself says what is wrong
+    return EXIT_OK
+
+
 def cmd_detect(args) -> int:
     document = detect()
     sys.stdout.write(json.dumps(document, indent=2, sort_keys=True) + "\n")
@@ -1569,6 +1641,7 @@ def main(argv=None) -> int:
     sub.add_parser("detect")
     sub.add_parser("plan")
     sub.add_parser("resume")
+    sub.add_parser("lock-free")
     run = sub.add_parser("run")
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--scheduled", action="store_true")
@@ -1579,6 +1652,7 @@ def main(argv=None) -> int:
         "plan": cmd_plan,
         "run": cmd_run,
         "resume": cmd_resume,
+        "lock-free": cmd_lock_free,
     }[args.cmd](args)
 
 

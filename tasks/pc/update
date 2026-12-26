@@ -10,8 +10,8 @@
 #USAGE flag "--drain-cap-minutes <minutes>" default="30" help="How long to wait for running jobs before the run aborts and restores the slots"
 # The update is always `omarchy update -y` (OMARCHY_PATH=/usr/share/omarchy); this task never calls pacman to change
 # the system. The run holds Omarchy's own update lock (`omarchy-update-lock run`), so a concurrent `omarchy update` is
-# refused and the inner update inherits the lock. Exit codes: 0 ok (a scheduled run with nothing to do, a busy slot or a busy
-# guest also exits 0), 1 failed, 3 refused at preflight, 4 host offline, 5 runners did not drain within the cap; an update
+# refused and the inner update inherits the lock. Exit codes: 0 ok (a scheduled run with nothing to do, a busy slot, a busy
+# guest or a held lock also exits 0), 1 failed, 3 refused at preflight, 4 host offline, 5 runners did not drain within the cap; an update
 # already holding the lock makes omarchy-update-lock print so and exit 1. Report: ~/.local/state/dotfiles-v2/pc-update/last-report.json on pc, summary through hw-notify.
 set -euo pipefail
 
@@ -47,7 +47,13 @@ elif [[ ${usage_resume:-false} == true ]]; then
 else
 	flags=(--drain-cap-minutes "$cap")
 	[[ ${usage_dry_run:-false} == true ]] && flags+=(--dry-run)
-	[[ ${usage_scheduled:-false} == true ]] && flags+=(--scheduled)
+	if [[ ${usage_scheduled:-false} == true ]]; then
+		flags+=(--scheduled)
+		# Syncs and image builds share Omarchy's lock (tasks/py/pc_update_hold.py): then this night waits for its next slot.
+		rc=0
+		pc_run "$host" "${py[@]}" lock-free <"$helper" || rc=$?
+		[[ $rc != 75 ]] || exit 0
+	fi
 	# Hold the Omarchy update lock for the whole run; the helper refuses to run without the inherited lock fd.
 	pc_run "$host" /usr/bin/env OMARCHY_PATH=/usr/share/omarchy /usr/bin/omarchy-update-lock run "${py[@]}" run "${flags[@]}" <"$helper"
 fi

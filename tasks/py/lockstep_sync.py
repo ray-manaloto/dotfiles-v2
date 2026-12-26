@@ -2406,10 +2406,17 @@ def _cmd_run_locked(
         nonlocal spawning
         before = (recorded.get(name) or {}).get("pin")
         needs_up = bool(before) and before != pin and not retry  # `up` already ran once
+        # A target on pc waits for a running pc:update, and holds the next one off until it is done (#1480).
+        hold = (
+            [sys.executable, "-I", "-B", str(HERE.parent / "pc_update_hold.py"), "--"]
+            if name in {"pc", "ctr-pc"} or is_proj(name)
+            else []
+        )
         spawning = True
         try:
             proc = subprocess.Popen(
                 [
+                    *hold,
                     sys.executable,
                     "-I",
                     "-B",
