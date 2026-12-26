@@ -186,9 +186,12 @@
           "default": null
         },
         "saved_resets": {
-          "type": ["integer", "null"],
-          "description": "Free resets the account holds (Codex). Never redeemed here.",
-          "minimum": 0,
+          "anyOf": [
+            { "type": "integer", "minimum": 0 },
+            { "const": "unknown" },
+            { "type": "null" }
+          ],
+          "description": "Free resets the account holds; \"unknown\" when the probe failed or no meter shows them (Claude). Never redeemed here.",
           "default": null
         },
         "saved_reset_expires_at": {

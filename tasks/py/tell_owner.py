@@ -66,14 +66,19 @@ def notices() -> Path:
     return path
 
 
-def tell(text: str) -> str:
-    """Returns "sent" (phone), "shown on the Mac" or "not sent: <why>".
+def phone(text: str) -> str:
+    """Returns "sent" or "not sent: <why>".
 
     The text passes through a public service: callers pass only our own words and names, never log text."""
     rc, out = on_pc(f"{ROUTE} && sudo -n {HW_NOTIFY} high {shlex.quote(text)}")
-    outcome = "sent"
-    if rc or "hw-notify:" in out:
-        outcome = f"not sent: phone route failed (rc {rc})"
+    failed = rc or "hw-notify:" in out
+    return f"not sent: phone route failed (rc {rc})" if failed else "sent"
+
+
+def tell(text: str) -> str:
+    """`phone`, with a Mac notification as the fallback: then "shown on the Mac"."""
+    outcome = phone(text)
+    if outcome != "sent":
         script = 'display notification (item 1 of argv) with title "dotfiles-v2"'
         argv = ["-e", "on run argv", "-e", script, "-e", "end run", text]
         if sys.platform == "darwin" and run(["/usr/bin/osascript", *argv])[0] == 0:

@@ -352,8 +352,8 @@
     decision first).
   - [ ] `pr:ship` shows only the first line of a failed push; name the failing
     hk step.
-  - [ ] Codex re-review backfill after the reset for PRs merged on Stage 1
-    review only.
+  - [ ] Codex re-review backfill, when `env:quota` says yes, for PRs merged on
+    Stage 1 review only.
   - [ ] Lift the lockstep sync hold after the wave (pc stays held while the
     AgentsView embedding runs).
   - [ ] Clean up leaked Mac helper processes (fleet session). The paused Mac

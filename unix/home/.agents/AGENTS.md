@@ -118,6 +118,8 @@ hosts, Linux containers, and macOS VMs.
 - **OpenWiki search routing:** Use the `openwiki_search` / `openwiki_read` MCP
   tools for workspace-scoped queries (`--workspace` is not an `openwiki` CLI
   flag).
+- **AI allowance:** Never write the date of an AI reset into docs, memories, code or briefs, because resets can't be
+  predicted; read `mise run env:quota` live.
 - **Reuse before you build; declare services in mise:** Before writing a
   script, service, or scheduled job, use an existing tool, library, SDK, or CLI
   that already does it. Declare background services and timers in mise
