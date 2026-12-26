@@ -76,6 +76,13 @@ STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
         None,
         "run `mise run gh:login-check` and follow its hint (assets/gh-scopes.json lists the required scopes)",
     ),
+    (
+        # Mac host only (it skips elsewhere). A preview must not pass --scheduled, which upgrades.
+        "host:packages",
+        "--scheduled",
+        None,
+        "run `mise run host:packages --apply` and follow its message; the way back is in docs/mise-services.md",
+    ),
 )
 
 RECLAIM_FIX = (

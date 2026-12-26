@@ -138,7 +138,8 @@ archive (the hub on `pc`), `session prune` cannot open it and agentsview has no 
 prints `BLOCKED` and `DEFERRED until <date>`, prunes and compacts nothing, and an applying run fails once that date has passed
 (refs #1004; the deliberate run is `agentsview:maintenance --apply`, which stops and restarts the daemon). It also runs the read-only
 `gh:login-check` (owner `gh` login scopes and email probe, `docs/secrets.md`), so a narrowed or expired login fails the
-day's run. The Mac/VM pitchfork cron and the pc systemd timer both fire **hourly**; the runner
+day's run. On the Mac host its `host:packages` step upgrades the declared Homebrew packages
+(`docs/mise-services.md`). The Mac/VM pitchfork cron and the pc systemd timer both fire **hourly**; the runner
 (`lib/maintenance_daily.py`) takes a lock and runs only when due: the last successful applying run is
 at least 20h old and older than the latest `DOTFILES_MAINTENANCE_HOUR` slot (`config.toml` `[env]`,
 default `4` = 04:00 local). A Mac asleep at 04:00 therefore catches up on wake and drifts back to

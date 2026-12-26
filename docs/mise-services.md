@@ -143,6 +143,30 @@ After the restore, `pitchfork logs <daemon>` shows the next tick running normall
 (`[bootstrap.packages]`); `host:services --apply-files` applies all three on the Mac host. In the Tart VM the agent exits 0. See
 `docs/disk-watch.md`.
 
+## Declared Homebrew packages (Mac host)
+
+`[bootstrap.packages]` in `config.macos.toml` declares git, monit and rsync. `latest` accepts any installed version, so
+`apply` never upgrades one. `maintenance:daily` therefore runs `host:packages` once a day: `mise bootstrap packages upgrade`
+for the declared packages and the libraries they need, never the rest of the prefix. By hand: `mise run host:packages`
+previews, `--apply` upgrades.
+
+- It refuses, and changes nothing, when the plan names a formula that `brew pin` holds (the C++ toolchain, #275), needs a
+  source build or cannot be read. The daily run then still passes; the doctor row `brew-packages-current` turns red once
+  the packages have not been seen current for more than 3 days.
+- It keeps the replaced versions, because running programs still use them and they are the way back. git takes about
+  70 MB per version; remove old ones with `brew cleanup git`.
+- When an upgraded library lost a file name that other formulae may load, the row is red at once and names it.
+
+**The way back**, here for git. `brew link` picks the newest version left, so move the new one away first. The pin keeps
+the daily run from upgrading again; it also holds back the other declared packages, and the row turns red after 3 days:
+
+```sh
+brew unlink git && mv /opt/homebrew/Cellar/git/<new version> ~/.Trash/ && brew link --overwrite git && brew pin git
+```
+
+If a library came along (pcre2 with git 2.98.0), go back with git first and then with the library, in the same way but
+without the pin: the new git needs the new library, while the old git runs with both. `brew unpin git` ends the hold.
+
 ## beszel-agent (Mac host and VM)
 
 `dev.mise.beszel-agent` is declared in `config.macos.toml`. Its hub URL names pc's tailnet host, so
