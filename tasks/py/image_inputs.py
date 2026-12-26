@@ -29,8 +29,8 @@ def copy_sources(recipe: str) -> list[str] | None:
     """Return the repo-root COPY/ADD sources of ``recipe``, or None when they cannot be proven.
 
     None (an unknown flag, an escape directive, a non-cache RUN mount, a COPY from an external
-    image or a wildcard/absolute/parent path) means "assume everything is an input": callers fail
-    open and build.
+    image or a wildcard/absolute/parent path, an ONBUILD instruction) means "assume everything is
+    an input": callers fail open and build.
     """
     sources: list[str] = []
     stages: set[str] = set()
@@ -43,6 +43,10 @@ def copy_sources(recipe: str) -> list[str] | None:
         fields = line.split(None, 1)
         op = fields[0].upper()
         rest = fields[1] if len(fields) == 2 else ""
+        if op == "ONBUILD":
+            # The deferred instruction runs in every descendant stage and may COPY from its
+            # context: a source this pass never visits (#466).
+            return None
         if op == "FROM":
             stages.update(re.findall(r"\s+AS\s+(\S+)$", rest, re.I))
         if op == "RUN" and any(

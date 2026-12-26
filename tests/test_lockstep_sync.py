@@ -379,6 +379,37 @@ def test_skip_only_unchanged_image_inputs(lk: Env, change: str, rebuild: bool) -
         assert any("build skipped" in label for label in labels) is (not rebuild)
 
 
+@pytest.mark.parametrize("change", ["NOTES.md", "notes/2026.md", "README.md"])
+def test_an_inherited_input_refuses_the_build_skip(lk: Env, change: str) -> None:
+    """#466: an ONBUILD COPY runs in the descendant stage, so its source, a file under it, or any
+    other path is an input the recipe cannot list. Nothing reuses the recorded build then."""
+    recipe = lk.root / "docker/ubuntu/Dockerfile"
+    recipe.write_text(
+        recipe.read_text() + "FROM scratch AS base\nONBUILD COPY NOTES.md /notes.md\n"
+        "ONBUILD COPY notes /notes\nFROM base\n"
+    )
+    (lk.root / "NOTES.md").write_text("before")
+    (lk.root / "notes").mkdir()
+    (lk.root / "notes/2026.md").write_text("before")
+    git(lk.root, "add", "docker/ubuntu/Dockerfile", "NOTES.md", "notes/2026.md")
+    git(lk.root, "commit", "-qm", "inherited inputs")
+    lk.record_build()
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    assert all(result["up_ran"] for result in lk.last()["targets"].values())
+    with (lk.root / change).open("a") as out:
+        out.write("# change\n")
+    git(lk.root, "add", change)
+    git(lk.root, "commit", "-qm", "new revision")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    for result in lk.last()["targets"].values():
+        assert result["up_ran"] is True
+        labels = [step["name"] for step in result["steps"]]
+        assert "container:sync" in labels
+        assert not any("build skipped" in label for label in labels)
+
+
 @pytest.mark.parametrize(
     "mirror_arg,rebuild",
     [
