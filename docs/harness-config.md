@@ -299,8 +299,12 @@ For a new project Codex tab on pc, keep the usual name, space label and start op
 `hc run --on pc --keep --no-parent --outlive-parent --bg -- herdr-resume docker proj-example /build/research codex --no-daemon`.
 The helper runs the client in a kept guest terminal as `dev` and attaches through `docker exec -it`.
 The pc record names the original container ID and guest tab. The conversation stays in the guest.
-If the container stays up, Herdr reconnects to the running agent. An old viewer can remain until the guest tab closes.
-If the guest starts later, the pc tab waits. A replacement container needs a new launch.
+Recovery only attaches to that guest tab. Guest Herdr reuses its live process or resumes its saved conversation
+after a stop. If the guest starts later, the pc tab waits. A replacement container needs a new launch.
+
+Closing just the pc tab can leave the guest agent and a viewer running. Exit the agent inside the guest
+to end the session. Before handing off an older raw Docker launch, check for a surviving agent in the guest.
+Never start a second copy of a running conversation.
 
 Run `mise run doctor:explain herdr-agent-resume` on each target. It names local tab addresses and tools
 without a usable stored command, including an unprotected guest behind an attachment. Check both ends

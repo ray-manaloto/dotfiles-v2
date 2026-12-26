@@ -70,19 +70,27 @@ def test_child_events_and_unrelated_pty_cannot_replace_parent(resume, monkeypatc
     resume.report.assert_not_called()
 
 
-def test_reconnect_to_same_tab_across_docker_and_core_startup(resume):
+def test_reconnect_to_same_tab_across_docker_and_core_startup(resume, monkeypatch):
     # The viewer can be killed while inspect still says running. Exit 5 means
     # the guest core is not ready. A deliberate detach must end the wrapper.
-    state = [b"true", b"false", b"true", b"true", b"true"]
+    state = [b"true", b"true", b"true", b"false", b"true", b"true", b"true"]
     run = Mock(side_effect=[SimpleNamespace(stdout=value) for value in state])
-    viewer = Mock(side_effect=[137, 5, 0])
+    viewer = Mock(side_effect=[0, 137, 5, 0])
     resume.sp = SimpleNamespace(run=run, call=viewer)
     resume.time = Mock()
     resume.rearm = Mock()
     cid = "a" * 64
-    assert resume.attach(cid, "t1", "codex") == 0
+    monkeypatch.setenv("OSC7577_TOKEN", "test" + "-only")
+    resume.capture = Mock(side_effect=[cid, json.dumps({"address": "t1"})])
+    assert resume.guest("proj-example", "/build", "codex", "--no-daemon") == 0
     resume.rearm.assert_called_once_with("attach", cid, "t1", "codex")
-    assert viewer.call_count == 3
+
+    # Closing just the pc tab leaves the original guest running. Replaying the
+    # stored command must never run the agent again, even after a retry.
+    _, *target = resume.rearm.call_args.args
+    assert resume.attach(*target) == 0
+    assert resume.capture.call_count == 2  # initial inspect and hc run only
+    assert viewer.call_count == 4
     for call in viewer.call_args_list:
         assert cid in call.args[0]
         assert call.args[0][-3:] == ["hc", "attach", "t1"]
