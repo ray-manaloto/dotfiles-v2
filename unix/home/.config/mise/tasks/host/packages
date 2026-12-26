@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Upgrade the Homebrew packages that [bootstrap.packages] declares on the Mac host, through mise; never anything else in the prefix"
 #USAGE flag "--apply" help="Upgrade them (default: preview only)"
-#USAGE flag "--scheduled" help="The maintenance:daily step: like --apply, but a plan that must wait (offline, refused) exits 0; the doctor row brew-packages-current goes red when that lasts"
+#USAGE flag "--scheduled" help="The maintenance:daily step: like --apply, but an upgrade that must wait (offline, refused, broken off) exits 0; the doctor row brew-packages-current goes red when that lasts"
 #USAGE flag "--check" help="Doctor row brew-packages-current: fail when the declared packages were last seen current more than 3 days ago and still are not"
 # `latest` accepts any installed version, so a declaration alone never upgrades (#1453). See docs/mise-services.md.
 set -euo pipefail
@@ -17,6 +17,11 @@ current="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/maintenance/brew-pa
 # What an upgrade broke. It stays, and keeps the row red, until a person has dealt with it and deletes the file.
 broken="${current%/*}/brew-packages-broken"
 mkdir -p "${current%/*}"
+# An empty cache each time (about 1.5 s): when Homebrew does not answer, mise plans from an index up to 7 days old and says
+# so only in its debug log, which would count as seen current.
+MISE_CACHE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/host-packages.XXXXXX")"
+export MISE_CACHE_DIR
+trap 'rm -rf "${MISE_CACHE_DIR}"' EXIT
 
 # Sets `plan` to mise's preview. Returns 0 only when mise says that everything is current: a formula it could not plan
 # is a warning with exit 0, so an empty plan alone proves nothing. MISE_QUIET would hide that line. The preview
@@ -41,7 +46,8 @@ if [[ ${usage_check:-false} == true ]]; then
 		exit 1
 	fi
 	[[ -e ${current} ]] || touch "${current}"
-	[[ -n "$(find "${current}" -mtime +3)" ]] || exit 0
+	# Apple's find: GNU find, which may come first on PATH, has no hours.
+	[[ -n "$(/usr/bin/find "${current}" -mtime +72h)" ]] || exit 0
 	if is_current; then exit 0; fi
 	printf 'brew-packages-current: not current for more than 3 days:\n%s\n' "${plan}" >&2
 	exit 1
@@ -71,13 +77,15 @@ done <<<"${plan}"
 old=()
 for name in "${names[@]}"; do old+=("$(cd "${prefix}/opt/${name}" 2>/dev/null && pwd -P || true)"); done
 
-# Keep the replaced version: running programs still use it, and it is the way back.
-HOMEBREW_NO_INSTALL_CLEANUP=1 mise -C ~ bootstrap packages upgrade --manager brew --yes </dev/null
+# Keep the replaced version: running programs still use it, and it is the way back. A failure (a download that broke off)
+# can leave some formulae upgraded, so the checks below run in any case.
+rc=0
+failed=false
+HOMEBREW_NO_INSTALL_CLEANUP=1 mise -C ~ bootstrap packages upgrade --manager brew --yes </dev/null || failed=true
 
 # Other formulae load a dependency's libraries by name through opt/<name>/lib; a name that is gone breaks them.
-rc=0
 for i in "${!names[@]}"; do
-	[[ -n ${old[i]} ]] || continue
+	[[ -n ${old[i]} && "$(cd "${prefix}/opt/${names[i]}" 2>/dev/null && pwd -P)" != "${old[i]}" ]] || continue
 	for lib in "${old[i]}"/lib/*.dylib; do
 		[[ ! -e ${lib} || -e "${prefix}/opt/${names[i]}/lib/${lib##*/}" ]] && continue
 		echo "host:packages: ${names[i]} no longer has ${lib##*/}; go back to ${old[i]} (docs/mise-services.md)" | tee -a "${broken}" >&2
@@ -86,8 +94,8 @@ for i in "${!names[@]}"; do
 	# launchd keeps the old monit running until it is restarted.
 	[[ ${names[i]} != monit ]] || launchctl kickstart -k "gui/$(id -u)/dev.mise.monit" || rc=1
 done
-is_current || {
-	printf 'host:packages: still not current after the upgrade:\n%s\n' "${plan}" >&2
-	rc=1
-}
+if [[ ${failed} == true ]] || ! is_current; then
+	printf 'host:packages: not everything was upgraded; the last plan was:\n%s\n' "${plan}" >&2
+	[[ ${usage_scheduled:-false} == true ]] || rc=1
+fi
 exit "${rc}"

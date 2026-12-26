@@ -151,7 +151,7 @@ for the declared packages and the libraries they need, never the rest of the pre
 previews, `--apply` upgrades.
 
 - It refuses, and changes nothing, when the plan names a formula that `brew pin` holds (the C++ toolchain, #275), needs a
-  source build or cannot be read. The daily run then still passes; the doctor row `brew-packages-current` turns red once
+  source build or cannot be read. The daily run then still passes, as it does when a download breaks off; the doctor row `brew-packages-current` turns red once
   the packages have not been seen current for more than 3 days.
 - It keeps the replaced versions, because running programs still use them and they are the way back. git takes about
   70 MB per version; remove old ones with `brew cleanup git`.
