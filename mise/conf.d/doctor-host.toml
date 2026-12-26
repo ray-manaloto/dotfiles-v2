@@ -94,3 +94,20 @@ if jq -e '(.attempted_at | type == "string") and (now - (.attempted_at | sub("\\
 '''
 timeout = "60s"
 hint = "Declare/load the job: merge the pitchfork config, then restart the supervisor (`launchctl kickstart -k gui/$(id -u)/dev.mise.pitchfork-supervisor`). A stale cache warning: open Chrome and run the panel's refresh or `console-balance.sh refresh` from the installed herdr-app mods. Details: `mise run doctor:explain console-balance-job`."
+
+# The allowance watch (docs/allowance-watch.md). Same skips as console-balance-job. The first look writes the file, so a job
+# that never works turns red too. One AI without a reading only warns: the others are still watched.
+[doctor.checks.allowance-watch-job]
+description = "The allowance-watch pitchfork job is loaded on the Mac host, read the AIs' allowance within 12 hours, and no message to the owner is waiting (one AI without a reading for 12 hours only warns)"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ] || [ "${container:-}" = docker ] || [ "$(uname -s)" != Darwin ] || [ -r "$HOME/.config/dotfiles-v2/vm-env.sh" ] || case "${MISE_ENV:-}" in *vm*) true ;; *) false ;; esac; then echo "SKIP: Mac host check"; exit 0; fi
+pitchfork supervisor status >/dev/null 2>&1 || { echo "FAIL: the pitchfork supervisor is not running"; exit 1; }
+pitchfork list --json | jq -e 'any(.[]; .id == "global/allowance-watch" and .disabled == false)' >/dev/null || { echo "FAIL: pitchfork does not list an enabled global/allowance-watch daemon"; exit 1; }
+state="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2/notices/allowance.json"
+[ -e "$state" ] || { mkdir -p -m 700 "${state%/*}" && printf '{"last": %s}\n' "$(date +%s)" >"$state"; }
+jq -er 'if (now - .last) >= 43200 then "FAIL: no allowance reading for 12 hours", false
+  elif (.outbox // []) != [] then "FAIL: \(.outbox | length) message(s) did not reach the phone; the next run tries again", false
+  else ([.ais // {} | to_entries[] | select(now - .value.seen >= 43200) | .key] | if . == [] then "OK: allowance read within 12 hours" else "WARN: no reading for 12 hours: \(join(", "))" end) end' "$state"
+'''
+timeout = "60s"
+hint = "Not listed: merge the pitchfork config, then restart the supervisor (`launchctl kickstart -k gui/$(id -u)/dev.mise.pitchfork-supervisor`). No reading: run `mise run env:quota`, then `pitchfork logs allowance-watch`. A waiting message: check `sync-notice-route`. Details: `mise run doctor:explain allowance-watch-job`."

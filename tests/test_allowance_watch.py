@@ -1,0 +1,180 @@
+"""allowance:watch: which readings count as a change, who hears of it, and that no message or event is lost (#1394)."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from tasks_py_loader import load_module
+
+aw = load_module("allowance_watch")
+
+
+def reading(answer: str, left: float, saved=0, expires_in: float | None = None) -> dict:
+    expires = None
+    if expires_in:
+        expires = (datetime.now(UTC) + timedelta(hours=expires_in)).isoformat()
+    return {
+        "codex": {
+            "answer": answer,
+            "left": left,
+            "weekly": {"codex · Weekly": left},
+            "saved": saved,
+            "expires": expires,
+            "resets_at": None,
+        }
+    }
+
+
+class Watch:
+    """`check` on made-up readings; the state file lies in the test's own home."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+        self.outcome = "sent"
+
+    def send(self, text: str) -> str:
+        self.sent.append(text)
+        return self.outcome
+
+    def __call__(self, *readings: dict, rc: int = 0) -> tuple[list[str], list[str]]:
+        """One run: (changes in new events, messages sent). Every given reading must have been asked for."""
+        todo, before, events = list(readings), len(self.sent), len(self.events())
+        got = aw.check(
+            read=lambda: todo.pop(0),
+            sleep=lambda _: None,
+            send=self.send,
+            phone=lambda text: self.send(f"phone only: {text}"),
+        )
+        assert (got, todo) == (rc, [])
+        told = [c for e in self.events()[events:] for c in e["data"]["changes"]]
+        return told, self.sent[before:]
+
+    @staticmethod
+    def events() -> list[dict]:
+        log = aw.event_source.events_dir() / "events.jsonl"
+        return [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []  # fmt: skip
+
+
+@pytest.fixture
+def watch() -> Watch:
+    return Watch()
+
+
+def test_the_fourteen_cases_of_the_draft(watch):
+    quiet = ([], [])
+
+    def twice(*args) -> list[dict]:
+        return [reading(*args), reading(*args)]
+
+    assert watch(reading("no", 0)) == quiet  # first look, already empty
+    assert watch(reading("no", 0)) == quiet  # a restart: the state is on disk
+    assert watch({}, rc=1) == quiet  # failed reading
+    told, sent = watch(*twice("yes", 100))  # refill before the announced time
+    assert told == ["is back"] and sent == ["codex is back: 100% left."]
+    assert watch(reading("yes", 100)) == quiet  # unused week
+    assert watch(reading("yes", 60)) == quiet
+    assert watch(reading("yes", 62)) == quiet  # wobble
+    assert watch(reading("yes", 100), reading("yes", 60)) == quiet  # one odd reading
+    assert watch(*twice("yes", 100)) == (["was refilled"], [])  # no message
+    assert watch(reading("unknown", 3)) == quiet
+    told, sent = watch(*twice("no", 0))
+    assert told == ["ran out"] and sent == ["codex ran out: 0% left."]
+    told, sent = watch(*twice("no", 0, 1))
+    assert told == ["got a saved reset"] and len(sent) == 1
+    assert watch(*twice("unknown", 100, 1)) == (["was refilled"], [])
+    assert watch(*twice("yes", 100, 1))[0] == ["is back"]
+
+
+def test_a_slow_rise_and_a_missing_window_do_not_hide_a_refill(watch):
+    watch(reading("yes", 50))
+    for left in (54, 58):
+        assert watch(reading("yes", left)) == ([], [])
+    gap = reading("yes", 58)
+    gap["codex"]["weekly"] = {}
+    watch(gap)
+    assert watch(reading("yes", 62), reading("yes", 62))[0] == ["was refilled"]
+
+
+def test_a_failed_message_is_sent_again_until_the_phone_has_it(watch):
+    watch(reading("yes", 50))
+    watch.outcome = "not sent: x"
+    assert len(watch(reading("no", 0), reading("no", 0))[1]) == 1
+    # Also when that run has no reading, and together with the next message.
+    text = "codex ran out: 0% left."
+    assert watch({}, rc=1) == ([], [text])
+    watch.outcome = "shown on the Mac"
+    both = f"{text} codex is back: 90% left."
+    assert watch(reading("yes", 90), reading("yes", 90))[1] == [both]
+    watch.outcome = "sent"
+    assert watch(reading("yes", 90))[1] == [f"phone only: {both}"]
+    assert watch(reading("yes", 90)) == ([], [])
+
+
+def test_a_message_that_is_cut_off_is_sent_again(watch, monkeypatch):
+    watch(reading("yes", 50))
+    with monkeypatch.context() as m, pytest.raises(SystemExit):
+        m.setattr(watch, "send", lambda _: (_ for _ in ()).throw(SystemExit(143)))
+        watch(reading("no", 0), reading("no", 0))
+    assert watch(reading("no", 0)) == ([], ["codex ran out: 0% left."])
+
+
+def test_an_expiring_saved_reset_is_told_once(watch):
+    soon = reading("yes", 90, 1, expires_in=5)
+    assert watch(reading("yes", 90, 1, expires_in=90)) == ([], [])
+    told, sent = watch(soon, soon)
+    assert told == ["has a saved reset that expires soon"] and "use the first by" in sent[0]  # fmt: skip
+    # The same reset, its time moved by a minute; then another one.
+    assert watch(reading("yes", 90, 1, expires_in=5.02)) == ([], [])
+    later = reading("yes", 90, 1, expires_in=30)
+    assert len(watch(later, later)[1]) == 1
+
+
+def test_unknown_saved_resets_are_no_gift_and_name_the_place_to_look(watch):
+    assert watch(reading("yes", 50, "unknown")) == ([], [])
+    assert watch(reading("yes", 50, 1), reading("yes", 50, 1))[0] == [
+        "got a saved reset"
+    ]
+    assert watch(reading("yes", 50, None)) == ([], [])
+    assert watch(reading("yes", 50, 1)) == ([], [])
+    empty = reading("no", 0, "unknown")
+    assert "claude.ai/settings/usage" in watch(empty, empty)[1][0]
+
+
+def test_read_skips_an_ai_without_numbers(monkeypatch):
+    good = {
+        "probe_ok": True, "percent_left": 40, "can_review": "yes", "group": "G", "saved_resets": "unknown",
+        "saved_reset_expires_at": None, "resets_at": "t",
+        "windows": [{"label": "G · Weekly", "remaining_percent": 40}, {"label": "G · 5-hour", "remaining_percent": 99}],
+    }  # fmt: skip
+    rows = [
+        {"harness": "agy", "quota": good},
+        {"harness": "codex", "quota": good | {"probe_ok": False}},
+        {"harness": "claude", "quota": good | {"percent_left": None}},
+    ]
+    done = aw.subprocess.CompletedProcess([], 0, json.dumps({"readings": rows}))
+    monkeypatch.setattr(aw.subprocess, "run", lambda *_a, **_kw: done)
+    found = aw.read()
+    assert list(found) == ["agy G"]
+    assert found["agy G"]["weekly"] == {"G · Weekly": 40}
+
+
+def test_wait_ends_at_the_next_allowance_event(capsys):
+    old = aw.event_source.emit(aw.EVENT_TYPE, "old", hooks=False)
+    waiter = threading.Thread(target=aw.wait, args=(None, 0.01), daemon=True)
+    waiter.start()
+    time.sleep(0.2)
+    aw.event_source.emit("dev.dotfiles-v2.main.changed", "other", hooks=False)
+    time.sleep(0.1)
+    assert waiter.is_alive()
+    new = aw.event_source.emit(aw.EVENT_TYPE, "new", hooks=False)
+    waiter.join(5)
+    assert json.loads(capsys.readouterr().out)["id"] == new["id"]
+    # An event between two waits is not lost.
+    aw.wait(old["id"])
+    assert json.loads(capsys.readouterr().out)["id"] == new["id"]
+    with pytest.raises(SystemExit):
+        aw.wait("no-such-id")

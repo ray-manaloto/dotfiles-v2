@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Wait for the next change of an AI's allowance, print the event and end (docs/allowance-watch.md)"
+#USAGE flag "--after <id>" help="Also count events written since the event with this id, so nothing between two waits is lost"
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+args=(--wait)
+[[ -n ${usage_after:-} ]] && args+=(--after "${usage_after}")
+exec python3 -I -B "${root}/tasks/py/allowance_watch.py" "${args[@]}"

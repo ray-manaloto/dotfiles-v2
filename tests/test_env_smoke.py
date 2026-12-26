@@ -166,6 +166,7 @@ def _probe_claude(usage: dict[str, Any], *, online: bool = True):
 
 def test_claude_reads_the_windows_of_the_review_model() -> None:
     reading = quota.parse_claude_usage(_claude_usage(9), now=NOW)
+    assert reading.saved_resets == "unknown"  # never None, which reads as none
     assert reading.can_review.value == "yes"
     assert reading.percent_left == 91
     assert reading.resets_at == _iso(86400)
@@ -175,6 +176,7 @@ def test_claude_reads_the_windows_of_the_review_model() -> None:
     }
     # A setup token or a missing login has no numbers.
     none = quota.parse_claude_usage({"rate_limits_available": False}, now=NOW)
+    assert none.saved_resets == "unknown"
     assert (none.can_review.value, none.may_try) == ("unknown", True)
 
 
