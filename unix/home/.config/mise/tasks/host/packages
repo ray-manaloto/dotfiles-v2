@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Upgrade the Homebrew packages that [bootstrap.packages] declares on the Mac host, through mise; never anything else in the prefix"
-#MISE lock="dotfiles-brew-packages"
+#MISE timeout="15m"
 #USAGE flag "--apply" help="Upgrade, retry any pending monit restart and check linkage after an upgrade (default: preview only)"
 #USAGE flag "--scheduled" help="The maintenance:daily step: like --apply, but an upgrade that must wait (offline, refused, broken off) exits 0; the doctor row brew-packages-current goes red when that lasts"
 #USAGE flag "--check" help="Doctor row brew-packages-current: fail on a pending monit restart, lost library, incomplete linkage check or packages still behind after 3 days"
@@ -16,6 +16,13 @@ prefix="${HOMEBREW_PREFIX:-/opt/homebrew}"
 # Modification time: when a preview last had nothing to upgrade (or, on a new host, when the row first ran).
 current="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/maintenance/brew-packages-current"
 mkdir -p "${current%/*}"
+# Hold this directory open across the upgrade and restart. A second invocation must not overwrite a pending
+# restart or wait indefinitely for a stalled package manager. macOS lockf keeps the lock until fd 9 closes.
+exec 9<"${current%/*}"
+/usr/bin/lockf -t 0 9 || {
+	echo "host:packages: cannot lock package state, retry after the other run finishes" >&2
+	exit 1
+}
 # An empty cache each time (about 1.5 s): when Homebrew does not answer, mise plans from an index up to 7 days old and says
 # so only in its debug log, which would count as seen current.
 MISE_CACHE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/host-packages.XXXXXX")"
@@ -54,7 +61,7 @@ check_linkage() {
 			advisory = /^((Undeclared|Indirect) dependencies with linkage|Unwanted system libraries|Conflicting libraries|Unexpected linkage for no_linkage dependencies):/
 		}
 		missing && /^ / { print keg " loads" $0 }
-		advisory && /^ / { note = 1 }
+		advisory && /^ / && NF { note = 1 }
 		END { if (!git || error || broken || status > 1 || (status == 1 && !note)) exit 1 }
 	' <<<"${links}")"; then
 		printf 'brew-packages-current: lost libraries or incomplete brew linkage (exit %s, docs/mise-services.md):\n%s\n' "${status}" "${lost:-${links}}" >&2
