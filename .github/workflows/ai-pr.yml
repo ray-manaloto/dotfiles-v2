@@ -1,0 +1,63 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+# Caller workflow for the reusable OpenAI Responses API PR reviewer & fixer (D343).
+name: AI PR Review & Fix
+
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] Loads trusted main; review never checks out or runs PR code.
+    types: [opened, ready_for_review, synchronize]
+    branches: [main]
+    paths: ['**', '!docs/**', '!**/*.md', '**/AGENTS.md', '**/SKILL.md', '**/CLAUDE.md', '**/REVIEW.md']
+  workflow_run: # zizmor: ignore[dangerous-triggers] Fixer gates on API state; only secret-free fix-verify runs PR code.
+    workflows: [CI]
+    types: [completed]
+  issue_comment: {types: [created]}
+  workflow_dispatch:
+    inputs:
+      mode: {description: review or fix, required: true, type: choice, options: [review, fix], default: review}
+      pr_number: {description: Open same-repo PR number, required: true, type: string}
+      finding_id: {description: Optional finding ID (e.g. F1), required: false, type: string, default: ''}
+
+permissions: {}
+
+concurrency:
+  group: ai-pr-${{ github.event_name }}-${{ inputs.mode || github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.head_branch || inputs.pr_number }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
+
+jobs:
+  review:
+    name: AI PR Review
+    if: >-
+      ${{ (github.event_name == 'pull_request_target' && !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'review') }}
+    permissions:
+      contents: read
+      pull-requests: write # upsert sticky advisory review comment
+      actions: read # read monthly spend artifacts
+    uses: $/.github/workflows/ai-pr-agent.yml
+    with: {mode: review, pr_number: '${{ inputs.pr_number }}', engine_ref: main}
+    secrets: {OPENAI_REVIEW_API_KEY: '${{ secrets.OPENAI_REVIEW_API_KEY }}'}
+
+  fix:
+    name: AI PR Fixer
+    if: >-
+      ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch != github.event.repository.default_branch) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '/ai-fix')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'fix') }}
+    permissions:
+      contents: read
+      pull-requests: write # read PR state and upsert fixer status comment
+      actions: read # read failed job logs, attempts, and monthly spend
+    uses: $/.github/workflows/ai-pr-agent.yml
+    with:
+      mode: fix
+      pr_number: ${{ inputs.pr_number }}
+      finding_id: ${{ inputs.finding_id }}
+      engine_ref: main
+      required_checks: Lint and gates|Pytest shard 1|Pytest shard 2|Pytest shard 3|Pytest shard 4|Lint, Gates, and Tests|Bootstrap Convergence|Image Build
+      autofix_app_client_id: ${{ vars.AUTOFIX_APP_CLIENT_ID }}
+    secrets: {OPENAI_FIX_API_KEY: '${{ secrets.OPENAI_FIX_API_KEY }}', AUTOFIX_APP_PRIVATE_KEY: '${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}'}
