@@ -85,15 +85,20 @@ def _read(path: Path) -> bytes | None:
 
 
 def _is_distro(entry: Path, home: Path) -> bool:
-    """Omarchy recreates links to its bundled skills in every harness directory."""
+    """Omarchy recreates links to its bundled skills in every harness directory.
+
+    Judge the link's own target: a mirror that reaches Omarchy through
+    ~/.agents/skills is still a mirror to retire.
+    """
     if not entry.is_symlink():
         return False
-    target = entry.resolve(strict=False)
-    roots = (
-        Path("/usr/share/omarchy/default/agents/skills"),
-        home.resolve(strict=False) / ".local/share/omarchy/default/agents/skills",
-    )
-    return target.parent in roots and target.name == entry.name
+    target = Path(os.readlink(entry))
+    if ".." in target.parts or target.name != entry.name:
+        return False
+    return (entry.parent / target.parent).resolve() in {
+        (share / "omarchy/default/agents/skills").resolve()
+        for share in (Path("/usr/share"), home / ".local/share")
+    }
 
 
 def _verify_files(home: Path, root: Path, lock: bytes) -> None:

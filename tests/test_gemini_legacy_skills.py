@@ -118,12 +118,15 @@ def test_pinned_inventory_requires_every_vendor_file(
     # Distro links alone are no deployment; empty dir or Gemini lock fails closed.
     (base / "apm.yml").write_text("name: unrelated\n")
     (base / "apm.lock.yaml").unlink()
-    _refuse(tmp_path, cleanup=cleanup)
+    _refuse(tmp_path, cleanup=cleanup, match="unverified shared APM")
     skill.parent.rename(tmp_path / "saved")
     gemini.manage(tmp_path, cleanup=cleanup)
-    for bad_lock in (b"    .gemini/config/skills/x: sha256:0\n", b"\xff"):
+    for bad_lock, reason in (
+        (b"    .gemini/config/skills/x: sha256:0\n", "unverified shared APM"),
+        (b"\xff", "unreadable APM lock"),
+    ):
         (base / "apm.lock.yaml").write_bytes(bad_lock)
-        _refuse(tmp_path, cleanup=cleanup)
+        _refuse(tmp_path, cleanup=cleanup, match=reason)
     (base / "apm.lock.yaml").unlink()
     distro.unlink()
     _refuse(tmp_path, cleanup=cleanup)
@@ -134,6 +137,32 @@ def test_pinned_inventory_requires_every_vendor_file(
     (distro.parent / ".DS_Store").write_text("finder")
     gemini.manage(tmp_path, cleanup=cleanup)
     assert distro.is_symlink()
+
+
+def test_mirror_reaching_a_distro_skill_is_still_retired(tmp_path: Path) -> None:
+    agents, _, root = _layout(tmp_path)
+    checkout = tmp_path / "dev/omarchy"
+    skill = checkout / "default/agents/skills/omarchy"
+    skill.mkdir(parents=True)
+    share = tmp_path / ".local/share"
+    share.mkdir(parents=True)
+    (share / "omarchy").symlink_to(checkout)
+    (root / "omarchy").symlink_to(skill)
+    gemini.manage(tmp_path)
+
+    (root / "omarchy").unlink()
+    (agents / "omarchy").symlink_to(skill)
+    (root / "omarchy").symlink_to("../../../.agents/skills/omarchy")
+    _refuse(tmp_path, match="unverified Gemini skill")
+    wrapper = root / "alpha"
+    (wrapper / ".DS_Store").mkdir(parents=True)
+    (wrapper / "SKILL.md").symlink_to(agents / "alpha/SKILL.md")
+    _refuse(tmp_path, cleanup=True, match="expected a regular file")
+    assert (root / "omarchy").is_symlink()
+    (wrapper / ".DS_Store").rmdir()
+    gemini.manage(tmp_path, cleanup=True)
+    assert not root.exists()
+    gemini.manage(tmp_path)
 
 
 def test_refusal_preserves_skills_and_allows_later_dotfiles(tmp_path: Path) -> None:
