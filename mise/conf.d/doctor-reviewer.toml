@@ -1,10 +1,10 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 
 [doctor.checks.experiential-model-available]
-description = "The managed OpenCode config declares experiential/gpt-6.3-astra:free and fnox carries exactly one proxy rule for api.experientiallabs.ai; the live `opencode models` listing is probed as a warning outside CI/repo scope"
+description = "OpenCode disables the retired Experiential offer and fnox carries exactly one proxy rule for api.experientiallabs.ai"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py experiential-model-available"
-hint = "Add the provider/model to unix/home/.config/mise/assets/opencode/common.json, keep exactly one [proxy] rule for api.experientiallabs.ai in shared.toml, and run `mise run doctor:explain experiential-model-available`. Details: the opencode-add-model skill."
+hint = "Keep disabled = true for the retired offer in unix/home/.config/mise/assets/opencode/common.json and exactly one [proxy] rule for api.experientiallabs.ai in shared.toml."
 
 [doctor.checks.reviewer-plugins]
 description = "Applicable user plugins match the manifest and Repowise Bash rewriting is disabled (Claude MCP sign-in is the advisory reviewer-plugins-auth)"

@@ -253,6 +253,9 @@ def test_ending_the_step_ends_the_reviewer_and_its_children(repo, tmp_path):
     tasks.mkdir(parents=True)
     for name in ("prepush_review.py", "mise_upgrade_policy.py"):
         shutil.copy(pr.TASKS / "py" / name, tasks)
+    lib = tmp_path / "unix/home/.config/mise/lib"
+    lib.mkdir(parents=True)
+    shutil.copy(pr.agent_allowance.__file__, lib)
     profiles = tmp_path / pr.PROFILES.relative_to(pr.TASKS.parent)
     shutil.copytree(pr.PROFILES, profiles)
     script = str(tasks / "prepush_review.py")

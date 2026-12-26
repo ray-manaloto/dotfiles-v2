@@ -47,6 +47,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_allowance
 import stream_state
 
 EX_REFUSED = 2
@@ -100,11 +101,6 @@ def admission_thresholds(path: Path = REGISTRY) -> dict:
 
 HARNESSES = ("auto", "agy", "claude", "codex")
 CONCRETE_HARNESSES = ("agy", "claude", "codex")
-AGENT_TO_HARNESS = {
-    "antigravity": "agy",
-    "claude-code": "claude",
-    "codex": "codex",
-}
 TEMPLATE_ARG_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,31}")
 TEMPLATE_ARG_VALUE = re.compile(r"[A-Za-z0-9._:/-]+")
 TEMPLATE_ARG_MAX_LEN = 256
@@ -581,7 +577,8 @@ class Plan:
         self.prompt_text = ""
         self.handoff = ""
         self.mode = ""
-        self.harness = "claude"
+        self.harness = ""
+        self.harness_reason = ""
         self.template = False
         self.args: dict[str, str] = {}
         self.space = ""
@@ -652,20 +649,20 @@ def _resolve_template_args(plan: Plan, entry: dict, raw_args: Sequence[str]) -> 
             )
 
 
-def _caller_agent(runner: Runner, terminals: Sequence[dict]) -> str:
-    me = os.environ.get("HC_TERMINAL_ID", "")
-    if not me:
-        return ""
-    for t in terminals:
-        if str(t.get("address") or "") == me:
-            agent = t.get("agent")
-            if isinstance(agent, str) and agent:
-                return agent
-    code, out = runner(["hc", "get", me, "--json"])
-    detail = _json(out) if code == 0 else None
-    status = detail.get("status") if isinstance(detail, dict) else None
-    app = status.get("app") if isinstance(status, dict) else None
-    return app if isinstance(app, str) else ""
+def _select_harness(
+    plan: Plan, harness: str, entry: dict | None, repo_root: Path, runner: Runner
+) -> None:
+    pinned = entry.get("harness") if entry else None
+    if harness in CONCRETE_HARNESSES:
+        plan.harness, plan.harness_reason = harness, "explicit --harness"
+    elif pinned in CONCRETE_HARNESSES:
+        plan.harness, plan.harness_reason = pinned, "pinned in the queue"
+    elif not plan.reasons:
+        plan.harness, plan.harness_reason = agent_allowance.choose(
+            repo_root / "tasks", runner
+        )
+        if not plan.harness:
+            plan.refuse(plan.harness_reason)
 
 
 def check(
@@ -835,18 +832,7 @@ def check(
         plan.refuse(reason)
     plan.warnings.extend(warnings)
 
-    # Resolve harness: explicit concrete flag > entry-pinned harness > calling tab > claude default.
-    if harness in CONCRETE_HARNESSES:
-        plan.harness = harness
-    elif (
-        entry is not None
-        and isinstance(entry.get("harness"), str)
-        and entry["harness"] in CONCRETE_HARNESSES
-    ):
-        plan.harness = entry["harness"]
-    else:
-        caller_app = _caller_agent(runner, terminals) if isinstance(rows, list) else ""
-        plan.harness = AGENT_TO_HARNESS.get(caller_app, "claude")
+    _select_harness(plan, harness, entry, repo_root, runner)
 
     # Mode: Claude launches require managed defaultMode matched by live settings.
     if plan.harness == "claude":
@@ -1131,6 +1117,7 @@ def launch(
         "time": _stamp(),
         "slug": plan.slug,
         "harness": plan.harness,
+        "harness_reason": plan.harness_reason,
         "template": plan.template,
         "args": plan.args,
         "terminal": terminal,
@@ -1351,6 +1338,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if plan.reasons:
         sys.stderr.writelines(f"agents:launch: refused: {r}\n" for r in plan.reasons)
         return EX_REFUSED
+    sys.stdout.write(f"agents:launch: selected {plan.harness}: {plan.harness_reason}\n")
     if plan.finished:
         sys.stdout.write(
             f"agents:launch: --reason {plan.reason!r} overrides waiting finished-unshipped work: "
