@@ -30,7 +30,7 @@ says where to look: Limit resets at claude.ai, Settings > Usage. Codex reports i
 
 ## Waiting for a change
 
-A lead starts this as a background command of its harness. It uses no tokens while it waits, ends at the next event and prints it:
+A lead starts this on the Mac host, where the events are written, as a background command of its harness. It uses no tokens while it waits, ends at the next event and prints it:
 
 ```bash
 mise run allowance:wait

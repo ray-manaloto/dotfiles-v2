@@ -99,6 +99,18 @@ def test_a_slow_rise_and_a_missing_window_do_not_hide_a_refill(watch):
     assert watch(reading("yes", 62), reading("yes", 62))[0] == ["was refilled"]
 
 
+def test_a_refill_of_one_window_keeps_the_baseline_of_the_other(watch):
+    def two(week: float, fable: float) -> dict:
+        both = reading("yes", min(week, fable))
+        both["codex"]["weekly"] = {"Weekly": week, "Weekly · Fable": fable}
+        return both
+
+    watch(two(20, 0))
+    assert watch(two(25, 100), two(25, 100))[0] == ["was refilled"]
+    assert watch(two(31, 100), two(31, 100))[0] == ["was refilled"]
+    assert watch(two(31, 100)) == ([], [])
+
+
 def test_a_failed_message_is_sent_again_until_the_phone_has_it(watch):
     watch(reading("yes", 50))
     watch.outcome = "not sent: x"

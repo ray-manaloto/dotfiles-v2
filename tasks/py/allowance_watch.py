@@ -111,9 +111,11 @@ def describe(name: str, told: list[str], new: dict) -> str:
 def store(old: dict | None, new: dict, told: list[str]) -> dict:
     """The next baseline: the lowest percentage since the last refill, so a slow rise cannot hide."""
     old = old or {"out": False, "low": {}, "saved": 0, "warned": None}
-    low = {**old["low"], **new["weekly"]}
-    if not {"is back", SILENT} & set(told):
-        low = {label: min(left, old["low"].get(label, left)) for label, left in low.items()}  # fmt: skip
+    low = dict(old["low"])
+    for label, left in new["weekly"].items():
+        # Only the window that was refilled starts again.
+        if label not in low or left < low[label] or left - low[label] >= RISE:
+            low[label] = left
     warned = old["warned"]
     if "has a saved reset that expires soon" in told:
         warned = datetime.fromisoformat(new["expires"]).timestamp()

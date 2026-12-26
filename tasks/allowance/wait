@@ -3,6 +3,11 @@
 #USAGE flag "--after <id>" help="Also count events written since the event with this id, so nothing between two waits is lost"
 set -euo pipefail
 
+# The watch writes its events only there: anywhere else this would wait for ever.
+[[ "$(uname -s)" == "Darwin" && "$(sysctl -n kern.hv_vmm_present 2>/dev/null || true)" != "1" ]] || {
+	echo "allowance:wait: run it on the Mac host, where allowance-watch writes its events" >&2
+	exit 1
+}
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 args=(--wait)
 [[ -n ${usage_after:-} ]] && args+=(--after "${usage_after}")

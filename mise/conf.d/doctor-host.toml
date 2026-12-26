@@ -96,7 +96,7 @@ timeout = "60s"
 hint = "Declare/load the job: merge the pitchfork config, then restart the supervisor (`launchctl kickstart -k gui/$(id -u)/dev.mise.pitchfork-supervisor`). A stale cache warning: open Chrome and run the panel's refresh or `console-balance.sh refresh` from the installed herdr-app mods. Details: `mise run doctor:explain console-balance-job`."
 
 # The allowance watch (docs/allowance-watch.md). Same skips as console-balance-job. The first look writes the file, so a job
-# that never works turns red too. One AI without a reading (or never read) only warns: the others are still watched.
+# that never works turns red too (set -C: it never replaces what the job wrote meanwhile). One AI without a reading (or never read) only warns: the others are still watched.
 [doctor.checks.allowance-watch-job]
 description = "The allowance-watch pitchfork job is loaded on the Mac host, read the AIs' allowance within 12 hours, and no message to the owner is waiting (one AI without a reading for 12 hours only warns)"
 run = '''
@@ -104,7 +104,7 @@ if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ] || [ "${conta
 pitchfork supervisor status >/dev/null 2>&1 || { echo "FAIL: the pitchfork supervisor is not running"; exit 1; }
 pitchfork list --json | jq -e 'any(.[]; .id == "global/allowance-watch" and .disabled == false)' >/dev/null || { echo "FAIL: pitchfork does not list an enabled global/allowance-watch daemon"; exit 1; }
 state="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2/notices/allowance.json"
-[ -e "$state" ] || { mkdir -p -m 700 "${state%/*}" && printf '{"last": %s}\n' "$(date +%s)" >"$state"; }
+[ -e "$state" ] || { mkdir -p -m 700 "${state%/*}" && (set -C; printf '{"last": %s}\n' "$(date +%s)" >"$state") 2>/dev/null; } || [ -s "$state" ] || { echo "FAIL: cannot create $state"; exit 1; }
 jq -er 'if (now - .last) >= 43200 then "FAIL: no allowance reading for 12 hours", false
   elif (.outbox // []) != [] then "FAIL: \(.outbox | length) message(s) did not reach the phone; the next run tries again", false
   else ([.ais // {} | to_entries[] | select(now - .value.seen < 43200) | .key | split(" ")[0]] as $read
