@@ -146,7 +146,8 @@ mise run api:agent --pool openai --worktree ../my-task --prompt-file task.txt --
 - **Containment.** The agent runs behind a strict fnox proxy, inside a macOS sandbox. It can write only the
   worktree and two folders of its own, cannot read the rest of your home folder or the environment of your other
   processes, and reaches nothing but the provider's API. So it cannot fetch packages, push, or use your logins. The
-  worktree's `.git` and every git-ignored file that was there before (`.venv`, `mise.local.toml`) are read-only. In its
+  worktree's `.git` and every git-ignored file that was there before (`.venv`, `mise.local.toml`) are read-only, and so
+  are the names of the folders above them. When the run ends, everything the agent left running is stopped. In its
   shell, `mktemp` fails; `$TMPDIR` works.
   fnox's own sandbox is not used, because on macOS it can open either no local port or all of them, and
   OpenCode needs one.

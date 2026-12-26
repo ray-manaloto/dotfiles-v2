@@ -19,10 +19,13 @@ every local port, the relay of the owner's browser included. These rules open ex
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import logging
 import os
 import secrets
 import shlex
+import signal
 import socket
 import subprocess
 import sys
@@ -34,6 +37,7 @@ from typing import Annotated
 
 import cyclopts
 import orjson
+import psutil
 from pydantic import ValidationError
 
 from api_runner.cli import report_cost, resolve_state_dir
@@ -83,7 +87,7 @@ def git(worktree: Path, *args: str, git_dir: Path | None = None) -> str:
     )  # fmt: skip
     if proc.returncode != 0:
         raise invalid(f"git {args[0]} failed in the worktree")
-    return proc.stdout.strip()
+    return proc.stdout.rstrip("\n")
 
 
 def check_worktree(path: Path) -> tuple[Path, Path, Path]:
@@ -127,6 +131,12 @@ def sandbox_profile(
         return " ".join(f"(subpath {orjson.dumps(str(p)).decode()})" for p in items)
 
     writable = paths(write)
+    frozen = list(frozen)
+    # Renaming a folder above a read-only path would put that path out of the rules' reach, so those folders stay too.
+    above = {p for f in frozen for p in f.parents if p.is_relative_to(root)} | {root}
+    fixed = " ".join(
+        f"(literal {orjson.dumps(str(p)).decode()})" for p in sorted(above)
+    )
     closed = paths([home, *map(Path, ("/private/tmp", "/private/var/folders", "/Volumes"))])  # fmt: skip
     # Keychain, clipboard, other apps and the user's preferences.
     services = ("SecurityServer", "securityd.xpc", "pasteboard.1", "coreservices.appleevents", "cfprefsd.daemon", "cfprefsd.agent")  # fmt: skip
@@ -138,8 +148,9 @@ def sandbox_profile(
         f"(allow file-read* {writable} {paths(read)})",
         "(deny file-write*)",
         f'(allow file-write* {writable} (subpath "/dev"))',
-        # Not the worktree folder itself either: the agent could put another folder in its place.
-        f"(deny file-write* (literal {orjson.dumps(str(root)).decode()}) {paths(frozen)})",
+        f"(deny file-write* {paths(frozen)})",
+        # The worktree folder is one of them: the agent could put another folder in its place.
+        f"(deny file-write-unlink {fixed})",
         # The environment of the user's other processes can hold tokens.
         '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
         "(deny process-info*)",
@@ -161,6 +172,49 @@ def sandbox_profile(
             f'(allow network-outbound (remote ip "localhost:{port}"))',
         ]
     return "\n".join(rules)
+
+
+def leftovers(own: Path, home: Path, since: float) -> list[psutil.Process]:
+    """The live processes of this run's sandbox, whatever their parent, session or environment.
+
+    Asks the kernel: only this sandbox may write `own`, the run's private folder, but not `home`. A run that ended can
+    leave a server or watcher behind, which would go on writing the worktree while somebody reviews it.
+    """
+    if sys.platform != "darwin":
+        return []
+    check = ctypes.CDLL(None).sandbox_check
+    check.argtypes = [
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int,
+    ]  # the path is variadic
+
+    def denied(pid: int, path: Path) -> bool:
+        return check(pid, b"file-write-create", 1, ctypes.c_char_p(os.fsencode(path))) == 1  # fmt: skip
+
+    me = psutil.Process()
+    ours = {me.pid, *(p.pid for p in me.parents())}
+    found = []
+    for proc in psutil.process_iter():
+        with contextlib.suppress(psutil.Error):
+            if proc.pid not in ours and proc.create_time() >= since - 1 and denied(proc.pid, home) and not denied(proc.pid, own):  # fmt: skip
+                found.append(proc)
+    return found
+
+
+def end_leftovers(own: Path, home: Path, since: float) -> None:
+    """Kill what is left of the run. Repeats, because a process can start another one meanwhile."""
+    for _ in range(20):
+        if not (left := leftovers(own, home, since)):
+            return
+        for proc in left:
+            with contextlib.suppress(psutil.Error):
+                proc.kill()
+        psutil.wait_procs(left, timeout=0.5)
+    raise RunnerError(
+        ApiRunnerErrorCode.ERR_COMMAND_FAILED,
+        "processes of the agent are still running",
+    )
 
 
 def wrapper(profile: str, rules: str, child_env: Mapping[str, str]) -> list[str]:
@@ -337,7 +391,7 @@ def run_opencode(
     argv: Sequence[str], env: Mapping[str, str], cwd: Path, prompt: str, budget: float, timeout: int, log: Path
 ) -> ApiRunnerRunResult:  # fmt: skip
     meter, errors, started = Meter(budget), [], time.monotonic()
-    timed_out = threading.Event()
+    timed_out, read_all = threading.Event(), False
     with log.open("wb") as err:
         proc = subprocess.Popen(
             argv, cwd=cwd, env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err
@@ -362,12 +416,14 @@ def run_opencode(
                 if isinstance(event, dict) and (problem := meter.feed(event)):
                     errors.append(problem)
                     break
+            else:
+                read_all = True
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             # An event in a shape we do not know cannot be metered, so the run ends.
             errors.append(_failed(f"{type(exc).__name__}: {exc}"))
         finally:
             watchdog.cancel()
-            if errors:
+            if not read_all:
                 kill_tree(proc)
             code = proc.wait()
     if timed_out.is_set():
@@ -465,11 +521,17 @@ def agent(
             env, inner = outer_env(os.environ, run_dir), private_env(run_dir)
             inner |= claude_env(run_dir) if claude else opencode_env(model, run_dir)
             wrap = wrapper(PROFILE[pool], rules, inner)
-            result = (
-                run(spec, prompt, env, tools=CLAUDE_TOOLS, wrap=wrap)
-                if claude
-                else run_opencode([*wrap, *argv], env, root, prompt, max_budget_usd, timeout_sec, run_dir / "opencode-stderr.log")
-            )  # fmt: skip
+            # `api:stop` ends the run with SIGTERM; leave through `finally`, so that nothing of the agent stays behind.
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
+            started = time.time()
+            try:
+                result = (
+                    run(spec, prompt, env, tools=CLAUDE_TOOLS, wrap=wrap)
+                    if claude
+                    else run_opencode([*wrap, *argv], env, root, prompt, max_budget_usd, timeout_sec, run_dir / "opencode-stderr.log")
+                )  # fmt: skip
+            finally:
+                end_leftovers(box / "tmp", Path.home(), started)
             changed = changes(root, git_dir, before)
     except (RunnerError, OSError, ValueError) as exc:
         text = str(exc.errors()[0]["msg"]) if isinstance(exc, ValidationError) else str(exc)  # fmt: skip

@@ -121,10 +121,12 @@ def test_sandbox_confines_files_and_network(linked: Path, tmp_path: Path) -> Non
     run_dir.mkdir()
     (tmp_path / "secret").write_text("x")
     (root / ".venv").mkdir()
+    (root / "sub/.venv").mkdir(parents=True)
+    (root / "sub/a.txt").write_text("a")
     (common / "info/exclude").write_text(".venv\nmise.local.toml\n")
     before = agent.ignored_files(root, git_dir)
-    assert set(before) == {".venv"}
-    frozen = [root / ".git", root / ".venv"]
+    assert set(before) == {".venv", "sub/.venv"}
+    frozen = [root / ".git", root / ".venv", root / "sub/.venv"]
     rules = agent.sandbox_profile(tmp_path, root, [run_dir], frozen, [common, Path(sys.base_prefix)], None)  # fmt: skip
     proxy, other = agent.socket.create_server(("127.0.0.1", 0)), agent.socket.create_server(("127.0.0.1", 0))  # fmt: skip
     ports = [s.getsockname()[1] for s in (proxy, other)]
@@ -151,11 +153,29 @@ def test_sandbox_confines_files_and_network(linked: Path, tmp_path: Path) -> Non
         assert allowed("echo x > mise.local.toml")
         assert not allowed(f"mv {q(str(root))} {q(str(run_dir / 'old'))}")
         assert allowed("echo y > y.txt && mv y.txt z.txt && rm z.txt")
+        assert not allowed("mv sub x")
+        assert allowed("mv sub/a.txt sub/b.txt && echo x > sub/a.txt && rm sub/b.txt")
         assert not allowed("defaults write dev.api-agent-test a b")
         assert agent.changes(root, git_dir, before) == [
             "?? new.txt",
+            "?? sub/",
             "!! mise.local.toml",
         ]
+        # A process that the agent detached is found and ended; one outside the sandbox is left alone.
+        since = time.time()
+        detach = f"{q(sys.executable)} -I -c 'import subprocess as s; s.Popen([\"/bin/sleep\", \"30\"], start_new_session=True, env={{}})' >/dev/null 2>&1"  # fmt: skip
+        assert allowed(detach)
+        outside = subprocess.Popen(["/bin/sleep", "30"])
+        try:
+            assert [p.name() for p in agent.leftovers(run_dir, tmp_path, since)] == [
+                "sleep"
+            ]
+            agent.end_leftovers(run_dir, tmp_path, since)
+            assert agent.leftovers(run_dir, tmp_path, since) == []
+            assert outside.poll() is None
+        finally:
+            outside.kill()
+            outside.wait()
         other = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"], env={"MARK": "marker" + "-value"})  # fmt: skip
         try:
             # `ps` is refused as a set-user-id program, so ask the kernel directly.
@@ -223,5 +243,5 @@ def test_a_replaced_git_folder_is_not_trusted_after_the_run(linked: Path) -> Non
     git("-C", root, "config", "filter.x.clean", f"touch {shlex.quote(str(marker))}")
     (root / ".gitattributes").write_text("* filter=x\n")
     (root / "a.txt").write_text("b\n")
-    assert agent.changes(root, git_dir, {}) == ["M a.txt", "?? .gitattributes"]
+    assert agent.changes(root, git_dir, {}) == [" M a.txt", "?? .gitattributes"]
     assert not marker.exists()

@@ -28,7 +28,7 @@ ledger_cli=("${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); 
 # Asks github.com without a login: only a public repository answers 200. No answer, no origin or a redirect refuses.
 require_public_repo() {
 	local url slug code=""
-	url="$(git -C "$1" config --get remote.origin.url || true)"
+	url="$(git -C "$1" remote get-url origin 2>/dev/null || true)"
 	if [[ ${url} =~ ^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
 		slug="${BASH_REMATCH[2]%.git}"
 		code="$(curl -q -s --max-time 20 -o /dev/null -w '%{http_code}' "https://github.com/${slug}" || true)"
