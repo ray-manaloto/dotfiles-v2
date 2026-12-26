@@ -266,6 +266,31 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/doctor_checks.py no-project-tools"
   }
+  // Bootstrap and scheduled upgrades load the checkout as a project. Stop discovery above the repo so
+  // a developer's global config cannot mask a broken template. Include pc,container for the upgrade job.
+  ["mise-config-load"] = new Step {
+    glob =
+      List(
+        "hk.pkl",
+        "**/{.miserc,.mise,.mise.*,mise,mise.*}.toml",
+        "mise/**",
+        "**/{.mise,mise}/config*.toml",
+        "**/{.mise,mise}/conf.d/**",
+        "unix/home/.config/mise/data/**",
+      )
+    check =
+      #"""
+      for config in "" pc,container unix/home/.config/mise/config.*.toml; do
+        role=${config##*/config.}
+        env -i PATH="$PATH" HOME=/nonexistent MISE_ENV="${role%.toml}" \
+          MISE_CEILING_PATHS="${PWD%/*}" MISE_TRUSTED_CONFIG_PATHS="$PWD" \
+          MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 mise -C unix/home/.config/mise ls >/dev/null 2>&1 || {
+          echo "mise-config-load: mise ls failed without global config (MISE_ENV=${role%.toml})" >&2
+          exit 1
+        }
+      done
+      """#
+  }
   ["mise-lock-integrity"] = new Step {
     glob =
       List(
@@ -1075,6 +1100,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["ruff"] = fastSteps["ruff"]
   ["ty"] = fastSteps["ty"]
   ["agnix"] = fastSteps["agnix"]
+  ["mise-config-load"] = fastSteps["mise-config-load"]
   ["mise-lock-integrity"] = fastSteps["mise-lock-integrity"]
   ["config-hygiene"] = fastSteps["config-hygiene"]
   ["container-apt-pins"] = fastSteps["container-apt-pins"]
