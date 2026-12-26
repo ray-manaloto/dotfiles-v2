@@ -297,13 +297,16 @@ def compare_paths(comparison, head, count):
     return paths
 
 
-def apt_path_hold(paths):
+def apt_path_hold(paths, *, capture=False):
     """Capture needs a nonempty set of apt paths. Only the later merge requires the digest."""
     if not paths:
         return "hold: the list of changed files is empty"
     held = [path for path in paths if path not in APT_FILES]
     if held:
         return f"hold: needs a person's yes (D198): {', '.join(held[:3])}"
+    # Only the digest writer changes the Dockerfile, after both images were built.
+    if capture and APT_DOCKERFILE in paths:
+        return "hold: the Dockerfile changed before mirror publication"
     return None
 
 
@@ -431,18 +434,22 @@ def main(argv):
             argv[:1] == ["apt-capture"] and len(argv) == 4
         ):
             path, head, count = argv[-3:]
+            capture = argv[0] == "apt-capture"
+            body = "" if capture else sys.stdin.read()
             try:
                 with open(path, encoding="utf-8") as handle:
                     paths = compare_paths(json.load(handle), head, count)
             except (OSError, ValueError) as exc:
+                if capture:
+                    raise
                 print(f"hold: cannot verify changed files: {exc}")
                 return 0
-            if argv[0] == "apt-capture":
-                print(apt_path_hold(paths) or "capture")
+            if capture:
+                print(apt_path_hold(paths, capture=True) or "capture")
                 return 0
             with open(argv[2], encoding="utf-8") as handle:
                 diff = handle.read()
-            print(automerge(argv[1], sys.stdin.read(), diff, paths))
+            print(automerge(argv[1], body, diff, paths))
             return 0
         if argv == ["rebase-ticked"]:
             return 0 if rebase_ticked(sys.stdin.read()) else 1

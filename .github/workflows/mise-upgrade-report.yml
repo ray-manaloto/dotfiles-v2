@@ -66,12 +66,10 @@ jobs:
                           else [] end)}
                   | select(.f | length > 0)
                   | "- #\(.n) `\(.b)`, open for \(.d) days\n" + (.f | map("  - " + .) | join("\n"))' > failed.md
-          # The latest run whose upgrade job ran, or whose cadence gate failed (a bad MISE_UPGRADE_EVERY_HOURS stops
-          # every run), decides: an hourly run the gate skipped (its run still ends success) or one a newer run
-          # replaced says nothing about the groups, so it neither raises nor clears it.
+          # A skipped or superseded run cannot clear an earlier alert. A failed listing gives no usable run.
           gh run list --workflow mise-upgrade.yml --branch main --status completed --limit 100 --json databaseId \
-            --jq '.[].databaseId' > runs.txt
-          decision=skip
+            --jq '.[].databaseId' > runs.txt || : > runs.txt
+          decision=unknown
           while read -r run; do
             # A cancelled mirror is a result, unlike an upgrade that never ran. Use the job's own link.
             # shellcheck disable=SC2016 # jq variables, not shell
@@ -82,31 +80,55 @@ jobs:
                     [.jobs[] | select(.name == "Publish the apt mirror" or (.name | startswith("Publish the apt mirror / ")))] as $mirror
                     | [.jobs[] | select(.name == "Commit the mirror digest")] as $digest
                     | [.jobs[] | select(.name == "Open mise upgrade pull requests")][0] as $upgrade
-                    | [.jobs[] | select(.name == "Cadence" and .conclusion == "failure")][0] as $gate
+                    | [.jobs[] | select(.name == "Cadence")][0] as $gate
                     | ($mirror + $digest) as $apt
                     | [$apt[] | select(complete and .conclusion != "success" and .conclusion != "skipped")] as $bad
-                    | if ($bad | length) > 0 then $bad[] | report
-                      elif ($gate | complete) then $gate | report
-                      elif .conclusion == "cancelled" and .jobs == [] then "skip"
+                    | ($mirror | map(.name) | sort) as $names
+                    | if .conclusion == "cancelled" and .jobs == [] then "skip"
+                      elif $gate != null and ($gate | complete | not) then "unknown"
+                      elif ($gate.conclusion | IN("failure", "timed_out", "cancelled")) then $gate | report
                       elif ($upgrade | complete | not) or any($apt[]; complete | not) then "unknown"
+                      elif ($digest | length) != 1 or
+                          ($names != ["Publish the apt mirror"] and
+                            $names != ["Publish the apt mirror / Capture (amd64)", "Publish the apt mirror / Capture (arm64)", "Publish the apt mirror / Publish"])
+                        then "unknown"
+                      elif ($bad | length) > 0 then $bad[] | report
                       elif ($upgrade.conclusion | IN("skipped", "cancelled")) then "skip"
                       elif $upgrade.conclusion != "success" then $upgrade | report
-                      elif .conclusion != "success" or ($mirror | length) == 0 or ($digest | length) != 1 then "unknown"
-                      elif any($mirror[]; .conclusion != $digest[0].conclusion) then "unknown"
-                      else "success" end' </dev/null)"
+                      elif .conclusion != "success" then "unknown"
+                      elif ($mirror | length) == 1 and all($apt[]; .conclusion == "skipped") then "success"
+                      elif ($mirror | length) == 3 and all($apt[]; .conclusion == "success") then "success"
+                      else "unknown" end' </dev/null)" || decision=unknown
             [[ "${decision}" == skip ]] && continue
             break
           done < runs.txt
+          result=0
           case "${decision}" in
             success) ;;
             "- "*) printf '%s\n' "${decision}" >> failed.md ;;
-            *) echo "::error::Job evidence is incomplete. Leaving the tracking issue unchanged."; exit 1 ;;
+            skip) [[ -s failed.md ]] || exit 0 ;;
+            *)
+              echo "::error::Job evidence is incomplete. Keeping previous alerts."
+              [[ -s failed.md ]] || exit 1
+              decision=unknown
+              result=1
+              ;;
           esac
           # Only the issue this workflow opened (author github-actions), not one anybody titled the same.
           issue="$(gh issue list --state open --app github-actions --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
           if [[ -s failed.md ]]; then
-            { echo "mise upgrade failures (report run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}):"; echo; cat failed.md; } > body.md
+            : > body.md
+            if [[ "${decision}" == unknown || "${decision}" == skip ]]; then
+              # Keep the previous report and replace only our provisional section on repeated notifications.
+              if [[ -n "${issue}" ]]; then
+                gh issue view "${issue}" --json body --jq '.body | split("<!-- pending upgrade report -->")[0] | rtrimstr("\n")' > body.md
+              fi
+              echo '<!-- pending upgrade report -->' >> body.md
+              echo "Run evidence is incomplete. Confirmed PR failures follow." >> body.md
+            fi
+            { echo "mise upgrade failures (report run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}):"; echo; cat failed.md; } >> body.md
             if [[ -n "${issue}" ]]; then gh issue edit "${issue}" --body-file body.md; else gh issue create --title "${TITLE}" --body-file body.md; fi
           elif [[ -n "${issue}" ]]; then
             gh issue close "${issue}" --comment "The latest mise-upgrade run passed and no open mise upgrade pull request is stuck."
           fi
+          exit "${result}"

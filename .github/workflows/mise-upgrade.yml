@@ -308,17 +308,22 @@ jobs:
           gh pr list --state open --limit 100 --json number,headRefName,headRefOid,body,autoMergeRequest,author,isCrossRepository,isDraft,baseRefName,changedFiles \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
                   | select(.author.login == env.APP_LOGIN)
-                  | [.number, .headRefName, (.autoMergeRequest != null), .headRefOid, (.isDraft or .baseRefName != "main"), (.changedFiles | tostring), (.body | @base64)] | @tsv' |
+                  | [.number, .headRefName, (.autoMergeRequest != null), .headRefOid, (.isDraft or .baseRefName != "main"), (.changedFiles | tostring), (.body | @base64)] | @tsv' \
+            > "${RUNNER_TEMP}/arm.tsv"
+          # One failed decision must not prevent the rest. Keep the step red if any operation failed.
+          failed=0
           while IFS=$'\t' read -r number branch armed head draft count body; do
-            # Both decisions validate the full comparison against the selected head and PR file count.
-            if ! gh api "repos/${GITHUB_REPOSITORY}/compare/main...${head}" > "${RUNNER_TEMP}/pr.json" </dev/null; then
+            # Read both representations at the selected head, even if the PR has moved since listing.
+            compare="repos/${GITHUB_REPOSITORY}/compare/main...${head}"
+            if ! gh api "${compare}" > "${RUNNER_TEMP}/pr.json" </dev/null; then
               verdict="hold: cannot read the list of changed files"
             # No diff (over GitHub's size limit, or an API error) means no uv.lock evidence: hold.
-            elif gh pr diff "${number}" > "${RUNNER_TEMP}/pr.diff" </dev/null; then
-              verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge \
-                "${branch}" "${RUNNER_TEMP}/pr.diff" "${RUNNER_TEMP}/pr.json" "${head}" "${count}")"
-            else
+            elif ! gh api -H 'Accept: application/vnd.github.diff' "${compare}" > "${RUNNER_TEMP}/pr.diff" </dev/null; then
               verdict="hold: cannot read the pull request diff"
+            elif ! verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge \
+                "${branch}" "${RUNNER_TEMP}/pr.diff" "${RUNNER_TEMP}/pr.json" "${head}" "${count}")"; then
+              verdict="hold: cannot evaluate the merge policy"
+              failed=1
             fi
             # A draft is a person keeping the pull request back; with another base, the paths above are not its changes.
             if [[ "${verdict}" == arm && "${draft}" != false ]]; then
@@ -363,11 +368,12 @@ jobs:
             fi
             echo "#${number} ${branch} (armed=${armed}): ${verdict}"
             if [[ "${verdict}" == arm && "${armed}" == false ]]; then
-              gh pr merge --auto --merge --match-head-commit "${head}" "${number}" </dev/null
+              gh pr merge --auto --merge --match-head-commit "${head}" "${number}" </dev/null || failed=1
             elif [[ "${verdict}" != arm && "${armed}" == true ]]; then
-              gh pr merge --disable-auto "${number}" </dev/null
+              gh pr merge --disable-auto "${number}" </dev/null || failed=1
             fi
-          done
+          done < "${RUNNER_TEMP}/arm.tsv"
+          exit "${failed}"
 
       # The capture runs the selected commit's code. Check the entire PR from the trusted checkout before
       # handing it a ref. The digest and the stricter line checks come after publication.
@@ -387,10 +393,12 @@ jobs:
           fi
           # A policy hold is normal. A failed read must also fail the job so the report sees it.
           hold() { echo "hold: $1"; exit "${2:-0}"; }
+          # --app switches gh to indexed search, which may not see a PR opened by this run yet.
+          # Use the live branch list and verify the App on the returned PR instead.
           apt_pr=(
-            gh pr list --state open --head mise/upgrade-apt --base main --app "${APP_LOGIN#app/}" --limit 2
+            gh pr list --state open --head mise/upgrade-apt --base main --limit 2
               --json 'number,headRefName,headRefOid,author,isCrossRepository,isDraft,baseRefName,changedFiles'
-              --jq 'select(type == "array" and length == 1) | .[0]
+              --jq 'if type != "array" or length > 1 then error("ambiguous apt pull request list") else .[] end
                     | select(.isCrossRepository == false and .isDraft == false and .baseRefName == "main")
                     | select(.author.login == env.APP_LOGIN and .headRefName == "mise/upgrade-apt")
                     | select((.number | type) == "number" and (.changedFiles | type) == "number")
