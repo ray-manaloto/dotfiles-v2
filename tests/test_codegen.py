@@ -62,20 +62,20 @@ def test_generation_replaces_modules_retires_stale_and_keeps_unrelated(
 
 
 @pytest.mark.parametrize(
-    ("linked", "refusal"),
-    [(False, "unmarked module"), (True, "symlink")],
-    ids=["unmarked-stale", "symlinked-dir"],
+    ("link_to", "refusal"),
+    [(None, "unmarked module"), ("", "symlink"), ("hand_written.py", "symlink")],
+    ids=["unmarked-stale", "symlinked-dir", "symlinked-file"],
 )
 def test_unsafe_output_is_refused_before_any_write(
-    project: Path, monkeypatch: pytest.MonkeyPatch, linked: bool, refusal: str
+    project: Path, monkeypatch: pytest.MonkeyPatch, link_to: str | None, refusal: str
 ) -> None:
     hazard = project / OUTPUT / "nested/deeper"  # the scan meets the stale module first
     _write(project, {"elsewhere/hand_written.py": b"# hand-written, never generated\n"})
-    if linked:
-        hazard.mkdir()
-        (hazard / "link").symlink_to(project / "elsewhere")
-    else:
+    if link_to is None:
         _write(hazard, {"hand_written.py": b"# hand-written, never generated\n"})
+    else:
+        hazard.mkdir()
+        (hazard / (link_to or "link")).symlink_to(project / "elsewhere" / link_to)
     before = _snapshot(project)
     _stub(monkeypatch, STAGED, 0)
     with pytest.raises(SystemExit, match=refusal):
