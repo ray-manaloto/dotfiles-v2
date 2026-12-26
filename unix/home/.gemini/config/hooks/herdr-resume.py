@@ -1,0 +1,233 @@
+#!/usr/bin/python3 -IB
+"""Kept Herdr terminals. Adapted from mikhailsal/herdr-agent-resume (LICENSE.herdr-resume)."""
+
+import base64
+import hashlib
+import json
+import os
+import re
+import subprocess as sp
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+STATE = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state")
+HC = HOME / ".local/bin/hc"
+BIN = "herdr-resume"
+RESUME = {
+    "claude": "--resume",
+    "codex": "resume",
+    "agy": "--conversation",
+    "opencode": "--session",
+}
+NAMES = {"claude-code": "claude", "antigravity": "agy"}
+VALUE = {
+    "claude": "--name -n --permission-mode --model --effort --agent --add-dir --remote-control",
+    "codex": "-m --model -p --profile -s --sandbox -a --ask-for-approval --add-dir",
+    "agy": "--model --effort --mode --agent --project --add-dir",
+    "opencode": "",
+}
+SWITCHES = (
+    "--standalone --no-server --no-alt-screen --search --auto --chrome --no-chrome"
+)
+
+
+def options(tool, args):
+    # Start options only. Never save the opening prompt or arbitrary config.
+    if tool == "codex":
+        yield "--no-daemon"
+    it = iter(args)
+    for arg in it:
+        flag, sep, inline = arg.partition("=")
+        if arg in SWITCHES.split():
+            yield arg
+        elif flag in VALUE[tool].split():
+            yield from (flag, inline if sep else next(it))
+        elif tool == "codex" and flag in ("-c", "--config"):
+            value = inline if sep else next(it)
+            if re.fullmatch(r"""model_reasoning_effort=["']?[\w-]+["']?""", value):
+                yield from (flag, value)
+        elif arg in (RESUME[tool], "-r", "--session-id", "-s"):
+            next(it, None)
+        elif arg not in ("--no-daemon", "--continue", "--fork-session"):
+            break
+
+
+def capture(*argv):
+    return sp.check_output(argv, text=True, stderr=sp.DEVNULL, timeout=4).strip()
+
+
+def registry():
+    path = STATE / "herdr-core" / (os.environ.get("HC_SESSION") or "default")
+    info = path.stat()
+    if info.st_mode & 0o077 or info.st_uid != os.getuid():
+        raise ValueError("unsafe state directory")
+    rows = json.loads((path / "terminals.json").read_bytes())["terminals"]
+    return {r["address"]: r for r in rows.values()}
+
+
+def report(pid, tty, args, token, cwd=None):
+    def encode(value):
+        return base64.b64encode(os.fsencode(value)).decode("ascii")
+
+    words = ",".join(map(encode, [BIN, *args]))
+    body = f"pid={pid}:time={int(time.time())}:argv={words}"
+    if cwd:
+        body += ":cwd=" + encode(cwd)
+    mac = hashlib.sha256(f"{body}:{token}".encode()).hexdigest()
+    with open(tty, "ab", buffering=0) as device:
+        if device.isatty():
+            device.write(f"\033]7577;{body}:mac={mac}\033\\".encode())
+
+
+def owner_tty(owner):
+    # Hook stdin is a pipe. Only write to our own foreground ancestor's PTY.
+    pid = os.getppid()
+    while pid > 1:
+        parent, tty = capture("ps", "-o", "ppid=,tty=", "-p", str(pid)).split()
+        if pid == owner and re.fullmatch(r"(tty\w+|pts/\d+)", tty):
+            return "/dev/" + tty
+        pid = int(parent)
+    raise ValueError("not the owning terminal")
+
+
+def hook(tool, event):
+    sid = event.get("session_id") or event.get("conversationId")
+    if not sid or event.get("agent_id") or event.get("invocationNum", 0):
+        return
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{5,127}", sid):
+        return
+    address = os.environ["HC_TERMINAL_ID"]
+    row = registry()[address]
+    current = json.loads(capture(HC, "get", address, "--json"))
+    if not row["keep"] or current["pid"] != row["pid"]:
+        return
+    fg = current.get("foreground") or current
+    program, *args = fg["argv"]
+    if Path(program).name != tool:
+        return
+    tty = owner_tty(fg["pid"])
+    # Codex and OpenCode remove the inherited token. Use only this terminal's record.
+    argv = ["exec", tool, *options(tool, args), RESUME[tool], sid]
+    report(fg["pid"], tty, argv, row["resume"]["token"], event.get("cwd"))
+
+
+def rearm(*args):
+    # A resumed client may not run another hook before the next restart.
+    report(
+        os.getpid(), os.ttyname(1), args, os.environ.pop("OSC7577_TOKEN"), os.getcwd()
+    )
+
+
+def docker(container, *cmd, tty=False):
+    prefix = ["docker", "exec", "-u", "dev"]
+    if tty:
+        prefix.append("-it")
+    return [*prefix, container, "bash", "-lc", 'exec "$@"', "bash", *cmd]
+
+
+def guest(container, cwd, tool, *args):
+    # A disconnected docker exec does not end its program. Keep the actual
+    # agent in the guest's Herdr so a host-only restart just reattaches.
+    if tool not in RESUME or not os.environ.get("OSC7577_TOKEN"):
+        sys.exit("Start a supported agent in a kept Herdr terminal")
+    inspect = ["docker", "inspect", "--type=container", "--format={{.Id}}"]
+    container = capture(*inspect, "--", container)
+    run = ["hc", "run", "--keep", "--no-parent", "--bg", "--json", "--cwd", cwd]
+    tab = json.loads(capture(*docker(container, *run, "--", tool, *args)))["address"]
+    return attach(container, tab, tool)
+
+
+def attach(container, tab, tool):
+    rearm("attach", container, tab, tool)
+    inspect = ["docker", "inspect", "--format={{.State.Running}}", container]
+
+    def running():
+        return sp.run(inspect, capture_output=True, timeout=5).stdout.strip() == b"true"
+
+    while True:
+        while not running():
+            time.sleep(2)
+        rc = sp.call(docker(container, "hc", "attach", tab, tty=True))
+        # hc can be unavailable (5) during recovery. Docker can signal the
+        # viewer (137/143) before inspect stops reporting the container as up.
+        if rc not in (5, 137, 143) and running():
+            return rc
+        time.sleep(2)
+
+
+def covered(row, tool):
+    if not row.get("keep"):
+        return False
+    for word in (row.get("resume") or {}).get("words", {}).values():
+        record = word.get("record")
+        if not record or record.get("gone_since") is not None:
+            continue
+        cmd = record["argv"]
+        if cmd[:2] == [BIN, "attach"]:
+            _, _, container, tab, guest_tool = cmd
+            if guest_tool != tool or not re.fullmatch("[0-9a-f]{64}", container):
+                return False
+            probe = docker(container, BIN, "check", tab, tool)
+            try:
+                return sp.run(probe, capture_output=True, timeout=5).returncode == 0
+            except (OSError, sp.TimeoutExpired):
+                return False
+        if cmd[:3] == [BIN, "exec", tool] or (cmd and Path(cmd[0]).name == tool):
+            return True
+    return False
+
+
+def check(target=None, expected=None):
+    live = json.loads(capture(HC, "ls", "--json"))["terminals"]
+    rows = registry() if live else {}
+    missing = False
+    for item in live:
+        address = item["address"]
+        if item["state"] != "live" or not re.fullmatch(r"t[0-9a-z]+", address):
+            continue
+        row = rows[address]
+        agent = item.get("agent")
+        tool = NAMES.get(agent, agent)
+        argv = row.get("argv") or [""]
+        if tool not in RESUME:
+            tool = Path(argv[0]).name
+            if tool == BIN and len(argv) > 4:
+                tool = argv[4]
+        if target == address:
+            return int(tool != expected or not covered(row, tool))
+        if not target and tool in RESUME and not covered(row, tool):
+            sys.stderr.write(f"{address} {tool} has no kept resume command\n")
+            missing = True
+    return int(missing or bool(target))
+
+
+if __name__ == "__main__":
+    mode, *args = sys.argv[1:] or [""]
+    try:
+        if mode == "check":
+            sys.exit(check(*args))
+        if mode == "exec" and args[0] in RESUME:
+            rearm(mode, *args)
+            os.execvp(args[0], args)
+        if mode == "docker":
+            sys.exit(guest(*args))
+        if mode == "attach":
+            sys.exit(attach(*args))
+        if mode not in RESUME:
+            sys.exit("Usage: herdr-resume docker CONTAINER CWD TOOL [ARGS...] | check")
+        if os.environ.get("HC_TERMINAL_ID"):
+            hook(mode, json.load(sys.stdin))
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        LookupError,
+        RuntimeError,
+        sp.SubprocessError,
+    ):
+        if mode not in RESUME:
+            sys.exit("Herdr: cannot inspect or resume this session")
+    if mode == "agy":
+        sys.stdout.write("{}\n")

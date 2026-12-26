@@ -1,5 +1,11 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 
+[doctor.checks.herdr-agent-resume]
+description = "Every live local agent terminal has a kept resume command"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else "$HOME/.local/bin/herdr-resume" check; fi'
+hint = "Apply the managed hooks, verify hook trust and use --keep for new agent tabs. See docs/harness-config.md for pc container launches."
+timeout = "30s"
+
 [doctor.checks.rsync-mkpath]
 description = "The rsync on PATH accepts --mkpath (3.2.3 or newer); macOS /usr/bin/rsync is openrsync 2.6.9 and copies nothing with it"
 os = "macos"

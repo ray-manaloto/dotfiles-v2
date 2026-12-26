@@ -124,6 +124,7 @@ exclude = ["*"]
 "~/.config/git/config" = { main_checkout = true }
 "~/.config/git/ignore" = { main_checkout = true }
 "~/.config/opencode/AGENTS.md" = { main_checkout = true }
+"~/.config/opencode/plugins/herdr-resume/tui.js" = { main_checkout = true }
 "~/.config/opencode/agents/verification-altitude-reviewer.md" = { main_checkout = true }
 "~/.config/opencode/opencode.json/common" = { source = "{{ mise_config_dir }}/assets/opencode/common.json", merge = true, permissions = "0600" }
 # Retired with the Savant review step (D250): plain `dot apply` leaves the link of a deleted entry dangling. The Claude
@@ -241,6 +242,9 @@ exclude = ["*"]
 "~/.local/bin/claude-where" = { main_checkout = true }
 "~/.local/bin/codex-hook-monitor" = { main_checkout = true }
 "~/.local/bin/dotfiles-sanctioned" = { main_checkout = true }
+"~/.local/bin/herdr-resume" = { source = "~/.gemini/config/hooks/herdr-resume.py", main_checkout = true, depends = [
+  "gemini-hooks",
+] }
 "~/.local/bin/openwiki-ingest" = { main_checkout = true }
 "~/.local/bin/shipkit-land-gh" = { main_checkout = true }
 "~/.local/bin/board" = { source = "{{ mise_config_dir }}/assets/board/vb-proxy-wrapper.sh", main_checkout = true }

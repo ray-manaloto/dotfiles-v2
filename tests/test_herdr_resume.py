@@ -1,0 +1,97 @@
+"""Recovery decisions with no live Herdr, client or Docker process."""
+
+import importlib.util
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+
+@pytest.fixture
+def resume():
+    script = (
+        Path(__file__).parents[1] / "unix/home/.gemini/config/hooks/herdr-resume.py"
+    )
+    spec = importlib.util.spec_from_file_location("herdr_resume", script)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "kept"),
+    [
+        (
+            "claude",
+            ["--name", "one two", "--permission-mode=plan", "hello"],
+            ["--name", "one two", "--permission-mode", "plan"],
+        ),
+        (
+            "codex",
+            [
+                "--no-daemon",
+                "-m",
+                "m",
+                "-c",
+                'model_reasoning_effort="high"',
+                "-c",
+                "private=value",
+                "prompt",
+                "--search",
+            ],
+            ["--no-daemon", "-m", "m", "-c", 'model_reasoning_effort="high"'],
+        ),
+        ("agy", ["--mode", "plan", "-i", "hello"], ["--mode", "plan"]),
+        ("opencode", ["--standalone", "-s", "previous"], ["--standalone"]),
+    ],
+)
+def test_keep_launch_choices_without_replaying_prompt_or_config(
+    resume, tool, args, kept
+):
+    assert list(resume.options(tool, args)) == kept
+
+
+def test_child_events_and_unrelated_pty_cannot_replace_parent(resume, monkeypatch):
+    monkeypatch.setenv("HC_TERMINAL_ID", "t1")
+    resume.registry = Mock(return_value={"t1": {"pid": 321, "keep": True}})
+    resume.capture = Mock(
+        side_effect=[json.dumps({"pid": 321, "argv": ["claude"]}), "1 pts/1"]
+    )
+    resume.os = SimpleNamespace(environ=resume.os.environ, getppid=lambda: 123)
+    resume.report = Mock()
+    resume.hook("claude", {"session_id": "child-id", "agent_id": "child"})
+    resume.hook("agy", {"conversationId": "child-id", "invocationNum": 1})
+    resume.registry.assert_not_called()
+    with pytest.raises(ValueError, match="owning terminal"):
+        resume.hook("claude", {"session_id": "parent-id"})
+    resume.report.assert_not_called()
+
+
+def test_reconnect_to_same_tab_across_docker_and_core_startup(resume):
+    # The viewer can be killed while inspect still says running. Exit 5 means
+    # the guest core is not ready. A deliberate detach must end the wrapper.
+    state = [b"true", b"false", b"true", b"true", b"true"]
+    run = Mock(side_effect=[SimpleNamespace(stdout=value) for value in state])
+    viewer = Mock(side_effect=[137, 5, 0])
+    resume.sp = SimpleNamespace(run=run, call=viewer)
+    resume.time = Mock()
+    resume.rearm = Mock()
+    cid = "a" * 64
+    assert resume.attach(cid, "t1", "codex") == 0
+    resume.rearm.assert_called_once_with("attach", cid, "t1", "codex")
+    assert viewer.call_count == 3
+    for call in viewer.call_args_list:
+        assert cid in call.args[0]
+        assert call.args[0][-3:] == ["hc", "attach", "t1"]
+
+
+def test_wrong_or_departed_owner_has_no_coverage(resume):
+    record = {"argv": ["herdr-resume", "exec", "codex", "resume", "session-id"]}
+    row = {"keep": True, "resume": {"words": {"1": {"record": record}}}}
+    assert resume.covered(row, "codex")
+    assert not resume.covered(row, "claude")
+    record["gone_since"] = 1
+    assert not resume.covered(row, "codex")
