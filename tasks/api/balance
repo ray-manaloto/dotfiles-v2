@@ -12,7 +12,7 @@
 set -euo pipefail
 
 want_json="${usage_json:-false}"
-console="https://platform.claude.com/settings/organization"
+console="https://platform.claude.com/settings/billing"
 
 # Failures print {"ok": false, "error": ...} under --json so a consumer can tell "no data" from "zero".
 fail() {

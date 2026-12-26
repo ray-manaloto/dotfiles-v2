@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 #MISE description="Read the OpenAI API credit balance and next expiry from the signed-in billing page through the browse extension (page text only)"
-#USAGE flag "--json" help="Print JSON: {ok: true, total_usd, next_expiry_usd, next_expiry_at, read_at} or {ok: false, error}"
+#USAGE flag "--json" help="Print JSON: {ok: true, total_usd, next_expiry_usd, next_expiry_at, auto_reload, grants, read_at} or {ok: false, error}"
 # OpenAI has no balance API for an individual account, and the billing page's own API call needs a bearer token, which
 # this task never reads. It opens one background tab on the billing overview in the owner's signed-in Chrome, takes the
 # visible page text (document.body.innerText) and parses it with lib/openai_balance.py, which fails closed. No cookie,
 # local storage or token is read and api.openai.com is never called. Nothing is read when Chrome is not running.
+# The credit grants page then lists each grant with its dates, because the overview does not tell free credit from
+# purchased credit. When that page cannot be read, `grants` is null and the balance is still reported.
 set -euo pipefail
 
 want_json="${usage_json:-false}"
@@ -58,6 +60,19 @@ JS
 # The app can still be redirecting when the tab reports loaded, which detaches browse mid-command; retry once.
 args="$(jq -cn --argjson t "${tab}" --arg e "${expr}" '{tab: $t, world: "main", expression: $e, timeout: 40000}')"
 out="$(browse eval --json "${args}" 2>/dev/null)" || out="$(browse eval --json "${args}" 2>/dev/null)" || fail "browse eval failed"
+read -r -d '' grants_expr <<'JS' || true
+for (let i = 0; ; i++) {
+    const text = document.body?.innerText ?? "";
+    if (/^[A-Z][a-z]{2} \d{2}, \d{4}\t/m.test(text) || i === 40) return { grants_url: location.origin + location.pathname, grants_text: text };
+    await new Promise(r => setTimeout(r, 500));
+}
+JS
+grants="{}"
+if browse navigate --json "$(jq -cn --argjson t "${tab}" --arg u "${page%/overview}/credit-grants" '{tab: $t, url: $u}')" >/dev/null 2>&1; then
+	grants="$(browse eval --json "$(jq -cn --argjson t "${tab}" --arg e "${grants_expr}" '{tab: $t, world: "main", expression: $e, timeout: 30000}')" 2>/dev/null)" || grants="{}"
+fi
+# An unreadable grants page leaves the fields out; the parser then reports grants: null.
+out="$(jq -cs '.[0] + (.[1] | {grants_url, grants_text})' <<<"${out}${grants}" 2>/dev/null || printf '%s' "${out}")"
 # Close the tab before reporting: a failed close must not read as a clean run (the EXIT trap stays as cleanup).
 browse tabs --json "{\"action\":\"close\",\"tab\":${tab}}" >/dev/null 2>&1 || fail "browse could not close the billing tab"
 tab=""

@@ -173,6 +173,87 @@
         }
       }
     },
+    "ApiAgentResponse": {
+      "type": "object",
+      "description": "api:agent output: one write-capable run in one worktree.",
+      "additionalProperties": false,
+      "required": [
+        "pool",
+        "model",
+        "worktree",
+        "dry_run",
+        "argv",
+        "timestamp",
+        "timestamp_unix_ns",
+        "errors",
+        "returns"
+      ],
+      "properties": {
+        "pool": {
+          "$ref": "api_ledger.schema.json#/$defs/ApiPool"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "worktree": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "argv": {
+          "type": "array",
+          "description": "The agent's argv without the sandbox rules and the prompt text.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApiRunnerUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "result_path": {
+          "type": ["string", "null"],
+          "description": "File that holds the agent's last answer.",
+          "default": null
+        },
+        "changed_files": {
+          "type": "array",
+          "description": "`git status --porcelain` lines after the run.",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "timestamp": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "timestamp_unix_ns": {
+          "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ApiRunnerErrorEntry"
+          }
+        },
+        "returns": {
+          "type": "array",
+          "items": {
+            "$ref": "common/envelope.schema.json#/$defs/ReturnEntry"
+          }
+        }
+      }
+    },
     "ApiRunnerEffort": {
       "type": "string",
       "description": "Closed effort levels accepted by the runner.",

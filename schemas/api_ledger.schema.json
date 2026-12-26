@@ -29,6 +29,8 @@
         "ERR_LEDGER_LOCKED",
         "ERR_CAP_UNSET",
         "ERR_CAP_EXCEEDED",
+        "ERR_CREDIT_UNKNOWN",
+        "ERR_CREDIT_EXCEEDED",
         "ERR_STOPPED",
         "ERR_COMMAND_FAILED"
       ]

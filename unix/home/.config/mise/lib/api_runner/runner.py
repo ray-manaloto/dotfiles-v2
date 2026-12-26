@@ -13,6 +13,7 @@ wrong pool):
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import orjson
+import psutil
 
 from dotfiles_py.generated.api_runner_schema import (
     ApiRunnerErrorCode,
@@ -118,6 +120,8 @@ def build_argv(spec: RunSpec, tools: Sequence[str] = REVIEW_TOOLS) -> list[str]:
         spec.effort.value,
         "--tools",
         ",".join(tools),
+        # Nobody answers a permission prompt here, so a write-capable run approves its own tools up front.
+        *(("--allowedTools", ",".join(tools)) if tools != REVIEW_TOOLS else ()),
         "--max-turns",
         str(spec.max_turns),
         "--max-budget-usd",
@@ -232,7 +236,7 @@ def _opt_int(value: object) -> int | None:
     return int(value) if isinstance(value, int) and value >= 0 else None
 
 
-SECRET_RE = re.compile(r"sk-ant-[A-Za-z0-9_-]+|fnox-placeholder-[A-Za-z0-9_-]+")
+SECRET_RE = re.compile(r"sk-[A-Za-z0-9_*-]+|fnox-placeholder-[A-Za-z0-9_-]+")
 
 
 def stderr_tail(path: Path, limit: int = 800) -> str | None:
@@ -244,16 +248,33 @@ def stderr_tail(path: Path, limit: int = 800) -> str | None:
     return SECRET_RE.sub("<redacted>", data) or None
 
 
+def kill_tree(proc: subprocess.Popen[bytes]) -> None:
+    """Kill the process and everything it started: behind a wrapper, `proc` is only the wrapper.
+
+    No session of its own, because `api:stop` signals the process group of the whole run.
+    """
+    try:
+        family = psutil.Process(proc.pid).children(recursive=True)
+    except psutil.Error:
+        family = []
+    proc.kill()
+    for child in family:
+        with contextlib.suppress(psutil.Error):
+            child.kill()
+
+
 def run(
     spec: RunSpec,
     prompt: str,
     parent_env: Mapping[str, str],
     *,
     popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
+    tools: Sequence[str] = REVIEW_TOOLS,
+    wrap: Sequence[str] = (),
 ) -> ApiRunnerRunResult:
     """Run claude, enforcing guards on the live event stream; never raises."""
     api_key_source: str | None = None
-    tools: list[str] = []
+    seen_tools: list[str] = []
     usage: ApiRunnerUsage | None = None
     result_text: str | None = None
     errors: list[ApiRunnerErrorEntry] = []
@@ -261,7 +282,7 @@ def run(
     def outcome() -> ApiRunnerRunResult:
         return ApiRunnerRunResult(
             api_key_source=api_key_source,
-            tools=tools,
+            tools=seen_tools,
             usage=usage,
             result_text=result_text,
             guard_errors=errors,
@@ -272,7 +293,8 @@ def run(
         config_dir = Path(spec.config_dir)
         config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         config_dir.chmod(0o700)
-        env = build_env(parent_env, config_dir)
+        # A wrapper (api:agent) starts fnox itself, which sets the key; the init event still proves which key was used.
+        env = dict(parent_env) if wrap else build_env(parent_env, config_dir)
     except RunnerError as exc:
         errors.append(exc.entry)
         return outcome()
@@ -300,7 +322,7 @@ def run(
     with stderr_fh:
         try:
             proc = popen(
-                build_argv(spec),
+                [*wrap, *build_argv(spec, tools)],
                 cwd=spec.cwd,
                 env=env,
                 stdin=subprocess.PIPE,
@@ -318,7 +340,7 @@ def run(
 
         def _expire() -> None:
             timed_out.set()
-            proc.kill()
+            kill_tree(proc)
 
         watchdog = threading.Timer(spec.timeout_sec, _expire)
         watchdog.daemon = True
@@ -335,7 +357,7 @@ def run(
                 if not isinstance(event, dict):
                     continue
                 if event.get("type") == "system" and event.get("subtype") == "init":
-                    api_key_source, tools = check_init(event, REVIEW_TOOLS)
+                    api_key_source, seen_tools = check_init(event, tools)
                     saw_init = True
                 elif event.get("type") == "result":
                     if not saw_init:
@@ -363,7 +385,7 @@ def run(
         finally:
             watchdog.cancel()
             if proc.poll() is None:
-                proc.kill()
+                kill_tree(proc)
             code = proc.wait()
 
     if timed_out.is_set():

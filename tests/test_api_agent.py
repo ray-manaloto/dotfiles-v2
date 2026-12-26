@@ -1,0 +1,135 @@
+"""Offline tests for `api:agent`: worktree check, budget meter and the sandbox rules. Stub agents spend nothing."""
+
+from __future__ import annotations
+
+import json
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import psutil
+import pytest
+
+from api_runner import agent
+from api_runner.runner import RunnerError
+
+
+def git(*args: object) -> None:
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.hooksPath=/dev/null"]  # fmt: skip
+    subprocess.run(["git", *ident, *map(str, args)], check=True, capture_output=True)
+
+
+@pytest.fixture
+def linked(tmp_path: Path) -> Path:
+    main, tree = tmp_path / "main", tmp_path / "tree"
+    git("init", "-q", main)
+    (main / "a.txt").write_text("a\n")
+    git("-C", main, "add", "a.txt")
+    git("-C", main, "commit", "-qm", "init")
+    git("-C", main, "worktree", "add", "-q", "-b", "wt", tree)
+    return tree
+
+
+def test_only_a_clean_linked_worktree_root_is_accepted(linked: Path) -> None:
+    root, common = agent.check_worktree(linked)
+    assert root == linked.resolve()
+    assert common == (linked.parent / "main/.git").resolve()
+    (linked / "sub").mkdir()
+    for wrong in (linked.parent / "main", linked / "sub", linked.parent, linked / "no"):
+        with pytest.raises(RunnerError):
+            agent.check_worktree(wrong)
+    (linked / "new.txt").write_text("x")
+    with pytest.raises(RunnerError, match="uncommitted"):
+        agent.check_worktree(linked)
+
+
+def step(cost: object, reason: str = "tool-calls") -> dict:
+    return {"type": "step_finish", "part": {"cost": cost, "reason": reason, "tokens": {"input": 10, "output": 2}}}  # fmt: skip
+
+
+def test_meter_stops_before_the_step_that_would_pass_the_budget() -> None:
+    meter = agent.Meter(1.0)
+    assert meter.feed(step(0.4)) is None
+    problem = meter.feed(step(0.4))
+    assert problem is not None and problem.code.value == "ERR_BUDGET_EXCEEDED"
+    last = agent.Meter(1.0)
+    assert last.feed(step(0.9, "stop")) is None  # finished: nothing follows
+    usage = last.usage(5)
+    assert usage is not None and (usage.total_cost_usd, usage.num_turns) == (0.9, 1)
+
+
+@pytest.mark.parametrize("cost", [0, None, "1", -1, float("nan")])
+def test_meter_refuses_a_step_without_a_cost(cost: object) -> None:
+    problem = agent.Meter(1.0).feed(step(cost))
+    assert problem is not None and problem.code.value == "ERR_MODEL_ERROR"
+
+
+def run_stub(tmp_path: Path, events: list[dict], tail: str = "", timeout: int = 20):
+    lines = "".join(f"print({json.dumps(json.dumps(e))}, flush=True)\n" for e in events)
+    stub = tmp_path / "stub.py"
+    stub.write_text(f"import sys, time\nsys.stdin.read()\n{lines}{tail}\n")
+    return agent.run_opencode(
+        [sys.executable, "-I", str(stub)], {}, tmp_path, "task", 1.0, timeout, tmp_path / "err.log"
+    )  # fmt: skip
+
+
+def test_opencode_run_reports_cost_answer_and_every_failure(tmp_path: Path) -> None:
+    text = {"type": "text", "part": {"text": "done"}}
+    good = run_stub(tmp_path, [step(0.1), text, step(0.2, "stop")])
+    assert good.guard_errors == [] and good.result_text == "done"
+    assert good.usage is not None and good.usage.total_cost_usd == pytest.approx(0.3)
+
+    def code(*args, **kw) -> str:
+        return run_stub(tmp_path, *args, **kw).guard_errors[0].code.value
+
+    assert code([step(0.1)]) == "ERR_COMMAND_FAILED"  # ended in the middle of its work
+    assert code([step(0.1, "stop")], "sys.exit(3)") == "ERR_COMMAND_FAILED"
+    assert code([step(0.1)], "time.sleep(30)", timeout=1) == "ERR_TIMEOUT"
+    assert code([step(0.6)], "time.sleep(30)") == "ERR_BUDGET_EXCEEDED"
+    key = "sk-" + "a" * 20
+    failed = run_stub(tmp_path, [{"type": "error", "error": {"message": f"bad {key}"}}])
+    assert failed.guard_errors[0].message == "OpenCode reported: bad <redacted>"
+
+
+def test_a_timeout_ends_the_whole_process_tree(tmp_path: Path) -> None:
+    argv = ["/bin/sh", "-c", "cat >/dev/null; sleep 30 & echo $! > pid; wait"]
+    start = time.monotonic()
+    result = agent.run_opencode(argv, {"PATH": "/usr/bin:/bin"}, tmp_path, "x", 1.0, 1, tmp_path / "err.log")  # fmt: skip
+    assert result.guard_errors[0].code.value == "ERR_TIMEOUT"
+    assert (
+        time.monotonic() - start < 10
+    )  # a surviving child would hold stdout open for 30 s
+    _, alive = psutil.wait_procs(
+        [psutil.Process(pid) for pid in [int((tmp_path / "pid").read_text())] if psutil.pid_exists(pid)], timeout=5
+    )  # fmt: skip
+    assert not alive
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the sandbox is macOS only")
+def test_sandbox_confines_files_and_network(linked: Path, tmp_path: Path) -> None:
+    root, common = agent.check_worktree(linked)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (tmp_path / "secret").write_text("x")
+    rules = agent.sandbox_profile(tmp_path, [root, run_dir], [common, Path(sys.base_prefix)], None)  # fmt: skip
+    proxy, other = agent.socket.create_server(("127.0.0.1", 0)), agent.socket.create_server(("127.0.0.1", 0))  # fmt: skip
+    ports = [s.getsockname()[1] for s in (proxy, other)]
+    connect = "exec 3<>/dev/tcp/127.0.0.1/{}"
+
+    def allowed(script: str) -> bool:
+        argv = ["/usr/bin/sandbox-exec", "-D", f"PROXY=localhost:{ports[0]}", "-p", rules, "/bin/bash", "-c", script]  # fmt: skip
+        env = {"HOME": str(run_dir), "PATH": "/usr/bin:/bin"}
+        return subprocess.run(argv, cwd=root, env=env, capture_output=True, timeout=20).returncode == 0  # fmt: skip
+
+    q = shlex.quote
+    with proxy, other:
+        assert allowed("echo x > new.txt")
+        assert allowed(f"echo x > {q(str(run_dir / 'f'))}")
+        assert allowed(connect.format(ports[0]))
+        assert not allowed(connect.format(ports[1]))
+        assert not allowed(f"cat {q(str(tmp_path / 'secret'))}")
+        assert not allowed(f"echo x > {q(str(tmp_path / 'f'))}")
+        assert not allowed(f"echo x > {q(str(common / 'hooks/f'))}")
+        assert not allowed("open -g -j -a Calculator")

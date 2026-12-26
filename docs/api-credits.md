@@ -1,23 +1,25 @@
 # API credits
 
 The owner's Claude, ChatGPT and Google AI plans each include a monthly API-credit grant. This page
-records what those credits cover, the owner's policy for spending them (decision D10,
-[#213](https://github.com/ray-manaloto/dotfiles-v2/issues/213), which refines D8,
-[#171](https://github.com/ray-manaloto/dotfiles-v2/issues/171)), and how to check a balance. Balances
+records what those credits cover, the owner's policy for spending them (decisions D335 and D336, which
+change D8, [#171](https://github.com/ray-manaloto/dotfiles-v2/issues/171), and D10,
+[#213](https://github.com/ray-manaloto/dotfiles-v2/issues/213)), and how to check a balance. Balances
 and per-run costs stay out of the repo.
 
-## Policy (D10)
+## Policy (D335, D336)
 
-- Each credit pool gets a standing monthly cap. A run under its pool's cap needs no separate owner
-  approval if it is read-only or advisory, appears in that pool's ledger, and can be stopped.
-- Write-capable coding agents run on subscriptions, not credits.
-- Do not spend credits just because a grant is about to expire.
-- Roll out in this order:
+- Agents may use all of the credit that the plans include, as long as there is useful work for it. No run
+  needs its own approval, but every run has a budget, appears in its pool's ledger and can be stopped.
+- Credit is never bought. Purchased credit never counts as usable, and automatic top-up stays off.
+- Credit may pay for reviews, research and code. An agent writes only in its own worktree; the lead merges.
+- Code of private repositories goes only to providers that the owner has approved for it.
+- Rolled out so far, and what is left:
   1. [#139](https://github.com/ray-manaloto/dotfiles-v2/issues/139): a per-pool ledger, a monthly cap
      and `api:stop` (shipped; see [Ledger, caps and stopping](#ledger-caps-and-stopping)).
   2. Anthropic Message Batches for read-only bulk work: KB drafts, transcript mining, eval sweeps.
   3. Ended: the OpenAI triage and autofix pilot went away with our OpenAI review (D259).
   4. A capped Gemini API key, after the owner claims the Google developer credits.
+  5. Coding agents on Anthropic and OpenAI credit: [`api:agent`](#a-coding-agent-on-credit).
 
 ## What each pool covers
 
@@ -43,8 +45,10 @@ Completions, the Agents SDK and Decisions. The help article excludes one use:
 
 > This benefit does not cover Codex usage through API keys.
 
-This means `codex exec`, or `openai/codex-action`, running on an API key. `mise run api:code` (the
-Agents SDK on Responses) is covered.
+This means `codex exec`, or `openai/codex-action`, running on an API key. The credit covers "paid API
+Platform usage billed to the linked organization", so OpenCode on the Responses API (`api:agent`) and the
+Agents SDK on Responses (`api:code`) are covered. Neither page names other tools. When the free credit is
+used up, requests go on against purchased credit if there is any, so our own limit has to stop them.
 [Help Center](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions) ·
 [Developer guide](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)
 
@@ -69,15 +73,23 @@ relying on them.
 
 ## Ledger, caps and stopping
 
-Every local paid run goes through one admission path, `mise run api:run`. `api:review` and `api:code`
-call it for you. Any other paid script, such as a batch job or a one-off research run, has to be
+Every local paid run goes through one admission path, `mise run api:run`. `api:agent`, `api:review`
+and `api:code` call it for you. Any other paid script, such as a batch job or a one-off research run, has to be
 started through it:
 
 ```sh
 mise run api:run --pool anthropic --budget-usd 5 --label kb-drafts -- python3 -I -B batch.py
 ```
 
-- **Caps.** `unix/home/.config/mise/assets/api/caps.toml` sets each pool's standing monthly cap in USD.
+- **Free credit.** For `anthropic` and `openai` the limit is what is left of the plan's own grants: the
+  last balance reading (see [Checking a balance](#checking-a-balance)), without expired and purchased credit,
+  less every run that our ledger settled after the reading or still holds. Costs up to an hour before the
+  reading also count, because a bill can lag. A run is refused when its budget does not fit, and when the
+  reading is missing, older than 48 hours or unreadable, or shows automatic top-up on. The reading
+  exists only on the Mac host, so these two pools can be spent only there for now. OpenAI's page does not
+  name the kind of a grant; one that lasts more than 35 days counts as purchased.
+- **Caps.** `unix/home/.config/mise/assets/api/caps.toml` sets each pool's upper bound per calendar month in
+  USD, two monthly grants for `anthropic` and `openai`. `google` has no balance reader, so its cap is the limit.
   `0` turns a pool off, and a missing or invalid file refuses every run. Only the owner changes it.
   Each checkout reads its own copy while the ledger is per machine, so a cap change is a reviewed
   commit like any other.
@@ -92,7 +104,7 @@ mise run api:run --pool anthropic --budget-usd 5 --label kb-drafts -- python3 -I
   cap too. Moving a group to another pool drops its earlier spend from the group total, so change a
   group's pool only at a month boundary.
 - **Admission.** Under one file lock, `api:run` reserves the whole `--budget-usd` in that pool's
-  ledger for the current UTC month. It refuses the run if the reservation would pass the cap, if
+  ledger for the current UTC month. It refuses the run if the reservation would pass the free credit or the cap, if
   `api:stop` is in effect, or if the ledger is locked, unreadable or corrupt.
 - **Settlement.** A child can write its real cost as `{"usd": N}` to `$API_LEDGER_SETTLE_FILE`; it
   is taken as-is only when the child exits 0. `api:review` does this when `claude -p` reports a
@@ -118,6 +130,30 @@ mise run api:run --pool anthropic --budget-usd 5 --label kb-drafts -- python3 -I
 The ledger lives under `$XDG_STATE_HOME/dotfiles-v2/api-ledger/` on each machine. It does not see
 runs on other hosts. Bound those with each provider's project budget or spend limit.
 
+## A coding agent on credit
+
+`mise run api:agent` runs one write-capable agent in one worktree:
+
+```sh
+mise run api:agent --pool openai --worktree ../my-task --prompt-file task.txt --max-budget-usd 3
+```
+
+- **Agents.** `--pool anthropic` runs `claude -p` with the same guards as `api:review`. `--pool openai` runs
+  OpenCode on the Responses API.
+- **Worktree.** It has to be the root of a clean, linked git worktree. The agent leaves its changes
+  uncommitted; review, test and commit them yourself.
+- **Containment.** The agent runs behind a strict fnox proxy, inside a macOS sandbox. It can write only the
+  worktree and its own run folder, cannot read the rest of your home folder, and reaches nothing but the
+  provider's API. So it cannot fetch packages, push, or use your logins. In its shell, `mktemp` fails; `$TMPDIR` works.
+  fnox's own sandbox is not used, because on macOS it can open either no local port or all of them, and
+  OpenCode needs one.
+- **Budget.** `--max-budget-usd` (at most 25) is reserved first. Claude stops itself at the budget. OpenCode has no such
+  limit, so the task adds up the cost that OpenCode reports for each step and stops it before the next step of the same
+  size would pass the budget. A step without a cost stops the run.
+- **Output.** `--json` prints the cost, the changed files and the path of the answer.
+
+`api:code` (see [responses-coding-profile.md](responses-coding-profile.md)) stays for edits to a fixed list of files.
+
 ## Checking a balance
 
 - **Anthropic:** run `mise run api:balance`. It reads the Console balance and expiry through the browse
@@ -125,9 +161,10 @@ runs on other hosts. Bound those with each provider's project budget or spend li
   (see #172).
 - **OpenAI:** run `mise run api:openai-balance [--json]`. It opens a background tab on the signed-in
   billing overview (`platform.openai.com/settings/organization/billing/overview`) through the browse
-  extension, reads only the visible page text and closes the tab. It reads no cookie, local storage or
+  extension, then the credit grants page, reads only the visible page text and closes the tab. It reads no cookie, local storage or
   bearer token and never calls `api.openai.com`. `--json` prints `{ok: true, total_usd, next_expiry_usd,
-  next_expiry_at, read_at}` (`next_expiry_at` is a `YYYY-MM-DD` date; the two expiry fields are `null` only
+  next_expiry_at, auto_reload, grants, read_at}` (`grants` lists every grant with its dates; it and `auto_reload` are
+  `null` when they cannot be read; `next_expiry_at` is a `YYYY-MM-DD` date; the two expiry fields are `null` only
   for a zero or negative balance) or `{ok: false, error}` with exit status 1. It fails closed on a sign-in page, a layout
   that does not match, or more than one candidate number, and reads nothing when Chrome is not running.
   The Mac host is the only place it runs: a guest without the browse CLI exits 1 with
@@ -135,13 +172,13 @@ runs on other hosts. Bound those with each provider's project budget or spend li
 - **Google:** open the Cloud Billing report for the project linked to the credits.
 
 `mise run env:quota` shows the Anthropic and OpenAI credit in a list of its own (`credits` in `--json`), from the two files
-that the daily job writes. It never opens a browser, and never adds a credit to a subscription. *Usable* is the smaller of
-the credit left and what our monthly cap leaves; both are shown. A reading older than 48 hours, or none, is unknown, so
-every machine but the Mac host shows unknown. OpenAI names the day of an expiry, not the hour, so that credit stops counting
-when the day begins (UTC). What was spent after the reading is not subtracted: look at its age.
+that the daily job writes. It never opens a browser, and never adds a credit to a subscription. *Usable* is what `api:run`
+would allow: the smaller of the free credit left, less what our ledger spent since the reading, and what our monthly cap
+leaves. A reading older than 48 hours, or none, is unknown, so every machine but the Mac host shows unknown. OpenAI names
+the day of an expiry, not the hour, so that credit stops counting when the day begins (UTC).
 
 ## Notes
 
-- Before a live run, make sure auto-reload is off and no purchased credit is waiting, so that a run stops
-  at zero instead of charging a card.
+- The API keys for these runs expire. "Invalid API key" or "Your API key has expired" means that the owner has to make a new
+  one and store it with `mise run secret:set --replace` as `ANTHROPIC_RUNNER_API_KEY` or `OPENAI_CODING_API_KEY`.
 - Run hk and `git commit` outside the api-credit proxy. Its strict egress blocks hk's preset fetch.
