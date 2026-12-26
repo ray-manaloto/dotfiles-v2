@@ -260,9 +260,13 @@ These are credential-delivery mechanisms; the rules an agent follows are the sam
   `git credential fill` does not return.
 - **Claude:** `CLAUDE_CODE_OAUTH_TOKEN` comes from `claude-oauth-token`; `claude auth status` shows
   `oauth_token`. Never pass `--bare`, which skips OAuth.
-- **agy:** `agy-oauth-token` is a seed (`docs/secrets.md`): it is copied to `~/.gemini/antigravity-cli/antigravity-oauth-token`
-  only when the guest has none or the seed changed, and the guest's refreshed copy, conversation databases,
-  settings, and `brain/` artifacts then live on the project's labelled `-agy` volume.
+- **agy:** `agy-oauth-token` is a seed (`docs/secrets.md`, D324): `agents:secrets-write` writes it for every
+  `proj-*` guest just like `dotfiles-v2` and the VM, `env.sh` exports `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`
+  and copies the seed atomically to `~/.gemini/antigravity-cli/antigravity-oauth-token` only when the guest
+  has none or the seed changed (moving any leftover `antigravity-oauth-token-unified-session` and
+  `antigravity-oauth-token-unified` aside to `*.pre-seed` so the seeded file wins), and the guest's refreshed
+  copy, conversation databases, settings, and `brain/` artifacts live on the project's labelled `-agy` volume.
+  The `agy-login` row in `native-health` (`agy login --status`) turns red whenever a guest is signed out.
   Older guests with this directory in their writable layer are retained for operator migration.
 - Details of the host side: [secrets.md](secrets.md). <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 

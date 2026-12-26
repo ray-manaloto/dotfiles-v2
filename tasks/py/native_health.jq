@@ -69,6 +69,10 @@ def agy_source:
   else [.[] | select(.source == "claude-code" and .name != "skills")
     | select(.name as $n | $declared[0].agy.plugins | has($n)) | "\(.name)=from-claude-code"] end;
 
+# Never return the address from stdout: only judge whether agy reported a sign-in.
+def agy_login:
+  when(test("(?m)^Signed in as [^[:space:]]+( \\([^)]+\\))?\\.?$") | not; "unrecognised-output");
+
 # With exit code 0, OpenCode leaves out a config file it cannot parse and shows one with wrong types as empty.
 def opencode_config:
   [.[] | select(.type == "document" and (.path // "" | endswith("/opencode/opencode.json")))] as $managed

@@ -946,7 +946,7 @@ up_pc() {
 	local apt_mirror_image
 	guest_run_flags pc "${ts_hostname}" || return 1
 	if [[ -n ${project_repo} ]]; then
-		project_args=(--label "io.dotfiles-v2.project=${project_repo}" -e DOTFILES_AGY_GUEST_LOGIN=1)
+		project_args=(--label "io.dotfiles-v2.project=${project_repo}")
 		local spec suffix destination
 		for spec in workspace:/workspace project:/project build:/build board:/home/dev/.config/board \
 			claude:/home/dev/.claude codex:/home/dev/.codex opencode:/home/dev/.local/share/opencode \
