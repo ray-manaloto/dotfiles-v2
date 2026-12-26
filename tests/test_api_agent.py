@@ -91,6 +91,8 @@ def test_opencode_run_reports_cost_answer_and_every_failure(tmp_path: Path) -> N
     key = "sk-" + "a" * 20
     failed = run_stub(tmp_path, [{"type": "error", "error": {"message": f"bad {key}"}}])
     assert failed.guard_errors[0].message == "OpenCode reported: bad <redacted>"
+    expired = {"message": "Your API key has expired. Create a new API key to continue."}
+    assert code([{"type": "error", "error": expired}]) == "ERR_KEY_REJECTED"
 
 
 def test_a_timeout_ends_the_whole_process_tree(tmp_path: Path) -> None:

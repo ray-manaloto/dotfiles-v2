@@ -179,6 +179,8 @@ the day of an expiry, not the hour, so that credit stops counting when the day b
 
 ## Notes
 
-- The API keys for these runs expire. "Invalid API key" or "Your API key has expired" means that the owner has to make a new
-  one and store it with `mise run secret:set --replace` as `ANTHROPIC_RUNNER_API_KEY` or `OPENAI_CODING_API_KEY`.
+- `ERR_KEY_REJECTED` means that the provider refused the API key: it expired, was revoked or is wrong. Only the owner can
+  replace it. `ANTHROPIC_RUNNER_API_KEY` and `OPENAI_CODING_API_KEY` in `dotfiles/dev_personal` are references to
+  `dotfiles/pc`, and `secret:set --replace` refuses to overwrite a reference. So the owner stores the new key in their own terminal:
+  `pbpaste | mise run secret:set --replace --owner --project dotfiles --config pc <name>`.
 - Run hk and `git commit` outside the api-credit proxy. Its strict egress blocks hk's preset fetch.

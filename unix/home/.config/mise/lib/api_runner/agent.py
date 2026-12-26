@@ -31,10 +31,12 @@ from pydantic import ValidationError
 from api_runner.cli import report_cost, resolve_state_dir
 from api_runner.runner import (
     FORCED_ENV,
+    KEY_REJECTED_RE,
     SECRET_RE,
     RunnerError,
     RunSpec,
     build_argv,
+    key_rejected,
     kill_tree,
     resolve_claude_bin,
     run,
@@ -226,7 +228,7 @@ class Meter:
     def __init__(self, budget_usd: float) -> None:
         self.budget = budget_usd
         self.cost = 0.0
-        self.steps = self.input = self.output = 0
+        self.steps = self.input = self.output = self.cached = self.written = 0
         self.text: str | None = None
         self.finished = False
 
@@ -235,6 +237,8 @@ class Meter:
         if kind == "text":
             self.text = str(part.get("text") or "")
         elif kind == "error":
+            if KEY_REJECTED_RE.search(_error_text(event)):
+                return key_rejected("OpenAI")
             return ApiRunnerErrorEntry(
                 code=ApiRunnerErrorCode.ERR_MODEL_ERROR,
                 message=f"OpenCode reported: {_error_text(event)}",
@@ -244,6 +248,9 @@ class Meter:
             self.steps += 1
             self.input += int(tokens.get("input") or 0)
             self.output += int(tokens.get("output") or 0)
+            cache = tokens.get("cache") or {}
+            self.cached += int(cache.get("read") or 0)
+            self.written += int(cache.get("write") or 0)
             self.finished = part.get("reason") == "stop"
             if not isinstance(cost, int | float) or not cost > 0:
                 return ApiRunnerErrorEntry(
@@ -268,6 +275,8 @@ class Meter:
             duration_ms=duration_ms,
             input_tokens=self.input,
             output_tokens=self.output,
+            cache_read_input_tokens=self.cached,
+            cache_creation_input_tokens=self.written,
         )
 
 

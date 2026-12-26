@@ -184,6 +184,21 @@ def check_init(
     return str(source), tools
 
 
+# Anthropic calls an expired key "invalid"; OpenAI says "expired" or "incorrect".
+KEY_REJECTED_RE = re.compile(
+    r"api[ -]key.{0,20}(expired|invalid|incorrect|revoked)|(expired|invalid|incorrect|revoked).{0,12}api[ -]key",
+    re.IGNORECASE,
+)
+
+
+def key_rejected(provider: str) -> ApiRunnerErrorEntry:
+    return ApiRunnerErrorEntry(
+        code=ApiRunnerErrorCode.ERR_KEY_REJECTED,
+        message=f"{provider} refused the API key: it expired, was revoked or is wrong. "
+        'Only the owner can replace it; see "Checking a balance" in docs/api-credits.md',
+    )
+
+
 def parse_result(
     event: Mapping[str, Any],
 ) -> tuple[ApiRunnerUsage, str | None, ApiRunnerErrorEntry | None]:
@@ -214,6 +229,8 @@ def parse_result(
         error = ApiRunnerErrorEntry(
             code=ApiRunnerErrorCode.ERR_MAX_TURNS, message=subtype
         )
+    elif event.get("is_error") and KEY_REJECTED_RE.search(str(text)[:200]):
+        error = key_rejected("Anthropic")
     elif event.get("is_error") or subtype != "success":
         error = ApiRunnerErrorEntry(
             code=ApiRunnerErrorCode.ERR_MODEL_ERROR,
