@@ -293,6 +293,11 @@ if apply:
                     version = row["version"]
                     if not isinstance(version, str) or not version or version.startswith("-"):
                         raise ValueError(f"invalid mise version for {tool}")
+                    # Installs of one version from different lockfiles share `version`; only the folder name
+                    # (`7.0.2~aube~<digest>`) names one of them to `mise uninstall` (#1482).
+                    folder = Path(row["install_path"]).name
+                    if folder.startswith((f"{version}~aube~", f"{version}~uv~")):
+                        version = folder
                     partial.append((f"{tool}@{version}", Path(row["install_path"])))
         except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError) as exc:
             # The reference check could not run: prune nothing, and the run fails rather than pass as clean.
