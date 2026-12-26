@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #MISE description="Upgrade the Homebrew packages that [bootstrap.packages] declares on the Mac host, through mise; never anything else in the prefix"
-#USAGE flag "--apply" help="Upgrade them (default: preview only)"
+#MISE lock="dotfiles-brew-packages"
+#USAGE flag "--apply" help="Upgrade, retry any pending monit restart and check linkage after an upgrade (default: preview only)"
 #USAGE flag "--scheduled" help="The maintenance:daily step: like --apply, but an upgrade that must wait (offline, refused, broken off) exits 0; the doctor row brew-packages-current goes red when that lasts"
-#USAGE flag "--check" help="Doctor row brew-packages-current: fail when a formula has lost a library that it loads, or the declared packages were last seen current more than 3 days ago and still are not"
+#USAGE flag "--check" help="Doctor row brew-packages-current: fail on a pending monit restart, lost library, incomplete linkage check or packages still behind after 3 days"
 # `latest` accepts any installed version, so a declaration alone never upgrades (#1453). See docs/mise-services.md.
 set -euo pipefail
 
@@ -38,16 +39,65 @@ is_current() {
 	touch "${current}"
 }
 
-if [[ ${usage_check:-false} == true ]]; then
-	# Homebrew's own check for a library that a formula loads and that is gone, for example after an upgrade. Its exit code
-	# also counts undeclared dependencies, so only the lines for lost libraries matter, and no answer is a failure.
+check_linkage() {
+	local links lost status=0
 	# HOMEBREW_DEVELOPER for this one call: without it, brew linkage turns Homebrew's developer mode on for good.
-	links="$(HOMEBREW_DEVELOPER=1 HOMEBREW_NO_AUTO_UPDATE=1 "${prefix}/bin/brew" linkage --test 2>&1 </dev/null || true)"
-	lost="$(awk '/^==> /{k=$3} /^[^ ]/{on=/^(Missing libraries|Broken dependencies):/} on && /^ /{print k " loads" $0}' <<<"${links}")"
-	if [[ -n ${lost} || ${links} != *"Checking git linkage"* || ${links} == *Error:* ]]; then
-		printf 'brew-packages-current: lost libraries, or no answer from brew linkage (docs/mise-services.md):\n%s\n' "${lost:-${links}}" >&2
-		exit 1
+	links="$(HOMEBREW_DEVELOPER=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_COLOR=1 "${prefix}/bin/brew" linkage --test 2>&1 </dev/null)" || status=$?
+	# Homebrew also returns 1 for dependency notes. A signal can leave plausible output up to the point it stopped.
+	if ! lost="$(awk -v status="${status}" '
+		/^==> / { keg = $3 }
+		/^==> Checking git linkage$/ { git = 1 }
+		/Error:/ { error = 1 }
+		/^[^ ]/ {
+			missing = /^(Missing libraries|Broken dependencies):/
+			if (missing) broken = 1
+			advisory = /^((Undeclared|Indirect) dependencies with linkage|Unwanted system libraries|Conflicting libraries|Unexpected linkage for no_linkage dependencies):/
+		}
+		missing && /^ / { print keg " loads" $0 }
+		advisory && /^ / { note = 1 }
+		END { if (!git || error || broken || status > 1 || (status == 1 && !note)) exit 1 }
+	' <<<"${links}")"; then
+		printf 'brew-packages-current: lost libraries or incomplete brew linkage (exit %s, docs/mise-services.md):\n%s\n' "${status}" "${lost:-${links}}" >&2
+		return 1
 	fi
+}
+
+# A changed opt link means launchd may still be running the previous monit. Keep the old target across runs,
+# independently of the package freshness stamp. The task lock keeps a second apply from replacing it.
+restart_from="${current%/*}/monit-restart-from"
+applying=false
+monit_target() {
+	readlink "${prefix}/opt/monit" || {
+		echo "host:packages: cannot read the monit link; check the installation with mise run host:services --apply-files" >&2
+		return 1
+	}
+}
+
+restart_monit() {
+	local before after
+	[[ -e ${restart_from} || -L ${restart_from} ]] || return 0
+	if [[ ! -f ${restart_from} || -L ${restart_from} ]]; then
+		echo "host:packages: invalid monit restart marker" >&2
+		return 1
+	fi
+	before="$(cat "${restart_from}")" || return 1
+	after="$(monit_target)" || return 1
+	if [[ ${after} != "${before}" ]]; then
+		# kickstart -k can stop the old process. Once attempted, even rolling the link back needs a restart.
+		if [[ ${applying} == true ]]; then : >"${restart_from}" || return 1; fi
+		if [[ ${applying} != true ]] || ! launchctl kickstart -k "gui/$(id -u)/dev.mise.monit"; then
+			echo "host:packages: monit restart pending; retry with mise run host:packages --apply" >&2
+			return 1
+		fi
+	fi
+	if [[ ${applying} == true ]]; then rm "${restart_from}"; fi
+}
+
+if [[ ${usage_check:-false} == true ]]; then
+	rc=0
+	restart_monit || rc=1
+	check_linkage || rc=1
+	((rc == 0)) || exit 1
 	[[ -e ${current} ]] || touch "${current}"
 	# Apple's find: GNU find, which may come first on PATH, has no hours.
 	[[ -n "$(/usr/bin/find "${current}" -mtime +72h)" ]] || exit 0
@@ -56,12 +106,15 @@ if [[ ${usage_check:-false} == true ]]; then
 	exit 1
 fi
 
+# Retry even when the new plan has nothing to upgrade.
+if [[ ${usage_apply:-false} == true || ${usage_scheduled:-false} == true ]]; then applying=true; fi
+restart_monit
 if is_current; then
 	echo "host:packages: every declared package is current"
 	exit 0
 fi
 printf '%s\n' "${plan}"
-[[ ${usage_apply:-false} == true || ${usage_scheduled:-false} == true ]] || exit 0
+[[ ${applying} == true ]] || exit 0
 
 # Only bottles, and never a formula that `brew pin` holds (the C++ toolchain, #275): mise does not look at pins when it
 # pours. Any other line (a source build, a warning, an error) stops the run as well.
@@ -79,11 +132,13 @@ done <<<"${plan}"
 # can leave some formulae upgraded, so monit is looked at in any case.
 rc=0
 failed=false
-monit="$(readlink "${prefix}/opt/monit" || true)"
+# Save before mise can change the link, even if the task is interrupted before it can check again.
+monit_target >"${MISE_CACHE_DIR}/monit-before"
+mv "${MISE_CACHE_DIR}/monit-before" "${restart_from}"
 HOMEBREW_NO_INSTALL_CLEANUP=1 mise -C ~ bootstrap packages upgrade --manager brew --yes </dev/null || failed=true
 
-# launchd keeps the old monit running until it is restarted.
-[[ "$(readlink "${prefix}/opt/monit" || true)" == "${monit}" ]] || launchctl kickstart -k "gui/$(id -u)/dev.mise.monit" || rc=1
+restart_monit || rc=1
+if [[ ${usage_apply:-false} == true ]]; then check_linkage || rc=1; fi
 if [[ ${failed} == true ]] || ! is_current; then
 	printf 'host:packages: not everything was upgraded; the last plan was:\n%s\n' "${plan}" >&2
 	[[ ${usage_scheduled:-false} == true ]] || rc=1
