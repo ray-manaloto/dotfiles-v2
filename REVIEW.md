@@ -17,12 +17,22 @@ Report everything else as a nit. That includes doc wording, naming, structure, a
 
 ## Which Important findings are blockers
 
-A blocker stops the push. Keep its severity Important and start its summary with `BLOCKER: `. Mark a finding only when both are true:
+A blocker stops the push. Give it severity Important and start its summary with `BLOCKER: `. There are two kinds. Most reviews have none; when unsure, leave the mark out.
+
+**Costly or hidden harm.** Mark a finding only when both are true:
 
 - **The trigger is normal use:** a command, machine or input we have today reaches it. A race, an odd setting, or a stalled network, full disk or other second failure is not normal use.
 - **The harm is costly or hard to notice:** data or settings are lost or overwritten, a secret or private path leaks, an unattended agent gets wider rights, a command hangs, or a gate lets everything through.
 
-An uncommon input can make a finding Important, never a blocker. A failure that is loud and loses nothing is not a blocker. Most reviews have none; when unsure, leave the mark out.
+An uncommon input can make a finding Important, never a blocker. A failure that is loud and loses nothing is not a blocker, with one exception:
+
+**A GitHub job that is proven to fail.** Mark a finding when the diff makes a required check or a scheduled workflow fail on every run. Read the workflow file first. The summary must name all three:
+
+- the workflow, the job and the step that fails;
+- a command that shows the failure (name it; you don't have to run it);
+- why every run of that job hits it.
+
+If one of the three is missing, it is not a blocker. Neither is a failure that is flaky, slow, caused by the network, or only probable.
 
 ## Do not report
 
