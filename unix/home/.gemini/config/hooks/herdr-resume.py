@@ -16,6 +16,7 @@ HOME = Path.home()
 STATE = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state")
 HC = HOME / ".local/bin/hc"
 BIN = "herdr-resume"
+RECOVERY_SECONDS = 120
 PAID = ["mise", "run", "--global", "--raw", "--quiet", "opencode:paid"]
 RESUME = {
     "claude": "--resume",
@@ -72,8 +73,8 @@ def launch(args):
     return args
 
 
-def capture(*argv):
-    return sp.check_output(argv, text=True, stderr=sp.DEVNULL, timeout=4).strip()
+def capture(*argv, timeout=4):
+    return sp.check_output(argv, text=True, stderr=sp.DEVNULL, timeout=timeout).strip()
 
 
 def registry():
@@ -145,34 +146,86 @@ def docker(container, *cmd, tty=False):
     return [*prefix, container, "bash", "-lc", 'exec "$@"', "bash", *cmd]
 
 
+def remaining(deadline, limit):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        sys.exit("Herdr: timed out waiting for the original container or guest tab")
+    return min(left, limit)
+
+
+def inspect(container, deadline, field):
+    cmd = ["docker", "inspect", "--type=container", "--format={{." + field + "}}"]
+    try:
+        result = sp.run(
+            [*cmd, "--", container], capture_output=True, timeout=remaining(deadline, 5)
+        )
+    except sp.TimeoutExpired:
+        return None
+    if result.returncode:
+        if b"no such container" in result.stderr.lower():
+            sys.exit("Herdr: the original container was removed. Start a new tab.")
+        return None
+    return result.stdout.strip().decode()
+
+
+def running(container, deadline):
+    return inspect(container, deadline, "State.Running") == "true"
+
+
 def guest(container, cwd, tool, *args):
     # A disconnected docker exec does not end its program. Keep the actual
     # agent in the guest's Herdr so a host-only restart just reattaches.
     if tool not in RESUME or not os.environ.get("OSC7577_TOKEN"):
         sys.exit("Start a supported agent in a kept Herdr terminal")
-    inspect = ["docker", "inspect", "--type=container", "--format={{.Id}}"]
-    container = capture(*inspect, "--", container)
-    run = ["hc", "run", "--keep", "--no-parent", "--bg", "--json", "--cwd", cwd]
-    tab = json.loads(capture(*docker(container, *run, "--", tool, *args)))["address"]
-    return attach(container, tab, tool)
+    deadline = time.monotonic() + RECOVERY_SECONDS
 
-
-def attach(container, tab, tool):
-    rearm("attach", container, tab, tool)
-    inspect = ["docker", "inspect", "--format={{.State.Running}}", container]
-
-    def running():
-        return sp.run(inspect, capture_output=True, timeout=5).stdout.strip() == b"true"
-
+    while not (cid := inspect(container, deadline, "Id")):
+        time.sleep(remaining(deadline, 2))
+    name = "resume-" + os.urandom(10).hex()
+    cmd = [
+        "hc",
+        "run",
+        "--name",
+        name,
+        "--keep",
+        "--no-parent",
+        "--bg",
+        "--json",
+        "--cwd",
+        cwd,
+        "--",
+        tool,
+        *args,
+    ]
     while True:
-        while not running():
-            time.sleep(2)
-        rc = sp.call(docker(container, "hc", "attach", tab, tty=True))
-        # hc can be unavailable (5) during recovery. Docker can signal the
-        # viewer (137/143) before inspect stops reporting the container as up.
-        if rc not in (5, 137, 143) and running():
-            return rc
-        time.sleep(2)
+        if running(cid, deadline):
+            try:
+                reply = capture(*docker(cid, *cmd), timeout=remaining(deadline, 15))
+            except (sp.TimeoutExpired, sp.CalledProcessError):
+                # A lost reply can mean the agent is already live. Never run it twice.
+                cmd = ["hc", "get", name, "--json"]
+            else:
+                return attach(cid, json.loads(reply)["address"], tool, deadline)
+        time.sleep(remaining(deadline, 2))
+
+
+def attach(container, tab, tool, deadline=None):
+    rearm("attach", container, tab, tool)
+    if deadline is None:
+        deadline = time.monotonic() + RECOVERY_SECONDS
+    while True:
+        if running(container, deadline):
+            # Only waiting for recovery uses the budget. An attached TUI can run for days.
+            started = time.monotonic()
+            rc = sp.call(
+                docker(container, "hc", "attach", tab, tty=True), stderr=sp.DEVNULL
+            )
+            deadline += time.monotonic() - started
+            # A closed, missing, finished or cancelled tab ends the wrapper.
+            # Docker can fail while inspect still reports a running container.
+            if rc in (0, 3, 11, 130) and running(container, deadline):
+                return rc
+        time.sleep(remaining(deadline, 2))
 
 
 def covered(row, tool):
