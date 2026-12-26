@@ -225,7 +225,7 @@ class _Host:
         if argv[:2] == ["docker", "inspect"]:
             return 0, "false"
         if argv[:3] == ["docker", "container", "inspect"]:
-            return 0, "0"  # no exec session
+            return 0, "[null,null,null]"  # no exec session
         return 0, ""
 
 
@@ -1176,18 +1176,46 @@ def test_the_doctor_row_shows_the_pause(monkeypatch, tmp_path, last, running, re
         assert any(HELD in line for line in found)
 
 
+# Read on pc with `docker inspect` and `/exec/<id>/json`: pc-hub-caddy's health check, and an agent's `docker exec`.
+HEALTH_TEST = "wget -qO- http://127.0.0.1:8880/healthz >/dev/null || exit 1"
+HEALTHCHECK = {"Test": ["CMD-SHELL", HEALTH_TEST], "Interval": 30000000000}
+
+
+def _exec(entrypoint, *arguments, exit_code=None):
+    return {
+        "Running": exit_code is None,
+        "ExitCode": exit_code,
+        "ProcessConfig": {
+            "tty": False,
+            "entrypoint": entrypoint,
+            "arguments": list(arguments),
+            "privileged": False,
+        },
+    }
+
+
+HEALTH_EXEC = _exec("/bin/sh", "-c", HEALTH_TEST)
+SESSION_EXEC = _exec("mise", "doctor", "project", "--json")
+
+
 class _Guests:
     """Docker's answers about the guests `alpha` and `beta`; `top` fails without a pid column, as the real one does."""
 
     def __init__(self, inner):
         self.inner, self.execs, self.procs, self.broken = inner, {}, {}, set()
+        self.health = HEALTHCHECK
 
     def sh(self, argv, timeout=60, **kw):
         name = argv[-1]
         if argv[:3] == ["docker", "container", "inspect"]:
             if (name, "inspect") in self.broken:
                 return 1, "Cannot connect to the Docker daemon"
-            return 0, f"{self.execs.get(name, 0)}\n"
+            ids = [f"{name}-{n}" for n in range(len(self.execs.get(name, [])))]
+            return 0, json.dumps([ids or None, self.health, None]) + "\n"
+        if argv[0] == "curl":
+            name, n = argv[-1].split("/")[-2].rsplit("-", 1)
+            answer = self.execs[name][int(n)]
+            return (0, json.dumps(answer)) if answer else (7, "curl: (7) refused")
         if argv[:2] == ["docker", "top"]:
             name = argv[2]
             if "pid" not in argv[-1].split(",") or (name, "top") in self.broken:
@@ -1212,22 +1240,27 @@ SSH = "/x/tailscaled be-child ssh --login-shell=/bin/bash --uid=1000"
 @pytest.mark.parametrize(
     ("execs", "procs", "broken", "why"),
     [
-        (0, [], set(), None),
-        (0, ["/usr/bin/vim /home/dev/.claude/notes"], set(), None),
-        (0, ["claude --resume"], set(), ["claude 1h"]),
-        (0, ["claude", "claude"], set(), ["claude 2h"]),
-        (0, ["codex app-server --listen x"], set(), ["codex app-server 1h"]),
-        (0, ["node /opt/bin/codex", "agy -i x"], set(), ["agy 2h", "codex 1h"]),
-        (0, ["node /x/zcode-app-cli/bin/zcode.js"], set(), ["zcode 1h"]),
-        (0, ["node /x/vendor/zcode.cjs"], set(), ["zcode 1h"]),
-        (0, ["node /x/vendor/zcode.mjs"], set(), ["zcode 1h"]),
-        (0, ["zcode-cli"], set(), ["zcode 1h"]),
-        (0, ["/x/bin/opencode serve --service"], set(), None),
-        (0, ["opencode run x", "opencode serve --service"], set(), ["opencode 1h"]),
-        (2, [], set(), ["exec session"]),
-        (0, [SSH], set(), ["ssh session 1h"]),
-        (0, [], {("beta", "top")}, ["unreadable"]),
-        (0, [], {("beta", "inspect")}, ["unreadable"]),
+        ([], [], set(), None),
+        ([], ["/usr/bin/vim /home/dev/.claude/notes"], set(), None),
+        ([], ["claude --resume"], set(), ["claude 1h"]),
+        ([], ["claude", "claude"], set(), ["claude 2h"]),
+        ([], ["codex app-server --listen x"], set(), ["codex app-server 1h"]),
+        ([], ["node /opt/bin/codex", "agy -i x"], set(), ["agy 2h", "codex 1h"]),
+        ([], ["node /x/zcode-app-cli/bin/zcode.js"], set(), ["zcode 1h"]),
+        ([], ["node /x/vendor/zcode.cjs"], set(), ["zcode 1h"]),
+        ([], ["node /x/vendor/zcode.mjs"], set(), ["zcode 1h"]),
+        ([], ["zcode-cli"], set(), ["zcode 1h"]),
+        ([], ["/x/bin/opencode serve --service"], set(), None),
+        ([], ["opencode run x", "opencode serve --service"], set(), ["opencode 1h"]),
+        ([SESSION_EXEC, SESSION_EXEC], [], set(), ["exec session"]),
+        ([HEALTH_EXEC], [], set(), None),
+        ([HEALTH_EXEC, SESSION_EXEC], [], set(), ["exec session"]),
+        ([_exec("bash", exit_code=0)], [], set(), None),
+        ([{"message": "No such exec instance: 40"}], [], set(), None),
+        ([None], [], set(), ["exec session"]),
+        ([], [SSH], set(), ["ssh session 1h"]),
+        ([], [], {("beta", "top")}, ["unreadable"]),
+        ([], [], {("beta", "inspect")}, ["unreadable"]),
     ],
 )
 def test_what_makes_a_guest_busy(guests, execs, procs, broken, why):
@@ -1250,7 +1283,7 @@ def test_a_busy_guest_defers_the_night_and_the_next_try_updates(
 ):
     drained = []
     monkeypatch.setattr(pu, "drain", lambda *a, **k: drained.append(a) or True)
-    guests.execs = {"beta": 1}
+    guests.execs = {"beta": [SESSION_EXEC]}
     assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
     report = json.loads(capsys.readouterr().out)
     assert report["outcome"] == "deferred"
