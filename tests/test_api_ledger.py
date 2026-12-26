@@ -860,12 +860,6 @@ from dotfiles_py.generated.api_ledger_schema import ApiGroupCap  # noqa: E402
 GROUPS = {"pilot": ApiGroupCap(pool=ApiPool.OPENAI, cap_usd=2.0)}
 
 
-def test_shipped_caps_file_has_the_openai_pilot_group() -> None:
-    groups = load_groups(ROOT / "unix/home/.config/mise/assets/api/caps.toml")
-    assert groups["openai-pilot"].pool is ApiPool.OPENAI
-    assert 0 < groups["openai-pilot"].cap_usd <= 10.0
-
-
 def test_group_cap_refuses_before_the_pool_cap(tmp_path) -> None:
     led = Ledger(tmp_path / "s")
     led.reserve(ApiPool.OPENAI, 1.5, CAPS, group="pilot", groups=GROUPS)

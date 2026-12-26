@@ -58,7 +58,6 @@ files = [
   ".github/workflows/ci.yml",
   ".github/workflows/health.yml",
   ".github/workflows/mise-upgrade.yml",
-  ".github/workflows/openai-pr-autofix.yml",
   ".github/workflows/webclaw-browser-release.yml",
 ]
 run = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" bootstrap-pins run'

@@ -9,9 +9,6 @@
 #USAGE flag "--plan-error-ref <ref>" var=#true help="Plan error row provenance ref, repeatable (needed when the plan logged errors and there are no proposals)"
 #USAGE flag "--closes-proposal <id>" var=#true help="Learn proposal id this PR ships, repeatable; marked shipped with the merge sha"
 #USAGE flag "--ack-comments <ids>" var=#true help="Bot comment ids you triaged (comma-separated, repeatable); unaddressed bot comments otherwise refuse the merge"
-#USAGE flag "--allow-openai-findings" help="Merge despite open critical/high/medium or untriaged OpenAI findings (needs --openai-review-reason)"
-#USAGE flag "--skip-openai-review" help="Merge although the OpenAI review run failed or is missing (needs --openai-review-reason)"
-#USAGE flag "--openai-review-reason <text>" help="Why the OpenAI review disposition is overridden (>= 20 chars; recorded in the review notes)"
 #USAGE flag "--red-sync-run <run>" help="Lead only: merge although main's last lock-step sync is red; the red run id the refusal names (needs --red-sync-reason)"
 #USAGE flag "--red-sync-reason <text>" help="Why this merge may pass a red sync, e.g. it is the fix or the revert (>= 20 chars; printed in the output)"
 #USAGE flag "--repo <owner/name>" help="GitHub repository (default: the checkout's, from gh repo view)"
@@ -27,11 +24,8 @@ args=(--pr "${usage_pr:?--pr is required}" --sha "${usage_sha:?--sha is required
 [[ -n ${usage_repo:-} ]] && args+=(--repo "${usage_repo}")
 [[ -n ${usage_guest:-} ]] && args+=(--guest "${usage_guest}")
 [[ ${usage_dry_run:-false} == "true" ]] && args+=(--dry-run)
-[[ ${usage_allow_openai_findings:-false} == "true" ]] && args+=(--allow-openai-findings)
-[[ ${usage_skip_openai_review:-false} == "true" ]] && args+=(--skip-openai-review)
 [[ -n ${usage_red_sync_run:-} ]] && args+=(--red-sync-run "${usage_red_sync_run}")
 [[ -n ${usage_red_sync_reason:-} ]] && args+=(--red-sync-reason "${usage_red_sync_reason}")
-[[ -n ${usage_openai_review_reason:-} ]] && args+=(--openai-review-reason "${usage_openai_review_reason}")
 
 # var=#true: usage hands over the repeated values as one shell-quoted string; split it without eval.
 split_flag() {

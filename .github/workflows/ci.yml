@@ -13,11 +13,11 @@ on:
   workflow_dispatch:
     inputs:
       expected_sha:
-        description: Expected commit when dispatched by the autofix workflow
+        description: Refuse to run unless the dispatched commit is this one
         required: false
         type: string
       cache_export:
-        description: Export the image layer cache to GHCR and leak-scan it (dispatch of main only; autofix never sets it)
+        description: Export the image layer cache to GHCR and leak-scan it (dispatch of main only)
         required: false
         default: false
         type: boolean
@@ -195,7 +195,7 @@ jobs:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
           if [[ "${GITHUB_SHA}" != "${EXPECTED_SHA}" ]]; then
-            printf '%s\n' 'The dispatched commit differs from the autofix commit.' >&2
+            printf '%s\n' 'The dispatched commit differs from expected_sha.' >&2
             exit 1
           fi
       - &ci-checkout

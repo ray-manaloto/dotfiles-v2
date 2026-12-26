@@ -5,7 +5,7 @@ Commit author names/emails, `Co-Authored-By`/`Signed-off-by` trailers, and "bot-
 all chosen by the PR author, so skipping review, trusting provenance, or granting privilege on them is
 forgeable. Authenticate with an App-authored status/check-run, the event `sender`, or a permission lookup.
 
-Checked: `.github/openai-review/*.py` (not `test_*.py`) and `.github/workflows/*.yml`.
+Checked: `.github/workflows/*.yml`.
 Allow a reviewed line (same line or the line above) with `# metadata-gate: ok <reason>`; the reason is required.
 """
 
@@ -66,8 +66,6 @@ def scan_text(text: str) -> list[tuple[int, str, str]]:
 
 def in_scope(path: Path) -> bool:
     posix = f"/{path.as_posix()}"
-    if posix.endswith(".py"):
-        return "/.github/openai-review/" in posix and not path.name.startswith("test_")
     return posix.endswith((".yml", ".yaml")) and "/.github/workflows/" in posix
 
 

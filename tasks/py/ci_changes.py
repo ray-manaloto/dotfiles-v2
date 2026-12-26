@@ -20,9 +20,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from image_inputs import copy_sources, covers
 
-# Agent-instruction markdown is still reviewed; mirrors `paths:` in openai-pr-review.yml and
-# openai_ignores() in pr_finish.py (tests/test_ci_changes.py pins all three together).
-REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md", "REVIEW.md")
+# Agent instructions change what agents do, so an edit to them runs the full checks like code.
+INSTRUCTION_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md", "REVIEW.md")
 
 # Any edit to the classifier or workflow itself forces a full run.
 FULL_RUN_TRIGGERS = (
@@ -79,7 +78,7 @@ def image_triggers(root: str | Path = ".") -> tuple[str, ...] | None:
 
 
 def is_docs(path: str) -> bool:
-    if os.path.basename(path) in REVIEWED_MARKDOWN:
+    if os.path.basename(path) in INSTRUCTION_MARKDOWN:
         return False
     return path.startswith("docs/") or path.endswith(".md")
 

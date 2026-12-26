@@ -15,15 +15,13 @@ from tasks_py_loader import load_module
 
 ROOT = Path(__file__).resolve().parent.parent
 ci = load_module("ci_changes")
-pr_finish = load_module("pr_finish")
 WORKFLOW = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 CI_SCRIPT = (ROOT / "tasks/py/ci_changes.py").read_text(encoding="utf-8")
 IMAGE_INPUTS = (ROOT / "tasks/py/image_inputs.py").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("workflow", ["ci.yml", "openai-pr-autofix.yml"])
-def test_hk_runs_the_only_full_suite_in_ci(workflow):
-    config = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())
+def test_hk_runs_the_only_full_suite_in_ci():
+    config = yaml.safe_load(WORKFLOW)
     steps = [
         step.get("run", "") for job in config["jobs"].values() for step in job["steps"]
     ]
@@ -31,16 +29,6 @@ def test_hk_runs_the_only_full_suite_in_ci(workflow):
     checks = [line for line in commands if line.startswith("hk check --all")]
     assert len(checks) == 1 and "--junit-xml" in checks[0]
     assert not any("mise run py:test" in line for line in commands)
-
-
-def test_openai_review_runs_on_transition_from_draft():
-    config = yaml.safe_load(
-        (ROOT / ".github/workflows/openai-pr-review.yml").read_text()
-    )
-    assert set(config[True]) == {"pull_request_target", "workflow_dispatch"}
-    types = set(config[True]["pull_request_target"]["types"])
-    assert types == {"opened", "ready_for_review", "synchronize"}
-    assert "!github.event.pull_request.draft" in config["jobs"]["review"]["if"]
 
 
 def test_docs_only_skips_everything_heavy():
@@ -90,24 +78,6 @@ def test_merge_group_without_a_usable_base_runs_everything(
     out = capsys.readouterr().out
     assert "docs_only=false" in out and "image=true" in out
     assert "classified=true" not in out
-
-
-def test_docs_definition_matches_pr_finish_and_openai_workflow():
-    assert tuple(ci.REVIEWED_MARKDOWN) == tuple(pr_finish.REVIEWED_MARKDOWN)
-    sample = [
-        "ROADMAP.md",
-        "docs/a.txt",
-        "AGENTS.md",
-        "a/SKILL.md",
-        "x/CLAUDE.md",
-        "tasks/py/a.py",
-        "README.md",
-    ]
-    for p in sample:
-        assert ci.is_docs(p) == pr_finish.openai_ignores(p), p
-    wf = (ROOT / ".github/workflows/openai-pr-review.yml").read_text(encoding="utf-8")
-    for reviewed in ci.REVIEWED_MARKDOWN:
-        assert f"'**/{reviewed}'" in wf
 
 
 def _dockerfile_sources():
@@ -323,7 +293,7 @@ def test_gate_job_requires_changes_and_accepts_skipped(gate):
 
 def test_markdown_outside_docs_is_not_light():
     for p in (
-        ".github/openai-review/autofix-prompt.md",
+        ".github/pull_request_template.md",
         "unix/home/.agents/review-standards.md",
         "unix/home/.gemini/config/rules/a.md",
         "docs/mise-services.md",

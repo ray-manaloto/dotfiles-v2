@@ -12,8 +12,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    find or open a draft PR → verify the local Stage 1 receipt for its head → mark ready → wait → bot sweep → verdict.
    Plain docs can pass the push hook without receipts. Promoting a draft still requires a valid Stage 1
    receipt, including for docs. Other harnesses keep their independent Stage 1 review.
-   Drafts run the normal CI path classification and required checks on open and update. OpenAI review runs on
-   non-draft open, ready-for-review and every push (`synchronize`) to a same-repo PR (D150). Batch review fixes into one push per reviewed head.
+   Drafts run the normal CI path classification and required checks on open and update.
+   No AI review of ours runs on GitHub (D259). Batch review fixes into one push per reviewed head.
    Managed Claude settings deny direct git pushes with rules anchored on the command (`git push`, `git -* push`,
    `HK=0 git push`, `bash -c`, `mise exec --`; D93), so the word `push` in a `pr:ship --title`, `gh run list --event push`
    or `git log --grep push` is not blocked. Agents publish refs only through `pr:ship`,
@@ -83,8 +83,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    merges until a request exists and the active ruleset's three required checks pass (`Lint, Gates, and Tests`,
    `Bootstrap Convergence`, `Image Build`; non-strict, RepositoryRole bypass `always` — see
    [review and receipts](review-and-receipts.md#decision)).
-   The lead requests it only after READY, validation of the receipts, the bot
-   sweep and the OpenAI gate pass:
+   The lead requests it only after READY, validation of the receipts and the bot
+   sweep pass:
    `gh pr merge N --auto --merge --match-head-commit <full sha>` (plus `--author-email <owner noreply>` only on a
    branch without a merge queue); cancel with
    `gh pr merge N --disable-auto`. Order matters: at READY the required checks are already green, so requesting
@@ -107,28 +107,21 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    worktree's `mise.local.toml`, ahead of the environment); every learn input — pure-local, so a bad one refuses before any network gate (a plan that
    logged errors with no proposals needs `--plan-error-ref`; the `task_plan.md` path, `--plan-error-ref` shape, `--reason` substance for an
    error-logging no-proposals review, and `--closes-proposal` ids present in the learn ledger); PR head, required checks and `MERGEABLE` (a short
-   bounded re-read while GitHub says `UNKNOWN`); unaddressed bot comments on both `/issues/N/comments` and `/pulls/N/comments` (refuses unless each
-   id is in `--ack-comments`); and the OpenAI review disposition for the exact sha.
-   The OpenAI gate reuses a completed review, waits for an active one, or dispatches `openai-pr-review.yml`
-   on trusted main with the PR number and expected SHA, then waits via `gh:watch-run`. Dry runs are read-only.
-   The push-triggered run is the normal path and nobody dispatches it; dispatch is only a fallback (a head with no run, or a same-head run that was cancelled, for example by a dispatch). Agents cannot run raw `gh workflow run`; use `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=N`;
+   bounded re-read while GitHub says `UNKNOWN`); and unaddressed bot comments on both `/issues/N/comments` and `/pulls/N/comments` (refuses unless each
+   id is in `--ack-comments`). Comments left by the retired OpenAI review (D259) need no ack. Dry runs are read-only.
+   Agents cannot run raw `gh workflow run`; use `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow <file> -f <input>=<value>`;
    it dispatches only workflows and inputs in `gh-dispatch-allowlist.json` (repository and `main` ref pinned) and refuses anything else with exit 2.
    To answer a bot comment that `--ack-comments` would otherwise just acknowledge, reply with `~/.local/bin/dotfiles-sanctioned gh:reply --pr N --comment-id ID --body-file F`
    (a review-thread reply) or `... gh:reply --issue N --body-file F` (an issue or PR comment). It posts only to those two endpoints, in the caller
    checkout's `origin` or `--repo ray-manaloto/<name>` (any other owner is refused), so guest project leads use it for their own repositories too. It
    reads the body from a UTF-8 file of at most 32 KiB, calls `gh` by its resolved absolute path (the App-lease `gh` in a guest) and refuses everything
    else with exit 2. Its end state is `shipkit pr reply`.
-   If a dispatched review fails transiently, retry the same run with `gh run rerun <run-id>` and repeat `pr:finish` for that head.
-   A queued or in-progress review has no override. The gate refuses open critical/high/medium
-   or untriaged findings unless `--allow-openai-findings --openai-review-reason "<20+ chars>"`, and refuses a failed or missing run unless
-   `--skip-openai-review --openai-review-reason "<20+ chars>"`; an override is appended to the review notes. Docs-only (the workflow's `paths:` filter, which
-   still reviews `AGENTS.md`, `SKILL.md` and `CLAUDE.md`), fork and private cases skip cleanly.
-   **A commit shipped with `pr:ship --no-ai`** needs neither override: `pr:finish --pr N --sha <sha>` alone skips the OpenAI gate, records no learn review and
+   **A commit shipped with `pr:ship --no-ai`** needs no learn input: `pr:finish --pr N --sha <sha>` alone records no learn review and
    calls `pr:land --skip-learn-check`. It refuses while the PR has no "Not reviewed" comment for
    that commit. Required checks, the main sync proof and `--ack-comments` for bot comments still apply. See
    [review and receipts](review-and-receipts.md#shipping-without-any-ai---no-ai).
    **Main sync proof (#939, #963).** For `ray-manaloto/dotfiles-v2` PRs into `main`, the gate reads the remote head before the bot
-   and review gates and again before requesting a merge. `mise run sync:red` shows the same proof. A running sync blocks a merge
+   sweep and again before requesting a merge. `mise run sync:red` shows the same proof. A running sync blocks a merge
    without the override: wait for it to finish and retry. With the lead override (D155), a running sync does not block when the
    last finished verdict is the red run `--red-sync-run` names: the gate prints the `RED-SYNC OVERRIDE` line plus that a sync is
    running, the learn review records both, and the land coalesces into one more sync at the latest `main`. A green last verdict
@@ -151,7 +144,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    It records each proposal and the review
    (computing `plan-sha256`, passing the absolute `--plan-path` and `--repo-root`; a review already recorded that `pr:land` would accept (same `plan_id`, a finished outcome, timestamp at or after the PR's first commit) is not recorded
    twice, and after recording it re-checks that predicate and stops before `pr:land` if it fails), runs `learn:mark --status shipped` with the merge sha for each `--closes-proposal <id>`, runs `pr:land`
-   and prints the merge sha and the main checkout's branch and head. The repository comes from `gh repo view` (or `--repo`). `--dry-run` runs the read-only checks, prints the OpenAI verdict, turns a learn-input, bot-comment or OpenAI refusal into a warning and carries on past it, so one dry run can surface all three kinds of blocker together instead of one at a time (some other refusals — a head-sha mismatch, failing required checks, not `MERGEABLE`, stack membership — still stop a dry run, and within the learn inputs the first problem found is the one reported), and prints the rest.
+   and prints the merge sha and the main checkout's branch and head. The repository comes from `gh repo view` (or `--repo`). `--dry-run` runs the read-only checks, turns a learn-input or bot-comment refusal into a warning and carries on past it, so one dry run can surface both kinds of blocker together (some other refusals — a head-sha mismatch, failing required checks, not `MERGEABLE`, stack membership — still stop a dry run, and within the learn inputs the first problem found is the one reported), and prints the rest.
    A re-run after a late failure skips the merge and the gates, and does not record the review twice.
 
 7. **Learn at READY**. Before stopping at READY, the task agent runs the `post-task-learn` skill for the worktree and records its review
@@ -257,7 +250,7 @@ and branch through the guest transport. The caller's `gh` still makes the merge 
 
 `shipkit` prints the READY line, so it does not name the guest: the guest is the environment the task agent ran in, and the task worktree is found from the
 PR itself, never guessed (there is no slug flag). `--guest` changes only where the task worktree is read and where the learn and land steps run. The merge,
-the bot-comment and OpenAI gates, the merge queue wait and every refusal are those of step 6; there is no second merge path.
+the bot-comment gate, the merge queue wait and every refusal are those of step 6; there is no second merge path.
 
 **Reads** (read-only, through `vm:shell` or `container:shell`; one `sh -s` script per read, bracketed by nonce markers, and a missing end marker is a refusal):
 
@@ -292,7 +285,6 @@ Both routes reject a conflicting `--repo` and use the project's own checks and l
 | Mac main checkout (preflight, fast-forward, `land-dotfiles`, `land-after`, lock-step sync) | not run: the project's own `pr:land` in the container fast-forwards its main and runs its hooks; the Mac checkout of that repository is never touched |
 | Stage 1/2 merge receipt | not required: those receipts are the dotfiles-v2 protocol; the project's own `pr:ship` gates apply |
 | Required checks | the repository's required checks; when it reports none (a free-plan private repository cannot hold rulesets), the checks its `.shipkit.toml [ship] required_checks` names must each exist and pass; none declared refuses |
-| OpenAI review gate | applied only when the repository has `.github/workflows/openai-pr-review.yml`; otherwise recorded as skipped in the review notes |
 | `pr:land` and `learn:*` tasks | must exist in the project guest (found before the merge; `pr:land` also in the verified worktree, where a project guest runs it); a project without a `pr:land` mise task is refused before anything merges |
 | Red lock-step sync gate | dotfiles-v2 merges only, as before |
 `--dry-run` performs every read above (the guest login shell starts as it does for any `vm:shell` or `container:shell`; the scripts themselves write nothing) and prints each write as `would run in guest <name>`.
