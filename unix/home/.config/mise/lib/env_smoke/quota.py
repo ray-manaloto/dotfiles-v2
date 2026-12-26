@@ -250,11 +250,12 @@ def failed(reason: str) -> EnvSmokeQuotaReading:
         can_review=EnvSmokeCanReview.UNKNOWN,
         may_try=True,
         probe_ok=False,
+        saved_resets="unknown",
         reason=sanitize_diagnostic(reason),
     )
 
 
-def _unmetered(model: str, reason: str) -> EnvSmokeQuotaReading:
+def _unmetered(model: str, reason: str, **fields: Any) -> EnvSmokeQuotaReading:
     """A harness without any allowance reading: worth a try, never a yes."""
     return EnvSmokeQuotaReading(
         can_review=EnvSmokeCanReview.UNKNOWN,
@@ -262,6 +263,7 @@ def _unmetered(model: str, reason: str) -> EnvSmokeQuotaReading:
         probe_ok=True,
         model=model,
         reason=reason,
+        **fields,
     )
 
 
@@ -419,7 +421,9 @@ def parse_claude_usage(usage: Json, *, now: datetime) -> EnvSmokeQuotaReading:
                 elif model == CLAUDE_REVIEW_MODEL:
                     unread = True
     if not meters:
-        return _unmetered(CLAUDE_SMOKE_MODEL, "no numbers for this login")
+        return _unmetered(
+            CLAUDE_SMOKE_MODEL, "no numbers for this login", saved_resets="unknown"
+        )
 
     def decide(model: str, **fields: Any) -> EnvSmokeQuotaReading:
         return _decide(
@@ -429,6 +433,8 @@ def parse_claude_usage(usage: Json, *, now: datetime) -> EnvSmokeQuotaReading:
             source="get_usage",
             now=now,
             read_at=datetime.fromisoformat(as_of) if as_of else None,
+            # `get_usage` leaves them out, and no other prompt-free command lists them (anthropics/claude-code#108851).
+            saved_resets="unknown",
             **fields,
         )
 

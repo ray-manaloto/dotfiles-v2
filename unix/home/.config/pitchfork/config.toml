@@ -57,6 +57,19 @@ run = 'test ! -d ~/dev/github/ray-manaloto/dotfiles-v2 || { command -v mise >/de
 mise = true
 cron = { schedule = "0 23 */2 * * *", retrigger = "finish" }
 
+# Allowance watch (docs/allowance-watch.md): one zero-token `env:quota` reading every 15 minutes, never more often (a tool that
+# asked Claude once a minute was blocked). `--scheduled` skips every machine but the Mac host. Doctor: allowance-watch-job.
+[daemons.allowance-watch]
+run = '''
+command -v mise >/dev/null || . "$HOME/.config/pitchfork/mise-missing.sh" || exit 78
+config=$(realpath "${XDG_CONFIG_HOME:-$HOME/.config}/mise/config.toml") &&
+checkout=$(git -C "$(dirname "$config")" rev-parse --show-toplevel) ||
+{ echo "allowance-watch: skipped, the mise config is not in a dotfiles-v2 checkout"; exit 0; }
+exec mise -C "$checkout" run allowance:watch --scheduled
+'''
+mise = true
+cron = { schedule = "0 */15 * * * *", retrigger = "finish" }
+
 # Daily harness upgrade at 03:47 on the Mac host and the VM (pc uses the systemd timer in config.pc.toml): announces new
 # upstream releases as `dev.dotfiles-v2.release.detected` (Mac host only) and upgrades claude, codex, opencode and agy to latest.
 # See docs/harness-upgrades.md.

@@ -1,0 +1,233 @@
+"""Notice that an AI's allowance ran out, came back or was refilled, and tell agents and the owner (#1394).
+
+One zero-token `env:quota` reading per run (pitchfork, every 15 minutes), plus a second one 2 minutes later when
+something changed: only a change that both show counts. Only the percentage left is compared: a reset time moves by itself
+on an unused window. A failed reading or old numbers change nothing. Docs: docs/allowance-watch.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import event_source
+import lockstep_sync
+import tell_owner
+
+ROOT = Path(__file__).resolve().parents[2]
+EVENT_TYPE = "dev.dotfiles-v2.allowance.changed"
+QUOTA = ["mise", "-C", str(ROOT), "run", "-q", "env:quota", "--json", "--harness", "claude,codex,agy"]  # fmt: skip
+RISE = 10  # points; one window's own numbers wobble by 2
+CONFIRM_SECONDS = 120
+FRESH_SECONDS = 300  # Claude repeats saved numbers when its server is away
+EXPIRY_NOTICE_SECONDS = 48 * 3600
+SILENT = "was refilled"  # an event for agents, no message to the owner
+WHERE = "Its saved resets can't be read from here: look under Limit resets at claude.ai/settings/usage."
+
+
+def read() -> dict[str, dict]:
+    """Per AI (and model group): the answer, the percentages left and the saved resets."""
+    done = subprocess.run(
+        QUOTA, capture_output=True, text=True, timeout=120, check=True, stdin=subprocess.DEVNULL,
+    )  # fmt: skip
+    found = {}
+    for row in json.loads(done.stdout)["readings"]:
+        quota = row["quota"]
+        age, left = quota["age_seconds"], quota["percent_left"]
+        if not quota["probe_ok"] or age is None or age > FRESH_SECONDS:
+            continue
+        if left is None and quota["can_review"] != "no":
+            continue
+        found[" ".join(filter(None, (row["harness"], quota["group"])))] = {
+            "answer": quota["can_review"],
+            "left": left,
+            "weekly": {
+                w["label"]: w["remaining_percent"]
+                for w in quota["windows"]
+                if "Weekly" in w["label"]
+            },
+            "saved": quota["saved_resets"],
+            "expires": quota["saved_reset_expires_at"],
+            "resets_at": quota["resets_at"],
+        }
+    return found
+
+
+def when(iso: str) -> str:
+    return f"{datetime.fromisoformat(iso).astimezone():%a %d %b %H:%M}"
+
+
+def changes(old: dict | None, new: dict) -> list[str]:
+    """What happened to one AI since the stored reading; the first look at an AI only tells of an expiring reset."""
+    found = []
+    if old:
+        if new["answer"] == "no" and not old["out"]:
+            found.append("ran out")
+        if new["answer"] == "yes" and old["out"]:
+            found.append("is back")
+        elif any(
+            left - old["low"].get(label, left) >= RISE
+            for label, left in new["weekly"].items()
+        ):
+            found.append(SILENT)
+        # "unknown" and null are no number, so they never look like a gift.
+        if isinstance(new["saved"], int) and new["saved"] > (old["saved"] or 0):
+            found.append("got a saved reset")
+    if new["saved"] and new["expires"]:
+        expires = datetime.fromisoformat(new["expires"]).timestamp()
+        warned = (old or {}).get("warned") or 0
+        # The stored time may move by seconds between readings; another reset is hours away.
+        if (
+            0 < expires - time.time() < EXPIRY_NOTICE_SECONDS
+            and abs(expires - warned) > 3600
+        ):
+            found.append("has a saved reset that expires soon")
+    return found
+
+
+def describe(name: str, told: list[str], new: dict) -> str:
+    """Our own words, the AI's name and its numbers only: the text passes through a public service."""
+    text = f"{name} {' and '.join(told)}"
+    text += "." if new["left"] is None else f": {new['left']:.0f}% left."
+    if "ran out" in told:
+        if new["resets_at"]:
+            text += f" Next reset announced for {when(new['resets_at'])}."
+        if new["saved"] == "unknown":
+            text += f" {WHERE}"
+    if new["saved"] and new["expires"]:
+        text += f" Saved resets: {new['saved']}, use the first by {when(new['expires'])}."  # fmt: skip
+    return text
+
+
+def store(old: dict | None, new: dict, told: list[str]) -> dict:
+    """The next baseline: the lowest percentage since the last refill, so a slow rise cannot hide."""
+    old = old or {"out": False, "low": {}, "saved": 0, "warned": None}
+    low = dict(old["low"])
+    for label, left in new["weekly"].items():
+        # Only the window that was refilled starts again.
+        if label not in low or left < low[label] or left - low[label] >= RISE:
+            low[label] = left
+    warned = old["warned"]
+    if "has a saved reset that expires soon" in told:
+        warned = datetime.fromisoformat(new["expires"]).timestamp()
+    return {
+        "out": new["answer"] == "no" or (old["out"] and new["answer"] != "yes"),
+        "low": low,
+        "saved": new["saved"] if isinstance(new["saved"], int) else old["saved"],
+        "warned": warned,
+        "seen": time.time(),
+    }
+
+
+def deliver(path: Path, state: dict, send, phone) -> None:
+    """Send everything not yet delivered as one message. It stays in the state file until the phone got it.
+
+    Once the Mac showed it, later runs try the phone alone, so an unreachable pc causes no row of pop-ups."""
+    if not state["outbox"]:
+        return
+    shown = all(message["shown"] for message in state["outbox"])
+    text = " ".join(message["text"] for message in state["outbox"])
+    outcome = (phone if shown else send)(text)
+    sys.stdout.write(f"allowance-watch: message to the owner: {outcome}\n")
+    if outcome == "sent":
+        state["outbox"] = []
+    elif not outcome.startswith("not sent"):
+        for message in state["outbox"]:
+            message["shown"] = True
+    lockstep_sync.write_json(path, state)
+
+
+def check(
+    read=read, sleep=time.sleep, send=tell_owner.tell, phone=tell_owner.phone, dry_run=False,
+) -> int:  # fmt: skip
+    """One run. A dry run only prints: no event, no message, and the stored state stays as it is."""
+    path = tell_owner.notices() / "allowance.json"
+    with path.with_suffix(".lock").open("w", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.stdout.write("allowance-watch: another run is active\n")
+            return 0
+        state: dict[str, Any] = {"ais": {}, "outbox": [], "last": time.time()} | (
+            lockstep_sync.read_json(path) or {}
+        )
+        try:
+            now = read()
+        except (OSError, ValueError, LookupError, subprocess.SubprocessError) as exc:
+            sys.stderr.write(f"allowance-watch: no reading: {type(exc).__name__}\n")
+            now = {}
+        ais, found = state["ais"], bool(now)
+        first = {name: changes(ais.get(name), new) for name, new in now.items()}
+        if any(first.values()):
+            sleep(CONFIRM_SECONDS)
+            try:
+                again = read()
+            except (OSError, ValueError, LookupError, subprocess.SubprocessError):
+                again = {}
+            # Without a second reading that agrees, this AI keeps its old baseline and is looked at again next time.
+            now = {
+                name: again[name]
+                for name in now
+                if name in again and changes(ais.get(name), again[name]) == first[name]
+            }
+        if found:
+            state["last"] = time.time()
+        for name, new in now.items():
+            told = changes(ais.get(name), new)
+            sys.stdout.write(f"allowance-watch: {name}: {', '.join(told) or 'no change'}\n")  # fmt: skip
+            if dry_run:
+                continue
+            if told:
+                event_source.emit(
+                    EVENT_TYPE, name, {"changes": told, "text": describe(name, told, new), **new},
+                )  # fmt: skip
+                if loud := [change for change in told if change != SILENT]:
+                    state["outbox"].append(
+                        {"text": describe(name, loud, new), "shown": False}
+                    )
+            ais[name] = store(ais.get(name), new, told)
+            # After each AI and before the send: a run that is cut off repeats one event at worst and loses no message.
+            lockstep_sync.write_json(path, state)
+        if not dry_run:
+            lockstep_sync.write_json(path, state)
+            deliver(path, state, send, phone)
+        return 0 if found else 1
+
+
+def wait(after: str | None, poll: float = 5) -> None:
+    """Block until the next allowance event, print it and return. `after` also counts events since that event id."""
+    log = event_source.events_dir() / "events.jsonl"
+    log.touch(mode=0o600)
+    with log.open(encoding="utf-8") as fh:
+        if after and not any(json.loads(line)["id"] == after for line in fh):
+            sys.exit(f"allowance:wait: no event {after} in the log")
+        if not after:
+            fh.seek(0, 2)
+        while True:
+            line = fh.readline()
+            if not line:
+                time.sleep(poll)
+            elif json.loads(line)["type"] == EVENT_TYPE:
+                sys.stdout.write(line)
+                return
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--wait", action="store_true")
+    parser.add_argument("--after")
+    args = parser.parse_args()
+    if args.wait:
+        wait(args.after)
+    else:
+        sys.exit(check(dry_run=args.dry_run))
