@@ -321,7 +321,8 @@ def _result(label: str, rc: int, out: str) -> str:
     message = f"{FAIL}{label}: rc={rc} {out.strip()}".rstrip()
     message = re.sub(
         r"(?i)(?<=://)[^/\s]+@|\?\S+|[\w.-]{1,253}\.ts\.net\b|"
-        r"(?:authorization|password|token|secret|api[_-]?key|cookie)[\"']?\s*[:=][^\r\n]*|"
+        r"(?:authorization|password|token|secret(?:[_-]?(?:access[_-]?)?key)?|"
+        r"api[_-]?key|cookie)[\"']?\s*[:=][^\r\n]*|"
         r"\b(?:bearer\s+|basic\s+|gh[pousr]_|github_pat_|sk-)\S+",
         "<redacted>",
         message.replace(str(Path.home()), "<home>"),

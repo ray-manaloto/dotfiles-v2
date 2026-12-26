@@ -436,7 +436,9 @@ def test_plugin_download_limits_and_failure_log(monkeypatch, capsys) -> None:
     assert lib.sync_failed(log) and "owner/repo: rc=1 Git clone timed out" in log[0]
     assert "and the repository exists." in log[0] and secret not in log[0]
     monkeypatch.setattr(lib, "__name__", "__main__")
-    failure = lib._result("owner/repo", 1, f"timeout\nToken: {secret}")
+    failure = lib._result(
+        "owner/repo", 1, f"timeout\nAWS_SECRET_ACCESS_KEY={secret}\nToken: {secret}"
+    )
     early = capsys.readouterr().out
     assert "owner/repo: rc=1 timeout" in early and secret not in early
     assert lib.sync_failed([failure])
