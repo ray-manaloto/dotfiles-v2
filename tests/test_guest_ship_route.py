@@ -220,7 +220,8 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
     )
     shipkit.chmod(0o755)
     real_gh = tmp_path / "real-gh"
-    real_gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    view = '{"url": "https://github.com/o/r/pull/7", "comments": []}'
+    real_gh.write_text(f"#!/bin/sh\necho '{view}'\n", encoding="utf-8")
     real_gh.chmod(0o755)
     (bindir / "mise").write_text(
         f'#!/bin/sh\nif [ "$*" = "which --tool github-cli gh" ]; then echo "{real_gh}"; exit 0; fi\nexit 1\n',
@@ -303,7 +304,7 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
     wrapper_bin = tmp_path / "wrapper-bin"
     wrapper_bin.mkdir()
     guest_gh = wrapper_bin / "gh"
-    guest_gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    guest_gh.write_text(real_gh.read_text())
     guest_gh.chmod(0o755)
     assert _run_ship(
         {**base_env, "PATH": f"{wrapper_bin}:{bindir}:{os.environ['PATH']}"}

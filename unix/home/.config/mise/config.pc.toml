@@ -35,6 +35,11 @@ disable_tools = [
   "http:webclaw",
 ]
 
+[env]
+# Days `agentsview:maintenance` keeps AI sessions on pc (D288). The base config sets no value, so a run without
+# this file refuses instead of pruning at another machine's limit.
+DOTFILES_AGENTSVIEW_RETENTION_DAYS = "365"
+
 # Declared so `mise prune` and upgrade.auto_prune keep it while the hub service is stopped (#117).
 # the pc-hub repo's hub:up runs the ollama-hub unit from this version's install path; keep the two in step.
 [tools]
@@ -284,6 +289,28 @@ owner = "root"
 group = "root"
 mode = "0644"
 
+# The message for a pc that is off or stuck at start (D286). Nothing enables the cancel unit: it is started by hand.
+[bootstrap.files."/etc/systemd/system/pc-silent.service"]
+os = "linux"
+source = "assets/pc/pc-silent.service"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.files."/etc/systemd/system/pc-silent.timer"]
+os = "linux"
+source = "assets/pc/pc-silent.timer"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.files."/etc/systemd/system/pc-silent-cancel.service"]
+os = "linux"
+source = "assets/pc/pc-silent-cancel.service"
+owner = "root"
+group = "root"
+mode = "0644"
+
 [bootstrap.files."/etc/systemd/system/h1-pump-full.service"]
 os = "linux"
 source = "assets/pc/h1-pump-full.service"
@@ -318,6 +345,10 @@ state = "running"
 enabled = true
 
 [bootstrap.services."hw-heartbeat.timer"]
+state = "running"
+enabled = true
+
+[bootstrap.services."pc-silent.timer"]
 state = "running"
 enabled = true
 
@@ -369,6 +400,22 @@ mode = "0644"
 [bootstrap.services."rr-zen.service"]
 state = "running"
 enabled = true
+
+# Root snapshots (#1102): Omarchy's own config with a limit of 1 instead of 5, until omacom/omarchy#23872 keeps Docker
+# data out of them. Omarchy writes this file only at install and in one migration, never in `omarchy update`. snapper
+# reads it on every run, so nothing restarts. Doctor: pc-snapshot-limit.
+[bootstrap.directories."/etc/snapper/configs"]
+os = "linux"
+owner = "root"
+group = "root"
+mode = "0755"
+
+[bootstrap.files."/etc/snapper/configs/root"]
+os = "linux"
+source = "assets/pc/snapper-root"
+owner = "root"
+group = "root"
+mode = "0644"
 
 # Disk health for the only drive, the NVMe /dev/nvme0 (docs/pc-machine-bootstrap.md, "Disk health").
 # smartd alerts on media-error and error-log increases, critical warnings and temperature. Scrutiny keeps the

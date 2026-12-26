@@ -1,3 +1,0 @@
-[dotfiles]
-"~/.config/opencode/agents/savant.md" = { main_checkout = true }
-"~/.agents/skills/opencode-savant-review" = { source = "opencode-savant-review", mode = "symlink", main_checkout = true }

@@ -144,7 +144,7 @@ def test_pinact_wrapper_never_runs_on_a_stored_gh_login(tmp_path: Path) -> None:
             "shims.exclude omits 'pinact'",
         ),
         (
-            "config.toml",
+            "conf.d/dotfiles.toml",
             '"~/.config/agent-secrets/bin/pinact"',
             '"~/.config/agent-secrets/bin/pinact-gone"',
             "does not link ~/.config/agent-secrets/bin/pinact",
@@ -158,8 +158,10 @@ def test_guest_lease_wrappers_guard_fails_on_a_missing_piece(
     dst = tmp_path / "unix/home/.config"
     shutil.copytree(src / "agent-secrets", dst / "agent-secrets")
     (dst / "mise").mkdir(parents=True)
+    shutil.copytree(src / "mise/conf.d", dst / "mise/conf.d")
     for name in ("config.toml", "config.container.toml", "config.vm.toml"):
         shutil.copy(src / "mise" / name, dst / "mise" / name)
+    assert _doctor_checks()._check_guest_lease_wrappers(tmp_path, dst / "mise") == []
     target = dst / "mise" / layer
     text = target.read_text(encoding="utf-8")
     assert old in text

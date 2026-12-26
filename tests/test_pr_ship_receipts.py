@@ -192,6 +192,8 @@ def repo(tmp_path: Path) -> Repo:
         ("stage1", None, False),
         ("stage1", 1800, False),
         ("stage1", 1801, True),
+        ("no-ai", None, True),
+        ("no-ai-late-failure", None, True),
     ],
 )
 def test_ship_creates_draft_and_promotes_only_reviewed_head(
@@ -201,7 +203,7 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
     repo.env["CODEX_SESSION_ID"] = ""
     head = repo.commit("README.md", "reviewed content")
     repo.plan(EMPTY_TABLE)
-    if source != "missing":
+    if source != "missing" and not source.startswith("no-ai"):
         report = Path(repo.report(head, None))
         if source.startswith("agy"):
             suffix = head[:8] if source in {"agy-short-path", "agy-legacy"} else head
@@ -248,8 +250,11 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
         )
         repo.guard("--record", "--review-report", str(report), "--summary", summary)
     # tasks/pr/ship runs the pre-push reviewers from PATH; stubs keep the test from starting a billed live review.
+    started = tmp_path / "reviewers.log"
     for reviewer in ("codex", "claude"):
-        (tmp_path / reviewer).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        (tmp_path / reviewer).write_text(
+            f'#!/bin/sh\necho x >> "{started}"\nexit 1\n', encoding="utf-8"
+        )
         (tmp_path / reviewer).chmod(0o755)
     calls = tmp_path / "gh.log"
     gh = tmp_path / "gh"
@@ -261,10 +266,14 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
         "autoMergeRequest": None,
         "isDraft": True,
         "isCrossRepository": False,
+        "url": "https://github.com/org/repo/pull/9",
+        "comments": [],
     }
+    said = tmp_path / "comment.md"
     gh.write_text(
         "#!/bin/sh\n"
         + f'echo "$*" >> "{calls}"\n'
+        + f'if [ "$2" = comment ]; then cat > "{said}"; fi\n'
         + f"""if [ "$2" = view ]; then echo '{json.dumps(view)}'; fi\n"""
     )
     gh.chmod(0o755)
@@ -276,6 +285,9 @@ gh pr create -R org/repo --base main --head wt/demo --title test --body-file bod
 gh pr view 9 -R org/repo --json state,url,headRefName,baseRefName,headRefOid,autoMergeRequest
 echo READY
 """)
+    if source == "no-ai-late-failure":
+        shipkit.write_text(shipkit.read_text() + "exit 5\n")
+        repo.git("update-ref", "refs/remotes/origin/wt/demo", head)
     shipkit.chmod(0o755)
     result = subprocess.run(
         [str(ROOT / "tasks/pr/ship")],
@@ -285,15 +297,84 @@ echo READY
             "CLAUDECODE": "1" if source == "claude" else "",
             "PATH": f"{tmp_path}:{repo.env['PATH']}",
             "DOTFILES_SHIPKIT_BIN": str(shipkit),
+            **({"usage_no_ai": "quota is empty"} if source.startswith("no-ai") else {}),
         },
         text=True,
         capture_output=True,
     )
     commands = calls.read_text().splitlines()
+    assert started.exists() is not source.startswith("no-ai")
+    if ready:
+        origin = repo.git("remote", "get-url", "origin")
+        assert commands.pop() == f"pr comment wt/demo -R {origin} --body-file -"
+        assert commands.pop().startswith(f"pr view wt/demo -R {origin} ")
+        note = said.read_text()
+        assert head in note and "**Not reviewed" in note
+        assert note.endswith(": quota is empty\n") is source.startswith("no-ai")
     assert commands[0].startswith("pr create ") and "--draft" in commands[0].split()
     assert commands[1].startswith("pr view ")
     assert commands[2:] == (["pr ready 9 -R org/repo"] if ready else [])
-    assert result.returncode == (0 if ready else 4), result.stderr
+    late = 5 if source == "no-ai-late-failure" else 0
+    assert result.returncode == (late if ready else 4), result.stderr
+
+
+def test_ship_stops_for_a_blocker_and_for_no_other_review_result(repo, tmp_path):
+    from fake_reviewers import install
+
+    repo.env.update(CODEX_THREAD_ID="", CODEX_SESSION_ID="")
+    repo.env["CODEX_HOME"] = str(tmp_path / "codex-home")
+    profiles = ROOT / "unix/home/.config/mise/assets/codex/profiles"
+    (tmp_path / "codex-home").mkdir()
+    shutil.copy(profiles / "prepush.config.toml", tmp_path / "codex-home")
+    head = repo.commit("a.py", "print(2)\n")
+    repo.plan(EMPTY_TABLE)
+    report = repo.report(head, None)
+    repo.guard("--record", "--review-report", report, "--summary", "clean")
+    store = repo.work / ".git/prepush-review"
+    store.mkdir()
+    stale = store / f"no-ai-{head}.json"
+    stale.write_text(json.dumps({"commit": head, "reason": "quota is empty"}))
+    pushed = tmp_path / "pushed"
+    shipkit = tmp_path / "shipkit"
+    shipkit.write_text(
+        '#!/bin/sh\n[ "$3" = --help ] && exec echo --allow-docs-only-skips\n'
+        f'echo "gate=${{DOTFILES_PREPUSH_REVIEW:-off}}" > "{pushed}"\n'
+    )
+    shipkit.chmod(0o755)
+    blocker = {"findings": [[1, "BLOCKER: Deletes the settings", 1]]}
+    install(tmp_path / "ai", codex=[{"damage": "limit"}], claude=[blocker])
+
+    def ship(**env: str) -> tuple[int, str, str]:
+        pushed.unlink(missing_ok=True)
+        path = f"{tmp_path}/ai/codex:{tmp_path}/ai/claude:{repo.env['PATH']}"
+        done = subprocess.run(
+            [str(ROOT / "tasks/pr/ship")],
+            cwd=repo.work,
+            env={**repo.env, "PATH": path, "DOTFILES_SHIPKIT_BIN": str(shipkit), **env},
+            text=True,
+            capture_output=True,
+            timeout=120,
+        )
+        went = pushed.read_text().strip() if pushed.exists() else "stopped"
+        return done.returncode, went, done.stderr
+
+    assert ship()[:2] == (3, "stopped")
+    assert not stale.exists()  # this ship reviews the commit, so the old waiver is gone
+    # The answer cannot be saved, so the step breaks: the blocker is still open.
+    store.chmod(0o500)
+    rc, went, err = ship(usage_blocker_answer="--force is meant")
+    store.chmod(0o755)
+    assert (rc, went) == (3, "stopped")
+    assert "PermissionError" in err and "STOPPED by 1 blocker" in err
+    assert ship(usage_blocker_answer="--force is meant")[1] == "gate=1"
+    # A review step that breaks: no receipt can be written. A blocker stops all the same.
+    (receipt,) = store.glob("*.json")
+    receipt.unlink()
+    receipt.mkdir()
+    assert ship()[:2] == (3, "stopped")
+    install(tmp_path / "ai")
+    _, went, err = ship()
+    assert went == "gate=off" and "the review step failed (exit 1)" in err
 
 
 @pytest.mark.parametrize(
@@ -1001,7 +1082,14 @@ def test_behind_mergeable_enqueues_the_ready_head(repo, tmp_path, gate_tools):
     view = json.loads((f.fx / "view.json").read_text())
     f.put(
         "view.json",
-        dict(view, mergeStateStatus="BEHIND", isDraft=True, autoMergeRequest=None),
+        dict(
+            view,
+            mergeStateStatus="BEHIND",
+            isDraft=True,
+            autoMergeRequest=None,
+            url="https://github.com/o/r/pull/9",
+            comments=[],
+        ),
     )
     tree = git(f.main, "merge-tree", "--write-tree", "main", f.sha)
     merged = git(
@@ -1302,7 +1390,8 @@ def test_main_merge_compares_full_raw_git_records(repo, tmp_path, change):
 def test_guard_and_streamed_guest_verify_the_main_merge(
     repo, tmp_path, gate_tools, monkeypatch
 ):
-    from test_prepush_review import CLEAN, _guard, fake_codex, run
+    from fake_reviewers import install
+    from test_prepush_review import _guard, run
 
     _, _, env, *_ = gate_tools
     for key, value in repo.env.items():
@@ -1317,7 +1406,8 @@ def test_guard_and_streamed_guest_verify_the_main_merge(
     source = repo.commit("f.txt", "reviewed\n")
     repo.plan(EMPTY_TABLE)
     repo.record(source, None)
-    assert run(repo.work, fake_codex(tmp_path, [CLEAN])) == 0
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    assert run(repo.work, *install(tmp_path / "ai")) == 0
     _push_main_ahead(repo, tmp_path)
     repo.git("merge", "-q", "-m", "merge main", "origin/main")
     head = repo.git("rev-parse", "HEAD")
@@ -1331,6 +1421,11 @@ def test_guard_and_streamed_guest_verify_the_main_merge(
     guest = load_module("pr_finish_guest").Guest("vm", ROOT, "o/r", runner=transport)
     guest.path = str(repo.work)
     assert guest.facts(head, PLAN, True)["receipt"] == ""
+    assert guest.facts(head, PLAN, False)["no_ai"] == ""
+    assert repo.gate("--record-no-ai", "quota is empty").returncode == 0
+    waived = guest.facts(head, PLAN, False)["no_ai"]
+    assert json.loads(waived)["reason"] == "quota is empty"
+    (repo.work / f".git/prepush-review/no-ai-{head}.json").unlink()
     assert guest.facts(head, PLAN, True, "wt/parent")["receipt"]
     guard = _guard()
     refs = f"refs/heads/wt/demo {head} refs/heads/wt/demo {source}\n"
@@ -1388,6 +1483,23 @@ def test_guard_and_streamed_guest_verify_the_main_merge(
         assert bool(guard._run_stop_hook(payload)) is damaged
         rc, lines = guard._check_push(repo.work, refs)
         assert bool(rc) is damaged, lines
+
+
+def test_no_ai_record_covers_only_its_own_commit(repo):
+    head = repo.commit("f.txt", "one\n")
+    assert repo.gate("--merge-receipt", head).returncode == 4
+    assert repo.gate("--record-no-ai", " \n").returncode == 4
+    assert repo.gate("--record-no-ai", "quota  is empty").returncode == 0
+    assert repo.gate("--draft-receipt").returncode == 0
+    assert repo.gate("--merge-receipt", head).returncode == 0
+    after = repo.commit("f.txt", "two\n")
+    assert repo.gate("--draft-receipt").returncode == 4
+    assert repo.gate("--merge-receipt", after).returncode == 4
+    record = repo.work / f".git/prepush-review/no-ai-{after}.json"
+    for broken in ("", "[]", '{"reason": "x"}'):
+        record.write_text(broken)
+        refused = repo.gate("--draft-receipt")
+        assert refused.returncode == 4 and "unreadable --no-ai record" in refused.stderr
 
 
 def test_retention_protects_the_original_review_through_consecutive_merges(

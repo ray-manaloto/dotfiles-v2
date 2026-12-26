@@ -46,9 +46,17 @@ TIMEOUT_RC = 124
 # before answering; on a slow link (the Tart VM, ~230 KB/s) that can outlast the bound, and a killed
 # read writes nothing, so a retry restarts the whole download from zero (G13).
 SIGNIN, UNREACHABLE = "signin", "unreachable"
-# Codex's own HTTP client error when the catalog host cannot be reached or stops answering (its
-# ~30 s request timeout, DNS, refused connection): seen on the VM behind an unresponsive link.
-CODEX_TRANSPORT_ERROR = "error sending request for url"
+# Codex's own error when the catalog host cannot be reached, stops answering, cuts the body off or
+# answers 5xx. `plugin list --json` has no error object and always exits 1 (Codex 0.180.0,
+# RemotePluginCatalogError), so the text is all there is. A 4xx, a denied network policy or bad JSON
+# is not an outage; the \S+ is the URL, so a status quoted inside a 4xx body does not count.
+CODEX_TRANSPORT_ERROR = re.compile(
+    r"error sending request for url"
+    r"|installed plugin inventory fetch exceeded its overall time limit"
+    r"|failed to send remote plugin catalog request to \S+: "
+    r"(?:error decoding response body|request or response body error|route-aware request timed out)"
+    r"|remote plugin catalog request to \S+ failed with status 5\d\d\b"
+)
 # An advisory check line: reported, never a failure.
 DEGRADED = "DEGRADED: "
 # Bound on one remote catalog read. A stale-cache refetch took 137-149 s on 2026-12-04 (VM, host);
@@ -84,27 +92,53 @@ def repo_key(source: str) -> str:
     return s
 
 
-def codex_marketplace_refs(home: Path) -> dict[str, tuple[str, str]] | None:
-    """Live (raw source, ref) per Codex marketplace (ref "" when unpinned); None when config.toml
-    is unreadable. Compare with `repo_key(source)` so a fork at the same commit still counts as
-    drift; keep the raw source so a rollback restores the exact transport (https or ssh).
+def sparse_args(folders: list[str]) -> list[str]:
+    return [arg for folder in folders for arg in ("--sparse", folder)]
 
-    `codex plugin marketplace list --json` omits the ref, so read config.toml directly. Like the
-    codex binary, `$CODEX_HOME` wins over `home / ".codex"`.
+
+def codex_dir(home: Path) -> Path:
+    """Like the codex binary, `$CODEX_HOME` wins over `home / ".codex"`."""
+    return Path(os.environ.get("CODEX_HOME") or home / ".codex")
+
+
+def codex_marketplace_refs(home: Path) -> dict[str, tuple[str, str, list[str]]] | None:
+    """Live (raw source, ref, folders) per Codex marketplace (ref "" when unpinned, no folders when
+    the whole repo is cloned); None when config.toml is unreadable. Compare with `repo_key(source)`
+    so a fork at the same commit still counts as drift; keep the raw source so a rollback restores
+    the exact transport (https or ssh).
+
+    `codex plugin marketplace list --json` omits the ref, so read config.toml directly.
     """
-    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
     try:
-        live = tomllib.loads((codex_home / "config.toml").read_text(encoding="utf-8"))
+        live = tomllib.loads(
+            (codex_dir(home) / "config.toml").read_text(encoding="utf-8")
+        )
     except (OSError, ValueError):  # fmt: skip
         return None
     mps = live.get("marketplaces")
     if not isinstance(mps, dict):
         return {}
     return {
-        str(name): (str(spec.get("source") or ""), str(spec.get("ref") or ""))
+        str(name): (
+            str(spec.get("source") or ""),
+            str(spec.get("ref") or ""),
+            [str(folder) for folder in spec.get("sparse_paths") or []],
+        )
         for name, spec in mps.items()
         if isinstance(spec, dict)
     }
+
+
+def codex_marketplace_differs(
+    src: str, folders: list[str], live: tuple[str, str, list[str]]
+) -> bool:
+    """Whether a registration differs from the manifest. The commit and repo count only for a pinned
+    source; the folders count for a pinned source and wherever the manifest names some."""
+    base, want = split_ref(src)
+    have_src, have_ref, have_folders = live
+    if want and (have_ref != want or repo_key(have_src) != repo_key(base)):
+        return True
+    return bool(want or folders) and have_folders != folders
 
 
 GUARD_LINE = "Disables the auto-approved Bash rewrite (dotfiles-v2 repowise guard)."
@@ -127,7 +161,14 @@ def gate_errors(spec: dict) -> list[str]:
     gates = spec.get("platforms", {})
     if not isinstance(gates, dict):
         return ["platforms must map declared plugin IDs to platform selectors"]
-    errors = []
+    errors = [
+        f"sparse {name}: needs a declared marketplace and a list of repo folders"
+        for name, folders in spec.get("sparse", {}).items()
+        if name not in spec.get("marketplaces", {})
+        or not isinstance(folders, list)
+        or not folders
+        or any(not isinstance(f, str) or not f or f[0] in "/-" for f in folders)
+    ]
     for name, gate in gates.items():
         if (
             name not in spec.get("plugins", ())
@@ -207,17 +248,31 @@ def _marketplaces(spec: dict, host: dict[str, str]) -> dict[str, str]:
     return marketplaces
 
 
-def _run_checked(argv: list[str], timeout: int = 180) -> tuple[int, str, bool]:
+def _run_checked(
+    argv: list[str], timeout: int = 180, cwd: Path | None = None
+) -> tuple[int, str, bool]:
     """(rc, output, timed_out). `timed_out` is True only when WE killed the child (TimeoutExpired); a CLI
     that exits 124 by itself is an ordinary failure."""
+    # At 90 kB/s Claude's 41 MB Repowise pack takes ~457 s and Codex's 66 MB plugin clone ~738 s.
+    claude = Path(argv[0]).name == "claude"
+    download = (claude and argv[1:4] == ["plugin", "marketplace", "add"]) or (
+        argv[1:3] in (["plugin", "install"], ["plugin", "add"])
+        and not Path(argv[-1]).is_absolute()
+    )
+    env = None
+    if claude and download:
+        env = dict(os.environ, CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS="600000")
     try:
         proc = subprocess.run(
             argv,
+            env=env,
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT if download else subprocess.PIPE,
             text=True,
-            timeout=timeout,
+            timeout=MARKETPLACE_ADD_TIMEOUT_S if download else timeout,
             check=False,
+            cwd=cwd,
         )
     except subprocess.TimeoutExpired as exc:
         return TIMEOUT_RC, str(exc), True
@@ -228,20 +283,55 @@ def _run_checked(argv: list[str], timeout: int = 180) -> tuple[int, str, bool]:
     return proc.returncode, proc.stdout, False
 
 
-def _run(argv: list[str], timeout: int = 180) -> tuple[int, str]:
-    rc, out, _ = _run_checked(argv, timeout=timeout)
+def _run(
+    argv: list[str], timeout: int = 180, cwd: Path | None = None
+) -> tuple[int, str]:
+    rc, out, _ = _run_checked(argv, timeout=timeout, cwd=cwd)
     return rc, out
 
 
+def _opencode_unloaded(
+    oc_bin: str, want: list[str], home: Path
+) -> tuple[int, list[str]]:
+    """(rc, declared plugins that OpenCode does not list).
+
+    The service keeps a helper in the folder it is called from, so this asks from home, never from a worktree
+    (#1397). It loads a folder's plugins after its first answer, so an early miss is asked again.
+    """
+    rc, missing = 0, want
+    for attempt in range(OPENCODE_LIST_TRIES):
+        if attempt:
+            time.sleep(1)
+        rc, out = _run([oc_bin, "plugin", "list"], timeout=60, cwd=home)
+        rows = [line.split() for line in out.splitlines()]
+        missing = [n for n in want if not any(_oc_row_matches(n, r) for r in rows)]
+        if rc != 0 or not missing:
+            break
+    return rc, missing
+
+
 FAIL = "FAIL: "
+OPENCODE_LIST_TRIES = 6
 
 
 def _result(label: str, rc: int, out: str) -> str:
-    """One sync log line. Any non-zero rc (incl. negative: killed by a signal) is prefixed FAIL."""
+    """Keep the original Git error, which Claude's SSH fallback can bury."""
     if rc == 0:
         return f"{label}: rc=0"
-    tail = out.strip().splitlines()[-1][:200] if out.strip() else ""
-    return f"{FAIL}{label}: rc={rc} {tail}".rstrip()
+    message = f"{FAIL}{label}: rc={rc} {out.strip()}".rstrip()
+    message = re.sub(
+        r"(?i)(?<=://)[^/\s]+@|\?\S+|[\w.-]{1,253}\.ts\.net\b|"
+        r"(?:authorization|password|token|secret(?:[_-]?(?:access[_-]?)?key)?|"
+        r"api[_-]?key|cookie)[\"']?\s*[:=][^\r\n]*|"
+        r"\b(?:bearer\s+|basic\s+|gh[pousr]_|github_pat_|sk-)\S+",
+        "<redacted>",
+        message.replace(str(Path.home()), "<home>"),
+    )
+    if __name__ == "__main__":
+        sys.stdout.write(message + "\n")
+        sys.stdout.flush()  # A later stall may end the build.
+        return FAIL  # Keep the exit status without printing this failure twice.
+    return message
 
 
 def sync_failed(log: list[str]) -> bool:
@@ -278,7 +368,7 @@ def _json(argv: list[str], timeout: int = 180) -> object:
             f"{label} failed: rc={rc} {out.strip()[-160:]}".rstrip(),
             auth_required="authentication required" in out,
             timed_out=timed_out,
-            transport_error=CODEX_TRANSPORT_ERROR in out,
+            transport_error=CODEX_TRANSPORT_ERROR.search(out) is not None,
         )
     try:
         return json.loads(out)
@@ -431,7 +521,7 @@ def codex_state(codex: str) -> tuple[set[str], set[str], dict[str, str]]:
             if mp in CODEX_REMOTE_MARKETPLACES and data.auth_required:
                 blocked[mp] = SIGNIN
                 continue
-            # A remote catalog read that timed out, or that Codex could not send, is a degraded
+            # A remote catalog read that timed out or failed on the network or server is a degraded
             # result, not a fatal one: the local marketplaces were read, and only the remote
             # plugins go unverified (G13).
             if mp in CODEX_REMOTE_MARKETPLACES and (
@@ -515,10 +605,12 @@ def agy_install_archive(
     return _run([agy, "plugin", "install", str(dest)])
 
 
-def agy_state(agy: str) -> set[str]:
+def agy_state(agy: str) -> dict[str, bool]:
+    """Enabled plugins; False for a copy from Claude (same rule as `agy_source` in native_health.jq)."""
     rows = _json([agy, "plugin", "list", "--json"])
     return {
-        str(r.get("name"))
+        str(r.get("name")): r.get("source") != "claude-code"
+        or r.get("name") == "skills"
         for r in (rows if isinstance(rows, list) else [])
         if isinstance(r, dict) and r.get("enabled") is not False
     }
@@ -716,10 +808,12 @@ def _sync_codex(
 ) -> list[str]:
     installed, mps, blocked = state
     log: list[str] = []
+    moved: set[str] = set()
     refs = codex_marketplace_refs(home or Path.home())
     for name, src in _marketplaces(spec, host).items():
-        base, want = split_ref(src)
-        if name in mps and not want:
+        want = split_ref(src)[1]
+        folders = spec.get("sparse", {}).get(name, [])
+        if name in mps and not want and not folders:
             continue
         if name in mps and refs is None:
             # Never re-point (remove + re-clone) on a config it could not read: fail closed.
@@ -727,7 +821,8 @@ def _sync_codex(
                 f"{FAIL}codex marketplace {name}: cannot read codex config.toml ref"
             )
             continue
-        old_src, old = (refs or {}).get(name, ("", ""))
+        live = (refs or {}).get(name, ("", "", []))
+        old_src, old, old_folders = live
         if name in mps and not old_src:
             # Codex lists it but config.toml has no usable source: never remove what we could
             # not restore; report the mismatch instead.
@@ -735,15 +830,17 @@ def _sync_codex(
                 f"{FAIL}codex marketplace {name}: no source in codex config.toml; left untouched"
             )
             continue
-        if name in mps and repo_key(old_src) == repo_key(base) and old == want:
+        if name in mps and not codex_marketplace_differs(src, folders, live):
             continue
         if name in mps:
-            # Codex refuses to re-add a marketplace at another ref; `marketplace remove` keeps the
-            # installed plugins, and the re-add re-points them at the pinned commit.
+            # Codex refuses to re-add a marketplace at another ref or with other folders;
+            # `marketplace remove` keeps the installed plugins, and the re-add re-points them.
             rc, out = _run([codex, "plugin", "marketplace", "remove", name])
             log.append(
                 _result(
-                    f"codex marketplace remove {name} (ref {old or 'unpinned'} -> {want})",
+                    f"codex marketplace remove {name} "
+                    f"(ref {old or 'unpinned'} -> {want or 'unpinned'}, "
+                    f"folders {old_folders or 'all'} -> {folders or 'all'})",
                     rc,
                     out,
                 )
@@ -751,20 +848,25 @@ def _sync_codex(
             if rc != 0:
                 continue
         rc, out = _run(
-            [codex, "plugin", "marketplace", "add", src],
+            [codex, "plugin", "marketplace", "add", src, *sparse_args(folders)],
             timeout=MARKETPLACE_ADD_TIMEOUT_S,
         )
         log.append(_result(f"codex marketplace add {src}", rc, out))
+        if rc == 0 and name in mps and want:
+            # Install the pinned plugin version now, not at the next Codex start: the hook approval step
+            # that follows every sync accepts only the version it finds installed.
+            moved.add(name)
         if rc != 0 and name in mps:
             # Roll back to the exact previous registration (raw source, so a fork stays a fork
             # and ssh stays ssh) so installed plugins keep a marketplace.
             argv = [codex, "plugin", "marketplace", "add", old_src]
             if old:
                 argv += ["--ref", old]
-            prev = f"{old_src} --ref {old}" if old else old_src
+            argv += sparse_args(old_folders)
+            prev = " ".join(argv[4:])
             rc2, out2 = _run(argv, timeout=MARKETPLACE_ADD_TIMEOUT_S)
             log.append(
-                f"{FAIL}codex marketplace {name}: pinned add failed; "
+                f"{FAIL}codex marketplace {name}: add failed; "
                 + (
                     "rolled back to " + prev
                     if rc2 == 0
@@ -773,8 +875,8 @@ def _sync_codex(
             )
     unverified: dict[str, list[str]] = {}
     for pid in spec.get("plugins", []):
-        if pid not in installed and _applies(spec, pid, host):
-            mp = pid.rpartition("@")[2]
+        mp = pid.rpartition("@")[2]
+        if (pid not in installed or mp in moved) and _applies(spec, pid, host):
             if blocked.get(mp) == UNREACHABLE:
                 # `plugin add` would re-download the same catalog and time out the same way.
                 unverified.setdefault(mp, []).append(pid)
@@ -801,15 +903,15 @@ def _sync_codex(
 
 def _unreachable_note(mp: str) -> str:
     return (
-        f"codex remote marketplace {mp} unreachable (catalog read timed out or could not "
-        "connect; re-run when the link is up or the Codex catalog cache is fresh)"
+        f"codex remote marketplace {mp} unreachable (catalog read timed out, could not "
+        "connect or failed on the server; re-run when the link and server are up or the Codex catalog cache is fresh)"
     )
 
 
 def _sync_agy(spec: dict, host: dict, agy: str, state: Any) -> list[str]:
     log: list[str] = []
     for name, target in spec.get("plugins", {}).items():
-        if name in state or not _applies(spec, name, host):
+        if state.get(name) or not _applies(spec, name, host):
             continue
         # sync is reachable without doctor validation: a malformed target must FAIL with its
         # manifest error, never reach `agy plugin install <stringified dict>` (#271 F1).
@@ -826,6 +928,12 @@ def _sync_agy(spec: dict, host: dict, agy: str, state: Any) -> list[str]:
             rc, out = _run([agy, "plugin", "install", str(target)])
             label = f"agy plugin install {target}"
         log.append(_result(label, rc, out))
+        if rc == 0 and name in state:
+            # agy keeps the claude-code record until an uninstall; the install above proved the source works.
+            rc, out = _run([agy, "plugin", "uninstall", name])
+            log.append(_result(f"agy plugin uninstall {name}", rc, out))
+            if rc == 0:
+                log += _sync_agy({"plugins": {name: target}}, host, agy, {})
     return log
 
 
@@ -949,9 +1057,9 @@ def check(
         spec = manifest[name]
         if name == "agy":
             errors += [
-                f"agy plugin missing/disabled: {n}"
+                f"agy plugin missing/disabled or imported from Claude: {n}"
                 for n in spec.get("plugins", {})
-                if n not in state and _applies(spec, n, host)
+                if not state.get(n) and _applies(spec, n, host)
             ]
             continue
         have, mps, *rest = state
@@ -967,27 +1075,38 @@ def check(
         ]
         if name == "codex":
             src_of = _marketplaces(spec, host)
-            pinned = {
-                m: want
+            sparse = spec.get("sparse", {})
+            managed = [
+                m
                 for m, src in src_of.items()
-                if m in mps and (want := split_ref(src)[1])
-            }
-            refs = codex_marketplace_refs(home) if pinned else {}
+                if m in mps and (split_ref(src)[1] or m in sparse)
+            ]
+            refs = codex_marketplace_refs(home) if managed else {}
             if refs is None:
                 errors.append(
-                    "cannot read codex config.toml to verify pinned marketplace refs"
+                    "cannot read codex config.toml to verify marketplace refs and folders"
                 )
                 refs = {}
-            for m, want in pinned.items():
-                have_src, have_ref = refs.get(m, ("", ""))
-                have_repo = repo_key(have_src)
-                want_repo = split_ref(src_of[m])[0]
-                if have_ref != want or have_repo != repo_key(want_repo):
+            for m in managed:
+                live = refs.get(m, ("", "", []))
+                have_src, have_ref, have_folders = live
+                folders = sparse.get(m, [])
+                if codex_marketplace_differs(src_of[m], folders, live):
                     errors.append(
-                        f"codex marketplace {m} at {have_repo or '?'}@{have_ref or 'unpinned'}, "
-                        f"want {want_repo}@{want} "
+                        f"codex marketplace {m} at {repo_key(have_src) or '?'}@{have_ref or 'unpinned'} "
+                        f"folders {have_folders or 'all'}, want {src_of[m]} folders {folders or 'all'} "
                         "(run `mise run bootstrap:reviewer-plugins`)"
                     )
+                    continue
+                # Codex keeps the old plugin version without a warning when its folder moves upstream.
+                # (When the catalog folder moves, it keeps the whole old clone and warns at every start.)
+                clone = codex_dir(home) / ".tmp" / "marketplaces" / m
+                errors += [
+                    f"codex marketplace {m}: no folder {folder} in its clone; if it moved upstream, "
+                    "fix codex.sparse in reviewer-plugins.json"
+                    for folder in folders
+                    if not (clone / folder).is_dir()
+                ]
             # sync reports a remote install that needs a ChatGPT sign-in as a SKIP, so check must
             # not call the same plugin missing while that sign-in is the only thing absent.
             # codex_state already recorded which remote catalogs are blocked: no per-plugin re-query.
@@ -1050,23 +1169,20 @@ def check(
                     if _applies(spec, name, host) and name in plugins
                 ]
                 if want:
-                    rc, out = _run([oc_bin, "plugin", "list"], timeout=60)
+                    rc, missing = _opencode_unloaded(oc_bin, want, home)
                     if rc != 0:
                         errors.append(
                             f"{DEGRADED}opencode plugin list unavailable (rc={rc}); "
                             f"not verified: {', '.join(want)}"
                         )
                     else:
-                        rows = [line.split() for line in out.splitlines()]
-                        for name in want:
-                            loaded = any(_oc_row_matches(name, toks) for toks in rows)
-                            if not loaded:
-                                errors.append(
-                                    f"opencode plugin not loaded: {name} (declared in "
-                                    "opencode.json but absent from `opencode plugin list`; "
-                                    "start opencode once so it installs the package, "
-                                    "then re-check)"
-                                )
+                        errors += [
+                            f"opencode plugin not loaded: {name} (declared in "
+                            "opencode.json but absent from `opencode plugin list`; "
+                            "start opencode once so it installs the package, "
+                            "then re-check)"
+                            for name in missing
+                        ]
     if plugins_only:
         return errors
     repowise = _bin("repowise", home)
@@ -1146,7 +1262,7 @@ def is_advisory(line: str) -> bool:
 
 
 def _emit(lines: list[str], empty: str) -> None:
-    sys.stdout.write(("\n".join(lines) or empty) + "\n")
+    sys.stdout.writelines(f"{line}\n" for line in lines or [empty] if line != FAIL)
 
 
 if __name__ == "__main__":

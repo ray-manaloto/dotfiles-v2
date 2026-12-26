@@ -1,15 +1,5 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 
-[doctor.checks.apm-doctor]
-description = "apm environment diagnostics (git, network, auth, marketplace config) pass"
-run = '''
-[ "${DOTFILES_DOCTOR_SCOPE:-}" != "repo" ] && [ -z "${CI:-}" ] || { echo "skip: apm-doctor is a live host environment check"; exit 0; }
-command -v apm >/dev/null 2>&1 || { echo "apm binary not found on PATH; run mise -C ~/.config/mise install --locked" >&2; exit 1; }
-cd "$HOME" && apm doctor </dev/null
-'''
-hint = "Install apm with `mise -C ~/.config/mise install --locked` and run `apm doctor -v` to inspect failing environment checks."
-timeout = "30s"
-
 [doctor.checks.claude-skill-shadow]
 description = "Claude skills do not shadow built-ins or enabled user plugins (#1158)"
 run = '''

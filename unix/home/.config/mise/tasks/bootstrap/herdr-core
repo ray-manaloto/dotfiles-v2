@@ -10,7 +10,8 @@ if [[ ! -x "${HOME}/.local/bin/hc" ]]; then
 	fi
 	script="$(mktemp)"
 	trap 'rm -f "${script}"' EXIT
-	curl -fsSLo "${script}" --retry 3 --retry-delay 2 --retry-all-errors https://releases.herdr.dev/core/install.sh
+	curl -fsSLo "${script}" https://releases.herdr.dev/core/install.sh --retry 5 --retry-all-errors --retry-max-time 120 --max-time 120 -w '%{stderr}%{url} HTTP %{http_code}\n'
+	test -s "${script}"
 	PATH="${HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin" sh "${script}" </dev/null
 fi
 if [[ -x "${HOME}/.local/bin/hc" ]]; then

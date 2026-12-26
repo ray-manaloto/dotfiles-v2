@@ -23,13 +23,13 @@ mise run deps:audit --json             # Online upstream latest-version & compar
 
 Check every reported category:
 
-1. **`mise` core binary + OCI:** root `mise.toml` `min_version` and global `config.toml` `min_version` (the floor `host:mise-install` installs), Dockerfile digest-pinned `ghcr.io/jdx/mise`, `tasks/env/doctor`, `AGENTS.md`, and `mise-bootstrap-ops` skill.
+1. **`mise` core binary + OCI:** root `mise.toml` `min_version` and global `config.toml` `min_version` (the floor `host:mise-install` installs), Dockerfile digest-pinned `ghcr.io/jdx/mise`, `tasks/env/doctor`, and `mise-bootstrap-ops` skill.
 2. **All global & OS-specific `config*.toml` tools:** macOS, Linux, container, VM, `apt:*`, `brew:*`, `github:*`, `npm:*`, `aqua:*`, `packslip:*`. Verify registry short names (zero backend opt-outs) and `prerelease = true` on hyphenated npm versions.
 3. **`uv` / `pyproject.toml` & `uv.lock`:** inspect `[project].dependencies` and `[dependency-groups]` for security/compatibility bumps (`uv lock --upgrade-package ...` when upgrading).
 4. **OCI base digests:** `ubuntu:26.10` and `ghcr.io/jdx/mise` in Dockerfile (`docker buildx imagetools inspect` before bumping).
 5. **`hk.pkl`:** preset URL (`ray-manaloto/hk-config`) and `Builtins.pkl` `jdx/hk` tag match `[tools].hk`.
 6. **Native harnesses:** `claude`, `codex`, `agy`, `opencode`, `hermes`, `zcode` (`npm:zcode-app-cli` validated via `zcode doctor --json` in isolated temp `HOME`).
-7. **apt pins and `APT::Snapshot`:** run `mise run deps:apt-pin --check --fail-on gone --max-snapshot-age 14`; bump with `mise run deps:apt-pin` (or let the `apt-bump` workflow open the per-group PR). The Ubuntu pins and `assets/container/apt-snapshot.conf` move together (never edit the snapshot ID by hand), and the image build proves the pins install from that snapshot. See `docs/deps/apt-pins.md` (apt pins).
+7. **apt pins and `APT::Snapshot`:** run `mise run deps:apt-pin --check --fail-on gone --max-snapshot-age 14`; bump with `mise run deps:apt-pin` (or let the `apt` upgrade group open the PR). The Ubuntu pins and `assets/container/apt-snapshot.conf` move together (never edit the snapshot ID by hand), and the image build proves the pins install from that snapshot. See `docs/deps/apt-pins.md` (apt pins).
 8. **`kb:outdated`:** check OpenWiki checkout pins in `knowledge-base-v2` (respect any documented write holds such as `tailscale`).
 
 ## Step 2: Review Changelogs & Smoke-Test Before Applying

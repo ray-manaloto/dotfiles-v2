@@ -649,42 +649,48 @@ def test_grant_expiry_while_audit_append_waits_prevents_command(
 
 
 def test_grant_replaced_while_audit_append_waits_prevents_command(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """End to end: a lane holder whose grant is replaced while it waits on the audit lock never runs its command.
+    """A lane holder whose grant is replaced while it waits on the audit lock never runs its command.
 
-    The replacement is itself a valid grant, so the child's own admission passes whenever it is evaluated; only the
-    re-check under the ledger lock can refuse it. Waiting for the lane to be held is therefore a sufficient barrier."""
+    The replacement is itself a valid grant, so only the re-check under the ledger lock can refuse it. It is written
+    from the gate's own wait on that lock, once acquire() has returned: a held lane alone is too early, because
+    acquire() reads the grant once more after taking it (#1419)."""
+    mod = load_module("gate_slot")
     slots = tmp_path / "slots"
     assert gate(slots, 5, *grant_args()).returncode == 0
+    for key, value in env_for(slots, 99, DOTFILES_GATE_PSI_CPU="99").items():
+        monkeypatch.setenv(key, value)
     ledger = slots / "bypass-grants.jsonl"
     record = json.loads(ledger.read_text().splitlines()[-1])
     record["reason"] = "lead grant: a different but valid reason"
-    marker = tmp_path / "command-ran"
+    lane_held: list[bool] = []
     with ledger.open("a+b") as audit:
         fcntl.flock(audit.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        proc = spawn(
-            slots,
-            99,
-            "--timeout",
-            "20",
-            "--",
-            sys.executable,
-            "-I",
-            "-c",
-            "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()",
-            str(marker),
-            DOTFILES_GATE_PSI_CPU="99",
-        )
-        wait_for(lambda: busy(slots / "s1.lock"), "grant-audited lane")
-        audit.write(json.dumps(record).encode() + b"\n")
-        audit.flush()
-        fcntl.flock(audit.fileno(), fcntl.LOCK_UN)
-        stdout, stderr = proc.communicate(timeout=20)
 
-    assert proc.returncode == 75, (stdout, stderr)
-    assert "grant expired or changed" in stderr
-    assert not marker.exists()
+        def replace_grant() -> None:
+            lane_held.append(busy(slots / "s1.lock"))
+            audit.write(json.dumps(record).encode() + b"\n")
+            audit.flush()
+            fcntl.flock(audit.fileno(), fcntl.LOCK_UN)
+
+        acquire = mod.acquire
+
+        def acquire_then_arm(*args, **kwargs):
+            result = acquire(*args, **kwargs)
+            monkeypatch.setattr(mod, "time", _Clock(replace_grant))
+            return result
+
+        monkeypatch.setattr(mod, "acquire", acquire_then_arm)
+        monkeypatch.setattr(
+            mod, "exec_gate", lambda *a, **kw: pytest.fail("command executed")
+        )
+        with pytest.raises(SystemExit) as exc:
+            mod.main(["--timeout", "20", "--", "true"])
+
+    assert exc.value.code == 75
+    assert "grant expired or changed" in capsys.readouterr().err
+    assert lane_held == [True]
     assert not busy(slots / "s1.lock")
 
 

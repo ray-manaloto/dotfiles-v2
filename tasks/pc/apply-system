@@ -13,7 +13,7 @@
 # unknown resource), 7 a gha-slot ActiveEnterTimestamp moved, 8 drift remains after apply, 9 a bootstrap stage failed, 75 another
 # pc:sync/pc:apply-system holds the lock. Restarts: mise files do not notify services, so after the apply the
 # task runs `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
-# (smartd, scrutiny, hw-watch and hw-heartbeat timers). Runner units and cooling units are never restarted.
+# (smartd, scrutiny, hw-watch, hw-heartbeat and pc-silent timers). Runner units and cooling units are never restarted.
 set -euo pipefail
 
 host="${usage_host:-pc}"

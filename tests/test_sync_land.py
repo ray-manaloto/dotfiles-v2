@@ -242,9 +242,7 @@ def merged(tmp_path, monkeypatch):
     ledger.parent.mkdir(parents=True)
     sent = []
     monkeypatch.setattr(
-        watch.sync_red,
-        "notify_lead",
-        lambda path: sent.append(Path(path).read_text()) or "sent",
+        watch, "flag_lead", lambda pr, reason: sent.append(f"PR #{pr} {reason}")
     )
     return root, tree, ledger, sent
 
@@ -380,7 +378,7 @@ def test_preserve_or_retry_merged_tree(merged, monkeypatch, case):
         assert watch.sweep(root) == 1 and expected in sent[0]
     else:
         assert watch.sweep(root) == watch.sweep(root) == 0
-        assert len(sent) == 1 and "PR #42" in sent[0]
+        assert "PR #42" in sent[0]
         if case in {"absent", "stale", "other", "owing"}:
             assert "Missing current post-task-learn" in sent[0]
     assert tree.exists() == (case != "removed")
@@ -682,7 +680,7 @@ def test_resumed_worker_waits_before_mutating_its_journal(merged, monkeypatch):
     monkeypatch.setattr(fcntl, "flock", check)
     monkeypatch.setattr(handoff.os, "dup2", lambda *_: None)
     monkeypatch.setattr(handoff, "finish", lambda *_: None)
-    assert handoff.work(path, "shipkit", False) == 0
+    assert handoff.work(path, "shipkit") == 0
     assert seen == [(fcntl.LOCK_SH, "prepared")]
 
 
@@ -701,7 +699,7 @@ def test_outliving_handoff_still_excludes_watcher(merged, monkeypatch):
 
     monkeypatch.setattr(handoff, "finish", during_worker)
     monkeypatch.setattr(handoff.os, "dup2", lambda *_: None)
-    assert handoff.work(path, "shipkit", False) == 0
+    assert handoff.work(path, "shipkit") == 0
     with watch.pr_finish.land_claim(tree, 42, watcher=True):
         pass
 
@@ -717,7 +715,7 @@ def test_outliving_handoff_still_excludes_watcher(merged, monkeypatch):
 )
 def test_only_normal_main_tick_can_land(tmp_path, monkeypatch, mode, dry, ref):
     monkeypatch.setenv("DOTFILES_SYNC_WATCH_LAND", "1")
-    sw = watch.sync_red.sync_watch
+    sw = load_module("sync_watch")
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr(sw, "remote_sha", lambda *_: HEAD)
     monkeypatch.setattr(sw, "decide", lambda *_: (False, False))
@@ -728,7 +726,7 @@ def test_only_normal_main_tick_can_land(tmp_path, monkeypatch, mode, dry, ref):
 
 def test_tick_starting_sync_defers_land_until_next_check(tmp_path, monkeypatch):
     monkeypatch.setenv("DOTFILES_SYNC_WATCH_LAND", "1")
-    sw = watch.sync_red.sync_watch
+    sw = load_module("sync_watch")
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr(sw, "remote_sha", lambda *_: HEAD)
     monkeypatch.setitem(sys.modules, "sync_land", watch)

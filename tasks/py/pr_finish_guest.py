@@ -322,6 +322,7 @@ class Guest:
             + 'if [ -d "$d" ]; then p="$d"; else p="$(dirname "$d")"; [ -d "$p" ] || p="$HOME"; fi\n'
             + '[ -w "$p" ] && { [ ! -e "$d/reviews.jsonl" ] || { [ -f "$d/reviews.jsonl" ] && [ -w "$d/reviews.jsonl" ]; }; } '
             + '&& { [ ! -e "$d/proposals.jsonl" ] || { [ -f "$d/proposals.jsonl" ] && [ -w "$d/proposals.jsonl" ]; }; } && echo yes || echo no\n'
+            + f'sec noai\ncat "$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)/prepush-review/no-ai-"{shlex.quote(sha)}.json 2>/dev/null; echo\n'
             + 'sec ghauth\n(cd "$wt" && DOTFILES_CALLER_DIR="$wt" MISE_IGNORED_CONFIG_PATHS="$wt" MISE_TRUSTED_CONFIG_PATHS="$proj" '
             + 'mise -C "$proj" exec -- gh auth status </dev/null >/dev/null 2>&1) && echo yes || echo no\n'
         )
@@ -345,6 +346,7 @@ class Guest:
             "gh_auth": got["ghauth"].strip() == "yes",
             "writable": got["writable"].strip() == "yes",
             "receipt": None,
+            "no_ai": got["noai"].strip(),
         }
         if got["plan"].strip() == "UNREADABLE":
             raise GuestError("the guest plan file exists but cannot be read")

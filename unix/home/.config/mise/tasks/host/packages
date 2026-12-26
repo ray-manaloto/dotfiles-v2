@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+#MISE description="Upgrade the Homebrew packages that [bootstrap.packages] declares on the Mac host, through mise; never anything else in the prefix"
+#USAGE flag "--apply" help="Upgrade them (default: preview only)"
+#USAGE flag "--scheduled" help="The maintenance:daily step: like --apply, but an upgrade that must wait (offline, refused, broken off) exits 0; the doctor row brew-packages-current goes red when that lasts"
+#USAGE flag "--check" help="Doctor row brew-packages-current: fail when a formula has lost a library that it loads, or the declared packages were last seen current more than 3 days ago and still are not"
+# `latest` accepts any installed version, so a declaration alone never upgrades (#1453). See docs/mise-services.md.
+set -euo pipefail
+
+if [[ "$(uname -s)" != Darwin || -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]]; then
+	echo "SKIP: host:packages (Mac host only)"
+	exit 0
+fi
+
+prefix="${HOMEBREW_PREFIX:-/opt/homebrew}"
+# Modification time: when a preview last had nothing to upgrade (or, on a new host, when the row first ran).
+current="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/maintenance/brew-packages-current"
+mkdir -p "${current%/*}"
+# An empty cache each time (about 1.5 s): when Homebrew does not answer, mise plans from an index up to 7 days old and says
+# so only in its debug log, which would count as seen current.
+MISE_CACHE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/host-packages.XXXXXX")"
+export MISE_CACHE_DIR
+trap 'rm -rf "${MISE_CACHE_DIR}"' EXIT
+
+# Sets `plan` to mise's preview. Returns 0 only when mise says that everything is current: a formula it could not plan
+# is a warning with exit 0, so an empty plan alone proves nothing. MISE_QUIET would hide that line. The preview
+# skips a package that is missing, so the status has to be clean first.
+plan=""
+is_current() {
+	plan="$(mise -C ~ bootstrap packages status --missing 2>&1 </dev/null)" || {
+		plan="missing or broken, run mise run host:services --apply-files: ${plan}"
+		return 1
+	}
+	plan="$(MISE_QUIET=0 mise -C ~ bootstrap packages upgrade --manager brew --dry-run 2>&1 </dev/null)" || {
+		plan="preview failed: ${plan}"
+		return 1
+	}
+	[[ ${plan} == *"all formulae already poured"* && ${plan} != *"could not plan"* ]] || return 1
+	touch "${current}"
+}
+
+if [[ ${usage_check:-false} == true ]]; then
+	# Homebrew's own check for a library that a formula loads and that is gone, for example after an upgrade. Its exit code
+	# also counts undeclared dependencies, so only the lines for lost libraries matter, and no answer is a failure.
+	# HOMEBREW_DEVELOPER for this one call: without it, brew linkage turns Homebrew's developer mode on for good.
+	links="$(HOMEBREW_DEVELOPER=1 HOMEBREW_NO_AUTO_UPDATE=1 "${prefix}/bin/brew" linkage --test 2>&1 </dev/null || true)"
+	lost="$(awk '/^==> /{k=$3} /^[^ ]/{on=/^(Missing libraries|Broken dependencies):/} on && /^ /{print k " loads" $0}' <<<"${links}")"
+	if [[ -n ${lost} || ${links} != *"Checking git linkage"* || ${links} == *Error:* ]]; then
+		printf 'brew-packages-current: lost libraries, or no answer from brew linkage (docs/mise-services.md):\n%s\n' "${lost:-${links}}" >&2
+		exit 1
+	fi
+	[[ -e ${current} ]] || touch "${current}"
+	# Apple's find: GNU find, which may come first on PATH, has no hours.
+	[[ -n "$(/usr/bin/find "${current}" -mtime +72h)" ]] || exit 0
+	if is_current; then exit 0; fi
+	printf 'brew-packages-current: not current for more than 3 days:\n%s\n' "${plan}" >&2
+	exit 1
+fi
+
+if is_current; then
+	echo "host:packages: every declared package is current"
+	exit 0
+fi
+printf '%s\n' "${plan}"
+[[ ${usage_apply:-false} == true || ${usage_scheduled:-false} == true ]] || exit 0
+
+# Only bottles, and never a formula that `brew pin` holds (the C++ toolchain, #275): mise does not look at pins when it
+# pours. Any other line (a source build, a warning, an error) stops the run as well.
+while IFS= read -r line; do
+	name="${line#pour }"
+	name="${name%%/*}"
+	if [[ ! ${line} =~ ^pour\ [^/\ ]+/[^/\ ]+\ \((requested|dependency)\)$ || -L "${prefix}/var/homebrew/pinned/${name}" ]]; then
+		echo "host:packages: refused, nothing changed: ${line}" >&2
+		[[ ${usage_scheduled:-false} == true ]] && exit 0
+		exit 1
+	fi
+done <<<"${plan}"
+
+# Keep the replaced version: running programs still use it, and it is the way back. A failure (a download that broke off)
+# can leave some formulae upgraded, so monit is looked at in any case.
+rc=0
+failed=false
+monit="$(readlink "${prefix}/opt/monit" || true)"
+HOMEBREW_NO_INSTALL_CLEANUP=1 mise -C ~ bootstrap packages upgrade --manager brew --yes </dev/null || failed=true
+
+# launchd keeps the old monit running until it is restarted.
+[[ "$(readlink "${prefix}/opt/monit" || true)" == "${monit}" ]] || launchctl kickstart -k "gui/$(id -u)/dev.mise.monit" || rc=1
+if [[ ${failed} == true ]] || ! is_current; then
+	printf 'host:packages: not everything was upgraded; the last plan was:\n%s\n' "${plan}" >&2
+	[[ ${usage_scheduled:-false} == true ]] || rc=1
+fi
+exit "${rc}"

@@ -43,7 +43,7 @@ releases a slot (admission is resource-based: `mise run gate:slot --status --jso
 
 1. `git -C <worktree> fetch origin`; merge origin/main if it moved (never rebase).
 2. Commit the uncommitted edits by naming files (stage explicitly; message via file + `git commit -F`; end with
-   the `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` line). hk pre-commit runs ruff/ty/doctor
+   your harness's attribution line). hk pre-commit runs ruff/ty/doctor
    canary checks; a dcg block on heredoc-written python scripts is a known false positive: write script files
    with the Write tool, then run them.
 3. Spawn a fresh read-only round-2 re-review on the new head (brief in the Stage 1 section of the task-agent-brief

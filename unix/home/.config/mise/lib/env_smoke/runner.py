@@ -8,7 +8,6 @@ import os
 import re
 import selectors
 import shlex
-import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -38,6 +37,7 @@ from dotfiles_py.generated.env_smoke_schema import (
 from dotfiles_py.logging import get_logger
 from dotfiles_py.time_ns import now_ns_pair
 from env_smoke import quota
+from installed_tool import WhichFn, resolve_binary
 
 logger = get_logger("env_smoke")
 
@@ -54,7 +54,6 @@ MAX_STREAM_BYTES = 4 * 1024 * 1024
 EXCERPT_CHARS = 600
 ALL_HARNESSES: tuple[EnvSmokeHarness, ...] = tuple(EnvSmokeHarness)
 
-type WhichFn = Callable[[str], str | None]
 type ExecFn = Callable[[Sequence[str], Mapping[str, str], float], EnvSmokeCommandResult]
 type ProbeFn = Callable[[EnvSmokeHarness, str, datetime], EnvSmokeQuotaReading]
 
@@ -109,24 +108,6 @@ _OK_REPLY_RE = re.compile(r"""^["'`\s]*OK[.!]?["'`\s]*$""")
 
 
 # ------------------------------------------------------------------ subprocesses
-
-
-def resolve_binary(name: str, which: WhichFn | None = None) -> str | None:
-    found = (which or shutil.which)(name)
-    if found:
-        return found
-    if which is not None:
-        return None
-    home = Path.home()
-    for directory in (
-        home / ".local" / "bin",
-        home / ".opencode" / "bin",
-        home / ".local" / "share" / "hermes-cli.noindex" / "bin",
-    ):
-        candidate = directory / name
-        if os.access(candidate, os.X_OK):
-            return str(candidate)
-    return None
 
 
 def _drain_stream(
@@ -1489,13 +1470,14 @@ def default_probe(
         case EnvSmokeHarness.CODEX:
             return quota.probe_codex(binary, now=now)
         case EnvSmokeHarness.AGY:
-            return quota.probe_agy(binary, now=now)
+            readings = quota.probe_agy(binary, now=now)
+            return next((r for r in readings if r.may_try), readings[0])
         case EnvSmokeHarness.OPENCODE:
-            return quota.probe_opencode(now=now)
+            return quota.probe_opencode()
         case EnvSmokeHarness.ZCODE:
             return quota.probe_zcode(now=now)
         case EnvSmokeHarness.HERMES:
-            return quota.probe_hermes(now=now)
+            return quota.probe_hermes()
 
 
 def _harness_env(harness: EnvSmokeHarness, scratch: Path) -> dict[str, str]:
@@ -1556,14 +1538,15 @@ def smoke_harness(
             )
         )
     model = reading.model
-    if reading.model and reading.model == quota.AGY_FALLBACK_MODEL:
+    if harness == EnvSmokeHarness.AGY and model and model != quota.AGY_SMOKE_MODEL:
         returns.append(
             EnvSmokeReturnEntry(
-                code=EnvSmokeReturnCode.RET_MODEL_FALLBACK, message=reading.reason
+                code=EnvSmokeReturnCode.RET_MODEL_FALLBACK,
+                message=f"Gemini has nothing left; using {model}",
             )
         )
-    if not reading.available:
-        reset = f" (reset={reading.reset})" if reading.reset else ""
+    if not reading.may_try:
+        reset = f" (reset={reading.resets_at})" if reading.resets_at else ""
         return _outcome(
             harness,
             EnvSmokeStatus.SKIP_QUOTA,

@@ -51,7 +51,7 @@ def test_parse_quota_flattens_windows_and_empty_readings():
             {
                 "harness": "claude",
                 "quota": {
-                    "available": True,
+                    "can_review": "yes",
                     "probe_ok": True,
                     "windows": [
                         {"label": "Weekly", "remaining_percent": 80.0, "reset": "x"}
@@ -61,7 +61,7 @@ def test_parse_quota_flattens_windows_and_empty_readings():
             {
                 "harness": "opencode",
                 "quota": {
-                    "available": True,
+                    "can_review": "yes",
                     "probe_ok": True,
                     "windows": [],
                     "reason": "free",
@@ -144,7 +144,7 @@ def test_render_labels_unavailable_balances_and_has_no_secret_material():
             "remaining": 80.0,
             "reset": "2026-11-30T13:00:00+00:00",
             "ok": True,
-            "available": True,
+            "can_review": "yes",
             "note": "",
         },
         {
@@ -153,7 +153,7 @@ def test_render_labels_unavailable_balances_and_has_no_secret_material():
             "remaining": None,
             "reset": None,
             "ok": False,
-            "available": False,
+            "can_review": "unknown",
             "note": "probe failed",
         },
     ]

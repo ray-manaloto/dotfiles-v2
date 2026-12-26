@@ -143,8 +143,11 @@ Repair and plugin-update JSON include `restart_tabs` when the restart task repor
 `hk-config` v3.0.0 uses `hk:/` module URIs and requires hk 2.18, and the doctor
 keeps the hk import, `[tools].hk` and `GATE_INERT_BASELINE_HK` on one version.
 Bump hk, the `hk-config` SHA and the regenerated
-`GATE_INERT_BASELINE` together, and coordinate knowledge-base-v2's
-`hk-pin-match` check.
+`GATE_INERT_BASELINE` together. knowledge-base-v2 and cpp-core compare their own
+hk pin with ours (doctor check `hk-pin-match`) and follow right after: hk 2.19 runs
+their old pin, but an older hk refuses a newer `min_hk_version`. In this repository, too,
+`hk.pkl`, the baseline and hk itself belong together: after the sync an open branch must merge `main`
+before its next push, or `ship-protocol` refuses the changed hk defaults.
 
 ## Owner apply steps (live host)
 

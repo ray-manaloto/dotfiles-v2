@@ -358,7 +358,7 @@ check_container() {
 	fi
 
 	mise_ver="$("${dcmd[@]}" exec "${name}" mise --version | awk '{print $1}')"
-	local mise_floor="2026.12.14"
+	local mise_floor="2026.12.18"
 	if ! version_ge "${mise_ver}" "${mise_floor}"; then
 		fail_row "${label}" "mise=${mise_ver} (< ${mise_floor})"
 		return
@@ -447,7 +447,7 @@ for entry in entries:
 if isinstance(dot_data, dict):
     assert not (dot_data.get("orphaned") or []), f"orphaned dotfiles: {dot_data.get('orphaned')}"
 PY
-python3 -I -B "$HOME/.config/mise/lib/claude_mirrors.py" check agy-session-ops aube communique flint fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board
+python3 -I -B "$HOME/.config/mise/lib/claude_mirrors.py" check agy-session-ops aube communique fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board
 mise -C ~ doctor --json | python3 -c 'import json, sys; d = json.load(sys.stdin); issues = {k: d[k] for k in ("errors", "warnings") if d.get(k)}; sys.exit(str(issues) if issues else 0)'
 vb_status="unconfigured"
 if [ -r /home/dev/.config/board/env.sh ]; then
@@ -579,7 +579,7 @@ if [[ -e /opt/homebrew/bin/codex || -L /opt/homebrew/bin/codex ]]; then
   exit 1
 fi
 mv="$(/usr/local/bin/mise --version | awk '{print $1}')"
-test "$(printf '%s\n%s\n' "2026.12.14" "${mv}" | sort -V | head -n 1)" = "2026.12.14"
+test "$(printf '%s\n%s\n' "2026.12.18" "${mv}" | sort -V | head -n 1)" = "2026.12.18"
 test -L "${HOME}/.config/mise"
 link="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/.config/mise")"
 want="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.config/mise")"
@@ -641,7 +641,7 @@ for entry in entries:
 if isinstance(dot_data, dict):
     assert not (dot_data.get("orphaned") or []), f"orphaned dotfiles: {dot_data.get('orphaned')}"
 PY
-python3 -I -B "$HOME/.config/mise/lib/claude_mirrors.py" check agy-session-ops aube communique flint fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board
+python3 -I -B "$HOME/.config/mise/lib/claude_mirrors.py" check agy-session-ops aube communique fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board
 vb_status="unconfigured"
 if [[ -r "${HOME}/.config/board/env.sh" ]]; then
   /bin/bash -lc 'vb whoami </dev/null >/dev/null'
@@ -827,9 +827,9 @@ skip_zcode=""
 eligible=""
 if [[ ${smoke} == "true" ]]; then
 	quota_json="$(mise run env:quota --json </dev/null)"
-	jq -e '([.readings[].harness] | sort) == ["agy","claude","codex","hermes","opencode","zcode"]
-		and all(.readings[]; (.quota.available | type) == "boolean")' <<<"${quota_json}" >/dev/null
-	blocked="$(jq -r '.readings[] | select(.quota.available == false) | [.harness, (.quota.reset // "unknown")] | @tsv' <<<"${quota_json}")"
+	jq -e '([.readings[].harness] | unique) == ["agy","claude","codex","hermes","opencode","zcode"]
+		and all(.readings[]; (.quota.may_try | type) == "boolean")' <<<"${quota_json}" >/dev/null
+	blocked="$(jq -r '.readings | group_by(.harness)[] | select(all(.[]; .quota.may_try == false)) | [.[0].harness, ([.[].quota.resets_at | strings] | min // "unknown")] | @tsv' <<<"${quota_json}")"
 	while IFS=$'\t' read -r harness reset; do
 		[[ -n ${harness} ]] || continue
 		skip="SKIP_QUOTA(${harness} resets ${reset})"
@@ -840,7 +840,7 @@ if [[ ${smoke} == "true" ]]; then
 		zcode) skip_zcode="${skip}" ;;
 		esac
 	done <<<"${blocked}"
-	eligible="$(jq -r '[.readings[] | select(.quota.available) | .harness] | join(",")' <<<"${quota_json}")"
+	eligible="$(jq -r '[.readings[] | select(.quota.may_try) | .harness] | unique | join(",")' <<<"${quota_json}")"
 fi
 
 # Read origin/main once, before targets fork, so every target compares against the same snapshot.

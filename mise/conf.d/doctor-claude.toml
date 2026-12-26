@@ -18,12 +18,6 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py claude-model-routing"
 hint = "Fix unix/home/.config/mise/assets/claude/settings-common.json (model=opus; modelSettings effortLevel=medium for claude-opus-5-5, claude-sonnet-5-5 and claude-fable-5-2; env.CLAUDE_CODE_SUBAGENT_MODEL=opus; no advisorModel, top-level effortLevel or CLAUDE_CODE_SUBAGENT_MODEL_FORCE), then `mise dot apply` (its pre-dotfiles hook removes a live advisorModel=fable and effortLevel=medium; remove any other value by hand, or pick No advisor in /advisor). A `/model` or `/effort` pick is not checked live. See docs/harness-config.md (Choosing a model). Details: `mise run doctor:explain claude-model-routing`."
 
-[doctor.checks.claude-marketplace-validate]
-description = "Every declared Claude marketplace's cached manifest passes `claude plugin validate --strict --json` at its live install location; manifest errors fail (recorded upstream debt prints WARN), warnings/advice print WARN; SKIP when claude is absent"
-run = "python3 -I -B tasks/py/doctor_checks.py claude-marketplace-validate"
-timeout = "240s"
-hint = "Refresh a named marketplace with `claude plugin marketplace update <name>`; drop an upstream-debt entry in tasks/py/doctor_checks.py once the validator is clean. Details: `mise run doctor:explain claude-marketplace-validate`."
-
 [doctor.checks.claude-permission-drift]
 description = "The live ~/.claude/settings.json carries every managed Claude permission allow, ask and deny rule, so a stale over-broad deny cannot outlive its fix (D93)"
 timeout = "30s"

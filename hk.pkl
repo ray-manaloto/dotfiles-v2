@@ -1,10 +1,10 @@
 // hk-config v3.0.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
 amends
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/7e2e6552f3bb9657499b6fec8488d5c9bb821356/presets.pkl"
+  "hk:/git/github.com/ray-manaloto/hk-config@7e2e6552f3bb9657499b6fec8488d5c9bb821356/presets.pkl"
 
 import "hk:/Builtins.pkl"
 import
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/7e2e6552f3bb9657499b6fec8488d5c9bb821356/helpers.pkl"
+  "hk:/git/github.com/ray-manaloto/hk-config@7e2e6552f3bb9657499b6fec8488d5c9bb821356/helpers.pkl"
 
 recheck_after_fix = true
 
@@ -47,6 +47,8 @@ local const miseConfigGlobs =
     "unix/home/.config/mise/conf.d/**/*.toml",
   )
 
+local const claudeMods = "unix/home/.local/share/claude-mods"
+
 local const picked =
   helpers.pick(new Listing {
     "agnix"
@@ -79,13 +81,12 @@ local const pcHardwareScripts =
     "unix/home/.config/mise/assets/pc/h1-radfan-curve",
     "unix/home/.config/mise/assets/pc/hw-watch",
   )
-// KB validates these mirrored schemas with jq. Both repositories enforce the same bytes.
-local const openaiReviewSchemas =
-  List(".github/openai-review/findings.schema.json", ".github/openai-review/repo.schema.json")
 local const tombiGroup = picked["tombi"] as Group
 local const typosStep = picked["typos"] as Step
 
 local const fastSteps: Mapping<String, Step | Group> = (picked) {
+  // About 10,000 lines of notes on a passing run; a failure still prints the file and the rule.
+  ["agnix"] = (picked["agnix"] as Step) { hide = true }
   ["betterleaks"] = (betterleaksStep) {
     exclude = (betterleaksStep.exclude ?? List()) + lockfileExcludes
     env {
@@ -103,10 +104,12 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["editorconfig-checker"] = (Builtins.editorconfig_checker) {
     exclude = lockfileExcludes + rrUpstream
   }
-  ["lychee"] = (Builtins.lychee) {
-    glob = List("**/*.md", "**/*.markdown")
-    exclude = lockfileExcludes
-    check = "lychee --no-progress --offline {{ files }}"
+  // Every tracked page, whichever file changed: a deleted page breaks links in pages the commit leaves alone. No `glob`,
+  // because hk skips a step with one when a commit only deletes files. The list comes from git, because lychee's own
+  // `**/*.md` skips folders that start with a dot; it is read first, because lychee passes on an empty list.
+  ["lychee"] = new Step {
+    check =
+      "pages=$(git -c core.quotepath=off ls-files '*.md' '*.markdown') && printf '%s\\n' \"$pages\" | lychee --no-progress --offline --files-from -"
   }
   ["hygiene"] = (hygieneGroup) {
     steps {
@@ -133,10 +136,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       (oxfmtStep.exclude ?? List())
         + List("**/*.yml", "**/*.yaml")
         + lockfileExcludes
-        + openaiReviewSchemas
-  }
-  ["openai-review-schema-format"] = (Builtins.jq) {
-    glob = openaiReviewSchemas
   }
   ["typos"] = (typosStep) {
     exclude =
@@ -219,7 +218,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["py-deps"] = new Step {
     glob = List("pyproject.toml", "uv.lock")
     check =
-      "mise deps uv --explain || { echo 'py-deps: .venv is stale for pyproject.toml or uv.lock; run `mise deps uv` in this worktree, then rerun the gates' >&2; exit 1; }"
+      "mise deps uv --explain || { echo 'py-deps: .venv is stale for pyproject.toml, uv.lock or the Python version; run `mise deps uv` in this worktree, then rerun the gates' >&2; exit 1; }"
     fix = "mise deps uv"
   }
   ["ty"] = (Builtins.ty) {
@@ -242,11 +241,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     cache_inputs = inputs
     check = "uv run --offline --locked datamodel-codegen --check"
     fix = "mise run py:codegen --force"
-  }
-  // The PR-review workflows' offline tests sit outside pytest testpaths; run them here so PR CI covers them.
-  ["openai-review-tests"] = new Step {
-    glob = List(".github/openai-review/**")
-    check = "python3 -I -B -m unittest discover -s .github/openai-review -p 'test_*.py'"
   }
   ["schema-first-ast"] = new Step {
     glob = List("**/*.py")
@@ -271,6 +265,31 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "pyproject.toml",
       )
     check = "python3 -I -B tasks/py/doctor_checks.py no-project-tools"
+  }
+  // Bootstrap and scheduled upgrades load the checkout as a project. Stop discovery above the repo so
+  // a developer's global config cannot mask a broken template. Include pc,container for the upgrade job.
+  ["mise-config-load"] = new Step {
+    glob =
+      List(
+        "hk.pkl",
+        "**/{.miserc,.mise,.mise.*,mise,mise.*}.toml",
+        "mise/**",
+        "**/{.mise,mise}/config*.toml",
+        "**/{.mise,mise}/conf.d/**",
+        "unix/home/.config/mise/data/**",
+      )
+    check =
+      #"""
+      for config in "" pc,container unix/home/.config/mise/config.*.toml; do
+        role=${config##*/config.}
+        env -i PATH="$PATH" HOME=/nonexistent MISE_ENV="${role%.toml}" \
+          MISE_CEILING_PATHS="${PWD%/*}" MISE_TRUSTED_CONFIG_PATHS="$PWD" \
+          MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 mise -C unix/home/.config/mise ls >/dev/null 2>&1 || {
+          echo "mise-config-load: mise ls failed without global config (MISE_ENV=${role%.toml})" >&2
+          exit 1
+        }
+      done
+      """#
   }
   ["mise-lock-integrity"] = new Step {
     glob =
@@ -311,6 +330,18 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/pc_runner_config.py"
   }
+  // #888: the vendor's own checker for each declared pc system file. A missing checker prints NOT CHECKED and the file;
+  // the CI lint job sets PC_FILES_REQUIRE_ALL=1, where that fails. A change outside the assets checks every file.
+  ["pc-system-files"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/config.pc.toml",
+        "unix/home/.config/mise/assets/pc/**",
+        "tasks/py/pc_system_files.py",
+      )
+    exclude = List("**/LICENSE")
+    check = "python3 -I -B tasks/py/pc_system_files.py {{ files }}"
+  }
   ["pitchfork-config"] = new Step {
     glob = List("pitchfork.toml", "unix/home/.config/pitchfork/config.toml")
     check = "python3 -I -B tasks/py/doctor_checks.py pitchfork-config"
@@ -331,19 +362,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/deps/apt-mirror",
       )
     check = "python3 -I -B tasks/py/doctor_checks.py apt-mirror-pin"
-  }
-  // D141: ephemeral savant agent file, skill, wrapper and sync entries stay aligned.
-  ["savant-agent"] = new Step {
-    glob =
-      List(
-        "unix/home/.config/opencode/agents/savant.md",
-        "unix/home/.agents/skills/opencode-savant-review/**",
-        "unix/home/.config/mise/config.toml",
-        "tasks/py/doctor_checks.py",
-        "tests/test_opencode_savant_review.py",
-        "tests/fixtures/doctor-canaries/savant-agent/**",
-      )
-    check = "python3 -I -B tasks/py/doctor_checks.py savant-agent"
   }
   // D103: agent docs never key a rule to the environment an agent runs in (host, guest, container, VM).
   ["env-policy-language"] = new Step {
@@ -476,8 +494,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   }
   // Never skip review or grant trust on forgeable commit/PR metadata (author names, trailers, bot-looking names) (#99).
   ["metadata-gate-lint"] = new Step {
-    glob = List(".github/openai-review/*.py", ".github/workflows/*.yml")
-    exclude = List(".github/openai-review/test_*.py")
+    glob = List(".github/workflows/*.yml")
     check = "python3 -I -B tasks/py/metadata_gate_lint.py {{ files }}"
   }
   // `doppler configure set token` puts the token in the system keyring; keep it in a 0600 file (#88/#89, #91).
@@ -755,13 +772,64 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
   }
-  // Repo scope: the canonical skills every harness reads pass Claude's strict loader validator
-  // (a visible SKIP when the claude CLI is absent, e.g. CI). Validator warnings/advice and a
-  // timeout are WARN/SKIP (host CLI version and load), so pre-push depends only on the branch;
-  // validator errors still fail.
+  // The native-health table matches its schema, and the canonical skills every harness reads pass Claude's strict
+  // validator (that table's claude-skills row; CI has no claude and prints SKIP).
   ["skill-validate-claude"] = new Step {
-    glob = List("unix/home/.agents/skills/**", "tasks/py/doctor_checks.py")
-    check = "python3 -I -B tasks/py/doctor_checks.py skill-validate-claude"
+    glob =
+      List(
+        "unix/home/.agents/skills/**",
+        "tasks/py/native_health.*",
+        "schemas/native_health.schema.json",
+        "unix/home/.config/mise/assets/native-health.json",
+      )
+    check =
+      "uv run --offline --locked python -B tasks/py/native_health.py --check-table && python3 -I -B tasks/py/native_health.py --row claude-skills"
+  }
+  // #1374: tools check their own files. `validate --strict` also type-checks a mod and its tests against the installed
+  // Claude's own API types, so no `bun check` here. `validate` reads a `.d.ts` file for syntax only. hk does not
+  // select deleted files: the doctor checks claude-where-line and compact-rulings-mod catch a missing mod file that they
+  // name, also in CI.
+  // An endless loop in a mod hangs `claude plugin test`, and hk has no time limit per step, so `timeout` ends it.
+  // GitHub's runners have no claude, so CI prints NOT CHECKED; elsewhere a missing claude fails.
+  ["claude-mods"] = new Step {
+    glob = List("\(claudeMods)/**")
+    check =
+      #"""
+      if ! command -v claude >/dev/null 2>&1; then
+        echo 'claude-mods: NOT CHECKED, no claude command here' >&2
+        [ "${CI:-}" = true ]; exit $?
+      fi
+      rc=0
+      for mod in \#(claudeMods)/*/; do
+        out="$(timeout -k 5 60 claude plugin validate --strict "$mod" </dev/null 2>&1)" || { printf '%s\n' "$out" "exit $? (a 124 means: stopped after 60 s)" >&2; rc=1; }
+        if [ -n "$(find "$mod" -name '*.test.ts' -o -name '*.test.tsx')" ]; then
+          out="$(timeout -k 5 60 claude plugin test "$mod" </dev/null 2>&1)" || { printf '%s\n' "$out" "exit $? (a 124 means: stopped after 60 s)" >&2; rc=1; }
+        fi
+      done
+      exit $rc
+      """#
+  }
+  // #1404: hk's bun_lint, which reads .oxlintrc.json and so follows oxlint's rules, the top-level `return` of Claude's
+  // workflow scripts included. A config change can affect any file, so the step also runs for the config and always
+  // lints the whole tree: with only the config selected, the builtin's `{{files}}` form exits 1 ("No files found to
+  // lint"). `-c` names the config, so a deleted one fails and one in a subfolder cannot replace it. Check only, because
+  // a fixer for the whole tree could edit files outside the commit. The builtin's tests expect its own command.
+  ["bun-lint"] = (Builtins.bun_lint) {
+    glob = Builtins.bun_lint.glob + List(".oxlintrc.json")
+    check = new CommandSpec {
+      command = new Command {
+        argv =
+          Builtins.bun_lint.check.command.argv.filter((a) -> a != "{{files}}")
+            + List("-c", ".oxlintrc.json")
+      }
+      effect = "read"
+    }
+    fix = null
+    tests = new Mapping {}
+  }
+  ["betterleaks-config"] = new Step {
+    glob = List(".betterleaks.toml")
+    check = "betterleaks config check .betterleaks.toml"
   }
   ["mcp-policy"] = new Step {
     glob =
@@ -855,7 +923,7 @@ local const pytestStep: Step = new Step {
 
 // Live plugin load health (`claude plugin list --json` notes, the /plugins Errors tab; codex/agy where exposed).
 // Skips with a visible message on CI or when no harness CLI is on PATH; allowlisted notes print WARN. Runs in
-// `hk check`, post-commit (every commit) and, via pluginLoadHealthOnChange, pre-commit when plugin files change.
+// `hk check` and, via pluginLoadHealthOnChange, pre-commit when plugin files change (not on every commit, #998).
 local const pluginLoadHealth: Step = new Step {
   check = "python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
 }
@@ -896,14 +964,12 @@ local const prePushExcluded: Mapping<String, String> = new {
     "pre-push scans the pushed commits instead, via betterleaks-commits (push_leak_scan.py reads every pushed ref)"
   ["private-paths"] = "pre-push scans the outgoing commits instead, via private-paths-outgoing"
   ["plugin-load-health"] =
-    "live host probe (claude, codex, agy CLIs): pre-push stays branch-only, so plugin-load-allowlist covers the committed allowlist at push and post-commit plus mise doctor project run the live check"
+    "live host probe (claude, codex, agy CLIs): pre-push stays branch-only, so plugin-load-allowlist covers the committed allowlist at push and mise doctor project runs the live check"
   ["hygiene"] =
     "whitespace, newline and symlink hygiene: pre-commit fixes it on commit and CI check --all gates it"
   ["oxfmt"] = "formatter only: pre-commit rewrites the files and CI check --all gates them"
   ["ruff-format"] = "formatter only: pre-commit rewrites the files and CI check --all gates them"
   ["ryl-format"] = "formatter only: pre-commit rewrites the files and CI check --all gates them"
-  ["openai-review-schema-format"] =
-    "formatter only (jq): pre-commit rewrites the schemas and CI check --all gates them"
   ["tombi"] =
     "TOML lint and format: pre-commit fixes it and CI check --all gates it; mise-lock-integrity and config-hygiene cover the load-bearing mise configs at push"
   ["mise"] =
@@ -1022,6 +1088,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["ruff"] = fastSteps["ruff"]
   ["ty"] = fastSteps["ty"]
   ["agnix"] = fastSteps["agnix"]
+  ["mise-config-load"] = fastSteps["mise-config-load"]
   ["mise-lock-integrity"] = fastSteps["mise-lock-integrity"]
   ["config-hygiene"] = fastSteps["config-hygiene"]
   ["container-apt-pins"] = fastSteps["container-apt-pins"]
@@ -1049,6 +1116,9 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["pc-updates-current"] = fastSteps["pc-updates-current"]
   ["plugin-load-allowlist"] = fastSteps["plugin-load-allowlist"]
   ["skill-validate-claude"] = fastSteps["skill-validate-claude"]
+  ["claude-mods"] = fastSteps["claude-mods"]
+  ["bun-lint"] = fastSteps["bun-lint"]
+  ["betterleaks-config"] = fastSteps["betterleaks-config"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
   ["project-harness-overrides"] = fastSteps["project-harness-overrides"]
   // Pre-push parity requires a fresh check even when the local cache is warm.
@@ -1069,13 +1139,13 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["usage-lint"] = fastSteps["usage-lint"]
   ["pitchfork-config"] = fastSteps["pitchfork-config"]
   ["pc-runner-config"] = fastSteps["pc-runner-config"]
+  ["pc-system-files"] = fastSteps["pc-system-files"]
   ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]
   ["image-build-cache"] = fastSteps["image-build-cache"]
   ["ci-health-contract"] = fastSteps["ci-health-contract"]
   ["env-policy-language"] = fastSteps["env-policy-language"]
   ["skills-upstream-audit"] = fastSteps["skills-upstream-audit"]
   ["apt-mirror-pin"] = fastSteps["apt-mirror-pin"]
-  ["savant-agent"] = fastSteps["savant-agent"]
   ["mise-version-parity"] = fastSteps["mise-version-parity"]
   ["remote-ssh-lint"] = fastSteps["remote-ssh-lint"]
   ["local-python-lint"] = fastSteps["local-python-lint"]
@@ -1084,7 +1154,6 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["py39-compat"] = fastSteps["py39-compat"]
   ["pep758"] = fastSteps["pep758"]
   ["pwf-worktree-plan"] = fastSteps["pwf-worktree-plan"]
-  ["openai-review-tests"] = fastSteps["openai-review-tests"]
   ["credential-helper-path"] = fastSteps["credential-helper-path"]
   ["wrapper-name-callers"] = fastSteps["wrapper-name-callers"]
   ["route-check-activation"] = fastSteps["route-check-activation"]
@@ -1191,9 +1260,6 @@ hooks {
       ["host-sync-advisory"] {
         check = "python3 -I -B tasks/py/doctor_checks.py post-commit-advisory"
       }
-      // Git ignores post-commit exit status: this step surfaces load notes right after every
-      // commit (visible, never blocking). `mise doctor project` is the blocking enforcer.
-      ["plugin-load-health"] = pluginLoadHealth
     }
   }
   ["pre-push"] {

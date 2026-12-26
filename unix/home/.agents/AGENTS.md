@@ -36,13 +36,8 @@ hosts, Linux containers, and macOS VMs.
   `task-agent-brief` skill and follow it. The Stage 1/Stage 2 contract lives in
   dotfiles-v2 `docs/pr-shipping-protocol.md` (Stage 1; generate the report with
   `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template`). Apply
-  `~/.agents/review-standards.md`, and use `/code-review:pr-code-review` on open
-  GitHub pull requests. While `opencode/subq-savant-1.4-free` stays listed in
-  `opencode models` (temporary `D141`, advisory like free GHA bots per `D3`/`D24`),
-  also load `opencode-savant-review` to run ephemeral `savant` subagent passes
-  (`@egm-adversarial-review` on PR plans and plain-prompt code review pre-push;
-  bare `/review` reserved for human-supervised interactive sessions),
-  auto-skipping on retirement, HTTP 429, or 15m timeout per pass.
+  `~/.agents/review-standards.md`, and use your harness's PR review command (Claude Code: `/code-review:code-review`) on open
+  GitHub pull requests.
 - **Privacy and git hygiene:** Stage changed files explicitly by name (never
   `git add -A` or `git add .`). Never commit secrets, tokens, private
   hostnames (use `pc` or "remote Linux host"), or local `/Users/...` home
@@ -53,8 +48,8 @@ hosts, Linux containers, and macOS VMs.
 - **dcg blocks:** On a block, switch to the safer form (a literal absolute
   redirect path, or a multi-line probe script written to a file with the editor's
   write tool) or ask the owner to approve; never reword the same command.
-- **Tooling scope and ecosystem:** Keep developer tools user-global under
-  `~/.config/mise/config.toml` unless a tool is strictly project-specific.
+- **Tooling scope and ecosystem:** Declare every mise tool in dotfiles-v2 at user/global
+  scope (`~/.config/mise/config.toml`, D205). Other projects declare none; request a missing tool from dotfiles-v2.
   Keep claude.ai connectors off (`disableClaudeAiConnectors`) unless a
   concrete need is shown; prefer the CLI/SDK for research tools (`ctx7`, `exa`,
   `apify`, `firecrawl`, `webclaw`); never prune locally configured MCP servers
@@ -113,8 +108,8 @@ hosts, Linux containers, and macOS VMs.
   (login, browser consent or CAPTCHA) and continue the other sources. The
   `last30days-browser-fallback` skill lists the harness routes and Stage 1 receipt form.
 - **Non-interactive runs and watchdogs:** Pass explicit non-interactive flags
-  (`MISE_YES=1`, `--yes` / `-y`) to long-running commands, and pair any
-  backgrounded build, sync, or upgrade task with a bounded `schedule` watchdog.
+  (`MISE_YES=1`, `--yes` / `-y`) to long-running commands. Start a long build, sync or
+  upgrade once with your harness's background option, give it a deadline, and act on its completion notice.
 - **Background processes are leased:** Long-lived background commands (tunnels,
   servers, watchers) run under `mise run lease -- start --name <name> --deadline
   <duration> --cmd "<command>"`, never a bare `&`, `ssh -N` or `ssh -f` (dcg
@@ -123,6 +118,8 @@ hosts, Linux containers, and macOS VMs.
 - **OpenWiki search routing:** Use the `openwiki_search` / `openwiki_read` MCP
   tools for workspace-scoped queries (`--workspace` is not an `openwiki` CLI
   flag).
+- **AI allowance:** Never write the date of an AI reset into docs, memories, code or briefs, because resets can't be
+  predicted; read `mise run env:quota` live.
 - **Reuse before you build; declare services in mise:** Before writing a
   script, service, or scheduled job, use an existing tool, library, SDK, or CLI
   that already does it. Declare background services and timers in mise
@@ -189,7 +186,7 @@ findings.
 - **Scope:** For every reviewer (pre-push Codex and Claude `/code-review`, bots, Stage 1): review the diff from the merge base; report only consequences the patch introduces, exposes or worsens.
 - **Findings:** State a supported trigger and a concrete consequence. Omit speculative defects, style and cleanup; leave what lint or tests catch to CI.
 - **Recurring classes:** identity or ownership decided by heuristic; state changed before a step that can fail; a parse, lookup or check that fails open; a secret or private path printed or logged; behaviour that differs between environments.
-- **Blocks the push:** P0 or P1 only. Every P2 and P3 is listed in the receipt and READY report for the independent reader; settled items are not raised again.
+- **Blocks the push:** a P0 only (Claude `/code-review`: the `BLOCKER:` mark that `REVIEW.md` defines), once. Every other finding is listed on the PR and in the READY report for the independent reader; settled items are not raised again.
 
 ## Context7 docs lookup
 

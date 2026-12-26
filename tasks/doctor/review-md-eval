@@ -1,5 +1,5 @@
 #!/bin/sh
-#MISE description="Fail when the repo-root REVIEW.md is missing or has an @ include line, or the code-review eval measures another level than the pre-push Claude review"
+#MISE description="Fail when the repo-root REVIEW.md is missing or has an @ include line, or the code-review eval names another level or model than the pre-push Claude review"
 # Run from the repo root (doctor check review-md-eval).
 set -eu
 test -s REVIEW.md || {
@@ -13,5 +13,10 @@ fi
 level=$(sed -n 's/^  level: \([a-z]*\)[[:space:]]*\(#.*\)\{0,1\}$/\1/p' .claude/code-review/eval/config.yaml)
 if [ -z "$level" ] || ! grep -q "^CLAUDE_LEVEL = \"$level\"$" tasks/py/prepush_review.py; then
 	echo "review-md-eval: eval level '$level' is not CLAUDE_LEVEL in tasks/py/prepush_review.py" >&2
+	exit 1
+fi
+model=$(sed -n 's/^# model: \([a-z0-9-]*\) .*$/\1/p' .claude/code-review/eval/config.yaml)
+if [ -z "$model" ] || ! grep -q "^CLAUDE_MODEL = \"$model\"$" tasks/py/prepush_review.py; then
+	echo "review-md-eval: eval model '$model' is not CLAUDE_MODEL in tasks/py/prepush_review.py" >&2
 	exit 1
 fi

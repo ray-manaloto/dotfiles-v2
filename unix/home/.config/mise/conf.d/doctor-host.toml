@@ -7,6 +7,15 @@ run = 'rsync --mkpath --version >/dev/null 2>&1 || { echo "rsync-mkpath: $(comma
 hint = "Install the managed brew:rsync (config.macos.toml [bootstrap.packages]) with `mise -C ~ bootstrap packages apply --yes`, and keep /opt/homebrew/bin ahead of /usr/bin on PATH."
 timeout = "15s"
 
+# mise's package status calls any installed version of a `latest` package fine and mise doctor has no "behind" field, so
+# the row uses the upgrade preview (#1453). It reads one timestamp and previews only when that is older than 3 days.
+[doctor.checks.brew-packages-current]
+description = "On the Mac host, the declared Homebrew packages (git, monit, rsync) were current within the last 3 days, and no installed formula has lost a library that it loads"
+os = "macos"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else MISE_AUTO_INSTALL=0 mise -C ~ run --skip-tools host:packages --check; fi'
+hint = "maintenance:daily upgrades them. Run `mise run host:packages` to see the plan and `mise run host:packages --apply` to upgrade; a refused plan names the formula that needs a decision. For a lost library, go back to the version before it (docs/mise-services.md)."
+timeout = "60s"
+
 # Host disk (2026-12-02 disk-full incident; docs/disk-watch.md): the fleet disk-pressure rule (fail at the registry's
 # 95%), a warning when Content Caching has no CacheLimit or the monit disk watch is not running, and the Docker.raw
 # allocated size. The repo-scoped `disk-pressure` check in the root mise.toml stays for `mise doctor project`.
@@ -164,7 +173,7 @@ timeout = "300s"
 # maintenance:daily and host:reclaim each append one JSONL record per run under ~/.local/state/dotfiles-v2/; this row
 # reads them on every fleet host (Mac, pc, VM alike) and skips where no schedule runs (dev containers, repo scope, CI).
 [doctor.checks.maintenance-last-run]
-description = "On a fleet host, the last applying maintenance:daily and host:reclaim runs succeeded and are under 26h old"
+description = "On a fleet host, the last applying maintenance:daily and host:reclaim runs succeeded and are under 26h old; warns (printed by doctor:matrix and doctor:explain) while the weekly agentsview clean-up waits"
 run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else MISE_AUTO_INSTALL=0 mise -C ~ run -q maintenance:daily --check; fi'
 hint = "The message names the failed step and its fix. Re-run with `mise run maintenance:daily --apply` (records the run) or `mise run host:reclaim --apply`; a stale run means the hourly trigger is not firing (pitchfork global/maintenance-daily on Mac and VM, the dev.mise.maintenance-daily timer on pc). Details: `mise run doctor:explain maintenance-last-run`."
 timeout = "60s"

@@ -212,10 +212,6 @@ UBUNTU_SUITES = {
 def make_repo(tmp_path: Path, *, snapshot: str = SNAP_OLD) -> Path:
     mise = tmp_path / "repo" / "unix" / "home" / ".config" / "mise"
     (mise / "assets" / "container").mkdir(parents=True)
-    (tmp_path / "repo" / "docker" / "ubuntu").mkdir(parents=True)
-    (tmp_path / "repo" / "docker" / "ubuntu" / "Dockerfile").write_text(
-        "FROM ubuntu:26.10@sha256:" + "a" * 64 + "\n", encoding="utf-8"
-    )
     (mise / "config.container.toml").write_text(CONFIG, encoding="utf-8")
     (mise / "config.container-cpp.toml").write_text(CONFIG_CPP, encoding="utf-8")
     (tmp_path / "repo" / SNAPSHOT_REL).write_text(
@@ -341,9 +337,32 @@ def test_stale_check_without_a_snapshot_file_is_an_error(tmp_path: Path) -> None
     (repo / SNAPSHOT_REL).unlink()
     base = ["--repo", str(repo), "--indexes", str(idx), "--check"]
     assert cli_main([*base, "--max-snapshot-age", "14"]) == 2
-    assert (
-        cli_main(["--repo", str(repo), "--max-snapshot-age", "14"]) == 2
-    )  # needs --check
+
+
+def test_the_snapshot_moves_alone_only_when_it_is_too_old(tmp_path: Path) -> None:
+    repo, idx = make_repo(tmp_path), make_indexes(tmp_path)
+    assert run(repo, idx, "group=ubuntu").rc == 0  # the pins are current now
+    archive_date, pins = snapshot_of(repo), read_cfg(repo, "config.container.toml")
+    conf = repo / SNAPSHOT_REL
+    old = "20200101T000000Z"
+    conf.write_text(conf.read_text().replace(archive_date, old))
+
+    def bump(max_age: int | None) -> str:
+        resp = run_apt_pin(
+            repo,
+            indexes_dir=idx,
+            resolver=AptPinResolver.DIRECT,
+            group=AptPinGroupSelector.UBUNTU,
+            max_snapshot_age=max_age,
+        )
+        assert resp.rc == 0
+        return snapshot_of(repo)
+
+    assert bump(None) == old
+    assert bump(100_000) == old
+    assert bump(12) == archive_date
+    assert bump(0) == archive_date  # the archive has no newer date
+    assert read_cfg(repo, "config.container.toml") == pins
 
 
 def test_group_llvm_leaves_ubuntu_pins_and_group_ubuntu_leaves_llvm(
@@ -575,6 +594,11 @@ def test_cli_flags_json_and_container_rejects_group(
         and resp.group == AptPinGroupSelector.LLVM
     )
     assert {i.group.value for i in resp.items if i.group} == {"llvm"}
+    # The container resolver reads its image from the Dockerfile; the direct one works without it.
+    (repo / "docker" / "ubuntu").mkdir(parents=True)
+    (repo / "docker" / "ubuntu" / "Dockerfile").write_text(
+        "FROM ubuntu:26.10@sha256:" + "a" * 64 + "\n", encoding="utf-8"
+    )
     rc = cli_main(
         [
             "--repo",

@@ -88,12 +88,6 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py agy-rc-health"
 hint = "Inspect or heal Remote Control via `mise run host:agy-rc-guard`. Details: `mise run doctor:explain agy-rc-health`."
 
-[doctor.checks.agy-plugin-validate]
-description = "Every declared agy plugin (reviewer-plugins.json) is installed and passes `agy plugin validate --strict --json` with no error finding; warnings print WARN; SKIP when agy is absent"
-run = "python3 -I -B tasks/py/doctor_checks.py agy-plugin-validate"
-timeout = "120s"
-hint = "Inspect a named plugin with `agy plugin validate ~/.gemini/config/plugins/<name> --strict --json`; reinstall it with `agy plugin install` if files are broken. Details: `mise run doctor:explain agy-plugin-validate`."
-
 [doctor.checks.agy-statusline-cpu-budget]
 description = "agy-statusline costs under 10 bare jq launches of CPU (each call divided by the `jq -n 1` launches run just before and after it, median of 15, so host load cancels out) and its fastest call returns within a 250 ms wall bound that catches blocking, in any window measured (up to 3); SKIP when jq is absent"
 timeout = "120s"

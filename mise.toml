@@ -1,7 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # ref: https://mise.jdx.dev/configuration.html
 
-min_version = "2026.12.14"
+min_version = "2026.12.18"
 
 # User/global developer tools live in unix/home/.config/mise/config.toml so
 # this project config never duplicates project-scoped .agents/.claude skills.
@@ -33,11 +33,19 @@ profile = "infra"
 [deps.uv]
 auto = false
 run = "uv sync --locked"
+# mise hashes this value but does not track uv's interpreter itself, so a Python update makes .venv stale only through it.
+env = { UV_PYTHON = "{{ env.UV_PYTHON | default(value='') }}" }
 
 [deps.bun]
 auto = false
 dir = "tasks/doctor/.deps"
 run = "bun install --frozen-lockfile --ignore-scripts"
+
+# Not mise's built-in uv provider: it passes the group's age wait as a fixed `--exclude-newer` date, uv.lock records
+# that date in place of pyproject.toml's `exclude-newer` span, and `uv sync --locked` then refuses the lock (#1398).
+[deps.uv-lock.upgrade]
+files = ["pyproject.toml", "uv.lock"]
+run = "uv lock --upgrade"
 
 [deps.bootstrap-pins.upgrade]
 files = [
@@ -45,15 +53,23 @@ files = [
   "docker/apt-mirror/Dockerfile",
   "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
   ".github/workflows/actions-lock.yml",
-  ".github/workflows/apt-bump.yml",
   ".github/workflows/apt-mirror.yml",
   ".github/workflows/ci.yml",
   ".github/workflows/health.yml",
   ".github/workflows/mise-upgrade.yml",
-  ".github/workflows/openai-pr-autofix.yml",
   ".github/workflows/webclaw-browser-release.yml",
 ]
 run = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" bootstrap-pins run'
+
+# The Ubuntu pins and the snapshot date that serves them. With no changed pin the date moves alone, but only after 12
+# days: two days before the workflow's 14-day check turns red.
+[deps.apt.upgrade]
+files = [
+  "unix/home/.config/mise/config.container.toml",
+  "unix/home/.config/mise/config.container-cpp.toml",
+  "unix/home/.config/mise/assets/container/apt-snapshot.conf",
+]
+run = 'mise -C "$MISE_DEPS_ROOT" run deps:apt-pin --group ubuntu --max-snapshot-age 12 --repo "$PWD"'
 
 [deps.gha-runner.upgrade]
 files = ["unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"]
@@ -123,7 +139,7 @@ tools = ["ollama"]
 bump = true
 
 # Held: never scheduled; dispatch the workflow with the group name to open one.
-# hk: a new hk breaks knowledge-base-v2's hk-pin-match check until it follows in lockstep.
+# hk: a new hk breaks the hk-pin-match checks of knowledge-base-v2 and cpp-core until they follow in lockstep.
 [upgrade_prs.groups.held-hk]
 dir = "unix/home"
 tools = ["hk"]
@@ -153,10 +169,11 @@ minimum_release_age = "0s"
 bootstrap-pins = ["*"]
 minimum_release_age = "0s"
 
-# pyproject.toml keeps lower bounds; mise's uv provider refreshes uv.lock as a whole (`uv lock --upgrade`), where
+# pyproject.toml keeps lower bounds; the uv-lock provider refreshes uv.lock as a whole (`uv lock --upgrade`), where
 # the exact versions live. A major version move in uv.lock holds auto-merge (mise_upgrade_policy.lock_majors).
 [upgrade_prs.groups.python]
-uv = ["*"]
+uv-lock = ["*"]
+minimum_release_age = "0s" # uv waits the hour itself: exclude-newer in pyproject.toml
 
 [upgrade_prs.groups.npm]
 dir = "tasks/doctor/.deps"
@@ -190,6 +207,12 @@ tools = ["*"]
 dir = "docker/ubuntu/llvm"
 tools = ["*"]
 bump = true
+
+# The Ubuntu packages of the image. How often: APT_EVERY_DAYS in tasks/py/mise_upgrade_policy.py. The workflow then
+# publishes their mirror and commits its digest to the pull request (docs/deps/apt-pins.md).
+[upgrade_prs.groups.apt]
+apt = ["*"]
+minimum_release_age = "0s"
 
 [upgrade_prs.groups.gha-runner]
 gha-runner = ["*"]

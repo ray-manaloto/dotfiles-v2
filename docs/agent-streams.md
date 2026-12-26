@@ -141,7 +141,7 @@ The launcher and the doctor row read the `foreground` fields. A plain shell that
 Mixed severity (`mise run doctor:explain agent-tabs-launched-right`). It fails only on repo facts: the managed
 `permissions.defaultMode` is not an allowed launch mode, or a committed queue entry lacks its prompt, committed
 handoff, valid template `args`, or valid `harness`. On live tabs it prints WARN lines and
-passes (CI and repo scope skip them): every live local agent tab whose `foreground.cwd` is not a `wt/` worktree or cannot be read (the coordinator tabs `dotfiles-v2-lead-claude`, `agent-shepherd`, `lead-agy`, and `shepherd-agy` excepted), every Claude tab without `--name`
+passes (CI and repo scope skip them): every live local agent tab whose `foreground.cwd` is not a `wt/` worktree or cannot be read (the coordinator tabs `agent-shepherd`, `lead-agy`, and `shepherd-agy` excepted), every Claude tab without `--name`
 or with a refused mode (`--dangerously-skip-permissions`, `bypassPermissions`, `dontAsk` in `foreground.argv`),
 every Antigravity tab running with `--dangerously-skip-permissions` or `--allow-dangerously-skip-permissions`,
 and every non-agent pane whose `foreground.cwd` sits inside a `wt/` worktree, with the tab id, pid and path.

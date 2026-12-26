@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-import tomllib
 from hashlib import sha256
 from pathlib import Path
 
@@ -12,6 +11,7 @@ import pytest
 
 import gemini_legacy_skills as gemini
 from gemini_legacy_skills import legacy_entries
+from mise_config_files import global_config
 
 
 def _layout(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -127,9 +127,7 @@ def test_refusal_preserves_skills_and_allows_later_dotfiles(tmp_path: Path) -> N
     (root / "alpha").symlink_to(agents / "alpha")
     (root / "notes").write_text("keep")
     config = Path(gemini.__file__).parent.parent
-    hook = tomllib.loads((config / "config.toml").read_text())["bootstrap"]["hooks"][
-        "pre-dotfiles"
-    ]["run"]
+    hook = global_config(config)["bootstrap"]["hooks"]["pre-dotfiles"]["run"]
     hook = hook.replace("{{ config_root }}", str(tmp_path))
     result = subprocess.run(
         ["sh", "-ec", hook.replace("{{ mise_config_dir }}", str(config))],

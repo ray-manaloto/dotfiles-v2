@@ -3,9 +3,9 @@
 # pinned with `mise run deps:apt-mirror pin`; the tag must equal APT::Snapshot (doctor apt-mirror-pin).
 # Builds without package access (forks) pass APT_MIRROR_IMAGE=scratch and install from the pinned
 # snapshot instead (docker/ubuntu/apt-mirror-image.sh decides); never from an unpinned archive.
-ARG APT_MIRROR_IMAGE=ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:20261201T192657Z@sha256:7d3e7c74d00b4b75e084906a99f3f1916a163bce0d62e53934643ad7bd398995
+ARG APT_MIRROR_IMAGE=ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:20261225T052747Z@sha256:69827fed8ff552a2447b0ac440643f8795445ca71324dec8a0dcdf7d5161a277
 
-FROM ghcr.io/jdx/mise:2026.12.14@sha256:68ceb7211167d149314203a33d18f004085412d61b0187b2923b564b43586ea7 AS mise
+FROM ghcr.io/jdx/mise:2026.12.18@sha256:df972b961bd7bd70fa65602b3e0ab170921af3e541a41ae1e54f0b86f94c7760 AS mise
 
 # hadolint ignore=DL3006
 FROM ${APT_MIRROR_IMAGE} AS apt-mirror
@@ -224,7 +224,7 @@ RUN --mount=type=bind,from=apt-mirror,target=/mirror \
 
 USER 1000:1000
 
-# Phase 1b reads only these files: the container/linux config layers, the locks, the two
+# Phase 1b reads only these files: the base and container/linux config layers, the locks, the two
 # `postinstall` hook tasks (bootstrap:skills, host:harden-bins), `bootstrap:*`, the
 # `container:phase1b` task that runs them, and what they source.
 # Keep this list narrow so a merge that touches nothing here does not rebuild the image
@@ -234,8 +234,6 @@ COPY --chown=1000:1000 unix/home/.config/mise/locks/ /tmp/phase1b/locks/
 COPY --chown=1000:1000 unix/home/.config/mise/lib/retry-on-download-mismatch.sh unix/home/.config/mise/lib/reviewer_plugins.py unix/home/.config/mise/lib/claude_mirrors.py unix/home/.config/mise/lib/gemini_legacy_skills.py unix/home/.config/mise/lib/plugin_manifest.py /tmp/phase1b/lib/
 COPY --chown=1000:1000 unix/home/.config/mise/assets/claude/builtin-commands.txt /tmp/phase1b/assets/claude/
 COPY --chown=1000:1000 unix/home/.config/mise/assets/reviewer-plugins.json /tmp/phase1b/assets/
-# config.toml reads this file in [vars] (read_json): a missing file fails every mise command, so it ships with the config.
-COPY --chown=1000:1000 unix/home/.config/mise/data/models.json /tmp/phase1b/data/
 COPY --chown=1000:1000 unix/home/.config/mise/tasks/bootstrap/ /tmp/phase1b/tasks/bootstrap/
 COPY --chown=1000:1000 unix/home/.config/mise/tasks/host/harden-bins /tmp/phase1b/tasks/host/harden-bins
 COPY --chown=1000:1000 unix/home/.config/mise/tasks/container/phase1b /tmp/phase1b/tasks/container/phase1b

@@ -345,6 +345,31 @@ def test_toolchains_candidate_memory_is_projected_in_every_service_state(
     assert not any("toolchains" in call for call in calls)
 
 
+@pytest.mark.parametrize(
+    ("second_listing", "error"),
+    [
+        ("exit 0", ""),
+        ("echo ghost", "cannot inspect a live container"),
+        ("exit 1", "cannot list live containers"),
+    ],
+    ids=["vanished", "still-listed", "docker-silent"],
+)
+def test_budget_skips_only_a_container_that_vanished_after_the_listing(
+    budget_runner: tuple[str, BudgetFixture], second_listing: str, error: str
+) -> None:
+    Path(budget_runner[1]["docker"]).write_text(
+        "#!/bin/bash\n"
+        '[[ "$1" == ps ]] || exit 1\n'
+        f'[[ ! -e "$0.listed" ]] || {{ {second_listing}; exit 0; }}\n'
+        ': >"$0.listed"; echo ghost\n'
+    )
+    result = run_budget(
+        budget_runner, slots={"active": {"memory": "8g"}}, active=("active",)
+    )
+    assert (result.returncode == 0) is not bool(error), result.stderr
+    assert error in result.stderr
+
+
 def test_cold_slice_budget_check_is_read_only() -> None:
     source = _budget_function()
     assert "systemctl start" not in source

@@ -112,7 +112,6 @@ TEMPLATE_PLACEHOLDER = re.compile(r"\{\{([A-Z][A-Z0-9_]{0,31})\}\}")
 ANY_PLACEHOLDER = re.compile(r"\{\{([^}]*)\}\}")
 # The lead and the shepherd coordinate from the main checkout by design; every other agent tab works in a worktree.
 COORDINATOR_TABS = (
-    "dotfiles-v2-lead-claude",
     "agent-shepherd",
     "lead-agy",
     "shepherd-agy",

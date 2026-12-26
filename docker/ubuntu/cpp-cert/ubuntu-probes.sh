@@ -378,6 +378,13 @@ if want B2; then
 				project_trees+=("${tree}")
 		done < <(git -C "${cert_project}" worktree list --porcelain -z 2>/dev/null)
 	fi
+	# A lazy tool has its shim before it is installed (#1427). `mise tool --json` reports lazy_bins as empty (2026.12.14),
+	# so ask for it in the config file that mise names as the source of each active, uninstalled tool.
+	lazy_bins="$(mise ls --current --json 2>/dev/null |
+		jq -r 'to_entries[] | .key as $k | .value[] | select(.installed == false) | [.source.path // empty, $k] | select(length == 2) | @tsv' 2>/dev/null |
+		while IFS=$'\t' read -r cfg tool; do
+			mise config get -f "${cfg}" "tools.\"${tool}\".lazy_bins" </dev/null 2>/dev/null | jq -r '.[]' 2>/dev/null
+		done || true)"
 	IFS=: read -r -a pdirs <<<"${PATH}"
 	for d in "${pdirs[@]}"; do
 		[[ ${d} == */mise/shims && -d ${d} ]] || continue
@@ -389,9 +396,10 @@ if want B2; then
 				continue
 			fi
 			# The GCC and Clang C/C++ drivers never qualify, so a project cannot pin an extra GCC or LLVM driver
-			# past B2 (other toolchains are out of B2's scope).
+			# past B2 (other toolchains are out of B2's scope). That holds for lazy tools too.
 			pinned=false
 			if [[ ! ${b} =~ ^([a-z0-9_.]+-)*(cc|c\+\+|gcc|g\+\+|cpp|clang|clang\+\+|clang-cl)(-[0-9.]+)?$ ]]; then
+				[[ $'\n'"${lazy_bins}"$'\n' == *$'\n'"${b}"$'\n'* ]] && pinned=true
 				for tree in ${project_trees[@]+"${project_trees[@]}"}; do
 					# mise's own trust decision stands: an untrusted worktree config does not resolve, so its shim stays stray.
 					if mise -C "${tree}" which "${b}" >/dev/null 2>&1; then

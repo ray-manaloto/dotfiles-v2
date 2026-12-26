@@ -67,10 +67,14 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/etc/docker/daemon.json",
     "file:/etc/systemd/system/acu-trial.service",
     "file:/etc/modules-load.d/nct6775.conf",
+    "file:/etc/snapper/configs/root",
     "file:/etc/systemd/system/h1-pump-full.service",
     "file:/etc/systemd/system/h1-radfan-curve.service",
     "file:/etc/systemd/system/hw-heartbeat.service",
     "file:/etc/systemd/system/hw-heartbeat.timer",
+    "file:/etc/systemd/system/pc-silent.service",
+    "file:/etc/systemd/system/pc-silent.timer",
+    "file:/etc/systemd/system/pc-silent-cancel.service",
     "file:/etc/systemd/system/hw-watch.service",
     "file:/etc/systemd/system/hw-watch.timer",
     "file:/usr/local/sbin/gha-slot",
@@ -103,6 +107,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "service:h1-pump-full.service",
     "service:h1-radfan-curve.service",
     "service:hw-heartbeat.timer",
+    "service:pc-silent.timer",
     "service:hw-watch.timer",
     "service:nvidia-cdi-refresh.path",
     "service:nvidia-cdi-refresh.service",
@@ -159,7 +164,11 @@ def run(
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ValueError(f"{args[0]}: {type(error).__name__}") from error
     if result.returncode not in accepted:
-        raise ValueError(f"{' '.join(args[:3])} exited {result.returncode}")
+        detail = " ".join(result.stderr.split())[-300:]
+        raise ValueError(
+            f"{' '.join(args[:3])} exited {result.returncode}"
+            + (f": {detail}" if detail else "")
+        )
     return result
 
 

@@ -236,9 +236,8 @@ def test_pc_overlay_and_zsh(tmp_path: Path) -> None:
     assert source.splitlines()[0] == "#:schema https://mise.jdx.dev/schema/mise.json"
     config = tomllib.loads(source)
     assert config["settings"]["upgrade"] == {"auto_prune": True, "prune_after": "24h"}
-    assert (
-        "env" not in config
-    )  # no age key on pc: fnox uses the Doppler CLI's stored token
+    # No age key on pc: fnox uses the Doppler CLI's stored token.
+    assert not any("AGE_KEY" in name for name in config["env"])
     dotfiles = config["dotfiles"]
     assert "~/.zshenv" not in dotfiles
     pc_fnox = "~/.config/fnox/config.pc.toml"
@@ -386,6 +385,11 @@ def pc_stack_doctor() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_failed_command_reports_its_own_message(pc_stack_doctor: ModuleType) -> None:
+    with pytest.raises(ValueError, match=r"exited 3: gha-slot: the cause$"):
+        pc_stack_doctor.run("sh", "-c", "echo 'gha-slot: the cause' >&2; exit 3")
 
 
 def test_guest_lease_age_turns_red_before_a_lease_expires(

@@ -16,8 +16,5 @@ Do:
 2. **Rate-limit notice needs no ack** (`pending_bot_comments`, pr_finish.py around line 463).
    - Skip a CodeRabbit issue comment when its sole non-template content is the `rate limited by coderabbit.ai` block OR when a rate-limited summary/walkthrough/merge-risk comment contains no actionable findings (D3: CodeRabbit is best effort). Only actionable findings keep a comment pending.
    - Red-first tests: rate-limit-only body skipped; rate-limit plus summary/walkthrough body with no actionable findings also skipped; comment carrying an actionable finding still pending.
-3. **Override reasons cite a check.**
-   - One rule in `unix/home/.agents/review-standards.md`: an `--allow-openai-findings` reason names the command whose output justifies it (for example "status --porcelain on <worktree> empty"), not the author's intent.
-   - One line saying the same in the pr:finish doc (find it with `git grep -l allow-openai-findings docs`).
 
 Queue PR 2 (#619) is merged. This is the first of the pr_finish.py streams; pr-finish-error-refs and plan-errors-parser follow it. Ship to READY with pr:ship and stop. The lead merges.

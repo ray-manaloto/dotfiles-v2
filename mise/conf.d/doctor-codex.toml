@@ -5,6 +5,12 @@ description = "Host validation of managed config, profiles, and execpolicy rules
 run = "python3 -I -B tasks/py/doctor_checks.py codex-managed-config"
 timeout = "65s"
 
+[doctor.checks.codex-prepush-profile]
+description = "The Codex review before a push gets our settings on this machine: ~/.codex/prepush.config.toml is the managed one, Codex applies it, and the review sees no list of installed skills (no model call)"
+run = "tasks/doctor/codex-prepush-profile"
+timeout = "130s"
+hint = "Codex ignores a missing profile without a word, so pr:ship does not let it review until this passes. Deliver the profile with `mise dot apply` (or the lock-step sync). Details: `mise run doctor:explain codex-prepush-profile`."
+
 [doctor.checks.codex-unmanaged-keys]
 description = "Top-level Codex scalar and array keys in the managed home file are declared or tracked by #970"
 timeout = "30s"
@@ -33,7 +39,7 @@ def names(path):
 
 mise = Path("unix/home/.config/mise")
 sys.path.insert(0, str(mise / "lib"))
-from mise_config_files import global_config_paths
+from mise_config_files import dotfile_source, global_config_paths
 
 try:
     managed = set()
@@ -42,7 +48,7 @@ try:
             entries = tomllib.load(stream).get("dotfiles", {})
         for target, entry in entries.items():
             if target.startswith("~/.codex/config.toml/") and entry.get("merge"):
-                managed.update(names(mise / entry["source"]))
+                managed.update(names(dotfile_source(mise, path, entry["source"])))
     if not managed:
         sys.exit("Missing managed Codex settings")
     unknown = names(Path.home() / ".codex/config.toml") - managed - exceptions
@@ -72,12 +78,6 @@ description = "Warn-only, always passes (env:doctor shows it as a WARN row per g
 run = "python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest"
 timeout = "30s"
 hint = "Stop it with `codex app-server daemon stop` and `kill` the pids the warning lists (never `pkill`: guests share the host PID namespace), then start Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
-
-[doctor.checks.codex-doctor]
-description = "`codex doctor --json` matches managed approval and filesystem settings and has no blocking findings or unexcused state-parity mismatch. SKIP when codex is absent"
-run = "python3 -I -B tasks/py/doctor_checks.py codex-doctor"
-timeout = "120s"
-hint = "Fix the named Codex check, or record an advisory category in tasks/py/doctor_checks.py. Inspect with `codex doctor --summary`. Details: `mise run doctor:explain codex-doctor`."
 
 [doctor.checks.codex-catalog-warmer]
 description = "The Codex catalog warmer LaunchAgent (dev.mise.codex-catalog-warmer) is declared in config.macos.toml for the Mac host and Tart VM: runs `mise run codex:catalog-warm` every 5-20 minutes, no login shell, no credentials, logs under ~/.local/state/dotfiles-v2/codex-catalog-warm"

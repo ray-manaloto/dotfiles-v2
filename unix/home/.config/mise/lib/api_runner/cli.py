@@ -75,16 +75,22 @@ def _report_cost(response: ApiRunnerResponse, log: Any) -> None:
     usage = response.usage
     # Report only a positive cost: parse_result turns a missing cost into 0.0, and reporting that
     # would settle a paid run at $0. Without a report the budget is charged. A run that claude
-    # stopped at --max-budget-usd still billed the turn that crossed it, so its cost is reported
-    # too, even alongside other errors; the ledger takes a failed run's report only when it is
-    # above the budget, so this can raise the charge but never lower it.
-    budget_stop = any(
-        e.code is ApiRunnerErrorCode.ERR_BUDGET_EXCEEDED for e in response.errors
+    # stopped at --max-budget-usd still billed the turn that crossed it, and a refused or cut reply
+    # was billed in full, so their cost is reported too, even alongside other errors; the ledger
+    # takes a failed run's report only when it is above the budget, so this can raise the charge
+    # but never lower it.
+    billed_stop = any(
+        e.code
+        in (
+            ApiRunnerErrorCode.ERR_BUDGET_EXCEEDED,
+            ApiRunnerErrorCode.ERR_UNFINISHED_REPLY,
+        )
+        for e in response.errors
     )
     if (
         not target
         or response.dry_run
-        or (response.errors and not budget_stop)
+        or (response.errors and not billed_stop)
         or usage is None
         or not usage.total_cost_usd > 0
     ):

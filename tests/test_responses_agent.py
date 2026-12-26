@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import ssl
-from hashlib import sha256
 from pathlib import Path
 from secrets import token_hex
 from unittest.mock import Mock
@@ -151,7 +150,6 @@ def test_sdk_posts_only_to_responses_and_applies_local_edit(checkout, monkeypatc
             "read_file",
             "replace_text",
             "lint_workflow",
-            "test_reviewer",
         }
         bodies.append(body)
         return httpx2.Response(200, json=api_response(next(scripted)))
@@ -490,49 +488,3 @@ def test_cli_live_writes_artifacts_and_metadata_only_ledger(
     assert "coding_run" in captured.err
     for sensitive in (secret, PLACEHOLDER, "Fixture task contents.", "Lint receipt"):
         assert sensitive not in ledger + captured.out + captured.err
-
-
-def test_reviewer_tool_runs_only_the_pinned_offline_suite(checkout, monkeypatch):
-    files = {
-        "review.py": b"result = 42\n",
-        "test_review.py": (
-            b"import unittest\nimport review\n"
-            b"class TestReview(unittest.TestCase):\n"
-            b"    def test_result(self):\n        self.assertEqual(review.result, 42)\n"
-        ),
-    }
-    monkeypatch.setattr(
-        "responses_agent.worktree._REVIEW_TEST_FILES",
-        {name: sha256(data).hexdigest() for name, data in files.items()},
-    )
-
-    async def exercise():
-        with open_worktree(checkout, [WORKFLOW], None) as worktree:
-
-            def fixture_git(root, *args):
-                if args[0] == "show":
-                    assert args[2].startswith(
-                        worktree.commit + ":.github/openai-review/"
-                    )
-                    return files[args[2].rsplit("/", 1)[1]]
-                return git(root, *args)
-
-            monkeypatch.setattr("responses_agent.worktree.git", fixture_git)
-            test_tool = next(
-                tool for tool in coding_tools(worktree) if tool.name == "test_reviewer"
-            )
-            assert (
-                await test_tool.on_invoke_tool(Mock(), '{"command":"git push"}')
-                == "Refused: invalid tool arguments."
-            )
-            receipt = await test_tool.on_invoke_tool(Mock(), "{}")
-            assert "reviewer unittest: exit 0" in receipt and "Ran 1 test" in receipt
-            assert worktree.results == [receipt]
-            files["review.py"] = b"unexpected source"
-            assert (
-                "does not contain the approved reviewer suite"
-                in await test_tool.on_invoke_tool(Mock(), "{}")
-            )
-            assert worktree.results == [receipt]
-
-    asyncio.run(exercise())

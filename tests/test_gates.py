@@ -3448,13 +3448,15 @@ def test_reviewer_plugins_opencode_live_load_probe(
     monkeypatch.setattr(
         lib, "_bin", lambda name, _h: "opencode" if name == "opencode" else None
     )
-    calls: list[list[str]] = []
+    calls: list[tuple[list[str], Path | None]] = []
 
-    def fake_run(argv, timeout=180):
-        calls.append(argv)
-        return rc, out
+    def fake_run(argv, timeout=180, cwd=None):
+        calls.append((argv, cwd))
+        # OpenCode's first answer in a folder can come before its plugins are loaded.
+        return (rc, out) if rc or len(calls) > 1 else (0, "No plugins found")
 
     monkeypatch.setattr(lib, "_run", fake_run)
+    monkeypatch.setattr(lib.time, "sleep", lambda _s: None)
     monkeypatch.setattr(lib, "repowise_repos", lambda *_a: [])
     manifest = {
         "opencode": {
@@ -3470,7 +3472,9 @@ def test_reviewer_plugins_opencode_live_load_probe(
     if plugins_only:
         assert calls == []
     else:
-        assert calls == [["opencode", "plugin", "list"]]
+        tries = 1 if rc else lib.OPENCODE_LIST_TRIES if needle else 2
+        # From home, so that no helper stays in the folder the check runs in (#1397).
+        assert calls == [(["opencode", "plugin", "list"], home)] * tries
 
 
 @pytest.mark.parametrize(
@@ -4223,7 +4227,8 @@ case "$*" in
     printf '%s\\n' '[{{"number":7}}]' ;;
   "pr view"*)
     head_oid="$(git rev-parse HEAD)"
-    printf '{{"state":"OPEN","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/7","isDraft":false,"isCrossRepository":false,"headRefName":"wt/demo","baseRefName":"main","headRefOid":"%s","mergeCommit":null,"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"autoMergeRequest":null}}\\n' "$head_oid" ;;
+    printf '{{"state":"OPEN","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/7","isDraft":false,"isCrossRepository":false,"headRefName":"wt/demo","baseRefName":"main","headRefOid":"%s","mergeCommit":null,"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"autoMergeRequest":null,"comments":[]}}\\n' "$head_oid" ;;
+  "pr comment"*) ;;
   *actions/workflows*)
     python3 -I -c 'import json, os; rows = [l.split("\\t") for l in os.environ.get("FAKE_GH_WORKFLOWS", "").splitlines() if l.strip()]; print(json.dumps([dict(workflows=[dict(name=r[0], state=r[1], path=r[2]) for r in rows])]))' ;;
   *rules/branches/main*)
@@ -4309,6 +4314,8 @@ def test_pr_ship_verdicts(tmp_path, checks, code, needle) -> None:
     )
     assert proc.returncode == code, proc.stdout + proc.stderr
     assert needle in proc.stdout + proc.stderr
+    # The fake gh has no reviews field: asking Graphify fails, which is one line and never changes the verdict.
+    assert proc.stderr.count("could not ask Graphify") == 1
     if code == 0:
         assert "--merge --match-head-commit" in proc.stdout
 

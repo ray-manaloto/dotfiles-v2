@@ -43,8 +43,8 @@ enforced by an `hk` step or a `mise` doctor check.
   `ROADMAP.md` stays the sole-writer tracked milestone index on `main`.
 - **Port ledger:** Check `docs/port-ledger.json` (`mise run ports:check`)
   before building anything ported from a sunset repo; update it in the same PR.
-- **Scheduled maintenance:** `maintenance:daily` applies `host:prune`, `host:lock-reap` and 90-day
-  agentsview retention once a day, preferring `DOTFILES_MAINTENANCE_HOUR` (default 04:00 local;
+- **Scheduled maintenance:** `maintenance:daily` applies `host:prune`, `host:lock-reap` and
+  agentsview retention (pc 365 days, weekly; Mac and VM 90) once a day, preferring `DOTFILES_MAINTENANCE_HOUR` (default 04:00 local;
   hourly triggers on Mac/VM pitchfork and the pc timer; it runs when the last success is 20h+ old and
   before the latest slot, so a missed slot catches up), records each run, and the doctor rows
   `maintenance-last-run` and `mise-cache-writable` fail on a failed, stale or blocked run; the Mac `host:reclaim`
@@ -64,7 +64,7 @@ enforced by an `hk` step or a `mise` doctor check.
   `~/.zcode/AGENTS.md`, OpenCode `instructions`, and a `~/.hermes/SOUL.md`
   block). Install the official `agentsview-finding-history` skill via
   `agentsview skills install --harness agents`, and mirror
-  `mise skills sync --global --prune` (`aube`, `communique`, `flint`, `fnox`,
+  `mise skills sync --global --prune` (`aube`, `communique`, `fnox`,
   `hk-configure`, `hk-debug`, `mbx`, `mise`, `packslip`, `pitchfork`) into Claude's
   skills directory via `bootstrap:skills`. Keep `usage` shared, omit mirrors that
   shadow Claude built-ins, and keep short names also provided by namespaced plugins.
@@ -91,13 +91,15 @@ enforced by an `hk` step or a `mise` doctor check.
   steps gate the push.
 - **Land merged work without asking:** The task agent records the
   `post-task-learn` review for the worktree's `PLAN_ID` at READY before stopping.
-  After a PR merges, verify that review and run
-  `mise run pr:land` from that worktree (it verifies the merge, fast-forwards
-  the main checkout, and removes the worktree and its `wt/*` branch; see
-  `docs/pr-shipping-protocol.md`). Automatic watcher landing is off pending
-  #1270. The lead lands merged PRs. Never ask the owner whether to clean up a
-  merged worktree; if `pr:land` refuses, fix the cause it names (only the owner
-  may approve `--skip-learn-check`).
+  The lead finishes the PR with `~/.local/bin/dotfiles-sanctioned --slot pr:finish`
+  (D205): it merges, checks that review, fast-forwards the main checkout, and
+  removes the worktree and its `wt/*` branch (see `docs/shipping/pr-finish.md`).
+  Run `mise run pr:land` from the worktree only for recovery, when a PR merged
+  but did not land. Automatic watcher landing is off pending #1270. Never ask
+  the owner whether to clean up a merged worktree; if the landing refuses, fix
+  the cause it names (only the owner may approve `--skip-learn-check`).
+- **Subagents (D205):** Changes go to an agent tab with its own worktree.
+  Subagents only read, research or review.
 
 <!-- OPENWIKI:START -->
 

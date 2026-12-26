@@ -13,11 +13,11 @@ on:
   workflow_dispatch:
     inputs:
       expected_sha:
-        description: Expected commit when dispatched by the autofix workflow
+        description: Refuse to run unless the dispatched commit is this one
         required: false
         type: string
       cache_export:
-        description: Export the image layer cache to GHCR and leak-scan it (dispatch of main only; autofix never sets it)
+        description: Export the image layer cache to GHCR and leak-scan it (dispatch of main only)
         required: false
         default: false
         type: boolean
@@ -185,6 +185,8 @@ jobs:
     env: &ci-tools
       MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      # Lint and the pytest shards need no downloaded skill files; Bootstrap Convergence and the image build still fetch them.
+      MISE_SKILLS_FETCH: 'false'
     steps:
       - &verify-dispatch
         name: Verify the dispatched commit
@@ -193,7 +195,7 @@ jobs:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
           if [[ "${GITHUB_SHA}" != "${EXPECTED_SHA}" ]]; then
-            printf '%s\n' 'The dispatched commit differs from the autofix commit.' >&2
+            printf '%s\n' 'The dispatched commit differs from expected_sha.' >&2
             exit 1
           fi
       - &ci-checkout
@@ -204,10 +206,10 @@ jobs:
 
       - &ci-mise
         name: Set up mise
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          version: 2026.12.14
-          min_version: 2026.12.14
+          version: 2026.12.18
+          min_version: 2026.12.18
           cache: false
           install: false
 
@@ -231,6 +233,33 @@ jobs:
             exit 1
           fi
 
+      # hk's pc-system-files step runs each vendor checker. The runner has systemd, sysctl and dockerd already.
+      - name: Install the remaining pc system file checkers
+        run: |
+          retry=(-o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60)
+          sudo apt-get update -qq "${retry[@]}"
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${retry[@]}" iptables smartmontools
+
+      # hk keeps the shared hk-config settings after this fetch; hk check, its pkl step and the doctor reuse them.
+      - name: Fetch the shared hk settings
+        run: |
+          for wait in 2 5 10 20; do
+            timeout 30 hk validate && exit 0
+            echo "hk could not load hk.pkl from https://github.com/ray-manaloto/hk-config within 30 s (exit $?)" >&2
+            sleep "${wait}"
+          done
+          timeout 30 hk validate
+
+      # tombi downloads each schema once without a retry, then reads it from its cache. A cached schema keeps lint working
+      # while the host is down. This step only fills the cache: hk's tombi step below still fails on any warning.
+      - name: Fetch the TOML schemas
+        run: |
+          for wait in 5 10 20 40 60; do
+            tombi lint --error-on-warnings && exit 0
+            echo "tombi lint failed (exit $?), next try in ${wait} s" >&2
+            sleep "${wait}"
+          done
+
       - name: Run hk check suite
         # private-paths scans for the machine's own $HOME and $USER paths.
         # On the runner those patterns describe the runner account.
@@ -239,6 +268,8 @@ jobs:
         # 60 requests/hour on a hosted runner IP.
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          # Every PR passes here, so a missing checker fails instead of printing NOT CHECKED (#888).
+          PC_FILES_REQUIRE_ALL: '1'
         run: hk check --all --skip-step private-paths --skip-step pytest --junit-xml "${RUNNER_TEMP}/hk.xml"
 
       - name: Run mise doctor project checks
@@ -394,10 +425,10 @@ jobs:
           persist-credentials: false
 
       - name: Set up mise
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          version: 2026.12.14
-          min_version: 2026.12.14
+          version: 2026.12.18
+          min_version: 2026.12.18
           cache: false
           install: false
 
@@ -412,6 +443,9 @@ jobs:
       - name: Run idempotent 2x mise bootstrap and verify zero missing dotfiles
         run: |
           mise trust --all
+          # The vendor installers run their own plain curl; the image build sets the same defaults (container:phase1b).
+          export CURL_HOME="${RUNNER_TEMP}"
+          printf '%s\n' 'retry = 5' 'retry-max-time = 120' >"${CURL_HOME}/.curlrc"
           # mise bootstrap --from must match the checkout's origin exactly (actions/checkout omits ".git").
           repo_url="$(git config --get remote.origin.url)"
           MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E linux bootstrap \
@@ -829,10 +863,10 @@ jobs:
           persist-credentials: false
 
       - name: Set up mise
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          version: 2026.12.14
-          min_version: 2026.12.14
+          version: 2026.12.18
+          min_version: 2026.12.18
           cache: false
           install: false
 
@@ -841,7 +875,7 @@ jobs:
           MISE_GITHUB_TOKEN: ${{ github.token }}
         run: |
           mise trust --all
-          MISE_YES=1 MISE_LOCKED=1 mise -C unix/home/.config/mise install --locked betterleaks
+          MISE_YES=1 MISE_LOCKED=1 MISE_HTTP_RETRIES=12 mise -C unix/home/.config/mise install --locked betterleaks
           mise -C unix/home/.config/mise exec -- betterleaks version
 
       - name: Scan every exported cache layer

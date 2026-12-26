@@ -129,7 +129,7 @@ for sk in skill_names:
 
 if missing_dotfiles:
     print(
-        "Unregistered entries in unix/home/.config/mise/config*.toml ([dotfiles]/[dotfile_groups]): "
+        "Unregistered entries in global mise [dotfiles]/[dotfile_groups]: "
         + ", ".join(missing_dotfiles),
         file=sys.stderr,
     )

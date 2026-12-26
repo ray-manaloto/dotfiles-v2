@@ -55,7 +55,7 @@ as empty.
 
 ## pitchfork at login
 
-The pitchfork supervisor runs the `sync-watch` (5 minutes) and `sync-watch-fallback` (2 hours) crons that start the lock-step sync (see `docs/pr-shipping-protocol.md`), the daily `plugins-update`, `host-reclaim`, `drive-offload`, `harness-upgrade` and `console-balance` (the Herdr usage-limits Console balance, `docs/herdr-mods.md`) crons (see `docs/harness-upgrades.md`), and the hourly `maintenance-daily` cron that runs `maintenance:daily` at `DOTFILES_MAINTENANCE_HOUR` (default 04:00, `docs/fleet-registry.md`)
+The pitchfork supervisor runs the `sync-watch` (5 minutes) and `sync-watch-fallback` (2 hours) crons that start the lock-step sync (see `docs/pr-shipping-protocol.md`), `allowance-watch` (15 minutes, `docs/allowance-watch.md`), the daily `plugins-update`, `host-reclaim`, `drive-offload`, `harness-upgrade` and `console-balance` (the Herdr usage-limits Console balance, `docs/herdr-mods.md`) crons (see `docs/harness-upgrades.md`), and the hourly `maintenance-daily` cron that runs `maintenance:daily` at `DOTFILES_MAINTENANCE_HOUR` (default 04:00, `docs/fleet-registry.md`)
 (`pc` runs `host-reclaim`, `drive-offload` and `maintenance-daily` from systemd user timers in `config.pc.toml` instead, and renders this config as a template without `host-reclaim`;
 see `docs/fleet-registry.md` and `docs/offload.md`). It also keeps the paid OpenCode server
 (`[daemons.opencode]`, `boot_start = true`: `fnox proxy run` around standalone `opencode serve`;
@@ -142,6 +142,31 @@ After the restore, `pitchfork logs <daemon>` shows the next tick running normall
 `dev.mise.monit` is declared in `config.macos.toml` with its 0600 monitrc (`[bootstrap.files]`) and `brew:monit`
 (`[bootstrap.packages]`); `host:services --apply-files` applies all three on the Mac host. In the Tart VM the agent exits 0. See
 `docs/disk-watch.md`.
+
+## Declared Homebrew packages (Mac host)
+
+`[bootstrap.packages]` in `config.macos.toml` declares git, monit and rsync. `latest` accepts any installed version, so
+`apply` never upgrades one. `maintenance:daily` therefore runs `host:packages` once a day: `mise bootstrap packages upgrade`
+for the declared packages and the libraries they need, never the rest of the prefix. By hand: `mise run host:packages`
+previews, `--apply` upgrades.
+
+- It refuses, and changes nothing, when the plan names a formula that `brew pin` holds (the C++ toolchain, #275), needs a
+  source build or cannot be read. The daily run then still passes, as it does when a download breaks off; the doctor row `brew-packages-current` turns red once
+  the packages have not been seen current for more than 3 days.
+- It keeps the replaced versions, because running programs still use them and they are the way back. git takes about
+  70 MB per version; remove old ones with `brew cleanup git`.
+- The row also asks `brew linkage --test`, and is red at once when any installed formula loads a library that is gone. It names
+  both, and is green again once the library is back. Programs outside Homebrew are not checked.
+
+**The way back**, here for git. `brew link` picks the newest version left, so move the new one away first. The pin keeps
+the daily run from upgrading again; it also holds back the other declared packages, and the row turns red after 3 days:
+
+```sh
+brew unlink git && mv /opt/homebrew/Cellar/git/<new version> ~/.Trash/ && brew link --overwrite git && brew pin git
+```
+
+If a library came along (pcre2 with git 2.98.0), go back with git first and then with the library, in the same way but
+without the pin: the new git needs the new library, while the old git runs with both. `brew unpin git` ends the hold.
 
 ## beszel-agent (Mac host and VM)
 

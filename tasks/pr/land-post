@@ -37,7 +37,7 @@ else
 	python3 -I -B "${main_root}/tasks/py/plan_close.py" --main-root "${main_root}" --plan-id "${SHIPKIT_PLAN_ID:-${PLAN_ID:-}}" --pr "${SHIPKIT_PR_NUMBER:-}" --merge-sha "${SHIPKIT_MERGE_COMMIT:-}" </dev/null || echo "pr:land: WARNING: could not close the plan's phases (plan_close.py); run it by hand" >&2
 fi
 
-# 3a. Resync main's .venv when uv.lock or pyproject.toml changed since its last sync (bounded, warn-only).
+# 3a. Resync main's .venv when uv.lock, pyproject.toml or the Python version changed since its last sync (bounded, warn-only).
 sync_out="$(cd "${main_root}" && env -u VIRTUAL_ENV -u DOTFILES_DOCTOR_SCOPE -u MISE_PROJECT_ROOT -u MISE_CONFIG_ROOT \
 	MISE_YES=1 python3 -I -B -c '
 import os, signal, subprocess, sys
@@ -74,7 +74,7 @@ print("synced")
 if ((sync_rc != 0)); then
 	echo "pr:land: WARNING: could not verify or sync main's .venv; 'mise deps uv' failed (rc ${sync_rc}): ${sync_out}; run it in main" >&2
 elif [[ ${sync_out} == synced ]]; then
-	echo "pr:land: uv.lock or pyproject.toml changed; synced main's .venv (mise deps uv)"
+	echo "pr:land: main's .venv was stale; synced it (mise deps uv)"
 fi
 
 # Provision the locked offline research doctor before its first run on the landed checkout.

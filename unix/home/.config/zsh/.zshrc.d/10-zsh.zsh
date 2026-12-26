@@ -2,13 +2,11 @@ typeset -U fpath chpwd_functions precmd_functions
 export ZSH_CACHE_DIR="${ZSH_CACHE_DIR:-$XDG_CACHE_HOME/zsh}"
 export ZSH_COMPDUMP="$ZSH_CACHE_DIR/.zcompdump-$ZSH_VERSION"
 HISTFILE="$XDG_STATE_HOME/zsh/history"
-mkdir -p "${HISTFILE:h}" "$ZSH_CACHE_DIR" "$ZSH_CACHE_DIR/completions"
+mkdir -p "${HISTFILE:h}" "$ZSH_CACHE_DIR"
 HISTSIZE=50000
 SAVEHIST=10000
 setopt HIST_IGNORE_DUPS HIST_IGNORE_SPACE SHARE_HISTORY
 
-# Activate mise before refreshing zsh completions so `whence -p` checks real installed
-# binary mtimes rather than symlinked shims.
 # Every environment installs the root-owned /usr/local/bin/mise (doctor check mise-sanctioned-path).
 _mise_bin="$(whence -p mise 2>/dev/null || true)"
 if [[ -z $_mise_bin && -x /usr/local/bin/mise ]]; then
@@ -30,32 +28,12 @@ _df_dedupe_path
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd _df_dedupe_path
 
-_df_refresh_zsh_comp() {
-	local tool="$1" out="$ZSH_CACHE_DIR/completions/_$1" bin
-	shift
-	bin="$(whence -p "$tool" 2>/dev/null || true)"
-	[[ -n $bin ]] || return 0
-	if [[ ! -s $out || $bin -nt $out ]]; then
-		local tmp
-		tmp="$(mktemp "$out.XXXXXX")" || return 0
-		if "$@" >"$tmp" 2>/dev/null && [[ -s $tmp ]]; then
-			mv -f "$tmp" "$out"
-		else
-			rm -f "$tmp"
-		fi
-	fi
-}
-_df_refresh_zsh_comp mise mise completion zsh
-_df_refresh_zsh_comp gh gh completion -s zsh
-_df_refresh_zsh_comp hk hk completion zsh
-_df_refresh_zsh_comp pitchfork pitchfork completion zsh
-_df_refresh_zsh_comp fnox fnox completion zsh
-unset -f _df_refresh_zsh_comp
-
 if [[ $OSTYPE == darwin* && -d /opt/homebrew/share/zsh/site-functions ]]; then
 	fpath=(/opt/homebrew/share/zsh/site-functions $fpath)
 fi
-for _df_comp_dir in "$ZSH_CACHE_DIR/completions" "$HOME/.oh-my-zsh/custom/completions" "$HOME/.docker/completions"; do
+# Completions for mise and the mise-managed CLIs are mise's own stubs, installed once by bootstrap:zsh-completions.
+# Each asks mise for the active version's script, so no shell start regenerates a file (#1131).
+for _df_comp_dir in "${XDG_DATA_HOME:-$HOME/.local/share}/zsh/site-functions" "$HOME/.oh-my-zsh/custom/completions" "$HOME/.docker/completions"; do
 	[[ -d $_df_comp_dir ]] && fpath=("$_df_comp_dir" $fpath)
 done
 unset _df_comp_dir

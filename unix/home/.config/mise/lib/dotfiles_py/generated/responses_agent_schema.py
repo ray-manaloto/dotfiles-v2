@@ -55,14 +55,6 @@ class CodingEditArgs(BaseModel):
     new: Annotated[StrictStr, Field(max_length=8192)]
 
 
-class CodingTestArgs(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        populate_by_name=True,
-        frozen=True,
-    )
-
-
 class CodingArtifacts(BaseModel):
     model_config = ConfigDict(
         extra="forbid",

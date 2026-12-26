@@ -53,4 +53,6 @@ new cap or the where-line row.
 `CLAUDE_CODE_PLUGIN_DIRS` and `statusLine`; the mod is complete; live, every
 `CLAUDE_CODE_PLUGIN_DIRS` entry is a mod and the cap matches the host. Test the mod with
 `claude plugin test unix/home/.local/share/claude-mods/where-line` and the helper with
-`tests/test_claude_where.py`.
+`tests/test_claude_where.py`. The hk step `claude-mods` validates, type-checks and
+tests the mods when one of their files changes. A commit that only deletes files does not start it, and
+CI has no `claude`, so there it prints `NOT CHECKED`. The hk step `bun-lint` lints the mods, also in CI.

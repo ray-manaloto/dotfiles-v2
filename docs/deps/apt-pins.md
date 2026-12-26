@@ -45,8 +45,7 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
 ## Bump paths and `deps:apt-pin`
 
 - **Ubuntu archive (`stonking`)**: **`mise run deps:apt-pin`** is the bump
-  path, run daily by the [`apt-bump`](../../.github/workflows/apt-bump.yml) workflow
-  (`check` job plus one bump pull request per group; now only `ubuntu`).
+  path. The `apt` upgrade group runs it every day (see "Daily update" below).
   Ubuntu pins must keep moving together with `APT::Snapshot` (a pin the snapshot
   does not serve is reported `unavailable` by `--check`).
 - **How `deps:apt-pin` works (direct resolver, the default)**: it reads the
@@ -63,7 +62,7 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   signed by another key; `Release` is never used. Ubuntu pins move
   only on an unfiltered run, together with the snapshot, so `--package` refuses to bump
   them and `--file` skips them. `--fail-on gone`, `--group` and
-  `--max-snapshot-age` need the direct resolver (the age check needs `--check`). A group with any
+  `--max-snapshot-age` need the direct resolver. A group with any
   refusal changes nothing, and an unreadable source refuses only its own group.
   `--group llvm|ubuntu` limits a run to one group; `--indexes <dir>` reads
   `<dir>/{ubuntu,ubuntu-snapshot,llvm}` instead of the network (test vectors, or an
@@ -83,7 +82,8 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   phases, and apt fetches the Ubuntu pins from `https://snapshot.ubuntu.com/ubuntu/<id>/`.
   A full, unfiltered `deps:apt-pin` run that changes at least one Ubuntu pin moves
   the ID forward, in the same commit, to the newest Ubuntu release file `Date` it
-  read the new pins from. It never moves backwards, and a partial or llvm-only run
+  read the new pins from. With `--max-snapshot-age <days>` it also moves an ID older
+  than that when no pin changes. It never moves backwards, and a partial or llvm-only run
   never moves it. `--check` judges Ubuntu pins against the snapshot that serves
   them and reports `unavailable` when a pinned version is not in it
   (`--fail-on gone` fails only on that). With `DOTFILES_APT_CACHE`
@@ -154,8 +154,9 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
     the same pull request. Until then, CI's mirror build fails because it cannot find the
     package. Builds pin the digest, never the tag, so a republish changes nothing until a pull
     request pins it.
-  - **Moving the snapshot**: after `deps:apt-pin` moves `APT::Snapshot`, run the apt-mirror
-    workflow on that branch and pin the printed digest in the same pull request. The
+  - **Moving the snapshot by hand**: after `deps:apt-pin` moves `APT::Snapshot`, run the apt-mirror
+    workflow on that branch and pin the printed digest in the same pull request (the daily
+    update does both itself). The
     `apt-mirror-pin` doctor and hk check fails while the mirror tag differs from `APT::Snapshot`,
     while the digest is a placeholder, or while an apt `RUN` lacks the mount or `apt-sources.sh`.
     It also pins the whole `publish` job of apt-mirror.yml and ci.yml's mirror resolve step by a
@@ -192,8 +193,8 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   all of this.
 - **Stale snapshots never pass silently**: a snapshot pin freezes Ubuntu security
   fixes until the date moves. The warn-only `apt-snapshot-age` doctor check warns
-  after 7 days, and `deps:apt-pin --check --max-snapshot-age <days>` (used by the
-  `apt-bump` check job with `APT_SNAPSHOT_MAX_AGE_DAYS`, default 14) fails.
+  after 7 days, and the last step of every `mise-upgrade` run fails after 14, with
+  `deps:apt-pin --check --max-snapshot-age 14`.
   While the rolling `ci-health-canary` issue (such as #724) is open and the
   newest completed scheduled `snapshot-canary` run on `main` is at most 2 hours
   old (the workflow runs every 15 minutes) and concluded `failure` with a
@@ -205,11 +206,25 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   issue can stay open through the first healthy rounds), a stopped canary
   (stale run), a manual red-case dispatch, an alert-only failure, any other
   conclusion, or an unreadable canary state keeps the failure (fail closed).
-- **`apt-bump` credentials**: the bump jobs run in the `apt-bump` environment
-  (deployment branches: `main` only) and read the variable `APT_BUMP_CLIENT_ID`
-  and the secret `APT_BUMP_PRIVATE_KEY`. A missing value fails the job with an
-  `::error::` annotation instead of skipping. The pull requests are not
-  auto-merged; they ship through the usual review path.
+- **Daily update (#1421, D287)**: the `apt` group of [`mise upgrade --pr`](upgrade-prs.md) keeps the
+  pins current without a person:
+  1. It moves the pins and the snapshot in one pull request on `mise/upgrade-apt`. How often:
+     `APT_EVERY_DAYS` in `tasks/py/mise_upgrade_policy.py` (default 1), counted from the snapshot
+     date on `main`. No changed package means no pull request, unless the snapshot is older than
+     12 days: then the date moves alone, before the 14-day check turns red.
+  2. The `apt-mirror` job captures and publishes the mirror for exactly that commit (about an hour,
+     during which the other groups wait), and `apt-digest` commits its digest. Its last line,
+     `Mise-Upgrade-Fixup: mise/upgrade-apt`, marks the commit as part of the update for mise. Until
+     then `apt-mirror-pin` is red. After a failed capture the next run tries again.
+  3. A later run turns on auto-merge when the pull request changes nothing but Ubuntu pins, the
+     snapshot and the mirror digest. It merges through the merge queue once the checks pass.
+  - While the pull request is open, the group does not run, so it keeps its date and its digest. Tick
+    its rebase box to redo it, for example after a conflict with `main` or a fix that landed there.
+  - To hold an update back, turn its pull request into a draft. Closing it does not reject it: the next snapshot
+    date makes it a new update to mise, which merges itself.
+  - The issue `mise upgrade: failed checks` lists the pull request when it conflicts with `main`, is still open
+    after 2 days, or is red 6 hours after it opened (it is red until its mirror exists), with the days it has been open.
+    It also names a failed mirror job.
 - **Per-arch skew & exact-pin guard**: matching candidates across both arches
   stay `"apt:<pkg>" = "<ver>"`; packages whose candidate differs by arch split
   into `"apt:<pkg>:amd64" = { version = "...", os = "linux/x64" }` and
@@ -222,6 +237,6 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
 mise run deps:apt-pin --check              # exit non-zero on drift or non-exact pins
 mise run deps:apt-pin                      # update pins in place across amd64 & arm64
 mise run deps:apt-pin --group ubuntu      # one group; moves APT::Snapshot with the Ubuntu pins
-mise run deps:apt-pin --check --fail-on gone --max-snapshot-age 14  # what the daily workflow runs
+mise run deps:apt-pin --check --fail-on gone --max-snapshot-age 14  # the 14-day check
 mise run deps:apt-pin --resolver container --no-cache  # older container path, bypass the pc apt cache
 ```

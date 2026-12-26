@@ -177,7 +177,7 @@ def parse_quota(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
                     "remaining": None,
                     "reset": None,
                     "ok": bool(quota.get("probe_ok")),
-                    "available": bool(quota.get("available")),
+                    "can_review": quota.get("can_review"),
                     "note": quota.get("reason") or "",
                 }
             )
@@ -189,8 +189,8 @@ def parse_quota(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
                     "remaining": window.get("remaining_percent"),
                     "reset": window.get("reset"),
                     "ok": bool(quota.get("probe_ok")),
-                    "available": bool(quota.get("available")),
-                    "note": "",
+                    "can_review": quota.get("can_review"),
+                    "note": quota.get("reason") or "",
                 }
             )
     return rows
@@ -287,13 +287,16 @@ def render(
                 lines.append(f"  {name:<9} UNKNOWN  {row['note']}")
                 continue
             if row["remaining"] is None:
-                state = "ok" if row["available"] else "LIMITED"
+                state = {"yes": "ok", "no": "LIMITED"}.get(row["can_review"], "UNKNOWN")
                 lines.append(f"  {name:<9} {state:<8} {row['note'][:60]}")
                 continue
             pct = float(row["remaining"])
+            doubt = (
+                f"  UNKNOWN: {row['note']}" if row["can_review"] == "unknown" else ""
+            )
             lines.append(
                 f"  {name:<9} {row['label'][:30]:<30} [{bar(pct)}] {pct:5.1f}%"
-                f"  resets {fmt_until(row['reset'], now)}"
+                f"  resets {fmt_until(row['reset'], now)}{doubt}"
             )
     lines.append("")
 

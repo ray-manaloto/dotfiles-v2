@@ -1,0 +1,14 @@
+[Unit]
+Description=Renew the ntfy message that reaches the owner's phone only when this PC goes silent
+After=network-online.target
+Wants=network-online.target
+
+# ntfy.sh holds the message for 30 minutes; each run replaces the waiting one (same sequence ID, pc-silent).
+# curl reads the topic from its root-only file, so it is not in the process list. "-": an ntfy.sh outage is only logged.
+[Service]
+Type=oneshot
+SyslogIdentifier=pc-silent
+ExecStart=-/usr/bin/curl -fsS -m 20 --retry 3 --retry-max-time 60 -o /dev/null \
+  --variable t@/etc/hw-watch/ntfy-topic --expand-url "https://ntfy.sh/{{t:trim}}/pc-silent" \
+  -H "In: 30m" -H "Priority: high" -H "Title: pc is silent" \
+  -d "No sign of life for 30 minutes. pc is off, stuck at start, or the internet at home is out."

@@ -1,9 +1,9 @@
 #:schema https://raw.githubusercontent.com/openai/codex/rust-v0.172.0/codex-rs/core/config.schema.json
 # Declarative Codex 0.172.0 settings merged into ~/.codex/config.toml via mise dotfiles (target key
 # `common`): routing defaults first, then [shell_environment_policy], plugin and MCP toggles.
-# Paired with standalone V2 profiles ($CODEX_HOME/{sol,astra,luna,review}.config.toml) and
+# Paired with standalone V2 profiles ($CODEX_HOME/{sol,astra,luna,prepush,review}.config.toml) and
 # Starlark execpolicy rules (~/.codex/rules/{guards,workflow}.rules).
-# Shared privileges on every target (D153). Only review and egm-deep override these defaults.
+# Shared privileges on every target (D153). Only prepush, review and egm-deep override these defaults.
 
 approval_policy = "never"
 sandbox_mode = "danger-full-access"

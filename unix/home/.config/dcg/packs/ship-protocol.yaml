@@ -21,6 +21,8 @@ keywords:
   - HK
   - DOTFILES_PR_SHIP
   - DOTFILES_OWNER_PUSH
+  - no-ai
+  - no_ai
 
 destructive_patterns:
   - name: push-no-verify
@@ -80,9 +82,9 @@ destructive_patterns:
       An alias such as `alias.p = push --no-verify` skips the pre-push gates on
       every later `git p`. Ship with `~/.local/bin/dotfiles-sanctioned pr:ship`.
   - name: ship-marker-forgery
-    pattern: (?:^|[;&|(\s'"])(?:export\s+)?(?:DOTFILES_PR_SHIP|DOTFILES_OWNER_PUSH)=
+    pattern: (?:^|[;&|(\s'"])(?:export\s+)?(?:DOTFILES_PR_SHIP|DOTFILES_OWNER_PUSH|usage_no_ai)=|\bpr[:/]ship\b[\s\S]*\s["']?--no-ai\b|--record-no-ai\b
     severity: critical
-    description: Blocking agents from setting the pr:ship or owner-push markers by hand.
+    description: Blocking agents from setting the pr:ship or owner-push markers, or from shipping without review (--no-ai).
     explanation: >-
       The pr:ship marker is set only by `~/.local/bin/dotfiles-sanctioned pr:ship`, and the owner-push
-      marker only by the owner in their own terminal. Run `~/.local/bin/dotfiles-sanctioned pr:ship`.
+      marker and `--no-ai` only by the owner in their own terminal. Run `~/.local/bin/dotfiles-sanctioned pr:ship`.

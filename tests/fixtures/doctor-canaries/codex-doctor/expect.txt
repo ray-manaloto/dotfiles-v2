@@ -1,1 +1,0 @@
-codex-doctor: auth.status: error - not logged in

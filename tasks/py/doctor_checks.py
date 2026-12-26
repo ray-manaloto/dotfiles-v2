@@ -1776,50 +1776,37 @@ def check_host_hygiene(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
-def check_mise_prune_health(repo_root: Path) -> tuple[list[str], list[str], str]:
-    """Live-host only: stale uv receipts that block `mise prune`, and the prunable backlog."""
+def check_mise_prune_health(repo_root: Path) -> tuple[list[str], str]:
+    """Live-host only: stale uv receipts that block `mise prune`, and folders the scan cannot read.
+
+    Prune itself is not probed: `mise ls --prunable` loads every tracked config (about 90 s on the Mac).
+    On the Mac, the VM and pc `maintenance:daily` prunes, and maintenance-last-run fails when that run fails.
+    """
     canary, recorded = _canary_facts(repo_root, "mise-prune-health.json")
     if canary:
         # The canary tree carries recorded facts, so the verdict logic sees a known-bad input
         # without touching the live install tree (verification-altitude).
         if not isinstance(recorded, dict):
-            return ["mise-prune-health: canary recording missing or malformed"], [], ""
-        stale = [
-            (Path(str(row.get("receipt", ""))), str(row.get("target", "")))
-            for row in recorded.get("stale", [])
-            if isinstance(row, dict)
-        ]
-        prunable = recorded.get("prunable") or [1, "", "mise ERROR canary"]
-        if not (isinstance(prunable, list) and len(prunable) == 3):
-            return ["mise-prune-health: canary prunable probe malformed"], [], ""
+            return ["mise-prune-health: canary recording missing or malformed"], ""
         return mise_prune_health(
-            stale=stale, prunable=(int(prunable[0]), str(prunable[1]), str(prunable[2]))
+            [
+                (Path(str(row.get("receipt", ""))), str(row.get("target", "")))
+                for row in recorded.get("stale", [])
+                if isinstance(row, dict)
+            ]
         )
     if _live_host_skipped():
         return (
             [],
-            [],
             f"mise-prune-health skipped ({_skip_reason('live mise install probe')})",
         )
-    stale = stale_python_receipts(mise_installs_dir())
-    mise_cmd = shutil.which("mise") or "mise"
-    try:
-        proc = subprocess.run(
-            [mise_cmd, "-C", str(Path.home()), "ls", "--prunable", "--json"],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=120,
-            check=False,
-        )
-        prunable = (proc.returncode, proc.stdout, proc.stderr)
-    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
-        prunable = (1, "", f"mise ERROR could not run: {exc}")
-    return mise_prune_health(stale=stale, prunable=prunable)
-
-
-MISE_PRUNE_WARN_COUNT = 20
-MISE_PRUNE_WARN_BYTES = 5 * 1024**3
+    installs_dir = mise_installs_dir()
+    errors, msg = mise_prune_health(stale_python_receipts(installs_dir))
+    unreadable = [
+        f"mise-prune-health: cannot read {folder}, so a receipt that blocks `mise prune` may be hidden; fix its owner or mode"
+        for folder in unreadable_install_dirs(installs_dir)
+    ]
+    return unreadable + errors, msg
 
 
 def mise_installs_dir() -> Path:
@@ -1832,6 +1819,18 @@ def mise_installs_dir() -> Path:
     if xdg:
         return Path(xdg).expanduser() / "mise" / "installs"
     return Path.home() / ".local" / "share" / "mise" / "installs"
+
+
+def unreadable_install_dirs(installs_dir: Path) -> list[Path]:
+    """Folders on the way to a uv receipt that this user cannot list: `Path.glob` skips them silently."""
+    folders = [installs_dir]
+    for pattern in ("*", "*/*", "*/*/.mise-uv"):
+        folders += sorted(installs_dir.glob(pattern))
+    return [
+        folder
+        for folder in folders
+        if folder.is_dir() and not os.access(folder, os.R_OK | os.X_OK)
+    ]
 
 
 def stale_python_receipts(installs_dir: Path) -> list[tuple[Path, str]]:
@@ -1889,59 +1888,11 @@ def receipt_repairs(stale: Sequence[tuple[Path, str]]) -> list[tuple[str, str]]:
     )
 
 
-def mise_prune_error(stderr: str) -> str | None:
-    """The first real `mise ERROR` line, never the closing Version or --verbose hints."""
-    for line in stderr.splitlines():
-        text = line.strip()
-        if not text.startswith("mise ERROR"):
-            continue
-        if "Version:" in text or "Run with --verbose" in text or "MISE_VERBOSE" in text:
-            continue
-        return text
-    return None
-
-
-def _dir_bytes(path: Path) -> int:
-    """Cheap apparent size of one install dir (an upper bound: file sizes, no symlink targets)."""
-    total = 0
-    for root, _dirs, files in os.walk(path):
-        for name in files:
-            try:
-                total += os.lstat(os.path.join(root, name)).st_size
-            except OSError:
-                continue
-    return total
-
-
-def summarize_prunable(
-    rows: Sequence[object], size_of: Callable[[Path], int] = _dir_bytes
-) -> tuple[int, int]:
-    """(count, bytes) over `mise ls --prunable --json` rows, sized by install_path."""
-    count = 0
-    total = 0
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        count += 1
-        raw = row.get("install_path")
-        if not isinstance(raw, str) or not raw:
-            continue
-        try:
-            total += size_of(Path(raw))
-        except OSError:
-            continue
-    return count, total
-
-
 def mise_prune_health(
-    *,
     stale: Sequence[tuple[Path, str]],
-    prunable: tuple[int, str, str],
-    size_of: Callable[[Path], int] = _dir_bytes,
-) -> tuple[list[str], list[str], str]:
-    """Errors (fail), warnings (advisory), and the OK message for the mise-prune-health check."""
+) -> tuple[list[str], str]:
+    """Errors (fail) and the OK message for the mise-prune-health check."""
     errors: list[str] = []
-    warnings: list[str] = []
     repairs = receipt_repairs(stale)
     # A receipt the repair grouping cannot name (e.g. one under installs/python) still blocks
     # every prune, so it is reported by path even when other receipts have a repair.
@@ -1965,38 +1916,7 @@ def mise_prune_health(
             f"`mise prune`: {named}{more}; repair the owning tool with `mise uninstall --all --yes <tool>@<version>` "
             "then `mise install <tool>@<version>`"
         )
-    rc, out, err = prunable
-    if rc != 0:
-        detail = mise_prune_error(err) or f"`mise ls --prunable --json` exited {rc}"
-        if not repairs:
-            errors.append(f"mise-prune-health: {detail}")
-        return errors, warnings, ""
-    try:
-        tools = json.loads(out)
-    except ValueError as exc:
-        errors.append(
-            f"mise-prune-health: invalid `mise ls --prunable --json` output: {exc}"
-        )
-        return errors, warnings, ""
-    if not isinstance(tools, dict) or not all(
-        isinstance(rows, list) for rows in tools.values()
-    ):
-        errors.append(
-            "mise-prune-health: invalid `mise ls --prunable --json` output: expected a mapping of tool to rows"
-        )
-        return errors, warnings, ""
-    rows = [row for tool_rows in tools.values() for row in tool_rows]
-    count, total = summarize_prunable(rows, size_of)
-    if count >= MISE_PRUNE_WARN_COUNT or total >= MISE_PRUNE_WARN_BYTES:
-        warnings.append(
-            f"mise-prune-health: {count} prunable version(s), ~{total / 1024**3:.1f} GiB reclaimable "
-            "(upper bound); run `mise run host:prune --apply`"
-        )
-    return (
-        errors,
-        warnings,
-        f"{count} prunable version(s), ~{total / 1024**3:.1f} GiB reclaimable (upper bound)",
-    )
+    return errors, "no stale uv receipt blocks `mise prune`"
 
 
 def check_usage_lint(repo_root: Path) -> list[str]:
@@ -2229,23 +2149,22 @@ _HUB_WRITER_RE = re.compile(
 
 def check_hub_managed_paths(repo_root: Path) -> list[str]:
     """A hub installer under tasks/hub/ must not write a ~/.local/bin path that [dotfiles] manages."""
-    managed: set[str] = set()
     errors: list[str] = []
-    for cfg in sorted((repo_root / "unix/home/.config/mise").glob("config*.toml")):
-        try:
-            data = tomllib.loads(cfg.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-            errors.append(
-                f"hub-managed-paths: cannot parse {cfg.relative_to(repo_root)}"
-            )
-            continue
-        for target in data.get("dotfiles", {}):
-            if isinstance(target, str) and target.startswith("~/.local/bin/"):
-                managed.add(target.rsplit("/", 1)[1])
-    if not managed:
-        errors.append(
-            "hub-managed-paths: no ~/.local/bin entries under [dotfiles] in unix/home/.config/mise/config*.toml"
+    reader = _mise_config_files()
+    try:
+        paths = reader.global_config_paths(
+            repo_root / "unix/home/.config/mise", environments=True
         )
+        dotfiles = reader.merged_config(paths).get("dotfiles", {})
+    except (OSError, ValueError) as exc:
+        return [f"hub-managed-paths: cannot read mise configs: {exc}"]
+    managed = {
+        target.rsplit("/", 1)[1]
+        for target in dotfiles
+        if target.startswith("~/.local/bin/")
+    }
+    if not managed:
+        errors.append("hub-managed-paths: no ~/.local/bin entries in mise [dotfiles]")
     hub_dir = repo_root / "tasks/hub"
     if not hub_dir.is_dir():
         errors.append("hub-managed-paths: tasks/hub is missing")
@@ -2331,7 +2250,7 @@ _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PA
 # workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
 # of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
 _APT_MIRROR_WORKFLOW_SHA256 = (
-    "ef0ab8642e0d7da9aedd1ed6803e0270ff649f028230ccf60164d8c3f0f52dd7"
+    "af8415e4fd8ec47ae3fe80a6b1f322726136d30a60aa3d77b75256296478650d"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
     "a4beef33201145d58f79795434f3d749cbb762d162003e27e1dc4ea9d98a2b83"
@@ -2487,361 +2406,6 @@ def _step_fields(step: list[str]) -> dict[str, str]:
     return fields
 
 
-def _mise_sync_targets(config: dict[str, Any]) -> set[str]:
-    """Target paths `mise dotfiles apply` syncs: `[dotfiles]` keys plus `[dotfile_groups.*.entries]` keys."""
-    targets: set[str] = set()
-    dotfiles = config.get("dotfiles")
-    if isinstance(dotfiles, dict):
-        targets.update(dotfiles)
-    groups = config.get("dotfile_groups")
-    if isinstance(groups, dict):
-        for group in groups.values():
-            if isinstance(group, dict):
-                entries = group.get("entries")
-                if isinstance(entries, dict):
-                    targets.update(entries)
-    return targets
-
-
-class _StrictFrontmatterError(ValueError):
-    """A frontmatter construct the strict fallback parser does not understand."""
-
-
-def _savant_fence_body(text: str) -> tuple[str | None, str | None]:
-    """Return the frontmatter body between the leading `---` fences.
-
-    Exactly one of (body, error) is None. The closing fence is the first
-    `---` line at the opening fence's base indentation; the body keeps the
-    original indentation after the base indent is removed, so the YAML parser
-    sees what the file declares.
-    """
-    lines = text.splitlines()
-    start = next((i for i, line in enumerate(lines) if line.strip()), None)
-    if start is None or lines[start].strip() != "---":
-        return None, "frontmatter must start with a `---` fence"
-    base = len(lines[start]) - len(lines[start].lstrip(" \t"))
-    body: list[str] = []
-    for line in lines[start + 1 :]:
-        indent = len(line) - len(line.lstrip(" \t"))
-        if line.strip() and indent <= base and line.strip() == "---":
-            return "\n".join(body), None
-        body.append(line[base:] if line.startswith(" " * base) else line)
-    return None, "frontmatter is not closed by a `---` fence"
-
-
-def _yaml_frontmatter_mapping(yaml: Any, body: str) -> Any:
-    """Parse frontmatter YAML, rejecting duplicate mapping keys.
-
-    PyYAML keeps the last duplicate key by default, which would let a
-    discarded `permissions` list still count denies (PR #761 F3), so the
-    loader raises on any repeated key.
-    """
-
-    class _UniqueKeyLoader(yaml.SafeLoader):
-        pass
-
-    def _construct_mapping(loader: Any, node: Any, deep: bool = False) -> Any:
-        seen: list[Any] = []
-        for key_node, _value_node in node.value:
-            key = loader.construct_object(key_node, deep=deep)
-            if any(key == prior for prior in seen):
-                raise yaml.constructor.ConstructorError(
-                    "while constructing a mapping",
-                    node.start_mark,
-                    f"found duplicate key {key!r}",
-                    key_node.start_mark,
-                )
-            seen.append(key)
-        return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
-
-    _UniqueKeyLoader.add_constructor(
-        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping
-    )
-    loader = _UniqueKeyLoader(body)
-    try:
-        return loader.get_single_data()
-    finally:
-        loader.dispose()
-
-
-def _strict_scalar(value: str) -> str:
-    """Return one plain or simply quoted scalar; reject anything ambiguous."""
-    value = value.strip()
-    if not value:
-        raise _StrictFrontmatterError("empty value")
-    if value[0] in "\"'":
-        quote = value[0]
-        if len(value) < 2 or value[-1] != quote:
-            raise _StrictFrontmatterError(f"unterminated quoted value {value!r}")
-        inner = value[1:-1]
-        if quote in inner or "\\" in inner:
-            raise _StrictFrontmatterError(
-                f"escapes or embedded quotes are unsupported in {value!r}"
-            )
-        return inner
-    if any(ch in value for ch in "\"'"):
-        raise _StrictFrontmatterError(f"embedded quote in plain value {value!r}")
-    if value[0] in "[{&*!|>%@`" or value[0] == "#":
-        raise _StrictFrontmatterError(f"unsupported YAML indicator in {value!r}")
-    if " #" in value or ": " in value:
-        raise _StrictFrontmatterError(f"ambiguous plain value {value!r}")
-    return value
-
-
-def _strict_flow_mapping(entry: str) -> dict[str, str]:
-    """Parse a flat `{ key: value, ... }` flow mapping, rejecting ambiguity."""
-    body = entry.strip()
-    if not (body.startswith("{") and body.endswith("}")):
-        raise _StrictFrontmatterError(f"expected a flow mapping, got {entry!r}")
-    parts: list[str] = []
-    buf: list[str] = []
-    quote: str | None = None
-    for ch in body[1:-1]:
-        if quote is not None:
-            if ch == quote:
-                quote = None
-            elif ch == ",":
-                raise _StrictFrontmatterError(
-                    "comma inside a quoted value is unsupported"
-                )
-            buf.append(ch)
-        elif ch in "\"'":
-            quote = ch
-            buf.append(ch)
-        elif ch == ",":
-            parts.append("".join(buf))
-            buf = []
-        elif ch in "{}[]":
-            raise _StrictFrontmatterError("nested flow collections are unsupported")
-        else:
-            buf.append(ch)
-    if quote is not None:
-        raise _StrictFrontmatterError("unterminated quote in a flow mapping")
-    parts.append("".join(buf))
-    fields: dict[str, str] = {}
-    for part in parts:
-        key, sep, value = part.partition(":")
-        if not sep:
-            raise _StrictFrontmatterError(f"expected key: value, got {part!r}")
-        key = key.strip()
-        if key in fields:
-            raise _StrictFrontmatterError(f"duplicate field {key!r}")
-        fields[key] = _strict_scalar(value)
-    return fields
-
-
-def _strict_frontmatter_mapping(body: str) -> dict[str, Any]:
-    """Parse only the simple frontmatter subset; reject everything else.
-
-    Fallback for interpreters without PyYAML: top-level plain or simply
-    quoted scalars plus a `permissions:` list of flat flow mappings. Block
-    scalars, nested collections, duplicate keys, tabs, anchors/tags and
-    quoted commas raise _StrictFrontmatterError instead of being interpreted
-    best-effort (PR #761 F2/F3).
-    """
-    mapping: dict[str, Any] = {}
-    in_permissions = False
-    sequence_indent: int | None = None
-    for number, line in enumerate(body.splitlines(), start=1):
-        content = line.strip()
-        if not content or content.startswith("#"):
-            continue
-        indent = len(line) - len(line.lstrip(" \t"))
-        if "\t" in line[:indent]:
-            raise _StrictFrontmatterError(f"line {number}: tab indentation")
-        if content.startswith("- "):
-            if not in_permissions:
-                raise _StrictFrontmatterError(
-                    f"line {number}: sequence outside permissions is unsupported"
-                )
-            if sequence_indent is None:
-                sequence_indent = indent
-            elif indent != sequence_indent:
-                # 17d164e9 F2: sibling items share one indentation level.
-                raise _StrictFrontmatterError(
-                    f"line {number}: inconsistent permissions indentation "
-                    f"({indent} != {sequence_indent})"
-                )
-            mapping["permissions"].append(_strict_flow_mapping(content[2:]))
-            continue
-        if indent:
-            raise _StrictFrontmatterError(
-                f"line {number}: nested structure is unsupported"
-            )
-        key, sep, value = content.partition(":")
-        if not sep:
-            raise _StrictFrontmatterError(f"line {number}: expected key: value")
-        key = key.strip()
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+", key):
-            raise _StrictFrontmatterError(f"line {number}: unsupported key {key!r}")
-        if key in mapping:
-            raise _StrictFrontmatterError(f"line {number}: duplicate key {key!r}")
-        in_permissions = key == "permissions"
-        sequence_indent = None
-        if in_permissions:
-            if value.strip():
-                raise _StrictFrontmatterError(
-                    f"line {number}: inline permissions value is unsupported"
-                )
-            mapping[key] = []
-        else:
-            mapping[key] = _strict_scalar(value)
-    return mapping
-
-
-def _savant_frontmatter(text: str) -> tuple[dict[str, Any], list[str]]:
-    """Parse the fenced savant.md frontmatter into its top-level mapping.
-
-    PyYAML (`yaml.safe_load` semantics, a declared dependency) parses the
-    real YAML when importable, with duplicate keys rejected (PR #761 F3).
-    Without PyYAML, `_strict_frontmatter_mapping` accepts only the simple
-    subset it fully understands and rejects everything else with a named
-    error, never a best-effort interpretation (PR #761 F2). Returns the
-    mapping (empty on error) and error strings.
-    """
-    body, fence_error = _savant_fence_body(text)
-    if fence_error is not None:
-        return {}, [fence_error]
-    assert body is not None
-    try:
-        import yaml
-    except ImportError:
-        try:
-            return _strict_frontmatter_mapping(body), []
-        except _StrictFrontmatterError as exc:
-            return {}, [
-                f"frontmatter construct needs PyYAML ({exc}); "
-                "the strict fallback parsed nothing"
-            ]
-    try:
-        data = _yaml_frontmatter_mapping(yaml, body)
-    except yaml.YAMLError as exc:
-        return {}, [f"frontmatter is not valid YAML ({exc})"]
-    if data is None:
-        return {}, []
-    if not isinstance(data, dict):
-        return {}, [f"frontmatter must be a mapping (got {type(data).__name__})"]
-    return data, []
-
-
-def _savant_permission_rules(
-    mapping: Mapping[str, Any],
-) -> tuple[list[tuple[str, str, str]], str | None]:
-    """Validate the parsed permissions list into (action, resource, effect) rules."""
-    raw = mapping.get("permissions")
-    if raw is None:
-        return [], None
-    if not isinstance(raw, list):
-        return [], f"permissions must be a list (got {type(raw).__name__})"
-    rules: list[tuple[str, str, str]] = []
-    for index, entry in enumerate(raw):
-        if not isinstance(entry, dict):
-            return [], (
-                f"permissions[{index}] must be a mapping (got {type(entry).__name__})"
-            )
-        action = entry.get("action")
-        resource = entry.get("resource")
-        effect = entry.get("effect")
-        if not (
-            isinstance(action, str)
-            and action
-            and isinstance(resource, str)
-            and resource
-            and isinstance(effect, str)
-            and effect
-        ):
-            return [], (
-                f"permissions[{index}] needs non-empty string action, "
-                "resource and effect"
-            )
-        rules.append((action, resource, effect))
-    return rules, None
-
-
-_SAVANT_PROTECTED_ACTIONS = ("edit", "shell", "subagent")
-
-# Exact permission contract for savant.md (D141 read-only advisory agent): the
-# intentional, effective set in file order. Order is semantic because OpenCode
-# applies the last matching rule, so the check compares this list exactly; any
-# change to savant.md permissions must update this constant in the same PR
-# (deliberate and reviewable, no silent reopen possible).
-_SAVANT_EXPECTED_PERMISSIONS: tuple[tuple[str, str, str], ...] = (
-    ("edit", "*", "deny"),
-    ("subagent", "*", "deny"),
-    ("question", "*", "deny"),
-    ("shell", "*", "deny"),
-    ("read", "*", "allow"),
-    ("grep", "*", "allow"),
-    ("glob", "*", "allow"),
-    ("webfetch", "*", "allow"),
-    ("websearch", "*", "allow"),
-    ("skill", "*", "allow"),
-    ("external_directory", "~/.agents/**", "allow"),
-)
-
-
-def _savant_contract_violations(
-    expected: Sequence[tuple[str, str, str]] = _SAVANT_EXPECTED_PERMISSIONS,
-) -> list[str]:
-    """Self-check the expected contract: one catch-all deny last, no protected allow.
-
-    A plain list scan, no glob math: the safety property of the contract stays
-    verifiable even though the check no longer re-derives wildcard semantics
-    (the overlapping-glob case cannot hide because the list is exact).
-    """
-    violations: list[str] = []
-    for action in _SAVANT_PROTECTED_ACTIONS:
-        rules = [
-            (resource, effect)
-            for rule_action, resource, effect in expected
-            if rule_action == action
-        ]
-        if any(effect == "allow" for _, effect in rules):
-            violations.append(
-                f"{action}: the contract must not allow a protected action"
-            )
-        catch_all = [
-            (index, effect)
-            for index, (resource, effect) in enumerate(rules)
-            if resource in ("*", "**")
-        ]
-        if len(catch_all) != 1:
-            violations.append(
-                f"{action}: expected exactly one catch-all rule, found {len(catch_all)}"
-            )
-            continue
-        index, effect = catch_all[0]
-        if effect != "deny":
-            violations.append(f"{action}: the catch-all rule must deny, not {effect!r}")
-        elif index != len(rules) - 1:
-            violations.append(
-                f"{action}: the catch-all deny must be the last rule for the action"
-            )
-    return violations
-
-
-def _savant_permission_drift(
-    rules: Sequence[tuple[str, str, str]],
-    expected: Sequence[tuple[str, str, str]] = _SAVANT_EXPECTED_PERMISSIONS,
-) -> list[str]:
-    """Named diff lines between parsed permission rules and the exact contract."""
-    lines: list[str] = []
-    matcher = difflib.SequenceMatcher(a=list(expected), b=list(rules), autojunk=False)
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "equal":
-            continue
-        if tag == "delete":
-            lines.append(f"missing permission rule(s): {list(expected[i1:i2])}")
-        elif tag == "insert":
-            lines.append(f"unexpected permission rule(s): {list(rules[j1:j2])}")
-        else:
-            lines.append(
-                f"changed permission rule(s): expected {list(expected[i1:i2])}, "
-                f"got {list(rules[j1:j2])}"
-            )
-    return lines
-
-
 def check_experiential_model_available(
     repo_root: Path,
 ) -> tuple[list[str], list[str], str]:
@@ -2851,8 +2415,7 @@ def check_experiential_model_available(
     ``providers.experiential.models["gpt-6.3-astra:free"]``, and shared.toml carries exactly
     one ``[proxy]`` rule for ``api.experientiallabs.ai`` (a duplicate was shipped once and
     removed). Outside CI/repo scope ``opencode models`` is probed; a missing listing warns
-    (the free tier may be retired or offline), never errors, mirroring the savant-agent
-    fail-open probe.
+    (the free tier may be retired or offline), never errors.
     """
     label = "experiential-model-available"
     errors: list[str] = []
@@ -2913,7 +2476,7 @@ def check_experiential_model_available(
         )
     try:
         proc = subprocess.run(
-            [binary, "models"],
+            [binary, "--standalone", "models"],
             capture_output=True,
             text=True,
             check=False,
@@ -2937,219 +2500,6 @@ def check_experiential_model_available(
         )
         return errors, warnings, "repo facts verified; model not listed live (see WARN)"
     return errors, warnings, "model declared and listed live"
-
-
-def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
-    """Verify the ephemeral Savant agent repo facts (D141); live probes are advisory.
-
-    Repo-file facts always run (CI and repo scope included): the `savant`
-    agent file exists with its subagent mode, in-file `#max` model pin and
-    its permission list exactly equal to `_SAVANT_EXPECTED_PERMISSIONS`
-    (whose self-check requires a catch-all deny per protected action); the
-    `opencode-savant-review` skill and wrapper exist; config.toml carries
-    both sync entries and no retired herdr entry. The live `opencode models`
-    listing is probed only outside CI/repo scope and reported as a warning,
-    never an error: retirement must not block (D136/D141 fail-open) and skip
-    classification is the wrapper probe's job. When the daemon resolves a
-    synced `savant` agent, its resolved permission list is compared to the
-    same contract and any drift is a warning, never an error (the committed
-    file is the hard gate); absence from the daemon warns only.
-    """
-    label = "savant-agent"
-    errors: list[str] = []
-    warnings: list[str] = []
-    agent_rel = "unix/home/.config/opencode/agents/savant.md"
-    agent_path = repo_root / agent_rel
-    if not agent_path.is_file():
-        errors.append(f"{label}: missing {agent_rel}")
-    else:
-        text = agent_path.read_text(encoding="utf-8")
-        # Frontmatter is parsed as YAML (PyYAML when importable, a strict
-        # rejecting fallback otherwise), then the permission list is compared
-        # to the exact contract: order included, because last-match-wins makes
-        # it semantic, so an overlapping-glob reopen cannot hide (PR #761 F1).
-        # The contract itself is scanned for a catch-all deny per protected
-        # action. A pin or deny quoted in the body, a comment, a pin inside the
-        # description or a longer model suffix still cannot satisfy a check.
-        mapping, fm_errors = _savant_frontmatter(text)
-        errors.extend(f"{label}: {agent_rel} {err}" for err in fm_errors)
-        rules, rules_error = _savant_permission_rules(mapping)
-        if rules_error is not None:
-            errors.append(f"{label}: {agent_rel} {rules_error}")
-        for violation in _savant_contract_violations():
-            errors.append(
-                f"{label}: internal permission contract is unsafe ({violation})"
-            )
-        if not fm_errors:
-            if mapping.get("mode") != "subagent":
-                errors.append(
-                    f"{label}: {agent_rel} mode must be subagent "
-                    f"(got {mapping.get('mode')!r})"
-                )
-            if mapping.get("model") != "opencode/subq-savant-1.4-free#max":
-                errors.append(
-                    f"{label}: {agent_rel} model must pin "
-                    "opencode/subq-savant-1.4-free#max in-file "
-                    f"(got {mapping.get('model')!r})"
-                )
-            if rules_error is None:
-                for line in _savant_permission_drift(rules):
-                    errors.append(f"{label}: {agent_rel} {line}")
-    for rel in (
-        "unix/home/.agents/skills/opencode-savant-review/SKILL.md",
-        "unix/home/.agents/skills/opencode-savant-review/scripts/run_savant.py",
-    ):
-        if not (repo_root / rel).is_file():
-            errors.append(f"{label}: missing {rel}")
-    cfg_rel = "unix/home/.config/mise/config.toml"
-    cfg_path = repo_root / cfg_rel
-    # Parse the sync tables instead of substring-searching the file: a
-    # commented-out entry or a path under an unrelated table ([tools],
-    # [env]) must not satisfy the check (PR #761 bot F1). `mise dotfiles
-    # apply` reads target paths as keys of [dotfiles] and of
-    # [dotfile_groups.<group>.entries]; a malformed file fails closed.
-    sync_targets: set[str] | None = None
-    if not cfg_path.is_file():
-        errors.append(f"{label}: missing {cfg_rel}")
-    else:
-        try:
-            cfg_data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-            errors.append(f"{label}: {cfg_rel} unreadable or invalid TOML ({exc})")
-        else:
-            sync_targets = _mise_sync_targets(cfg_data)
-    if sync_targets is not None:
-        for entry in (
-            "~/.config/opencode/agents/savant.md",
-            "~/.agents/skills/opencode-savant-review",
-        ):
-            if entry not in sync_targets:
-                errors.append(
-                    f"{label}: {cfg_rel} missing sync entry {entry!r} as a "
-                    "[dotfiles] or [dotfile_groups.*.entries] key"
-                )
-        if "~/.agents/skills/herdr-opencode-savant" in sync_targets:
-            errors.append(
-                f"{label}: {cfg_rel} still carries the retired herdr-opencode-savant entry"
-            )
-    if errors:
-        return errors, warnings, ""
-    if _live_host_skipped():
-        return (
-            errors,
-            warnings,
-            _skip_reason("repo facts verified; live model probe skipped"),
-        )
-    binary = shutil.which("opencode")
-    if binary is None:
-        warnings.append(f"{label}: opencode binary not found; live model probe skipped")
-        return (
-            errors,
-            warnings,
-            "repo facts verified; live model probe skipped (no binary)",
-        )
-    # Shared 45s deadline for both live probes: the mise task timeout is
-    # 60s, so two independent 30s timeouts could overrun it (PR #761 F2).
-    live_deadline = time.monotonic() + 45
-    msg = "agent file and sync entries verified"
-    # A failed model listing is advisory only (retirement must not block and
-    # the wrapper owns skip classification), so never return here: the
-    # permission probe below is what catches an OpenCode schema change and
-    # must still run when the listing fails or times out (PR #761 F3).
-    try:
-        proc = subprocess.run(
-            [binary, "models"],
-            capture_output=True,
-            text=True,
-            check=False,
-            stdin=subprocess.DEVNULL,
-            timeout=max(1.0, live_deadline - time.monotonic()),
-        )
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
-        warnings.append(f"{label}: live model probe failed ({exc})")
-        msg = "repo facts verified; live model probe inconclusive"
-    else:
-        if proc.returncode != 0:
-            warnings.append(
-                f"{label}: `opencode models` exited {proc.returncode}; "
-                "live probe inconclusive"
-            )
-            msg = "repo facts verified; live model probe inconclusive"
-        else:
-            listed = [line.strip() for line in proc.stdout.splitlines()]
-            if "opencode/subq-savant-1.4-free" not in listed:
-                warnings.append(
-                    f"{label}: opencode/subq-savant-1.4-free not listed "
-                    "(retired? the wrapper skips fail-open)"
-                )
-                msg = "repo facts verified; model not listed live (see WARN)"
-            else:
-                msg = "agent file and sync entries verified; model listed live"
-    # Permission-resolution probe (live only, advisory): when the daemon can
-    # resolve the synced `savant` agent, its resolved permission list is
-    # compared to the exact contract and any drift is warned, so an OpenCode
-    # schema change that silently drops the block is visible without failing
-    # the check. Absence from the daemon list (not yet synced, stale daemon)
-    # warns only.
-    try:
-        dbg = subprocess.run(
-            [binary, "debug", "agents"],
-            capture_output=True,
-            text=True,
-            check=False,
-            stdin=subprocess.DEVNULL,
-            timeout=max(1.0, live_deadline - time.monotonic()),
-        )
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
-        warnings.append(f"{label}: `opencode debug agents` failed ({exc})")
-        return errors, warnings, msg
-    if dbg.returncode != 0:
-        warnings.append(
-            f"{label}: `opencode debug agents` exited {dbg.returncode}; "
-            "permission resolution unprobed"
-        )
-        return errors, warnings, msg
-    try:
-        agents = json.loads(dbg.stdout)
-    except json.JSONDecodeError:
-        warnings.append(f"{label}: `opencode debug agents` output unparsable")
-        return errors, warnings, msg
-    savant = None
-    if isinstance(agents, list):
-        for agent in agents:
-            if isinstance(agent, dict) and (
-                agent.get("name") == "savant" or agent.get("id") == "savant"
-            ):
-                savant = agent
-                break
-    if savant is None:
-        warnings.append(
-            f"{label}: savant not visible to `opencode debug agents` "
-            "(not synced yet or daemon stale); permission resolution unprobed"
-        )
-        return errors, warnings, msg
-    # Exact-contract probe (live only, advisory): compare the daemon-resolved
-    # permission list to the same contract the repo check enforces. Drift is a
-    # warning, never an error: the daemon may be stale or normalize shapes,
-    # and the committed file check is the hard gate. No early return past it.
-    resolved = savant.get("permissions")
-    if isinstance(resolved, list) and all(isinstance(perm, dict) for perm in resolved):
-        resolved_rules = [
-            (
-                str(perm.get("action")),
-                str(perm.get("resource")),
-                str(perm.get("effect")),
-            )
-            for perm in resolved
-        ]
-        for line in _savant_permission_drift(resolved_rules):
-            warnings.append(f"{label}: daemon-resolved savant agent {line} (advisory)")
-    else:
-        warnings.append(
-            f"{label}: daemon-resolved savant permissions not comparable "
-            f"({type(resolved).__name__}); contract unprobed"
-        )
-    return errors, warnings, msg
 
 
 def check_apt_mirror_pin(repo_root: Path) -> list[str]:
@@ -4748,7 +4098,11 @@ def _check_guest_lease_wrappers(repo_root: Path, mise_dir: Path) -> list[str]:
         if p.is_file() and p.name not in _LEASE_WRAPPER_EXEMPT
     )
     layers: dict[str, dict[str, Any]] = {}
-    for layer in ("config.toml", "config.container.toml", "config.vm.toml"):
+    try:
+        dotfiles = _mise_config_files().global_config(mise_dir).get("dotfiles", {})
+    except (OSError, ValueError) as exc:
+        return [f"config-hygiene: cannot read global mise config: {exc}"]
+    for layer in ("config.container.toml", "config.vm.toml"):
         try:
             layers[layer] = tomllib.loads(
                 (mise_dir / layer).read_text(encoding="utf-8")
@@ -4760,12 +4114,11 @@ def _check_guest_lease_wrappers(repo_root: Path, mise_dir: Path) -> list[str]:
                 "checks did not run"
             ]
     errors: list[str] = []
-    dotfiles = layers["config.toml"].get("dotfiles")
     for name in names:
         target = f"~/.config/agent-secrets/bin/{name}"
-        if not isinstance(dotfiles, dict) or target not in dotfiles:
+        if target not in dotfiles:
             errors.append(
-                f"config-hygiene: config.toml [dotfiles] does not link {target}; the guest never gets the wrapper"
+                f"config-hygiene: global [dotfiles] does not link {target}; the guest never gets the wrapper"
             )
         for layer in ("config.container.toml", "config.vm.toml"):
             cfg = layers[layer]
@@ -4989,7 +4342,7 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
         return [*errors, f"config-hygiene: failed to load `mise registry`: {exc}"]
 
     reg_map, short_to_backends = _normalize_registry_entries(raw_reg_map)
-    # 1, 2, 3, 4 & 6. Registry canonical short names, hyphenated npm prerelease, wrapper checks, and dotfiles paths across config*.toml.
+    # 1, 2, 3, 4 & 6. Registry canonical short names, hyphenated npm prerelease, wrapper checks, and dotfiles paths across global configs.
     # Short-name rule: a backend-qualified key is an error only when `mise registry` already maps it to a
     # short name (so upstream can switch backends). Tools absent from the registry keep an explicit backend.
     try:
@@ -5011,6 +4364,15 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
             errors.append(f"config-hygiene: {rel}: cannot parse mise config: {exc}")
             malformed_configs.add(cfg_file)
             continue
+        if cfg_file == main_cfg_path and cfg_data.keys() & {
+            "dotfiles",
+            "dotfile_groups",
+            "bootstrap",
+        }:
+            errors.append(
+                f"config-hygiene: {rel} is a Phase 1b input. Move shared dotfiles, groups "
+                "and bootstrap declarations to conf.d/dotfiles.toml"
+            )
         # Trust is set once per root and inherited by every worktree (docs/harness-trust.md).
         # Paranoid mode approves files one by one, and since mise 2026.11.15 it refuses any
         # config reached through the ~/.config/mise link, so it must stay off.
@@ -5348,9 +4710,8 @@ def _check_dotfiles_parity(
     has_real_dotfiles_tree = (home_root / ".zshenv").is_file()
 
     try:
-        config_paths = _mise_config_files().global_config_paths(
-            mise_dir, environments=True
-        )
+        reader = _mise_config_files()
+        config_paths = reader.global_config_paths(mise_dir, environments=True)
     except (OSError, ValueError) as exc:
         return [f"config-hygiene: {mise_dir}: cannot list mise configs: {exc}"]
     for cfg_file in config_paths:
@@ -5384,14 +4745,15 @@ def _check_dotfiles_parity(
                 if isinstance(src, str) and src:
                     if src.startswith("~/"):
                         referenced_tilde_sources.append((rel_cfg, src))
-                    elif (
-                        has_real_dotfiles_tree
-                        and ".." not in Path(src).parts
-                        and not (cfg_file.parent / src).exists()
-                    ):
-                        errors.append(
-                            f"config-hygiene: {rel_cfg} [dotfiles].{target_key!r} missing source {src!r}"
-                        )
+                    elif has_real_dotfiles_tree and ".." not in Path(src).parts:
+                        label = f"config-hygiene: {rel_cfg} [dotfiles].{target_key!r}"
+                        try:
+                            path = reader.dotfile_source(mise_dir, cfg_file, src)
+                        except (OSError, ValueError):
+                            errors.append(f"{label} invalid or unsafe source")
+                            continue
+                        if not path.exists():
+                            errors.append(f"{label} missing source {src!r}")
                 elif dspec.get("merge") is True:
                     if has_real_dotfiles_tree:
                         base_rel = _strip_merge_target(target_key)
@@ -5501,7 +4863,7 @@ def _check_dotfiles_parity(
         if any(dt.startswith(f"{target_tilde}/") for dt in declared_targets):
             continue
         errors.append(
-            f"config-hygiene: unregistered dotfile unix/home/{rel} (missing in config*.toml [dotfiles]/[dotfile_groups])"
+            f"config-hygiene: unregistered dotfile unix/home/{rel} (missing in global [dotfiles]/[dotfile_groups])"
         )
     return errors
 
@@ -5631,7 +4993,10 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
         ):
             entry = dotfiles[f"~/.codex/{target}"]
             mode = "template" if source.endswith(".tera") else "copy"
-            expected_entry = {"source": f"assets/codex/{source}", "mode": mode}
+            expected_entry = {
+                "source": "{{ mise_config_dir }}/assets/codex/" + source,
+                "mode": mode,
+            }
             if target.endswith(".toml"):
                 expected_entry["permissions"] = "0600"
             if entry != expected_entry:
@@ -5639,14 +5004,13 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
         astra = json.loads((mise_dir / "data/models.json").read_text())["codex"]["astra"]  # fmt: skip
         render = lambda t: t.replace("{{ vars.codex_astra_model }}", astra["model"]).replace("{{ vars.codex_astra_effort }}", astra["effort"])  # fmt: skip  # noqa: E731
         profiles = assets / "profiles"
-        review = tomllib.loads((profiles / "review.config.toml").read_text())
-        if (
-            review.get("sandbox_mode") != "read-only"
-            or review.get("approval_policy") != "never"
-        ):
-            return ["review requires read-only sandbox and never approval"], ""
+        for name in ("prepush", "review"):
+            only = tomllib.loads((profiles / f"{name}.config.toml").read_text())
+            if (only.get("sandbox_mode"), only.get("approval_policy")) != ("read-only", "never"):  # fmt: skip
+                return [f"{name} requires read-only sandbox and never approval"], ""
         for path in profiles.rglob("*"):
             if path.is_dir() or path.relative_to(profiles).as_posix() in {
+                "prepush.config.toml",
                 "review.config.toml",
                 "egm-deep.config.toml.tera",
             }:
@@ -5747,7 +5111,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             config.write_text(base, encoding="utf-8")
             run_check("merged config", startup)
             shutil.copytree(assets / "egm-deep", isolated_home / "egm-deep")
-            for name in ("astra", "egm-deep", "luna", "review", "sol"):
+            for name in ("astra", "egm-deep", "luna", "prepush", "review", "sol"):
                 profile = next((assets / "profiles").glob(f"{name}.config.toml*"), assets / "profiles" / name)  # fmt: skip
                 config.write_text(render(profile.read_text()), encoding="utf-8")
                 run_check(profile.name, startup)
@@ -5769,7 +5133,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             errors.append(str(exc))
     return (
         errors,
-        "native CLI accepted the merged config, five profiles and execpolicy rules",
+        "native CLI accepted the merged config, six profiles and execpolicy rules",
     )
 
 
@@ -6917,7 +6281,15 @@ def _hk_user_config_error(pkl: str, env: Mapping[str, str]) -> str:
         return ""
     try:
         out = subprocess.run(
-            [pkl, "eval", "-f", "json", str(path)],
+            [
+                pkl,
+                "eval",
+                "-f",
+                "json",
+                "--external-module-reader",
+                "hk=hk read",
+                str(path),
+            ],
             capture_output=True,
             text=True,
             check=False,
@@ -7086,7 +6458,7 @@ LEAK_GATE_ARGV = [
 
 # hk version whose evaluated Step defaults GATE_INERT_BASELINE was captured from. A bump of the pinned
 # `[tools].hk` must regenerate the dict (`doctor_checks.py gate-baseline`) and update this in the same PR.
-GATE_INERT_BASELINE_HK = "2.18.0"
+GATE_INERT_BASELINE_HK = "2.19.0"
 
 # Pkl of each gated step's required (non-default) fields, per step name, and the Pkl expression it extends
 # (a Builtins entry carries its own non-default fields). `gate-baseline` evaluates both against the pinned hk
@@ -7162,6 +6534,7 @@ GATE_INERT_BASELINE: dict[str, dict[str, Any]] = {
     },
     "betterleaks-commits": {
         **_GATE_COMMON,
+        "allow_generated": True,
         "exclusive": False,
         "stdin": "{{hook_stdin}}",
         "requires_ref_range": True,
@@ -7327,9 +6700,11 @@ def regenerate_inert_baseline(
     if not re.fullmatch(r"\d+\.\d+\.\d+", hk_version):
         raise RuntimeError(f"not a plain hk version: {hk_version!r}")
     pkg = f"package://github.com/jdx/hk/releases/download/v{hk_version}/hk@{hk_version}"
+    # The running hk serves its own modules without a download; only another version needs its package.
+    base = "hk:/" if hk_version == _installed_hk_version() else f"{pkg}#/"
     src = (
-        f'amends "{pkg}#/Config.pkl"\n'
-        f'import "{pkg}#/Builtins.pkl"\n'
+        f'amends "{base}Config.pkl"\n'
+        f'import "{base}Builtins.pkl"\n'
         f'hooks {{ ["pre-push"] {{ steps {{ ["probe"] = {GATE_BASELINE_STEP_BASE[step]} {{{GATE_BASELINE_STEP_PKL[step]}}} }} }} }}\n'
     )
     with tempfile.TemporaryDirectory() as tmp:
@@ -7337,7 +6712,15 @@ def regenerate_inert_baseline(
         probe.write_text(src, encoding="utf-8")
         try:
             out = subprocess.run(
-                [pkl, "eval", "-f", "json", str(probe)],
+                [
+                    pkl,
+                    "eval",
+                    "-f",
+                    "json",
+                    "--external-module-reader",
+                    "hk=hk read",
+                    str(probe),
+                ],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -9576,41 +8959,6 @@ def check_plugin_load_health(
     )
 
 
-# --- harness validation: version-dependent loader validators against this host's state ---
-CODEX_DOCTOR_TIMEOUT_S = 100
-AGY_PLUGIN_LIST_TIMEOUT_S = 60
-# Per `claude plugin validate`. Measured under the sync's staggered load (two guest doctors at once, pc load
-# 19-46): claude-plugins-official took up to 29.7 s, every other marketplace under 3 s. A timeout still fails.
-HARNESS_VALIDATE_TIMEOUT_S = 90
-# Per `agy plugin validate`: under 1 s each in the same measurement (13 declared plugins).
-AGY_PLUGIN_VALIDATE_TIMEOUT_S = 30
-# The repo-scope skill validator runs in hk pre-push, where a timeout is a SKIP: keep it short.
-SKILL_VALIDATE_TIMEOUT_S = 20
-# Codex doctor categories that are advisory by policy: network/desktop/title/updates/system/git
-# warnings cover offline guests, terminal cosmetics and update nags. Everything else blocks.
-CODEX_DOCTOR_ADVISORY_CATEGORIES = frozenset(
-    {"network", "desktop", "title", "updates", "system", "git"}
-)
-# Non-ok Codex checks that are WARN, not failures, with the reason they cannot block.
-# mcp.config reports optional env vars of the policy-approved node_repl server, which exist only
-# inside a running Codex session, so a plain-shell `codex doctor` always sees them unset.
-CODEX_DOCTOR_ADVISORY_CHECKS = {
-    "mcp.config": "optional node_repl env vars are set only inside a Codex session",
-}
-# Third-party marketplace catalogs whose validator errors are upstream debt this repo cannot
-# fix: (reason, pattern every demoted error message must match). Only matching errors are
-# demoted, so a new manifest error from the same catalog still fails. An entry that demotes
-# nothing is reported stale once the validator comes back clean.
-MARKETPLACE_VALIDATION_UPSTREAM_DEBT: Mapping[str, tuple[str, str]] = {
-    "claude-community": (
-        "anthropics/claude-plugins-community lists plugins named claude-*, "
-        "which the validator reserves",
-        r"^plugins\[\d+\]\.name: Plugin name .*"
-        r"(?:is reserved|reads as one of Anthropic's own)",
-    ),
-}
-_CODEX_ROLLOUT_MISMATCH = re.compile("mismatch|missing|duplicate|malformed")
-_CODEX_ROLLOUT_CLEAN_VALUES = frozenset({"0", "skipped (scan cap reached)"})
 _CANARY_MARKER = "/tests/fixtures/doctor-canaries/"
 
 
@@ -9630,677 +8978,6 @@ def _canary_facts(repo_root: Path, name: str) -> tuple[bool, Any]:
         return True, json.loads((repo_root / name).read_text(encoding="utf-8"))
     except (OSError, ValueError):  # fmt: skip
         return True, None
-
-
-def _harness_show(value: Any, limit: int = 200) -> str:
-    """Harness-supplied text made safe to print: credentials redacted, then truncated."""
-    return _redact_url_credentials(" ".join(str(value).split()))[:limit]
-
-
-def _harness_json(
-    argv: Sequence[str], runner: Callable[..., Any], timeout: float
-) -> tuple[Any, str, str]:
-    """Run one read-only harness command and parse its JSON.
-
-    Returns (payload, failure, kind) with kind "timeout" or "error" when payload is None.
-    Raw output is never returned: it can carry credentials or private paths.
-    """
-    started = time.monotonic()
-    try:
-        proc = runner(
-            list(argv),
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        elapsed = time.monotonic() - started
-        return (
-            None,
-            f"timed out after {elapsed:.1f}s (limit {timeout:g}s; host load?) (unverified)",
-            "timeout",
-        )
-    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
-        return None, f"could not run ({type(exc).__name__})", "error"
-    if not (proc.stdout or "").strip():
-        return None, f"printed no JSON (rc={proc.returncode})", "error"
-    try:
-        return json.loads(proc.stdout), "", ""
-    except ValueError:
-        return None, f"printed invalid JSON (rc={proc.returncode})", "error"
-
-
-def _codex_doctor_tolerated(check: Mapping[str, Any]) -> str:
-    """Reason a non-ok Codex check is advisory, or "" when it blocks."""
-    name = str(check.get("id") or "")
-    category = str(check.get("category") or "")
-    if name in CODEX_DOCTOR_ADVISORY_CHECKS:
-        return CODEX_DOCTOR_ADVISORY_CHECKS[name]
-    if category in CODEX_DOCTOR_ADVISORY_CATEGORIES:
-        return f"advisory category {category}"
-    details = check.get("details")
-    if (
-        name == "state.rollout_db_parity"
-        and isinstance(details, dict)
-        and details.get("rollout DB scan cap reached") == "true"
-    ):
-        dirty = [
-            str(key)
-            for key, value in details.items()
-            if _CODEX_ROLLOUT_MISMATCH.search(str(key))
-            and str(value) not in _CODEX_ROLLOUT_CLEAN_VALUES
-        ]
-        if not dirty:
-            return "scan capped with no mismatch counters"
-    return ""
-
-
-def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
-    """(errors, warnings, ok message) for `codex doctor --json` under the category policy."""
-    if not isinstance(payload, dict):
-        return ["codex-doctor: expected a JSON object"], [], ""
-    if payload.get("schemaVersion") != 1:
-        return (
-            [
-                "codex-doctor: unsupported schemaVersion "
-                f"{_harness_show(payload.get('schemaVersion'), 40)!r} (expected 1)"
-            ],
-            [],
-            "",
-        )
-    overall = payload.get("overallStatus")
-    if overall not in {"ok", "warning", "error"}:
-        return (
-            [
-                f"codex-doctor: unrecognised overallStatus {_harness_show(overall, 40)!r}"
-            ],
-            [],
-            "",
-        )
-    checks = payload.get("checks")
-    if not isinstance(checks, dict) or not checks:
-        return ["codex-doctor: checks is not a non-empty object"], [], ""
-    errors: list[str] = []
-    warnings: list[str] = []
-    saw_error = False
-    for key, check in checks.items():
-        if not isinstance(check, dict):
-            errors.append(f"codex-doctor: {key}: check is not an object")
-            continue
-        missing = [
-            field
-            for field in ("id", "category", "status", "summary")
-            if not isinstance(check.get(field), str) or not check.get(field)
-        ]
-        if missing:
-            errors.append(f"codex-doctor: {key}: check missing {', '.join(missing)}")
-            continue
-        if check["id"] != key:
-            errors.append(
-                f"codex-doctor: {key}: check id "
-                f"{_harness_show(check['id'], 80)!r} does not match its key"
-            )
-        status = check["status"]
-        if status == "ok":
-            continue
-        if status not in {"warning", "error"}:
-            errors.append(
-                f"codex-doctor: {key}: unrecognised status "
-                f"{_harness_show(status, 40)!r}"
-            )
-            continue
-        line = f"codex-doctor: {key}: {status} - {_harness_show(check['summary'])}"
-        if status == "error":
-            saw_error = True
-        reason = _codex_doctor_tolerated(check)
-        if reason:
-            warnings.append(f"WARN  {line} ({reason})")
-        else:
-            errors.append(line)
-    if overall == "error" and not saw_error:
-        # A recognized overall error that no check explains is still a failure:
-        # never report a self-contradicting doctor payload as clean. A tolerated
-        # error check explains it (WARN), so it is not re-failed here.
-        errors.append("codex-doctor: overallStatus is error but no check reports one")
-    # Resolve from the checker even when the canary runs in a fixture-only tree.
-    common = (
-        Path(__file__).resolve().parents[2]
-        / "unix/home/.config/mise/assets/codex/config-common.toml"
-    )
-    try:
-        managed = tomllib.loads(common.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return [*errors, "codex-doctor: cannot load config-common.toml"], warnings, ""
-    helper = checks.get("sandbox.helpers")
-    details = helper.get("details") if isinstance(helper, dict) else None
-    for key, field, labels in (
-        ("approval_policy", "approval policy", {"never": "Never"}),
-        ("sandbox_mode", "filesystem sandbox", {"danger-full-access": "unrestricted"}),
-    ):
-        declared = managed.get(key)
-        expected = labels.get(declared) if isinstance(declared, str) else None
-        if expected is None:
-            errors.append(
-                f"codex-doctor: missing or unsupported {key} in config-common.toml"
-            )
-        elif not isinstance(details, dict) or details.get(field) != expected:
-            errors.append(
-                f"codex-doctor: sandbox.helpers {field} missing or differs from managed {key}"
-            )
-    if errors:
-        return errors, warnings, ""
-    tolerated = f"; {len(warnings)} tolerated" if warnings else ""
-    return [], warnings, f"{len(checks)} checks, no blocking findings{tolerated}"
-
-
-def check_codex_doctor(
-    repo_root: Path,
-    *,
-    which: Callable[[str], str | None] | None = None,
-    runner: Callable[..., Any] = subprocess.run,
-) -> tuple[list[str], list[str], str]:
-    """Live: `codex doctor --json` has no blocking non-ok check under the category policy."""
-    canary, facts = _canary_facts(repo_root, "codex-doctor.json")
-    if canary:
-        if facts is None:
-            return (
-                ["codex-doctor: canary codex-doctor.json is missing or invalid"],
-                [],
-                "",
-            )
-        return codex_doctor_verdict(facts)
-    if _live_host_skipped():
-        return [], [], _skip_reason("live codex doctor not probed")
-    binary = (which or shutil.which)("codex")
-    if not binary:
-        return [], [], "SKIP: codex not on PATH"
-    payload, failure, kind = _harness_json(
-        [binary, "doctor", "--json"], runner, CODEX_DOCTOR_TIMEOUT_S
-    )
-    if kind == "timeout":
-        # A stalled network probe is unverified, never a blocking finding (G13-style WARN).
-        return [], [], f"SKIP: codex doctor {failure}"
-    if kind:
-        return [f"codex-doctor: codex doctor {failure}"], [], ""
-    return codex_doctor_verdict(payload)
-
-
-def agy_plugin_findings(plugin: str, payload: Any) -> tuple[list[str], list[str], str]:
-    """(errors, warnings, ok message) from `agy plugin validate --json`.
-
-    Errors fail (the loader skips those files); warnings are one WARN line per plugin.
-    """
-    label = f"agy-plugin-validate: {plugin}"
-    if not isinstance(payload, dict):
-        return [f"{label}: expected a JSON object"], [], ""
-    name = payload.get("name")
-    if not isinstance(name, str) or not name:
-        return [f"{label}: validation output has no plugin name"], [], ""
-    findings = payload.get("findings")
-    if not isinstance(findings, list):
-        return [f"{label}: findings is not a list"], [], ""
-    errors: list[str] = []
-    warnings: list[str] = []
-    for finding in findings:
-        if not isinstance(finding, dict) or not finding.get("message"):
-            return [f"{label}: finding has no message"], [], ""
-        severity = finding.get("severity")
-        file = _harness_show(finding.get("file") or "-", 80)
-        text = f"{file}: {_harness_show(finding['message'])}"
-        if severity == "error":
-            errors.append(f"{label}: {text}")
-        elif severity == "warning":
-            warnings.append(text)
-        elif severity != "note":
-            errors.append(
-                f"{label}: unrecognised severity "
-                f"{_harness_show(severity, 40)!r}: {text}"
-            )
-    lines = (
-        [f"WARN  {label}: {len(warnings)} warnings, first: {warnings[0]}"]
-        if warnings
-        else []
-    )
-    ok = f"{name}: clean" if not findings else f"{name}: {len(findings)} findings"
-    return errors, lines, ok
-
-
-def _harness_rows(rows: Any, key: str, base: Path) -> tuple[dict[str, Path], str]:
-    """(name -> path, shape failure) from a harness listing; a relative path joins base."""
-    if not isinstance(rows, list):
-        return {}, "unrecognised listing shape"
-    paths: dict[str, Path] = {}
-    for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("name"), str):
-            return {}, "unrecognised listing entry"
-        raw = row.get(key)
-        if isinstance(raw, str) and raw:
-            path = Path(raw)
-            paths[row["name"]] = path if path.is_absolute() else base / path
-    return paths, ""
-
-
-def _disabled_names(rows: Any) -> set[str]:
-    """Names a harness listing reports as explicitly disabled."""
-    if not isinstance(rows, list):
-        return set()
-    return {
-        row["name"]
-        for row in rows
-        if isinstance(row, dict)
-        and isinstance(row.get("name"), str)
-        and row.get("enabled") is False
-    }
-
-
-def check_agy_plugin_validate(
-    repo_root: Path,
-    *,
-    which: Callable[[str], str | None] | None = None,
-    runner: Callable[..., Any] = subprocess.run,
-) -> tuple[list[str], list[str], str]:
-    """Live: every declared agy plugin validates with no error finding.
-
-    Warnings are WARN lines (upstream plugin content), errors fail (a loader will skip files).
-    """
-    try:
-        manifest = json.loads(
-            (
-                repo_root / "unix/home/.config/mise/assets/reviewer-plugins.json"
-            ).read_text(encoding="utf-8")
-        )
-    except (OSError, ValueError) as exc:  # fmt: skip
-        return (
-            [
-                "agy-plugin-validate: cannot read reviewer-plugins.json "
-                f"({type(exc).__name__})"
-            ],
-            [],
-            "",
-        )
-    if not isinstance(manifest, dict):
-        return ["agy-plugin-validate: reviewer-plugins.json is not an object"], [], ""
-    agy = manifest.get("agy")
-    if agy is not None and not isinstance(agy, dict):
-        return (
-            ["agy-plugin-validate: reviewer-plugins.json agy is not an object"],
-            [],
-            "",
-        )
-    plugins = agy.get("plugins") if isinstance(agy, dict) else None
-    if plugins is not None and not isinstance(plugins, dict):
-        return (
-            ["agy-plugin-validate: reviewer-plugins.json agy.plugins is not an object"],
-            [],
-            "",
-        )
-    declared = sorted(plugins or {})
-    if not declared:
-        return ["agy-plugin-validate: no agy plugins declared"], [], ""
-    canary, facts = _canary_facts(repo_root, "agy.json")
-    recorded: dict[str, Any] | None = None
-    if canary:
-        if not isinstance(facts, dict):
-            return (
-                ["agy-plugin-validate: canary agy.json is missing or invalid"],
-                [],
-                "",
-            )
-        rows = facts.get("list")
-        recorded = facts.get("validate")
-        if not isinstance(recorded, dict) or rows is None:
-            return (
-                ["agy-plugin-validate: canary agy.json needs list and validate"],
-                [],
-                "",
-            )
-        paths, shape = _harness_rows(rows, "path", repo_root)
-        if shape:
-            return [f"agy-plugin-validate: canary {shape}"], [], ""
-        disabled = _disabled_names(rows)
-        binary = ""
-    else:
-        if _live_host_skipped():
-            return [], [], _skip_reason("live agy plugins not validated")
-        binary = (which or shutil.which)("agy")
-        if not binary:
-            return [], [], "SKIP: agy not on PATH"
-        payload, failure, kind = _harness_json(
-            [binary, "plugin", "list", "--json"], runner, AGY_PLUGIN_LIST_TIMEOUT_S
-        )
-        if kind == "timeout":
-            return [], [], f"SKIP: agy plugin list {failure}"
-        if kind:
-            return [f"agy-plugin-validate: agy plugin list {failure}"], [], ""
-        paths, shape = _harness_rows(payload, "path", repo_root)
-        if shape:
-            return [f"agy-plugin-validate: {shape}"], [], ""
-        disabled = _disabled_names(payload)
-    errors: list[str] = []
-    warnings: list[str] = []
-    validated = 0
-    for name in declared:
-        path = paths.get(name)
-        if path is None:
-            errors.append(
-                f"agy-plugin-validate: declared plugin {name} is not installed"
-            )
-            continue
-        if name in disabled:
-            errors.append(f"agy-plugin-validate: declared plugin {name} is disabled")
-            continue
-        if not path.is_dir():
-            errors.append(
-                f"agy-plugin-validate: declared plugin {name} has no directory at its listed path"
-            )
-            continue
-        if recorded is not None:
-            if name not in recorded:
-                errors.append(
-                    f"agy-plugin-validate: canary has no recorded validation for {name}"
-                )
-                continue
-            out, failure, kind = recorded[name], "", ""
-        else:
-            out, failure, kind = _harness_json(
-                [binary, "plugin", "validate", str(path), "--strict", "--json"],
-                runner,
-                AGY_PLUGIN_VALIDATE_TIMEOUT_S,
-            )
-        if kind:
-            errors.append(f"agy-plugin-validate: {name}: validate {failure}")
-            continue
-        errs, warns, _ = agy_plugin_findings(name, out)
-        errors.extend(errs)
-        warnings.extend(warns)
-        validated += 1
-    if errors:
-        return errors, warnings, ""
-    return (
-        [],
-        warnings,
-        f"{validated} declared agy plugins validated ({len(warnings)} warnings)",
-    )
-
-
-def claude_validate_sections(
-    payload: Any,
-) -> tuple[list[str], list[str], list[str], str]:
-    """(errors, warnings, advice, shape failure) from `claude plugin validate --json`."""
-    if not isinstance(payload, dict) or not isinstance(payload.get("success"), bool):
-        return [], [], [], "unrecognised claude plugin validate payload"
-    errors: list[str] = []
-    warnings: list[str] = []
-    advice: list[str] = []
-    manifest = payload.get("manifest")
-    if manifest is not None:
-        if not isinstance(manifest, dict):
-            return [], [], [], "manifest is not an object"
-        for kind, sink in (("errors", errors), ("warnings", warnings)):
-            entries = manifest.get(kind)
-            if entries is None:
-                continue
-            if not isinstance(entries, list):
-                return [], [], [], f"manifest.{kind} is not a list"
-            for entry in entries:
-                if not isinstance(entry, dict) or not entry.get("message"):
-                    return [], [], [], f"manifest.{kind} entry has no message"
-                path = _harness_show(entry.get("path") or "-", 80)
-                sink.append(f"{path}: {_harness_show(entry['message'])}")
-    for entry in payload.get("advice") or []:
-        if isinstance(entry, dict) and entry.get("message"):
-            advice.append(_harness_show(entry["message"]))
-        else:
-            return [], [], [], "advice entry has no message"
-    directory = payload.get("directory")
-    findings = directory.get("findings") if isinstance(directory, dict) else None
-    if findings is not None:
-        if not isinstance(findings, list):
-            return [], [], [], "directory.findings is not a list"
-        for finding in findings:
-            if not isinstance(finding, dict) or not finding.get("message"):
-                return [], [], [], "directory finding has no message"
-            title = _harness_show(
-                finding.get("title") or finding.get("code") or "finding", 60
-            )
-            text = f"{title}: {_harness_show(finding['message'])}"
-            blocking = (
-                finding.get("blocking") is True or finding.get("severity") == "error"
-            )
-            (errors if blocking else warnings).append(text)
-    if payload["success"] is False and not (errors or warnings or advice):
-        # A failed validator that named nothing must never read as clean; when it did
-        # name warnings/advice, those stay advisory rather than becoming hard errors.
-        errors.append("validator reported failure with no parsed finding")
-    return errors, warnings, advice, ""
-
-
-def _marketplace_verdict(
-    name: str,
-    payload: Any,
-    *,
-    upstream_debt: Mapping[str, tuple[str, str]] = MARKETPLACE_VALIDATION_UPSTREAM_DEBT,
-) -> tuple[list[str], list[str], str]:
-    """(errors, warnings, ok message) for one marketplace, with recorded upstream debt.
-
-    Errors fail unless they match the recorded upstream-debt pattern; warnings and advice are
-    summarized into one WARN line so a chatty third-party catalog cannot flood doctor output.
-    """
-    label = f"claude-marketplace-validate: {name}"
-    errors, warnings, advice, shape = claude_validate_sections(payload)
-    if shape:
-        return [f"{label}: {shape}"], [], ""
-    notes: list[str] = []
-    debt = upstream_debt.get(name)
-    if debt:
-        reason, pattern = debt
-        matcher = re.compile(pattern)
-        demoted = [error for error in errors if matcher.search(error)]
-        errors = [error for error in errors if not matcher.search(error)]
-        if demoted:
-            notes.append(f"upstream debt ({reason}): {len(demoted)} errors")
-        elif not errors:
-            notes.append(
-                f"stale upstream-debt entry ({reason}): the validator is clean now"
-            )
-    if warnings:
-        notes.append(f"{len(warnings)} warnings, first: {warnings[0]}")
-    if advice:
-        notes.append(f"{len(advice)} advice, first: {advice[0]}")
-    capped = [f"{label}: {error}" for error in errors[:3]]
-    if len(errors) > 3:
-        capped.append(f"{label}: +{len(errors) - 3} more errors")
-    remark = "; ".join(notes)
-    return capped, [f"WARN  {label}: {remark}"] if remark else [], remark or "clean"
-
-
-def check_claude_marketplace_validate(
-    repo_root: Path,
-    *,
-    which: Callable[[str], str | None] | None = None,
-    runner: Callable[..., Any] = subprocess.run,
-) -> tuple[list[str], list[str], str]:
-    """Live: every declared Claude marketplace's cached manifest validates.
-
-    Paths come from `claude plugin marketplace list --json` (installLocation), so a
-    directory-sourced marketplace is validated where it really lives.
-    """
-    try:
-        manifest = json.loads(
-            (
-                repo_root / "unix/home/.config/mise/assets/reviewer-plugins.json"
-            ).read_text(encoding="utf-8")
-        )
-    except (OSError, ValueError) as exc:  # fmt: skip
-        return (
-            [
-                "claude-marketplace-validate: cannot read reviewer-plugins.json "
-                f"({type(exc).__name__})"
-            ],
-            [],
-            "",
-        )
-    if not isinstance(manifest, dict):
-        return (
-            ["claude-marketplace-validate: reviewer-plugins.json is not an object"],
-            [],
-            "",
-        )
-    claude = manifest.get("claude")
-    if claude is not None and not isinstance(claude, dict):
-        return (
-            [
-                "claude-marketplace-validate: reviewer-plugins.json claude is not an object"
-            ],
-            [],
-            "",
-        )
-    marketplaces = claude.get("marketplaces") if isinstance(claude, dict) else None
-    if marketplaces is not None and not isinstance(marketplaces, dict):
-        return (
-            [
-                "claude-marketplace-validate: reviewer-plugins.json "
-                "claude.marketplaces is not an object"
-            ],
-            [],
-            "",
-        )
-    declared = sorted(marketplaces or {})
-    if not declared:
-        return ["claude-marketplace-validate: no Claude marketplaces declared"], [], ""
-    canary, facts = _canary_facts(repo_root, "claude.json")
-    recorded: dict[str, Any] | None = None
-    if canary:
-        if not isinstance(facts, dict):
-            return (
-                [
-                    "claude-marketplace-validate: canary claude.json is missing or invalid"
-                ],
-                [],
-                "",
-            )
-        rows = facts.get("marketplaces")
-        recorded = facts.get("validate")
-        if not isinstance(recorded, dict) or rows is None:
-            return (
-                [
-                    "claude-marketplace-validate: canary claude.json needs marketplaces and validate"
-                ],
-                [],
-                "",
-            )
-        locations, shape = _harness_rows(rows, "installLocation", repo_root)
-        if shape:
-            return [f"claude-marketplace-validate: canary {shape}"], [], ""
-        binary = ""
-    else:
-        if _live_host_skipped():
-            return [], [], _skip_reason("live Claude marketplaces not validated")
-        binary = (which or shutil.which)("claude")
-        if not binary:
-            return [], [], "SKIP: claude not on PATH"
-        payload, failure, kind = _harness_json(
-            [binary, "plugin", "marketplace", "list", "--json"],
-            runner,
-            AGY_PLUGIN_LIST_TIMEOUT_S,
-        )
-        if kind == "timeout":
-            return [], [], f"SKIP: claude plugin marketplace list {failure}"
-        if kind:
-            return (
-                [
-                    f"claude-marketplace-validate: claude plugin marketplace list {failure}"
-                ],
-                [],
-                "",
-            )
-        locations, shape = _harness_rows(payload, "installLocation", repo_root)
-        if shape:
-            return [f"claude-marketplace-validate: {shape}"], [], ""
-    errors: list[str] = []
-    warnings: list[str] = []
-    validated = 0
-    for name in declared:
-        path = locations.get(name)
-        if path is None:
-            errors.append(
-                f"claude-marketplace-validate: declared marketplace {name} is not configured"
-            )
-            continue
-        if not path.is_dir():
-            errors.append(
-                f"claude-marketplace-validate: {name}: install location is not a directory"
-            )
-            continue
-        if recorded is not None:
-            if name not in recorded:
-                errors.append(
-                    "claude-marketplace-validate: canary has no recorded "
-                    f"validation for {name}"
-                )
-                continue
-            out, failure, kind = recorded[name], "", ""
-        else:
-            out, failure, kind = _harness_json(
-                [binary, "plugin", "validate", str(path), "--strict", "--json"],
-                runner,
-                HARNESS_VALIDATE_TIMEOUT_S,
-            )
-        if kind:
-            errors.append(f"claude-marketplace-validate: {name}: validate {failure}")
-            continue
-        errs, warns, _ = _marketplace_verdict(name, out)
-        errors.extend(errs)
-        warnings.extend(warns)
-        validated += 1
-    if errors:
-        return errors, warnings, ""
-    return (
-        [],
-        warnings,
-        f"{validated} declared Claude marketplaces validated ({len(warnings)} warnings)",
-    )
-
-
-def check_skill_validate_claude(
-    repo_root: Path,
-    *,
-    which: Callable[[str], str | None] | None = None,
-    runner: Callable[..., Any] = subprocess.run,
-) -> tuple[list[str], list[str], str]:
-    """Repo scope: the canonical skills directory passes the strict Claude validator.
-
-    Only validator errors fail. Warnings, advice and a timeout come from the host Claude
-    version or host load, so they print as WARN/SKIP: a pre-push must depend on the branch,
-    not on which Claude CLI the host installed.
-    """
-    skills = repo_root / "unix/home/.agents/skills"
-    if not skills.is_dir():
-        return ["skill-validate-claude: missing unix/home/.agents/skills"], [], ""
-    binary = (which or shutil.which)("claude")
-    if not binary:
-        return [], [], "SKIP: claude not on PATH; canonical skills not validated"
-    payload, failure, kind = _harness_json(
-        [binary, "plugin", "validate", str(skills), "--strict", "--json"],
-        runner,
-        SKILL_VALIDATE_TIMEOUT_S,
-    )
-    if kind == "timeout":
-        return [], [], f"SKIP: claude plugin validate {failure}"
-    if kind:
-        return [f"skill-validate-claude: claude plugin validate {failure}"], [], ""
-    errors, warnings, advice, shape = claude_validate_sections(payload)
-    if shape:
-        return [f"skill-validate-claude: {shape}"], [], ""
-    notes = [f"WARN  skill-validate-claude: {item}" for item in (*warnings, *advice)]
-    if errors:
-        return [f"skill-validate-claude: {error}" for error in errors], notes, ""
-    summary = "canonical skills pass the strict Claude validator"
-    if notes:
-        summary += f" ({len(notes)} advisory)"
-    return [], notes, summary
 
 
 # A pin in the main checkout has no legitimate long life: every plan lives in a `worktree:new`
@@ -11637,7 +10314,14 @@ PC_UPDATE_UNITS = {
     "pc-update-window": "pc:update --scheduled",
     "pc-update-resume": "pc:update --resume",
 }
-PC_UPDATE_STATE = "~/.local/state/dotfiles-v2/pc-update/detect.json"
+PC_UPDATE_STATE = "cat ~/.local/state/dotfiles-v2/pc-update/detect.json"
+# {} when there is no report, and while a run works (run.json): its verification runs this check before it reports.
+# `running` only while that verification lives: a dead run leaves run.json behind.
+PC_UPDATE_LAST = (
+    "cd ~/.local/state/dotfiles-v2/pc-update; "
+    "if kill -0 $(cat verifying.json 2>/dev/null) 2>/dev/null; then echo '{\"running\": true}'; "
+    "elif [ -e run.json ] || [ ! -e last-report.json ]; then echo {}; else cat last-report.json; fi"
+)
 
 
 def _load_pc_update_module(repo_root: Path) -> ModuleType:
@@ -11686,13 +10370,13 @@ def _pc_update_declared(repo_root: Path) -> list[str]:
     return errors
 
 
-def _pc_update_state_text() -> tuple[str | None, str]:
-    """The detector's state file: read locally on pc, over ssh elsewhere. (None, why) when it cannot be read."""
+def _pc_update_state_text(command: str) -> tuple[str | None, str]:
+    """Output of a read command: run locally on pc, over ssh elsewhere. (None, why) when pc cannot be reached."""
     if "pc" in os.environ.get("MISE_ENV", "").split(","):
-        try:
-            return Path(PC_UPDATE_STATE).expanduser().read_text(encoding="utf-8"), ""
-        except OSError:
-            return "", ""
+        local = subprocess.run(
+            ["sh", "-c", command], capture_output=True, text=True, check=False
+        )
+        return local.stdout, ""
     proc = subprocess.run(
         [
             "ssh",
@@ -11701,7 +10385,7 @@ def _pc_update_state_text() -> tuple[str | None, str]:
             "-o",
             "ConnectTimeout=5",
             "pc",
-            f"cat {PC_UPDATE_STATE}",
+            command,
         ],
         capture_output=True,
         text=True,
@@ -11720,7 +10404,8 @@ def check_pc_updates_current(repo_root: Path) -> list[str]:
     if errors or _live_host_skipped():
         return errors
     try:
-        text, why = _pc_update_state_text()
+        text, why = _pc_update_state_text(PC_UPDATE_STATE)
+        last_text, _ = _pc_update_state_text(PC_UPDATE_LAST)
     except (OSError, subprocess.TimeoutExpired) as exc:
         sys.stdout.write(f"pc-updates-current: skipped, cannot read pc state ({exc})\n")
         return []
@@ -11731,11 +10416,16 @@ def check_pc_updates_current(repo_root: Path) -> list[str]:
         state = json.loads(text) if text.strip() else None
     except ValueError:
         state = None
+    try:
+        last = {} if last_text is None else json.loads(last_text)
+    except ValueError:
+        last = None
     logic = _load_pc_update_module(repo_root)
-    return [
-        f"pc-updates-current: {p}"
-        for p in logic.evaluate_state(state, int(time.time()))
-    ]
+    running = isinstance(last, dict) and last.get("running") is True
+    problems = logic.evaluate_state(state, int(time.time()), running)
+    if note := logic.pause_note(last):
+        problems = [note, *problems]
+    return [f"pc-updates-current: {p}" for p in problems]
 
 
 _UNSHARE_VALUE_LONG_FLAGS = frozenset(
@@ -12107,10 +10797,7 @@ MIXED_ADVISORY_CHECKS: tuple[str, ...] = (
     "mise-outdated-coverage",
     "agent-tabs-launched-right",
     "roster-state-drift",
-    "codex-doctor",
-    "agy-plugin-validate",
-    "claude-marketplace-validate",
-    "mise-prune-health",
+    "native-health",
 )
 ADVISORY_TIMEOUT_EXIT = 124
 ADVISORY_KILL_GRACE_SECONDS = 5
@@ -12140,8 +10827,12 @@ def _run_advisory(repo_root: Path, name: str) -> int:
     except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:
         sys.stderr.write(f"run-advisory: {exc}\n")
         return 2
+    script = Path(__file__).resolve()
+    argv = [str(script), name]
+    if name == "native-health":
+        argv = [str(script.with_name("native_health.py"))]
     proc = subprocess.Popen(
-        [sys.executable, "-I", "-B", str(Path(__file__).resolve()), name],
+        [sys.executable, "-I", "-B", *argv],
         cwd=repo_root,
         stdin=subprocess.DEVNULL,
         start_new_session=True,
@@ -12207,10 +10898,6 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("agents-config-links")
     sub.add_parser("codex-daemon-guest")
     sub.add_parser("codex-catalog-warmer")
-    sub.add_parser("codex-doctor")
-    sub.add_parser("agy-plugin-validate")
-    sub.add_parser("claude-marketplace-validate")
-    sub.add_parser("skill-validate-claude")
     sub.add_parser("pc-updates-current")
     sub.add_parser("pc-cdi-userns-proc")
     sub.add_parser("ship-protocol")
@@ -12238,7 +10925,6 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("ci-health-contract")
     sub.add_parser("ci-image-warnings")
     sub.add_parser("apt-mirror-pin")
-    sub.add_parser("savant-agent")
     sub.add_parser("experiential-model-available")
     sub.add_parser("git-index-locks")
     sub.add_parser("main-checkout-on-main")
@@ -12323,10 +11009,8 @@ def main(argv: list[str] | None = None) -> int:
             "usage-lint", check_usage_lint(repo_root), "all #USAGE tasks valid"
         )
     if args.cmd == "mise-prune-health":
-        errs, warns, msg = check_mise_prune_health(repo_root)
-        for warning in warns:
-            sys.stdout.write(f"WARN  {warning}\n")
-        return _report("mise-prune-health", errs, msg or "warnings only")
+        errs, msg = check_mise_prune_health(repo_root)
+        return _report("mise-prune-health", errs, msg)
     if args.cmd == "pitchfork-config":
         return _report(
             "pitchfork-config",
@@ -12374,11 +11058,6 @@ def main(argv: list[str] | None = None) -> int:
             check_apt_mirror_pin(repo_root),
             "apt inputs come from the digest-pinned apt mirror for APT::Snapshot (D87)",
         )
-    if args.cmd == "savant-agent":
-        savant_errors, savant_warnings, savant_msg = check_savant_agent(repo_root)
-        for warning in savant_warnings:
-            sys.stdout.write(f"WARN  {warning}\n")
-        return _report("savant-agent", savant_errors, savant_msg)
     if args.cmd == "experiential-model-available":
         exp_errors, exp_warnings, exp_msg = check_experiential_model_available(
             repo_root
@@ -12462,26 +11141,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "codex-marketplaces":
         errs, msg = check_codex_marketplaces(repo_root)
         return _report("codex-marketplaces", errs, msg)
-    if args.cmd == "codex-doctor":
-        errs, warns, msg = check_codex_doctor(repo_root)
-        for warning in warns:
-            sys.stdout.write(f"{warning}\n")
-        return _report("codex-doctor", errs, msg)
-    if args.cmd == "agy-plugin-validate":
-        errs, warns, msg = check_agy_plugin_validate(repo_root)
-        for warning in warns:
-            sys.stdout.write(f"{warning}\n")
-        return _report("agy-plugin-validate", errs, msg)
-    if args.cmd == "claude-marketplace-validate":
-        errs, warns, msg = check_claude_marketplace_validate(repo_root)
-        for warning in warns:
-            sys.stdout.write(f"{warning}\n")
-        return _report("claude-marketplace-validate", errs, msg)
-    if args.cmd == "skill-validate-claude":
-        errs, warns, msg = check_skill_validate_claude(repo_root)
-        for warning in warns:
-            sys.stdout.write(f"{warning}\n")
-        return _report("skill-validate-claude", errs, msg)
     if args.cmd == "agent-tab-health":
         if _live_host_skipped():
             return _report(args.cmd, [], _skip_reason("live agent tabs not probed"))

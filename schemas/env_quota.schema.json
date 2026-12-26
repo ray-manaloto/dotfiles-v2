@@ -17,15 +17,73 @@
         }
       }
     },
+    "EnvQuotaCredit": {
+      "type": "object",
+      "description": "API credit of one provider, from the file that the daily balance job writes.",
+      "additionalProperties": false,
+      "required": ["provider"],
+      "properties": {
+        "provider": {
+          "$ref": "api_ledger.schema.json#/$defs/ApiPool"
+        },
+        "usable_usd": {
+          "type": ["number", "null"],
+          "description": "The smaller of `left_usd` and `cap_left_usd`; `null` means unknown.",
+          "default": null
+        },
+        "left_usd": {
+          "type": ["number", "null"],
+          "description": "Credit left at `read_at`, without what has expired since; `null` means unknown.",
+          "default": null
+        },
+        "cap_left_usd": {
+          "type": ["number", "null"],
+          "description": "What our own monthly limit still allows on this machine; `null` means unknown.",
+          "default": null
+        },
+        "next_expiry_usd": {
+          "type": ["number", "null"],
+          "description": "The amount that expires next.",
+          "default": null
+        },
+        "next_expiry_at": {
+          "type": ["string", "null"],
+          "description": "ISO-8601 time or date of that expiry.",
+          "default": null
+        },
+        "read_at": {
+          "type": ["string", "null"],
+          "description": "ISO-8601 time the balance page was read.",
+          "default": null
+        },
+        "age_seconds": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": null
+        },
+        "reason": {
+          "type": ["string", "null"],
+          "description": "Why nothing is usable, or why that is unknown.",
+          "default": null
+        }
+      }
+    },
     "EnvQuotaResponse": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["readings", "timestamp", "timestamp_unix_ns", "errors", "returns"],
+      "required": ["readings", "credits", "timestamp", "timestamp_unix_ns", "errors", "returns"],
       "properties": {
         "readings": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/EnvQuotaHarnessReading"
+          }
+        },
+        "credits": {
+          "type": "array",
+          "description": "API credit per provider, in dollars. Never added to the subscription readings.",
+          "items": {
+            "$ref": "#/$defs/EnvQuotaCredit"
           }
         },
         "timestamp": {

@@ -174,7 +174,7 @@
       "verdict": "allow"
     },
     {
-      "command": "~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=564",
+      "command": "~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow apt-mirror.yml",
       "verdict": "allow"
     },
     {
@@ -202,11 +202,11 @@
       "verdict": "allow"
     },
     {
-      "command": "gh workflow run openai-pr-review.yml -f pr_number=564",
+      "command": "gh workflow run ci.yml -f cache_export=true",
       "verdict": "deny"
     },
     {
-      "command": "gh api repos/ray-manaloto/dotfiles-v2/actions/workflows/openai-pr-review.yml/dispatches -f ref=main",
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/actions/workflows/ci.yml/dispatches -f ref=main",
       "verdict": "deny"
     },
     {

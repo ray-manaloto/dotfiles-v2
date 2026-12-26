@@ -37,6 +37,8 @@ class ApiRunnerErrorCode(StrEnum):
     ERR_WRONG_AUTH_SOURCE = "ERR_WRONG_AUTH_SOURCE"
     ERR_UNEXPECTED_TOOLS = "ERR_UNEXPECTED_TOOLS"
     ERR_BUDGET_EXCEEDED = "ERR_BUDGET_EXCEEDED"
+    ERR_MAX_TURNS = "ERR_MAX_TURNS"
+    ERR_UNFINISHED_REPLY = "ERR_UNFINISHED_REPLY"
     ERR_COMMAND_FAILED = "ERR_COMMAND_FAILED"
     ERR_TIMEOUT = "ERR_TIMEOUT"
     ERR_MODEL_ERROR = "ERR_MODEL_ERROR"
@@ -72,6 +74,8 @@ class ApiRunnerUsage(BaseModel):
     duration_ms: Annotated[StrictInt, Field(ge=0)]
     input_tokens: Annotated[StrictInt | None, Field(ge=0)] = None
     output_tokens: Annotated[StrictInt | None, Field(ge=0)] = None
+    cache_read_input_tokens: Annotated[StrictInt | None, Field(ge=0)] = None
+    cache_creation_input_tokens: Annotated[StrictInt | None, Field(ge=0)] = None
 
 
 class ApiRunnerEffort(StrEnum):

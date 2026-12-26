@@ -187,7 +187,7 @@ const sweepContext = [
   "Context: tuning the shepherd loop (a Claude Code supervisor) and the fleet:watch watcher in dotfiles-v2.",
   A.designPath ? `Current design baseline: ${A.designPath}.` : "",
   DECISIONS.length ? `Owner decisions already made (do not reopen): ${DECISIONS.join(" | ")}` : "",
-  measured ? `Measured: ${JSON.stringify(measured).slice(0, 4000)}` : "Measurement unavailable.",
+  measured ? `Measured: ${clip(JSON.stringify(measured), 4000)}` : "Measurement unavailable.",
 ]
   .filter(Boolean)
   .join("\n");

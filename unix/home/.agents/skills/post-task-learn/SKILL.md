@@ -26,7 +26,7 @@ files before explicit user approval.
 - When triggered by a completed `planning-with-files` plan, inspect its
   `task_plan.md` (`Errors Encountered`, `Decisions Made`), `findings.md`, and
   `progress.md` alongside recent user messages.
-- **Ask-question boundary**: `ask_question` does not trigger the `Stop` hook,
+- **Ask-question boundary (Antigravity only)**: `ask_question` does not trigger the `Stop` hook,
   so after completing a mutating task before calling `ask_question`, run one
   bounded `/learn` check first.
 - **Anti-fast-exit gate**: Do NOT skip review when `task_plan.md` logged
@@ -85,7 +85,7 @@ Prefer the highest deterministic tier that enforces an invariant cleanly:
 3. Render a thin `<= 8 KB` active-only `learning_proposal.md` via
    `mise run learn:render-proposal --out <artifact_dir>/learning_proposal.md`
    (which auto-prunes applied, shipped, declined, and `one-time-note` items).
-4. **Feedback metadata rule**: Always set `RequestFeedback: false` during
+4. **Feedback metadata rule (Antigravity only)**: Always set `RequestFeedback: false` during
    automated `Stop`-hook runs and `0`-survivor reviews so Herdr tabs do not
    raise false `blocked` dialogs; reserve `RequestFeedback: true` exclusively
    for explicit user `/learn` approval prompts.

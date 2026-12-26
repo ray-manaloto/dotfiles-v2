@@ -15,6 +15,10 @@
 # Env:   DOWNLOAD_RETRY_ATTEMPTS (default 4), DOWNLOAD_RETRY_DELAY seconds (default 10, linear backoff)
 set -uo pipefail
 
+# mise retries a 5xx, a timeout or a dropped connection itself, but its default of 3 retries gives up after about
+# 5 seconds. 12 retries wait 70 to 140 seconds, so a short 503 from GitHub's file server no longer fails the job.
+export MISE_HTTP_RETRIES="${MISE_HTTP_RETRIES:-12}"
+
 attempts="${DOWNLOAD_RETRY_ATTEMPTS:-4}"
 delay="${DOWNLOAD_RETRY_DELAY:-10}"
 signature='sha256 is [0-9a-f]{64}, (the packslip|document) says [0-9a-f]{64}'

@@ -15,19 +15,14 @@ EXCLUDED_ANCHOR = "local const prePushExcluded: Mapping<String, String> = new {\
 STEPS_ANCHOR = "local const prePushSteps: Mapping<String, Step | Group> = new {\n"
 FAST_ANCHOR = "local const fastSteps: Mapping<String, Step | Group> = (picked) {\n"
 DUMMY = '  ["dummy-step"] = new Step { check = "true" }\n'
-OFFLINE_MARKERS = (
-    "error sending request",
-    "dns error",
-    "Unable to connect",
-    "Connection refused",
-)
+pytestmark = pytest.mark.usefixtures("hk_config_fetched")
 
 
 def _validate(tmp_path: Path, text: str) -> subprocess.CompletedProcess[str]:
     scratch = tmp_path / "hk.pkl"
     scratch.write_text(text)
     env = {**os.environ, "HK_FILE": str(scratch)}
-    result = subprocess.run(
+    return subprocess.run(
         ["hk", "validate"],
         capture_output=True,
         text=True,
@@ -36,9 +31,6 @@ def _validate(tmp_path: Path, text: str) -> subprocess.CompletedProcess[str]:
         env=env,
         timeout=120,
     )
-    if result.returncode != 0 and any(m in result.stderr for m in OFFLINE_MARKERS):
-        pytest.skip("hk.pkl imports are unreachable (offline)")
-    return result
 
 
 def _insert(text: str, anchor: str, line: str) -> str:

@@ -28,6 +28,8 @@ dotfile_groups = [
 
 [bootstrap.packages]
 "brew:tailscale" = "latest"
+# config.macos.toml declares git for the Mac host. The VM loads that file too and keeps Apple's git for now (#1453).
+"brew:git" = { version = "latest", os = "linux" }
 
 [bootstrap.directories."~/Library/Logs"]
 mode = "0755"

@@ -29,7 +29,7 @@ def write(tmp_path: Path, name: str, body: str) -> Path:
 def test_flags_author_trailer_and_bot_name_gates(tmp_path: Path) -> None:
     bad = write(
         tmp_path,
-        "openai-review/review.py",
+        "workflows/review.yml",
         "skip = commit.author.name == 'dependabot'\n"
         "trusted = 'Co-Authored-By: bot' in message\n"
         "if login.endswith('[bot]'):\n"
@@ -54,20 +54,20 @@ def test_flags_workflow_expressions(tmp_path: Path) -> None:
 def test_allow_marker_needs_a_reason(tmp_path: Path) -> None:
     ok = write(
         tmp_path,
-        "openai-review/ok.py",
+        "workflows/ok.yml",
         "# metadata-gate: ok display only, never gates anything\n"
         "label = commit.author.name\n",
     )
     assert run(ok).returncode == 0
     no_reason = write(
         tmp_path,
-        "openai-review/no_reason.py",
+        "workflows/no_reason.yml",
         "# metadata-gate: ok\nlabel = commit.author.name\n",
     )
     assert run(no_reason).returncode == 1
 
 
-def test_authenticated_identity_and_test_files_pass(tmp_path: Path) -> None:
+def test_authenticated_identity_and_other_files_pass(tmp_path: Path) -> None:
     good = write(
         tmp_path,
         "workflows/good.yml",
@@ -76,7 +76,5 @@ def test_authenticated_identity_and_test_files_pass(tmp_path: Path) -> None:
         "      -c user.name='github-actions[bot]'\n",
     )
     assert run(good).returncode == 0
-    fixture = write(
-        tmp_path, "openai-review/test_x.py", "x = commit.author.name == 'a'\n"
-    )
-    assert run(fixture).returncode == 0  # test fixtures are out of scope
+    other = write(tmp_path, "scripts/x.py", "x = commit.author.name == 'a'\n")
+    assert run(other).returncode == 0  # only workflows are in scope

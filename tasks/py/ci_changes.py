@@ -20,9 +20,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from image_inputs import copy_sources, covers
 
-# Agent-instruction markdown is still reviewed; mirrors `paths:` in openai-pr-review.yml and
-# openai_ignores() in pr_finish.py (tests/test_ci_changes.py pins all three together).
-REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md", "REVIEW.md")
+# Agent instructions change what agents do, so an edit to them runs the full checks like code.
+INSTRUCTION_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md", "REVIEW.md")
 
 # Any edit to the classifier or workflow itself forces a full run.
 FULL_RUN_TRIGGERS = (
@@ -79,7 +78,7 @@ def image_triggers(root: str | Path = ".") -> tuple[str, ...] | None:
 
 
 def is_docs(path: str) -> bool:
-    if os.path.basename(path) in REVIEWED_MARKDOWN:
+    if os.path.basename(path) in INSTRUCTION_MARKDOWN:
         return False
     return path.startswith("docs/") or path.endswith(".md")
 
@@ -88,7 +87,7 @@ def is_light_docs(path: str) -> bool:
     """A root-level *.md (ROADMAP.md): no hk, pytest or blocking doctor check reads it
     (only the warn-only roadmap-drift reads ROADMAP.md).
     Accepted gaps: CI-side typos, rumdl and betterleaks on a root *.md edit rely on the local
-    pre-commit and pre-push hooks; added links still force the full run (lychee).
+    pre-commit and pre-push hooks; added links and deleted pages still force the full run (lychee).
 
     Narrower than is_docs on purpose: docs/** is scanned by hk steps (isolated-import-lint,
     decisions-log) and doctor checks, and markdown under .github/, unix/home/** and tasks/**
@@ -159,6 +158,25 @@ def diff_adds_links(base: str, paths: list[str]) -> bool:
     return False
 
 
+def diff_deletes_files(base: str) -> bool:
+    """Return True if the diff removes a file: an unchanged page may still link to it."""
+    return bool(
+        subprocess.run(
+            [
+                "git",
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "--diff-filter=D",
+                base,
+                "HEAD",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+    )
+
+
 def classify(
     paths: list[str], *, base: str | None = None, root: str | Path = "."
 ) -> dict[str, object]:
@@ -187,6 +205,13 @@ def classify(
             "docs_only": False,
             "image": False,
             "reason": f"{len(paths)} root markdown file(s) with added links/URLs",
+        }
+    if docs_only and base is not None and diff_deletes_files(base):
+        return {
+            "classified": True,
+            "docs_only": False,
+            "image": False,
+            "reason": f"{len(paths)} root markdown file(s), at least one deleted",
         }
     if triggers is None and not docs_only:
         return {
