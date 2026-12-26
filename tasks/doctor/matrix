@@ -78,6 +78,8 @@ while IFS= read -r advisory; do
 		failed=1
 	fi
 done <<<"${advisory_output}"
+# A passing maintenance-last-run warns here while a clean-up waits; its failures are FAIL lines above.
+(MISE_AUTO_INSTALL=0 mise -C ~ run -q maintenance:daily --check </dev/null 2>/dev/null || true) | grep '^WARN' >&2 || true
 # port-ledger is advisory too and lives in `ports:check --warn-only` (WARN lines are indented).
 (cd "${repo_root}" && mise run -q ports:check --warn-only </dev/null) | grep 'WARN:' >&2 || true
 

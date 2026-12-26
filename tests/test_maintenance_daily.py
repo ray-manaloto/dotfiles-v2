@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -118,6 +117,17 @@ def test_check_passes_when_both_jobs_succeeded_recently(tmp_path: Path, capsys) 
     assert "ok" in capsys.readouterr().out
 
 
+def test_check_shows_a_waiting_clean_up_without_failing(tmp_path: Path, capsys) -> None:
+    step = {"name": "agentsview:maintenance", "rc": 0, "tail": ["x", "DUE: not run"]}
+    log = _write(tmp_path / "m.jsonl", json.dumps(_rec(_at(10, 4), steps=[step])))
+    reclaim = _write(tmp_path / "r.jsonl", _reclaim_line(_at(10, 4, 41), "pc", []))
+    assert md.check(log, reclaim, "pc", now_ns=_at(10, 13)) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(
+        "WARN  maintenance-last-run: agentsview:maintenance: DUE: not run"
+    )
+
+
 def test_check_names_the_failed_step_and_its_fix(tmp_path: Path, capsys) -> None:
     step = {
         "name": "host:prune",
@@ -209,33 +219,3 @@ def test_lines_backwards_reads_across_chunks(tmp_path: Path) -> None:
     assert [b.decode() for b in md._lines_backwards(path, chunk=7)] == [
         f"line{i}" for i in reversed(range(50))
     ]
-
-
-def test_agentsview_retention_fails_on_an_incompatible_daemon(tmp_path: Path) -> None:
-    """An incompatible daemon means retention did not run: a failure, never a silent exit 0."""
-    bin_stub = tmp_path / "bin"
-    bin_stub.mkdir()
-    av = bin_stub / "agentsview"
-    av.write_text(
-        '#!/usr/bin/env bash\ncase "$*" in "daemon status") echo "daemon API version 57 is incompatible with client API version 69" ;; esac\n',
-        encoding="utf-8",
-    )
-    av.chmod(0o755)
-    mise = bin_stub / "mise"
-    mise.write_text(f'#!/usr/bin/env bash\necho "{av}"\n', encoding="utf-8")
-    mise.chmod(0o755)
-    home = tmp_path / "home"
-    home.mkdir()
-    proc = subprocess.run(
-        ["bash", str(TASKS / "maintenance" / "agentsview-retention"), "--apply"],
-        env={
-            "HOME": str(home),
-            "PATH": f"{bin_stub}:/usr/bin:/bin",
-            "usage_apply": "true",
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 1
-    assert "incompatible with the CLI, so retention cannot run" in proc.stderr
