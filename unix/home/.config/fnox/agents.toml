@@ -299,3 +299,20 @@ issues = "write"
 actions = "read"
 checks = "read"
 statuses = "read"
+
+[leases.gh-shared-memory-utils]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["shared-memory-utils"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-shared-memory-utils.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"
+issues = "write"
+actions = "read"
+checks = "read"
+statuses = "read"
