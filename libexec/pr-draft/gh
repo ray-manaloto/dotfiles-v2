@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Apply the repository draft policy to Shipkit's direct PR calls."""
 
+import contextlib
 import json
 import os
 import subprocess
@@ -48,6 +49,64 @@ def promote(gh, number, repo, view):
     )
 
 
+def ask_graphify(gh, number, repo):
+    """Ask once per head for the review that Graphify holds back until 30 minutes pass without a push (#1284).
+
+    Runs at every `pr view` of the pushed head, because Graphify's check appears only seconds after the push. While that check is
+    queued, Graphify waits; first reviews start by themselves. Never fails the ship.
+
+    Shipkit drops this script's stderr, so the outcome goes into a file, `<head> <text>`, that tasks/pr/ship prints. Shipkit also
+    ends the whole call after 60 s: the three gh calls here stay far below that."""
+    asked = Path(os.environ["DOTFILES_GRAPHIFY_ASKED"])
+    head = os.environ["DOTFILES_DRAFT_HEAD"]
+    done = "-"  # not asked yet: a later view tries again
+
+    def call(*args):
+        return subprocess.run([gh, *args], capture_output=True, text=True, timeout=10)
+
+    try:
+        if asked.is_file() and asked.read_text().startswith(head):
+            return
+        fields = "state,isDraft,headRefOid,reviews,statusCheckRollup"
+        read = call("pr", "view", number, "-R", repo, "--json", fields)
+        read.check_returncode()
+        pr = json.loads(read.stdout)
+        waiting = any(
+            check.get("name") == "Graphify" and check["status"] == "QUEUED"
+            for check in pr["statusCheckRollup"]
+        )
+        reviewed = {
+            review["commit"]["oid"]
+            for review in pr["reviews"]
+            if (review["author"] or {}).get("login") == "graphify-labs"
+        }
+        if (
+            pr["state"] != "OPEN"
+            or pr["isDraft"]
+            or pr["headRefOid"] != head
+            or not waiting
+            or not reviewed
+            or head in reviewed
+        ):
+            return
+        done = head  # written before the attempt, so that it is never made twice
+        asked.write_text(f"{done} WARNING: the request to Graphify did not finish")
+        # Graphify refuses the agents App, whose token cannot read /user. A person who just pushed has a role in the repository.
+        person = call("api", "user", "--jq", ".type")
+        if "not accessible by integration" in person.stderr:
+            said = "gh is not signed in as a person, so Graphify starts by itself after its wait"
+        else:
+            person.check_returncode()
+            call(
+                "pr", "comment", number, "-R", repo, "--body", "@graphify review"
+            ).check_returncode()
+            said = "asked Graphify to review this follow-up push now"
+    except Exception as exc:  # any failure is only a warning
+        said = f"WARNING: could not ask Graphify for a review ({type(exc).__name__})"
+    with contextlib.suppress(OSError):
+        asked.write_text(f"{done} {said}")
+
+
 def main():
     args = sys.argv[1:]
     gh = os.environ["DOTFILES_DRAFT_GH"]
@@ -73,6 +132,8 @@ def main():
                 raise ValueError("gh returned no draft or repository identity")
             if draft:
                 promote(gh, args[2], args[4], view)
+            elif view.get("headRefOid") == os.environ["DOTFILES_DRAFT_HEAD"]:
+                ask_graphify(gh, args[2], args[4])
             view.pop("isCrossRepository")
             sys.stdout.write(json.dumps(view) + "\n")
             return
