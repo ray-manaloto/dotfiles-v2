@@ -28,6 +28,9 @@ SAFE_FILES = frozenset(
         "/etc/systemd/system/hw-watch.timer",
         "/etc/systemd/system/hw-heartbeat.service",
         "/etc/systemd/system/hw-heartbeat.timer",
+        "/etc/systemd/system/pc-silent.service",
+        "/etc/systemd/system/pc-silent.timer",
+        "/etc/systemd/system/pc-silent-cancel.service",
         "/etc/systemd/system/h1-pump-full.service",
         "/etc/systemd/system/h1-radfan-curve.service",
         "/usr/local/sbin/h1-pump-full",
@@ -43,6 +46,7 @@ SAFE_SERVICES = frozenset(
         "scrutiny.service",
         "hw-watch.timer",
         "hw-heartbeat.timer",
+        "pc-silent.timer",
         "btrfs-scrub@-.timer",
         "agent-secrets",
     }
@@ -58,6 +62,7 @@ RESTART_MAP = {
     "/etc/systemd/system/scrutiny.service": ("scrutiny.service",),
     "/etc/systemd/system/hw-watch.timer": ("hw-watch.timer",),
     "/etc/systemd/system/hw-heartbeat.timer": ("hw-heartbeat.timer",),
+    "/etc/systemd/system/pc-silent.timer": ("pc-silent.timer",),
 }
 SYSTEM_UNIT_DIR = "/etc/systemd/system/"
 # User-scope systemd units pc:apply-system may create or change (config.pc.toml).

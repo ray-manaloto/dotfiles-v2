@@ -22,6 +22,7 @@ SNAPPER_DIR = "/etc/snapper/configs/"
 # program that is only missing on this machine.
 PC_PROGRAMS = (
     "/bin/sh",
+    "/usr/bin/curl",
     "/usr/bin/docker",
     "/usr/bin/grep",
     "/usr/bin/ip6tables",

@@ -1,0 +1,12 @@
+[Unit]
+Description=Renew the "pc is silent" message every 10 minutes
+
+# OnActiveSec: one minute after the timer starts, at boot or by hand after a cancel.
+# 144 messages a day; ntfy.sh allows 250 per internet address, shared with every other sender at home.
+[Timer]
+OnActiveSec=1min
+OnUnitActiveSec=10min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

@@ -289,6 +289,28 @@ owner = "root"
 group = "root"
 mode = "0644"
 
+# The message for a pc that is off or stuck at start (D286). Nothing enables the cancel unit: it is started by hand.
+[bootstrap.files."/etc/systemd/system/pc-silent.service"]
+os = "linux"
+source = "assets/pc/pc-silent.service"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.files."/etc/systemd/system/pc-silent.timer"]
+os = "linux"
+source = "assets/pc/pc-silent.timer"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.files."/etc/systemd/system/pc-silent-cancel.service"]
+os = "linux"
+source = "assets/pc/pc-silent-cancel.service"
+owner = "root"
+group = "root"
+mode = "0644"
+
 [bootstrap.files."/etc/systemd/system/h1-pump-full.service"]
 os = "linux"
 source = "assets/pc/h1-pump-full.service"
@@ -323,6 +345,10 @@ state = "running"
 enabled = true
 
 [bootstrap.services."hw-heartbeat.timer"]
+state = "running"
+enabled = true
+
+[bootstrap.services."pc-silent.timer"]
 state = "running"
 enabled = true
 

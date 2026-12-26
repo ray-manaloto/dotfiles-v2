@@ -535,6 +535,22 @@ on a rebuild. These files carry host-specific notification details. Without
 them, hardware watch still logs sensor readings to the journal, but phone
 and desktop alerts and the weekly heartbeat are unavailable.
 
+### When pc is off or stuck at start (D286)
+
+Every other alert about pc is sent by pc itself, so none reports a power loss. `pc-silent.timer` leaves a message with
+ntfy.sh every 10 minutes that is due in 30 minutes and replaces the one before it. When pc goes silent, nobody replaces
+it and the phone gets "pc is silent" 20 to 30 minutes later. It comes once, with no reminder and no "it is back".
+
+- **Restarts:** the timer renews the message one minute after pc starts, so a restart raises no alarm while pc is away
+  for less than about 18 minutes. A restart that hangs at the BIOS screen or the disk password does raise it.
+- **Before you turn pc off on purpose:** run `ssh -t pc sudo systemctl start pc-silent-cancel`. It stops the timer and
+  deletes the waiting message; an error means that the message still comes. The iPhone app may show an empty row.
+  The timer starts again at the next boot, or with `ssh -t pc sudo systemctl start pc-silent.timer`.
+- **False alarms:** two missed renewals in a row are enough, so 10 to 20 minutes without internet at home or without
+  ntfy.sh can also look like a silent pc.
+- **ntfy.sh fails:** the run is only logged (`journalctl -t pc-silent`); no unit fails and no check turns red.
+- It reads the same `/etc/hw-watch/ntfy-topic` as the other alerts. Without that file no message is ever left.
+
 ## Applying system files
 
 `pc:sync` bootstraps only `dotfiles,tools,task`, and `pc:up` installs mise and then runs `pc:sync`.
@@ -554,8 +570,8 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
 2. It prints `mise bootstrap plan` classified (`CHANGE`, `RUNNER`, `MANUAL`, `REFUSE`, `RESTART`) plus
    user-unit drift from `mise bootstrap linux systemd-units status --json` and the
    `--only files,services,firewall,linux-systemd-units --dry-run` output. Without `--apply` it stops here.
-3. Only an allowlist of resources applies without a flag (smartd, scrutiny, disk-health, the hw-watch
-   and hw-heartbeat units, the agents-secrets service and timer, the btrfs scrub timer, the cooling scripts; cooling services need the flag). Every other file, directory,
+3. Only an allowlist of resources applies without a flag (smartd, scrutiny, disk-health, the hw-watch,
+   hw-heartbeat and pc-silent units, the agents-secrets service and timer, the btrfs scrub timer, the cooling scripts; cooling services need the flag). Every other file, directory,
    service or firewall resource (`gha-slot*`, `gha-fence*`, `/etc/gha-runner/*`, `/etc/ufw/*`,
    `acu-trial`, docker, CDI, anything new) is runner-affecting: it is refused unless
    `--allow-runner-change` is passed, and then the task checks every `pc-x86-*` runner container for a
@@ -570,7 +586,7 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
    `--only services,firewall`. When a user unit differs, the task then runs `--only linux-systemd-units`.
    This part acts on every declared user unit, so the runner guard checks all their names. Files do not notify services, so the task itself runs
    `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
-   (`smartd`, `scrutiny`, the `hw-watch` and `hw-heartbeat` timers), even when a later stage failed (exit 9). Restarts are queued in
+   (`smartd`, `scrutiny`, the `hw-watch`, `hw-heartbeat` and `pc-silent` timers), even when a later stage failed (exit 9). Restarts are queued in
    `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
    queued, the next `--apply` retries them (even on a clean plan) and drops each entry only when its restart
    succeeds. It never restarts `gha-fence` or the cooling units.
