@@ -19,7 +19,7 @@ mkdir -p "${current%/*}"
 # Hold this directory open across the upgrade and restart. A second invocation must not overwrite a pending
 # restart or wait indefinitely for a stalled package manager. macOS lockf keeps the lock until fd 9 closes.
 exec 9<"${current%/*}"
-/usr/bin/lockf -t 0 9 || {
+/usr/bin/lockf -t 10 9 || {
 	echo "host:packages: cannot lock package state, retry after the other run finishes" >&2
 	exit 1
 }
@@ -47,12 +47,24 @@ is_current() {
 }
 
 check_linkage() {
-	local links lost status=0
+	local links lost status=0 inventory=/dev/null
 	# HOMEBREW_DEVELOPER for this one call: without it, brew linkage turns Homebrew's developer mode on for good.
 	links="$(HOMEBREW_DEVELOPER=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_COLOR=1 "${prefix}/bin/brew" linkage --test 2>&1 </dev/null)" || status=$?
-	# Homebrew also returns 1 for dependency notes. A signal can leave plausible output up to the point it stopped.
+	# An earlier dependency note cannot excuse a scan that stopped before reaching the other installed formulae.
+	if ((status == 1)); then
+		inventory="${MISE_CACHE_DIR}/formulae"
+		HOMEBREW_NO_AUTO_UPDATE=1 "${prefix}/bin/brew" list --formula --versions >"${inventory}" </dev/null || {
+			echo "brew-packages-current: cannot list installed formulae to verify brew linkage" >&2
+			return 1
+		}
+	fi
 	if ! lost="$(awk -v status="${status}" '
-		/^==> / { keg = $3 }
+		FILENAME == ARGV[1] { if (NF < 2) error = 1; pending[$1] = 1; next }
+		/^==> Checking [^ ]+ linkage$/ {
+			keg = $3
+			if (status == 1 && !(keg in pending)) error = 1
+			delete pending[keg]
+		}
 		/^==> Checking git linkage$/ { git = 1 }
 		/Error:/ { error = 1 }
 		/^[^ ]/ {
@@ -62,8 +74,11 @@ check_linkage() {
 		}
 		missing && /^ / { print keg " loads" $0 }
 		advisory && /^ / && NF { note = 1 }
-		END { if (!git || error || broken || status > 1 || (status == 1 && !note)) exit 1 }
-	' <<<"${links}")"; then
+		END {
+			for (name in pending) { print "missing linkage result for " name; error = 1 }
+			if (!git || error || broken || status > 1 || (status == 1 && !note)) exit 1
+		}
+	' "${inventory}" - <<<"${links}")"; then
 		printf 'brew-packages-current: lost libraries or incomplete brew linkage (exit %s, docs/mise-services.md):\n%s\n' "${status}" "${lost:-${links}}" >&2
 		return 1
 	fi
