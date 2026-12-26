@@ -80,15 +80,20 @@ def _read(path: Path) -> bytes | None:
     except FileNotFoundError:
         return None
     if not stat.S_ISREG(mode):
-        raise InventoryRefusal(f"expected regular APM file {path}")
+        raise InventoryRefusal(f"expected a regular file {path}")
     return path.read_bytes()
 
 
-def _is_distro(entry: Path) -> bool:
+def _is_distro(entry: Path, home: Path) -> bool:
     """Omarchy recreates links to its bundled skills in every harness directory."""
-    return entry.is_symlink() and "/omarchy/default/agents/skills/" in os.readlink(
-        entry
+    if not entry.is_symlink():
+        return False
+    target = entry.resolve(strict=False)
+    roots = (
+        Path("/usr/share/omarchy/default/agents/skills"),
+        home.resolve(strict=False) / ".local/share/omarchy/default/agents/skills",
     )
+    return target.parent in roots and target.name == entry.name
 
 
 def _verify_files(home: Path, root: Path, lock: bytes) -> None:
@@ -107,7 +112,7 @@ def _verify_files(home: Path, root: Path, lock: bytes) -> None:
                 continue
             expected = files.pop(item.relative_to(home).as_posix(), None)
             if not expected:
-                if item.parent == root and _is_distro(item):
+                if item.parent == root and _is_distro(item, home):
                     continue
                 if item.name == ".DS_Store" and _read(item) is not None:
                     continue
@@ -119,7 +124,7 @@ def _verify_files(home: Path, root: Path, lock: bytes) -> None:
         raise InventoryRefusal(f"missing skill file {next(iter(files))}")
 
 
-def _retire(root: Path, shared: Path, cleanup: bool) -> None:
+def _retire(root: Path, shared: Path, home: Path, cleanup: bool) -> None:
     # Validate the whole legacy tree before unlinking any part of it. Never
     # move an unrecognized vendor or user file into the shared skills directory.
     legacy = legacy_entries(root, shared)
@@ -132,14 +137,19 @@ def _retire(root: Path, shared: Path, cleanup: bool) -> None:
         raise InventoryRefusal(f"unexpected Gemini skills file {root}")
     distro = False
     for entry in root.iterdir():
-        if _is_distro(entry):
+        if _is_distro(entry, home):
             distro = True
-        elif not cleanup or (entry not in legacy and entry.name != ".DS_Store"):
+        elif entry.name == ".DS_Store":
+            _read(entry)
+        elif not cleanup or entry not in legacy:
             raise InventoryRefusal(f"unverified Gemini skill {entry}")
     if not cleanup:
         if not distro:
             raise InventoryRefusal(f"unexpected Gemini skills directory {root}")
         return
+    for entry in legacy:
+        if not entry.is_symlink():
+            _read(entry / ".DS_Store")
     for entry in legacy:
         if entry.is_symlink():
             entry.unlink()
@@ -157,7 +167,11 @@ def manage(home: Path, *, cleanup: bool = False) -> None:
     base = home / ".apm"
     root = home / ".gemini/config/skills"
     for path in (base, root.parent.parent, root.parent):
-        if path.is_symlink():
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(mode):
             raise InventoryRefusal(f"unsafe APM or Gemini directory {path}")
     manifest = _read(base / "apm.yml")
     lock = _read(base / "apm.lock.yaml")
@@ -167,15 +181,24 @@ def manage(home: Path, *, cleanup: bool = False) -> None:
         root_mode = None
     if manifest is None and lock is None:
         if root_mode is not None:
-            _retire(root, home / ".agents/skills", cleanup)
+            _retire(root, home / ".agents/skills", home, cleanup)
         return
     spec_ok = manifest is not None and hashlib.sha256(manifest).hexdigest() == _MANIFEST
     lock_ok = lock is not None and hashlib.sha256(lock).hexdigest() == _LOCK
-    if not (spec_ok or lock_ok) and (
-        root_mode is None
-        or (stat.S_ISDIR(root_mode) and all(map(_is_distro, root.iterdir())))
-    ):
-        return  # Unrelated APM project with no Antigravity deployment.
+    if not (spec_ok or lock_ok):
+        try:
+            deployed = lock is not None and ".gemini/config/skills" in lock.decode()
+        except UnicodeDecodeError as exc:
+            raise InventoryRefusal("unreadable APM lock") from exc
+        if not deployed and (
+            root_mode is None
+            or (
+                stat.S_ISDIR(root_mode)
+                and (items := list(root.iterdir()))
+                and all(_is_distro(item, home) for item in items)
+            )
+        ):
+            return  # Unrelated APM project with no Antigravity deployment.
     if not spec_ok or lock is None or not lock_ok:
         raise InventoryRefusal("unverified shared APM manifest or lock")
     if root_mode is None or not stat.S_ISDIR(root_mode):
@@ -185,7 +208,9 @@ def manage(home: Path, *, cleanup: bool = False) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("--cleanup", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cleanup", action="store_true")
+    mode.add_argument("--check", action="store_true")
     parser.add_argument("--warn-on-refusal", action="store_true")
     args = parser.parse_args()
     try:
@@ -196,3 +221,6 @@ if __name__ == "__main__":
         sys.stderr.write(f"WARN: Gemini skills left unchanged: {exc}\n")
     except OSError as exc:
         sys.exit(f"Gemini skills: {exc}")
+    else:
+        if args.check:
+            sys.stdout.write("OK: gemini-legacy-skills\n")
