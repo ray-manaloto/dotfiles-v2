@@ -3,21 +3,21 @@
 lockfile_version = 5
 
 [[tools."http:tailscale"]]
-version = "1.106.4"
+version = "1.106.6"
 backend = "http:tailscale"
-specifiers = ["1.106.4"]
+specifiers = ["1.106.6"]
 
 [tools."http:tailscale".options]
 format = "tar.gz"
 strip_components = "1"
 
 [tools."http:tailscale"."platforms.linux-arm64"]
-checksum = "sha256:60f9338104b1fef6cb1a9bfc2343ada46af245f31ec725851df267b8fa4d987d"
-url = "https://pkgs.tailscale.com/stable/tailscale_1.106.4_arm64.tgz"
+checksum = "sha256:76acc25127c51ea02241030e996e986144d8b9e1097140bba84bd37853ed0c28"
+url = "https://pkgs.tailscale.com/stable/tailscale_1.106.6_arm64.tgz"
 
 [tools."http:tailscale"."platforms.linux-x64"]
-checksum = "sha256:b2ed0c7b6109669d690ceef57e9112a0fc24f45c5cafacdc2ae999a91d1050f1"
-url = "https://pkgs.tailscale.com/stable/tailscale_1.106.4_amd64.tgz"
+checksum = "sha256:c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7"
+url = "https://pkgs.tailscale.com/stable/tailscale_1.106.6_amd64.tgz"
 
 [[tools."npm:@tobilu/qmd"]]
 version = "2.9.0"

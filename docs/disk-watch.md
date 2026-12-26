@@ -41,6 +41,10 @@ still running at a scan. A snapshot that fails to start
 leaves its error in `snapshot.err` in the state folder; when that file cannot be opened, `disk:log` exits 1 (so
 monit alerts) and the snapshot's errors go to `disk:log`'s own stderr.
 
+macOS holds monit responsible for what the snapshot's `du` reads, so the snapshot leaves out other apps' private
+data: of `~/Library/Containers` it measures only Docker's folder, and in `~/Library/Caches` it skips `com.apple.*`
+(#1485). monit needs no Full Disk Access; do not grant it.
+
 ## What disk:log can and cannot see
 
 macOS gives a normal user the byte counters of their own processes (`proc_pid_rusage`). Root daemons such as the
@@ -65,7 +69,7 @@ reports only `disk_pressure` and skips the Mac-host checks. It needs no root.
 `mise run host:services --apply-files` applies `[bootstrap.files]`, `[bootstrap.packages]`, the services and the
 launchd agents (without `--apply-files` the files and packages parts are only previewed, because they act on every
 declaration in the home config). That writes the 0600 monitrc, replacing the stale one the sunset repo generated, installs `brew:monit`, and starts
-`dev.mise.monit`. The files part also enforces every declared directory mode in `config.toml`. On first apply it
+`dev.mise.monit`. The files part also enforces every declared directory mode in `conf.d/dotfiles.toml`. On first apply it
 tightens `~/.claude`, `~/.codex`, `~/.codex/agents` and `~/.codex/rules` from 0755 to the declared 0700. Check
 with `mise run host:services --check` and `mise run disk:check`. After a monitrc change, `mise run host:services --apply-files` reloads monit
 automatically when the live file changes.

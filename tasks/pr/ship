@@ -216,7 +216,8 @@ DOTFILES_DRAFT_GIT="${DOTFILES_PR_SHIP_REAL_GIT:-$(command -v git || true)}"
 }
 DOTFILES_DRAFT_HEAD="$(git rev-parse HEAD)"
 DOTFILES_DRAFT_ADAPTER="${here}/../../libexec/pr-draft"
-export DOTFILES_DRAFT_ADAPTER DOTFILES_DRAFT_GH DOTFILES_DRAFT_GIT DOTFILES_DRAFT_HEAD
+DOTFILES_GRAPHIFY_ASKED="$(git rev-parse --absolute-git-dir)/graphify-asked"
+export DOTFILES_DRAFT_ADAPTER DOTFILES_DRAFT_GH DOTFILES_DRAFT_GIT DOTFILES_DRAFT_HEAD DOTFILES_GRAPHIFY_ASKED
 export DOTFILES_PR_SHIP_ORIGINAL_PATH="${DOTFILES_PR_SHIP_ORIGINAL_PATH:-${PATH}}"
 export PATH="${DOTFILES_DRAFT_ADAPTER}:${PATH}"
 # pr:reship validated one exact sha (Stage 1, Stage 2, local gates) and runs this with --skip-local-gates: refuse when
@@ -274,6 +275,10 @@ ship_pid=$!
 wait "${ship_pid}" || ship_rc=$?
 # A forwarded signal interrupts the first wait while shipkit is still exiting: wait again for its real status.
 while kill -0 "${ship_pid}" 2>/dev/null; do wait "${ship_pid}" || ship_rc=$?; done
+# What the gh adapter did about Graphify's review in this run (#1284).
+if [[ -e ${DOTFILES_GRAPHIFY_ASKED} && ! ${ship_marker} -nt ${DOTFILES_GRAPHIFY_ASKED} ]]; then
+	printf 'pr:ship: %s\n' "$(cut -d' ' -f2- "${DOTFILES_GRAPHIFY_ASKED}")" >&2
+fi
 # Also after a failed wait: the PR is then pushed, maybe already ready, and pr:finish could merge it.
 if ((ship_rc == 0)) || [[ $(git rev-parse -q --verify "refs/remotes/origin/$(git branch --show-current)") == "${DOTFILES_DRAFT_HEAD}" ]]; then
 	"${prepush[@]}" --comment "${DOTFILES_DRAFT_HEAD}" </dev/null || {

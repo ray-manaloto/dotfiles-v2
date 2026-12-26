@@ -9,13 +9,30 @@ from pathlib import Path
 
 import pytest
 
-from mise_config_files import global_config_paths, merged_config, project_config_paths
+from mise_config_files import (
+    dotfile_source,
+    global_config_paths,
+    merged_config,
+    project_config_paths,
+)
 
 
 def _write(path: Path, content: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     return path
+
+
+def test_dotfile_source_respects_its_declared_root(tmp_path: Path) -> None:
+    config = tmp_path / "mise"
+    fragment = _write(config / "conf.d" / "example.toml", "")
+    prefix = "{{ mise_config_dir }}/"
+    assert dotfile_source(config, fragment, "local") == fragment.parent / "local"
+    assert dotfile_source(config, fragment, prefix + "data/x") == config / "data/x"
+    (config / "link").symlink_to(tmp_path)
+    for source in (str(tmp_path), "../x", prefix + "../x", prefix + "link/x"):
+        with pytest.raises(ValueError):
+            dotfile_source(config, fragment, source)
 
 
 @pytest.mark.parametrize(

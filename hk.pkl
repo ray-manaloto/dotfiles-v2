@@ -266,6 +266,31 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/doctor_checks.py no-project-tools"
   }
+  // Bootstrap and scheduled upgrades load the checkout as a project. Stop discovery above the repo so
+  // a developer's global config cannot mask a broken template. Include pc,container for the upgrade job.
+  ["mise-config-load"] = new Step {
+    glob =
+      List(
+        "hk.pkl",
+        "**/{.miserc,.mise,.mise.*,mise,mise.*}.toml",
+        "mise/**",
+        "**/{.mise,mise}/config*.toml",
+        "**/{.mise,mise}/conf.d/**",
+        "unix/home/.config/mise/data/**",
+      )
+    check =
+      #"""
+      for config in "" pc,container unix/home/.config/mise/config.*.toml; do
+        role=${config##*/config.}
+        env -i PATH="$PATH" HOME=/nonexistent MISE_ENV="${role%.toml}" \
+          MISE_CEILING_PATHS="${PWD%/*}" MISE_TRUSTED_CONFIG_PATHS="$PWD" \
+          MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 mise -C unix/home/.config/mise ls >/dev/null 2>&1 || {
+          echo "mise-config-load: mise ls failed without global config (MISE_ENV=${role%.toml})" >&2
+          exit 1
+        }
+      done
+      """#
+  }
   ["mise-lock-integrity"] = new Step {
     glob =
       List(
@@ -784,35 +809,23 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       exit $rc
       """#
   }
-  // #1404: bun lint reads .oxlintrc.json, so it follows oxlint's rules and accepts the top-level `return` of Claude's
-  // workflow scripts. Lints every JavaScript and TypeScript file, because a config change can affect any of them.
-  // hk does not select deleted files; a deleted config fails in CI, where `-c` names it. Replace the step with
-  // hk's own `bun_lint` once hk 2.19.0 is out (jdx/hk#2110).
-  ["bun-lint"] = new Step {
-    glob =
-      List(
-        "**/*.js",
-        "**/*.mjs",
-        "**/*.cjs",
-        "**/*.jsx",
-        "**/*.ts",
-        "**/*.mts",
-        "**/*.cts",
-        "**/*.tsx",
-        ".oxlintrc.json",
-      )
-    check =
-      """
-      if ! command -v bun >/dev/null 2>&1; then
-        echo 'bun-lint: NOT CHECKED, no bun command here; run mise install' >&2
-        exit 1
-      fi
-      rc=0
-      timeout -k 5 60 bun lint -c .oxlintrc.json --no-script --max-warnings 0 --format sarif </dev/null || rc=$?
-      [ $rc -ne 124 ] || echo 'bun-lint: stopped after 60 s' >&2
-      exit $rc
-      """
-    diagnostic_format = "sarif"
+  // #1404: hk's bun_lint, which reads .oxlintrc.json and so follows oxlint's rules, the top-level `return` of Claude's
+  // workflow scripts included. A config change can affect any file, so the step also runs for the config and always
+  // lints the whole tree: with only the config selected, the builtin's `{{files}}` form exits 1 ("No files found to
+  // lint"). `-c` names the config, so a deleted one fails and one in a subfolder cannot replace it. Check only, because
+  // a fixer for the whole tree could edit files outside the commit. The builtin's tests expect its own command.
+  ["bun-lint"] = (Builtins.bun_lint) {
+    glob = Builtins.bun_lint.glob + List(".oxlintrc.json")
+    check = new CommandSpec {
+      command = new Command {
+        argv =
+          Builtins.bun_lint.check.command.argv.filter((a) -> a != "{{files}}")
+            + List("-c", ".oxlintrc.json")
+      }
+      effect = "read"
+    }
+    fix = null
+    tests = new Mapping {}
   }
   ["betterleaks-config"] = new Step {
     glob = List(".betterleaks.toml")
@@ -1075,6 +1088,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["ruff"] = fastSteps["ruff"]
   ["ty"] = fastSteps["ty"]
   ["agnix"] = fastSteps["agnix"]
+  ["mise-config-load"] = fastSteps["mise-config-load"]
   ["mise-lock-integrity"] = fastSteps["mise-lock-integrity"]
   ["config-hygiene"] = fastSteps["config-hygiene"]
   ["container-apt-pins"] = fastSteps["container-apt-pins"]

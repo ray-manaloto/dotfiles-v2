@@ -1,5 +1,6 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # ref: https://mise.jdx.dev/configuration.html
+# Docker copies this file for Phase 1b. Put runtime-only declarations in conf.d/dotfiles.toml.
 
 min_version = "2026.12.18"
 
@@ -10,28 +11,28 @@ chrome-headless-shell = "http:chrome-headless-shell"
 firebase = "npm:firebase-tools"
 
 [tools]
-"aqua:anthropics/anthropic-cli" = "2.22.0"
-"aqua:owenlamont/ryl" = "0.30.1"
+"aqua:anthropics/anthropic-cli" = "2.24.0"
+"aqua:owenlamont/ryl" = "0.31.0"
 age = "1.4.0"
 agent-browser = "0.45.1"
 apm = "1.0.1"
 arbitre = { version = "3.1.0", minimum_release_age = "0s" }
 bat = "0.27.0"
 betterleaks = "2.0.3"
-bottom = "0.15.0"
+bottom = "0.16.1"
 bun = "1.5.0"
-cloud-sql-proxy = "2.28.3"
+cloud-sql-proxy = "2.28.4"
 cmake = "4.5.2"
-communique = { version = "1.11.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
+communique = { version = "1.12.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 delta = "0.25.0"
 docker-cli = { version = "29.10.2", os = ["macos"] }
 docker-compose = { version = "5.8.1", os = ["macos"] }
 doppler = "3.77.1"
-doctl = "2.19.0"
+doctl = "2.20.0"
 editorconfig-checker = "4.1.0"
 fd = "10.5.2"
 firebase = "16.0.1"
-fnox = { version = "1.53.0", workflow = "release.yml", minimum_release_age = "0s" }
+fnox = { version = "1.55.0", workflow = "release.yml", minimum_release_age = "0s" }
 fzf = "0.76.0"
 # webclaw installs the prebuilt browser artifact published by
 # .github/workflows/webclaw-browser-release.yml: upstream release assets are plain
@@ -57,50 +58,50 @@ fzf = "0.76.0"
 # fails when it dangles after a prune. Releases ship per-arch tarballs with the bare binary at the archive root.
 "github:DeusData/codebase-memory-mcp" = { version = "0.13.0", minimum_release_age = "0s", asset_pattern = '{% raw %}codebase-memory-mcp-{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% if os() == "linux" %}-portable{% endif %}.tar.gz{% endraw %}', postinstall = { when = "always", run = '''d="$HOME/.local/share/codebase-memory-mcp/bin"; b="$MISE_TOOL_INSTALL_PATH/codebase-memory-mcp"; [ -x "$b" ] || b="$(find "$MISE_TOOL_INSTALL_PATH" -type f -name codebase-memory-mcp | head -n 1)"; [ -n "$b" ] || { echo "codebase-memory-mcp binary not found under $MISE_TOOL_INSTALL_PATH" >&2; exit 1; }; mkdir -p "$d" && ln -sfn "$b" "$d/codebase-memory-mcp"''' } }
 "github:Dicklesworthstone/destructive_command_guard" = { version = "0.18.1", bin = "dcg", asset_pattern = '{% raw %}dcg-{% if os() == "macos" %}aarch64-apple-darwin{% elif arch() == "arm64" %}aarch64-unknown-linux-gnu{% else %}x86_64-unknown-linux-musl{% endif %}.tar.xz{% endraw %}' }
-"github:agent-sh/agnix" = { version = "0.66.2", minimum_release_age = "0s" }
+"github:agent-sh/agnix" = { version = "0.67.1", minimum_release_age = "0s" }
 # gh extensions: mise owns the pinned binary; the postinstall hook links it into gh's extension dir with a pinned
 # manifest (what `gh extension install --pin` writes), so `gh extension upgrade` leaves it alone and `mise upgrade --pr` bumps
 # the version here. Releases ship bare per-platform binaries, so select by OS and architecture and rename the executable.
 "github:github/gh-actions-lock" = { version = "0.5.1", rename_exe = "gh-actions-lock", asset_pattern = '{% raw %}{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% endraw %}', postinstall = { when = "always", run = '''n=gh-actions-lock; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
 "github:github/gh-stack" = { version = "0.3.0", rename_exe = "gh-stack", asset_pattern = '{% raw %}{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% endraw %}', postinstall = { when = "always", run = '''n=gh-stack; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
 "github:kenn-io/agentsview" = { version = "0.52.0", minimum_release_age = "0s" }
-"github:openai/openai-cli" = { version = "1.66.0", bin = "openai", asset_pattern = '{% raw %}openai_*_{{ os() }}_{{ arch(x64="amd64") }}.{{ os(macos="zip", linux="tar.gz") }}{% endraw %}' }
+"github:openai/openai-cli" = { version = "1.66.1", bin = "openai", asset_pattern = '{% raw %}openai_*_{{ os() }}_{{ arch(x64="amd64") }}.{{ os(macos="zip", linux="tar.gz") }}{% endraw %}' }
 "github:ray-manaloto/shipkit" = { version = "0.1.9", minimum_release_age = "0s" }
 ghalint = "1.6.0"
 github-cli = "2.108.0"
 hadolint = "2.17.0"
-# hk 2.18.0 satisfies every project hk.pkl: knowledge-base-v2 (min_hk_version 2.17.0), cpp-core, shipkit and hk-config validate under it (#1004).
-hk = { version = "2.18.0", workflow = "release.yml", minimum_release_age = "0s" }
+# hk 2.19.0 validates every project hk.pkl. knowledge-base-v2 and cpp-core compare their own hk pin with this one (doctor hk-pin-match): move them right after it (#1443).
+hk = { version = "2.19.0", workflow = "release.yml", minimum_release_age = "0s" }
 hyperfine = "2.0.0"
 jq = "1.8.2"
-kingfisher = "2.23.0"
+kingfisher = "2.25.0"
 lychee = "0.24.2"
 # mbx and packslip are declared for their skills (mise skills sync installs every jdx tool's skills/).
-mbx = { version = "2.4.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
-mold = { version = "3.0.0", os = ["linux"] }
+mbx = { version = "2.6.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
+mold = { version = "3.1.0", os = ["linux"] }
 ninja = "1.13.2"
 node = "26.15.1"
-"npm:@opencode/browse" = { version = "0.5.1", minimum_release_age = "0s" }
-"npm:@vercel/board" = { version = "0.87.1", minimum_release_age = "0s" }
+"npm:@opencode/browse" = { version = "0.5.2", minimum_release_age = "0s" }
+"npm:@vercel/board" = { version = "0.88.0", minimum_release_age = "0s" }
 "npm:apify-cli" = "1.15.0"
-"npm:ctx7" = { version = "0.13.6", minimum_release_age = "0s" }
+"npm:ctx7" = { version = "0.13.9", minimum_release_age = "0s" }
 "npm:firecrawl-cli" = { version = "1.32.0", minimum_release_age = "0s" }
-"npm:skills" = { version = "1.11.0", minimum_release_age = "0s" }
+"npm:skills" = { version = "1.12.2", minimum_release_age = "0s" }
 "npm:typescript" = "7.1.2"
-"npm:zcode-app-cli" = { version = "4.2.1-55", prerelease = true, minimum_release_age = "0s" }
-osv-scanner = "2.8.0"
-oxfmt = "0.83.0"
-packslip = { version = "1.12.1", minimum_release_age = "0s" }
+"npm:zcode-app-cli" = { version = "4.2.1-56", prerelease = true, minimum_release_age = "0s" }
+osv-scanner = "2.8.1"
+oxfmt = "0.84.0"
+packslip = { version = "1.13.0", minimum_release_age = "0s", identity_prefix = "https://github.com/jdx/packslip/.github/workflows/release.yml@", issuer = "https://token.actions.githubusercontent.com", list_identity_prefix = "https://github.com/jdx/packslip/.github/workflows/packslip-releases.yml@" }
 pinact = "5.0.2"
 "pypi:gcovr" = { version = "8.9", python = "3.14" }
 "pypi:google-colab-cli" = { version = "0.8.1", python = "3.13" }
 "pypi:graphifyy" = { version = "0.9.133", python = "3.14" }
 "pypi:modal" = { version = "1.7.1", python = "3.13" }
-"pypi:oci-cli" = { version = "3.99.0", python = "3.13" }
+"pypi:oci-cli" = { version = "3.99.1", python = "3.13" }
 # swig 4.x is SWIG_EXECUTABLE of the clang-p2996 darwin lldb Python build; declared so `mise prune` keeps it.
 # Linux gets swig from apt (config.container-cpp.toml).
 "pypi:swig" = { version = "4.5.1", os = ["macos"] }
-pitchfork = { version = "2.39.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
+pitchfork = { version = "2.41.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 pkl = "0.33.2"
 pnpm = { version = "12.30.1", os = ["macos"] }
 prettier = "3.10.3"
@@ -108,20 +109,20 @@ python = "3.15.3"
 rclone = "1.76.1"
 ripgrep = "16.0.0"
 ruff = "0.17.8"
-rumdl = "v0.4.2"
+rumdl = "0.4.4"
 # mise sets RUSTUP_TOOLCHAIN from this pin, overriding a project's rust-toolchain.toml
 # host-wide (project [tools] rust still wins); profile minimal = rustc+rust-std+cargo.
-rust = { version = "1.100.1", profile = "minimal" }
-sccache = "0.21.0"
+rust = { version = "1.101.0", profile = "minimal" }
+sccache = "0.23.0"
 shellcheck = "0.12.0"
 shfmt = "3.15.0"
-starship = "1.28.0"
+starship = "1.28.1"
 syft = "1.58.0"
 tart = { version = "2.43.0", os = ["macos"] }
-tombi = "1.12.0"
+tombi = "1.12.7"
 ty = "1.5.0"
 typos = "1.53.0"
-usage = { version = "7.6.1", workflow = "publish-cli.yml", minimum_release_age = "0s" }
+usage = { version = "7.7.0", workflow = "publish-cli.yml", minimum_release_age = "0s" }
 uv = "0.14.0"
 yt-dlp = "2026.12.12"
 zizmor = "1.33.1"
@@ -133,7 +134,7 @@ os = ["macos"]
 postinstall = { when = "always", run = '''d="$HOME/.local/share/docker/cli-plugins" f="$HOME/.docker/config.json"; mkdir -p "$d" "$HOME/.docker"; ln -sfn "$MISE_TOOL_INSTALL_PATH/docker-cli-plugin-docker-buildx" "$d/docker-buildx"; [ -s "$f" ] || echo '{}' > "$f"; if command -v jq >/dev/null 2>&1; then jq -e --arg d "$d" '.cliPluginsExtraDirs[0] == $d' "$f" >/dev/null || { jq --arg d "$d" '.cliPluginsExtraDirs = [$d] + ((.cliPluginsExtraDirs // []) - [$d])' "$f" > "$f.new" && mv "$f.new" "$f"; }; fi''' }
 
 [tools.aube]
-version = "2.12.1"
+version = "2.13.0"
 workflow = ["release-plz.yml@refs/heads/main", "release.yml@refs/heads/main"]
 minimum_release_age = "0s"
 
@@ -144,7 +145,7 @@ rename_exe = "vcpkg"
 asset_pattern = '{% raw %}vcpkg-{% if os() == "macos" %}macos{% elif arch() == "arm64" %}glibc-arm64{% else %}glibc{% endif %}{% endraw %}'
 
 [tools."npm:openwiki"]
-version = "0.10.0"
+version = "0.11.0"
 allow_builds = ["better-sqlite3"]
 minimum_release_age = "0s"
 
@@ -155,7 +156,7 @@ workflow = "publish.yml@refs/heads/main"
 os = ["macos/arm64"]
 
 [tools."pypi:kaggle"]
-version = "2.2.5"
+version = "2.2.6"
 python = "3.13"
 with = ["six==1.17.0"]
 
@@ -163,13 +164,13 @@ with = ["six==1.17.0"]
 # wheel, mise's locked pypi install never builds from source, and the container has no compiler.
 # The repowise guard task falls back to stdlib checks without the CLI.
 [tools."pypi:repowise"]
-version = "0.64.1"
+version = "0.65.0"
 python = "3.13"
 minimum_release_age = "0s"
 os = ["macos", "linux/x64"]
 
 [tools.gcloud]
-version = "596.0.1"
+version = "596.0.2"
 os = ["linux", "macos/arm64"]
 
 # Keep the explicit backend in the tool key; lock checks match that identity.
@@ -228,30 +229,11 @@ format = "tar.gz"
 strip_components = 0
 bin_path = "bin"
 
-[vars]
-last30days_config_dir = "{{ [xdg_config_home, 'last30days'] | join_path }}"
-last30days_memory_dir = "{% if os() == 'macos' %}{{ [xdg_data_home, 'last30days', 'briefings.noindex'] | join_path }}{% else %}{{ [xdg_data_home, 'last30days', 'briefings'] | join_path }}{% endif %}"
-# Harness model ids: data/models.json is the single source (schemas/models.schema.json); fragments read these as {{ vars.<name> }}.
-codex_astra_model = "{{ read_json(path='data/models.json')['codex']['astra']['model'] }}"
-codex_astra_effort = "{{ read_json(path='data/models.json')['codex']['astra']['effort'] }}"
-
 [env]
 # Never set DO_NOT_TRACK / DISABLE_TELEMETRY here: Claude Code skips feature-flag fetching and
 # drops /ship and /steward (config-hygiene enforces this). Repowise uses its own opt-out below.
 GIT_TERMINAL_PROMPT = "0"
-# Preferred local hour (0-23) for `maintenance:daily` (host:prune + agentsview retention). The Mac/VM
-# pitchfork cron and the pc systemd timer fire hourly; the task runs when its last success is 20h+ old
-# and before this hour's latest slot, so one key controls every host; 4 = 04:00 local.
-DOTFILES_MAINTENANCE_HOUR = "4"
-# Days a `pc:trash` entry stays in the Linux Trash before `host:prune --apply` removes it (owner, 2026-12-13:
-# "make configurable, default to 30 days"). The doctor check trash-retention fails at this plus 2 days.
-DOTFILES_TRASH_RETENTION_DAYS = "30"
 OPENCODE_BROWSER_AUTO_UPDATE = "off"
-LAST30DAYS_CONFIG_DIR = "{{ vars.last30days_config_dir }}"
-LAST30DAYS_MEMORY_DIR = "{{ vars.last30days_memory_dir }}"
-# YouTube search and transcripts via local yt-dlp only, so an empty ScrapeCreators balance (HTTP 402)
-# cannot take YouTube down with it (last30days env.py LAST30DAYS_YOUTUBE_BACKEND; only valid value).
-LAST30DAYS_YOUTUBE_BACKEND = "yt-dlp"
 # mise manages OpenAI CLI upgrades.
 OPENAI_CLI_NO_AUTO_UPDATE = "1"
 REPOWISE_TELEMETRY_DISABLED = "1"
@@ -285,461 +267,6 @@ command = "{{env.HOME}}/.local/bin/board"
 
 [wrappers.vb]
 command = "{{env.HOME}}/.local/bin/vb"
-
-[dotfile_groups.gemini-hooks]
-root = ".gemini/config/hooks"
-target = "~/.gemini/config/hooks"
-mode = "symlink-each"
-exclude = ["ruff.toml", "__pycache__", "*.pyc", ".DS_Store"]
-
-[dotfile_groups.gemini-rules]
-root = ".gemini/config/rules"
-target = "~/.gemini/config/rules"
-mode = "symlink-each"
-exclude = [".DS_Store"]
-
-[dotfile_groups.zsh]
-root = ".config/zsh"
-target = "~/.config/zsh"
-mode = "symlink-each"
-exclude = [".DS_Store"]
-
-# Claude Code mods loaded through CLAUDE_CODE_PLUGIN_DIRS (assets/claude/env-common.json.tera).
-[dotfile_groups.claude-mods]
-root = ".local/share/claude-mods"
-target = "~/.local/share/claude-mods"
-# Copies, not links: the plugin loader reads hooks.json and plugin.json without following symlinks
-# and refuses a `types` path that resolves outside the mod folder. Tracked files only; Claude Code
-# writes each mod's .claude-plugin/types/ and tsconfig.json into the deployed copy, never the checkout.
-mode = "copy"
-manifest = "git"
-exclude = [".DS_Store"]
-
-[dotfile_groups.agents-skills]
-root = ".agents/skills"
-target = "~/.agents/skills"
-mode = "symlink-each"
-exclude = ["*"]
-
-[dotfile_groups.agents-skills.entries]
-"~/.agents/skills/agentsview-ops" = { source = "agentsview-ops", mode = "symlink", main_checkout = true }
-"~/.agents/skills/agy-history-fallback" = { source = "agy-history-fallback", mode = "symlink", main_checkout = true }
-"~/.agents/skills/agy-session-ops" = { source = "agy-session-ops", mode = "symlink", main_checkout = true }
-"~/.agents/skills/apify-ultimate-scraper" = { source = "apify-ultimate-scraper", mode = "symlink", main_checkout = true }
-"~/.agents/skills/colab-operator" = { source = "colab-operator", mode = "symlink", main_checkout = true }
-"~/.agents/skills/egm-adversarial-review" = { source = "egm-adversarial-review", mode = "symlink", main_checkout = true }
-"~/.agents/skills/exa-search" = { source = "exa-search", mode = "symlink", main_checkout = true }
-"~/.agents/skills/find-docs" = { source = "find-docs", mode = "symlink", main_checkout = true }
-"~/.agents/skills/firecrawl" = { source = "firecrawl", mode = "symlink", main_checkout = true }
-"~/.agents/skills/gcloud-cli" = { source = "gcloud-cli", mode = "symlink", main_checkout = true }
-"~/.agents/skills/gh-watch-run" = { source = "gh-watch-run", mode = "symlink", main_checkout = true }
-"~/.agents/skills/gwscli" = { source = "gwscli", mode = "symlink", main_checkout = true }
-"~/.agents/skills/opencode-add-model" = { source = "opencode-add-model", mode = "symlink", main_checkout = true }
-"~/.agents/skills/kaggle-cli" = { source = "kaggle-cli", mode = "symlink", main_checkout = true }
-"~/.agents/skills/last30days-browser-fallback" = { source = "last30days-browser-fallback", mode = "symlink", main_checkout = true }
-"~/.agents/skills/mise-bootstrap-ops" = { source = "mise-bootstrap-ops", mode = "symlink", main_checkout = true }
-"~/.agents/skills/post-task-learn" = { source = "post-task-learn", mode = "symlink", main_checkout = true }
-"~/.agents/skills/pwf-status" = { source = "pwf-status", mode = "symlink", main_checkout = true }
-"~/.agents/skills/research-sweep" = { source = "research-sweep", mode = "symlink", main_checkout = true }
-"~/.agents/skills/stacked-prs" = { source = "stacked-prs", mode = "symlink", main_checkout = true }
-"~/.agents/skills/task-agent-brief" = { source = "task-agent-brief", mode = "symlink", main_checkout = true }
-"~/.agents/skills/toolchain-update-review" = { source = "toolchain-update-review", mode = "symlink", main_checkout = true }
-"~/.agents/skills/vercel-board" = { source = "vercel-board", mode = "symlink", main_checkout = true }
-"~/.agents/skills/verification-altitude" = { source = "verification-altitude", mode = "symlink", main_checkout = true }
-
-[dotfiles]
-"~/.claude.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
-# Claude-only MCP keys: the user-wide OpenWiki server (mcp-policy.json `keep`) and the transport Claude records for browse.
-"~/.claude.json/mcp-claude" = { source = "assets/claude/mcp-claude.json", merge = true, permissions = "0600" }
-"~/.claude.json/global-config-common" = { source = "assets/claude/global-config-common.json", merge = true, permissions = "0600" }
-# First-run state every target starts with: no theme or welcome screens (folder trust comes from host:trust).
-"~/.claude.json/onboarding" = { source = "assets/claude/onboarding.json", merge = true, permissions = "0600" }
-# UI keys shared by every target (D103): the Mac GUI-only keys stay in ui-mac.json.
-"~/.claude/settings.json/ui-common" = { source = "assets/claude/ui-common.json", merge = true, permissions = "0600" }
-"~/.gemini/config/mcp_config.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
-"~/.hermes/config.yaml/browse" = { source = "assets/hermes/mcp-browse.yaml", merge = true, permissions = "0600" }
-"~/.agents/AGENTS.md" = { main_checkout = true }
-"~/.agents/review-standards.md" = { main_checkout = true }
-"~/.config/agent-secrets/bin/claude" = { main_checkout = true }
-"~/.config/agent-secrets/bin/gh" = { main_checkout = true }
-"~/.config/agent-secrets/bin/pinact" = { main_checkout = true }
-"~/.config/agent-secrets/env.sh" = { main_checkout = true }
-"~/.config/dcg/config.toml" = { main_checkout = true }
-"~/.config/dcg/packs/doppler-owner.yaml" = { main_checkout = true }
-"~/.config/dcg/packs/mise-protect.yaml" = { main_checkout = true }
-"~/.config/dcg/packs/ship-protocol.yaml" = { main_checkout = true }
-"~/.config/dcg/packs/background-lease.yaml" = { main_checkout = true }
-"~/.config/dcg/packs/background-waiter.yaml" = { main_checkout = true }
-"~/.config/fnox/agents.toml" = { main_checkout = true }
-"~/.config/fnox/land/host-shipkit.toml" = { main_checkout = true }
-"~/.config/fnox/land/host-dotfiles-v2.toml" = { main_checkout = true }
-"~/.config/fnox/land/guest-linux.toml" = { main_checkout = true }
-"~/.config/fnox/land/guest-vm.toml" = { main_checkout = true }
-"~/.config/fnox/api-coding.toml" = { main_checkout = true }
-"~/.config/fnox/api-credit.toml" = { main_checkout = true }
-# Retired with our OpenAI review (D259). Delete once every target synced.
-"~/.config/fnox/api-review.toml" = { mode = "absent" }
-"~/.config/fnox/config.headless.toml" = { main_checkout = true }
-"~/.config/fnox/config.toml" = { main_checkout = true }
-"~/.config/fnox/mcp.toml" = { main_checkout = true }
-"~/.config/fnox/opencode-paid.toml" = { main_checkout = true }
-"~/.config/fnox/research.toml" = { main_checkout = true }
-"~/.config/fnox/shared.toml" = { main_checkout = true }
-"~/.config/git/config" = { main_checkout = true }
-"~/.config/git/ignore" = { main_checkout = true }
-"~/.config/opencode/AGENTS.md" = { main_checkout = true }
-"~/.config/opencode/agents/verification-altitude-reviewer.md" = { main_checkout = true }
-"~/.config/opencode/opencode.json/common" = { source = "assets/opencode/common.json", merge = true, permissions = "0600" }
-# Retired with the Savant review step (D250): plain `dot apply` leaves the link of a deleted entry dangling. The Claude
-# mirror is listed too because the Mac sync did not run `bootstrap:skills` then (#1283). Delete all three once every target synced.
-"~/.agents/skills/opencode-savant-review" = { mode = "absent" }
-"~/.claude/skills/opencode-savant-review" = { mode = "absent" }
-"~/.config/opencode/agents/savant.md" = { mode = "absent" }
-"~/.config/pitchfork/config.toml" = { main_checkout = true }
-"~/.config/pitchfork/opencode-password.sh" = { main_checkout = true }
-"~/.config/pitchfork/mise-missing.sh" = { main_checkout = true }
-"~/.config/starship.toml" = { main_checkout = true }
-"~/.config/zsh/.zshenv" = { source = "~/.zshenv", main_checkout = true, depends = [
-  "~/.zshenv",
-] }
-"~/.claude/CLAUDE.md" = { main_checkout = true }
-"~/.claude/settings.json/dcg-hooks" = { source = "assets/claude/dcg-hooks.json", merge = true, permissions = "0600" }
-"~/.claude/settings.json/learn-hooks" = { source = "assets/claude/learn-hooks.json", merge = true, permissions = "0600" }
-"~/.claude/settings.json/repeat-error-hooks" = { source = "assets/claude/repeat-error-hooks.json", merge = true, permissions = "0600" }
-"~/.claude/settings.json/prompt-hooks" = { source = "assets/claude/prompt-hooks.json", merge = true, permissions = "0600" }
-"~/.claude/settings.json/common" = { source = "assets/claude/settings-common.json", merge = true, permissions = "0600" }
-# The only owner of the subagent cap and CLAUDE_CODE_PLUGIN_DIRS (two merge fragments that set one key
-# leave one drifted for good). Mac host (macOS without the `vm` mise env): cap 16 plus the three legacy
-# Mac-only mods; VM, containers and pc: cap 20 and where-line alone (D86).
-"~/.claude/settings.json/env-common" = { source = "assets/claude/env-common.json.tera", merge = true, template = "tera", permissions = "0600" }
-"~/.claude/statusline.sh" = { main_checkout = true }
-"~/.claude/subagent-statusline.sh" = { main_checkout = true }
-"~/.codex/AGENTS.md" = { source = "assets/agents/codex-AGENTS.md.tera", mode = "template", depends = [
-  "~/.agents/AGENTS.md",
-] }
-"~/.codex/agents/egm-codebase-details.toml" = { source = "assets/codex/agents/egm-codebase-details.toml", mode = "copy", permissions = "0600" }
-"~/.codex/agents/egm-comprehension.toml" = { source = "assets/codex/agents/egm-comprehension.toml", mode = "copy", permissions = "0600" }
-"~/.codex/agents/egm-design.toml" = { source = "assets/codex/agents/egm-design.toml.tera", mode = "template", permissions = "0600" }
-"~/.codex/agents/egm-implementation-readiness.toml" = { source = "assets/codex/agents/egm-implementation-readiness.toml", mode = "copy", permissions = "0600" }
-"~/.codex/agents/egm-inventive-catalyst.toml" = { source = "assets/codex/agents/egm-inventive-catalyst.toml.tera", mode = "template", permissions = "0600" }
-"~/.codex/agents/egm-structural.toml" = { source = "assets/codex/agents/egm-structural.toml", mode = "copy", permissions = "0600" }
-"~/.codex/agents/egm-style.toml" = { source = "assets/codex/agents/egm-style.toml", mode = "copy", permissions = "0600" }
-"~/.codex/agents/egm-zoom-out.toml" = { source = "assets/codex/agents/egm-zoom-out.toml", mode = "copy", permissions = "0600" }
-"~/.codex/astra.config.toml" = { source = "assets/codex/profiles/astra.config.toml.tera", mode = "template", permissions = "0600" }
-"~/.codex/config.toml/common" = { source = "assets/codex/config-common.toml", merge = true, permissions = "0600" }
-"~/.codex/egm-deep" = { source = "assets/codex/egm-deep", mode = "copy" }
-"~/.codex/egm-deep.config.toml" = { source = "assets/codex/profiles/egm-deep.config.toml.tera", mode = "template", permissions = "0600" }
-"~/.codex/hooks.json/dcg-hooks" = { source = "assets/codex/dcg-hooks.json", merge = true, permissions = "0600" }
-"~/.codex/hooks.json/learn-hooks" = { source = "assets/codex/learn-hooks.json", merge = true, permissions = "0600" }
-"~/.codex/luna.config.toml" = { source = "assets/codex/profiles/luna.config.toml", mode = "copy", permissions = "0600" }
-"~/.codex/prepush.config.toml" = { source = "assets/codex/profiles/prepush.config.toml", mode = "copy", permissions = "0600" }
-"~/.codex/review.config.toml" = { source = "assets/codex/profiles/review.config.toml", mode = "copy", permissions = "0600" }
-# Codex ignores symlinked .rules entries (`exec_policy.rs`), so deploy with mode = "copy".
-"~/.codex/rules/guards.rules" = { mode = "copy", permissions = "0600" }
-"~/.codex/rules/workflow.rules" = { mode = "copy", permissions = "0600" }
-"~/.codex/sol.config.toml" = { source = "assets/codex/profiles/sol.config.toml", mode = "copy", permissions = "0600" }
-"~/.gemini/antigravity-cli/settings.json/common" = { source = "assets/gemini/antigravity-settings.json", merge = true, permissions = "0600" }
-"~/.gemini/config/AGENTS.md" = { source = "~/.agents/AGENTS.md", main_checkout = true, depends = [
-  "~/.agents/AGENTS.md",
-] }
-"~/.gemini/config/hooks.json/dotfiles-v2" = { merge = true }
-# User-wide OpenWiki MCP for agy on every host (openwiki is `keep` for agy in mcp-policy.json;
-# the live merged file is what the mcp-policy check scans). Merges into the file agy itself
-# writes (0-byte, 0644 on first sign-in), keeping any other servers; a fragment's permissions
-# apply only when it creates the file, so the whole-file entry below tightens an existing one.
-"~/.gemini/config/mcp_config.json/openwiki" = { source = "assets/gemini/mcp_config-openwiki.json", merge = true, permissions = "0600" }
-"~/.gemini/config/mcp_config.json" = { permissions = "0600" }
-# TokenEconomizer's loop guard: `conservative` is its preset for long, productive turns; ship
-# turns here run 40+ tool calls, and `aggressive` redirected them at 1.8x a 15-call envelope.
-# The plugin's loop guard only redirects (never stops a turn) and has no setting that blocks, so
-# repeat-error-hooks adds a PostToolUse guard that blocks the 3rd identical error-like MCP result.
-"~/.tokeneconomizer/config.json/dotfiles-v2" = { source = "assets/tokeneconomizer/loopguard.json", merge = true, permissions = "0600" }
-"~/.hermes/SOUL.md/dotfiles-v2-global" = { block = '''
-{{ read_file(path="../../.agents/AGENTS.md") | trim }}
-
-## Hermes-Specific Instructions
-
-- Pick the live free Nous model from `~/.hermes/cache/nous_recommended_cache.json`
-  (`freeRecommendedModels[0]`, fallback `upstage/solar-mini4:free`) instead of
-  hardcoding a retired model ID.
-- Run headless checks as
-  `hermes chat -q "..." -m <model> --provider nous --reasoning none --max-turns 2 --format stream-json --source tool --yolo </dev/null`.
-- Skills are discovered from `~/.agents/skills` via `skills.external_dirs` in
-  `~/.hermes/config.yaml` (managed by `mise run hermes:skills-sync`).
-''', template = "tera" }
-"~/.gitconfig/gh-doctor" = { block = '''
-[hook "gh-doctor-pre-push"]
-	# Prints only the failed checks (name, description, message, hint) on stderr, last, so a tail of the push output then shows the cause, and saves them to <git dir>/hk/doctor-failures.log for pr:ship. mise reports a check's own stdout/stderr nowhere; the JSON report is its whole account.
-	command = "test \"${HK:-1}\" = \"0\" && exit 0; /usr/bin/python3 -I -S -c 'import os; os.set_blocking(2, True); os.set_blocking(1, True)' </dev/null || :; exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE DOTFILES_DOCTOR_SCOPE=repo sh -c 'm=\"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\"; g=$(git rev-parse --absolute-git-dir 2>/dev/null); o=$(\"$m\" doctor project -J); rc=$?; test \"$rc\" -eq 0 && exit 0; f=$(printf %s \"$o\" | \"$m\" x jq -- jq -r \"(.errors[]? | tostring), (.checks[] | select(.status | IN(\\\"pass\\\", \\\"skipped\\\", \\\"warn\\\") | not) | ((.status | ascii_upcase) + \\\" \\\" + .name + \\\": \\\" + (.description // \\\"\\\")), (\\\"  \\\" + (.message // \\\"\\\")), (\\\"  hint: \\\" + (.hint // \\\"\\\")))\" 2>/dev/null); test -n \"$f\" || f=$(printf \"mise doctor project exited %s and its failed checks could not be extracted (jq failed); run mise doctor project to list them\\n\" \"$rc\"; printf \"%s\\n\" \"$o\" | grep -iE \"fail|error\" | cut -c1-200 | tail -n 10); printf \"%s\\n\" \"$f\" >&2; test -z \"$g\" || { mkdir -p \"$g/hk\" && printf \"%s\\n\" \"$f\" >\"$g/hk/doctor-failures.log\"; }; exit \"$rc\"'"
-	event = pre-push
-''' }
-"~/.gitconfig/hk" = { block = '''
-[hook "hk-pre-commit"]
-	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run pre-commit --from-hook --staged
-	event = pre-commit
-[hook "hk-post-commit"]
-	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run post-commit --from-hook
-	event = post-commit
-[hook "hk-post-merge"]
-	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run post-merge --from-hook --from-ref ORIG_HEAD --to-ref HEAD
-	event = post-merge
-[hook "hk-post-rewrite"]
-	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run post-rewrite --from-hook
-	event = post-rewrite
-[hook "hk-pre-merge-commit"]
-	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run pre-merge-commit --from-hook
-	event = pre-merge-commit
-[hook "hk-pre-push"]
-	command = "test \"${HK:-1}\" = \"0\" && exit 0; /usr/bin/python3 -I -S -c 'import os; os.set_blocking(2, True); os.set_blocking(1, True)' </dev/null || :; exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run pre-push --from-hook"
-	event = pre-push
-[hook "hk-commit-msg"]
-	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run commit-msg --from-hook
-	event = commit-msg
-[hook "hk-prepare-commit-msg"]
-	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run prepare-commit-msg --from-hook
-	event = prepare-commit-msg
-''' }
-"~/.local/bin/agent-send" = { main_checkout = true }
-"~/.local/bin/agentsview" = { source = "assets/agentsview/agentsview-wrapper.sh", main_checkout = true }
-"~/.local/bin/agy-statusline" = { main_checkout = true }
-"~/.local/bin/claude-where" = { main_checkout = true }
-"~/.local/bin/codex-hook-monitor" = { main_checkout = true }
-"~/.local/bin/dotfiles-sanctioned" = { main_checkout = true }
-"~/.local/bin/openwiki-ingest" = { main_checkout = true }
-"~/.local/bin/shipkit-land-gh" = { main_checkout = true }
-"~/.local/bin/board" = { source = "assets/board/vb-proxy-wrapper.sh", main_checkout = true }
-"~/.local/bin/vb" = { source = "assets/board/vb-proxy-wrapper.sh", main_checkout = true }
-"~/.zcode/AGENTS.md" = { source = "assets/agents/zcode-AGENTS.md.tera", mode = "template", depends = [
-  "~/.agents/AGENTS.md",
-] }
-"~/.zcode/cli/setting.json" = { main_checkout = true }
-"~/.zshenv" = { main_checkout = true }
-
-# After `mise bootstrap` installs tools (the pc, VM and container lock-step syncs run `--only dotfiles,tools,task`),
-# restart the pitchfork supervisor only if it runs another pitchfork than the one now installed. mise reloads the launchd
-# agent only when its plist changes, and an auto-started supervisor never restarts itself. A failed refresh fails the
-# bootstrap on purpose. The Mac host sync runs no bootstrap and calls the same task as its own step (docs/mise-services.md).
-[bootstrap.hooks.post-tools]
-description = "Restart the pitchfork supervisor if it runs an older pitchfork (host:pitchfork-refresh)"
-# The hook's PATH need not contain mise (vm:sync and pc:sync call it by absolute path), so name the running binary and
-# put its directory on PATH for the task too.
-run = 'PATH="$(dirname "{{ mise_bin }}"):$PATH" "{{ mise_bin }}" -C "$HOME" run -q host:pitchfork-refresh </dev/null'
-
-[bootstrap.hooks.pre-dotfiles]
-run = '''
-if [ -z "${CI:-}" ] && [ "${DOTFILES_ALLOW_WORKTREE_DOTFILES:-}" != "1" ] && command -v git >/dev/null 2>&1; then
-  for _df_raw_cfg in "{{ mise_config_dir }}" "{{ config_root }}"; do
-    _df_cfg="$(cd "${_df_raw_cfg}" 2>/dev/null && pwd -P || true)"
-    [ -n "${_df_cfg}" ] || continue
-    _df_gd="$(git -C "${_df_cfg}" rev-parse --git-dir 2>/dev/null || true)"
-    _df_cd="$(git -C "${_df_cfg}" rev-parse --git-common-dir 2>/dev/null || true)"
-    case "${_df_gd}" in ""|/*) ;; *) _df_gd="${_df_cfg}/${_df_gd}" ;; esac
-    case "${_df_cd}" in ""|/*) ;; *) _df_cd="${_df_cfg}/${_df_cd}" ;; esac
-    _df_gd="$(cd "${_df_gd}" 2>/dev/null && pwd -P || printf '%s' "${_df_gd}")"
-    _df_cd="$(cd "${_df_cd}" 2>/dev/null && pwd -P || printf '%s' "${_df_cd}")"
-    if [ -n "${_df_gd}" ] && [ -n "${_df_cd}" ] && [ "${_df_gd}" != "${_df_cd}" ]; then
-      _df_main="${_df_cd%/.git}"
-      for _df_probe in "${HOME}/.config/mise" "${HOME}/.config/zsh/.zshrc" "${HOME}/.gemini/config/hooks/agy-pwf-guard.py"; do
-        if [ -L "${_df_probe}" ]; then
-          _df_pdir="$(cd "$(dirname "${_df_probe}")" 2>/dev/null && pwd -P)"
-          _df_raw="$(readlink "${_df_probe}" 2>/dev/null || true)"
-          case "${_df_raw}" in /*) _df_t="${_df_raw}" ;; *) _df_t="${_df_pdir}/${_df_raw}" ;; esac
-          _df_tdir="$(cd "$(dirname "${_df_t}")" 2>/dev/null && pwd -P || true)"
-          case "${_df_tdir}" in "${_df_main}"|"${_df_main}"/*)
-            echo "Refusing to apply [dotfile_groups] from linked worktree (${_df_cfg}) while ${_df_probe} points into main checkout (${_df_main}); run from main checkout or set DOTFILES_ALLOW_WORKTREE_DOTFILES=1" >&2
-            exit 1 ;;
-          esac
-        fi
-      done
-    fi
-  done
-fi
-# Only bootstrap:skills may migrate the Claude root, after checking its inventory.
-mkdir -p ~/.agents/skills
-# Seed agy's MCP file (what agy itself writes on first sign-in: 0-byte) at 0600 so the permissions-only
-# [dotfiles] entry for it finds its target on a fresh guest; mise applies whole-file entries before the merge
-# edits that would create it, and warns "does not exist; permissions not set" otherwise.
-mkdir -p ~/.gemini/config
-# One atomic exclusive create (noclobber: open O_EXCL), never check-then-truncate: it fails, leaving a file or
-# symlink agy wrote in the meantime untouched.
-( umask 077; set -C; : > ~/.gemini/config/mcp_config.json ) 2>/dev/null || true
-# Retire the jouet-rules dotfile group (jouet is deprecated, owner 2026-12-19): remove only the links it deployed.
-if [ -d ~/.config/jouet/rules ]; then
-  for f in ~/.config/jouet/rules/*; do
-    [ -L "$f" ] || continue
-    case "$(readlink "$f" 2>/dev/null || true)" in
-      # Only the links mise dotfiles made (symlink-each targets inside the repo checkout).
-      */unix/home/.config/mise/../../.config/jouet/rules/*) rm -f "$f" ;;
-    esac
-  done
-  rmdir ~/.config/jouet/rules 2>/dev/null || true
-  rmdir ~/.config/jouet 2>/dev/null || true
-fi
-# Retire legacy ~/.gemini/GEMINI.md symlinks (only recognized legacy links; never delete user regular files).
-if [ -L ~/.gemini/GEMINI.md ]; then
-  _gem_md_raw="$(readlink ~/.gemini/GEMINI.md 2>/dev/null || true)"
-  case "${_gem_md_raw}" in
-    *"/.agents/AGENTS.md"*|*"/AGENTS.md"*|*"dotfiles-v2"*|*"/.gemini/config/AGENTS.md"*)
-      rm -f ~/.gemini/GEMINI.md ;;
-  esac
-elif [ -e ~/.gemini/GEMINI.md ]; then
-  echo "WARN: ~/.gemini/GEMINI.md is a non-symlink file; merge custom notes into ~/.agents/AGENTS.md and remove manually" >&2
-fi
-# Retire the legacy ~/.gemini/config/skills mirror: agy 1.5.16 discovers ~/.agents/skills natively.
-if [ -L ~/.gemini/config/skills ]; then
-  _gem_sk_raw="$(readlink ~/.gemini/config/skills 2>/dev/null || true)"
-  case "${_gem_sk_raw}" in
-    *"/.agents/skills"*|"../../.agents/skills"*|*"dotfiles-v2"*)
-      rm -f ~/.gemini/config/skills ;;
-    *)
-      echo "WARN: leaving custom symlink ~/.gemini/config/skills -> ${_gem_sk_raw}" >&2 ;;
-  esac
-elif [ -d ~/.gemini/config/skills ]; then
-  rm -f ~/.gemini/config/skills/.DS_Store
-  for d in ~/.gemini/config/skills/*; do
-    [ -e "$d" ] || [ -L "$d" ] || continue
-    b="$(basename "$d")"
-    # Omarchy's omarchy-agent-skills-link owns links to its bundled skills in every harness dir and
-    # recreates them on each update; leave them alone.
-    case "$(readlink "$d" 2>/dev/null || true)" in */omarchy/default/agents/skills/*) continue ;; esac
-    if [ -d "$d" ] && [ ! -L "$d" ]; then rm -f "$d/.DS_Store"; fi
-    _is_legacy=0
-    if [ -L "$d" ]; then
-      _dtgt="$(readlink "$d" 2>/dev/null || true)"
-      case "${_dtgt}" in
-        *"/.agents/skills/"*|*"../../.agents/skills/"*|*"dotfiles-v2"*"/.agents/skills/"*|*"/mise/installs/"*) _is_legacy=1 ;;
-      esac
-    elif [ -d "$d" ] && [ -L "$d/SKILL.md" ] && [ "$(ls -A "$d" | wc -l)" -eq 1 ]; then
-      _stgt="$(readlink "$d/SKILL.md" 2>/dev/null || true)"
-      case "${_stgt}" in
-        *"/.agents/skills/"*|*"../../.agents/skills/"*|*"dotfiles-v2"*"/.agents/skills/"*|*"/mise/installs/"*) _is_legacy=1 ;;
-      esac
-    fi
-    if [ "${_is_legacy}" -eq 1 ]; then
-      rm -rf "$d"
-    elif [ ! -e ~/.agents/skills/"$b" ] && [ ! -L ~/.agents/skills/"$b" ]; then
-      mv "$d" ~/.agents/skills/"$b"
-    fi
-  done
-  _gem_left=0
-  for d in ~/.gemini/config/skills/* ~/.gemini/config/skills/.[!.]*; do
-    { [ -e "$d" ] || [ -L "$d" ]; } || continue
-    case "$(readlink "$d" 2>/dev/null || true)" in */omarchy/default/agents/skills/*) ;; *) _gem_left=1 ;; esac
-  done
-  if [ "${_gem_left}" -eq 1 ]; then
-    echo "WARN: ~/.gemini/config/skills still holds non-migrated entries; inspect manually" >&2
-  else
-    rmdir ~/.gemini/config/skills 2>/dev/null || true
-  fi
-fi
-# Retire the Claude compaction pins and idleCompaction=false (D149, which supersedes D127): a merge fragment never
-# deletes a live key (docs/harness-config.md, Retiring a key). The env pin and idleCompaction=false are governed keys, so
-# they go whatever the env value is; a top-level autoCompactWindow goes only at a value this repo pinned (200000, 400000,
-# 500000), so an unknown value stays and drift reports it. modelSettings is the owner's (/autocompact): it is touched only
-# in a run that finds the env pin, the signature of the D127 state. While the pin was set it overrode every per-model
-# window, so no per-model value was in effect and nothing effective is lost; the pin is removed in the same run, so this
-# fires at most once per host, and a window saved later with /autocompact is never touched. In that run every modelSettings
-# entry loses an autoCompactWindow at a pinned value (200000, 400000, 500000); other values and other keys stay.
-# The same pass retires the advisor and the top-level effortLevel (D161, which supersedes D148): the
-# advisor turns off 2027-01-05 and the owner dropped it, and Claude Code ignores a top-level effortLevel in user settings
-# for the 5.x models (modelSettings holds the per-model levels). Each goes only at the value this repo pinned
-# (advisorModel "fable", effortLevel "medium"); any other value stays and the claude-model-routing check reports it.
-# A symlinked settings.json is skipped: the merge entries deliver a regular 0600 file, and mv would replace a link.
-_cl_set=~/.claude/settings.json
-_cl_jq='def pinned: type == "number" and (. == 200000 or . == 400000 or . == 500000);
-  ((.env | type) == "object" and (.env | has("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))) as $pin
-  | (if .advisorModel == "fable" then del(.advisorModel) else . end)
-  | (if .effortLevel == "medium" then del(.effortLevel) else . end)
-  | (if (.autoCompactWindow | pinned) then del(.autoCompactWindow) else . end)
-  | (if .idleCompaction == false then del(.idleCompaction) else . end)
-  | (if $pin and ((.modelSettings | type) == "object") then .modelSettings |= map_values(if type == "object" and (.autoCompactWindow | pinned) then del(.autoCompactWindow) else . end) else . end)
-  | (if (.env | type) == "object" then del(.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) else . end)'
-if [ -f "${_cl_set}" ] && [ ! -L "${_cl_set}" ] && command -v jq >/dev/null 2>&1 && ! jq -e "(${_cl_jq}) == ." "${_cl_set}" >/dev/null 2>&1; then
-  _cl_new="$(mktemp "${_cl_set}.XXXXXX")" &&
-    jq "${_cl_jq}" "${_cl_set}" >"${_cl_new}" &&
-    mv "${_cl_new}" "${_cl_set}" || rm -f "${_cl_new:-}"
-fi
-# Transition ~/.config/opencode/opencode.json from a legacy checkout symlink to a regular 0600 file
-# before mise dot apply merges fragments into it (prevents apm from writing into dotfiles-v2).
-# Normalize the link target (containers link via .../unix/home/.config/mise/../../.config/opencode/opencode.json),
-# unlink only genuinely dangling legacy links, and fail closed on any error or non-file target.
-if [ -L ~/.config/opencode/opencode.json ]; then
-  _oc_path="${HOME}/.config/opencode/opencode.json"
-  _oc_norm="$(python3 -c 'import os,sys; p=sys.argv[1]; t=os.readlink(p); t=t if os.path.isabs(t) else os.path.join(os.path.dirname(p),t); print(os.path.normpath(t))' "${_oc_path}")" || exit 1
-  case "${_oc_norm}" in
-    */unix/home/.config/opencode/opencode.json)
-      if [ -f "${_oc_path}" ]; then
-        _oc_tmp="$(mktemp "${_oc_path}.XXXXXX")" || exit 1
-        cp -L "${_oc_path}" "${_oc_tmp}" &&
-          chmod 0600 "${_oc_tmp}" &&
-          mv "${_oc_tmp}" "${_oc_path}" || { rm -f "${_oc_tmp:-}"; exit 1; }
-      elif [ ! -e "${_oc_path}" ]; then
-        rm -f "${_oc_path}" || exit 1
-      else
-        echo "ERROR: ${_oc_path} is a legacy symlink pointing to a non-regular file (${_oc_norm}); fix manually" >&2
-        exit 1
-      fi ;;
-  esac
-fi
-'''
-
-[bootstrap.directories."~/.claude"]
-mode = "0700"
-
-[bootstrap.directories."~/.codex"]
-mode = "0700"
-
-[bootstrap.directories."~/.codex/agents"]
-mode = "0700"
-
-[bootstrap.directories."~/.codex/rules"]
-mode = "0700"
-
-[bootstrap.directories."~/.hermes"]
-mode = "0700"
-
-[bootstrap.directories."~/.config/agentsview"]
-mode = "0700"
-
-[bootstrap.directories."~/.config/board"]
-mode = "0700"
-
-[bootstrap.directories."~/.config/last30days"]
-mode = "0700"
-
-[bootstrap.directories."~/.local/bin"]
-mode = "0755"
-
-[bootstrap.directories."~/.local/share/last30days/briefings.noindex"]
-mode = "0755"
-os = "macos"
-
-[bootstrap.directories."~/.local/share/last30days/briefings"]
-mode = "0755"
-os = "linux"
-
-[bootstrap.directories."~/.local/state/tailscale"]
-mode = "0700"
-
-[bootstrap.directories."~/.local/state/vercel-board.noindex"]
-mode = "0700"
-os = "macos"
-
-[bootstrap.directories."~/.local/state/vercel-board"]
-mode = "0700"
-os = "linux"
-
-[bootstrap.directories."~/.opencode/bin"]
-mode = "0755"
-
-[bootstrap.directories."~/.zcode"]
-mode = "0755"
-
-[bootstrap.directories."~/.zcode/cli"]
-mode = "0755"
-
-[bootstrap.directories."~/.zcode/v2"]
-mode = "0700"
 
 [tasks.bootstrap]
 description = "Install idempotent native AI harness CLIs and mise's zsh completion stubs"

@@ -1,7 +1,0 @@
-{
-  "name": "mise-npm-install",
-  "private": true,
-  "dependencies": {
-    "zcode-app-cli": "4.2.1-55"
-  }
-}

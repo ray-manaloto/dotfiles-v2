@@ -5,8 +5,10 @@
 # ticked rebase boxes itself (doctor mise-upgrade-no-pr-trigger); an hourly schedule thinned by the
 # MISE_UPGRADE_EVERY_HOURS repository variable; schedules and auto-merge read from tasks/py/mise_upgrade_policy.py;
 # MISE_ENV and MISE_NO_HOOKS on the run steps, read-only access for action updates and the fleet's runner pin.
-# mise-upgrade-report.yml reports failed checks on open pull requests. The mise floor, Workflows write on the
-# App token, repository guard, rebase queue and 90-minute budget come from jdx/mise's dependency-updates.yml.
+# The Ubuntu packages (group apt) also need a mirror: the jobs apt-mirror and apt-digest publish it and commit its
+# digest to the pull request (docs/deps/apt-pins.md). mise-upgrade-report.yml reports failed checks on open pull
+# requests. The mise floor, Workflows write on the App token, repository guard, rebase queue and 90-minute budget
+# come from jdx/mise's dependency-updates.yml.
 name: mise-upgrade
 
 on:
@@ -82,6 +84,10 @@ jobs:
     permissions:
       contents: read
       id-token: write # the keyless App token exchange presents this job's OIDC token
+      issues: read # the snapshot age check reads the snapshot canary's issue
+      actions: read # ... and its newest run
+    outputs:
+      apt-ref: ${{ steps.apt.outputs.ref }}
     env:
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
     steps:
@@ -142,6 +148,12 @@ jobs:
           fi
           mise trust --all
           MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
+          # deps:apt-pin (group apt) runs in the project's .venv and checks Ubuntu's signatures. Without these
+          # packages it fails by itself, so a broken apt source here does not stop the other groups.
+          MISE_YES=1 mise deps uv
+          { sudo apt-get update -o Acquire::Retries=5 &&
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gnupg gpgv ubuntu-keyring; } ||
+            echo "::warning::cannot install gnupg, gpgv and ubuntu-keyring; the apt group may fail"
           # mise drops install directories ahead of its shims from a provider's PATH. Keep the locked uv
           # reachable from a separate directory even with the global config disabled in the upgrade step.
           action_tools="$(mktemp -d)"
@@ -178,10 +190,11 @@ jobs:
           if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
             exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
           fi
-          # heads.tsv: each pull request's head before this run, so the last step can tell which ones it moved.
+          # heads.tsv: each pull request's head before this run, so the arming step can tell which ones it moved. The
+          # branch names tell the policy whether the apt pull request is open.
           gh pr list --state open --limit 100 --json number,headRefName,headRefOid,autoMergeRequest,author,isCrossRepository \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
-                  | select(.author.login == env.APP_LOGIN) | [.number, .headRefOid, (.autoMergeRequest != null)] | @tsv' \
+                  | select(.author.login == env.APP_LOGIN) | [.number, .headRefOid, (.autoMergeRequest != null), .headRefName] | @tsv' \
             > "${RUNNER_TEMP}/heads.tsv"
           awk -F '\t' '$3 == "true" { print $1 }' "${RUNNER_TEMP}/heads.tsv" > "${RUNNER_TEMP}/armed.txt"
           while read -r number; do
@@ -252,12 +265,15 @@ jobs:
             done < "${RUNNER_TEMP}/prs.tsv"
           fi
           if [[ "${GITHUB_EVENT_NAME}" == schedule ]]; then
-            mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups scheduled)
+            mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups scheduled "${RUNNER_TEMP}/heads.tsv")
             if [[ "$(date -u +%d)" == 01 ]]; then
-              mapfile -t -O "${#groups[@]}" groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups monthly)
+              mapfile -t -O "${#groups[@]}" groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups monthly "${RUNNER_TEMP}/heads.tsv")
             fi
           else
-            mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups dispatch "${GROUP}")
+            listed="$(python3 -I -B tasks/py/mise_upgrade_policy.py groups dispatch "${RUNNER_TEMP}/heads.tsv" "${GROUP}")"
+            # Nothing to do when the only group asked for waits for its open pull request; the line above says so.
+            [[ -n "${listed}" ]] || exit "${rc}"
+            mapfile -t groups <<< "${listed}"
           fi
           [[ "${#groups[@]}" -gt 0 ]]
           mise upgrade --pr "${groups[@]}" || rc=1
@@ -323,8 +339,20 @@ jobs:
             # amended commit fails). Someone else's commit on the branch, or an unreadable tip, holds it; mise then
             # leaves the branch alone until its rebase box is ticked.
             if [[ "${verdict}" == arm ]]; then
+              commit="${head}"
+              # The apt pull request has one commit more, the digest from the apt-digest job: made through GitHub's API
+              # (committer web-flow, signed by GitHub) as this App, and on top of mise's own commit, which is then checked like the others.
+              if [[ "${branch}" == mise/upgrade-apt ]]; then
+                commit="$(BRANCH="${branch}" gh api "repos/${GITHUB_REPOSITORY}/commits/${head}" \
+                  --jq 'select(.commit.verification.verified and .committer.login == "web-flow" and (.parents | length) == 1)
+                        | select(.author.login == (env.APP_LOGIN | ltrimstr("app/")) + "[bot]")
+                        | select(any(.commit.message | split("\n")[]; . == "Mise-Upgrade-Fixup: " + env.BRANCH))
+                        | .parents[0].sha' </dev/null 2>/dev/null || true)"
+              fi
               # shellcheck disable=SC2016 # jq variables, not shell
-              if ! owned="$(BRANCH="${branch}" gh api "repos/${GITHUB_REPOSITORY}/commits/${head}" \
+              if [[ -z "${commit}" ]]; then
+                verdict="hold: the branch tip is not the digest commit of this workflow"
+              elif ! owned="$(BRANCH="${branch}" gh api "repos/${GITHUB_REPOSITORY}/commits/${commit}" \
                 --jq '.commit.tree.sha as $t | (.commit.message | split("\n") | map(sub("\\s+$"; ""))) as $l
                       | (.parents | length) == 1
                         and any($l[]; . == "Mise-Upgrade-Branch: " + env.BRANCH)
@@ -342,3 +370,118 @@ jobs:
               gh pr merge --disable-auto "${number}" </dev/null
             fi
           done
+
+      # The apt pull request is red until its mirror exists: `ref` is its head when the Dockerfile still names the mirror
+      # of another snapshot and the tip is mise's own commit, decided as above: the capture runs that commit's code, and
+      # its publish job may write packages. A later run tries again after a failed capture.
+      - name: Does the apt pull request need its mirror
+        id: apt
+        if: ${{ always() && steps.app.outputs.token != '' }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
+        run: |
+          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs
+          # it. Re-run this script without it (`unset` would leave it in this shell's /proc/<pid>/environ, readable by
+          # tool install code as the same user). Partial: the runner process above this step still holds it; only a
+          # job without id-token: write closes that (open, PR #1062).
+          if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
+            exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
+          fi
+          sha="$(gh pr list --state open --head mise/upgrade-apt --json headRefOid,author,isCrossRepository \
+            --jq '.[] | select(.isCrossRepository | not) | select(.author.login == env.APP_LOGIN) | .headRefOid')"
+          [[ -n "${sha}" ]] || exit 0
+          git fetch --quiet --no-tags --depth=1 origin "${sha}"
+          snapshot="$(git show "${sha}:unix/home/.config/mise/assets/container/apt-snapshot.conf" | sed -n 's/^APT::Snapshot "\(.*\)";$/\1/p')"
+          [[ "${snapshot}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]
+          message="$(git log -1 --format=%B "${sha}")"
+          if [[ "$(git cat-file commit "${sha}" | sed '/^$/q' | grep -c '^parent ')" == 1 ]] &&
+            grep -Fxq "Mise-Upgrade-Branch: mise/upgrade-apt" <<< "${message}" &&
+            grep -Fxq "Mise-Upgrade-Tree: $(git rev-parse "${sha}^{tree}")" <<< "${message}" &&
+            ! git grep -q "^ARG APT_MIRROR_IMAGE=.*:${snapshot}@sha256:" "${sha}" -- docker/ubuntu/Dockerfile; then
+            echo "ref=${sha}" >> "${GITHUB_OUTPUT}"
+          fi
+
+      # A snapshot freezes Ubuntu's security fixes, so an old one on main must never pass silently. The task only warns
+      # while snapshot.ubuntu.com itself is down; it reads the indexes, so it runs only when the date is too old.
+      - name: The Ubuntu snapshot is not older than 14 days
+        if: ${{ !cancelled() && steps.app.outputs.token != '' }}
+        env:
+          MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The OIDC request pair mints a fresh App token through the keyless federation; only the App token step needs
+          # it. Re-run this script without it (`unset` would leave it in this shell's /proc/<pid>/environ, readable by
+          # tool install code as the same user). Partial: the runner process above this step still holds it; only a
+          # job without id-token: write closes that (open, PR #1062).
+          if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
+            exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
+          fi
+          python3 -I -B tasks/py/mise_upgrade_policy.py apt-age 14 ||
+            MISE_YES=1 mise run deps:apt-pin --check --fail-on gone --max-snapshot-age 14
+
+  # The only job with packages: write (owner, D287): the run's own token, not the App's, pushes to the private package.
+  # A capture takes about an hour; the other groups wait for it in the queue.
+  apt-mirror:
+    name: Publish the apt mirror
+    needs: upgrade
+    if: ${{ !cancelled() && needs.upgrade.outputs.apt-ref != '' }}
+    permissions:
+      contents: read
+      packages: write # apt-mirror.yml's publish job pushes the mirror into the existing private package
+    uses: $/.github/workflows/apt-mirror.yml
+    with:
+      ref: ${{ needs.upgrade.outputs.apt-ref }}
+
+  # The same workflow file, branch, events and environment as the upgrade job, so the App's federation policy trusts it.
+  # It runs no code of the branch. The API signs the commit and refuses it when the branch has moved; its last line lets
+  # mise replace it with the next update.
+  apt-digest:
+    name: Commit the mirror digest
+    needs: [upgrade, apt-mirror]
+    if: ${{ !cancelled() && needs.apt-mirror.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: mise-upgrade
+    permissions:
+      contents: read
+      id-token: write # the keyless App token exchange presents this job's OIDC token
+    steps:
+      - name: App token
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.MISE_UPGRADE_APP_CLIENT_ID }}
+          permission-contents: write
+
+      - name: Checkout the pull request's head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.upgrade.outputs.apt-ref }}
+          persist-credentials: false
+
+      - name: Commit the digest
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          HEAD: ${{ needs.upgrade.outputs.apt-ref }}
+          DIGEST: ${{ needs.apt-mirror.outputs.digest }}
+        run: |
+          file=docker/ubuntu/Dockerfile
+          snapshot="$(sed -n 's/^APT::Snapshot "\(.*\)";$/\1/p' unix/home/.config/mise/assets/container/apt-snapshot.conf)"
+          [[ "${snapshot}@${DIGEST}" =~ ^[0-9]{8}T[0-9]{6}Z@sha256:[0-9a-f]{64}$ ]]
+          sed -i "s|^\(ARG APT_MIRROR_IMAGE=[^:]*\):.*|\1:${snapshot}@${DIGEST}|" "${file}"
+          [[ "$(git diff --numstat)" == $'1\t1\t'"${file}" ]]
+          base64 -w0 "${file}" > "${RUNNER_TEMP}/contents"
+          # shellcheck disable=SC2016 # GraphQL and jq variables, not shell
+          jq -n --arg file "${file}" --rawfile contents "${RUNNER_TEMP}/contents" '{
+            query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { url } } }",
+            variables: {input: {
+              branch: {repositoryNameWithOwner: env.GITHUB_REPOSITORY, branchName: "mise/upgrade-apt"},
+              expectedHeadOid: env.HEAD,
+              message: {
+                headline: "chore(deps): pin the apt mirror of the new snapshot",
+                body: "Mise-Upgrade-Fixup: mise/upgrade-apt"
+              },
+              fileChanges: {additions: [{path: $file, contents: $contents}]}
+            }}
+          }' | gh api graphql --input -

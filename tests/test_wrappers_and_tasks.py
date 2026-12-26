@@ -1095,24 +1095,32 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
         ),
         encoding="utf-8",
     )
-    (fx_mise / "config.toml").write_text(
-        '[dotfiles]\n"~/.zshenv" = { main_checkout = true }\n'
-        '"~/.config/herdr-app/programs.json" = { main_checkout = true }\n'
-        '"~/.gemini/GEMINI.md" = { mode = "absent" }\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
-    assert doc_mod.check_config_hygiene(fx_repo) == []
-
-    # An `absent` target must NOT satisfy another entry's `source` dependency.
-    (fx_mise / "config.toml").write_text(
+    config = fx_mise / "config.toml"
+    config.write_text(
         '[dotfiles]\n"~/.zshenv" = { main_checkout = true }\n'
         '"~/.config/herdr-app/programs.json" = { main_checkout = true }\n'
         '"~/.gemini/GEMINI.md" = { mode = "absent" }\n'
-        '"~/.gemini/config/AGENTS.md" = { source = "~/.gemini/GEMINI.md" }\n',
+        '"~/.example" = { source = "{{ mise_config_dir }}/assets/example" }\n',
         encoding="utf-8",
     )
+    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
+    (fx_mise / "assets").mkdir()
+    asset = fx_mise / "assets/example"
+    asset.touch()
+    assert any("Phase 1b input" in e for e in doc_mod.check_config_hygiene(fx_repo))
+    (fx_mise / "conf.d").mkdir()
+    fragment = config.rename(fx_mise / "conf.d/dotfiles.toml")
+    config.touch()
+    assert doc_mod.check_config_hygiene(fx_repo) == []
+
+    # An `absent` target must NOT satisfy another entry's `source` dependency.
+    asset.unlink()
+    with fragment.open("a", encoding="utf-8") as stream:
+        stream.write(
+            '"~/.gemini/config/AGENTS.md" = { source = "~/.gemini/GEMINI.md" }\n'
+        )
     absent_dep_errs = doc_mod.check_config_hygiene(fx_repo)
+    assert any("missing source" in e and "assets/example" in e for e in absent_dep_errs)
     assert any("undeclared tilde source" in e for e in absent_dep_errs)
 
     fake_home = tmp_path / "home"
@@ -1516,133 +1524,6 @@ def test_maintenance_daily_scheduled_refuses_an_unprovable_darwin_identity(
     assert not log.exists()
 
 
-def test_agentsview_retention_dry_run_wins_over_apply(tmp_path: Path) -> None:
-    """--apply --dry-run is a preview: the archive is never pruned or compacted."""
-    bin_stub = tmp_path / "bin"
-    bin_stub.mkdir()
-    log = tmp_path / "agentsview.log"
-    av = _make_stub(bin_stub, "agentsview", f'printf "%s\\n" "$*" >> "{log}"\n')
-    _make_stub(bin_stub, "mise", f'echo "{av}"')
-    home = tmp_path / "home"
-    home.mkdir()
-    proc = subprocess.run(
-        ["bash", str(MISE_TASKS_DIR / "maintenance" / "agentsview-retention")],
-        env={
-            "HOME": str(home),
-            "PATH": f"{bin_stub}:/usr/bin:/bin",
-            "usage_apply": "true",
-            "usage_dry_run": "true",
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stderr
-    runs = [
-        line
-        for line in log.read_text(encoding="utf-8").splitlines()
-        if line.startswith(("session prune", "db compact"))
-    ]
-    assert runs and all("--dry-run" in line for line in runs)
-    assert not any("--yes" in line for line in runs)
-
-
-def _run_retention_with_owner_daemon(
-    tmp_path: Path, today: str, **flags: str
-) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    """Run the retention task against a stub agentsview whose daemon owns the archive."""
-    bin_stub = tmp_path / "bin"
-    bin_stub.mkdir()
-    log = tmp_path / "agentsview.log"
-    av = _make_stub(
-        bin_stub,
-        "agentsview",
-        f'printf "%s\\n" "$*" >> "{log}"\n'
-        'case "$*" in\n'
-        '"daemon status") printf "agentsview running\\n  pid:     4242\\n" ;;\n'
-        '"session list"*) echo \'{"total": 7}\' ;;\n'
-        '"session prune"*) echo "fatal: refusing to write directly" >&2; exit 1 ;;\n'
-        "esac\n",
-    )
-    _make_stub(bin_stub, "mise", f'echo "{av}"')
-    # Pin "today" so the deferral date in the task never makes these cases rot.
-    _make_stub(
-        bin_stub,
-        "date",
-        f'if [[ "$*" == "+%Y-%m-%d" ]]; then echo "{today}"; else exec /bin/date "$@"; fi',
-    )
-    home = tmp_path / "home"
-    home.mkdir()
-    proc = subprocess.run(
-        ["bash", str(MISE_TASKS_DIR / "maintenance" / "agentsview-retention")],
-        env={"HOME": str(home), "PATH": f"{bin_stub}:/usr/bin:/bin", **flags},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return proc, log.read_text(encoding="utf-8").splitlines()
-
-
-def test_agentsview_retention_defers_while_a_daemon_owns_the_archive(
-    tmp_path: Path,
-) -> None:
-    """An applying run never writes past the owning daemon; inside the deferral it says so and passes."""
-    proc, calls = _run_retention_with_owner_daemon(
-        tmp_path, "2000-01-01", usage_apply="true"
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert "BLOCKED: agentsview-retention" in proc.stdout
-    assert "pid 4242" in proc.stdout
-    assert "DEFERRED until" in proc.stdout
-    assert not any(c.startswith(("session prune", "db compact")) for c in calls), calls
-
-
-def test_agentsview_retention_fails_once_the_deferral_has_ended(
-    tmp_path: Path,
-) -> None:
-    """After the declared date the blocked prune is a failure again, still without a write."""
-    proc, calls = _run_retention_with_owner_daemon(
-        tmp_path, "9999-12-31", usage_apply="true"
-    )
-    assert proc.returncode == 1
-    assert "BLOCKED: agentsview-retention" in proc.stdout
-    assert "DEFERRED" not in proc.stdout
-    assert "deferral for a daemon-owned archive ended" in proc.stderr
-    assert not any(c.startswith(("session prune", "db compact")) for c in calls), calls
-
-
-def test_agentsview_retention_fails_when_a_stopped_daemon_owns_the_archive_again(
-    tmp_path: Path,
-) -> None:
-    """The deliberate stop-prune-restart run never reports a deferral as success."""
-    proc, calls = _run_retention_with_owner_daemon(
-        tmp_path, "2000-01-01", usage_apply="true", usage_daemon_stopped="true"
-    )
-    assert proc.returncode == 1
-    assert "DEFERRED" not in proc.stdout
-    assert "owns the archive again" in proc.stderr
-    assert not any(c.startswith(("session prune", "db compact")) for c in calls), calls
-
-
-def test_agentsview_retention_preview_reads_through_the_owning_daemon(
-    tmp_path: Path,
-) -> None:
-    """A preview never calls prune (it is refused too); it reports the daemon-side estimates."""
-    proc, calls = _run_retention_with_owner_daemon(
-        tmp_path, "9999-12-31", usage_dry_run="true", usage_apply="true"
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert "BLOCKED: agentsview-retention" in proc.stdout
-    if shutil.which("jq", path="/usr/bin:/bin"):
-        assert "estimate: 7 sessions were last active before" in proc.stdout
-        assert any(c.startswith("session list --date-to ") for c in calls), calls
-    else:
-        assert "estimate: unavailable" in proc.stdout
-    assert "db compact --dry-run" in calls
-    assert not any(c.startswith("session prune") for c in calls), calls
-    assert not any("--yes" in c for c in calls), calls
-
-
 def test_host_reclaim_all_rejects_enforce_cap_without_scheduled(
     tmp_path: Path,
 ) -> None:
@@ -1677,7 +1558,7 @@ def test_maintenance_daily_scheduled_applies_all_leaves(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune --apply" in lines
-    assert "run maintenance:agentsview-retention --apply" in lines
+    assert "run agentsview:maintenance --scheduled" in lines
     assert [line for line in lines if "host:lock-reap" in line] == [
         "run host:lock-reap"
     ]
@@ -1722,7 +1603,7 @@ def test_maintenance_daily_records_a_failed_leaf_and_runs_the_rest(
     proc = _run_daily(bin_stub, home, {})
     assert proc.returncode == 1
     lines = log.read_text(encoding="utf-8").splitlines()
-    assert "run maintenance:agentsview-retention --apply" in lines
+    assert "run agentsview:maintenance --scheduled" in lines
     assert "run gh:login-check" in lines
     record = json.loads(
         (home / ".local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl")
@@ -1755,7 +1636,7 @@ def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
     assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune" in lines
-    assert "run maintenance:agentsview-retention" in lines
+    assert "run agentsview:maintenance" in lines
     assert [line for line in lines if "host:lock-reap" in line] == [
         "run host:lock-reap --check"
     ]

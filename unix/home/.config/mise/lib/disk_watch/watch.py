@@ -466,7 +466,8 @@ def roots(home: Path | None = None) -> list[Path]:
         "Library/Caches",
         ".local/share",
         ".local/state",
-        "Library/Containers",
+        # Only Docker's: the rest is other apps' private data, and reading it makes macOS warn about monit (#1485).
+        "Library/Containers/com.docker.docker",
         ".tart",
         ".codex",
         ".agentsview",
@@ -535,7 +536,11 @@ def biggest(root: Path, seconds: float) -> tuple[str, bool]:
     Docker.raw and Tart disks show their real use)."""
     if not root.is_dir():
         return f"== {root}: not a folder\n", False
-    out, stopped, problem = bounded(["du", "-x", "-k", "-d", "2", str(root)], seconds)
+    # Apple's own caches include media data: reading it opens a macOS permission dialog for monit (#1485).
+    skip = ["-I", "com.apple.*"] if root.parts[-2:] == ("Library", "Caches") else []
+    out, stopped, problem = bounded(
+        ["du", "-x", "-k", *skip, "-d", "2", str(root)], seconds
+    )
     return section(str(root), problem) + "".join(
         f"{line}\n" for line in ranked_du(out)
     ), stopped

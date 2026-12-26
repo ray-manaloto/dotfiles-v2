@@ -12,7 +12,9 @@ CONFIG = '[dotfiles]\n"~/.local/bin/vb" = { source = "x", main_checkout = true }
 def _repo(tmp_path: Path, script: str | None, config: str = CONFIG) -> Path:
     cfg = tmp_path / "unix/home/.config/mise"
     cfg.mkdir(parents=True)
-    (cfg / "config.toml").write_text(config, encoding="utf-8")
+    (cfg / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (cfg / "conf.d").mkdir()
+    (cfg / "conf.d/dotfiles.toml").write_text(config, encoding="utf-8")
     hub = tmp_path / "tasks/hub"
     hub.mkdir(parents=True)
     if script is not None:

@@ -17,6 +17,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from tasks_py_loader import load_module
 
 ROOT = Path(__file__).resolve().parents[1]
 MISE = "unix/home/.config/mise"
@@ -77,6 +78,17 @@ def test_phase1b_copies_the_config_layers_and_locks_the_run_reads() -> None:
     assert any(f.startswith("locks/") for f in copied)
     # The RUN chmods mise*.lock and locks/ and runs the bootstrap task.
     assert "chmod 0644 /tmp/phase1b/mise*.lock" in DOCKERFILE
+
+
+def test_phase1b_sync_inputs() -> None:
+    sync = load_module("lockstep_sync")
+    image = load_module("image_inputs")
+    inputs = sync.image_inputs(DOCKERFILE, "docker/ubuntu/Dockerfile")
+    assert inputs is not None
+    for path in ("config.toml", "mise.lock", "mise.container.lock"):
+        assert any(image.covers(src, f"{MISE}/{path}") for src in inputs), path
+    for path in ("conf.d/dotfiles.toml", "data/models.json"):
+        assert not any(image.covers(src, f"{MISE}/{path}") for src in inputs), path
 
 
 def test_phase1b_copies_every_task_the_install_and_bootstrap_run() -> None:

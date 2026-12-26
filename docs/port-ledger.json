@@ -123,9 +123,9 @@
         "sha": null
       },
       "status": "ported",
-      "location": ".github/workflows/apt-bump.yml",
+      "location": ".github/workflows/mise-upgrade.yml",
       "slug": null,
-      "notes": "Delivered: daily cron (line 19), snapshot-age freshness check (line 77) and per-group bump PRs for llvm and ubuntu (line 93). The liveness standing issue is tracked separately in apt-liveness-standing-issue.",
+      "notes": "Delivered: the apt group of mise upgrade --pr (APT_EVERY_DAYS in tasks/py/mise_upgrade_policy.py), the mirror and digest jobs and the 14-day snapshot check. The liveness standing issue is tracked separately in apt-liveness-standing-issue.",
       "verified": "2026-12-01"
     },
     {

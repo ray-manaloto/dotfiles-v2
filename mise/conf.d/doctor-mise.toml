@@ -184,7 +184,7 @@ hint = "Run `bash ~/.config/mise/tasks/host/mise-install` (sudo) so /usr/local/b
 description = "mise configs and programs.json pass canonical registry, prerelease, wrapper, and [dotfiles] traversal hygiene checks"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py config-hygiene"
-hint = "Check `unix/home/.config/mise/config*.toml` and `unix/home/.config/herdr-app/programs.json` against Tier 1/2 hygiene rules. Details: `mise run doctor:explain config-hygiene`."
+hint = "Check `unix/home/.config/mise/{config*.toml,conf.d/}` and `unix/home/.config/herdr-app/programs.json` against Tier 1/2 hygiene rules. Details: `mise run doctor:explain config-hygiene`."
 
 [doctor.checks.mise-task-validate]
 description = "All mise tasks validate cleanly"
