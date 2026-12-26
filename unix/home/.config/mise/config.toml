@@ -94,6 +94,7 @@ packslip = { version = "1.12.1", minimum_release_age = "0s" }
 pinact = "5.0.2"
 "pypi:gcovr" = { version = "8.9", python = "3.14" }
 "pypi:google-colab-cli" = { version = "0.8.1", python = "3.13" }
+"pypi:graphifyy" = { version = "0.9.133", python = "3.14" }
 "pypi:modal" = { version = "1.7.1", python = "3.13" }
 "pypi:oci-cli" = { version = "3.99.0", python = "3.13" }
 # swig 4.x is SWIG_EXECUTABLE of the clang-p2996 darwin lldb Python build; declared so `mise prune` keeps it.

@@ -1343,6 +1343,15 @@ uv = { path = "locks/pypi-google-colab-cli/0.8.1~42ecaac5", digest = "sha256:a27
 [tools."pypi:google-colab-cli".options]
 python = "3.13"
 
+[[tools."pypi:graphifyy"]]
+version = "0.9.133"
+backend = "pypi:graphifyy"
+specifiers = ["0.9.133"]
+uv = { path = "locks/pypi-graphifyy/0.9.133~0cfd6f1a", digest = "sha256:096dc6ebc9340830abb43772a70c230b6927f634f9df8e190d0245a188fa6e1c" }
+
+[tools."pypi:graphifyy".options]
+python = "3.14"
+
 [[tools."pypi:kaggle"]]
 version = "2.2.5"
 backend = "pypi:kaggle"
