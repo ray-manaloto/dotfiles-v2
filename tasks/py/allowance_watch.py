@@ -67,6 +67,11 @@ def read() -> dict[str, dict]:
     return found
 
 
+def counted(new: dict) -> bool:
+    """Whether this is a reading of the allowance, and not just a count of saved resets."""
+    return new["left"] is not None or new["answer"] == "no"
+
+
 def when(iso: str) -> str:
     return f"{datetime.fromisoformat(iso).astimezone():%a %d %b %H:%M}"
 
@@ -120,7 +125,8 @@ def store(old: dict | None, new: dict, told: list[str]) -> dict:
     held = set(changes(old, new)) - set(told)
     old = old or {"out": False, "low": {}, "saved": 0, "warned": None, "seen": 0}
     low = dict(old["low"])
-    for label, left in ({} if SILENT in held else new["weekly"]).items():
+    odd = held & {"ran out", "is back", SILENT}
+    for label, left in ({} if odd else new["weekly"]).items():
         # Only the window that was refilled starts again.
         if label not in low or left < low[label] or left - low[label] >= RISE:
             low[label] = left
@@ -128,14 +134,13 @@ def store(old: dict | None, new: dict, told: list[str]) -> dict:
     if "has a saved reset that expires soon" in told:
         warned = datetime.fromisoformat(new["expires"]).timestamp()
     out = new["answer"] == "no" or (old["out"] and new["answer"] != "yes")
-    counted = isinstance(new["saved"], int) and "got a saved reset" not in held
-    numbers = new["left"] is not None or new["answer"] == "no"
+    gift = isinstance(new["saved"], int) and "got a saved reset" not in held
     return {
         "out": old["out"] if held & {"ran out", "is back"} else out,
         "low": low,
-        "saved": new["saved"] if counted else old["saved"],
+        "saved": new["saved"] if gift else old["saved"],
         "warned": warned,
-        "seen": time.time() if numbers else old["seen"],
+        "seen": time.time() if counted(new) else old["seen"],
     }
 
 
@@ -190,7 +195,7 @@ def check(
         except (OSError, ValueError, LookupError, subprocess.SubprocessError) as exc:
             sys.stderr.write(f"allowance-watch: no reading: {type(exc).__name__}\n")
             now = {}
-        ais, found = state["ais"], bool(now)
+        ais, found = state["ais"], any(map(counted, now.values()))
         told = {name: changes(ais.get(name), new) for name, new in now.items()}
         if any(told.values()):
             sleep(CONFIRM_SECONDS)

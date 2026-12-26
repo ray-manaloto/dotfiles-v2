@@ -133,6 +133,7 @@ def test_claude_credit_counts_each_grant_until_it_expires(tmp_path, monkeypatch)
         '{"reading": null}',
         '{"reading": {"read_at": "2031-01-05T10:00:00Z"}}',
         openai_file(total_usd=None),
+        openai_file(total_usd="nan"),
         openai_file(read_at="soon"),
         openai_file(read_at="2031-01-03T11:00:00Z"),  # 49 hours old
         openai_file(read_at="2031-02-05T10:00:00Z"),  # from the future

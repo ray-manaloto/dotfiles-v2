@@ -237,6 +237,13 @@ def test_a_change_only_the_second_reading_shows_holds_back_no_other(watch):
     assert watch(reading("yes", 90, 2), reading("yes", 90, 2))[0] == ["was refilled"]
 
 
+def test_an_odd_second_reading_leaves_the_lowest_percentage_alone(watch):
+    watch(reading("yes", 50, 0))
+    told = watch(reading("yes", 50, 1), reading("no", 0, 1))[0]
+    assert told == ["got a saved reset"]
+    assert watch(reading("yes", 50, 1)) == ([], [])  # nothing was refilled
+
+
 def test_a_saved_reset_counts_without_a_percentage(watch, monkeypatch):
     quota = {
         "probe_ok": True, "age_seconds": 0, "percent_left": None, "can_review": "unknown", "group": None, "saved_resets": 1,
@@ -248,11 +255,13 @@ def test_a_saved_reset_counts_without_a_percentage(watch, monkeypatch):
     monkeypatch.setattr(aw.subprocess, "run", lambda *_a, **_kw: done)
     watch(reading("yes", 50, 0))
     path = aw.tell_owner.notices() / "allowance.json"
-    seen = json.loads(path.read_text())["ais"]["codex"]["seen"]
-    told, sent = watch(aw.read(), aw.read())
+    before = json.loads(path.read_text())
+    told, sent = watch(aw.read(), aw.read(), rc=1)
     assert told == ["got a saved reset"] and sent == ["codex got a saved reset."]
     # It is no reading of the allowance: the doctor row still notices that those are missing.
-    assert json.loads(path.read_text())["ais"]["codex"]["seen"] == seen
+    after = json.loads(path.read_text())
+    assert after["last"] == before["last"]
+    assert after["ais"]["codex"]["seen"] == before["ais"]["codex"]["seen"]
 
 
 def test_wait_ends_at_the_next_allowance_event(capsys):

@@ -56,7 +56,7 @@ def read_credit(
         ]
     else:
         grants = [(reading["next_expiry_usd"], reading["next_expiry_at"])]
-    left = float(reading["total_usd"])
+    left = reading["total_usd"] + 0.0  # a text here raises
     ahead: list[tuple[datetime, float, str]] = []
     for usd, at in grants:
         if not at:
@@ -65,7 +65,8 @@ def read_credit(
         if expires is None:
             raise ValueError("unreadable expiry")
         if expires <= now:
-            left -= usd  # expired since the reading
+            # OpenAI names a day without an hour: its credit stops counting when that day begins.
+            left -= usd
         elif usd > 0:
             ahead.append((expires, float(usd), at))
     left = round(max(left, 0.0), 2)

@@ -137,7 +137,8 @@ runs on other hosts. Bound those with each provider's project budget or spend li
 `mise run env:quota` shows the Anthropic and OpenAI credit in a list of its own (`credits` in `--json`), from the two files
 that the daily job writes. It never opens a browser, and never adds a credit to a subscription. *Usable* is the smaller of
 the credit left and what our monthly cap leaves; both are shown. A reading older than 48 hours, or none, is unknown, so
-every machine but the Mac host shows unknown. What was spent after the reading is not subtracted: look at its age.
+every machine but the Mac host shows unknown. OpenAI names the day of an expiry, not the hour, so that credit stops counting
+when the day begins (UTC). What was spent after the reading is not subtracted: look at its age.
 
 ## Notes
 
