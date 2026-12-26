@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -129,6 +130,7 @@ def test_a_ticked_rebase_box_is_read_in_both_places(
     tmp_path, body, author, comment, redone, code
 ):
     """mise 2026.12.16 moved the box from the description to a comment by the App; the groups run either way."""
+    (tmp_path / "heads.tsv").write_text("")
     root = Path(__file__).resolve().parents[1]
     workflow = yaml.safe_load((root / ".github/workflows/mise-upgrade.yml").read_text())
     script = next(
@@ -350,3 +352,90 @@ def test_uv_lock_majors_hold_the_python_group_and_minors_arm_it():
     assert policy.automerge("mise/upgrade-python", "", major, ["uv.lock"]).startswith(
         "hold: major uv.lock update pydantic 2.14.4 -> 3.0.0"
     )
+
+
+APT_DIFF = """diff --git a/docker/ubuntu/Dockerfile b/docker/ubuntu/Dockerfile
+--- a/docker/ubuntu/Dockerfile
++++ b/docker/ubuntu/Dockerfile
+@@ -1 +1 @@
+-ARG APT_MIRROR_IMAGE=ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:20261201T192657Z@sha256:{a}
++ARG APT_MIRROR_IMAGE=ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:20261225T052747Z@sha256:{b}
+diff --git a/unix/home/.config/mise/config.container.toml b/unix/home/.config/mise/config.container.toml
+--- a/unix/home/.config/mise/config.container.toml
++++ b/unix/home/.config/mise/config.container.toml
+@@ -9 +9,2 @@ APT::Snapshot context
+-"apt:sudo" = "1.9.17p2-7ubuntu5"
++"apt:sudo:amd64" = {{ version = "1.9.17p2-7ubuntu5.1", os = "linux/x64" }}
++"apt:sudo:arm64" = {{ version = "1.9.17p2-7ubuntu5", os = "linux/arm64" }}
+diff --git a/{conf} b/{conf}
+--- a/{conf}
++++ b/{conf}
+@@ -3 +3 @@
+-APT::Snapshot "20261201T192657Z";
++APT::Snapshot "20261225T052747Z";
+""".format(a="a" * 64, b="b" * 64, conf=policy.APT_SNAPSHOT)
+APT_PATHS = [
+    policy.APT_DOCKERFILE,
+    "unix/home/.config/mise/config.container.toml",
+    policy.APT_SNAPSHOT,
+]
+
+
+def test_only_the_apt_group_may_merge_the_dockerfile_and_only_its_own_lines():
+    """D287: the right to merge a mirror digest belongs to this group alone, and to nothing else in those files."""
+
+    def verdict(group="apt", diff=APT_DIFF, paths=APT_PATHS):
+        return policy.automerge(f"mise/upgrade-{group}", "", diff, paths)
+
+    assert verdict() == "arm"
+    for group in policy.SCHEDULED + policy.MONTHLY + policy.HELD:
+        if group != "apt":
+            assert verdict(group).startswith("hold: "), group
+    assert (
+        verdict(paths=APT_PATHS[1:]) == "hold: waits for the digest of its apt mirror"
+    )
+    assert "D198" in verdict(paths=[*APT_PATHS, "uv.lock"])
+    assert verdict(diff="").startswith("hold: ")
+    for line in (
+        "+RUN curl https://example.com",
+        "+++ RUN true",
+        "--- old",
+        '+ruff = "1"',
+        "+ARG APT_MIRROR_IMAGE=ghcr.io/someone/else:20261225T052747Z@sha256:"
+        + "b" * 64,
+        '+"apt:curl" = "latest" # "',
+    ):
+        assert verdict(diff=APT_DIFF + line + "\n").startswith("hold: not an apt"), line
+
+
+@pytest.mark.parametrize(
+    ("days", "heads", "argv", "runs"),
+    [
+        (2, "", ["scheduled"], True),
+        (0, "", ["scheduled"], False),
+        (0, "", ["dispatch"], True),
+        (2, "7\tabc\tfalse\tmise/upgrade-apt\n", ["scheduled"], False),
+        (2, "7\tabc\tfalse\tmise/upgrade-apt\n", ["dispatch", "apt"], False),
+        (2, "7\tabc\tfalse\tmise/upgrade-tools\n", ["scheduled"], True),
+    ],
+)
+def test_the_apt_group_waits_for_its_interval_and_its_open_pull_request(
+    tmp_path, monkeypatch, capsys, days, heads, argv, runs
+):
+    monkeypatch.setattr(policy, "snapshot_days", lambda: days)
+    (tmp_path / "heads.tsv").write_text(heads)
+    assert policy.main(["groups", argv[0], str(tmp_path / "heads.tsv"), *argv[1:]]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert ("--group=apt" in out) is runs
+    assert ("--group=tools" in out) is (argv[1:] == [])
+
+
+def test_the_snapshot_age_is_read_from_its_file(tmp_path):
+    conf = tmp_path / policy.APT_SNAPSHOT
+    conf.parent.mkdir(parents=True)
+    stamp = datetime.now(UTC) - timedelta(days=15)
+    conf.write_text(f'// x\nAPT::Snapshot "{stamp:%Y%m%dT%H%M%SZ}";\n')
+    assert 14.9 < policy.snapshot_days(tmp_path) < 15.1
+    conf.write_text("nothing\n")
+    with pytest.raises(ValueError, match="no APT::Snapshot"):
+        policy.snapshot_days(tmp_path)

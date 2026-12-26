@@ -4,7 +4,9 @@ The groups themselves live in the root mise.toml. This file is the one place tha
 its pull request may merge itself; the workflow reads it, and the `upgrade-prs-groups` doctor check fails when a
 group in mise.toml is missing here or listed twice. Stdlib only: the workflow runs it before any tool is installed.
 
-  mise_upgrade_policy.py groups <scheduled|monthly|dispatch> [GLOB]   print `--group` arguments, one per line
+  mise_upgrade_policy.py groups <scheduled|monthly|dispatch> HEADS [GLOB]   print `--group` arguments, one per line;
+                                                           HEADS lists the open pull requests, one per line
+  mise_upgrade_policy.py apt-age DAYS                      exit 1 when APT::Snapshot is older than DAYS days
   mise_upgrade_policy.py automerge BRANCH DIFF PATHS < PR_BODY    print `arm` or `hold: <reason>`
   mise_upgrade_policy.py check MISE_TOML [WORKFLOW]               exit 1 when the lists, mise.toml and the workflow disagree
   mise_upgrade_policy.py rebase-ticked < PR_BODY_AND_COMMENTS          exit 0 when a rebase box in it is ticked
@@ -16,8 +18,11 @@ import fnmatch
 import re
 import sys
 import tomllib
+from datetime import UTC, datetime
+from pathlib import Path
 
 BRANCH_PREFIX = "mise/upgrade-"
+ROOT = Path(__file__).resolve().parents[2]
 
 # Runs on every scheduled run: hourly, or every MISE_UPGRADE_EVERY_HOURS hours (the workflow's gate job).
 # A group's pull request arms only when it is not in NO_AUTOMERGE and changes nothing outside VERSION_FILES.
@@ -33,7 +38,11 @@ SCHEDULED = [
     "gha-runner",
     "images",
     "apm-catalog",
+    "apt",
 ]
+# The Ubuntu packages may move once in this many days, counted from the snapshot date on main (owner, D287: "make it
+# configurable, default to daily"). To change it, change this number; above 12 the workflow's 14-day check turns red.
+APT_EVERY_DAYS = 1
 # Runs on the 1st: every codex-marketplaces bump re-prompts Codex hook approval for the whole plugin.
 MONTHLY = ["codex-marketplaces"]
 # Never scheduled: the owner dispatches the workflow with the group name (docs/deps/upgrade-prs.md).
@@ -70,6 +79,22 @@ VERSION_FILES = [
     "tasks/doctor/.deps/bun.lock",
     "uv.lock",
 ]
+
+# The one exception to VERSION_FILES (owner, D287): an `apt` pull request also changes the snapshot date and the
+# Dockerfile, and merges itself when every changed line is an Ubuntu pin, that date or the mirror digest.
+APT_DOCKERFILE = "docker/ubuntu/Dockerfile"
+APT_SNAPSHOT = "unix/home/.config/mise/assets/container/apt-snapshot.conf"
+APT_FILES = [
+    "unix/home/.config/mise/config.container.toml",
+    "unix/home/.config/mise/config.container-cpp.toml",
+    APT_SNAPSHOT,
+    APT_DOCKERFILE,
+]
+_APT_LINE = re.compile(
+    r'"apt:[^"]+" = (?:"[^"]+"|\{ version = "[^"]+", os = "linux/(?:x64|arm64)" \})'
+    r'|APT::Snapshot "\d{8}T\d{6}Z";'
+    r"|ARG APT_MIRROR_IMAGE=ghcr\.io/ray-manaloto/dotfiles-v2-apt-mirror:\d{8}T\d{6}Z@sha256:[0-9a-f]{64}"
+)
 
 # `pr:ship` asks a second AI only for these (tasks/py/prepush_review.py). The five D198 groups, in this order: permissions and
 # harness settings; guards and hooks; secrets; the PR workflow and CI files; the machine sync. Docs and tests are left out. A
@@ -115,6 +140,25 @@ RISKY_FILES = [
 ]
 
 _ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|", re.M)
+
+
+def snapshot_days(root=ROOT):
+    """The age of APT::Snapshot in days."""
+    text = (root / APT_SNAPSHOT).read_text(encoding="utf-8")
+    match = re.search(r'^APT::Snapshot "(\d{8}T\d{6})Z";$', text, re.M)
+    if not match:
+        raise ValueError(f"{APT_SNAPSHOT} has no APT::Snapshot line")
+    stamp = datetime.strptime(match.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=UTC)
+    return (datetime.now(UTC) - stamp).total_seconds() / 86400
+
+
+def apt_waits(schedule, heads):
+    """Why the apt group does not run now, or None. An open pull request keeps its date and its mirror."""
+    if f"{BRANCH_PREFIX}apt" in heads.split():
+        return "its pull request is open (tick its rebase box to redo it)"
+    if schedule == "scheduled" and snapshot_days() < APT_EVERY_DAYS:
+        return f"APT::Snapshot is younger than {APT_EVERY_DAYS} days"
+    return None
 
 
 def schedule_groups(schedule, pattern=None):
@@ -215,6 +259,26 @@ def risky(paths):
     return [p for p in paths if any(fnmatch.fnmatchcase(p, x) for x in RISKY_FILES)]
 
 
+def apt_verdict(diff, paths):
+    """`arm` only for a diff that changes nothing but Ubuntu pins, the snapshot date and the mirror digest."""
+    held = [path for path in paths if path not in APT_FILES]
+    if held:
+        return f"hold: needs a person's yes (D198): {', '.join(held[:3])}"
+    if APT_DOCKERFILE not in paths:
+        return "hold: waits for the digest of its apt mirror"
+    in_hunk, seen = False, False
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line.startswith(("+", "-")):
+            seen = True
+            if not _APT_LINE.fullmatch(line[1:]):
+                return f"hold: not an apt pin, snapshot or mirror line: {line[:80]}"
+    return "arm" if seen else "hold: the diff has no changed line"
+
+
 def automerge(branch, body, diff, paths):
     if not branch.startswith(BRANCH_PREFIX):
         return f"hold: {branch} is not a mise upgrade branch"
@@ -227,6 +291,8 @@ def automerge(branch, body, diff, paths):
         return f"hold: {NO_AUTOMERGE[group]}"
     if not paths:
         return "hold: the list of changed files is empty"
+    if group == "apt":
+        return apt_verdict(diff, paths)
     held = needs_yes(paths)
     if held:
         more = f" and {len(held) - 3} more" if len(held) > 3 else ""
@@ -302,10 +368,18 @@ def check(mise_toml, workflow=None):
 
 def main(argv):
     try:
-        if argv[:1] == ["groups"] and len(argv) in (2, 3):
-            for name in schedule_groups(argv[1], argv[2] if len(argv) == 3 else None):
+        if argv[:1] == ["groups"] and len(argv) in (3, 4):
+            names = schedule_groups(argv[1], argv[3] if len(argv) == 4 else None)
+            if "apt" in names:
+                waits = apt_waits(argv[1], Path(argv[2]).read_text(encoding="utf-8"))
+                if waits:
+                    print(f"apt does not run: {waits}", file=sys.stderr)
+                    names = [name for name in names if name != "apt"]
+            for name in names:
                 print(f"--group={name}")
             return 0
+        if argv[:1] == ["apt-age"] and len(argv) == 2:
+            return 1 if snapshot_days() > int(argv[1]) else 0
         if argv[:1] == ["automerge"] and len(argv) == 4:
             with open(argv[2], encoding="utf-8") as handle:
                 diff = handle.read()

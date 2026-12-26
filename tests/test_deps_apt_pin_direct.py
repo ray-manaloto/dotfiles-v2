@@ -212,10 +212,6 @@ UBUNTU_SUITES = {
 def make_repo(tmp_path: Path, *, snapshot: str = SNAP_OLD) -> Path:
     mise = tmp_path / "repo" / "unix" / "home" / ".config" / "mise"
     (mise / "assets" / "container").mkdir(parents=True)
-    (tmp_path / "repo" / "docker" / "ubuntu").mkdir(parents=True)
-    (tmp_path / "repo" / "docker" / "ubuntu" / "Dockerfile").write_text(
-        "FROM ubuntu:26.10@sha256:" + "a" * 64 + "\n", encoding="utf-8"
-    )
     (mise / "config.container.toml").write_text(CONFIG, encoding="utf-8")
     (mise / "config.container-cpp.toml").write_text(CONFIG_CPP, encoding="utf-8")
     (tmp_path / "repo" / SNAPSHOT_REL).write_text(
@@ -575,6 +571,11 @@ def test_cli_flags_json_and_container_rejects_group(
         and resp.group == AptPinGroupSelector.LLVM
     )
     assert {i.group.value for i in resp.items if i.group} == {"llvm"}
+    # The container resolver reads its image from the Dockerfile; the direct one works without it.
+    (repo / "docker" / "ubuntu").mkdir(parents=True)
+    (repo / "docker" / "ubuntu" / "Dockerfile").write_text(
+        "FROM ubuntu:26.10@sha256:" + "a" * 64 + "\n", encoding="utf-8"
+    )
     rc = cli_main(
         [
             "--repo",

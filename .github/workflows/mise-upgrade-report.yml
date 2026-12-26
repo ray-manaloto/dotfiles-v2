@@ -44,13 +44,13 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # jq string interpolation and Markdown backticks, not shell
           # Only the mise-upgrade App's own pull requests from this repository (a fork's branch name is its author's text).
-          gh pr list --state open --limit 100 --app ray-manaloto-mise-upgrade --json number,headRefName,url,statusCheckRollup,isCrossRepository \
+          gh pr list --state open --limit 100 --app ray-manaloto-mise-upgrade --json number,headRefName,url,createdAt,statusCheckRollup,isCrossRepository \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
-                  | {n: .number, b: .headRefName, u: .url,
+                  | {n: .number, b: .headRefName, u: .url, d: ((now - (.createdAt | fromdate)) / 86400 | floor),
                     f: [.statusCheckRollup[]? | select((.conclusion // .state) | IN("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"))
                         | "\(.name // .context) \(.detailsUrl // .targetUrl)"]}
                   | select(.f | length > 0)
-                  | "- #\(.n) `\(.b)`\n" + (.f | map("  - " + .) | join("\n"))' > failed.md
+                  | "- #\(.n) `\(.b)`, open for \(.d) days\n" + (.f | map("  - " + .) | join("\n"))' > failed.md
           # The latest run whose upgrade job ran, or whose cadence gate failed (a bad MISE_UPGRADE_EVERY_HOURS stops
           # every run), decides: an hourly run the gate skipped (its run still ends success) or one a newer run
           # replaced says nothing about the groups, so it neither raises nor clears it.
@@ -65,7 +65,7 @@ jobs:
             conclusion="${job%%$'\t'*}"
             [[ -z "${job}" || "${conclusion}" == skipped || "${conclusion}" == cancelled ]] && continue
             if [[ "${conclusion}" != success ]]; then
-              echo "- the latest mise-upgrade run ended ${conclusion}: one or more groups opened no pull request (${job#*$'\t'})" >> failed.md
+              echo "- the latest mise-upgrade run ended ${conclusion}: a group opened no pull request, or the Ubuntu snapshot is over 14 days old (${job#*$'\t'})" >> failed.md
             fi
             break
           done < runs.txt
