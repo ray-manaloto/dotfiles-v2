@@ -5,6 +5,7 @@ codex-doctor: auth/auth.credentials=fail, websocket/network.websocket_reachabili
 opencode-config: no-config-document
 agy-plugins: plugin.json=error
 agy-plugin-source: code-review=from-claude-code
+agy-login: empty-output
 dcg-opencode: opencode_plugin=error
 apm-doctor: network=[x]
 aube-doctor: empty-output

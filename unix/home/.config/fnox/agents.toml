@@ -35,7 +35,7 @@ CLAUDE_CODE_OAUTH_TOKEN = { provider = "doppler_agent_containers", value = "CLAU
 # agy's file-storage login (JSON with a refresh token). Guests copy it once into a writable 0600 file and
 # agy refreshes it there. Lead-launched interactive agy tabs use this owner login under D18.
 # Headless agy -p and agy acp mapper or judge loops remain prohibited.
-AGY_OAUTH_TOKEN_JSON = { provider = "doppler_agent_containers", value = "AGY_OAUTH_TOKEN_JSON", env = false, if_missing = "ignore" }
+AGY_OAUTH_TOKEN_JSON = { provider = "doppler_agent_containers", value = "AGY_OAUTH_TOKEN_JSON", env = false }
 # Leak-gate patterns (one regex per line): owner-private names that must never be committed. Every
 # registered guest gets it as private-patterns; guest shells link ~/.config/agents/private-patterns.txt to it.
 PRIVATE_PATTERNS_TXT = { provider = "doppler_agent_containers", value = "PRIVATE_PATTERNS_TXT", env = false }
