@@ -13,12 +13,14 @@ with the stored reading. Reset times are shown but never compared: on an unused 
 | was refilled (a weekly percentage rose by 10 points or more above its lowest value) | yes | no |
 
 - After a change it waits 2 minutes and reads again. Only a change that both readings show counts.
-- A failed or unknown reading changes nothing. The state is `~/.local/state/dotfiles-v2/notices/allowance.json`.
+- A failed reading, and numbers older than 5 minutes (Claude repeats saved ones when its server is away), change nothing.
+  Fresh numbers count even when the answer is `unknown`, for example under 5% left.
+- The state is `~/.local/state/dotfiles-v2/notices/allowance.json`. `--dry-run` prints the changes and stores nothing.
 - A message that did not reach the phone stays in that file and goes out at the next run. When the Mac already showed it
   as a notification, later runs try only the phone.
 - Do not run it, or `env:quota` in a loop, more often than every 15 minutes: Claude blocks frequent readers.
 - The doctor check `allowance-watch-job` fails when the job is not loaded, when there was no reading for 12 hours, or while a
-  message is waiting.
+  message is waiting. One AI without a reading only warns.
 
 ## Claude's saved resets
 

@@ -122,6 +122,37 @@ def test_a_message_that_is_cut_off_is_sent_again(watch, monkeypatch):
     assert watch(reading("no", 0)) == ([], ["codex ran out: 0% left."])
 
 
+def test_a_dry_run_leaves_a_waiting_message_and_the_state_alone(watch):
+    watch(reading("yes", 50))
+    watch.outcome = "not sent: x"
+    watch(reading("no", 0), reading("no", 0))
+    path = aw.tell_owner.notices() / "allowance.json"
+    before, events, sent = path.read_text(), watch.events(), list(watch.sent)
+    aw.check(lambda: reading("yes", 90), lambda _: None, watch.send, watch.send, True)
+    assert (path.read_text(), watch.events(), watch.sent) == (before, events, sent)
+
+
+def test_a_run_that_dies_between_two_ais_repeats_no_stored_event(watch, monkeypatch):
+    def both(answer: str, left: float) -> dict:
+        one = reading(answer, left)["codex"]
+        return {"codex": one, "claude": one}
+
+    watch(both("yes", 50))
+    emit = aw.event_source.emit
+
+    def second_fails(etype, name, data):
+        if name == "claude":
+            raise OSError
+        return emit(etype, name, data)
+
+    with monkeypatch.context() as m, pytest.raises(OSError):
+        m.setattr(aw.event_source, "emit", second_fails)
+        watch(both("no", 0), both("no", 0))
+    watch(both("no", 0), both("no", 0))
+    assert [e["subject"] for e in watch.events()] == ["codex", "claude"]
+    assert watch.sent == ["codex ran out: 0% left. claude ran out: 0% left."]
+
+
 def test_an_expiring_saved_reset_is_told_once(watch):
     soon = reading("yes", 90, 1, expires_in=5)
     assert watch(reading("yes", 90, 1, expires_in=90)) == ([], [])
@@ -146,7 +177,7 @@ def test_unknown_saved_resets_are_no_gift_and_name_the_place_to_look(watch):
 
 def test_read_skips_an_ai_without_numbers(monkeypatch):
     good = {
-        "probe_ok": True, "percent_left": 40, "can_review": "yes", "group": "G", "saved_resets": "unknown",
+        "probe_ok": True, "age_seconds": 0, "percent_left": 40, "can_review": "yes", "group": "G", "saved_resets": "unknown",
         "saved_reset_expires_at": None, "resets_at": "t",
         "windows": [{"label": "G · Weekly", "remaining_percent": 40}, {"label": "G · 5-hour", "remaining_percent": 99}],
     }  # fmt: skip
@@ -154,11 +185,15 @@ def test_read_skips_an_ai_without_numbers(monkeypatch):
         {"harness": "agy", "quota": good},
         {"harness": "codex", "quota": good | {"probe_ok": False}},
         {"harness": "claude", "quota": good | {"percent_left": None}},
+        {"harness": "claude", "quota": good | {"age_seconds": 301}},  # saved numbers
+        {"harness": "claude", "quota": good | {"age_seconds": None}},
+        {"harness": "no", "quota": good | {"percent_left": None, "can_review": "no"}},
     ]
     done = aw.subprocess.CompletedProcess([], 0, json.dumps({"readings": rows}))
     monkeypatch.setattr(aw.subprocess, "run", lambda *_a, **_kw: done)
     found = aw.read()
-    assert list(found) == ["agy G"]
+    assert list(found) == ["agy G", "no G"]
+    assert aw.describe("codex", ["ran out"], found["no G"] | {"resets_at": None}).startswith("codex ran out. Its")  # fmt: skip
     assert found["agy G"]["weekly"] == {"G · Weekly": 40}
 
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Read every AI's allowance once; on a change write an event and message the owner (run by pitchfork cron)"
 #USAGE flag "--scheduled" help="Cron run: only on the Mac host; skips (exit 0) on Linux, dev containers and the VM"
-#USAGE flag "--dry-run" help="Print the message to the owner instead of sending it (events and state are still written)"
+#USAGE flag "--dry-run" help="Only print what changed since the stored reading: no event, no message, no stored state"
 set -euo pipefail
 
 if [[ ${usage_scheduled:-false} == "true" ]]; then

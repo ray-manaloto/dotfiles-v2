@@ -250,6 +250,7 @@ def failed(reason: str) -> EnvSmokeQuotaReading:
         can_review=EnvSmokeCanReview.UNKNOWN,
         may_try=True,
         probe_ok=False,
+        saved_resets="unknown",
         reason=sanitize_diagnostic(reason),
     )
 

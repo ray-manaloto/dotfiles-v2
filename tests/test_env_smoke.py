@@ -186,6 +186,7 @@ def test_claude_saved_numbers_are_not_new() -> None:
     assert _probe_claude(_claude_usage(9), online=False).can_review.value == "yes"
     saved = _claude_usage(9, age=30)
     assert _probe_claude(saved).can_review.value == "yes"
+    assert quota.failed("x").saved_resets == "unknown"
     assert _probe_claude(saved, online=False).can_review.value == "unknown"
     empty = _claude_usage(100, age=30)
     assert _probe_claude(empty, online=False).can_review.value == "no"

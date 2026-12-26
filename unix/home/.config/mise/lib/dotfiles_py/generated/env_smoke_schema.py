@@ -163,7 +163,7 @@ class EnvSmokeQuotaWindow(BaseModel):
 
 type SavedResets = Annotated[StrictInt, Field(ge=0)]
 """
-Free resets the account holds; "unknown" when it can hold some that no meter shows (Claude). Never redeemed here.
+Free resets the account holds; "unknown" when the probe failed or no meter shows them (Claude). Never redeemed here.
 """
 
 
@@ -243,7 +243,7 @@ class EnvSmokeQuotaReading(BaseModel):
     """
     saved_resets: SavedResets | Literal["unknown"] | None = None
     """
-    Free resets the account holds; "unknown" when it can hold some that no meter shows (Claude). Never redeemed here.
+    Free resets the account holds; "unknown" when the probe failed or no meter shows them (Claude). Never redeemed here.
     """
     saved_reset_expires_at: StrictStr | None = None
     """

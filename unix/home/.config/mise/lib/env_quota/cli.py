@@ -103,11 +103,11 @@ def describe(row: EnvQuotaHarnessReading) -> str:
         parts.append(f"resets {reading.resets_at}")
     if reading.age_seconds is not None:
         parts.append(f"read {reading.age_seconds}s ago from {reading.source}")
-    if reading.saved_resets == "unknown":
+    if row.harness == EnvSmokeHarness.CLAUDE and reading.saved_resets == "unknown":
         parts.append(
             "saved resets unknown: see Limit resets at claude.ai/settings/usage"
         )
-    elif reading.saved_resets:
+    elif isinstance(reading.saved_resets, int) and reading.saved_resets:
         expiry = reading.saved_reset_expires_at or "unknown"
         parts.append(f"{reading.saved_resets} saved reset(s), first expires {expiry}")
     parts.append(reading.reason or "")

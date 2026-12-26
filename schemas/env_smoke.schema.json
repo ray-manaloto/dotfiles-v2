@@ -191,7 +191,7 @@
             { "const": "unknown" },
             { "type": "null" }
           ],
-          "description": "Free resets the account holds; \"unknown\" when it can hold some that no meter shows (Claude). Never redeemed here.",
+          "description": "Free resets the account holds; \"unknown\" when the probe failed or no meter shows them (Claude). Never redeemed here.",
           "default": null
         },
         "saved_reset_expires_at": {

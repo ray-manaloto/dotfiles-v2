@@ -2,7 +2,7 @@
 
 One zero-token `env:quota` reading per run (pitchfork, every 15 minutes), plus a second one 2 minutes later when
 something changed: only a change that both show counts. Only the percentage left is compared: a reset time moves by itself
-on an unused window. A failed or unknown reading changes nothing. Docs: docs/allowance-watch.md.
+on an unused window. A failed reading or old numbers change nothing. Docs: docs/allowance-watch.md.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ EVENT_TYPE = "dev.dotfiles-v2.allowance.changed"
 QUOTA = ["mise", "-C", str(ROOT), "run", "-q", "env:quota", "--json", "--harness", "claude,codex,agy"]  # fmt: skip
 RISE = 10  # points; one window's own numbers wobble by 2
 CONFIRM_SECONDS = 120
+FRESH_SECONDS = 300  # Claude repeats saved numbers when its server is away
 EXPIRY_NOTICE_SECONDS = 48 * 3600
 SILENT = "was refilled"  # an event for agents, no message to the owner
 WHERE = "Its saved resets can't be read from here: look under Limit resets at claude.ai/settings/usage."
@@ -41,11 +42,14 @@ def read() -> dict[str, dict]:
     found = {}
     for row in json.loads(done.stdout)["readings"]:
         quota = row["quota"]
-        if not quota["probe_ok"] or quota["percent_left"] is None:
+        age, left = quota["age_seconds"], quota["percent_left"]
+        if not quota["probe_ok"] or age is None or age > FRESH_SECONDS:
+            continue
+        if left is None and quota["can_review"] != "no":
             continue
         found[" ".join(filter(None, (row["harness"], quota["group"])))] = {
             "answer": quota["can_review"],
-            "left": quota["percent_left"],
+            "left": left,
             "weekly": {
                 w["label"]: w["remaining_percent"]
                 for w in quota["windows"]
@@ -92,7 +96,8 @@ def changes(old: dict | None, new: dict) -> list[str]:
 
 def describe(name: str, told: list[str], new: dict) -> str:
     """Our own words, the AI's name and its numbers only: the text passes through a public service."""
-    text = f"{name} {' and '.join(told)}: {new['left']:.0f}% left."
+    text = f"{name} {' and '.join(told)}"
+    text += "." if new["left"] is None else f": {new['left']:.0f}% left."
     if "ran out" in told:
         if new["resets_at"]:
             text += f" Next reset announced for {when(new['resets_at'])}."
@@ -139,7 +144,10 @@ def deliver(path: Path, state: dict, send, phone) -> None:
     lockstep_sync.write_json(path, state)
 
 
-def check(read=read, sleep=time.sleep, send=tell_owner.tell, phone=tell_owner.phone) -> int:  # fmt: skip
+def check(
+    read=read, sleep=time.sleep, send=tell_owner.tell, phone=tell_owner.phone, dry_run=False,
+) -> int:  # fmt: skip
+    """One run. A dry run only prints: no event, no message, and the stored state stays as it is."""
     path = tell_owner.notices() / "allowance.json"
     with path.with_suffix(".lock").open("w", encoding="utf-8") as lock:
         try:
@@ -169,8 +177,13 @@ def check(read=read, sleep=time.sleep, send=tell_owner.tell, phone=tell_owner.ph
                 for name in now
                 if name in again and changes(ais.get(name), again[name]) == first[name]
             }
+        if found:
+            state["last"] = time.time()
         for name, new in now.items():
             told = changes(ais.get(name), new)
+            sys.stdout.write(f"allowance-watch: {name}: {', '.join(told) or 'no change'}\n")  # fmt: skip
+            if dry_run:
+                continue
             if told:
                 event_source.emit(
                     EVENT_TYPE, name, {"changes": told, "text": describe(name, told, new), **new},
@@ -179,12 +192,12 @@ def check(read=read, sleep=time.sleep, send=tell_owner.tell, phone=tell_owner.ph
                     state["outbox"].append(
                         {"text": describe(name, loud, new), "shown": False}
                     )
-            sys.stdout.write(f"allowance-watch: {name}: {', '.join(told) or 'no change'}\n")  # fmt: skip
             ais[name] = store(ais.get(name), new, told)
-        if found:
-            state["last"] = time.time()
-        lockstep_sync.write_json(path, state)  # before the send: a cut-off is repeated
-        deliver(path, state, send, phone)
+            # After each AI and before the send: a run that is cut off repeats one event at worst and loses no message.
+            lockstep_sync.write_json(path, state)
+        if not dry_run:
+            lockstep_sync.write_json(path, state)
+            deliver(path, state, send, phone)
         return 0 if found else 1
 
 
@@ -206,11 +219,6 @@ def wait(after: str | None, poll: float = 5) -> None:
                 return
 
 
-def dry(text: str) -> str:
-    sys.stdout.write(f"allowance-watch: would tell the owner: {text}\n")
-    return "sent"
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true")
@@ -220,4 +228,4 @@ if __name__ == "__main__":
     if args.wait:
         wait(args.after)
     else:
-        sys.exit(check(send=dry, phone=dry) if args.dry_run else check())
+        sys.exit(check(dry_run=args.dry_run))
