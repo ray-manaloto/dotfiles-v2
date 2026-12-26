@@ -64,6 +64,11 @@ AGY_ONLY_DENY = (
     # Claude denies `gh pr merge *--admin*`, which agy cannot express; agents never merge (the lead runs
     # pr:finish, whose own gh call is not an agent command), so agy denies every `gh pr merge`.
     "command(gh pr merge)",
+    # Nothing prompts under toolPermission "always-proceed" (#1113), so these hold only as denies: pushes go
+    # through pr:ship, and agents never read Doppler values.
+    "command(git push)",
+    "command(doppler run)",
+    "command(doppler secrets)",
     # Declared from the Mac host's live agy settings (2026-12-20), where they were set by hand.
     "command(sudo)",
     "command(fnox get)",
