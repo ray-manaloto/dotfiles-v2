@@ -17,10 +17,12 @@ import json, pathlib, sys
 here, args = pathlib.Path(__file__).parent, sys.argv[1:]
 case = json.loads((here / "case.json").read_text())
 if args[:2] == ["pr", "view"]:
+    if "reviews" in args[-1] and case["read_fails"]:
+        sys.exit("HTTP 502")
     print(json.dumps({k: case["pr"][k] for k in args[-1].split(",")}))
 elif args[:2] == ["api", "user"]:
-    if not case["person"]:
-        sys.exit("Resource not accessible by integration (HTTP 403)")
+    if case["user_error"]:
+        sys.exit(case["user_error"])
     print("User")
 elif args[:2] == ["pr", "comment"]:
     with (here / "posted").open("a") as log:
@@ -28,6 +30,7 @@ elif args[:2] == ["pr", "comment"]:
     sys.exit(case["post_exit"])
 """
 ASKED = "asked Graphify"
+APP = "gh: Resource not accessible by integration (HTTP 403)"
 
 
 def check(status: str) -> dict:
@@ -40,7 +43,7 @@ def review(oid: str) -> dict:
 
 @pytest.fixture
 def view(tmp_path):
-    """Run shipkit's `gh pr view` through the adapter; returns (stderr, posted comments)."""
+    """Run shipkit's `gh pr view` through the adapter; returns (the new line for pr:ship, posted comments)."""
     gh = tmp_path / "gh"
     gh.write_text(FAKE_GH)
     gh.chmod(0o755)
@@ -49,7 +52,9 @@ def view(tmp_path):
         f"#!/bin/sh\n[ \"$2\" = HEAD ] && echo {HEAD} || echo '{tmp_path}'\n"
     )
     git.chmod(0o755)
+    line = tmp_path / "asked"
     env = os.environ | {
+        "DOTFILES_GRAPHIFY_ASKED": str(line),
         "DOTFILES_DRAFT_GH": str(gh),
         "DOTFILES_DRAFT_GIT": str(git),
         "DOTFILES_DRAFT_HEAD": HEAD,
@@ -57,7 +62,7 @@ def view(tmp_path):
         "DOTFILES_DRAFT_PARENT": str(os.getpid()),
     }
 
-    def run(*, person: bool = True, post_exit: int = 0, **pr) -> tuple[str, list[str]]:
+    def run(*, user_error="", post_exit=0, read_fails=False, **pr):
         base = {
             "state": "OPEN",
             "isDraft": False,
@@ -67,7 +72,13 @@ def view(tmp_path):
             # A status context has no name.
             "statusCheckRollup": [{"context": "ci"}, check("QUEUED")],
         }
-        case = {"pr": base | pr, "person": person, "post_exit": post_exit}
+        case = {
+            "pr": base | pr,
+            "user_error": user_error,
+            "post_exit": post_exit,
+            "read_fails": read_fails,
+        }
+        before = line.read_text() if line.exists() else ""
         (tmp_path / "case.json").write_text(json.dumps(case))
         args = ["pr", "view", "9", "-R", "o/r", "--json", "state,headRefOid"]
         done = subprocess.run(
@@ -84,7 +95,9 @@ def view(tmp_path):
             "headRefOid": case["pr"]["headRefOid"],
         }
         posted = tmp_path / "posted"
-        return done.stderr, posted.read_text().splitlines() if posted.exists() else []
+        after = line.read_text() if line.exists() else ""
+        said = "" if after == before else after.partition(" ")[2]
+        return said, posted.read_text().splitlines() if posted.exists() else []
 
     return run
 
@@ -124,15 +137,27 @@ def test_no_comment_when_graphify_is_not_waiting_on_a_follow_up(view, pr):
 
 
 def test_the_agents_app_does_not_ask_and_says_so_once(view):
-    said, posted = view(person=False)
-    assert "starts by itself" in said and said.count("\n") == 1 and not posted
-    assert view(person=False) == ("", [])
+    said, posted = view(user_error=APP)
+    assert "starts by itself" in said and not posted
+    assert view(user_error=APP) == ("", [])
 
 
 def test_a_comment_that_fails_is_one_warning(view):
     said, posted = view(post_exit=1)
     assert "WARNING" in said and ASKED not in said and len(posted) == 1
     assert view(post_exit=1) == ("", posted)
+
+
+def test_an_unreadable_login_is_a_warning_not_the_app(view):
+    said, posted = view(user_error="HTTP 502")
+    assert "WARNING" in said and not posted
+
+
+def test_a_failed_read_is_tried_again_at_the_next_view(view):
+    said, posted = view(read_fails=True)
+    assert "WARNING" in said and not posted
+    said, posted = view()
+    assert ASKED in said and len(posted) == 1
 
 
 def test_a_pr_that_is_still_a_draft_is_not_asked_for(view):

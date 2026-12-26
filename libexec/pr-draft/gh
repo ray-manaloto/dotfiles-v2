@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Apply the repository draft policy to Shipkit's direct PR calls."""
 
+import contextlib
 import json
 import os
 import subprocess
@@ -52,21 +53,24 @@ def ask_graphify(gh, number, repo):
     """Ask once per head for the review that Graphify holds back until 30 minutes pass without a push (#1284).
 
     Runs at every `pr view` of the pushed head, because Graphify's check appears only seconds after the push. While that check is
-    queued, Graphify waits; first reviews start by themselves. Never fails the ship."""
+    queued, Graphify waits; first reviews start by themselves. Never fails the ship.
+
+    Shipkit drops this script's stderr, so the outcome goes into a file, `<head> <text>`, that tasks/pr/ship prints. Shipkit also
+    ends the whole call after 60 s: the three gh calls here stay far below that."""
+    asked = Path(os.environ["DOTFILES_GRAPHIFY_ASKED"])
+    head = os.environ["DOTFILES_DRAFT_HEAD"]
+    done = "-"  # not asked yet: a later view tries again
+
+    def call(*args):
+        return subprocess.run([gh, *args], capture_output=True, text=True, timeout=10)
+
     try:
-
-        def call(*args):
-            return subprocess.check_output([gh, *args], text=True, timeout=60).strip()
-
-        head = os.environ["DOTFILES_DRAFT_HEAD"]
-        git_dir = output(
-            os.environ["DOTFILES_DRAFT_GIT"], "rev-parse", "--absolute-git-dir"
-        )
-        asked = Path(git_dir, "graphify-asked")
-        if asked.is_file() and asked.read_text() == head:
+        if asked.is_file() and asked.read_text().startswith(head):
             return
         fields = "state,isDraft,headRefOid,reviews,statusCheckRollup"
-        pr = json.loads(call("pr", "view", number, "-R", repo, "--json", fields))
+        read = call("pr", "view", number, "-R", repo, "--json", fields)
+        read.check_returncode()
+        pr = json.loads(read.stdout)
         waiting = any(
             check.get("name") == "Graphify" and check["status"] == "QUEUED"
             for check in pr["statusCheckRollup"]
@@ -85,22 +89,22 @@ def ask_graphify(gh, number, repo):
             or head in reviewed
         ):
             return
-        asked.write_text(head)  # before the attempt: a failure is reported once too
+        done = head  # written before the attempt, so that it is never made twice
+        asked.write_text(f"{done} WARNING: the request to Graphify did not finish")
         # Graphify refuses the agents App, whose token cannot read /user. A person who just pushed has a role in the repository.
-        person = subprocess.run(
-            [gh, "api", "user", "--jq", ".type"],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        if person.stdout.strip() == "User":
-            call("pr", "comment", number, "-R", repo, "--body", "@graphify review")
-            said = "asked Graphify to review this follow-up push now"
-        else:
+        person = call("api", "user", "--jq", ".type")
+        if "not accessible by integration" in person.stderr:
             said = "gh is not signed in as a person, so Graphify starts by itself after its wait"
+        else:
+            person.check_returncode()
+            call(
+                "pr", "comment", number, "-R", repo, "--body", "@graphify review"
+            ).check_returncode()
+            said = "asked Graphify to review this follow-up push now"
     except Exception as exc:  # any failure is only a warning
         said = f"WARNING: could not ask Graphify for a review ({type(exc).__name__})"
-    sys.stderr.write(f"pr:ship: {said}\n")
+    with contextlib.suppress(OSError):
+        asked.write_text(f"{done} {said}")
 
 
 def main():
