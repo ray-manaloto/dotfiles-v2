@@ -46,7 +46,7 @@ permission and branch rules when the lead requests a merge.
   The raw writer can retire in a later change once `mise run doctor:guest-gh-lease-readers` reports
   zero raw-only consumers and accounts for every registered guest.
 - **Schedule:** pc runs the `dev.mise.agents-secrets-timer.timer` systemd timer, which starts `dev.mise.agents-secrets.service` (`config.pc.toml`); the Mac host runs
-  the `dev.mise.agents-secrets` LaunchAgent (`config.macos.toml`), both every 10 minutes. Apply with
+  the `dev.mise.agents-secrets` LaunchAgent (`config.macos.toml`), both every 10 minutes. `pc:sync` also invokes `agents:secrets-write` right after bootstrap, and `container:up` / `container:sync` apply `env.sh` after bootstrap so guests need no interactive login shell. Apply with
   `pc:sync` and `host:services`.
 - **Registration:** `container:up` and `vm:up` call `mise run agents:register <guest> <owner/repo>`,
   which prints the folder to mount. `--unregister` requires the expected repository and removes its registration and issued credential files.

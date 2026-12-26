@@ -191,6 +191,11 @@ bootstrap_phase2() {
 			mise -E container,linux -C "${HOME}" run -q host:trust </dev/null || echo "container:sync: WARN host:trust failed after the failed bootstrap (task may be unlinked); run it by hand" >&2
 			exit "${bootstrap_rc}"
 		fi
+		# Seed agy login, onboarding cache and move aside stale unified files now, not only on a login shell.
+		if [ -r "${HOME}/.config/agent-secrets/env.sh" ]; then
+			(set +eu +o pipefail; . "${HOME}/.config/agent-secrets/env.sh") ||
+				echo "container:sync: WARN could not apply ~/.config/agent-secrets/env.sh" >&2
+		fi
 		mise -E container,linux -C "${HOME}" run host:prune-codex-otel --apply
 		# Trust /workspace and the managed config dir for agy and Codex (harness-trust).
 		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
@@ -436,6 +441,11 @@ sync_project() {
 	"${pc_docker[@]}" unpause "${guest_id}" >/dev/null
 	paused=false
 	pause_requested=false
+	# Ensure this guest has agy-oauth-token on the serving host before non-login bootstrap applies env.sh (D324).
+	if ! ssh -o BatchMode=yes "${host}" "test -s \"\$HOME/.local/state/agent-secrets/${name}/agy-oauth-token\"" </dev/null 2>/dev/null; then
+		ssh -o BatchMode=yes "${host}" "cd && MISE_YES=1 /usr/local/bin/mise run -q agents:secrets-write --only '${name}'" </dev/null ||
+			echo "WARN  container:sync: agents:secrets-write --only ${name} failed on ${host}; agy-login may stay signed out until the timer runs" >&2
+	fi
 	bootstrap_in_flight=true
 	floor_only=false bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}"
 	bootstrap_in_flight=false

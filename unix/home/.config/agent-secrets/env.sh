@@ -65,9 +65,11 @@ for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 			fi
 			# agy 1.6.4 slottedTokenStorage prefers antigravity-oauth-token-unified whenever
 			# antigravity-oauth-token-unified-session exists (ignoring antigravity-oauth-token).
-			# Move the session flag first and then the unified token aside once the seeded copy is
-			# in place; never delete them.
-			if [ -s "${_as_agy}/antigravity-oauth-token" ]; then
+			# Move the session flag first and then the unified token aside only after the current
+			# seed is confirmed on disk; if the session flag cannot be moved, stop before moving
+			# the unified token. Never delete either file.
+			if [ -s "${_as_agy}/antigravity-oauth-token" ] &&
+				[ "$(cat "${_as_agy}/.agy-seed.sha256" 2>/dev/null)" = "${_as_sum}" ]; then
 				(
 					umask 077
 					for _as_u in "${_as_agy}/antigravity-oauth-token-unified-session" "${_as_agy}/antigravity-oauth-token-unified"; do
@@ -80,6 +82,9 @@ for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 							fi
 							if [ -n "${_as_bak}" ] && ! mv -f "${_as_u}" "${_as_bak}" 2>/dev/null && [ "${_as_mk}" -eq 1 ]; then
 								rm -f "${_as_bak}" 2>/dev/null || true
+							fi
+							if [ -e "${_as_u}" ] || [ -L "${_as_u}" ]; then
+								break
 							fi
 						fi
 					done
