@@ -467,12 +467,13 @@ jobs:
   # Readers (PRs, merge groups, plain dispatches) get packages: read and never export. Only
   # image-build-export (a push to main, or a cache_export dispatch of main) holds packages: write;
   # it runs the same anchored steps. Pinned by doctor image-build-cache.
+  # Readers start beside the tests (D241). The exporter and the required Image Build gate still wait
+  # for Lint, Gates, and Tests. Pinned by doctor ci-queue-gates.
   image-build:
     name: Image Build (${{ matrix.platform }})
-    needs: [changes, lint-and-test]
+    needs: [changes]
     if: >-
-      ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') &&
-      needs.lint-and-test.result == 'success' &&
+      ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.image != 'false' &&
       !(github.event_name == 'push' && github.ref == 'refs/heads/main') &&
       !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export) }}
     runs-on: ${{ matrix.runner }}
