@@ -69,8 +69,8 @@ fzf = "0.76.0"
 ghalint = "1.6.0"
 github-cli = "2.108.0"
 hadolint = "2.17.0"
-# hk 2.18.0 satisfies every project hk.pkl: knowledge-base-v2 (min_hk_version 2.17.0), cpp-core, shipkit and hk-config validate under it (#1004).
-hk = { version = "2.18.0", workflow = "release.yml", minimum_release_age = "0s" }
+# hk 2.19.0 validates every project hk.pkl. knowledge-base-v2 and cpp-core compare their own hk pin with this one (doctor hk-pin-match): move them right after it (#1443).
+hk = { version = "2.19.0", workflow = "release.yml", minimum_release_age = "0s" }
 hyperfine = "2.0.0"
 jq = "1.8.2"
 kingfisher = "2.23.0"

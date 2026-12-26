@@ -784,35 +784,19 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       exit $rc
       """#
   }
-  // #1404: bun lint reads .oxlintrc.json, so it follows oxlint's rules and accepts the top-level `return` of Claude's
-  // workflow scripts. Lints every JavaScript and TypeScript file, because a config change can affect any of them.
-  // hk does not select deleted files; a deleted config fails in CI, where `-c` names it. Replace the step with
-  // hk's own `bun_lint` once hk 2.19.0 is out (jdx/hk#2110).
-  ["bun-lint"] = new Step {
-    glob =
-      List(
-        "**/*.js",
-        "**/*.mjs",
-        "**/*.cjs",
-        "**/*.jsx",
-        "**/*.ts",
-        "**/*.mts",
-        "**/*.cts",
-        "**/*.tsx",
-        ".oxlintrc.json",
-      )
-    check =
-      """
-      if ! command -v bun >/dev/null 2>&1; then
-        echo 'bun-lint: NOT CHECKED, no bun command here; run mise install' >&2
-        exit 1
-      fi
-      rc=0
-      timeout -k 5 60 bun lint -c .oxlintrc.json --no-script --max-warnings 0 --format sarif </dev/null || rc=$?
-      [ $rc -ne 124 ] || echo 'bun-lint: stopped after 60 s' >&2
-      exit $rc
-      """
-    diagnostic_format = "sarif"
+  // #1404: hk's bun_lint, which reads .oxlintrc.json and so follows oxlint's rules, the top-level `return` of Claude's
+  // workflow scripts included. A config change can affect any file, so the step also runs for the config and always
+  // lints the whole tree: with only the config selected, the builtin's `{{files}}` form exits 1 ("No files found to
+  // lint"). Check only, because a fixer for the whole tree could edit files outside the commit.
+  ["bun-lint"] = (Builtins.bun_lint) {
+    glob = Builtins.bun_lint.glob + List(".oxlintrc.json")
+    check = new CommandSpec {
+      command = new Command {
+        argv = Builtins.bun_lint.check.command.argv.filter((a) -> a != "{{files}}")
+      }
+      effect = "read"
+    }
+    fix = null
   }
   ["betterleaks-config"] = new Step {
     glob = List(".betterleaks.toml")
