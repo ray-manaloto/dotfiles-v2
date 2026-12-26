@@ -155,7 +155,8 @@ previews, `--apply` upgrades.
   the packages have not been seen current for more than 3 days.
 - It keeps the replaced versions, because running programs still use them and they are the way back. git takes about
   70 MB per version; remove old ones with `brew cleanup git`.
-- When an upgraded library lost a file name that other formulae may load, the row is red at once and names it.
+- The row also asks `brew linkage --test`, and is red at once when any installed formula loads a library that is gone. It names
+  both, and is green again once the library is back. Programs outside Homebrew are not checked.
 
 **The way back**, here for git. `brew link` picks the newest version left, so move the new one away first. The pin keeps
 the daily run from upgrading again; it also holds back the other declared packages, and the row turns red after 3 days:
