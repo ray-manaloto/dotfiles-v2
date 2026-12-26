@@ -253,13 +253,24 @@ def _run_checked(
 ) -> tuple[int, str, bool]:
     """(rc, output, timed_out). `timed_out` is True only when WE killed the child (TimeoutExpired); a CLI
     that exits 124 by itself is an ordinary failure."""
+    # At 90 kB/s Claude's 41 MB Repowise pack takes ~457 s and Codex's 66 MB plugin clone ~738 s.
+    claude = Path(argv[0]).name == "claude"
+    download = (claude and argv[1:4] == ["plugin", "marketplace", "add"]) or (
+        argv[1:3] in (["plugin", "install"], ["plugin", "add"])
+        and not Path(argv[-1]).is_absolute()
+    )
+    env = None
+    if claude and download:
+        env = dict(os.environ, CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS="600000")
     try:
         proc = subprocess.run(
             argv,
+            env=env,
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT if download else subprocess.PIPE,
             text=True,
-            timeout=timeout,
+            timeout=MARKETPLACE_ADD_TIMEOUT_S if download else timeout,
             check=False,
             cwd=cwd,
         )
@@ -304,11 +315,23 @@ OPENCODE_LIST_TRIES = 6
 
 
 def _result(label: str, rc: int, out: str) -> str:
-    """One sync log line. Any non-zero rc (incl. negative: killed by a signal) is prefixed FAIL."""
+    """Keep the original Git error, which Claude's SSH fallback can bury."""
     if rc == 0:
         return f"{label}: rc=0"
-    tail = out.strip().splitlines()[-1][:200] if out.strip() else ""
-    return f"{FAIL}{label}: rc={rc} {tail}".rstrip()
+    message = f"{FAIL}{label}: rc={rc} {out.strip()}".rstrip()
+    message = re.sub(
+        r"(?i)(?<=://)[^/\s]+@|\?\S+|[\w.-]{1,253}\.ts\.net\b|"
+        r"(?:authorization|password|token|secret(?:[_-]?(?:access[_-]?)?key)?|"
+        r"api[_-]?key|cookie)[\"']?\s*[:=][^\r\n]*|"
+        r"\b(?:bearer\s+|basic\s+|gh[pousr]_|github_pat_|sk-)\S+",
+        "<redacted>",
+        message.replace(str(Path.home()), "<home>"),
+    )
+    if __name__ == "__main__":
+        sys.stdout.write(message + "\n")
+        sys.stdout.flush()  # A later stall may end the build.
+        return FAIL  # Keep the exit status without printing this failure twice.
+    return message
 
 
 def sync_failed(log: list[str]) -> bool:
@@ -1239,7 +1262,7 @@ def is_advisory(line: str) -> bool:
 
 
 def _emit(lines: list[str], empty: str) -> None:
-    sys.stdout.write(("\n".join(lines) or empty) + "\n")
+    sys.stdout.writelines(f"{line}\n" for line in lines or [empty] if line != FAIL)
 
 
 if __name__ == "__main__":
