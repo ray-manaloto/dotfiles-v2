@@ -222,8 +222,9 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
     its rebase box to redo it, for example after a conflict with `main` or a fix that landed there.
   - To hold an update back, turn its pull request into a draft. Closing it does not reject it: the next snapshot
     date makes it a new update to mise, which merges itself.
-  - The issue `mise upgrade: failed checks` lists the pull request when it is red, conflicts with `main` or is
-    still open after 2 days, with the days it has been open.
+  - The issue `mise upgrade: failed checks` lists the pull request when it conflicts with `main`, is still open
+    after 2 days, or is red 6 hours after it opened (it is red until its mirror exists), with the days it has been open.
+    It also names a failed mirror job.
 - **Per-arch skew & exact-pin guard**: matching candidates across both arches
   stay `"apt:<pkg>" = "<ver>"`; packages whose candidate differs by arch split
   into `"apt:<pkg>:amd64" = { version = "...", os = "linux/x64" }` and

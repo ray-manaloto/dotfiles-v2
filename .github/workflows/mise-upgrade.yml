@@ -270,7 +270,10 @@ jobs:
               mapfile -t -O "${#groups[@]}" groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups monthly "${RUNNER_TEMP}/heads.tsv")
             fi
           else
-            mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups dispatch "${RUNNER_TEMP}/heads.tsv" "${GROUP}")
+            listed="$(python3 -I -B tasks/py/mise_upgrade_policy.py groups dispatch "${RUNNER_TEMP}/heads.tsv" "${GROUP}")"
+            # Nothing to do when the only group asked for waits for its open pull request; the line above says so.
+            [[ -n "${listed}" ]] || exit "${rc}"
+            mapfile -t groups <<< "${listed}"
           fi
           [[ "${#groups[@]}" -gt 0 ]]
           mise upgrade --pr "${groups[@]}" || rc=1
@@ -369,7 +372,8 @@ jobs:
           done
 
       # The apt pull request is red until its mirror exists: `ref` is its head when the Dockerfile still names the mirror
-      # of another snapshot and the tip is mise's own commit. A later run tries again after a failed capture.
+      # of another snapshot and the tip is mise's own commit, decided as above: the capture runs that commit's code, and
+      # its publish job may write packages. A later run tries again after a failed capture.
       - name: Does the apt pull request need its mirror
         id: apt
         if: ${{ always() && steps.app.outputs.token != '' }}
@@ -390,7 +394,10 @@ jobs:
           git fetch --quiet --no-tags --depth=1 origin "${sha}"
           snapshot="$(git show "${sha}:unix/home/.config/mise/assets/container/apt-snapshot.conf" | sed -n 's/^APT::Snapshot "\(.*\)";$/\1/p')"
           [[ "${snapshot}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]
-          if [[ "$(git log -1 --format=%B "${sha}")" == *"Mise-Upgrade-Branch: mise/upgrade-apt"* ]] &&
+          message="$(git log -1 --format=%B "${sha}")"
+          if [[ "$(git cat-file commit "${sha}" | sed '/^$/q' | grep -c '^parent ')" == 1 ]] &&
+            grep -Fxq "Mise-Upgrade-Branch: mise/upgrade-apt" <<< "${message}" &&
+            grep -Fxq "Mise-Upgrade-Tree: $(git rev-parse "${sha}^{tree}")" <<< "${message}" &&
             ! git grep -q "^ARG APT_MIRROR_IMAGE=.*:${snapshot}@sha256:" "${sha}" -- docker/ubuntu/Dockerfile; then
             echo "ref=${sha}" >> "${GITHUB_OUTPUT}"
           fi
