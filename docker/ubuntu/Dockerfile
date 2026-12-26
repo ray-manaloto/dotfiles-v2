@@ -224,7 +224,7 @@ RUN --mount=type=bind,from=apt-mirror,target=/mirror \
 
 USER 1000:1000
 
-# Phase 1b reads only these files: the container/linux config layers, the locks, the two
+# Phase 1b reads only these files: the base and container/linux config layers, the locks, the two
 # `postinstall` hook tasks (bootstrap:skills, host:harden-bins), `bootstrap:*`, the
 # `container:phase1b` task that runs them, and what they source.
 # Keep this list narrow so a merge that touches nothing here does not rebuild the image
@@ -234,8 +234,6 @@ COPY --chown=1000:1000 unix/home/.config/mise/locks/ /tmp/phase1b/locks/
 COPY --chown=1000:1000 unix/home/.config/mise/lib/retry-on-download-mismatch.sh unix/home/.config/mise/lib/reviewer_plugins.py unix/home/.config/mise/lib/claude_mirrors.py unix/home/.config/mise/lib/plugin_manifest.py /tmp/phase1b/lib/
 COPY --chown=1000:1000 unix/home/.config/mise/assets/claude/builtin-commands.txt /tmp/phase1b/assets/claude/
 COPY --chown=1000:1000 unix/home/.config/mise/assets/reviewer-plugins.json /tmp/phase1b/assets/
-# config.toml reads this file in [vars] (read_json): a missing file fails every mise command, so it ships with the config.
-COPY --chown=1000:1000 unix/home/.config/mise/data/models.json /tmp/phase1b/data/
 COPY --chown=1000:1000 unix/home/.config/mise/tasks/bootstrap/ /tmp/phase1b/tasks/bootstrap/
 COPY --chown=1000:1000 unix/home/.config/mise/tasks/host/harden-bins /tmp/phase1b/tasks/host/harden-bins
 COPY --chown=1000:1000 unix/home/.config/mise/tasks/container/phase1b /tmp/phase1b/tasks/container/phase1b

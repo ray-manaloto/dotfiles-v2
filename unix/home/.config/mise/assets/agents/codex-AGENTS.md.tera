@@ -1,4 +1,4 @@
-{{ read_file(path="../../.agents/AGENTS.md") | trim }}
+{{ read_file(path=mise_config_dir ~ "/../../.agents/AGENTS.md") | trim }}
 
 ## Codex-Specific Instructions
 

@@ -9,7 +9,7 @@ walks the governed live files and fails on any key that nothing here renders.
 
 | Live file | Rendered from | Targets |
 | --- | --- | --- |
-| `~/.claude/settings.json` | `assets/claude/{dcg-hooks,learn-hooks,repeat-error-hooks,prompt-hooks,settings-common,ui-common}.json`, `assets/claude/env-common.json.tera` (merge entries in `config.toml`) | every target |
+| `~/.claude/settings.json` | `assets/claude/{dcg-hooks,learn-hooks,repeat-error-hooks,prompt-hooks,settings-common,ui-common}.json`, `assets/claude/env-common.json.tera` (merge entries in `conf.d/dotfiles.toml`) | every target |
 | `~/.claude/settings.json` | `assets/claude/hooks-preskill.json` (`macos-host` group in `config.macos.toml`) | Mac host only <!-- env-policy: ok PreSkillShellCommand opens a blocking startup dialog before Claude Code 2.1.332, a version gate (a mechanism) until the guests reach that version -->|
 | `~/.claude/settings.json` | `assets/claude/{ui-mac,settings-mac}.json` (`macos-host` group in `config.macos.toml`) | Mac host only; terminal and notification UI keys only <!-- env-policy: ok Mac GUI terminal UI keys, the UI parity class in docs/project-containers.md (a mechanism) -->|
 | `~/.claude/settings.json` `enabledPlugins`, `extraKnownMarketplaces` | `assets/reviewer-plugins.json` through `claude plugin` (`mise run bootstrap:reviewer-plugins`) | every target |
@@ -31,7 +31,7 @@ model", and a live `modelSettings.<model>.autoCompactWindow` of `"auto"` (what `
 on by default (<https://code.claude.com/docs/en/settings-reference#idlecompaction>). The env variable would
 beat `/autocompact`, `--autocompact` and the settings key, so pinning it hides the per-session choice; a
 host that still carries an old pin has it removed by the `pre-dotfiles` hook in
-`unix/home/.config/mise/config.toml` (the env pin and `idleCompaction: false` whatever the value, a top-level window only at 200000, 400000 or 500000, and pinned per-model windows only in the run that removes the env pin, which overrode them, so it fires once per host; `modelSettings` is otherwise never touched), because a merge fragment never deletes a live key (see Retiring a key
+`unix/home/.config/mise/conf.d/dotfiles.toml` (the env pin and `idleCompaction: false` whatever the value, a top-level window only at 200000, 400000 or 500000, and pinned per-model windows only in the run that removes the env pin, which overrode them, so it fires once per host; `modelSettings` is otherwise never touched), because a merge fragment never deletes a live key (see Retiring a key
 below).
 
 The status line (`unix/home/.claude/statusline.sh`) shows both figures with the token count, for example
@@ -68,7 +68,7 @@ nothing about the Fable share). Then pick Fable explicitly:
   Fable to usage credits without asking.
 
 The advisor is retired (the docs say it turns off on 2027-01-05), so never use `/advisor` or `advisorModel` for a
-consult. The `pre-dotfiles` hook in `unix/home/.config/mise/config.toml` removes the old managed `advisorModel: fable`
+consult. The `pre-dotfiles` hook in `unix/home/.config/mise/conf.d/dotfiles.toml` removes the old managed `advisorModel: fable`
 and top-level `effortLevel: medium` from the live file (see Retiring a key below).
 
 Forks (`CLAUDE_CODE_FORK_SUBAGENT=1`) and the built-in Plan subagent inherit the lead's model and ignore
@@ -84,10 +84,10 @@ The drift check governs Claude and OpenCode; G32-4 adds the remaining files to `
 
 | Harness | Live file | Rendered from |
 | --- | --- | --- |
-| Codex | `~/.codex/config.toml`, `hooks.json`, profiles, agents, rules | `assets/codex/**` (merge and copy entries in `config.toml`) |
+| Codex | `~/.codex/config.toml`, `hooks.json`, profiles, agents, rules | `assets/codex/**` (merge and copy entries in `conf.d/dotfiles.toml`) |
 | agy | `~/.gemini/antigravity-cli/settings.json`, `~/.gemini/config/{mcp_config.json,hooks.json,AGENTS.md}` | `assets/gemini/**` (its `permissions` rendered from the Claude rules by `mise run agy:permissions`, checked by `agy-permissions-parity`), `unix/home/.gemini/config/` |
 | OpenCode | `~/.config/opencode/{opencode.json,AGENTS.md}` | `unix/home/.config/mise/assets/opencode/common.json` (merge), `unix/home/.config/opencode/AGENTS.md` |
-| Hermes | `~/.hermes/config.yaml`, `~/.hermes/SOUL.md` | `assets/hermes/mcp-browse.yaml`, the `SOUL.md` block in `config.toml` |
+| Hermes | `~/.hermes/config.yaml`, `~/.hermes/SOUL.md` | `assets/hermes/mcp-browse.yaml`, the `SOUL.md` block in `conf.d/dotfiles.toml` |
 | zcode | `~/.zcode/AGENTS.md` | `assets/agents/zcode-AGENTS.md.tera` |
 
 The Codex common merge sets `approval_policy = "never"` and `sandbox_mode = "danger-full-access"`

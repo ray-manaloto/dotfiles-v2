@@ -39,7 +39,7 @@ def names(path):
 
 mise = Path("unix/home/.config/mise")
 sys.path.insert(0, str(mise / "lib"))
-from mise_config_files import global_config_paths
+from mise_config_files import dotfile_source, global_config_paths
 
 try:
     managed = set()
@@ -48,7 +48,7 @@ try:
             entries = tomllib.load(stream).get("dotfiles", {})
         for target, entry in entries.items():
             if target.startswith("~/.codex/config.toml/") and entry.get("merge"):
-                managed.update(names(mise / entry["source"]))
+                managed.update(names(dotfile_source(mise, path, entry["source"])))
     if not managed:
         sys.exit("Missing managed Codex settings")
     unknown = names(Path.home() / ".codex/config.toml") - managed - exceptions

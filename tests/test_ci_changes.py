@@ -188,7 +188,7 @@ def test_every_compose_file_is_an_image_trigger():
         assert ci.is_image_trigger(str(f.relative_to(ROOT)), _triggers())
 
 
-def test_mise_tasks_only_change_does_not_run_image_build(monkeypatch):
+def test_runtime_mise_changes_skip_image_build(monkeypatch):
     """Red before the derived triggers: any file under the mise dir ran a 45 minute image build."""
     monkeypatch.chdir(ROOT)
     for path in (
@@ -196,6 +196,8 @@ def test_mise_tasks_only_change_does_not_run_image_build(monkeypatch):
         f"{MISE}/config.macos.toml",
         f"{MISE}/assets/mcp-policy.json",
         f"{MISE}/conf.d/example/mise.toml",
+        f"{MISE}/conf.d/dotfiles.toml",
+        f"{MISE}/data/models.json",
     ):
         result = ci.classify([path])
         assert result["image"] is False, path
@@ -207,6 +209,7 @@ def test_mise_tasks_only_change_does_not_run_image_build(monkeypatch):
     [
         f"{MISE}/config.toml",
         f"{MISE}/mise.lock",
+        f"{MISE}/mise.container.lock",
         f"{MISE}/config.container.toml",
         f"{MISE}/locks/example.lock",
         f"{MISE}/tasks/bootstrap/claude",

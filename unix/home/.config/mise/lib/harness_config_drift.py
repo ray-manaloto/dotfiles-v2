@@ -39,8 +39,8 @@ ASSETS = CONFIG_DIR / "assets"
 MANIFEST = ASSETS / "harness-config.json"
 REVIEWER_PLUGINS = ASSETS / "reviewer-plugins.json"
 FIX = (
-    "fix: render the key from unix/home/.config/mise/assets (a merge fragment in config*.toml "
-    "[dotfiles]) and run `mise dot apply`, or list harness-written state in "
+    "fix: declare a merge fragment from unix/home/.config/mise/assets in conf.d/dotfiles.toml "
+    "under [dotfiles] and run `mise dot apply`, or list harness-written state in "
     "assets/harness-config.json with a reason. A key deleted from a fragment stays live: remove "
     "it through a managed step, never a hand edit (docs/harness-config.md)."
 )

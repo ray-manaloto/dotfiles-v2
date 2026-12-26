@@ -2149,23 +2149,22 @@ _HUB_WRITER_RE = re.compile(
 
 def check_hub_managed_paths(repo_root: Path) -> list[str]:
     """A hub installer under tasks/hub/ must not write a ~/.local/bin path that [dotfiles] manages."""
-    managed: set[str] = set()
     errors: list[str] = []
-    for cfg in sorted((repo_root / "unix/home/.config/mise").glob("config*.toml")):
-        try:
-            data = tomllib.loads(cfg.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-            errors.append(
-                f"hub-managed-paths: cannot parse {cfg.relative_to(repo_root)}"
-            )
-            continue
-        for target in data.get("dotfiles", {}):
-            if isinstance(target, str) and target.startswith("~/.local/bin/"):
-                managed.add(target.rsplit("/", 1)[1])
-    if not managed:
-        errors.append(
-            "hub-managed-paths: no ~/.local/bin entries under [dotfiles] in unix/home/.config/mise/config*.toml"
+    reader = _mise_config_files()
+    try:
+        paths = reader.global_config_paths(
+            repo_root / "unix/home/.config/mise", environments=True
         )
+        dotfiles = reader.merged_config(paths).get("dotfiles", {})
+    except (OSError, ValueError) as exc:
+        return [f"hub-managed-paths: cannot read mise configs: {exc}"]
+    managed = {
+        target.rsplit("/", 1)[1]
+        for target in dotfiles
+        if target.startswith("~/.local/bin/")
+    }
+    if not managed:
+        errors.append("hub-managed-paths: no ~/.local/bin entries in mise [dotfiles]")
     hub_dir = repo_root / "tasks/hub"
     if not hub_dir.is_dir():
         errors.append("hub-managed-paths: tasks/hub is missing")
@@ -4099,7 +4098,11 @@ def _check_guest_lease_wrappers(repo_root: Path, mise_dir: Path) -> list[str]:
         if p.is_file() and p.name not in _LEASE_WRAPPER_EXEMPT
     )
     layers: dict[str, dict[str, Any]] = {}
-    for layer in ("config.toml", "config.container.toml", "config.vm.toml"):
+    try:
+        dotfiles = _mise_config_files().global_config(mise_dir).get("dotfiles", {})
+    except (OSError, ValueError) as exc:
+        return [f"config-hygiene: cannot read global mise config: {exc}"]
+    for layer in ("config.container.toml", "config.vm.toml"):
         try:
             layers[layer] = tomllib.loads(
                 (mise_dir / layer).read_text(encoding="utf-8")
@@ -4111,12 +4114,11 @@ def _check_guest_lease_wrappers(repo_root: Path, mise_dir: Path) -> list[str]:
                 "checks did not run"
             ]
     errors: list[str] = []
-    dotfiles = layers["config.toml"].get("dotfiles")
     for name in names:
         target = f"~/.config/agent-secrets/bin/{name}"
-        if not isinstance(dotfiles, dict) or target not in dotfiles:
+        if target not in dotfiles:
             errors.append(
-                f"config-hygiene: config.toml [dotfiles] does not link {target}; the guest never gets the wrapper"
+                f"config-hygiene: global [dotfiles] does not link {target}; the guest never gets the wrapper"
             )
         for layer in ("config.container.toml", "config.vm.toml"):
             cfg = layers[layer]
@@ -4340,7 +4342,7 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
         return [*errors, f"config-hygiene: failed to load `mise registry`: {exc}"]
 
     reg_map, short_to_backends = _normalize_registry_entries(raw_reg_map)
-    # 1, 2, 3, 4 & 6. Registry canonical short names, hyphenated npm prerelease, wrapper checks, and dotfiles paths across config*.toml.
+    # 1, 2, 3, 4 & 6. Registry canonical short names, hyphenated npm prerelease, wrapper checks, and dotfiles paths across global configs.
     # Short-name rule: a backend-qualified key is an error only when `mise registry` already maps it to a
     # short name (so upstream can switch backends). Tools absent from the registry keep an explicit backend.
     try:
@@ -4362,6 +4364,15 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
             errors.append(f"config-hygiene: {rel}: cannot parse mise config: {exc}")
             malformed_configs.add(cfg_file)
             continue
+        if cfg_file == main_cfg_path and cfg_data.keys() & {
+            "dotfiles",
+            "dotfile_groups",
+            "bootstrap",
+        }:
+            errors.append(
+                f"config-hygiene: {rel} is a Phase 1b input. Move shared dotfiles, groups "
+                "and bootstrap declarations to conf.d/dotfiles.toml"
+            )
         # Trust is set once per root and inherited by every worktree (docs/harness-trust.md).
         # Paranoid mode approves files one by one, and since mise 2026.11.15 it refuses any
         # config reached through the ~/.config/mise link, so it must stay off.
@@ -4699,9 +4710,8 @@ def _check_dotfiles_parity(
     has_real_dotfiles_tree = (home_root / ".zshenv").is_file()
 
     try:
-        config_paths = _mise_config_files().global_config_paths(
-            mise_dir, environments=True
-        )
+        reader = _mise_config_files()
+        config_paths = reader.global_config_paths(mise_dir, environments=True)
     except (OSError, ValueError) as exc:
         return [f"config-hygiene: {mise_dir}: cannot list mise configs: {exc}"]
     for cfg_file in config_paths:
@@ -4735,14 +4745,15 @@ def _check_dotfiles_parity(
                 if isinstance(src, str) and src:
                     if src.startswith("~/"):
                         referenced_tilde_sources.append((rel_cfg, src))
-                    elif (
-                        has_real_dotfiles_tree
-                        and ".." not in Path(src).parts
-                        and not (cfg_file.parent / src).exists()
-                    ):
-                        errors.append(
-                            f"config-hygiene: {rel_cfg} [dotfiles].{target_key!r} missing source {src!r}"
-                        )
+                    elif has_real_dotfiles_tree and ".." not in Path(src).parts:
+                        label = f"config-hygiene: {rel_cfg} [dotfiles].{target_key!r}"
+                        try:
+                            path = reader.dotfile_source(mise_dir, cfg_file, src)
+                        except (OSError, ValueError):
+                            errors.append(f"{label} invalid or unsafe source")
+                            continue
+                        if not path.exists():
+                            errors.append(f"{label} missing source {src!r}")
                 elif dspec.get("merge") is True:
                     if has_real_dotfiles_tree:
                         base_rel = _strip_merge_target(target_key)
@@ -4852,7 +4863,7 @@ def _check_dotfiles_parity(
         if any(dt.startswith(f"{target_tilde}/") for dt in declared_targets):
             continue
         errors.append(
-            f"config-hygiene: unregistered dotfile unix/home/{rel} (missing in config*.toml [dotfiles]/[dotfile_groups])"
+            f"config-hygiene: unregistered dotfile unix/home/{rel} (missing in global [dotfiles]/[dotfile_groups])"
         )
     return errors
 
@@ -4982,7 +4993,10 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
         ):
             entry = dotfiles[f"~/.codex/{target}"]
             mode = "template" if source.endswith(".tera") else "copy"
-            expected_entry = {"source": f"assets/codex/{source}", "mode": mode}
+            expected_entry = {
+                "source": "{{ mise_config_dir }}/assets/codex/" + source,
+                "mode": mode,
+            }
             if target.endswith(".toml"):
                 expected_entry["permissions"] = "0600"
             if entry != expected_entry:
