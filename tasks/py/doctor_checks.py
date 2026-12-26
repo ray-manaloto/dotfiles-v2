@@ -6458,7 +6458,7 @@ LEAK_GATE_ARGV = [
 
 # hk version whose evaluated Step defaults GATE_INERT_BASELINE was captured from. A bump of the pinned
 # `[tools].hk` must regenerate the dict (`doctor_checks.py gate-baseline`) and update this in the same PR.
-GATE_INERT_BASELINE_HK = "2.18.0"
+GATE_INERT_BASELINE_HK = "2.19.0"
 
 # Pkl of each gated step's required (non-default) fields, per step name, and the Pkl expression it extends
 # (a Builtins entry carries its own non-default fields). `gate-baseline` evaluates both against the pinned hk
@@ -6534,6 +6534,7 @@ GATE_INERT_BASELINE: dict[str, dict[str, Any]] = {
     },
     "betterleaks-commits": {
         **_GATE_COMMON,
+        "allow_generated": True,
         "exclusive": False,
         "stdin": "{{hook_stdin}}",
         "requires_ref_range": True,
