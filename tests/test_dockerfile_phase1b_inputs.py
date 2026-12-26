@@ -75,6 +75,7 @@ def test_phase1b_copies_the_config_layers_and_locks_the_run_reads() -> None:
     ):
         assert needed in copied, needed
     assert any(f.startswith("locks/") for f in copied)
+    assert copied.isdisjoint({"conf.d/dotfiles.toml", "data/models.json"})
     # The RUN chmods mise*.lock and locks/ and runs the bootstrap task.
     assert "chmod 0644 /tmp/phase1b/mise*.lock" in DOCKERFILE
 

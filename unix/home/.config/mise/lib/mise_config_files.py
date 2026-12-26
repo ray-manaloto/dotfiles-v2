@@ -94,6 +94,13 @@ def global_config_paths(config_dir: Path, *, environments: bool = False) -> list
     return paths
 
 
+def dotfile_source(config_dir: Path, config_file: Path, source: str) -> Path:
+    """Resolve the global asset prefix or a path relative to its declaring file."""
+    if source.startswith("{{ mise_config_dir }}/assets/"):
+        return config_dir / source.removeprefix("{{ mise_config_dir }}/")
+    return config_file.parent / source
+
+
 def project_config_paths(root: Path) -> list[Path]:
     """Project doctor declarations use flat fragments to preserve their working directory."""
     fragments = root / "mise/conf.d"

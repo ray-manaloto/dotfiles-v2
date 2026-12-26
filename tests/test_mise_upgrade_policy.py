@@ -226,6 +226,7 @@ def test_automerge_verdicts(branch, body, verdict):
         "unix/home/.config/mise/assets/apm/apm.yml",
         "unix/home/.config/mise/assets/claude/settings-common.json",
         "unix/home/.config/mise/conf.d/doctor-host.toml",
+        "unix/home/.config/mise/conf.d/dotfiles.toml",
         "unix/home/.config/mise/lib/mise_config_files.py",
         "a/file/nobody/listed",
     ],
@@ -241,6 +242,11 @@ def test_one_path_outside_the_version_files_holds(path):
     assert policy.automerge("mise/upgrade-tools", TOOLS_BODY, "", [*pins, path]) == (
         f"hold: needs a person's yes (D198): {path}"
     )
+
+
+def test_runtime_hook_changes_need_a_second_reviewer():
+    fragment = "unix/home/.config/mise/conf.d/dotfiles.toml"
+    assert policy.risky([fragment]) == [fragment]
 
 
 def test_a_zero_major_minor_is_not_major_as_in_renovate():
