@@ -131,10 +131,14 @@ runs on other hosts. Bound those with each provider's project budget or spend li
   for a zero or negative balance) or `{ok: false, error}` with exit status 1. It fails closed on a sign-in page, a layout
   that does not match, or more than one candidate number, and reads nothing when Chrome is not running.
   The Mac host is the only place it runs: a guest without the browse CLI exits 1 with
-  `{ok: false, error: "the browse CLI is not installed ..."}`. The usage-limits panel's cache helper (in the panels repo) is to call
-  this task (`mise run -q api:openai-balance --json`) next to `api:balance`; until it does, the daily job (`docs/herdr-mods.md`) refreshes only the Claude balance, so OpenAI is read on demand. The pitchfork job and its
-  `console-balance-job` doctor check are unchanged here. Very small runs do not show up on the page.
+  `{ok: false, error: "the browse CLI is not installed ..."}`. The daily `console-balance` job (`docs/herdr-mods.md`) keeps the result. Very small runs do not show up on the page.
 - **Google:** open the Cloud Billing report for the project linked to the credits.
+
+`mise run env:quota` shows the Anthropic and OpenAI credit in a list of its own (`credits` in `--json`), from the two files
+that the daily job writes. It never opens a browser, and never adds a credit to a subscription. *Usable* is the smaller of
+the credit left and what our monthly cap leaves; both are shown. A reading older than 48 hours, or none, is unknown, so
+every machine but the Mac host shows unknown. OpenAI names the day of an expiry, not the hour, so that credit stops counting
+when the day begins (UTC). What was spent after the reading is not subtracted: look at its age.
 
 ## Notes
 

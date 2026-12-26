@@ -82,7 +82,8 @@ cron = { schedule = "0 47 3 * * *", retrigger = "finish" }
 # One run a day, no retry: the helper always exits 0, records a failure (or "Chrome not running", when it opens no
 # tab) in ~/.cache/herdr-usage-limits/console-balance.json, and keeps the last good reading. It
 # takes its own lock. The job skips cleanly where the installed helper is absent (VM, a host without the panels).
-# The helper needs mise and jq on PATH. Doctor: console-balance-job (docs/herdr-mods.md).
+# Then it reads the OpenAI balance into openai-balance.json beside it; a failed read keeps the last good one. `env:quota`
+# shows both. The helper needs mise and jq on PATH. Doctor: console-balance-job (docs/herdr-mods.md).
 [daemons.console-balance]
 run = '''
 helper="${HERDR_APP_HOME:-$HOME/.config/herdr-app}/mods/usage-limits/helpers/console-balance.sh"
@@ -97,6 +98,18 @@ command -v mise >/dev/null || . "$HOME/.config/pitchfork/mise-missing.sh" || exi
 export HERDR_USAGE_CONSOLE_CACHE="${HERDR_USAGE_CONSOLE_CACHE:-$HOME/.cache/herdr-usage-limits/console-balance.json}"
 # The helper prints the cache (balance data); keep it out of pitchfork's log database. Its exit status is kept.
 "$helper" refresh >/dev/null
+rc=$?
+new="$(dirname "$HERDR_USAGE_CONSOLE_CACHE")/openai-balance.json"
+umask 077
+if ! pgrep -x "Google Chrome" >/dev/null; then
+  echo "console-balance: Chrome not running, OpenAI balance not read"
+elif mise -C "$HOME/.config/mise" run -q --timeout 3m api:openai-balance --json |
+  jq -ce 'select(.ok) | {attempted_at: .read_at, reading: .}' >"$new.tmp"; then
+  mv -f "$new.tmp" "$new"
+else
+  echo "console-balance: the OpenAI balance could not be read"
+fi
+exit "$rc"
 '''
 mise = true
 cron = { schedule = "0 7 10 * * *", retrigger = "finish" }

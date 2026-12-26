@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from dotfiles_py.generated.api_ledger_schema import ApiPool
 from dotfiles_py.generated.env_quota_schema import EnvQuotaResponse
-from env_quota import cli
+from env_quota import cli, credits
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCTOR = (ROOT / "tasks/env/doctor").read_text()
@@ -53,6 +56,95 @@ def test_one_crashing_probe_leaves_the_other_readings(monkeypatch, tmp_path):
     agy, opencode = (row.quota for row in response.readings)
     assert (agy.can_review.value, agy.probe_ok) == ("unknown", False)
     assert opencode.probe_ok and len(response.errors) == 1
+
+
+NOW = datetime(2031, 1, 5, 12, tzinfo=UTC)
+
+
+def credit_row(tmp_path, monkeypatch, pool: str, content: str | None, cap=30.0):
+    """The row of one provider, from a made-up file (None: no file) and a made-up monthly limit (None: unreadable)."""
+    monkeypatch.setenv("HERDR_USAGE_CONSOLE_CACHE", str(tmp_path / "console-balance.json"))  # fmt: skip
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(credits, "CAPS", tmp_path / "caps.toml")
+    credits.CAPS.write_text("" if cap is None else f"[caps]\nanthropic = {cap}\nopenai = {cap}\ngoogle = 1.0\n")  # fmt: skip
+    if content is not None:
+        (tmp_path / credits.FILES[ApiPool(pool)]).write_text(content)
+    return {row.provider.value: row for row in credits.read_credits(NOW)}[pool]
+
+
+def openai_file(**changes) -> str:
+    reading = {
+        "ok": True, "total_usd": 12.34, "next_expiry_usd": 2.5, "next_expiry_at": "2031-01-09",
+        "read_at": "2031-01-05T10:00:00.123Z",
+    }  # fmt: skip
+    return json.dumps({"reading": reading | changes})
+
+
+def test_a_credit_is_the_smaller_of_what_is_left_and_our_limit(tmp_path, monkeypatch):
+    row = partial(credit_row, tmp_path, monkeypatch, "openai")
+    got = row(openai_file())
+    assert (got.usable_usd, got.left_usd, got.cap_left_usd) == (12.34, 12.34, 30.0)
+    assert (got.next_expiry_usd, got.next_expiry_at) == (2.5, "2031-01-09")
+    assert (got.age_seconds, got.reason) == (7199, None)
+    assert row(openai_file(), cap=5.0).usable_usd == 5
+    unread = row(openai_file(), cap=None)
+    assert (unread.usable_usd, unread.cap_left_usd, unread.left_usd) == (None, None, 12.34)  # fmt: skip
+    # Expired since the reading: that part is gone, and the page named no later one.
+    gone = row(openai_file(next_expiry_at="2031-01-05"))
+    assert (gone.usable_usd, gone.next_expiry_at) == (9.84, None)
+    zero = row(openai_file(total_usd=0.0, next_expiry_usd=None, next_expiry_at=None))
+    assert (zero.usable_usd, zero.reason) == (0, None)
+    assert "$5.00 usable, $12.34 left, our monthly limit leaves $5.00, $2.50 expires 2031-01-09, read 1h ago" in (
+        credits.describe_credit(row(openai_file(), cap=5.0))
+    )  # fmt: skip
+
+
+def test_a_used_up_limit_leaves_nothing_whatever_the_credit(tmp_path, monkeypatch):
+    row = partial(credit_row, tmp_path, monkeypatch, "openai", openai_file())
+    row(cap=10.0)
+    credits.Ledger().reserve(ApiPool.OPENAI, 7, credits.load_caps(credits.CAPS))
+    assert row(cap=10.0).usable_usd == 3
+    got = row(cap=5.0)  # 2 dollars over the limit
+    assert (got.usable_usd, got.cap_left_usd, got.left_usd) == (0, 0, 12.34)
+    assert got.reason == "our monthly limit leaves nothing"
+
+
+def test_claude_credit_counts_each_grant_until_it_expires(tmp_path, monkeypatch):
+    def grant(usd: float, day: int, expired=False) -> dict:
+        at = f"2031-01-{day:02d}T00:00:00Z"
+        return {"remaining_usd": usd, "expires_at": at, "expired": expired}
+
+    promo = [grant(8, 20), grant(4, 5), grant(3, 9), grant(0, 6), grant(1, 2, True)]
+    reading = {"read_at": "2031-01-04T10:00:00Z", "total_usd": 17, "promo": promo}
+    got = credit_row(
+        tmp_path, monkeypatch, "anthropic", json.dumps({"reading": reading})
+    )
+    assert (got.left_usd, got.next_expiry_usd) == (13, 3)
+    assert got.next_expiry_at == "2031-01-09T00:00:00Z"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        None,
+        "",
+        "{",
+        "[]",
+        '{"reading": null}',
+        '{"reading": {"read_at": "2031-01-05T10:00:00Z"}}',
+        openai_file(total_usd=None),
+        openai_file(total_usd="nan"),
+        openai_file(read_at="soon"),
+        openai_file(read_at="2031-01-03T11:00:00Z"),  # 49 hours old
+        openai_file(read_at="2031-02-05T10:00:00Z"),  # from the future
+        openai_file(next_expiry_at="soon"),
+        openai_file().replace("12.34", "NaN"),
+    ],
+)
+def test_a_missing_old_or_broken_credit_file_is_unknown(tmp_path, monkeypatch, content):
+    got = credit_row(tmp_path, monkeypatch, "openai", content)
+    assert (got.usable_usd, got.left_usd, got.cap_left_usd) == (None, None, 30)
+    assert got.reason and "unknown usable" in credits.describe_credit(got)
 
 
 @pytest.mark.parametrize("smoke", [True, False])

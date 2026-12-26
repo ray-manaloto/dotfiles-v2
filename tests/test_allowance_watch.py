@@ -209,6 +209,90 @@ def test_read_skips_an_ai_without_numbers(monkeypatch):
     assert found["agy G"]["weekly"] == {"G · Weekly": 40}
 
 
+@pytest.mark.parametrize("damage", ["", "{", "[]", '{"outbox": 1}', "\udcff", None])
+def test_a_damaged_state_file_is_kept_and_the_run_fails(watch, damage):
+    watch(reading("yes", 50))
+    watch.outcome = "not sent: x"
+    watch(reading("no", 0), reading("no", 0))
+    path = aw.tell_owner.notices() / "allowance.json"
+    if damage is None:  # cannot be read at all
+        path.unlink()
+        path.mkdir()
+    else:
+        path.write_text(damage, errors="surrogateescape")
+        before = path.read_bytes()
+    assert watch(rc=1) == ([], [])  # no reading was asked for
+    assert path.is_dir() if damage is None else path.read_bytes() == before
+
+
+def test_a_change_only_the_second_reading_shows_holds_back_no_other(watch):
+    watch(reading("yes", 50, 0))
+    told, sent = watch(reading("no", 0, 0), reading("no", 0, 1))
+    assert told == ["ran out"] and len(sent) == 1
+    # The saved reset is still news, once two readings show it; so are a refill and "is back".
+    assert watch(reading("no", 0, 1), reading("yes", 90, 1))[0] == ["got a saved reset"]
+    assert watch(reading("yes", 90, 1), reading("yes", 90, 1))[0] == ["is back"]
+    watch(reading("yes", 20, 1))
+    assert watch(reading("yes", 20, 2), reading("yes", 90, 2))[0] == ["got a saved reset"]  # fmt: skip
+    assert watch(reading("yes", 90, 2), reading("yes", 90, 2))[0] == ["was refilled"]
+
+
+def test_an_odd_second_reading_leaves_no_trace(watch):
+    watch(reading("yes", 50, 0))
+    told, sent = watch(reading("yes", 50, 1), reading("no", 0, 1))
+    assert told == ["got a saved reset"]
+    assert sent == ["codex got a saved reset: 50% left."]
+    assert watch.events()[-1]["data"]["answer"] == "yes"
+    assert watch(reading("yes", 50, 1)) == ([], [])  # nothing was refilled
+    # The other way round: "ran out" is told without the saved reset that only the second reading shows.
+    told, sent = watch(reading("no", 0, 1), reading("no", 0, 2, expires_in=90))
+    assert told == ["ran out"] and sent == ["codex ran out: 0% left."]
+
+
+def test_a_refill_is_told_once_when_the_second_reading_also_ran_out(watch):
+    def two(answer: str, week: float) -> dict:
+        both = reading(answer, 5)
+        both["codex"]["weekly"] = {"Weekly": 50, "Weekly · Fable": week}
+        return both
+
+    watch(two("yes", 5))
+    assert watch(two("yes", 100), two("no", 100))[0] == ["was refilled"]
+    assert watch(two("no", 100), two("no", 100))[0] == ["ran out"]
+
+
+def test_two_readings_that_contradict_each_other_count_for_nothing(watch):
+    watch(reading("yes", 50))
+    assert watch(reading("yes", 90), reading("no", 0)) == ([], [])
+    assert watch(reading("yes", 50)) == ([], [])
+
+
+def test_the_first_numbers_are_a_first_look(watch):
+    count_only = reading("unknown", 0, 1)
+    count_only["codex"] |= {"left": None, "weekly": {}}
+    assert watch(count_only, rc=1) == ([], [])
+    assert watch(reading("no", 0, 1)) == ([], [])
+
+
+def test_a_saved_reset_counts_without_a_percentage(watch, monkeypatch):
+    quota = {
+        "probe_ok": True, "age_seconds": 0, "percent_left": None, "can_review": "unknown", "group": None, "saved_resets": 1,
+        "saved_reset_expires_at": None, "resets_at": None, "windows": [],
+    }  # fmt: skip
+    done = aw.subprocess.CompletedProcess(
+        [], 0, json.dumps({"readings": [{"harness": "codex", "quota": quota}]})
+    )
+    monkeypatch.setattr(aw.subprocess, "run", lambda *_a, **_kw: done)
+    watch(reading("yes", 50, 0))
+    path = aw.tell_owner.notices() / "allowance.json"
+    before = json.loads(path.read_text())
+    told, sent = watch(aw.read(), aw.read(), rc=1)
+    assert told == ["got a saved reset"] and sent == ["codex got a saved reset."]
+    # It is no reading of the allowance: the doctor row still notices that those are missing.
+    after = json.loads(path.read_text())
+    assert after["last"] == before["last"]
+    assert after["ais"]["codex"]["seen"] == before["ais"]["codex"]["seen"]
+
+
 def test_wait_ends_at_the_next_allowance_event(capsys):
     old = aw.event_source.emit(aw.EVENT_TYPE, "old", hooks=False)
     waiter = threading.Thread(target=aw.wait, args=(None, 0.01), daemon=True)

@@ -12,10 +12,14 @@ with the stored reading. Reset times are shown but never compared: on an unused 
 | has a saved reset that expires within 48 hours | yes | yes, once per reset |
 | was refilled (a weekly percentage rose by 10 points or more above its lowest value) | yes | no |
 
-- After a change it waits 2 minutes and reads again. Only a change that both readings show counts.
+- After a change it waits 2 minutes and reads again. Only a change that both readings show counts; one that
+  only the second shows is told at the next run and holds back no other.
 - A failed reading, and numbers older than 5 minutes (Claude repeats saved ones when its server is away), change nothing.
   Fresh numbers count even when the answer is `unknown`, for example under 5% left.
+  A count of saved resets counts even without a percentage.
 - The state is `~/.local/state/dotfiles-v2/notices/allowance.json`. `--dry-run` prints the changes and stores nothing.
+  Only a missing file counts as a first run. A damaged or unreadable one is kept, because a message may wait in it: each run
+  fails and the doctor row is red until someone repairs it or moves it away.
 - A message that did not reach the phone stays in that file and goes out at the next run. When the Mac already showed it
   as a notification, later runs try only the phone.
 - Do not run it, or `env:quota` in a loop, more often than every 15 minutes: Claude blocks frequent readers.

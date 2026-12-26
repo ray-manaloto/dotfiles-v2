@@ -81,19 +81,22 @@ hint = "Run `mise run bootstrap:herdr-mods` to install the pinned commit (HERDR_
 # The daily Claude Console balance refresh for the Herdr usage-limits panel is the pitchfork daemon console-balance
 # (unix/home/.config/pitchfork/config.toml). Mac host only: skips in CI, containers, the VM, pc and a repo-scoped run, and
 # where Herdr is not set up (the same skips as herdr-mods-drift). Fails when the supervisor is down or does not list the
-# enabled daemon. Warns (exit 0) when the cache's attempted_at is missing or older than two days (Chrome closed, or no run).
+# enabled daemon. Warns (exit 0) when the attempted_at of a balance file is missing or older than two days (Chrome closed, or
+# no run; for openai-balance.json, which only a good read replaces, also a changed page).
 [doctor.checks.console-balance-job]
-description = "The daily console-balance pitchfork job is declared and loaded on the Mac host (fails), and its cache's attempted_at is younger than two days (warns only)"
+description = "The daily console-balance pitchfork job is declared and loaded on the Mac host (fails), and the attempted_at of both balance files is younger than two days (warns only)"
 run = '''
 if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ] || [ "${container:-}" = docker ] || [ "$(uname -s)" != Darwin ] || [ -r "$HOME/.config/dotfiles-v2/vm-env.sh" ] || case "${MISE_ENV:-}" in *vm*) true ;; *) false ;; esac; then echo "SKIP: Mac host check"; exit 0; fi
 if [ ! -d "${HERDR_APP_HOME:-$HOME/.config/herdr-app}" ]; then echo "SKIP: Herdr is not set up on this host"; exit 0; fi
 pitchfork supervisor status >/dev/null 2>&1 || { echo "FAIL: the pitchfork supervisor is not running"; exit 1; }
 pitchfork list --json | jq -e 'any(.[]; .id == "global/console-balance" and .disabled == false)' >/dev/null || { echo "FAIL: pitchfork does not list an enabled global/console-balance daemon"; exit 1; }
 cache="${HERDR_USAGE_CONSOLE_CACHE:-$HOME/.cache/herdr-usage-limits/console-balance.json}"
-if jq -e '(.attempted_at | type == "string") and (now - (.attempted_at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)) < 172800' "$cache" >/dev/null 2>&1; then echo "OK: console-balance job loaded, cache attempted within two days"; else echo "WARN: $cache has no attempted_at within two days (Chrome closed, or the daily run has not happened)"; fi
+for file in "$cache" "$(dirname "$cache")/openai-balance.json"; do
+  if jq -e '(.attempted_at | type == "string") and (now - (.attempted_at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)) < 172800' "$file" >/dev/null 2>&1; then echo "OK: console-balance job loaded, $file attempted within two days"; else echo "WARN: $file has no attempted_at within two days (Chrome closed, the page changed, or the daily run has not happened)"; fi
+done
 '''
 timeout = "60s"
-hint = "Declare/load the job: merge the pitchfork config, then restart the supervisor (`launchctl kickstart -k gui/$(id -u)/dev.mise.pitchfork-supervisor`). A stale cache warning: open Chrome and run the panel's refresh or `console-balance.sh refresh` from the installed herdr-app mods. Details: `mise run doctor:explain console-balance-job`."
+hint = "Declare/load the job: merge the pitchfork config, then restart the supervisor (`launchctl kickstart -k gui/$(id -u)/dev.mise.pitchfork-supervisor`). A stale cache warning: open Chrome and run the panel's refresh or `console-balance.sh refresh` from the installed herdr-app mods; for openai-balance.json run `mise run api:openai-balance`, which names the reason. Details: `mise run doctor:explain console-balance-job`."
 
 # The allowance watch (docs/allowance-watch.md). Same skips as console-balance-job. The first look writes the file, so a job
 # that never works turns red too (set -C: it never replaces what the job wrote meanwhile). One AI without a reading (or never read) only warns: the others are still watched.
@@ -111,4 +114,4 @@ jq -er 'if (now - .last) >= 43200 then "FAIL: no allowance reading for 12 hours"
     | ["claude", "codex", "agy"] - $read | if . == [] then "OK: every AI read within 12 hours" else "WARN: no reading within 12 hours: \(join(", "))" end) end' "$state"
 '''
 timeout = "60s"
-hint = "Not listed: merge the pitchfork config, then restart the supervisor (`launchctl kickstart -k gui/$(id -u)/dev.mise.pitchfork-supervisor`). No reading: run `mise run env:quota`, then `pitchfork logs allowance-watch`. A waiting message: check `sync-notice-route`. Details: `mise run doctor:explain allowance-watch-job`."
+hint = "Not listed: merge the pitchfork config, then restart the supervisor (`launchctl kickstart -k gui/$(id -u)/dev.mise.pitchfork-supervisor`). No reading: run `mise run env:quota`, then `pitchfork logs allowance-watch`. A waiting message: check `sync-notice-route`. A jq error, or no text: allowance.json is damaged; save the messages in its `outbox`, then move it away. Details: `mise run doctor:explain allowance-watch-job`."

@@ -31,6 +31,11 @@ CONFIRM_SECONDS = 120
 FRESH_SECONDS = 300  # Claude repeats saved numbers when its server is away
 EXPIRY_NOTICE_SECONDS = 48 * 3600
 SILENT = "was refilled"  # an event for agents, no message to the owner
+# A reading has two halves that change on their own: which changes each can show, and its fields.
+HALVES = (
+    ({"ran out", "is back", SILENT}, ("answer", "left", "weekly", "resets_at")),
+    ({"got a saved reset", "has a saved reset that expires soon"}, ("saved", "expires")),
+)  # fmt: skip
 WHERE = "Its saved resets can't be read from here: look under Limit resets at claude.ai/settings/usage."
 
 
@@ -45,7 +50,12 @@ def read() -> dict[str, dict]:
         age, left = quota["age_seconds"], quota["percent_left"]
         if not quota["probe_ok"] or age is None or age > FRESH_SECONDS:
             continue
-        if left is None and quota["can_review"] != "no":
+        # A count of saved resets is news too; "unknown" is none.
+        if (
+            left is None
+            and quota["can_review"] != "no"
+            and not isinstance(quota["saved_resets"], int)
+        ):
             continue
         found[" ".join(filter(None, (row["harness"], quota["group"])))] = {
             "answer": quota["can_review"],
@@ -62,6 +72,11 @@ def read() -> dict[str, dict]:
     return found
 
 
+def counted(new: dict) -> bool:
+    """Whether this is a reading of the allowance, and not just a count of saved resets."""
+    return new["left"] is not None or new["answer"] == "no"
+
+
 def when(iso: str) -> str:
     return f"{datetime.fromisoformat(iso).astimezone():%a %d %b %H:%M}"
 
@@ -70,7 +85,7 @@ def changes(old: dict | None, new: dict) -> list[str]:
     """What happened to one AI since the stored reading; the first look at an AI only tells of an expiring reset."""
     found = []
     if old:
-        if new["answer"] == "no" and not old["out"]:
+        if new["answer"] == "no" and old["out"] is False:
             found.append("ran out")
         if new["answer"] == "yes" and old["out"]:
             found.append("is back")
@@ -94,6 +109,24 @@ def changes(old: dict | None, new: dict) -> list[str]:
     return found
 
 
+def agreed(old: dict | None, first: dict, second: dict) -> dict | None:
+    """One reading with only the changes that both show; None when the two contradict each other.
+
+    Each half comes from the later reading, or from the first when only the later one shows a change in it. Messages, events
+    and the baseline are all made from the result, so a change that is not confirmed yet leaves no trace in them."""
+    one, two = set(changes(old, first)), set(changes(old, second))
+    both, result = one & two, {}
+    for kinds, fields in HALVES:
+        if two & kinds <= both:
+            source = second
+        elif one & kinds <= both:
+            source = first
+        else:
+            return None
+        result |= {field: source[field] for field in fields}
+    return result
+
+
 def describe(name: str, told: list[str], new: dict) -> str:
     """Our own words, the AI's name and its numbers only: the text passes through a public service."""
     text = f"{name} {' and '.join(told)}"
@@ -110,7 +143,8 @@ def describe(name: str, told: list[str], new: dict) -> str:
 
 def store(old: dict | None, new: dict, told: list[str]) -> dict:
     """The next baseline: the lowest percentage since the last refill, so a slow rise cannot hide."""
-    old = old or {"out": False, "low": {}, "saved": 0, "warned": None}
+    # `out` is None until there were numbers: the first of them is a first look, not a change.
+    old = old or {"out": None, "low": {}, "saved": 0, "warned": None, "seen": 0}
     low = dict(old["low"])
     for label, left in new["weekly"].items():
         # Only the window that was refilled starts again.
@@ -119,12 +153,13 @@ def store(old: dict | None, new: dict, told: list[str]) -> dict:
     warned = old["warned"]
     if "has a saved reset that expires soon" in told:
         warned = datetime.fromisoformat(new["expires"]).timestamp()
+    out = new["answer"] == "no" or (old["out"] and new["answer"] != "yes")
     return {
-        "out": new["answer"] == "no" or (old["out"] and new["answer"] != "yes"),
+        "out": bool(out) if counted(new) else old["out"],
         "low": low,
         "saved": new["saved"] if isinstance(new["saved"], int) else old["saved"],
         "warned": warned,
-        "seen": time.time(),
+        "seen": time.time() if counted(new) else old["seen"],
     }
 
 
@@ -146,6 +181,18 @@ def deliver(path: Path, state: dict, send, phone) -> None:
     lockstep_sync.write_json(path, state)
 
 
+def load(path: Path) -> dict[str, Any]:
+    """The stored state. Only a missing file is a first run: any other failure raises, so nothing replaces the file."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {}
+    state = {"ais": {}, "outbox": [], "last": time.time()} | data
+    if not isinstance(state["ais"], dict) or not isinstance(state["outbox"], list):
+        raise TypeError("not an allowance state")
+    return state
+
+
 def check(
     read=read, sleep=time.sleep, send=tell_owner.tell, phone=tell_owner.phone, dry_run=False,
 ) -> int:  # fmt: skip
@@ -157,28 +204,30 @@ def check(
         except BlockingIOError:
             sys.stdout.write("allowance-watch: another run is active\n")
             return 0
-        state: dict[str, Any] = {"ais": {}, "outbox": [], "last": time.time()} | (
-            lockstep_sync.read_json(path) or {}
-        )
+        try:
+            state = load(path)
+        except (OSError, ValueError, TypeError) as exc:
+            sys.stderr.write(f"allowance-watch: {path.name} is damaged or unreadable and was kept: {type(exc).__name__}\n")  # fmt: skip
+            return 1
         try:
             now = read()
         except (OSError, ValueError, LookupError, subprocess.SubprocessError) as exc:
             sys.stderr.write(f"allowance-watch: no reading: {type(exc).__name__}\n")
             now = {}
-        ais, found = state["ais"], bool(now)
-        first = {name: changes(ais.get(name), new) for name, new in now.items()}
-        if any(first.values()):
+        ais, found = state["ais"], any(map(counted, now.values()))
+        if any(changes(ais.get(name), new) for name, new in now.items()):
             sleep(CONFIRM_SECONDS)
             try:
                 again = read()
             except (OSError, ValueError, LookupError, subprocess.SubprocessError):
                 again = {}
-            # Without a second reading that agrees, this AI keeps its old baseline and is looked at again next time.
-            now = {
-                name: again[name]
-                for name in now
-                if name in again and changes(ais.get(name), again[name]) == first[name]
+            # Without a second reading that fits, an AI keeps its old baseline and is looked at again next time.
+            pairs = {
+                name: agreed(ais.get(name), new, again[name])
+                for name, new in now.items()
+                if name in again
             }
+            now = {name: new for name, new in pairs.items() if new}
         if found:
             state["last"] = time.time()
         for name, new in now.items():

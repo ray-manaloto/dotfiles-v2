@@ -2,10 +2,52 @@
 
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr
 
-from . import env_smoke_schema
+from . import api_ledger_schema, env_smoke_schema
 from .common import envelope_schema
+
+
+class EnvQuotaCredit(BaseModel):
+    """
+    API credit of one provider, from the file that the daily balance job writes.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    provider: api_ledger_schema.ApiPool
+    usable_usd: StrictFloat | None = None
+    """
+    The smaller of `left_usd` and `cap_left_usd`; `null` means unknown.
+    """
+    left_usd: StrictFloat | None = None
+    """
+    Credit left at `read_at`, without what has expired since; `null` means unknown.
+    """
+    cap_left_usd: StrictFloat | None = None
+    """
+    What our own monthly limit still allows on this machine; `null` means unknown.
+    """
+    next_expiry_usd: StrictFloat | None = None
+    """
+    The amount that expires next.
+    """
+    next_expiry_at: StrictStr | None = None
+    """
+    ISO-8601 time or date of that expiry.
+    """
+    read_at: StrictStr | None = None
+    """
+    ISO-8601 time the balance page was read.
+    """
+    age_seconds: Annotated[StrictInt | None, Field(ge=0)] = None
+    reason: StrictStr | None = None
+    """
+    Why nothing is usable, or why that is unknown.
+    """
 
 
 class EnvQuotaHarnessReading(BaseModel):
@@ -25,6 +67,10 @@ class EnvQuotaResponse(BaseModel):
         frozen=True,
     )
     readings: list[EnvQuotaHarnessReading]
+    credits: list[EnvQuotaCredit]
+    """
+    API credit per provider, in dollars. Never added to the subscription readings.
+    """
     timestamp: Annotated[
         StrictStr,
         Field(
