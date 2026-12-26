@@ -4314,6 +4314,8 @@ def test_pr_ship_verdicts(tmp_path, checks, code, needle) -> None:
     )
     assert proc.returncode == code, proc.stdout + proc.stderr
     assert needle in proc.stdout + proc.stderr
+    # The fake gh has no reviews field: asking Graphify fails, which is one line and never changes the verdict.
+    assert proc.stderr.count("could not ask Graphify") == 1
     if code == 0:
         assert "--merge --match-head-commit" in proc.stdout
 

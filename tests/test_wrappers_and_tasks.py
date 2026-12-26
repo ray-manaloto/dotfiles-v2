@@ -1095,24 +1095,32 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
         ),
         encoding="utf-8",
     )
-    (fx_mise / "config.toml").write_text(
-        '[dotfiles]\n"~/.zshenv" = { main_checkout = true }\n'
-        '"~/.config/herdr-app/programs.json" = { main_checkout = true }\n'
-        '"~/.gemini/GEMINI.md" = { mode = "absent" }\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
-    assert doc_mod.check_config_hygiene(fx_repo) == []
-
-    # An `absent` target must NOT satisfy another entry's `source` dependency.
-    (fx_mise / "config.toml").write_text(
+    config = fx_mise / "config.toml"
+    config.write_text(
         '[dotfiles]\n"~/.zshenv" = { main_checkout = true }\n'
         '"~/.config/herdr-app/programs.json" = { main_checkout = true }\n'
         '"~/.gemini/GEMINI.md" = { mode = "absent" }\n'
-        '"~/.gemini/config/AGENTS.md" = { source = "~/.gemini/GEMINI.md" }\n',
+        '"~/.example" = { source = "{{ mise_config_dir }}/assets/example" }\n',
         encoding="utf-8",
     )
+    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
+    (fx_mise / "assets").mkdir()
+    asset = fx_mise / "assets/example"
+    asset.touch()
+    assert any("Phase 1b input" in e for e in doc_mod.check_config_hygiene(fx_repo))
+    (fx_mise / "conf.d").mkdir()
+    fragment = config.rename(fx_mise / "conf.d/dotfiles.toml")
+    config.touch()
+    assert doc_mod.check_config_hygiene(fx_repo) == []
+
+    # An `absent` target must NOT satisfy another entry's `source` dependency.
+    asset.unlink()
+    with fragment.open("a", encoding="utf-8") as stream:
+        stream.write(
+            '"~/.gemini/config/AGENTS.md" = { source = "~/.gemini/GEMINI.md" }\n'
+        )
     absent_dep_errs = doc_mod.check_config_hygiene(fx_repo)
+    assert any("missing source" in e and "assets/example" in e for e in absent_dep_errs)
     assert any("undeclared tilde source" in e for e in absent_dep_errs)
 
     fake_home = tmp_path / "home"

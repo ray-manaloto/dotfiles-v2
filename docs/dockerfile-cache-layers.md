@@ -70,3 +70,14 @@ of cache. Build B, after editing `tasks/herdr/tidy` and `lib/dotfiles_py/__init_
 (non-inputs), ran in 4 s with every layer `CACHED`, including the phase 1b RUN. Over the last 40
 first-parent merges the old inputs would have rebuilt on 33; the narrowed inputs on 15
 (`config.toml`, `mise.lock` and `config.container.toml` still change often and stay inputs).
+
+## Runtime settings and Phase 1b
+
+Phase 1b runs `mise install --locked` and the task `mise run bootstrap`. Keep
+tool pins, install settings, locks, postinstall hooks and that task in the named
+build inputs. Guest startup and sync use the full checkout for `mise bootstrap`.
+Put shared dotfiles, groups, bootstrap hooks and directories in
+`unix/home/.config/mise/conf.d/dotfiles.toml`. Its model variables read
+`data/models.json`. Neither file belongs in the Phase 1b COPY list that CI and
+lock-step sync use to decide when to rebuild. In a fragment, anchor asset sources
+at `{{ mise_config_dir }}/assets/` because relative paths start at the fragment.

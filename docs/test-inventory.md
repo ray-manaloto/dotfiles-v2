@@ -22,7 +22,7 @@ issue itself, so paste the tables below into #95.
   Only deleting the duplicate pytest code is left. A check runs at push time
   when it is a step in `hooks["pre-push"]` in `hk.pkl` or a `[doctor.checks]`
   entry, because the `gh-doctor-pre-push` git hook (the `~/.gitconfig/gh-doctor`
-  block in `unix/home/.config/mise/config.toml`) runs `mise doctor project`. An hk step that runs only in `pre-commit` (on staged
+  block in `unix/home/.config/mise/conf.d/dotfiles.toml`) runs `mise doctor project`. An hk step that runs only in `pre-commit` (on staged
   files) and `hk check --all` does not count. For such a step, the pytest copy is
   the only whole-tree run at push time. Deleting the copy would let a
   `--no-verify` commit reach the remote unchecked.

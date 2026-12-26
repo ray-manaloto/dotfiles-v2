@@ -298,7 +298,9 @@ Guest ledgers are not aggregated on the Mac, as before; a guest `pr:land` runs t
 ## Known limits
 
 - `gh event listen` is a preview feature; if it fails, `pr:ship` falls back to re-reading state every 60 s.
-- Bots review only when a PR opens; their silence after a follow-up push is expected, not a failure.
+- Bots review only when a PR opens; their silence after a follow-up push is expected, not a failure. Graphify does review a follow-up
+  push, once 30 minutes pass without another; `pr:ship` ends that wait with one `@graphify review` comment per head (D274). Graphify
+  refuses the agents App, so with that login `pr:ship` only says that Graphify starts by itself after its wait.
 - `gh run rerun` of a `pull_request_target` workflow replays the original workflow definition, not the fixed one on `main`.
   After fixing such a workflow, retrigger it by closing and reopening the PR (or pushing), so the run loads the current `main`.
 - A crashed lead resumes by re-running `pr:ship`; it rebuilds its state from the PR.

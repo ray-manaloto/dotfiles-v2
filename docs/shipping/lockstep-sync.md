@@ -172,7 +172,7 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   When the same commit has failed twice, `tasks/py/tell_owner.py` sends one message to the owner's phone through pc's
   `hw-notify` (a macOS notification if that fails), and one more when `main` is good again. A red health verdict sends
   nothing. The hourly `maintenance:daily` timers also report a pc checkout behind `main` or a pc out of reach for more
-  than 6 hours, and a failed last run of `mise-upgrade.yml`, `health.yml` or `apt-bump.yml`. The `sync-notice-route`
+  than 6 hours, and a failed last run of `mise-upgrade.yml` or `health.yml`. The `sync-notice-route`
   doctor check proves the route and fails when the hourly run has not ended well for 12 hours. Recovering from red
   always costs a full sync. A successful `--targets` run skips project discovery and cannot clear a failure, even if it lists all five fixed targets.
   A newer `partial` or `synced-unverified` run blocks even with explicit targets. Run `mise run sync:all` from the up-to-date main checkout.

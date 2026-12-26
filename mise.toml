@@ -53,7 +53,6 @@ files = [
   "docker/apt-mirror/Dockerfile",
   "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
   ".github/workflows/actions-lock.yml",
-  ".github/workflows/apt-bump.yml",
   ".github/workflows/apt-mirror.yml",
   ".github/workflows/ci.yml",
   ".github/workflows/health.yml",
@@ -61,6 +60,16 @@ files = [
   ".github/workflows/webclaw-browser-release.yml",
 ]
 run = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" bootstrap-pins run'
+
+# The Ubuntu pins and the snapshot date that serves them. With no changed pin the date moves alone, but only after 12
+# days: two days before the workflow's 14-day check turns red.
+[deps.apt.upgrade]
+files = [
+  "unix/home/.config/mise/config.container.toml",
+  "unix/home/.config/mise/config.container-cpp.toml",
+  "unix/home/.config/mise/assets/container/apt-snapshot.conf",
+]
+run = 'mise -C "$MISE_DEPS_ROOT" run deps:apt-pin --group ubuntu --max-snapshot-age 12 --repo "$PWD"'
 
 [deps.gha-runner.upgrade]
 files = ["unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"]
@@ -198,6 +207,12 @@ tools = ["*"]
 dir = "docker/ubuntu/llvm"
 tools = ["*"]
 bump = true
+
+# The Ubuntu packages of the image. How often: APT_EVERY_DAYS in tasks/py/mise_upgrade_policy.py. The workflow then
+# publishes their mirror and commits its digest to the pull request (docs/deps/apt-pins.md).
+[upgrade_prs.groups.apt]
+apt = ["*"]
+minimum_release_age = "0s"
 
 [upgrade_prs.groups.gha-runner]
 gha-runner = ["*"]
