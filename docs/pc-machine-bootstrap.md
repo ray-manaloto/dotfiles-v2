@@ -546,7 +546,8 @@ it and the phone gets "pc is silent" 20 to 30 minutes later. It comes once, with
 - **Before you turn pc off on purpose:** run `ssh -t pc sudo systemctl start pc-silent-cancel`. It stops the timer and
   deletes the waiting message; an error means that the message still comes. The iPhone app may show an empty row.
   The timer starts again at the next boot, or with `ssh -t pc sudo systemctl start pc-silent.timer`.
-- **False alarms:** 30 minutes without internet at home also look like a silent pc.
+- **False alarms:** two missed renewals in a row are enough, so 10 to 20 minutes without internet at home or without
+  ntfy.sh can also look like a silent pc.
 - **ntfy.sh fails:** the run is only logged (`journalctl -t pc-silent`); no unit fails and no check turns red.
 - It reads the same `/etc/hw-watch/ntfy-topic` as the other alerts. Without that file no message is ever left.
 
