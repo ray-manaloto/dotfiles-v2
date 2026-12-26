@@ -7,7 +7,7 @@ ARG RUNNER_VERSION=2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a
 ARG MISE_VERSION=2026.12.18@sha256:df972b961bd7bd70fa65602b3e0ab170921af3e541a41ae1e54f0b86f94c7760
 FROM jdxcode/mise:${MISE_VERSION} AS mise
 FROM ghcr.io/actions/actions-runner:${RUNNER_VERSION}
-ARG SCCACHE_VERSION=0.22.0
+ARG SCCACHE_VERSION=0.23.0
 ARG UV_VERSION=0.14.0
 
 # The base image names its users; the runner image keeps that.
