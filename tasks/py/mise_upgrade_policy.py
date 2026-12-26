@@ -7,7 +7,8 @@ group in mise.toml is missing here or listed twice. Stdlib only: the workflow ru
   mise_upgrade_policy.py groups <scheduled|monthly|dispatch> HEADS [GLOB]   print `--group` arguments, one per line;
                                                            HEADS lists the open pull requests, one per line
   mise_upgrade_policy.py apt-age DAYS                      exit 1 when APT::Snapshot is older than DAYS days
-  mise_upgrade_policy.py automerge BRANCH DIFF PATHS < PR_BODY    print `arm` or `hold: <reason>`
+  mise_upgrade_policy.py automerge BRANCH DIFF COMPARE HEAD COUNT < PR_BODY   print `arm` or `hold: <reason>`
+  mise_upgrade_policy.py apt-capture COMPARE HEAD COUNT           check paths before a mirror digest exists
   mise_upgrade_policy.py check MISE_TOML [WORKFLOW]               exit 1 when the lists, mise.toml and the workflow disagree
   mise_upgrade_policy.py rebase-ticked < PR_BODY_AND_COMMENTS          exit 0 when a rebase box in it is ticked
 """
@@ -15,6 +16,7 @@ group in mise.toml is missing here or listed twice. Stdlib only: the workflow ru
 # ruff: noqa: T201 -- a CLI that prints its answer.
 
 import fnmatch
+import json
 import re
 import sys
 import tomllib
@@ -260,11 +262,55 @@ def risky(paths):
     return [p for p in paths if any(fnmatch.fnmatchcase(p, x) for x in RISKY_FILES)]
 
 
-def apt_verdict(diff, paths):
-    """`arm` only for a diff that changes nothing but Ubuntu pins, the snapshot date and the mirror digest."""
+def compare_paths(comparison, head, count):
+    """Use the whole main...head comparison, including the old side of each rename."""
+    files = comparison.get("files") if isinstance(comparison, dict) else None
+    # GitHub caps this response at 300 files. Even below the cap, require the PR's own count.
+    if not isinstance(files, list) or len(files) >= 300 or str(len(files)) != count:
+        raise ValueError("incomplete list of changed files")
+    commits = comparison.get("commits")
+    if not (
+        isinstance(commits, list)
+        and commits
+        and isinstance(commits[-1], dict)
+        and commits[-1].get("sha") == head
+    ):
+        raise ValueError("comparison does not end at the selected head")
+    paths = []
+    for file in files:
+        if not isinstance(file, dict) or file.get("status") not in (
+            "added",
+            "removed",
+            "modified",
+            "renamed",
+            "copied",
+            "changed",
+        ):
+            raise ValueError("invalid changed file")
+        paths.append(file.get("filename"))
+        if file["status"] in ("renamed", "copied") or "previous_filename" in file:
+            paths.append(file.get("previous_filename"))
+    if not all(isinstance(path, str) and path and path.isprintable() for path in paths):
+        raise ValueError("invalid or missing path in comparison")
+    if len({file["filename"] for file in files}) != len(files):
+        raise ValueError("duplicate file in comparison")
+    return paths
+
+
+def apt_path_hold(paths):
+    """Capture needs a nonempty set of apt paths. Only the later merge requires the digest."""
+    if not paths:
+        return "hold: the list of changed files is empty"
     held = [path for path in paths if path not in APT_FILES]
     if held:
         return f"hold: needs a person's yes (D198): {', '.join(held[:3])}"
+    return None
+
+
+def apt_verdict(diff, paths):
+    """`arm` only for a diff that changes nothing but Ubuntu pins, the snapshot date and the mirror digest."""
+    if hold := apt_path_hold(paths):
+        return hold
     if APT_DOCKERFILE not in paths:
         return "hold: waits for the digest of its apt mirror"
     in_hunk, seen = False, False
@@ -381,11 +427,21 @@ def main(argv):
             return 0
         if argv[:1] == ["apt-age"] and len(argv) == 2:
             return 1 if snapshot_days() > int(argv[1]) else 0
-        if argv[:1] == ["automerge"] and len(argv) == 4:
+        if (argv[:1] == ["automerge"] and len(argv) == 6) or (
+            argv[:1] == ["apt-capture"] and len(argv) == 4
+        ):
+            path, head, count = argv[-3:]
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    paths = compare_paths(json.load(handle), head, count)
+            except (OSError, ValueError) as exc:
+                print(f"hold: cannot verify changed files: {exc}")
+                return 0
+            if argv[0] == "apt-capture":
+                print(apt_path_hold(paths) or "capture")
+                return 0
             with open(argv[2], encoding="utf-8") as handle:
                 diff = handle.read()
-            with open(argv[3], encoding="utf-8") as handle:
-                paths = handle.read().splitlines()
             print(automerge(argv[1], sys.stdin.read(), diff, paths))
             return 0
         if argv == ["rebase-ticked"]:

@@ -317,11 +317,10 @@
   - [ ] `llvm-23-tarball`: install LLVM 23 from the checksum-pinned official
     release tarball (as the Dockerfile `clangd-extract` stage does) instead of
     apt.llvm.org `-23`, whose suite keeps only the newest build so exact pins
-    expire in about a day (the daily `apt-bump` workflow is the stopgap).
+    expire in about a day (the daily `apt` group in `mise-upgrade` is the stopgap).
   - [ ] `last30days` research rerun (script-file form).
   - [ ] Serial merge lane: `#304`, `#305`, `#314`, `gh-watch-run`,
-    `pin-parity`, `mise-lock-drift`, `apt-snapshot` (needs the owner's
-    `apt-bump` environment setup), `#318`, `#315`, `agentsview-0491`.
+    `pin-parity`, `mise-lock-drift`, `apt-snapshot`, `#318`, `#315`, `agentsview-0491`.
 - [ ] **Backlog (2026-12-01 lead tracker: Codex takeover ship queue):** Codex
   ran out of weekly quota, and Claude agents
   took over its branches. Ship in dependency order; each step frees the next.

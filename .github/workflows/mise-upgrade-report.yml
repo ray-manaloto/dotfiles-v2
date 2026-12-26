@@ -71,20 +71,37 @@ jobs:
           # replaced says nothing about the groups, so it neither raises nor clears it.
           gh run list --workflow mise-upgrade.yml --branch main --status completed --limit 100 --json databaseId \
             --jq '.[].databaseId' > runs.txt
+          decision=skip
           while read -r run; do
+            # A cancelled mirror is a result, unlike an upgrade that never ran. Use the job's own link.
             # shellcheck disable=SC2016 # jq variables, not shell
-            job="$(gh run view "${run}" --json jobs,url \
-              --jq '.url as $u | ([.jobs[] | select(.conclusion == "failure")
-                            | select(.name == "Cadence" or .name == "Commit the mirror digest" or (.name | startswith("Publish the apt mirror")))] | .[0])
-                    // ([.jobs[] | select(.name == "Open mise upgrade pull requests")] | .[0])
-                    | select(. != null) | [.conclusion, $u] | @tsv' </dev/null)"
-            conclusion="${job%%$'\t'*}"
-            [[ -z "${job}" || "${conclusion}" == skipped || "${conclusion}" == cancelled ]] && continue
-            if [[ "${conclusion}" != success ]]; then
-              echo "- the latest mise-upgrade run ended ${conclusion}: a group opened no pull request, the apt mirror was not published, or the Ubuntu snapshot is over 14 days old (${job#*$'\t'})" >> failed.md
-            fi
+            decision="$(gh run view "${run}" --json jobs,conclusion \
+              --jq 'def complete: .status == "completed" and (.conclusion | type == "string" and length > 0)
+                                and (.url | type == "string" and length > 0);
+                    def report: "- \(.name) ended \(.conclusion) (\(.url))";
+                    [.jobs[] | select(.name == "Publish the apt mirror" or (.name | startswith("Publish the apt mirror / ")))] as $mirror
+                    | [.jobs[] | select(.name == "Commit the mirror digest")] as $digest
+                    | [.jobs[] | select(.name == "Open mise upgrade pull requests")][0] as $upgrade
+                    | [.jobs[] | select(.name == "Cadence" and .conclusion == "failure")][0] as $gate
+                    | ($mirror + $digest) as $apt
+                    | [$apt[] | select(complete and .conclusion != "success" and .conclusion != "skipped")] as $bad
+                    | if ($bad | length) > 0 then $bad[] | report
+                      elif ($gate | complete) then $gate | report
+                      elif .conclusion == "cancelled" and .jobs == [] then "skip"
+                      elif ($upgrade | complete | not) or any($apt[]; complete | not) then "unknown"
+                      elif ($upgrade.conclusion | IN("skipped", "cancelled")) then "skip"
+                      elif $upgrade.conclusion != "success" then $upgrade | report
+                      elif .conclusion != "success" or ($mirror | length) == 0 or ($digest | length) != 1 then "unknown"
+                      elif any($mirror[]; .conclusion != $digest[0].conclusion) then "unknown"
+                      else "success" end' </dev/null)"
+            [[ "${decision}" == skip ]] && continue
             break
           done < runs.txt
+          case "${decision}" in
+            success) ;;
+            "- "*) printf '%s\n' "${decision}" >> failed.md ;;
+            *) echo "::error::Job evidence is incomplete. Leaving the tracking issue unchanged."; exit 1 ;;
+          esac
           # Only the issue this workflow opened (author github-actions), not one anybody titled the same.
           issue="$(gh issue list --state open --app github-actions --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
           if [[ -s failed.md ]]; then
