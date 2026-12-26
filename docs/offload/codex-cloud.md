@@ -16,9 +16,9 @@ The tab carries the probe as its task and stays open for supervision.
 
 ## Verify the result
 
-Check the selected published environment against the setup above before sending one public task. A successful smoke can mean advice only on an older or prerelease client. On a supported stable client the launcher confirms that Herdr accepted a tab request. Verify the answer in that task, including `job: 55`, architecture, counter status and an unchanged checkout. If contact is lost, reopen that same conversation with `codex --no-daemon resume --cloud <thread-id>` before considering any new work.
+Check the selected published environment against the setup above before sending one public task. A successful smoke can mean advice only on an older or prerelease client. On a supported stable client the launcher confirms that Herdr accepted a tab request. Verify the answer in that task, including `job: 55`, architecture, counter status and an unchanged checkout in the Cloud task. If contact is lost, reopen that same conversation with `codex --no-daemon resume --cloud` before considering any new work.
 
-The watched option is `--cloud`, interactive since [0.174](https://github.com/openai/codex/releases/tag/rust-v0.174.0). The old `cloud` and `apply` commands were removed. Since [0.175](https://github.com/openai/codex/releases/tag/rust-v0.175.0) an attached `exec --cloud` client can stream JSON events. This is a separate capability from the watched tab. A thread ID alone cannot prove completion. Local sandbox and schema switches cannot enforce a read-only Cloud answer.
+The watched option is `--cloud`, interactive since [0.174](https://github.com/openai/codex/releases/tag/rust-v0.174.0). The old `cloud` and `apply` commands were removed. Since [0.175](https://github.com/openai/codex/releases/tag/rust-v0.175.0) an attached `exec --cloud` client can stream JSON events. This is a separate capability from the watched tab. A thread ID alone cannot prove completion. Local sandbox and schema switches are rejected with `--cloud` and cannot enforce a read-only Cloud answer.
 
 ## CLI 0.173 evidence
 
