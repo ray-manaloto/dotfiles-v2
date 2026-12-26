@@ -56,11 +56,12 @@ STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
         "are a WARN line, not a failure, and the mise-cache-writable doctor row prints their sudo chown fix",
     ),
     (
-        "maintenance:agentsview-retention",
-        "--apply",
+        # A preview must not pass --scheduled, which prunes.
+        "agentsview:maintenance",
+        "--scheduled",
         None,
-        "restart the agentsview daemon with `mise run agentsview:maintenance --apply` "
-        "(stops the daemon, prunes, compacts and restarts it), then re-run `mise run maintenance:daily --apply`",
+        "run `mise run agentsview:maintenance --apply` on this machine and fix the error it prints, "
+        "then re-run `mise run maintenance:daily --apply`",
     ),
     (
         # The reaper applies by default. A preview must explicitly forbid removal.
@@ -433,6 +434,12 @@ def check(
         for problem in problems:
             _say(f"maintenance-last-run: {problem}", err=True)
         return 1
+    # A clean-up that waits for its next night stays visible without failing the row.
+    last = [r for r in read_records(log) if r.get("mode") == "apply"][-1]
+    for step in last.get("steps", []):
+        for line in step.get("tail") or []:
+            if line.startswith("DUE:"):
+                _say(f"maintenance-last-run: WARN {step.get('name')}: {line}")
     _say(
         f"maintenance-last-run: ok (maintenance:daily and host:reclaim on {target} succeeded within {max_age_hours}h)"
     )

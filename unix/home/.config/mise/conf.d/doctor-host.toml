@@ -173,7 +173,7 @@ timeout = "300s"
 # maintenance:daily and host:reclaim each append one JSONL record per run under ~/.local/state/dotfiles-v2/; this row
 # reads them on every fleet host (Mac, pc, VM alike) and skips where no schedule runs (dev containers, repo scope, CI).
 [doctor.checks.maintenance-last-run]
-description = "On a fleet host, the last applying maintenance:daily and host:reclaim runs succeeded and are under 26h old"
+description = "On a fleet host, the last applying maintenance:daily and host:reclaim runs succeeded and are under 26h old; warns (printed by doctor:matrix and doctor:explain) while the weekly agentsview clean-up waits"
 run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else MISE_AUTO_INSTALL=0 mise -C ~ run -q maintenance:daily --check; fi'
 hint = "The message names the failed step and its fix. Re-run with `mise run maintenance:daily --apply` (records the run) or `mise run host:reclaim --apply`; a stale run means the hourly trigger is not firing (pitchfork global/maintenance-daily on Mac and VM, the dev.mise.maintenance-daily timer on pc). Details: `mise run doctor:explain maintenance-last-run`."
 timeout = "60s"

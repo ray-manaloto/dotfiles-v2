@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,6 @@ state="${FAKE_STATE:?}"
 if [[ "$*" == *"--version"* ]]; then echo "agentsview v${FAKE_INSTALLED_VERSION:-0.51.0} (fake)"; exit 0; fi
 if [[ "$*" == *"daemon status"* ]]; then
   if [[ ${FAKE_STATUS_FAIL:-0} == 1 ]]; then echo "boom: cannot read runtime records" >&2; exit 1; fi
-  if [[ ${FAKE_STATUS_FAIL_AFTER_STOP:-0} == 1 && ! -s ${state} && -e ${state}.stopped ]]; then echo "boom: runtime records unreadable" >&2; exit 1; fi
   if [[ -s ${state} ]]; then
     read -r running_version <"${state}"
     echo "agentsview running at http://127.0.0.1:8082"
@@ -32,14 +32,15 @@ if [[ "$*" == *"daemon status"* ]]; then
   fi
   exit 0
 fi
-if [[ "$*" == *"daemon restart"* || "$*" == *"daemon start"* ]]; then
-  if [[ ${FAKE_START_FAIL:-0} == 1 ]]; then exit 1; fi
+if [[ "$*" == *"daemon restart"* ]]; then
   echo "${FAKE_INSTALLED_VERSION:-0.51.0}" >"${state}"; exit 0
 fi
-if [[ "$*" == *"daemon stop"* ]]; then
-  if [[ ${FAKE_STOP_FAIL:-0} == 1 ]]; then [[ ${FAKE_STOP_KEEP:-0} == 1 ]] || { : >"${state}"; : >"${state}.stopped"; }; exit 1; fi
-  : >"${state}"; exit 0
+if [[ "$*" == *"session list"* && ${FAKE_OLDER:-7} != unknown ]]; then printf '{"total": %s}' "${FAKE_OLDER:-7}"; exit 0; fi
+if [[ "$*" == *"session prune"* ]]; then
+  if [[ -s ${state} ]]; then echo "fatal: refusing to write directly" >&2; exit 1; fi
+  echo "${FAKE_PRUNED:-Found 7 sessions}"; exit "${FAKE_PRUNE_RC:-0}"
 fi
+if [[ "$*" == *"db compact"* ]]; then echo "${FAKE_COMPACT:-Reclaimed: 1 MB}"; exit "${FAKE_COMPACT_RC:-0}"; fi
 exit 0
 """
 
@@ -49,15 +50,43 @@ if [[ "$*" == *"which"* ]]; then
   [[ ${FAKE_WHICH_FAIL:-0} == 1 ]] && exit 1
   printf '%s\\n' "${FAKE_AGENTSVIEW:?}"; exit 0
 fi
+if [[ "$*" == "run agentsview:maintenance"* ]]; then usage_days="$4" usage_scheduled=false usage_apply=true exec bash "${FAKE_TASK:?}"; fi
 if [[ "$*" == *"current github:kenn-io/agentsview"* ]]; then echo "${FAKE_PIN:-0.51.0}"; exit 0; fi
 exit 0
+"""
+
+
+FAKE_SYSTEMCTL = """#!/usr/bin/env bash
+echo "systemctl $*" >>"${FAKE_LOG:?}"
+case "$*" in
+*"show -P MainPID"*) echo "${FAKE_HUB_PID:-1234}" ;;
+*" stop "*) : >"${FAKE_STATE:?}" ;;
+*" start "*) [[ ${FAKE_START_FAIL:-0} == 1 ]] || echo 0.51.0 >"${FAKE_STATE:?}" ;;
+esac
+"""
+
+FAKE_DATE = """#!/usr/bin/env bash
+if [[ "$*" == "+%H" ]]; then echo "${FAKE_HOUR:-04}"; else exec /bin/date "$@"; fi
+"""
+
+FAKE_LOCK = """#!/usr/bin/env bash
+[[ ${FAKE_LOCK_TAKEN:-0} == 1 ]] && exit 1
+shift
+exec "$@"
 """
 
 
 def _env(tmp_path: Path) -> dict[str, str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("agentsview", FAKE_AGENTSVIEW), ("mise", FAKE_MISE)):
+    for name, body in (
+        ("agentsview", FAKE_AGENTSVIEW),
+        ("mise", FAKE_MISE),
+        ("systemctl", FAKE_SYSTEMCTL),
+        ("date", FAKE_DATE),
+        ("omarchy-update-lock", FAKE_LOCK),
+        ("sleep", "#!/bin/sh\n"),
+    ):
         path = bin_dir / name
         path.write_text(body, encoding="utf-8")
         path.chmod(0o755)
@@ -70,6 +99,8 @@ def _env(tmp_path: Path) -> dict[str, str]:
         "FAKE_STATE": str(tmp_path / "daemon.state"),
         "FAKE_AGENTSVIEW": str(bin_dir / "agentsview"),
         "MISE_DATA_DIR": str(home / ".local/share/mise"),
+        "FAKE_TASK": str(MAINTENANCE),
+        "DOTFILES_AGENTSVIEW_RETENTION_DAYS": "365",
         "NO_PROXY": os.environ.get("NO_PROXY", ""),
     }
 
@@ -133,34 +164,6 @@ def test_upgrade_without_daemon_never_starts_one(tmp_path: Path) -> None:
     )
 
 
-def test_maintenance_defaults_to_dry_run(tmp_path: Path) -> None:
-    env = _env(tmp_path)
-    Path(env["FAKE_STATE"]).write_text("0.51.0\n", encoding="utf-8")
-    proc = _run(MAINTENANCE, env)
-    assert proc.returncode == 0, proc.stderr
-    calls = _calls(env)
-    assert any(
-        "run maintenance:agentsview-retention --days 90 --dry-run" in c for c in calls
-    )
-    assert not any("daemon stop" in c for c in calls)
-
-
-def test_maintenance_apply_stops_then_restarts_the_daemon(tmp_path: Path) -> None:
-    env = _env(tmp_path)
-    Path(env["FAKE_STATE"]).write_text("0.51.0\n", encoding="utf-8")
-    proc = _run(MAINTENANCE, env, apply="true")
-    assert proc.returncode == 0, proc.stderr
-    calls = _calls(env)
-    stop = next(i for i, c in enumerate(calls) if "daemon stop" in c)
-    prune = next(
-        i
-        for i, c in enumerate(calls)
-        if "maintenance:agentsview-retention --days 90 --apply" in c
-    )
-    start = next(i for i, c in enumerate(calls) if "daemon start" in c)
-    assert stop < prune < start, calls
-
-
 def test_maintenance_prunes_a_stale_mirror_only_with_the_flag(tmp_path: Path) -> None:
     env = _env(tmp_path)
     mirror = Path(env["HOME"]) / ".agentsview/remote-mirrors/mac-dead"
@@ -187,14 +190,6 @@ def test_upgrade_check_wins_over_apply(tmp_path: Path) -> None:
     proc = _run(UPGRADE, env, check="true", apply="true")
     assert proc.returncode == 1
     assert not any("daemon restart" in call for call in _calls(env))
-
-
-def test_maintenance_sets_no_daemon_for_the_retention_run(tmp_path: Path) -> None:
-    env = _env(tmp_path)
-    proc = _run(MAINTENANCE, env)
-    assert proc.returncode == 0, proc.stderr
-    retention = next(c for c in _calls(env) if "maintenance:agentsview-retention" in c)
-    assert retention.startswith("NO_DAEMON=1")
 
 
 def test_maintenance_rejects_a_bad_mirror_days(tmp_path: Path) -> None:
@@ -287,62 +282,6 @@ def test_upgrade_reports_a_status_inspection_error(tmp_path: Path) -> None:
     assert not any("daemon restart" in call for call in _calls(env))
 
 
-def test_maintenance_recovers_after_a_partial_stop_failure(tmp_path: Path) -> None:
-    env = _env(tmp_path)
-    Path(env["FAKE_STATE"]).write_text("0.51.0\n", encoding="utf-8")
-    env["FAKE_STOP_FAIL"] = "1"  # the stop empties the state, then reports an error
-    proc = _run(MAINTENANCE, env, apply="true")
-    assert proc.returncode == 0, proc.stderr
-    calls = _calls(env)
-    assert any("daemon stop" in call for call in calls)
-    assert any("daemon start" in call for call in calls)
-
-
-def test_maintenance_aborts_when_a_failed_stop_leaves_the_daemon(
-    tmp_path: Path,
-) -> None:
-    env = _env(tmp_path)
-    Path(env["FAKE_STATE"]).write_text("0.51.0\n", encoding="utf-8")
-    env["FAKE_STOP_FAIL"] = "1"
-    env["FAKE_STOP_KEEP"] = "1"
-    proc = _run(MAINTENANCE, env, apply="true")
-    assert proc.returncode == 1
-    assert "unverified after a failed stop" in proc.stderr
-    assert not any("maintenance:agentsview-retention" in call for call in _calls(env))
-    assert not any("daemon start" in call for call in _calls(env))
-
-
-def test_maintenance_fails_closed_on_a_status_inspection_error(tmp_path: Path) -> None:
-    env = _env(tmp_path)
-    env["FAKE_STATUS_FAIL"] = "1"
-    proc = _run(MAINTENANCE, env, apply="true")
-    assert proc.returncode == 1
-    assert "cannot inspect the daemon" in proc.stderr
-    assert not any("maintenance:agentsview-retention" in call for call in _calls(env))
-
-
-def test_maintenance_aborts_when_the_post_stop_check_fails(tmp_path: Path) -> None:
-    env = _env(tmp_path)
-    Path(env["FAKE_STATE"]).write_text("0.51.0\n", encoding="utf-8")
-    env["FAKE_STOP_FAIL"] = "1"
-    env["FAKE_STATUS_FAIL_AFTER_STOP"] = "1"
-    proc = _run(MAINTENANCE, env, apply="true")
-    assert proc.returncode == 1
-    assert "unverified after a failed stop" in proc.stderr
-    assert not any("maintenance:agentsview-retention" in call for call in _calls(env))
-    assert not any("daemon start" in call for call in _calls(env))
-
-
-def test_maintenance_exits_nonzero_when_the_restart_fails(tmp_path: Path) -> None:
-    env = _env(tmp_path)
-    Path(env["FAKE_STATE"]).write_text("0.51.0\n", encoding="utf-8")
-    env["FAKE_STOP_FAIL"] = "1"  # partial stop: state emptied, error returned
-    env["FAKE_START_FAIL"] = "1"
-    proc = _run(MAINTENANCE, env, apply="true")
-    assert proc.returncode == 1
-    assert "could not restart the daemon" in proc.stderr
-
-
 def test_upgrade_does_not_treat_a_truncated_suffix_as_equal(tmp_path: Path) -> None:
     # "0.51.0-rc_1" truncates to "0.51.0-rc" under the token regex: not comparable to 0.51.0.
     env = _env(tmp_path)
@@ -388,3 +327,120 @@ def test_maintenance_reports_a_failed_gio_trash(tmp_path: Path) -> None:
     assert proc.returncode == 1
     assert "could not move" in proc.stderr
     assert "moved" not in proc.stdout
+
+
+def _changes(env: dict[str, str]) -> list[str]:
+    """The calls that change something, in order."""
+    words = {
+        "systemctl --user stop": "stop",
+        "systemctl --user start": "start",
+        "session prune": "prune",
+        "db compact": "compact",
+    }
+    return [
+        name + (" preview" if "--dry-run" in call else "")
+        for call in _calls(env)
+        for text, name in words.items()
+        if text in call
+    ]
+
+
+def _hub(tmp_path: Path, clean_days_ago: int | None = 8) -> tuple[dict[str, str], Path]:
+    """pc: a running hub that owns the archive, last clean the given number of days ago."""
+    env = _env(tmp_path)
+    Path(env["FAKE_STATE"]).write_text("0.51.0\n", encoding="utf-8")
+    stamp = (
+        Path(env["HOME"])
+        / ".local/state/dotfiles-v2/maintenance/agentsview-clean.stamp"
+    )
+    if clean_days_ago is not None:
+        stamp.parent.mkdir(parents=True)
+        stamp.touch()
+        then = time.time() - clean_days_ago * 24 * 3600
+        os.utime(stamp, (then, then))
+    return env, stamp
+
+
+CLEAN_UP = ["stop", "prune", "compact", "start"]
+
+
+@pytest.mark.parametrize(
+    ("clean_days_ago", "extra", "rc", "changes", "text"),
+    [
+        (8, {}, 0, CLEAN_UP, "the hub runs again"),
+        (None, {}, 0, CLEAN_UP, "the hub runs again"),
+        (3, {}, 0, [], "less than a week old"),
+        (30, {"FAKE_OLDER": "0"}, 0, [], "nothing is older than 365 days"),
+        (8, {"FAKE_HOUR": "09"}, 0, [], "DUE:"),
+        (8, {"FAKE_LOCK_TAKEN": "1"}, 0, [], "DUE:"),
+        (8, {"FAKE_OLDER": "unknown"}, 0, [], "DUE:"),
+        (8, {"FAKE_PRUNE_RC": "1"}, 0, ["stop", "prune", "start"], "DUE:"),
+        (15, {"FAKE_HOUR": "09"}, 1, [], "no clean-up for two weeks"),
+        (8, {"FAKE_START_FAIL": "1"}, 3, CLEAN_UP, "the hub did not come back"),
+    ],
+)
+def test_scheduled_clean_up_on_the_hub(
+    tmp_path: Path,
+    clean_days_ago: int | None,
+    extra: dict[str, str],
+    rc: int,
+    changes: list[str],
+    text: str,
+) -> None:
+    env, stamp = _hub(tmp_path, clean_days_ago)
+    proc = _run(MAINTENANCE, {**env, **extra}, scheduled="true")
+    assert proc.returncode == rc, proc.stdout + proc.stderr
+    assert _changes(env) == changes
+    assert text in proc.stdout + proc.stderr
+    clean = text == "the hub runs again" or extra.get("FAKE_OLDER") == "0"
+    assert (time.time() - stamp.stat().st_mtime < 3600) == clean
+
+
+def test_scheduled_prunes_directly_where_no_daemon_runs(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    proc = _run(MAINTENANCE, env, scheduled="true")
+    assert proc.returncode == 0, proc.stderr
+    assert _changes(env) == ["prune", "compact"]
+
+
+@pytest.mark.parametrize("usage", [{}, {"apply": "true", "dry_run": "true"}])
+def test_maintenance_preview_changes_nothing(
+    tmp_path: Path, usage: dict[str, str]
+) -> None:
+    env, _ = _hub(tmp_path)
+    proc = _run(MAINTENANCE, env, **usage)
+    assert proc.returncode == 0, proc.stderr
+    assert _changes(env) == ["compact preview"]
+
+
+@pytest.mark.parametrize(
+    ("extra", "rc", "changes", "text"),
+    [
+        ({"FAKE_PRUNED": "No sessions match the given filters."}, 0, ["prune"], ""),
+        (
+            {"FAKE_COMPACT": "insufficient x space: need 9", "FAKE_COMPACT_RC": "1"},
+            0,
+            ["prune", "compact"],
+            "too little free disk space",
+        ),
+        ({"FAKE_COMPACT_RC": "1"}, 1, ["prune", "compact"], ""),
+        ({"FAKE_STATUS_FAIL": "1"}, 1, [], "cannot inspect the daemon"),
+        ({"FAKE_WHICH_FAIL": "1"}, 1, [], "not installed"),
+        ({"DOTFILES_AGENTSVIEW_RETENTION_DAYS": ""}, 2, [], "must be a positive"),
+    ],
+)
+def test_maintenance_apply_without_a_daemon(
+    tmp_path: Path, extra: dict[str, str], rc: int, changes: list[str], text: str
+) -> None:
+    env = {**_env(tmp_path), **extra}
+    proc = _run(MAINTENANCE, env, apply="true")
+    assert proc.returncode == rc, proc.stdout + proc.stderr
+    assert _changes(env) == changes
+    assert text in proc.stdout + proc.stderr
+
+
+def test_maintenance_never_stops_a_daemon_that_is_not_the_hub(tmp_path: Path) -> None:
+    env, _ = _hub(tmp_path)
+    proc = _run(MAINTENANCE, {**env, "FAKE_HUB_PID": "0"}, apply="true")
+    assert proc.returncode == 1
+    assert _changes(env) == []

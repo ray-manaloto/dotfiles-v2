@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
-#MISE description="Daemon-aware AgentsView maintenance: 90-day archive prune + compact, optional stale remote-mirror prune"
-#USAGE flag "--days <days>" default="90" help="Retention cutoff for sessions"
+#MISE description="Prune AgentsView sessions past this machine's retention and compact the archive; optional stale remote-mirror prune"
+#USAGE flag "--days <days>" help="Retention in days (default: DOTFILES_AGENTSVIEW_RETENTION_DAYS, set per machine)"
 #USAGE flag "--mirrors" help="Also soft-delete remote-mirror host copies with no file newer than --mirror-days"
 #USAGE flag "--mirror-days <days>" default="30" help="Age that makes a remote-mirror copy stale"
 #USAGE flag "--dry-run" help="Preview the prune, the compaction and the mirror candidates (default)"
-#USAGE flag "--apply" help="Stop the owning daemon, prune, restart it"
+#USAGE flag "--apply" help="Prune, then compact when something was pruned; stops the pc hub for that time and starts it again"
+#USAGE flag "--scheduled" help="The maintenance:daily step: --apply, but where the hub owns the archive at most weekly, in the nightly window and under the Omarchy update lock"
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 # shellcheck source=unix/home/.config/mise/lib/agentsview-bin.sh
 source "${script_dir}/../../lib/agentsview-bin.sh"
+# A plain CLI read starts a persistent daemon unless this is set (docs/agentsview-hub.md).
+export AGENTSVIEW_NO_DAEMON=1
 
-days="${usage_days:-90}"
+# config.macos.toml and config.pc.toml set the retention; no fallback here, because a prune cannot be undone.
+days="${usage_days:-${DOTFILES_AGENTSVIEW_RETENTION_DAYS:-}}"
 mirror_days="${usage_mirror_days:-30}"
 for pair in "days:${days}" "mirror-days:${mirror_days}"; do
 	[[ ${pair#*:} =~ ^[1-9][0-9]*$ ]] || {
@@ -19,12 +23,15 @@ for pair in "days:${days}" "mirror-days:${mirror_days}"; do
 		exit 2
 	}
 done
-apply="false"
-if [[ ${usage_apply:-false} == "true" && ${usage_dry_run:-false} != "true" ]]; then
-	apply="true"
+scheduled="false" apply="false"
+if [[ ${usage_dry_run:-false} != "true" ]]; then
+	scheduled="${usage_scheduled:-false}"
+	[[ ${usage_apply:-false} == "true" || ${scheduled} == "true" ]] && apply="true"
 fi
 bin="$(agentsview_bin)" || {
 	echo "agentsview: not installed"
+	# A clean-up that finds no agentsview did not run: never report it as done.
+	[[ ${apply} != "true" ]] || exit 1
 	exit 0
 }
 
@@ -44,7 +51,6 @@ prune_mirrors() {
 		if [[ ${apply} != "true" ]]; then
 			echo "mirrors: would move ${dir%/} to the Trash"
 		elif command -v gio >/dev/null 2>&1; then
-			# The caller uses `prune_mirrors || ...`, which suspends errexit here.
 			if gio trash "${dir%/}"; then
 				echo "mirrors: moved ${dir%/} to the Trash"
 			else
@@ -62,77 +68,118 @@ prune_mirrors() {
 	return "${rc}"
 }
 
-archive_before="$(du -sh "${HOME}/.agentsview" 2>/dev/null | cut -f1 || true)"
-restart="false"
-restore_daemon() {
-	local status=$?
-	local rc=0 out pid
-	if [[ ${restart} == "true" ]]; then
-		out="$("${bin}" daemon status 2>&1)" || rc=$?
-		pid="$(sed -n 's/^ *pid: *//p' <<<"${out}" | head -1)"
-		if [[ -n ${pid} ]]; then
-			:
-		elif ((rc == 0)) || grep -qiE 'no agentsview daemon|not running' <<<"${out}"; then
-			if "${bin}" daemon start; then
-				echo "daemon restarted: $(sed -n 's/^ *version: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)"
-			else
-				# A failed restart must not be masked by the status the body had before the trap.
-				echo "agentsview:maintenance: could not restart the daemon; start it by hand" >&2
-				exit 1
-			fi
-		else
-			# Unknown state: never start a daemon on a failed inspection.
-			echo "agentsview:maintenance: daemon state unknown after a failed inspection; not starting it" >&2
-			exit 1
-		fi
-	fi
-	exit "${status}"
+days_ago() {
+	date -v-"$1"d +%Y-%m-%d 2>/dev/null || date -d "$1 days ago" +%Y-%m-%d
 }
-# Recovery is registered before the stop: `daemon stop` can stop the process and still
-# return an error (managed Caddy cleanup), and an EXIT trap must exist for that case.
-trap restore_daemon EXIT
-status_rc=0
-status_out="$("${bin}" daemon status 2>&1)" || status_rc=$?
-pid="$(sed -n 's/^ *pid: *//p' <<<"${status_out}" | head -1)"
-if [[ -z ${pid} ]] && ((status_rc != 0)) && ! grep -qiE 'no agentsview daemon|not running' <<<"${status_out}"; then
+cutoff="$(days_ago "${days}")"
+echo "cutoff: sessions ended before ${cutoff} (${days}-day retention)"
+
+# agentsview refuses every direct prune, a preview included, while a daemon owns the archive (kenn-io/agentsview#4146).
+if ! status_out="$("${bin}" daemon status 2>&1)"; then
 	# A failed inspection is not an absent daemon: never prune against a possibly live archive.
-	echo "agentsview:maintenance: cannot inspect the daemon (status ${status_rc}); not pruning" >&2
-	printf '%s\n' "${status_out}" >&2
+	echo "agentsview:maintenance: cannot inspect the daemon; not pruning: ${status_out}" >&2
 	exit 1
 fi
-if [[ ${apply} == "true" ]]; then
-	if [[ -n ${pid} ]]; then
-		echo "stopping the daemon that owns the archive (pid ${pid})"
-		restart="true"
-		if ! "${bin}" daemon stop; then
-			remaining_rc=0
-			remaining_out="$("${bin}" daemon status 2>&1)" || remaining_rc=$?
-			remaining="$(sed -n 's/^ *pid: *//p' <<<"${remaining_out}" | head -1)"
-			if [[ -n ${remaining} ]] || { ((remaining_rc != 0)) && ! grep -qiE 'no agentsview daemon|not running' <<<"${remaining_out}"; }; then
-				echo "agentsview:maintenance: the daemon state is unverified after a failed stop; not pruning" >&2
-				printf '%s\n' "${remaining_out}" >&2
-				exit 1
-			fi
-			echo "daemon stop reported an error but the daemon is gone; continuing" >&2
+pid="$(sed -n 's/^ *pid: *//p' <<<"${status_out}" | head -1)"
+older=""
+if [[ -n ${pid} ]]; then
+	# The daemon's own count goes by the last active day; prune goes by the session end and keeps parents of kept children.
+	# lookup-ok: an unknown count is never read as zero; a scheduled run then waits and says so
+	older="$("${bin}" session list --date-to "$(days_ago "$((days + 1))")" --include-automated --include-one-shot \
+		--include-children --limit 1 --json 2>/dev/null | jq -er '.total | numbers')" || older=""
+	echo "daemon (pid ${pid}) owns the archive; sessions last active before ${cutoff}: ${older:-unknown}"
+fi
+
+if [[ ${scheduled} == "true" && -n ${pid} ]]; then
+	# The stamp is the last day the archive was known to hold nothing past the cutoff.
+	stamp="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/maintenance/agentsview-clean.stamp"
+	mkdir -p "${stamp%/*}"
+	[[ -e ${stamp} ]] || touch -d "$(days_ago 7)T00:00:00" "${stamp}"
+	hour="$((10#$(date +%H)))"
+	if [[ ${older} == 0 ]]; then
+		touch "${stamp}"
+		echo "nothing is older than ${days} days: the daemon keeps running and nothing is compacted"
+		exit 0
+	elif [[ -n ${older} && -n "$(find "${stamp}" -mtime -6)" ]]; then
+		echo "the last clean-up is less than a week old; nothing to do tonight"
+		exit 0
+	elif [[ -z ${older} ]]; then
+		reason="the daemon gave no session count (agentsview:upgrade reports a version mismatch)"
+	elif ((hour < 2 || hour > 4)); then
+		reason="it runs only from 02:00 to 05:00"
+	else
+		# pc:update holds the same lock, so pc never restarts in the middle of a prune or a compaction.
+		rc=0
+		OMARCHY_PATH=/usr/share/omarchy omarchy-update-lock run \
+			mise run agentsview:maintenance --days "${days}" --apply || rc=$?
+		if ((rc == 0)); then
+			touch "${stamp}"
+			exit 0
 		fi
+		((rc != 3)) || exit 3
+		reason="the update lock is taken or the clean-up failed (exit ${rc})"
+	fi
+	if [[ -n "$(find "${stamp}" -mtime +13)" ]]; then
+		echo "agentsview:maintenance: no clean-up for two weeks: ${reason}" >&2
+		exit 1
+	fi
+	echo "DUE: the weekly agentsview clean-up did not run: ${reason}; the next nightly run tries again"
+	exit 0
+fi
+
+hub_unit="dev.mise.agentsview-hub.service"
+# Never `agentsview daemon start`: it knows only the saved config, not the port, path and URL in the unit.
+start_hub() {
+	local status=$?
+	systemctl --user start "${hub_unit}" || true
+	for _ in {1..60}; do
+		if grep -q '^ *pid:' <<<"$("${bin}" daemon status 2>&1 || true)"; then
+			echo "the hub runs again"
+			exit "${status}"
+		fi
+		sleep 5
+	done
+	echo "agentsview:maintenance: the hub did not come back; check \`systemctl --user status ${hub_unit}\`" >&2
+	exit 3
+}
+
+mode="--dry-run"
+[[ ${apply} != "true" ]] || mode="--yes"
+if [[ ${older} == 0 ]]; then
+	echo "nothing is older than ${days} days: the daemon keeps running and nothing is compacted"
+elif [[ -n ${pid} && ${apply} != "true" ]]; then
+	"${bin}" db compact --dry-run
+else
+	if [[ -n ${pid} ]]; then
+		if [[ "$(systemctl --user show -P MainPID "${hub_unit}" 2>/dev/null || true)" != "${pid}" ]]; then
+			echo "agentsview:maintenance: daemon ${pid} is not ${hub_unit}; stop it (agentsview daemon stop) and run this again" >&2
+			exit 1
+		fi
+		echo "stopping the hub"
+		trap start_hub EXIT
+		systemctl --user stop "${hub_unit}"
+	fi
+	# Only the session archive is touched, never remote-mirrors.
+	pruned="$("${bin}" session prune --before "${cutoff}" "${mode}" 2>&1)" || {
+		echo "${pruned}" >&2
+		exit 1
+	}
+	echo "${pruned}"
+	if grep -q '^No sessions match' <<<"${pruned}"; then
+		echo "nothing was pruned, so nothing is compacted"
+	elif ! compacted="$("${bin}" db compact "${mode}" 2>&1)"; then
+		echo "${compacted}" >&2
+		if [[ ${apply} != "true" ]]; then
+			echo "compaction estimate: unavailable"
+		elif grep -q 'insufficient .* space' <<<"${compacted}"; then
+			# agentsview checks the free space before it changes anything.
+			echo "not compacted: too little free disk space; the next clean-up tries again"
+		else
+			exit 1
+		fi
+	else
+		echo "${compacted}"
 	fi
 fi
 
-# A plain CLI read auto-starts a persistent daemon unless this is set (docs/agentsview-hub.md),
-# which would defeat the stop above and race the restart in the trap.
-if [[ ${apply} == "true" ]]; then
-	AGENTSVIEW_NO_DAEMON=1 mise run maintenance:agentsview-retention --days "${days}" --apply --daemon-stopped
-else
-	AGENTSVIEW_NO_DAEMON=1 mise run maintenance:agentsview-retention --days "${days}" --dry-run
-fi
-
-mirror_failed="false"
-if [[ ${usage_mirrors:-false} == "true" ]]; then
-	prune_mirrors || mirror_failed="true"
-fi
-
-if [[ ${apply} == "true" ]]; then
-	archive_after="$(du -sh "${HOME}/.agentsview" 2>/dev/null | cut -f1 || true)"
-	echo "archive: ${archive_before:-?} -> ${archive_after:-?}"
-fi
-[[ ${mirror_failed} == "false" ]] || exit 1
+[[ ${usage_mirrors:-false} != "true" ]] || prune_mirrors
