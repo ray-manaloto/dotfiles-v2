@@ -9,12 +9,14 @@ import re
 import subprocess as sp
 import sys
 import time
+from collections import deque
 from pathlib import Path
 
 HOME = Path.home()
 STATE = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state")
 HC = HOME / ".local/bin/hc"
 BIN = "herdr-resume"
+PAID = ["mise", "run", "--global", "--raw", "--quiet", "opencode:paid"]
 RESUME = {
     "claude": "--resume",
     "codex": "resume",
@@ -23,10 +25,10 @@ RESUME = {
 }
 NAMES = {"claude-code": "claude", "antigravity": "agy"}
 VALUE = {
-    "claude": "--name -n --permission-mode --model --effort --agent --add-dir --remote-control",
+    "claude": "--name -n --permission-mode --model --effort --agent --add-dir",
     "codex": "-m --model -p --profile -s --sandbox -a --ask-for-approval --add-dir",
     "agy": "--model --effort --mode --agent --project --add-dir",
-    "opencode": "",
+    "opencode": "--server",
 }
 SWITCHES = (
     "--standalone --no-server --no-alt-screen --search --auto --chrome --no-chrome"
@@ -37,21 +39,37 @@ def options(tool, args):
     # Start options only. Never save the opening prompt or arbitrary config.
     if tool == "codex":
         yield "--no-daemon"
-    it = iter(args)
-    for arg in it:
+    rest = deque(args)
+    while rest:
+        arg = rest.popleft()
         flag, sep, inline = arg.partition("=")
         if arg in SWITCHES.split():
             yield arg
+        elif tool == "claude" and flag == "--remote-control":
+            yield arg
+            if not sep and rest and not rest[0].startswith("-"):
+                yield rest.popleft()
         elif flag in VALUE[tool].split():
-            yield from (flag, inline if sep else next(it))
+            value = inline if sep else rest.popleft()
+            if flag == "--server" and value != "http://127.0.0.1:49375":
+                raise ValueError("not the supervised OpenCode server")
+            yield from (flag, value)
         elif tool == "codex" and flag in ("-c", "--config"):
-            value = inline if sep else next(it)
+            value = inline if sep else rest.popleft()
             if re.fullmatch(r"""model_reasoning_effort=["']?[\w-]+["']?""", value):
                 yield from (flag, value)
         elif arg in (RESUME[tool], "-r", "--session-id", "-s"):
-            next(it, None)
+            if rest:
+                rest.popleft()
         elif arg not in ("--no-daemon", "--continue", "--fork-session"):
             break
+
+
+def launch(args):
+    # The paid launcher supplies authentication only when it reconnects.
+    if args[0] == "opencode" and "--server" in args:
+        return [*PAID, "--session", args[-1]]
+    return args
 
 
 def capture(*argv):
@@ -193,8 +211,11 @@ def check(target=None, expected=None):
         argv = row.get("argv") or [""]
         if tool not in RESUME:
             tool = Path(argv[0]).name
-            if tool == BIN and len(argv) > 4:
-                tool = argv[4]
+            if tool == BIN and len(argv) > 2:
+                if argv[1] == "exec":
+                    tool = argv[2]
+                elif argv[1] in ("docker", "attach") and len(argv) > 4:
+                    tool = argv[4]
         if target == address:
             return int(tool != expected or not covered(row, tool))
         if not target and tool in RESUME and not covered(row, tool):
@@ -210,7 +231,8 @@ if __name__ == "__main__":
             sys.exit(check(*args))
         if mode == "exec" and args[0] in RESUME:
             rearm(mode, *args)
-            os.execvp(args[0], args)
+            cmd = launch(args)
+            os.execvp(cmd[0], cmd)
         if mode == "docker":
             sys.exit(guest(*args))
         if mode == "attach":

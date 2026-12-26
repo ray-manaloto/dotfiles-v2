@@ -44,6 +44,18 @@ def resume():
             ],
             ["--no-daemon", "-m", "m", "-c", 'model_reasoning_effort="high"'],
         ),
+        ("claude", ["--remote-control"], ["--remote-control"]),
+        (
+            "claude",
+            ["--remote-control", "--model", "opus", "hello"],
+            ["--remote-control", "--model", "opus"],
+        ),
+        (
+            "claude",
+            ["--remote-control", "project one", "hello"],
+            ["--remote-control", "project one"],
+        ),
+        ("claude", ["--remote-control=project"], ["--remote-control=project"]),
         ("agy", ["--mode", "plan", "-i", "hello"], ["--mode", "plan"]),
         ("opencode", ["--standalone", "-s", "previous"], ["--standalone"]),
     ],
@@ -52,6 +64,25 @@ def test_keep_launch_choices_without_replaying_prompt_or_config(
     resume, tool, args, kept
 ):
     assert list(resume.options(tool, args)) == kept
+
+
+def test_supervised_opencode_reuses_paid_launcher(resume):
+    server = "http://127.0.0.1:49375"
+    flags = list(resume.options("opencode", ["--server", server, "--session", "old"]))
+    assert flags == ["--server", server]
+    assert list(resume.options("opencode", ["--server=" + server])) == flags
+    assert resume.launch(["opencode", *flags, "--session", "ses_saved"]) == [
+        "mise",
+        "run",
+        "--global",
+        "--raw",
+        "--quiet",
+        "opencode:paid",
+        "--session",
+        "ses_saved",
+    ]
+    with pytest.raises(ValueError):
+        list(resume.options("opencode", ["--server", server + "?private=value"]))
 
 
 def test_child_events_and_unrelated_pty_cannot_replace_parent(resume, monkeypatch):
@@ -94,6 +125,22 @@ def test_reconnect_to_same_tab_across_docker_and_core_startup(resume, monkeypatc
     for call in viewer.call_args_list:
         assert cid in call.args[0]
         assert call.args[0][-3:] == ["hc", "attach", "t1"]
+
+
+def test_exec_without_agent_metadata_reports_the_right_tool(resume, capsys):
+    cmd = ["herdr-resume", "exec", "codex", "resume", "session-id"]
+    item = {"address": "t1", "state": "live"}
+    resume.capture = Mock(return_value=json.dumps({"terminals": [item]}))
+    row = {
+        "keep": True,
+        "argv": cmd,
+        "resume": {"words": {"1": {"record": {"argv": cmd}}}},
+    }
+    resume.registry = Mock(return_value={"t1": row})
+    assert resume.check("t1", "codex") == 0
+    row["keep"] = False
+    assert resume.check() == 1
+    assert capsys.readouterr().err == "t1 codex has no kept resume command\n"
 
 
 def test_wrong_or_departed_owner_has_no_coverage(resume):
